@@ -312,11 +312,16 @@ causes. An edge runs to a direct body callee handed a hole or a slot at or past 
 | alone CPU over the closure | 21.8 s | 2.4 s | 2.2 s | 5.8 s |
 | W = 64 by levels (each level waits on its slowest body) | 4.9 s | 0.9 s | 2.0 s | 1.2 s |
 | W = 64 asynchronous bound (critical path) | 1.28 s | 0.79 s | 1.96 s | 0.57 s |
+| integer and float, seeded from §3's result closure too | 1,323 | 213 | 41 (one body unread by the probe) | 606 |
 
 §2 replaces vim's 1,434 resolved preparations and 618 `Resolved` computes with about 1,323 alone
 reads and 1 resolution. The vim component grows from 289 to 619 members. Its exactness is the
 greatest fixpoint, so one non-exact member floors every member that hands it a slot, where today
 753 preparations proved some of them exact. D694's differential must name these members.
+
+The probe uses today's alone-read call model, which kills every clobber at a local call. §1's one
+call model keeps a callee's kept set, so more slots reach later calls untouched. These sizes are
+therefore a lower bound.
 
 **(3) Self time per query** (seconds, and computes in brackets):
 
@@ -353,8 +358,13 @@ Per preparation the phases add up to 29.3 ms resolved and 16.4 ms alone:
 
 Perf splits both preparations alike: the seal 27–39%, lifting 19–24%, r2types' type analysis
 16–19%, `PreparedCalleeSummary::derive` 14–17%. No cost is intrinsic to a resolution.
-`reference-index` is not a sort: 48% `lift_after`, 12% `spell`. It relifts each body's lines, and
-only vim's `afi` asks it.
+On 0pack, 4.4 s of the 16 s request is one callee, `0x58e3d0` (52 blocks, 27,751 operations,
+D586's unsearched case). It is prepared alone in 2.0 s and again by `closed_alone` in 2.4 s. §3 keeps
+that second preparation wherever the closed decision moves the body. The rest of 0pack past the
+survey is 3,397 walks (3.1 s) and 1,644 `site-fates`.
+`reference-index` is not a sort: 48% `lift_after`, 12% `spell`. It relifts each body's lines. The
+closed world asks it (`calls_claimed` and `Escapes` in `reads.rs`), and a plain `pdd @ 0x1d52a0`
+on vim asks it too. The other three cases refuse before it is built.
 
 **One call model.**
 
@@ -444,7 +454,7 @@ vim, from the self times above:
 |------|----------------------:|----------------------:|---------------|
 | survey walks and resumes | 2.9 s | ~0.1 s | as D696 |
 | table queries | 4.0 s | 4.0 s | on the pool |
-| reference index | 5.9 s | 5.9 s | per body on the pool, or read from the survey's walks |
+| reference index (asked by the closed world, not `afi`) | 5.9 s | 5.9 s | per body on the pool, or read from the survey's walks |
 | skeleton walks gathered on the database thread | 1.4 s | 1.4 s | walks on the pool |
 | skeleton preparations | 4.9 s (levels) | 4.9 s | an asynchronous `Db::batch`: 1.3 s |
 | result side (`site-fates`, `register-effects`) | 2.1 s | 2.1 s | on the pool, or asked once |
@@ -453,8 +463,8 @@ vim, from the self times above:
 
 1. **Targets.** "vim cold ≤ 10 s at W = 64" (D695) and "≤ 4 s" (D696, exit) cannot be met as
    scoped. Either D695 and D696 grow by the parts in the last column, or the targets become
-   ≤ 25 s after D695 and ≤ 20 s after D696 with 4 s moved to a later item, or the vim case drops
-   `afi`, which alone asks the reference index.
+   ≤ 25 s after D695 and ≤ 20 s after D696, with 4 s moved to a later item. Dropping `afi` from
+   the case would not help, because `pdd` asks the reference index through the closed world.
 2. **`Db::batch` streams.** A body is prepared as soon as an edge names it, not level by level:
    on vim the critical path is 1.28 s against 4.9 s by levels.
 3. **OR3 against memory.** At W = 64 the specification alone holds 1.6 GB, about 6× today's
