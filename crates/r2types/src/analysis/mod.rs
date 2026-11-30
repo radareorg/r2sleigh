@@ -122,11 +122,6 @@ impl TypeAnalysis {
             r2il::refusal_evidence!("callee-signature", "{entry:#x}: no render facts");
             return None;
         };
-        let ptr_bits = self
-            .source
-            .machine_context()
-            .memory_model()
-            .default_address_bits();
         // An import's prototype is radare2's: its parameters are what the
         // interface declares, and no body reads them for an entity to certify.
         let prototype = interface.is_some_and(r2ssa::SourceFunctionInterface::types_are_declared);
@@ -157,15 +152,13 @@ impl TypeAnalysis {
                     }
                 };
                 let width_bits = carrier_width.checked_mul(8)?;
-                // The header's own type, its sign the slot's row (D265) and its class the slot's
-                // section (D358), so an extern spells it alike.
+                parameter.ty.as_ref()?;
+                // The header's own fact (D265, D358): an extern spells each slot as it does.
                 let report = self.function_facts.report();
-                let (ty, _) = crate::parameter_types::at_slot_class(
-                    parameter.ty.clone()?,
-                    crate::function_facts::slot_types(&self.source, report, slot),
-                    crate::function_facts::slot_class(&self.source, slot),
-                );
-                Some(crate::admit_declaration_type(ty, width_bits, ptr_bits))
+                Some(
+                    crate::function_facts::parameter_fact(&self.source, report, slot, width_bits)
+                        .map_or_else(|| CTypeLike::machine_bits(width_bits), |fact| fact.value),
+                )
             })
             .collect::<Option<Vec<_>>>()?;
         let unproven = self.unproven_carrier_bits();
