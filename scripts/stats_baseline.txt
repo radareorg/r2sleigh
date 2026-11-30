@@ -34,6 +34,40 @@
 0pack afl | walked.computed | 0
 0pack afl | walked.recomputed | 0
 0pack afl | walked.reused | 0
+0pack ax | analysed.computed | 0
+0pack ax | analysed.recomputed | 0
+0pack ax | analysed.reused | 0
+0pack ax | call_boundaries.computed | 0
+0pack ax | call_boundaries.recomputed | 0
+0pack ax | call_boundaries.reused | 0
+0pack ax | callee_reads.computed | 0
+0pack ax | callee_reads.recomputed | 0
+0pack ax | callee_reads.reused | 0
+0pack ax | defects | 0
+0pack ax | direct_sites.computed | 0
+0pack ax | direct_sites.recomputed | 0
+0pack ax | direct_sites.reused | 0
+0pack ax | frames_built | 9
+0pack ax | rebuilt | 0
+0pack ax | references.computed | 1
+0pack ax | references.recomputed | 0
+0pack ax | references.reused | 0
+0pack ax | rendered.computed | 0
+0pack ax | rendered.recomputed | 0
+0pack ax | rendered.reused | 0
+0pack ax | resolved.computed | 0
+0pack ax | resolved.recomputed | 0
+0pack ax | resolved.reused | 0
+0pack ax | sealed.computed | 0
+0pack ax | sealed.recomputed | 0
+0pack ax | sealed.reused | 0
+0pack ax | site_fates_in_direct_sites | 0
+0pack ax | site_fates_never_joined | 0
+0pack ax | site_fates_relifted | 0
+0pack ax | table_seals | 547
+0pack ax | walked.computed | 8
+0pack ax | walked.recomputed | 0
+0pack ax | walked.reused | 0
 0pack pdd @ 0x0058e3d0 | analysed.computed | 1
 0pack pdd @ 0x0058e3d0 | analysed.recomputed | 0
 0pack pdd @ 0x0058e3d0 | analysed.reused | 1
@@ -306,3 +340,37 @@ pumasim session: pdd of 50 functions | table_seals | 1384
 pumasim session: pdd of 50 functions | walked.computed | 10919
 pumasim session: pdd of 50 functions | walked.recomputed | 0
 pumasim session: pdd of 50 functions | walked.reused | 165
+vim afb @ 0x1d52a0 | analysed.computed | 0
+vim afb @ 0x1d52a0 | analysed.recomputed | 0
+vim afb @ 0x1d52a0 | analysed.reused | 0
+vim afb @ 0x1d52a0 | call_boundaries.computed | 0
+vim afb @ 0x1d52a0 | call_boundaries.recomputed | 0
+vim afb @ 0x1d52a0 | call_boundaries.reused | 0
+vim afb @ 0x1d52a0 | callee_reads.computed | 0
+vim afb @ 0x1d52a0 | callee_reads.recomputed | 0
+vim afb @ 0x1d52a0 | callee_reads.reused | 0
+vim afb @ 0x1d52a0 | defects | 0
+vim afb @ 0x1d52a0 | direct_sites.computed | 0
+vim afb @ 0x1d52a0 | direct_sites.recomputed | 0
+vim afb @ 0x1d52a0 | direct_sites.reused | 0
+vim afb @ 0x1d52a0 | frames_built | 0
+vim afb @ 0x1d52a0 | rebuilt | 0
+vim afb @ 0x1d52a0 | references.computed | 0
+vim afb @ 0x1d52a0 | references.recomputed | 0
+vim afb @ 0x1d52a0 | references.reused | 0
+vim afb @ 0x1d52a0 | rendered.computed | 0
+vim afb @ 0x1d52a0 | rendered.recomputed | 0
+vim afb @ 0x1d52a0 | rendered.reused | 0
+vim afb @ 0x1d52a0 | resolved.computed | 0
+vim afb @ 0x1d52a0 | resolved.recomputed | 0
+vim afb @ 0x1d52a0 | resolved.reused | 0
+vim afb @ 0x1d52a0 | sealed.computed | 0
+vim afb @ 0x1d52a0 | sealed.recomputed | 0
+vim afb @ 0x1d52a0 | sealed.reused | 0
+vim afb @ 0x1d52a0 | site_fates_in_direct_sites | 0
+vim afb @ 0x1d52a0 | site_fates_never_joined | 0
+vim afb @ 0x1d52a0 | site_fates_relifted | 0
+vim afb @ 0x1d52a0 | table_seals | 0
+vim afb @ 0x1d52a0 | walked.computed | 1
+vim afb @ 0x1d52a0 | walked.recomputed | 0
+vim afb @ 0x1d52a0 | walked.reused | 0
