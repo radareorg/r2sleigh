@@ -286,7 +286,7 @@ impl Shape {
     }
 
     /// Each block in address order with its typed edges, each edge to a block of the shape: what
-    /// `afb` lists. `O(B log B + S log B)` over S successors, with the pads' unwind edges.
+    /// `afb` lists. `O(B + S log B)` over S successors, with the pads' unwind edges.
     fn blocks(&self) -> impl Iterator<Item = Block> + '_ {
         self.blocks.iter().map(|&(start, size, ref successors)| {
             let end = start.saturating_add(size);
@@ -308,7 +308,7 @@ impl Shape {
     }
 
     /// [`Self::blocks`], each with the items, sorted by `address`, whose address it holds, each
-    /// placed once: what `agf` draws and `afi` counts. `O(B log B + S log B + I)`.
+    /// placed once: what `agf` draws and `afi` counts. `O(B + S log B + I)`.
     fn placed<T>(
         &self,
         items: impl IntoIterator<Item = T>,
