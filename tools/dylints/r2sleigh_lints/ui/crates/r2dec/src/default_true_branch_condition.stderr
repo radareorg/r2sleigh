@@ -1,5 +1,5 @@
 warning: r2dec must residualize unresolved branch predicates instead of rendering if (1)
-  --> $DIR/default_true_branch_condition.rs:17:5
+  --> $DIR/default_true_branch_condition.rs:25:5
    |
 LL |     ctx.condition(block).unwrap_or(CExpr::IntLit(1))
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -7,13 +7,13 @@ LL |     ctx.condition(block).unwrap_or(CExpr::IntLit(1))
    = note: `#[warn(r2dec_default_true_branch_condition)]` on by default
 
 warning: r2dec must residualize unresolved branch predicates instead of rendering if (1)
-  --> $DIR/default_true_branch_condition.rs:21:5
+  --> $DIR/default_true_branch_condition.rs:29:5
    |
 LL |     ctx.condition(block).unwrap_or_else(|| CExpr::IntLit(1))
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 warning: r2dec must residualize unresolved branch predicates instead of rendering if (1)
-  --> $DIR/default_true_branch_condition.rs:25:5
+  --> $DIR/default_true_branch_condition.rs:33:5
    |
 LL |     value.unwrap_or(CExpr::IntLit(1))
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

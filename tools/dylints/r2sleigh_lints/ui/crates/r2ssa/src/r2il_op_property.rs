@@ -1,31 +1,10 @@
+// aux-build:r2il.rs
 #![allow(dead_code)]
 
-#[derive(Clone, PartialEq)]
-struct Varnode(u64);
+extern crate r2il;
 
-enum ValueUse {
-    Carries,
-    Consumes,
-}
-
-enum R2ILOp {
-    Copy { dst: Varnode, src: Varnode },
-    Select { dst: Varnode, cond: Varnode },
-    Store { addr: Varnode, val: Varnode },
-    Call { target: Varnode },
-    CallInd { target: Varnode },
-    Nop,
-}
-
-impl R2ILOp {
-    fn inputs(&self) -> Vec<&Varnode> {
-        Vec::new()
-    }
-
-    fn is_call(&self) -> bool {
-        false
-    }
-}
+use r2il::opcode::{R2ILOp, ValueUse};
+use r2il::varnode::Varnode;
 
 // Restates `output()`: `Select` added later would fall to `None`.
 fn output(op: &R2ILOp) -> Option<&Varnode> {

@@ -1,15 +1,8 @@
-struct CalleeIdentityContext;
-struct CalleeResolutionFacts;
+// aux-build:r2types.rs
 
-impl CalleeResolutionFacts {
-    fn from_direct_call_targets(_targets: &[(u64, u64)], _ctx: &CalleeIdentityContext) -> Self {
-        Self
-    }
+extern crate r2types;
 
-    fn identity_for_callsite(&self, _callsite: u64) -> Option<u64> {
-        None
-    }
-}
+use r2types::callee::{CalleeIdentityContext, CalleeResolutionFacts};
 
 fn main() {
     let ctx = CalleeIdentityContext;

@@ -1,17 +1,14 @@
+// aux-build:r2types.rs
+
+extern crate r2types;
+
 use std::collections::BTreeMap;
 
-struct CalleeIdentityContext;
-struct CalleeFact;
+use r2types::callee::{
+    CalleeFact, CalleeIdentityContext, CalleeTargetIdentityRequest, CalleeTargetResolutionRequest,
+};
 
-struct CalleeTargetIdentityRequest<'a> {
-    direct_target_context: Option<&'a CalleeIdentityContext>,
-}
-
-struct CalleeTargetResolutionRequest<'a> {
-    identity: CalleeTargetIdentityRequest<'a>,
-    callee_facts: &'a BTreeMap<u64, CalleeFact>,
-}
-
+// A field of the same name on r2dec's own type is not the request's.
 struct LocalPolicy {
     callee_facts: BTreeMap<u64, CalleeFact>,
 }

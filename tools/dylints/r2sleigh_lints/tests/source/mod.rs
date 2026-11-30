@@ -86,6 +86,11 @@ impl<'a> View<'a> {
         self.raw
     }
 
+    /// The text with every comment, string and character literal blanked.
+    pub fn code(self) -> &'a str {
+        self.code
+    }
+
     /// Where `needle` first occurs as code.
     pub fn find(self, needle: &str) -> Option<usize> {
         self.code.find(needle)

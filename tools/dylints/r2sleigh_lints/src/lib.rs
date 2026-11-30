@@ -2,6 +2,7 @@
 #![warn(unused_extern_crates)]
 
 extern crate rustc_ast;
+extern crate rustc_data_structures;
 extern crate rustc_hir;
 extern crate rustc_hir_analysis;
 extern crate rustc_lint;
@@ -17,7 +18,10 @@ use rustc_lint::{LateContext, LateLintPass, LintContext};
 dylint_linting::dylint_library!();
 
 mod function_scale;
+mod named;
 mod unproven_negative;
+
+use named::{Known, Named};
 
 rustc_lint::declare_lint!(
     /// A call or field read whose value is a `DisplayNames` outside a rendering path: a spelling
@@ -301,7 +305,14 @@ pub const NAME_READ_REASONS: [&str; 3] = [
     "table lookup by C identifier",
 ];
 
-rustc_lint::declare_lint_pass!(R2sleighLintPass => [
+/// The lints over expressions and items, with the workspace items they name resolved for this crate.
+#[derive(Default)]
+pub struct R2sleighLintPass {
+    named: Named,
+}
+
+rustc_lint::impl_lint_pass!(R2sleighLintPass => [
+    named::LINT_NAMES_NOTHING,
     DISPLAY_NAMES_OUTSIDE_RENDERING,
     STRING_PREFIX_SEMANTIC_CLASSIFICATION,
     R2_JSON_COMMAND_INTERNAL_SEAM,
@@ -325,6 +336,7 @@ rustc_lint::declare_lint_pass!(R2sleighLintPass => [
 pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint::LintStore) {
     dylint_linting::init_config(sess);
     lint_store.register_lints(&[
+        named::LINT_NAMES_NOTHING,
         DISPLAY_NAMES_OUTSIDE_RENDERING,
         STRING_PREFIX_SEMANTIC_CLASSIFICATION,
         R2_JSON_COMMAND_INTERNAL_SEAM,
@@ -346,7 +358,7 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
         BUILD_FACTS_READS_A_CALLEE_FACT,
         NAME_DECIDES_FACT,
     ]);
-    lint_store.register_late_lint_pass(Box::new(|_| Box::new(R2sleighLintPass)));
+    lint_store.register_late_lint_pass(Box::new(|_| Box::<R2sleighLintPass>::default()));
     lint_store.register_late_lint_pass(Box::new(|_| {
         Box::<function_scale::FunctionScale>::default()
     }));
@@ -356,6 +368,10 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
 }
 
 impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
+    fn check_crate(&mut self, cx: &LateContext<'tcx>) {
+        self.named = Named::resolve_and_check(cx);
+    }
+
     fn check_ty(
         &mut self,
         cx: &LateContext<'tcx>,
@@ -368,7 +384,7 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
         if !written_inside_a_body(cx, ty.hir_id)
             && is_cache_owner_span(cx, ty.span)
             && !clippy_utils::is_in_test(cx.tcx, ty.hir_id)
-            && let Some(cell) = written_interior_cell(cx, ty)
+            && let Some(cell) = written_interior_cell(cx, &self.named, ty)
         {
             span_lint(
                 cx,
@@ -380,7 +396,7 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
         if !written_inside_a_body(cx, ty.hir_id)
             && is_entity_index_owner_span(cx, ty.span)
             && !clippy_utils::is_in_test(cx.tcx, ty.hir_id)
-            && let Some(collection) = written_entity_keyed_collection(cx, ty)
+            && let Some(collection) = written_entity_keyed_collection(cx, &self.named, ty)
         {
             span_lint(
                 cx,
@@ -394,13 +410,15 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
     }
 
     fn check_local(&mut self, cx: &LateContext<'tcx>, local: &'tcx rustc_hir::LetStmt<'tcx>) {
-        ssa_call_class_pattern(cx, local.pat, local.hir_id);
+        let named = &self.named;
+        ssa_call_class_pattern(cx, named, local.pat, local.hir_id);
         // `let _ = ...` binds nothing: the map it reads is someone else's.
         if !matches!(local.pat.kind, rustc_hir::PatKind::Wild)
             && is_entity_index_owner_span(cx, local.pat.span)
             && !clippy_utils::is_in_test(cx.tcx, local.hir_id)
             && let Some(collection) = inferred_entity_keyed_collection(
                 cx,
+                named,
                 cx.typeck_results().node_type(local.pat.hir_id),
             )
         {
@@ -416,7 +434,7 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
     }
 
     fn check_item(&mut self, cx: &LateContext<'tcx>, item: &'tcx Item<'tcx>) {
-        for span in build_facts_handing_out_its_source(cx, item) {
+        for span in build_facts_handing_out_its_source(cx, &self.named, item) {
             span_lint(
                 cx,
                 BUILD_FACTS_READS_A_CALLEE_FACT,
@@ -439,7 +457,8 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
     }
 
     fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
-        if reads_a_symbol_name(cx, expr) {
+        let named = &self.named;
+        if reads_a_symbol_name(cx, named, expr) {
             span_lint(
                 cx,
                 NAME_DECIDES_FACT,
@@ -448,18 +467,22 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
             );
         }
         match expr.kind {
-            ExprKind::Let(condition) => ssa_call_class_pattern(cx, condition.pat, expr.hir_id),
+            ExprKind::Let(condition) => {
+                ssa_call_class_pattern(cx, named, condition.pat, expr.hir_id);
+            }
             ExprKind::Match(_, arms, _)
-                if arms.iter().any(|arm| defaults_the_rest(cx, arm, is_ssa_op)) =>
+                if arms
+                    .iter()
+                    .any(|arm| defaults_the_rest(cx, named, arm, Known::SSAOp)) =>
             {
                 for arm in arms {
-                    ssa_call_class_pattern(cx, arm.pat, arm.hir_id);
+                    ssa_call_class_pattern(cx, named, arm.pat, arm.hir_id);
                 }
             }
             _ => {}
         }
 
-        if let Some(method) = build_facts_disallowed_read(cx, expr) {
+        if let Some(method) = build_facts_disallowed_read(cx, named, expr) {
             span_lint(
                 cx,
                 BUILD_FACTS_READS_A_CALLEE_FACT,
@@ -470,7 +493,7 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
             );
         }
 
-        if let Some(stage) = exhausted_read_through_sealed_stage(cx, expr) {
+        if let Some(stage) = exhausted_read_through_sealed_stage(cx, named, expr) {
             span_lint(
                 cx,
                 EXHAUSTED_READ_THROUGH_SEALED_STAGE,
@@ -481,7 +504,7 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
             );
         }
 
-        if let Some(answer) = r2il_op_property_match(cx, expr) {
+        if let Some(answer) = r2il_op_property_match(cx, named, expr) {
             span_lint(
                 cx,
                 R2IL_OP_PROPERTY_OUTSIDE_R2IL,
@@ -493,7 +516,7 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
         }
 
         if let ExprKind::Struct(qpath, ..) = expr.kind
-            && constructs_observation_node(cx, qpath, expr.hir_id)
+            && constructs_observation_node(cx, named, qpath, expr.hir_id)
             && !is_r2dec_ast_span(cx, expr.span)
         {
             span_lint(
@@ -508,7 +531,7 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
             return;
         }
 
-        if reads_display_names(cx, expr)
+        if reads_display_names(cx, named, expr)
             && !is_display_name_rendering_span(cx, expr.span)
             && !clippy_utils::is_in_test(cx.tcx, expr.hir_id)
         {
@@ -520,8 +543,8 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
             );
         }
 
-        if let ExprKind::MethodCall(method, _receiver, [arg], _) = expr.kind
-            && method.ident.as_str() == "starts_with"
+        if let ExprKind::MethodCall(_, _, [arg], _) = expr.kind
+            && called(cx, expr).and_then(|called| named.item(called)) == Some(Known::StrStartsWith)
             && semantic_prefix_literal(arg)
         {
             span_lint(
@@ -532,7 +555,7 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
             );
         }
 
-        if is_r2dec_path(cx, expr) && raw_call_target_address_parser_expr(cx, expr) {
+        if is_r2dec_path(cx, expr) && raw_call_target_address_parser_expr(cx, named, expr) {
             span_lint(
                 cx,
                 R2DEC_RAW_CALL_TARGET_ADDRESS_PARSER,
@@ -541,7 +564,7 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
             );
         }
 
-        if is_r2dec_path(cx, expr) && call_target_policy_ownership_expr(cx, expr) {
+        if is_r2dec_path(cx, expr) && call_target_policy_ownership_expr(cx, named, expr) {
             span_lint(
                 cx,
                 R2DEC_CALL_TARGET_POLICY_OWNERSHIP,
@@ -551,8 +574,8 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
         }
 
         if is_r2dec_path(cx, expr)
-            && called_builder(cx, expr)
-                .is_some_and(|called| CALLEE_RESOLUTION_BUILDERS.contains(&called))
+            && called(cx, expr).and_then(|called| named.item(called))
+                == Some(Known::ResolutionFromDirectTargets)
         {
             span_lint(
                 cx,
@@ -564,7 +587,7 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
 
         if is_r2dec_path(cx, expr)
             && !clippy_utils::is_in_test(cx.tcx, expr.hir_id)
-            && selects_a_route(cx, expr)
+            && selects_a_route(cx, named, expr)
         {
             span_lint(
                 cx,
@@ -576,7 +599,7 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
 
         if is_r2dec_path(cx, expr)
             && !clippy_utils::is_in_test(cx.tcx, expr.hir_id)
-            && reads_prepared_control_facts(cx, expr)
+            && reads_prepared_control_facts(cx, named, expr)
         {
             span_lint(
                 cx,
@@ -586,7 +609,7 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
             );
         }
 
-        if is_r2dec_path(cx, expr) && defaults_a_condition_to_true(cx, expr) {
+        if is_r2dec_path(cx, expr) && defaults_a_condition_to_true(cx, named, expr) {
             span_lint(
                 cx,
                 R2DEC_DEFAULT_TRUE_BRANCH_CONDITION,
@@ -631,31 +654,23 @@ fn forbidden_r2_json_command_literal(expr: &Expr<'_>) -> bool {
     matches!(command, "afcfj" | "afvj" | "tsj")
 }
 
-/// The route types r2engine chooses and `FunctionFacts` carries (`r2types`).
-const ROUTE_TYPES: [&str; 2] = ["DecompileRouteFacts", "DecompileRouteKind"];
-
-fn is_route_type(cx: &LateContext<'_>, def_id: rustc_span::def_id::DefId) -> bool {
-    ROUTE_TYPES.contains(&cx.tcx.item_name(def_id).as_str())
-}
-
-/// The name of the struct or enum `ty` is, behind references.
-fn adt_name(cx: &LateContext<'_>, ty: rustc_middle::ty::Ty<'_>) -> Option<rustc_span::Symbol> {
-    match ty.peel_refs().kind() {
-        rustc_middle::ty::Adt(adt, _) => Some(cx.tcx.item_name(adt.did())),
-        _ => None,
-    }
+/// Whether `item` is a route r2engine chooses and `FunctionFacts` carries (`r2types`).
+fn is_route(item: Option<Known>) -> bool {
+    matches!(
+        item,
+        Some(Known::DecompileRouteFacts | Known::DecompileRouteKind)
+    )
 }
 
 /// Whether `expr` builds a route: a route struct literal, a route kind used as a value rather
 /// than compared, or a write through a route-typed place. Reading one is not selecting it.
-fn selects_a_route(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
+fn selects_a_route(cx: &LateContext<'_>, named: &Named, expr: &Expr<'_>) -> bool {
     use rustc_hir::def::{CtorOf, DefKind, Res};
     let typeck = cx.typeck_results();
-    let is_route = |ty| adt_name(cx, ty).is_some_and(|name| ROUTE_TYPES.contains(&name.as_str()));
     match expr.kind {
-        ExprKind::Struct(..) => is_route(typeck.expr_ty(expr)),
+        ExprKind::Struct(..) => is_route(named.adt(typeck.expr_ty(expr))),
         ExprKind::Assign(place, ..) | ExprKind::AssignOp(_, place, _) => {
-            is_route(typeck.expr_ty(place))
+            is_route(named.adt(typeck.expr_ty(place)))
         }
         ExprKind::Path(ref qpath) => {
             let Res::Def(DefKind::Ctor(CtorOf::Variant, _), ctor) =
@@ -671,48 +686,44 @@ fn selects_a_route(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
                         if matches!(op.node, rustc_hir::BinOpKind::Eq | rustc_hir::BinOpKind::Ne)
                 ) || matches!(parent.kind, ExprKind::Assign(..) | ExprKind::AssignOp(..))
             });
-            !read_or_written && is_route_type(cx, cx.tcx.parent(cx.tcx.parent(ctor)))
+            !read_or_written && is_route(named.item(cx.tcx.parent(cx.tcx.parent(ctor))))
         }
         _ => false,
     }
 }
 
-/// The prepared control maps a renderer reads only through `FunctionFacts`: each type with its
-/// control fields (`r2ssa`).
-const PREPARED_CONTROL_FIELDS: [(&str, &[&str]); 2] = [
-    ("PreparedFunctionCertificates", &["loops", "switches"]),
-    ("PredicateFacts", &["predicates", "switches"]),
-];
-
-/// Whether `expr` reads a loop, switch or predicate map of the prepared SSA artifact.
-fn reads_prepared_control_facts(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
-    let ExprKind::Field(base, field) = expr.kind else {
-        return false;
-    };
-    let Some(owner) = adt_name(cx, cx.typeck_results().expr_ty(base)) else {
-        return false;
-    };
-    PREPARED_CONTROL_FIELDS
-        .iter()
-        .any(|(ty, fields)| owner.as_str() == *ty && fields.contains(&field.as_str()))
+/// Whether `expr` reads a loop, switch or predicate map of the prepared SSA artifact (`r2ssa`).
+fn reads_prepared_control_facts(cx: &LateContext<'_>, named: &Named, expr: &Expr<'_>) -> bool {
+    matches!(
+        named::read_field(cx, expr).and_then(|field| named.item(field)),
+        Some(
+            Known::CertificateLoops
+                | Known::CertificateSwitches
+                | Known::PredicateMap
+                | Known::PredicateSwitches
+        )
+    )
 }
 
 /// Whether `expr` is `.unwrap_or(CExpr::IntLit(1))` or `.unwrap_or_else(|| CExpr::IntLit(1))`:
 /// a missing expression rendered as true.
-fn defaults_a_condition_to_true(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
-    let ExprKind::MethodCall(method, _, [default], _) = expr.kind else {
+fn defaults_a_condition_to_true(cx: &LateContext<'_>, named: &Named, expr: &Expr<'_>) -> bool {
+    let ExprKind::MethodCall(_, _, [default], _) = expr.kind else {
         return false;
     };
-    let default = match (method.ident.as_str(), default.kind) {
-        ("unwrap_or", _) => default,
-        ("unwrap_or_else", ExprKind::Closure(closure)) => cx.tcx.hir_body(closure.body).value,
+    let method = called(cx, expr).and_then(|called| named.item(called));
+    let default = match (method, default.kind) {
+        (Some(Known::OptionUnwrapOr), _) => default,
+        (Some(Known::OptionUnwrapOrElse), ExprKind::Closure(closure)) => {
+            cx.tcx.hir_body(closure.body).value
+        }
         _ => return false,
     };
-    is_int_lit_one(cx, default)
+    is_int_lit_one(cx, named, default)
 }
 
 /// `CExpr::IntLit(1)`, by what the constructor resolves to.
-fn is_int_lit_one(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
+fn is_int_lit_one(cx: &LateContext<'_>, named: &Named, expr: &Expr<'_>) -> bool {
     use rustc_hir::def::{CtorOf, DefKind, Res};
     let ExprKind::Call(ctor, [value]) = expr.kind else {
         return false;
@@ -723,61 +734,59 @@ fn is_int_lit_one(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
     let Res::Def(DefKind::Ctor(CtorOf::Variant, _), ctor) = cx.qpath_res(qpath, ctor.hir_id) else {
         return false;
     };
-    let variant = cx.tcx.parent(ctor);
     let ExprKind::Lit(lit) = value.kind else {
         return false;
     };
     matches!(lit.node, LitKind::Int(n, _) if n.get() == 1)
-        && cx.tcx.item_name(variant).as_str() == "IntLit"
-        && cx.tcx.item_name(cx.tcx.parent(variant)).as_str() == "CExpr"
+        && named.item(cx.tcx.parent(ctor)) == Some(Known::CExprIntLit)
 }
 
 /// Whether `expr` strips `ram:` or `const:` off a string: an address read from a name.
-fn raw_call_target_address_parser_expr(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
-    let ExprKind::MethodCall(method, receiver, [prefix], _) = expr.kind else {
+fn raw_call_target_address_parser_expr(
+    cx: &LateContext<'_>,
+    named: &Named,
+    expr: &Expr<'_>,
+) -> bool {
+    let ExprKind::MethodCall(_, _, [prefix], _) = expr.kind else {
         return false;
     };
-    let on_a_string = (cx.typeck_results().expr_ty_adjusted(receiver))
-        .peel_refs()
-        .is_str();
     let address_prefix = matches!(prefix.kind, ExprKind::Lit(lit)
         if matches!(lit.node, LitKind::Str(symbol, _) if matches!(symbol.as_str(), "ram:" | "const:")));
-    on_a_string
-        && address_prefix
-        && matches!(method.ident.as_str(), "strip_prefix" | "trim_start_matches")
+    address_prefix
+        && matches!(
+            called(cx, expr).and_then(|called| named.item(called)),
+            Some(Known::StrStripPrefix | Known::StrTrimStartMatches)
+        )
 }
 
-/// What builds a callee's identity or import/model policy, which `CalleeResolutionFacts` states
-/// (AGENTS.md gotcha 7): each `(type, method)` of `r2types`.
-const CALLEE_POLICY_BUILDERS: [(&str, &str); 3] = [
-    ("CalleeIdentity", "from_direct_target"),
-    ("CalleeIdentity", "is_import_policy_authorized"),
-    ("InterprocSummaryView", "helper_view_for_name"),
-];
-
-/// What builds callee resolution from raw call targets, which r2engine owns.
-const CALLEE_RESOLUTION_BUILDERS: [(&str, &str); 1] =
-    [("CalleeResolutionFacts", "from_direct_call_targets")];
-
-/// Whether `expr` builds a callee policy: a builder call, a direct-target identity request, or a
-/// read of the raw callee map a resolution request carries.
-fn call_target_policy_ownership_expr(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
+/// Whether `expr` builds a callee policy (AGENTS.md gotcha 7): a call to an `r2types` builder of
+/// callee identity or import/model policy, a direct-target identity request, or a read of the raw
+/// callee map a resolution request carries.
+fn call_target_policy_ownership_expr(cx: &LateContext<'_>, named: &Named, expr: &Expr<'_>) -> bool {
     let typeck = cx.typeck_results();
-    let named = |ty, name: &str| adt_name(cx, ty).is_some_and(|ty| ty.as_str() == name);
     match expr.kind {
-        ExprKind::Call(..) | ExprKind::MethodCall(..) => {
-            called_builder(cx, expr).is_some_and(|called| CALLEE_POLICY_BUILDERS.contains(&called))
+        ExprKind::Call(..) | ExprKind::MethodCall(..) => matches!(
+            called(cx, expr).and_then(|called| named.item(called)),
+            Some(
+                Known::IdentityFromDirectTarget
+                    | Known::IdentityImportPolicy
+                    | Known::HelperViewForName
+            )
+        ),
+        ExprKind::Struct(_, fields, _) => {
+            let rustc_middle::ty::Adt(adt, _) = typeck.expr_ty(expr).kind() else {
+                return false;
+            };
+            adt.is_struct() && fields.iter().any(|field| {
+                let index = typeck.field_index(field.hir_id);
+                named.item(adt.non_enum_variant().fields[index].did)
+                    == Some(Known::IdentityRequestDirectContext)
+                    && matches!(field.expr.kind, ExprKind::Call(ctor, _) if is_some_ctor(cx, ctor))
+            })
         }
-        ExprKind::Struct(_, fields, _) => named(
-            typeck.expr_ty(expr),
-            "CalleeTargetIdentityRequest",
-        ) && fields.iter().any(|field| {
-            field.ident.as_str() == "direct_target_context"
-                && matches!(field.expr.kind, ExprKind::Call(ctor, _) if is_some_ctor(cx, ctor))
-        }),
-        ExprKind::Field(base, field) => {
-            field.as_str() == "callee_facts"
-                && named(typeck.expr_ty(base), "CalleeTargetResolutionRequest")
+        ExprKind::Field(..) => {
+            named::read_field(cx, expr).and_then(|field| named.item(field))
+                == Some(Known::ResolutionRequestCalleeFacts)
         }
         _ => false,
     }
@@ -793,42 +802,17 @@ fn resolved(cx: &LateContext<'_>, expr: &Expr<'_>) -> Option<rustc_span::def_id:
 
 /// Whether `ctor` is `Option::Some`.
 fn is_some_ctor(cx: &LateContext<'_>, ctor: &Expr<'_>) -> bool {
-    resolved(cx, ctor).is_some_and(|ctor| {
-        let enumeration = cx.tcx.parent(cx.tcx.parent(ctor));
-        cx.tcx
-            .is_diagnostic_item(rustc_span::sym::Option, enumeration)
-            && cx.tcx.item_name(ctor).as_str() == "Some"
-    })
+    resolved(cx, ctor)
+        .is_some_and(|ctor| cx.tcx.lang_items().option_some_variant() == Some(cx.tcx.parent(ctor)))
 }
 
-/// The builder `expr` calls, as its `(type, method)` entry in the callee builder tables.
-fn called_builder(cx: &LateContext<'_>, expr: &Expr<'_>) -> Option<(&'static str, &'static str)> {
-    let def_id = match expr.kind {
-        ExprKind::Call(callee, _) => resolved(cx, callee)?,
-        ExprKind::MethodCall(..) => cx.typeck_results().type_dependent_def_id(expr.hir_id)?,
-        _ => return None,
-    };
-    let owner = cx.tcx.parent(def_id);
-    if !matches!(
-        cx.tcx.def_kind(owner),
-        rustc_hir::def::DefKind::Impl { of_trait: false }
-    ) {
-        return None;
+/// The function or method `expr` calls.
+fn called(cx: &LateContext<'_>, expr: &Expr<'_>) -> Option<rustc_span::def_id::DefId> {
+    match expr.kind {
+        ExprKind::Call(callee, _) => resolved(cx, callee),
+        ExprKind::MethodCall(..) => cx.typeck_results().type_dependent_def_id(expr.hir_id),
+        _ => None,
     }
-    let ty = cx
-        .tcx
-        .type_of(owner)
-        .instantiate_identity()
-        .skip_normalization();
-    let rustc_middle::ty::Adt(adt, _) = ty.kind() else {
-        return None;
-    };
-    let (ty, method) = (cx.tcx.item_name(adt.did()), cx.tcx.item_name(def_id));
-    CALLEE_POLICY_BUILDERS
-        .iter()
-        .chain(&CALLEE_RESOLUTION_BUILDERS)
-        .find(|(known_ty, known)| ty.as_str() == *known_ty && method.as_str() == *known)
-        .copied()
 }
 
 fn is_r2dec_path(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
@@ -837,14 +821,12 @@ fn is_r2dec_path(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
 }
 
 /// Whether `expr` reaches the display-name carrier: a call or field read whose value is one.
-fn reads_display_names(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
+fn reads_display_names(cx: &LateContext<'_>, named: &Named, expr: &Expr<'_>) -> bool {
     let reaches = matches!(
         expr.kind,
         ExprKind::MethodCall(..) | ExprKind::Call(..) | ExprKind::Field(..)
     );
-    reaches
-        && adt_name(cx, cx.typeck_results().expr_ty(expr))
-            .is_some_and(|name| name.as_str() == "DisplayNames")
+    reaches && named.adt(cx.typeck_results().expr_ty(expr)) == Some(Known::DisplayNames)
 }
 
 /// The files allowed to read a display spelling.
@@ -865,6 +847,7 @@ fn is_display_name_rendering_span(cx: &LateContext<'_>, span: rustc_span::Span) 
 /// `Self::Observed { .. }` and a renamed import are caught too.
 fn constructs_observation_node(
     cx: &LateContext<'_>,
+    named: &Named,
     qpath: &QPath<'_>,
     hir_id: rustc_hir::HirId,
 ) -> bool {
@@ -873,11 +856,10 @@ fn constructs_observation_node(
     else {
         return false;
     };
-    cx.tcx.item_name(variant).as_str() == "Observed"
-        && matches!(
-            cx.tcx.item_name(cx.tcx.parent(variant)).as_str(),
-            "CStmt" | "CExpr"
-        )
+    matches!(
+        named.item(variant),
+        Some(Known::CExprObserved | Known::CStmtObserved)
+    )
 }
 
 /// The one module that owns the observation node's canonical form.
@@ -900,23 +882,28 @@ fn is_cache_owner_span(cx: &LateContext<'_>, span: rustc_span::Span) -> bool {
         && !filename.contains("crates/r2engine/src/isolation.rs")
 }
 
-const INTERIOR_CELLS: &[&str] = &[
-    "Mutex", "RwLock", "RefCell", "OnceCell", "OnceLock", "LazyLock",
-];
+/// The std cells that can hold a value computed after construction, by diagnostic item.
+const INTERIOR_CELLS: [&str; 3] = ["Mutex", "RwLock", "RefCell"];
 
-/// The cell's name, when `ty` is written as one that can hold a value computed after construction.
-fn written_interior_cell(cx: &LateContext<'_>, ty: &rustc_hir::Ty<'_>) -> Option<&'static str> {
+/// The cell `ty` is written as, when it can hold a value computed after construction.
+fn written_interior_cell(
+    cx: &LateContext<'_>,
+    named: &Named,
+    ty: &rustc_hir::Ty<'_>,
+) -> Option<rustc_span::Symbol> {
     let rustc_hir::TyKind::Path(QPath::Resolved(None, path)) = ty.kind else {
         return None;
     };
     let rustc_hir::def::Res::Def(_, cell) = path.res else {
         return None;
     };
-    let name = cx.tcx.item_name(cell);
-    INTERIOR_CELLS
-        .iter()
-        .copied()
-        .find(|known| name.as_str() == *known)
+    let diagnostic = (cx.tcx.get_diagnostic_name(cell))
+        .is_some_and(|name| INTERIOR_CELLS.contains(&name.as_str()));
+    let named = matches!(
+        named.item(cell),
+        Some(Known::OnceCell | Known::OnceLock | Known::LazyLock)
+    );
+    (diagnostic || named).then(|| cx.tcx.item_name(cell))
 }
 
 /// Whether a written type sits in an expression or a `let` of the item that
@@ -935,29 +922,26 @@ fn written_inside_a_body(cx: &LateContext<'_>, ty: rustc_hir::HirId) -> bool {
         .any(|node| matches!(node, Node::Expr(_) | Node::LetStmt(_)))
 }
 
-/// The identities a sealed function numbers densely.
-const FUNCTION_ENTITIES: &[&str] = &[
-    "SSAVar", "VarId", "ValueId", "InstId", "BlockId", "OpId", "TermId",
-];
-
 const KEYED_COLLECTIONS: &[&str] = &["BTreeMap", "HashMap", "BTreeSet", "HashSet"];
 
 /// The collection's name, when `ty` is written as an ordered or hashed map or
 /// set whose key is a function entity, read through any alias.
 fn written_entity_keyed_collection<'tcx>(
     cx: &LateContext<'tcx>,
+    named: &Named,
     ty: &rustc_hir::Ty<'tcx>,
 ) -> Option<&'static str> {
     // Only a path can name a collection; lowering anything else is wasted work.
     let rustc_hir::TyKind::Path(_) = ty.kind else {
         return None;
     };
-    inferred_entity_keyed_collection(cx, rustc_hir_analysis::lower_ty(cx.tcx, ty))
+    inferred_entity_keyed_collection(cx, named, rustc_hir_analysis::lower_ty(cx.tcx, ty))
 }
 
 /// The same, for a type rustc inferred.
 fn inferred_entity_keyed_collection(
     cx: &LateContext<'_>,
+    named: &Named,
     ty: rustc_middle::ty::Ty<'_>,
 ) -> Option<&'static str> {
     let rustc_middle::ty::Adt(collection, args) = ty.kind() else {
@@ -967,17 +951,31 @@ fn inferred_entity_keyed_collection(
     let collection = KEYED_COLLECTIONS
         .iter()
         .find(|keyed| name.as_str() == **keyed)?;
-    is_entity_key(cx, args.types().next()?).then_some(*collection)
+    is_entity_key(named, args.types().next()?).then_some(*collection)
+}
+
+/// Whether `item` is an identity a sealed function numbers densely.
+fn is_function_entity(item: Option<Known>) -> bool {
+    matches!(
+        item,
+        Some(
+            Known::SSAVar
+                | Known::VarId
+                | Known::ValueId
+                | Known::InstId
+                | Known::BlockId
+                | Known::OpId
+                | Known::TermId
+        )
+    )
 }
 
 /// Whether a key is a function entity, a reference to one, or a tuple holding one.
-fn is_entity_key(cx: &LateContext<'_>, key: rustc_middle::ty::Ty<'_>) -> bool {
+fn is_entity_key(named: &Named, key: rustc_middle::ty::Ty<'_>) -> bool {
     match key.kind() {
-        rustc_middle::ty::Adt(key, _) => {
-            FUNCTION_ENTITIES.contains(&cx.tcx.item_name(key.did()).as_str())
-        }
-        rustc_middle::ty::Ref(_, key, _) => is_entity_key(cx, *key),
-        rustc_middle::ty::Tuple(keys) => keys.iter().any(|key| is_entity_key(cx, key)),
+        rustc_middle::ty::Adt(key, _) => is_function_entity(named.item(key.did())),
+        rustc_middle::ty::Ref(_, key, _) => is_entity_key(named, *key),
+        rustc_middle::ty::Tuple(keys) => keys.iter().any(|key| is_entity_key(named, key)),
         _ => false,
     }
 }
@@ -1035,7 +1033,11 @@ fn is_canonical_ssa_var_classifier(cx: &LateContext<'_>, expr: &Expr<'_>) -> boo
 }
 
 /// What a `match` on `R2ILOp` outside r2il answers, when it restates an op property (D41).
-fn r2il_op_property_match<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) -> Option<String> {
+fn r2il_op_property_match<'tcx>(
+    cx: &LateContext<'tcx>,
+    named: &Named,
+    expr: &'tcx Expr<'tcx>,
+) -> Option<String> {
     let ExprKind::Match(scrutinee, arms, _) = expr.kind else {
         return None;
     };
@@ -1045,40 +1047,52 @@ fn r2il_op_property_match<'tcx>(cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) 
         return None;
     }
     let typeck = cx.typeck_results();
-    if !is_r2il_op_or_option(cx, typeck.expr_ty(scrutinee)) {
+    if !is_r2il_op_or_option(cx, named, typeck.expr_ty(scrutinee)) {
         return None;
     }
     let answer = typeck.expr_ty(expr);
-    if !answers_an_op_property(cx, answer) || clippy_utils::is_in_test(cx.tcx, expr.hir_id) {
+    if !answers_an_op_property(cx, named, answer) || clippy_utils::is_in_test(cx.tcx, expr.hir_id) {
         return None;
     }
     // One operation named is "is it this one", not a class of them.
-    let mut named = arms
+    let mut variants = arms
         .iter()
-        .flat_map(|arm| named_r2il_variants(cx, arm.pat))
+        .flat_map(|arm| named_variants(cx, arm.pat))
+        .filter(|variant| named.item(cx.tcx.parent(*variant)) == Some(Known::R2ILOp))
         .collect::<Vec<_>>();
-    named.sort_unstable_by_key(|variant| variant.index);
-    named.dedup();
-    let drops = arms
-        .iter()
-        .any(|arm| defaults_the_rest(cx, arm, is_r2il_op) && !asks_r2il(cx, arm.body));
-    (named.len() >= 2 && drops).then(|| answer.to_string())
+    variants.sort_unstable_by_key(|variant| variant.index);
+    variants.dedup();
+    let drops = arms.iter().any(|arm| {
+        defaults_the_rest(cx, named, arm, Known::R2ILOp) && !asks_r2il(cx, named, arm.body)
+    });
+    (variants.len() >= 2 && drops).then(|| answer.to_string())
 }
 
 /// Lints a pattern outside `r2ssa`'s `op.rs` that names `SSAOp::Call` or `SSAOp::CallInd` where a
 /// default arm takes every other operation: a `matches!`, a wildcard `match`, an `if let` (D41).
-fn ssa_call_class_pattern(cx: &LateContext<'_>, pat: &rustc_hir::Pat<'_>, at: rustc_hir::HirId) {
+fn ssa_call_class_pattern(
+    cx: &LateContext<'_>,
+    named: &Named,
+    pat: &rustc_hir::Pat<'_>,
+    at: rustc_hir::HirId,
+) {
     let site = pat.span.source_callsite();
     let filename = format!("{:?}", cx.sess().source_map().span_to_filename(site));
     if !filename.contains("crates/") || filename.contains("crates/r2ssa/src/op.rs") {
         return;
     }
-    let Some(name) = named_ssa_call_variant(cx, pat) else {
+    let Some(variant) = named_variants(cx, pat).into_iter().find(|variant| {
+        matches!(
+            named.item(*variant),
+            Some(Known::SSAOpCall | Known::SSAOpCallInd)
+        )
+    }) else {
         return;
     };
     if clippy_utils::is_in_test(cx.tcx, at) {
         return;
     }
+    let name = cx.tcx.item_name(variant);
     span_lint(
         cx,
         SSA_CALL_CLASS_OUTSIDE_OP,
@@ -1089,10 +1103,13 @@ fn ssa_call_class_pattern(cx: &LateContext<'_>, pat: &rustc_hir::Pat<'_>, at: ru
     );
 }
 
-/// The first `SSAOp` call variant a pattern names, at any depth.
-fn named_ssa_call_variant(cx: &LateContext<'_>, pat: &rustc_hir::Pat<'_>) -> Option<String> {
+/// The enum variants a pattern names, at any depth, in the order it names them.
+fn named_variants(
+    cx: &LateContext<'_>,
+    pat: &rustc_hir::Pat<'_>,
+) -> Vec<rustc_span::def_id::DefId> {
     use rustc_hir::def::{CtorOf, DefKind, Res};
-    let mut named = None;
+    let mut variants = Vec::new();
     pat.walk_always(|pat| {
         let qpath = match &pat.kind {
             rustc_hir::PatKind::Struct(qpath, ..) | rustc_hir::PatKind::TupleStruct(qpath, ..) => {
@@ -1104,95 +1121,62 @@ fn named_ssa_call_variant(cx: &LateContext<'_>, pat: &rustc_hir::Pat<'_>) -> Opt
             }) => qpath,
             _ => return,
         };
-        let variant = match cx.qpath_res(qpath, pat.hir_id) {
-            Res::Def(DefKind::Variant, variant) => variant,
-            Res::Def(DefKind::Ctor(CtorOf::Variant, _), ctor) => cx.tcx.parent(ctor),
-            _ => return,
-        };
-        let name = cx.tcx.item_name(variant);
-        if named.is_none()
-            && matches!(name.as_str(), "Call" | "CallInd")
-            && cx.tcx.item_name(cx.tcx.parent(variant)).as_str() == "SSAOp"
-        {
-            named = Some(name.to_string());
+        match cx.qpath_res(qpath, pat.hir_id) {
+            Res::Def(DefKind::Variant, variant) => variants.push(variant),
+            Res::Def(DefKind::Ctor(CtorOf::Variant, _), ctor) => {
+                variants.push(cx.tcx.parent(ctor));
+            }
+            _ => {}
         }
     });
-    named
+    variants
 }
 
 /// An `R2ILOp`, or an `Option` of one, behind references.
-fn is_r2il_op_or_option(cx: &LateContext<'_>, ty: rustc_middle::ty::Ty<'_>) -> bool {
+fn is_r2il_op_or_option(cx: &LateContext<'_>, named: &Named, ty: rustc_middle::ty::Ty<'_>) -> bool {
     match ty.peel_refs().kind() {
         rustc_middle::ty::Adt(holder, args)
-            if cx.tcx.item_name(holder.did()).as_str() == "Option" =>
+            if cx
+                .tcx
+                .is_diagnostic_item(rustc_span::sym::Option, holder.did()) =>
         {
             args.types()
                 .next()
-                .is_some_and(|inner| is_r2il_op(cx, inner))
+                .is_some_and(|inner| named.adt(inner) == Some(Known::R2ILOp))
         }
-        _ => is_r2il_op(cx, ty),
+        _ => named.adt(ty) == Some(Known::R2ILOp),
     }
 }
 
-fn is_r2il_op(cx: &LateContext<'_>, ty: rustc_middle::ty::Ty<'_>) -> bool {
-    matches!(ty.peel_refs().kind(), rustc_middle::ty::Adt(op, _) if cx.tcx.item_name(op.did()).as_str() == "R2ILOp")
-}
-
-/// `bool`, or a type an `R2ILOp` property answers in, bare or in an `Option`, `Vec`, slice or
-/// array, or references to them.
-fn answers_an_op_property(cx: &LateContext<'_>, ty: rustc_middle::ty::Ty<'_>) -> bool {
+/// `bool`, or a type an `R2ILOp` property answers in (`output`, `value_use`, `transfer`,
+/// `memory_accesses`), bare or in an `Option`, `Vec`, slice or array, or references to them.
+fn answers_an_op_property(
+    cx: &LateContext<'_>,
+    named: &Named,
+    ty: rustc_middle::ty::Ty<'_>,
+) -> bool {
     use rustc_middle::ty::{Adt, Array, Bool, Slice};
-    let named = |ty: rustc_middle::ty::Ty<'_>| match ty.peel_refs().kind() {
-        Adt(item, _) => Some(cx.tcx.item_name(item.did())),
-        _ => None,
-    };
     let is_property = |ty: rustc_middle::ty::Ty<'_>| {
-        named(ty).is_some_and(|name| R2IL_OP_PROPERTY_TYPES.contains(&name.as_str()))
+        matches!(
+            named.adt(ty),
+            Some(Known::Varnode | Known::ValueUse | Known::ControlTransfer | Known::MemoryAccess)
+        )
     };
     match ty.peel_refs().kind() {
         Bool => true,
         Slice(element) | Array(element, _) => is_property(*element),
         Adt(holder, args)
-            if matches!(cx.tcx.item_name(holder.did()).as_str(), "Option" | "Vec") =>
+            if cx
+                .tcx
+                .is_diagnostic_item(rustc_span::sym::Option, holder.did())
+                || cx
+                    .tcx
+                    .is_diagnostic_item(rustc_span::sym::Vec, holder.did()) =>
         {
             args.types().next().is_some_and(is_property)
         }
         _ => is_property(ty),
     }
-}
-
-/// The types `R2ILOp`'s own property methods answer in (`output`, `value_use`, `transfer`, `memory_accesses`).
-const R2IL_OP_PROPERTY_TYPES: [&str; 4] =
-    ["Varnode", "ValueUse", "ControlTransfer", "MemoryAccess"];
-
-/// The `R2ILOp` variants a pattern names, at any depth.
-fn named_r2il_variants(
-    cx: &LateContext<'_>,
-    pat: &rustc_hir::Pat<'_>,
-) -> Vec<rustc_span::def_id::DefId> {
-    use rustc_hir::def::{CtorOf, DefKind, Res};
-    let mut named = Vec::new();
-    pat.walk_always(|pat| {
-        let qpath = match &pat.kind {
-            rustc_hir::PatKind::Struct(qpath, ..) | rustc_hir::PatKind::TupleStruct(qpath, ..) => {
-                qpath
-            }
-            rustc_hir::PatKind::Expr(rustc_hir::PatExpr {
-                kind: rustc_hir::PatExprKind::Path(qpath),
-                ..
-            }) => qpath,
-            _ => return,
-        };
-        let variant = match cx.qpath_res(qpath, pat.hir_id) {
-            Res::Def(DefKind::Variant, variant) => variant,
-            Res::Def(DefKind::Ctor(CtorOf::Variant, _), ctor) => cx.tcx.parent(ctor),
-            _ => return,
-        };
-        if cx.tcx.item_name(cx.tcx.parent(variant)).as_str() == "R2ILOp" {
-            named.push(variant);
-        }
-    });
-    named
 }
 
 /// An unguarded `_` or bare binding: the arm every operation not named above falls into.
@@ -1204,12 +1188,13 @@ fn is_catch_all(arm: &rustc_hir::Arm<'_>) -> bool {
         )
 }
 
-/// Whether an arm takes every operation the others do not name: a top-level catch-all, or an
+/// Whether an arm takes every `op` the others do not name: a top-level catch-all, or an
 /// unguarded `_` or binding of the operation inside a wrapper, as in `Some(_)`.
 fn defaults_the_rest<'tcx>(
     cx: &LateContext<'tcx>,
+    named: &Named,
     arm: &rustc_hir::Arm<'tcx>,
-    is_op: fn(&LateContext<'tcx>, rustc_middle::ty::Ty<'tcx>) -> bool,
+    op: Known,
 ) -> bool {
     if is_catch_all(arm) {
         return true;
@@ -1221,21 +1206,19 @@ fn defaults_the_rest<'tcx>(
             found |= matches!(
                 pat.kind,
                 rustc_hir::PatKind::Wild | rustc_hir::PatKind::Binding(_, _, _, None)
-            ) && is_op(cx, typeck.pat_ty(pat));
+            ) && named.adt(typeck.pat_ty(pat)) == Some(op);
         });
     });
     found
 }
 
-fn is_ssa_op(cx: &LateContext<'_>, ty: rustc_middle::ty::Ty<'_>) -> bool {
-    matches!(ty.peel_refs().kind(), rustc_middle::ty::Adt(op, _) if cx.tcx.item_name(op.did()).as_str() == "SSAOp")
-}
-
 /// Whether an arm defers to r2il: it calls a method on an `R2ILOp`.
-fn asks_r2il<'tcx>(cx: &LateContext<'tcx>, body: &'tcx Expr<'tcx>) -> bool {
+fn asks_r2il<'tcx>(cx: &LateContext<'tcx>, named: &Named, body: &'tcx Expr<'tcx>) -> bool {
     let typeck = cx.typeck_results();
     clippy_utils::visitors::for_each_expr(cx.tcx, body, |expr| match expr.kind {
-        ExprKind::MethodCall(_, receiver, ..) if is_r2il_op(cx, typeck.expr_ty(receiver)) => {
+        ExprKind::MethodCall(_, receiver, ..)
+            if named.adt(typeck.expr_ty(receiver)) == Some(Known::R2ILOp) =>
+        {
             std::ops::ControlFlow::Break(())
         }
         _ => std::ops::ControlFlow::Continue(()),
@@ -1245,108 +1228,115 @@ fn asks_r2il<'tcx>(cx: &LateContext<'tcx>, body: &'tcx Expr<'tcx>) -> bool {
 
 /// What `BuildFacts` may read of the function and its context: the shape, and the call sites the
 /// source names (D289). Every other read is denied.
-const BUILD_FACTS_READS: [&str; 15] = [
-    "entry",
-    "root",
-    "block_addrs",
-    "cfg",
-    "domtree",
-    "predecessors",
-    "successors",
-    "dominates",
-    "stack_pointer_carrier",
-    "register_projection",
-    "raw_call_site_at",
-    "raw_call_slot_at",
-    "is_tail_call_site",
-    "slot_target",
-    "callee_linkage",
-];
-
-/// The types `BuildFacts` wraps: a static phase reaches them only through its allowed reads.
-const BUILD_FACTS_SOURCES: [&str; 2] = ["SSAFunction", "SourceMachineContext"];
+fn is_build_facts_read(item: Option<Known>) -> bool {
+    matches!(
+        item,
+        Some(
+            Known::FunctionEntry
+                | Known::FunctionRoot
+                | Known::FunctionBlockAddrs
+                | Known::FunctionCfg
+                | Known::FunctionDomtree
+                | Known::FunctionPredecessors
+                | Known::FunctionSuccessors
+                | Known::FunctionDominates
+                | Known::ContextStackPointer
+                | Known::ContextRegisterProjection
+                | Known::ContextRawCallSite
+                | Known::ContextRawCallSlot
+                | Known::ContextTailCallSite
+                | Known::ContextSlotTarget
+                | Known::ContextCalleeLinkage
+        )
+    )
+}
 
 fn is_build_facts_span(cx: &LateContext<'_>, span: rustc_span::Span) -> bool {
     let filename = format!("{:?}", cx.sess().source_map().span_to_filename(span));
     filename.contains("crates/r2ssa/src/") && filename.contains("build_facts.rs")
 }
 
-fn is_build_facts_source(cx: &LateContext<'_>, ty: rustc_middle::ty::Ty<'_>) -> bool {
-    matches!(ty.peel_refs().kind(), rustc_middle::ty::Adt(adt, _)
-        if BUILD_FACTS_SOURCES.contains(&cx.tcx.item_name(adt.did()).as_str()))
+/// The types `BuildFacts` wraps: a static phase reaches them only through its allowed reads.
+fn is_build_facts_source(named: &Named, ty: rustc_middle::ty::Ty<'_>) -> bool {
+    matches!(
+        named.adt(ty),
+        Some(Known::SSAFunction | Known::SourceMachineContext)
+    )
 }
 
-/// A method `BuildFacts`' module calls on the function or its context that no allowed read names.
+/// The self type of the inherent impl that owns `def_id`, if it has one.
+fn inherent_self_ty<'tcx>(
+    cx: &LateContext<'tcx>,
+    def_id: rustc_span::def_id::DefId,
+) -> Option<rustc_middle::ty::Ty<'tcx>> {
+    let owner = cx.tcx.parent(def_id);
+    matches!(
+        cx.tcx.def_kind(owner),
+        rustc_hir::def::DefKind::Impl { of_trait: false }
+    )
+    .then(|| {
+        cx.tcx
+            .type_of(owner)
+            .instantiate_identity()
+            .skip_normalization()
+    })
+}
+
+/// A member `BuildFacts`' module reads of the function or its context that no allowed read is.
 fn build_facts_disallowed_read<'tcx>(
     cx: &LateContext<'tcx>,
+    named: &Named,
     expr: &'tcx Expr<'tcx>,
 ) -> Option<String> {
     if !is_build_facts_span(cx, expr.span) {
         return None;
     }
+    let typeck = cx.typeck_results();
     let read = match expr.kind {
-        ExprKind::MethodCall(segment, receiver, ..)
-            if is_build_facts_source(cx, cx.typeck_results().expr_ty(receiver)) =>
+        ExprKind::MethodCall(_, receiver, ..)
+            if is_build_facts_source(named, typeck.expr_ty(receiver)) =>
         {
-            segment.ident.name
+            typeck.type_dependent_def_id(expr.hir_id)?
         }
-        ExprKind::Field(base, field)
-            if is_build_facts_source(cx, cx.typeck_results().expr_ty(base)) =>
-        {
-            field.name
+        ExprKind::Field(base, _) if is_build_facts_source(named, typeck.expr_ty(base)) => {
+            named::read_field(cx, expr)?
         }
         // A method named by path, `.and_then(SourceMachineContext::read)`.
         ExprKind::Path(ref qpath) => match cx.qpath_res(qpath, expr.hir_id) {
-            rustc_hir::def::Res::Def(rustc_hir::def::DefKind::AssocFn, def_id) => {
-                let owner = cx.tcx.parent(def_id);
-                // A trait's method has no self type to read; only an inherent impl's names one.
-                if !matches!(
-                    cx.tcx.def_kind(owner),
-                    rustc_hir::def::DefKind::Impl { of_trait: false }
-                ) {
-                    return None;
-                }
-                let ty = cx
-                    .tcx
-                    .type_of(owner)
-                    .instantiate_identity()
-                    .skip_normalization();
-                if !is_build_facts_source(cx, ty) {
-                    return None;
-                }
-                cx.tcx.item_name(def_id)
+            rustc_hir::def::Res::Def(rustc_hir::def::DefKind::AssocFn, def_id)
+                if inherent_self_ty(cx, def_id)
+                    .is_some_and(|ty| is_build_facts_source(named, ty)) =>
+            {
+                def_id
             }
             _ => return None,
         },
         _ => return None,
     };
-    (!BUILD_FACTS_READS.contains(&read.as_str())).then(|| read.to_string())
+    (!is_build_facts_read(named.item(read))).then(|| cx.tcx.item_name(read).to_string())
 }
 
 /// The methods of `BuildFacts` whose result holds the function or its context.
 fn build_facts_handing_out_its_source(
     cx: &LateContext<'_>,
+    named: &Named,
     item: &Item<'_>,
 ) -> Vec<rustc_span::Span> {
     let rustc_hir::ItemKind::Impl(impl_item) = item.kind else {
         return Vec::new();
     };
-    let rustc_hir::TyKind::Path(rustc_hir::QPath::Resolved(_, path)) = impl_item.self_ty.kind
-    else {
-        return Vec::new();
-    };
-    if path
-        .segments
-        .last()
-        .map(|segment| segment.ident.name.as_str())
-        != Some("BuildFacts")
-    {
+    let self_ty = cx
+        .tcx
+        .type_of(item.owner_id)
+        .instantiate_identity()
+        .skip_normalization();
+    if impl_item.of_trait.is_some() || named.adt(self_ty) != Some(Known::BuildFacts) {
         return Vec::new();
     }
     let holds = |ty: rustc_middle::ty::Ty<'_>| {
         ty.walk().any(|part| {
             part.as_type()
-                .is_some_and(|part| is_build_facts_source(cx, part))
+                .is_some_and(|part| is_build_facts_source(named, part))
         })
     };
     (impl_item.items.iter())
@@ -1357,13 +1347,12 @@ fn build_facts_handing_out_its_source(
         .collect()
 }
 
-/// The stages a pass cannot exhaust: `Prepared::seal` and `Sealed::into_artifact` refuse it (D42).
-const SEALED_STAGES: [&str; 4] = ["Sealed", "TrustedSeal", "SsaArtifact", "TrustedSsaArtifact"];
-
 /// The sealed stage an `.exhausted()` call or `.exhausted` field read passes through, following
-/// method receivers, fields, derefs and the initialiser of an immutable `let`.
+/// method receivers, fields, derefs and the initialiser of an immutable `let`. No pass can exhaust
+/// a stage `Prepared::seal` or `Sealed::into_artifact` built (D42).
 fn exhausted_read_through_sealed_stage<'tcx>(
     cx: &LateContext<'tcx>,
+    named: &Named,
     expr: &'tcx Expr<'tcx>,
 ) -> Option<String> {
     let mut at = match expr.kind {
@@ -1380,11 +1369,13 @@ fn exhausted_read_through_sealed_stage<'tcx>(
     }
     loop {
         at = clippy_utils::expr_or_init(cx, at);
-        if let rustc_middle::ty::Adt(item, _) = cx.typeck_results().expr_ty(at).peel_refs().kind() {
-            let name = cx.tcx.item_name(item.did());
-            if SEALED_STAGES.contains(&name.as_str()) {
-                return Some(name.to_string());
-            }
+        let ty = cx.typeck_results().expr_ty(at);
+        if let Some(
+            Known::Sealed | Known::TrustedSeal | Known::SsaArtifact | Known::TrustedSsaArtifact,
+        ) = named.adt(ty)
+            && let rustc_middle::ty::Adt(stage, _) = ty.peel_refs().kind()
+        {
+            return Some(cx.tcx.item_name(stage.did()).to_string());
         }
         at = match at.kind {
             ExprKind::MethodCall(_, receiver, ..) => receiver,
@@ -1398,7 +1389,7 @@ fn exhausted_read_through_sealed_stage<'tcx>(
 
 /// Whether `expr` reads `SymbolName::text` in a crate the lint covers (D460): a method call, or the
 /// method named by path. A file under no `crates/` directory is a lint test's own.
-fn reads_a_symbol_name(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
+fn reads_a_symbol_name(cx: &LateContext<'_>, named: &Named, expr: &Expr<'_>) -> bool {
     let filename = cx.sess().source_map().span_to_filename(expr.span);
     let filename = format!("{filename:?}");
     let covered = [
@@ -1410,33 +1401,15 @@ fn reads_a_symbol_name(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
     if filename.contains("crates/") && !covered.iter().any(|path| filename.contains(path)) {
         return false;
     }
-    let symbol = |ty: rustc_middle::ty::Ty<'_>| {
-        matches!(ty.peel_refs().kind(), rustc_middle::ty::Adt(adt, _)
-            if cx.tcx.item_name(adt.did()).as_str() == "SymbolName")
-    };
-    match expr.kind {
-        ExprKind::MethodCall(segment, receiver, ..) => {
-            segment.ident.as_str() == "text" && symbol(cx.typeck_results().expr_ty(receiver))
-        }
+    let read = match expr.kind {
+        ExprKind::MethodCall(..) => cx.typeck_results().type_dependent_def_id(expr.hir_id),
         ExprKind::Path(ref qpath) => match cx.qpath_res(qpath, expr.hir_id) {
-            rustc_hir::def::Res::Def(rustc_hir::def::DefKind::AssocFn, def_id) => {
-                let owner = cx.tcx.parent(def_id);
-                cx.tcx.item_name(def_id).as_str() == "text"
-                    && matches!(
-                        cx.tcx.def_kind(owner),
-                        rustc_hir::def::DefKind::Impl { of_trait: false }
-                    )
-                    && symbol(
-                        cx.tcx
-                            .type_of(owner)
-                            .instantiate_identity()
-                            .skip_normalization(),
-                    )
-            }
-            _ => false,
+            rustc_hir::def::Res::Def(rustc_hir::def::DefKind::AssocFn, def_id) => Some(def_id),
+            _ => None,
         },
-        _ => false,
-    }
+        _ => None,
+    };
+    read.and_then(|read| named.item(read)) == Some(Known::SymbolNameText)
 }
 
 #[cfg(test)]

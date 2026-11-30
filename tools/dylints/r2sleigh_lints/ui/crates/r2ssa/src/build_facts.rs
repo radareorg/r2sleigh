@@ -1,23 +1,42 @@
-#![allow(dead_code)]
+#![crate_name = "r2ssa"]
+#![allow(dead_code, lint_names_nothing, scan_in_loop, entity_keyed_map, unproven_negative)]
+// A partial mirror of r2ssa: a build, its source and their facts, at r2ssa's own paths.
+
+mod function {
+    pub struct SSAFunction {
+        pub entry: u64,
+    }
+}
+
+mod machine_context {
+    pub struct SourceMachineContext;
+}
+
+mod semantic {
+    pub mod build_facts {
+        #[derive(Clone, Copy)]
+        pub struct BuildFacts<'a> {
+            pub function: &'a ::function::SSAFunction,
+            pub context: &'a ::machine_context::SourceMachineContext,
+        }
+    }
+}
+
+use function::SSAFunction;
+use machine_context::SourceMachineContext;
+use semantic::build_facts::BuildFacts;
 
 struct CFG;
 
-struct SSAFunction {
-    entry: u64,
-    cfg: CFG,
-}
-
 impl SSAFunction {
     fn cfg(&self) -> &CFG {
-        &self.cfg
+        &CFG
     }
 
     fn call_passes(&self) -> bool {
         false
     }
 }
-
-struct SourceMachineContext;
 
 impl SourceMachineContext {
     fn raw_call_site_at(&self, _instruction: u64) -> Option<u64> {
@@ -35,12 +54,6 @@ impl SourceMachineContext {
     fn stack_pointer_carrier(&self) -> Option<u64> {
         None
     }
-}
-
-#[derive(Clone, Copy)]
-struct BuildFacts<'a> {
-    function: &'a SSAFunction,
-    context: &'a SourceMachineContext,
 }
 
 impl<'a> BuildFacts<'a> {
@@ -78,10 +91,7 @@ impl<'a> BuildFacts<'a> {
 }
 
 fn main() {
-    let function = SSAFunction {
-        entry: 0,
-        cfg: CFG,
-    };
+    let function = SSAFunction { entry: 0 };
     let build = BuildFacts {
         function: &function,
         context: &SourceMachineContext,

@@ -1,5 +1,5 @@
 warning: r2dec must not synthesize CalleeResolutionFacts from raw call targets; pass the r2engine-owned resolution contract
-  --> $DIR/lib.rs:16:22
+  --> $DIR/lib.rs:9:22
    |
 LL |     let resolution = CalleeResolutionFacts::from_direct_call_targets(&[(1, 0x401000)], &ctx);
    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

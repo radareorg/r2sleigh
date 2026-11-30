@@ -1,5 +1,5 @@
 warning: r2dec selects a route here; r2engine chooses the route and FunctionFacts carries it
-  --> $DIR/planner_policy.rs:13:9
+  --> $DIR/planner_policy.rs:9:9
    |
 LL |         DecompileRouteKind::FallbackComment
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -7,19 +7,19 @@ LL |         DecompileRouteKind::FallbackComment
    = note: `#[warn(r2dec_route_policy_ownership)]` on by default
 
 warning: r2dec selects a route here; r2engine chooses the route and FunctionFacts carries it
-  --> $DIR/planner_policy.rs:15:9
+  --> $DIR/planner_policy.rs:11:9
    |
 LL |         DecompileRouteKind::Standard
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 warning: r2dec selects a route here; r2engine chooses the route and FunctionFacts carries it
-  --> $DIR/planner_policy.rs:17:5
+  --> $DIR/planner_policy.rs:13:5
    |
 LL |     DecompileRouteFacts { kind }
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 warning: r2dec selects a route here; r2engine chooses the route and FunctionFacts carries it
-  --> $DIR/planner_policy.rs:21:5
+  --> $DIR/planner_policy.rs:17:5
    |
 LL |     route.kind = DecompileRouteKind::Standard;
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

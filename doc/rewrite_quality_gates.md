@@ -102,13 +102,28 @@ Reading failures
 
 - A predicate reads what rustc resolved: a value's type, a variant, a method's
   owning type, a field's base. None reads source text (`span_to_snippet`, a
-  file), so a string literal is the only way a lint names anything, and every
-  name it compares against is an identifier some crate's production code
-  writes. `every_lint_name_predicate_names_live_code`
-  (`tools/dylints/r2sleigh_lints/tests/source_invariants.rs`) fails listing any
-  that is not; its `NOT_NAMES` holds the few that name no workspace item
-  (radare2 commands, std types). A name pattern (`"should_"`) shapes names to
-  come and is not checked.
+  file). A workspace or std item a lint names is one row of `ITEMS` in
+  `tools/dylints/r2sleigh_lints/src/named.rs`: a def path with its crate
+  (`r2ssa::semantic::facts::PredicateFacts::switches`). Each crate resolves the
+  table once, `O(paths)` lookups, and a predicate compares `DefId`s, so a
+  same-named type in another crate or a fixture is a different item. A std type
+  without a stable path is named by its diagnostic item (`DIAGNOSTIC_ITEMS`).
+- rustc owns liveness. In every crate that loads a path's crate, a path that
+  resolves to nothing is the deny lint `lint_names_nothing`; the run compiles
+  every library, so each path is proven where it is declared, and a predicate
+  pair (a type and its field or method) is proven as one path.
+  `every_lint_name_predicate_names_live_code`
+  (`tools/dylints/r2sleigh_lints/tests/source_invariants.rs`) checks what rustc
+  cannot: that each path's root is a crate the run compiles, and that each bare
+  name (a method a lint matches on a resolved receiver, a binding name) is one
+  some crate's production code declares, as an item, field, binding or variant.
+  `NOT_NAMES` and `STD_METHODS` hold the exceptions, each needed by a lint. A
+  name pattern (`"should_"`) shapes names to come and is not checked.
+- The ui fixtures mirror the items they exercise at their real paths: an
+  `auxiliary/` crate named for the owner (`r2types`, `r2ssa`, `r2il`, `r2abi`,
+  `r2source`), or a fixture declaring `#![crate_name]` for its own crate. A
+  partial mirror allows `lint_names_nothing`; `ui/lint_names_nothing.rs` is the
+  owner crate missing its item.
 - A retired seam stays deleted through `assert_retired` in the same file,
   crate-wide and with its reason. A crate's surface (a struct's fields, a
   signature, a `#[cfg(test)]` item) is checked there too; the lints check

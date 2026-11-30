@@ -1,15 +1,12 @@
-struct PreparedFunctionCertificates {
-    loops: (),
-    switches: (),
-    renderable_expressions: (),
-}
+// aux-build:r2ssa.rs
+#![allow(lint_names_nothing)]
 
-struct PredicateFacts {
-    predicates: (),
-    switches: (),
-    block_assumptions: (),
-}
+extern crate r2ssa;
 
+use r2ssa::semantic::certificates::PreparedFunctionCertificates;
+use r2ssa::semantic::facts::PredicateFacts;
+
+// Fields of the same names on r2dec's own type are not the prepared maps.
 struct LocalStructure {
     loops: (),
     switches: (),

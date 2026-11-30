@@ -1,18 +1,21 @@
-#![allow(dead_code)]
+#![crate_name = "r2dec"]
+#![allow(dead_code, lint_names_nothing, scan_in_loop, entity_keyed_map)]
+// A partial mirror of r2dec: its tree, at r2dec's own path. An observation node built by hand
+// skips the fusion that keeps one occurrence's ids on one node.
 
-// An observation node built by hand skips the fusion that keeps one
-// occurrence's ids on one node, and wrapping an observed node rebuilds the
-// one-wrapper-per-id chain whose depth grew with the ids it carried.
+mod ast {
+    pub enum CExpr {
+        Observed { ids: Vec<u32>, expr: Box<CExpr> },
+        IntLit(i64),
+    }
 
-enum CExpr {
-    Observed { ids: Vec<u32>, expr: Box<CExpr> },
-    IntLit(i64),
+    pub enum CStmt {
+        Observed { ids: Vec<u32>, stmt: Box<CStmt> },
+        Expr(CExpr),
+    }
 }
 
-enum CStmt {
-    Observed { ids: Vec<u32>, stmt: Box<CStmt> },
-    Expr(CExpr),
-}
+use ast::{CExpr, CStmt};
 
 impl CStmt {
     fn rewrite(self) -> Self {

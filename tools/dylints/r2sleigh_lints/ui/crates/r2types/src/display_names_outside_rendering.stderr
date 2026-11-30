@@ -1,5 +1,5 @@
 warning: display spellings are for rendering; classify behaviour from typed evidence instead
-  --> $DIR/display_names_outside_rendering.rs:15:10
+  --> $DIR/display_names_outside_rendering.rs:18:10
    |
 LL |         &self.names
    |          ^^^^^^^^^^
@@ -7,25 +7,25 @@ LL |         &self.names
    = note: `#[warn(display_names_outside_rendering)]` on by default
 
 warning: display spellings are for rendering; classify behaviour from typed evidence instead
-  --> $DIR/display_names_outside_rendering.rs:19:10
+  --> $DIR/display_names_outside_rendering.rs:22:10
    |
 LL |         &self.names
    |          ^^^^^^^^^^
 
 warning: display spellings are for rendering; classify behaviour from typed evidence instead
-  --> $DIR/display_names_outside_rendering.rs:35:13
+  --> $DIR/display_names_outside_rendering.rs:42:13
    |
 LL |     let _ = source.display_names().name_for(0x401000);
    |             ^^^^^^^^^^^^^^^^^^^^^^
 
 warning: display spellings are for rendering; classify behaviour from typed evidence instead
-  --> $DIR/display_names_outside_rendering.rs:36:13
+  --> $DIR/display_names_outside_rendering.rs:43:13
    |
 LL |     let _ = source.spellings();
    |             ^^^^^^^^^^^^^^^^^^
 
 warning: display spellings are for rendering; classify behaviour from typed evidence instead
-  --> $DIR/display_names_outside_rendering.rs:37:14
+  --> $DIR/display_names_outside_rendering.rs:44:14
    |
 LL |     let _ = &source.names;
    |              ^^^^^^^^^^^^

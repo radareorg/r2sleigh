@@ -80,64 +80,110 @@ fn every_lint_path_filter_names_a_live_path() {
     );
 }
 
-/// Name-shaped literals in the lints that name no workspace item, and what each is instead.
-const NOT_NAMES: [(&str, &str); 7] = [
+/// Name-shaped literals in the lints that are not names of workspace items, and what each is.
+const NOT_NAMES: [(&str, &str); 6] = [
     ("afcfj", "a radare2 command no internal seam sends"),
     ("afvj", "a radare2 command no internal seam sends"),
     ("tsj", "a radare2 command no internal seam sends"),
-    ("RwLock", "a std cell no cache may hold"),
+    ("for", "a `for` loop, as `STANDING_SCANS` names one"),
     (
-        "HashMap",
-        "a std collection, under its own name or an alias",
+        "Facts",
+        "a suffix: a type whose name ends in it states facts",
     ),
-    (
-        "HashSet",
-        "a std collection, under its own name or an alias",
-    ),
-    ("from_elem", "the function std's vec![x; n] calls"),
+    ("printed", "a reason an item may read a symbol name (D460)"),
 ];
 
-/// The names in a lint literal (`"fn x("`, `".x("`, `"a::B::c"`), or `None` for a message, a path,
-/// a storage prefix or a name pattern such as `"should_"` (doc/rewrite_quality_gates.md, "Lints").
-fn named_words(literal: &str) -> Option<Vec<&str>> {
-    const DECLARATIONS: [&str; 13] = [
-        "pub(crate) ",
-        "pub ",
-        "use ",
-        "fn ",
-        "struct ",
-        "enum ",
-        "trait ",
-        "mod ",
-        "type ",
-        "const ",
-        "static ",
-        "impl ",
-        "let ",
-    ];
-    let mut name = literal;
-    while let Some(rest) = DECLARATIONS.iter().find_map(|kw| name.strip_prefix(kw)) {
-        name = rest;
-    }
-    if name.ends_with('_') {
-        return None;
-    }
-    let name = name.strip_prefix('.').unwrap_or(name);
-    let name = name.trim_end_matches(['(', ')', ';']);
-    let name = name.strip_suffix("::").unwrap_or(name);
-    let words = name
-        .split("::")
-        .filter(|segment| !segment.starts_with('<'))
-        .collect::<Vec<_>>();
-    let is_word = |word: &&str| {
-        word.starts_with(|c: char| c.is_ascii_alphabetic())
-            && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    };
-    (!words.is_empty() && words.iter().all(is_word)).then_some(words)
+/// Std methods `SCAN_IN_LOOP` matches by name on a receiver whose type it resolved, and which no
+/// workspace crate happens to declare: std's vocabulary, which no workspace change retires.
+const STD_METHODS: [&str; 4] = ["from_elem", "rposition", "to_owned", "to_vec"];
+
+/// The crates whose items the lints name by def path: a workspace library, or std's.
+fn path_roots() -> std::collections::BTreeSet<String> {
+    let mut roots = workspace_crates()
+        .into_iter()
+        .filter(|krate| {
+            workspace_root()
+                .join("crates")
+                .join(krate)
+                .join("src/lib.rs")
+                .is_file()
+        })
+        .map(|krate| krate.replace('-', "_"))
+        .collect::<std::collections::BTreeSet<_>>();
+    roots.extend(["core", "alloc", "std", "str"].map(String::from));
+    roots
 }
 
-/// Every name a lint compares against is (a `_` part of) an identifier some crate's production
-/// code writes, and no predicate reads source text (D699; doc/rewrite_quality_gates.md, "Lints").
+/// The crate a def-path literal (`"r2ssa::graph::InstId"`) is rooted at; `None` for a format
+/// string or a message.
+fn def_path_root(literal: &str) -> Option<&str> {
+    let (root, _) = literal.split_once("::")?;
+    (root.starts_with(|c: char| c.is_ascii_alphabetic()) && !literal.contains([' ', '{']))
+        .then_some(root)
+}
+
+/// The names in a lint literal (`".x("`, `"x"`), or `None` for a message, a storage prefix, a
+/// def path (rustc resolves those) or a name pattern such as `"should_"`.
+fn named_words(literal: &str) -> Option<&str> {
+    let name = literal.strip_prefix('.').unwrap_or(literal);
+    let name = name.trim_end_matches(['(', ')']);
+    let is_word = name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    (is_word && !name.ends_with('_')).then_some(name)
+}
+
+/// Every identifier production code declares: an item (`fn`, `struct`, ...), a field or typed
+/// binding (`name:`), a `let`, `for`, `Some(..)` or closure binding, or an enum variant. A use of
+/// a name is not its declaration.
+fn declared(source: source::View<'_>) -> std::collections::BTreeSet<&str> {
+    const ITEMS: [&str; 13] = [
+        "fn ", "struct ", "enum ", "trait ", "type ", "mod ", "const ", "static ", "union ",
+        "let ", "let mut ", "for ", "Some(",
+    ];
+    fn word(rest: &str) -> &str {
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        &rest[..end]
+    }
+    let code = source.code();
+    let mut names = std::collections::BTreeSet::new();
+    for keyword in ITEMS {
+        for (at, _) in code.match_indices(keyword) {
+            let boundary = code[..at].ends_with(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+            if boundary || at == 0 {
+                names.insert(word(&code[at + keyword.len()..]));
+            }
+        }
+    }
+    for (at, _) in code.match_indices('|') {
+        let name = word(&code[at + 1..]);
+        if code[at + 1 + name.len()..].starts_with(['|', ':', ',']) {
+            names.insert(name);
+        }
+    }
+    for line in code.lines() {
+        let line = line.trim_start();
+        let line = line
+            .strip_prefix("pub(crate) ")
+            .or_else(|| line.strip_prefix("pub "))
+            .unwrap_or(line);
+        let name = word(line);
+        let rest = line[name.len()..].trim_start();
+        let field = rest.starts_with(':') && !rest.starts_with("::");
+        let variant = name.starts_with(|c: char| c.is_ascii_uppercase())
+            && (rest.starts_with(',') || rest.starts_with('{') || rest.starts_with('('));
+        if !name.is_empty() && (field || variant) {
+            names.insert(name);
+        }
+    }
+    names.remove("");
+    names
+}
+
+/// A lint names live code (D699; doc/rewrite_quality_gates.md, "Lints"). A def path's root is a
+/// crate the dylint run compiles, where `lint_names_nothing` resolves the rest; a bare name is
+/// declared by some crate's production code, or is rustc's name for a std item.
 #[test]
 fn every_lint_name_predicate_names_live_code() {
     let crates = workspace_crates();
@@ -145,61 +191,75 @@ fn every_lint_name_predicate_names_live_code() {
         .iter()
         .map(|krate| production(&format!("crates/{krate}/src")))
         .collect::<Vec<_>>();
-    let mut live = std::collections::BTreeSet::new();
-    let mut parts = std::collections::BTreeSet::new();
-    for word in sources
+    let live = sources
         .iter()
-        .flat_map(|source| source.view().identifiers())
-    {
-        if live.insert(word) {
-            parts.extend(word.split('_').filter(|part| !part.is_empty()));
-        }
-    }
-    live.extend(crates.iter().map(String::as_str));
+        .flat_map(|source| declared(source.view()))
+        .collect::<std::collections::BTreeSet<_>>();
+    let lints = lint_sources();
+    let named = &lints
+        .iter()
+        .find(|(relative, _)| relative.ends_with("/named.rs"))
+        .expect("the lints' table of named items")
+        .1;
+    let diagnostic = named
+        .view()
+        .item("pub const DIAGNOSTIC_ITEMS")
+        .string_literals();
+    let roots = path_roots();
     let exempt: [&'static str; NOT_NAMES.len()] = NOT_NAMES.map(|(word, _)| word);
     let mut dead = std::collections::BTreeSet::<String>::new();
     let mut needed = std::collections::BTreeSet::<&str>::new();
     let mut readers = std::collections::BTreeSet::<String>::new();
-    let mut checked = 0usize;
-    let lints = lint_sources();
+    let (mut paths, mut words) = (0usize, 0usize);
     for (relative, lints) in &lints {
         let read = ["span_to_snippet", "read_to_string"]
             .into_iter()
             .filter(|reader| lints.view().contains(reader));
         readers.extend(read.map(|reader| format!("{relative}: {reader}")));
-        let named = lints
-            .view()
-            .string_literals()
-            .into_iter()
-            .flat_map(|literal| {
-                let words = named_words(literal).unwrap_or_default();
-                words.into_iter().map(move |word| (literal, word))
-            });
-        for (literal, word) in named {
-            checked += 1;
-            if let Some(word) = exempt.iter().find(|exempt| **exempt == word) {
-                needed.insert(*word);
-            } else if !live.contains(word) && !parts.contains(word) {
-                dead.insert(format!("{relative}: {literal:?}"));
+    }
+    let literals = (lints.iter()).flat_map(|(relative, lints)| {
+        (lints.view().string_literals().into_iter()).map(move |literal| (relative, literal))
+    });
+    for (relative, literal) in literals {
+        if let Some(root) = def_path_root(literal) {
+            paths += 1;
+            if !roots.contains(root) {
+                dead.insert(format!(
+                    "{relative}: {literal:?} (no crate the run compiles)"
+                ));
             }
+            continue;
+        }
+        let Some(word) = named_words(literal) else {
+            continue;
+        };
+        words += 1;
+        if let Some(word) = exempt
+            .iter()
+            .chain(&STD_METHODS)
+            .find(|known| **known == word)
+        {
+            needed.insert(*word);
+        } else if !live.contains(word) && !diagnostic.contains(&word) {
+            dead.insert(format!("{relative}: {literal:?}"));
         }
     }
     assert!(
-        checked > 100,
-        "only {checked} lint names were found to check"
+        paths > 100 && words > 50,
+        "only {paths} paths and {words} names were found to check"
     );
     assert!(
         dead.is_empty(),
-        "lint predicates name what no crate's code writes; restate each against live code or delete it: {dead:#?}"
+        "lint predicates name what no crate's code declares; restate each against live code or delete it: {dead:#?}"
     );
     assert!(
         readers.is_empty(),
         "predicates read source text; match what rustc resolved: {readers:#?}"
     );
-    for (word, what) in NOT_NAMES {
+    for word in NOT_NAMES.map(|(word, _)| word).iter().chain(&STD_METHODS) {
         assert!(
-            needed.contains(word) && !live.contains(word),
-            "NOT_NAMES lists {word:?} ({what}), which no lint needs or which code writes"
+            needed.contains(word),
+            "{word:?} is exempt, but no lint needs it"
         );
     }
 }

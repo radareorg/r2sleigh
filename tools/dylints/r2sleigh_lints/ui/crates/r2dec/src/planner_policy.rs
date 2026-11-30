@@ -1,12 +1,8 @@
-#[derive(Clone, Copy, PartialEq)]
-enum DecompileRouteKind {
-    Standard,
-    FallbackComment,
-}
+// aux-build:r2types.rs
 
-struct DecompileRouteFacts {
-    kind: DecompileRouteKind,
-}
+extern crate r2types;
+
+use r2types::function_facts::{DecompileRouteFacts, DecompileRouteKind};
 
 fn chosen_here(blocks: usize) -> DecompileRouteFacts {
     let kind = if blocks > 32 {

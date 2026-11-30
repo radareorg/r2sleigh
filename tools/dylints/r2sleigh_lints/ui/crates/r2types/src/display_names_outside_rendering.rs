@@ -1,9 +1,12 @@
-struct DisplayNames;
+// aux-build:r2source.rs
 
-impl DisplayNames {
-    fn name_for(&self, _addr: u64) -> Option<&str> {
-        None
-    }
+extern crate r2source;
+
+use r2source::display_names::DisplayNames;
+
+// A type of the same name that is not r2source's is not the carrier.
+mod local {
+    pub struct DisplayNames;
 }
 
 struct Source {
@@ -26,6 +29,10 @@ impl Interface {
     fn display_names(&self) -> usize {
         0
     }
+
+    fn local_names(&self) -> local::DisplayNames {
+        local::DisplayNames
+    }
 }
 
 fn main() {
@@ -36,4 +43,5 @@ fn main() {
     let _ = source.spellings();
     let _ = &source.names;
     let _ = Interface.display_names();
+    let _ = Interface.local_names();
 }

@@ -1,14 +1,22 @@
+// aux-build:r2ssa.rs
+#![allow(lint_names_nothing)]
+
+extern crate r2ssa;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct ValueId(u32);
+use r2ssa::graph::{InstId, ValueId};
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct InstId(u32);
+// A key of the same name that is not r2ssa's id is not an entity.
+mod local {
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct ValueId(pub u32);
+}
 
 struct Facts {
     definitions: BTreeMap<ValueId, InstId>,
     by_address: BTreeMap<u64, InstId>,
+    local: BTreeMap<local::ValueId, InstId>,
 }
 
 fn readers(values: &[ValueId]) -> HashMap<InstId, usize> {
@@ -26,8 +34,9 @@ fn main() {
     let facts = Facts {
         definitions: BTreeMap::new(),
         by_address: BTreeMap::new(),
+        local: BTreeMap::new(),
     };
-    let _ = (facts.definitions.len(), facts.by_address.len());
+    let _ = (facts.definitions.len(), facts.by_address.len(), facts.local.len());
     let _ = readers(&[ValueId(0)]);
 }
 
