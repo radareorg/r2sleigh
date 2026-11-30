@@ -64,6 +64,18 @@ pub fn production(relative: &str) -> Source {
     Source::new(text)
 }
 
+/// Every Rust file under `relative`, tests included, joined in path order.
+pub fn whole(relative: &str) -> Source {
+    let mut text = String::new();
+    for path in rust_files(relative) {
+        let file = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+        text.push_str(&format!("\n// ---- {}\n", path.display()));
+        text.push_str(&file);
+    }
+    Source::new(text)
+}
+
 /// One file, read whole.
 pub fn file(relative: &str) -> Source {
     let path = workspace_root().join(relative);

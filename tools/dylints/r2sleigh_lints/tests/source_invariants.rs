@@ -20,7 +20,7 @@
 
 mod source;
 
-use source::{View, file, production, workspace_root};
+use source::{View, file, production, whole, workspace_root};
 
 /// The workspace's crates, by directory name.
 fn workspace_crates() -> std::collections::BTreeSet<String> {
@@ -485,6 +485,53 @@ fn r2engine_decompile_request_and_route_planning_read_function_facts_only() {
             "route planning must read type facts through FunctionFacts, not {side_channel}:\n{planning}"
         );
     }
+}
+
+/// Rendered C comes only from sealed facts, so text a test reads back is what native facts
+/// justify; no test blesses a `summary_*` local (AGENTS.md, "Tests must not train the engine").
+#[test]
+fn rendered_c_comes_from_sealed_facts_and_no_test_blesses_a_summary_local() {
+    let dec = production("crates/r2dec/src");
+    let render = dec.view().item("pub fn render(").parameters();
+    assert!(
+        render.contains("input: &RenderInput<'_>"),
+        "r2dec renders a sealed RenderInput only:\n{render}"
+    );
+    let input = dec.view().item("impl<'a> RenderInput<'a> {");
+    let new = input.item("pub fn new(").parameters();
+    assert!(
+        new.contains("&'a SourceOwnedFunctionFacts"),
+        "a RenderInput is built from sealed facts only:\n{new}"
+    );
+    const ORACLE: &str = ".contains(\"summary_";
+    let mut blessed = Vec::new();
+    for krate in workspace_crates() {
+        let source = whole(&format!("crates/{krate}"));
+        for line in source.view().lines_with_text(ORACLE) {
+            let at = line.find(ORACLE).expect("the line holds the oracle");
+            if !before_receiver(&line[..at]).ends_with('!') {
+                blessed.push(format!("{krate}: {line}"));
+            }
+        }
+    }
+    assert!(
+        blessed.is_empty(),
+        "a test blesses a summary local; reject the fake output instead: {blessed:#?}"
+    );
+}
+
+/// `text` without the receiver expression it ends in: a path, field and call chain, `(..)` balanced.
+fn before_receiver(text: &str) -> &str {
+    let mut depth = 0usize;
+    for (at, c) in text.char_indices().rev() {
+        match c {
+            ')' => depth += 1,
+            '(' if depth > 0 => depth -= 1,
+            _ if depth > 0 || c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '&') => {}
+            _ => return &text[..at + c.len_utf8()],
+        }
+    }
+    ""
 }
 
 /// A type is read from the `SourceTypeGraph`, never back from its spelling (D347): the spelling

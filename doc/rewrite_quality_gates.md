@@ -137,6 +137,15 @@ Reading failures
   by `r2engine_decompile_request_and_route_planning_read_function_facts_only`
   and by `FunctionFacts`' private fields. `type_spelling_reparsed` became
   `the_type_spelling_parser_stays_a_test_fixture`.
+- `R2DEC_SOURCE_SHAPED_DECOMPILE_ORACLE` keyed on a raw `decompile(&func)`
+  call that no longer exists. Its rule (AGENTS.md, "Tests must not train the
+  engine") is held by
+  `rendered_c_comes_from_sealed_facts_and_no_test_blesses_a_summary_local`:
+  `r2dec::render` takes a `RenderInput`, built only from
+  `SourceOwnedFunctionFacts`, so text a test reads back passed the native
+  proofs; and no test in any crate asserts that output contains a `summary_`
+  local. Whether a positive `if (`/`while (` oracle is justified by native
+  facts is a review judgment no check makes.
 - Ruling on the retired lists: an entry stays only where no structural check
   (a lint over resolved items, or a field or signature invariant) covers its
   seam, since a tombstone only catches its own spelling. D699 first moved 78 of
