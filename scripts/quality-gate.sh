@@ -249,6 +249,9 @@ if selected mutants; then
     phase "Targeted cargo mutants for r2ssa var"
     mutants_jobs="${R2SLEIGH_MUTANTS_JOBS:-2}"
     mutants_timeout="${R2SLEIGH_MUTANTS_TIMEOUT:-300}"
+    # cargo mutants creates its output directory but not that directory's parent.
+    mutants_out="${CARGO_TARGET_DIR:-target}/quality-gate"
+    run mkdir -p "$mutants_out"
     run cargo mutants --no-config \
         --manifest-path crates/r2ssa/Cargo.toml \
         --file crates/r2ssa/src/var.rs \
@@ -256,7 +259,7 @@ if selected mutants; then
         --jobs "$mutants_jobs" \
         --timeout "$mutants_timeout" \
         --no-times \
-        --output target/quality-gate/mutants-r2ssa-var
+        --output "$mutants_out/mutants-r2ssa-var"
 fi
 
 if selected contracts; then
