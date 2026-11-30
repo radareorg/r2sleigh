@@ -8,6 +8,7 @@ mod config;
 mod flow;
 mod function;
 mod grep;
+mod interrupt;
 mod line;
 mod listing;
 mod opcodes;
@@ -142,6 +143,7 @@ fn main() {
     allocator::install();
     let profile = allocator::profile();
     let cli = Cli::parse();
+    interrupt::install();
     let mut session = opened(&cli);
     // Colour is for a person: a terminal, and nobody who asked for none
     // (https://no-color.org). Anything a program reads gets plain text.
@@ -174,7 +176,11 @@ fn main() {
             report_stats(session.program.analysis_stats());
         }
         allocator::report(profile);
-        std::process::exit(if run.failed { 1 } else { 0 });
+        std::process::exit(match (run.stopped, run.failed) {
+            (true, _) => interrupt::INTERRUPTED,
+            (false, true) => 1,
+            (false, false) => 0,
+        });
     }
 
     if !cli.quiet {
@@ -252,6 +258,8 @@ struct Run {
     /// A line failed or quit, after which radare2 may run the rest of the
     /// script as one command.
     unsettled: bool,
+    /// `^C` stopped a statement: the rest of the script does not run.
+    stopped: bool,
 }
 
 impl Run {
@@ -260,7 +268,17 @@ impl Run {
         let unsettled = self.unsettled;
         let count = statements.len();
         for (at, statement) in statements.into_iter().enumerate() {
-            let message = match statement.and_then(|statement| commands::run(session, &statement)) {
+            let ran = interrupt::during(session, |session| {
+                statement.and_then(|statement| commands::run(session, &statement))
+            });
+            let Some(ran) = ran else {
+                // A stopped statement prints nothing and ends its script; the prompt goes on.
+                eprintln!("r2s: interrupted");
+                self.stopped = true;
+                self.failed = true;
+                return false;
+            };
+            let message = match ran {
                 Ok(output) => {
                     emit(format_args!("{output}"));
                     continue;

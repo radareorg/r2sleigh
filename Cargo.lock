@@ -1388,6 +1388,7 @@ dependencies = [
  "ratatui",
  "reedline",
  "serde_json",
+ "signal-hook",
  "similar 3.2.0",
 ]
 

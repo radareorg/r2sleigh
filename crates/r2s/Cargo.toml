@@ -21,6 +21,10 @@ mimalloc = { version = "0.1", default-features = false }
 libmimalloc-sys = { version = "=0.1.49", default-features = false, features = ["extended"] }
 dhat = { version = "0.3", optional = true }
 
+# SIGINT stops the statement running (D689); crossterm already links it.
+[target.'cfg(unix)'.dependencies]
+signal-hook = { version = "0.3", default-features = false }
+
 [dev-dependencies]
 libtest-mimic.workspace = true
 similar.workspace = true
