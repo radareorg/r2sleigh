@@ -1557,6 +1557,29 @@ fn float_bytes(closed: r2source::SourceClosedResult) -> Option<u8> {
     }
 }
 
+/// A written float lane no read decided as an observation root: what the body wrote there, at the
+/// widest lane it wrote, so a merge handing back the caller's entry reads none of it (D358).
+fn float_root(
+    func: &SSAFunction,
+    graph: &SsaGraph,
+    facts: &crate::semantic::PreparedFunctionFacts,
+    (live_out, float): (crate::liveout::FunctionLiveOut, CanonicalStorageId),
+) -> Option<crate::liveout::FunctionLiveOut> {
+    let written = live_out.written(graph);
+    let storages = written
+        .iter()
+        .filter_map(|value| graph.value(value)?.canonical_storage);
+    // The register a lane write puts whole (AArch64's z0 under q0) is the slot the width is read in.
+    let size = storages.map(|storage| storage.size).max()?.max(float.size);
+    let slot = CanonicalStorageId { size, ..float };
+    match recovered_result(func, graph, facts, &written, slot) {
+        RecoveredFunctionResult::Register(wrote) => {
+            Some(live_out.written_only(wrote.observed().size))
+        }
+        _ => None,
+    }
+}
+
 /// The low `bytes` of the float slot, where they fit it.
 fn float_lane(float: CanonicalStorageId, bytes: u8) -> CanonicalStorageId {
     CanonicalStorageId {
@@ -2043,7 +2066,7 @@ fn recover_interface_inner(
                         float: true,
                         above: r2source::SourceAbove::Undefined,
                     });
-                    candidate_live_out = float_live_out;
+                    candidate_live_out = float_live_out.demanding(observed.size);
                     applied = closed;
                 }
                 _ => {
@@ -2077,7 +2100,7 @@ fn recover_interface_inner(
                         above: r2source::SourceAbove::Undefined,
                     });
                     result_carriers = None;
-                    candidate_live_out = float_live_out;
+                    candidate_live_out = float_live_out.demanding(observed.size);
                     applied = closed;
                 }
                 // A written float lane is a carrier no read decided: never void (D200). One an unstated
@@ -2085,7 +2108,8 @@ fn recover_interface_inner(
                 None if result == RecoveredFunctionResult::Void => {
                     result = RecoveredFunctionResult::Unproven;
                     // What feeds the written lane is observed: its inputs are parameters.
-                    candidate_live_out = float_live_out;
+                    let root = float_root(func, graph, &facts, (float_live_out.clone(), float));
+                    candidate_live_out = root.unwrap_or(float_live_out);
                     if result_register_written(func, graph, float, Some(&facts), (true, false))
                         .is_some()
                     {
@@ -2111,7 +2135,9 @@ fn recover_interface_inner(
                         float_second: None,
                         float_unwritten: false,
                     });
-                    candidate_live_out = float_live_out;
+                    if let Some(root) = float_root(func, graph, &facts, (float_live_out, float)) {
+                        candidate_live_out = root;
+                    }
                 }
                 None => {}
             }
@@ -2148,6 +2174,7 @@ fn recover_interface_inner(
         }
         if !candidate_live_out.is_empty()
             && (candidate_live_out.unresolved_blocks().next().is_none()
+                || candidate_live_out.is_written_only()
                 || result.register().is_some()
                 || matches!(result, RecoveredFunctionResult::Pair { .. }))
         {

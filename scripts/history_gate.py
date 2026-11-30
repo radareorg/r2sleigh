@@ -41,12 +41,16 @@ TESTBINS = (
 )
 
 # (fixture under the repository root, address): two AArch64 functions that call, as `afl` lists them,
-# and D358's two float bodies, whose cold `pdd` printed `(void)` where `aa` printed the prototype.
+# and D358's float bodies: read by a caller, tailed to, written on one path, and read by none.
 FIXTURES = (
     ("tests/fixtures/member_call_gcc_aarch64_O2g", 0x400558),
     ("tests/fixtures/member_call_gcc_aarch64_O2g", 0x400600),
     ("tests/fixtures/float_params_clang_aarch64_O2", 0x210158),
     ("tests/fixtures/float_params_clang_aarch64_O2", 0x210160),
+    ("tests/fixtures/float_params_clang_aarch64_O2", 0x21016C),
+    ("tests/fixtures/float_partial_clang_aarch64_O2", 0x210158),
+    ("tests/fixtures/float_partial_clang_aarch64_O2", 0x210174),
+    ("tests/fixtures/float_partial_clang_aarch64_O2", 0x210188),
 )
 
 # gzip O2's 0x4990 beside the functions residual_shift_judged.toml lists.

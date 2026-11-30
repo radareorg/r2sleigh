@@ -1169,3 +1169,93 @@ fn an_aarch64_float_body_no_caller_reads_names_its_float_parameters() {
         );
     }
 }
+
+/// D358: a float lane written on one path hands the caller's entry back on the other, which is no
+/// read of it; clang 18 -O2 `double scale(long *p, int n, double x)` at 0x1020.
+const A64_PARTIAL_FLOATS: &[u8] = &[
+    0x41, 0x00, 0x00, 0x34, // 1000 cbz w1, 0x1008
+    0x00, 0x28, 0x62, 0x1e, // 1004 fadd d0, d0, d2
+    0xc0, 0x03, 0x5f, 0xd6, // 1008 ret
+    0x1f, 0x20, 0x03, 0xd5, // 100c nop
+    0x41, 0x00, 0x00, 0x34, // 1010 cbz w1, 0x1018
+    0x00, 0x28, 0x22, 0x1e, // 1014 fadd s0, s0, s2
+    0xc0, 0x03, 0x5f, 0xd6, // 1018 ret
+    0x1f, 0x20, 0x03, 0xd5, // 101c nop
+    0x3f, 0x10, 0x00, 0x71, // 1020 cmp w1, 4
+    0xab, 0x00, 0x00, 0x54, // 1024 b.lt 0x1038
+    0x01, 0x00, 0x40, 0xfd, // 1028 ldr d1, [x0]
+    0x02, 0x90, 0x60, 0x1e, // 102c fmov d2, 2.5
+    0x21, 0xd8, 0x61, 0x5e, // 1030 scvtf d1, d1
+    0x00, 0x04, 0x42, 0x1f, // 1034 fmadd d0, d0, d2, d1
+    0xc0, 0x03, 0x5f, 0xd6, // 1038 ret
+];
+
+#[test]
+fn an_aarch64_float_lane_written_on_one_path_keeps_every_parameter() {
+    let functions = [
+        ("dadd", BASE, 0x0c),
+        ("sadd", BASE + 0x10, 0x0c),
+        ("scale", BASE + 0x20, 0x1c),
+    ];
+    let mut open = OpenProgram::of(Literal::of_code(A64_PARTIAL_FLOATS, &functions).in_aarch64());
+    for (at, prototype) in [
+        (
+            BASE,
+            "dadd(r2sleigh_unread_u64 arg0, r2sleigh_word_u32 arg1, double arg2, r2sleigh_unread_f64 arg3, double arg4)",
+        ),
+        (
+            BASE + 0x10,
+            "sadd(r2sleigh_unread_u64 arg0, r2sleigh_word_u32 arg1, float arg2, r2sleigh_unread_f64 arg3, float arg4)",
+        ),
+        (
+            BASE + 0x20,
+            "scale(r2sleigh_word_u64* arg0, int32_t arg1, double arg2)",
+        ),
+    ] {
+        let rendered = open.rendered(at).expect("it renders");
+        let text = rendered.response.output.into_text();
+        assert!(text.contains(prototype), "{text}");
+    }
+}
+
+/// D358: `f` reads xmm0's low dword (`cvtss2sd`); `top` passes it a float. A merge of a lane's
+/// written bytes with its entry ones above them is no read of the entry; `part` writes on one path.
+const X64_FLOAT_LANES: &[u8] = &[
+    0xf3, 0x0f, 0x5a, 0xc0, // 1000 cvtss2sd xmm0, xmm0
+    0xf2, 0x0f, 0x58, 0xc0, // 1004 addsd xmm0, xmm0
+    0xf2, 0x0f, 0x5a, 0xc0, // 1008 cvtsd2ss xmm0, xmm0
+    0xc3, // 100c ret
+    0xcc, 0xcc, 0xcc, //
+    0xf3, 0x0f, 0x10, 0x07, // 1010 movss xmm0, [rdi]
+    0xe8, 0xe7, 0xff, 0xff, 0xff, // 1014 call 0x1000
+    0xc3, // 1019 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, //
+    0x85, 0xf6, // 1020 test esi, esi
+    0x74, 0x04, // 1022 je 0x1028
+    0xf3, 0x0f, 0x58, 0xc1, // 1024 addss xmm0, xmm1
+    0xc3, // 1028 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+];
+
+#[test]
+fn an_x86_64_float_parameter_is_read_at_its_width_by_header_and_extern() {
+    let functions = [
+        ("f", BASE, 0x0d),
+        ("top", BASE + 0x10, 0x0a),
+        ("part", BASE + 0x20, 0x09),
+    ];
+    let mut open = OpenProgram::of(Literal::of_code(X64_FLOAT_LANES, &functions));
+    open.analyse_program().expect("it surveys");
+    for (at, wanted) in [
+        (BASE, "f(float arg0)"),
+        (BASE + 0x10, "f(float);"),
+        (
+            BASE + 0x20,
+            "part(r2sleigh_unread_u64 arg0, r2sleigh_word_u32 arg1, float arg2, float arg3)",
+        ),
+    ] {
+        let rendered = open.rendered(at).expect("it renders");
+        let text = rendered.response.output.into_text();
+        assert!(text.contains(wanted), "{text}");
+    }
+}
