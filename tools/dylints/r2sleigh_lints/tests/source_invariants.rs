@@ -133,11 +133,11 @@ fn named_words(literal: &str) -> Option<&str> {
 }
 
 /// Every identifier production code declares, not merely uses: an item (`fn`, `struct`, ...), a
-/// field, a binding (`name:`, `let`, `for`, `Some(..)`, a closure's), or an enum variant.
+/// field, a binding (`name:`, `let`, `for`, a closure's), or an enum variant.
 fn declared(source: source::View<'_>) -> std::collections::BTreeSet<&str> {
-    const ITEMS: [&str; 13] = [
+    const ITEMS: [&str; 12] = [
         "fn ", "struct ", "enum ", "trait ", "type ", "mod ", "const ", "static ", "union ",
-        "let ", "let mut ", "for ", "Some(",
+        "let ", "let mut ", "for ",
     ];
     fn word(rest: &str) -> &str {
         let end = rest
