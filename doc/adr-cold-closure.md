@@ -258,6 +258,215 @@ ruling.
   0pack and pumasim functions is not worse. D588's 50-function session stays within 1.3× one cold
   request at the pinned W.
 
+## Step 0 measured (D691)
+
+Base `eed72355`, Linux, 64 cores, release with line tables. The probes were temporary and
+env-gated, and they are reverted: self time per query in `Db::execute` (nested computes
+subtracted), phase timers in `resolved_alone`, `finish` and `read_of`, owner edges in `bodies()`,
+r2ssa recovery's reach for every slot at or past the alone count and every hole, counters on
+`View`'s `Program` methods, survey phases, a lift-grade ceiling fixpoint and a spec-load test.
+Wall, RSS and instructions come from the build with probes compiled but off, with the four cases
+run at once. Self times come from the same build with probes on (+2%). Heap peaks and the
+per-preparation pairing come from the `alloc-count` build (+20%). A heap peak is live heap above
+the compute's start, nested computes included, not RSS. Perf ran at 49 Hz with dwarf chains; 35%
+of samples reach a `compute` frame, so its splits are only indicative.
+
+**Cold cases at W = 1.**
+
+| Case | Wall | `instructions:u` | Peak RSS | `resolved` | `callee-reads` | `walked` |
+|------|-----:|-----------------:|---------:|-----------:|---------------:|---------:|
+| vim `afi; pdd @ 0x1d52a0` | 87.5 s | 368.2 G | 279 MB | 618 | 1,448 | 6,767 |
+| pumasim `pdd @ 0x23fdf0` | 27.6 s | 122.1 G | 353 MB | 171 | 352 | 8,192 |
+| 0pack `pdd @ 0x62ecf0` | 16.1 s | 75.5 G | 273 MB | 37 | 47 | 3,397 |
+| bash `pdf @ 0x1e1d0` | 13.9 s | 58.5 G | 165 MB | 300 | 508 | 2,031 |
+
+**(1) Today's owner graph.** These are the edges `bodies()` names, after the import filter and
+deduplicated per body. The roots are the callees the root's read asks `Resolved` of. The component
+count equals the `resolved` computes in every case.
+
+| | vim | pumasim | 0pack | bash |
+|---|---:|---:|---:|---:|
+| roots | 1 | 61 | 17 | 63 |
+| bodies in the closure (`bodies()` calls with repeats) | 911 (1,529) | 171 (425) | 38 (69) | 305 (896) |
+| result edges / arity edges | 488 / 1,796 | 72 / 101 | 8 / 23 | 117 / 423 |
+| components; cyclic sizes | 618; 289, 5, 2, 16 self-loops | 171; none | 37; 2, 1 self-loop | 300; 4, 3 |
+| condensation depth; widest level | 15; 319 | 14; 80 | 4; 25 | 19; 118 |
+| closure over arity edges alone | 43 (one SCC of 14) | 112 | 31 | 247 |
+| closure over result edges alone (§3's `Resolved`) | 1 | 107 | 23 | 85 |
+
+On vim the closure is the mix: arity edges reach 43 bodies, and those bodies' result edges reach
+the rest. The 289-member component is one `resolved` compute with 29.2 s of self time:
+`least_fixpoint` prepares its members 753 times.
+
+**(2) §2's hand-on graph.** Each body's alone read is taken (the probe asks `CalleeReads` of every
+body it reaches). A body is unpinned where it has no floor or only `HandedOn(Unstated | Floor)`
+causes. An edge runs to a direct body callee handed a hole or a slot at or past the alone count.
+
+| | vim | pumasim | 0pack | bash |
+|---|---:|---:|---:|---:|
+| today's probe edges only (= arity closure above) | 43 | 112 | 31 | 247 |
+| §2, integer section: bodies / edges; cyclic | 1,177 / 3,055; 514, 5, 2 | 151 / 126; none | 31 / 21; none | 582 / 1,177; 5, 4, 4, 3, 2 |
+| §2, integer and float: bodies / edges; cyclic | 1,323 / 3,691; 619, 5, 2 | 175 / 165; none | 31 / 21; none | 599 / 1,289; 12, 6, 5, 4, 3, 2 |
+| condensation depth; BFS discovery levels | 8; 24 | 15; 15 | 4; 4 | 20; 9 |
+| in today's alone reads / new / today's outside §2 | 1,157 / 166 / 289 | 165 / 10 / 187 | 31 / 0 / 16 | 406 / 193 / 102 |
+| alone CPU over the closure | 21.8 s | 2.4 s | 2.2 s | 5.8 s |
+| W = 64 by levels (each level waits on its slowest body) | 4.9 s | 0.9 s | 2.0 s | 1.2 s |
+| W = 64 asynchronous bound (critical path) | 1.28 s | 0.79 s | 1.96 s | 0.57 s |
+
+§2 replaces vim's 1,434 resolved preparations and 618 `Resolved` computes with about 1,323 alone
+reads and 1 resolution. The vim component grows from 289 to 619 members. Its exactness is the
+greatest fixpoint, so one non-exact member floors every member that hands it a slot, where today
+753 preparations proved some of them exact. D694's differential must name these members.
+
+**(3) Self time per query** (seconds, and computes in brackets):
+
+| Query | vim | pumasim | 0pack | bash |
+|-------|----:|--------:|------:|-----:|
+| `resolved` | 42.2 (618) | 1.9 (171) | 2.3 (37) | 3.7 (300) |
+| `callee-reads` | 23.8 (1,448) | 5.3 (352) | 2.4 (47) | 6.4 (508) |
+| `walked` | 7.3 (6,767) | 5.7 (8,192) | 3.1 (3,397) | 1.6 (2,031) |
+| `reference-index` | 5.9 (1) | – | – | – |
+| `survey`, self | 3.3 | 6.6 | 4.6 | 0.9 |
+| `dispatch-tables` and `later-tables` | 3.9 | 2.7 | 1.1 | 0.7 |
+| `site-fates` and `register-effects` | 2.1 | 3.1 | 1.6 | 0.5 |
+| everything else | 1.0 | 2.0 | 0.4 | 0.2 |
+
+Why `resolved` costs 4.2× an alone read on vim (68 vs 16.4 ms per compute):
+
+- Repetition: 1,434 preparations for 618 computes (2.32 each). 753 of them are cycle members,
+  476 are `outside_resolved` and 205 are `closed_alone`. They cover 774 bodies, so 660 are repeats
+  (OR1).
+- Body size: the resolved set's bodies cost 1.39× the others alone (20.1 vs 14.5 ms).
+- Restates: 422 of them rebuild (7.6 s). A first resolved preparation over the same body's alone
+  one has a median of 1.07 (p10 0.89, p90 1.70).
+- Bookkeeping outside preparation takes 0.2 s.
+
+Per preparation the phases add up to 29.3 ms resolved and 16.4 ms alone:
+
+| Phase | Resolved | Alone |
+|-------|---------:|------:|
+| `construct_first` | 21.1 s | 14.7 s |
+| `restate_against` | 7.6 s | 0 s |
+| `finish` (collect) | 8.1 s | 5.6 s |
+| `seal` | 2.6 s | 1.7 s |
+| `CalleeFacts::derive` | 2.2 s | 1.5 s |
+
+Perf splits both preparations alike: the seal 27–39%, lifting 19–24%, r2types' type analysis
+16–19%, `PreparedCalleeSummary::derive` 14–17%. No cost is intrinsic to a resolution.
+`reference-index` is not a sort: 48% `lift_after`, 12% `spell`. It relifts each body's lines, and
+only vim's `afi` asks it.
+
+**One call model.**
+
+| | vim | pumasim | 0pack | bash |
+|---|---:|---:|---:|---:|
+| walked direct body callees of the skeletons | 1,659 | 304 | 22 | 643 |
+| `Summary` rows new after the request | 0 | 0 | 0 | 27 |
+| `RegisterEffects` rows new after the request | 0 | 0 | 0 | 23 |
+| skeleton re-walks (`Walked` is `Newest`; about 1.1 ms each) | 1,323 | 175 | 30 | 598 |
+
+The rows were counted after the request, so this is the marginal cost over the rows today's
+result side already holds; §3 may ask them in another order.
+
+**(4) The alone path's `&dyn Program` calls** (vim, 1,446 alone preparations; the nested `walked`
+compute is excluded):
+
+| Kind | Methods and calls |
+|------|-------------------|
+| `body::Program` | `read` 22,050; `loader_writes` 7,034; `permanence` 4,281 |
+| `native::Program` | `holds_static_data` 144,405; `import_at` 80,771; `name_at` 53,507; `site_convention_at` 12,453; `language_at` 9,630; `control`, `frame_saves` and `load_base` 1,446 each |
+| Never called | `closed_result`, `read_callee`, `callee_statement`, `callee_writes`, `reads_at`, `kept_at`, `note_rebuilt` |
+
+Every call is in §4's `AloneProgram`, and none is a resolution callback, so the split holds. A
+snapshot must replace `View`'s `Rc` tables (`NameDb`, `Linkage`, `StatedStarts`, `ModeMap`) with
+`Arc`, and log the ranges `read` now records through `Db::reads`.
+
+**(5) The survey** (seconds; `ComesBack` is the `answers` fixpoint):
+
+| Phase | vim | pumasim | 0pack | bash |
+|-------|----:|--------:|------:|-----:|
+| bodies walked in round 0; new in the dispatch round | 4,701; 0 | 15,298; 0 | 8,699; 0 | 1,568; 0 |
+| first walks / resumes after a callee returns | 1.37 / 1.55 (5,577) | 2.67 / 2.58 (13,748) | 1.74 / 1.74 (5,692) | 0.42 / 0.34 (1,719) |
+| hand-on reads | 0.05 | 0.43 | 0.63 | 0.00 |
+| table queries in the dispatch round | 3.96 | 2.73 | 1.06 | 0.69 |
+| pads; inverted tables; `ComesBack` | 0.01; 0.01; 0.01 | 0.29; 0.01; 0.03 | 0.24; 0.01; 0.02 | 0.00 each |
+| total | 7.3 | 9.4 | 5.7 | 1.6 |
+
+Discovery converges in one round of walk and resume through the returns oracle. The dispatch round
+finds no body on any case. §5 parallelizes the walks and resumes, but not the table queries, which
+are the largest part on vim. This run does not count the monotone rounds §5's held walks need,
+because that needs §5's scheduler.
+
+**(6) Memory and spec load.**
+
+| | vim | pumasim | 0pack | bash |
+|---|---:|---:|---:|---:|
+| heap peak, whole request | 172 MB | 245 MB | 178 MB | 69 MB |
+| alone preparation, mean / max | 1.1 / 55 MB | 1.1 / 94 MB | 3.6 / 116 MB | 0.9 / 27 MB |
+| walk, mean / max | 0.15 / 18 MB | 0.11 / 8.5 MB | 0.15 / 13 MB | 0.11 / 3.5 MB |
+| survey | 97 MB | 97 MB | 60 MB | 15 MB |
+
+| Specification | Alone, per thread | 8 threads at once, median | 64 threads at once, wall | 64 threads at once, RSS |
+|---------------|------------------:|--------------------------:|-------------------------:|------------------------:|
+| x86-64 | 86–95 ms, 34 MB | 133 ms | 1.5 s (median 1.3 s per thread) | 1.6–1.7 GB |
+| AArch64 | 133 ms, 30 MB | 90 ms | 0.26–0.35 s | 1.2–1.5 GB |
+
+53% of the 64-thread x86-64 load is kernel time under `operator new`: page-fault and `mmap`
+contention. The test binary allocates with glibc malloc, and libsla's C++ allocations bypass
+r2s's mimalloc too, which is not verified in r2s.
+
+**(7) D697's ceiling.** The probe is a lift-grade entry-read fixpoint over register lanes. Calls
+kill nothing. The top is an indirect call, a call with no transfer, an unresolved transfer, or an
+import that declares no exact list; a declared import reads its listed registers. It models no
+argument area and no `AL` or `x8` lanes. Treating `CallOther` as the top or as a plain read gives
+the same counts.
+
+| | vim | pumasim | 0pack | bash |
+|---|---:|---:|---:|---:|
+| floors with only `HandedOn` causes; discharged | 892; 162 | 113; 15 | 22; 6 | 352; 46 |
+| §2 closure, without the ceiling → with it | 1,323 → 1,103; SCC 619 → 617 | 175 → 151 | 31 → 23; depth 4 → 2 | 599 → 523 |
+| alone CPU saved | 0.93 s | 0.08 s | 0.03 s | 0.33 s |
+| ceiling cost: bodies walked + imports; time | 2,383 + 164; 2.7 s | 1,868 + 204; 1.8 s | 118 + 56; 0.3 s | 975 + 191; 0.9 s |
+| bodies whose ceiling is the top | 48% | 50% | 36% | 49% |
+
+The ceiling costs more than it saves on every case, so D697 is a no-go for round 19. The 162 floors
+it makes exact on vim are precision, and that is OR6's question, not a cost. Measure it again
+against D693's `settle`.
+
+**Not measured.** The settle differential needs D693's `settle` and moves to that item's gate.
+The monotone survey rounds need §5's scheduler. The full W = 64 run waits on D695.
+
+### Wall budget at W = 64, and recommendations (rulings needed)
+
+vim, from the self times above:
+
+| Part | After D695 as written | After D696 as written | Needed for 4 s |
+|------|----------------------:|----------------------:|---------------|
+| survey walks and resumes | 2.9 s | ~0.1 s | as D696 |
+| table queries | 4.0 s | 4.0 s | on the pool |
+| reference index | 5.9 s | 5.9 s | per body on the pool, or read from the survey's walks |
+| skeleton walks gathered on the database thread | 1.4 s | 1.4 s | walks on the pool |
+| skeleton preparations | 4.9 s (levels) | 4.9 s | an asynchronous `Db::batch`: 1.3 s |
+| result side (`site-fates`, `register-effects`) | 2.1 s | 2.1 s | on the pool, or asked once |
+| 64 spec loads at once | 1.5 s | 1.5 s | load per worker in the background, or share |
+| total | ≈ 23 s | ≈ 20 s | ≈ 3 s |
+
+1. **Targets.** "vim cold ≤ 10 s at W = 64" (D695) and "≤ 4 s" (D696, exit) cannot be met as
+   scoped. Either D695 and D696 grow by the parts in the last column, or the targets become
+   ≤ 25 s after D695 and ≤ 20 s after D696 with 4 s moved to a later item, or the vim case drops
+   `afi`, which alone asks the reference index.
+2. **`Db::batch` streams.** A body is prepared as soon as an edge names it, not level by level:
+   on vim the critical path is 1.28 s against 4.9 s by levels.
+3. **OR3 against memory.** At W = 64 the specification alone holds 1.6 GB, about 6× today's
+   whole request, and alone preparations peak at up to 116 MB each. Either `anal.threads`
+   defaults to fewer threads, or workers load lazily and D588's gate counts them.
+4. **D697: no-go** on cost. OR6 stays open as a precision question.
+5. **D694's gate** names vim's 619-member component beside the 7 A/B functions. Of today's 1,446
+   vim alone reads, 289 lie outside §2's closure (`state_asked`, `IncomingWrites`). D694 deletes
+   them.
+6. **D696** takes no parallel sort, because the reference index sorts nothing on these paths. Its
+   cost is relifting per body.
+
 ## What it deletes
 
 - In `resolved.rs`: `arity_owners`, `arity_open`, the arity half of `member_owned`, the count and
