@@ -30,7 +30,7 @@ pub use host::{
     DecompiledLine, EdgeKind, Entry, Graph, GraphEdge, GraphNode, Host, ListKind, ListedLine,
 };
 pub use view::PENDING;
-pub use worker::{Answer, Engine, Fetched, Key, Request, Window};
+pub use worker::{Answer, Engine, Fetched, Key, Request, Stop, Window};
 
 use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
 use crossterm::execute;
@@ -180,7 +180,7 @@ impl Drop for Screen {
 /// read and drawn on a thread of its own that never touches the host. The
 /// host is back, at the seek the user left, when this returns. Leaving while
 /// the engine is in the middle of an answer restores the terminal at once and
-/// returns when that answer is done.
+/// stops that answer, returning once the engine polls.
 pub fn run(host: &mut dyn Host) -> io::Result<()> {
     let screen = Screen::enter()?;
     let (driver, engine) = connect();

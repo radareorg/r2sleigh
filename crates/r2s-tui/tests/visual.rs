@@ -32,6 +32,8 @@ struct Seen {
     threads: Vec<ThreadId>,
     /// Every address a rendering was asked at, in order.
     decompiled: Vec<u64>,
+    /// Every address a rendering saw its stop at, in order.
+    stopped: Vec<u64>,
 }
 
 /// Holds each rendering until the test lets it go: the host says it has
@@ -48,6 +50,10 @@ struct Program {
     /// The thread that draws, which must never call the host.
     ui: ThreadId,
     gate: Option<Gate>,
+    /// Renders at 0x1000 run until their stop is set, saying on this when they start.
+    spin: Option<Sender<u64>>,
+    /// The stop of the fetch running, as an engine polls it.
+    stop: Option<r2s_tui::Stop>,
 }
 
 impl Program {
@@ -60,6 +66,8 @@ impl Program {
             seen: Arc::clone(&seen),
             ui: std::thread::current().id(),
             gate: None,
+            spin: None,
+            stop: None,
         };
         (program, seen)
     }
@@ -127,6 +135,20 @@ impl Host for Program {
     }
     fn decompile(&mut self, address: u64) -> Result<Vec<DecompiledLine>, String> {
         self.seen().decompiled.push(address);
+        if let Some(started) = self.spin.as_ref().filter(|_| address == 0x1000) {
+            let _ = started.send(address);
+            let stop = self.stop.as_ref().expect("a fetch runs under a stop");
+            let begun = std::time::Instant::now();
+            while !stop.stopped() {
+                assert!(
+                    begun.elapsed().as_secs() < 10,
+                    "the rendering was never stopped"
+                );
+                std::thread::yield_now();
+            }
+            self.seen().stopped.push(address);
+            return Err("stopped".to_owned());
+        }
         if let Some(gate) = &self.gate {
             // The test may have stopped listening; the answer is still due.
             let _ = gate.started.send(address);
@@ -202,6 +224,11 @@ impl Host for Program {
             ],
             _ => Vec::new(),
         }
+    }
+    fn under(&mut self, stop: &r2s_tui::Stop, work: &mut dyn FnMut(&mut dyn Host)) {
+        self.stop = Some(stop.clone());
+        work(self);
+        self.stop = None;
     }
     fn run(&mut self, command: &str) -> Result<String, String> {
         let mut seen = self.seen();
@@ -626,6 +653,45 @@ fn coming_back_to_a_function_asks_the_engine_again() {
         ui.settle();
         assert_eq!(ui.seen.lock().unwrap().decompiled, [0x1000, 0x2000, 0x1000]);
     });
+}
+
+/// A rendering the user has moved on from is stopped rather than waited for, and its answer is
+/// never shown (D689).
+#[test]
+fn a_newer_rendering_stops_the_one_under_way() {
+    let (mut host, seen) = Program::new();
+    let (started, on_start) = channel();
+    host.spin = Some(started);
+    visual(host, Arc::clone(&seen), |ui| {
+        assert!(ui.key('p'));
+        assert_eq!(on_start.recv(), Ok(0x1000), "the rendering is under way");
+        // Back in the disassembly, follow the call and look at the C again: a newer key.
+        assert!(ui.key('P'));
+        assert!(ui.key('\n'));
+        assert_eq!(ui.seek(), 0x2000);
+        assert!(ui.key('p'));
+        ui.settle();
+        let shown = ui.screen();
+        assert!(shown.contains("no function at 0x2000"), "{shown}");
+        assert!(!shown.contains("stopped"), "{shown}");
+    });
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.decompiled, [0x1000, 0x2000]);
+    assert_eq!(seen.stopped, [0x1000], "the first rendering saw its stop");
+}
+
+/// Leaving stops the answer under way, so the mode returns without waiting for it.
+#[test]
+fn leaving_stops_the_answer_under_way() {
+    let (mut host, seen) = Program::new();
+    let (started, on_start) = channel();
+    host.spin = Some(started);
+    visual(host, Arc::clone(&seen), |ui| {
+        assert!(ui.key('p'));
+        assert_eq!(on_start.recv(), Ok(0x1000));
+        assert!(!ui.key('q'), "q leaves");
+    });
+    assert_eq!(seen.lock().unwrap().stopped, [0x1000]);
 }
 
 #[test]

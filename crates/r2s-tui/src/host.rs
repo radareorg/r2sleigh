@@ -162,4 +162,8 @@ pub trait Host {
 
     /// Run any shell command, as the prompt would.
     fn run(&mut self, command: &str) -> Result<String, String>;
+
+    /// Run `work` against this host with its engine stopped where it polls once `stop` is set: a
+    /// newer fetch for the pane, or leaving the mode (D689). What a stopped `work` built is dropped.
+    fn under(&mut self, stop: &crate::Stop, work: &mut dyn FnMut(&mut dyn Host));
 }

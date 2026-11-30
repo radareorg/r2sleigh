@@ -294,6 +294,15 @@ impl Host for Visual<'_> {
             .unwrap_or_default()
     }
 
+    fn under(&mut self, stop: &r2s_tui::Stop, work: &mut dyn FnMut(&mut dyn Host)) {
+        let outer = self.session.program.stopping().clone();
+        let token = r2engine::EngineCancellationToken::sharing(stop.flag());
+        self.session.program.stop_on(token);
+        // A reader outside any request leaves where it was stopped too; the stop drops the answer.
+        let _ = r2engine::Stopped::caught(|| work(self));
+        self.session.program.stop_on(outer);
+    }
+
     fn run(&mut self, command: &str) -> Result<String, String> {
         let mut reader = crate::line::Reader::default();
         let mut out = String::new();

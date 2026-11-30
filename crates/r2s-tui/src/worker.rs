@@ -7,7 +7,37 @@
 //! one asked earlier.
 
 use crate::host::{DecompiledLine, Entry, Graph, Host, ListKind, ListedLine};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
+
+/// A fetch's stop: set when a newer fetch for its pane supersedes it or the mode is left, and
+/// read by the host's engine where it polls (D689). Equal only to itself.
+#[derive(Debug, Clone, Default)]
+pub struct Stop(Arc<AtomicBool>);
+
+impl Stop {
+    pub fn stop(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    /// The flag itself, for a host to hand its engine.
+    pub fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.0)
+    }
+}
+
+impl PartialEq for Stop {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Stop {}
 
 /// What a pane shows, named by what it was asked at. One key, one answer:
 /// two requests with the same key are answered alike until the program
@@ -54,8 +84,9 @@ pub enum Request {
     /// Move the shell's cursor; nothing is answered.
     Seek(u64),
     /// Fetch what a pane shows. `tag` is the visual mode's, returned with the
-    /// answer so it can tell a current answer from one it no longer wants.
-    Fetch { tag: u64, key: Key },
+    /// answer so it can tell a current answer from one it no longer wants;
+    /// once `stop` is set, nothing is answered.
+    Fetch { tag: u64, key: Key, stop: Stop },
     /// Write bytes into the patch layer.
     Write { at: u64, bytes: Vec<u8> },
     /// Run a shell command, as the prompt would.
@@ -135,8 +166,14 @@ fn answer(host: &mut dyn Host, request: Request) -> Option<Answer> {
             host.set_seek(address);
             return None;
         }
-        Request::Fetch { tag, key } => {
-            let value = fetch(host, key);
+        Request::Fetch { tag, key, stop } => {
+            // A stopped fetch is answered by nothing, whether it stopped before it ran or while.
+            if stop.stopped() {
+                return None;
+            }
+            let mut value = None;
+            host.under(&stop, &mut |host| value = Some(fetch(host, key)));
+            let value = value.filter(|_| !stop.stopped())?;
             Answer::Fetched { tag, key, value }
         }
         Request::Write { at, bytes } => {

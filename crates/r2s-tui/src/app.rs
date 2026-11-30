@@ -15,7 +15,7 @@
 
 use crate::graph::Layout;
 use crate::host::{DecompiledLine, EdgeKind, Entry, Graph, ListKind, ListedLine};
-use crate::worker::{Answer, Fetched, Key, Request, Window};
+use crate::worker::{Answer, Fetched, Key, Request, Stop, Window};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 
@@ -116,11 +116,12 @@ pub(crate) enum Message {
 ///
 /// At most one request per slot is in flight. When the user moves on while it
 /// is, its answer is dropped on arrival and the slot asks for what is wanted
-/// then; so a slot never queues work the user has already left.
+/// then; so a slot never queues work the user has already left. A slow pane's
+/// request is stopped then, rather than waited for (D689).
 pub(crate) struct Slot<T> {
     pub(crate) held: Option<T>,
-    /// The tag and key of the request in flight.
-    pub(crate) asked: Option<(u64, Key)>,
+    /// The tag, key and stop of the request in flight.
+    pub(crate) asked: Option<(u64, Key, Stop)>,
     /// The program changed since `held` was answered.
     pub(crate) stale: bool,
 }
@@ -365,6 +366,8 @@ impl App {
         match msg {
             Msg::Key(key) => {
                 if !self.handle_key(key, &mut effects) {
+                    // Nothing is left to read an answer, so the engine stops what it is on.
+                    self.stop_all();
                     effects.push(Effect::Quit);
                     return effects;
                 }
@@ -555,19 +558,39 @@ impl App {
     /// slot already has a request in flight (whose answer is weighed when it arrives).
     fn want(&mut self, key: Key, effects: &mut Vec<Effect>) {
         let tag = self.next_tag;
-        let slot = match key {
-            Key::Lines { .. } => &mut self.lines.asked,
-            Key::Bytes { .. } => &mut self.bytes.asked,
-            Key::Decompiled(_) => &mut self.rendering.asked,
-            Key::Graph(_) => &mut self.graph.asked,
-            Key::List(..) => &mut self.list.asked,
+        let (slot, supersedes) = match key {
+            Key::Lines { .. } => (&mut self.lines.asked, false),
+            Key::Bytes { .. } => (&mut self.bytes.asked, false),
+            Key::Decompiled(_) => (&mut self.rendering.asked, true),
+            Key::Graph(_) => (&mut self.graph.asked, true),
+            Key::List(..) => (&mut self.list.asked, true),
         };
-        if slot.is_some() {
-            return;
+        // A rendering, a graph or a list may take seconds: a newer key stops it (D689). The lines
+        // and bytes answer at once, and the moves kept for them wait on that answer.
+        match slot {
+            Some((_, asked, _)) if *asked == key => return,
+            Some((_, _, stop)) if supersedes => stop.stop(),
+            Some(_) => return,
+            None => {}
         }
-        *slot = Some((tag, key));
+        let stop = Stop::default();
+        *slot = Some((tag, key, stop.clone()));
         self.next_tag += 1;
-        effects.push(Effect::Request(Request::Fetch { tag, key }));
+        effects.push(Effect::Request(Request::Fetch { tag, key, stop }));
+    }
+
+    /// Stop every fetch in flight.
+    fn stop_all(&self) {
+        let slots = [
+            &self.lines.asked,
+            &self.bytes.asked,
+            &self.rendering.asked,
+            &self.graph.asked,
+            &self.list.asked,
+        ];
+        for (_, _, stop) in slots.into_iter().flatten() {
+            stop.stop();
+        }
     }
 
     fn answer(&mut self, answer: Answer) {
@@ -587,7 +610,8 @@ impl App {
                     Key::Graph(_) => &mut self.graph.asked,
                     Key::List(..) => &mut self.list.asked,
                 };
-                if *asked != Some((tag, key)) {
+                if !matches!(asked, Some((asked_tag, asked_key, _)) if (*asked_tag, *asked_key) == (tag, key))
+                {
                     return;
                 }
                 *asked = None;
