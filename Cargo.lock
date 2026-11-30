@@ -1445,6 +1445,7 @@ dependencies = [
 name = "r2ssa"
 version = "0.1.0"
 dependencies = [
+ "once_cell",
  "petgraph",
  "proptest",
  "r2abi",

@@ -1,7 +1,9 @@
 //! Interned variable names, stored once and never freed: `Hash` is a function of the text alone
 //! and `Ord` the text, whatever the thread or order (D692, doc/adr-cold-closure.md §4).
 
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use once_cell::race::OnceRef;
+use std::mem::MaybeUninit;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::var::SSAVarNameKind;
@@ -97,19 +99,19 @@ pub const fn text_hash(text: &str) -> u64 {
 const SHARD_BITS: u32 = 6;
 /// A shard's first probe table; each later one is twice the last.
 const FIRST_TABLE_BITS: u32 = 6;
-/// Entries per chunk: a shard leaves at most one chunk partly filled.
-const CHUNK_BITS: u32 = 8;
-/// The chunk directory's first segment; each later one is twice the last.
-const FIRST_DIRECTORY_BITS: u32 = 4;
-/// Enough directory segments for every chunk a `u32` index can name.
-const DIRECTORY: usize = (u32::BITS - CHUNK_BITS - FIRST_DIRECTORY_BITS + 1) as usize;
-/// Enough tables to hold that many entries at most half full.
-const GENERATIONS: usize = (u32::BITS + 2 - FIRST_TABLE_BITS) as usize;
+/// Entries a shard allocates at once; at most one chunk per shard is partly filled.
+const CHUNK: usize = 256;
+/// A table per doubling up to `usize`'s width; allocation fails long before the last.
+const GENERATIONS: usize = (usize::BITS - FIRST_TABLE_BITS) as usize;
 
-/// An open-addressed probe table of entry indices plus one; zero is empty.
-type Table = Box<[AtomicU32]>;
-/// Set-once cells that never move: a chunk of entries, or a directory segment of chunks.
-type Cells<T> = Box<[OnceLock<T>]>;
+/// An open-addressed probe table of entries, each slot one atomic pointer set once.
+type Table = Box<[OnceRef<'static, InternedName>]>;
+
+/// What only the shard's lock holder touches: the entry count and the unfilled rest of a chunk.
+struct Inserts {
+    len: usize,
+    spare: &'static mut [MaybeUninit<InternedName>],
+}
 
 /// Invariant: `tables[current]` holds every entry, at most half full, so a probe ends; a miss in
 /// an older table is retried under `insert`. Aligned so the lock shares no line with a reader's.
@@ -117,9 +119,7 @@ type Cells<T> = Box<[OnceLock<T>]>;
 struct Shard {
     current: AtomicUsize,
     tables: [OnceLock<Table>; GENERATIONS],
-    directory: [OnceLock<Cells<Cells<InternedName>>>; DIRECTORY],
-    /// The shard's entry count, and the lock every insert takes.
-    insert: Mutex<u32>,
+    insert: Mutex<Inserts>,
 }
 
 impl Shard {
@@ -127,24 +127,20 @@ impl Shard {
         Self {
             current: AtomicUsize::new(0),
             tables: [const { OnceLock::new() }; GENERATIONS],
-            directory: [const { OnceLock::new() }; DIRECTORY],
-            insert: Mutex::new(0),
+            insert: Mutex::new(Inserts {
+                len: 0,
+                spare: &mut [],
+            }),
         }
     }
 
-    /// The entry at `index`, once its slot has been published.
-    fn entry(&self, index: u32) -> Option<&InternedName> {
-        let (segment, at) = locate(index >> CHUNK_BITS);
-        self.directory[segment].get()?[at].get()?[chunk_offset(index)].get()
-    }
-
     /// The entry for `text` in the newest table this thread sees, without a lock.
-    fn find(&self, hash: u64, text: &str) -> Option<&InternedName> {
+    fn find(&self, hash: u64, text: &str) -> Option<&'static InternedName> {
         let table = self.tables[self.current.load(Ordering::Acquire)].get()?;
         let mask = table.len() - 1;
         let mut at = hash as usize & mask;
         loop {
-            let entry = self.entry(table[at].load(Ordering::Acquire).checked_sub(1)?)?;
+            let entry = table[at].get()?;
             if entry.hash == hash && entry.text == text {
                 return Some(entry);
             }
@@ -153,8 +149,8 @@ impl Shard {
     }
 
     /// The single entry for `text`: found again under the lock, or created.
-    fn insert(&'static self, hash: u64, text: &str) -> &'static InternedName {
-        let mut len = self
+    fn insert(&self, hash: u64, text: &str) -> &'static InternedName {
+        let mut inserts = self
             .insert
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -164,29 +160,26 @@ impl Shard {
         if let Some(found) = self.find(hash, text) {
             return found;
         }
-        let index = *len;
-        let published = index
-            .checked_add(1)
-            .filter(|&published| published < u32::MAX)
-            .expect("an r2ssa name shard holds fewer than 2^32 - 1 spellings");
         let generation = self.current.load(Ordering::Relaxed);
         let mut table = self.tables[generation].get_or_init(|| empty_table(generation));
-        if published as usize * 2 > table.len() {
+        if (inserts.len + 1) * 2 > table.len() {
             table = self.grow(generation, table);
         }
-        let (segment, at) = locate(index >> CHUNK_BITS);
-        let slot = &self.directory[segment]
-            .get_or_init(|| cells(FIRST_DIRECTORY_BITS as usize + segment))[at]
-            .get_or_init(|| cells(CHUNK_BITS as usize))[chunk_offset(index)];
+        if inserts.spare.is_empty() {
+            inserts.spare = Box::leak(Box::new_uninit_slice(CHUNK));
+        }
+        let (slot, spare) = std::mem::take(&mut inserts.spare)
+            .split_first_mut()
+            .expect("a refilled chunk is not empty");
+        inserts.spare = spare;
         let text: &'static str = Box::leak(text.to_owned().into_boxed_str());
-        // Nothing below can unwind, so an entry is set exactly when `len` counts it.
-        let name = slot.get_or_init(|| InternedName {
+        let name: &'static InternedName = slot.write(InternedName {
             hash,
             text,
             kind: SSAVarNameKind::classify(text),
         });
-        place(table, hash, published);
-        *len = published;
+        place(table, name);
+        inserts.len += 1;
         name
     }
 
@@ -195,12 +188,9 @@ impl Shard {
         let next = generation + 1;
         let table = self.tables[next].get_or_init(|| {
             let table = empty_table(next);
-            for slot in old.iter() {
-                let published = slot.load(Ordering::Relaxed);
-                if let Some(entry) = published.checked_sub(1).and_then(|at| self.entry(at)) {
-                    place(&table, entry.hash, published);
-                }
-            }
+            old.iter()
+                .filter_map(OnceRef::get)
+                .for_each(|entry| place(&table, entry));
             table
         });
         self.current.store(next, Ordering::Release);
@@ -208,37 +198,20 @@ impl Shard {
     }
 }
 
-/// The directory segment and position of `chunk`: segment `k` starts at `FIRST * (2^k - 1)`.
-const fn locate(chunk: u32) -> (usize, usize) {
-    let chunk = chunk as usize;
-    let segment = ((chunk >> FIRST_DIRECTORY_BITS) + 1).ilog2() as usize;
-    let start = ((1usize << segment) - 1) << FIRST_DIRECTORY_BITS;
-    (segment, chunk - start)
-}
-
-const fn chunk_offset(index: u32) -> usize {
-    index as usize & ((1 << CHUNK_BITS) - 1)
-}
-
-fn cells<T>(bits: usize) -> Cells<T> {
-    (0..1usize << bits).map(|_| OnceLock::new()).collect()
-}
-
 fn empty_table(generation: usize) -> Table {
     (0..1usize << (FIRST_TABLE_BITS as usize + generation))
-        .map(|_| AtomicU32::new(0))
+        .map(|_| OnceRef::new())
         .collect()
 }
 
-/// Publish `published` in the first empty slot of `hash`'s probe sequence; the caller holds the
-/// shard's lock, so no other writer races for the slot.
-fn place(table: &Table, hash: u64, published: u32) {
+/// Set `entry` in the first empty slot of its probe sequence; a set slot refuses, so this is
+/// exact even without the shard's lock, which every caller holds.
+fn place(table: &Table, entry: &'static InternedName) {
     let mask = table.len() - 1;
-    let mut at = hash as usize & mask;
-    while table[at].load(Ordering::Relaxed) != 0 {
+    let mut at = entry.hash as usize & mask;
+    while table[at].set(entry).is_err() {
         at = (at + 1) & mask;
     }
-    table[at].store(published, Ordering::Release);
 }
 
 static SHARDS: [Shard; 1 << SHARD_BITS] = [const { Shard::new() }; 1 << SHARD_BITS];
@@ -371,19 +344,6 @@ mod tests {
         let second = intern("interning-test-b");
         assert!(!std::ptr::eq(first, second));
         assert_ne!(first, second);
-    }
-
-    #[test]
-    fn directory_segments_tile_the_chunks() {
-        let mut expected = (0, 0);
-        for chunk in 0..(1u32 << (FIRST_DIRECTORY_BITS + 5)) {
-            assert_eq!(locate(chunk), expected, "{chunk}");
-            expected.1 += 1;
-            if expected.1 == 1 << (FIRST_DIRECTORY_BITS as usize + expected.0) {
-                expected = (expected.0 + 1, 0);
-            }
-        }
-        assert_eq!(locate((u32::MAX - 2) >> CHUNK_BITS).0, DIRECTORY - 1);
     }
 
     #[test]
