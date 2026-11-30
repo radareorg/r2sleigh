@@ -26,8 +26,8 @@ use view::View;
 
 pub use fates::World;
 pub use requests::{
-    AnalysisRefused, EdgeKind, FunctionGraph, FunctionListing, GraphBlock, GraphEdge, Header,
-    RenderedResponse, Rendering, Syscall,
+    AnalysisRefused, Block, EdgeKind, FunctionBlocks, FunctionGraph, FunctionListing, GraphBlock,
+    GraphEdge, Header, RenderedResponse, Rendering, Syscall, Unfollowed,
 };
 
 pub use source::*;

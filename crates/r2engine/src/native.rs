@@ -578,6 +578,11 @@ impl Walk {
         self.refusal.as_ref()
     }
 
+    /// Every instruction whose dispatch the walk read a table for.
+    pub fn dispatches(&self) -> impl Iterator<Item = u64> + '_ {
+        self.tables.iter().map(|table| table.instruction)
+    }
+
     /// The walked body, dispatches followed.
     pub fn body(&self) -> &crate::body::Body {
         &self.root.body
@@ -1052,11 +1057,6 @@ impl Prepared {
     /// The table the dispatch at this instruction reads, where the walk fetched one.
     pub fn table_at(&self, instruction: u64) -> Option<&DispatchTable> {
         self.tables.get(&instruction)
-    }
-
-    /// Every instruction whose dispatch the walk read a table for, in address order.
-    pub fn dispatches(&self) -> impl Iterator<Item = u64> + '_ {
-        self.tables.keys().copied()
     }
 
     /// The walked body's blocks, dispatches followed, and where the walk could not follow.

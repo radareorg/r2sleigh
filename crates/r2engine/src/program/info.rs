@@ -192,11 +192,11 @@ impl FunctionInfo {
         refusal: crate::native::NativeRefusal,
     ) -> Self {
         let blocks = (walked.iter())
-            .map(|block| Block {
-                addr: block.address,
-                size: block.size,
-                instructions: block.lines.len(),
-                successors: block.edges.len(),
+            .map(|walked| Block {
+                addr: walked.block.address,
+                size: walked.block.size,
+                instructions: walked.lines.len(),
+                successors: walked.block.edges.len(),
             })
             .collect();
         Self {

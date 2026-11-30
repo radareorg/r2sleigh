@@ -69,25 +69,46 @@ pub struct FlowEdge {
     pub latch: bool,
 }
 
-/// One function as its control-flow graph: each block with its lines, and
-/// where control leaves it. `agf`, and the visual mode's graph, draw this.
+/// One function's blocks as its walk states them, `afb`'s answer: every walked block, each dispatch
+/// followed where its table was read, the pads beside. It asks no analysis (OR7, D55).
+pub struct FunctionBlocks {
+    pub entry: u64,
+    /// In address order; the entry block is the one starting at `entry`.
+    pub blocks: Vec<Block>,
+    pub unfollowed: Unfollowed,
+}
+
+/// One function as its control-flow graph: [`FunctionBlocks`] with each block's lines, which claim
+/// only what each line and the walked def-use show. `agf`, and the visual mode's graph, draw this.
 pub struct FunctionGraph {
     pub entry: u64,
     /// In address order; the entry block is the one starting at `entry`.
     pub blocks: Vec<GraphBlock>,
-    /// As for [`FunctionListing`]: present where the blocks are the walk's, which follows a
-    /// dispatch only where its table was read.
-    pub refused: Option<AnalysisRefused>,
+    pub unfollowed: Unfollowed,
 }
 
-/// One basic block of a [`FunctionGraph`].
-pub struct GraphBlock {
+/// One walked basic block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Block {
     pub address: u64,
     pub size: u64,
-    pub lines: Vec<Line>,
     /// In the order the walk found them. Only edges to a block of this body:
     /// a branch to another function's entry is that function's, not an edge.
     pub edges: Vec<GraphEdge>,
+}
+
+/// One basic block of a [`FunctionGraph`], with its lines.
+pub struct GraphBlock {
+    pub block: Block,
+    pub lines: Vec<Line>,
+}
+
+/// What a walk followed no further: why it read no dispatch table where a dispatch asked for one,
+/// and each indirect branch it stopped at, whose targets are in no block.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Unfollowed {
+    pub tables: Option<NativeRefusal>,
+    pub unresolved: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,13 +167,65 @@ fn shape_of(
     }
 }
 
-/// The shape of a prepared function's walked blocks, its read dispatches and its pads.
-fn proved_shape(prepared: &Prepared, pads: Option<&crate::body::Pads>) -> Shape {
-    let blocks = (prepared.outline().blocks.iter()).map(|block| {
+/// The shape of a walk: its blocks, the dispatches whose tables it read and its pads. `O(B)`.
+fn walked_shape(walk: &crate::native::Walk, pads: Option<&crate::body::Pads>) -> Shape {
+    let blocks = (walk.body().blocks.iter()).map(|block| {
         let successors = block.successors.clone();
-        (block.addr, u64::from(block.size), successors)
+        (block.lifted.addr, u64::from(block.lifted.size), successors)
     });
-    shape_of(blocks, prepared.dispatches(), pads)
+    shape_of(blocks, walk.dispatches(), pads)
+}
+
+/// One function's walk as the block views read it: its shape, its lift and its pads', in address
+/// order, the pads, and what it followed no further.
+struct WalkView {
+    shape: Shape,
+    lifted: Vec<r2il::R2ILBlock>,
+    pads: crate::body::Pads,
+    unfollowed: Unfollowed,
+}
+
+impl WalkView {
+    /// O(body): the pads are walked beside the body once.
+    fn of(
+        target: &crate::native::NativeTarget<'_>,
+        program: &dyn crate::body::Program,
+        walk: &crate::native::Walk,
+    ) -> Self {
+        let pads = walk.pads(target.disasm, program);
+        let shape = walked_shape(walk, Some(&pads));
+        let mut lifted = walk.lifted();
+        lifted.extend(pads.blocks.iter().map(|block| block.lifted.clone()));
+        lifted.sort_by_key(|block| block.addr);
+        let unresolved = (walk.body().unresolved.iter())
+            .filter(|stop| stop.reason == crate::body::UnresolvedReason::IndirectBranch)
+            .map(|stop| stop.addr)
+            .collect();
+        let tables = walk.refusal().cloned();
+        Self {
+            shape,
+            lifted,
+            pads,
+            unfollowed: Unfollowed { tables, unresolved },
+        }
+    }
+}
+
+/// Whether a walk's refusal is about the function's body, which the block views state, rather than
+/// no function at all or a defect, which refuse the request.
+fn unwalkable(error: &NativeRefusal) -> bool {
+    !error.names_no_function() && !matches!(error, NativeRefusal::Panicked { .. })
+}
+
+/// Why nothing is listed at `entry`, where no function is named there or its walk panicked.
+fn unwalked(entry: u64, error: NativeRefusal) -> String {
+    match error {
+        NativeRefusal::Panicked { location, message } => {
+            let panicked = crate::isolation::Panicked { location, message };
+            format!("nothing is listed at {entry:#x}: the walk {panicked}")
+        }
+        error => error.to_string(),
+    }
 }
 
 /// The edges of one block. A direct successor beside a fall-through is a
@@ -630,11 +703,12 @@ impl<S: Source + 'static> OpenProgram<S> {
                 }
             };
             let artifact = prepared.artifact().artifact();
-            let pads = (this.body_of(entry).ok())
-                .zip(this.target(entry).ok())
+            // The analysis read this walk, so it stands; its shape is the one `afb` lists.
+            let walk = this.body_of(entry).map_err(|refusal| refusal.to_string())?;
+            let pads = (this.target(entry).ok())
                 // A pad walk that panics leaves the description without pads, as a listing's does.
-                .and_then(|(walk, target)| isolated(|| walk.pads(target.disasm, &view)).ok());
-            let shape = proved_shape(&prepared, pads.as_ref());
+                .and_then(|target| isolated(|| walk.pads(target.disasm, &view)).ok());
+            let shape = walked_shape(&walk, pads.as_ref());
             let blocks = shape.info_blocks(artifact, pads.as_ref());
             let read = |sealed: &SealedFunctionAnalysis| {
                 let facts = sealed.facts();
@@ -704,41 +778,107 @@ impl<S: Source + 'static> OpenProgram<S> {
     /// an isolation boundary, so no defect in one function's listing unwinds
     /// through the caller.
     pub fn function_listing(&mut self, entry: u64) -> Result<FunctionListing, String> {
-        self.request(|this| Ok(this.listed_body(entry)?.0))
+        self.request(|this| this.listed_body(entry))
     }
 
-    /// One function's control-flow graph: the listing's blocks, each with its
-    /// lines and its typed edges. It stands where the analysis refuses, as the
-    /// listing does, and then follows a dispatch only where its table was read.
-    ///
-    /// O(body + lines): one walk, which the listing already makes.
+    /// [`FunctionBlocks`], `Ok(Err)` where the body cannot be walked; asking no analysis, it notes no
+    /// block dead (OR7). O(body + I log I) over I instructions.
+    pub fn function_blocks(
+        &mut self,
+        entry: u64,
+    ) -> Result<Result<FunctionBlocks, NativeRefusal>, String> {
+        self.request(|this| {
+            let walked = match this.walked_view(entry)? {
+                Ok(walked) => walked,
+                Err(refusal) => return Ok(Err(refusal)),
+            };
+            let starts = (walked.lifted.iter())
+                .flat_map(|block| block.instructions.iter().map(|run| run.addr))
+                .collect::<std::collections::BTreeSet<_>>();
+            let placed = walked.shape.placed(starts, |start| *start);
+            let blocks = (placed.into_iter())
+                .map(|(address, size, _, edges)| Block {
+                    address,
+                    size,
+                    edges,
+                })
+                .collect();
+            Ok(Ok(FunctionBlocks {
+                entry,
+                blocks,
+                unfollowed: walked.unfollowed,
+            }))
+        })
+    }
+
+    /// [`FunctionGraph`]; a body that cannot be walked is refused. O(body + lines): one walk, each
+    /// line placed once.
     pub fn function_graph(&mut self, entry: u64) -> Result<FunctionGraph, String> {
         self.request(|this| this.graph_of(entry))
     }
 
     /// One function's graph, within a request already started.
     fn graph_of(&self, entry: u64) -> Result<FunctionGraph, String> {
-        let (listing, shape) = self.listed_body(entry)?;
+        let walked = self
+            .walked_view(entry)?
+            .map_err(|refusal| refusal.to_string())?;
+        let target = self.target(entry)?;
+        let lines = isolated(|| self.walked_lines(&target, entry, &walked.lifted).value);
+        let lines =
+            lines.map_err(|panicked| format!("no graph at {entry:#x}: its lines {panicked}"))?;
         // Both are in address order, so each line is placed once.
-        let placed = shape.placed(listing.lines.value, |line| line.address);
+        let placed = walked.shape.placed(lines, |line| line.address);
         let blocks = (placed.into_iter())
             .map(|(address, size, lines, edges)| GraphBlock {
-                address,
-                size,
+                block: Block {
+                    address,
+                    size,
+                    edges,
+                },
                 lines,
-                edges,
             })
             .collect();
         Ok(FunctionGraph {
             entry,
             blocks,
-            refused: listing.refused,
+            unfollowed: walked.unfollowed,
         })
     }
 
-    /// The listing and the shape of the body it lists, within a request already started; the
-    /// listing's edges are read off the shape once, `O(B log L)`.
-    fn listed_body(&self, entry: u64) -> Result<(FunctionListing, Shape), String> {
+    /// The function at `entry` as its walk states it, within a request already started: `Ok(Err)`
+    /// where its body cannot be walked. Asks `Walked` alone. O(body).
+    fn walked_view(&self, entry: u64) -> Result<Result<WalkView, NativeRefusal>, String> {
+        self.loaded()?;
+        self.assembled()?;
+        let target = self.target(entry)?;
+        let walk = match self.body_of(entry) {
+            Ok(walk) => walk,
+            Err(error) if !unwalkable(&error) => return Err(unwalked(entry, error)),
+            Err(error) => return Ok(Err(error)),
+        };
+        isolated(|| WalkView::of(&target, &self.view(), &walk))
+            .map(Ok)
+            .map_err(|panicked| format!("nothing is listed at {entry:#x}: its pads {panicked}"))
+    }
+
+    /// A walked body's lines, claiming only what each line and the walked def-use show. O(lines).
+    fn walked_lines(
+        &self,
+        target: &crate::native::NativeTarget<'_>,
+        entry: u64,
+        lifted: &[r2il::R2ILBlock],
+    ) -> Answer<Vec<Line>> {
+        let body = WalkedBody::new(entry, lifted, target.arch);
+        let answered = Answered {
+            body: Some(&body),
+            ..self.answered(None)
+        };
+        listed_by_block(&answered, lifted)
+    }
+
+    /// The listing, within a request already started; its edges are read off the shape of the body
+    /// it lists once, `O(B log L)`.
+    fn listed_body(&self, entry: u64) -> Result<FunctionListing, String> {
         let (mut listing, shape) = self.listed_shape(entry)?;
         listing.edges = flow_edges(&listing.lines.value, &shape);
         // The survey every request reads: its caller sets, never the reference index (D566). A survey
@@ -751,7 +891,7 @@ impl<S: Source + 'static> OpenProgram<S> {
         // Default-deny: with no survey, no byte is known held.
         let holders = survey.as_ref().map(|survey| &survey.holders);
         listing.gaps = gaps(&listing.lines.value, holders);
-        Ok((listing, shape))
+        Ok(listing)
     }
 
     /// [`Self::listed_body`] before its edges are read.
@@ -789,10 +929,12 @@ impl<S: Source + 'static> OpenProgram<S> {
         let walking = (self.db.get::<super::analysis::Walked>(&key))
             .map_err(|cycle| NativeRefusal::Prepare(format!("{cycle:?}")))?;
         let walk = walking.0.as_ref().map_err(Clone::clone)?;
-        let mut lifted = walk.lifted();
-        let pads = walk.pads(target.disasm, &self.view());
-        lifted.extend(pads.blocks.iter().map(|block| block.lifted.clone()));
-        lifted.sort_by_key(|block| block.addr);
+        let WalkView {
+            shape,
+            lifted,
+            pads,
+            ..
+        } = WalkView::of(target, &self.view(), walk);
         let body = WalkedBody::new(entry, &lifted, target.arch);
         // The `ret` notes read the sealed fact `afi` reads; a refused seal states none (D584).
         let sealed = match self.sealing(entry) {
@@ -804,7 +946,6 @@ impl<S: Source + 'static> OpenProgram<S> {
             .and_then(|sealed| sealed.facts().return_type());
         // The header reads the frame answer `afi` reads, off the seal the `ret` notes read.
         let noreturn = self.view().exit(entry, key.1);
-        let shape = proved_shape(prepared, Some(&pads));
         // Isolated on its own: a defect reading the header drops the header, never the lines.
         let info = sealed.as_ref().and_then(|sealed| {
             let artifact = prepared.artifact().artifact();
@@ -844,16 +985,14 @@ impl<S: Source + 'static> OpenProgram<S> {
     ) -> Result<(FunctionListing, Shape), String> {
         let walk = match self.body_of(entry) {
             Ok(walk) => walk,
-            Err(NativeRefusal::Panicked { location, message }) => {
-                let panicked = crate::isolation::Panicked { location, message };
+            Err(error @ NativeRefusal::Panicked { .. }) => {
+                let unwalked = unwalked(entry, error);
                 return Err(format!(
-                    "nothing is listed at {entry:#x}: the walk {panicked}, after the analysis was refused: {reason}"
+                    "{unwalked}, after the analysis was refused: {reason}"
                 ));
             }
+            Err(error) if error.names_no_function() => return Err(error.to_string()),
             Err(error) => {
-                if error.names_no_function() {
-                    return Err(error.to_string());
-                }
                 let listing = FunctionListing {
                     lines: Answer::complete(Vec::new()),
                     refused: Some(AnalysisRefused {
@@ -868,39 +1007,18 @@ impl<S: Source + 'static> OpenProgram<S> {
                 return Ok((listing, shape));
             }
         };
-        let body = walk.body();
-        let unresolved = body
-            .unresolved
-            .iter()
-            .filter(|stop| stop.reason == crate::body::UnresolvedReason::IndirectBranch)
-            .map(|stop| stop.addr)
-            .collect();
-        let mut lifted = walk.lifted();
-        let dispatches = lifted
-            .iter()
-            .filter_map(|block| Some(block.switch_info.as_ref()?.switch_addr))
-            .collect::<Vec<_>>();
-        let blocks = (body.blocks.iter()).map(|block| {
-            let successors = block.successors.clone();
-            (block.lifted.addr, u64::from(block.lifted.size), successors)
-        });
-        let pads = walk.pads(target.disasm, &self.view());
-        let shape = shape_of(blocks, dispatches.into_iter(), Some(&pads));
-        lifted.extend(pads.blocks.iter().map(|block| block.lifted.clone()));
-        lifted.sort_by_key(|block| block.addr);
-        let walked = WalkedBody::new(entry, &lifted, target.arch);
-        let answered = Answered {
-            body: Some(&walked),
-            ..self.answered(None)
-        };
+        let walked = WalkView::of(target, &self.view(), &walk);
         let listing = FunctionListing {
-            lines: listed_by_block(&answered, &lifted),
-            refused: Some(AnalysisRefused { reason, unresolved }),
+            lines: self.walked_lines(target, entry, &walked.lifted),
+            refused: Some(AnalysisRefused {
+                reason,
+                unresolved: walked.unfollowed.unresolved,
+            }),
             edges: Vec::new(),
             header: Header::default(),
             gaps: Vec::new(),
         };
-        Ok((listing, shape))
+        Ok((listing, walked.shape))
     }
 
     /// Survey the program once, radare2's `aa`: later answers are faster, never different (D573).

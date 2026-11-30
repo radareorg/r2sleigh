@@ -47,14 +47,14 @@ fn a_pad_is_a_block_with_an_unwind_edge_and_no_analysis_reads_it() {
     let starts = graph
         .blocks
         .iter()
-        .map(|block| block.address)
+        .map(|walked| walked.block.address)
         .collect::<Vec<_>>();
     assert_eq!(starts, [BASE, PAD]);
     let call = &graph.blocks[0];
+    let edges = &call.block.edges;
     assert!(
-        (call.edges.iter()).any(|edge| (edge.kind, edge.target) == (EdgeKind::Unwind, PAD)),
-        "{:#x?}",
-        call.edges
+        (edges.iter()).any(|edge| (edge.kind, edge.target) == (EdgeKind::Unwind, PAD)),
+        "{edges:#x?}"
     );
     // The prepared function is the normal flow alone.
     let prepared = padded.prepared(BASE).expect("prepared");
@@ -88,8 +88,8 @@ fn a_frame_whose_personality_has_no_row_joins_no_pad() {
     let starts = graph
         .blocks
         .iter()
-        .map(|block| block.address)
+        .map(|walked| walked.block.address)
         .collect::<Vec<_>>();
     assert_eq!(starts, [BASE]);
-    assert!(graph.blocks[0].edges.is_empty());
+    assert!(graph.blocks[0].block.edges.is_empty());
 }

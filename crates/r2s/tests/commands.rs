@@ -1483,6 +1483,47 @@ fn a_function_graph_is_drawn_with_its_branches_and_its_loop() {
     assert!(refused.out.contains("nothing mapped"), "{}", refused.out);
 }
 
+/// `afb` and `agf` answer from the walk alone (OR7, D55): R2S_STATS counts one walk and no
+/// analysis, seal, callee read, resolution, reference index or boundary.
+#[test]
+fn the_blocks_and_the_graph_ask_the_walk_alone() {
+    for command in ["afb", "agf"] {
+        let done = started(
+            Command::new(env!("CARGO_BIN_EXE_r2s"))
+                .env("R2S_STATS", "1")
+                .args(["-q", "-c", &format!("{command} @ {FNV1A32}")])
+                .arg(fixture()),
+        )
+        .wait_with_output()
+        .expect("the shell is waited for");
+        let stats = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{command}: {stats}");
+        let count = |stat: &str| {
+            let line = format!("r2s: stats: {stat} ");
+            (stats.lines())
+                .find_map(|row| row.strip_prefix(&line)?.parse::<u64>().ok())
+                .unwrap_or_else(|| panic!("{command}: no {stat} in {stats}"))
+        };
+        assert_eq!(count("walked.computed"), 1, "{command}: {stats}");
+        for stat in [
+            "analysed",
+            "sealed",
+            "callee_reads",
+            "resolved",
+            "rendered",
+            "references",
+            "call_boundaries",
+            "direct_sites",
+        ] {
+            assert_eq!(
+                count(&format!("{stat}.computed")),
+                0,
+                "{command} asked {stat}"
+            );
+        }
+    }
+}
+
 /// `afb` lists gcc -O0's `classify` block by block as radare2 does: the guard
 /// jumps to the default and falls into the dispatch, and the dispatch -- whose
 /// index is reloaded from the parameter's home the guard compared -- reaches
