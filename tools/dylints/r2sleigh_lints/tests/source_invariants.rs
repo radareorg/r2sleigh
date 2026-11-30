@@ -132,9 +132,8 @@ fn named_words(literal: &str) -> Option<&str> {
     (is_word && !name.ends_with('_')).then_some(name)
 }
 
-/// Every identifier production code declares: an item (`fn`, `struct`, ...), a field or typed
-/// binding (`name:`), a `let`, `for`, `Some(..)` or closure binding, or an enum variant. A use of
-/// a name is not its declaration.
+/// Every identifier production code declares, not merely uses: an item (`fn`, `struct`, ...), a
+/// field, a binding (`name:`, `let`, `for`, `Some(..)`, a closure's), or an enum variant.
 fn declared(source: source::View<'_>) -> std::collections::BTreeSet<&str> {
     const ITEMS: [&str; 13] = [
         "fn ", "struct ", "enum ", "trait ", "type ", "mod ", "const ", "static ", "union ",
@@ -181,9 +180,8 @@ fn declared(source: source::View<'_>) -> std::collections::BTreeSet<&str> {
     names
 }
 
-/// A lint names live code (D699; doc/rewrite_quality_gates.md, "Lints"). A def path's root is a
-/// crate the dylint run compiles, where `lint_names_nothing` resolves the rest; a bare name is
-/// declared by some crate's production code, or is rustc's name for a std item.
+/// A lint names live code (D699; doc/rewrite_quality_gates.md, "Lints"): a def path's root is a
+/// crate the run compiles (rustc resolves the rest), and a bare name is declared or a std item's.
 #[test]
 fn every_lint_name_predicate_names_live_code() {
     let crates = workspace_crates();

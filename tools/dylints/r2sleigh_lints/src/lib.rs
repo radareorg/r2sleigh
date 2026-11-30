@@ -685,9 +685,8 @@ fn owns_a_route(named: &Named, ty: rustc_middle::ty::Ty<'_>) -> bool {
     }
 }
 
-/// Whether `expr` selects a route: builds one (a literal, a kind used as a value rather than
-/// compared, a call that yields a route none of its operands carried) or writes one (an
-/// assignment, a `&mut` borrow). Reading, comparing and copying one are not selecting it.
+/// Whether `expr` builds a route (a literal, an uncompared kind, a call minting one) or writes
+/// one (an assignment, a `&mut` borrow); doc/rewrite_quality_gates.md, "Lints".
 fn selects_a_route(cx: &LateContext<'_>, named: &Named, expr: &Expr<'_>) -> bool {
     use rustc_hir::def::{CtorOf, DefKind, Res};
     let typeck = cx.typeck_results();
@@ -821,9 +820,8 @@ fn raw_call_target_address_parser_expr(
         )
 }
 
-/// Whether `expr` builds a callee policy (AGENTS.md gotcha 7): a call to an `r2types` builder of
-/// callee identity or import/model policy, a direct-target identity request, or a read of the raw
-/// callee map a resolution request carries.
+/// Whether `expr` builds a callee policy (AGENTS.md gotcha 7): an `r2types` identity or policy
+/// builder, a direct-target identity request, or a read of a resolution request's raw callee map.
 fn call_target_policy_ownership_expr(cx: &LateContext<'_>, named: &Named, expr: &Expr<'_>) -> bool {
     let typeck = cx.typeck_results();
     match expr.kind {
@@ -1409,9 +1407,8 @@ fn build_facts_handing_out_its_source(
         .collect()
 }
 
-/// The sealed stage an `.exhausted()` call or `.exhausted` field read passes through, following
-/// method receivers, fields, derefs and the initialiser of an immutable `let`. No pass can exhaust
-/// a stage `Prepared::seal` or `Sealed::into_artifact` built (D42).
+/// The sealed stage (D42) an `.exhausted()` call or `.exhausted` field read passes through,
+/// following method receivers, fields, derefs and the initialiser of an immutable `let`.
 fn exhausted_read_through_sealed_stage<'tcx>(
     cx: &LateContext<'tcx>,
     named: &Named,
