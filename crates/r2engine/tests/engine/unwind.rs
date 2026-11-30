@@ -56,6 +56,11 @@ fn a_pad_is_a_block_with_an_unwind_edge_and_no_analysis_reads_it() {
         (edges.iter()).any(|edge| (edge.kind, edge.target) == (EdgeKind::Unwind, PAD)),
         "{edges:#x?}"
     );
+    // `afb` lists the graph's blocks, the pad and its unwind edge with them, from the walk alone.
+    let listed = (padded.function_blocks(BASE).expect("a function")).expect("walked");
+    let graphed = (graph.blocks.iter()).map(|walked| &walked.block);
+    assert!(listed.blocks.iter().eq(graphed));
+    assert_eq!(padded.analysis_stats().analysed.computed, 0);
     // The prepared function is the normal flow alone.
     let prepared = padded.prepared(BASE).expect("prepared");
     let blocks = (prepared.outline().blocks.iter()).map(|block| block.addr);

@@ -130,7 +130,7 @@ As built:
   has answered every return, so a call only a pad makes is answered (its extents and holders); the
   reference index's listed walk walks them after its normal flow; the analysis' walk records the
   unwinds and walks none; a return's trace and the dispatch rounds look no pad up
-  (`Unwinds::Ignore`); `pdf`, `afb` and `afi` walk the pads beside the analysis' body and its
+  (`Unwinds::Ignore`); `pdf`, `afb`, `agf` and `afi` walk the pads beside the walked body and its
   tables (`body::pads_beside`). `afi` counts an edge only to a block's start, as `afb` lists it.
   `UnwindFrames::seal_pads` indexes every range with a pad once, so `pad_for` is O(log R).
 - Listing surfaces ask for both: `pdf`, `afb` (tag `u`, `EdgeKind::Unwind`), `afi`, `axt` and the

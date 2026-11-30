@@ -136,12 +136,13 @@ pub enum EdgeKind {
     Unwind,
 }
 
-/// Each block's extent and successors, as the walk that the lines came from
-/// left them, and each instruction whose dispatch the analysis read a table for.
 /// A block's start, size, and where control goes from it.
 type ShapeBlock = (u64, u64, Vec<(r2source::AdvisorySuccessorKind, u64)>);
 
+/// A walk's blocks and pads, each dispatch whose table it read, and each call's pad: the one source
+/// of every block view's edges (`afb`, `agf`, `afi`, the listing's flow).
 struct Shape {
+    /// In address order.
     blocks: Vec<ShapeBlock>,
     dispatches: std::collections::BTreeSet<u64>,
     /// Each call and its landing pad, sorted.
@@ -160,8 +161,10 @@ fn shape_of(
             let successors = block.successors.clone();
             (block.lifted.addr, u64::from(block.lifted.size), successors)
         });
+    let mut blocks = blocks.chain(pad_blocks).collect::<Vec<_>>();
+    blocks.sort_by_key(|(start, _, _)| *start);
     Shape {
-        blocks: blocks.chain(pad_blocks).collect(),
+        blocks,
         dispatches: dispatches.collect(),
         unwinds: pads.map(|pads| pads.unwinds.clone()).unwrap_or_default(),
     }
@@ -211,9 +214,9 @@ impl WalkView {
     }
 }
 
-/// Whether a walk's refusal is about the function's body, which the block views state, rather than
-/// no function at all or a defect, which refuse the request.
-fn unwalkable(error: &NativeRefusal) -> bool {
+/// Whether a walk's refusal is the body's own, which the block views state as their answer, rather
+/// than no function at all or a defect, which refuse the request.
+fn refuses_the_body(error: &NativeRefusal) -> bool {
     !error.names_no_function() && !matches!(error, NativeRefusal::Panicked { .. })
 }
 
@@ -269,46 +272,61 @@ fn add_new(edges: &mut Vec<GraphEdge>, more: impl Iterator<Item = GraphEdge>) {
     }
 }
 
-/// One walked block: its start, its size, the items placed in it and its typed edges.
-type WalkedBlock<T> = (u64, u64, Vec<T>, Vec<GraphEdge>);
-
 impl Shape {
-    /// Each walked block in address order with the items, sorted by `address`, whose address it
-    /// holds, each placed once, and its typed edges: what `afb`, `agf` and `afi` count. `O(B log B + I)`.
-    fn placed<T>(
-        &self,
-        items: impl IntoIterator<Item = T>,
-        address: impl Fn(&T) -> u64,
-    ) -> Vec<WalkedBlock<T>> {
-        let starts = (self.blocks.iter())
-            .map(|(start, _, _)| *start)
-            .collect::<std::collections::BTreeSet<_>>();
-        let mut walked = self.blocks.iter().collect::<Vec<_>>();
-        walked.sort_by_key(|(start, _, _)| *start);
-        let mut items = items.into_iter().peekable();
-        let mut placed = Vec::with_capacity(walked.len());
-        for &(start, size, ref successors) in walked {
-            while items.next_if(|item| address(item) < start).is_some() {}
-            let mut held = Vec::new();
-            while let Some(item) = items.next_if(|item| address(item) < start + size) {
-                held.push(item);
-            }
-            let dispatch =
-                (held.last()).is_some_and(|item| self.dispatches.contains(&address(item)));
-            let mut edges = edges_of(successors, dispatch, |target| starts.contains(&target));
+    /// Whether a block starts at `address`. `O(log B)`.
+    fn starts(&self, address: u64) -> bool {
+        (self.blocks)
+            .binary_search_by_key(&address, |(start, _, _)| *start)
+            .is_ok()
+    }
+
+    /// Whether the block over `start..end` holds a dispatch whose table was read. `O(log D)`.
+    fn dispatches_in(&self, start: u64, end: u64) -> bool {
+        self.dispatches.range(start..end).next().is_some()
+    }
+
+    /// Each block in address order with its typed edges, each edge to a block of the shape: what
+    /// `afb` lists. `O(B log B + S log B)` over S successors, with the pads' unwind edges.
+    fn blocks(&self) -> impl Iterator<Item = Block> + '_ {
+        self.blocks.iter().map(|&(start, size, ref successors)| {
+            let end = start.saturating_add(size);
+            let dispatch = self.dispatches_in(start, end);
+            let mut edges = edges_of(successors, dispatch, |target| self.starts(target));
             let calls = self.unwinds.partition_point(|(call, _)| *call < start)
-                ..self
-                    .unwinds
-                    .partition_point(|(call, _)| *call < start + size);
+                ..self.unwinds.partition_point(|(call, _)| *call < end);
             let pads = self.unwinds[calls].iter().map(|&(_, target)| GraphEdge {
                 target,
                 kind: EdgeKind::Unwind,
             });
-            add_new(
-                &mut edges,
-                pads.filter(|edge| starts.contains(&edge.target)),
-            );
-            placed.push((start, size, held, edges));
+            add_new(&mut edges, pads.filter(|edge| self.starts(edge.target)));
+            Block {
+                address: start,
+                size,
+                edges,
+            }
+        })
+    }
+
+    /// [`Self::blocks`], each with the items, sorted by `address`, whose address it holds, each
+    /// placed once: what `agf` draws and `afi` counts. `O(B log B + S log B + I)`.
+    fn placed<T>(
+        &self,
+        items: impl IntoIterator<Item = T>,
+        address: impl Fn(&T) -> u64,
+    ) -> Vec<(Block, Vec<T>)> {
+        let mut items = items.into_iter().peekable();
+        let mut placed = Vec::with_capacity(self.blocks.len());
+        for block in self.blocks() {
+            while items
+                .next_if(|item| address(item) < block.address)
+                .is_some()
+            {}
+            let end = block.address.saturating_add(block.size);
+            let mut held = Vec::new();
+            while let Some(item) = items.next_if(|item| address(item) < end) {
+                held.push(item);
+            }
+            placed.push((block, held));
         }
         placed
     }
@@ -326,11 +344,11 @@ impl Shape {
         let runs = pads.flat_map(|block| block.lifted.instructions.iter().map(|run| run.addr));
         let starts = spans.chain(runs).collect::<std::collections::BTreeSet<_>>();
         (self.placed(starts, |start| *start).into_iter())
-            .map(|(addr, size, held, edges)| super::info::Block {
-                addr,
-                size,
+            .map(|(block, held)| super::info::Block {
+                addr: block.address,
+                size: block.size,
                 instructions: held.len(),
-                successors: edges.len(),
+                successors: block.edges.len(),
             })
             .collect()
     }
@@ -354,7 +372,7 @@ fn flow_edges(lines: &[Line], shape: &Shape) -> Vec<FlowEdge> {
         else {
             continue;
         };
-        let dispatch = shape.dispatches.contains(&lines[last].address);
+        let dispatch = shape.dispatches_in(*address, address.saturating_add(*size));
         for edge in edges_of(successors, dispatch, |target| at(target).is_some()) {
             if !matches!(edge.kind, EdgeKind::Jump | EdgeKind::Taken) {
                 continue;
@@ -782,30 +800,19 @@ impl<S: Source + 'static> OpenProgram<S> {
     }
 
     /// [`FunctionBlocks`], `Ok(Err)` where the body cannot be walked; asking no analysis, it notes no
-    /// block dead (OR7). O(body + I log I) over I instructions.
+    /// block dead (OR7). O(body + B log B).
     pub fn function_blocks(
         &mut self,
         entry: u64,
     ) -> Result<Result<FunctionBlocks, NativeRefusal>, String> {
         self.request(|this| {
-            let walked = match this.walked_view(entry)? {
+            let (_, walked) = match this.walked_view(entry)? {
                 Ok(walked) => walked,
                 Err(refusal) => return Ok(Err(refusal)),
             };
-            let starts = (walked.lifted.iter())
-                .flat_map(|block| block.instructions.iter().map(|run| run.addr))
-                .collect::<std::collections::BTreeSet<_>>();
-            let placed = walked.shape.placed(starts, |start| *start);
-            let blocks = (placed.into_iter())
-                .map(|(address, size, _, edges)| Block {
-                    address,
-                    size,
-                    edges,
-                })
-                .collect();
             Ok(Ok(FunctionBlocks {
                 entry,
-                blocks,
+                blocks: walked.shape.blocks().collect(),
                 unfollowed: walked.unfollowed,
             }))
         })
@@ -819,24 +826,16 @@ impl<S: Source + 'static> OpenProgram<S> {
 
     /// One function's graph, within a request already started.
     fn graph_of(&self, entry: u64) -> Result<FunctionGraph, String> {
-        let walked = self
+        let (target, walked) = self
             .walked_view(entry)?
             .map_err(|refusal| refusal.to_string())?;
-        let target = self.target(entry)?;
         let lines = isolated(|| self.walked_lines(&target, entry, &walked.lifted).value);
         let lines =
             lines.map_err(|panicked| format!("no graph at {entry:#x}: its lines {panicked}"))?;
         // Both are in address order, so each line is placed once.
         let placed = walked.shape.placed(lines, |line| line.address);
         let blocks = (placed.into_iter())
-            .map(|(address, size, lines, edges)| GraphBlock {
-                block: Block {
-                    address,
-                    size,
-                    edges,
-                },
-                lines,
-            })
+            .map(|(block, lines)| GraphBlock { block, lines })
             .collect();
         Ok(FunctionGraph {
             entry,
@@ -845,20 +844,23 @@ impl<S: Source + 'static> OpenProgram<S> {
         })
     }
 
-    /// The function at `entry` as its walk states it, within a request already started: `Ok(Err)`
+    /// The function at `entry` and its walk's view, within a request already started: `Ok(Err)`
     /// where its body cannot be walked. Asks `Walked` alone. O(body).
-    fn walked_view(&self, entry: u64) -> Result<Result<WalkView, NativeRefusal>, String> {
+    fn walked_view(
+        &self,
+        entry: u64,
+    ) -> Result<Result<(crate::native::NativeTarget<'_>, WalkView), NativeRefusal>, String> {
         self.loaded()?;
         self.assembled()?;
         let target = self.target(entry)?;
         let walk = match self.body_of(entry) {
             Ok(walk) => walk,
-            Err(error) if !unwalkable(&error) => return Err(unwalked(entry, error)),
-            Err(error) => return Ok(Err(error)),
+            Err(error) if refuses_the_body(&error) => return Ok(Err(error)),
+            Err(error) => return Err(unwalked(entry, error)),
         };
-        isolated(|| WalkView::of(&target, &self.view(), &walk))
-            .map(Ok)
-            .map_err(|panicked| format!("nothing is listed at {entry:#x}: its pads {panicked}"))
+        let view = isolated(|| WalkView::of(&target, &self.view(), &walk))
+            .map_err(|panicked| format!("nothing is listed at {entry:#x}: its pads {panicked}"))?;
+        Ok(Ok((target, view)))
     }
 
     /// A walked body's lines, claiming only what each line and the walked def-use show. O(lines).
