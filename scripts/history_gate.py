@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fail if an answer depends on the commands run before it (ROADMAP D573).
 
-Every request answers in the closed world, so `pdd`, `pdf` and `afi` at an address are a function
-of the bytes and the request. For each function of the list this runs each command alone, after
+Every request answers in the closed world, so `pdd`, `pdf`, `afi` and `afb` at an address are a
+function of the bytes and the request. For each function of the list this runs each command alone, after
 `aa`, after `afl`, and inside one session that asks the binary's whole list, forward and reversed,
 and compares the bytes. The order runs cover what the database holds between requests.
 
@@ -24,7 +24,7 @@ import tomllib
 from dataclasses import dataclass
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-COMMANDS = ("pdd", "pdf", "afi")
+COMMANDS = ("pdd", "pdf", "afi", "afb")
 PREFIXES = ("aa", "afl")
 FAILED = "<r2s exit "
 JUDGED = pathlib.Path(__file__).resolve().parent / "residual_shift_judged.toml"
