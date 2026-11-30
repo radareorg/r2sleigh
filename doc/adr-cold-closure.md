@@ -121,6 +121,15 @@ only").
   the same primitive.
 - **Names intern apart from the schedule.** An id is derived from the text, in a sharded table
   with a lock-free read path and no `u32::MAX` saturation. D54's per-function clause stays open.
+- As built (D692): a name carries `text_hash`, a fixed `const fn` of its bytes, and no id; `Hash`
+  and `index_hash` read it, `Ord` the text, `Eq` the entry. It is not an identity: a collision
+  costs a probe, never a merge, since the table and every map compare the text or the entry. The
+  table is 64 shards by the hash's high bits. A shard's entries sit in 256-entry chunks of
+  `OnceLock`s and never move; its probe table holds `u32` entry indices, at most half full, and
+  is doubled by copy under the shard's lock. A hit is acquire loads and one comparison, no lock
+  and no `unsafe`; a miss retries under the lock, which keeps one entry per spelling. A
+  superseded table is kept, since a reader may hold it, so slots cost at most twice the live
+  table. A shard refuses (panics) at 2^32 - 1 spellings, never saturates.
 
 ### 5. The survey walks each round in parallel
 
