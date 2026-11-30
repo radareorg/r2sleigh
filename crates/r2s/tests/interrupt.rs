@@ -73,6 +73,8 @@ fn after_a_stop_the_session_answers_as_a_fresh_one() {
     let mut stdout = BufReader::new(shell.stdout.take().expect("stdout"));
     writeln!(stdin, "?e go\n{asked}").expect("the shell reads");
     until(&mut stdout, "go");
+    // `go` is printed between statements, where ^C ends the shell: let `pdd` begin first.
+    std::thread::sleep(Duration::from_millis(30));
     interrupt(&shell);
     writeln!(stdin, "?e after\n{asked}\nq").expect("the shell reads");
     let mut said = String::new();
