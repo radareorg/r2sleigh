@@ -148,6 +148,14 @@ impl Driver {
     }
 }
 
+/// However the thread that draws ends (`q`, an error, a panic), nothing is left to read what is in
+/// flight, so the engine stops it rather than finishing it (D689).
+impl Drop for Driver {
+    fn drop(&mut self) {
+        self.app.stop_all();
+    }
+}
+
 fn gone() -> io::Error {
     io::Error::other("the engine's thread stopped")
 }
@@ -179,8 +187,9 @@ impl Drop for Screen {
 /// The host is served on the calling thread, where it lives; the terminal is
 /// read and drawn on a thread of its own that never touches the host. The
 /// host is back, at the seek the user left, when this returns. Leaving while
-/// the engine is in the middle of an answer restores the terminal at once and
-/// stops that answer, returning once the engine polls.
+/// the engine is in the middle of an answer (a fetch, a `:` command or a `g`
+/// seek; never a write) restores the terminal at once and stops that answer,
+/// returning once the engine polls.
 pub fn run(host: &mut dyn Host) -> io::Result<()> {
     let screen = Screen::enter()?;
     let (driver, engine) = connect();

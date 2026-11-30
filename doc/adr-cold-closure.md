@@ -154,7 +154,11 @@ only").
   finished is printed and its effects stand. Waiting for input, or on a second `^C` before the
   stop lands, the shell exits 130. In the visual mode SIGINT does nothing: the terminal is raw, so
   `^C` is the mode's key, and exiting would leave the terminal raw.
-  r2s-tui: a newer rendering, graph or list key stops the one in flight, and leaving stops all.
+  r2s-tui: a newer rendering, graph or list key stops the one in flight; a request sent while
+  one runs that no pane shows stops it, since the worker is serial (a glance away that asks
+  nothing leaves it running); a command (`:`, `z`) stops every one in flight, as its answer makes
+  them stale; leaving, however the drawing thread ends, stops every fetch, command and seek by
+  name. A write is never stopped.
 
 ### 7. Conditional: a ceiling on what a call may read
 

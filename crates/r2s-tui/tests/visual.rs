@@ -231,8 +231,12 @@ impl Host for Program {
         self.stop = None;
     }
     fn run(&mut self, command: &str) -> Result<String, String> {
+        self.seen().commands.push(command.to_owned());
+        // A command that renders, as `pdd` does, takes as long as the rendering.
+        if command == "pdd" {
+            return self.decompile(0x1000).map(|_| String::new());
+        }
         let mut seen = self.seen();
-        seen.commands.push(command.to_owned());
         match command.split_once(' ') {
             Some(("s", target)) => {
                 let parsed = u64::from_str_radix(target.trim_start_matches("0x"), 16)
@@ -629,6 +633,10 @@ fn a_rendering_under_way_blocks_neither_the_frame_nor_the_keys() {
         }
         assert_eq!(ui.view(), View::Decompiler);
         assert!(!ui.screen().contains("fcn_2000();"));
+        // The pane passed through asked for its answer, which stopped the rendering no pane then
+        // showed (D689); back on the C, it is asked again.
+        release.send(()).expect("the host waits");
+        assert_eq!(started.recv(), Ok(0x1000), "asked again");
         release.send(()).expect("the host waits");
         ui.settle();
         let rendered = ui.screen();
@@ -678,6 +686,52 @@ fn a_newer_rendering_stops_the_one_under_way() {
     let seen = seen.lock().unwrap();
     assert_eq!(seen.decompiled, [0x1000, 0x2000]);
     assert_eq!(seen.stopped, [0x1000], "the first rendering saw its stop");
+}
+
+/// Leaving the pane that shows a slow rendering stops it, so the disassembly's lines are not
+/// queued behind it; coming back asks again (D689).
+#[test]
+fn leaving_a_slow_pane_stops_its_answer_and_the_shown_pane_answers() {
+    let (mut host, seen) = Program::new();
+    let (started, on_start) = channel();
+    host.spin = Some(started);
+    visual(host, Arc::clone(&seen), |ui| {
+        assert!(ui.key('p'));
+        assert_eq!(on_start.recv(), Ok(0x1000), "the rendering is under way");
+        // Back in the disassembly, follow the call: lines no answer held yet.
+        assert!(ui.key('P'));
+        assert!(ui.key('\n'));
+        ui.settle();
+        assert_eq!(ui.seek(), 0x2000);
+        let shown = ui.screen();
+        assert!(shown.contains("0x00002000"), "{shown}");
+        assert_eq!(seen.lock().unwrap().stopped, [0x1000]);
+        assert_eq!(seen.lock().unwrap().decompiled, [0x1000]);
+        // Back on 0x1000's C, the stopped rendering is asked again.
+        assert!(ui.key('u'));
+        ui.settle();
+        assert!(ui.key('p'));
+        assert_eq!(on_start.recv(), Ok(0x1000), "asked again");
+        assert!(!ui.key('q'));
+    });
+    assert_eq!(seen.lock().unwrap().stopped, [0x1000, 0x1000]);
+}
+
+/// A command in flight when the mode is left is stopped, not waited for.
+#[test]
+fn leaving_stops_a_command_under_way() {
+    let (mut host, seen) = Program::new();
+    let (started, on_start) = channel();
+    host.spin = Some(started);
+    visual(host, Arc::clone(&seen), |ui| {
+        for c in ":pdd".chars() {
+            assert!(ui.key(c));
+        }
+        assert!(ui.key('\n'));
+        assert_eq!(on_start.recv(), Ok(0x1000), "the command is under way");
+        assert!(!ui.key('q'), "q leaves");
+    });
+    assert_eq!(seen.lock().unwrap().stopped, [0x1000]);
 }
 
 /// Leaving stops the answer under way, so the mode returns without waiting for it.

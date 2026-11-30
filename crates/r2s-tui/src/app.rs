@@ -263,6 +263,8 @@ pub struct App {
     next_tag: u64,
     /// Commands, seeks by name and writes in flight, the latest named.
     pub(crate) running: usize,
+    /// The stops of the commands and seeks by name in flight, oldest first: leaving stops them.
+    commands: std::collections::VecDeque<Stop>,
     pub(crate) running_what: String,
     pub(crate) ticks: usize,
     /// What the text after a line's `;` shows, cycled by `z` (D582).
@@ -327,6 +329,7 @@ impl App {
             land: false,
             next_tag: 0,
             running: 0,
+            commands: std::collections::VecDeque::new(),
             running_what: String::new(),
             ticks: 0,
             notes: Notes::Reader,
@@ -473,14 +476,7 @@ impl App {
         }
         // The seek goes first, so every request after it sees it.
         self.sync_seek(effects);
-        let (lines, bytes, rendering, graph) = match self.view {
-            View::Disassembly => (true, false, false, false),
-            View::Decompiler => (false, false, true, false),
-            View::Hex => (false, true, false, false),
-            View::Graph => (false, false, false, true),
-            View::Split => (true, false, true, false),
-            View::List(_) => (false, false, false, false),
-        };
+        let (lines, bytes, rendering, graph) = self.panes();
         if lines {
             self.sync_lines(effects);
         }
@@ -554,9 +550,44 @@ impl App {
         }
     }
 
+    /// Which panes the view in front shows: the lines, the bytes, the rendering, the graph.
+    fn panes(&self) -> (bool, bool, bool, bool) {
+        match self.view {
+            View::Disassembly => (true, false, false, false),
+            View::Decompiler => (false, false, true, false),
+            View::Hex => (false, true, false, false),
+            View::Graph => (false, false, false, true),
+            View::Split => (true, false, true, false),
+            View::List(_) => (false, false, false, false),
+        }
+    }
+
+    /// Stop the slow fetches in flight that no pane in front shows: a request sent now would wait
+    /// behind them on the engine's thread. One left alone goes on, so a glance away loses nothing.
+    fn stop_hidden(&mut self) {
+        let (_, _, rendering, graph) = self.panes();
+        let list = self.wanted_list();
+        self.stop_fetches(|key| match key {
+            Key::Decompiled(_) => !rendering,
+            Key::Graph(_) => !graph,
+            key => Some(*key) != list,
+        });
+    }
+
     /// Ask the engine for `key`'s answer, which its query database holds or computes, unless the
     /// slot already has a request in flight (whose answer is weighed when it arrives).
     fn want(&mut self, key: Key, effects: &mut Vec<Effect>) {
+        let asked = |slot: &Option<(u64, Key, Stop)>| slot.as_ref().map(|(_, asked, _)| *asked);
+        let in_flight = match key {
+            Key::Lines { .. } => asked(&self.lines.asked),
+            Key::Bytes { .. } => asked(&self.bytes.asked),
+            Key::Decompiled(_) => asked(&self.rendering.asked),
+            Key::Graph(_) => asked(&self.graph.asked),
+            Key::List(..) => asked(&self.list.asked),
+        };
+        if in_flight != Some(key) {
+            self.stop_hidden();
+        }
         let tag = self.next_tag;
         let (slot, supersedes) = match key {
             Key::Lines { .. } => (&mut self.lines.asked, false),
@@ -579,8 +610,8 @@ impl App {
         effects.push(Effect::Request(Request::Fetch { tag, key, stop }));
     }
 
-    /// Stop every fetch in flight.
-    fn stop_all(&self) {
+    /// Stop every fetch, command and seek by name in flight: nothing is left to read them.
+    pub(crate) fn stop_all(&self) {
         let slots = [
             &self.lines.asked,
             &self.bytes.asked,
@@ -590,6 +621,26 @@ impl App {
         ];
         for (_, _, stop) in slots.into_iter().flatten() {
             stop.stop();
+        }
+        self.commands.iter().for_each(Stop::stop);
+    }
+
+    /// Stop the rendering, graph and list fetches in flight that `stopped` names by whether a
+    /// pane shows them, and free their slots: a pane that shows one again asks again, from the
+    /// answers the engine held before the stop (D689).
+    fn stop_fetches(&mut self, stopped: impl Fn(&Key) -> bool) {
+        let slots = [
+            &mut self.rendering.asked,
+            &mut self.graph.asked,
+            &mut self.list.asked,
+        ];
+        for slot in slots {
+            if let Some((_, key, stop)) = slot.as_ref()
+                && stopped(key)
+            {
+                stop.stop();
+                *slot = None;
+            }
         }
     }
 
@@ -638,6 +689,7 @@ impl App {
             }
             Answer::Ran { result, from, seek } => {
                 self.running = self.running.saturating_sub(1);
+                self.commands.pop_front();
                 self.message = match result {
                     Ok(output) if output.trim().is_empty() => Message::None,
                     Ok(output) => Message::Output(output),
@@ -658,6 +710,7 @@ impl App {
             }
             Answer::Went(went) => {
                 self.running = self.running.saturating_sub(1);
+                self.commands.pop_front();
                 match went {
                     Ok(address) => {
                         self.go(address);
@@ -857,7 +910,8 @@ impl App {
                 self.notes = self.notes.next();
                 let proof = self.notes == Notes::Proof;
                 let command = format!("e asm.proof={proof}");
-                self.ask(effects, "notes", Request::Run(command));
+                let stop = Stop::default();
+                self.ask(effects, "notes", Request::Run { command, stop });
             }
             KeyCode::Char('x') => {
                 self.filter.clear();
@@ -1053,13 +1107,16 @@ impl App {
                 match prompt {
                     // `:`: run a shell command and show what it printed.
                     Prompt::Command(command) if !command.trim().is_empty() => {
-                        self.ask(effects, &command, Request::Run(command.clone()));
+                        let (what, stop) = (command.clone(), Stop::default());
+                        self.ask(effects, &what, Request::Run { command, stop });
                     }
                     // `g`: seek through the shell's own `s`, so an address
                     // expression or a name means what it means at the prompt.
                     Prompt::Goto(target) if !target.trim().is_empty() => {
                         let target = target.trim().to_owned();
-                        self.ask(effects, &format!("s {target}"), Request::Goto(target));
+                        let stop = Stop::default();
+                        let what = format!("s {target}");
+                        self.ask(effects, &what, Request::Goto { target, stop });
                     }
                     _ => {}
                 }
@@ -1072,6 +1129,18 @@ impl App {
     fn ask(&mut self, effects: &mut Vec<Effect>, what: &str, request: Request) {
         // The engine's thread runs it at the seek on screen.
         self.sync_seek(effects);
+        match &request {
+            // A command changes what every answer shows: one in flight would be stale on arrival.
+            Request::Run { stop, .. } => {
+                self.stop_fetches(|_| true);
+                self.commands.push_back(stop.clone());
+            }
+            Request::Goto { stop, .. } => {
+                self.stop_hidden();
+                self.commands.push_back(stop.clone());
+            }
+            _ => self.stop_hidden(),
+        }
         self.running += 1;
         what.clone_into(&mut self.running_what);
         effects.push(Effect::Request(request));

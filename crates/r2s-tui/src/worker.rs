@@ -89,11 +89,12 @@ pub enum Request {
     Fetch { tag: u64, key: Key, stop: Stop },
     /// Write bytes into the patch layer.
     Write { at: u64, bytes: Vec<u8> },
-    /// Run a shell command, as the prompt would.
-    Run(String),
+    /// Run a shell command, as the prompt would; once `stop` is set (leaving the mode), it is
+    /// answered as stopped.
+    Run { command: String, stop: Stop },
     /// Resolve a seek target (an address expression or a name) through the
-    /// shell's `s`, leaving the shell's cursor where it was.
-    Goto(String),
+    /// shell's `s`, leaving the shell's cursor where it was; stopped as `Run` is.
+    Goto { target: String, stop: Stop },
     /// Answered with [`Answer::Flushed`] once every request before it is.
     Flush,
 }
@@ -180,23 +181,37 @@ fn answer(host: &mut dyn Host, request: Request) -> Option<Answer> {
             let result = host.write(at, &bytes);
             Answer::Wrote { at, result }
         }
-        Request::Run(command) => {
+        Request::Run { command, stop } => {
             let from = host.seek();
-            let result = host.run(&command);
+            let result = stoppable(host, &stop, &mut |host| host.run(&command));
             Answer::Ran {
                 result,
                 from,
                 seek: host.seek(),
             }
         }
-        Request::Goto(target) => {
+        Request::Goto { target, stop } => {
             let before = host.seek();
-            let went = host.run(&format!("s {target}")).map(|_| host.seek());
+            let went = stoppable(host, &stop, &mut |host| {
+                host.run(&format!("s {target}")).map(|_| host.seek())
+            });
             host.set_seek(before);
             Answer::Went(went)
         }
         Request::Flush => Answer::Flushed,
     })
+}
+
+/// `work`'s answer under `stop`; a stopped one is answered as stopped, never as what it built.
+fn stoppable<T>(
+    host: &mut dyn Host,
+    stop: &Stop,
+    work: &mut dyn FnMut(&mut dyn Host) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut answer = None;
+    host.under(stop, &mut |host| answer = Some(work(host)));
+    let answer = answer.filter(|_| !stop.stopped());
+    answer.unwrap_or_else(|| Err("stopped".to_owned()))
 }
 
 fn fetch(host: &mut dyn Host, key: Key) -> Fetched {
