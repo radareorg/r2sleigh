@@ -157,12 +157,15 @@ impl TypeAnalysis {
                     }
                 };
                 let width_bits = carrier_width.checked_mul(8)?;
-                // The header's own type, its sign the slot's row (D265), so an extern spells it alike.
-                Some(crate::admit_declaration_type(
+                // The header's own type, its sign the slot's row (D265) and its class the slot's
+                // section (D358), so an extern spells it alike.
+                let report = self.function_facts.report();
+                let (ty, _) = crate::parameter_types::at_slot_class(
                     parameter.ty.clone()?,
-                    width_bits,
-                    ptr_bits,
-                ))
+                    crate::function_facts::slot_types(&self.source, report, slot),
+                    crate::function_facts::slot_class(&self.source, slot),
+                );
+                Some(crate::admit_declaration_type(ty, width_bits, ptr_bits))
             })
             .collect::<Option<Vec<_>>>()?;
         let unproven = self.unproven_carrier_bits();

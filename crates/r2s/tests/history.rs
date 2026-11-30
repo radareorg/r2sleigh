@@ -68,3 +68,23 @@ fn a_ret_note_states_the_result_afi_states() {
     );
     assert!(!listing.contains("returns rax"), "{listing}");
 }
+
+/// D358: clang 18 -O2 AArch64 `fadd` and `dmul` name their float parameters cold, as after `aa`.
+#[test]
+fn a_cold_arm64_float_body_names_its_parameters_as_aa_does() {
+    const FP: &str = "tests/fixtures/float_params_clang_aarch64_O2";
+    for (at, prototype) in [
+        (0x210158, "float fcn_210158(float arg0, float arg1)"),
+        (0x210160, "double fcn_210160(uint32_t arg0, double arg1)"),
+    ] {
+        let asked = format!("pdd @ {at:#x}");
+        let cold = shell(FP, &asked);
+        assert!(cold.starts_with(prototype), "{cold}");
+        let surveyed = shell(FP, "aa");
+        assert_eq!(
+            shell(FP, &format!("aa; {asked}")),
+            format!("{surveyed}{cold}"),
+            "{asked}"
+        );
+    }
+}

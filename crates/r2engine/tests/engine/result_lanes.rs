@@ -1141,3 +1141,31 @@ fn an_aarch64_call_reading_no_lane_of_a_written_float_callee_is_rendered() {
     assert!(!text.contains("CallNotRendered"), "{text}");
     assert!(text.contains("scratch()"), "{text}");
 }
+
+/// D358: a body no caller reads states its float section. AArch64 `fadd s0, s0, s1` hands x0 back
+/// beside the written s0; `ucvtf d1, w0; fmul d0, d1, d0` reads w0 and d0.
+const A64_FLOAT_BODIES: &[u8] = &[
+    0x00, 0x28, 0x21, 0x1e, // 1000 fadd s0, s0, s1
+    0xc0, 0x03, 0x5f, 0xd6, // 1004 ret
+    0x01, 0x00, 0x63, 0x1e, // 1008 ucvtf d1, w0
+    0x20, 0x08, 0x60, 0x1e, // 100c fmul d0, d1, d0
+    0xc0, 0x03, 0x5f, 0xd6, // 1010 ret
+];
+
+#[test]
+fn an_aarch64_float_body_no_caller_reads_names_its_float_parameters() {
+    let functions = [("fadd", BASE, 0x08), ("dmul", BASE + 0x08, 0x0c)];
+    let mut open = OpenProgram::of(Literal::of_code(A64_FLOAT_BODIES, &functions).in_aarch64());
+    for (at, prototype) in [
+        (BASE, "fadd(float arg0, float arg1)"),
+        (BASE + 0x08, "dmul(r2sleigh_word_u32 arg0, double arg1)"),
+    ] {
+        let rendered = open.rendered(at).expect("it renders");
+        let text = rendered.response.output.into_text();
+        assert!(text.contains(prototype), "{text}");
+        assert!(
+            text.contains("the result is unproven (EntryInput)"),
+            "{text}"
+        );
+    }
+}

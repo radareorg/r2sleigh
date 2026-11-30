@@ -2100,7 +2100,8 @@ fn recover_interface_inner(
                         float_unwritten: false,
                     });
                 }
-                // An argument handed back beside a written float: the callers' reads choose.
+                // An argument handed back beside a written float: the callers' reads choose, and
+                // what feeds the written lane is observed, as the integer one names no value (D358).
                 None if handed_back => {
                     result_carriers = Some(r2source::SourceResultCarriers {
                         integer: candidate,
@@ -2110,6 +2111,7 @@ fn recover_interface_inner(
                         float_second: None,
                         float_unwritten: false,
                     });
+                    candidate_live_out = float_live_out;
                 }
                 None => {}
             }
