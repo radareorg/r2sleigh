@@ -914,12 +914,11 @@ fn a_function_whose_analysis_is_refused_is_still_listed_and_says_why() {
     // panic, or running out of memory -- took the disassembly with it. The
     // bytes never depend on the analysis: the plain walk is listed, and the
     // dispatch it could not follow is named rather than guessed at.
-    let mut program = OpenProgram::of(table_switch());
-    let cancellation = r2engine::EngineCancellationToken::default();
-    program.begin_request(r2engine::EngineExecutionControl::with_cancellation(
-        cancellation.clone(),
-    ));
-    cancellation.cancel();
+    // A stop is the request's and lists nothing (D689), so a defect reading the table refuses here.
+    let mut program = OpenProgram::of(Faulting {
+        literal: table_switch(),
+        at: BASE + 0x30,
+    });
     let listing = program
         .function_listing(BASE)
         .expect("the refusal is the analysis's, not the listing's");
@@ -927,8 +926,9 @@ fn a_function_whose_analysis_is_refused_is_still_listed_and_says_why() {
     let refused = listing.refused.expect("it says the analysis was refused");
     assert!(
         matches!(
-            refused.reason,
-            r2engine::native::NativeRefusal::Stopped(r2ssa::SsaPrepareError::Cancelled)
+            &refused.reason,
+            r2engine::native::NativeRefusal::Panicked { message, .. }
+                if message.contains("a defect reading 0x1030")
         ),
         "{:?}",
         refused.reason
@@ -941,8 +941,9 @@ fn a_function_whose_analysis_is_refused_is_still_listed_and_says_why() {
         listed(&listing.lines.value),
         vec![BASE, BASE + 3, BASE + 5, dispatch, BASE + 0x20, BASE + 0x25]
     );
-    // Asked again with nothing stopping it, the arms are there and nothing is refused.
-    let analysed = program.function_listing(BASE).expect("it lists");
+    // The same bytes read with no defect: the arms are there and nothing is refused.
+    let analysed = OpenProgram::of(table_switch()).function_listing(BASE);
+    let analysed = analysed.expect("it lists");
     assert!(analysed.refused.is_none());
     assert!(listed(&analysed.lines.value).contains(&0x100e));
 }

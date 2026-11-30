@@ -103,6 +103,10 @@ pub fn isolated<T>(work: impl FnOnce() -> T) -> Result<T, Panicked> {
     let result = std::panic::catch_unwind(AssertUnwindSafe(work));
     DEPTH.with(|depth| depth.set(depth.get() - 1));
     result.map_err(|payload| {
+        // A stop is the request's, not this function's defect: it unwinds to the request (D689).
+        if payload.is::<crate::Stopped>() {
+            std::panic::resume_unwind(payload);
+        }
         let message = payload
             .downcast_ref::<&str>()
             .map(|message| (*message).to_owned())
@@ -128,6 +132,13 @@ mod tests {
         let location = caught.location.expect("the hook saw it");
         assert!(location.file.ends_with("isolation.rs"), "{location}");
         assert_eq!(location.line, line);
+    }
+
+    #[test]
+    fn a_stop_unwinds_through_every_boundary_to_the_request() {
+        let caught = crate::Stopped::caught(|| isolated(|| -> u32 { crate::Stopped::throw() }));
+        assert_eq!(caught, Err(crate::Stopped));
+        assert_eq!(DEPTH.with(Cell::get), 0);
     }
 
     #[test]

@@ -43,6 +43,11 @@ pub trait Inputs {
 
     /// Whether anything in `range` has been written since `revision`.
     fn written_since(&self, revision: u64, range: &Range<u64>) -> bool;
+
+    /// Whether the request running was stopped: sticky until the request ends, `O(1)` (D689).
+    fn stopped(&self) -> bool {
+        false
+    }
 }
 
 /// One kind of derived fact.
@@ -61,7 +66,7 @@ pub trait Query<I: Inputs>: 'static {
     /// The answer, reading the program only through `db`.
     fn compute(db: &Db<I>, key: &Self::Key) -> Self::Value;
 
-    /// Whether this answer is held; see [`Hold`].
+    /// Whether this answer is held; see [`Hold`]. A stop is the database's to see, never the value's.
     fn hold(_value: &Self::Value) -> Hold {
         Hold::Held
     }
@@ -88,8 +93,6 @@ pub enum Hold {
     Held,
     /// Depends on where a cycle was entered: not held, and its asker reads what it read instead.
     Transient,
-    /// The request's stop, not the program's: neither it nor what read it is held.
-    Stopped,
 }
 
 /// A query asked, through some chain, for itself.
@@ -392,6 +395,14 @@ impl<I: Inputs + 'static> Db<I> {
         stats.table_seals += control.table_seals();
     }
 
+    /// Leave the request where it was stopped; `O(1)`, one load (D689). Called at every compute
+    /// and inside the loops that read many bodies without one.
+    pub fn poll(&self) {
+        if self.inputs.stopped() {
+            crate::Stopped::throw();
+        }
+    }
+
     /// The answer to `Q` at `key`, reused where nothing it read has moved.
     pub fn get<Q: Query<I>>(&self, key: &Q::Key) -> Result<Rc<Q::Value>, Cycle> {
         let table = self.table::<Q>();
@@ -526,8 +537,11 @@ impl<I: Inputs + 'static> Db<I> {
             let held = entry.value.as_ref()?;
             Some(**held == value)
         });
+        // A row derived once the request stopped may be partial: its owner is not held either.
         match self.frames.borrow_mut().last_mut() {
-            Some(frame) if !frame.stopped => frame.deposit_moved |= held != Some(true),
+            Some(frame) if !frame.stopped && !self.inputs.stopped() => {
+                frame.deposit_moved |= held != Some(true);
+            }
             _ => return,
         }
         let deps: Rc<[Dep]> = Rc::new([Dep::Query {
@@ -585,7 +599,9 @@ impl<I: Inputs + 'static> Db<I> {
     /// Hold answers a computation found besides its own, depending on what it has read; each must equal a direct computation.
     pub fn deposit<Q: Query<I>>(&self, answers: impl IntoIterator<Item = (Q::Key, Q::Value)>) {
         let deps: Rc<[Dep]> = match self.frames.borrow().last() {
-            Some(frame) if !frame.stopped => coalesced(frame.deps.clone()).into(),
+            Some(frame) if !frame.stopped && !self.inputs.stopped() => {
+                coalesced(frame.deps.clone()).into()
+            }
             _ => return,
         };
         let table = self.table::<Q>();
@@ -663,7 +679,11 @@ impl<I: Inputs + 'static, K: Ord> Drop for Running<'_, I, K> {
     fn drop(&mut self) {
         if let Some(key) = self.key.take() {
             self.running.borrow_mut().remove(&key);
-            self.db.frames.borrow_mut().pop();
+            // An unwound answer is not held, so the `Newest` entries it read wait on it no more.
+            let frame = self.db.frames.borrow_mut().pop();
+            if let Some(frame) = frame {
+                self.db.settle(frame.pending, false);
+            }
         }
     }
 }
@@ -800,6 +820,7 @@ impl<Q: Query<I>, I: Inputs + 'static> Table<Q, I> {
 
     /// Run the query at `key` and hold its answer unless it stopped; its value and `changed_at`.
     fn execute(&self, db: &Db<I>, key: &Q::Key) -> Result<(Rc<Q::Value>, Option<u64>), Cycle> {
+        db.poll();
         if !self.running.borrow_mut().insert(key.clone()) {
             return Err(Cycle {
                 query: Q::NAME,
@@ -821,16 +842,14 @@ impl<Q: Query<I>, I: Inputs + 'static> Table<Q, I> {
         self.count(|stats| stats.computed += 1);
         db.stats.borrow_mut().computed += 1;
         let mut entries = self.entries.borrow_mut();
-        let hold = match tainted {
-            true => Hold::Stopped,
-            false => Q::hold(&value),
-        };
-        if hold != Hold::Held {
+        // The stop is sticky, so an answer that saw it sees it here; one done before it is exact (D689).
+        let stopped = tainted || db.inputs.stopped();
+        if stopped || Q::hold(&value) != Hold::Held {
             entries.remove(key);
             drop(entries);
             // A held asker reads what this read, so the entries wait on it; else none is held.
             if let Some(asker) = db.frames.borrow_mut().last_mut() {
-                asker.stopped |= hold == Hold::Stopped;
+                asker.stopped |= stopped;
                 asker.deps.extend(deps);
                 if asker.held {
                     asker.pending.append(&mut pending);
@@ -912,12 +931,13 @@ impl<Q: Query<I>, I: Inputs + 'static> AnyTable<I> for Table<Q, I> {
 mod tests {
     use super::*;
 
-    /// Bytes with the revision each was last written at.
+    /// Bytes with the revision each was last written at, and the request's stop.
     #[derive(Clone)]
     struct Memory {
         bytes: Vec<u8>,
         written: Vec<u64>,
         revision: u64,
+        stop: std::cell::Cell<bool>,
     }
 
     impl Memory {
@@ -927,6 +947,7 @@ mod tests {
                 bytes,
                 written,
                 revision: 0,
+                stop: std::cell::Cell::new(false),
             }
         }
 
@@ -946,6 +967,10 @@ mod tests {
             self.written[range.start as usize..range.end as usize]
                 .iter()
                 .any(|at| *at > revision)
+        }
+
+        fn stopped(&self) -> bool {
+            self.stop.get()
         }
     }
 
@@ -1166,7 +1191,7 @@ mod tests {
         assert_eq!(db.stats().computed, computed);
     }
 
-    /// A byte, where 0xff stands for a request that stopped.
+    /// A byte, where reading 0xff is where the request is stopped, as a signal lands mid-answer.
     struct Halting;
     impl Query<Memory> for Halting {
         type Key = u64;
@@ -1174,11 +1199,14 @@ mod tests {
         const NAME: &'static str = "halting";
         const RETENTION: Retention = Retention::Held;
         fn compute(db: &Db<Memory>, &at: &u64) -> u8 {
-            read(db, at..at + 1)[0]
+            let byte = read(db, at..at + 1)[0];
+            if byte == 0xff {
+                db.inputs().stop.set(true);
+            }
+            byte
         }
         fn hold(value: &u8) -> Hold {
             match value {
-                0xff => Hold::Stopped,
                 0xfe => Hold::Transient,
                 _ => Hold::Held,
             }
@@ -1203,8 +1231,10 @@ mod tests {
         bytes[3] = 0xff;
         let db = Db::new(Memory::new(bytes));
         assert_eq!(*db.get::<Doubled>(&3).unwrap(), 0x1fe);
+        db.inputs().stop.set(false);
         let computed = db.stats().computed;
         assert_eq!(*db.get::<Doubled>(&3).unwrap(), 0x1fe);
+        db.inputs().stop.set(false);
         assert_eq!(db.stats().computed, computed + 2, "both are computed again");
         // Holding the newest, a second key drops the first.
         assert_eq!(*db.get::<Doubled>(&4).unwrap(), 2);
@@ -1215,6 +1245,101 @@ mod tests {
             db.stats().computed,
             computed + 1,
             "the dropped answer is computed again"
+        );
+    }
+
+    /// A sum read before a stop, a byte that stops the request, a sum read after it; depositing a
+    /// sum on each side of the stop, both as found rows and as rows beside its own answer.
+    struct Interrupted;
+    impl Query<Memory> for Interrupted {
+        type Key = u64;
+        type Value = u64;
+        const NAME: &'static str = "interrupted";
+        const RETENTION: Retention = Retention::Held;
+        fn compute(db: &Db<Memory>, &at: &u64) -> u64 {
+            let before = *db.get::<Sum>(&(0, 2)).expect("acyclic");
+            db.deposit::<Sum>([((8, 9), 1)]);
+            db.deposit_beside::<Sum, Interrupted>((9, 10), 1, &at);
+            let byte = *db.get::<Halting>(&at).expect("acyclic");
+            db.deposit::<Sum>([((10, 11), 1)]);
+            db.deposit_beside::<Sum, Interrupted>((11, 12), 1, &at);
+            before + u64::from(byte) + *db.get::<Sum>(&(4, 6)).expect("acyclic")
+        }
+    }
+
+    #[test]
+    fn a_stop_holds_nothing_finished_after_it_and_keeps_what_finished_before() {
+        let mut bytes = vec![1; 16];
+        bytes[3] = 0xff;
+        let db = Db::new(Memory::new(bytes.clone()));
+        let interrupted = |at| crate::Stopped::caught(|| db.get::<Interrupted>(&at).map(|v| *v));
+        assert!(
+            matches!(interrupted(3), Err(crate::Stopped)),
+            "the stop unwinds"
+        );
+        // What finished before the stop is exact and held; nothing after it is, nor what read it.
+        assert!(db.holds::<Sum>(&(0, 2)));
+        assert!(db.holds::<Sum>(&(8, 9)) && db.holds::<Sum>(&(9, 10)));
+        assert!(!db.holds::<Sum>(&(4, 6)), "never computed");
+        assert!(!db.holds::<Sum>(&(10, 11)), "deposited after the stop");
+        assert!(
+            !db.holds::<Sum>(&(11, 12)),
+            "deposited beside after the stop"
+        );
+        assert!(!db.holds::<Halting>(&3));
+        assert!(!db.holds::<Interrupted>(&3));
+        // Asked again, it runs again rather than meeting itself as a cycle.
+        db.inputs().stop.set(false);
+        assert!(matches!(interrupted(3), Err(crate::Stopped)));
+        // The next request reuses what was held, and every answer equals a fresh database's.
+        db.inputs().stop.set(false);
+        let reused = db.query_stats::<Sum>().reused;
+        assert_eq!(interrupted(4).unwrap(), Ok(2 + 1 + 2));
+        assert_eq!(
+            db.query_stats::<Sum>().reused,
+            reused + 1,
+            "(0, 2) was reused"
+        );
+        assert!(db.holds::<Interrupted>(&4) && db.holds::<Sum>(&(10, 11)));
+        let fresh = Db::new(Memory::new(bytes));
+        assert_eq!(
+            *db.get::<Interrupted>(&4).unwrap(),
+            *fresh.get::<Interrupted>(&4).unwrap()
+        );
+        assert_eq!(
+            *db.get::<Sum>(&(4, 6)).unwrap(),
+            *fresh.get::<Sum>(&(4, 6)).unwrap()
+        );
+    }
+
+    /// A doubled byte, then a byte that may stop the request, then a sum: held.
+    struct Stalled;
+    impl Query<Memory> for Stalled {
+        type Key = u64;
+        type Value = u64;
+        const NAME: &'static str = "stalled";
+        const RETENTION: Retention = Retention::Held;
+        fn compute(db: &Db<Memory>, &at: &u64) -> u64 {
+            let doubled = u64::from(*db.get::<Doubled>(&at).expect("acyclic"));
+            let byte = u64::from(*db.get::<Halting>(&(at + 1)).expect("acyclic"));
+            doubled + byte + *db.get::<Sum>(&(0, 1)).expect("acyclic")
+        }
+    }
+
+    #[test]
+    fn a_newest_answer_an_unwound_answer_read_is_released() {
+        let mut bytes = vec![1; 16];
+        bytes[10] = 0xff;
+        let db = Db::new(Memory::new(bytes));
+        let stalled = crate::Stopped::caught(|| db.get::<Stalled>(&9).map(|v| *v));
+        assert!(matches!(stalled, Err(crate::Stopped)));
+        assert!(db.holds::<Doubled>(&9), "the newest is held");
+        db.inputs().stop.set(false);
+        // A newer answer drops it, and no reader waits on it: its entry goes too.
+        assert_eq!(*db.get::<Doubled>(&2).unwrap(), 2);
+        assert!(
+            !db.holds::<Doubled>(&9),
+            "the unwound reader left it pending"
         );
     }
 

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::{ProgramInputs, Source, View};
 use crate::native::{CalleeRead, NativeRefusal, Prepared, Stated, Unreadable};
-use crate::query::db::{Db, Hold, Query, Retention};
+use crate::query::db::{Db, Query, Retention};
 use crate::{EngineDecompileResponse, EngineSession, SealedFunctionAnalysis};
 
 /// A shared answer compared by identity: a recomputed analysis is a new one, never backdated.
@@ -68,13 +68,6 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Analysed {
                 .unwrap_or_else(|panicked| Err(panicked.into()))
                 .map(Arc::new),
         )
-    }
-
-    fn hold(value: &Analysis) -> Hold {
-        match value.0.as_ref().is_err_and(NativeRefusal::stopped) {
-            true => Hold::Stopped,
-            false => Hold::Held,
-        }
     }
 }
 
@@ -142,13 +135,6 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Walked {
                 .map(Arc::new),
         )
     }
-
-    fn hold(value: &Walking) -> Hold {
-        match value.resolved().is_err_and(|refusal| refusal.stopped()) {
-            true => Hold::Stopped,
-            false => Hold::Held,
-        }
-    }
 }
 
 /// The first round of the dispatch tables one function's body reads, by its entry and whether it
@@ -172,13 +158,6 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for DispatchTables {
             Ok(Err(panicked)) => crate::native::Tables::refused(panicked.into()),
             Err(refusal) => crate::native::Tables::refused(refusal),
         }))
-    }
-
-    fn hold(value: &Self::Value) -> Hold {
-        match value.0.refusal().is_some_and(NativeRefusal::stopped) {
-            true => Hold::Stopped,
-            false => Hold::Held,
-        }
     }
 }
 
@@ -206,13 +185,6 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for LaterTables {
             Ok(Err(panicked)) => crate::native::Tables::refused(panicked.into()),
             Err(refusal) => crate::native::Tables::refused(refusal),
         }))
-    }
-
-    fn hold(value: &Self::Value) -> Hold {
-        match value.0.refusal().is_some_and(NativeRefusal::stopped) {
-            true => Hold::Stopped,
-            false => Hold::Held,
-        }
     }
 }
 
@@ -257,13 +229,6 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for ConventionSeal {
                 .unwrap_or_else(|panicked| Err(panicked.into()))
                 .map(Arc::new),
         )
-    }
-
-    fn hold(value: &ConventionSealing) -> Hold {
-        match value.0.as_ref().is_err_and(NativeRefusal::stopped) {
-            true => Hold::Stopped,
-            false => Hold::Held,
-        }
     }
 }
 
@@ -353,13 +318,6 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for CalleeReads {
             Stated::default(),
         )))
     }
-
-    fn hold(value: &Shared<CalleeRead>) -> Hold {
-        match value.0.facts {
-            Err(Unreadable::Stopped) => Hold::Stopped,
-            _ => Hold::Held,
-        }
-    }
 }
 
 /// One callee resolved on its walk against its imports and what else is `stated` of its callees.
@@ -400,14 +358,12 @@ pub(super) fn callee_read<S: Source + 'static>(
 /// The type analysis sealed from one function's analysis.
 pub(super) struct Sealed;
 
-/// A sealing, a refusal and whether the request's control could have caused it, or why there is no
-/// analysis to seal.
+/// A sealing, a refusal, or why there is no analysis to seal.
 #[derive(Clone)]
 pub(super) enum Sealing {
     Sealed(Shared<SealedFunctionAnalysis>),
     Refused {
         response: Rc<EngineDecompileResponse>,
-        stopped: bool,
     },
     Unanalysed(NativeRefusal),
 }
@@ -451,18 +407,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Sealed {
                 crate::EnginePhase::Types,
             )),
         };
-        Sealing::Refused {
-            response,
-            stopped: control.stopped(),
-        }
-    }
-
-    fn hold(value: &Sealing) -> Hold {
-        match value {
-            Sealing::Refused { stopped: true, .. } => Hold::Stopped,
-            Sealing::Unanalysed(refusal) if refusal.stopped() => Hold::Stopped,
-            _ => Hold::Held,
-        }
+        Sealing::Refused { response }
     }
 }
 
@@ -473,10 +418,9 @@ pub(super) struct Rendered;
 #[derive(Clone)]
 pub(super) struct Render(pub(super) Rc<Drawn>);
 
-/// A rendering and whether the request's control could have cut it short.
+/// A rendering.
 pub(super) struct Drawn {
     pub(super) rendering: super::Rendering,
-    stopped: bool,
 }
 
 impl PartialEq for Render {
@@ -502,11 +446,10 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Rendered {
         // A fact the container states, fixed for the program's life: no read to record.
         let language = db.inputs().source.container().languages.at(entry);
         let refused = |refusal: NativeRefusal| {
-            let stopped = control.stopped() || refusal.stopped();
             let name = crate::native::Program::name_at(&View::new(db, true), entry);
             let name = name.as_ref().map(|name| name.text());
             let rendering = super::Rendering::refused(name, entry, language, refusal);
-            Render(Rc::new(Drawn { rendering, stopped }))
+            Render(Rc::new(Drawn { rendering }))
         };
         // D32's admission is the container's fact, asked before any analysis is paid for.
         if let Err(unadmitted) = crate::route::admitted(&db.inputs().source.container().arch) {
@@ -544,15 +487,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Rendered {
             refused: None,
             member_arities: member_arities(prepared.artifact().artifact()),
         };
-        let stopped = control.stopped();
-        Render(Rc::new(Drawn { rendering, stopped }))
-    }
-
-    fn hold(value: &Render) -> Hold {
-        match value.0.stopped {
-            true => Hold::Stopped,
-            false => Hold::Held,
-        }
+        Render(Rc::new(Drawn { rendering }))
     }
 }
 

@@ -420,12 +420,49 @@ pub enum EngineSemanticMode {
     Optional,
 }
 
+/// A request's answer where its stop was set before it returned: the caller's, never the program's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stopped;
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the request was stopped")
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+impl Stopped {
+    /// Leave every query running up to the request's boundary: a stop is no value a query
+    /// returns, so none is built after it (D689). `resume_unwind` runs no panic hook.
+    pub(crate) fn throw() -> ! {
+        std::panic::resume_unwind(Box::new(Stopped))
+    }
+
+    /// `work`'s value, or the stop that unwound out of it; any other panic goes on unwinding.
+    pub fn caught<T>(work: impl FnOnce() -> T) -> Result<T, Stopped> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(
+            |payload| match payload.is::<Stopped>() {
+                true => Stopped,
+                false => std::panic::resume_unwind(payload),
+            },
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct EngineCancellationToken {
     ssa: r2ssa::SsaCancellationToken,
 }
 
 impl EngineCancellationToken {
+    /// A token set by whoever else holds `flag`: r2s's SIGINT handler, r2s-tui's newer request.
+    pub fn sharing(flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self {
+            ssa: r2ssa::SsaCancellationToken::sharing(flag),
+        }
+    }
+
     pub fn cancel(&self) {
         self.ssa.cancel();
     }

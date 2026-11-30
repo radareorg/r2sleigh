@@ -1020,11 +1020,6 @@ impl Tables {
     pub(crate) fn dispatched(&self) -> BTreeMap<u64, Vec<u64>> {
         dispatched(&self.read)
     }
-
-    /// Why the read was refused, where it was.
-    pub(crate) const fn refusal(&self) -> Option<&NativeRefusal> {
-        self.refusal.as_ref()
-    }
 }
 
 /// One function's analysis, before anything is rendered from it.

@@ -111,7 +111,8 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for IncomingWrites {
         match value.hold {
             Kept::Held => Hold::Held,
             Kept::Transient => Hold::Transient,
-            Kept::Stopped => Hold::Stopped,
+            // A stop is the database's to see (D689).
+            Kept::Stopped => Hold::Held,
         }
     }
 }

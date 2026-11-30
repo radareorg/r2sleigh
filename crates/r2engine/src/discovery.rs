@@ -109,6 +109,9 @@ pub trait Walker {
         returns: &dyn Fn(u64, bool) -> bool,
     ) -> Transfers;
 
+    /// Leave the walk where its request was stopped (D689): asked once per fixpoint step.
+    fn poll(&self) {}
+
     /// The answers the walks so far have settled, by address and instruction set, told before any
     /// dispatch is read, so that reading one finds its callees decided.
     fn answered(&self, _returns: BTreeMap<(u64, bool), Return>) {}
@@ -369,6 +372,7 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
 
     fn run(&mut self) {
         loop {
+            self.walker.poll();
             if let Some(callee) = self.joined.pop() {
                 self.tell(callee);
             } else if let Some(address) = self.pending.pop() {

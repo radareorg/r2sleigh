@@ -59,6 +59,11 @@ pub struct SsaCancellationToken {
 }
 
 impl SsaCancellationToken {
+    /// A token set by whoever else holds `flag`: a signal handler or a newer request.
+    pub fn sharing(flag: Arc<AtomicBool>) -> Self {
+        Self { cancelled: flag }
+    }
+
     /// Request cooperative cancellation.
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);

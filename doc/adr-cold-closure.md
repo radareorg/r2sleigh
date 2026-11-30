@@ -138,6 +138,14 @@ only").
   reference index poll inside.
 - r2s sets the control on SIGINT, and r2s-tui on a newer request.
 - A stopped answer is never held (`query/db.rs`), so a stop moves no later answer.
+- As built (D689): the poll is one load of the caller's flag (`OpenProgram::stop_on`). A set flag
+  unwinds with an `r2engine::Stopped` payload, never a value, to the request's boundary, which
+  answers `Stopped`. `isolation::isolated` re-throws it. `Db` alone decides "stopped": an answer
+  whose flag is set when its compute returns, or which read a stopped answer, is not held, and
+  neither is a deposit made after the flag. A pool task (D695) returns a stopped row instead.
+- r2s: `^C` stops the statement and the rest of its line, prints `r2s: interrupted` on stderr and
+  keeps the session; `-qc` exits 130. A second `^C`, or one between statements, exits 130.
+  r2s-tui: a newer rendering, graph or list key stops the one in flight, and leaving stops all.
 
 ### 7. Conditional: a ceiling on what a call may read
 

@@ -7,15 +7,13 @@
 use crate::common;
 
 use common::{ONE, opened};
-use r2engine::{EngineCancellationToken, EngineExecutionControl};
+use r2engine::EngineCancellationToken;
 
 #[test]
 fn a_cancelled_request_refuses_rather_than_answering() {
     let mut program = opened();
     let cancellation = EngineCancellationToken::default();
-    program.begin_request(EngineExecutionControl::with_cancellation(
-        cancellation.clone(),
-    ));
+    program.stop_on(cancellation.clone());
     cancellation.cancel();
     assert!(
         program.prepared(ONE).is_err(),
@@ -26,7 +24,6 @@ fn a_cancelled_request_refuses_rather_than_answering() {
 #[test]
 fn the_work_a_request_spent_is_read_from_its_own_control() {
     let mut program = opened();
-    program.begin_request(EngineExecutionControl::default());
     program.prepared(ONE).expect("it prepares");
     assert!(
         program.control().work_spent() > 0,
@@ -38,12 +35,10 @@ fn the_work_a_request_spent_is_read_from_its_own_control() {
 fn the_next_request_does_not_inherit_the_last_one_s_stop() {
     let mut program = opened();
     let cancellation = EngineCancellationToken::default();
-    program.begin_request(EngineExecutionControl::with_cancellation(
-        cancellation.clone(),
-    ));
+    program.stop_on(cancellation.clone());
     cancellation.cancel();
     let _ = program.prepared(ONE);
-    program.begin_request(EngineExecutionControl::default());
+    program.stop_on(EngineCancellationToken::default());
     assert!(
         program.prepared(ONE).is_ok(),
         "a stop meant for one request refused the next"
@@ -62,4 +57,93 @@ fn each_request_counts_only_its_own_work() {
     );
     program.prepared(ONE).expect("it is served");
     assert_eq!(program.control().work_spent(), 0, "a memo hit counted work");
+}
+
+/// A program whose request is stopped at its `at`-th byte read, as a signal lands mid-request.
+struct Stopping {
+    literal: common::Literal,
+    reads: std::cell::Cell<usize>,
+    at: usize,
+    stop: EngineCancellationToken,
+}
+
+impl r2engine::program::Source for Stopping {
+    fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
+        self.reads.set(self.reads.get() + 1);
+        if self.reads.get() == self.at {
+            self.stop.cancel();
+        }
+        self.literal.read(vaddr, max)
+    }
+
+    fn container(&self) -> &r2engine::program::Container {
+        self.literal.container()
+    }
+
+    fn identity(&self) -> u64 {
+        self.literal.identity()
+    }
+
+    fn byte_revision(&self) -> u64 {
+        self.literal.byte_revision()
+    }
+
+    fn written_since(&self, revision: u64, range: &std::ops::Range<u64>) -> bool {
+        self.literal.written_since(revision, range)
+    }
+
+    fn patched(&self, vaddr: u64) -> bool {
+        self.literal.patched(vaddr)
+    }
+}
+
+/// What a session prints of a program: its functions, its references, each function rendered.
+fn answers<S: r2engine::program::Source>(
+    program: &mut r2engine::program::OpenProgram<S>,
+) -> Result<String, String> {
+    let functions = program.functions()?;
+    let references = program.references()?.value;
+    let mut said = format!("{functions:?}\n{:?}\n", references.facts());
+    for function in &functions {
+        let rendering = program.rendered(function.address)?;
+        said.push_str(&rendering.response.output.into_text());
+    }
+    Ok(said)
+}
+
+#[test]
+fn a_stop_anywhere_in_a_request_moves_no_later_answer() {
+    use r2engine::program::OpenProgram;
+    let programs: [fn() -> common::Literal; 2] = [common::Literal::new, common::table_switch];
+    for literal in programs {
+        let fresh = answers(&mut OpenProgram::of(literal())).expect("it answers");
+        // Every read a whole session makes is a place the stop can land.
+        let counted = Stopping {
+            literal: literal(),
+            reads: std::cell::Cell::new(0),
+            at: 0,
+            stop: EngineCancellationToken::default(),
+        };
+        let mut program = OpenProgram::of(counted);
+        answers(&mut program).expect("it answers");
+        let reads = program.source().reads.get();
+        assert!(reads > 0);
+        // Every other read: about a hundred whole sessions, each stopped somewhere new.
+        for at in (1..=reads).step_by(2) {
+            let stop = EngineCancellationToken::default();
+            let stopping = Stopping {
+                literal: literal(),
+                reads: std::cell::Cell::new(0),
+                at,
+                stop: stop.clone(),
+            };
+            let mut program = OpenProgram::of(stopping);
+            program.stop_on(stop);
+            let stopped = answers(&mut program);
+            assert_eq!(stopped, Err(r2engine::Stopped.to_string()), "read {at}");
+            program.stop_on(EngineCancellationToken::default());
+            let again = answers(&mut program).expect("the next request answers");
+            assert_eq!(again, fresh, "a stop at read {at} moved a later answer");
+        }
+    }
 }

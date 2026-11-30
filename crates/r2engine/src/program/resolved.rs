@@ -15,7 +15,7 @@ use r2source::{
 use super::analysis::{CalleeReads, Shared, callee_read};
 use super::{ProgramInputs, Source, View};
 use crate::native::{CalleeRead, Stated, Unreadable};
-use crate::query::db::{Db, Hold, Query, Retention};
+use crate::query::db::{Db, Query, Retention};
 use r2ssa::call_reads::StackWrites;
 use r2ssa::dense::Reached;
 
@@ -184,13 +184,6 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Resolved {
             return least_fixpoint(db, &view, &cycle.members, node);
         }
         outside_resolved(db, node, &alone, &cycle.members)
-    }
-
-    fn hold(value: &Shared<CalleeRead>) -> Hold {
-        match value.0.facts {
-            Err(Unreadable::Stopped) => Hold::Stopped,
-            _ => Hold::Held,
-        }
     }
 }
 

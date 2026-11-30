@@ -31,7 +31,7 @@ fn afi_afv_and_pdd_read_one_type_analysis() {
 
 #[test]
 fn the_frames_one_request_builds_stay_counted_once_the_next_request_starts() {
-    // A request's control is its own (`begin_request`), so the program adds an ended request's
+    // A request's control is its own (`start_request`), so the program adds an ended request's
     // frame builds to its stats; a second, served request builds none (ROADMAP D403).
     let mut program = opened();
     program.rendered(ONE).expect("it renders");
@@ -414,17 +414,21 @@ fn a_rendering_is_held_only_while_it_is_the_newest() {
 fn a_rendering_the_request_stopped_is_not_held() {
     let mut program = opened();
     let cancellation = r2engine::EngineCancellationToken::default();
-    program.begin_request(r2engine::EngineExecutionControl::with_cancellation(
-        cancellation.clone(),
-    ));
+    program.stop_on(cancellation.clone());
     cancellation.cancel();
-    let _ = program.rendered(ONE);
+    let stopped = program.rendered(ONE).map(|_| ());
+    assert_eq!(stopped, Err(r2engine::Stopped.to_string()));
+    program.stop_on(r2engine::EngineCancellationToken::default());
     let rendering = program.rendered(ONE).expect("a fresh request renders");
-    assert!(!rendering.response.output.into_text().is_empty());
+    let fresh = opened().rendered(ONE).expect("it renders");
+    let text = rendering.response.output.into_text();
+    assert!(!text.is_empty());
+    assert_eq!(text, fresh.response.output.into_text());
+    // A stop set before the request leaves at its first query: only the next request analyses.
     assert_eq!(
         program.analysis_stats().analysed.computed,
-        2,
-        "the stopped analysis was served"
+        1,
+        "a stopped request computed an analysis"
     );
 }
 

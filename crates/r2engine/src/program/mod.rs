@@ -382,9 +382,9 @@ pub struct OpenProgram<S: Source + 'static> {
     /// The source and the decoders, and every fact derived from them that has
     /// moved onto queries (doc/adr-query-database.md).
     db: Db<ProgramInputs<S>>,
-    /// The control a caller set for the next request, which that request
-    /// consumes; without one a request runs under a fresh control.
-    next: Option<crate::EngineExecutionControl>,
+    /// The stop every request runs under until the caller replaces it (D689): one r2s
+    /// statement's or one r2s-tui request's, never carried past the scope that set it.
+    stop: crate::EngineCancellationToken,
 }
 
 impl<S: Source + 'static> OpenProgram<S> {
@@ -395,7 +395,7 @@ impl<S: Source + 'static> OpenProgram<S> {
             .map(|(slot, symbol)| (slot, symbol.to_owned()))
             .collect();
         Self {
-            next: None,
+            stop: crate::EngineCancellationToken::default(),
             db: Db::new(ProgramInputs {
                 extents: r2types::ProgramExtents::new(
                     container
@@ -571,19 +571,34 @@ impl<S: Source + 'static> OpenProgram<S> {
         &self.db.inputs().control
     }
 
-    /// Set the control the next request runs under; that request consumes it.
+    /// Run every request, and every reader outside one (`names`), under `stop` until replaced.
     ///
-    /// A deadline, a cancellation and the work spent belong to one request,
-    /// so carrying one request's control into the next would let a stop meant
-    /// for one question refuse the next and add its work to the next one's.
-    pub fn begin_request(&mut self, control: crate::EngineExecutionControl) {
-        self.next = Some(control);
+    /// The caller scopes it: r2s sets it around one statement and r2s-tui around one request, then
+    /// sets a fresh token, so a stop meant for one question never refuses the next (D689).
+    pub fn stop_on(&mut self, stop: crate::EngineCancellationToken) {
+        self.stop = stop.clone();
+        self.db.inputs_mut().control.replace_cancellation(stop);
     }
 
-    /// Start a request under the control a caller set, or a fresh one.
-    fn start_request(&mut self) {
+    /// The stop requests run under now, for a caller that sets its own and then restores it.
+    pub fn stopping(&self) -> &crate::EngineCancellationToken {
+        &self.stop
+    }
+
+    /// Answer one request under its own meters and the caller's stop, with no deadline; a request
+    /// stopped before it returned answers [`crate::Stopped`], never what it built after the stop.
+    fn request<T>(
+        &mut self,
+        ask: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
         self.db.note_request(&self.db.inputs().control);
-        self.db.inputs_mut().control = self.next.take().unwrap_or_default();
+        let control = crate::EngineExecutionControl::new(self.stop.clone(), None);
+        self.db.inputs_mut().control = control;
+        let answer = crate::Stopped::caught(|| ask(self));
+        match answer {
+            Ok(answer) if !self.control().stopped() => answer,
+            _ => Err(crate::Stopped.to_string()),
+        }
     }
 
     /// The register a storage names, as this machine spells it.
@@ -936,6 +951,10 @@ impl<S: Source + 'static> Inputs for ProgramInputs<S> {
 
     fn written_since(&self, revision: u64, range: &std::ops::Range<u64>) -> bool {
         self.source.written_since(revision, range)
+    }
+
+    fn stopped(&self) -> bool {
+        self.control.stopped()
     }
 }
 

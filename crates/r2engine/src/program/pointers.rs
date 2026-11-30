@@ -53,7 +53,8 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for PointerParameters {
         match value.cut {
             Cut::Whole => Hold::Held,
             Cut::Cycle => Hold::Transient,
-            Cut::Stopped => Hold::Stopped,
+            // A stop is the database's to see (D689).
+            Cut::Stopped => Hold::Held,
         }
     }
 }
@@ -164,13 +165,6 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for CalleeSummary {
             }
         })();
         Summarised(summary.map(Arc::new))
-    }
-
-    fn hold(value: &Summarised) -> Hold {
-        match value.0 {
-            Err(crate::native::Unreadable::Stopped) => Hold::Stopped,
-            _ => Hold::Held,
-        }
     }
 }
 

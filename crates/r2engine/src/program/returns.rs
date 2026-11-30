@@ -298,6 +298,10 @@ impl<S: Source + 'static> Walker for Walking<'_, S> {
         Self::step(&mut walk.trace, walk.thumb)
     }
 
+    fn poll(&self) {
+        self.program.db.poll();
+    }
+
     fn answered(&self, returns: BTreeMap<(u64, bool), Return>) {
         let keyed = (returns.into_iter())
             .map(|((address, thumb), answer)| (self.program.returns_key(address, thumb), answer));

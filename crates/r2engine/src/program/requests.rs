@@ -537,22 +537,22 @@ fn gaps(lines: &[Line], holders: Option<&crate::discovery::Holders>) -> Vec<crat
 impl<S: Source + 'static> OpenProgram<S> {
     /// One function's analysis, done once per state of this program.
     pub fn prepared(&mut self, entry: u64) -> Result<Arc<Prepared>, String> {
-        self.start_request();
-        self.prepare(entry)
+        self.request(|this| this.prepare(entry))
     }
 
     /// One function's walk, dispatches followed, walked again where it was dropped.
     pub fn walk(&mut self, entry: u64) -> Result<Arc<crate::native::Walk>, String> {
-        self.start_request();
-        self.loaded()?;
-        self.assembled()?;
-        let key = (entry, self.view().thumb_at(entry));
-        let walking =
-            (self.db.get::<super::analysis::Walked>(&key)).map_err(|cycle| format!("{cycle:?}"))?;
-        walking
-            .resolved()
-            .cloned()
-            .map_err(|refusal| refusal.to_string())
+        self.request(|this| {
+            this.loaded()?;
+            this.assembled()?;
+            let key = (entry, this.view().thumb_at(entry));
+            let walking = (this.db.get::<super::analysis::Walked>(&key))
+                .map_err(|cycle| format!("{cycle:?}"))?;
+            walking
+                .resolved()
+                .cloned()
+                .map_err(|refusal| refusal.to_string())
+        })
     }
 
     /// The body of the function at `entry` for a reader that lists it: dispatches followed where
@@ -598,89 +598,94 @@ impl<S: Source + 'static> OpenProgram<S> {
     /// One function rendered, or the record of why it was not; an address nothing maps names no
     /// function, so it is the request's error.
     pub fn rendered(&mut self, entry: u64) -> Result<Rendering, String> {
-        self.start_request();
-        let key = self.analysis_key(entry);
-        let render = self.db.get::<super::analysis::Rendered>(&key);
-        let render = render.map_err(|cycle| format!("{cycle:?}"))?;
-        let rendering = &render.0.rendering;
-        match &rendering.refused {
-            Some(refusal) if refusal.names_no_function() => Err(refusal.to_string()),
-            _ => Ok(Rendering::clone(rendering)),
-        }
+        self.request(|this| {
+            let key = this.analysis_key(entry);
+            let render = this.db.get::<super::analysis::Rendered>(&key);
+            let render = render.map_err(|cycle| format!("{cycle:?}"))?;
+            let rendering = &render.0.rendering;
+            match &rendering.refused {
+                Some(refusal) if refusal.names_no_function() => Err(refusal.to_string()),
+                _ => Ok(Rendering::clone(rendering)),
+            }
+        })
     }
 
     /// What one function is, read off the sealed analysis every rendering draws from; where the
     /// analysis refused, what the walk shows and the record (ROADMAP D29).
     pub fn function_info(&mut self, entry: u64) -> Result<super::info::FunctionInfo, String> {
-        self.start_request();
-        let view = self.view();
-        let noreturn = view.exit(entry, view.thumb_at(entry));
-        let prepared = match self.analysed(entry) {
-            Ok(prepared) => prepared,
-            // A stop is the request's, and an address nothing maps names no function.
-            Err(refusal) if refusal.stopped() || refusal.names_no_function() => {
-                return Err(refusal.to_string());
-            }
-            Err(refusal) => {
-                let graph = self.graph_of(entry).ok();
-                let blocks = graph.as_ref().map_or(&[][..], |graph| &graph.blocks);
-                let info = super::info::FunctionInfo::refused(entry, blocks, noreturn, refusal);
-                return Ok(info);
-            }
-        };
-        let artifact = prepared.artifact().artifact();
-        let pads = (self.body_of(entry).ok())
-            .zip(self.target(entry).ok())
-            // A pad walk that panics leaves the description without pads, as a listing's does.
-            .and_then(|(walk, target)| isolated(|| walk.pads(target.disasm, &view)).ok());
-        let shape = proved_shape(&prepared, pads.as_ref());
-        let blocks = shape.info_blocks(artifact, pads.as_ref());
-        let read = |sealed: &SealedFunctionAnalysis| {
-            let facts = sealed.facts();
-            super::info::FunctionInfo::read(entry, artifact, facts, noreturn, blocks.clone())
-        };
-        // The frame's locals are the frame model's, whichever pipeline renders (ADR frame-model).
-        self.read_sealed(entry, &prepared, read)?
-            .map_err(|refused| refused.diagnostics.route_reason.unwrap_or_default())
+        self.request(|this| {
+            let view = this.view();
+            let noreturn = view.exit(entry, view.thumb_at(entry));
+            let prepared = match this.analysed(entry) {
+                Ok(prepared) => prepared,
+                // A stop is the request's, and an address nothing maps names no function.
+                Err(refusal) if refusal.stopped() || refusal.names_no_function() => {
+                    return Err(refusal.to_string());
+                }
+                Err(refusal) => {
+                    let graph = this.graph_of(entry).ok();
+                    let blocks = graph.as_ref().map_or(&[][..], |graph| &graph.blocks);
+                    let info = super::info::FunctionInfo::refused(entry, blocks, noreturn, refusal);
+                    return Ok(info);
+                }
+            };
+            let artifact = prepared.artifact().artifact();
+            let pads = (this.body_of(entry).ok())
+                .zip(this.target(entry).ok())
+                // A pad walk that panics leaves the description without pads, as a listing's does.
+                .and_then(|(walk, target)| isolated(|| walk.pads(target.disasm, &view)).ok());
+            let shape = proved_shape(&prepared, pads.as_ref());
+            let blocks = shape.info_blocks(artifact, pads.as_ref());
+            let read = |sealed: &SealedFunctionAnalysis| {
+                let facts = sealed.facts();
+                super::info::FunctionInfo::read(entry, artifact, facts, noreturn, blocks.clone())
+            };
+            // The frame's locals are the frame model's, whichever pipeline renders (ADR frame-model).
+            this.read_sealed(entry, &prepared, read)?
+                .map_err(|refused| refused.diagnostics.route_reason.unwrap_or_default())
+        })
     }
 
     /// The operations Sleigh produced for one function, before any analysis.
     pub fn lifted(&mut self, entry: u64) -> Result<String, String> {
-        self.start_request();
-        self.loaded()?;
-        self.assembled()?;
-        let walk = self.body_of(entry).map_err(|refusal| refusal.to_string())?;
-        Ok(crate::native::lifted(&self.target(entry)?, &walk))
+        self.request(|this| {
+            this.loaded()?;
+            this.assembled()?;
+            let walk = this.body_of(entry).map_err(|refusal| refusal.to_string())?;
+            Ok(crate::native::lifted(&this.target(entry)?, &walk))
+        })
     }
 
     /// A run of instructions, each carrying what its own run of neighbours
     /// shows. Nothing is walked or prepared.
     pub fn listing(&mut self, request: Listing) -> Result<Answer<Vec<Line>>, String> {
-        self.start_request();
-        self.loaded()?;
-        // A machine it cannot assemble still lists, with no callee parameters and nothing saying what a call clobbers.
-        if let Err(reason) = self.assembled() {
-            r2il::refusal_evidence!("call-effect", "{:#x}: {reason}", request.start);
-        }
-        Ok(crate::query::listing(
-            &self.answered(None),
-            request,
-            Work::BlockLocal,
-        ))
+        self.request(|this| {
+            this.loaded()?;
+            // A machine it cannot assemble still lists, with no callee parameters and nothing saying what a call clobbers.
+            if let Err(reason) = this.assembled() {
+                r2il::refusal_evidence!("call-effect", "{:#x}: {reason}", request.start);
+            }
+            Ok(crate::query::listing(
+                &this.answered(None),
+                request,
+                Work::BlockLocal,
+            ))
+        })
     }
 
     /// A run of instructions, each lifted alone with the registers it reads and writes and its operations.
     pub fn instructions(&mut self, request: Listing) -> Result<Answer<Vec<Instruction>>, String> {
-        self.start_request();
-        self.loaded()?;
-        if let Err(reason) = self.assembled() {
-            r2il::refusal_evidence!("call-effect", "{:#x}: {reason}", request.start);
-        }
-        Ok(crate::query::instructions(
-            &self.answered(None),
-            request,
-            Work::BlockLocal,
-        ))
+        self.request(|this| {
+            this.loaded()?;
+            if let Err(reason) = this.assembled() {
+                r2il::refusal_evidence!("call-effect", "{:#x}: {reason}", request.start);
+            }
+            Ok(crate::query::instructions(
+                &this.answered(None),
+                request,
+                Work::BlockLocal,
+            ))
+        })
     }
 
     /// One function listed block by block, each line carrying what the
@@ -699,8 +704,7 @@ impl<S: Source + 'static> OpenProgram<S> {
     /// an isolation boundary, so no defect in one function's listing unwinds
     /// through the caller.
     pub fn function_listing(&mut self, entry: u64) -> Result<FunctionListing, String> {
-        self.start_request();
-        Ok(self.listed_body(entry)?.0)
+        self.request(|this| Ok(this.listed_body(entry)?.0))
     }
 
     /// One function's control-flow graph: the listing's blocks, each with its
@@ -709,8 +713,7 @@ impl<S: Source + 'static> OpenProgram<S> {
     ///
     /// O(body + lines): one walk, which the listing already makes.
     pub fn function_graph(&mut self, entry: u64) -> Result<FunctionGraph, String> {
-        self.start_request();
-        self.graph_of(entry)
+        self.request(|this| this.graph_of(entry))
     }
 
     /// One function's graph, within a request already started.
@@ -902,22 +905,19 @@ impl<S: Source + 'static> OpenProgram<S> {
 
     /// Survey the program once, radare2's `aa`: later answers are faster, never different (D573).
     pub fn analyse_program(&mut self) -> Result<(), String> {
-        self.start_request();
-        self.surveyed().map(|_| ())
+        self.request(|this| this.surveyed().map(|_| ()))
     }
 
     /// Every function the program has, from what the container states and
     /// what the bodies reach.
     pub fn functions(&mut self) -> Result<Vec<Discovered>, String> {
-        self.start_request();
-        Ok(self.surveyed()?.functions.clone())
+        self.request(|this| Ok(this.surveyed()?.functions.clone()))
     }
 
     /// Every address the container states or a body reaches as a function that holds no code
     /// the file backs, with the strongest reason given, in address order; none is a function.
     pub fn placeless_starts(&mut self) -> Result<BTreeMap<u64, Confidence>, String> {
-        self.start_request();
-        Ok(self.surveyed()?.placeless.clone())
+        self.request(|this| Ok(this.surveyed()?.placeless.clone()))
     }
 
     /// The entries of every believed body whose walk decoded this address as
@@ -925,18 +925,18 @@ impl<S: Source + 'static> OpenProgram<S> {
     /// share a tail, none outside every body. O(log n) once discovery has
     /// walked the program at this state of its bytes.
     pub fn functions_holding(&mut self, vaddr: u64) -> Result<Vec<u64>, String> {
-        self.start_request();
-        Ok(self.surveyed()?.holders.at(vaddr).to_vec())
+        self.request(|this| Ok(this.surveyed()?.holders.at(vaddr).to_vec()))
     }
 
     /// The function `afi @ vaddr` describes, as radare2's does: one listed there, else the first
     /// believed body holding `vaddr`, else `vaddr` itself (D576). O(log n) once surveyed.
     pub fn function_at(&mut self, vaddr: u64) -> Result<u64, String> {
-        self.start_request();
-        let survey = self.surveyed()?;
-        let listed = (survey.functions).binary_search_by_key(&vaddr, |found| found.address);
-        let holder = survey.holders.at(vaddr).first().copied();
-        Ok(listed.map_or(holder.unwrap_or(vaddr), |_| vaddr))
+        self.request(|this| {
+            let survey = this.surveyed()?;
+            let listed = (survey.functions).binary_search_by_key(&vaddr, |found| found.address);
+            let holder = survey.holders.at(vaddr).first().copied();
+            Ok(listed.map_or(holder.unwrap_or(vaddr), |_| vaddr))
+        })
     }
 
     /// The address a spelling a listing prints names: a name the table holds, else an unnamed
@@ -953,10 +953,11 @@ impl<S: Source + 'static> OpenProgram<S> {
         if r2source::unnamed_function(entry) != spelling {
             return Ok(None);
         }
-        self.start_request();
-        let survey = self.surveyed()?;
-        let listed = (survey.functions).binary_search_by_key(&entry, |found| found.address);
-        Ok(listed.is_ok().then_some(entry))
+        self.request(|this| {
+            let survey = this.surveyed()?;
+            let listed = (survey.functions).binary_search_by_key(&entry, |found| found.address);
+            Ok(listed.is_ok().then_some(entry))
+        })
     }
 
     /// Every function's basic blocks and their bytes, from the walk discovery
@@ -965,8 +966,7 @@ impl<S: Source + 'static> OpenProgram<S> {
     /// The walk follows no dispatch table, so a jump table's arms are not
     /// counted; one resolved body for every consumer is P6.
     pub fn function_extents(&mut self) -> Result<BTreeMap<u64, crate::body::TraceExtent>, String> {
-        self.start_request();
-        Ok(self.surveyed()?.extents.clone())
+        self.request(|this| Ok(this.surveyed()?.extents.clone()))
     }
 
     /// Every instruction in a believed body that enters the kernel, with the
@@ -978,37 +978,38 @@ impl<S: Source + 'static> OpenProgram<S> {
     /// value the platform's number register holds there, proven or not given.
     /// A site two bodies share takes their number where they agree.
     pub fn syscalls(&mut self) -> Result<Vec<Syscall>, String> {
-        self.start_request();
-        let sites = self.surveyed()?.supervisor.clone();
-        let container = self.source().container();
-        let table = r2abi::Syscalls::for_kernel(
-            super::kernel(container),
-            &container.arch.name,
-            container.arch.bits,
-        );
-        let mut found = BTreeMap::<u64, Option<u64>>::new();
-        for (entry, calls) in sites {
-            let numbers = match &table {
-                Some(table) => self.syscall_numbers(entry, table)?,
-                None => BTreeMap::new(),
-            };
-            for site in calls {
-                let number = numbers.get(&site).copied().flatten();
-                // Two bodies that disagree prove neither number.
-                let held = found.entry(site).or_insert(number);
-                *held = held.filter(|_| *held == number);
+        self.request(|this| {
+            let sites = this.surveyed()?.supervisor.clone();
+            let container = this.source().container();
+            let table = r2abi::Syscalls::for_kernel(
+                super::kernel(container),
+                &container.arch.name,
+                container.arch.bits,
+            );
+            let mut found = BTreeMap::<u64, Option<u64>>::new();
+            for (entry, calls) in sites {
+                let numbers = match &table {
+                    Some(table) => this.syscall_numbers(entry, table)?,
+                    None => BTreeMap::new(),
+                };
+                for site in calls {
+                    let number = numbers.get(&site).copied().flatten();
+                    // Two bodies that disagree prove neither number.
+                    let held = found.entry(site).or_insert(number);
+                    *held = held.filter(|_| *held == number);
+                }
             }
-        }
-        Ok(found
-            .into_iter()
-            .map(|(address, number)| Syscall {
-                address,
-                number,
-                name: number
-                    .zip(table.as_ref())
-                    .and_then(|(number, table)| table.name(number).map(str::to_owned)),
-            })
-            .collect())
+            Ok(found
+                .into_iter()
+                .map(|(address, number)| Syscall {
+                    address,
+                    number,
+                    name: number
+                        .zip(table.as_ref())
+                        .and_then(|(number, table)| table.name(number).map(str::to_owned)),
+                })
+                .collect())
+        })
     }
 
     /// The number each supervisor call in one body proves, by instruction; a
@@ -1041,55 +1042,62 @@ impl<S: Source + 'static> OpenProgram<S> {
     /// Each body's blocks are listed as `pdf` lists them and the index is what
     /// those lines claim, in the instruction set discovery walked the body in.
     pub fn references(&mut self) -> Result<Answer<Arc<References>>, String> {
-        self.start_request();
-        // A callee's body is read in the instruction set discovery settled, so that is settled first.
-        self.loaded()?;
-        let index = self.db.get::<ReferenceIndex>(&());
-        let index = index.map_err(|cycle| format!("{cycle:?}"))?;
-        let index = index.as_ref().clone()?;
-        Ok(Answer::complete(index.0))
+        self.request(|this| {
+            // A callee's body is read in the instruction set discovery settled, so that is settled first.
+            this.loaded()?;
+            let index = this.db.get::<ReferenceIndex>(&());
+            let index = index.map_err(|cycle| format!("{cycle:?}"))?;
+            let index = index.as_ref().clone()?;
+            Ok(Answer::complete(index.0))
+        })
     }
 
     /// Every reference to `wanted` with its line, each first owner listed again once (D612):
     /// `O(log R + k)` into the index, then `O(sum of the first owners' bodies)`.
     pub fn references_to(&mut self, wanted: u64) -> Result<ReferencesTo, String> {
         let index = self.references()?.value;
-        let survey = self.surveyed()?;
-        let view = self.view();
-        // Each owner's wanted addresses: the line of a claim is its first owner's (`Indexing::read`).
-        let mut asked = BTreeMap::<u64, Vec<u64>>::new();
-        for (_, claim) in index.to(wanted).filter(|(_, claim)| !claim.word) {
-            let owner = *claim
-                .owners
-                .first()
-                .ok_or("a claimed instruction with no owner")?;
-            asked.entry(owner).or_default().push(claim.address);
-        }
-        let mut lines = Vec::new();
-        if !asked.is_empty() {
-            let walker = super::returns::Walking::new(view.clone(), true)?;
-            for (owner, addresses) in asked {
-                let thumb = match survey.walked_in(owner) {
-                    Some(Ok(thumb)) => thumb,
-                    _ => return Err(format!("{owner:#x} holds a reference and was not walked")),
-                };
-                lines.extend(claimed_lines(&view, &walker, (owner, thumb), addresses)?);
+        // The lines are a request of their own, under the same stop.
+        self.request(|this| {
+            let survey = this.surveyed()?;
+            let view = this.view();
+            // Each owner's wanted addresses: the line of a claim is its first owner's (`Indexing::read`).
+            let mut asked = BTreeMap::<u64, Vec<u64>>::new();
+            for (_, claim) in index.to(wanted).filter(|(_, claim)| !claim.word) {
+                let owner = *claim
+                    .owners
+                    .first()
+                    .ok_or("a claimed instruction with no owner")?;
+                asked.entry(owner).or_default().push(claim.address);
             }
-            lines.sort_by_key(|line| line.address);
-        }
-        let mut referring = Vec::new();
-        for (fact, claim) in index.to(wanted) {
-            let line = match claim.word {
-                true => None,
-                false => Some(line_at(&lines, claim.address)?),
-            };
-            referring.push(Referring {
-                fact: *fact,
-                owners: claim.owners.to_vec(),
-                line,
-            });
-        }
-        Ok(ReferencesTo { referring, index })
+            let mut lines = Vec::new();
+            if !asked.is_empty() {
+                let walker = super::returns::Walking::new(view.clone(), true)?;
+                for (owner, addresses) in asked {
+                    this.db.poll();
+                    let thumb = match survey.walked_in(owner) {
+                        Some(Ok(thumb)) => thumb,
+                        _ => {
+                            return Err(format!("{owner:#x} holds a reference and was not walked"));
+                        }
+                    };
+                    lines.extend(claimed_lines(&view, &walker, (owner, thumb), addresses)?);
+                }
+                lines.sort_by_key(|line| line.address);
+            }
+            let mut referring = Vec::new();
+            for (fact, claim) in index.to(wanted) {
+                let line = match claim.word {
+                    true => None,
+                    false => Some(line_at(&lines, claim.address)?),
+                };
+                referring.push(Referring {
+                    fact: *fact,
+                    owners: claim.owners.to_vec(),
+                    line,
+                });
+            }
+            Ok(ReferencesTo { referring, index })
+        })
     }
 
     /// Discovery over the whole program, which settles each function's instruction set and whether it returns.
@@ -1130,17 +1138,6 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for ReferenceIndex {
     fn compute(db: &Db<ProgramInputs<S>>, (): &()) -> Self::Value {
         indexed(&View::new(db, true)).map(|index| super::analysis::Shared(Arc::new(index)))
     }
-
-    /// A body the request's control stopped is unread for now, as `Walked` held it.
-    fn hold(value: &Self::Value) -> crate::query::db::Hold {
-        let unread = value.as_ref().map(|index| index.0.coverage.unread.values());
-        let stopped =
-            |unread: &Unread| matches!(unread, Unread::Refused(refusal) if refusal.stopped());
-        match unread.is_ok_and(|mut unread| unread.any(stopped)) {
-            true => crate::query::db::Hold::Stopped,
-            false => crate::query::db::Hold::Held,
-        }
-    }
 }
 
 /// Read every believed body's references, each from the walk `pdf` and `afb` read.
@@ -1166,6 +1163,7 @@ fn indexed<S: Source + 'static>(view: &View<'_, S>) -> Result<References, String
     }
     let walker = super::returns::Walking::new(view.clone(), true)?;
     for (&entry, thumb) in walked {
+        view.db.poll();
         let thumb = match thumb {
             Ok(thumb) => *thumb,
             Err(refusal) => {
@@ -1348,6 +1346,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for SurveyQuery {
             answer.map_or(true, |answer| answer.comes())
         };
         for walk in found.walks.values_mut().flatten() {
+            db.poll();
             walker.walk_pads(walk, &returns);
         }
         for (vaddr, confidence) in found.placeless {
