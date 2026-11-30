@@ -263,13 +263,15 @@ ruling.
 Base `eed72355`, Linux, 64 cores, release with line tables. The probes were temporary and
 env-gated, and they are reverted: self time per query in `Db::execute` (nested computes
 subtracted), phase timers in `resolved_alone`, `finish` and `read_of`, owner edges in `bodies()`,
-r2ssa recovery's reach for every slot at or past the alone count and every hole, counters on
-`View`'s `Program` methods, survey phases, a lift-grade ceiling fixpoint and a spec-load test.
+r2ssa recovery's reach for every slot at or past the alone count and every hole lane (the calls a
+slot may reach, and those its entry value surely reaches), each read's arity by class, counters on
+`View`'s `Program` methods, survey phases, a lift-grade ceiling with its cost split, a perf window
+and spec loads in r2s and in the lift crate's test binary.
 Wall, RSS and instructions come from the build with probes compiled but off, with the four cases
 run at once. Self times come from the same build with probes on (+2%). Heap peaks and the
 per-preparation pairing come from the `alloc-count` build (+20%). A heap peak is live heap above
-the compute's start, nested computes included, not RSS. Perf ran at 49 Hz with dwarf chains; 35%
-of samples reach a `compute` frame, so its splits are only indicative.
+the compute's start, nested computes included, not RSS. The ceiling's cost comes from the four
+cases run one at a time. Every probe run printed the same bytes as the clean build.
 
 **Cold cases at W = 1.**
 
@@ -356,8 +358,15 @@ Per preparation the phases add up to 29.3 ms resolved and 16.4 ms alone:
 | `seal` | 2.6 s | 1.7 s |
 | `CalleeFacts::derive` | 2.2 s | 1.5 s |
 
-Perf splits both preparations alike: the seal 27–39%, lifting 19–24%, r2types' type analysis
-16–19%, `PreparedCalleeSummary::derive` 14–17%. No cost is intrinsic to a resolution.
+The timer pairing above is the evidence: no cost is intrinsic to a resolution. Perf only
+corroborates it. A whole-run profile (49 Hz) splits alone and resolved preparations alike: the seal
+27–39%, lifting 19–24%, r2types' type analysis 16–19%, `PreparedCalleeSummary::derive` 14–17%.
+A second profile covers only the 289-member compute (perf's control fifo, 499 Hz, 64 KB dwarf
+copies, 32,147 samples). In it, 37.5% of samples unwind to a query frame; the rest stop in libsla
+or past the copy. Of the samples whose innermost query is `Resolved`, the seal takes 32%, lifting
+20%, SSA construction 17%, type analysis 16% and `PreparedCalleeSummary::derive` 13%. That is the
+alone shape. Inside the same window, nested walks take 9.8% and the reference index 9.2%: vim's
+reference index is built inside this cycle.
 On 0pack, 4.4 s of the 16 s request is one callee, `0x58e3d0` (52 blocks, 27,751 operations,
 D586's unsearched case). It is prepared alone in 2.0 s and again by `closed_alone` in 2.4 s. §3 keeps
 that second preparation wherever the closed decision moves the body. The rest of 0pack past the
@@ -373,10 +382,11 @@ on vim asks it too. The other three cases refuse before it is built.
 | walked direct body callees of the skeletons | 1,659 | 304 | 22 | 643 |
 | `Summary` rows new after the request | 0 | 0 | 0 | 27 |
 | `RegisterEffects` rows new after the request | 0 | 0 | 0 | 23 |
-| skeleton re-walks (`Walked` is `Newest`; about 1.1 ms each) | 1,323 | 175 | 30 | 598 |
+| skeleton re-walks (`Walked` is `Newest`; about 1.1 ms each) | 1,323 | 175 | 30–31 | 598–599 |
 
 The rows were counted after the request, so this is the marginal cost over the rows today's
-result side already holds; §3 may ask them in another order.
+result side already holds; §3 may ask them in another order. A re-walk count moves by one between
+runs because the body walked last is still the newest.
 
 **(4) The alone path's `&dyn Program` calls** (vim, 1,446 alone preparations; the nested `walked`
 compute is excluded):
@@ -416,66 +426,149 @@ because that needs §5's scheduler.
 | walk, mean / max | 0.15 / 18 MB | 0.11 / 8.5 MB | 0.15 / 13 MB | 0.11 / 3.5 MB |
 | survey | 97 MB | 97 MB | 60 MB | 15 MB |
 
-| Specification | Alone, per thread | 8 threads at once, median | 64 threads at once, wall | 64 threads at once, RSS |
-|---------------|------------------:|--------------------------:|-------------------------:|------------------------:|
-| x86-64 | 86–95 ms, 34 MB | 133 ms | 1.5 s (median 1.3 s per thread) | 1.6–1.7 GB |
-| AArch64 | 133 ms, 30 MB | 90 ms | 0.26–0.35 s | 1.2–1.5 GB |
+Spec loads, measured after one warm-up load per specification, each count run twice:
 
-53% of the 64-thread x86-64 load is kernel time under `operator new`: page-fault and `mmap`
-contention. The test binary allocates with glibc malloc, and libsla's C++ allocations bypass
-r2s's mimalloc too, which is not verified in r2s.
+| Specification, process | 1 thread | 8 at once, median | 64 at once, first run | 64 at once, second run | 64 held at once |
+|------------------------|---------:|------------------:|----------------------:|-----------------------:|----------------:|
+| x86-64, r2s | 90–100 ms, 34–36 MB | 96–155 ms | 1.33 s (median 1.28 s) | 0.23 s | 2.8 GB |
+| x86-64, test binary | 85–106 ms | 93–108 ms | 1.77 s (median 1.58 s) | 0.34 s | ≥ 1.6 GB |
+| AArch64, r2s | 75–76 ms, 29 MB | 80–86 ms | 0.25 s | 0.28 s | 2.2 GB |
+| AArch64, test binary | 72–73 ms | 79 ms | 0.27 s | 0.26 s | ≥ 1.5 GB |
+
+The earlier AArch64 figures (133 ms alone, 90 ms at 8) came from the first AArch64 load in the
+process, which pays first touch: the warm-up load takes 101–104 ms and every later one 72–76 ms, so
+there is no inversion. A cold heap costs the first 64-way load 1.3–1.8 s; the second, reusing freed
+pages, costs 0.23–0.34 s. 53% of that first load is kernel time under `operator new` (page faults
+and `mmap`). r2s's mimalloc does not override malloc, so libsla's C++ allocations go to glibc in r2s
+as in the test binary. "Held" is RSS while all 64 loads are alive: r2s holds 34–43 MB per x86-64
+load and 29–33 MB per AArch64 load. The test binary samples RSS per thread as it finishes, so its
+figure is a lower bound.
 
 **(7) D697's ceiling.** The probe is a lift-grade entry-read fixpoint over register lanes. Calls
 kill nothing. The top is an indirect call, a call with no transfer, an unresolved transfer, or an
 import that declares no exact list; a declared import reads its listed registers. It models no
 argument area and no `AL` or `x8` lanes. Treating `CallOther` as the top or as a plain read gives
-the same counts.
+the same counts. The rows are composed in one pass over Tarjan's condensation of the call graph,
+each component to its least fixpoint, and the result equals a round-robin fixpoint's on every case.
+
+Today one site mints a `HandedOn` floor cause: the probe past the count (`recover_interface.rs:2567`
+at the base). The hole loop (`:2556`) and `unobserved_use` (`:2982`, dropped at `:2534`) only mark
+a slot's use. So "by minting site" is one row, split below by how the probe slot reaches its calls.
 
 | | vim | pumasim | 0pack | bash |
 |---|---:|---:|---:|---:|
-| floors with only `HandedOn` causes; discharged | 892; 162 | 113; 15 | 22; 6 | 352; 46 |
-| §2 closure, without the ceiling → with it | 1,323 → 1,103; SCC 619 → 617 | 175 → 151 | 31 → 23; depth 4 → 2 | 599 → 523 |
+| floors with only `HandedOn` causes | 892 | 113 | 22 | 352 |
+| discharged today: every probe lane outside its callee's ceiling, imports included | 162 | 15 | 6 | 46 |
+| of them, probe slot untouched / copied through a saved register | 129 / 33 | 13 / 2 | 5 / 1 | 29 / 17 |
+| discharged under §2: hole lanes outside the ceiling too | 161 | 15 | 5 | 46 |
+| §2 closure without the ceiling → with it (hole lanes filtered too) | 1,323 → 1,103 | 175 → 151 | 31 → 23 | 599 → 523 |
 | alone CPU saved | 0.93 s | 0.08 s | 0.03 s | 0.33 s |
-| ceiling cost: bodies walked + imports; time | 2,383 + 164; 2.7 s | 1,868 + 204; 1.8 s | 118 + 56; 0.3 s | 975 + 191; 0.9 s |
+| critical path at W = 64, without → with | 1.28 → 1.28 s | 0.79 → 0.79 s | 1.96 → 1.96 s | 0.57 → 0.57 s |
 | bodies whose ceiling is the top | 48% | 50% | 36% | 49% |
 
-The ceiling costs more than it saves on every case, so D697 is a no-go for round 19. The 162 floors
-it makes exact on vim are precision, and that is OR6's question, not a cost. Measure it again
-against D693's `settle`.
+Its cost, split by where the walk would come from (`Walked` is `Newest`, so every walk here is a
+re-walk):
 
-**Not measured.** The settle differential needs D693's `settle` and moves to that item's gate.
-The monotone survey rounds need §5's scheduler. The full W = 64 run waits on D695.
+| | vim | pumasim | 0pack | bash |
+|---|---:|---:|---:|---:|
+| (a) skeleton bodies, walked by the alone reads anyway | 1,323: 1.15 s | 175: 0.11 s | 31: 0.08 s | 599: 0.39 s |
+| (b1) direct callees of skeletons, walked by §1's one call model | 392: 0.33 s | 199: 0.10 s | 8: 0.01 s | 114: 0.11 s |
+| (b2) other bodies, walked only for the ceiling | 668: 0.64 s | 1,494: 1.09 s | 79: 0.04 s | 262: 0.21 s |
+| (c) row extraction + Tarjan + composition (evaluations) | 88 + 5 + 43 ms (9,720) | 52 + 3 + 5 ms (2,056) | 29 + 0 + 0 ms (136) | 29 + 2 + 6 ms (1,702) |
+| net CPU, rows from today's walks (b2 + c) | +0.16 s | −1.07 s | −0.04 s | +0.09 s |
+| net CPU, the same without the one call model's walks (b1 + b2 + c) | −0.17 s | −1.16 s | −0.05 s | −0.02 s |
+| net CPU, rows from the survey's walk, D611 (c) | +0.80 s | +0.02 s | 0.00 s | +0.29 s |
+
+The composition costs at most 47 ms; the cost is the walks. Rows read from today's walks break even
+at best, and pumasim loses a second. Rows read from the survey's walk save CPU on vim and bash. At
+W = 64 the ceiling saves no wall time on any case: the bodies it removes are off the critical path.
+So D697 is a no-go for round 19, on two grounds. Round 19's target is wall time at W = 64, and the
+ceiling does not move it. Its CPU gain also depends on D611's survey rows, which land in round 24.
+The 162 floors it makes exact on vim are precision, and that is OR6's question. Measure it again
+with D611, against D693's `settle`.
+
+**Settle differential, emulated.** `settle` lands with D693. Until then it is emulated from each
+skeleton's probe data, with master's final callee arities: `Resolved`'s answer where one exists,
+else the alone read. A slot past the count becomes a parameter when its entry value surely reaches a
+callee whose statement reads that slot. A slot it may only reach counts for nothing. The probe slot
+floors when a callee it may reach is a floor, or a body's probe names an import. A pinned body keeps
+its alone count, as §1 says. The comparison is with master's `Resolved(f)`: the integer count, the
+float count and floor or exact. It covers every row `Resolved` produced on the four cases.
+
+| | vim | pumasim | 0pack | bash | all |
+|---|---:|---:|---:|---:|---:|
+| `Resolved` rows | 910 | 171 | 38 | 305 | 1,424 |
+| agree | 868 | 150 | 37 | 291 | 1,346 (94.5%) |
+| with "may reach" for "surely reaches" | 618 | 140 | 31 | 230 | 1,019 |
+
+Each of the 78 disagreements falls into one of these classes:
+
+| Class | Rows | Example | Judgement |
+|-------|-----:|---------|-----------|
+| The emulation misses a copy through a saved register | 30 | vim `0xd29c0` | The probe's "surely" test does not follow copies, and master's does. §1's column for a slot read past merges carries this. An emulation gap |
+| A floor callee's listed slot | 17 | vim `msg_add_fname` hands `rdi` untouched to `home_replace` (floor, 5 listed) | `settle` counts the slot, but master does not: the boundary may read unlisted slots, so the slot stays unproven. `msg_add_fname` has 2 parameters, so there `settle` is closer. A rule to rule on |
+| A pinned body raised by master | 12 | bash `0x699a0` (`Homed`): master 4 exact, alone 0 | Master raises pinned bodies through callee statements, and `Homed` is positional. §1's "a pinned body settles to what it reads alone" loses these. Recommendation below |
+| The call model | 8 | vim `0x7f090`: master names `0x7ec10`, which the alone read never reaches | The two call models differ (Context). D693's one call model removes the difference |
+| A variadic callee | 4 | pumasim `0x3e1ef0` hands on to `qWarning(const char*, ...)` | The emulated statement drops the variadic tail, and `settle`'s statement keeps it. An emulation gap |
+| A tail hand-off | 4 | vim `alloc`: `jmp alloc_check` (exact, 1) | `settle` uses the tail callee's statement, and master does not. `alloc` takes 1 parameter. A gain |
+| A stated callee whose arguments go unreached | 2 | vim `0xf0220` | Master pins `HandedOn(Stated)`, and the emulation lacks that pin. §1 lists it |
+| A cycle member seeded at its floor | 1 | vim `0x117850` states `0x208cf0` as a floor; `0x208cf0`'s own row is exact | Both are in the 289-member cycle, and `0x208cf0`'s owner (`0x20b950`) is not, so `Assumed` seeds it at its floor. `raise` never lowers a floor. §2's exactness is a greatest fixpoint and states it exact. Master is the less precise |
+
+The census, the 138 functions and the 7 A/B functions need `settle` itself, so they wait for D693.
+
+**Not measured.** The monotone survey rounds need §5's scheduler. The full W = 64 run waits on D695.
 
 ### Wall budget at W = 64, and recommendations (rulings needed)
 
-vim, from the self times above:
+vim, from the self times above. Each row is wall time with the rows run one after another. The
+last column is the work divided by 64, or the longest single compute where that is larger:
 
-| Part | After D695 as written | After D696 as written | Needed for 4 s |
-|------|----------------------:|----------------------:|---------------|
-| survey walks and resumes | 2.9 s | ~0.1 s | as D696 |
-| table queries | 4.0 s | 4.0 s | on the pool |
-| reference index (asked by the closed world, not `afi`) | 5.9 s | 5.9 s | per body on the pool, or read from the survey's walks |
-| skeleton walks gathered on the database thread | 1.4 s | 1.4 s | walks on the pool |
-| skeleton preparations | 4.9 s (levels) | 4.9 s | an asynchronous `Db::batch`: 1.3 s |
-| result side (`site-fates`, `register-effects`) | 2.1 s | 2.1 s | on the pool, or asked once |
-| 64 spec loads at once | 1.5 s | 1.5 s | load per worker in the background, or share |
-| total | ≈ 23 s | ≈ 20 s | ≈ 3 s |
+| Part | After D695 as written | After D696 as written | Needed for 4 s | What it takes |
+|------|----------------------:|----------------------:|---------------:|---------------|
+| survey walks and resumes | 2.92 s | 0.13 s | 0.13 s | D696 (longest walk 131 ms) |
+| table queries | 3.96 s | 3.96 s | 1.49 s | on the pool; one `later-tables` compute takes 1.49 s alone |
+| reference index (asked by the closed world, not `afi`) | 5.87 s | 5.87 s | 0.09 s | per body on the pool, or read from the survey's walks |
+| skeleton walks gathered on the database thread | 1.40 s | 1.40 s | 0.13 s | walks on the pool |
+| skeleton preparations | 4.90 s (levels) | 4.90 s | 1.28 s | an asynchronous `Db::batch` (critical path) |
+| result side (`site-fates`, `register-effects`) | 2.11 s | 2.11 s | 0.04 s | on the pool |
+| 64 spec loads at once (r2s) | 1.33 s | 1.33 s | 0.23–1.33 s | a warm heap, or loads begun before the survey |
+| everything else (`callee-summary` 0.55 s, ...) | 1.00 s | 1.00 s | 0.12 s | on the pool (longest `callee-summary` 125 ms) |
+| the root's resolution (3.6 ms) and render (1 ms) | < 0.01 s | < 0.01 s | < 0.01 s | |
+| total | ≈ 23.5 s | ≈ 20.7 s | 3.5–4.6 s | |
+
+The last column assumes no allocator or memory-bandwidth contention, with per-body times measured
+at W = 1. That does not hold for spec loads: (6) shows a cold 64-way load spending 53% of its time
+in the kernel. D695's real W = 64 run must confirm every row.
 
 1. **Targets.** "vim cold ≤ 10 s at W = 64" (D695) and "≤ 4 s" (D696, exit) cannot be met as
-   scoped. Either D695 and D696 grow by the parts in the last column, or the targets become
-   ≤ 25 s after D695 and ≤ 20 s after D696, with 4 s moved to a later item. Dropping `afi` from
-   the case would not help, because `pdd` asks the reference index through the closed world.
+   scoped. Either D695 and D696 grow by the last column's rows, or the targets become ≤ 24 s after
+   D695 and ≤ 21 s after D696, with 4 s moved to a later item. Even with every row, 4 s also needs
+   the 1.49 s `later-tables` compute split and the spec loads kept off a cold heap. Dropping `afi`
+   from the case would not help, because `pdd` asks the reference index through the closed world.
 2. **`Db::batch` streams.** A body is prepared as soon as an edge names it, not level by level:
    on vim the critical path is 1.28 s against 4.9 s by levels.
-3. **OR3 against memory.** At W = 64 the specification alone holds 1.6 GB, about 6× today's
-   whole request, and alone preparations peak at up to 116 MB each. Either `anal.threads`
-   defaults to fewer threads, or workers load lazily and D588's gate counts them.
-4. **D697: no-go** on cost. OR6 stays open as a precision question.
+3. **OR3 against memory.** At W = 64 the x86-64 specification alone holds 2.8 GB in r2s (34–43 MB
+   per load), about 10× vim's whole request today (279 MB). Alone preparations also peak at up to
+   116 MB each. Either `anal.threads` defaults to fewer threads, or workers load lazily and D588's
+   gate counts them.
+4. **D697: no-go for round 19.** It saves no wall time at W = 64, and it saves CPU only with D611's
+   survey rows (round 24). OR6 stays open as a precision question, to be measured again with D611.
 5. **D694's gate** names vim's 619-member component beside the 7 A/B functions. Of today's 1,446
    vim alone reads, 289 lie outside §2's closure (`state_asked`, `IncomingWrites`). D694 deletes
    them.
 6. **D696** takes no parallel sort, because the reference index sorts nothing on these paths. Its
    cost is relifting per body.
+7. **`settle`'s rules (D693).** Three rules need a ruling. First, a pinned body's count still rises
+   through its callees' statements: pins only floor it, and `Homed` is a pin only past the settled
+   count (12 rows). Second, does a floor callee's listed slot prove the caller's parameter? On these
+   17 rows, `settle` says yes and master says no; on vim's `msg_add_fname` the source sides with
+   yes, and the other 16 are unread. Third, a tail hand-off reads the tail callee's statement
+   (4 rows, a gain). Each moves master's census.
+8. **The full differential.** The step's gate asks for `settle(skeleton(f), master's final callee
+   arities)` against master's `Resolved(f)`. `settle` does not exist before D693, so the full
+   differential (the census, the 138 functions, the 7 A/B functions) should run at D693 and gate
+   D694, as the Gates section says. This step records the emulated differential above: 94.5% agree
+   on the four cases, and every disagreement is judged.
 
 ## What it deletes
 
