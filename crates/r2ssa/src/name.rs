@@ -444,11 +444,16 @@ mod tests {
         assert_eq!(left, right);
     }
 
-    /// Once a spelling is held, no thread takes a lock to find it, even while
-    /// another thread inserts and grows the tables.
+    /// Once a spelling is held, no thread takes a lock to find it through any entry point, even
+    /// while another thread inserts and grows the tables.
     #[test]
     fn held_spellings_are_found_without_a_lock() {
-        let texts = Arc::new(fresh("interning-held", 4_096));
+        let mut held = fresh("interning-held", 4_096);
+        held.extend(fresh(
+            &"interning-held-past-the-stack-buffer-".repeat(2),
+            16,
+        ));
+        let texts = Arc::new(held);
         for text in texts.iter() {
             intern(text);
         }
@@ -457,11 +462,15 @@ mod tests {
             .map(|_| {
                 let (texts, start) = (Arc::clone(&texts), Arc::clone(&start));
                 std::thread::spawn(move || {
+                    let upper: Vec<String> =
+                        texts.iter().map(|text| text.to_ascii_uppercase()).collect();
                     start.wait();
                     let before = LOCKED_INTERNS.get();
                     for _ in 0..16 {
-                        for text in texts.iter() {
-                            assert_eq!(intern(text).text(), text);
+                        for (text, upper) in texts.iter().zip(&upper) {
+                            let name = intern(text);
+                            assert!(std::ptr::eq(name, intern_fmt(format_args!("{text}"))));
+                            assert!(std::ptr::eq(name, intern_ascii_lowercase(upper)));
                         }
                     }
                     LOCKED_INTERNS.get() - before
@@ -480,6 +489,73 @@ mod tests {
         writer.join().unwrap();
         for reader in readers {
             assert_eq!(reader.join().unwrap(), 0);
+        }
+    }
+
+    /// `rax`'s variable hashes to values computed apart (Python transcriptions of `text_hash`,
+    /// `index_hash` and rustc-hash 2.1.3's `FxHasher`); a first-seen id had no fixed value.
+    #[test]
+    fn a_variables_hashes_are_fixed() {
+        let rax = crate::SSAVar::from_interned(intern("rax"), 1, 8);
+        assert_eq!(rax.index_hash(), 0xb70e_fec8_b161_f08d);
+        // A rustc-hash bump moves this and every FxHashMap order: re-derive it, never re-bless.
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(
+            BuildHasherDefault::<rustc_hash::FxHasher>::default().hash_one(&rax),
+            0xe863_70fb_f71a_68d3
+        );
+    }
+
+    const CHILD: &str = "R2SSA_NAME_HASH_CHILD";
+    const LINE: &str = "name-hash ";
+
+    fn hash_lines(texts: &[String]) -> Vec<String> {
+        let hasher = BuildHasherDefault::<rustc_hash::FxHasher>::default();
+        texts
+            .iter()
+            .map(|text| {
+                let var = crate::SSAVar::from_interned(intern(text), 1, 8);
+                format!("{text} {:x} {:x}", hasher.hash_one(&var), var.index_hash())
+            })
+            .collect()
+    }
+
+    /// A fresh process interning thousands of other spellings first, then these in reverse,
+    /// hashes every variable as this one does.
+    #[test]
+    fn another_process_and_order_hash_alike() {
+        let mut texts: Vec<String> = ["rax", "RSP", "tmp:401334:8", "const:ffffffffffffffff"]
+            .map(String::from)
+            .into();
+        texts.extend(fresh("interning-process", 64));
+        if let Ok(prelude) = std::env::var(CHILD) {
+            for text in fresh("interning-prelude", prelude.parse().unwrap()) {
+                intern(&text);
+            }
+            texts.iter().rev().for_each(|text| _ = intern(text));
+            for line in hash_lines(&texts) {
+                println!("{LINE}{line}");
+            }
+            return;
+        }
+        let expected = hash_lines(&texts);
+        for prelude in [0, 5_000] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "name::tests::another_process_and_order_hash_alike",
+                ])
+                .args(["--nocapture", "--test-threads=1"])
+                .env(CHILD, prelude.to_string())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let lines: Vec<String> = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                // libtest's own `test ... ` may precede the first line on its row.
+                .filter_map(|line| Some(line.split_once(LINE)?.1.to_owned()))
+                .collect();
+            assert_eq!(lines, expected, "after {prelude} other spellings");
         }
     }
 
