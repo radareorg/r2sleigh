@@ -578,6 +578,16 @@ Rows whose done work left [ROADMAP.md](../ROADMAP.md) later, kept verbatim with 
 
 the cost P7 took, measured: a cold `pdd` does not demand arity (it took 0pack 0x62ecf0 from 20.0 to 36.5 G), so a call to a callee whose arity is a floor is a residual (pumasim 0x23fdf0 74 to 1,009 call gaps: 610 floors, 330 counted off registers alone, 347 of them indirect; pumasim +2.9%, gzdoom +4.8% as it renders 1,000 more calls); next, import arity from a declaration and never from the PLT stub's body, with cited Itanium C++ ABI and runtime rows (293 of pumasim's floors are `_Znwm`, 98 of 0pack's 103 gaps are imports; under way); then an indirect call's slot named in its gap, the "`aa` may resolve it" hint once a floor states whether it has owners, demanding arity on a cold `pdd` only where the root writes past a floor (SM; measured there: where `aa` demands it, it closes 9 of pumasim `0x23fdf0`'s 317 floors, so it waits on LP's `may-hand-on` and indirect arity), a cycle's results are their least fixpoint (D37: an unproven result states its causes, `Returned`, `Tailed`, `TailsDisagree`, `NoReturn`, `Clobbered`, `HandedBack`, `Ambiguous`, `Undefined`; a member is result-open where every cause is a call to a named callee and one is a member; it is seeded at the convention's carrier at the width the paths of its own write, assumed to its partners, and kept only where its own read states what was assumed, else `cycle-fixpoint` refusal evidence and each keeps what it had; it runs on every request's result demand, not under `aa`): gcc -O1 `shape_mutual_even` and `shape_mutual_odd` render `return rax_6` of the partner's call instead of a trap, a member with no path of its own, one handing back the caller's register or returning an indirect call stays a residual; release `aa; pdd`: 0pack `0x62ecf0` 69.21 to 69.34 G (+0.2%), `0x58e3d0` 81.18 to 81.29 G (+0.15%), pumasim `0x23fdf0` 67.11 to 67.17 G (+0.1%), `pdd` 0pack 20.29 to 20.28 G, pumasim 19.15 to 19.17 G, outputs byte-identical, peak RSS within 6%; census 430 unmoved, `aa; pdd` of 4,000 functions (2,000 each of 0pack and pumasim) byte-identical to the base build; equivalence cells at risk, graded on contabo: `shape_mutual_even` and `shape_mutual_odd` at gcc-O1 on x86-64 and aarch64 (trap expected to become equal) and their callers `shape_recurse_mutual` and `main`; the width of a call-defined value is still the carrier's (`recovered_result` reads a `CallDefine` as all data), so a pair over `int` renders `uint64_t`, which needs the callee's logical width on the call fact (next); `result_ambiguous` is set at four sites and the `Ambiguous` cause at one: the other three leave the result void, proven or `HandedBack`, and ask the callers, so the bool is wider than the cause; state that ask on the interface, then `native.rs`'s one reader reads it and the bool goes (next); `result_calls` and `seed_result` each recompute the result slot's live-out that recovery computed, up to three scans on the unproven path, flat in timing (next)), AArch64 `bl g; bl f` with g's x0 ending the count; general demangling scoped as `AtLeast(explicit)` plus variadic only (mangling states neither `this` nor the return, and legacy Rust mangling with no bare-function-type states no arity); `mbr_identifier_translate` declared once a cited source exists (deferred: only a private Libinfo header states it); the 41 "disagrees with its declaration" gaps, conditional; i386 stack parameters placed and a call clobbering the outgoing area (W9); a message send's fixed count from its selector's method type encoding, stated by r2image from the Mach-O ObjC metadata (W10's rest: hello-objc's six sends are residuals until then); float parameters and results recovered, no invented `(void)` (W11); the parameter prefix past an unread slot (W12); W14's rest: the count-driven tail where clang -O0 reaches the `va_list` through a stored address and where x86-64 clang -O2 unrolls the loop (nine of twelve shapes.c builds prove it; ADR "Count-driven tail"), AArch64's register-counted call to an unread variadic callee, a variadic tail jump's gap spelled by its refusal; a proven syscall named (M16); noreturn facts: `__`-prefixed keys, `DW_AT_noreturn`, `rt_sigreturn`, `longjmp`, `_Unwind_Resume`, `__cxa_rethrow` (W24); one case-preserving callee identity on address and typed linkage (D10); `crc32_init`/`fill` and aarch64 gcc-O1 `mixed_touch`; the closed world's x1 (`result_register_written`) aligned with pairs (`written_on_every_return`); conditional on P7 and P9 closing: `afs`, `afts` and `afc` print the signature and the cited convention `pdd` proves (command-gap rank 4), never a second inference; the float path owning XMM0 before `body_proven_result` excludes it; printf's stack tail on x86-64; a conditional tail jump as an exit; conditional: lld's `int3` padding under the closed world, and `__libc_start_main`'s `main` as `int (*)(int, char**, char**)`; hand audit 3.5 to 3.7, in order: the callee's logical result width (149 DecBench functions return `\| residual(n) << 32`) before D72; W12's parameter prefix (203 functions); a parameter handed on untouched (`_exit()` drops `exit`'s status, wrong C); W11's floats without DWARF (0 of 8 builds); indirect calls through structure fields (145 functions) and C++ virtual calls (0pack 3,667 sites)
 
+### FS, Q and P7's clause lists, as the re-plan placed them (2026-11-30, base 10c75bd2)
+
+Each clause is open work in its item's round; ROADMAP.md keeps the item's row, its audit rows and its gate.
+
+| Row | Owner | Fact or invariant | Gate | Status |
+|-----|-------|-------------------|------|--------|
+| **FS** | r2engine | One owner for function starts and bodies (audit W4, W29, W40 to W42, audit D1, audit D6): `LC_FUNCTION_STARTS` before seeding (audit W30); the `afb`/`afi` drift (ls 0x4070); one containing-function query (audit W45, audit D2); overlaps typed (audit W6), `Overlaps` a D29 record `pdf` and `pdil` spell; entry refusals as D29 records; `aflj size` and the dispatch default edge (`case.default`) as radare2's; a dispatching body walked twice (6% of libc `afl`); table bounds from value ranges (`__strncmp_ssse3`); `afi` for blocks SCCP and switch fusion remove; the `Computes` fate rule judged against radare2; pumasim `0x204060` `SetDriver` unread; indexed table accesses as references (audit M12); IBT `endbr64` a weaker start; the `__spawni_child` heap-pointer reload; conditional: fragment frames (`__strptime_internal`, `parse_dollars`) | the sweep (**W**) and `diff_r2.py` clean on function sets; `afl`, `afb`, `afi`, `axt` agree on every corpus function | open; round 21 |
+| **Q** | r2engine | One query database: a no-op write re-runs nothing (audit P8; a `Newest` tombstone, eviction counts retained readers); `aa` keys only result-ambiguous functions (audit P9); lazy ARM32 modes (audit P11); one name table at open (audit P15); a text-only held rendering (audit P16); incremental discovery after a write (audit P17); the reference index from the survey with one lift (audit P7); a walk continued past its tables (libc `lift_body` +25%); a per-function interner; a relative number folding to 0 is no address (ld `lea rdx, [0x0]`); `ValueUse::Consumes` and `Tests` pruned at their D41 owner; conditional on a cpuid render: `Unimplemented` states its write set. `afb`/`agf` from `Walked` (audit P10) is D55's | the first `axt` within 2x `afl`; a no-op write recomputes nothing | open; round 24 |
+| **P7** | r2ssa; owners per row | Call contracts: the open call-boundary rows; AArch64 `bl g`, demangled AtLeast, i386 stack params (audit W9), a message send's count from its type encoding (audit W10), cold float params (audit W11, D358), the parameter prefix past an unread slot (audit W12, 203 functions), a proven syscall named (audit M16), printf tails, a conditional tail jump as an exit, struct-field and C++ virtual calls | no invented or dropped argument in certification's arity check; W7 to W11 repros render a refusal or the true prototype | open; round 22 |
+
 Rows removed on 2026-11-15
 --------------------------
 
@@ -642,3 +652,484 @@ Code and docs still cite them by number. Each row's full text is in `git show f0
 | D268 | The inferred signature is typed (D168 rest, RULING 1.3) | 6213b0cda |
 | D305 | The lane set | f57e1cb57 |
 | D309 | No new production reader of the convention views and strings S34 deletes ([call-boundary](adr-call-boundary.md), "The joined model") | c611eea2d |
+
+
+Rows removed on 2026-11-30
+--------------------------
+
+The re-plan of ROADMAP.md (branch `roadmap-replan-2026-11`, on master 10c75bd2) removed the built, rejected, merged and
+superseded rows below; its plan (rounds 19 to 26) and the round-19 design ([cold-closure](adr-cold-closure.md)) replace the
+old Order section. Code and docs still cite them by number. Each row's full text is in `git show 10c75bd2:ROADMAP.md`.
+
+| Row | Fact | Commit |
+|-----|------|--------|
+| P6 | One resolved body per function: Its remainder is item **SM**'s | none (held; its remainder was SM's; merged into D694, round 19, by the 2026-11-30 re-plan, which moved SM's clause "arity on a cold `pdd` (conditional on **LP**)" to D694 with its LP condition; code comments citing P6 in `r2s/src/visual.rs`, `program/resolved.rs`, `program/requests.rs`, `query/db.rs` move with D694) |
+| D35 | x86-64 has a CPU oracle recorded on contabo and replayed on every host | 0126492c9 |
+| D36 | A temporary is named by where it is defined | 166ffa98e |
+| D39 | A weekly job reports how far the Ghidra base, `TESTBINS_REF` and the judged radare2 release drift | f3985f01a |
+| D42 | A refusal is a property of the stage type | 1dff1ba55 |
+| D43 | Every gate runs at a stack's tip, and every baseline source is in an equivalence shard | 680e4855d |
+| D171 | An indirect call through a DWARF member of function-pointer type is placed by the declaration's rule | 64a99401c |
+| D203 | The scratch-void gate | 0e06a22fb |
+| D204 | r2abi's void rows are audited before any row decides a void | f80e5d42a |
+| D213 | The closed world decides an entry-input result lane `void` when every call site leaves it `Dead` | 55c532e95 |
+| D216 | A Win64 equivalence target | 092d17a85 |
+| D227 | A vector lane a body zeroes reaches its return through passing callees | fb7e6e28f |
+| D229 | `TerminateProcess` on the current-process handle and `int 0x29` end a path | 87d1419fe |
+| D245 | `scratch_void.py --target`: a build or baseline of another machine is exit 2 | b2533fe19 |
+| D246 | CI grades AArch64 scratch voids | 016881692 |
+| D252 | One `Arc<ConventionModel>` per call site: a bound import takes the default model, a stated body its model, any other call `AnyCall` | 71cc05317 |
+| D262 | A width-only parameter handed to a declared pointer slot is that pointer | 0d7185ef8 |
+| D264 | `Tail::Flagged` counts only glibc's `open` with `__OPEN_NEEDS_MODE` cited | 13894db79 |
+| D265 | A parameter's sign is `Decoded` over every live sign-seeding use (hand audit 3.6) | 9232da795 |
+| D266 | A formal is read at the widest offset-0 lane an operation reads whole | 344174edc |
+| D267 | `Exit::Lane` only if `sum_arr` prints `UntypedReturn` | none (held, nothing to build) |
+| D269 | `ParamClass::of` is the one classifier of a declared parameter's class | 7b0d77bca |
+| D270 | A projected load of a member typed pointer to code is a member call | 82faf0deb |
+| D271 | One call-site contract per member call, from the member's signature | 82faf0deb |
+| D272 | Certification grades a call through a member | c25e29eb0 |
+| D282 | `CallReads` is the one owner of what a call reads | 3b5568d3e |
+| D283 | `CallUse` carries its register | 16148743f |
+| D284 | Frame escape has one walk | a94cb0845 |
+| D289 | A kept restatement's second recovery runs the dynamic phases only (`StaticPrefix`, Step A) | 3db753085 |
+| D290 | `FrameReach` walks once, before promotion and the canary | 55be5c4cf |
+| D291 | The handed-back `Read(Integer)` arm is deleted | 71afcd35d |
+| D308 | `void_soundness.py` grades callers' externs | ec94ec1bf |
+| D323 | `mov r32, imm32` lifts as a 32-bit write and its widening | cd16feae0 |
+| D324 | A body no return path leaves is never `void` | cd16feae0 |
+| D327 | `SlotUse::Unread` is a proof | 999d63d09 |
+| D328 | A floor whose only cause is `Homed` is exact only where no escaped address points at an argument slot | 999d63d09 |
+| D329 | An argument-area read that crosses two slots or sits at an indexed place is no proof of arity | 999d63d09 |
+| D339 | A `slow` verdict is graded against the original's CPU time on the same runner | 829f467e0 |
+| D340 | A return whose result is `Unproven` reads no register | a9ed15159 |
+| D341 | Under `time`, a `slow` is the processor's verdict | 11b1d1ebd |
+| D345 | `ExternalTypeDb` and its name normalizers deleted | c513fefc8 |
+| D346 | The projection descends nested by-value members and states its member path | 6b8fa01c6 |
+| D347 | `parse_c_type_like` is test-only | f25f6a6de |
+| D348 | Member projection past parameter roots: frame, data-object and loaded-member roots | 92e4d507d |
+| D349 | One gap table with one owner and state per gap | 531c6b798 |
+| D351 | The stack pointer at each call has one reading | ddb5dd58d |
+| D352 | x86 `int3` and `int1` are traps | 5b8062a23 |
+| D356 | A shrink-wrapped AArch64 return has an exit stack pointer | 3d7078c26 |
+| D359 | r2dec spells a projected member (`cur->next`) | e65b14f36 |
+| D361 | A data-object root for a member whose object start the body never references | e65b14f36 |
+| D363 | A call on a returning path keeps a register its callee keeps (transitive `kept` | caf4bba7c |
+| D364 | A call through a bound import's slot (`call [__imp_X]`) takes its import's site model through D390's one map | 4f111b8c2 |
+| D366 | A call argument is demanded at its callee's held lane | c6dabf7da |
+| D368 | An escape run is one frame object | e676f3936 |
+| D369 | Promotion keeps in memory a stack argument slot its call may rewrite | 443eb0a4a |
+| D370 | A guard's bound on an index value, on the WTO driver | 2856176a5 |
+| D373 | A tail exit to a variadic, incomplete or unstated callee reads its count register beside its arguments | c942ef737 |
+| D377 | A stated callee's incoming stack writes are `CallReads::writes`, apart from its reads | dc96ad6a8, 88d232c19 |
+| D379 | A bound ends no C: r2dec ends control only at a proven `Never` | f78e5f11e |
+| D380 | `afi` says `noreturn: true` only for a proof and spells a bound as one | f78e5f11e |
+| D381 | A tail transfer's writes count in its body's incoming writes | 207460def |
+| D383 | A library summary binds through the row `Imports::bind` returns, never a normalised name | 330d2fad2 |
+| D384 | One per-site `Never` carries its proof | f78e5f11e |
+| D385 | One held callee convention per callee | a3c1ac812 |
+| D386 | One call-site translation of the return-address spend | ac3e7d884 |
+| D387 | One aggregate table at the target's `ptr_bits` | 4ca606ffc |
+| D388 | `EvidenceTypes.slot_types` deleted | af0a9854c |
+| D391 | Handle tags (FILE, DIR) come from rows | b908db75d |
+| D392 | A `CallUse`'s call has one derivation | 37bd70411 |
+| D394 | A member base comes from the projection | 94c3df0d8 |
+| D395 | An uncited row proves no `never` | 442f3a4fb |
+| D399 | One restatement path, counted once | 3af7b8489 |
+| D406 | No uncited row states noreturn | none (built) |
+| D409 | A counted printf bounds its stack writes | e41227c90 |
+| D410 | `Never` has private fields, a `Citation` witness and one `proves` | 3926b190b |
+| D412 | One condensation over `Csr` in `dense` | 595e941d1 |
+| D427 | `rewritten` kills at an exact whole-width store | a1d1be599 |
+| D428 | A call that may return twice keeps the frame | none (rejected) |
+| D429 | `vfold`'s escaped incoming area bounds its writes (kind V) | none (rejected) |
+| D430 | Record the premise behind `StackWrites::arguments()` | none (rejected) |
+| D431 | An import's call reads RAX at AL's width where no stated bound covers it (psABI Figure 3.4) | e3ab01f5c |
+| D434 | A slot the body reads is not `Unread` | de1cef64d |
+| D435 | Semi-naive descent from W' | bc0741289 |
+| D437 | The format fold steps only blocks with a cited printf site | 28ae1efd2 |
+| D438 | Register-walk class lookup by one direct table and one CSR | 700f64c8b |
+| D441 | A callee's incoming writes compose over its write-blocking calls: `WritesBound::solve` is the one composition, and the held (cut) | 41003ea2e |
+| D442 | A body the closed world decides seals once: `Native::resolve` asks the decision before the first seal and captures under it, and so does (cut) | 94bc163ec, efcadb0e6 |
+| D445 | A tail caller forwarding the integer lane is a way in on it: `integer_dead_at_every_call` takes one call or one lane-0 tail caller, and (cut) | c14a75b3a |
+| D447 | The frame walk reads no call in a block a decided branch cuts off, under `LoadBase::Linked` only (gABI chapter 5, "Base Address"): (cut) | 455f19b0a, 6c9d09b6b |
+| D448 | `__cxa_finalize` cites GCC 13 libstdc++'s `cxxabi.h` lines 134-135 and the Itanium C++ ABI 3.3.5.3: one fixed parameter, so a call reads (cut) | 4796fc1f2 |
+| D449 | The uncited rows a glibc 2.39 header states are cited: 49 rows (portable 41, glibc 8) move to `types-glibc.sdb.txt` with header and line, (cut) | 8b748f4bd, e0462dfa6 |
+| D450 | `Posture.pic: bool` is `load: LoadBase { Linked, Slid, Unstated }`, default `Unstated`: `pic: false` on Mach-O, PE and `ET_REL` was a (cut) | c7418095b |
+| D451 | The load base reaches `SourceMachineContext`: `native::Program::load_base()` (default `Unstated` | c83f2d06f |
+| D452 | Whether an access is a round trip's is one sorted list: `collect_memory_round_trips` returns `MemoryRoundTrips`, the certificates and (cut) | f0a8e4161, c92c30717 |
+| D458 | A tail transfer states a callee's result lane no value reaches: after D449, grep O2-noinline `0x9670`'s tail to `0x9570` states `0x9570`'s (cut) | 7dde5e931, c60368f3b |
+| D459 | No fold and no callee class is decided by a spelling | none (built) |
+| D461 | `NeverProof::Uncited` and `Never::uncited` are deleted with their readers: `r2source/src/confidence.rs`, `r2ssa/src/demand.rs`, (cut) | none (built) |
+| D470 | Variable merging: SSA values that share one storage location and do not interfere join into one named local, so `rax_19`-style temporaries (cut) | eb327af9a |
+| D474 | A switch prover: an if-chain comparing one value against constants, or a bounded jump table, prints as `switch` with each case value proven | none (built, round 14) |
+| D475 | A syscall's "never returns" is a typed field on its row: `returns` (`crates/r2abi/src/syscalls.rs:57-59`) decides it by the names `exit` (cut) | 01952225e (deleted) |
+| D477 | A lane projection is a typed fact on the value: `SSAVar` holds a `LANE` bit in the byte that held `is_constant` (`flags` | 30f06fa2b |
+| D481 | A parameter's spelling decides no type authority | c9780ef76 |
+| D482 | No type name decides a placeholder | 0fd50f80b |
+| D483 | No stack-name prefix decides renderability. r2types: `recovered_stack_owner_name_is_renderable` (cut) | 7cf361933 |
+| D484 | `normalize_callee_name` deleted (`crates/r2types/src/callee.rs:612-655`) | 55ad2eb1b |
+| D485 | An uncited table states no noreturn. r2abi `LibraryRows::typed` sets `noreturn` only on a cited row, as it sets `effects` and a tail | none (built) |
+| D486 | A stack-reentering runtime call needs the Go premise: `reentering_calls` (`crates/r2engine/src/native.rs:3157-3168`) trusts (cut) | 9266d77d1 |
+| D487 | A declared type's identity is its declaration: `named: BTreeMap<String, u32>` (`crates/r2engine/src/declared/graph.rs:35-36`, `:164`) (cut) | 8de91b08b |
+| D488 | `plain_function_name` and `EngineFunctionIdentity` deleted (`crates/r2engine/src/route.rs:6-110`): they strip `sym.`, `dbg.`, `fcn.`, (cut) | 392c95c2d |
+| D489 | One owner drops relocation slots from data objects: r2engine `data_symbols` (`crates/r2engine/src/native.rs:3231-3235`) drops a slot where (cut) | 0fe8344c1 |
+| D491 | Record identity across units: two declared nodes are one type when their labelled unfoldings are equal (variant, record kind, tag, size, (cut) | none (built) |
+| D492 | The names r2types and r2dec receive (`CalleeIdentity.raw_name`, `display_name`) are `r2abi::SymbolName`, so D460's lint covers the four (cut) | none (done, round 12) |
+| D505 | A supervisor call whose number is a constant that a cited row says never returns is a proven end, and `composed` (cut) | 0144650a9 |
+| D506 | An address strictly inside the extent a sized function symbol states is no new function (ELF gABI `st_size` of an `STT_FUNC`): (cut) | e8f7862af |
+| D520 | The proof line and `afi` spell the cause r2ssa states: `UnprovenCause::Ambiguous` (`function_facts/returns.rs`) is its own cause, read (cut) | ebf779e9e |
+| D521 | An indirect call that loads its target from one RAM slot states that slot: `RawCallSite.slot` is each `CallInd`'s loaded slot in (cut) | cc45c3d35 |
+| D525 | A forwarder whose tail's callee holds no value keeps result carriers, so its callers keep a call contract: grep O2-noinline `fcn_9670` (cut) | none (built, rd13-prototypes-3) |
+| D530 | Linkage code no section header states is read from the lazy slots: each JUMP_SLOT slot's file word points at PLT[0] (ELF gABI lazy binding, (cut) | none (done, round 13) |
+| D533 | An unnamed function whose entry a branch reaches is named for the synthetic root: r2dec `render/mod.rs:76` and `render/values.rs:145` spell (cut) | none (done, round 13) |
+| D534 | A decided stack check that removes the last edge into the entered address leaves the `ENTRY_EDGE` root and the entry's one-source merges, (cut) | none (done, round 13) |
+| D540 | A shift prints a count guard only where the count can reach the width, and a read at bit 0 prints no shift | c4f0c0819, e70cdf19b |
+| D542 | An ELF whose section headers list no `.dynsym` states its dynamic symbols through the dynamic table: r2image `loader/elf.rs` reads (cut) | none (done, round 13) |
+| D546 | A call site passes each argument at its callee parameter's home: find O2-noinline `0x12588` lists R9 for `fcn_12370`'s sixth parameter, (cut) | none (built, round 18) |
+| D565 | `pdf` flow lines from r2engine's block edges ([display](adr-display.md)): solid for an unconditional edge, a lane for a conditional (cut) | none (built, round 15) |
+| D567 | Listing notes split into reader text (default) and proof text (`e asm.proof=true`) ([display](adr-display.md)): each note is (cut) | none (built, round 14) |
+| D568 | `pdd` rails ([display](adr-display.md)): one `│` per nesting level at 4 cells, folding to a depth count `│ N>` past 24 levels (bash (cut) | none (built, round 15) |
+| D569 | One theme table in r2s-tui `theme.rs` for `pdf`, `pdd`, `afi`, `VV` and visual mode ([display](adr-display.md)): radare2's syntax roles (cut) | none (built, round 15) |
+| D570 | Landing pads are blocks of the owning function: r2abi `runtime::PERSONALITIES` states the call-site table of `__gxx_personality_v0` and (cut) | none (built, rd14-cxx) |
+| D571 | Strings: every code-referenced address and suffix stated, immediates annotated, control bytes escaped, no `adrp` page-base notes (end-user (cut) | none (built, round 15) |
+| D572 | r2image decompresses `.gnu_debugdata` (an xz MiniDebugInfo ELF) as a second symbol source, stated as the container states it | none (built, round 15) |
+| D574 | One function name everywhere ([display](adr-display.md)): `afl`, `afi`, the `pdf` header, the `pdd` signature (today `fcn_1e1d0` (cut) | none (built, round 15) |
+| D575 | Verbs from the end-user sweep: `aaa`, `ij`, `izj`, `pdfj`, seek history, group help and a nearest-verb hint, each spelled as radare2 spells (cut) | none (built, round 16) |
+| D579 | `Annotation` carries `confidence: Confidence` (basis and premises) in place of `support: Basis`, and refusals are kinds with typed reasons (cut) | ea2f6d6a2 |
+| D580 | The mark per state beside `Basis::spelled()` ([display](adr-display.md)) (cut) | d5554c76d, ea2f6d6a2 |
+| D581 | Plain-mode contract for pipes, goldens and `diff_r2.py` ([display](adr-display.md)): when stdout is no terminal, no ESC byte | none (built, round 14) |
+| D583 | A negative stack offset spells signed, `stack-0x2c` ([display](adr-display.md)): `listing.rs:463` formats an `i64` with `{offset:+#x}` (cut) | none (built, round 14) |
+| D584 | The `ret` note and `afi` read one result owner, r2types' sealed `ReturnTypeFact`: `query/result.rs` (cut) | none (built) |
+| D585 | A supervisor call is named against the kernel's syscall table only where it is the platform's system-call instruction: (cut) | ea2f6d6a2 |
+| D586 | The caller closure's cost, attributed (Mac, release with line tables, samply at 1-2 kHz, samples by the innermost query `compute` frame on (cut) | none (replaced by D691) |
+| D589 | One lift per body: a body `RegisterEffects` lifted for a deep read is lifted again when `CallersFirst` pops it, because `Walked` is (cut) | none (built, rd16-flow) |
+| D590 | The handed reader: a body that hands a function to an import's code-pointer parameter (`hands_a_function`) is lifted and sealed whole to (cut) | 19649c3e8, 8727f6120, e3bc4d273, 8f3c22833 |
+| D592 | A call's argument mapping states the premises it rests on, per call site: r2ssa's `CallsiteCertificate` carries the set (`ClosedWorld` (cut) | none (built, round 15) |
+| D612 | The reference index holds no decoded line: `query/references.rs` `Claimant.line` keeps every referencing instruction's listing line (cut) | none (built, round 16) |
+| D619 | The survey states how many indirect transfers no walk followed ([display](adr-display.md), D566): a trace records each indirect call it (cut) | 768391be5 |
+| D620 | `pdd` within 160 cells on a terminal (D568): a statement wider than the room left after the column and the rails wraps at an operator onto (cut) | eb327af9a, 09a238efe |
+| D621 | The typed response carries the proof line's type clauses (D568): data object types refused and registers never assigned, as counts with (cut) | 0dcdf7d6b |
+| D622 | Gap rows tell bytes another body holds from bytes no body holds (D566): `;-- N bytes not in this function` where a walked body holds them, (cut) | none (built, round 16) |
+| D624 | A demangled name a listing prints is typed after `s` ([display](adr-display.md), names): 3,096 of 0pack's 8,699 `afl` names and 2,107 (cut) | 768391be5 |
+| D633 | `afv` lists each frame slot by its fate in the one frame model (P4 step 0's largest class): a promoted slot (337 of 582 offsets) as (cut) | ee57c8eee, eb327af9a |
+| D636 | x86-64 lazy import stubs no section states (D530, D577): `lazy_stubs` (r2engine `program/naming.rs`) read the lowest lazy slot word as PLT0 (cut) | none (done, round 17) |
+| D641 | Step 0 only | none (done, round 18) |
+| D642 | `MemoryPlaces`: each certified access has one base and one `Place`, or one typed refusal, dense in `memory_accesses` order | none (built, round 18) |
+| D643 | `Constraint::Field`, a refusal per span, the span rule (`Straddle` and `Interior` refuse one span, no union), `OneWidth` refused | none (built, round 18) |
+| D644 | A loaded pointer used as a base has a record | none (built, round 18) |
+| D648 | 0pack `LIEF::DEX::File::raw(bool) const` 0x673c60's dispatch at 0x673f3d (cut) | none (built) |
+| D658 | Ruling: a member of a pointer reached record is no lvalue | none (ruled 2026-11-21: refuse) |
+| D659 | Step 0 only | none (step 0 done; its work is D666 to D669) |
+| D661 | `pdd` never prints `(void)` when formals exist (cut) | none (built, round 18) |
+| D662 | The initialiser, terminator and preinitialiser arrays are what the container states for the loader: `DT_INIT_ARRAY`, `DT_FINI_ARRAY`, (cut) | none (built) |
+| D663 | `static` is what the container states: `Some(true)` with no `PT_INTERP` and either no `PT_DYNAMIC` or no `DT_NEEDED` with `DF_1_PIE` (cut) | none (built); still the witness `row` of a missed value at `scripts/diff_r2_judged.toml:2508`, to be re-pointed to D665 in a code commit |
+| D664 | AArch64 logical immediates whose `imms` fills the element are UNDEFINED (Arm ARM `DecodeBitMasks` (cut) | none (built) |
+| D665 | The judged table states what the pin prints: the `aoj` entry `r2s = '^orr x\d+, xzr, '` (r2-right) is deleted, stale since 9b774b5c5 added (cut) | none (built) |
+| D688 | The 16-colour refusal cell and `_` read on every terminal theme, and a grep keeps colour where `scr.color.grep` asks (cut) | none (built, d688-legend-contrast) |
+
+### Sections removed on 2026-11-30, as they stood (10c75bd2)
+
+ROADMAP.md's stack table, round exits, ordering lists, judged golden moves in full, renumbered rows, audit rows by item and
+the merged radare2 list, kept verbatim. Item and row IDs are unchanged.
+
+#### The current stack
+
+| PR | Branch | Rows | State |
+|----|--------|------|-------|
+| #398 to #405 | `rebuild-design-3` to `rebuild-design-7`, `roadmap-rewrite` | rounds 3 to 7, D370 to D443, and the rewrite | merged 2026-11-15 |
+| #406 | `roadmap-rewrite` on master | judged golden moves leave the regression count | merged 2026-11-16 |
+| #407, #408 | `rebuild-design-8` | round 8: D422, D444, D445, D446, D448 | merged 2026-11-16 |
+| #409 | `r2audit` on master | D475 to D490 | merged 2026-11-17 (718a898b2) |
+| #410 | `rebuild-design-9` on #409 | round 9: D449, D450, D452, D457, D458; D451 stopped on its file list, D447 waits on it | merged 2026-11-17 (718a898b2) |
+| #413 | `rebuild-design-10` on #410 | round 10: D451, D447, D442's open part, D475, D477, D480 to D484, D486, D488, D489; D485, D487 and D458 stopped on their dry runs; D460, D461 open | merged 2026-11-17 (718a898b2) |
+| #414 | `rebuild-design-11` on #413 | round 11: D406, D485, D461, D491, D459, D476, D495, D477's cost row; D490 (its 558 unjudged facts judged in 36 classes, rows D507 to D514); D487, D350, D456, D458 and D454 stopped with their owners named; D460 not started | merged 2026-11-17 (718a898b2) |
+| #415 | `rebuild-design-12` on #414 | round 12: D487, D520, D460, D492, D467 step 1; D458 (waits on D525), D350, D521, D456 with D522, D503 (D533, D534) and D505 stopped with their owners named; D506 and D530 built and held on the radare2-only ratchet | merged 2026-11-17 (718a898b2) |
+| #416 | `rebuild-design-13` on master | round 13: D521, D458, D525, D541, D506, D542, D530, D505, D533, D534, D540, D471 (indirect calls), D211 (judged table), F2.2b; D350, D503 and F2.2a stopped on facts; D456 with D522, D532, D504, D474, D473 and P4 step 0 open | merged 2026-11-18 (9ccbda83a) |
+| #417 | `rebuild-design-14` on master | round 14: D573 (one world), D584, D587, D580, D579, D583, D581, D567, D570, D599, D585, D473, D474; D586, D588, D592, D598 open; D610's results and parameters built (source-gold hashes green; `tail` and clones `main` parameter 1 stop facts) | merged 2026-11-20 (768391be5) |
+| #419 | `rust-1.100` on #417 | Rust 1.100.0, its new lints fixed at their owners | merged 2026-11-20 (768391be5) |
+| #420 | `rebuild-design-15` on #419 | round 15: D588 (shared dependency lists; the session gate open), D590, D592, D582 (all but `aoj` notes), D569, D565, D566 in part, D568, D574, D571, D572; D586 and D591 measured; D589 stopped on the format fold; D611, D612, D619 to D624 open | merged 2026-11-20 (768391be5) |
+| #421 | `rebuild-design-16` on master | round 16: D612 with D588's gate met, D619, D622, D566's `*` result line, D589, D598 parts 1 and 2, D621, D620 in part, D582's `aoj` notes, D575, D624, D577 in part, D576 part 3, 22 judged entries made deliberate; D611 step 0 over its 1.0% gate (2.0 to 4.1%), to be built, D470 and P4 at step 0, D636, D637, D630 to D633 open | merged 2026-11-23 (bd8d52ce4) |
+| #422 | `rebuild-design-17` on #421 | round 17: D470 (local classes in r2ssa, renamed under a text certificate in r2dec), D636, D633, D620's remainder, D650; D605 and D632 traced; D604 built and reverted at the exit (its narrowing breaks the value solve's bound on 3 more pumasim bodies); D611 built and held on session peak RSS (470 MB against its 460 MB gate), D637 stopped at step 0 on the frame model's unplaced address; D646 to D648 and D651 open; exit fixes: D470's ten structure rises paid, Codex P2 (D636's linkage is the decoded runs) | merged 2026-11-23 (bd8d52ce4) |
+| #424 | `rebuild-design-18` on master | round 18 (memory places and records): D640, D653 for `optarg` and `optind`, D659, D656 and D641 step 0, D642, D643, D644, D546, D661, D664, D662, D663, D665, D648; D660 built and reverted (AArch64 equivalence); D654, D655, D647, D657, D646 stopped on facts; D649, D652, D645, D350, D456, D513 not started | open |
+
+Round 8's exit, on rebuild-design-8: D211 20 functions and 28 sites (gate 5); floor callees 873;
+DecBench loads 39,354 and stores 24,059 over 2,621 functions, 2 refused; 32 golden records differ
+from master 500216e6d, 18 of them regressions; scan growth 2.000 on the five scaling dimensions;
+equivalence held, x86-64 744 equal and aarch64 749, `review.c` clang-O2 `fact` `slow` on both as in the baseline.
+Cold pumasim `pdd` falls 1.61% and cold 0pack 0.44% against rebuild-design-7 (D422).
+
+Round 9's exit, on rebuild-design-9 (D449, D450, D452; D451 stopped on its file list, so D447 is not built): D211 19 functions
+and 24 sites; floor callees 837; DecBench loads 39,256 and stores 23,950, 0 refused; golden regressions stay 18, census 0 of
+369 moved. Scan growth 2.000 on six scaling dimensions; `rmw_round_trips` Ir stays over 2.3 under D457. Against rebuild-design-8
+(contabo `instructions:u`, median of 3): cold pumasim `pdd` +0.079%, cold 0pack -0.016%, bash `aa; pdd` +0.925% and pumasim
+`aa; pdd` +0.472%, both on D449's `cost_causes.txt` lines (fix owner D454); outputs identical.
+
+Round 10's exit, on rebuild-design-10 (four chains merged in the ruling's order: ssa-dec, engine-names, load-base, types-names): golden
+regressions fall from 18 to 10, D447 returning 8 X records to master's text (C identical, proof-line obligation counts); 0 other of 451
+goldens moved. DecBench byte-identical to round 9 on 2,621 functions: D211 19 functions and 24 sites, floor callees 837, loads 39,256 and
+stores 23,950, 0 refused. Against rebuild-design-9 (contabo `instructions:u`, median of 3): cold pumasim `pdd` -0.119%, cold 0pack
++0.010%, bash `aa; pdd` -0.049%, pumasim `aa; pdd` -2.071% (seal-once); outputs identical. D477 alone stays over its +0.10% gate
+(+0.127% / +0.184% / +0.038% / +0.130% on its chain), on the merged head the types-names chain (-0.21% cold pumasim) and D442 cover it. Not built: D485, D487 and D458 stop
+on their dry runs, D461 waits on D485, and D460 needs a typed definition of a symbol name.
+
+Round 11's exit, on rebuild-design-11 (four chains merged in the ruling's order: result-lanes, prototypes, differential, names-finish; D460 had no
+commits): 0 of 451 goldens moved, so golden regressions stay 10. DecBench against round 10 on 2,621 functions: 5 functions move, all D495's
+(diff's 4 `_setjmp` callers and O2-noinline `0x8df0`), residual obligations 7,295 to 7,283, floor callees 837 to 836; D211 19 functions and 24
+sites, loads 39,256 and stores 23,950, 0 refused. Against rebuild-design-10 (contabo `instructions:u`, median of 3): cold pumasim `pdd` -2.75%,
+cold 0pack -2.98%, bash `aa; pdd` -1.14%, pumasim `aa; pdd` -3.18% (D477's dense storage column); outputs identical but pumasim `aa; pdd`,
+whose four `png_error` calls state a cited `noreturn` (D406) and lose four `TransferNotFollowed` gaps. The D490 gate's 539 `afv`,
+9 `axt` and 10 `afl` unjudged facts are judged in 36 classes by mechanism (rows D507 to D514 own our defects); no earlier judgment
+was widened. `census.py stats`: pumasim's table seals fall 1,385 to 1,384 (D406: one table lies past a
+now-noreturn `__longjmp_chk` call; `afl` byte-equal), blessed.
+
+Round 12's exit, on rebuild-design-12 (three chains merged in the ruling's order: lanes-names without D460 and D492, prototypes-2,
+discovery, then D460 and D492 cherry-picked last): D487, D520, D460, D492 and D467 step 1 land; D458 (waits on D525), D350, D521, D456
+with D522, D503 (D533, D534) and D505 stop with their owners named; D506 and D530 are built and held, each raising a radare2-only
+count that may only fall. 0 of 451 goldens moved, so golden regressions stay 10. DecBench against round 11 on 2,621 functions: 79
+functions move one proof line `(Written)` to `(Ambiguous)` (D520) and nothing else; D211 19 functions and 24 sites, floor callees
+836, residual obligations 7,283, loads 39,256 and stores 23,950, 0 refused. `extern_agree.py`: 451 of 6,320 pairs differ, 15 callees
+declared two ways, 30 `declaration-disagrees`, as at round 11. The refuter replays 11 recordings, 0 refuted, 0 slid. Against
+rebuild-design-11 (contabo `instructions:u`, median of 3): cold pumasim `pdd` +0.026%, cold 0pack +0.047%, bash `aa; pdd` +0.016%,
+pumasim `aa; pdd` -0.053%; outputs identical.
+
+Round 13's exit, on rebuild-design-13 from master 718a898b2 (four chains merged in the ruling's order: prototypes-3, discovery-2,
+output-1, core-f22): D521, D458 with D525, D541, D506, D542, D530, D505, D533, D534, D540, D471 for indirect calls, D211's judged
+table and F2.2b land; D350 (step 0 traced), D503 (go-cdetect `pdd` moves on 1,370 functions) and F2.2a (its index cost over its gate)
+stop on facts; D456 with D522, D532, D504, D474, D473 and P4 step 0 stay open. Golden regressions stay 10: the moved tests are
+D540's and D471's judged moves. DecBench against round 12 on 2,621 functions: 1,715 move, each line explained by the prototypes-3 or output-1
+render (core-f22 moves none). Shift guards 3,427 to 0 and `>> 0U` 21,924 to 0 (D540); proof-line residual obligations 31,788 to
+31,729 (grep O2-noinline `0x9670` 68 to 9, D458); residual sites 7,283 to 7,282; loads and stores 39,256 / 23,950 to 39,246 / 23,940
+(D471, 10 zlib functions promote a slot across `zalloc`); 145 functions name `frame-isolation`; 33 gaps name an indirect call's slot
+(D521); 3 headers lose `fcn_ffffffffffffffff` (D533); D211 19 functions and 24 sites, each judged; floor callees 836; 0 refused.
+`extern_agree.py`: 451 of 6,323 pairs differ, 15 callees declared two ways, 30 `declaration-disagrees`. D490 elf radare2-only `afl`
+155 to 146, `is` 10,020 to 9,941, `axt` 361 held. The refuter replays 11 recordings, 0 refuted. Against master (contabo
+`instructions:u`, median of 3, merge 22a5e7a7e): cold pumasim `pdd` -0.136%, cold 0pack -0.088%, bash `aa; pdd` +0.166%, pumasim
+`aa; pdd` -0.084%; bash's rise is D471's (+0.158% on its chain): frame isolation promotes 141 slots in 35 functions where 138 in 33
+were promoted, and the output moves with it.
+
+Round 14's exit, on rebuild-design-14 from rebuild-design-13 ea2f6d6a2 (four chains merged in the ruling's order: answers,
+display-core, cxx, output-2): D573 makes every request answer in the closed world `aa; X` answered, so `pdd`, `pdf` and `afi` are a
+function of the bytes and the request; D584 reads the `ret` note from `afi`'s result; D580, D579, D583, D581 and D567 give every note
+a mark cell and move the basis words behind `e asm.proof`; D570 holds landing pads and `.cold` parts as blocks of their functions
+(D599 walks them only where a reader asks); D585 names no hypercall as a syscall; D473 prints rotates and D474 prints equality chains
+as `switch`. D586, D588, D592 and D598 stay open, and D610 is the stop fact the exit found: source-gold reads 21 new silent type errors (2 in the gating hashes step), the base's `aa;` answers now graded cold. The trade the user rules on before the merge: a cold request pays the survey and
+the caller closure (contabo `instructions:u`, ea2f6d6a2 / head: cold pumasim `pdd @ 0x23fdf0` 19.36 to 147.58 G, cold 0pack
+`pdd @ 0x62ecf0` 13.43 to 105.11 G, cold bash `pdf @ 0x1e1d0` 5.34 to 60.15 G); each equals its `aa;` twin byte for byte, and
+`census.py` grades it against the base's twin through a `twin` cause line, every budget unchanged. Against those twins: +0.94%,
++1.21% (D570's pad walk, cause line) and +0.15%; bash `aa; pdd` +0.118% (display-core +0.077%, D573 +0.017%, D570 the rest),
+pumasim `aa; pdd` +1.968% (D570's line). DecBench on 2,621 functions against ea2f6d6a2: 106 move, 13 by D473 and D474 (switches 132 to
+147, 14 `r2sleigh_rotl64` calls in 2 functions) and 93 by D579's refusal words in gap comments (243 lines); loads and stores, residual sites,
+obligations, floors 836, `<< 32` 24 and refused 0 unchanged. 62 of 62 goldens without `aa` equal their `aa;` answers. Golden
+regressions stay 10; the moved tests are judged moves (round 14 rows above). The suite passes 3,705 tests (8 ignored); D490 judges 155
+more `axt` calls in pads radare2 skips (D570) and blesses elf radare2-only `axt` 361 to 237; certification invents 0, void_soundness
+finds 0 false voids, `census.py time` and `count` pass against the twins.
+
+Round 15's exit, on rebuild-design-15 from rebuild-design-14 4c6d6e775 (four chains merged in the ruling's order: cost-closure,
+call-facts, names-strings, listing): D590 reads a handed constant off the walk's own lift, so no body is sealed for it, and cold
+0pack and pumasim's `aa;` cost about 27% less; D588 shares held dependency lists, so the 50-function pumasim session
+peaks at 706 MB where it peaked at 3,749 MB (Mac), still over the ruling's 549 MB (D612 next); D592 states each call's own premises;
+D582 explains a note in `ao`, `pdfj` and `pd?`; D569, D565, D566 and D568 give `pdf` radare2's colours, flow lanes and header and
+`pdd` its rails, plain `pdd` byte-identical; D574 spells one name everywhere and demangles as `c++filt` does; D571 states moved
+strings as unknowns; D572 reads `.gnu_debugdata`. D589 stopped on the format fold, D586 and D591 are measured, D570's +1.97% is
+recorded, not cut. Against 4c6d6e775 (contabo `instructions:u`, median of 3): cold pumasim `pdd @ 0x23fdf0` 147.63 to 127.86 G
+(-13.39%), cold 0pack `pdd @ 0x62ecf0` 105.20 to 77.25 G (-26.58%), bash `aa; pdd @ 0x2e630` -0.76%, pumasim `aa; pdd @ 0x3b6b20`
+-27.35%, bash cold `pdf @ 0x1e1d0` -0.24% (peak RSS +5.8 MiB, the header's reads); each cold answer equals its `aa;` twin; the four
+`pdd` outputs equal the base. DecBench on 2,621 functions: 0 moved. Scan growth 1.998 to 2.003 on six scaling dimensions (`rmw_round_trips` Ir 2.375 held in `OPEN`, D457). Goldens: 14 lines re-blessed on the merged tree, judged
+(round 15 row above); regressions stay 10. The merged tree's 25 structure rises were paid at their owners (c387b15c6). The suite
+passes 3,786 tests (8 ignored); equivalence holds 828 records on both arches; D490 0 unjudged; certification invents 0 (127 calls graded on
+contabo, 109 on CI); void_soundness renders 0 of 1,858 read results void; `census.py time` and `stats` pass; the history gate moves 0 of 9; the refuter replays 11, 0 refuted. Source-gold stays red on D610's `combined` parameter 0.
+
+Round 16's exit, on rebuild-design-16 from master 768391be5 (four chains merged in the ruling's order: cost-index, flow,
+surface-sweep, render): D612 keeps the reference index as columns, so the 50-function pumasim session peaks at 460 MB where it
+peaked at 708 MB (Mac), 1.19 times one cold request, and D588's gate (549 MB) is met; D589 lifts each body once
+(`site_fates_relifted` 0 on every row); D598 states the pad entry state (parts 1 and 2); D619, D622 and D566 state unresolved
+transfers, unheld gaps and the `*` result line; D621 and D620 type the proof clauses and wrap on a terminal; D582, D575, D624,
+D577 and D576 part 3 close the sweep's verbs; 22 judged entries are deliberate. The exit paid 9 structure rises at their owners
+and fixed one Codex finding: a deposited row that moves now moves its owner's answer (`query/db.rs`). Against 768391be5
+(contabo `instructions:u`, median of 3): cold pumasim `pdd @ 0x23fdf0` 128.00 to 121.78 G (-4.87%), cold 0pack `pdd @ 0x62ecf0`
+77.29 to 75.25 G (-2.64%), bash `aa; pdd @ 0x2e630` -1.99%, pumasim `aa; pdd @ 0x3b6b20` -0.53%, bash cold `pdf @ 0x1e1d0` -2.36%
+(16 lines move: D619's count, D622's gaps); peak RSS +5, +11 and +4 MiB on the three cold rows (flow's `LaneFlows` rows and the
+closed world D598 decides on unwinding images); each cold answer equals its `aa;` twin. DecBench on 2,621 functions: 0 moved.
+104 of 105 goldens without `aa` equal their `aa;` answers (the other is D636's BROKEN golden). The suite passes 3,843 tests
+(10 ignored); equivalence holds 828 records on both arches; D490 0 unjudged; certification invents 0 (127 calls on contabo,
+109 on CI); void_soundness renders 0 of 1,858 read results void; history gate 0 of 9 moved; scan growth 1.998 to 2.003
+(`rmw_round_trips` Ir 2.373 held in `OPEN`, D457); the refuter replays 11, 0 refuted; `frame_agree.py` 0 of 582 (D633 next).
+
+Round 17's exit, on rebuild-design-17 from rebuild-design-16 eb327af9a (four chains merged in the ruling's order: walk-index,
+stubs-frame-pads, render-rest, classes): D470 spells each r2ssa local class as one symbol where the finished text satisfies
+Chaitin's condition, so DecBench's carrier locals fall 77,428 to 61,682 (on the classes head) and 1,229 of 2,621 functions move with 0 equivalence
+verdict moves; D636 names x86-64 lazy stubs no section states (the five damaged crackmes list the intact crackme's 16 functions);
+D633 lists each `afv` slot by its fate (`frame_agree.py` 579 of 582 agree, `pdd-only` 3 for D647, 0 of 137 `pdd reads` names
+wrong on the merged head); D620 leaves no laid line over 160 cells on the four pinned fixtures; D650 raises DecBench's
+switches 147 to 159. D604 was reverted at the exit: its narrowing on `x` for `x & x` breaks the value solve's bound on 3
+more pumasim bodies, and `sym.process_display_basi` 0x52dd60 loses its 17-entry table (135 to 123 blocks). The exit paid D470's ten structure rises at their owners (6648dba6a) and fixed
+one Codex finding: D636's linkage is the runs its stubs and resolver decode, not one range across code between them (ce498541f).
+Against eb327af9a (contabo `instructions:u`, median of 3): cold pumasim `pdd @ 0x23fdf0` 121.757 to 121.831 G (+0.06%), cold
+0pack `pdd @ 0x62ecf0` 75.235 to 75.281 G (+0.06%), bash `aa; pdd @ 0x2e630` +0.01%, pumasim `aa; pdd @ 0x3b6b20` -0.03%, bash
+cold `pdf @ 0x1e1d0` 58.673 to 58.771 G (+0.17%; D470 +0.121%, D633/D636 +0.056%, one `cost_causes.txt` line); peak RSS flat
+(349, 266, 93, 215, 166 MiB); each cold answer equals its `aa;` twin; the Mac 50-function session peaks at 473 MB (gate 549;
+Mac peak RSS moves by up to 36 MB between two copies of one binary, so contabo's is the RSS row).
+105 of 105 goldens without `aa` equal their `aa;` answers. The suite passes 3,863 tests (9 ignored);
+equivalence holds 828 records on x86-64 (744 equal, 0 verdict moves on contabo) and both arches on CI; D490 0 unjudged;
+certification invents 0 (127 calls); void_soundness renders 0 of 1,858 read results void; history gate 0 of 9 moved; scan
+growth 1.998 to 2.003 (`rmw_round_trips` Ir 2.373 held in `OPEN`, D457); the refuter replays 11, 0 refuted.
+
+Round 18's exit, on rebuild-design-18 from master bd8d52ce4 (five chains merged in the ruling's order: gate-objects,
+surface-pads, prototypes, frame-objects, places-records). DecBench (2,621 functions, `scripts/memory_sites.py`): body loads
+34,819 to 34,664, body stores 20,361 to 20,339, residual sites 7,282 to 7,167, typed address sites 4,721 to 21,359, lvalue sites
+0 to 177; 548 functions move a counter. 966 of the typed sites are in the 12 functions D546 and D661 move: D661 gives bzip2 O2 0x8d80
+its formals and D643 then lays out `struct fcn_8d80_arg0` (862 sites). `extern_agree.py` on DecBench: 443 of 6,323 pairs
+differ at the base, 346 of 6,319 here; callees declared two ways 13 to 11; `declaration-disagrees` 30. Exit fixes: D661's
+proof test takes D644's laid-out triple; the structure rises (too_many_lines +2, cognitive_complexity +2, excessive_nesting
++11, 4 comment runs) paid at their owners, and r2types' private Tarjan replaced by r2ssa's `Condensation`; DecBench
+byte-identical before and after (2,621 of 2,621). Against bd8d52ce4 (contabo `instructions:u`, median of 3): cold pumasim
+`pdd @ 0x23fdf0` -0.007%, cold 0pack `pdd @ 0x62ecf0` 75.281 to 75.483 G (+0.268%, D648 and D643), bash `aa; pdd @ 0x2e630`
++0.191% and pumasim `aa; pdd @ 0x3b6b20` +0.213% (D643's record solve, D546/D661), bash cold `pdf @ 0x1e1d0` -0.145%; three
+`cost_causes.txt` lines; peak RSS 347, 268, 93, 214, 162 MiB. Mac 50-function session 19.55 s both, 451.5 to 438.6 MB (gate
+549). The suite passes 3,896 tests (9 ignored); 103 of 105 goldens without `aa` equal their `aa;` answers (the two `call_line`
+entries, as at the base); certification invents 0 (85 calls graded); void_soundness 0 of 1,858; history gate 0 of 9; frame
+agreement 579 of 582; the refuter replays 11, 0 refuted; D490 0 unjudged (radare2 6.2.4, elf, mach0 and pe; 0pack `axt` radare2-only 16 to 0 after D648, `i` agree 192
+to 206 after D663); equivalence holds 828 records on x86-64 (744 equal, 0 status and 0 definition moves on contabo).
+
+#### Next rounds, from the rulings
+
+1. D211 to its gate of at most 5. After round 9, 19 functions stay; D372's stated half is the next owner.
+   D451 with `program/view.rs` and `tests/engine/native.rs` in its file list, then D447 (8 X records back); `seal-once` (D442) on rebuild-design-9.
+2. D413's item C2, then C3 (a tail callee that overwrites RAX). Entry: a composed fixpoint dry run over at least 2 functions and 6 sites, cold within 2%.
+3. D376's cold ask. Entry: the cold write-blocking reach on pumasim `0x23fdf0` and 0pack `0x62ecf0`, and a lift-grade write cost.
+4. D378's kinds V, I and F. V needs D429 costed; I needs a cited premise for indirect callees (psABI line 410 exempts local functions).
+5. D414 stays held until a build grade fits D23's 2%.
+6. Cost: D442's open part and D443 (D422's index built), then D367, D374, D419, D420, D344, D285's (2) and (3), D375. D424 needs a ruling before D354's gate can close.
+7. Witnesses: D425, D433's citation check, D350's upstream declaration, D421's one folder.
+8. D415's gates; D418 after D413 and the build key.
+9. Then the open rows and items by owner above, the lift and container first.
+
+#### Order after round 9 (2026-11-16)
+
+The core is ready for output work on the call boundary and control flow (certification 0 invented, 0 false voids; every scaling dimension linear). Two core items gate readability:
+
+1. D211 stops at its proven-irreducible set; see Open questions.
+2. Names are hints (non-negotiable 6), after the radare2 root-cause audit: D475, D477 and D480 to D489 delete the name-keyed rules, and one Dylint rejects a symbol-name comparison in r2ssa, r2types, r2engine and r2dec so the class cannot return. Hack ledger rows 5 and 6.
+3. Prototypes: **P7** with D350 (one declaration per callee) and D476 (the preserved-register set cited, the cspec's `unaffected` list no longer proof).
+4. D490: the differential gate grades analysis verbs (`afl`, `afb`, `afi`, `afv`, `axt`) against radare2, so each radare2 root-cause class has a measured answer.
+   Then D467: a run-based refuter grades rendered functions against the binary (user order, 2026-11-16).
+5. Core: **P4** (one frame model; `frame_agree.py` reads 0 of 582) and **F2**.2 (byte-granular liveness).
+6. Output: **SD**, D471 (after its ruling), D470, D473, D474, then **D**.
+7. The open radare2 classes: **LF** (lift once) and **P8** (strings).
+8. D466: library signatures and constant identity, as hints with confidence; then D468's typed loss questions and D463's truth gate (user order, 2026-11-16).
+
+The architecture stands: the audit found no layer to rewrite, and 6 of radare2's 12 root-cause classes are removed at their owner. The order changes because the repeats are correctness defects, and correctness comes before readability.
+
+The blind rating audit at rebuild-design-8 (30 functions against source, Ghidra 12.1.4 and kuna on 4) scored 6.3 of 10: correctness 8.8, readability 3.5, types 6.2; Ghidra and kuna 7.1 on their 4. Frame slots left as `frame + N` cost the most (10 functions), so **P4** goes before **SD**. P4, P7 with D350, D75 and **SD** reach about 6.9; D470 and D471 about 7.2. D473 and D474 lift the readability ceiling past that.
+
+#### Hack ledger, closed rows
+
+| # | Hack | State | Rows |
+|---|------|-------|------|
+| 3 | 5 uncited noreturn rows stay bounds, so callers name no exit | closed at rebuild-design-11: 3 rows cited (glibc 2.39 `bits/setjmp2.h`, GCC 13.2 `unwind-cxx.h`, Apple Libc `stack_protector.c`), `xalloc_die` (gnulib's) deleted; an uncited table states no noreturn (D485) and `NeverProof::Uncited` is gone (D461) | D406, D485, D461 |
+| 4 | The six default-deny violations of the call-boundary ruling, section 2 | closed | D276, D264 (twice), D265, D240, D252, each with its test |
+| 6 | Names decided facts in 12 places (radare2 root-cause audit, 2026-11-16, and D459). Closed at rebuild-design-10: syscall noreturn by `exit` (D475, deleted), `runtime.morestack` by name (D486), arity by `argN` (D480), type authority by word lists (D481), placeholder types by prefix (D482), stack-owner names by prefix (D483), callee identity by normalised name (D484, D488), relocation slots by `reloc.` (D489). Closed at rebuild-design-11: a lane by its `tmp:lane:` spelling (D477, its cost row falls 1.1% to 3.2%), an uncited noreturn row closing a fallthrough (D406, D485, D461), temporary, constant and memory by prefix and callee class by `ram:`/`const:` (D459) | closed at round 12: the first type binding wins (D487, the library graph's quotient); a name's text read only where an item states why, Dylint `name_decides_fact` at deny over r2engine, r2ssa, r2types and r2dec (D460, D492) | D487, D460, D492 |
+
+#### Judged golden moves
+
+These records differ from master and are correct; they are not regressions. Judged 2026-11-15 from the round-8 trace, each bisected to its bless commit.
+
+| Records | Kind | Why the new output is right | Commit |
+|---------|------|-----------------------------|--------|
+| branchy 0x401764 `main`; hashes O2 and stripped 0x401050 `main`; rv_O0g_stripped 0x1549, rv_O2 0x10c0 `main` | P | D227's closed-world decision rests on `UbFreeSource`; the proof line now names it, master's omitted it | e508c86bb |
+| syscalls_static_O2 0x401050 | G | D440's integer lane states a proven result master did not | 7d5ba5984 |
+| `register_tm_clones` in branchy 0x4010e0, frame_pointer_locals 0x10a0, hashes O2 0x4012b0, rv_O0g 0x1120, rv_O2 0x12e0, shapes 0x401100, two_units 0x10c0 | G | D445: `frame_dummy` tails to it and its only way in is the loader's `.init_array` call, whose glibc row reads no result (`dl-init.c` `call_init`, `r2abi::loader_call`); C identical, the proof line adds "no call reads the integer result register" | c14a75b3a |
+| cmd `member_calls` | G | D359 names the DWARF member call master printed bare | e508c86bb |
+| 104 tests, 590 lines: `tests/db/census` 95 (branchy_gcc_x64_O0 5, float_compares_zig_aarch64_O2g 1, float_compares_zig_x86_64_O2g 2, float_moves_zig_x86_64_O2g 1, float_returns_zig_aarch64_O2g 1, float_returns_zig_x86_64_O2g 3, hashes_gcc_x64_O2 14, hashes_gcc_x64_O2_stripped 14, loop_exits_gcc_x64_O2 2, manual_limits_O0 7, manual_limits_O2 7, rv_O0g 6, rv_O0g_stripped 5, rv_O2 10, shapes_gcc_x64_O0 16, two_units_O0g 1), `tests/db/cmd` 9 (atomics 1, member_calls 5, noreturn_guards 1, structure 1, tiers 1) | P | constant shift guard folded, D540: each moved line equals its parent with the guard folded or `>> 0U` removed under `CExpr::cast`'s collapse rules (strip-and-compare, 0 unexplained); `compile_check.py` passes on the 22 fixtures | e70cdf19b |
+| 7 tests: census `code_pointer_table_O0` 0x100000420, `rv_O0g` and `rv_O0g_stripped` 0x1521, `shapes_gcc_x64_O0` 0x4020d9; cmd `listing` (aarch64 function listing), `member_calls` (2) | P, G | D471: five add the proof line's frame-isolation clause alone; `_table_dispatch`'s loop counter at `[sp + 4]`, which no address exposes, is promoted past `table[i]()`'s indirect call, so the loop prints `while (3 > stack_m76_1)` and the listing states the counter's ranges and 4 trips | b22bd05e2 |
+| 5 tests: cmd `listing` (aarch64 function listing), `refusals` (riscv64), `structure` (2), `tiers` (fnv1a32 C) | P, G | D573: each ran without `aa` and now prints the closed answer; each equals the parent's `aa; X` byte for byte (56 of 56 such goldens), with `closed-world` on the proof line | D573 |
+| cmd `relocatable` (relocatable object listing) | P | D584: the `ret` at 0x0800005e states `result unproven (rax, Written)`, what `afi` states of the function; it printed `returns rax (certified)` against an unproven result | D584 |
+| 6 tests, 37 lines: cmd `listing` (what the engine proved, siphash24 cases, aarch64 function listing, thumb after a backward blx; 31 note lines), `relocatable` (relocatable object listing, 5), `refusals` (riscv64 `afi` result row, 1) | S | D567, D579: each note keeps its fact and changes only its spelling or gains a mark: the basis word moves behind `e asm.proof` (`(certified)` 36 to 0 in these goldens), a mark cell after `;` states the standing (`~` solved, `*` a premise, `!` a refusal), a refused call gains its reason in r2ssa's words (`! args: no arity is stated, only the registers written before it`; `! args of sym.imp.ext: the import has no declaration to state its arguments`, the callee named where no operand names it), `Holds` reads `in file`, `Loaded` reads `=value after relocation`, a call states its arguments once, the `afi` result reads `result: unproven ; ! a0, Written`. No line loses a fact | D567 |
+| 8 tests, 112 lines: census `hashes_gcc_x64_O2` and `hashes_gcc_x64_O2_stripped` 0x401680, 0x401750, 0x4018b0, 0x401b50 | G | D473: 60 shift pairs per file over one value with counts k and w - k print as `r2sleigh_rotl32`/`r2sleigh_rotl64(x, k)`, rule `shift.rotate` proven by Z3 and against `r2il::eval`; each line equals its parent under the identity, statements unchanged, the pddj units compile | rd14-output-2 D473 |
+| 3 tests: census `hashes_gcc_x64_O2` and `hashes_gcc_x64_O2_stripped` 0x401680, `manual_limits_O2` 0x1000005dc | G | D474: an else-if chain of 3 equality tests of one variable against distinct proven constants prints as `switch` with the arms in test order; statements, labels and depth unchanged; the proof line's statement count moves by the `if`s folded and the `break`s added (44 to 45, 17 to 16) | rd14-output-2 D474 |
+| DecBench 12 functions (not goldens): zlib example, example64, libz, minigzip, minigzip64 O2 0x44b0/0x6240/0x7120, O2-noinline 0x49a0/0x6520/0x7430; libz O2 0x9be0, O2-noinline 0x9920 | G | D650: the literal side of each `cmp eax, imm` is a proven constant again, so D474 prints `switch` with cases 69, 73, 91, 103 (or 2, 3, 1) in test order, read against the `cmp`/`je` runs at 0x4bf0, 0x6980, 0x7860, 0x50a8, 0x6c28, 0x7b38, 0x9f54, 0x9c64; arms equal up to indentation, the last `!=` arm becomes `default` | rd17-render-rest D650 |
+| 10 tests, 29 lines, re-blessed on the merged round 14 tree: cmd `landing_pads` (5 tests, 10 lines), `listing` (what the engine proved, siphash24 cases, aarch64 function listing; 10 lines), `refusals` (riscv64, 2), `relocatable` (1) | S, P | Each chain blessed its goldens on its own parent; the merge composes their classes and adds no fact. `landing_pads` (cxx, written cold before D573 and D567): the `afi` result row, call notes and `axt` coverage line take D567's spelling, calls to `_Z5riskyi` and `_ZN5GuardD1Ev` take D579's `*` (D592's per-call over-mark), `__stack_chk_fail` reads `^ () ; ^ noreturn` (its declared row), the `ret` reads `! result unproven (rax, Written)` (D584, `afi` says the same), and `pdd` declares `r2sleigh_word_u32 _Z5riskyi` where it printed `r2sleigh_result_u32`: `guarded` reads `risky`'s eax at 0x132a, a positive caller read the closed answer states (D573). `listing`: the `ret` notes take the result's own confidence (`.`, carrier-width, as `afi`), and the loop and induction notes of fnv1a32 and siphash take `*` from the function's recorded `closed-world` premise (D579 carries a function's premises on every certificate note; D592 owns the per-fact set). `refusals` riscv64 and `relocatable`: D573's closed `afi` (`r2sleigh_word_u64`, no unproven row) and D584's `!` with D567's spelling | rebuild-design-14 |
+| 75 tests: census 70 (branchy_gcc_x64_O0 7, code_pointer_table_O0 2, hashes_gcc_x64_O2 6, hashes_gcc_x64_O2_stripped 6, manual_limits_O0 8, manual_limits_O2 8, rv_O0g_stripped 6, rv_O2 6, shapes_gcc_x64_O0 21), cmd 5 (`landing_pads` 1, `listing` 2, `refusals` 1, `structure` 1) | U | D610: a closed-world read result's decided word becomes the same value carried through `r2sleigh_carrier_uN`, its header `r2sleigh_result_uN` and the cause named (proof lines: `PointerWide` 27, `WidthUnbounded` 22, `WidthBetween` 16; the `ret` note and `afi` row follow); the word claimed a width or a kind no evidence pins (source-gold: `used_c`'s callers truncate a `long`, `pearson`'s body widens a `uint8_t`, `argv_at` returns a pointer). Every moved line normalises to its parent; 0 other lines | 1fb4bdb89 |
+| 4 tests, 7 lines: cmd `listing` (what the engine proved, siphash24 cases; 4 lines), `landing_pads` (2), `relocatable` (1) | P | D592, class "a premise mark leaves a note whose fact rests on no premise": each line differs from its parent only in the mark cell, `*` to space. The loop and induction notes of fnv1a32 and siphash24 rest on no closed fact (the closed result's premises are the result's, witness `call_premises.rs`); `_ZN5GuardD1Ev`'s call and setter and `sym.g`'s call map onto a callee whose alone read states the same parameter list exactly | D592 |
+| 1 test: cmd `opcodes` ("AArch64: writeback": `ao` gains a `notes:` block) | S | D582, class "notes block appended": no earlier line moves; each note is the one `pdf` prints on that line, with its basis, grade and premises | D582 |
+| 3 tests, 3 lines: cmd `opcodes` (`aoj` a register written before read, ARM BE8 `aoj 1 @ 0x10218`, an invalid byte) | S | D582 round 16, class "`aoj` gains `notes`": each object adds `"notes":[]` between `mnemonic` and `opcode`, no other byte moves; `pd 1` prints no note on those lines | D582 |
+| 3 tests, 5 lines: cmd `landing_pads` (the handler's call is referenced 1, the pads of guarded 1, pdf lists the pads 3) | N2 | D574: a mangled name in an operand, an `axt` owner or the `afi` `name:` row is shown as GNU `c++filt` prints it (`sym._Z5riskyi` to `risky(int)`, `sym._ZN5GuardD1Ev` to `Guard::~Guard()`, `sym._Z7guardedi` to `guarded(int)`); the same symbol, Stated; `e asm.demangle=false` prints each line as its parent. N1 (`fcn.<hex>` to `fcn.%08x`): 0 golden lines | D574 |
+| 10 tests, 330 lines: cmd `listing` (what the engine proved, siphash24 cases, aarch64 function listing, thumb after a backward blx), `landing_pads` (5), `relocatable` (1) | R, C | D565: class R, cells 0 to 11 of a `pdf` row take the rail and flow lanes (290 lines); class C, the first `;` moves to `asm.cmt.col` 71 (1 line, `pd`); both (39 lines). `listing_witness.py` (S/designs/round15): each moved line, cells 0 to 11 blanked and the spaces before its first `;` collapsed, equals its parent; 0 differ, 0 lines added or lost | rd15-listing D565 |
+| 5 tests, 83 lines: cmd `listing` (what the engine proved, siphash24 cases, aarch64 function listing), `landing_pads` (2), `relocatable` (1) | H, A, R | D566: class H, 35 header, span and gap rows added above or between unmoved lines; class A, `afi`'s `args:` row gains `; ~ at least 1 args` where the interface states a floor (1); class R, 47 lines of `guarded` take the pad's `jmp 0x133c` arrow (D565's edges reach any listed line, a correction blessed here). `listing_witness.py`: 0 differ. Base to head (4c6d6e775, the 4 files): R 290, C 1, R+C 39, H 27, A 1, 0 differ; new tests `ascii flow lanes`, `no flow lanes`, `header of an unproven result` and `tests/db/cmd/rails` | rd15-listing D566 |
+| 3 tests, 14 lines, re-blessed on the merged round 15 tree: cmd `landing_pads` (pdf and afi of guarded, axt; 7 lines), `listing` (what the engine proved, siphash24 cases, fnv1a32; 6), `relocatable` (1) | P, N2 | Each chain blessed its goldens on its own parent; the merge composes D592's class (the mark cell `*` to space on the loop, induction and call notes whose fact rests on no premise: 9 lines) with D574's (a mangled name shown as `c++filt` prints it: `risky(int)`, `Guard::~Guard()`, `guarded(int)` in `afi` and `axt`: 5 lines, the call at 0x1337 in both classes) and the exit's one wiring call, the `pdf` header naming its function by `NameDb::function` under `asm.demangle` (`┌ 279: guarded(int) (arg0, ?);`: 1 line). Every moved line differs from listing's blessed line in those cells only; 0 header result lines moved (D610's lines were already in each chain's parent) | rebuild-design-15 |
+| 4 tests, 10 lines: census `hashes_gcc_x64_O2` and `hashes_gcc_x64_O2_stripped` 0x401050 (`main`'s declaration of `combined` and its call), 0x401b50 (`combined`'s header and proof line) | U | D610 parameters: `combined` hands its first parameter whole to four callees, and `murmur3_32` reads it at more than one width, so the word that claimed an integer becomes `r2sleigh_unproven_u64` with `parameter 0 is unproven (PointeeWidths)`; the body and every call are unchanged | D610 parameters |
+| 10 tests, 11 lines: cmd `listing` (7: hashes fnv1a32, crc32_bitwise, siphash24 `5 indirect transfers unresolved` x6, aarch64 function listing `1 indirect transfer unresolved`), `landing_pads` (3: x86-64 `guarded` header `12`, `axt` coverage 9 to 12, AArch64 coverage 11 to 12), `relocatable` (1: the `?` line leaves) | H | D619, class "D619 header count": the survey counts every opaque call and unresolved dispatch, so `indirect transfers unread` becomes the count and `axt` reads the same number (sealed-slot calls now counted, default-deny); `relocated.elf` holds two direct calls and no indirect transfer, so its list is complete | rd16-cost-index D619 |
+| 3 tests, 4 lines: cmd `listing` (fnv1a32 0x40135d x3, siphash24 0x401987) | H | D622, class "D622 gap kind": alignment padding no walked body holds reads `;-- ? N bytes in no block` | rd16-cost-index D622 |
+| 3 tests, 4 lines: cmd `listing` (fnv1a32 x3, crc32_bitwise x1) | H | D566, class "D566 * result line": `│ ; * result rests on closed-world`, what `afi`'s `result: proven` row states | rd16-cost-index D566 |
+| 2 tests, 9 lines: cmd `posture` ("a section table past the file's end": 8 `afl` rows added, 2 changed; "a refused section table still reaches main through __libc_start_main" leaves BROKEN) | G | D636, class "D636 own stub": the stub 0x400578 is named `sym.imp.__libc_start_main` from its slot, its five neighbours are listed, and `main`, `__libc_csu_init`, `__libc_csu_fini` are read from its call; the listing equals the intact crackme's, entry0 ends at its `hlt` (41 bytes, 1 block) | rd17-stubs-frame-pads D636 |
+| 61 tests, 393 lines added and 820 removed: census 56 (branchy_gcc_x64_O0 2, float_returns_zig_aarch64_O2g 1, float_returns_zig_x86_64_O2g 1, frame_pointer_locals_clang_O0g 1, hashes_gcc_x64_O2 14, hashes_gcc_x64_O2_stripped 14, loop_exits_gcc_x64_O2 1, manual_limits_O2 6, rv_O0g 1, rv_O0g_stripped 1, rv_O2 9, shapes_gcc_x64_O0 4, two_units_O0g 1), cmd 5 (`atomics` 1, `rails` 1, `structure` 2, `tiers` 1) | L | D470, four line classes, each line the traced renaming map explains: "member spelled as its class symbol" (709 lines, plus 182 declarations no text names), "self copy deleted" (205 `L = L;`; 61 proof lines' `statements rendered` fall by them, obligations equal), "loop rotated after its copies left" (60 lines, e.g. hashes `fnv1a64` and `murmur3_32` to `do ... while`), "arm emptied by its deleted copies" (15 `if (c) { } else { S }` arms, a form the base already prints 24 times). Each join satisfies the text certificate's hypothesis; equivalence decides the semantics | rd17-classes D470 |
+| 1 test, 1 line: cmd `posture` ("shared object": `static   false` removed) | S | D663, class "static unstated": arm_plt_lld_be8.so holds `PT_DYNAMIC` and states no `PT_INTERP`, `DT_NEEDED`, `DT_SONAME` or `DF_1_PIE` (its 10 dynamic tags read by hand), so nothing the container states answers `static` and `i` prints no row | D663 |
+| DecBench 548 functions (not goldens): 11 D653 (`optind`, `optarg` lvalues), 12 D546/D661 (formals at their homes; find O2 0x7e50 and 0x14700 gain a residual where a callee's declared argument reaches no value), 525 D643/D644 (typed member addresses) | G, U | each typed address is a member a solved record states at that offset, each lvalue the loader's copy, the glibc row and the size agree on; a call whose declared argument nothing reaches is a residual, never a guessed argument; read against `pd`: bzip2 O2 0x8d80 (`[rdi + 0x6c]` is `&arg0->f_6c`), grep O2 0x5050, diff O2 0x6d60, find O2 0x7e50 | round 18 exit |
+
+The regression count is 18 at rebuild-design-7: 8 X, 5 X with C, 3 I, 1 V, and shapes 0x402206 `main`, whose proof line is a P move but whose C waits on V, I, E and O (D378). In each, master printed C resting on a call it could not bound, so the move is sound, but the fact that restores master's output is owed. At rebuild-design-8 it stays 18: D448 settles the C part of the 5 X with C, so 13 X, 3 I, 1 V and shapes `main`; D447 owes the 13 X. At rebuild-design-10 it is 10: D447 returns 8 X records to master (branchy 0x401120, hashes O2 and stripped 0x4012f0, shapes 0x401140, zig aarch64 `float_calls` 0x10105a0, `float_compares` 0x10105cc, `float_moves` 0x1010520, `float_returns` 0x1010630), leaving 5 X (D453's, `Slid` images), 3 I, 1 V and shapes `main`.
+
+#### Renumbered rows
+
+| Fact | Old | New | Where |
+|------|-----|-----|-------|
+| rd3-exit: a three-member forwarding cycle | D379 | D408 | 42778c52e; D379 is rd4-never's walk-only `noreturn` |
+| rd3-exit: a variadic call's tail count bounds its stack writes | D380 | D409 | 42778c52e; D380 is rd4-never's `afi` spelling |
+| D226's incremental builds | D282 to D285 | D286 to D289 | commits 3b5568d3e and a94cb0845 keep the old numbers |
+| S25's cold cost | D285, then D340 | D344 | D340 is #378's unproven-return row |
+
+No reference in `crates/`, `tests/`, `doc/` or `scripts/` uses an old number in its old meaning.
+
+#### Audit rows by item
+
+Every row of the [audit](reviews/2026-10-end-to-end-audit.md) has one owning item.
+
+| Item | Audit rows |
+|------|------------|
+| H | W53 |
+| I | W1, W5, W31, W33, W34, W35, W37, W38, W39, M1, M4, M5, M6, M7, M8, M18, P12, P14, P28 |
+| VC | W15, W16, W17, W18, W19, W21, M15, T7, B1, B2, B3, B4, P13, P23 |
+| LS | W2, W3, W20, W22, W23, W25, W26, M2, M13 |
+| M | audit D8 |
+| LF | P18, P24 |
+| L | audit D9, B5 |
+| K | audit section 5.4's budgets |
+| B | W13, audit D7 |
+| P5 | M14 |
+| LX | P2, P3, P4, P5, P6, P19, P20, P21, P22, P25, P29, P30, audit D11, audit D15 |
+| MM | P31 |
+| Q | P7, P8, P9, P10, P11, P15, P16, P17 |
+| FS | W4, W6, W29, W30, W40, W41, W42, W45, audit D1, audit D2, audit D6, M12 |
+| D | W44 |
+| RF | W43, W63, audit D4, audit D14 |
+| SM | P1 |
+| P7 | W7, W8, W9, W10, W11, W12, W14, W24, M3, M16, audit D3, audit D10 |
+| P4 | W48, audit D5 |
+| T | W46, W47, W49, W50 |
+| P8 | W32, M17 |
+| P11 | W27, W28, W36 |
+| SD | audit D13 |
+| S1 | M9 |
+| S2 | W60, M10, M11 |
+| S3 | W52, W61, M20 |
+| V7 | W54, W55, W56, W57, W58, W59, W62, M19, P32 |
+| CL | W51, M21, T13 |
+| GT | T1, T2, T3, T4, T5, T6, T8, T10, T12, T14, T19, T20, T21, T23 |
+| G0 | T9, T11, T15, T16, T17, T18, T22 |
+| BD | B6, B7, B8, B9, B10 |
+| PF | P26, P27 |
+| Hygiene | M22, audit D12, audit D16 |
+
+#### Upstream radare2, merged and closed
+
+Merged 2026-10-15: #26965, #26970, #26984, #26985, #26986, #26988, #26991, #26995, #26996, #26997.
+Closed unmerged: `aea` on unmapped memory (#26987), arm64 `mrs`/`msr` `tpidr_el0` (#26994). Issue #26983 (BE8 code byte order) is closed.
+
+#### Open questions, as they stood
+
+
+- AGENTS.md's Validation Bar still names the `rebuild` exemption (D27), which ended when `rebuild` merged as #142.
+- Decided 2026-11-16 (user): D211's gate reads as the irreducible set. It passes when every remaining function carries a proof of irreducibility or names a premise row; the count target 5 is retired.
+- Decided 2026-11-16 (user): D471's frame isolation is a default premise. A callee writes the caller's frame only through pointers the caller passed; the gates at `native.rs:6708` and `:6770` change to read the premise.
+- Decided 2026-11-16 (user): no guess mode. `pdd` stays proof-only; readability rises only through proven facts (P4, D470, SD, D473). D465 and D469 are not added; D468 states questions and reads no answer.
+- Item rows' open clauses (I, P4, P7, SD, T) and unknown-shaped clauses (D158 `elf_stripped`, D76 chain4500) are not yet checked against code.
+Next free row: D491 (D459 to D462 from the round 10 ruling, D462 reserved and unclaimed; D463, D464, D466 to D468 added at the round 10 exit; D465 and D469 unused; D470 to D490 taken earlier). Unused: D292 to D304 and D334 to D337. D291 was minted in this rewrite for 71afcd35d.
