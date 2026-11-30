@@ -839,8 +839,6 @@ fn r2dec_retired_renderer_repairs_stay_deleted() {
     const STANDARD: &str = "generic Standard rendering does not repair headers, calls or returns";
     const LOCAL: &str = "no local fallback stands in for a missing prepared fact";
     const SUMMARY: &str = "a summary route renders no executable C";
-    const ROUTE: &str =
-        "r2engine chooses the route and FunctionFacts carries it; r2dec selects none";
     const ARGS: &str =
         "a call argument renders from its certificate, not a name or a callee's policy";
     let dec = production("crates/r2dec/src");
@@ -962,17 +960,6 @@ fn r2dec_retired_renderer_repairs_stay_deleted() {
             ("collect_duplicate_pruning_call_sources_for_expr", LOCAL),
             ("prune_duplicate_call_statements_by_source", LOCAL),
             ("choose_more_specific_runtime_type", LOCAL),
-            ("SemanticRoutePlan", ROUTE),
-            ("detached_semantic_", ROUTE),
-            ("preferred_semantic_", ROUTE),
-            ("preferred_vm_summary_reason", ROUTE),
-            ("cfg_guard_reason", ROUTE),
-            ("route_facts_to_plan", ROUTE),
-            ("route_is_summary_boundary", ROUTE),
-            ("with_semantic_route", ROUTE),
-            ("with_render_permission", ROUTE),
-            ("with_runtime_type_inference_policy", ROUTE),
-            ("with_prepared_semantic_view_policy", ROUTE),
             ("semanticize_visible_expr", LOCAL),
             ("prepared_call_args_for_site", LOCAL),
             ("render_authoritative_source_call_arg", LOCAL),
@@ -988,16 +975,9 @@ fn r2dec_retired_renderer_repairs_stay_deleted() {
             ("certified_call_args_for_site", ARGS),
             ("call_arg_binding_has_render_authority", ARGS),
             ("callee_name_is_import_like", ARGS),
-            ("extract_call_address", ARGS),
             ("prepared_constish_target_addr", ARGS),
             ("prepared_call_target_var", ARGS),
             ("prepared_direct_call_target", ARGS),
-            ("is_modeled_callee_identity", ARGS),
-            ("modeled_callee_addr_for_identity", ARGS),
-            ("summary_helper_view_for_name", ARGS),
-            ("target_policy_for_callsite_or_identity", ARGS),
-            ("identity_for_direct_target_in_context", ARGS),
-            ("identity_for_name_in_context", ARGS),
             ("lookup_callee_identity_for_site", ARGS),
             ("known_function_signatures", ARGS),
         ],

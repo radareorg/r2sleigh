@@ -135,9 +135,16 @@ Reading failures
   r2dec cannot call (it does not depend on r2engine); and what was asked of
   `decompile_route_decision` and `render_engine_decompile_request` is now held
   by `r2engine_decompile_request_and_route_planning_read_function_facts_only`
-  and by `FunctionFacts`' private fields. The deleted seams joined the retired
-  lists; `type_spelling_reparsed` became
+  and by `FunctionFacts`' private fields. `type_spelling_reparsed` became
   `the_type_spelling_parser_stays_a_test_fixture`.
+- Ruling on the retired lists: an entry stays only where no structural check
+  (a lint over resolved items, or a field or signature invariant) covers its
+  seam, since a tombstone only catches its own spelling. D699 first moved 78 of
+  the deleted lints' names onto the lists; 60 stay. 18 went: r2dec's route plan
+  helpers (r2dec does not depend on r2engine, and `R2DEC_ROUTE_POLICY_OWNERSHIP`
+  catches a route built or written by type) and r2dec's callee identity and
+  policy helpers (the call-target lints catch the builders and the
+  `ram:`/`const:` parse they wrapped).
 - Seven were restated over resolved items. `DISPLAY_NAMES_OUTSIDE_RENDERING`:
   a call or field read whose value is a `DisplayNames`. The r2dec rules:
   stripping `ram:`/`const:` off a string; calling `CalleeIdentity::from_direct_target`,
