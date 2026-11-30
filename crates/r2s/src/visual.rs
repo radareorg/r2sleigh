@@ -20,7 +20,7 @@ pub(crate) fn open(session: &mut Session) -> Result<String, String> {
     }
     // `z` starts at the reader's notes and leaves `asm.proof` as the session had it.
     let proof = std::mem::replace(&mut session.proof, false);
-    let ran = r2s_tui::run(&mut Visual { session });
+    let ran = crate::interrupt::visual(|| r2s_tui::run(&mut Visual { session }));
     session.proof = proof;
     ran.map_err(|error| format!("visual mode: {error}"))?;
     Ok(String::new())
@@ -298,9 +298,14 @@ impl Host for Visual<'_> {
         let outer = self.session.program.stopping().clone();
         let token = r2engine::EngineCancellationToken::sharing(stop.flag());
         self.session.program.stop_on(token);
-        // A reader outside any request leaves where it was stopped too; the stop drops the answer.
-        let _ = r2engine::Stopped::caught(|| work(self));
+        let worked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(self)));
+        // The outer stop is back however `work` ended; a stop drops the answer, a defect goes on.
         self.session.program.stop_on(outer);
+        if let Err(payload) = worked
+            && !payload.is::<r2engine::Stopped>()
+        {
+            std::panic::resume_unwind(payload);
+        }
     }
 
     fn run(&mut self, command: &str) -> Result<String, String> {
@@ -349,6 +354,43 @@ mod tests {
         let key = KeyEvent::new(code, KeyModifiers::NONE);
         assert!(driver.handle(Msg::Key(key)).expect("the engine is there"));
         driver.settle().expect("the engine answers");
+    }
+
+    /// A fetch the visual mode stopped answers nothing; the session's own stop is back after it,
+    /// however the fetch ended; the next fetch is a fresh program's (D689).
+    #[test]
+    fn a_stopped_fetch_restores_the_sessions_stop_and_the_next_is_a_fresh_one() {
+        let mut session = fixture();
+        let outer = r2engine::EngineCancellationToken::default();
+        session.program.stop_on(outer.clone());
+        let mut host = Visual {
+            session: &mut session,
+        };
+        let stop = r2s_tui::Stop::default();
+        stop.stop();
+        let mut value = None;
+        host.under(&stop, &mut |host| value = Some(host.decompile(0x1549)));
+        assert!(matches!(value, None | Some(Err(_))), "{value:?}");
+        // The outer stop is back: set, it is what the session's next request sees.
+        outer.cancel();
+        assert!(host.session.program.stopping().is_cancelled());
+        let defect = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            host.under(&r2s_tui::Stop::default(), &mut |_| panic!("a defect"))
+        }));
+        assert!(defect.is_err(), "a defect goes on unwinding");
+        assert!(host.session.program.stopping().is_cancelled());
+        host.session
+            .program
+            .stop_on(r2engine::EngineCancellationToken::default());
+        let mut value = None;
+        host.under(&r2s_tui::Stop::default(), &mut |host| {
+            value = Some(host.decompile(0x1549));
+        });
+        let fresh = Visual {
+            session: &mut fixture(),
+        }
+        .decompile(0x1549);
+        assert_eq!(value, Some(fresh));
     }
 
     /// From `main`, move down to the call to `add`, follow it, and look at

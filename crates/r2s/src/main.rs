@@ -242,11 +242,13 @@ fn run_script(session: &mut session::Session, reader: &mut line::Reader, script:
     let lines = reader.script(script);
     let total = lines.len();
     let mut run = Run::default();
-    for (index, statements) in lines.into_iter().enumerate() {
-        if !run.line(session, statements, index + 1 == total) {
-            break;
+    interrupt::running(session, |session| {
+        for (index, statements) in lines.into_iter().enumerate() {
+            if !run.line(session, statements, index + 1 == total) {
+                break;
+            }
         }
-    }
+    });
     run
 }
 
@@ -258,7 +260,7 @@ struct Run {
     /// A line failed or quit, after which radare2 may run the rest of the
     /// script as one command.
     unsettled: bool,
-    /// `^C` stopped a statement: the rest of the script does not run.
+    /// `^C` stopped a statement or its printing: the rest of the script does not run.
     stopped: bool,
 }
 
@@ -268,22 +270,15 @@ impl Run {
         let unsettled = self.unsettled;
         let count = statements.len();
         for (at, statement) in statements.into_iter().enumerate() {
-            let ran = interrupt::during(session, |session| {
+            let ran = interrupt::statement(session, |session| {
                 statement.and_then(|statement| commands::run(session, &statement))
             });
-            let Some(ran) = ran else {
-                // A stopped statement prints nothing and ends its script; the prompt goes on.
-                eprintln!("r2s: interrupted");
-                self.stopped = true;
-                self.failed = true;
-                return false;
-            };
+            // A stopped statement prints nothing, a stopped print stops, and either ends the
+            // script; the prompt goes on.
             let message = match ran {
-                Ok(output) => {
-                    emit(format_args!("{output}"));
-                    continue;
-                }
-                Err(message) => message,
+                Some(Ok(output)) if print(&output) => continue,
+                Some(Ok(_)) | None => return self.interrupted(),
+                Some(Err(message)) => message,
             };
             self.unsettled = true;
             if message == "quit" {
@@ -299,6 +294,38 @@ impl Run {
         }
         true
     }
+
+    /// `^C` landed: the script ends here.
+    fn interrupted(&mut self) -> bool {
+        eprintln!("r2s: interrupted");
+        self.stopped = true;
+        self.failed = true;
+        false
+    }
+}
+
+/// Write a statement's output, stopping between chunks where `^C` has landed; whether all of it
+/// was written. Its first chunk is always written, so a short answer is never cut.
+fn print(output: &str) -> bool {
+    const CHUNK: usize = 1 << 16;
+    let mut out = std::io::stdout().lock();
+    let mut rest = output.as_bytes();
+    let mut first = true;
+    while !rest.is_empty() {
+        if !first && interrupt::pending() {
+            return false;
+        }
+        first = false;
+        let cut = match rest.len() <= CHUNK {
+            true => rest.len(),
+            false => {
+                (rest[..CHUNK].iter().rposition(|byte| *byte == b'\n')).map_or(CHUNK, |at| at + 1)
+            }
+        };
+        said(out.write_all(&rest[..cut]));
+        rest = &rest[cut..];
+    }
+    true
 }
 
 /// The status a shell reports for a process SIGPIPE ended: radare2's and coreutils' when the reader

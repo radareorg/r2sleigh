@@ -148,8 +148,12 @@ only").
   it pops, so one large body does not outrun a stop. A stopped request adds nothing to the work
   meters, and `OpenProgram::stopped` says the engine saw it. A pool task (D695) returns a stopped
   row instead.
-- r2s: `^C` stops the statement and the rest of its line, prints `r2s: interrupted` on stderr and
-  keeps the session; `-qc` exits 130. A second `^C`, or one between statements, exits 130.
+- r2s: `^C` while a line runs stops it where it lands: a statement's work (nothing printed), its
+  printing (cut between 64 KiB chunks, the first always printed) or the statements after it. It
+  prints `r2s: interrupted` on stderr and keeps the session; `-qc` exits 130. A statement that
+  finished is printed and its effects stand. Waiting for input, or on a second `^C` before the
+  stop lands, the shell exits 130. In the visual mode SIGINT does nothing: the terminal is raw, so
+  `^C` is the mode's key, and exiting would leave the terminal raw.
   r2s-tui: a newer rendering, graph or list key stops the one in flight, and leaving stops all.
 
 ### 7. Conditional: a ceiling on what a call may read

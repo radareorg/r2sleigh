@@ -1,5 +1,5 @@
-//! `^C` stops the statement running and the session goes on; at an idle prompt it ends the shell
-//! (D689). The vim cases are skipped where `../radare2` is not checked out beside this tree.
+//! `^C` stops the line running and the session goes on; at an idle prompt it ends the shell
+//! (D689). The vim case needs `../radare2` checked out beside this tree, so it is run by name.
 
 #![cfg(all(feature = "sleigh", unix))]
 
@@ -63,7 +63,8 @@ fn fresh(binary: &PathBuf, script: &str) -> String {
     String::from_utf8_lossy(&done.stdout).into_owned()
 }
 
-/// Whatever `^C` stops, the session's next answer is a fresh session's.
+/// `^C` anywhere in a running line ends that line, never the session, and the session's next
+/// answer is a fresh session's. Where the stop lands in `pdd` is the engine's to test (control.rs).
 #[test]
 fn after_a_stop_the_session_answers_as_a_fresh_one() {
     let binary = fixture(HASHES);
@@ -71,10 +72,9 @@ fn after_a_stop_the_session_answers_as_a_fresh_one() {
     let mut shell = spawn(&binary, &["-q"]);
     let mut stdin = shell.stdin.take().expect("stdin");
     let mut stdout = BufReader::new(shell.stdout.take().expect("stdout"));
-    writeln!(stdin, "?e go\n{asked}").expect("the shell reads");
+    // `go` is printed inside the line, so the signal lands in `pdd`, after it, or before `never`.
+    writeln!(stdin, "?e go; {asked}; ?e never").expect("the shell reads");
     until(&mut stdout, "go");
-    // `go` is printed between statements, where ^C ends the shell: let `pdd` begin first.
-    std::thread::sleep(Duration::from_millis(30));
     interrupt(&shell);
     writeln!(stdin, "?e after\n{asked}\nq").expect("the shell reads");
     let mut said = String::new();
@@ -83,30 +83,28 @@ fn after_a_stop_the_session_answers_as_a_fresh_one() {
     let mut stderr = shell.stderr.take().expect("stderr");
     stderr.read_to_string(&mut errors).expect("stderr reads");
     assert!(shell.wait().expect("it ends").success(), "{errors}");
+    assert_eq!(errors, "r2s: interrupted\n");
     let answer = fresh(&binary, &asked);
-    // Where the stop landed in time the first answer printed nothing; else it is the fresh one.
-    let first = match errors.contains("r2s: interrupted") {
+    // Stopped in `pdd`, it printed nothing; stopped after it, its whole answer, which is fresh.
+    let first = match said.starts_with("after\n") {
         true => String::new(),
         false => answer.clone(),
     };
-    assert_eq!(said, format!("{first}after\n{answer}"), "{errors}");
+    assert_eq!(said, format!("{first}after\n{answer}"));
 }
 
 /// A stop lands within a bound of `^C` and the session goes on; `-qc` ends there, with SIGINT's status.
 #[test]
+#[ignore = "needs ../radare2/test/bins/elf/vim; run by name (D689's gate)"]
 fn a_stop_mid_request_returns_promptly_and_qc_exits_as_sigint() {
     let binary = fixture(VIM);
-    if !binary.exists() {
-        eprintln!("skipped: {VIM} is absent");
-        return;
-    }
+    assert!(binary.exists(), "{VIM} is absent");
     let asked = format!("pdd @ {VIM_SLOW:#x}");
     let mut shell = spawn(&binary, &["-q"]);
     let mut stdin = shell.stdin.take().expect("stdin");
     let mut stdout = BufReader::new(shell.stdout.take().expect("stdout"));
-    writeln!(stdin, "?e go\n{asked}").expect("the shell reads");
+    writeln!(stdin, "?e go; {asked}").expect("the shell reads");
     until(&mut stdout, "go");
-    std::thread::sleep(Duration::from_millis(300));
     let sent = Instant::now();
     interrupt(&shell);
     let mut stderr = BufReader::new(shell.stderr.take().expect("stderr"));
@@ -125,7 +123,6 @@ fn a_stop_mid_request_returns_promptly_and_qc_exits_as_sigint() {
     let mut batch = spawn(&binary, &["-q", "-c", &format!("?e go; {asked}; ?e never")]);
     let mut stdout = BufReader::new(batch.stdout.take().expect("stdout"));
     until(&mut stdout, "go");
-    std::thread::sleep(Duration::from_millis(300));
     interrupt(&batch);
     let mut said = String::new();
     stdout.read_to_string(&mut said).expect("stdout reads");
