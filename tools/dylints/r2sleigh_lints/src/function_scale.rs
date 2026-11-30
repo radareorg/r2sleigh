@@ -1,7 +1,7 @@
 //! Per-item passes over function-scale sets (ROADMAP D416): `SCAN_IN_LOOP`, and the block-address
 //! half of `ENTITY_KEYED_MAP`. Both read types and loop shape; neither sees a cross-crate callee.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use clippy_utils::diagnostics::{span_lint, span_lint_hir};
 use clippy_utils::higher::{ForLoop, Range};
@@ -33,7 +33,6 @@ const ROWS: &[&str] = &[
     "InstId",
     "BlockId",
     "OpId",
-    "VarKey",
     "TermId",
     "GraphInst",
     "GraphBlock",
@@ -368,10 +367,32 @@ const STANDING_BLOCK_KEYS: &[(&str, usize)] = &[
 /// One finding, held until the crate's end compares its count with the standing list.
 type Hit = (HirId, Span, String);
 
+/// Reports an entry's hits when they outnumber its standing count, or the count when they fall.
+fn report_against_standing(
+    cx: &LateContext<'_>,
+    lint: &'static rustc_lint::Lint,
+    entry: &str,
+    hits: &[Hit],
+    listed: usize,
+) {
+    if hits.len() > listed {
+        for (hir_id, at, message) in hits {
+            span_lint_hir(cx, lint, *hir_id, *at, message.clone());
+        }
+    } else if hits.len() < listed {
+        let fell = format!(
+            "{entry} fires {} times where {listed} stand; lower its entry",
+            hits.len()
+        );
+        let crate_span = cx.tcx.def_span(rustc_span::def_id::CRATE_DEF_ID);
+        span_lint(cx, lint, crate_span, fell);
+    }
+}
+
 #[derive(Default)]
 pub struct FunctionScale {
     /// Whether each function of the crate makes a whole pass over a function-owned table.
-    scanning: HashMap<LocalDefId, bool>,
+    scanning: BTreeMap<rustc_span::def_id::DefIndex, bool>,
     /// Each scan in a loop, by item and scan.
     scans: BTreeMap<(String, String), Vec<Hit>>,
     /// Each block-address map, by the item that declares it.
@@ -423,17 +444,7 @@ impl<'tcx> LateLintPass<'tcx> for FunctionScale {
             ),
         ] {
             for (entry, hits, listed) in counted {
-                if hits.len() > listed {
-                    for (hir_id, at, message) in hits {
-                        span_lint_hir(cx, lint, *hir_id, *at, message.clone());
-                    }
-                } else if hits.len() < listed {
-                    let fell = format!(
-                        "{entry} fires {} times where {listed} stand; lower its entry",
-                        hits.len()
-                    );
-                    span_lint(cx, lint, span, fell);
-                }
+                report_against_standing(cx, lint, &entry, hits, listed);
             }
             for (entry, listed) in stale {
                 span_lint(
@@ -663,7 +674,7 @@ impl FunctionScale {
         let local = def_id.as_local()?;
         let scans = *self
             .scanning
-            .entry(local)
+            .entry(local.local_def_index)
             .or_insert_with(|| owned_scan(cx, local));
         scans.then(|| {
             format!(

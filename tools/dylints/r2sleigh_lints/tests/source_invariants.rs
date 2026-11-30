@@ -22,12 +22,43 @@ mod source;
 
 use source::{View, file, production, workspace_root};
 
+/// The workspace's crates, by directory name.
+fn workspace_crates() -> std::collections::BTreeSet<String> {
+    std::fs::read_dir(workspace_root().join("crates"))
+        .expect("the crates directory")
+        .map(|entry| entry.expect("a crate").file_name())
+        .map(|name| name.into_string().expect("a UTF-8 crate name"))
+        .collect()
+}
+
+/// Every lint source, by its workspace path, with what `#[cfg(test)]` guards removed.
+fn lint_sources() -> Vec<(String, source::Source)> {
+    let directory = "tools/dylints/r2sleigh_lints/src";
+    let names = std::fs::read_dir(workspace_root().join(directory))
+        .expect("the lint sources")
+        .map(|entry| entry.expect("a lint source").file_name())
+        .map(|name| name.into_string().expect("a UTF-8 file name"))
+        .filter(|name| name.ends_with(".rs"))
+        .collect::<std::collections::BTreeSet<_>>();
+    names
+        .into_iter()
+        .map(|name| {
+            let relative = format!("{directory}/{name}");
+            let stripped = source::strip_cfg_test(&file(&relative));
+            (relative, source::Source::new(stripped))
+        })
+        .collect()
+}
+
 /// A lint scoped to a path that no longer exists can never fire (ROADMAP D30, audit T3):
 /// every `"crates/…"` path a lint names is a file, or a directory when it ends in `/`.
 #[test]
 fn every_lint_path_filter_names_a_live_path() {
-    let lints = file("tools/dylints/r2sleigh_lints/src/lib.rs");
-    let paths = lints.view().literals_starting_with("crates/");
+    let lints = lint_sources();
+    let paths = lints
+        .iter()
+        .flat_map(|(_, lints)| lints.view().literals_starting_with("crates/"))
+        .collect::<Vec<_>>();
     assert!(
         paths.len() > 10,
         "the lints' path filters were not found: {paths:?}"
@@ -47,6 +78,133 @@ fn every_lint_path_filter_names_a_live_path() {
         dead.is_empty(),
         "lint path filters name paths that do not exist: {dead:#?}"
     );
+}
+
+/// Name-shaped literals in the lints that name no workspace item, and what each is instead.
+const NOT_NAMES: [(&str, &str); 7] = [
+    ("afcfj", "a radare2 command no internal seam sends"),
+    ("afvj", "a radare2 command no internal seam sends"),
+    ("tsj", "a radare2 command no internal seam sends"),
+    ("RwLock", "a std cell no cache may hold"),
+    (
+        "HashMap",
+        "a std collection, under its own name or an alias",
+    ),
+    (
+        "HashSet",
+        "a std collection, under its own name or an alias",
+    ),
+    ("from_elem", "the function std's vec![x; n] calls"),
+];
+
+/// The identifier words a lint literal compares a name against, or `None` for a message, a
+/// path filter, a storage prefix or a name pattern (`"should_"`, which shapes names to come). A
+/// declaration (`"fn x("`), a method (`".x("`) and a path (`"a::B::<'a>::c"`) are names.
+fn named_words(literal: &str) -> Option<Vec<&str>> {
+    const DECLARATIONS: [&str; 13] = [
+        "pub(crate) ",
+        "pub ",
+        "use ",
+        "fn ",
+        "struct ",
+        "enum ",
+        "trait ",
+        "mod ",
+        "type ",
+        "const ",
+        "static ",
+        "impl ",
+        "let ",
+    ];
+    let mut name = literal;
+    while let Some(rest) = DECLARATIONS.iter().find_map(|kw| name.strip_prefix(kw)) {
+        name = rest;
+    }
+    if name.ends_with('_') {
+        return None;
+    }
+    let name = name.strip_prefix('.').unwrap_or(name);
+    let name = name.trim_end_matches(['(', ')', ';']);
+    let name = name.strip_suffix("::").unwrap_or(name);
+    let words = name
+        .split("::")
+        .filter(|segment| !segment.starts_with('<'))
+        .collect::<Vec<_>>();
+    let is_word = |word: &&str| {
+        word.starts_with(|c: char| c.is_ascii_alphabetic())
+            && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    (!words.is_empty() && words.iter().all(is_word)).then_some(words)
+}
+
+/// A lint predicate that names nothing the workspace's code writes can never fire (ROADMAP
+/// D699): every name a lint compares against is an identifier of some crate's production code,
+/// or a `_`-separated part of one for a suffix table. No predicate reads source text, so a
+/// literal is the only way a lint names anything.
+#[test]
+fn every_lint_name_predicate_names_live_code() {
+    let crates = workspace_crates();
+    let sources = crates
+        .iter()
+        .map(|krate| production(&format!("crates/{krate}/src")))
+        .collect::<Vec<_>>();
+    let mut live = std::collections::BTreeSet::new();
+    let mut parts = std::collections::BTreeSet::new();
+    for word in sources
+        .iter()
+        .flat_map(|source| source.view().identifiers())
+    {
+        if live.insert(word) {
+            parts.extend(word.split('_').filter(|part| !part.is_empty()));
+        }
+    }
+    live.extend(crates.iter().map(String::as_str));
+    let exempt: [&'static str; NOT_NAMES.len()] = NOT_NAMES.map(|(word, _)| word);
+    let mut dead = std::collections::BTreeSet::<String>::new();
+    let mut needed = std::collections::BTreeSet::<&str>::new();
+    let mut readers = std::collections::BTreeSet::<String>::new();
+    let mut checked = 0usize;
+    let lints = lint_sources();
+    for (relative, lints) in &lints {
+        let read = ["span_to_snippet", "read_to_string"]
+            .into_iter()
+            .filter(|reader| lints.view().contains(reader));
+        readers.extend(read.map(|reader| format!("{relative}: {reader}")));
+        let named = lints
+            .view()
+            .string_literals()
+            .into_iter()
+            .flat_map(|literal| {
+                let words = named_words(literal).unwrap_or_default();
+                words.into_iter().map(move |word| (literal, word))
+            });
+        for (literal, word) in named {
+            checked += 1;
+            if let Some(word) = exempt.iter().find(|exempt| **exempt == word) {
+                needed.insert(*word);
+            } else if !live.contains(word) && !parts.contains(word) {
+                dead.insert(format!("{relative}: {literal:?}"));
+            }
+        }
+    }
+    assert!(
+        checked > 100,
+        "only {checked} lint names were found to check"
+    );
+    assert!(
+        dead.is_empty(),
+        "lint predicates name what no crate's code writes; restate each against live code or delete it: {dead:#?}"
+    );
+    assert!(
+        readers.is_empty(),
+        "predicates read source text; match what rustc resolved: {readers:#?}"
+    );
+    for (word, what) in NOT_NAMES {
+        assert!(
+            needed.contains(word) && !live.contains(word),
+            "NOT_NAMES lists {word:?} ({what}), which no lint needs or which code writes"
+        );
+    }
 }
 
 /// Fails listing every retired pattern that has come back, where, and why it
@@ -144,6 +302,23 @@ fn r2engine_retired_route_cache_and_mutation_seams_stay_deleted() {
             ("EngineBoundedCfgTypePlan", DETACHED),
             ("semantic_fallback_type_plan", DETACHED),
             ("type_facts_with_summary_projection", DETACHED),
+            ("decompile_route_from_facts", ROUTE),
+            ("summary_decompile_function_facts_with_route", ROUTE),
+            ("named_worker_summary_route", ROUTE),
+            ("suppress_unrenderable_summary", ROUTE),
+            ("suppress_unrenderable_standard_summary_artifact", ROUTE),
+            ("fn should_skip_runtime_type_inference", ROUTE),
+            ("semantic_fallback_comment", ROUTE),
+            ("decompile_callsite_argument_facts", EVIDENCE),
+            ("decompile_call_result_facts", EVIDENCE),
+            ("decompile_control_facts", EVIDENCE),
+            ("decompile_render_facts", EVIDENCE),
+            ("EngineSummaryDecompileRequest", DETACHED),
+            ("fn decompile_summary", DETACHED),
+            ("render_engine_summary_decompile_request", DETACHED),
+            ("struct EngineArtifacts", DETACHED),
+            ("VariableRecovery", DETACHED),
+            ("enum CacheDecision", CACHE),
             ("struct Memo<", QUERY),
             ("mod memo;", QUERY),
             ("PerRevision", QUERY),
@@ -226,6 +401,61 @@ fn r2engine_raw_decompile_requests_stay_private() {
         "EngineFunctionDecompileRequestInput fields must stay private: {:?}",
         input.public_fields()
     );
+}
+
+/// A decompile request carries its sealed analysis and its execution control; a route, a
+/// refusal comment or a callee resolution riding beside it would be a second owner of what
+/// `FunctionFacts` states. Route planning reads type facts through `FunctionFacts` only.
+#[test]
+fn r2engine_decompile_request_and_route_planning_read_function_facts_only() {
+    let engine = production("crates/r2engine/src");
+    let engine = engine.view();
+    let request = engine.item("struct EngineDecompileRequest<");
+    for side_channel in [
+        "fallback_comment",
+        "callee_resolution",
+        "route",
+        "type_facts",
+    ] {
+        assert!(
+            !request.contains(side_channel),
+            "EngineDecompileRequest must not carry {side_channel} beside its sealed analysis:\n{request}"
+        );
+    }
+    let planning = engine.item("fn decompile_route_decision(").parameters();
+    for side_channel in ["FunctionTypeFacts", "type_facts"] {
+        assert!(
+            !planning.contains(side_channel),
+            "route planning must read type facts through FunctionFacts, not {side_channel}:\n{planning}"
+        );
+    }
+}
+
+/// A type is read from the `SourceTypeGraph`, never back from its spelling (D347): the spelling
+/// parser is a `#[cfg(test)]` fixture, and no crate's production code names it.
+#[test]
+fn the_type_spelling_parser_stays_a_test_fixture() {
+    let convert = file("crates/r2types/src/convert.rs");
+    let header = "pub(crate) fn parse_c_type_like(";
+    let at = convert
+        .view()
+        .find(header)
+        .unwrap_or_else(|| panic!("{header} was renamed; restate D347 against its new name"));
+    assert!(
+        convert
+            .view()
+            .attributes_above(at)
+            .contains(&"#[cfg(test)]".to_string()),
+        "parse_c_type_like must stay #[cfg(test)]"
+    );
+    for krate in workspace_crates() {
+        let source = production(&format!("crates/{krate}/src"));
+        let named = source.view().lines_with("parse_c_type_like");
+        assert!(
+            named.is_empty(),
+            "{krate} names the test-only spelling parser in production: {named:?}"
+        );
+    }
 }
 
 /// Route selection is engine policy. Its helpers stay crate-private: nothing
@@ -553,6 +783,8 @@ fn r2dec_retired_renderer_repairs_stay_deleted() {
     const STANDARD: &str = "generic Standard rendering does not repair headers, calls or returns";
     const LOCAL: &str = "no local fallback stands in for a missing prepared fact";
     const SUMMARY: &str = "a summary route renders no executable C";
+    const ROUTE: &str =
+        "r2engine chooses the route and FunctionFacts carries it; r2dec selects none";
     const ARGS: &str =
         "a call argument renders from its certificate, not a name or a callee's policy";
     let dec = production("crates/r2dec/src");
@@ -590,6 +822,23 @@ fn r2dec_retired_renderer_repairs_stay_deleted() {
             ("rendered_visible_name_for_ssa_name", OWNERS),
             ("is_return_register_name", OWNERS),
             ("is_register_like_base_name", OWNERS),
+            (
+                "fallback_owned_call_result_register_name_from_matching_",
+                OWNERS,
+            ),
+            ("derive_stable_owned_call_result_name_for_", OWNERS),
+            ("stable_owned_call_result_expr_for_", OWNERS),
+            ("should_preserve_owned_call_result_visible_name", OWNERS),
+            ("recovered_owned_call_result_definition_rhs", OWNERS),
+            ("semantic_stack_owner_name_for_alias", OWNERS),
+            ("prepared_result_owner_name_for_source", OWNERS),
+            ("source_call_for_visible_owner_name", OWNERS),
+            ("materializable_call_result_expr_for_call_expr", OWNERS),
+            ("should_materialize_call_result_at_source", OWNERS),
+            ("raw_call_exprs_match_for_source_owner_definition", OWNERS),
+            ("call_result_exprs_map", OWNERS),
+            ("fallback_stack_local", OWNERS),
+            ("preferred_stack_alias_name", OWNERS),
             ("fn array_accesses_are_certified", AGGREGATE),
             ("fn field_accesses_are_certified", AGGREGATE),
             ("array_index_certificates", AGGREGATE),
@@ -599,6 +848,7 @@ fn r2dec_retired_renderer_repairs_stay_deleted() {
             ("member_access_for_op_any_direction", AGGREGATE),
             ("array_access_for_op_any_direction", AGGREGATE),
             ("fallback_aggregate_field_name", AGGREGATE),
+            ("typedef_name_looks_aggregate", AGGREGATE),
             ("fn params_from_authorized_signature", STANDARD),
             ("fn signature_has_complete_render_param_types", STANDARD),
             (
@@ -637,6 +887,36 @@ fn r2dec_retired_renderer_repairs_stay_deleted() {
             ("infer_switch_selector_var", LOCAL),
             ("estimate_switch_case_bias", LOCAL),
             ("switch_case_display_bias", LOCAL),
+            ("guarded_dense_zero_based_switch_bias", LOCAL),
+            ("filter_switch_case_outliers", LOCAL),
+            ("extract_condition_from_block", LOCAL),
+            ("get_branch_condition_with_predicate", LOCAL),
+            ("resolve_switch_expr_for_block_with_selector", LOCAL),
+            ("resolve_switch_expr_from_control_facts", LOCAL),
+            ("switch_selector_expr_for_block", LOCAL),
+            ("prepared_predicates", LOCAL),
+            ("render_stack_slot_for_name", LOCAL),
+            ("stack_slot_provenance_for_var", LOCAL),
+            ("stack_offsets_for_visible_storage_name", LOCAL),
+            ("direct_definition_expr", LOCAL),
+            ("certified_source_for_rendered_call_expr", LOCAL),
+            ("source_proof_for_call_expr", LOCAL),
+            ("source_matches_for_call_expr", LOCAL),
+            ("rendered_call_sources_for_expr", LOCAL),
+            ("collect_duplicate_pruning_call_sources_for_expr", LOCAL),
+            ("prune_duplicate_call_statements_by_source", LOCAL),
+            ("choose_more_specific_runtime_type", LOCAL),
+            ("SemanticRoutePlan", ROUTE),
+            ("detached_semantic_", ROUTE),
+            ("preferred_semantic_", ROUTE),
+            ("preferred_vm_summary_reason", ROUTE),
+            ("cfg_guard_reason", ROUTE),
+            ("route_facts_to_plan", ROUTE),
+            ("route_is_summary_boundary", ROUTE),
+            ("with_semantic_route", ROUTE),
+            ("with_render_permission", ROUTE),
+            ("with_runtime_type_inference_policy", ROUTE),
+            ("with_prepared_semantic_view_policy", ROUTE),
             ("semanticize_visible_expr", LOCAL),
             ("prepared_call_args_for_site", LOCAL),
             ("render_authoritative_source_call_arg", LOCAL),
@@ -651,6 +931,36 @@ fn r2dec_retired_renderer_repairs_stay_deleted() {
             ("source_var_name", ARGS),
             ("certified_call_args_for_site", ARGS),
             ("call_arg_binding_has_render_authority", ARGS),
+            ("callee_name_is_import_like", ARGS),
+            ("extract_call_address", ARGS),
+            ("prepared_constish_target_addr", ARGS),
+            ("prepared_call_target_var", ARGS),
+            ("prepared_direct_call_target", ARGS),
+            ("is_modeled_callee_identity", ARGS),
+            ("modeled_callee_addr_for_identity", ARGS),
+            ("summary_helper_view_for_name", ARGS),
+            ("target_policy_for_callsite_or_identity", ARGS),
+            ("identity_for_direct_target_in_context", ARGS),
+            ("identity_for_name_in_context", ARGS),
+            ("lookup_callee_identity_for_site", ARGS),
+            ("known_function_signatures", ARGS),
+        ],
+    );
+}
+
+/// A role signature is projected from evidence (AGENTS.md, Non-Negotiable 6); the helpers that
+/// read one from a callee's name were deleted and stay deleted.
+#[test]
+fn r2types_retired_name_signature_hints_stay_deleted() {
+    const NAMED: &str = "a name is a hint; a role signature comes from evidence";
+    let types = production("crates/r2types/src");
+    assert_retired(
+        "r2types",
+        types.view(),
+        &[
+            ("signature_hint_for_name_candidates", NAMED),
+            ("signature_hint_for_role_name", NAMED),
+            ("type_projection_for_name_candidates", NAMED),
         ],
     );
 }

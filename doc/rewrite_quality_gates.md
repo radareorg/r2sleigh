@@ -97,3 +97,38 @@ Reading failures
   `SymbolName` has no `PartialEq<str>`, `Deref`, `AsRef<str>` or `Borrow<str>`,
   so a comparison with a literal does not compile. The lint's test reads every
   allow's reason and holds their count (`NAME_READS_ALLOWED`), which only falls.
+
+## Lints (D699)
+
+- A predicate reads what rustc resolved: a value's type, a variant, a method's
+  owning type, a field's base. None reads source text (`span_to_snippet`, a
+  file), so a string literal is the only way a lint names anything, and every
+  name it compares against is an identifier some crate's production code
+  writes. `every_lint_name_predicate_names_live_code`
+  (`tools/dylints/r2sleigh_lints/tests/source_invariants.rs`) fails listing any
+  that is not; its `NOT_NAMES` holds the few that name no workspace item
+  (radare2 commands, std types). A name pattern (`"should_"`) shapes names to
+  come and is not checked.
+- A retired seam stays deleted through `assert_retired` in the same file,
+  crate-wide and with its reason. A crate's surface (a struct's fields, a
+  signature, a `#[cfg(test)]` item) is checked there too; the lints check
+  expressions. A lint never keys on a function's name to find code: when the
+  function goes, the lint guards nothing.
+- D699 deleted 67 lints. 78 of their 84 `"fn X"` predicates named deleted
+  functions. Of the six live ones, three are `#[cfg(test)]`, which a
+  `--lib --bins` run never compiles; `semantic_route_plan` is r2engine's, which
+  r2dec cannot call (it does not depend on r2engine); and what was asked of
+  `decompile_route_decision` and `render_engine_decompile_request` is now held
+  by `r2engine_decompile_request_and_route_planning_read_function_facts_only`
+  and by `FunctionFacts`' private fields. The deleted seams joined the retired
+  lists; `type_spelling_reparsed` became
+  `the_type_spelling_parser_stays_a_test_fixture`.
+- Seven were restated over resolved items. `DISPLAY_NAMES_OUTSIDE_RENDERING`:
+  a call or field read whose value is a `DisplayNames`. The r2dec rules:
+  stripping `ram:`/`const:` off a string; calling `CalleeIdentity::from_direct_target`,
+  `is_import_policy_authorized`, `InterprocSummaryView::helper_view_for_name`
+  or `CalleeResolutionFacts::from_direct_call_targets`; building a
+  `DecompileRouteFacts`, using a `DecompileRouteKind` as a value or writing one
+  (comparing and matching read it); reading `loops`/`switches` of
+  `PreparedFunctionCertificates` or `predicates`/`switches` of `PredicateFacts`;
+  defaulting a missing expression to `CExpr::IntLit(1)`.

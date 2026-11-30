@@ -118,6 +118,32 @@ impl<'a> View<'a> {
             .collect()
     }
 
+    /// Every string literal outside comments, plain, raw or byte, without its quotes and with
+    /// escapes as written. The view must start outside a literal.
+    pub fn string_literals(self) -> Vec<&'a str> {
+        let mut found = Vec::new();
+        let mut index = 0usize;
+        while index < self.raw.len() {
+            let rest = &self.raw[index..];
+            match trivia_len(rest) {
+                Some((len, false)) if !rest.starts_with('\'') => {
+                    found.extend(quoted(&rest[..len]));
+                    index += len;
+                }
+                Some((len, _)) => index += len,
+                None => index += rest.chars().next().map_or(1, char::len_utf8),
+            }
+        }
+        found
+    }
+
+    /// Every identifier written as code: comments and literals are not read.
+    pub fn identifiers(self) -> impl Iterator<Item = &'a str> {
+        self.code
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|word| word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
+    }
+
     fn lines_where(self, mask: &str, needle: &str) -> Vec<String> {
         mask.match_indices(needle)
             .map(|(at, _)| {
@@ -199,6 +225,13 @@ impl std::fmt::Display for View<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.raw)
     }
+}
+
+/// What a string literal holds, between its first and last quote.
+fn quoted(literal: &str) -> Option<&str> {
+    let open = literal.find('"')?;
+    let close = literal.rfind('"')?;
+    (open < close).then(|| &literal[open + 1..close])
 }
 
 /// Every `.rs` file under `relative`, in path order.
@@ -520,4 +553,16 @@ fn cfg_test_guards_are_cut_whole_and_nothing_else() {
     ] {
         assert!(stripped.contains(kept), "{kept:?} was cut:\n{stripped}");
     }
+}
+
+#[test]
+fn literals_and_identifiers_are_read_from_their_own_masks() {
+    let source = Source::new(
+        "let a = \"fn gone(\"; // \"commented\"\nlet b = r#\"raw\"#; let c = '\"'; call(\"x\\\"y\");"
+            .to_string(),
+    );
+    let view = source.view();
+    assert_eq!(view.string_literals(), ["fn gone(", "raw", "x\\\"y"]);
+    let words = view.identifiers().collect::<Vec<_>>();
+    assert_eq!(words, ["let", "a", "let", "b", "let", "c", "call"]);
 }

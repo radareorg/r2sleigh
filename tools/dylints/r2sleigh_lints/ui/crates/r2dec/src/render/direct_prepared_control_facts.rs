@@ -1,40 +1,51 @@
-struct Prepared;
-
-struct Function;
+struct PreparedFunctionCertificates {
+    loops: (),
+    switches: (),
+    renderable_expressions: (),
+}
 
 struct PredicateFacts {
     predicates: (),
     switches: (),
+    block_assumptions: (),
 }
 
-struct Inputs {
-    prepared_predicates: PredicateFacts,
+struct LocalStructure {
+    loops: (),
+    switches: (),
 }
+
+struct Prepared;
 
 impl Prepared {
+    fn certificates(&self) -> PreparedFunctionCertificates {
+        PreparedFunctionCertificates {
+            loops: (),
+            switches: (),
+            renderable_expressions: (),
+        }
+    }
+
     fn predicates(&self) -> PredicateFacts {
         PredicateFacts {
             predicates: (),
             switches: (),
+            block_assumptions: (),
         }
     }
-
-    fn function(&self) -> Function {
-        Function
-    }
-}
-
-impl Function {
-    fn infer_switch_selector_var(&self, _block: u64) {}
 }
 
 fn main() {
     let prepared = Prepared;
-    let inputs = Inputs {
-        prepared_predicates: prepared.predicates(),
-    };
+    let _ = &prepared.certificates().loops;
+    let _ = &prepared.certificates().switches;
     let _ = &prepared.predicates().predicates;
     let _ = &prepared.predicates().switches;
-    let _ = &inputs.prepared_predicates;
-    let _ = prepared.function().infer_switch_selector_var(0x1000);
+    let _ = &prepared.certificates().renderable_expressions;
+    let _ = &prepared.predicates().block_assumptions;
+    let local = LocalStructure {
+        loops: (),
+        switches: (),
+    };
+    let _ = (&local.loops, &local.switches);
 }

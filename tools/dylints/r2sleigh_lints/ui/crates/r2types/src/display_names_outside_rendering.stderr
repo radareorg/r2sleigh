@@ -1,0 +1,34 @@
+warning: display spellings are for rendering; classify behaviour from typed evidence instead
+  --> $DIR/display_names_outside_rendering.rs:15:10
+   |
+LL |         &self.names
+   |          ^^^^^^^^^^
+   |
+   = note: `#[warn(display_names_outside_rendering)]` on by default
+
+warning: display spellings are for rendering; classify behaviour from typed evidence instead
+  --> $DIR/display_names_outside_rendering.rs:19:10
+   |
+LL |         &self.names
+   |          ^^^^^^^^^^
+
+warning: display spellings are for rendering; classify behaviour from typed evidence instead
+  --> $DIR/display_names_outside_rendering.rs:35:13
+   |
+LL |     let _ = source.display_names().name_for(0x401000);
+   |             ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: display spellings are for rendering; classify behaviour from typed evidence instead
+  --> $DIR/display_names_outside_rendering.rs:36:13
+   |
+LL |     let _ = source.spellings();
+   |             ^^^^^^^^^^^^^^^^^^
+
+warning: display spellings are for rendering; classify behaviour from typed evidence instead
+  --> $DIR/display_names_outside_rendering.rs:37:14
+   |
+LL |     let _ = &source.names;
+   |              ^^^^^^^^^^^^
+
+warning: 5 warnings emitted
+

@@ -1,36 +1,38 @@
-enum SemanticRoutePlan {
+#[derive(Clone, Copy, PartialEq)]
+enum DecompileRouteKind {
     Standard,
-    SummaryIslands { reason: String },
+    FallbackComment,
 }
 
-fn cfg_guard_reason_from_summary(block_count: usize) -> Option<String> {
-    (block_count > 32).then(|| "large cfg".to_string())
+struct DecompileRouteFacts {
+    kind: DecompileRouteKind,
 }
 
-fn preferred_semantic_summary_islands_reason(block_count: usize) -> Option<String> {
-    cfg_guard_reason_from_summary(block_count)
+fn chosen_here(blocks: usize) -> DecompileRouteFacts {
+    let kind = if blocks > 32 {
+        DecompileRouteKind::FallbackComment
+    } else {
+        DecompileRouteKind::Standard
+    };
+    DecompileRouteFacts { kind }
 }
 
-fn semantic_route_plan(block_count: usize) -> SemanticRoutePlan {
-    if let Some(reason) = preferred_semantic_summary_islands_reason(block_count) {
-        return SemanticRoutePlan::SummaryIslands { reason };
+fn overridden(route: &mut DecompileRouteFacts) {
+    route.kind = DecompileRouteKind::Standard;
+}
+
+fn read_only(route: &DecompileRouteFacts) -> &'static str {
+    if route.kind == DecompileRouteKind::Standard {
+        return "standard";
     }
-    SemanticRoutePlan::Standard
-}
-
-#[cfg(test)]
-fn semantic_route_plan_fixture(block_count: usize) -> SemanticRoutePlan {
-    semantic_route_plan(block_count)
-}
-
-fn render_only(route: &SemanticRoutePlan) -> &'static str {
-    match route {
-        SemanticRoutePlan::Standard => "standard",
-        SemanticRoutePlan::SummaryIslands { .. } => "summary",
+    match route.kind {
+        DecompileRouteKind::Standard => "standard",
+        DecompileRouteKind::FallbackComment => "refused",
     }
 }
 
 fn main() {
-    let route = semantic_route_plan(64);
-    let _ = render_only(&route);
+    let mut route = chosen_here(64);
+    overridden(&mut route);
+    let _ = read_only(&route);
 }

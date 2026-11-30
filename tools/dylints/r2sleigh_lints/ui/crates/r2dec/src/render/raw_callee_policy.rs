@@ -1,41 +1,48 @@
-struct Facts;
-struct Identity;
+struct CalleeIdentityContext;
+struct CalleeIdentity;
+struct InterprocSummaryView;
+struct CalleeResolutionFacts;
 
-impl Facts {
-    fn identity_for_callsite(&self) -> Option<Identity> {
-        Some(Identity)
-    }
-
-    fn identity_for_direct_addr(&self) -> Option<Identity> {
-        Some(Identity)
-    }
-
-    fn target_policy_for_callsite_or_identity(&self) -> Option<()> {
-        Some(())
+impl CalleeResolutionFacts {
+    fn identity_for_callsite(&self) -> Option<CalleeIdentity> {
+        Some(CalleeIdentity)
     }
 }
 
-impl Identity {
+impl CalleeIdentity {
+    fn from_direct_target(_addr: u64, _ctx: &CalleeIdentityContext) -> Self {
+        Self
+    }
+
     fn is_import_policy_authorized(&self) -> bool {
         false
     }
 
+    fn is_imported(&self) -> bool {
+        false
+    }
+}
+
+impl InterprocSummaryView {
+    fn helper_view_for_name(&self, _name: &str) -> Option<()> {
+        None
+    }
+}
+
+struct Local;
+
+impl Local {
     fn from_direct_target() -> Self {
         Self
     }
 }
 
-fn callee_name_is_import_like(_: &str) -> bool {
-    false
-}
-
 fn main() {
-    let facts = Facts;
-    let identity = Identity;
-    let _ = facts.identity_for_callsite();
-    let _ = facts.identity_for_direct_addr();
-    let _ = facts.target_policy_for_callsite_or_identity();
+    let facts = CalleeResolutionFacts;
+    let ctx = CalleeIdentityContext;
+    let identity = CalleeIdentity::from_direct_target(0x401000, &ctx);
     let _ = identity.is_import_policy_authorized();
-    let _ = Identity::from_direct_target();
-    let _ = callee_name_is_import_like("sym.imp.printf");
+    let _ = InterprocSummaryView.helper_view_for_name("sym.imp.printf");
+    let _ = facts.identity_for_callsite().map(|identity| identity.is_imported());
+    let _ = Local::from_direct_target();
 }
