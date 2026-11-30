@@ -145,7 +145,8 @@ fn the_blocks_are_the_graph_s_and_ask_no_analysis() {
     ));
     let blocks = (program.function_blocks(BASE).expect("a function")).expect("walked");
     let stats = program.analysis_stats();
-    assert_eq!((stats.analysed.computed, stats.walked.computed), (0, 1));
+    let asked = (stats.survey.computed, stats.analysed.computed);
+    assert_eq!((asked, stats.walked.computed), ((0, 0), 1));
     let graph = program.function_graph(BASE).expect("it graphs");
     let graphed = graph.blocks.into_iter().map(|walked| walked.block);
     assert!(blocks.blocks.into_iter().eq(graphed));

@@ -27,6 +27,8 @@ pub use decode::{instructions, listing};
 /// What the analysis queries have computed and served.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AnalysisStats {
+    /// Discovery over the whole program, `aa`: every function's walk and returns, asked once.
+    pub survey: db::QueryStats,
     pub analysed: db::QueryStats,
     pub sealed: db::QueryStats,
     pub callee_reads: db::QueryStats,

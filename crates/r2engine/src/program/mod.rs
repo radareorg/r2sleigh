@@ -639,6 +639,7 @@ impl<S: Source + 'static> OpenProgram<S> {
     /// What the analysis queries have computed and served.
     pub fn analysis_stats(&self) -> crate::query::AnalysisStats {
         crate::query::AnalysisStats {
+            survey: self.db.query_stats::<requests::SurveyQuery>(),
             analysed: self.db.query_stats::<analysis::Analysed>(),
             sealed: self.db.query_stats::<analysis::Sealed>(),
             callee_reads: self.db.query_stats::<analysis::CalleeReads>(),

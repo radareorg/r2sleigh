@@ -1483,16 +1483,20 @@ fn a_function_graph_is_drawn_with_its_branches_and_its_loop() {
     assert!(refused.out.contains("nothing mapped"), "{}", refused.out);
 }
 
-/// `afb` and `agf` answer from the walk alone (OR7, D55): R2S_STATS counts one walk and no
-/// analysis, seal, callee read, resolution, reference index or boundary.
+/// `afb` and `agf` answer from the walk alone (OR7, D55) on x86-64 and AArch64: R2S_STATS counts
+/// one walk and no survey, analysis, seal, callee read, resolution, reference index or boundary.
 #[test]
 fn the_blocks_and_the_graph_ask_the_walk_alone() {
-    for command in ["afb", "agf"] {
+    let aarch64 = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/member_call_gcc_aarch64_O2g");
+    let asked = [(fixture(), FNV1A32), (aarch64, "0x400558")];
+    for ((binary, address), command) in asked.iter().flat_map(|case| [(case, "afb"), (case, "agf")])
+    {
         let done = started(
             Command::new(env!("CARGO_BIN_EXE_r2s"))
                 .env("R2S_STATS", "1")
-                .args(["-q", "-c", &format!("{command} @ {FNV1A32}")])
-                .arg(fixture()),
+                .args(["-q", "-c", &format!("{command} @ {address}")])
+                .arg(binary),
         )
         .wait_with_output()
         .expect("the shell is waited for");
@@ -1506,6 +1510,7 @@ fn the_blocks_and_the_graph_ask_the_walk_alone() {
         };
         assert_eq!(count("walked.computed"), 1, "{command}: {stats}");
         for stat in [
+            "survey",
             "analysed",
             "sealed",
             "callee_reads",
@@ -1518,7 +1523,7 @@ fn the_blocks_and_the_graph_ask_the_walk_alone() {
             assert_eq!(
                 count(&format!("{stat}.computed")),
                 0,
-                "{command} asked {stat}"
+                "{command} @ {address} asked {stat}"
             );
         }
     }

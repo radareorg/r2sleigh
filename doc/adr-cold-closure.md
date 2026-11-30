@@ -177,6 +177,17 @@ Built only if D691 measures it net-positive.
 - **Cost.** Killing nothing is sound without the ABI premise, but it makes the cone the reachable
   call graph. Its rows come from the survey's walk (D611) or a batch.
 
+### 8. The block views read the walk (D55, ruling OR7)
+
+- `afb` and `agf` state every block `Walked` holds, with its read dispatches and pads. Their edges
+  come from one `Shape` (`program/requests.rs`), which `afi` and the listing's flow also read, in
+  `O(B log B + S log B)`. They ask no survey, analysis, seal or closure, and `R2S_STATS` counts
+  one walk on x86-64 and AArch64 (`commands.rs`). ARM32 has a Thumb decoder, so its walk's key asks
+  `Modes`, which asks the survey (lazy ARM32 modes are audit P11, row Q).
+- There is no dead-block note. No analysis is asked, and reading one an earlier request left held
+  would make the answer depend on history (D573). `pdf` and `afi` stay analysis-grade.
+- Cold, on vim, `afb @ 0x1d52a0` went from 113 s to 0.14 s.
+
 ### Not taken
 
 - Dropping the arity edges: 7 of 138 functions lose proven precision (P7).
