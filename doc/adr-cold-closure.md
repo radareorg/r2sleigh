@@ -461,7 +461,7 @@ a slot's use. So "by minting site" is one row, split below by how the probe slot
 | discharged today: every probe lane outside its callee's ceiling, imports included | 162 | 15 | 6 | 46 |
 | of them, probe slot untouched / copied through a saved register | 129 / 33 | 13 / 2 | 5 / 1 | 29 / 17 |
 | discharged under §2: hole lanes outside the ceiling too | 161 | 15 | 5 | 46 |
-| §2 closure without the ceiling → with it (hole lanes filtered too) | 1,323 → 1,103 | 175 → 151 | 31 → 23 | 599 → 523 |
+| §2 closure without the ceiling → with it (hole lanes filtered too) | 1,323 → 1,103; SCC 619 → 617 | 175 → 151 | 31 → 23; depth 4 → 2 | 599 → 523 |
 | alone CPU saved | 0.93 s | 0.08 s | 0.03 s | 0.33 s |
 | critical path at W = 64, without → with | 1.28 → 1.28 s | 0.79 → 0.79 s | 1.96 → 1.96 s | 0.57 → 0.57 s |
 | bodies whose ceiling is the top | 48% | 50% | 36% | 49% |
@@ -493,7 +493,8 @@ else the alone read. A slot past the count becomes a parameter when its entry va
 callee whose statement reads that slot. A slot it may only reach counts for nothing. The probe slot
 floors when a callee it may reach is a floor, or a body's probe names an import. A pinned body keeps
 its alone count, as §1 says. The comparison is with master's `Resolved(f)`: the integer count, the
-float count and floor or exact. It covers every row `Resolved` produced on the four cases.
+float count and floor or exact. It covers every row `Resolved` produced on the four cases, except
+one vim body whose read states no interface.
 
 | | vim | pumasim | 0pack | bash | all |
 |---|---:|---:|---:|---:|---:|
