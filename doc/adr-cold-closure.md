@@ -228,8 +228,8 @@ ruling.
 - **The known loss class.** A callee is now stated by its alone read and settled arity, where
   master stated its whole resolved read: D610 handed-parameter types, D546 homes, writes, reach
   and widths. A census line that moves for that reason gets its fact's own composed owner (writes
-  are D441's `IncomingWrites`; types are r2types'), or a ruling. It is never a re-preparation and
-  never a bless.
+  are D441's `IncomingWrites`; types are r2types') before D694 lands (ruling OR4, 2026-11-30). It is
+  never a re-preparation and never a bless.
 - **Unchanged correctness gates.** `history_gate.py` and `history.rs`: 0 moved. Census: every
   moved line judged. Equivalence on x86-64 and aarch64. Certification: 0 invented, 0 dropped,
   0 panics. Source-gold green. `diff_r2.py`: 0 unjudged.

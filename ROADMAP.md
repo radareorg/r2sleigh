@@ -109,7 +109,7 @@ any request can be stopped; the local gate is CI's and Dylint predicates name li
 `afi; pdd @ 0x1d52a0` cold takes 90.9 s on one core, about 83 s of it the arity-owner edges in `resolved.rs` `bodies()`.
 
 Items, in order: D689, D55, D698, D699, D690, D403, D358, D691, D692, D693, D694, D695, D587, D696, D697 (only if
-D691 measures a net gain and ruling OR6 allows it), D23 (pending ruling OR1).
+D691 measures a net gain and ruling OR6 allows it), D23.
 
 Exit gate: the AGENTS.md exit bar (fmt, clippy `-D warnings`, workspace tests `--no-fail-fast` with the count, structure
 report blessed). Latency: vim cold `afi; pdd @ 0x1d52a0` within 4 s at W = 64 on the Linux host, resolved re-preparations
@@ -227,14 +227,10 @@ Each question waits on the user; the row named builds nothing the ruling decides
 
 | # | Row | Question | Proposed |
 |---|-----|----------|----------|
-| OR1 | D23 | Restate D23 under D573? Today: no `pdd` pays a transitive closure, with a 2% cold budget | No request repeats a preparation to learn an arity; each body is prepared at most once alone and once resolved per session; lift- and skeleton-grade compositions paid once per session; D690's cold cases grade it |
 | OR2 | D38, D338 | Under the pool, instructions and RSS at W = 1 stay the cost verdicts. Do wall time and RSS at a pinned W = 64 also become graded verdicts? | graded at the pinned W (D690) |
 | OR3 | D695 | Default `anal.threads`: every core, or a fixed default so a laptop session's RSS stays near one core's? | a fixed default, such as 8 |
-| OR4 | D694 | Its loss class: a callee stated by its alone read plus its settled arity loses second-level handed types (D610), homes (D546 (history)), writes. Own composed owner first, or bless as master's accident? | name each fact's owner (r2types; D441's (history) `IncomingWrites`) before D694 lands |
-| OR5 | D693 | One call model: every preparation states each walked direct callee's held kept set. Accept the alone-read moves where a local callee keeps an argument register (gcc `-fipa-ra`)? | accept, each move judged |
 | OR6 | D697, D326 | If step 0 says go: may a callee's lift-grade entry-read ceiling under `Premise::ClosedWorld` make its caller's arity exact? D326 admits only a statement or a declaration | ask after D691 |
 | OR7 | D55 | `afb` and `agf` state the walk's blocks, as radare2 does, and a block the analysis proves dead becomes a note, not a removal? | agree |
-| OR8 | D54, D692 | Text-derived ids in a sharded process-wide interner as round 19's step, per-function interning left open; or per-function interning before the pool? | sharded table now |
 | OR9 | D414 | Re-grade it against D690's post-round-19 cold cases instead of D23's 2% of the pre-D573 cold time? | re-grade |
 | OR10 | D424 | May a cross-root relift seed several roots at once? D354's gate waits on this | none proposed |
 | OR11 | D611 | Give up its RSS gate for one walk per body, or hold out for a layout whose held bytes are below the extents it replaces? | none proposed |
@@ -252,6 +248,10 @@ Rulings in force
 
 | Date | Ruling | Rows |
 |------|--------|------|
+| 2026-11-30 | OR1: D23 restated under D573: no request repeats a preparation to learn an arity; each body is prepared at most once alone and once resolved per session; D690's cold cases grade it | D23, D690 |
+| 2026-11-30 | OR4: before D694 lands, each fact a callee loses by being stated by its alone read plus settled arity (D610 handed types, D546 (history) homes, writes) gets its own composed owner (r2types; D441 (history) `IncomingWrites`); no bless | D694 |
+| 2026-11-30 | OR5: one call model: every preparation states each walked direct callee's held kept set; alone-read moves (gcc `-fipa-ra`) are accepted, each judged in the census | D693 |
+| 2026-11-30 | OR8: interned ids derive from text in a sharded table with a lock-free read path in round 19; D54's per-function interning stays open | D692, D54 |
 | 2026-11-30 | Keep D573: every cold answer equals what `aa; X` answers. Cold latency is cut by algorithm and parallelism, never by weakening D573 | D573, round 19 |
 | 2026-11-30 | Parallel preparation is in scope and rayon is allowed; the query database may stay the single-threaded owner. Caps and caches only as a last resort | D695, D696, D50, D55 |
 | 2026-11-30 | The roadmap is re-planned; new ids start at D689; D ids are never renumbered | this file |
@@ -424,7 +424,7 @@ r2engine
 | **RF** | r2engine (r2ssa stack balance) | Refusals are records: stack balance at every `ret` (audit W43, 65 of 866), `afi` sealing and `agf` walk refusals as records, the sealing reason typed in `pddj`; D157 | no verb exits 1 on an analysis refusal; `pddj` emits JSON for every function | open; round 21 |
 | **SM** | r2engine | Summaries: a body resolved alone, then with its owners, sealed once (pumasim `0x23fdf0` 28 of 36 resolve again); one AArch64 preparation with literal addresses folded before recovery (64 of 281 gzdoom resolutions are a second); the summary-grade r2types run; indirect arity from tables; compact rows that spell at display (bash's margin 0.05 G). Its clause "arity on a cold `pdd` (conditional on **LP**)" is D694's since the 2026-11-30 re-plan | a sweep prepares each body once; callee reads under 10% of sort `0x3f50` `pdd` | open; round 24 |
 | D13 | r2engine | One query database ([query-database](doc/adr-query-database.md)) | item **Q**'s exit | open; round 24 |
-| D23 | r2engine | Summaries compose over the call graph: a body is prepared once per session and held, and no `pdd` pays a transitive closure. Its 2% cold budget grades D414. As written it conflicts with D573 as kept; its restatement is ruling OR1 | item **SM**'s exit (OR1 proposes D690's cold cases) | open; waits on ruling OR1; round 19 if restated |
+| D23 | r2engine | Restated (ruling 2026-11-30, OR1): no request repeats a preparation to learn an arity; each body is prepared at most once alone and once resolved per session; lift- and skeleton-grade compositions are paid once per session | D690's cold cases | open; round 19 |
 | D29 | r2engine | Every refusal is a record: a typed reason verbs print and `pddj` carries, exit status 0 | item **RF**'s exit | open; round 21 |
 | D49 | r2engine | Every refusal and residual cause has a catalog row (symptom, closing fact, owner) feeding `?` help | a test fails on a cause with no row | open; round 21 |
 | D50 | r2engine | Batch decompilation is a deterministic pool (longest first, callee-first condensation, per-function budget, positional merge) | one worker and eight give byte-identical output | held: after the cost path; round 24 |
