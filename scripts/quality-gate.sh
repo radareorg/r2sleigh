@@ -210,6 +210,8 @@ else
     run cargo dylint --path tools/dylints/r2sleigh_lints --workspace -- \
         --all-targets --all-features
 fi
+# The lints' own ui fixtures and source invariants, under the toolchain they pin.
+run env -C tools/dylints/r2sleigh_lints cargo test
 
 phase "Kani harnesses"
 # Every harness in every crate that has one. Naming a few let the rest stop

@@ -213,6 +213,10 @@ jobs:
           echo "Dylint warnings: $count (baseline $baseline)" >> "$GITHUB_STEP_SUMMARY"
           if [ "$count" -gt "$baseline" ]; then echo "::error::Dylint warnings rose from $baseline to $count"; exit 1; fi
           if [ "$count" -lt "$baseline" ]; then echo "::error::Dylint warnings fell to $count; lower warning-baseline.txt to it"; exit 1; fi
+      # The lints' ui fixtures, and the source invariants: every predicate names live code (D699).
+      - name: The lints' own tests
+        working-directory: tools/dylints/r2sleigh_lints
+        run: cargo test
 
   # ── One build of the shell every gate grades ───────────────────────
   #
