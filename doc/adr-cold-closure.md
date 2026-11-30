@@ -22,9 +22,10 @@ Status: proposed (ROADMAP round 19: D689 to D699; restates D23 by ruling; amends
   arity edges dropped (A/B, reverted): `resolved` 1, `callee-reads` 54, `walked` 68, 7.3 s, the
   survey's floor.
 - The fact is needed. Of 138 functions (bash, pigz, bomb, 0pack), 7 move without the edges, and
-  each, read against disassembly and source, loses a proven exact arity (bomb `secret_phase` and
-  `phase_defused`, 0pack `0x6c2730`, bash `0x33f80`, `0x63a60`, `0x7b380`, `0x81c80`). P7 forbids
-  dropping them.
+  each, read against disassembly and source, loses proven precision: an exact arity or a rendered
+  call (bomb `secret_phase` and `phase_defused`, 0pack `0x6c2730`, bash `0x63a60`, `0x7b380`), a
+  tighter floor (bash `0x81c80`), or a call bound to its callee's exact interface (bash `0x33f80`,
+  whose unbound side spells `int32_t` from the caller's literal). P7 forbids dropping them.
 - So the defect is how the fact is derived: recovery is the only arity rule, so one arity costs
   the hand-on closure prepared twice per body. Floors are register-slot questions: on bash, 908
   of 1,032 floored preparations name only `HandedOn` causes; stack and frame causes are 0.2%.
@@ -157,7 +158,7 @@ Built only if D691 measures it net-positive.
 
 ### Not taken
 
-- Dropping the arity edges: 7 of 138 functions lose a proven arity (P7).
+- Dropping the arity edges: 7 of 138 functions lose proven precision (P7).
 - Parallel re-preparation over today's semantics: the work stays about 73 s of CPU per cold
   request, and a resolution calls back into the database five ways.
 - A lift-grade skeleton as the arity rule: a second owner of what recovery decides.
