@@ -142,8 +142,14 @@ Reading failures
   a call or field read whose value is a `DisplayNames`. The r2dec rules:
   stripping `ram:`/`const:` off a string; calling `CalleeIdentity::from_direct_target`,
   `is_import_policy_authorized`, `InterprocSummaryView::helper_view_for_name`
-  or `CalleeResolutionFacts::from_direct_call_targets`; building a
-  `DecompileRouteFacts`, using a `DecompileRouteKind` as a value or writing one
-  (comparing and matching read it); reading `loops`/`switches` of
+  or `CalleeResolutionFacts::from_direct_call_targets`; selecting a route
+  (below); reading `loops`/`switches` of
   `PreparedFunctionCertificates` or `predicates`/`switches` of `PredicateFacts`;
   defaulting a missing expression to `CExpr::IntLit(1)`.
+- r2dec selects a route when it builds one (a `DecompileRouteFacts` literal, a
+  `DecompileRouteKind` used as a value, a call yielding an owned route that no
+  operand value carried, as a deserializer or a local helper does) or writes one
+  (an assignment, a `&mut` borrow, so `mem::replace` and `swap`). Reading a
+  route, cloning one read and comparing with `==` or `match` are not selecting;
+  a kind handed to any other function is. The type cannot carry this rule:
+  r2types sits below r2engine, and any constructor r2engine can call, r2dec can.

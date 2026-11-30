@@ -662,15 +662,60 @@ fn is_route(item: Option<Known>) -> bool {
     )
 }
 
-/// Whether `expr` builds a route: a route struct literal, a route kind used as a value rather
-/// than compared, or a write through a route-typed place. Reading one is not selecting it.
+/// Whether `ty` holds a route anywhere in its structure, owned or borrowed.
+fn carries_a_route(named: &Named, ty: rustc_middle::ty::Ty<'_>) -> bool {
+    ty.walk()
+        .filter_map(|part| part.as_type())
+        .any(|part| is_route(named.adt(part)))
+}
+
+/// Whether `ty` holds a route by value or behind `&mut`: one its holder may keep or change.
+fn owns_a_route(named: &Named, ty: rustc_middle::ty::Ty<'_>) -> bool {
+    use rustc_middle::ty::{Adt, Array, Ref, Slice, Tuple};
+    match ty.kind() {
+        Ref(_, _, rustc_ast::Mutability::Not) => false,
+        Ref(_, inner, rustc_ast::Mutability::Mut) | Array(inner, _) | Slice(inner) => {
+            owns_a_route(named, *inner)
+        }
+        Adt(adt, args) => {
+            is_route(named.item(adt.did())) || args.types().any(|arg| owns_a_route(named, arg))
+        }
+        Tuple(items) => items.iter().any(|item| owns_a_route(named, item)),
+        _ => false,
+    }
+}
+
+/// Whether `expr` selects a route: builds one (a literal, a kind used as a value rather than
+/// compared, a call that yields a route none of its operands carried) or writes one (an
+/// assignment, a `&mut` borrow). Reading, comparing and copying one are not selecting it.
 fn selects_a_route(cx: &LateContext<'_>, named: &Named, expr: &Expr<'_>) -> bool {
     use rustc_hir::def::{CtorOf, DefKind, Res};
     let typeck = cx.typeck_results();
+    let mutably_borrowed = typeck.expr_adjustments(expr).iter().any(|adjustment| {
+        matches!(
+            adjustment.kind,
+            rustc_middle::ty::adjustment::Adjust::Borrow(
+                rustc_middle::ty::adjustment::AutoBorrow::Ref(
+                    rustc_middle::ty::adjustment::AutoBorrowMutability::Mut { .. }
+                )
+            )
+        )
+    });
+    if mutably_borrowed && carries_a_route(named, typeck.expr_ty(expr)) {
+        return true;
+    }
     match expr.kind {
         ExprKind::Struct(..) => is_route(named.adt(typeck.expr_ty(expr))),
         ExprKind::Assign(place, ..) | ExprKind::AssignOp(_, place, _) => {
-            is_route(named.adt(typeck.expr_ty(place)))
+            carries_a_route(named, typeck.expr_ty(place))
+        }
+        ExprKind::AddrOf(_, rustc_ast::Mutability::Mut, place) => {
+            carries_a_route(named, typeck.expr_ty(place))
+        }
+        ExprKind::Call(_, operands) => yields_a_route_from_nothing(cx, named, expr, operands),
+        ExprKind::MethodCall(_, receiver, operands, _) => {
+            yields_a_route_from_nothing(cx, named, expr, operands)
+                && !carries_a_route(named, typeck.expr_ty_adjusted(receiver))
         }
         ExprKind::Path(ref qpath) => {
             let Res::Def(DefKind::Ctor(CtorOf::Variant, _), ctor) =
@@ -690,6 +735,23 @@ fn selects_a_route(cx: &LateContext<'_>, named: &Named, expr: &Expr<'_>) -> bool
         }
         _ => false,
     }
+}
+
+/// Whether the call `expr` yields a route it may keep while no operand value carried one; a
+/// function or closure handed in produces values rather than carrying one.
+fn yields_a_route_from_nothing(
+    cx: &LateContext<'_>,
+    named: &Named,
+    expr: &Expr<'_>,
+    operands: &[Expr<'_>],
+) -> bool {
+    use rustc_middle::ty::{Closure, FnDef, FnPtr};
+    let typeck = cx.typeck_results();
+    let carried = |operand: &Expr<'_>| {
+        let ty = typeck.expr_ty_adjusted(operand);
+        !matches!(ty.kind(), FnDef(..) | Closure(..) | FnPtr(..)) && carries_a_route(named, ty)
+    };
+    owns_a_route(named, typeck.expr_ty(expr)) && !operands.iter().any(carried)
 }
 
 /// Whether `expr` reads a loop, switch or predicate map of the prepared SSA artifact (`r2ssa`).

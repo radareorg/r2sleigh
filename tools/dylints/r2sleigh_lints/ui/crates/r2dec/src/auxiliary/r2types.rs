@@ -12,6 +12,16 @@ pub mod function_facts {
         pub kind: DecompileRouteKind,
     }
 
+    pub struct FunctionFacts {
+        pub route: Option<DecompileRouteFacts>,
+    }
+
+    impl FunctionFacts {
+        pub fn decompile_route(&self) -> Option<&DecompileRouteFacts> {
+            self.route.as_ref()
+        }
+    }
+
     pub mod prepared {
         pub struct InterprocSummaryView;
 
