@@ -280,11 +280,8 @@ fn spell_local(session: &Session, entry: u64, local: &Local) -> String {
     }
 }
 
-/// `afb`: the function's walked blocks, one per line in address order, as
-/// radare2 lists them: start, end, size, then where control goes -- `j` the
-/// jump (or the only way on), `f` the fall-through of a conditional branch,
-/// `s` each target of a dispatch. radare2's trace column has nothing behind it
-/// statically and is left out. It asks the walk alone (OR7).
+/// `afb`: radare2's block listing from the walk alone (OR7): start, end, size and each tagged edge;
+/// radare2's trace column has nothing behind it statically.
 pub fn blocks(session: &mut Session, argument: &str) -> Result<String, String> {
     use r2engine::program::EdgeKind;
     let entry = parse_number(session, argument)?;

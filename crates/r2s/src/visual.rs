@@ -87,15 +87,18 @@ fn graph_of(session: &mut Session, entry: u64) -> Result<Graph, String> {
     })
 }
 
-/// What the walk followed no further, as the graph's note: why it read no dispatch table, and each
-/// indirect branch whose targets are in no block.
+/// What the walk followed no further, as the graph's one-line note: why it read no dispatch table,
+/// and how many indirect branches it stopped at, from the lowest. `O(U)`.
 fn unfollowed(unfollowed: &r2engine::program::Unfollowed) -> Option<String> {
     let tables =
-        (unfollowed.tables.iter()).map(|reason| format!("dispatch tables unread: {reason}"));
-    let branches = (unfollowed.unresolved.iter()).map(|branch| {
-        format!("indirect branch at {branch:#x} unresolved: what it reaches is not drawn")
+        (unfollowed.tables.as_ref()).map(|reason| format!("dispatch tables unread: {reason}"));
+    let branches = (unfollowed.unresolved.iter().min()).map(|lowest| {
+        let count = unfollowed.unresolved.len();
+        let plural = if count == 1 { "" } else { "es" };
+        let branches = format!("{count} indirect branch{plural} unresolved from {lowest:#x}");
+        format!("{branches}: what they reach is not drawn")
     });
-    let notes = tables.chain(branches).collect::<Vec<_>>();
+    let notes = tables.into_iter().chain(branches).collect::<Vec<_>>();
     (!notes.is_empty()).then(|| notes.join("; "))
 }
 
