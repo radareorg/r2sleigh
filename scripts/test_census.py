@@ -357,7 +357,7 @@ class CountedNoise(unittest.TestCase):
             for side in ("base", "head"):
                 (Path(root) / side).write_bytes(side.encode())
             args = argparse.Namespace(bins=root, r2s=[f"{root}/base", f"{root}/head"], qemu="qemu", runs=1,
-                                      budget=1.01, causes=str(census.CAUSES), base_commit=RD4)
+                                      budget=1.01, causes=str(census.CAUSES), base_commit=RD4, only=None, skip=None)
             out = io.StringIO()
             with mock.patch.object(census, "COUNTED", cases), \
                     mock.patch.object(census, "qemu_plugin", return_value="plugin"), \
@@ -417,7 +417,7 @@ class TimedCases(unittest.TestCase):
             args = argparse.Namespace(bins=empty, r2s=["/nonexistent", "/nonexistent"], runs=1,
                                       count_r2s=None, budget=1.3, rss_budget=1.1, alloc_budget=1.02,
                                       heap_budget=1.05, causes=str(census.CAUSES), base_commit=None,
-                                      threads=census.PINNED_W)
+                                      threads=census.PINNED_W, only=None)
             with self.assertRaises(SystemExit):
                 census.time_cases(args)
 
@@ -482,6 +482,70 @@ class PinnedWidth(unittest.TestCase):
         self.assertEqual(self.stats({1: held, 64: held}, [1, 64]), (0, ""))
         status, err = self.stats({1: held, 64: {**held, "resolved.computed": 619}}, [1, 64])
         self.assertEqual((status, err.strip()), (1, "W = 64: bash pdf @ 0x1e1d0: resolved.computed 618 -> 619"))
+
+    def test_a_w_asked_that_the_build_lacks_is_said(self) -> None:
+        held = {"resolved.computed": 618}
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "bash").write_bytes(b"")
+            baseline = Path(root) / "baseline.txt"
+            baseline.write_text("bash pdf @ 0x1e1d0 | resolved.computed | 618\n")
+            args = argparse.Namespace(bins=root, r2s="r2s", baseline=str(baseline), bless=False, threads=[1, 64])
+            with mock.patch.object(census, "TIMED", [("bash", "pdf @ 0x1e1d0")]), \
+                    mock.patch.object(census, "states_threads", return_value=False), \
+                    mock.patch.object(census, "stats_of", lambda b, c, e, w: held), \
+                    contextlib.redirect_stdout(out):
+                census.stats_cases(args)
+        self.assertIn("states no anal.threads, so W = [64] is counted at W = 1", out.getvalue())
+
+    def timed(self, states, rss):
+        """`time` over one case: base and head reach W where `states[side]` holds, and each run's
+        peak RSS is `rss(side, W)`. Returns the exit status, every run as (side, W) and the table."""
+        sides = {"base-r2s": "base", "head-r2s": "head"}
+        runs = []
+
+        def measured(binary, command, executable, threads=1):
+            runs.append((sides[executable], threads))
+            return 1.0, rss(sides[executable], threads), "same", None, None
+
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "bash").write_bytes(b"")
+            args = argparse.Namespace(bins=root, r2s=list(sides), runs=1, count_r2s=None, budget=1.3,
+                                      rss_budget=1.1, alloc_budget=1.02, heap_budget=1.05,
+                                      causes=str(census.CAUSES), base_commit=None, threads=64, only=None)
+            out = io.StringIO()
+            with mock.patch.object(census, "TIMED", [("bash", "pdf @ 0x1e1d0")]), \
+                    mock.patch.object(census, "states_threads", lambda e, b: states[sides[e]]), \
+                    mock.patch.object(census, "measured", measured), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    census.time_cases(args)
+                    status = 0
+                except SystemExit as exit:
+                    status = exit.code
+        return status, runs, out.getvalue()
+
+    def test_sides_at_different_w_are_graded_at_one_and_the_lone_w_is_shown(self) -> None:
+        # D695's own change: the head states the key, the base does not; the pool's RSS is no rise.
+        status, runs, table = self.timed({"base": False, "head": True},
+                                         lambda side, w: 100.0 if w == 1 else 400.0)
+        self.assertEqual((status, runs), (0, [("base", 1), ("head", 1), ("head", 64)]))
+        self.assertIn("| bash pdf @ 0x1e1d0 | 1 |", table)
+        self.assertIn("head alone, ungraded | 64 |", table)
+
+    def test_both_sides_at_the_pinned_w_grade_rss_at_one_too(self) -> None:
+        status, runs, table = self.timed({"base": True, "head": True}, lambda side, w: 100.0)
+        self.assertEqual((status, runs), (0, [("base", 64), ("head", 64), ("base", 1), ("head", 1)]))
+        self.assertIn("| bash pdf @ 0x1e1d0 | 64 |", table)
+        risen = self.timed({"base": True, "head": True},
+                           lambda side, w: 120.0 if (side, w) == ("head", 1) else 100.0)
+        self.assertEqual(risen[0], 1)
+
+    def test_only_selects_a_binarys_cases(self) -> None:
+        cases = [("vim", "afi"), ("bash", "pdf"), ("vim", "pdd")]
+        self.assertEqual(census.selected(cases, ["vim"]), [("vim", "afi"), ("vim", "pdd")])
+        self.assertEqual(census.selected(cases, None), cases)
+        self.assertEqual(census.selected(cases, None, ["vim"]), [("bash", "pdf")])
 
 
 class SessionHeld(unittest.TestCase):

@@ -10,16 +10,19 @@
                                                    residual its text holds no site for; fails on any
   census.py time --r2s BASE --r2s HEAD [--runs N] [--budget R] [--rss-budget R] [--threads W]
                  [--count-r2s BASE --count-r2s HEAD] [--alloc-budget R] [--heap-budget R]
-                 [--causes FILE] [--base-commit SHA] --bins DIR
+                 [--causes FILE] [--base-commit SHA] [--only NAME]... --bins DIR
                                                    median release time and peak RSS per case at the
-                                                   pinned W, and the allocation count and heap peak
+                                                   pinned W where both builds reach it (else W = 1,
+                                                   the W one side alone reaches shown ungraded), peak
+                                                   RSS at W = 1 too, and the allocation count and heap peak
                                                    from alloc-count builds at W = 1; fails when HEAD exceeds a
                                                    budget x BASE, an allocation rise only without
                                                    a cause line for the base commit, or a case's
                                                    binary is missing; a `twin` line times and counts
                                                    its case against the base's `PREFIX; command`
   census.py count --r2s BASE --r2s HEAD --qemu QEMU [--runs N] [--budget R] [--causes FILE]
-                  [--base-commit SHA] --bins DIR   every guest instruction of an `r2s` process at
+                  [--base-commit SHA] [--only NAME]... [--skip NAME]... --bins DIR
+                                                   every guest instruction of an `r2s` process at
                                                    W = 1 per counted case under a `--enable-plugins`
                                                    qemu-user, in a fixed environment, the base
                                                    counted twice; fails as `time` does for
@@ -337,9 +340,8 @@ def states_threads(executable, binary):
 
 
 def invocation(executable, binary, command, threads):
-    """The argv of one `r2s -q -c COMMAND BINARY` at W = `threads`, and the W it runs at. The key is
-    always passed where it exists, since it defaults to every core (OR3); a build without it has
-    one thread, so its W is 1 and every table prints it."""
+    """The argv of one `r2s -q -c COMMAND BINARY` at W = `threads` and the W it runs at: the key where
+    the build states it, since it defaults to every core (OR3), else no flag and W = 1."""
     if not states_threads(executable, binary):
         return [executable, "-q", "-c", command, str(binary)], 1
     return [executable, "-e", f"{THREADS}={threads}", "-q", "-c", command, str(binary)], threads
@@ -383,12 +385,23 @@ def session_held(peaks):
             f"a session holds at most {bound}x one cold request (D588)")
 
 
+def graded_width(widths, threads):
+    """The W both sides are graded at: the asked W where both builds reach it, else 1 (OR2); two W
+    would grade the pool against one thread (D695's own change)."""
+    return threads if all(width == threads for width in widths) else 1
+
+
+def selected(cases, only, skip=()):
+    """The cases of the binaries `only` names, or every case, less those of the binaries `skip` names."""
+    return [case for case in cases if (not only or case[0] in only) and case[0] not in (skip or ())]
+
+
 def time_cases(args):
     failed, entries, held = [], causes(args.causes), {}
     commit = base_commit(args)
     print("| case | W | base s | head s | ratio | base MB | head MB | ratio | base heap MB | head heap MB "
           "| ratio | allocations | output |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|")
-    for name, command, *label in TIMED:
+    for name, command, *label in selected(TIMED, args.only):
         case = f"{name} {label[0] if label else command}"
         binary = Path(args.bins) / name
         if not binary.exists():
@@ -397,8 +410,9 @@ def time_cases(args):
         seconds, peaks, digests, counts, heaps = {}, {}, {}, {}, {}
         commands = {"base": twinned(case, command, entries, commit), "head": command}
         widths = [invocation(executable, binary, "", args.threads)[1] for executable in args.r2s]
+        w = graded_width(widths, args.threads)
         for side, executable in zip(("base", "head"), args.r2s):
-            runs = [measured(binary, commands[side], executable, args.threads) for _ in range(args.runs)]
+            runs = [measured(binary, commands[side], executable, w) for _ in range(args.runs)]
             seconds[side] = statistics.median(run[0] for run in runs)
             peaks[side] = max(run[1] for run in runs)
             digests[side] = hashlib.sha256(runs[-1][2].encode()).hexdigest()[:12]
@@ -437,9 +451,23 @@ def time_cases(args):
         same = digests["base"] == digests["head"]
         if commands["base"] != command:
             case = f"{case} (base: {commands['base'][:-len(command)]}…)"
-        print(f"| {case} | {'/'.join(map(str, widths))} | {seconds['base']:.2f} | {seconds['head']:.2f} | {ratio:.2f} | "
+        print(f"| {case} | {w} | {seconds['base']:.2f} | {seconds['head']:.2f} | {ratio:.2f} | "
               f"{peaks['base']:.0f} | {peaks['head']:.0f} | {rss:.2f} | {' | '.join(heap)} | "
               f"{allocations} | {'same' if same else 'moved'} |")
+        # Peak RSS at W = 1 is graded beside the pinned W's (OR2); at W = 1 the row above is it.
+        if w != 1:
+            single = {side: measured(binary, commands[side], executable, 1)[1]
+                      for side, executable in zip(("base", "head"), args.r2s)}
+            grown = single["head"] / single["base"]
+            if grown > args.rss_budget:
+                failed.append(f"{case}: {grown:.2f}x the base's peak RSS at W = 1")
+            print(f"| {case} | 1 | | | | {single['base']:.0f} | {single['head']:.0f} | {grown:.2f} | | | | | |")
+        # A side that alone reaches the asked W is shown there, ungraded: no base shares its W.
+        for side, executable, width in zip(("base", "head"), args.r2s, widths):
+            if width != w:
+                alone = measured(binary, commands[side], executable, width)
+                print(f"| {case}: {side} alone, ungraded | {width} | {alone[0]:.2f} s | | | {alone[1]:.0f} MB "
+                      f"| | | | | | | |")
     if over := session_held(held):
         failed.append(over)
     for line in failed:
@@ -490,7 +518,7 @@ def count_cases(args):
     print("\n| case | base | head | ratio | base again | base difference |\n|---|---|---|---|---|---|")
     with tempfile.TemporaryDirectory() as workdir:
         plugin = qemu_plugin(args.qemu, workdir)
-        for name, command in COUNTED:
+        for name, command in selected(COUNTED, args.only, args.skip):
             case = f"{name} {command}"
             binary = Path(args.bins) / name
             if not binary.exists():
@@ -555,7 +583,10 @@ def stats_cases(args):
         binary = Path(args.bins) / name
         if not binary.exists():
             sys.exit(f"{case}: no {binary}; every case runs")
-        for w in sorted({invocation(args.r2s, binary, "", threads)[1] for threads in args.threads}):
+        reached = {threads: invocation(args.r2s, binary, "", threads)[1] for threads in args.threads}
+        if collapsed := sorted(asked for asked, w in reached.items() if asked != w):
+            print(f"{case}: this build states no {THREADS}, so W = {collapsed} is counted at W = 1", flush=True)
+        for w in sorted(set(reached.values())):
             counted = stats_of(binary, command, args.r2s, w)
             by_width[w].update(((case, stat), count) for stat, count in counted.items())
             print(f"{case} (W = {w}): " + ", ".join(f"{stat} {count}" for stat, count in counted.items()),
@@ -881,6 +912,7 @@ def main():
     p.add_argument("--heap-budget", type=float, default=1.05)
     p.add_argument("--causes", default=str(CAUSES))
     p.add_argument("--base-commit")
+    p.add_argument("--only", action="append", help="time only this binary's cases; repeatable")
     p.set_defaults(func=time_cases)
     p = sub.add_parser("count")
     p.add_argument("--r2s", action="append", required=True)
@@ -890,6 +922,8 @@ def main():
     p.add_argument("--budget", type=float, default=1.01)
     p.add_argument("--causes", default=str(CAUSES))
     p.add_argument("--base-commit")
+    p.add_argument("--only", action="append", help="count only this binary's cases; repeatable")
+    p.add_argument("--skip", action="append", help="count no case of this binary; repeatable")
     p.set_defaults(func=count_cases)
     p = sub.add_parser("stats")
     p.add_argument("--r2s", required=True)
