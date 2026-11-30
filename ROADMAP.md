@@ -10,7 +10,7 @@ rejected, merged and superseded rows leave this file when their round merges, ex
 rows the gap table names and the built rows whose gate is open (round 26); a row still cited here is marked "(history)".
 [doc/roadmap-history.md](doc/roadmap-history.md) indexes every removed row by number: rows removed on 2026-11-15 read
 in full with `git show f011873c0:ROADMAP.md`, rows and measurements removed on 2026-11-30 with
-`git show 10c75bd2:ROADMAP.md`. Row ids are never renumbered; the next free row is D714.
+`git show 10c75bd2:ROADMAP.md`. Row ids are never renumbered; the next free row is D715.
 
 Rows cite the [end-to-end audit](doc/reviews/2026-10-end-to-end-audit.md) as `audit W1` (correctness), `M`
 (missing), `D` (design), `P` (performance), `B` (build) and `T` (tests), always with the word `audit`, since the
@@ -59,6 +59,7 @@ open part is also placed in a round.
 | D22 | Every pass is an index with a stated bound, `O((V + E) h)`, or says at its definition why not ([next-pass](doc/adr-next-pass.md)) | `SCAN_IN_LOOP`, `scripts/scaling.py` |
 | D26 | Allocation is budgeted: one arena per function, indexes sized at the seal, the allocator chosen by measurement | `census.py --alloc-budget 1.02` |
 | D27 | On the `rebuild` branch, equivalence, certification and the census reported without blocking until it merged; it merged as #142, so the exemption has ended (open ruling OR15) | AGENTS.md Validation Bar |
+| D714 | Round 19 lands on the `round-19` integration branch: equivalence, certification and the census report without blocking until it merges to master; tests, fmt, clippy, proofs and Dylints stay green per commit | AGENTS.md Validation Bar |
 | D28 | A vendored spec defect is fixed in `vendor/` with an `r2il::eval` regression, listed in `vendor/README.md` and reported upstream | `scripts/spec_evidence.py` |
 | D30 | A gate grades what it claims or it is red: a check that compares nothing, a lint at a deleted path and an unjudged disagreement are gate defects | item **GT** |
 | D31 | Every layer has an executable oracle (container against radare2 and DWARF, lift against the CPU, rewrites against `r2il::eval`, C against the machine); a layer without one does not render | item **GT** |
@@ -68,7 +69,7 @@ open part is also placed in a round.
 | D159 | A hand audit runs at every stack exit and once per review period; each finding becomes an owner and gate row | review |
 | D211 | `residual_uN(n) << 32` sites read as the irreducible set (user ruling 2026-11-16; the count target 5 is retired): each judged site names its row (D413, D453, D455, D543, D544, D545, D555) | `scripts/residual_shift_gate.py`, `residual_shift_judged.toml` |
 | D326 | A call's arity is proven only by its callee's statement or a declaration (built 8983fce86) | engine tests |
-| D338 | Peak RSS is a function of the input alone: one fixed hasher (`clippy.toml`), purging on a byte count (built ce3ef4673). Whether RSS at a pinned W is also graded is ruling OR2 | census RSS |
+| D338 | Peak RSS is a function of the input alone: one fixed hasher (`clippy.toml`), purging on a byte count (built ce3ef4673). RSS at a pinned W = 64 is graded too (OR2, D690) | census RSS |
 | D401 | An allocation rise past 1.02 stands only on a `scripts/cost_causes.txt` line | `census.py time --alloc-budget 1.02`, `test_census.py CountedBudget` |
 | D402 | The timing job times analysed cases, and a missing binary fails | `census.py` `TIMED`, `test_census.py TimedCases` |
 | D403 | Work counts (rebuilt, frames_built, table_seals) are held exactly. Open: count only release work, through an unmetered control | `census.py stats` against `scripts/stats_baseline.txt` |
@@ -109,7 +110,7 @@ any request can be stopped; the local gate is CI's and Dylint predicates name li
 `afi; pdd @ 0x1d52a0` cold takes 90.9 s on one core, about 83 s of it the arity-owner edges in `resolved.rs` `bodies()`.
 
 Items, in order: D689, D55, D698, D699, D690, D403, D358, D691, D692, D693, D694, D695, D587, D696, D697 (only if
-D691 measures a net gain and ruling OR6 allows it), D23.
+D691 measures a net gain and ruling OR6 allows it), D23, D714.
 
 Exit gate: the AGENTS.md exit bar (fmt, clippy `-D warnings`, workspace tests `--no-fail-fast` with the count, structure
 report blessed). Latency: vim cold `afi; pdd @ 0x1d52a0` within 4 s at W = 64 on the Linux host, resolved re-preparations
@@ -227,10 +228,7 @@ Each question waits on the user; the row named builds nothing the ruling decides
 
 | # | Row | Question | Proposed |
 |---|-----|----------|----------|
-| OR2 | D38, D338 | Under the pool, instructions and RSS at W = 1 stay the cost verdicts. Do wall time and RSS at a pinned W = 64 also become graded verdicts? | graded at the pinned W (D690) |
-| OR3 | D695 | Default `anal.threads`: every core, or a fixed default so a laptop session's RSS stays near one core's? | a fixed default, such as 8 |
 | OR6 | D697, D326 | If step 0 says go: may a callee's lift-grade entry-read ceiling under `Premise::ClosedWorld` make its caller's arity exact? D326 admits only a statement or a declaration | ask after D691 |
-| OR7 | D55 | `afb` and `agf` state the walk's blocks, as radare2 does, and a block the analysis proves dead becomes a note, not a removal? | agree |
 | OR9 | D414 | Re-grade it against D690's post-round-19 cold cases instead of D23's 2% of the pre-D573 cold time? | re-grade |
 | OR10 | D424 | May a cross-root relift seed several roots at once? D354's gate waits on this | none proposed |
 | OR11 | D611 | Give up its RSS gate for one walk per body, or hold out for a layout whose held bytes are below the extents it replaces? | none proposed |
@@ -239,7 +237,6 @@ Each question waits on the user; the row named builds nothing the ruling decides
 | OR14 | D531 | Does `Never::unreached()` stay a bound that ends the caller's block, as radare2 does in 58% of the census? | the cut stays a bound |
 | OR15 | D27 | May the doc commit drop the ended `rebuild` exemption from AGENTS.md's Validation Bar? | drop it |
 | OR16 | D280 | The result side's "Decided, pending" 1 to 5 ([result-side](doc/adr-result-side.md)) still wait on answers | none proposed |
-| OR17 | D55, D50, D695 | D55 decides D50's pool design before D50. Does D695's preparation pool decide it, or is batch decompilation's pool designed apart? | D695's pool is D50's |
 | OR18 | D418 | Lift foundation ruling 5's deferral, so D418 lands in round 24 after D413 and the build key? | none proposed |
 | OR19 | D694, **SM**, **LP** | SM's "arity on a cold `pdd`" was conditional on **LP**. Does D694 keep that condition, or does it hold for every language once **LP** profiles it? | keep the condition as written until **LP** lands |
 
@@ -248,6 +245,12 @@ Rulings in force
 
 | Date | Ruling | Rows |
 |------|--------|------|
+| 2026-11-30 | Round 19 may break the core on its way: it lands on the `round-19` integration branch, where equivalence, certification and the census report without blocking until the merge to master; per commit, tests, fmt, clippy, proofs and Dylints stay green. Measure first (D689, D690, D691), then build D693 to D696 | D714, round 19 |
+| 2026-11-30 | The query database stays the single-threaded owner; parallelism is pure per-function preparation on a rayon pool through `Db::batch` (no thread-safe database rewrite) | D695, D696 |
+| 2026-11-30 | OR2: wall time and RSS at a pinned W = 64 are graded verdicts beside instructions and RSS at W = 1 | D690, D38, D338 |
+| 2026-11-30 | OR3: `anal.threads` defaults to every core | D695 |
+| 2026-11-30 | OR7: `afb` and `agf` state every walked block, as radare2 does; a block the analysis proves dead is a note, not a removal | D55 |
+| 2026-11-30 | OR17: D695's preparation pool is D50's batch-decompilation pool | D50, D55, D695 |
 | 2026-11-30 | OR1: D23 restated under D573: no request repeats a preparation to learn an arity; each body is prepared at most once alone and once resolved per session; D690's cold cases grade it | D23, D690 |
 | 2026-11-30 | OR4: before D694 lands, each fact a callee loses by being stated by its alone read plus settled arity (D610 handed types, D546 (history) homes, writes) gets its own composed owner (r2types; D441 (history) `IncomingWrites`); no bless | D694 |
 | 2026-11-30 | OR5: one call model: every preparation states each walked direct callee's held kept set; alone-read moves (gcc `-fipa-ra`) are accepted, each judged in the census | D693 |
@@ -429,7 +432,7 @@ r2engine
 | D49 | r2engine | Every refusal and residual cause has a catalog row (symptom, closing fact, owner) feeding `?` help | a test fails on a cause with no row | open; round 21 |
 | D50 | r2engine | Batch decompilation is a deterministic pool (longest first, callee-first condensation, per-function budget, positional merge) | one worker and eight give byte-identical output | held: after the cost path; round 24 |
 | D53 | r2engine; r2image | Discovery never returns a silent empty list: an unseeded mapped executable range is a D29 refusal; r2image states a Cortex-M vector table as entries (libflutterapp 0 against 6,889) | `afl` prints the refusal | open; round 25 |
-| D55 | r2engine | The listing answers from the walked body (`pdf`, `afb`, `afi` 4 to 5 times slower than radare2); D50's pool design is decided before D50 (whether D695's pool decides it is ruling OR17); `ax` and gzdoom enter `TIMED`. Whether `afb` and `agf` state every walked block is ruling OR7 | the bench's RSS and decompile-all columns | open; round 19 |
+| D55 | r2engine | The listing answers from the walked body (`pdf`, `afb`, `afi` 4 to 5 times slower than radare2): `afb` and `agf` state every walked block, a block the analysis proves dead is a note, not a removal (OR7); `ax` and gzdoom enter `TIMED` | the bench's RSS and decompile-all columns; `afb` asks no analysis | open; round 19 |
 | D65 | r2engine stub | A function is an import's stub only where the program says its address is one and its body is only the transfer. Open: `import_stub` keeps the body proof as a second half | engine stub tests | open; round 25 |
 | D83 | r2engine | `pddj` states the prototype typed, so `scripts/c_types.py`'s declarator reader goes | `test_differential_truth.py` reads the typed prototype | open; round 20 |
 | D285 | r2engine | 12 DecBench images refuse on "code no body holds": (1) dispatch rounds built in Ge; (2) and (3) open (gap G8) | the refused-image count at the exit bar | open; round 25 |
@@ -480,7 +483,7 @@ r2engine
 | D689 | r2engine `query`; r2s; r2s-tui | A request can be stopped at each query boundary and inside the survey and the reference index: SIGINT in r2s, a newer request in r2s-tui; a stopped answer is never held (cold-closure §6) | SIGINT in a cold vim `pdd @ 0x1d52a0` stops within 0.5 s and the next `pdd` prints a fresh session's bytes; a db test | open; round 19 |
 | D691 | r2engine (measurement) | The cold closure is measured before it is cut (cold-closure, step 0), with the smallest 0pack function costing over 20 G past the survey, which D586 (history) left unsearched | numbers in the ADR; every differential explained; D697's go or no-go recorded | open; round 19 |
 | D694 | r2engine `program/arity.rs`, `resolved.rs` | `Arity` composes `settle` over the hand-on graph; `Resolved` waits on result owners only; the arity half of `resolved.rs` is deleted (cold-closure §2-3; SM's clause, OR19) | 7 A/B arities kept; vim re-preparations ≤ 5; census judged | open; round 19 |
-| D695 | r2engine `query/db.rs`, `native.rs` | Alone preparations run in parallel: pure by type (`AloneProgram`), a frontier prepared in chunks of W on a rayon pool through `Db::batch`, each row deposited with its own dependencies (cold-closure §4) | W = 1 and 64 byte-identical; a panic refuses one body; vim cold within 10 s at W = 64; D588 at the pinned W | open; round 19 |
+| D695 | r2engine `query/db.rs`, `native.rs` | Alone preparations run in parallel: pure by type (`AloneProgram`), a frontier in chunks of W on a rayon pool through `Db::batch`, each row with its own dependencies (cold-closure §4); `anal.threads` defaults to every core (OR3); the pool is D50's (OR17) | W = 1 and 64 byte-identical; a panic refuses one body; vim cold within 10 s at W = 64; D588 at the pinned W | open; round 19 |
 | D696 | r2engine discovery, `SurveyQuery` | The survey walks each discovery round in parallel against one snapshot of the returns oracle, merged in address order (cold-closure §5) | `aa; afl` byte-identical over the ELF corpus; W = 1 and 64 identical; vim cold within 4 s at W = 64 | open; round 19 |
 | D701 | r2engine `imports.rs`; r2abi platform rows | An unversioned import binds under a stated premise where `DT_NEEDED` names more than the C library, and bionic binds as `Platform::Android` (mtk-su `strtoul`, `access`, `chdir`, `geteuid`) | mtk-su `0x7258` ends at `__stack_chk_fail`; the premise on the proof line | open; round 20 |
 | D705 | r2engine body walk (item **P7**) | A jump through an import's GOT slot (`jmp qword [reloc.X]`, 48 sites in ls) is a tail call to that import, not an unresolved branch | ls's 48 sites render as tail calls; equivalence; `diff_r2` judged | open; round 21 |
@@ -546,7 +549,7 @@ Gates, CI and build
 | **BD** | build | Build cost: an iter profile (audit B6); per-processor spec units (B8); thin LTO or dist in the README (B9); unused dependencies (B10) | a clean release critical path under 4 minutes on a quiet machine | open; round 26 |
 | **PF** | r2engine; r2ssa | Performance foundation: the C++ heap reported beside the Rust heap peak (audit P27); one arena per function, with **F2** | none stated | open; round 24 |
 | **Hygiene** | various | `string_literal_for_value` deleted; `samply_collapse.py` keeps the impl type; README, BUILDING, command-gap and equivalence README truthful (audit M22); generated status (D51); file-length ratchet; pinned containers; macOS arm64 equivalence | none stated | open; round 26 |
-| D38 | `census.py`; equivalence | The cost verdict counts retired user-space instructions; wall time is a hang guard (pinned-W wall: ruling OR2). Open: the stack-exhaustion exemption through a sibling-call build; the x86 gcc-O2 `a` shard's 25 s margin | `census.py --measure instructions` | open; round 26 |
+| D38 | `census.py`; equivalence | The cost verdict counts retired user-space instructions; wall time is a hang guard, except wall at a pinned W = 64, graded by D690 (OR2). Open: the stack-exhaustion exemption through a sibling-call build; the x86 gcc-O2 `a` shard's 25 s margin | `census.py --measure instructions` | open; round 26 |
 | D44 | `scripts/oracle_breadth.py` | Oracle breadth ratcheted per spec (x86-64 117 of 1,513, AArch64 489 of 783); the uncovered count only falls | `scripts/oracle_breadth.py`, not in the tree yet | open; round 26 |
 | D45 | cargo mutants | A prover has a mutation target: `tail_count`, `save_area`, the stack-guard scrub, `result_calls`, the cycle fixpoint; added by the 2026-11-30 re-plan: `settle` (D693) and the `Arity` fixpoint (D694) | each survivor killed or listed with a reason | open; round 26 |
 | D46 | nightly job ([measurement-discipline](doc/adr-measurement-discipline.md)) | Moves are separated from noise by paired tests: a nightly pinned sample, McNemar and sign tests, Holm-adjusted; timing as A/B in instructions | the nightly job | open; round 26 |
@@ -578,7 +581,7 @@ Gates, CI and build
 | D467 | `r2engine::query::replay`; `scripts/run_refuter.py`; r2s `pdie` | Run-based refuter: replay `pdd`'s lift with `r2il::eval` under `REPLAY_BUDGET` (2^22 ops, a refusal past it); step 1 built. Open: `test_run_refuter.py` in no CI job; step 2 is D532 | 0 refuted on the recorded functions | built in part; open part; round 26 |
 | D490 | `scripts/diff_r2.py` | The differential gate grades `afl`, `afb`, `afi`, `afv` and `axt` from one `aa` session per tool on the `elf` corpus, with witnesses, each class judged | `diff_r2.py` over the ELF bins, every analysis-verb disagreement judged | built (rounds 12, 16); open part: D503 to D514's classes stay recorded until those rows land; ieee.elf's 18 FDE entries judged on CI's GNU objdump; Mach-O and PE still on the 7 old verbs; round 26 |
 | D532 | scripts (refuter, qemu) | D467 step 2: the rendered C replayed on step 1's recordings; `pdie` missing from AGENTS.md's maintainer list | 0 refuted on the recorded functions | open; round 26 |
-| D690 | `scripts/census.py`; `stats_baseline.txt` | Cold latency is graded: vim `afi; pdd @ 0x1d52a0` and bash `pdf @ 0x1e1d0` join `TIMED`'s pumasim and 0pack cases, with instructions at W = 1, wall at a pinned W, RSS and work counts | census times the four; counts held exactly | open; round 19 |
+| D690 | `scripts/census.py`; `stats_baseline.txt` | Cold latency is graded: vim `afi; pdd @ 0x1d52a0` and bash `pdf @ 0x1e1d0` join `TIMED`'s pumasim and 0pack cases; instructions at W = 1, and wall and RSS at a pinned W = 64, fail on a rise (OR2) | census times the four; counts held exactly | open; round 19 |
 | D698 | `scripts/quality-gate.sh`; CI | The local bar is CI's: `quality-gate.sh` runs Dylint as CI does (`--lib --bins`), machete's findings are fixed or allowed with a reason, and CI calls the script | `quality-gate.sh` exits 0 on master; the CI job invokes it | open; round 19 |
 | D699 | `tools/dylints/r2sleigh_lints` | Every Dylint predicate names live code: the 78 of 84 `fn X` predicates naming deleted functions become structural predicates or are deleted | a test fails when a predicate names no item; Dylint warnings at baseline | open; round 19 |
 | D703 | scripts (census sweep counters) | Readability is ratcheted: casts per statement, helpers per access, gotos and carrier returns over the census sweep fall, or name a cause | a falling-only counter file blessed in CI | open; round 20 |
