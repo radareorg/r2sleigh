@@ -97,9 +97,8 @@ const NOT_NAMES: [(&str, &str); 7] = [
     ("from_elem", "the function std's vec![x; n] calls"),
 ];
 
-/// The identifier words a lint literal compares a name against, or `None` for a message, a
-/// path filter, a storage prefix or a name pattern (`"should_"`, which shapes names to come). A
-/// declaration (`"fn x("`), a method (`".x("`) and a path (`"a::B::<'a>::c"`) are names.
+/// The names in a lint literal (`"fn x("`, `".x("`, `"a::B::c"`), or `None` for a message, a path,
+/// a storage prefix or a name pattern such as `"should_"` (doc/rewrite_quality_gates.md, "Lints").
 fn named_words(literal: &str) -> Option<Vec<&str>> {
     const DECLARATIONS: [&str; 13] = [
         "pub(crate) ",
@@ -137,10 +136,8 @@ fn named_words(literal: &str) -> Option<Vec<&str>> {
     (!words.is_empty() && words.iter().all(is_word)).then_some(words)
 }
 
-/// A lint predicate that names nothing the workspace's code writes can never fire (ROADMAP
-/// D699): every name a lint compares against is an identifier of some crate's production code,
-/// or a `_`-separated part of one for a suffix table. No predicate reads source text, so a
-/// literal is the only way a lint names anything.
+/// Every name a lint compares against is (a `_` part of) an identifier some crate's production
+/// code writes, and no predicate reads source text (D699; doc/rewrite_quality_gates.md, "Lints").
 #[test]
 fn every_lint_name_predicate_names_live_code() {
     let crates = workspace_crates();
@@ -403,9 +400,8 @@ fn r2engine_raw_decompile_requests_stay_private() {
     );
 }
 
-/// A decompile request carries its sealed analysis and its execution control; a route, a
-/// refusal comment or a callee resolution riding beside it would be a second owner of what
-/// `FunctionFacts` states. Route planning reads type facts through `FunctionFacts` only.
+/// A route, refusal comment, callee resolution or type facts beside a decompile request or route
+/// planning would be a second owner of what `FunctionFacts` states (D699).
 #[test]
 fn r2engine_decompile_request_and_route_planning_read_function_facts_only() {
     let engine = production("crates/r2engine/src");
