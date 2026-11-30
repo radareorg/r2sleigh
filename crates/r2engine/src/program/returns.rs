@@ -106,6 +106,10 @@ impl crate::body::Program for Knowing<'_> {
         self.program.is_entry(vaddr)
     }
 
+    fn poll(&self) {
+        self.program.poll();
+    }
+
     fn returns(&self, callee: u64, foreign: bool) -> bool {
         (self.returns)(callee, self.thumb != foreign)
     }

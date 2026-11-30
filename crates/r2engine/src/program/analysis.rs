@@ -346,7 +346,6 @@ pub(super) fn callee_read<S: Source + 'static>(
         .get::<Walked>(&(address, thumb))
         .expect("a walk asks for no callee");
     match (target, walked.resolved()) {
-        (_, Err(refusal)) if refusal.stopped() => unread(Unreadable::Stopped),
         (_, Err(_)) => unread(Unreadable::NotWalked),
         (Some(Ok(target)), Ok(walked)) => {
             crate::native::callee_read(&target, &view, address, walked, stated)

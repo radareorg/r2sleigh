@@ -385,6 +385,8 @@ pub struct OpenProgram<S: Source + 'static> {
     /// The stop every request runs under until the caller replaces it (D689): one r2s
     /// statement's or one r2s-tui request's, never carried past the scope that set it.
     stop: crate::EngineCancellationToken,
+    /// Whether a request under `stop` answered [`crate::Stopped`]: the engine saw it.
+    stopped: bool,
 }
 
 impl<S: Source + 'static> OpenProgram<S> {
@@ -396,6 +398,7 @@ impl<S: Source + 'static> OpenProgram<S> {
             .collect();
         Self {
             stop: crate::EngineCancellationToken::default(),
+            stopped: false,
             db: Db::new(ProgramInputs {
                 extents: r2types::ProgramExtents::new(
                     container
@@ -577,12 +580,19 @@ impl<S: Source + 'static> OpenProgram<S> {
     /// sets a fresh token, so a stop meant for one question never refuses the next (D689).
     pub fn stop_on(&mut self, stop: crate::EngineCancellationToken) {
         self.stop = stop.clone();
+        self.stopped = false;
         self.db.inputs_mut().control.replace_cancellation(stop);
     }
 
     /// The stop requests run under now, for a caller that sets its own and then restores it.
     pub fn stopping(&self) -> &crate::EngineCancellationToken {
         &self.stop
+    }
+
+    /// Whether a request since the last [`OpenProgram::stop_on`] answered [`crate::Stopped`]: the
+    /// stop reached the engine, rather than landing after the work was done.
+    pub fn stopped(&self) -> bool {
+        self.stopped
     }
 
     /// Answer one request under its own meters and the caller's stop, with no deadline; a request
@@ -597,7 +607,13 @@ impl<S: Source + 'static> OpenProgram<S> {
         let answer = crate::Stopped::caught(|| ask(self));
         match answer {
             Ok(answer) if !self.control().stopped() => answer,
-            _ => Err(crate::Stopped.to_string()),
+            _ => {
+                // Its meters count work whose answers were dropped: none reaches the stats.
+                let control = crate::EngineExecutionControl::new(self.stop.clone(), None);
+                self.db.inputs_mut().control = control;
+                self.stopped = true;
+                Err(crate::Stopped.to_string())
+            }
         }
     }
 
@@ -691,6 +707,10 @@ impl<S: Source + 'static> crate::body::Program for OpenProgram<S> {
 
     fn is_entry(&self, vaddr: u64) -> bool {
         self.view().is_entry(vaddr)
+    }
+
+    fn poll(&self) {
+        self.db.poll();
     }
 
     fn returns(&self, callee: u64, foreign: bool) -> bool {

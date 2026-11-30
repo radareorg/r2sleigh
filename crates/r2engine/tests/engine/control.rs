@@ -6,7 +6,7 @@
 
 use crate::common;
 
-use common::{ONE, opened};
+use common::{CALLER, ONE, opened};
 use r2engine::EngineCancellationToken;
 
 #[test]
@@ -128,8 +128,14 @@ fn a_stop_anywhere_in_a_request_moves_no_later_answer() {
         answers(&mut program).expect("it answers");
         let reads = program.source().reads.get();
         assert!(reads > 0);
-        // Every other read: about a hundred whole sessions, each stopped somewhere new.
-        for at in (1..=reads).step_by(2) {
+        // The first and last reads and a fixed stride between: at most 24 sessions, so the sweep
+        // grows with the reads rather than with their square.
+        let strided = (1..=reads).step_by((reads / 8).max(1));
+        let ends = (1..=reads.min(8)).chain(reads.saturating_sub(7).max(1)..=reads);
+        for at in strided
+            .chain(ends)
+            .collect::<std::collections::BTreeSet<_>>()
+        {
             let stop = EngineCancellationToken::default();
             let stopping = Stopping {
                 literal: literal(),
@@ -145,5 +151,52 @@ fn a_stop_anywhere_in_a_request_moves_no_later_answer() {
             let again = answers(&mut program).expect("the next request answers");
             assert_eq!(again, fresh, "a stop at read {at} moved a later answer");
         }
+    }
+}
+
+/// The work meters a session reports.
+fn meters<S: r2engine::program::Source>(program: &r2engine::program::OpenProgram<S>) -> [u64; 6] {
+    let stats = program.analysis_stats();
+    [
+        stats.frames_built,
+        stats.static_prefixes,
+        stats.frame_walk_steps,
+        stats.frame_decision_steps,
+        stats.table_seals,
+        program.control().work_spent(),
+    ]
+}
+
+/// A stopped request's work was thrown away, so it reaches no meter, and the program says the
+/// engine saw the stop until the caller scopes a new one.
+#[test]
+fn a_stopped_request_counts_no_work_and_says_it_stopped() {
+    use r2engine::program::OpenProgram;
+    let counted = Stopping {
+        literal: common::Literal::new(),
+        reads: std::cell::Cell::new(0),
+        at: 0,
+        stop: EngineCancellationToken::default(),
+    };
+    let mut program = OpenProgram::of(counted);
+    program.rendered(CALLER).expect("it renders");
+    assert!(!program.stopped());
+    assert!(meters(&program).iter().any(|meter| *meter > 0));
+    let reads = program.source().reads.get();
+    for at in 1..=reads {
+        let stop = EngineCancellationToken::default();
+        let stopping = Stopping {
+            literal: common::Literal::new(),
+            reads: std::cell::Cell::new(0),
+            at,
+            stop: stop.clone(),
+        };
+        let mut program = OpenProgram::of(stopping);
+        program.stop_on(stop);
+        assert!(program.rendered(CALLER).is_err(), "read {at}");
+        assert!(program.stopped(), "read {at}");
+        assert_eq!(meters(&program), [0; 6], "read {at}");
+        program.stop_on(EngineCancellationToken::default());
+        assert!(!program.stopped());
     }
 }

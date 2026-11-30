@@ -15,20 +15,19 @@ use crate::query::db::{Db, Hold, Query, Retention};
 use crate::query::{Callee, Parameters};
 use r2source::confidence::Basis;
 
-/// A callee's pointer parameters, and whether a call cycle or the request's stop cut the answer short.
+/// A callee's pointer parameters, and whether a call cycle cut the answer short.
 #[derive(Clone, PartialEq)]
 pub(super) struct Pointed {
     found: Arc<[(CanonicalStorageId, Basis)]>,
     cut: Cut,
 }
 
-/// What cut an answer short, the stop outranking the cycle.
+/// What cut an answer short.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum Cut {
     #[default]
     Whole,
     Cycle,
-    Stopped,
 }
 
 /// What the declaration or the body says of each parameter, with its strongest support.
@@ -53,8 +52,6 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for PointerParameters {
         match value.cut {
             Cut::Whole => Hold::Held,
             Cut::Cycle => Hold::Transient,
-            // A stop is the database's to see (D689).
-            Cut::Stopped => Hold::Held,
         }
     }
 }
@@ -160,7 +157,6 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for CalleeSummary {
             let walked = walked.expect("a walk asks for no summary");
             match walked.resolved() {
                 Ok(walked) => crate::native::callee_summary(&target, &view, address, walked),
-                Err(refusal) if refusal.stopped() => Err(crate::native::Unreadable::Stopped),
                 Err(_) => Err(crate::native::Unreadable::NotWalked),
             }
         })();
@@ -188,7 +184,6 @@ fn body_pointers<S: Source + 'static>(
     let summarised = summarised.expect("a summary asks for no pointer parameters");
     let summary = match &summarised.0 {
         Ok(summary) => Arc::clone(summary),
-        Err(crate::native::Unreadable::Stopped) => return (BTreeMap::new(), Cut::Stopped),
         Err(_) => return (BTreeMap::new(), Cut::Whole),
     };
     let slots = crate::native::argument_slots(target);

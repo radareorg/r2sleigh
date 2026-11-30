@@ -14,7 +14,7 @@ use r2source::{
 
 use super::analysis::{CalleeReads, Shared, callee_read};
 use super::{ProgramInputs, Source, View};
-use crate::native::{CalleeRead, Stated, Unreadable};
+use crate::native::{CalleeRead, Stated};
 use crate::query::db::{Db, Query, Retention};
 use r2ssa::call_reads::StackWrites;
 use r2ssa::dense::Reached;
@@ -214,10 +214,6 @@ fn outside_resolved<S: Source + 'static>(
             .expect("components below a cycle close");
         resolved.push((owner.0, Arc::clone(&read.0)));
     }
-    // An owner the request stopped decides nothing, and no answer standing on the stop is held.
-    if resolved.iter().any(|(_, read)| stopped(read)) {
-        return stopped_read();
-    }
     // Resolving again pays only where some owner now states its result or an exact arity, or the
     // closed world decides it.
     if !resolved.iter().any(|(_, read)| proves(read)) {
@@ -263,19 +259,6 @@ fn resealed(alone: &Shared<CalleeRead>, mut read: CalleeRead) -> CalleeRead {
     let alone = (alone.0.interface.as_ref(), alone.0.premises);
     read.mapping = crate::native::mapping_premises(alone, (read.interface.as_ref(), read.premises));
     read
-}
-
-fn stopped(read: &CalleeRead) -> bool {
-    matches!(read.facts, Err(Unreadable::Stopped))
-}
-
-fn stopped_read() -> Shared<CalleeRead> {
-    Shared(Arc::new(CalleeRead {
-        interface: None,
-        facts: Err(Unreadable::Stopped),
-        premises: r2source::Premises::from_iter([r2source::Premise::ClosedWorld]),
-        mapping: r2source::Premises::from_iter([r2source::Premise::ClosedWorld]),
-    }))
 }
 
 /// Whether a read's arity is a floor some member of its component owns.
@@ -470,10 +453,7 @@ fn least_fixpoint<S: Source + 'static>(
     // Terminates: an assumption only rises (count, floor, none; result width, none; writes twice),
     // and each rise queues its callers once: O(k + (s + 8)·E) preparations.
     while let Some(at) = pending.pop_first() {
-        let Some(rose) = cycle.resolve(db, view, at) else {
-            return stopped_read();
-        };
-        if rose {
+        if cycle.resolve(db, view, at) {
             pending.extend(cycle.callers[at].iter().copied());
         }
     }
@@ -560,16 +540,16 @@ impl<'m> Cycle<'m> {
     }
 
     /// Resolve an open member against what is assumed of the members it calls: whether its
-    /// assumption rose, or `None` where the request stopped.
+    /// assumption rose.
     fn resolve<S: Source + 'static>(
         &mut self,
         db: &Db<ProgramInputs<S>>,
         view: &View<'_, S>,
         at: usize,
-    ) -> Option<bool> {
+    ) -> bool {
         // A member's owners and callees are read at its first resolution: until then it is pending.
         if self.answers[at].is_none() {
-            self.index(db, view, at)?;
+            self.index(db, view, at);
         }
         let stated = self.callees[at].iter().filter_map(|callee| {
             let held = self.assumed[*callee].as_ref()?;
@@ -591,12 +571,9 @@ impl<'m> Cycle<'m> {
             decided,
         };
         let read = callee_read(db, self.members[at], stated);
-        if stopped(&read) {
-            return None;
-        }
         let rose = Assumed::raise(&mut self.assumed[at], &read);
         self.answers[at] = Some(Shared(Arc::new(read)));
-        Some(rose)
+        rose
     }
 
     /// An open member's owners outside the component, and the members it calls, each stated.
@@ -605,10 +582,10 @@ impl<'m> Cycle<'m> {
         db: &Db<ProgramInputs<S>>,
         view: &View<'_, S>,
         at: usize,
-    ) -> Option<()> {
+    ) {
         let owners = bodies(view, &self.alone[at].0).into_iter();
         for owner in owners.filter(|owner| self.members.binary_search(owner).is_err()) {
-            let read = resolved(db, owner)?;
+            let read = resolved(db, owner);
             self.outside[at].push((owner.0, read.0));
         }
         // The members it calls are the callees its causes name, so no walk finds them.
@@ -624,12 +601,11 @@ impl<'m> Cycle<'m> {
             self.callees[at].push(callee);
             self.callers[callee].push(at);
             if !self.stated[callee] {
-                let read = resolved(db, members[callee])?;
+                let read = resolved(db, members[callee]);
                 self.assumed[callee] = Assumed::resolved(&read.0);
                 self.stated[callee] = true;
             }
         }
-        Some(())
     }
 
     /// An open member's last read where it states what was assumed of it, or `None`.
@@ -642,15 +618,12 @@ impl<'m> Cycle<'m> {
     }
 }
 
-/// A function as `Resolved` answers it, or `None` where the request stopped.
-fn resolved<S: Source + 'static>(
-    db: &Db<ProgramInputs<S>>,
-    node: Node,
-) -> Option<Shared<CalleeRead>> {
+/// A function as `Resolved` answers it.
+fn resolved<S: Source + 'static>(db: &Db<ProgramInputs<S>>, node: Node) -> Shared<CalleeRead> {
     let read = db
         .get::<Resolved>(&node)
         .expect("components below a cycle close");
-    (!stopped(&read.0)).then(|| (*read).clone())
+    (*read).clone()
 }
 
 #[cfg(test)]
@@ -682,7 +655,7 @@ mod tests {
         .with_arity_floor(SourceArityFloor::of(causes).expect("some cause"));
         CalleeRead {
             interface: Some(interface),
-            facts: Err(Unreadable::NotWalked),
+            facts: Err(crate::native::Unreadable::NotWalked),
             premises: r2source::Premises::new(),
             mapping: r2source::Premises::new(),
         }

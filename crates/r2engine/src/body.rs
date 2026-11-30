@@ -81,6 +81,10 @@ pub trait Program {
     /// knows its own functions can.
     fn is_entry(&self, vaddr: u64) -> bool;
 
+    /// Leave the walk where its request was stopped (D689): asked once per address the walk pops,
+    /// so no body, however large, runs on past a stop.
+    fn poll(&self) {}
+
     /// Whether control comes back from a call to this address, entered in the walk's instruction set
     /// unless `foreign`, which one body's walk cannot establish; unproven, it does.
     fn returns(&self, _callee: u64, _foreign: bool) -> bool {
@@ -1196,6 +1200,7 @@ impl Walk {
         // Arms wait for every start the instructions state, lowest first: an arm inside an instruction loses to it.
         let mut held = BTreeSet::new();
         loop {
+            program.poll();
             let (addr, released) = match pending.pop() {
                 Some(addr) => (addr, false),
                 None => match held.pop_first() {

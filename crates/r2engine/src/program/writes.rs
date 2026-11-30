@@ -6,7 +6,6 @@ use r2ssa::dense::{DenseId, Node as Dense, Reached};
 
 use super::analysis::CalleeReads;
 use super::{ProgramInputs, Source, View};
-use crate::native::Unreadable;
 use crate::query::db::{Db, Hold, Query, Retention};
 
 /// A function by its entry and whether it is Thumb.
@@ -28,7 +27,6 @@ enum Kept {
     Held,
     /// A read met a query cycle, which depends on where it was entered.
     Transient,
-    Stopped,
 }
 
 /// One body's alone read: its writes solved, the bound its blocking calls wait on, or how the read
@@ -111,17 +109,14 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for IncomingWrites {
         match value.hold {
             Kept::Held => Hold::Held,
             Kept::Transient => Hold::Transient,
-            // A stop is the database's to see (D689).
-            Kept::Stopped => Hold::Held,
         }
     }
 }
 
 impl Kept {
-    /// The weaker of two: a stop outranks a cycle, which outranks a held answer.
+    /// The weaker of two: a cycle outranks a held answer.
     fn max(self, other: Self) -> Self {
         match (self, other) {
-            (Self::Stopped, _) | (_, Self::Stopped) => Self::Stopped,
             (Self::Transient, _) | (_, Self::Transient) => Self::Transient,
             _ => Self::Held,
         }
@@ -190,7 +185,6 @@ fn alone<S: Source + 'static>(db: &Db<ProgramInputs<S>>, node: Node) -> Alone {
             Some(bound) => Alone::Blocked(bound.clone()),
             None => Alone::Solved(facts.summary().incoming_writes().cloned()),
         },
-        Err(Unreadable::Stopped) => Alone::Unheld(Kept::Stopped),
         Err(_) => Alone::Solved(None),
     }
 }

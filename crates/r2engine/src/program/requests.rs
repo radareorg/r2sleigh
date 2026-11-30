@@ -618,8 +618,8 @@ impl<S: Source + 'static> OpenProgram<S> {
             let noreturn = view.exit(entry, view.thumb_at(entry));
             let prepared = match this.analysed(entry) {
                 Ok(prepared) => prepared,
-                // A stop is the request's, and an address nothing maps names no function.
-                Err(refusal) if refusal.stopped() || refusal.names_no_function() => {
+                // An address nothing maps names no function.
+                Err(refusal) if refusal.names_no_function() => {
                     return Err(refusal.to_string());
                 }
                 Err(refusal) => {

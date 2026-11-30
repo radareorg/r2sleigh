@@ -316,6 +316,10 @@ impl<S: Source + 'static> crate::body::Program for View<'_, S> {
         self.source().patched(vaddr)
     }
 
+    fn poll(&self) {
+        self.db.poll();
+    }
+
     fn is_entry(&self, vaddr: u64) -> bool {
         self.starts.holds(vaddr)
     }

@@ -262,8 +262,6 @@ pub enum NativeRefusal {
     Capture(r2source::SnapshotValidationError),
     Lift(String),
     Prepare(String),
-    /// The request's control stopped preparation: a fact about the request, never held as the program's.
-    Stopped(r2ssa::SsaPrepareError),
     /// The analysis panicked: a defect, kept to this function and reported
     /// with where it was raised rather than taking the session with it.
     Panicked {
@@ -273,19 +271,13 @@ pub enum NativeRefusal {
 }
 
 impl NativeRefusal {
-    /// Why preparation refused, a stop of the request's own kept apart.
+    /// Why preparation refused. The request's stop, which r2ssa's poll may see first, is no
+    /// refusal: it unwinds as the database's own poll does (D689).
     fn of_preparation(error: r2ssa::SsaPrepareError) -> Self {
         match error {
-            r2ssa::SsaPrepareError::Cancelled | r2ssa::SsaPrepareError::DeadlineExceeded => {
-                Self::Stopped(error)
-            }
+            r2ssa::SsaPrepareError::Cancelled => crate::Stopped::throw(),
             error => Self::Prepare(error.to_string()),
         }
-    }
-
-    /// Whether this refusal is the request's stop rather than the program's answer.
-    pub const fn stopped(&self) -> bool {
-        matches!(self, Self::Stopped(_))
     }
 
     /// Whether the request named an address nothing maps: no function, so the request's error,
@@ -308,7 +300,6 @@ impl NativeRefusal {
             Self::Capture(_) => "capture",
             Self::Lift(_) => "lift",
             Self::Prepare(_) => "preparation",
-            Self::Stopped(_) => "stopped",
             Self::Panicked { .. } => "panicked",
         }
     }
@@ -395,7 +386,6 @@ impl std::fmt::Display for NativeRefusal {
             Self::Convention { name, reason } => write!(f, "under the {name} convention: {reason}"),
             Self::Capture(error) => write!(f, "{error}"),
             Self::Lift(error) | Self::Prepare(error) => write!(f, "{error}"),
-            Self::Stopped(stop) => write!(f, "{stop}"),
             Self::Panicked { location, message } => {
                 let panicked = crate::isolation::Panicked {
                     location: location.clone(),
@@ -783,18 +773,17 @@ pub(crate) fn dispatch_tables(
 }
 
 /// Each region's tables, read against what earlier rounds and regions read; a region the
-/// convention cannot seal leaves its dispatches unresolved, and a stopped refusal ends the rounds.
+/// convention cannot seal leaves its dispatches unresolved.
 fn read_regions(
     native: &Native<'_>,
     regions: impl Iterator<Item = Walked>,
     held: &[NativePointerTable],
-) -> Result<Vec<NativePointerTable>, Tables> {
+) -> Vec<NativePointerTable> {
     let mut fresh = Vec::new();
     for region in regions {
         let held = held.iter().chain(&fresh).cloned().collect::<Vec<_>>();
         let read = native.read_tables(&region, &held, Restatement::default());
         match &read.refusal {
-            Some(refusal) if refusal.stopped() => return Err(read),
             Some(refusal) => r2il::refusal_evidence!(
                 "dispatch-table",
                 "{:#x}: a round's region: {refusal:?}",
@@ -803,7 +792,7 @@ fn read_regions(
             None => fresh.extend(read.read),
         }
     }
-    Ok(fresh)
+    fresh
 }
 
 /// Every round of the body's tables past `first` (D285): one lifting walk continued through each
@@ -861,10 +850,7 @@ pub(crate) fn later_tables(
                 body,
             })
         });
-        let fresh = match read_regions(&native, regions, &tables.read) {
-            Ok(fresh) => fresh,
-            Err(stopped) => return stopped,
-        };
+        let fresh = read_regions(&native, regions, &tables.read);
         last = fresh.iter().map(|table| table.instruction).collect();
         tables.read.extend(fresh);
     }
@@ -890,7 +876,6 @@ pub(crate) fn later_tables(
             "dispatch-table",
             "{entry:#x}: the whole body reads a round's table otherwise; later rounds dropped"
         ),
-        Err(refusal) if refusal.stopped() => return Tables::refused(refusal),
         Err(refusal) => r2il::refusal_evidence!(
             "dispatch-table",
             "{entry:#x}: the whole body walked through every round's tables: {refusal:?}"
@@ -1118,8 +1103,6 @@ pub enum Unreadable {
     NotWalked,
     /// The body was walked and could not be prepared.
     NotPrepared,
-    /// The request's control stopped its preparation.
-    Stopped,
     /// It was prepared and proved nothing about its boundary that a caller
     /// could use.
     NothingProved,
@@ -1140,7 +1123,6 @@ impl std::fmt::Display for Unread {
         let reason = match &self.reason {
             Unreadable::NotWalked => "its body could not be walked",
             Unreadable::NotPrepared => "its body could not be prepared",
-            Unreadable::Stopped => "the request stopped before its body was prepared",
             Unreadable::NothingProved => "it proved nothing about its boundary",
             Unreadable::Panicked(panicked) => {
                 return write!(f, "{:#x}: its analysis {panicked}", self.address);
@@ -1619,10 +1601,7 @@ fn resolved_alone(
         let closed = [r2source::Premise::ClosedWorld].into_iter().collect();
         imports.mapped.insert(*member, closed);
     }
-    let unreadable = |refusal: NativeRefusal| match refusal.stopped() {
-        true => Unreadable::Stopped,
-        false => Unreadable::NotPrepared,
-    };
+    let unreadable = |_: NativeRefusal| Unreadable::NotPrepared;
     let declared_root = native.declaration(address);
     // The caller's closed decision, asked before the first build, so a decided body seals once (D442).
     let asked = stated.decided;
@@ -4199,6 +4178,17 @@ fn premises_reading(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stop r2ssa's poll sees before the database's is the same stop: it unwinds, never a refusal.
+    #[test]
+    fn a_stop_preparation_sees_first_is_no_refusal() {
+        let stopped = crate::Stopped::caught(|| {
+            NativeRefusal::of_preparation(r2ssa::SsaPrepareError::Cancelled)
+        });
+        assert!(matches!(stopped, Err(crate::Stopped)));
+        let refused = NativeRefusal::of_preparation(r2ssa::SsaPrepareError::DeadlineExceeded);
+        assert_eq!(refused.kind(), "preparation");
+    }
 
     const BASE: u64 = 0x1000;
     /// `lea rdi, [0x1020]; xorps xmm0, xmm0; call on_double; ret`, the stub at 0x1018.
