@@ -8,25 +8,25 @@
                                                    empty for `R2S_BLESS=1` to fill (tests/db/README.md)
   census.py sites DIR                              each staged function whose proof line counts a
                                                    residual its text holds no site for; fails on any
-  census.py time --r2s BASE --r2s HEAD [--runs N] [--budget R] [--rss-budget R]
+  census.py time --r2s BASE --r2s HEAD [--runs N] [--budget R] [--rss-budget R] [--threads W]
                  [--count-r2s BASE --count-r2s HEAD] [--alloc-budget R] [--heap-budget R]
                  [--causes FILE] [--base-commit SHA] --bins DIR
-                                                   median release time and peak RSS per case, and
-                                                   the allocation count and heap peak from
-                                                   alloc-count builds; fails when HEAD exceeds a
+                                                   median release time and peak RSS per case at the
+                                                   pinned W, and the allocation count and heap peak
+                                                   from alloc-count builds at W = 1; fails when HEAD exceeds a
                                                    budget x BASE, an allocation rise only without
                                                    a cause line for the base commit, or a case's
                                                    binary is missing; a `twin` line times and counts
                                                    its case against the base's `PREFIX; command`
   census.py count --r2s BASE --r2s HEAD --qemu QEMU [--runs N] [--budget R] [--causes FILE]
-                  [--base-commit SHA] --bins DIR   every guest instruction of an `r2s` process per
-                                                   counted case under a `--enable-plugins`
+                  [--base-commit SHA] --bins DIR   every guest instruction of an `r2s` process at
+                                                   W = 1 per counted case under a `--enable-plugins`
                                                    qemu-user, in a fixed environment, the base
                                                    counted twice; fails as `time` does for
                                                    allocations
-  census.py stats --r2s R2S [--baseline FILE] [--bless] --bins DIR
+  census.py stats --r2s R2S [--baseline FILE] [--bless] [--threads W]... --bins DIR
                                                    the engine's work counts (`R2S_STATS=1`) per timed
-                                                   case; fails on any move from the baseline
+                                                   case at each W; fails on any move from the baseline
   census.py exponent --r2s R2S [--min-instructions N] [--sample N] [--max-exponent X]
                     [--out FILE] BINARY...         how `pdd` instructions retired, CPU time and
                                                    peak RSS grow with a function's instructions
@@ -56,6 +56,7 @@ import argparse
 import collections
 import concurrent.futures
 import difflib
+import functools
 import hashlib
 import json
 import math
@@ -81,8 +82,12 @@ SESSION = (
     0x2d0fe0, 0x2f6e30, 0x4bff00, 0x3954c0, 0x42acd0, 0x2cfc20, 0x42af90, 0x1c4dc0,
     0x529df0, 0x4d7650,
 )
+# What a session's first request pays, the survey and the closure (D573, D690, doc/adr-cold-closure.md).
+COLD = [("vim", "afi; pdd @ 0x1d52a0"), ("pumasim", "pdd @ 0x0023fdf0"), ("0pack", "pdd @ 0x0062ecf0"),
+        ("bash", "pdf @ 0x1e1d0")]
 TIMED = [("0pack", "pdd @ 0x0058e3d0"), ("0pack", "pdd @ 0x0062ecf0"),
          ("pumasim", "pdd @ 0x0023fdf0"), ("pumasim", "pdd @ 0x004baf30"),
+         ("vim", "afi; pdd @ 0x1d52a0"), ("bash", "pdf @ 0x1e1d0"),
          ("pumasim", "afl"), ("0pack", "afl"),
          ("pumasim", "; ".join(f"pdd @ {address:#x}" for address in SESSION), "session: pdd of 50 functions"),
          # The chain's analysed cases (D402): `aa` walks every body, so a per-body cost shows here first.
@@ -90,9 +95,11 @@ TIMED = [("0pack", "pdd @ 0x0058e3d0"), ("0pack", "pdd @ 0x0062ecf0"),
 # A session holds what a later request reads again, not what one request built: its peak RSS against
 # one cold request's of the same build (D588, doc/adr-memory-model.md "Retention").
 SESSION_HELD = ("pumasim session: pdd of 50 functions", "pumasim pdd @ 0x0023fdf0", 1.3)
-# The four cases the stack's timing table grades, counted whole-process under qemu (D343).
-COUNTED = [("pumasim", "pdd @ 0x0023fdf0"), ("0pack", "pdd @ 0x0062ecf0"),
-           ("bash", "aa; pdd @ 0x2e630"), ("pumasim", "aa; pdd @ 0x3b6b20")]
+# The cold cases and the analysed ones, counted whole-process under qemu at W = 1 (D343, D690).
+COUNTED = [*COLD, ("bash", "aa; pdd @ 0x2e630"), ("pumasim", "aa; pdd @ 0x3b6b20")]
+# The preparation pool's width (D695): counts at W = 1, wall and RSS at the pinned W (ruling OR2).
+THREADS = "anal.threads"
+PINNED_W = 64
 # A counted rise past its budget stands only on a line naming its row and cause for that base
 # commit, with the head/base ratio as printed for a ceiling, so it excuses no later rise (D401, D439).
 CAUSES = ROOT / "scripts/cost_causes.txt"
@@ -316,20 +323,44 @@ def counted_rise(metric, case, base, head, budget, entries, commit):
             f"`{metric} | {case} | {commit or '<base commit>'} | {printed} | Dnnn | <cause>`")
 
 
-def measured(binary, command, executable):
+@functools.cache
+def states_threads(executable, binary):
+    """Whether this build has the preparation pool's width as a key (D695): `-e` of a key it lacks
+    exits 1 before any analysis."""
+    done = subprocess.run([executable, "-e", f"{THREADS}=1", "-q", "-c", "", str(binary)],
+                          capture_output=True, text=True, errors="replace")
+    if done.returncode == 0:
+        return True
+    if f"Invalid config key {THREADS}" in done.stderr:
+        return False
+    sys.exit(f"{executable}: `-e {THREADS}=1` on {binary} exited {done.returncode}: {done.stderr.strip()[:200]}")
+
+
+def invocation(executable, binary, command, threads):
+    """The argv of one `r2s -q -c COMMAND BINARY` at W = `threads`, and the W it runs at. The key is
+    always passed where it exists, since it defaults to every core (OR3); a build without it has
+    one thread, so its W is 1 and every table prints it."""
+    if not states_threads(executable, binary):
+        return [executable, "-q", "-c", command, str(binary)], 1
+    return [executable, "-e", f"{THREADS}={threads}", "-q", "-c", command, str(binary)], threads
+
+
+def measured(binary, command, executable, threads=1):
     """Wall seconds, this child's own peak RSS in MB, its output, and the allocations and heap peak
-    in MB it reported."""
+    in MB it reported, at W = `threads`; a run that fails is no measurement."""
+    argv, _ = invocation(executable, binary, command, threads)
     with tempfile.TemporaryFile() as out:
         start = time.perf_counter()
-        child = subprocess.Popen([executable, "-q", "-c", command, str(binary)],
-                                 stdout=out, stderr=subprocess.STDOUT,
+        child = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT,
                                  env={**os.environ, "R2S_ALLOCATIONS": "1"})
         # wait4 reaps this child alone, so its rusage is this run's and no other's.
-        _, _, usage = os.wait4(child.pid, 0)
+        _, status, usage = os.wait4(child.pid, 0)
         seconds = time.perf_counter() - start
-        child.returncode = 0
+        child.returncode = os.waitstatus_to_exitcode(status)
         out.seek(0)
         text = out.read().decode(errors="replace")
+    if child.returncode != 0:
+        sys.exit(f"{binary.name}: `{command}` exited {child.returncode}; no row: {text.strip()[-200:]}")
     # ru_maxrss is bytes on macOS and KiB on Linux.
     peak = usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024) / (1 << 20)
     found = ALLOCATIONS.search(text)
@@ -355,8 +386,8 @@ def session_held(peaks):
 def time_cases(args):
     failed, entries, held = [], causes(args.causes), {}
     commit = base_commit(args)
-    print("| case | base s | head s | ratio | base MB | head MB | ratio | base heap MB | head heap MB "
-          "| ratio | allocations | output |\n|---|---|---|---|---|---|---|---|---|---|---|---|")
+    print("| case | W | base s | head s | ratio | base MB | head MB | ratio | base heap MB | head heap MB "
+          "| ratio | allocations | output |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for name, command, *label in TIMED:
         case = f"{name} {label[0] if label else command}"
         binary = Path(args.bins) / name
@@ -365,8 +396,9 @@ def time_cases(args):
             continue
         seconds, peaks, digests, counts, heaps = {}, {}, {}, {}, {}
         commands = {"base": twinned(case, command, entries, commit), "head": command}
+        widths = [invocation(executable, binary, "", args.threads)[1] for executable in args.r2s]
         for side, executable in zip(("base", "head"), args.r2s):
-            runs = [measured(binary, commands[side], executable) for _ in range(args.runs)]
+            runs = [measured(binary, commands[side], executable, args.threads) for _ in range(args.runs)]
             seconds[side] = statistics.median(run[0] for run in runs)
             peaks[side] = max(run[1] for run in runs)
             digests[side] = hashlib.sha256(runs[-1][2].encode()).hexdigest()[:12]
@@ -405,7 +437,7 @@ def time_cases(args):
         same = digests["base"] == digests["head"]
         if commands["base"] != command:
             case = f"{case} (base: {commands['base'][:-len(command)]}…)"
-        print(f"| {case} | {seconds['base']:.2f} | {seconds['head']:.2f} | {ratio:.2f} | "
+        print(f"| {case} | {'/'.join(map(str, widths))} | {seconds['base']:.2f} | {seconds['head']:.2f} | {ratio:.2f} | "
               f"{peaks['base']:.0f} | {peaks['head']:.0f} | {rss:.2f} | {' | '.join(heap)} | "
               f"{allocations} | {'same' if same else 'moved'} |")
     if over := session_held(held):
@@ -428,12 +460,13 @@ def qemu_plugin(qemu, workdir):
 
 
 def guest_instructions(qemu, plugin, binary, command, executable, workdir):
-    """Every instruction one `r2s -q -c COMMAND BINARY` process retires under qemu-user, in COUNT_ENV."""
+    """Every instruction one `r2s -q -c COMMAND BINARY` process retires at W = 1 under qemu-user, in
+    COUNT_ENV."""
     out = Path(workdir) / "count"
     out.unlink(missing_ok=True)
-    done = subprocess.run([qemu, "-plugin", f"{plugin},out={out}", executable, "-q", "-c", command,
-                           str(binary)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                          env=dict(COUNT_ENV))
+    argv, _ = invocation(executable, binary, command, 1)
+    done = subprocess.run([qemu, "-plugin", f"{plugin},out={out}", *argv],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(COUNT_ENV))
     if done.returncode != 0 or not out.exists():
         sys.exit(f"{binary.name}: `{command}` under qemu exited {done.returncode}; no count")
     return int(out.read_text())
@@ -483,10 +516,12 @@ STATS = ROOT / "scripts/stats_baseline.txt"
 STAT = re.compile(r"^r2s: stats: (\S+) (\d+)$", re.MULTILINE)
 
 
-def stats_of(binary, command, executable):
-    """The engine's work counts one `R2S_STATS=1 r2s -q -c COMMAND BINARY` prints, by name."""
-    done = subprocess.run([executable, "-q", "-c", command, str(binary)], capture_output=True, text=True,
-                          errors="replace", env={**os.environ, "R2S_STATS": "1"})
+def stats_of(binary, command, executable, threads=1):
+    """The engine's work counts one `R2S_STATS=1 r2s -q -c COMMAND BINARY` at W = `threads` prints,
+    by name."""
+    argv, _ = invocation(executable, binary, command, threads)
+    done = subprocess.run(argv, capture_output=True, text=True, errors="replace",
+                          env={**os.environ, "R2S_STATS": "1"})
     found = dict((name, int(count)) for name, count in STAT.findall(done.stderr))
     if done.returncode != 0 or not found:
         sys.exit(f"{binary.name}: `{command}` exited {done.returncode} and printed {len(found)} stats")
@@ -512,24 +547,29 @@ def stats_moves(held, measured):
 
 
 def stats_cases(args):
-    """Each timed case's engine work counts against scripts/stats_baseline.txt, held exactly."""
-    measured = {}
+    """Each timed case's engine work counts against scripts/stats_baseline.txt, held exactly at every
+    W asked: W changes no count (doc/adr-cold-closure.md, invariant 3)."""
+    by_width = collections.defaultdict(dict)
     for name, command, *label in TIMED:
         case = f"{name} {label[0] if label else command}"
         binary = Path(args.bins) / name
         if not binary.exists():
             sys.exit(f"{case}: no {binary}; every case runs")
-        for stat, count in stats_of(binary, command, args.r2s).items():
-            measured[(case, stat)] = count
-        print(f"{case}: " + ", ".join(f"{stat} {count}" for (c, stat), count in measured.items() if c == case),
-              flush=True)
+        for w in sorted({invocation(args.r2s, binary, "", threads)[1] for threads in args.threads}):
+            counted = stats_of(binary, command, args.r2s, w)
+            by_width[w].update(((case, stat), count) for stat, count in counted.items())
+            print(f"{case} (W = {w}): " + ", ".join(f"{stat} {count}" for stat, count in counted.items()),
+                  flush=True)
+    measured = by_width[min(by_width)]
     if args.bless:
         header = ("# R2S_STATS=1 counts per census.py TIMED case, held exactly by `census.py stats` (ROADMAP D403).\n"
-                  "# A move either way fails; rewrite with `census.py stats --bless` and name the cause.\n")
+                  "# A move either way fails; rewrite with `census.py stats --bless` and name the cause.\n"
+                  "# Release work only: a release and a `ci`-profile build print the same counts.\n")
         Path(args.baseline).write_text(header + "".join(
             f"{case} | {stat} | {count}\n" for (case, stat), count in sorted(measured.items())))
         return
-    moves = stats_moves(stats_lines(args.baseline), measured)
+    held = stats_lines(args.baseline)
+    moves = [f"W = {w}: {line}" for w, counts in sorted(by_width.items()) for line in stats_moves(held, counts)]
     for line in moves:
         print(line, file=sys.stderr)
     if moves:
@@ -537,11 +577,12 @@ def stats_cases(args):
 
 
 def retired(binary, command, executable):
-    """User-space instructions retired, CPU milliseconds and peak RSS in MB of one run that
-    exited cleanly; `perf` is Linux's."""
+    """User-space instructions retired, CPU milliseconds and peak RSS in MB of one run at W = 1
+    that exited cleanly; `perf` is Linux's."""
+    argv, _ = invocation(executable, binary, command, 1)
     with tempfile.NamedTemporaryFile() as counts:
         child = subprocess.Popen(["perf", "stat", "-x,", "-e", "instructions:u,task-clock",
-                                  "-o", counts.name, executable, "-q", "-c", command, str(binary)],
+                                  "-o", counts.name, *argv],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         # wait4 reports the largest resident set among the child and what it reaped.
         _, status, usage = os.wait4(child.pid, 0)
@@ -834,6 +875,7 @@ def main():
     p.add_argument("--runs", type=int, default=3)
     p.add_argument("--budget", type=float, default=1.25)
     p.add_argument("--rss-budget", type=float, default=1.3)
+    p.add_argument("--threads", type=int, default=PINNED_W, help="the W wall and peak RSS are read at")
     p.add_argument("--count-r2s", action="append")
     p.add_argument("--alloc-budget", type=float, default=1.02)
     p.add_argument("--heap-budget", type=float, default=1.05)
@@ -854,6 +896,7 @@ def main():
     p.add_argument("--bins", required=True)
     p.add_argument("--baseline", default=str(STATS))
     p.add_argument("--bless", action="store_true")
+    p.add_argument("--threads", type=int, action="append", help="each W the counts are held at; 1 by default")
     p.set_defaults(func=stats_cases)
     p = sub.add_parser("exponent")
     p.add_argument("--r2s", required=True)
@@ -879,6 +922,8 @@ def main():
     p.add_argument("profiles", nargs="+")
     p.set_defaults(func=heap)
     args = parser.parse_args()
+    if args.command == "stats":
+        args.threads = args.threads or [1]
     if args.command in ("time", "count") and len(args.r2s) != 2:
         parser.error(f"{args.command} takes --r2s twice: base, then head")
     if args.command == "time" and args.count_r2s and len(args.count_r2s) != 2:

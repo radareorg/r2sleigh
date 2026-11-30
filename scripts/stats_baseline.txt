@@ -1,5 +1,6 @@
 # R2S_STATS=1 counts per census.py TIMED case, held exactly by `census.py stats` (ROADMAP D403).
 # A move either way fails; rewrite with `census.py stats --bless` and name the cause.
+# Release work only: a release and a `ci`-profile build print the same counts.
 0pack afl | analysed.computed | 0
 0pack afl | analysed.recomputed | 0
 0pack afl | analysed.reused | 0
@@ -136,6 +137,40 @@ bash aa; pdd @ 0x2e630 | table_seals | 183
 bash aa; pdd @ 0x2e630 | walked.computed | 1081
 bash aa; pdd @ 0x2e630 | walked.recomputed | 0
 bash aa; pdd @ 0x2e630 | walked.reused | 0
+bash pdf @ 0x1e1d0 | analysed.computed | 1
+bash pdf @ 0x1e1d0 | analysed.recomputed | 0
+bash pdf @ 0x1e1d0 | analysed.reused | 1
+bash pdf @ 0x1e1d0 | call_boundaries.computed | 306
+bash pdf @ 0x1e1d0 | call_boundaries.recomputed | 0
+bash pdf @ 0x1e1d0 | call_boundaries.reused | 4
+bash pdf @ 0x1e1d0 | callee_reads.computed | 508
+bash pdf @ 0x1e1d0 | callee_reads.recomputed | 0
+bash pdf @ 0x1e1d0 | callee_reads.reused | 1785
+bash pdf @ 0x1e1d0 | defects | 0
+bash pdf @ 0x1e1d0 | direct_sites.computed | 666
+bash pdf @ 0x1e1d0 | direct_sites.recomputed | 0
+bash pdf @ 0x1e1d0 | direct_sites.reused | 1332
+bash pdf @ 0x1e1d0 | frames_built | 749
+bash pdf @ 0x1e1d0 | rebuilt | 15
+bash pdf @ 0x1e1d0 | references.computed | 0
+bash pdf @ 0x1e1d0 | references.recomputed | 0
+bash pdf @ 0x1e1d0 | references.reused | 0
+bash pdf @ 0x1e1d0 | rendered.computed | 0
+bash pdf @ 0x1e1d0 | rendered.recomputed | 0
+bash pdf @ 0x1e1d0 | rendered.reused | 0
+bash pdf @ 0x1e1d0 | resolved.computed | 300
+bash pdf @ 0x1e1d0 | resolved.recomputed | 0
+bash pdf @ 0x1e1d0 | resolved.reused | 223
+bash pdf @ 0x1e1d0 | sealed.computed | 1
+bash pdf @ 0x1e1d0 | sealed.recomputed | 0
+bash pdf @ 0x1e1d0 | sealed.reused | 0
+bash pdf @ 0x1e1d0 | site_fates_in_direct_sites | 0
+bash pdf @ 0x1e1d0 | site_fates_never_joined | 0
+bash pdf @ 0x1e1d0 | site_fates_relifted | 0
+bash pdf @ 0x1e1d0 | table_seals | 183
+bash pdf @ 0x1e1d0 | walked.computed | 2031
+bash pdf @ 0x1e1d0 | walked.recomputed | 0
+bash pdf @ 0x1e1d0 | walked.reused | 20
 pumasim aa; pdd @ 0x3b6b20 | analysed.computed | 1
 pumasim aa; pdd @ 0x3b6b20 | analysed.recomputed | 0
 pumasim aa; pdd @ 0x3b6b20 | analysed.reused | 1
@@ -306,3 +341,37 @@ pumasim session: pdd of 50 functions | table_seals | 1384
 pumasim session: pdd of 50 functions | walked.computed | 10919
 pumasim session: pdd of 50 functions | walked.recomputed | 0
 pumasim session: pdd of 50 functions | walked.reused | 165
+vim afi; pdd @ 0x1d52a0 | analysed.computed | 2
+vim afi; pdd @ 0x1d52a0 | analysed.recomputed | 0
+vim afi; pdd @ 0x1d52a0 | analysed.reused | 2
+vim afi; pdd @ 0x1d52a0 | call_boundaries.computed | 1107
+vim afi; pdd @ 0x1d52a0 | call_boundaries.recomputed | 0
+vim afi; pdd @ 0x1d52a0 | call_boundaries.reused | 8008
+vim afi; pdd @ 0x1d52a0 | callee_reads.computed | 1448
+vim afi; pdd @ 0x1d52a0 | callee_reads.recomputed | 0
+vim afi; pdd @ 0x1d52a0 | callee_reads.reused | 6429
+vim afi; pdd @ 0x1d52a0 | defects | 0
+vim afi; pdd @ 0x1d52a0 | direct_sites.computed | 3240
+vim afi; pdd @ 0x1d52a0 | direct_sites.recomputed | 0
+vim afi; pdd @ 0x1d52a0 | direct_sites.reused | 6479
+vim afi; pdd @ 0x1d52a0 | frames_built | 2899
+vim afi; pdd @ 0x1d52a0 | rebuilt | 153
+vim afi; pdd @ 0x1d52a0 | references.computed | 1
+vim afi; pdd @ 0x1d52a0 | references.recomputed | 0
+vim afi; pdd @ 0x1d52a0 | references.reused | 7
+vim afi; pdd @ 0x1d52a0 | rendered.computed | 1
+vim afi; pdd @ 0x1d52a0 | rendered.recomputed | 0
+vim afi; pdd @ 0x1d52a0 | rendered.reused | 0
+vim afi; pdd @ 0x1d52a0 | resolved.computed | 618
+vim afi; pdd @ 0x1d52a0 | resolved.recomputed | 0
+vim afi; pdd @ 0x1d52a0 | resolved.reused | 1552
+vim afi; pdd @ 0x1d52a0 | sealed.computed | 2
+vim afi; pdd @ 0x1d52a0 | sealed.recomputed | 0
+vim afi; pdd @ 0x1d52a0 | sealed.reused | 0
+vim afi; pdd @ 0x1d52a0 | site_fates_in_direct_sites | 0
+vim afi; pdd @ 0x1d52a0 | site_fates_never_joined | 0
+vim afi; pdd @ 0x1d52a0 | site_fates_relifted | 0
+vim afi; pdd @ 0x1d52a0 | table_seals | 439
+vim afi; pdd @ 0x1d52a0 | walked.computed | 6767
+vim afi; pdd @ 0x1d52a0 | walked.recomputed | 0
+vim afi; pdd @ 0x1d52a0 | walked.reused | 50
