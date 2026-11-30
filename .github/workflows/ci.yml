@@ -51,14 +51,14 @@ jobs:
   # ── What this run grades ────────────────────────────────────────────
   #
   # Every push runs the first tier: format, Clippy, tests (the golden files,
-  # the census among them), Dylints, the build, certification, the radare2
-  # differential, hostile input, source-gold. The second tier, both
-  # equivalence ratchets, release timing against the base and the coverage
-  # sweep (31 of 43 jobs, most of the runner-minutes), runs on master, nightly,
+  # the census among them), Dylints, dependencies, the build, certification,
+  # the radare2 differential, hostile input, source-gold. The second tier, both
+  # equivalence ratchets, Kani, release timing against the base and the coverage
+  # sweep (38 of 52 jobs, most of the runner-minutes), runs on master, nightly,
   # by hand, in the merge queue, on a pull request whose base is master (the
   # next to merge) or that carries the `full-ci` label, and when
   # `ci-on-request.yml` calls it. Every gate still runs before a merge; a
-  # restack of a 30-PR stack queues 30 first tiers, not 1,290 jobs.
+  # restack of a 30-PR stack queues 30 first tiers, not 1,560 jobs.
   plan:
     name: Plan
     runs-on: ubuntu-24.04
@@ -182,7 +182,9 @@ jobs:
   # A crate that has cleared a rule denies it at its root, so a new
   # violation fails here: every crate denies entity_keyed_map
   # (doc/adr-one-ir.md), today's sites allowed by item with their debt named.
-  # The other rules still warn while their debt is paid down.
+  # The other rules warn, and their count is held to warning-baseline.txt.
+  # The jobs below run phases of scripts/quality-gate.sh, so the local bar is
+  # CI's (ROADMAP D698; doc/rewrite_quality_gates.md names each phase's job).
   dylint:
     name: Dylint (workspace)
     runs-on: ubuntu-24.04
@@ -202,17 +204,59 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-dylint,dylint-link
-      # The warning count is a ratchet held exactly: a rise fails, and so does a fall until
-      # warning-baseline.txt is lowered with it. Colours are stripped before counting.
-      - name: Every crate
+      - name: Every crate, its warnings held to the baseline
+        run: bash scripts/quality-gate.sh --only dylint
+
+  # ── No manifest names a crate its code does not use ─────────────────
+  #
+  # Machete reads the sources; udeps compiles every target on the lints'
+  # nightly. An allow names its reason in the manifest's metadata.
+  deps:
+    name: Dependencies (machete, udeps)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the nightly the lints pin
         run: |
-          set -o pipefail
-          cargo dylint --path tools/dylints/r2sleigh_lints --workspace -- --all-features --lib --bins 2>&1 | tee dylint.log
-          count=$(sed -E 's/\x1b\[[0-9;]*m//g' dylint.log | awk '/^warning: `[^`]*` \((lib|bin "[^"]*")\) generated [0-9]+ warnings?/ { for (i = 1; i < NF; i++) if ($i == "generated") n += $(i + 1) } END { print n + 0 }')
-          baseline=$(cat tools/dylints/r2sleigh_lints/warning-baseline.txt)
-          echo "Dylint warnings: $count (baseline $baseline)" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$count" -gt "$baseline" ]; then echo "::error::Dylint warnings rose from $baseline to $count"; exit 1; fi
-          if [ "$count" -lt "$baseline" ]; then echo "::error::Dylint warnings fell to $count; lower warning-baseline.txt to it"; exit 1; fi
+          channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' tools/dylints/r2sleigh_lints/rust-toolchain)"
+          rustup toolchain install "$channel" --profile minimal
+          rustup toolchain install --profile minimal
+      # r2rewrite's rule proofs link Z3, and udeps builds every target.
+      - name: Install Z3
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libz3-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: udeps
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-machete,cargo-udeps
+      - name: Every manifest
+        run: bash scripts/quality-gate.sh --only deps
+
+  # ── Every Kani harness (doc/rewrite_quality_gates.md) ──────────────
+  #
+  # About 21 minutes on one core, most of it r2ssa's strided division proof, so
+  # it runs in the second tier, beside the jobs it does not lengthen.
+  kani:
+    name: Kani harnesses
+    runs-on: ubuntu-24.04
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the toolchain the repository pins
+        run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: kani
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier --version 0.67.0
+          cargo kani setup
+      - name: Every harness
+        run: bash scripts/quality-gate.sh --only kani
 
   # ── One build of the shell every gate grades ───────────────────────
   #
@@ -280,34 +324,9 @@ jobs:
           git -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$TESTBINS_REF"
           git -C "$dir" checkout -q FETCH_HEAD
           test -d "$dir/elf"
-      # No harness may drive the deleted plugin; the gate reads the proof line
-      # by name; the DecBench backend files every function it is asked for.
+      # Every gate's own tests, the contracts phase of the local gate; they run no shell binary.
       - name: Harness contracts
-        run: |
-          python3 scripts/test_certify_render.py
-          python3 scripts/test_check_shards.py
-          python3 scripts/test_stack_tip.py
-          python3 scripts/test_census.py
-          python3 scripts/test_scaling.py
-          python3 scripts/test_audit_abi_rows.py
-          python3 scripts/audit_abi_rows.py --cc gcc
-          python3 scripts/test_compile_check.py
-          python3 scripts/test_diff_r2.py
-          python3 scripts/test_run_refuter.py
-          python3 scripts/test_c_types.py
-          python3 scripts/test_differential_truth.py
-          python3 scripts/test_spec_evidence.py
-          python3 scripts/test_upstream_drift.py
-          python3 scripts/test_mutants_d75.py
-          python3 scripts/test_scratch_void.py
-          python3 scripts/test_roadmap_gaps.py
-          python3 scripts/test_s35_clauses.py
-          python3 scripts/test_arm64_canary.py
-          python3 scripts/test_void_soundness.py
-          python3 scripts/mutants_d213.py --check
-          python3 scripts/mutants_s31a.py --check
-          python3 -m unittest tests/test_no_plugin.py
-          python3 -m unittest discover -s tests/decbench -p 'test_*.py'
+        run: bash scripts/quality-gate.sh --only contracts
       - name: A rendering may not read what nothing wrote
         run: |
           python3 scripts/certify_render.py \

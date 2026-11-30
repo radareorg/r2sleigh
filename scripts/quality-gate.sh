@@ -3,38 +3,43 @@ set -Eeuo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: scripts/quality-gate.sh [--dry-run] [--strict-dylint]
+Usage: scripts/quality-gate.sh [--dry-run] [--only PHASE[,PHASE...]]
 
-Runs the rewrite quality gate from the r2sleigh repository root.
+Runs the rewrite quality gate from the r2sleigh repository root: every phase
+below in order, or only those named. A phase checks its own tools first and a
+missing one fails the gate with an install hint (exit 127).
 
-Phases:
-  1. Tool availability checks
-  2. Dependency checks: cargo machete, cargo +nightly udeps
-  3. Formatting and Clippy
-  4. Local Dylint lint: tools/dylints/r2sleigh_lints
-  5. Every Kani harness in the repo
-  6. Targeted cargo mutants for crates/r2ssa/src/var.rs
-  7. Harness contracts
-  8. Certification gate contracts
-  9. Frame agreement (scripts/frame_agree.py, D633)
- 10. Equivalence gate
+Phases (and the CI job that runs each, doc/rewrite_quality_gates.md):
+  deps       cargo machete; cargo udeps on the Dylint toolchain    (deps)
+  lint       cargo fmt --check; cargo clippy --all-targets;
+             cargo test -p r2rewrite                               (quality, without --all-targets)
+  dylint     r2sleigh_lints over --lib --bins, held to
+             tools/dylints/r2sleigh_lints/warning-baseline.txt     (dylint)
+  kani       every Kani harness in the repo                        (kani, second tier)
+  mutants    targeted cargo mutants for crates/r2ssa/src/var.rs    (local only)
+  contracts  the harness and gate contracts, pure Python           (capture-gate)
+  frame      frame agreement (scripts/frame_agree.py, D633)        (local only)
+  equiv      the equivalence harness's tests, then the gate        (equivalence jobs)
 
 Environment:
   R2SLEIGH_MUTANTS_JOBS     Jobs for cargo mutants, default: 2
   R2SLEIGH_MUTANTS_TIMEOUT  Global cargo mutants timeout seconds, default: 300
-  R2SLEIGH_STRICT_DYLINT    Set to 1 to deny Dylint warnings
 EOF
 }
 
+all_phases="deps lint dylint kani mutants contracts frame equiv"
 dry_run=0
-strict_dylint="${R2SLEIGH_STRICT_DYLINT:-0}"
+only=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --dry-run)
             dry_run=1
             ;;
-        --strict-dylint)
-            strict_dylint=1
+        --only)
+            only="${2:-}"
+            only="${only//,/ }"
+            [ -n "${only// /}" ] || { echo "error: --only needs a phase list" >&2; exit 2; }
+            shift
             ;;
         -h|--help)
             usage
@@ -48,6 +53,25 @@ while [ "$#" -gt 0 ]; do
     esac
     shift
 done
+
+for name in $only; do
+    case " $all_phases " in
+        *" $name "*) ;;
+        *)
+            echo "error: unknown phase: $name (phases: $all_phases)" >&2
+            exit 2
+            ;;
+    esac
+done
+
+# Whether phase $1 runs: every phase, or those --only names.
+selected() {
+    [ -z "$only" ] && return 0
+    case " $only " in
+        *" $1 "*) return 0 ;;
+    esac
+    return 1
+}
 
 script_dir="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 repo_root="$(CDPATH= cd -- "$script_dir/.." && pwd -P)"
@@ -94,6 +118,7 @@ require_file() {
 require_pattern() {
     local pattern="$1"
     local file="$2"
+    require_file "$file"
     if ! grep -Fq "$pattern" "$file"; then
         echo "error: expected pattern not found in $file: $pattern" >&2
         exit 1
@@ -105,15 +130,6 @@ require_command() {
     local install="$2"
     if ! command -v "$name" >/dev/null 2>&1; then
         missing_tool "$name" "$install"
-    fi
-}
-
-require_cargo_command() {
-    local label="$1"
-    local install="$2"
-    shift 2
-    if ! "$@" >/dev/null 2>&1; then
-        missing_tool "$label" "$install"
     fi
 }
 
@@ -136,139 +152,148 @@ require_rustup_component() {
     fi
 }
 
-phase "Tool availability checks"
-require_file Cargo.toml
-require_file tools/dylints/r2sleigh_lints/Cargo.toml
-require_file tools/dylints/r2sleigh_lints/rust-toolchain
-require_file crates/r2il/src/memory.rs
-require_file crates/r2ssa/src/var.rs
-require_file crates/r2types/src/lattice.rs
-
-require_pattern "contains_interval_matches_half_open_math" crates/r2il/src/memory.rs
-require_pattern "next_version_is_checked_and_monotonic" crates/r2ssa/src/var.rs
-require_pattern "integer_meet_shape_is_sound" crates/r2types/src/lattice.rs
-
-require_command cargo "install Rust from https://rustup.rs/"
-require_command rustup "install Rust from https://rustup.rs/"
-require_command cargo-machete "cargo install cargo-machete"
-require_command cargo-udeps "cargo install cargo-udeps --locked"
-require_command cargo-fmt "rustup component add rustfmt"
-require_command cargo-clippy "rustup component add clippy"
-require_command cargo-dylint "cargo install cargo-dylint dylint-link"
-require_command dylint-link "cargo install cargo-dylint dylint-link"
-require_command cargo-kani "cargo install --locked kani-verifier"
-require_command cargo-mutants "cargo install --locked cargo-mutants"
-
-require_cargo_command "cargo machete" "cargo install cargo-machete" cargo machete --version
-require_rustup_toolchain nightly "rustup toolchain install nightly"
-require_cargo_command "cargo +nightly udeps" \
-    "rustup toolchain install nightly && cargo install cargo-udeps --locked" \
-    cargo +nightly udeps --version
-require_cargo_command "cargo fmt" "rustup component add rustfmt" cargo fmt --version
-require_cargo_command "cargo clippy" "rustup component add clippy" cargo clippy --version
-require_cargo_command "cargo dylint" "cargo install cargo-dylint dylint-link" cargo dylint --version
-require_cargo_command "cargo kani" "cargo install --locked kani-verifier" cargo kani --version
-require_cargo_command "cargo mutants" "cargo install --locked cargo-mutants" cargo mutants --version
-
-dylint_toolchain="$(
+# The one nightly: Dylint's pin, which udeps also runs on, so CI installs no second nightly.
+dylint_toolchain_file=tools/dylints/r2sleigh_lints/rust-toolchain
+require_file "$dylint_toolchain_file"
+nightly="$(
     sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' \
-        tools/dylints/r2sleigh_lints/rust-toolchain
+        "$dylint_toolchain_file"
 )"
-if [ -z "$dylint_toolchain" ]; then
-    echo "error: could not read Dylint toolchain channel" >&2
+if [ -z "$nightly" ]; then
+    echo "error: could not read the Dylint toolchain channel" >&2
     exit 1
 fi
-require_rustup_toolchain "$dylint_toolchain" \
-    "rustup toolchain install $dylint_toolchain --component rustc-dev --component llvm-tools-preview"
-require_rustup_component "$dylint_toolchain" rustc-dev
-require_rustup_component "$dylint_toolchain" llvm-tools llvm-tools-preview
+
+phase "Tool availability checks"
+require_file Cargo.toml
+if selected deps || selected lint || selected dylint || selected kani || selected mutants \
+    || selected frame || selected equiv; then
+    require_command cargo "install Rust from https://rustup.rs/"
+    require_command rustup "install Rust from https://rustup.rs/"
+fi
+if selected dylint || selected contracts || selected frame || selected equiv; then
+    require_command python3 "install Python 3"
+fi
+if selected deps; then
+    require_command cargo-machete "cargo install cargo-machete"
+    require_command cargo-udeps "cargo install cargo-udeps --locked"
+fi
+if selected lint; then
+    require_command cargo-fmt "rustup component add rustfmt"
+    require_command cargo-clippy "rustup component add clippy"
+fi
+if selected dylint; then
+    require_file tools/dylints/r2sleigh_lints/Cargo.toml
+    require_file tools/dylints/r2sleigh_lints/warning-baseline.txt
+    require_command cargo-dylint "cargo install cargo-dylint dylint-link"
+    require_command dylint-link "cargo install cargo-dylint dylint-link"
+fi
+if selected deps || selected dylint; then
+    require_rustup_toolchain "$nightly" \
+        "rustup toolchain install $nightly --component rustc-dev --component llvm-tools-preview"
+fi
+if selected dylint; then
+    require_rustup_component "$nightly" rustc-dev
+    require_rustup_component "$nightly" llvm-tools llvm-tools-preview
+fi
+if selected kani; then
+    require_pattern "contains_interval_matches_half_open_math" crates/r2il/src/memory.rs
+    require_pattern "integer_meet_shape_is_sound" crates/r2types/src/lattice.rs
+    require_command cargo-kani "cargo install --locked kani-verifier && cargo kani setup"
+fi
+if selected mutants; then
+    require_pattern "next_version_is_checked_and_monotonic" crates/r2ssa/src/var.rs
+    require_command cargo-mutants "cargo install --locked cargo-mutants"
+fi
 
 if [ "$missing_count" -ne 0 ]; then
     echo "error: missing quality-gate tools; install them before rerunning" >&2
     exit 127
 fi
 
-phase "Dependency checks"
-run cargo machete --with-metadata --skip-target-dir
-run cargo +nightly udeps --workspace --all-targets --all-features
-
-phase "Formatting and Clippy"
-run cargo fmt --all -- --check
-run cargo clippy --workspace --all-targets --all-features -- -D warnings
-run cargo test -p r2rewrite
-
-phase "Local Dylint lint"
-if [ "$strict_dylint" -eq 1 ]; then
-    dylint_rustflags="-D warnings"
-    if [ -n "${DYLINT_RUSTFLAGS:-}" ]; then
-        dylint_rustflags="${DYLINT_RUSTFLAGS} ${dylint_rustflags}"
-    fi
-    run env DYLINT_RUSTFLAGS="$dylint_rustflags" \
-        cargo dylint --path tools/dylints/r2sleigh_lints --workspace -- \
-        --all-targets --all-features
-else
-    run cargo dylint --path tools/dylints/r2sleigh_lints --workspace -- \
-        --all-targets --all-features
+if selected deps; then
+    phase "Dependency checks"
+    # Machete reads each manifest's sources, build.rs included; `--with-metadata` does not
+    # read a build script's build-dependencies, so it flags cxx-build, heck and sleigh-compiler.
+    run cargo machete --skip-target-dir
+    run cargo +"$nightly" udeps --workspace --all-targets --all-features
 fi
 
-phase "Kani harnesses"
-# Every harness in every crate that has one. Naming a few let the rest stop
-# compiling unnoticed, and let a named one be renamed out from under the gate.
-for manifest in $(grep -rl "kani::proof" crates/*/src | cut -d/ -f2 | sort -u); do
-    run cargo kani --manifest-path "crates/$manifest/Cargo.toml" --output-format terse
-done
+if selected lint; then
+    phase "Formatting and Clippy"
+    run cargo fmt --all -- --check
+    run cargo clippy --workspace --all-targets --all-features -- -D warnings
+    run cargo test -p r2rewrite
+fi
 
-phase "Targeted cargo mutants for r2ssa var"
-mutants_jobs="${R2SLEIGH_MUTANTS_JOBS:-2}"
-mutants_timeout="${R2SLEIGH_MUTANTS_TIMEOUT:-300}"
-run cargo mutants --no-config \
-    --manifest-path crates/r2ssa/Cargo.toml \
-    --file crates/r2ssa/src/var.rs \
-    --baseline run \
-    --jobs "$mutants_jobs" \
-    --timeout "$mutants_timeout" \
-    --no-times \
-    --output target/quality-gate/mutants-r2ssa-var
+if selected dylint; then
+    phase "Dylint, held to its warning baseline"
+    # Exactly CI's invocation: the baseline counts the lib and bin targets' warnings.
+    dylint=(cargo dylint --path tools/dylints/r2sleigh_lints --workspace -- --all-features --lib --bins)
+    quote_command "${dylint[@]}"
+    printf '  | python3 scripts/dylint_ratchet.py\n'
+    if [ "$dry_run" -eq 0 ]; then
+        "${dylint[@]}" 2>&1 | python3 scripts/dylint_ratchet.py
+    fi
+fi
 
-phase "Harness contracts"
-# The equivalence gate decides whether its own verdicts mean anything, so its
-# self-tests and unit tests run here; so do the DecBench backend's, and the
-# ban on driving radare2 with the deleted plugin. Pure Python; the self-tests
-# compile and run small x86-64 programs.
-run python3 -m unittest discover -s tests/equiv -p 'test_*.py'
-run python3 -m unittest discover -s tests/decbench -p 'test_*.py'
-run python3 -m unittest tests/test_no_plugin.py
+if selected kani; then
+    phase "Kani harnesses"
+    # Every crate whose sources hold a harness, found here so a new one cannot go unrun.
+    for manifest in $(grep -rl "kani::proof" crates/*/src | cut -d/ -f2 | sort -u); do
+        run cargo kani --manifest-path "crates/$manifest/Cargo.toml" --output-format terse
+    done
+fi
 
-phase "Certification gate contracts"
-# The certification gate excuses an unassigned read only when the proof line
-# names it as held from entry. These pin that reading on renderings the
-# engine printed; they run no binary.
-run python3 scripts/test_certify_render.py
-run python3 scripts/test_census.py
-run python3 scripts/test_memory_sites.py
-run python3 scripts/test_compile_check.py
-run python3 scripts/test_c_types.py
-run python3 scripts/test_differential_truth.py
+if selected mutants; then
+    phase "Targeted cargo mutants for r2ssa var"
+    mutants_jobs="${R2SLEIGH_MUTANTS_JOBS:-2}"
+    mutants_timeout="${R2SLEIGH_MUTANTS_TIMEOUT:-300}"
+    run cargo mutants --no-config \
+        --manifest-path crates/r2ssa/Cargo.toml \
+        --file crates/r2ssa/src/var.rs \
+        --baseline run \
+        --jobs "$mutants_jobs" \
+        --timeout "$mutants_timeout" \
+        --no-times \
+        --output target/quality-gate/mutants-r2ssa-var
+fi
 
-phase "Frame agreement"
-# D633: `afv` and `pdd` read one frame model. The bounds are the counts measured
-# on the committed census when it landed; the 3 `pdd-only` are frame arrays a
-# rendering declares for a parameter home it reads at narrower widths.
-run cargo build -p r2s --features sleigh
-run python3 scripts/frame_agree.py --committed --r2s "${CARGO_TARGET_DIR:-target}/debug/r2s" \
-    --bound afv-only=0 --bound pdd-only=3 --bound name=0 --bound type=0 \
-    --bound afv-twice=0 --bound pdd-twice=0 --bound reads=0 --bound rows=579
+if selected contracts; then
+    phase "Harness and gate contracts"
+    # Each gate's own tests, on fixtures and committed files; they run no shell binary.
+    for test in certify_render check_shards stack_tip census scaling audit_abi_rows compile_check \
+        diff_r2 run_refuter c_types differential_truth spec_evidence upstream_drift mutants_d75 \
+        scratch_void roadmap_gaps s35_clauses arm64_canary void_soundness memory_sites \
+        dylint_ratchet; do
+        run python3 "scripts/test_$test.py"
+    done
+    run python3 scripts/audit_abi_rows.py --cc gcc
+    run python3 scripts/mutants_d213.py --check
+    run python3 scripts/mutants_s31a.py --check
+    run python3 -m unittest tests/test_no_plugin.py
+    run python3 -m unittest discover -s tests/decbench -p 'test_*.py'
+fi
 
-phase "Equivalence gate"
-# Replaces the plugin-driven 54-cell cutover corpus, which could no longer run:
-# every function of tests/corpus and tests/gold, GCC and Clang, O0/O1/O2,
-# rendered from the stripped build and run beside its original. No function
-# may leave `equal`; a new differs, uninit or ub blocks. It runs last: until a
-# baseline is blessed it exits 3 by design, and under `set -e` a phase after it
-# would never run.
-run cargo build -p r2s --features sleigh
-run python3 tests/equiv/run_equiv.py --r2s "${CARGO_TARGET_DIR:-target}/debug/r2s" \
-    --baseline tests/equiv/baseline.json
+if selected frame; then
+    phase "Frame agreement"
+    # D633: `afv` and `pdd` read one frame model. The bounds are the committed census's counts;
+    # the 3 `pdd-only` are frame arrays declared for a parameter home read at narrower widths.
+    run cargo build -p r2s --features sleigh
+    run python3 scripts/frame_agree.py --committed --r2s "${CARGO_TARGET_DIR:-target}/debug/r2s" \
+        --bound afv-only=0 --bound pdd-only=3 --bound name=0 --bound type=0 \
+        --bound afv-twice=0 --bound pdd-twice=0 --bound reads=0 --bound rows=579
+fi
+
+if selected equiv; then
+    phase "Equivalence gate"
+    # Its own tests, then every function of tests/corpus and tests/gold run beside its original.
+    # Last: until a baseline is blessed it exits 3, and under `set -e` no phase would follow it.
+    run python3 -m unittest discover -s tests/equiv -p 'test_*.py'
+    run cargo build -p r2s --features sleigh
+    run python3 tests/equiv/run_equiv.py --r2s "${CARGO_TARGET_DIR:-target}/debug/r2s" \
+        --baseline tests/equiv/baseline.json
+fi
 
 if [ "$dry_run" -eq 1 ]; then
     printf '\nquality gate dry run complete\n'
