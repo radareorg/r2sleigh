@@ -1799,16 +1799,32 @@ class AArch64ObjectLinkTests(unittest.TestCase):
 class _SelfTestCases(_OnTarget):
     """The gate's precondition: every known verdict comes back."""
 
-    def test_every_case_gets_its_known_verdict(self):
+    def grade(self, counted: bool) -> None:
+        """Every case of one kind gets its verdict; a counted one only under a run's counter."""
         target = self.TARGET
+        names = [case.name for case in selftest.CASES if case.counted == counted]
         with tempfile.TemporaryDirectory() as tmp:
+            measured = {}
+            if counted:
+                try:
+                    measured["cost"] = cost.resolve("instructions", target,
+                                                    workdir=Path(tmp) / "counter")
+                except cost.CostRefused as refusal:
+                    self.skipTest(str(refusal))
             runtime = link.build_runtime(target.rendering_cc, HERE / "rt",
                                          Path(tmp) / target.directory("rt"), target)
-            config = gate.Config(runtime=runtime, cc=target.rendering_cc, target=target)
-            outcomes = selftest.run_self_tests(config, Path(tmp) / "selftest")
+            config = gate.Config(runtime=runtime, cc=target.rendering_cc, target=target,
+                                 **measured)
+            outcomes = selftest.run_self_tests(config, Path(tmp) / "selftest", only=names)
         misses = [f"{o.case.name}: {o.why}" for o in outcomes if not o.ok]
         self.assertEqual(misses, [])
-        self.assertEqual(len(outcomes), len(selftest.CASES))
+        self.assertEqual([o.case.name for o in outcomes], names)
+
+    def test_every_case_gets_its_known_verdict(self):
+        self.grade(counted=False)
+
+    def test_every_counted_case_gets_its_known_verdict(self):
+        self.grade(counted=True)
 
 
 @unittest.skipUnless(CAN_RUN, "runtime equivalence needs x86-64 Linux and gcc")
