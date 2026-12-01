@@ -2022,11 +2022,10 @@ impl Callees {
 
     /// Each walked direct body callee among `targets`, with the kept set its held `Summary` states
     /// whoever prepares the caller: the one call model (D320, D363, ruling OR5). An import has no
-    /// body here, declared or not (P7), and a sealed import slot is a word of data. Asked before a
-    /// body states its interface, while each one held is an import's; `O(targets)` held rows.
+    /// body here, declared or not (P7), and a sealed import slot is a word of data; whether a body
+    /// already states an interface does not matter. `O(targets)` held rows.
     fn keep(&mut self, targets: &[u64], program: &dyn Program) -> Vec<u64> {
         let bodies = (targets.iter().copied())
-            .filter(|address| !self.interfaces.contains_key(address))
             .filter(|address| program.import_at(*address).is_none())
             .filter(|address| crate::stated::sealed_import(program, *address).is_none())
             .collect::<Vec<_>>();
