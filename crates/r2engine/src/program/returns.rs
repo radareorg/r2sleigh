@@ -184,16 +184,24 @@ impl<'p, S: Source + 'static> Walking<'p, S> {
         self
     }
 
-    /// Walk the landing pads of a body the survey walked, its callees' returns as `returns` says (D570).
-    pub(super) fn walk_pads(&self, walk: &mut BodyWalk, returns: &dyn Fn(u64, bool) -> bool) {
-        let knowing = Knowing {
-            program: &self.program,
-            thumb: walk.thumb,
-            returns,
-            halts: &walk.halts,
-        };
-        let disasm = self.target(walk.thumb).disasm;
-        walk.trace.walk_pads(disasm, &knowing);
+    /// Walk the landing pads of a body the survey walked, its callees' returns as `returns` says
+    /// (D570); a defect reading them refuses that body's walk (D587).
+    pub(super) fn walk_pads(
+        &self,
+        walk: &mut BodyWalk,
+        returns: &dyn Fn(u64, bool) -> bool,
+    ) -> Result<(), NativeRefusal> {
+        let walked = crate::isolation::isolated(|| {
+            let knowing = Knowing {
+                program: &self.program,
+                thumb: walk.thumb,
+                returns,
+                halts: &walk.halts,
+            };
+            let disasm = self.target(walk.thumb).disasm;
+            walk.trace.walk_pads(disasm, &knowing);
+        });
+        walked.map_err(NativeRefusal::from)
     }
 
     /// The decoder a body is walked with.
@@ -285,21 +293,26 @@ impl<S: Source + 'static> Walker for Walking<'_, S> {
         walked.unwrap_or_else(|panicked| Err(NativeRefusal::from(panicked)))
     }
 
+    /// Each step on from a walk is isolated as its first is: a defect reading on refuses that
+    /// body's walk, never the survey (D587).
     fn open(
         &self,
         walk: &mut BodyWalk,
         callee: u64,
         returns: &dyn Fn(u64, bool) -> bool,
-    ) -> Transfers {
-        let knowing = Knowing {
-            program: &self.program,
-            thumb: walk.thumb,
-            returns,
-            halts: &walk.halts,
-        };
-        let disasm = self.target(walk.thumb).disasm;
-        walk.trace.open(callee, disasm, &knowing);
-        Self::step(&mut walk.trace, walk.thumb)
+    ) -> Result<Transfers, NativeRefusal> {
+        let opened = crate::isolation::isolated(|| {
+            let knowing = Knowing {
+                program: &self.program,
+                thumb: walk.thumb,
+                returns,
+                halts: &walk.halts,
+            };
+            let disasm = self.target(walk.thumb).disasm;
+            walk.trace.open(callee, disasm, &knowing);
+            Self::step(&mut walk.trace, walk.thumb)
+        });
+        opened.map_err(NativeRefusal::from)
     }
 
     fn poll(&self) {
@@ -313,6 +326,61 @@ impl<S: Source + 'static> Walker for Walking<'_, S> {
     }
 
     fn dispatch(
+        &self,
+        walk: &mut BodyWalk,
+        returns: &dyn Fn(u64, bool) -> bool,
+    ) -> Result<Option<Transfers>, NativeRefusal> {
+        crate::isolation::isolated(|| self.dispatched(walk, returns)).map_err(NativeRefusal::from)
+    }
+
+    fn may_halt(&self, walk: &BodyWalk) -> bool {
+        // A body still reading tables can grow past the seal, so only one with none is read.
+        !walk.trace.supervisor_calls().is_empty()
+            && walk.halts.is_empty()
+            && walk.trace.dispatches().next().is_none()
+    }
+
+    fn halt(
+        &self,
+        walk: &mut BodyWalk,
+        returns: &dyn Fn(u64, bool) -> bool,
+    ) -> Result<Option<Transfers>, NativeRefusal> {
+        crate::isolation::isolated(|| self.halted(walk, returns)).map_err(NativeRefusal::from)
+    }
+
+    fn handed(
+        &self,
+        walk: &BodyWalk,
+        returns: &dyn Fn(u64, bool) -> bool,
+    ) -> Result<Vec<(u64, bool)>, NativeRefusal> {
+        crate::isolation::isolated(|| self.handed_on(walk, returns)).map_err(NativeRefusal::from)
+    }
+
+    fn declared(&self, address: u64) -> Option<crate::discovery::Return> {
+        crate::native::declared_return(&self.primary, &self.program, address)
+    }
+
+    fn ends<'a>(&self, walk: &'a BodyWalk) -> (Vec<&'a crate::discovery::Never>, usize) {
+        walk.trace.ends()
+    }
+
+    fn within(&self, address: u64) -> Option<u64> {
+        let extents = self
+            .program
+            .db
+            .get::<super::starts::StatedExtents>(&())
+            .ok()?;
+        super::starts::within(&extents, address)
+    }
+
+    fn begins(&self, walk: &BodyWalk, address: u64) -> bool {
+        walk.trace.begins(address)
+    }
+}
+
+impl<S: Source + 'static> Walking<'_, S> {
+    /// A finished body walked on through its dispatch tables' arms (`Walker::dispatch`).
+    fn dispatched(
         &self,
         walk: &mut BodyWalk,
         returns: &dyn Fn(u64, bool) -> bool,
@@ -355,15 +423,13 @@ impl<S: Source + 'static> Walker for Walking<'_, S> {
         followed.then(|| Self::step(&mut walk.trace, walk.thumb))
     }
 
-    fn may_halt(&self, walk: &BodyWalk) -> bool {
-        // A body still reading tables can grow past the seal, so only one with none is read.
-        !walk.trace.supervisor_calls().is_empty()
-            && walk.halts.is_empty()
-            && walk.trace.dispatches().next().is_none()
-    }
-
-    fn halt(&self, walk: &mut BodyWalk, returns: &dyn Fn(u64, bool) -> bool) -> Option<Transfers> {
-        if !self.may_halt(walk) {
+    /// A finished body walked again to end at each supervisor call that halts it (`Walker::halt`).
+    fn halted(
+        &self,
+        walk: &mut BodyWalk,
+        returns: &dyn Fn(u64, bool) -> bool,
+    ) -> Option<Transfers> {
+        if !Walker::may_halt(self, walk) {
             return None;
         }
         let container = self.program.source().container();
@@ -389,7 +455,8 @@ impl<S: Source + 'static> Walker for Walking<'_, S> {
         Some(transfers)
     }
 
-    fn handed(&self, walk: &BodyWalk, returns: &dyn Fn(u64, bool) -> bool) -> Vec<(u64, bool)> {
+    /// The functions a finished body hands to a parameter declared to take one (`Walker::handed`).
+    fn handed_on(&self, walk: &BodyWalk, returns: &dyn Fn(u64, bool) -> bool) -> Vec<(u64, bool)> {
         let target = self.target(walk.thumb);
         let callees = walk.trace.calls().iter().chain(walk.trace.tail_calls());
         let loads = walk.trace.loads();
@@ -412,27 +479,6 @@ impl<S: Source + 'static> Walker for Walking<'_, S> {
                 crate::native::decodes(self.target(*thumb).disasm, &self.program, *address)
             })
             .collect()
-    }
-
-    fn declared(&self, address: u64) -> Option<crate::discovery::Return> {
-        crate::native::declared_return(&self.primary, &self.program, address)
-    }
-
-    fn ends<'a>(&self, walk: &'a BodyWalk) -> (Vec<&'a crate::discovery::Never>, usize) {
-        walk.trace.ends()
-    }
-
-    fn within(&self, address: u64) -> Option<u64> {
-        let extents = self
-            .program
-            .db
-            .get::<super::starts::StatedExtents>(&())
-            .ok()?;
-        super::starts::within(&extents, address)
-    }
-
-    fn begins(&self, walk: &BodyWalk, address: u64) -> bool {
-        walk.trace.begins(address)
     }
 }
 

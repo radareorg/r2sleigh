@@ -1438,6 +1438,28 @@ impl PartialEq for Surveyed {
 /// Discovery over the whole program from what it states; its returns are deposited for `ComesBack`.
 pub(super) struct SurveyQuery;
 
+/// Each body's pads, walked once every return is known, so a call only a pad makes is answered
+/// (D570); a defect reading one refuses that body's walk only (D587).
+fn pads_walked<S: Source + 'static>(
+    view: &View<'_, S>,
+    walker: &super::returns::Walking<'_, S>,
+    walks: &mut BTreeMap<u64, Result<super::returns::BodyWalk, NativeRefusal>>,
+) {
+    let db = view.db;
+    let returns = |callee: u64, thumb: bool| {
+        let answer = db.get::<super::returns::ComesBack>(&view.returns_key(callee, thumb));
+        answer.map_or(true, |answer| answer.comes())
+    };
+    for walk in walks.values_mut() {
+        db.poll();
+        if let Ok(body) = walk
+            && let Err(refusal) = walker.walk_pads(body, &returns)
+        {
+            *walk = Err(refusal);
+        }
+    }
+}
+
 impl<S: Source + 'static> Query<ProgramInputs<S>> for SurveyQuery {
     type Key = ();
     type Value = Result<Surveyed, String>;
@@ -1460,15 +1482,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for SurveyQuery {
         let keyed = (std::mem::take(&mut found.returns).into_iter())
             .map(|((address, thumb), answer)| (view.returns_key(address, thumb), answer));
         db.deposit::<super::returns::ComesBack>(keyed);
-        // Pads are walked once every return is known, so a call only a pad makes is answered (D570).
-        let returns = |callee: u64, thumb: bool| {
-            let answer = db.get::<super::returns::ComesBack>(&view.returns_key(callee, thumb));
-            answer.map_or(true, |answer| answer.comes())
-        };
-        for walk in found.walks.values_mut().flatten() {
-            db.poll();
-            walker.walk_pads(walk, &returns);
-        }
+        pads_walked(&view, &walker, &mut found.walks);
         for (vaddr, confidence) in found.placeless {
             placeless.entry(vaddr).or_insert(confidence);
         }

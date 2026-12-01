@@ -101,13 +101,14 @@ pub trait Walker {
         returns: &dyn Fn(u64, bool) -> bool,
     ) -> Result<(Self::Walk, Transfers), Self::Refusal>;
 
-    /// Continue a walk past every call to `callee`, which is now known to come back.
+    /// Continue a walk past every call to `callee`, which is now known to come back. Each step on
+    /// from a walk answers a refusal where reading the body failed, which refuses that walk (D587).
     fn open(
         &self,
         walk: &mut Self::Walk,
         callee: u64,
         returns: &dyn Fn(u64, bool) -> bool,
-    ) -> Transfers;
+    ) -> Result<Transfers, Self::Refusal>;
 
     /// Leave the walk where its request was stopped (D689): asked once per fixpoint step.
     fn poll(&self) {}
@@ -122,8 +123,8 @@ pub trait Walker {
         &self,
         _walk: &mut Self::Walk,
         _returns: &dyn Fn(u64, bool) -> bool,
-    ) -> Option<Transfers> {
-        None
+    ) -> Result<Option<Transfers>, Self::Refusal> {
+        Ok(None)
     }
 
     /// Whether a finished body may end at a supervisor call its seal proves halting: it holds one,
@@ -138,12 +139,16 @@ pub trait Walker {
         &self,
         _walk: &mut Self::Walk,
         _returns: &dyn Fn(u64, bool) -> bool,
-    ) -> Option<Transfers> {
-        None
+    ) -> Result<Option<Transfers>, Self::Refusal> {
+        Ok(None)
     }
 
     /// Where a finished body hands a function to a parameter declared to take one, and whether each is Thumb.
-    fn handed(&self, walk: &Self::Walk, returns: &dyn Fn(u64, bool) -> bool) -> Vec<(u64, bool)>;
+    fn handed(
+        &self,
+        walk: &Self::Walk,
+        returns: &dyn Fn(u64, bool) -> bool,
+    ) -> Result<Vec<(u64, bool)>, Self::Refusal>;
 
     /// Whether control comes back from the routine at this address as a declaration or a runtime
     /// model says; `None` for anything else.
@@ -642,6 +647,13 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
         }
     }
 
+    /// A walk a defect stopped reading on: refused whole, so it states no call, and nothing proves
+    /// it never returns (D587). What it reached before stands as offered.
+    fn refuse(&mut self, address: u64, refusal: W::Refusal) {
+        self.walks.insert(address, Err(refusal));
+        self.join(address);
+    }
+
     /// Tell everything waiting on `callee` that it returns.
     fn tell(&mut self, callee: u64) {
         for (caller, wait) in self.waiting.remove(&callee).unwrap_or_default() {
@@ -658,9 +670,13 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
         };
         let (walker, known, returning) = (self.walker, self.known, &self.returning);
         let returns = |callee, thumb| comes_back(walker, known, returning, callee, thumb);
-        let transfers = walker.open(walk, callee, &returns);
-        let thumb = self.believed.get(&caller).is_some_and(|(_, thumb)| *thumb);
-        self.absorb(caller, thumb, transfers);
+        match walker.open(walk, callee, &returns) {
+            Ok(transfers) => {
+                let thumb = self.believed.get(&caller).is_some_and(|(_, thumb)| *thumb);
+                self.absorb(caller, thumb, transfers);
+            }
+            Err(refusal) => self.refuse(caller, refusal),
+        }
     }
 
     /// Read the tables of each body, final once every callee is walked, and walk on through their arms; whether any body moved.
@@ -677,11 +693,15 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
             };
             let (walker, known, returning) = (self.walker, self.known, &self.returning);
             let returns = |callee, thumb| comes_back(walker, known, returning, callee, thumb);
-            if let Some(transfers) = walker.dispatch(walk, &returns) {
-                let thumb = self.believed.get(&address).is_some_and(|(_, thumb)| *thumb);
-                self.absorb(address, thumb, transfers);
-                moved = true;
+            match walker.dispatch(walk, &returns) {
+                Ok(Some(transfers)) => {
+                    let thumb = self.believed.get(&address).is_some_and(|(_, thumb)| *thumb);
+                    self.absorb(address, thumb, transfers);
+                }
+                Ok(None) => continue,
+                Err(refusal) => self.refuse(address, refusal),
             }
+            moved = true;
         }
         moved
     }
@@ -701,12 +721,21 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
             .map(|(address, walk)| (address, walker.handed(walk, &returns)))
             .collect::<Vec<_>>();
         self.read.extend(self.walks.keys().copied());
-        for (_, handed) in unread {
+        let mut refused = false;
+        for (address, handed) in unread {
+            let handed = match handed {
+                Ok(handed) => handed,
+                Err(refusal) => {
+                    self.refuse(address, refusal);
+                    refused = true;
+                    continue;
+                }
+            };
             for (target, thumb) in handed {
                 self.offer(target, Confidence::of(Basis::Handed), thumb);
             }
         }
-        !self.pending.is_empty()
+        refused || !self.pending.is_empty()
     }
 }
 
@@ -738,11 +767,14 @@ impl<W: Walker> Fixpoint<'_, W> {
             let Some(Ok(walk)) = self.walks.get_mut(&address) else {
                 continue;
             };
-            let Some(transfers) = walker.halt(walk, &returns) else {
-                continue;
-            };
-            let thumb = self.thumb(address);
-            self.absorb(address, thumb, transfers);
+            match walker.halt(walk, &returns) {
+                Ok(Some(transfers)) => {
+                    let thumb = self.thumb(address);
+                    self.absorb(address, thumb, transfers);
+                }
+                Ok(None) => continue,
+                Err(refusal) => self.refuse(address, refusal),
+            }
             moved = true;
         }
         moved
@@ -847,6 +879,8 @@ mod tests {
         /// A dispatch whose table, once read, has an arm calling this.
         Table(u64),
         Return,
+        /// Bytes whose reading is a defect: a walk resumed onto them is refused (D587).
+        Defect,
     }
 
     /// Straight-line bodies by entry; an address with none cannot be walked.
@@ -900,6 +934,7 @@ mod tests {
                 transfers.leaves = true;
                 false
             }
+            Step::Defect => false,
         }
     }
 
@@ -928,36 +963,44 @@ mod tests {
             walk: &mut At,
             _callee: u64,
             returns: &dyn Fn(u64, bool) -> bool,
-        ) -> Transfers {
+        ) -> Result<Transfers, ()> {
             walk.next += 1;
-            self.go(walk, returns)
+            // A defect reading on past the call refuses the walk (D587).
+            match self.0[&walk.address].get(walk.next) {
+                Some(Step::Defect) => Err(()),
+                _ => Ok(self.go(walk, returns)),
+            }
         }
 
         fn dispatch(
             &self,
             walk: &mut At,
             _returns: &dyn Fn(u64, bool) -> bool,
-        ) -> Option<Transfers> {
+        ) -> Result<Option<Transfers>, ()> {
             if std::mem::replace(&mut walk.tabled, true) {
-                return None;
+                return Ok(None);
             }
             let arms = self.0[&walk.address].iter().filter_map(|step| match step {
                 Step::Table(target) => Some(*target),
                 _ => None,
             });
             let calls = arms.collect::<Vec<_>>();
-            (!calls.is_empty()).then(|| Transfers {
+            Ok((!calls.is_empty()).then(|| Transfers {
                 calls,
                 ..Transfers::default()
-            })
+            }))
         }
 
-        fn handed(&self, walk: &At, _returns: &dyn Fn(u64, bool) -> bool) -> Vec<(u64, bool)> {
+        fn handed(
+            &self,
+            walk: &At,
+            _returns: &dyn Fn(u64, bool) -> bool,
+        ) -> Result<Vec<(u64, bool)>, ()> {
             let handed = self.0[&walk.address].iter().filter_map(|step| match step {
                 Step::Hand(target) => Some((*target, false)),
                 _ => None,
             });
-            handed.collect()
+            Ok(handed.collect())
         }
 
         fn declared(&self, address: u64) -> Option<Return> {
@@ -990,6 +1033,29 @@ mod tests {
         functions
             .map(|one| (one.address, one.confidence.basis))
             .collect()
+    }
+
+    /// A walk resumed past a call onto bytes it cannot read is refused whole: it states no call, its
+    /// caller's answer is that it comes back, and what it reached before stands (D587).
+    #[test]
+    fn a_walk_a_defect_stops_reading_on_is_refused_and_comes_back() {
+        let found = found(
+            &[
+                (
+                    0x1000,
+                    &[Step::Call(0x2000), Step::Defect, Step::Call(0x3000)],
+                ),
+                (0x2000, &[Step::Return]),
+                (0x3000, &[Step::Return]),
+            ],
+            &[0x1000],
+        );
+        assert!(matches!(found.walks.get(&0x1000), Some(Err(()))));
+        assert!(found.returns[&(0x1000, false)].comes());
+        assert_eq!(
+            seen(&found),
+            [(0x1000, Basis::Stated), (0x2000, Basis::Called)]
+        );
     }
 
     #[test]
