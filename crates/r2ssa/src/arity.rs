@@ -1071,12 +1071,15 @@ mod tests {
     fn a_slot_a_callee_proves_is_handed_on_at_its_registers_width() {
         let mut body = skeleton([read(), SlotUse::Unread, SlotUse::Unread, SlotUse::Unread]);
         body.columns = Box::new([call(Callee::Body(G), &[1])]);
+        body.columns[0].feeds[0] = set(&[0]);
         let settled = settle(&body, &|_| Some(stated(&[0, 1], &[], true)));
         let handed = SlotUse::HandedOn {
             bytes: ByteMask(0xff),
             to: Box::new([CallSiteId(0)]),
         };
         assert_eq!(settled.uses[1], handed);
+        // A slot the body reads itself stays its own read, whatever a callee also reads of it.
+        assert_eq!(settled.uses[0], read());
         assert_eq!(low_bytes(16), ByteMask(0xffff));
     }
 
@@ -1480,6 +1483,12 @@ mod tests {
         let settled = settle(&body, &move |_| Some(read.clone()));
         let observed = settled.area.as_ref().map(|area| area.slots.len());
         assert_eq!((observed, settled.floor), (Some(1), None));
+        // A stack home at another offset is not this store's, though its width matches.
+        let mut elsewhere = stacked.clone();
+        elsewhere.stack = Box::new([(8, 8, true)]);
+        let settled = settle(&body, &move |_| Some(elsewhere.clone()));
+        let observed = settled.area.as_ref().map(|area| area.slots.len());
+        assert_eq!(observed, Some(0));
         // A stack home that is a hole proves nothing.
         stacked.stack = Box::new([(0, 8, false)]);
         let settled = settle(&body, &move |_| Some(stacked.clone()));
