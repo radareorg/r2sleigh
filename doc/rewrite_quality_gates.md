@@ -20,7 +20,8 @@ Phases
 | Phase | Runs | In CI |
 |-------|------|-------|
 | `deps` | `cargo machete --skip-target-dir`; `cargo +<lints' nightly> udeps --workspace --all-targets --all-features` | `deps` job, every push |
-| `lint` | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; `cargo test -p r2rewrite` | `quality` job runs fmt, Clippy without `--all-targets`, and every test |
+| `lint` | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings` | `quality` job, every push (`--only lint`) |
+| `rewrite` | `cargo test -p r2rewrite`, its rule proofs among them | `quality` job's unit tests, which run every crate's |
 | `dylint` | `cargo dylint --path tools/dylints/r2sleigh_lints --workspace -- --all-features --lib --bins`, its warning count held to `warning-baseline.txt` by `scripts/dylint_ratchet.py` | `dylint` job, every push |
 | `kani` | every crate whose `src` holds a `kani::proof` harness; r2dec's proves D540's shift fold (`render/terms.rs`) | `kani` job, second tier (about 21 minutes, 18 of them r2ssa's strided division proof) |
 | `mutants` | `cargo mutants` on `crates/r2ssa/src/var.rs`, each mutant built in its own tree (`CARGO_TARGET_DIR` unset), what it must not mutate (the Kani harnesses, the disjoint flag bits' `|`) marked `#[cfg_attr(test, mutants::skip)]` in the source with its reason; output in `$CARGO_TARGET_DIR/quality-gate/mutants-r2ssa-var` (default `target/`); 82 mutants, 69 caught and 13 unviable, in about 14 minutes | local only |
@@ -28,8 +29,10 @@ Phases
 | `frame` | builds `r2s`, then `scripts/frame_agree.py --committed` at D633's bounds | local only |
 | `equiv` | `tests/equiv`'s unit tests, builds `r2s`, then `tests/equiv/run_equiv.py` against `tests/equiv/baseline.json` | `equivalence-harness` and the sharded `equivalence` jobs |
 
-CI runs no phase twice: the `quality` job already compiles the workspace on the
-pinned stable, and the equivalence jobs shard what `equiv` runs serially.
+CI runs no phase twice: the `quality` job runs `lint` and then every crate's
+tests, `rewrite` among them, and the equivalence jobs shard what `equiv` runs
+serially. `lint`'s `--all-targets` costs CI about 10 s: cold Clippy on four
+jobs took 89.5 s without it and 99.7 s with it.
 `mutants` stays local: CI's `contracts` re-reads the committed mutant outcomes
 (`mutants_d213.py --check`, `mutants_s31a.py --check`) instead of rerunning
 them. `frame` stays local until a job carries the committed census's binaries.

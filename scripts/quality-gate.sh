@@ -11,8 +11,8 @@ missing one fails the gate with an install hint (exit 127).
 
 Phases (and the CI job that runs each, doc/rewrite_quality_gates.md):
   deps       cargo machete; cargo udeps on the Dylint toolchain    (deps)
-  lint       cargo fmt --check; cargo clippy --all-targets;
-             cargo test -p r2rewrite                               (quality, without --all-targets)
+  lint       cargo fmt --check; cargo clippy --all-targets         (quality)
+  rewrite    cargo test -p r2rewrite, its rule proofs among them    (quality's unit tests)
   dylint     r2sleigh_lints over --lib --bins, held to
              tools/dylints/r2sleigh_lints/warning-baseline.txt     (dylint)
   kani       every Kani harness in the repo                        (kani, second tier)
@@ -27,7 +27,7 @@ Environment:
 EOF
 }
 
-all_phases="deps lint dylint kani mutants contracts frame equiv"
+all_phases="deps lint rewrite dylint kani mutants contracts frame equiv"
 dry_run=0
 only=""
 while [ "$#" -gt 0 ]; do
@@ -166,7 +166,7 @@ fi
 
 phase "Tool availability checks"
 require_file Cargo.toml
-if selected deps || selected lint || selected dylint || selected kani || selected mutants \
+if selected deps || selected lint || selected rewrite || selected dylint || selected kani || selected mutants \
     || selected frame || selected equiv; then
     require_command cargo "install Rust from https://rustup.rs/"
     require_command rustup "install Rust from https://rustup.rs/"
@@ -223,6 +223,10 @@ if selected lint; then
     phase "Formatting and Clippy"
     run cargo fmt --all -- --check
     run cargo clippy --workspace --all-targets --all-features -- -D warnings
+fi
+
+if selected rewrite; then
+    phase "r2rewrite's tests"
     run cargo test -p r2rewrite
 fi
 

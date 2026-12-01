@@ -107,10 +107,9 @@ jobs:
         run: |
           echo "rustc:      $(rustc --version)"
           echo "cargo:      $(cargo --version)"
-      - name: Rustfmt
-        run: cargo fmt --all -- --check
-      - name: Clippy (all features)
-        run: cargo clippy --workspace --all-features -- -D warnings
+      # scripts/quality-gate.sh's lint phase, the one spelling of fmt and Clippy (ROADMAP D698).
+      - name: Rustfmt + Clippy (all targets, all features)
+        run: bash scripts/quality-gate.sh --only lint
       - name: Structure (the debt may fall, never rise)
         run: bash scripts/structure-report.sh
       # --no-fail-fast, always: without it one crate's known failure hides
@@ -1117,7 +1116,8 @@ jobs:
     name: Release Build
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    needs: [quality, capture-gate, diff-r2, source-gold, source-gold-aarch64, equivalence-harness, equivalence, equivalence-aarch64, coverage]
+    # kani runs in the full tier only, which a push to master always is (`plan`).
+    needs: [quality, dylint, deps, kani, capture-gate, diff-r2, source-gold, source-gold-aarch64, equivalence-harness, equivalence, equivalence-aarch64, coverage]
     if: github.ref == 'refs/heads/master'
     steps:
       - uses: actions/checkout@v7
