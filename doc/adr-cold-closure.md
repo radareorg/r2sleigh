@@ -64,6 +64,34 @@ Interface recovery states a body's arity skeleton and decides its arity with one
   rows (`RegisterEffects`, hence walks) over the callees' pruned pending cone.
 - D693 is recovery's internal refactor, and the skeleton stays private to r2ssa; D694 exports it
   as its first reader outside recovery.
+- Rulings, decided 2026-12-01: **R1** a pinned body's count still rises through its callees'
+  statements, and a pin only floors it (this supersedes "a pinned body settles to what it reads
+  alone" above); **R2** a slot a floor callee's statement lists as read proves the caller's
+  parameter, and an unlisted one stays unproven; **R3** a tail hand-off reads the tail callee's
+  statement as a call does. A variadic callee is a floor that keeps its tail; a `Stated` callee
+  whose arguments go unreached is a pin.
+- As built (D693, `r2ssa::arity`): per section, `count = max(c0, j + 1 for each entry slot j a
+  slot some callee reads carries)`, monotone in the callees' counts; exact where no pin stands and
+  no slot past the count may reach a call its callee's statement leaves unbounded. `c0` is rule 1
+  over the body's own uses, which rest on no walked body's call (`find_beside`: their arguments are
+  no observation root, and each reads nothing). Each call that may read past its list is a column:
+  the slots whose entry value may arrive (the probe's reach); for a walked body's call, the slots a
+  callee finds a value in, the entry slots each value carries, the integer slots written before the
+  call (the count W7 reads off the registers), the argument-area slots stored before it with their
+  widths, and the slots holding a printf literal with its operand count. A callee reads: stating
+  nothing, the written slots; a floor, its listed slots and the written ones past its homes, and a
+  variadic one the tail its literal format consumes; an exact statement whose homes the call holds,
+  its listed slots; one whose homes it does not hold, nothing (a pin). A home a walked call of
+  unproven arity may be handed is that call's until its statement says otherwise. `settle` is pure
+  and total, `O(calls × R + callees)`; the skeleton costs one more `O(V + E)` observation closure,
+  `O(calls × R)` reaching walks and stack walks ending at the first slot holding no store.
+- As built, one call model: `Callees::keep` states each walked direct body callee's held kept set
+  in every preparation (alone, resolved, root) and in the convention seal, before any body states
+  its interface. The dispatch-table and supervisor-halt seals stay outside it: they run inside the
+  walk, where asking a callee's `Summary` (hence its walk) could ask the walk being built. Under it
+  a forwarder whose callees keep the float and second lanes leaves only the integer lane at its
+  returns, so recovery states that lane as the unproven result's carrier (D317); without it the
+  closed world found no carrier for `__libc_start_main`'s `main` and refused.
 
 ### 2. Arity composes over the hand-on graph (r2engine)
 
@@ -594,6 +622,37 @@ in the kernel. D695's real W = 64 run must confirm every row.
    differential (the census, the 138 functions, the 7 A/B functions) should run at D693 and gate
    D694, as the Gates section says. This step records the emulated differential above: 94.5% agree
    on the four cases, and every disagreement is judged.
+
+## Settle differential (D693)
+
+A temporary env-gated probe, reverted: every `CalleeReads` and `Resolved` row a run computes,
+dumped by a round-19 build (`8398130c`), and, in the D693 build, `settle` over each such
+function's alone skeleton with those final callee rows (`Resolved` where held, else the alone
+read). A row agrees where both sections' counts and floor or exact are equal. Bodies whose
+interface DWARF states have no skeleton (230 rows: pigz, the census's `*g` and zig binaries).
+
+| | cold cases | 138 A/B functions | census corpus |
+|---|---:|---:|---:|
+| against round-19's `Resolved` | 1,383 of 1,424 | 295 of 297 | 209 of 209 |
+| against D693's own `Resolved` | 1,402 of 1,435 | 295 of 297 | 209 of 209 |
+| `settle` with no statement against D693's alone read | 1,435 of 1,435 | 296 of 296 | 209 of 209 |
+
+The last row is invariant 2 for a preparation: an alone read's arity is `settle` over its
+skeleton. Against round-19 the alone reads move in 11 bodies, each a rise (more parameters or a
+floor made exact), all from the one call model. The 42 disagreements with round-19:
+
+| Class | Rows | Judgement |
+|-------|-----:|-----------|
+| A tail hand-off (R3), or a callee round-19's resolution left unstated, whose final row reads the slot | 24 | gain: vim `alloc` takes `alloc_check`'s one parameter (19 tails, 5 calls; R2 where the row is a floor) |
+| A pinned body rises through its callees (R1) | 7 | gain: bash `find_variable` hands `name` to `var_lookup`, which reads it |
+| Round-19's resolution below its own alone count | 4 | gain: vim `emsg2(s, a1)` passes `a1` to `vim_snprintf`'s written tail, as round-19's alone read counts it |
+| A cycle member whose final row is exact, stated at a floor or unstated by round-19's fixpoint | 3 | gain: vim `0x117850`, `0x210ee0`, `0xe44b0` (D691's seeded-member class) |
+| A callee stated otherwise by round-19's resolution | 2 | gain: vim `0x1c45d0` (R2 over `vim_snprintf`'s listed slots), `0xe1520` (a tail to a floor) |
+| Round-19 exact against callees its fixpoint assumed exact, whose final rows are floors | 1 | soundness: vim `0xa73d0` hands `rsi` to `0x221820`, a floor of none |
+| The argument area's reads rest on the full observations | 1 | left: pumasim `QGridLayout(QWidget*, int, int, int, int, const char*)` hands its stack `name` only to a walked call, so alone the read is unknown (`ArgumentAreaRead`); D694 states the area beside the walked calls, with each column's argument-area feeds |
+
+The census is byte-identical to round-19. `census.py stats` moves under the one call model (its
+baseline commit names each counter). cargo-mutants: 62 of 62 viable mutants of `arity.rs` caught.
 
 ## What it deletes
 
