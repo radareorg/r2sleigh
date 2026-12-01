@@ -684,6 +684,10 @@ Wall at W = 1, release, against round-19: vim 87.1 → 129.2 s, bash 13.8 → 28
 only (otherwise this build) bash takes 15.2 s: the rise is the floors each further slot names,
 which `arity_owners` re-prepares (D694's deletion), not `settle`.
 
+cargo-mutants over `arity.rs`: 117 mutants, 88 caught, 11 unviable, 2 timeouts (the self call's
+fixpoint does not end under a reversed `unproven` or `settled` rule) and 16 missed, each since
+caught by a test beside the rule (rerun at those sites: 21 of 22 caught, the last by hand).
+
 ## What it deletes
 
 - In `resolved.rs`: `arity_owners`, `arity_open`, the arity half of `member_owned`, the count and
