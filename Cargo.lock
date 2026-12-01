@@ -1035,6 +1035,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "mutants"
+version = "0.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "add0ac067452ff1aca8c5002111bd6b1c895baee6e45fcbc44e0193aea17be56"
+
+[[package]]
 name = "nu-ansi-term"
 version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1404,6 +1410,7 @@ dependencies = [
 name = "r2ssa"
 version = "0.1.0"
 dependencies = [
+ "mutants",
  "petgraph",
  "proptest",
  "r2abi",

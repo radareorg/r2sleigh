@@ -249,9 +249,8 @@ if selected mutants; then
     phase "Targeted cargo mutants for r2ssa var"
     mutants_jobs="${R2SLEIGH_MUTANTS_JOBS:-2}"
     mutants_timeout="${R2SLEIGH_MUTANTS_TIMEOUT:-300}"
-    # cargo mutants creates its output directory but not that directory's parent. A Kani
-    # harness is `cfg(kani)`, which `cargo test` never compiles, so mutating it proves nothing;
-    # `|` to `^` joining disjoint flag bits is the same function.
+    # cargo mutants creates its output directory but not that directory's parent. What it must
+    # not mutate is marked `#[mutants::skip]` in the source, its reason beside it.
     mutants_out="${CARGO_TARGET_DIR:-target}/quality-gate"
     run mkdir -p "$mutants_out"
     # Each job builds in its own copy of the tree; a shared CARGO_TARGET_DIR serialises the jobs
@@ -259,8 +258,6 @@ if selected mutants; then
     run env -u CARGO_TARGET_DIR cargo mutants --no-config \
         --manifest-path crates/r2ssa/Cargo.toml \
         --file crates/r2ssa/src/var.rs \
-        --exclude-re 'kani_proofs::' \
-        --exclude-re 'replace \| with \^ in <impl From<SSAVarFields> for SSAVar>::from' \
         --baseline run \
         --jobs "$mutants_jobs" \
         --timeout "$mutants_timeout" \

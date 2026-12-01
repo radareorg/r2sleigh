@@ -151,6 +151,12 @@ fn index_hash_of(name: u32, version: u32, rest: [u64; 4]) -> u64 {
         .fold(round(u64::from(name) << 32, u64::from(version)), round)
 }
 
+/// The `flags` byte the written form's two flags spell.
+#[cfg_attr(test, mutants::skip)] // CONSTANT and LANE are disjoint bits, so `|` and `^` agree.
+const fn flag_bits(constant: bool, lane: bool) -> u8 {
+    (if constant { CONSTANT } else { 0 }) | (if lane { LANE } else { 0 })
+}
+
 impl From<SSAVarFields> for SSAVar {
     fn from(fields: SSAVarFields) -> Self {
         Self {
@@ -159,11 +165,7 @@ impl From<SSAVarFields> for SSAVar {
             version: fields.version,
             size: fields.size,
             rename_disambiguator: fields.rename_disambiguator,
-            flags: (if fields.constant_bits.is_some() {
-                CONSTANT
-            } else {
-                0
-            }) | (if fields.lane { LANE } else { 0 }),
+            flags: flag_bits(fields.constant_bits.is_some(), fields.lane),
         }
     }
 }
@@ -685,6 +687,7 @@ mod tests {
 }
 
 #[cfg(kani)]
+#[cfg_attr(test, mutants::skip)] // `cargo test` never compiles a harness, so mutating one proves nothing.
 mod kani_proofs {
     use super::*;
 

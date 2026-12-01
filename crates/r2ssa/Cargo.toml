@@ -23,6 +23,8 @@ sleigh-config = ["dep:sleigh-config", "r2sleigh-lift/x86"]
 work-meter = []
 
 [dev-dependencies]
+# `#[mutants::skip]` marks code `cargo mutants` must not mutate, with its reason beside it.
+mutants = "0.0.4"
 r2source = { path = "../r2source", features = ["testing"] }
 proptest = "1.12"
 r2sleigh-lift = { path = "../r2sleigh-lift", default-features = false, features = ["x86", "arm"] }
