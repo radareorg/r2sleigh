@@ -1606,6 +1606,82 @@ mod tests {
         assert_eq!(settled.floor, None);
     }
 
+    /// An area read of `held` at `slot`, through byte `end`.
+    fn area_read(slot: u64, end: u32, held: AreaHeld) -> AreaSlotRead {
+        AreaSlotRead {
+            slot,
+            end,
+            held,
+            fed: None,
+        }
+    }
+
+    #[test]
+    fn the_area_places_an_unproven_read_only_below_an_observed_one() {
+        let settled = |reads: &[AreaSlotRead]| {
+            let mut body = skeleton([read(), read(), SlotUse::Unread, SlotUse::Unread]);
+            body.area = Some(area(reads));
+            settle(&body, &none).area.expect("an area")
+        };
+        let below = settled(&[
+            area_read(1, 8, AreaHeld::Observed),
+            area_read(0, 8, AreaHeld::Unproven),
+        ]);
+        let kinds = below
+            .slots
+            .iter()
+            .map(|slot| slot.read())
+            .collect::<Vec<_>>();
+        assert_eq!(kinds, [StackSlotRead::Unproven, StackSlotRead::Observed]);
+        assert!(!below.unknown);
+        // At or above the highest observed slot an unproven read bounds nothing.
+        for at in [1, 2] {
+            let above = settled(&[
+                area_read(1, 8, AreaHeld::Observed),
+                area_read(at, 8, AreaHeld::Unproven),
+            ]);
+            assert!(above.unknown, "{at}");
+        }
+        // A read across its slot's end places no parameter there.
+        let across = settled(&[area_read(0, 12, AreaHeld::Observed)]);
+        assert!(across.unknown && across.slots.is_empty());
+    }
+
+    #[test]
+    fn the_area_holds_holes_up_to_its_budget_below_the_highest_read() {
+        let observed = BTreeMap::from([(0, Some(8)), (70, Some(8))]);
+        let area = area_slots((&observed, &BTreeMap::new()), 8, 8);
+        assert!(area.past_budget);
+        assert_eq!(area.slots.len(), HOLE_BUDGET + 1);
+        let holes = area.slots.iter().filter(|slot| slot.is_hole()).count();
+        assert_eq!(holes, HOLE_BUDGET);
+        let near = BTreeMap::from([(0, Some(8)), (3, Some(4))]);
+        let area = area_slots((&near, &BTreeMap::new()), 8, 8);
+        assert!(!area.past_budget);
+        assert_eq!(area.slots.len(), 4);
+        // An unproven read wider than the observed one keeps the slot unproven at its width.
+        let wider = BTreeMap::from([(0, 8)]);
+        let area = area_slots(
+            (&BTreeMap::from([(0, Some(1)), (1, Some(8))]), &wider),
+            8,
+            8,
+        );
+        assert_eq!(
+            (area.slots[0].read(), area.slots[0].observed_bytes()),
+            (StackSlotRead::Unproven, 8)
+        );
+        let narrow = BTreeMap::from([(0, 1)]);
+        let area = area_slots(
+            (&BTreeMap::from([(0, Some(4)), (1, Some(8))]), &narrow),
+            8,
+            8,
+        );
+        assert_eq!(
+            (area.slots[0].read(), area.slots[0].observed_bytes()),
+            (StackSlotRead::Observed, 4)
+        );
+    }
+
     /// Every statement over three slots with no format: each home set, each hole set within it,
     /// exact or a floor.
     fn statements3() -> Vec<CalleeArity> {
