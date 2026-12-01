@@ -3065,6 +3065,12 @@ impl TrustedSsaArtifact {
                 provisional_machine_context
                     .bind_format_tails(blocks.as_slice(), source.image().immutable_literals());
                 provisional_machine_context.set_callee_statements(&callee_statements);
+                // The walked bodies it calls, each with what it states here: `settle`'s callees.
+                provisional_machine_context.set_walked_callees(
+                    (callee_preserved_carriers.keys())
+                        .map(|entry| (*entry, callee_interfaces.get(entry).cloned()))
+                        .collect(),
+                );
                 provisional_machine_context
                     .set_slot_targets(correlated_call_sites.slot_targets.clone());
                 provisional_machine_context

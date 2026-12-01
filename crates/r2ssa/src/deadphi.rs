@@ -27,7 +27,9 @@ use std::collections::BTreeSet;
 
 use crate::graph::{InstId, SsaGraph, UseSite, ValueId};
 use crate::liveout::FunctionLiveOut;
-use crate::obligation::{SemanticInstructionState, SemanticObligationInventory};
+use crate::obligation::{
+    SemanticInstructionState, SemanticObligationInventory, SemanticObligationKind,
+};
 use crate::semantic::{PreparedFunctionFacts, SourceBoundaryFacts, SourceCallArgumentValue};
 
 /// Which merges no observation depends on.
@@ -79,6 +81,18 @@ impl ProvenProgramObservations {
         facts: &PreparedFunctionFacts,
         machine_context: Option<&crate::SourceMachineContext>,
     ) -> Option<Self> {
+        Self::find_beside(graph, live_out, facts, machine_context, &|_| false)
+    }
+
+    /// What the body observes on its own beside the calls `beside` names: no argument of one is a
+    /// root, and none reads what it is handed (doc/adr-cold-closure.md, §1). `O(V + E)`, as `find`.
+    pub fn find_beside(
+        graph: &SsaGraph,
+        live_out: &FunctionLiveOut,
+        facts: &PreparedFunctionFacts,
+        machine_context: Option<&crate::SourceMachineContext>,
+        beside: &dyn Fn(InstId) -> bool,
+    ) -> Option<Self> {
         if !facts.obligations.is_complete() {
             return None;
         }
@@ -90,7 +104,10 @@ impl ProvenProgramObservations {
             masks.insert(value, demand);
         }
         for obligation in facts.obligations.obligations().values() {
-            if !obligation.id.kind.is_positive_observation_root() {
+            let argument = obligation.id.kind == SemanticObligationKind::CallArgument;
+            if !obligation.id.kind.is_positive_observation_root()
+                || argument && obligation.source.graph_inst().is_some_and(beside)
+            {
                 continue;
             }
             for input in obligation.inputs.iter().copied() {
@@ -114,7 +131,7 @@ impl ProvenProgramObservations {
         // What an unmodelled instruction, or a call nothing bounds, reads, and what those values
         // depend on (D434). O(V + E).
         let unbounded = (facts.boundaries.calls.values())
-            .filter(|boundary| boundary.may_read_unlisted())
+            .filter(|boundary| boundary.may_read_unlisted() && !beside(boundary.at))
             .flat_map(|boundary| graph.call_boundary_reads(boundary.at));
         let unmodelled = (facts.obligations.unmodelled().iter())
             .chain(unbounded)
@@ -216,7 +233,7 @@ impl HeldArgumentLanes {
 
     /// The bytes of `input` one observation root reads: a held argument's lane, else all.
     fn mask(&self, obligation: &crate::obligation::SemanticObligation, input: ValueId) -> ByteMask {
-        use crate::obligation::{SemanticObligationComponent, SemanticObligationKind};
+        use crate::obligation::SemanticObligationComponent;
         let SemanticObligationComponent::RegisterSlot { index, storage } = obligation.id.component
         else {
             return ByteMask::All;

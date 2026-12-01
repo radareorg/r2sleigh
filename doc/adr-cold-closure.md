@@ -64,6 +64,46 @@ Interface recovery states a body's arity skeleton and decides its arity with one
   rows (`RegisterEffects`, hence walks) over the callees' pruned pending cone.
 - D693 is recovery's internal refactor, and the skeleton stays private to r2ssa; D694 exports it
   as its first reader outside recovery.
+- Rulings, decided 2026-12-01: **R1** a pinned body's count still rises through its callees'
+  statements, and a pin only floors it (this supersedes "a pinned body settles to what it reads
+  alone" above); **R2** a slot a floor callee's statement lists as read proves the caller's
+  parameter, and an unlisted one stays unproven; **R3** a tail hand-off reads the tail callee's
+  statement as a call does. A variadic callee is a floor that keeps its tail; a `Stated` callee
+  whose arguments go unreached is a pin.
+- As built (D693, `r2ssa::arity`): per section, `count = max(c0, j + 1 for each entry slot j a
+  slot some callee surely reads carries)`; exact where no pin stands and no slot past the count,
+  every one of them, may be handed a call its callee's statement leaves unbounded. `c0` is rule 1
+  over the body's own uses, which rest on no walked body's call (`find_beside`). A column per call
+  that may read past its list holds the slots whose entry value may arrive, and for a walked call
+  the slots a callee finds a value in, the entry slots (and argument-area reads) each value carries,
+  the integer slots written before it (W7), the stack homes stored before it with their feeds, and
+  the integer slots holding a printf literal or a constant. A callee reads: stating nothing, the
+  written slots (W7, the convention's count); otherwise its listed slots (R2), whether its homes are
+  held or not, and a variadic one the tail its call fixes (the literal's operands, or
+  `SourceTailCount::bound` of the constant at its count parameter), which also bounds that call. An
+  exact callee whose home the call does not hold is `Stated`, named by the slots that reach it; a
+  stack parameter it reads that the call does not store, or one no slot places, pins the call. A home
+  a walked call of unproven arity may be handed names that call instead of `Homed`. The argument
+  area is read on the body's own, and a read a credited callee read carries is observed, one only
+  handed to an unbounded call unproven, one handed to no call none. A call to the body itself reads
+  the iterate, from an exact statement of nothing, until it repeats.
+- The lattice `settle` is monotone over: a statement rises with its homes, its reads and a fall
+  from exact to floor; counts never fall as a callee rises, and at equal counts exactness never
+  rises (an exhaustive inline property test). "No statement" is not its bottom: it reads the W7
+  prefix, so D694 seeds from the alone statements or the exact statement of nothing.
+- Cost: `settle` is `O(calls × R²)` (each credited slot's carried set) plus a sort of each slot's
+  reached calls; the self call's fixpoint ends within `2(R + 1)` rounds. The skeleton costs one
+  more `O(V + E)` observation closure, `O(calls × R)` reaching walks, one dependents worklist
+  `O((R + A) × (V + E))` for A argument-area reads, and stack walks ending at the first slot holding
+  no store. Every preparation's arity is `settle`; the engine's cycle assumption
+  (`Assumed::of/raise`, `arity_owners`) stays until D694 deletes it.
+- As built, one call model: `Callees::keep` states each walked direct body callee's held kept set
+  in every preparation (alone, resolved, root) and in the convention seal; imports and sealed import
+  slots are no walked body, whatever interface is held. The dispatch-table and supervisor-halt
+  seals stay outside it: they run inside the walk, where asking a callee's `Summary` (hence its walk) could ask the walk being built. Under it
+  a forwarder whose callees keep the float and second lanes leaves only the integer lane at its
+  returns, so recovery states that lane as the unproven result's carrier (D317); without it the
+  closed world found no carrier for `__libc_start_main`'s `main` and refused.
 
 ### 2. Arity composes over the hand-on graph (r2engine)
 
@@ -594,6 +634,59 @@ in the kernel. D695's real W = 64 run must confirm every row.
    differential (the census, the 138 functions, the 7 A/B functions) should run at D693 and gate
    D694, as the Gates section says. This step records the emulated differential above: 94.5% agree
    on the four cases, and every disagreement is judged.
+
+## Settle differential (D693)
+
+A temporary env-gated probe, reverted: every `CalleeReads` and `Resolved` row a run computes,
+dumped by a round-19 build (`8398130c`), and, in the D693 build, `settle` over each such
+function's alone skeleton with those final callee rows (`Resolved` where held, else the alone
+read). A row agrees where both sections' counts and floor or exact are equal. Bodies whose
+interface DWARF states have no skeleton (230 rows). The rows carry no counted tail, so the probe
+credits none (the engine does).
+
+| | cold cases | 138 A/B functions | census corpus |
+|---|---:|---:|---:|
+| against round-19's `Resolved` | 1,178 of 1,424 | 255 of 298 | 198 of 209 |
+
+The 278 functions that disagree, by class:
+
+| Class | Rows | Judgement |
+|-------|-----:|-----------|
+| A slot past the first past the count reaches a call its callee leaves unbounded | 232 | soundness, the reviewed rule: a floor callee (184; bash `xrealloc` hands `rcx` to `fatal_error`, whose format `dcgettext` returns), a callee round-19 never prepared (22, the probe's gap), an indirect call (8), a `Stated` one (5), mixed (13) |
+| A floor callee's unlisted written slot proves nothing (R2) | 22 | soundness: bash `err_unboundvar(name)` hands `name` to `report_error`'s tail, whose format no literal fixes |
+| A self call reads what the body settles to | 1 | gain: vim `check_snapshot_rec(a, b)` was 6 through `sete r8b`/`r9b` under W7 |
+| A tail hand-off (R3), a pinned body rising (R1), or a callee round-19 left unstated | 33 | gain, as before |
+| A variadic call whose literal or constant count fixes its tail bounds it | 8 | gain: bash `file_error` calls `report_error("%s: %s", name, strerror(errno))` |
+| A cycle member exact by its final rows | 3 | gain: vim `0x117850`, `0x210ee0`, `0xe44b0` |
+| The argument area handed to a floor callee's unlisted slot | 1 | soundness (R2): pumasim `QGridLayout(QWidget*, int, int, int, int, const char*)` hands `name` in `r8` to `QLayout`, a floor listing four |
+
+Rows: 300, some functions in two sets. No disagreement is a loss settle could fix: each drop in
+count or exactness rests on a call the callee's statement leaves unbounded. The 232 floors are the
+measured price of checking every slot, which the composition (D694) and floor statements naming the
+slots they may read past are to repay.
+
+Against D693's own rows (`Resolved` where held, else the alone read), settle agrees with 1,948 of
+1,995 cold, 319 of 321 A/B and 208 of 209 census rows. Of the 50 that disagree, 45 rise (count or
+exactness) where the engine's `Resolved` never re-prepared against the final callee rows (R1, R3, a
+pinned body, the seeded cycle members); four vim callers of `emsgn` fall because `Resolved` read
+`emsgn`'s alone row (listing `rsi` through W7) and settle its final one (not listing it), the
+staleness D694 deletes; shapes `0x401515` is the rows' missing counted tail (the engine renders it
+exact).
+
+The census moves in 23 functions: 21 proof lines now name the call a slot past the count reaches;
+shapes `main` refuses its call to `shape_function_pointer`, whose `r8` and `r9` reach an indirect
+call; c_cleanup `main`'s `argv` reaches `guarded`, a floor, so its result is read whole. Engine
+tests judged: `_Znwm`'s uncited row (D411) floors its caller; a self-recursive writer is exact, so
+its caller's result is `Ambiguous`, the slot unfolded either way.
+
+Wall at W = 1, release, against round-19: vim 87.1 → 129.2 s, bash 13.8 → 28.3 s, 0pack 16.3 →
+19.0 s, pumasim 27.0 → 29.1 s, 0pack `0x58e3d0` 10.8 → 13.5 s. With the probe at the first slot
+only (otherwise this build) bash takes 15.2 s: the rise is the floors each further slot names,
+which `arity_owners` re-prepares (D694's deletion), not `settle`.
+
+cargo-mutants over `arity.rs`: 117 mutants, 88 caught, 11 unviable, 2 timeouts (the self call's
+fixpoint does not end under a reversed `unproven` or `settled` rule) and 16 missed, each since
+caught by a test beside the rule (rerun at those sites: 21 of 22 caught, the last by hand).
 
 ## What it deletes
 

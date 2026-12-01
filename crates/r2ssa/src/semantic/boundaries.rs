@@ -738,6 +738,98 @@ impl StackArgument {
     }
 }
 
+/// The merges that hand a call what the function was handed (`merges_of_arrivals`), found once
+/// for every call [`written_value`] asks of.
+pub(crate) fn arrival_merges(graph: &SsaGraph) -> crate::dense::IdSet<ValueId> {
+    merges_of_arrivals(graph)
+}
+
+/// Whether the convention's count with no statement reads what `reaching` (a slot's value at a
+/// call, merges unresolved) finds off the registers (`convention_call_boundary`): a value the body
+/// wrote, no merge with an arrival nor an earlier call's clobber.
+pub(crate) fn written_value(
+    graph: &SsaGraph,
+    reaching: Option<ReachingAbiState>,
+    arrivals: &crate::dense::IdSet<ValueId>,
+) -> bool {
+    matches!(reaching, Some(ReachingAbiState::Value(value))
+        if graph.written_by_body(value)
+            && !arrivals.contains(value)
+            && !value_is_call_clobber(graph, value))
+}
+
+/// One solver of where the stack pointer stands at each call, which every call that asks shares.
+pub(crate) fn stack_pointer_reaching<'a>(
+    function: &'a SSAFunction,
+    graph: &'a SsaGraph,
+) -> Option<ReachingStorage<'a>> {
+    (function.stack_pointer_carrier()).map(|carrier| ReachingStorage::new(function, graph, carrier))
+}
+
+/// The convention's argument-area slots a call finds stored before it, from the first: each slot's
+/// offset at the call with the widths stored there and the values found, up to the first slot
+/// holding none, so the walk ends at the stores the run before the call makes; a transfer spends
+/// `spent` bytes of the stack before the callee reads it. `O(slots × widths)` stack walks.
+pub(crate) fn stored_stack_homes(
+    body: Body<'_>,
+    (at, spent): (InstId, i64),
+    mut stack_pointer: Option<&mut ReachingStorage<'_>>,
+) -> Vec<(i64, Vec<u32>, Vec<ValueId>)> {
+    let Body {
+        function,
+        prep,
+        graph,
+        machine_context,
+    } = body;
+    let mut homes = Vec::new();
+    let (Some(machine_context), Some((block_addr, op_index))) =
+        (machine_context, graph.walk_start(at))
+    else {
+        return homes;
+    };
+    let Some(placement) = (machine_context.convention()).and_then(|model| model.stack_arguments())
+    else {
+        return homes;
+    };
+    let stride = placement.stride_bytes();
+    let mut widths = [stride, 8, 4, 2, 1]
+        .into_iter()
+        .filter(|width| *width <= stride)
+        .collect::<Vec<_>>();
+    widths.dedup();
+    for position in 0.. {
+        let Some(offset) = placement.offset_of(position) else {
+            break;
+        };
+        let (mut stored, mut values) = (Vec::new(), Vec::new());
+        for width in widths.iter().copied() {
+            let Some(argument) = StackArgument::of(offset, width, spent) else {
+                continue;
+            };
+            let at = CallPosition {
+                function,
+                prep,
+                graph,
+                block_addr,
+                op_index,
+            };
+            if let Some((value, _)) =
+                reaching_stack_argument_before_call(at, argument, stack_pointer.as_deref_mut())
+            {
+                stored.push(width);
+                values.push(value);
+            }
+        }
+        if stored.is_empty() {
+            break;
+        }
+        values.sort_unstable();
+        values.dedup();
+        homes.push((offset, stored, values));
+    }
+    homes
+}
+
 pub(crate) fn reaching_stack_argument_before_call(
     at: CallPosition<'_>,
     argument: StackArgument,

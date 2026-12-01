@@ -900,13 +900,9 @@ pub(crate) fn convention_seal_of(
     let ptr_bits = crate::engine_effective_ptr_bits(target.arch);
     let mut imports = Callees::default();
     let body = &walked.root.body;
-    declare_imports(
-        &native,
-        target,
-        &reached(body, program),
-        ptr_bits,
-        &mut imports,
-    );
+    let targets = reached(body, program);
+    declare_imports(&native, target, &targets, ptr_bits, &mut imports);
+    imports.keep(&targets, program);
     let restatement = native.restatement(body.entry);
     // Built through the tables the walk followed, as Ge's whole-body seal reads them (D285).
     let construction =
@@ -953,7 +949,7 @@ fn state_asked(
             (callees.mapped).insert(address, read.mapping);
         }
         if let Ok(facts) = &read.facts {
-            callees.record_reads(address, facts, program);
+            callees.record_reads(address, facts);
             stated = true;
         }
         if let Some(writes) = program.callee_writes(address) {
@@ -1589,8 +1585,9 @@ fn resolved_alone(
     let mut imports = Callees::default();
     let targets = reached(&walked.root.body, native.program);
     declare_imports(native, target, &targets, ptr_bits, &mut imports);
+    imports.keep(&targets, native.program);
     // Each resolved owner of its result or arity, read as any callee's statement.
-    imports.state(stated.owners, native.program);
+    imports.state(stated.owners);
     // An assumed member states its interface and what it writes: nothing it preserves or reaches.
     for (member, interface, writes) in stated.assumed {
         if let Some(writes) = writes {
@@ -1798,15 +1795,7 @@ fn read_callees(
     let targets = reached(&root.body, native.program);
     let declared = declare_imports(native, target, &targets, ptr_bits, &mut callees);
     let mut facts = Vec::new();
-    // An import has no body here, declared or not: its stub's arity is the loader's (P7). A
-    // sealed import slot is a word of data.
-    let bodies: Vec<u64> = targets
-        .iter()
-        .copied()
-        .filter(|address| !callees.interfaces.contains_key(address))
-        .filter(|address| native.program.import_at(*address).is_none())
-        .filter(|address| crate::stated::sealed_import(native.program, *address).is_none())
-        .collect();
+    let bodies = callees.keep(&targets, native.program);
     let mut unread = Vec::new();
     for address in &bodies {
         let read = native.program.read_callee(*address, &mut || {
@@ -1819,7 +1808,7 @@ fn read_callees(
         }
         match &read.facts {
             Ok(derived) => {
-                callees.record(*address, derived, native.program);
+                callees.record(*address, derived);
                 // A callee whose read bounds no write states them composed (D441).
                 if !callees.writes.contains_key(address)
                     && let Some(writes) = native.program.callee_writes(*address)
@@ -2013,29 +2002,43 @@ impl Callees {
     }
 
     /// Each resolved owner that proved facts, read as any callee's statement.
-    fn state(&mut self, owners: &[(u64, Arc<CalleeRead>)], program: &dyn Program) {
+    fn state(&mut self, owners: &[(u64, Arc<CalleeRead>)]) {
         for (owner, read) in owners {
             if let Ok(facts) = &read.facts {
-                self.record(*owner, facts, program);
+                self.record(*owner, facts);
                 self.mapped.insert(*owner, read.mapping);
             }
         }
     }
 
-    /// One callee's statement; what it keeps is its register effect's, the one owner (D320).
-    fn record(&mut self, address: u64, facts: &CalleeFacts, program: &dyn Program) {
-        self.record_reads(address, facts, program);
+    /// One callee's statement; what it keeps `keep` states, its register effect's (D320).
+    fn record(&mut self, address: u64, facts: &CalleeFacts) {
+        self.record_reads(address, facts);
         match facts.summary().incoming_writes() {
             Some(writes) => _ = self.writes.insert(address, writes.clone()),
             None => _ = self.writes.remove(&address),
         }
     }
 
+    /// Each walked direct body callee among `targets`, with the kept set its held `Summary` states
+    /// whoever prepares the caller: the one call model (D320, D363, ruling OR5). An import has no
+    /// body here, declared or not (P7), and a sealed import slot is a word of data; whether a body
+    /// already states an interface does not matter. `O(targets)` held rows.
+    fn keep(&mut self, targets: &[u64], program: &dyn Program) -> Vec<u64> {
+        let bodies = (targets.iter().copied())
+            .filter(|address| program.import_at(*address).is_none())
+            .filter(|address| crate::stated::sealed_import(program, *address).is_none())
+            .collect::<Vec<_>>();
+        for address in &bodies {
+            let kept = program.kept_at(*address).unwrap_or_default();
+            self.preserved.insert(*address, kept);
+        }
+        bodies
+    }
+
     /// One callee's statement but its writes, which an asked callee's `IncomingWrites` states.
-    fn record_reads(&mut self, address: u64, facts: &CalleeFacts, program: &dyn Program) {
+    fn record_reads(&mut self, address: u64, facts: &CalleeFacts) {
         self.interfaces.insert(address, facts.interface().clone());
-        self.preserved
-            .insert(address, program.kept_at(address).unwrap_or_default());
         // Recorded even when empty: a body that touches nothing through its
         // arguments is described, and a callee with no entry is one nothing
         // describes.

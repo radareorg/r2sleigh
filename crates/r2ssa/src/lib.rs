@@ -26,6 +26,7 @@ pub(crate) mod address;
 pub(crate) mod aggregate_access;
 mod arch;
 pub mod arena;
+pub mod arity;
 pub(crate) mod assumption;
 pub mod block;
 pub mod body_boundary;

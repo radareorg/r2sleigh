@@ -1995,6 +1995,19 @@ impl SourceFunctionInterface {
         self.unbounded_reads
     }
 
+    /// Whether the parameters bound what a call reads: no variadic tail, no uncited row (D411) and
+    /// no floor but homes nothing loads (D165).
+    pub fn bounds_call_reads(&self) -> bool {
+        !self.is_variadic() && self.bounds_all_but_a_tail()
+    }
+
+    /// Whether the parameters and a variadic tail, where a call fixes its count, bound what the call
+    /// reads: no uncited row (D411) and no floor but homes nothing loads (D165).
+    pub fn bounds_all_but_a_tail(&self) -> bool {
+        self.unbounded_reads.is_none()
+            && !(self.arity_floor.as_ref()).is_some_and(SourceArityFloor::reads_past)
+    }
+
     /// Why the parameters are a floor, where a slot past them may be read or handed on.
     pub const fn arity_floor(&self) -> Option<&SourceArityFloor> {
         self.arity_floor.as_ref()

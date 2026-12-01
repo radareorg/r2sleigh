@@ -208,11 +208,6 @@ const STANDING_SCANS: &[(&str, &str, usize)] = &[
         1,
     ),
     (
-        "r2ssa::recover_interface::recover_interface_inner",
-        "unproven_calls_reached",
-        2,
-    ),
-    (
         "r2ssa::recover_interface::recovered_result_over",
         "returned_by_call",
         1,
