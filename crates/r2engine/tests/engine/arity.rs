@@ -1233,3 +1233,81 @@ fn a_float_register_an_indirect_call_may_read_floors_its_body_and_callers() {
     assert!(!h2.contains("k2()"), "{h2}");
     assert!(h2.contains("the parameters are a floor"), "{h2}");
 }
+
+/// After `.plt`: `printf(*fmt, 0, 0, 0, 0, 0)` behind `count`, `fmt` in writable data, so its tail
+/// is unbounded; every float reaches the call as the function entered with it.
+const fn printf_counting(count: [u8; 5]) -> [u8; 0x50] {
+    let head: [u8; 0x17] = [
+        0x48, 0x83, 0xec, 0x08, // 1020 sub rsp, 8
+        0x48, 0x8b, 0x3d, 0x1d, 0x00, 0x00, 0x00, // 1024 mov rdi, [rip + 0x1d]: fmt
+        0x31, 0xf6, // 102b xor esi, esi
+        0x31, 0xd2, // 102d xor edx, edx
+        0x31, 0xc9, // 102f xor ecx, ecx
+        0x45, 0x31, 0xc0, // 1031 xor r8d, r8d
+        0x45, 0x31, 0xc9, // 1034 xor r9d, r9d
+    ];
+    let tail: [u8; 0x0c] = [
+        0xe8, 0xcf, 0xff, 0xff, 0xff, // 103c call stub
+        0x48, 0x83, 0xc4, 0x08, // 1041 add rsp, 8
+        0xc3, // 1045 ret
+        0xcc, 0xcc, // 1046 padding
+    ];
+    let mut text = [0u8; 0x30];
+    let mut at = 0;
+    while at < head.len() {
+        text[at] = head[at];
+        at += 1;
+    }
+    while at < head.len() + count.len() {
+        text[at] = count[at - head.len()];
+        at += 1;
+    }
+    while at < head.len() + count.len() + tail.len() {
+        text[at] = tail[at - head.len() - count.len()];
+        at += 1;
+    }
+    common::plt_then(&text)
+}
+
+/// gcc's `xor eax, eax` before a call passing no float, padded to five bytes.
+const NO_VECTOR: [u8; 0x50] = printf_counting([0x31, 0xc0, 0x90, 0x90, 0x90]);
+/// gcc's `mov eax, 1` before a call passing one double.
+const ONE_VECTOR: [u8; 0x50] = printf_counting([0xb8, 0x01, 0x00, 0x00, 0x00]);
+/// clang's `mov al, 1`, which leaves the rest of `rax` as it was.
+const ONE_VECTOR_IN_AL: [u8; 0x50] = printf_counting([0xb0, 0x01, 0x90, 0x90, 0x90]);
+
+/// The registers past the count of the function after `.plt` that its calls may read, where its
+/// arity is a floor; `None` where it is exact.
+fn listed_past(code: &'static [u8], import: &str) -> Option<Vec<u64>> {
+    let literal = Literal::plt_wrapped(import, code).writable_data_after(BASE + 0x48);
+    let mut open = OpenProgram::of(literal);
+    let prepared = open.prepared(common::PLT_CALLER).expect("it prepares");
+    let shared = prepared.artifact().shared_artifact();
+    let interface = (shared.machine_context().function_interface()).expect("an interface");
+    assert!(interface.parameters().is_empty(), "{interface:?}");
+    let floor = interface.arity_floor()?;
+    let past = floor
+        .past()
+        .expect("a floor listing what it may read past its count");
+    Some(past.iter().map(|register| register.offset).collect())
+}
+
+/// x86-64 Sleigh's `xmm0` to `xmm7`, the System V float argument registers in order.
+const XMM: [u64; 8] = [
+    0x1200, 0x1240, 0x1280, 0x12c0, 0x1300, 0x1340, 0x1380, 0x13c0,
+];
+
+/// `al` bounds the vector registers a variadic call passes (psABI 3.2.3): at nought the caller is
+/// exact with none, at one a floor listing only `xmm0` (D715).
+#[test]
+fn a_variadic_calls_vector_count_bounds_the_float_registers_it_may_read() {
+    assert_eq!(listed_past(&NO_VECTOR, "printf"), None);
+    assert_eq!(listed_past(&ONE_VECTOR, "printf"), Some(vec![XMM[0]]));
+    assert_eq!(listed_past(&ONE_VECTOR_IN_AL, "printf"), Some(vec![XMM[0]]));
+}
+
+/// A callee no declaration states variadic ignores `al`, so every untouched float may be read.
+#[test]
+fn a_vector_count_bounds_no_callee_not_declared_variadic() {
+    assert_eq!(listed_past(&NO_VECTOR, "_ZN3Foo3barEv"), Some(XMM.to_vec()));
+}

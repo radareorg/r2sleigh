@@ -58,6 +58,11 @@ pub struct Column {
     /// A body call's integer slots holding a constant: a counted tail's bound where its count
     /// parameter sits there.
     pub constants: Box<[(SlotId, u64)]>,
+    /// The vector registers the call passes at most, the first `vectors` float slots: its count
+    /// register's upper bound (System V psABI 3.2.3, r2abi's row). Only a variadic callee reads it.
+    pub vectors: Option<u8>,
+    /// A fixed callee a cited declaration states variadic, no float slot among its parameters.
+    pub variadic: bool,
 }
 
 /// How the body on its own holds one read of the argument area.
@@ -193,6 +198,9 @@ pub struct CalleeArity {
     /// The caller's slots a call may read at most: its read parameters and the registers past them
     /// its floor lists (D694); `None` where any may be.
     pub may_read: Option<IdSet<SlotId>>,
+    /// A variadic statement no uncited row states: its vector registers past its homes are those
+    /// its call's count register passes (`Column::vectors`).
+    pub variadic: bool,
 }
 
 impl CalleeArity {
@@ -262,6 +270,7 @@ impl CalleeArity {
             tail_count: None,
             unplaced: false,
             may_read: None,
+            variadic: variadic && interface.unbounded_reads().is_none(),
         };
         // The format and counting parameters, by where the interface puts them.
         let at = |index: u32| {
@@ -343,6 +352,7 @@ impl CalleeArity {
             tail_count: None,
             unplaced: false,
             may_read: Some(IdSet::new(slots)),
+            variadic: false,
         }
     }
 
@@ -362,6 +372,7 @@ impl CalleeArity {
         let stacked = settled.full && (settled.area.iter()).any(|area| !area.slots.is_empty());
         // A variadic body reads past what it names, as `over` states it of a variadic interface.
         let variadic = skeleton.save_area.is_some();
+        arity.variadic = variadic;
         arity.exact = !stacked
             && !variadic
             && !(settled.floor.as_ref()).is_some_and(SourceArityFloor::reads_past);
@@ -505,11 +516,19 @@ fn settle_against(
         }
     }
     // What each call may read, whatever its callee's exactness (D694): its statement's may-read
-    // slots and listed area parameters, a bounded variadic call its fixed tail, else anything.
+    // slots and area parameters, a fixed variadic tail, else all but the uncounted floats (D715).
+    let float = (skeleton.sections.iter())
+        .find(|(section, _)| matches!(section, Section::Float))
+        .map(|(_, range)| range.clone())
+        .unwrap_or_default();
     let mays = (skeleton.columns.iter().zip(&unproven))
         .map(|(column, call)| {
-            let Callee::Body(entry) = column.callee else {
-                return MayRead::Any;
+            let entry = match column.callee {
+                Callee::Fixed(_) => {
+                    let variadic = (column.variadic, None);
+                    return MayRead::Any(uncounted(column, variadic, float.clone()));
+                }
+                Callee::Body(entry) => entry,
             };
             match (stated(entry), call) {
                 (Some(statement), call) => match (&statement.may_read, call) {
@@ -518,9 +537,12 @@ fn settle_against(
                         bounded_reads(column, statement, integer.clone()),
                         &statement.stack,
                     ),
-                    (None, Some(_)) => MayRead::Any,
+                    (None, Some(_)) => {
+                        let variadic = (statement.variadic, Some(&statement.homes));
+                        MayRead::Any(uncounted(column, variadic, float.clone()))
+                    }
                 },
-                (None, _) => MayRead::Any,
+                (None, _) => MayRead::Any(None),
             }
         })
         .collect::<Vec<_>>();
@@ -677,10 +699,29 @@ const fn readable(used: &SlotUse) -> bool {
 /// What one call may read of its caller's slots and argument area, whatever its callee's
 /// exactness (D694).
 enum MayRead<'s> {
-    /// Any slot and any argument-area slot: no statement bounds the call.
-    Any,
+    /// Any slot and any argument-area slot but these float slots (`uncounted`): no statement
+    /// bounds the call.
+    Any(Option<IdSet<SlotId>>),
     /// At most these slots, and the argument-area parameters the statement lists as read.
     Slots(IdSet<SlotId>, &'s [(i64, u32, bool)]),
+}
+
+/// The float slots a variadic callee with `homes` reads nothing of at `column`'s call: past the
+/// vectors the call passes (D715); `None` where it is not variadic or no count bounds them. O(R).
+fn uncounted(
+    column: &Column,
+    (variadic, homes): (bool, Option<&IdSet<SlotId>>),
+    float: Range<usize>,
+) -> Option<IdSet<SlotId>> {
+    let passed = usize::from(column.vectors.filter(|_| variadic)?);
+    let mut uncounted = IdSet::new(float.end);
+    for at in float.start.saturating_add(passed)..float.end {
+        let slot = SlotId::from_index(at);
+        if !homes.is_some_and(|homes| homes.contains(slot)) {
+            uncounted.insert(slot);
+        }
+    }
+    Some(uncounted)
 }
 
 /// Whether feed `at`'s value (an entry slot's, or an area read's: kept and opaque) may be read by
@@ -693,10 +734,13 @@ fn reaches(skeleton: &AritySkeleton, column: &Column, at: usize, may: &MayRead<'
     let untouched = column.may.contains(slot);
     let carried = |fed: Option<&IdSet<SlotId>>| fed.is_some_and(|fed| fed.contains(slot));
     let (reads, stack) = match may {
-        MayRead::Any => {
+        MayRead::Any(uncounted) => {
             let found =
                 (column.feeds.iter().chain(&column.stack_feeds)).any(|fed| fed.contains(slot));
-            return kept || untouched || (area && found);
+            // An untouched slot the call does not pass sits where no read reaches; a kept one may
+            // sit in any slot, an integer one among them.
+            let passed = area || uncounted.as_ref().is_none_or(|out| !out.contains(slot));
+            return kept || (untouched && passed) || (area && found);
         }
         MayRead::Slots(reads, stack) => (reads, *stack),
     };
@@ -1120,6 +1164,8 @@ mod tests {
             stack_loaded: Box::new([false]),
             formats: Box::default(),
             constants: Box::default(),
+            vectors: None,
+            variadic: false,
         }
     }
 
@@ -1139,6 +1185,7 @@ mod tests {
             tail_count: None,
             tail_bounds: false,
             unplaced: false,
+            variadic: false,
         }
     }
 
@@ -1322,6 +1369,128 @@ mod tests {
         assert_eq!(&*settled.counts, &[2, 1]);
         let floored = SourceFloorCause::HandedOn(SourceUnprovenCall::Floor(G));
         assert_eq!(causes(&settled), [floored]);
+    }
+
+    /// A variadic statement naming `homes`, the `holes` among them unread, its tail unbounded: a
+    /// floor that may read any slot.
+    fn variadic(homes: &[usize], holes: &[usize]) -> CalleeArity {
+        CalleeArity {
+            variadic: true,
+            ..stated(homes, holes, false)
+        }
+    }
+
+    #[test]
+    fn a_variadic_callees_count_bounds_the_vector_registers_its_call_may_read() {
+        // gcc -O2 `void f(char *s) { printf(s, 0, ...); }` with both floats untouched at the call:
+        // `mov eax, 1` passes `xmm0` alone, `xor eax, eax` neither (psABI 3.2.3, D715).
+        let mut body = skeleton([read(), read(), SlotUse::Unread, SlotUse::Unread]);
+        let mut column = call(Callee::Body(G), &[2, 3]);
+        column.vectors = Some(1);
+        body.columns = Box::new([column]);
+        let floor = SourceFloorCause::HandedOn(SourceUnprovenCall::Floor(G));
+        let settled = settle(&body, &|_| Some(variadic(&[0], &[])));
+        assert_eq!(
+            (&*settled.counts, causes(&settled)),
+            (&[2, 0][..], vec![floor])
+        );
+        assert_eq!(settled.may_read, set(&[0, 1, 2]));
+        body.columns[0].vectors = Some(0);
+        let settled = settle(&body, &|_| Some(variadic(&[0], &[])));
+        assert_eq!((&*settled.counts, &settled.floor), (&[2, 0][..], &None));
+        assert_eq!(settled.may_read, set(&[0, 1]));
+        // A named float, read or a hole, is the callee's whatever the count; one past it is read
+        // only if passed.
+        let settled = settle(&body, &|_| Some(variadic(&[0, 2], &[2])));
+        assert_eq!(settled.may_read, set(&[0, 1, 2]));
+        // A kept float may sit in any slot, an integer one the tail reads among them.
+        body.kept = set(&[3]);
+        assert_eq!(
+            settle(&body, &|_| Some(variadic(&[0], &[]))).may_read,
+            set(&[0, 1, 3])
+        );
+    }
+
+    #[test]
+    fn a_count_binds_no_callee_that_is_not_variadic() {
+        // A fixed callee ignores the count register: a floor stating no list, a body stating
+        // nothing, an indirect call and an import no cited declaration states variadic.
+        let mut body = skeleton([read(), read(), SlotUse::Unread, SlotUse::Unread]);
+        let mut column = call(Callee::Body(G), &[2, 3]);
+        column.vectors = Some(0);
+        body.columns = Box::new([column.clone()]);
+        let all = set(&[0, 1, 2, 3]);
+        assert_eq!(
+            settle(&body, &|_| Some(stated(&[0], &[], false))).may_read,
+            all
+        );
+        assert_eq!(settle(&body, &none).may_read, all);
+        column.callee = Callee::Fixed(SourceUnprovenCall::Indirect);
+        body.columns = Box::new([column.clone()]);
+        assert_eq!(settle(&body, &none).may_read, all);
+        column.callee = Callee::Fixed(SourceUnprovenCall::Stated(G));
+        body.columns = Box::new([column.clone()]);
+        assert_eq!(settle(&body, &none).may_read, all);
+        // A cited variadic import is bounded as a variadic body is, and no count bounds nothing.
+        column.variadic = true;
+        body.columns = Box::new([column.clone()]);
+        let settled = settle(&body, &none);
+        assert_eq!((settled.may_read, settled.floor), (set(&[0, 1]), None));
+        column.vectors = None;
+        body.columns = Box::new([column]);
+        assert_eq!(settle(&body, &none).may_read, all);
+    }
+
+    #[test]
+    fn a_rising_variadic_callee_never_lowers_a_count_or_a_may_read_set_at_any_count() {
+        // Every variadic statement over two integer and two float slots, homes and reads rising,
+        // at each count the call may pass: D694's order holds under the count's bound (D715).
+        let slots = |bits: u8| (0..4).filter(|at| bits >> at & 1 == 1).collect::<Vec<_>>();
+        let statements = (0..16u8)
+            .flat_map(|homes| {
+                let holes = (0..16u8).filter(move |holes| holes & !homes == 0);
+                holes.map(move |holes| variadic(&slots(homes), &slots(holes)))
+            })
+            .collect::<Vec<_>>();
+        let mut checked = 0usize;
+        // Each body: the second integer and both float slots read or not, the floats untouched or
+        // not, the last one kept or not, and no count or a count of 0, 1 or 2.
+        for case in 0..8 * 16 * 2 * 4usize {
+            let read_bits = case % 8;
+            let uses: [SlotUse; 4] = std::array::from_fn(|at| match at {
+                0 => read(),
+                _ if read_bits >> (at - 1) & 1 == 1 => read(),
+                _ => SlotUse::Unread,
+            });
+            let mut body = skeleton(uses);
+            body.kept = set(&[3][..(case / 128) % 2]);
+            let mut column = call(
+                Callee::Body(G),
+                &slots(u8::try_from(case / 8 % 16).expect("bits")),
+            );
+            column.vectors = [None, Some(0), Some(1), Some(2)][case / 256];
+            body.columns = Box::new([column]);
+            checked += rising_pairs(&body, &statements);
+        }
+        assert!(checked > 1_000_000);
+    }
+
+    /// The rising pairs of `statements` (`rises`), each checked to settle `body` to counts and a
+    /// may-read set no lower; how many there are.
+    fn rising_pairs(body: &AritySkeleton, statements: &[CalleeArity]) -> usize {
+        let settled = (statements.iter())
+            .map(|statement| settle(body, &|_| Some(statement.clone())))
+            .collect::<Vec<_>>();
+        let each = || statements.iter().zip(&settled);
+        let pairs = each().flat_map(|low| each().map(move |high| (low, high)));
+        let mut checked = 0;
+        for ((s, low), (risen, high)) in pairs.filter(|((s, _), (risen, _))| rises(s, risen)) {
+            checked += 1;
+            let counts = high.counts.iter().zip(&low.counts).all(|(h, l)| h >= l);
+            let within = low.may_read.iter().all(|at| high.may_read.contains(at));
+            assert!(counts && within, "{body:?} {s:?} {risen:?}");
+        }
+        checked
     }
 
     #[test]
@@ -1756,6 +1925,8 @@ mod tests {
                 stack_loaded: Box::default(),
                 formats: Box::default(),
                 constants: Box::default(),
+                vectors: None,
+                variadic: false,
             }]),
             save_area: None,
             pins: Box::default(),
@@ -1776,6 +1947,7 @@ mod tests {
             tail_bounds: false,
             unplaced: false,
             may_read: None,
+            variadic: false,
         };
         for at in homes {
             arity.homes.insert(SlotId::from_index(*at));
@@ -2561,6 +2733,14 @@ mod tests {
         }
     }
 
+    /// What a variadic callee may read of two integer and two float slots: every integer slot, the
+    /// first `count` floats (both with no count) and its `homes`.
+    fn variadic_reads(count: Option<u8>, homes: u8) -> u8 {
+        count.map_or(0b1111, |k| {
+            0b0011 | (0b1100 & ((1u8 << k) - 1) << 2) | homes
+        })
+    }
+
     fn bits_of(set: &IdSet<SlotId>) -> u8 {
         set.iter().fold(0, |bits, slot| bits | 1 << slot.index())
     }
@@ -2571,9 +2751,8 @@ mod tests {
 
     #[test]
     fn may_read_is_a_sound_upper_bound_over_both_sections_and_the_argument_area() {
-        // Random single calls over two integer and two float slots and one argument-area slot,
-        // against what the callee truly may read: the body's may-read set, its exactness, what it
-        // states to its own call and to a caller (`settled` never less than `stated`) all bound it.
+        // Random single calls over two integer, two float and one area slot against what the callee
+        // truly may read; a variadic one reads the floats its count passes and its homes (D715).
         let mut rng = Rng(0x2545_f491_4f6c_dd1d);
         let interface = r2source::SourceFunctionInterface::new(
             b"alone".to_vec(),
@@ -2592,15 +2771,23 @@ mod tests {
             };
             let held: [Held; 4] = std::array::from_fn(|_| rng.held(4, true));
             let stacked = rng.held(4, false);
+            // The count the call passes, and whether a fixed callee is a cited variadic import.
+            let vectors = match rng.below(4) {
+                0 => None,
+                n => Some(u8::try_from(n - 1).expect("small")),
+            };
+            let declared = rng.below(2) == 0;
             // The callee: an indirect call, a body stating nothing, or a statement.
             let statement = match rng.below(4) {
                 0 => None,
                 _ => {
                     let homes = rng.bits(4);
                     let reads = homes & rng.bits(4);
-                    let exact = rng.below(2) == 0;
+                    let variadic = rng.below(3) == 0;
+                    let exact = !variadic && rng.below(2) == 0;
                     let past = rng.bits(4) & !homes;
                     let may_read = match (exact, rng.below(3)) {
+                        _ if variadic => None,
                         (true, _) => Some(set_of(reads)),
                         (false, 0) => None,
                         (false, _) => Some(set_of(reads | past)),
@@ -2619,6 +2806,7 @@ mod tests {
                         tail_bounds: false,
                         unplaced: false,
                         may_read,
+                        variadic,
                     })
                 }
             };
@@ -2634,6 +2822,8 @@ mod tests {
             body.opaque = set_of(opaque);
             body.kept = set_of(own | opaque);
             let mut column = call(callee, &[]);
+            column.vectors = vectors;
+            column.variadic = declared && callee != Callee::Body(G);
             column.found = IdSet::new(4);
             column.feeds = (0..4).map(|_| IdSet::new(4)).collect();
             for (at, held) in held.iter().chain([&stacked]).enumerate() {
@@ -2669,8 +2859,12 @@ mod tests {
                 column.stack_loaded = Box::default();
             }
             body.columns = Box::new([column]);
-            // What the callee truly may read, and what that hands it of the body's entry slots.
+            // What the callee truly may read, and what that hands it of the body's entry slots: a
+            // variadic one every integer slot, the floats its count passes, its homes and the area.
             let (registers, area) = match &statement {
+                Some(statement) if statement.variadic => {
+                    (variadic_reads(vectors, bits_of(&statement.homes)), true)
+                }
                 Some(statement) => match &statement.may_read {
                     Some(may) => {
                         let area = statement.stack.iter().any(|(_, _, read)| *read);
@@ -2678,6 +2872,7 @@ mod tests {
                     }
                     None => (0b1111, true),
                 },
+                None if body.columns[0].variadic => (variadic_reads(vectors, 0), true),
                 None => (0b1111, true),
             };
             let carried = |held: Held| match held {

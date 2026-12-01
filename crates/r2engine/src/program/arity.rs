@@ -379,6 +379,8 @@ mod tests {
                 stack_loaded: Box::default(),
                 formats: Box::default(),
                 constants: Box::default(),
+                vectors: None,
+                variadic: false,
             }]),
             save_area: None,
             pins: Box::default(),

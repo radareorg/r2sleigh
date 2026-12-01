@@ -2845,8 +2845,8 @@ fn arity_skeleton(
     let entries = crate::semantic::EntryCandidates::of(graph);
     let mut columns = Vec::new();
     for boundary in facts.boundaries.calls.values() {
-        let target =
-            (facts.call_sites.by_id.get(&boundary.call_site)).and_then(|call| call.direct_target);
+        let call = facts.call_sites.by_id.get(&boundary.call_site);
+        let target = call.and_then(|call| call.direct_target);
         let callee = match target.filter(|target| walked(*target)) {
             Some(entry) => Callee::Body(entry),
             None if boundary.may_read_unlisted() => {
@@ -2854,8 +2854,10 @@ fn arity_skeleton(
             }
             None => continue,
         };
-        let tail = (facts.call_sites.by_id.get(&boundary.call_site))
-            .is_some_and(|call| call.transfer == crate::semantic::CallSiteTransfer::TailCall);
+        let tail =
+            call.is_some_and(|call| call.transfer == crate::semantic::CallSiteTransfer::TailCall);
+        let walk = machine_context.zip(graph.walk_start(boundary.at));
+        let body_call = matches!(callee, Callee::Body(_));
         let mut column = Column {
             call: boundary.call_site,
             callee,
@@ -2870,9 +2872,14 @@ fn arity_skeleton(
             stack_loaded: Box::default(),
             formats: Box::default(),
             constants: Box::default(),
+            vectors: walk.and_then(|(context, at)| {
+                passed_vectors((graph, prep, facts, context), registers, call, at)
+            }),
+            variadic: !body_call
+                && (call.and_then(|call| call.raw_identity).zip(machine_context))
+                    .and_then(|(identity, context)| context.call_site_interface(identity))
+                    .is_some_and(declared_variadic),
         };
-        let walk = machine_context.zip(graph.walk_start(boundary.at));
-        let body_call = matches!(callee, Callee::Body(_));
         // Whether each slot's entry value may arrive (unseen, or no value the body wrote; a proven
         // slot is no probe and no hole), and a walked call's slots written before it (W7).
         if let Some((context, (block, op))) = walk {
@@ -2995,6 +3002,58 @@ fn literal_format(context: &crate::SourceMachineContext, address: u64) -> Option
     let literal = context.source_string_literal(address)?;
     let consumed = r2abi::format::printf_consumed_arguments(literal).ok()?;
     (!consumed.any_floating).then_some(consumed.count)
+}
+
+/// The vector registers the call at `at` passes at most, its count register's value bound (psABI
+/// 3.2.3), where its convention's floats are the body's float slots; else `None`. O(reads + R).
+fn passed_vectors(
+    (graph, prep, facts, context): (
+        &SsaGraph,
+        Option<&crate::DecompilePrepFacts>,
+        &crate::semantic::PreparedFunctionFacts,
+        &crate::SourceMachineContext,
+    ),
+    registers: &[(SlotClass, CanonicalStorageId)],
+    call: Option<&crate::semantic::CallSiteFact>,
+    (block, op): (u64, usize),
+) -> Option<u8> {
+    let identity = call.and_then(|call| call.raw_identity);
+    let instruction = identity.map(crate::SourceCallSiteIdentity::instruction);
+    let direct = identity.and_then(crate::semantic::direct_target_from_raw_identity);
+    let site = context.site_model(instruction, direct)?;
+    let floats = site.arguments(SlotClass::Float);
+    let own = (registers.iter()).filter(|(class, _)| *class == SlotClass::Float);
+    if !own.map(|(_, slot)| slot).eq(floats) {
+        return None;
+    }
+    let count = site.forms.count_register?;
+    let reads = graph.boundary_reads_spelled_at(block, op);
+    let value = crate::semantic::count_register_value(graph, reads, count)?;
+    // The count is the value's low bytes: at most the value, or the root its view reads them from
+    // (clang's `mov al, 1` inserts them into `rax`).
+    let bits = count.size.saturating_mul(8);
+    let view = prep.map(|prep| prep.view(value));
+    let root = view
+        .filter(|view| view.prefix_bits >= bits)
+        .map(|view| view.root);
+    let bound = [Some(value), root].into_iter().flatten();
+    let passed = bound
+        .filter_map(|value| facts.values.upper_bound(value))
+        .min()?;
+    let passed = u8::try_from(passed).ok()?;
+    (usize::from(passed) <= floats.len()).then_some(passed)
+}
+
+/// Whether a cited row declares `interface`'s callee variadic with no float parameter (D715); an
+/// uncited row (D411) proves no `...`. O(parameters).
+fn declared_variadic(interface: &crate::SourceCallSiteInterface) -> bool {
+    let callee = interface.exact_callee_interface();
+    interface.is_variadic()
+        && callee.is_some_and(|callee| {
+            callee.unbounded_reads().is_none()
+                && (callee.parameters().iter())
+                    .all(|parameter| parameter.class() != SlotClass::Float)
+        })
 }
 
 /// Each value with the register slots whose entry values flow into it, and past them (feed `R + j`)
