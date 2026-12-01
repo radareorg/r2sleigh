@@ -832,7 +832,7 @@ mod tests {
 
     struct Named;
 
-    impl crate::body::Program for Named {
+    impl crate::body::Bytes for Named {
         fn read(&self, _vaddr: u64, _max: usize) -> Option<Vec<u8>> {
             None
         }
@@ -840,13 +840,15 @@ mod tests {
         fn region(&self, _vaddr: u64) -> Option<crate::body::Region> {
             None
         }
+    }
 
+    impl crate::body::Program for Named {
         fn is_entry(&self, _vaddr: u64) -> bool {
             false
         }
     }
 
-    impl Program for Named {
+    impl crate::native::AloneProgram for Named {
         fn name_at(&self, vaddr: u64) -> Option<r2abi::SymbolName> {
             (vaddr == 0x1000).then(|| r2abi::SymbolName::new("entry"))
         }
@@ -869,6 +871,8 @@ mod tests {
             NONE
         }
     }
+
+    impl Program for Named {}
 
     /// One thing a straight-line body does.
     #[derive(Debug, Clone, Copy)]

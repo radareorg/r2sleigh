@@ -194,7 +194,7 @@ fn alone<S: Source + 'static>(db: &Db<ProgramInputs<S>>, node: Node) -> Alone {
 fn blocking<S: Source + 'static>(view: &View<'_, S>, bound: &WritesBound) -> Vec<Node> {
     let targets = bound.blocking().into_iter();
     let bodies =
-        targets.filter(|target| crate::native::Program::import_at(view, *target).is_none());
+        targets.filter(|target| crate::native::AloneProgram::import_at(view, *target).is_none());
     bodies
         .map(|target| (target, view.thumb_at(target)))
         .collect()

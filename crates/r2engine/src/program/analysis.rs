@@ -349,6 +349,11 @@ pub(super) fn callee_read<S: Source + 'static>(
     match (target, walked.resolved()) {
         (_, Err(_)) => unread(Unreadable::NotWalked),
         (Some(Ok(target)), Ok(walked)) => {
+            // The database thread resolves what the statement asks of other bodies.
+            let stated = Stated {
+                resolver: Some(&view),
+                ..stated
+            };
             crate::native::callee_read(&target, &view, address, walked, stated)
         }
         _ => unread(Unreadable::NotPrepared),
@@ -446,7 +451,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Rendered {
         // A fact the container states, fixed for the program's life: no read to record.
         let language = db.inputs().source.container().languages.at(entry);
         let refused = |refusal: NativeRefusal| {
-            let name = crate::native::Program::name_at(&View::new(db, true), entry);
+            let name = crate::native::AloneProgram::name_at(&View::new(db, true), entry);
             let name = name.as_ref().map(|name| name.text());
             let rendering = super::Rendering::refused(name, entry, language, refusal);
             Render(Rc::new(Drawn { rendering }))

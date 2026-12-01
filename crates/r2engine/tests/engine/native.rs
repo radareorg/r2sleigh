@@ -38,7 +38,7 @@ impl Platform {
     }
 }
 use r2engine::machine::Machine as Embedded;
-use r2engine::native::{NativeTarget, Program, convention_model, decompile};
+use r2engine::native::{AloneProgram, NativeTarget, Program, convention_model, decompile};
 use r2sleigh_lift::profile::{LanguageProfile, SpecStorage};
 use r2source::{CanonicalStorageId, CanonicalStorageSpace, ConventionModel};
 use r2ssa::{InstPayload, SSAOp};
@@ -214,7 +214,7 @@ struct Fixture {
     name: &'static str,
 }
 
-impl r2engine::body::Program for Fixture {
+impl r2engine::body::Bytes for Fixture {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let offset = usize::try_from(vaddr.checked_sub(BASE)?).ok()?;
         let slice = self.bytes.get(offset..)?;
@@ -224,13 +224,15 @@ impl r2engine::body::Program for Fixture {
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
         code_region(self.bytes.len(), vaddr)
     }
+}
 
+impl r2engine::body::Program for Fixture {
     fn is_entry(&self, vaddr: u64) -> bool {
         vaddr == BASE
     }
 }
 
-impl Program for Fixture {
+impl AloneProgram for Fixture {
     fn holds_static_data(&self, _vaddr: u64) -> bool {
         // The fixture maps one run of instruction bytes and declares no
         // sections, so nothing in it is a place a string could live.
@@ -251,13 +253,15 @@ impl Program for Fixture {
     }
 }
 
+impl Program for Fixture {}
+
 /// A fixture whose program states that one function never returns.
 struct Halting {
     fixture: Fixture,
     halts: u64,
 }
 
-impl r2engine::body::Program for Halting {
+impl r2engine::body::Bytes for Halting {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         self.fixture.read(vaddr, max)
     }
@@ -265,7 +269,9 @@ impl r2engine::body::Program for Halting {
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
         self.fixture.region(vaddr)
     }
+}
 
+impl r2engine::body::Program for Halting {
     fn is_entry(&self, vaddr: u64) -> bool {
         self.fixture.is_entry(vaddr)
     }
@@ -275,7 +281,7 @@ impl r2engine::body::Program for Halting {
     }
 }
 
-impl Program for Halting {
+impl AloneProgram for Halting {
     fn holds_static_data(&self, vaddr: u64) -> bool {
         self.fixture.holds_static_data(vaddr)
     }
@@ -292,6 +298,8 @@ impl Program for Halting {
         self.fixture.import_at(vaddr)
     }
 }
+
+impl Program for Halting {}
 
 #[test]
 fn a_function_is_decompiled_from_bytes_alone() {
@@ -376,7 +384,7 @@ fn a_call_is_rendered_from_the_callee_body() {
 /// a defect reached only by reading the callee.
 struct PanickingCallee;
 
-impl r2engine::body::Program for PanickingCallee {
+impl r2engine::body::Bytes for PanickingCallee {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         assert!(vaddr < 0x100a, "a defect reading the callee at {vaddr:#x}");
         let offset = usize::try_from(vaddr.checked_sub(BASE)?).ok()?;
@@ -387,13 +395,15 @@ impl r2engine::body::Program for PanickingCallee {
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
         code_region(CALLER.len(), vaddr)
     }
+}
 
+impl r2engine::body::Program for PanickingCallee {
     fn is_entry(&self, vaddr: u64) -> bool {
         matches!(vaddr, BASE | 0x100a)
     }
 }
 
-impl Program for PanickingCallee {
+impl AloneProgram for PanickingCallee {
     fn holds_static_data(&self, _vaddr: u64) -> bool {
         false
     }
@@ -411,6 +421,8 @@ impl Program for PanickingCallee {
         None
     }
 }
+
+impl Program for PanickingCallee {}
 
 #[test]
 fn a_callee_whose_analysis_panics_is_unread_with_where_and_its_caller_renders() {
@@ -602,7 +614,7 @@ fn a_frame_pointer_the_body_restores_is_no_result() {
 /// import stub is: no body worth reading, and a declared prototype instead.
 struct Importing;
 
-impl r2engine::body::Program for Importing {
+impl r2engine::body::Bytes for Importing {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let offset = usize::try_from(vaddr.checked_sub(BASE)?).ok()?;
         let slice = CALLER.get(offset..)?;
@@ -612,13 +624,15 @@ impl r2engine::body::Program for Importing {
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
         code_region(CALLER.len(), vaddr)
     }
+}
 
+impl r2engine::body::Program for Importing {
     fn is_entry(&self, vaddr: u64) -> bool {
         matches!(vaddr, BASE | 0x100a)
     }
 }
 
-impl Program for Importing {
+impl AloneProgram for Importing {
     fn holds_static_data(&self, _vaddr: u64) -> bool {
         false
     }
@@ -639,6 +653,8 @@ impl Program for Importing {
         (vaddr == 0x100a).then(|| r2abi::SymbolName::new("strlen"))
     }
 }
+
+impl Program for Importing {}
 
 /// Staged declares a carried callee at its carriers' widths (`add_two` reads EDI and ESI, writes
 /// EAX); the caller returns the call's four bytes, so it is `uint32_t` and reads none above (D161).
@@ -725,7 +741,7 @@ const TEXT_BYTES: [u8; 32] = [
 /// `STRLEN_TWICE` as code and `TEXT_BYTES` as read-only data at `TEXTS`.
 struct Texts;
 
-impl r2engine::body::Program for Texts {
+impl r2engine::body::Bytes for Texts {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let region = self.region(vaddr)?;
         let bytes: &[u8] = match region.execute {
@@ -750,13 +766,15 @@ impl r2engine::body::Program for Texts {
                 })
         })
     }
+}
 
+impl r2engine::body::Program for Texts {
     fn is_entry(&self, vaddr: u64) -> bool {
         matches!(vaddr, BASE | 0x1018)
     }
 }
 
-impl Program for Texts {
+impl AloneProgram for Texts {
     fn holds_static_data(&self, vaddr: u64) -> bool {
         (TEXTS..TEXTS + 0x10).contains(&vaddr)
     }
@@ -775,6 +793,8 @@ impl Program for Texts {
         (vaddr == 0x1018).then(|| r2abi::SymbolName::new("strlen"))
     }
 }
+
+impl Program for Texts {}
 
 /// Staged passes the address of text the program states as a string literal, and the address of
 /// bytes it does not state as text as the number it is.
@@ -805,7 +825,7 @@ const PAGED_TEXT: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, b'o', b'k', 0, 0, 0, 0, 0,
 /// `STRLEN_PAGED` as code and `PAGED_TEXT` as read-only static data at `TEXTS`.
 struct PagedText;
 
-impl r2engine::body::Program for PagedText {
+impl r2engine::body::Bytes for PagedText {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let region = self.region(vaddr)?;
         let bytes: &[u8] = match region.execute {
@@ -830,13 +850,15 @@ impl r2engine::body::Program for PagedText {
                 })
         })
     }
+}
 
+impl r2engine::body::Program for PagedText {
     fn is_entry(&self, vaddr: u64) -> bool {
         matches!(vaddr, BASE | 0x1018)
     }
 }
 
-impl Program for PagedText {
+impl AloneProgram for PagedText {
     fn holds_static_data(&self, vaddr: u64) -> bool {
         (TEXTS..TEXTS + PAGED_TEXT.len() as u64).contains(&vaddr)
     }
@@ -855,6 +877,8 @@ impl Program for PagedText {
         (vaddr == 0x1018).then(|| r2abi::SymbolName::new("strlen"))
     }
 }
+
+impl Program for PagedText {}
 
 /// Text an AArch64 body points at only once its page and offset fold is captured on a second
 /// preparation, the first sealed and never collected: the call still passes it as a literal.
@@ -883,7 +907,7 @@ const HALF_WORDS: [u8; 4] = [0x09, 0x00, 0x08, 0x00];
 /// `HALF_AT_TEXT` as code and `HALF_WORDS` as read-only static data at `TEXTS`.
 struct HalfWords;
 
-impl r2engine::body::Program for HalfWords {
+impl r2engine::body::Bytes for HalfWords {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let region = self.region(vaddr)?;
         let bytes: &[u8] = match region.execute {
@@ -908,13 +932,15 @@ impl r2engine::body::Program for HalfWords {
                 })
         })
     }
+}
 
+impl r2engine::body::Program for HalfWords {
     fn is_entry(&self, vaddr: u64) -> bool {
         matches!(vaddr, BASE | 0x1018)
     }
 }
 
-impl Program for HalfWords {
+impl AloneProgram for HalfWords {
     fn holds_static_data(&self, vaddr: u64) -> bool {
         (TEXTS..TEXTS + HALF_WORDS.len() as u64).contains(&vaddr)
     }
@@ -932,6 +958,8 @@ impl Program for HalfWords {
         None
     }
 }
+
+impl Program for HalfWords {}
 
 /// Bytes that read as text are no string literal where no declaration says the callee takes
 /// characters: a literal ends at its NUL, and `half` reads past it (branchy `hv`, aarch64 clang).
@@ -980,7 +1008,7 @@ fn a_declared_prototype_gives_an_import_its_arguments() {
 /// `Importing`, with the import a mangled C++ member template: `std::ostream::_M_insert<unsigned long>`.
 struct MangledImporting;
 
-impl r2engine::body::Program for MangledImporting {
+impl r2engine::body::Bytes for MangledImporting {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         Importing.read(vaddr, max)
     }
@@ -988,13 +1016,15 @@ impl r2engine::body::Program for MangledImporting {
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
         Importing.region(vaddr)
     }
+}
 
+impl r2engine::body::Program for MangledImporting {
     fn is_entry(&self, vaddr: u64) -> bool {
         Importing.is_entry(vaddr)
     }
 }
 
-impl Program for MangledImporting {
+impl AloneProgram for MangledImporting {
     fn holds_static_data(&self, _vaddr: u64) -> bool {
         false
     }
@@ -1013,6 +1043,8 @@ impl Program for MangledImporting {
         (vaddr == 0x100a).then(|| r2abi::SymbolName::new("_ZNSo9_M_insertImEERSoT_"))
     }
 }
+
+impl Program for MangledImporting {}
 
 /// A mangled import's row comes from its name and libstdc++'s `<ostream>`: `this` and an
 /// `unsigned long`, two arguments; its encoded result is a reference (doc/adr-call-boundary.md, S13).
@@ -1068,7 +1100,7 @@ struct CallsImport {
     name: &'static str,
 }
 
-impl r2engine::body::Program for CallsImport {
+impl r2engine::body::Bytes for CallsImport {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let offset = usize::try_from(vaddr.checked_sub(BASE)?).ok()?;
         let slice = self.bytes.get(offset..)?;
@@ -1078,13 +1110,15 @@ impl r2engine::body::Program for CallsImport {
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
         code_region(self.bytes.len(), vaddr)
     }
+}
 
+impl r2engine::body::Program for CallsImport {
     fn is_entry(&self, vaddr: u64) -> bool {
         matches!(vaddr, BASE | 0x1020)
     }
 }
 
-impl Program for CallsImport {
+impl AloneProgram for CallsImport {
     fn holds_static_data(&self, _vaddr: u64) -> bool {
         false
     }
@@ -1103,6 +1137,8 @@ impl Program for CallsImport {
         (vaddr == 0x1020).then(|| r2abi::SymbolName::new(self.name))
     }
 }
+
+impl Program for CallsImport {}
 
 /// The rendered caller of `name` under rows read from its mangled name.
 fn rendered_calling(bytes: &'static [u8], name: &'static str) -> String {
@@ -1270,7 +1306,7 @@ const GLOBALS: u64 = 0x2000;
 /// `total` at 0x2010; 0x2008 has no name.
 struct Globals;
 
-impl r2engine::body::Program for Globals {
+impl r2engine::body::Bytes for Globals {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let region = self.region(vaddr)?;
         let bytes: &[u8] = match region.execute {
@@ -1295,13 +1331,15 @@ impl r2engine::body::Program for Globals {
                 })
         })
     }
+}
 
+impl r2engine::body::Program for Globals {
     fn is_entry(&self, vaddr: u64) -> bool {
         vaddr == BASE
     }
 }
 
-impl Program for Globals {
+impl AloneProgram for Globals {
     fn holds_static_data(&self, vaddr: u64) -> bool {
         (GLOBALS..GLOBALS + 24).contains(&vaddr)
     }
@@ -1324,6 +1362,8 @@ impl Program for Globals {
         None
     }
 }
+
+impl Program for Globals {}
 
 /// Staged spells an access at the address of an object the program names by that name, at the
 /// type its debug information declares (`int counter`) or through its bytes where none is
@@ -1812,7 +1852,7 @@ struct Metered {
     control: r2engine::EngineExecutionControl,
 }
 
-impl r2engine::body::Program for Metered {
+impl r2engine::body::Bytes for Metered {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         self.fixture.read(vaddr, max)
     }
@@ -1820,13 +1860,15 @@ impl r2engine::body::Program for Metered {
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
         self.fixture.region(vaddr)
     }
+}
 
+impl r2engine::body::Program for Metered {
     fn is_entry(&self, vaddr: u64) -> bool {
         self.fixture.is_entry(vaddr)
     }
 }
 
-impl Program for Metered {
+impl AloneProgram for Metered {
     fn holds_static_data(&self, vaddr: u64) -> bool {
         self.fixture.holds_static_data(vaddr)
     }
@@ -1847,6 +1889,8 @@ impl Program for Metered {
         self.control.clone()
     }
 }
+
+impl Program for Metered {}
 
 /// The meters of a decompile of `bytes`, and how many switches it renders.
 fn decompile_metered(bytes: Vec<u8>) -> (r2engine::EngineExecutionControl, usize) {
@@ -2233,7 +2277,7 @@ struct WithSink {
     sink: u64,
 }
 
-impl r2engine::body::Program for WithSink {
+impl r2engine::body::Bytes for WithSink {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let offset = usize::try_from(vaddr.checked_sub(BASE)?).ok()?;
         let slice = self.bytes.get(offset..)?;
@@ -2243,13 +2287,15 @@ impl r2engine::body::Program for WithSink {
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
         code_region(self.bytes.len(), vaddr)
     }
+}
 
+impl r2engine::body::Program for WithSink {
     fn is_entry(&self, vaddr: u64) -> bool {
         vaddr == BASE || vaddr == self.sink
     }
 }
 
-impl Program for WithSink {
+impl AloneProgram for WithSink {
     fn holds_static_data(&self, _vaddr: u64) -> bool {
         false
     }
@@ -2269,6 +2315,8 @@ impl Program for WithSink {
         None
     }
 }
+
+impl Program for WithSink {}
 
 /// A call's or tail call's argument is a boundary read, so the widened index stays out of the
 /// dispatch; a tail call from an unproven result is a gap naming `sink` (r2dec `tail_call`).
@@ -2680,7 +2728,7 @@ impl Unbounded {
     }
 }
 
-impl r2engine::body::Program for Unbounded {
+impl r2engine::body::Bytes for Unbounded {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let region = self.region(vaddr)?;
         let bytes: &[u8] = match region.execute {
@@ -2711,13 +2759,15 @@ impl r2engine::body::Program for Unbounded {
             });
         code.or(table)
     }
+}
 
+impl r2engine::body::Program for Unbounded {
     fn is_entry(&self, vaddr: u64) -> bool {
         vaddr == BASE
     }
 }
 
-impl Program for Unbounded {
+impl AloneProgram for Unbounded {
     fn holds_static_data(&self, _vaddr: u64) -> bool {
         false
     }
@@ -2735,6 +2785,8 @@ impl Program for Unbounded {
         None
     }
 }
+
+impl Program for Unbounded {}
 
 #[test]
 fn a_table_longer_than_the_region_it_starts_in_is_refused_before_a_byte_of_it_is_read() {
@@ -3588,7 +3640,7 @@ const TAIL_RETURNS_RAND: &[u8] = &[
 /// `TAIL_RETURNS_RAND`, with `rand` an import's stub at 0x1010.
 struct TailToRand;
 
-impl r2engine::body::Program for TailToRand {
+impl r2engine::body::Bytes for TailToRand {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let offset = usize::try_from(vaddr.checked_sub(BASE)?).ok()?;
         let slice = TAIL_RETURNS_RAND.get(offset..)?;
@@ -3598,13 +3650,15 @@ impl r2engine::body::Program for TailToRand {
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
         code_region(TAIL_RETURNS_RAND.len(), vaddr)
     }
+}
 
+impl r2engine::body::Program for TailToRand {
     fn is_entry(&self, vaddr: u64) -> bool {
         matches!(vaddr, BASE | 0x1010)
     }
 }
 
-impl Program for TailToRand {
+impl AloneProgram for TailToRand {
     fn holds_static_data(&self, _vaddr: u64) -> bool {
         false
     }
@@ -3623,6 +3677,8 @@ impl Program for TailToRand {
         (vaddr == 0x1010).then(|| r2abi::SymbolName::new("rand"))
     }
 }
+
+impl Program for TailToRand {}
 
 /// A tail transfer returns `int rand(void)` as the wrapper's own `int`: the wrapper's caller reads
 /// its declared four bytes, so the bits above them hold no residual.
@@ -3674,7 +3730,7 @@ const TAILS_NARROW_BESIDE_A_WIDE_RETURN: &[u8] = &[
 /// `TAILS_NARROW_BESIDE_A_WIDE_RETURN`, with `rand` an import's stub at 0x1020.
 struct WideOrTail;
 
-impl r2engine::body::Program for WideOrTail {
+impl r2engine::body::Bytes for WideOrTail {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let offset = usize::try_from(vaddr.checked_sub(BASE)?).ok()?;
         let slice = TAILS_NARROW_BESIDE_A_WIDE_RETURN.get(offset..)?;
@@ -3684,13 +3740,15 @@ impl r2engine::body::Program for WideOrTail {
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
         code_region(TAILS_NARROW_BESIDE_A_WIDE_RETURN.len(), vaddr)
     }
+}
 
+impl r2engine::body::Program for WideOrTail {
     fn is_entry(&self, vaddr: u64) -> bool {
         matches!(vaddr, BASE | 0x1020)
     }
 }
 
-impl Program for WideOrTail {
+impl AloneProgram for WideOrTail {
     fn holds_static_data(&self, _vaddr: u64) -> bool {
         false
     }
@@ -3709,6 +3767,8 @@ impl Program for WideOrTail {
         (vaddr == 0x1020).then(|| r2abi::SymbolName::new("rand"))
     }
 }
+
+impl Program for WideOrTail {}
 
 /// A tail into `int rand(void)` does not narrow a function whose direct return writes eight bytes:
 /// every return path's width joins, so the result stays 64-bit (D161, PR #350 review).
@@ -5145,7 +5205,7 @@ struct ImportCaller {
     stub: u64,
 }
 
-impl r2engine::body::Program for ImportCaller {
+impl r2engine::body::Bytes for ImportCaller {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let offset = usize::try_from(vaddr.checked_sub(BASE)?).ok()?;
         let slice = self.bytes.get(offset..)?;
@@ -5155,13 +5215,15 @@ impl r2engine::body::Program for ImportCaller {
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
         code_region(self.bytes.len(), vaddr)
     }
+}
 
+impl r2engine::body::Program for ImportCaller {
     fn is_entry(&self, vaddr: u64) -> bool {
         vaddr == BASE || vaddr == self.stub
     }
 }
 
-impl Program for ImportCaller {
+impl AloneProgram for ImportCaller {
     fn holds_static_data(&self, _vaddr: u64) -> bool {
         false
     }
@@ -5181,6 +5243,8 @@ impl Program for ImportCaller {
         (vaddr == self.stub).then(|| r2abi::SymbolName::new("undeclared_import"))
     }
 }
+
+impl Program for ImportCaller {}
 
 /// The operation defining what one instruction stores, through the copies and lane reads between.
 fn stored_value_origin(artifact: &r2ssa::SsaArtifact, instruction: u64) -> SSAOp<r2ssa::ValueId> {
@@ -7026,7 +7090,7 @@ struct Entered {
     entries: &'static [u64],
 }
 
-impl r2engine::body::Program for Entered {
+impl r2engine::body::Bytes for Entered {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         self.fixture.read(vaddr, max)
     }
@@ -7034,13 +7098,15 @@ impl r2engine::body::Program for Entered {
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
         self.fixture.region(vaddr)
     }
+}
 
+impl r2engine::body::Program for Entered {
     fn is_entry(&self, vaddr: u64) -> bool {
         vaddr == BASE || self.entries.contains(&vaddr)
     }
 }
 
-impl Program for Entered {
+impl AloneProgram for Entered {
     fn holds_static_data(&self, vaddr: u64) -> bool {
         self.fixture.holds_static_data(vaddr)
     }
@@ -7057,6 +7123,8 @@ impl Program for Entered {
         self.fixture.import_at(vaddr)
     }
 }
+
+impl Program for Entered {}
 
 /// What `machine` renders of `BASE` in `bytes`, with `entries` stated as functions.
 fn rendered_entered(
@@ -7360,7 +7428,7 @@ struct HaltingSlot {
     slot: u64,
 }
 
-impl r2engine::body::Program for HaltingSlot {
+impl r2engine::body::Bytes for HaltingSlot {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         self.fixture.read(vaddr, max)
     }
@@ -7368,7 +7436,9 @@ impl r2engine::body::Program for HaltingSlot {
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
         self.fixture.region(vaddr)
     }
+}
 
+impl r2engine::body::Program for HaltingSlot {
     fn is_entry(&self, vaddr: u64) -> bool {
         self.fixture.is_entry(vaddr)
     }
@@ -7382,7 +7452,7 @@ impl r2engine::body::Program for HaltingSlot {
     }
 }
 
-impl Program for HaltingSlot {
+impl AloneProgram for HaltingSlot {
     fn holds_static_data(&self, vaddr: u64) -> bool {
         self.fixture.holds_static_data(vaddr)
     }
@@ -7399,6 +7469,8 @@ impl Program for HaltingSlot {
         self.fixture.import_at(vaddr)
     }
 }
+
+impl Program for HaltingSlot {}
 
 /// `CANARY_CHECKED` with the failure called through a slot, as `-fno-plt` calls `__stack_chk_fail`.
 const CANARY_CHECKED_THROUGH_A_SLOT: &[u8] = &[
@@ -7783,7 +7855,7 @@ const LOOKUP_BYTES: [u8; 32] = [
 /// `CLASSIFY` as code and `LOOKUP_BYTES` as static data at `LOOKUP`.
 struct LookupTable;
 
-impl r2engine::body::Program for LookupTable {
+impl r2engine::body::Bytes for LookupTable {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let region = self.region(vaddr)?;
         let bytes: &[u8] = match region.execute {
@@ -7808,13 +7880,15 @@ impl r2engine::body::Program for LookupTable {
                 })
         })
     }
+}
 
+impl r2engine::body::Program for LookupTable {
     fn is_entry(&self, vaddr: u64) -> bool {
         vaddr == BASE
     }
 }
 
-impl Program for LookupTable {
+impl AloneProgram for LookupTable {
     fn holds_static_data(&self, vaddr: u64) -> bool {
         (LOOKUP..LOOKUP + LOOKUP_BYTES.len() as u64).contains(&vaddr)
     }
@@ -7832,6 +7906,8 @@ impl Program for LookupTable {
         None
     }
 }
+
+impl Program for LookupTable {}
 
 /// An address the function computes with is a number, whatever text its
 /// first bytes happen to spell: the table is read a word at a time at
@@ -8541,7 +8617,7 @@ const LDEXPF_THREE: &[u8] = &[
 /// `LDEXPF_THREE`, its stub the import `ldexpf(float, int)`.
 struct Ldexpf;
 
-impl r2engine::body::Program for Ldexpf {
+impl r2engine::body::Bytes for Ldexpf {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let offset = usize::try_from(vaddr.checked_sub(BASE)?).ok()?;
         let slice = LDEXPF_THREE.get(offset..)?;
@@ -8551,13 +8627,15 @@ impl r2engine::body::Program for Ldexpf {
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
         code_region(LDEXPF_THREE.len(), vaddr)
     }
+}
 
+impl r2engine::body::Program for Ldexpf {
     fn is_entry(&self, vaddr: u64) -> bool {
         matches!(vaddr, BASE | 0x1010)
     }
 }
 
-impl Program for Ldexpf {
+impl AloneProgram for Ldexpf {
     fn holds_static_data(&self, _vaddr: u64) -> bool {
         false
     }
@@ -8576,6 +8654,8 @@ impl Program for Ldexpf {
         (vaddr == 0x1010).then(|| r2abi::SymbolName::new("ldexpf"))
     }
 }
+
+impl Program for Ldexpf {}
 
 /// The int after a float takes the second position's RDX under Microsoft x64, never RCX.
 #[test]
@@ -8922,7 +9002,7 @@ struct GoStack {
     growth: String,
 }
 
-impl r2engine::body::Program for GoStack {
+impl r2engine::body::Bytes for GoStack {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         self.fixture.read(vaddr, max)
     }
@@ -8930,13 +9010,15 @@ impl r2engine::body::Program for GoStack {
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
         self.fixture.region(vaddr)
     }
+}
 
+impl r2engine::body::Program for GoStack {
     fn is_entry(&self, vaddr: u64) -> bool {
         self.fixture.is_entry(vaddr)
     }
 }
 
-impl Program for GoStack {
+impl AloneProgram for GoStack {
     fn holds_static_data(&self, vaddr: u64) -> bool {
         self.fixture.holds_static_data(vaddr)
     }
@@ -8960,6 +9042,8 @@ impl Program for GoStack {
         r2engine::program::SourceLanguage::Go
     }
 }
+
+impl Program for GoStack {}
 
 /// The machine under Go's ABIInternal, which states `g.stackguard0`.
 fn go_machine() -> Machine {
@@ -9593,7 +9677,7 @@ struct CallsAFunction {
     import: (u64, &'static str),
 }
 
-impl r2engine::body::Program for CallsAFunction {
+impl r2engine::body::Bytes for CallsAFunction {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let offset = usize::try_from(vaddr.checked_sub(BASE)?).ok()?;
         let slice = self.code.get(offset..)?;
@@ -9603,13 +9687,15 @@ impl r2engine::body::Program for CallsAFunction {
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
         code_region(self.code.len(), vaddr)
     }
+}
 
+impl r2engine::body::Program for CallsAFunction {
     fn is_entry(&self, vaddr: u64) -> bool {
         vaddr == BASE || vaddr == self.callee || self.import_at(vaddr).is_some()
     }
 }
 
-impl Program for CallsAFunction {
+impl AloneProgram for CallsAFunction {
     fn holds_static_data(&self, _vaddr: u64) -> bool {
         false
     }
@@ -9628,6 +9714,8 @@ impl Program for CallsAFunction {
         (vaddr == self.import.0).then(|| r2abi::SymbolName::new(self.import.1))
     }
 }
+
+impl Program for CallsAFunction {}
 
 /// `release` hands XMM0 back (D208) and its arity is a floor, so its call states no result: its
 /// extern is the carrier, never `void` (S36), and `scan`'s result is unproven in either layout.

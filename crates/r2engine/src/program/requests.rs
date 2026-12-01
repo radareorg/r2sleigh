@@ -1274,7 +1274,7 @@ fn indexed<S: Source + 'static>(view: &View<'_, S>) -> Result<References, String
     let writes = &view.source().container().loader_writes;
     index.read_words(
         writes,
-        |at| crate::native::Program::holds_code(view, at),
+        |at| crate::native::AloneProgram::holds_code(view, at),
         &mut coverage,
     );
     // A program that states no function is never assembled, and has nothing to index.
@@ -1635,7 +1635,8 @@ pub(super) struct Modes;
 
 impl<S: Source + 'static> Query<ProgramInputs<S>> for Modes {
     type Key = ();
-    type Value = ModeMap;
+    /// Shared with a worker's snapshot (D695).
+    type Value = Arc<ModeMap>;
     const NAME: &'static str = "modes";
     const RETENTION: Retention = Retention::Held;
 
@@ -1645,15 +1646,15 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Modes {
             .machines()
             .map_or(true, |machines| machines.thumb.is_none())
         {
-            return ModeMap::default();
+            return Arc::default();
         }
         match db
             .get::<SurveyQuery>(&())
             .expect("the survey reads no modes")
             .as_ref()
         {
-            Ok(surveyed) => ModeMap::of(&surveyed.0),
-            Err(_) => ModeMap::default(),
+            Ok(surveyed) => Arc::new(ModeMap::of(&surveyed.0)),
+            Err(_) => Arc::default(),
         }
     }
 }

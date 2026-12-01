@@ -34,11 +34,9 @@ use crate::{
     EngineFunctionInputQuality, EngineSession,
 };
 
-/// The program being analysed, as the engine needs to see it.
-///
-/// Two questions and no cursor: what byte lives at an address, and what the
-/// program calls one. Whoever opened the binary answers them.
-pub trait Program: crate::body::Program {
+/// What an alone read asks: the program's bytes, container and held tables, never another body's
+/// preparation; a worker answers it from a snapshot (doc/adr-cold-closure.md, section 4).
+pub trait AloneProgram: crate::body::Bytes {
     /// What the program calls this address, where it names it at all.
     fn name_at(&self, vaddr: u64) -> Option<r2abi::SymbolName>;
 
@@ -60,9 +58,6 @@ pub trait Program: crate::body::Program {
     fn control(&self) -> crate::EngineExecutionControl {
         crate::EngineExecutionControl::default()
     }
-
-    /// Count a build its callees' statements moved, so it was built anew (D365, D399).
-    fn note_rebuilt(&self) {}
 
     /// Whether static data can live here: a section the program declares
     /// holds this address and answers
@@ -106,21 +101,9 @@ pub trait Program: crate::body::Program {
         None
     }
 
-    /// Each result register with the low bytes the body at `entry` may read of it before writing
-    /// it, from its held register effect (D372); `None` where no row states them.
-    fn reads_at(&self, _entry: u64) -> Option<r2ssa::site_boundary::LaneReads> {
-        None
-    }
-
     /// The model a call to `callee` runs under where the program states it: a bound import's
     /// program default, a declared body's own; `None` runs it under `AnyCall` (RULING 1.6, 2.6).
     fn site_convention_at(&self, _callee: u64) -> Option<Arc<ConventionModel>> {
-        None
-    }
-
-    /// The machine the function at this address is written in, where the
-    /// program has more than one; `None` keeps the caller's.
-    fn target_at(&self, _vaddr: u64) -> Option<NativeTarget<'_>> {
         None
     }
 
@@ -128,6 +111,25 @@ pub trait Program: crate::body::Program {
     /// the function starting at `entry`. Empty where it states none.
     fn frame_saves(&self, _entry: u64) -> Vec<r2source::SourceFrameSave> {
         Vec::new()
+    }
+}
+
+/// The program being analysed, as the engine needs to see it: an alone read's questions, the
+/// walk's, and the resolution's, which read other bodies' answers through the database.
+pub trait Program: AloneProgram + crate::body::Program {
+    /// Count a build its callees' statements moved, so it was built anew (D365, D399).
+    fn note_rebuilt(&self) {}
+
+    /// Each result register with the low bytes the body at `entry` may read of it before writing
+    /// it, from its held register effect (D372); `None` where no row states them.
+    fn reads_at(&self, _entry: u64) -> Option<r2ssa::site_boundary::LaneReads> {
+        None
+    }
+
+    /// The machine the function at this address is written in, where the
+    /// program has more than one; `None` keeps the caller's.
+    fn target_at(&self, _vaddr: u64) -> Option<NativeTarget<'_>> {
+        None
     }
 
     /// What the closed world's `CallBoundary` decided of the result of the function at `entry`, from
@@ -666,7 +668,7 @@ pub(crate) fn walk_reading(
     read: &TableRounds<'_>,
 ) -> Result<Walk, NativeRefusal> {
     let native = Native::over(target, program)?;
-    let root = native.walk(entry)?;
+    let root = native.walk(program, entry)?;
     if !(root.body.unresolved.iter()).any(Tables::stops) {
         return Ok(Walk::of(root, Tables::default()));
     }
@@ -674,7 +676,7 @@ pub(crate) fn walk_reading(
     if tables.read.is_empty() {
         return Ok(Walk::of(root, tables));
     }
-    let through = native.walk_dispatched(entry, &tables.dispatched())?;
+    let through = native.walk_dispatched(program, entry, &tables.dispatched())?;
     if !tables.later_reached(through.indirect_stops()) {
         return Ok(Walk::of(through, tables));
     }
@@ -684,7 +686,7 @@ pub(crate) fn walk_reading(
     }
     let through = match all.read.len() == tables.read.len() {
         true => through,
-        false => native.walk_dispatched(entry, &all.dispatched())?,
+        false => native.walk_dispatched(program, entry, &all.dispatched())?,
     };
     Ok(Walk::of(through, all))
 }
@@ -911,14 +913,14 @@ pub(crate) fn convention_seal_of(
         native.construct_convention(&walked.root, &imports, restatement, &walked.tables)?;
     let asked = construction.unstated_rewriting_callees();
     let stated = state_asked(
-        (&native, target, ptr_bits),
+        (&native, program, target, ptr_bits),
         (body.entry, asked),
         &mut imports,
     );
     let construction = match stated {
         true => {
             let premises = premises_reading(target, false);
-            native.restate_against(&walked.root, construction, (&imports, &premises))?
+            native.restate_against(program, &walked.root, construction, (&imports, &premises))?
         }
         false => construction,
     };
@@ -930,7 +932,7 @@ pub(crate) fn convention_seal_of(
 /// States each unstated callee whose writes kept a loaded place: reads alone (D376), writes composed
 /// (D441). Whether any did. O(asked) reads.
 fn state_asked(
-    (native, target, ptr_bits): (&Native<'_>, &NativeTarget<'_>, u32),
+    (native, resolver, target, ptr_bits): (&Native<'_>, &dyn Program, &NativeTarget<'_>, u32),
     (entry, asked): (u64, BTreeSet<u64>),
     callees: &mut Callees,
 ) -> bool {
@@ -943,8 +945,8 @@ fn state_asked(
         .collect::<Vec<_>>();
     let mut stated = false;
     for address in asked {
-        let read = program.callee_statement(address, &mut || {
-            read_callee(native, target, address, ptr_bits)
+        let read = resolver.callee_statement(address, &mut || {
+            read_callee((native, resolver), target, address, ptr_bits)
         });
         // A callee whose arity `Arity` settles is its alone read at that arity (D694).
         let settled = callees.settled.get(&address).cloned().flatten();
@@ -966,7 +968,7 @@ fn state_asked(
             }
             stated = true;
         }
-        if let Some(writes) = program.callee_writes(address) {
+        if let Some(writes) = resolver.callee_writes(address) {
             callees.writes.insert(address, writes);
             stated = true;
         }
@@ -1464,6 +1466,15 @@ fn declare_imports(
     signatures
 }
 
+/// The direct body callees among `targets` whose kept set every preparation states (`Callees::keep`):
+/// an import has no body here, declared or not (P7), and a sealed import slot is a word of data.
+fn kept_bodies(targets: &[u64], program: &dyn AloneProgram) -> Vec<u64> {
+    (targets.iter().copied())
+        .filter(|address| program.import_at(*address).is_none())
+        .filter(|address| crate::stated::sealed_import(program, *address).is_none())
+        .collect()
+}
+
 /// One callee's body, prepared against what the binary declares about it and its imports, and against no callee body of its own.
 ///
 /// This is what a caller learns about a callee -- its interface, and what its
@@ -1472,32 +1483,29 @@ fn declare_imports(
 /// An isolation boundary: a panic preparing the callee is this callee's
 /// `Unreadable::Panicked`, and its caller goes on without it.
 fn prepared_callee(
-    native: &Native<'_>,
+    (native, program): (&Native<'_>, &dyn Program),
     target: &NativeTarget<'_>,
     address: u64,
     ptr_bits: u32,
 ) -> Result<Resolution, Unreadable> {
-    crate::isolation::isolated(|| prepare_callee(native, target, address, ptr_bits))
+    crate::isolation::isolated(|| prepare_callee((native, program), target, address, ptr_bits))
         .unwrap_or_else(|panicked| Err(Unreadable::Panicked(panicked)))
 }
 
 fn prepare_callee(
-    native: &Native<'_>,
+    (native, program): (&Native<'_>, &dyn Program),
     target: &NativeTarget<'_>,
     address: u64,
     ptr_bits: u32,
 ) -> Result<Resolution, Unreadable> {
     // A callee in the other instruction set is walked and captured in it.
-    let own = native
-        .program
-        .target_at(address)
-        .filter(|own| own.cpu != target.cpu);
+    let own = (program.target_at(address)).filter(|own| own.cpu != target.cpu);
     let switched = own.as_ref().and_then(|own| native.in_target(own));
     let (native, target) = match (&switched, &own) {
         (Some(switched), Some(own)) => (switched, own),
         _ => (native, target),
     };
-    let walked = walk(target, native.program, address).map_err(|_| Unreadable::NotWalked)?;
+    let walked = walk(target, program, address).map_err(|_| Unreadable::NotWalked)?;
     resolved_alone(
         native,
         target,
@@ -1539,6 +1547,9 @@ pub(crate) struct Stated<'a> {
     /// The closed decision the caller asked before the build, under the gate `finish` asks it:
     /// `None` where it was not asked (D442).
     pub(crate) decided: Option<Option<r2source::SourceClosedDecision>>,
+    /// What answers another body's statement, the closed world and a rebuild's count: the database
+    /// thread's program. An alone read has none, so it asks nothing of another body (D695).
+    pub(crate) resolver: Option<&'a dyn Program>,
 }
 
 impl Stated<'_> {
@@ -1624,7 +1635,7 @@ fn resolved_alone(
         if let Ok(facts) = &read.facts {
             imports.record(*callee, facts);
             if !imports.writes.contains_key(callee)
-                && let Some(writes) = native.program.callee_writes(*callee)
+                && let Some(writes) = stated.resolver.and_then(|it| it.callee_writes(*callee))
             {
                 imports.writes.insert(*callee, writes);
             }
@@ -1647,12 +1658,13 @@ fn resolved_alone(
     let decided = asked.flatten();
     let mut construction =
         (native.construct_first(walked, &imports, &declared_root, decided)).map_err(unreadable)?;
-    if stated.asks {
+    if let Some(resolver) = stated.resolver.filter(|_| stated.asks) {
         let asked = construction.unstated_rewriting_callees();
-        if state_asked((native, target, ptr_bits), (address, asked), &mut imports) {
+        let state = (native, resolver, target, ptr_bits);
+        if state_asked(state, (address, asked), &mut imports) {
             let premises = premises_reading(target, decided.is_some());
             let restated =
-                native.restate_against(&walked.root, construction, (&imports, &premises));
+                native.restate_against(resolver, &walked.root, construction, (&imports, &premises));
             construction = restated.map_err(unreadable)?;
         }
     }
@@ -1663,7 +1675,8 @@ fn resolved_alone(
         seal: seal.map_err(|why| unreadable(NativeRefusal::of_preparation(why)))?,
         asked,
     };
-    let finished = native.finish(walked, &imports, stated.world, first);
+    let closed = (stated.resolver).filter(|_| stated.world == crate::program::World::Closed);
+    let finished = native.finish(walked, &imports, closed, first);
     finished
         .map(|(resolution, _)| resolution)
         .map_err(unreadable)
@@ -1672,7 +1685,7 @@ fn resolved_alone(
 /// What a callee's own body proves about its parameters, prepared as every caller prepares it.
 pub(crate) fn callee_summary(
     target: &NativeTarget<'_>,
-    program: &dyn Program,
+    program: &dyn AloneProgram,
     address: u64,
     walked: &Walk,
 ) -> Result<r2ssa::PreparedCalleeSummary, Unreadable> {
@@ -1700,10 +1713,11 @@ pub(crate) fn callee_summary(
     summary.map_err(|_| Unreadable::NothingProved)
 }
 
-/// What one callee's body proves, read with this decoder; the query `CalleeReads` holds it.
+/// What one callee's body proves, read with this decoder; the query `CalleeReads` holds it. The
+/// program is an alone read's: what `stated` asks of other bodies, its resolver answers (D695).
 pub(crate) fn callee_read(
     target: &NativeTarget<'_>,
-    program: &dyn Program,
+    program: &dyn AloneProgram,
     address: u64,
     walked: &Walk,
     stated: Stated<'_>,
@@ -1768,7 +1782,7 @@ fn declared_callees(
 
 /// What one callee's body proves, read under the same isolation boundary as its preparation.
 fn read_callee(
-    native: &Native<'_>,
+    (native, program): (&Native<'_>, &dyn Program),
     target: &NativeTarget<'_>,
     address: u64,
     ptr_bits: u32,
@@ -1777,7 +1791,7 @@ fn read_callee(
     let alone = r2source::Premises::new();
     read_of(
         native,
-        prepared_callee(native, target, address, ptr_bits),
+        prepared_callee((native, program), target, address, ptr_bits),
         alone,
     )
 }
@@ -1829,7 +1843,7 @@ fn read_of(
 }
 
 fn read_callees(
-    native: &Native<'_>,
+    (native, resolver): (&Native<'_>, &dyn Program),
     target: &NativeTarget<'_>,
     root: &Walked,
     ptr_bits: u32,
@@ -1845,8 +1859,8 @@ fn read_callees(
     let bodies = callees.keep(&targets, native.program);
     let mut unread = Vec::new();
     for address in &bodies {
-        let read = native.program.read_callee(*address, &mut || {
-            read_callee(native, target, *address, ptr_bits)
+        let read = resolver.read_callee(*address, &mut || {
+            read_callee((native, resolver), target, *address, ptr_bits)
         });
         // Taking the interface keeps the call rendered as a call.
         if let Some(interface) = &read.interface {
@@ -1858,12 +1872,12 @@ fn read_callees(
                 callees.record(*address, derived);
                 // A callee whose read bounds no write states them composed (D441).
                 if !callees.writes.contains_key(address)
-                    && let Some(writes) = native.program.callee_writes(*address)
+                    && let Some(writes) = resolver.callee_writes(*address)
                 {
                     callees.writes.insert(*address, writes);
                 }
                 // The root reads every callee in one round, so the bound moves no kept build (D372).
-                if let Some(reads) = native.program.reads_at(*address) {
+                if let Some(reads) = resolver.reads_at(*address) {
                     callees.lane_reads.insert(*address, reads);
                 }
                 facts.push(derived.clone());
@@ -1907,10 +1921,10 @@ fn analyse(
         facts,
         declared,
         unread,
-    } = read_callees(&native, target, &walk.root, ptr_bits);
+    } = read_callees((&native, program), target, &walk.root, ptr_bits);
 
-    let artifact = native.resolve(entry, walk, &callees)?;
-    let artifact = native.with_call_tables(walk, &callees, artifact)?;
+    let artifact = native.resolve(program, entry, walk, &callees)?;
+    let artifact = native.with_call_tables(program, walk, &callees, artifact)?;
     let tables = walk.tables.iter().map(DispatchTable::of).collect();
     Ok(Prepared {
         artifact,
@@ -2072,14 +2086,10 @@ impl Callees {
     }
 
     /// Each walked direct body callee among `targets`, with the kept set its held `Summary` states
-    /// whoever prepares the caller: the one call model (D320, D363, ruling OR5). An import has no
-    /// body here, declared or not (P7), and a sealed import slot is a word of data; whether a body
-    /// already states an interface does not matter. `O(targets)` held rows.
-    fn keep(&mut self, targets: &[u64], program: &dyn Program) -> Vec<u64> {
-        let bodies = (targets.iter().copied())
-            .filter(|address| program.import_at(*address).is_none())
-            .filter(|address| crate::stated::sealed_import(program, *address).is_none())
-            .collect::<Vec<_>>();
+    /// whoever prepares the caller: the one call model (D320, D363, ruling OR5). `O(targets)` held
+    /// rows.
+    fn keep(&mut self, targets: &[u64], program: &dyn AloneProgram) -> Vec<u64> {
+        let bodies = kept_bodies(targets, program);
         for address in &bodies {
             let kept = program.kept_at(*address).unwrap_or_default();
             self.preserved.insert(*address, kept);
@@ -2119,7 +2129,7 @@ pub enum TableBytes {
 
 impl TableBytes {
     /// O(log n): one search in the loader's writes and one in what it seals.
-    fn of(program: &dyn Program, range: std::ops::Range<u64>) -> Self {
+    fn of(program: &dyn crate::body::Bytes, range: std::ops::Range<u64>) -> Self {
         use crate::program::Permanence;
         match program.permanence(&range) {
             Permanence::Writable => Self::Unsealed,
@@ -2343,7 +2353,8 @@ struct NativePointerTable {
 
 struct Native<'a> {
     target: &'a NativeTarget<'a>,
-    program: &'a dyn Program,
+    /// What every read of a body asks: nothing that reads another body's preparation (D695).
+    program: &'a dyn AloneProgram,
     machine: NativeMachine,
     /// Cancellation and the work meter, shared by the root and its callees.
     control: r2ssa::SsaExecutionControl,
@@ -2355,13 +2366,14 @@ impl<'a> Native<'a> {
     /// are collected only where something reads them.
     fn resolve(
         &self,
+        resolver: &dyn Program,
         entry: u64,
         walk: &Walk,
         callees: &Callees,
     ) -> Result<Resolution, NativeRefusal> {
         let declared_root = self.declaration(entry);
         // The decision is asked before the first seal, so a decided body seals once (D442).
-        let asked = Some(self.program.closed_result(entry));
+        let asked = Some(resolver.closed_result(entry));
         let seal = self.seal_first(walk, callees, &declared_root, asked.flatten())?;
         let first = First {
             entry,
@@ -2369,15 +2381,14 @@ impl<'a> Native<'a> {
             seal,
             asked,
         };
-        Ok(self
-            .finish(walk, callees, crate::program::World::Closed, first)?
-            .0)
+        Ok(self.finish(walk, callees, Some(resolver), first)?.0)
     }
 
     /// A construction against `callees`' statements: its build kept where they state what it read
     /// the same (`BuildKey`), else built anew from the same lift and counted (D365, D399).
     fn restate_against(
         &self,
+        resolver: &dyn Program,
         walked: &Walked,
         construction: r2ssa::TrustedConstruction,
         (callees, premises): (&Callees, &BTreeSet<r2source::Premise>),
@@ -2393,7 +2404,7 @@ impl<'a> Native<'a> {
             if kept { "kept" } else { "rebuilt" }
         );
         if !kept {
-            self.program.note_rebuilt();
+            resolver.note_rebuilt();
         }
         Ok(restated)
     }
@@ -2465,12 +2476,12 @@ impl<'a> Native<'a> {
     }
 
     /// A body resolved from its first seal, and whether another seal is the answer: one restating
-    /// its declared frame or folded text, or the closed world's.
+    /// its declared frame or folded text, or the closed world's, which `closed` decides where given.
     fn finish(
         &self,
         walk: &Walk,
         callees: &Callees,
-        world: crate::program::World,
+        closed: Option<&dyn Program>,
         first: First,
     ) -> Result<(Resolution, bool), NativeRefusal> {
         let First {
@@ -2486,9 +2497,8 @@ impl<'a> Native<'a> {
         // The closed world's held decision, from the open read's supply (doc/adr-result-side.md, D317).
         // A body with no open interface takes none; a seal under another decision is built again.
         let open = first.machine_context().function_interface().is_some();
-        let reads = (world == crate::program::World::Closed && open)
-            .then(|| asked.unwrap_or_else(|| self.program.closed_result(entry)))
-            .flatten();
+        let reads = (closed.filter(|_| open))
+            .and_then(|closed| asked.unwrap_or_else(|| closed.closed_result(entry)));
         if reads != asked.flatten() {
             drop(first);
             first = self.seal_first(walk, callees, &declared_root, reads)?;
@@ -2584,7 +2594,10 @@ impl<'a> Native<'a> {
             .collect()
     }
 
-    fn over(target: &'a NativeTarget<'a>, program: &'a dyn Program) -> Result<Self, NativeRefusal> {
+    fn over(
+        target: &'a NativeTarget<'a>,
+        program: &'a dyn AloneProgram,
+    ) -> Result<Self, NativeRefusal> {
         Ok(Self {
             target,
             program,
@@ -2675,17 +2688,18 @@ impl<'a> Native<'a> {
         })
     }
 
-    fn walk(&self, entry: u64) -> Result<Walked, NativeRefusal> {
-        self.walk_dispatched(entry, &BTreeMap::new())
+    fn walk(&self, program: &dyn Program, entry: u64) -> Result<Walked, NativeRefusal> {
+        self.walk_dispatched(program, entry, &BTreeMap::new())
     }
 
     /// The same walk, told where the dispatches a previous pass read go.
     fn walk_dispatched(
         &self,
+        program: &dyn Program,
         entry: u64,
         dispatched: &BTreeMap<u64, Vec<u64>>,
     ) -> Result<Walked, NativeRefusal> {
-        let body = crate::body::lift_body(entry, self.target.disasm, self.program, dispatched)
+        let body = crate::body::lift_body(entry, self.target.disasm, program, dispatched)
             .map_err(NativeRefusal::Body)?;
         Ok(self.walked(body))
     }
@@ -2742,6 +2756,7 @@ impl<'a> Native<'a> {
     /// scan, and a second preparation only for a body with a fetched table.
     fn with_call_tables(
         &self,
+        resolver: &dyn Program,
         walk: &Walk,
         callees: &Callees,
         artifact: Resolution,
@@ -2756,7 +2771,7 @@ impl<'a> Native<'a> {
             calls,
             ..walk.clone()
         };
-        self.resolve(walk.root.body.entry, &walk, callees)
+        self.resolve(resolver, walk.root.body.entry, &walk, callees)
     }
 
     /// Where each of a table's `count` entries sends the dispatch: the value
@@ -3226,7 +3241,7 @@ struct Capture<'t> {
 
 /// Every function this body reaches by a call, tail jump, loaded slot or folded target, each once
 /// in address order: one callee declared twice is a duplicate address the type analysis rejects.
-fn reached(body: &crate::body::Body, program: &dyn Program) -> Vec<u64> {
+fn reached(body: &crate::body::Body, program: &dyn AloneProgram) -> Vec<u64> {
     body.calls
         .iter()
         .chain(body.tail_calls.iter())
@@ -3246,7 +3261,7 @@ fn reached(body: &crate::body::Body, program: &dyn Program) -> Vec<u64> {
     dylint_lib = "r2sleigh_lints",
     allow(name_decides_fact, reason = "handed to an output contract")
 )]
-fn call_sites(body: &crate::body::Body, program: &dyn Program) -> Vec<NativeCall> {
+fn call_sites(body: &crate::body::Body, program: &dyn AloneProgram) -> Vec<NativeCall> {
     let mut sites = Vec::new();
     for block in &body.blocks {
         for transfer in &block.transfers {
@@ -3275,7 +3290,7 @@ fn call_sites(body: &crate::body::Body, program: &dyn Program) -> Vec<NativeCall
     allow(name_decides_fact, reason = "table lookup by C identifier")
 )]
 fn library_evidence(
-    program: &dyn Program,
+    program: &dyn AloneProgram,
     imports: &crate::imports::Imports,
     calls: &[NativeCall],
 ) -> BTreeMap<u64, r2ssa::interproc::FunctionSemanticSummary> {
@@ -3292,7 +3307,7 @@ fn library_evidence(
 
 /// The calls that re-enter their caller at its entry: a Go callee the container states, under the
 /// granted runtime premise, that r2abi's model names (`r2abi/src/runtime.rs`, obj6.go `stacksplit`).
-fn reentering_calls(program: &dyn Program, calls: &[NativeCall]) -> BTreeSet<u64> {
+fn reentering_calls(program: &dyn AloneProgram, calls: &[NativeCall]) -> BTreeSet<u64> {
     if !accepted_premises().contains(&r2source::Premise::GoRuntime) {
         return BTreeSet::new();
     }
@@ -3468,18 +3483,18 @@ pub(crate) fn supervisor_halts(
 
 /// The text a section of static data holds at an address, where the loader leaves every byte of
 /// it and its terminator alone (`names::text_in`): what a listing's notes read.
-pub(crate) fn text_at(program: &dyn Program, address: u64) -> Option<String> {
+pub(crate) fn text_at(program: &dyn AloneProgram, address: u64) -> Option<String> {
     stated_text(program, address, crate::names::text_in)
 }
 
 /// [`text_at`] where rendered C holds it as a literal (`names::literal_in`): the one reader a
 /// rendering reads, which D571's wider text does not reach.
-pub(crate) fn literal_at(program: &dyn Program, address: u64) -> Option<String> {
+pub(crate) fn literal_at(program: &dyn AloneProgram, address: u64) -> Option<String> {
     stated_text(program, address, crate::names::literal_in)
 }
 
 fn stated_text(
-    program: &dyn Program,
+    program: &dyn AloneProgram,
     address: u64,
     reader: fn(&[u8]) -> Option<&str>,
 ) -> Option<String> {
@@ -3494,7 +3509,7 @@ fn stated_text(
 
 /// [`literal_at`] where no write reaches its bytes for the whole run: mapped read-only and untouched
 /// by the loader (`TableBytes::ReadOnly`), so a call reads the text the file holds.
-pub(crate) fn immutable_text_at(program: &dyn Program, address: u64) -> Option<String> {
+pub(crate) fn immutable_text_at(program: &dyn AloneProgram, address: u64) -> Option<String> {
     let text = literal_at(program, address)?;
     let end = address.checked_add(text.len() as u64 + 1)?;
     (TableBytes::of(program, address..end) == TableBytes::ReadOnly).then_some(text)
@@ -3505,7 +3520,7 @@ pub(crate) fn immutable_text_at(program: &dyn Program, address: u64) -> Option<S
 /// Data decodes as well as code on most machines, so the bytes alone cannot
 /// say an address is a place control goes; the region the program maps it in
 /// can.
-pub(crate) fn decodes(disasm: &Disassembler, program: &dyn Program, at: u64) -> bool {
+pub(crate) fn decodes(disasm: &Disassembler, program: &dyn crate::body::Bytes, at: u64) -> bool {
     if !program.region(at).is_some_and(|region| region.execute) {
         return false;
     }
@@ -4260,7 +4275,7 @@ mod tests {
 
     struct HandsAfterADouble;
 
-    impl crate::body::Program for HandsAfterADouble {
+    impl crate::body::Bytes for HandsAfterADouble {
         fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
             let offset = usize::try_from(vaddr.checked_sub(BASE)?).ok()?;
             let slice = HANDS_AFTER_A_DOUBLE.get(offset..)?;
@@ -4277,13 +4292,15 @@ mod tests {
                 write: false,
             })
         }
+    }
 
+    impl crate::body::Program for HandsAfterADouble {
         fn is_entry(&self, vaddr: u64) -> bool {
             matches!(vaddr, BASE | 0x1018 | 0x1020)
         }
     }
 
-    impl Program for HandsAfterADouble {
+    impl AloneProgram for HandsAfterADouble {
         fn holds_static_data(&self, _vaddr: u64) -> bool {
             false
         }
@@ -4301,6 +4318,8 @@ mod tests {
             (vaddr == 0x1018).then(|| r2abi::SymbolName::new("on_double"))
         }
     }
+
+    impl Program for HandsAfterADouble {}
 
     /// A mapping no alone read witnesses rests on the closed world beside the read's own
     /// premises, whatever those are (D592).

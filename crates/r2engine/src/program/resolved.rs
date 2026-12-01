@@ -84,7 +84,8 @@ fn bodies<S: Source + 'static>(view: &View<'_, S>, read: &CalleeRead) -> Vec<Nod
 /// The bodies among `owners`, in address order, each in the instruction set it is entered in.
 fn owned_bodies<S: Source + 'static>(view: &View<'_, S>, owners: BTreeSet<u64>) -> Vec<Node> {
     let owners = owners.into_iter();
-    let bodies = owners.filter(|owner| crate::native::Program::import_at(view, *owner).is_none());
+    let bodies =
+        owners.filter(|owner| crate::native::AloneProgram::import_at(view, *owner).is_none());
     bodies.map(|owner| (owner, view.thumb_at(owner))).collect()
 }
 
@@ -227,6 +228,7 @@ fn resolved_again<S: Source + 'static>(
         world: super::World::Closed,
         asks: true,
         decided,
+        resolver: None,
     };
     let read = at_row(db, node, alone, callee_read(db, node, stated));
     Shared(Arc::new(resealed(alone, read)))
@@ -672,6 +674,7 @@ impl<'m> Cycle<'m> {
             world: super::World::Closed,
             asks: true,
             decided,
+            resolver: None,
         };
         let read = callee_read(db, member, stated);
         let rose = Assumed::raise(&mut self.assumed[at], &read);

@@ -93,7 +93,7 @@ struct Knowing<'a> {
     halts: &'a BTreeMap<u64, r2source::Citation>,
 }
 
-impl crate::body::Program for Knowing<'_> {
+impl crate::body::Bytes for Knowing<'_> {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         self.program.read(vaddr, max)
     }
@@ -102,12 +102,22 @@ impl crate::body::Program for Knowing<'_> {
         self.program.region(vaddr)
     }
 
-    fn is_entry(&self, vaddr: u64) -> bool {
-        self.program.is_entry(vaddr)
-    }
-
     fn poll(&self) {
         self.program.poll();
+    }
+
+    fn loader_writes(&self) -> &[crate::program::LoaderWrite] {
+        self.program.loader_writes()
+    }
+
+    fn permanence(&self, range: &std::ops::Range<u64>) -> super::Permanence {
+        self.program.permanence(range)
+    }
+}
+
+impl crate::body::Program for Knowing<'_> {
+    fn is_entry(&self, vaddr: u64) -> bool {
+        self.program.is_entry(vaddr)
     }
 
     fn returns(&self, callee: u64, foreign: bool) -> bool {
@@ -144,14 +154,6 @@ impl crate::body::Program for Knowing<'_> {
 
     fn binds_handles(&self) -> bool {
         self.program.binds_handles()
-    }
-
-    fn loader_writes(&self) -> &[crate::program::LoaderWrite] {
-        self.program.loader_writes()
-    }
-
-    fn permanence(&self, range: &std::ops::Range<u64>) -> super::Permanence {
-        self.program.permanence(range)
     }
 
     fn return_address_register(&self) -> Option<r2il::Varnode> {

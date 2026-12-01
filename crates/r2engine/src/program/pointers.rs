@@ -103,7 +103,7 @@ fn derived<S: Source + 'static>(
     };
     // A slot names its import only where the loader binds it and seals it, as pdd's CallSlot does.
     let import = match callee {
-        Callee::At(_) => crate::native::Program::import_at(view, address),
+        Callee::At(_) => crate::native::AloneProgram::import_at(view, address),
         Callee::ThroughSlot(_) => {
             crate::stated::sealed_import(view, address).map(r2abi::SymbolName::new)
         }

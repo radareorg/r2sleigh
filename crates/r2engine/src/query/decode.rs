@@ -408,7 +408,7 @@ mod tests {
         }
     }
 
-    impl Program for Mapped {
+    impl crate::body::Bytes for Mapped {
         fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
             let offset = usize::try_from(vaddr.checked_sub(self.base)?).ok()?;
             let rest = self.bytes.get(offset..).filter(|rest| !rest.is_empty())?;
@@ -428,14 +428,16 @@ mod tests {
                     write: false,
                 })
         }
+    }
 
+    impl Program for Mapped {
         fn is_entry(&self, _vaddr: u64) -> bool {
             false
         }
     }
 
     /// The one run of bytes is the one section the program loads.
-    impl crate::native::Program for Mapped {
+    impl crate::native::AloneProgram for Mapped {
         fn name_at(&self, _vaddr: u64) -> Option<r2abi::SymbolName> {
             None
         }
@@ -452,6 +454,8 @@ mod tests {
             None
         }
     }
+
+    impl crate::native::Program for Mapped {}
 
     /// One decoder, whatever the address.
     struct Everywhere(Machine);

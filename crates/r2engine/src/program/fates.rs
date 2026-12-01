@@ -206,7 +206,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for CallBoundary {
         match (callee, world) {
             (CalleeKey::Import(ImportId(at)), _) => {
                 let walker = super::returns::Walking::new(view.clone(), true).ok()?;
-                let name = crate::native::Program::import_at(&view, at)?;
+                let name = crate::native::AloneProgram::import_at(&view, at)?;
                 let target = walker.target(view.thumb_at(at));
                 Some(CallBoundary::Import {
                     reads: crate::native::import_reads(target, name.text()),
@@ -1857,7 +1857,7 @@ fn effect_on_flow<S: Source + 'static>(
     // An import has no row, so a call to one keeps nothing without asking.
     let callee = |block: usize, op: usize| {
         let entered = effects.callee_at(block, op)?;
-        crate::native::Program::import_at(reading.view, entered)
+        crate::native::AloneProgram::import_at(reading.view, entered)
             .is_none()
             .then_some(entered)
     };
@@ -2105,7 +2105,7 @@ impl<S: Source + 'static> Reading<'_, S> {
     /// A call to `callee`: an import overwrites every result register and takes what it reads (and,
     /// for a printf format, what a float-free format takes); an image function, what its body does.
     fn callee(&self, callee: u64) -> (CallEffect, Option<Formatted>) {
-        if crate::native::Program::import_at(self.view, callee).is_some() {
+        if crate::native::AloneProgram::import_at(self.view, callee).is_some() {
             let boundary = self
                 .db
                 .get::<CallBoundary>(&(CalleeKey::Import(ImportId(callee)), World::Open));
@@ -2506,7 +2506,7 @@ mod tests {
         assert!(direct.unread, "{direct:?}");
         assert!(super::held_lanes(db, 0x1010).is_none());
         let view = crate::program::View::new(db, true);
-        assert!(crate::native::Program::site_convention_at(&view, 0x1010).is_none());
+        assert!(crate::native::AloneProgram::site_convention_at(&view, 0x1010).is_none());
         let any = db
             .get::<crate::program::AnyCall>(&ConventionId::SysVAmd64)
             .expect("held");

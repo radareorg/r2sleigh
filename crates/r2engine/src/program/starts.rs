@@ -69,7 +69,8 @@ pub(super) struct Stated;
 
 impl<S: Source + 'static> Query<ProgramInputs<S>> for Stated {
     type Key = ();
-    type Value = StatedStarts;
+    /// Shared with a worker's snapshot (D695).
+    type Value = std::sync::Arc<StatedStarts>;
     const NAME: &'static str = "stated-starts";
     const RETENTION: Retention = Retention::Held;
 
@@ -112,7 +113,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Stated {
                 false => _ = starts.placeless.insert(vaddr),
             }
         }
-        starts
+        std::sync::Arc::new(starts)
     }
 }
 

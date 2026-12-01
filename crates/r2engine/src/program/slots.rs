@@ -212,7 +212,7 @@ fn into_slots<S: Source + 'static>(
         let Transfer::Direct(target) = handoff.target else {
             return None;
         };
-        let slot = match crate::native::Program::import_at(&view, target) {
+        let slot = match crate::native::AloneProgram::import_at(&view, target) {
             Some(name) => {
                 let walker = super::returns::Walking::new(view.clone(), true).ok()?;
                 let native = walker.target(view.thumb_at(target));
@@ -251,7 +251,7 @@ enum Callee {
 impl<'r> SiteReads<'r> {
     fn of<S: Source + 'static>(db: &Db<ProgramInputs<S>>, read: &BodyRead<'r, S>) -> Self {
         let view = View::new(db, true);
-        let callee = |target: u64| match crate::native::Program::import_at(&view, target) {
+        let callee = |target: u64| match crate::native::AloneProgram::import_at(&view, target) {
             Some(_) => (
                 target,
                 Callee::Import(super::fates::import_reads(db, target)),
