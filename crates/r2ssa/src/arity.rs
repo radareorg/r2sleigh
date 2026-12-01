@@ -1680,6 +1680,11 @@ mod tests {
             (area.slots[0].read(), area.slots[0].observed_bytes()),
             (StackSlotRead::Observed, 4)
         );
+        // One no wider than the observed read leaves the slot observed.
+        let equal = BTreeMap::from([(0, 4)]);
+        let observed = BTreeMap::from([(0, Some(4)), (1, Some(8))]);
+        let area = area_slots((&observed, &equal), 8, 8);
+        assert_eq!(area.slots[0].read(), StackSlotRead::Observed);
     }
 
     /// Every statement over three slots with no format: each home set, each hole set within it,
