@@ -10,7 +10,7 @@ rejected, merged and superseded rows leave this file when their round merges, ex
 rows the gap table names and the built rows whose gate is open (round 26); a row still cited here is marked "(history)".
 [doc/roadmap-history.md](doc/roadmap-history.md) indexes every removed row by number: rows removed on 2026-11-15 read
 in full with `git show f011873c0:ROADMAP.md`, rows and measurements removed on 2026-11-30 with
-`git show 10c75bd2:ROADMAP.md`. Row ids are never renumbered; the next free row is D715.
+`git show 10c75bd2:ROADMAP.md`. Row ids are never renumbered; the next free row is D716.
 
 Rows cite the [end-to-end audit](doc/reviews/2026-10-end-to-end-audit.md) as `audit W1` (correctness), `M`
 (missing), `D` (design), `P` (performance), `B` (build) and `T` (tests), always with the word `audit`, since the
@@ -110,7 +110,7 @@ any request can be stopped; the local gate is CI's and Dylint predicates name li
 `afi; pdd @ 0x1d52a0` cold takes 90.9 s on one core, about 83 s of it the arity-owner edges in `resolved.rs` `bodies()`.
 
 Items, in order: D689, D55, D698, D699, D690, D403, D358, D691, D692, D693, D694, D695, D587, D696, D697 (only if
-D691 measures a net gain and ruling OR6 allows it), D23, D714.
+D691 measures a net gain and ruling OR6 allows it), D23, D714, D715.
 
 Exit gate: the AGENTS.md exit bar (fmt, clippy `-D warnings`, workspace tests `--no-fail-fast` with the count, structure
 report blessed). Latency: vim cold `afi; pdd @ 0x1d52a0` within 4 s at W = 64 on the Linux host, resolved re-preparations
@@ -380,6 +380,7 @@ r2ssa
 | D660 | r2ssa `recover_interface.rs` (`call_lanes`) | AArch64 v0 is a result lane (`fmov d0, x0; ret` gives an empty `afv`); built 64254c0cd and reverted: 3 of 828 AArch64 equivalence records leave equal; the next owner is untraced | `result_lanes::an_aarch64_float_result_lane_is_read_at_a_return_as_xmm0_is` | open: stopped; round 22 |
 | D692 | r2ssa `name.rs` | Interned names are schedule-independent: ids derive from their text in a sharded table, the `u32::MAX` saturation deleted (cold-closure §4); D54's per-function clause stays open | census byte-identical; opposite interning orders on two threads give equal Hash and Ord; 8 threads do not serialise | built r19-d692 (round 19) |
 | D693 | r2ssa interface recovery | Arity has one rule: recovery states a skeleton and `settle(skeleton, statements)`, called by recovery itself, decides the arity; every preparation states each walked direct callee's held kept set (cold-closure §1) | inline tests per rule; a `settle` mutant caught; census and DecBench identical except judged moves (OR5) | built 088b1704 (round 19); first-slot-only exactness was unsound, fixed; cold timing regresses until D694 |
+| D715 | r2ssa `arity.rs`, `recover_interface.rs` | At a variadic x86-64 call, `AL` bounds the vector registers the callee may read (psABI 3.5.7); `settle`'s may-read set uses it, recovering D694's 108 float floors | `arity.rs` oracle tests; differential judged; a printf call at `al` 0 and 1 | open; round 19 |
 | D697 | r2ssa `call_reads.rs`; r2engine `fates.rs` | A call's reads have a lift-grade ceiling, a `CallReads` Negative under `Premise::ClosedWorld` read through `may_read(slot)` (cold-closure §7) | gain above cost; 0 containment violations | rejected for round 19 by D691 (saves no wall time at W = 64); measure again with D611 in round 24 |
 | D704 | r2ssa `values.rs` (jump-table bound) | An AArch64 W-register bound carries to its X-register index (libarm64.so `0x77f8` to x9), and 16-bit `adr` tables are read | libarm64.so `afl` gains the functions those tables reach; `diff_r2` judged | open; round 21 |
 | D709 | r2ssa; r2engine | The limits D54 does not name keep no partial result: `edge_fold` FUEL 64, `security_cookie` BUDGET 64, `tails` TAIL_LIMIT 4 and each other a census finds are deleted by a lattice-height argument or become typed refusals | `structure-report` counts const budgets down to an allowlist; each refusal has a test | open; round 23 |
@@ -482,7 +483,7 @@ r2engine
 | D680 | r2engine `program/reads.rs` `unaccounted_code` | 0pack's next closed-world refusal: `0x4786e5` after a proven-noreturn call inside a sized STT_FUNC, counted as unheld | the probe passes `0x4786e5` or names the next byte | open; round 25 |
 | D689 | r2engine `query`; r2s; r2s-tui | A request can be stopped at each query boundary and inside the survey and the reference index: SIGINT in r2s, a newer request in r2s-tui; a stopped answer is never held (cold-closure §6) | SIGINT in a cold vim `pdd @ 0x1d52a0` stops within 0.5 s and the next `pdd` prints a fresh session's bytes; a db test | built 505c6727 (round 19) |
 | D691 | r2engine (measurement) | The cold closure is measured before it is cut (cold-closure, step 0), with the smallest 0pack function costing over 20 G past the survey, which D586 (history) left unsearched | numbers in the ADR; every differential explained; D697's go or no-go recorded | built r19-d691 (round 19): measured in cold-closure "Step 0" |
-| D694 | r2engine `program/arity.rs`, `resolved.rs` | `Arity` composes `settle` over the hand-on graph; `Resolved` waits on result owners only; the arity half of `resolved.rs` is deleted (cold-closure §2-3; SM's clause, OR19) | 7 A/B arities kept; vim re-preparations ≤ 5; census judged | open; round 19 |
+| D694 | r2engine `program/arity.rs`, `resolved.rs` | `Arity` composes `settle` over the hand-on graph; `Resolved` waits on result owners only; the arity half of `resolved.rs` is deleted (cold-closure §2-3; SM's clause, OR19) | 7 A/B arities kept; vim re-preparations ≤ 5; census judged | built cb3b5243 (round 19): vim cold 87.0 -> 39.7 s at W = 1, Resolved once; bash +27%, pumasim +13% until D695 (sound exactness reads every reached skeleton) |
 | D695 | r2engine `query/db.rs`, `native.rs` | Alone preparations run in parallel: pure by type (`AloneProgram`), a frontier in chunks of W on a rayon pool through `Db::batch`, each row with its own dependencies (cold-closure §4); `anal.threads` defaults to every core (OR3); the pool is D50's (OR17) | W = 1 and 64 byte-identical; a panic refuses one body; vim cold within 10 s at W = 64; D588 at the pinned W | open; round 19 |
 | D696 | r2engine discovery, `SurveyQuery` | The survey walks each discovery round in parallel against one snapshot of the returns oracle, merged in address order (cold-closure §5) | `aa; afl` byte-identical over the ELF corpus; W = 1 and 64 identical; vim cold within 4 s at W = 64 | open; round 19 |
 | D701 | r2engine `imports.rs`; r2abi platform rows | An unversioned import binds under a stated premise where `DT_NEEDED` names more than the C library, and bionic binds as `Platform::Android` (mtk-su `strtoul`, `access`, `chdir`, `geteuid`) | mtk-su `0x7258` ends at `__stack_chk_fail`; the premise on the proof line | open; round 20 |
