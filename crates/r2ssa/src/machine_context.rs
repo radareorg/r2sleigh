@@ -492,6 +492,9 @@ pub struct SourceMachineContext {
     callee_preserved: crate::function::CalleePreservedCarriers,
     /// How many arguments each callee whose result is unproven reads at least.
     callee_statements: BTreeMap<u64, CalleeStatement>,
+    /// Each walked direct body callee, whose kept set the program states (the one call model, OR5),
+    /// and the interface it states here, if any: what `settle` reads (doc/adr-cold-closure.md, §1).
+    walked_callees: BTreeMap<u64, Option<SourceFunctionInterface>>,
     /// The projections of what this body writes that the register file does not declare, sorted.
     observed_projections: Box<[RegisterProjection]>,
     /// Every call site the raw lifted input has, by the instruction it was
@@ -925,6 +928,7 @@ impl SourceMachineContext {
             abi_model,
             callee_preserved: BTreeMap::new(),
             callee_statements: BTreeMap::new(),
+            walked_callees: BTreeMap::new(),
             observed_projections,
             raw_call_sites,
             tail_call_sites,
@@ -1097,6 +1101,23 @@ impl SourceMachineContext {
     /// What the callee at `target` states, where its unproven result mints no call contract.
     pub(crate) fn callee_statement(&self, target: u64) -> Option<&CalleeStatement> {
         self.callee_statements.get(&target)
+    }
+
+    /// Whether the call target `target` is a walked body, whose statement decides what a call reads.
+    pub(crate) fn walks(&self, target: u64) -> bool {
+        self.walked_callees.contains_key(&target)
+    }
+
+    /// The interface the walked body at `target` states here; `None` where it states none.
+    pub(crate) fn body_statement(&self, target: u64) -> Option<&SourceFunctionInterface> {
+        self.walked_callees.get(&target)?.as_ref()
+    }
+
+    pub(crate) fn set_walked_callees(
+        &mut self,
+        walked: BTreeMap<u64, Option<SourceFunctionInterface>>,
+    ) {
+        self.walked_callees = walked;
     }
 
     pub(crate) fn set_callee_statements(&mut self, statements: &BTreeMap<u64, CalleeStatement>) {
