@@ -688,6 +688,107 @@ cargo-mutants over `arity.rs`: 117 mutants, 88 caught, 11 unviable, 2 timeouts (
 fixpoint does not end under a reversed `unproven` or `settled` rule) and 16 missed, each since
 caught by a test beside the rule (rerun at those sites: 21 of 22 caught, the last by hand).
 
+## D694 as built
+
+- **Lattice.** Per body and section, `A(f) = (count, may_read)`: `f` surely reads `[0, count)`,
+  and `may_read` (`Settled::may_read`) is a sound upper bound on the entry slots `f`, or any call it
+  hands one to, may read. Both only rise as the callees' statements rise (homes, reads, may-read
+  sets, exact to floor), so the composition's least fixpoint is well defined. Exactness is derived:
+  outside a variadic save area, `f` is exact iff no pin stands, the argument area is no floor and
+  `may_read ⊆ [0, count)` in every section. Every section is probed, the float one with no
+  parameter too: D693's premise that a float section nothing reads probes no call is retired
+  (gcc -O2 `k2(double x)` handing `x` to a call through a pointer was stated `k2(void)` and its
+  caller `h2` dropped the double). A save area's tail is read, so it is in `may_read`.
+- **What a call reads.** A slot reaches a call (`reaches`) where its entry value may sit in a slot
+  the callee's statement may read (`CalleeArity::may_read`, a floor's listed registers past its
+  count): carried into a found slot (`feeds`), untouched in its own where no value is found there,
+  in a slot no value is found in where the body moves it (`kept`), or read back from memory where
+  the body writes it there (`opaque`, `loaded`). A call whose statement lists nothing, an indirect
+  one or an import with no bounded declaration may read any. No exactness enters what a call may
+  read, so bounded and unbounded calls take one rule. A body's own call reads `CalleeArity::settled`,
+  never less than what `stated` gives its callers (variadic and argument-area bodies read any).
+- **`kept`** is a value moved past merges other than a call's read of its register (`CallUse`) and a
+  move nothing reads (a dropped home): neither puts the value in another slot.
+- **Contract.** `SourceArityFloor::past`: the registers past the count a call may read, listed only
+  where no pin and no argument-area read stands; a declaration lists none, which reads as any (D411).
+- **Composition** (`program/arity.rs`). `Arity(f)` reads alone reads only. Its edges are
+  `Column::reached`: a call an unread entry slot or area read may reach, or a tail transfer.
+  Condensation callee first; a component's members iterate from the bottom by a worklist to their
+  joint least fixpoint, a member's callers evaluated again where what `stated` reads of it moves
+  (counts, bases, the floor's reach and list, the may-read set, area); every member deposited, held
+  transient where an alone read met a query cycle. A row is the alone interface restated to the
+  settled arity; a declaration (an interface no recovery ran for) as stated; nothing where no
+  interface stands or the restatement fails (D411, traced), never the unsettled alone arity.
+  `O(V + E)` condensation and `O(k + c·(R + A)·E)` evaluations of `settle` per component, `c` the
+  times one slot's facts can move, `A ≤ HOLE_BUDGET` area slots.
+- **`Resolved`** waits on result owners only. It prepares a body again where a result owner proves,
+  the closed world decides, or its settled arity differs from its alone read's; that preparation's
+  `settle` reads each reached callee's row, and where the arity moves those callees are stated by
+  their alone reads at the settled arity (ClosedWorld in the mapping, D592) with composed writes.
+  A body prepared again recovers against its own resolved result, so a slot it hands back only
+  while the result is unproven is no read there: the answer is restated to its row (`at_row`,
+  `arity_restated`, pumasim `QWidget::repaint`'s `xmm0`: prepared `AtLeast(6)`, row `AtLeast(7)`).
+  The witness `arity_unwitnessed` counts answers whose arity is not the row's, held at 0 in every
+  stats case by `census.py stats` whatever the baseline. One seam stays: the body's own `pdd`
+  recovers against its own resolved result too, so it states 6 where Resolved and its callers
+  state 7; closing it needs `Arity(f)` to read `f`'s resolved result, which cycles through
+  `Resolved(f)`.
+- **Cost.** One pass over a body's values finds every register's entry candidates
+  (`EntryCandidates`, `O(V log R)`) for the skeleton's `O(calls × R)` reaching walks, which each
+  scanned the values at the entry (`debug_assert` equal to the scan).
+- **Deleted:** `arity_owners`, `arity_open`, `member_owned`'s arity half, `Assumed`'s count, floor
+  and their raise, `proves()`'s exact clause; `Component` is Tarjan over result edges and the cycle
+  fixpoint tracks results and writes only.
+
+Tests: the exhaustive monotonicity and exactness relation over every three-slot body (more than
+1M rising pairs); an oracle over 200,000 random calls on two integer, two float and one area slot
+(the may-read set, exactness, the self call and `settled ⊒ stated` against what the callee truly
+may read), which restoring the float premise fails; a composed oracle over 20,000 random cyclic
+systems against the true may-read fixpoint, equal in first, last and random order; `rises` on each
+fact alone (count, basis, may-read set, `full`, area, a pin); k2/h2 in the engine (`k2` floors and
+`h2` never renders `k2()`); a row's declaration, top and failed restatement.
+
+Against round-19's `Resolved` rows before D693, 544 of the differential's rows disagree: 272 floor
+where master was exact, 216 exact where master floored, 37 at a higher count, 19 lower. Retiring the
+float premise moved 201 rows from the earlier D694 build: 108 new floors, 87 exact rows back to
+master's floor and 6 to a floor at another count. The 114 new floors were traced, each naming a
+callee whose listed past registers are the vector registers (the 87 agree with master and print no
+trace; they follow from the same change): `xmm0`-`xmm7` reach, untouched, an indirect call or a
+variadic call whose format is no literal, whose `al` count is not read (vim `ml_flush_line` under
+`diff_buf_delete`, bomb `submitr`). The `al` bound on a variadic call's vector reads is the
+follow-up that recovers them. The other 164 floors rest on a call that may read the register it is
+handed: an indirect call, an unresolved transfer, a variadic tail, an import with no declaration
+(`_Znwm`, `__xstat64`, `tgoto`, `__isoc99_sscanf`) and cycles through them, three on an exact callee
+whose home the call finds no value for (vim `hash_find`'s tail jump). The 216 exact rows are
+may-read proofs: no register past the count reaches a call that may read it. vim
+`check_snapshot_rec` and `restore_snapshot` fall from master's 6 to the source's 2 (byte writes are
+not reads). The census moves in 7 functions against D693: c_cleanup `0x9e8` and rv `main` (both
+builds) exact, c_cleanup `main` floors on its homed register, `syscalls` `entry0` and member_call
+name fewer calls, and member_call `0x401390` floors at 2 (the vector registers reach its virtual
+call). A/B: 3 of 138 move from the earlier build (bash `0x265f0`, bomb `submitr`, `driver_post`,
+each a floor on vector reach; `driver_post`'s result widens to 64 bits, its callers' calls to a
+floor being residuals that read no result); the seven D691 functions do not move from it. Against
+master 28 of 138 differ; of the seven, four keep master's text, bash `0x81c80` keeps its arity with
+one cause fewer, `0x7b380` is exact at 1, and bomb `phase_defused` floors at 0: `r9` and the vector
+registers enter `__isoc99_sscanf`, which states nothing, untouched. The history gate moves 0
+answers.
+
+Wall at W = 1, release, against round 19 before D693 in one session (mean of two runs): vim 87.0 →
+39.7 s (`resolved` computed once), 0pack `0x62ecf0` 16.5 → 16.5 s, 0pack `0x58e3d0` 11.2 → 11.6 s,
+pumasim 27.6 → 31.3 s, bash `pdf` 13.9 → 17.6 s. By the task's numbers four of five gates are unmet
+(bash, pumasim, `0x58e3d0`, and 0pack at 16.3 s, equal here to round 19's own 16.5 s); the fixes
+move no bash work count (16.4 to 17.6 s across sessions), and pumasim's `frames_built` and `walked`
+rise by a few where alone reads now floor on vector registers and are prepared again. On bash
+(callgrind, 60.5 → 76.3 G instructions) preparations rise from 489 to 760 at no higher cost each;
+`arity_skeleton` is 5.3 G of the rise. The count is the closure: an untouched vector register
+reaches nearly every call, so the hand-on graph is the call graph, and a sound exactness reads every
+reached body's skeleton (bash's `Arity` at `0x1ffc0` reaches 620 bodies); round 19 was faster
+because its first-slot rule took no closure. A read that stops after construction does not pay: 431
+bodies are read only under `Arity` (a bound of 5.3 s), but about 280 are read under `Arity` first
+and in full later, and would build twice. This blocks landing absent a ruling: accept this wall over
+the unsound first-slot rule's, or fund a staged preparation (a construction held and resumed) as its
+own item.
+
 ## What it deletes
 
 - In `resolved.rs`: `arity_owners`, `arity_open`, the arity half of `member_owned`, the count and
