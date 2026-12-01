@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Fail if an answer depends on the commands run before it (ROADMAP D573).
 
-Every request answers in the closed world, so `pdd`, `pdf` and `afi` at an address are a function
-of the bytes and the request. For each function of the list this runs each command alone, after
-`aa`, after `afl`, and inside one session that asks the binary's whole list, forward and reversed,
-and compares the bytes. The order runs cover what the database holds between requests.
+`pdd`, `pdf` and `afi` answer in the closed world and `afb` and `agf` from the walk alone (OR7), so
+each at an address is a function of the bytes and the request. For each function of the list this
+runs each command alone, after `aa`, after `afl`, and inside one session that asks the binary's
+whole list, forward and reversed, and compares the bytes. The order runs cover what the database
+holds between requests.
 
 The radare2 test binaries (`--bins`) and the repository's fixtures always run; DecBench's stripped
 builds run where `--decbench` names the directory holding `O2/<project>/stripped/<binary>`.
@@ -24,7 +25,7 @@ import tomllib
 from dataclasses import dataclass
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-COMMANDS = ("pdd", "pdf", "afi")
+COMMANDS = ("pdd", "pdf", "afi", "afb", "agf")
 PREFIXES = ("aa", "afl")
 FAILED = "<r2s exit "
 JUDGED = pathlib.Path(__file__).resolve().parent / "residual_shift_judged.toml"

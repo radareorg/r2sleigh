@@ -24,12 +24,12 @@ fn shell(fixture: &str, script: &str) -> String {
     String::from_utf8_lossy(&done.stdout).into_owned()
 }
 
-/// `pdd`, `pdf` and `afi` print the same bytes alone, after `aa`, after `afl`, and after two other
-/// functions' `pdd` in both orders.
+/// `pdd`, `pdf`, `afi`, `afb` and `agf` print the same bytes alone, after `aa`, after `afl`, and
+/// after two other functions' `pdd` in both orders.
 #[test]
 fn an_answer_is_the_same_whatever_ran_before_it() {
     let [one, two] = OTHERS;
-    for command in ["pdd", "pdf", "afi"] {
+    for command in ["pdd", "pdf", "afi", "afb", "agf"] {
         let asked = format!("{command} @ {FNV1A32:#x}");
         let alone = shell(HASHES, &asked);
         assert!(!alone.is_empty(), "{asked}");

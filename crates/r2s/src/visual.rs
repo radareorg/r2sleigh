@@ -42,12 +42,12 @@ fn graph_of(session: &mut Session, entry: u64) -> Result<Graph, String> {
     let index = |address: u64| {
         answer
             .blocks
-            .binary_search_by_key(&address, |block| block.address)
+            .binary_search_by_key(&address, |walked| walked.block.address)
             .ok()
     };
     let mut edges = Vec::new();
-    for (from, block) in answer.blocks.iter().enumerate() {
-        for edge in &block.edges {
+    for (from, walked) in answer.blocks.iter().enumerate() {
+        for edge in &walked.block.edges {
             if let Some(to) = index(edge.target) {
                 let kind = match edge.kind {
                     Edge::Jump => EdgeKind::Jump,
@@ -66,10 +66,10 @@ fn graph_of(session: &mut Session, entry: u64) -> Result<Graph, String> {
     let nodes = answer
         .blocks
         .iter()
-        .map(|block| GraphNode {
-            address: block.address,
-            size: block.size,
-            lines: block
+        .map(|walked| GraphNode {
+            address: walked.block.address,
+            size: walked.block.size,
+            lines: walked
                 .lines
                 .iter()
                 .map(|line| {
@@ -83,10 +83,23 @@ fn graph_of(session: &mut Session, entry: u64) -> Result<Graph, String> {
         entry,
         nodes,
         edges,
-        note: answer
-            .refused
-            .map(|refused| format!("analysis refused: {}", refused.reason)),
+        note: unfollowed(&answer.unfollowed),
     })
+}
+
+/// What the walk followed no further, as the graph's one-line note: why it read no dispatch table,
+/// and how many indirect branches it stopped at, from the lowest. `O(U)`.
+fn unfollowed(unfollowed: &r2engine::program::Unfollowed) -> Option<String> {
+    let tables =
+        (unfollowed.tables.as_ref()).map(|reason| format!("dispatch tables unread: {reason}"));
+    let branches = (unfollowed.unresolved.iter().min()).map(|lowest| {
+        let count = unfollowed.unresolved.len();
+        let plural = if count == 1 { "" } else { "es" };
+        let branches = format!("{count} indirect branch{plural} unresolved from {lowest:#x}");
+        format!("{branches}: what they reach is not drawn")
+    });
+    let notes = tables.into_iter().chain(branches).collect::<Vec<_>>();
+    (!notes.is_empty()).then(|| notes.join("; "))
 }
 
 /// The entry of the function an address is in: an entry is its own; inside
@@ -121,11 +134,11 @@ fn containing_entry(session: &mut Session, address: u64) -> Result<u64, String> 
     let Some(below) = below else {
         return Ok(address);
     };
-    let holds = session.program.function_graph(below).is_ok_and(|graph| {
-        graph
-            .blocks
-            .iter()
-            .any(|block| (block.address..block.address + block.size).contains(&address))
+    let holds = session.program.function_blocks(below).is_ok_and(|graph| {
+        graph.is_ok_and(|graph| {
+            (graph.blocks.iter())
+                .any(|block| (block.address..block.address + block.size).contains(&address))
+        })
     });
     Ok(if holds { below } else { address })
 }

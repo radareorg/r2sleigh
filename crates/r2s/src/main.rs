@@ -80,6 +80,7 @@ fn raw_arch(arch: &str, bits: u32) -> Result<r2image::Arch, String> {
 /// ratchet (ROADMAP D403).
 fn report_stats(stats: r2engine::query::AnalysisStats) {
     let queries = [
+        ("survey", stats.survey),
         ("analysed", stats.analysed),
         ("sealed", stats.sealed),
         ("callee_reads", stats.callee_reads),
