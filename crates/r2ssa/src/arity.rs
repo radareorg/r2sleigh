@@ -293,7 +293,6 @@ fn settle_against(
         .map(|entry| (entry, statement_of(entry)))
         .collect::<BTreeMap<_, _>>();
     let stated = |entry: u64| statements.get(&entry).and_then(Option::as_ref);
-    // Each call's reason to read past what it lists, once.
     let mut uses = skeleton.uses.to_vec();
     // The argument-area feeds a callee surely reads, and those a call of unproven arity is handed.
     let (mut credited, mut handed) = (
@@ -304,6 +303,7 @@ fn settle_against(
         .find(|(section, _)| matches!(section, Section::Integer | Section::Shared))
         .map(|(_, range)| range.clone())
         .unwrap_or_default();
+    // Each call's reason to read past what it lists, once.
     let unproven = (skeleton.columns.iter())
         .map(|column| unproven(column, stated, integer.clone()))
         .collect::<Vec<_>>();
@@ -318,7 +318,7 @@ fn settle_against(
                 .take_while(|at| column.written.contains(SlotId::from_index(*at)))
                 .map(SlotId::from_index)
                 .collect(),
-            // Its listed slots whatever it states (ruling R2), and a variadic one's literal tail.
+            // Its listed slots whatever it states (ruling R2), and a variadic tail its call fixes.
             Some(statement) => {
                 let mut reads = statement.reads.iter().collect::<Vec<_>>();
                 reads.extend(tail_of(column, statement, integer.clone()).unwrap_or_default());

@@ -71,24 +71,36 @@ Interface recovery states a body's arity skeleton and decides its arity with one
   statement as a call does. A variadic callee is a floor that keeps its tail; a `Stated` callee
   whose arguments go unreached is a pin.
 - As built (D693, `r2ssa::arity`): per section, `count = max(c0, j + 1 for each entry slot j a
-  slot some callee reads carries)`, monotone in the callees' counts; exact where no pin stands and
-  no slot past the count may reach a call its callee's statement leaves unbounded. `c0` is rule 1
-  over the body's own uses, which rest on no walked body's call (`find_beside`: their arguments are
-  no observation root, and each reads nothing). Each call that may read past its list is a column:
-  the slots whose entry value may arrive (the probe's reach); for a walked body's call, the slots a
-  callee finds a value in, the entry slots each value carries, the integer slots written before the
-  call (the count W7 reads off the registers), the argument-area slots stored before it with their
-  widths, and the slots holding a printf literal with its operand count. A callee reads: stating
-  nothing, the written slots; a floor, its listed slots and the written ones past its homes, and a
-  variadic one the tail its literal format consumes; an exact statement whose homes the call holds,
-  its listed slots; one whose homes it does not hold, nothing (a pin). A home a walked call of
-  unproven arity may be handed is that call's until its statement says otherwise. `settle` is pure
-  and total, `O(calls × R + callees)`; the skeleton costs one more `O(V + E)` observation closure,
-  `O(calls × R)` reaching walks and stack walks ending at the first slot holding no store.
+  slot some callee surely reads carries)`; exact where no pin stands and no slot past the count,
+  every one of them, may be handed a call its callee's statement leaves unbounded. `c0` is rule 1
+  over the body's own uses, which rest on no walked body's call (`find_beside`). A column per call
+  that may read past its list holds the slots whose entry value may arrive, and for a walked call
+  the slots a callee finds a value in, the entry slots (and argument-area reads) each value carries,
+  the integer slots written before it (W7), the stack homes stored before it with their feeds, and
+  the integer slots holding a printf literal or a constant. A callee reads: stating nothing, the
+  written slots (W7, the convention's count); otherwise its listed slots (R2), whether its homes are
+  held or not, and a variadic one the tail its call fixes (the literal's operands, or
+  `SourceTailCount::bound` of the constant at its count parameter), which also bounds that call. An
+  exact callee whose home the call does not hold is `Stated`, named by the slots that reach it; a
+  stack parameter it reads that the call does not store, or one no slot places, pins the call. A home
+  a walked call of unproven arity may be handed names that call instead of `Homed`. The argument
+  area is read on the body's own, and a read a credited callee read carries is observed, one only
+  handed to an unbounded call unproven, one handed to no call none. A call to the body itself reads
+  the iterate, from an exact statement of nothing, until it repeats.
+- The lattice `settle` is monotone over: a statement rises with its homes, its reads and a fall
+  from exact to floor; counts never fall as a callee rises, and at equal counts exactness never
+  rises (an exhaustive inline property test). "No statement" is not its bottom: it reads the W7
+  prefix, so D694 seeds from the alone statements or the exact statement of nothing.
+- Cost: `settle` is `O(calls × R²)` (each credited slot's carried set) plus a sort of each slot's
+  reached calls; the self call's fixpoint ends within `2(R + 1)` rounds. The skeleton costs one
+  more `O(V + E)` observation closure, `O(calls × R)` reaching walks, one dependents worklist
+  `O((R + A) × (V + E))` for A argument-area reads, and stack walks ending at the first slot holding
+  no store. Every preparation's arity is `settle`; the engine's cycle assumption
+  (`Assumed::of/raise`, `arity_owners`) stays until D694 deletes it.
 - As built, one call model: `Callees::keep` states each walked direct body callee's held kept set
-  in every preparation (alone, resolved, root) and in the convention seal, before any body states
-  its interface. The dispatch-table and supervisor-halt seals stay outside it: they run inside the
-  walk, where asking a callee's `Summary` (hence its walk) could ask the walk being built. Under it
+  in every preparation (alone, resolved, root) and in the convention seal; imports and sealed import
+  slots are no walked body, whatever interface is held. The dispatch-table and supervisor-halt
+  seals stay outside it: they run inside the walk, where asking a callee's `Summary` (hence its walk) could ask the walk being built. Under it
   a forwarder whose callees keep the float and second lanes leaves only the integer lane at its
   returns, so recovery states that lane as the unproven result's carrier (D317); without it the
   closed world found no carrier for `__libc_start_main`'s `main` and refused.
