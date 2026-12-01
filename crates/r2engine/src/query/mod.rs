@@ -34,6 +34,8 @@ pub struct AnalysisStats {
     pub callee_reads: db::QueryStats,
     /// Callees resolved against the owners of their result, which every caller asks.
     pub resolved: db::QueryStats,
+    /// Arities settled over the hand-on graph, each body's once (D694).
+    pub arity: db::QueryStats,
     pub rendered: db::QueryStats,
     /// The program's reference index, built on first demand (`ax`, the closed world's every way in).
     pub references: db::QueryStats,
@@ -67,6 +69,10 @@ pub struct AnalysisStats {
     pub site_fates_never_joined: u64,
     /// Site fates the callers-first read asked of a body a deep read had lifted first (D354).
     pub site_fates_relifted: u64,
+    /// Resolved answers whose arity is not the one `Arity` settles; 0 (D694).
+    pub arity_unwitnessed: u64,
+    /// Bodies prepared again whose recovered arity was restated to their row's (D694).
+    pub arity_restated: u64,
 }
 pub use proved::Proved;
 pub use r2source::confidence::{Confidence, Fact, Mark};

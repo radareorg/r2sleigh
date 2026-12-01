@@ -337,6 +337,7 @@ pub(super) fn callee_read<S: Source + 'static>(
         } else {
             premises
         },
+        skeleton: None,
     };
     let view = View::new(db, true);
     let target = view
