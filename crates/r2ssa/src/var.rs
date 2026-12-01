@@ -224,7 +224,7 @@ impl PartialOrd for SSAVar {
 
 impl std::hash::Hash for SSAVar {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.name.id().hash(state);
+        self.name.text_hash().hash(state);
         self.version.hash(state);
         self.size.hash(state);
         self.flags.hash(state);
@@ -319,12 +319,11 @@ impl SSAVar {
 
     /// A hash of the whole identity, for indexing a variable's value.
     ///
-    /// Not a substitute for equality and not stable across processes: the
-    /// spelling contributes its interned identifier, which is assigned in the
-    /// order spellings are first seen.
+    /// Not a substitute for equality; a function of the fields and the
+    /// spelling's text, so the same in every thread and process.
     pub fn index_hash(&self) -> u64 {
         const ODD: u64 = 0x9e37_79b9_7f4a_7c15;
-        let mut mixed = u64::from(self.name.id());
+        let mut mixed = self.name.text_hash();
         for word in [
             u64::from(self.version),
             u64::from(self.size),
