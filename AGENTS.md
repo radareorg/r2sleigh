@@ -237,7 +237,7 @@ make -C ../radare2 -j4
 cd ../radare2/test && r2r -L -o results.json db/cmd/cmd_af db/json/json1
 ```
 
-Quality gates (`scripts/quality-gate.sh [--dry-run|--strict-dylint]`,
+Quality gates (`scripts/quality-gate.sh [--dry-run] [--only PHASE,...]`, run by CI's jobs,
 [doc/rewrite_quality_gates.md](doc/rewrite_quality_gates.md)): dependency
 hygiene, fmt, Clippy, the `tools/dylints/r2sleigh_lints` Dylints, Kani
 harnesses for algebraic and policy invariants, targeted mutation testing.

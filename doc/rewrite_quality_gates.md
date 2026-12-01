@@ -2,32 +2,40 @@ Quality gate
 ============
 
 `scripts/quality-gate.sh` is the local gate for rewrite and
-architecture-sensitive work. It changes no tracked source, and a missing tool
+architecture-sensitive work, and CI runs its phases (ROADMAP D698): the local
+bar is CI's, spelled once. It changes no tracked source, and a missing tool
 fails the gate with an install hint rather than skipping a check. It
 complements the validation bar in [AGENTS.md](../AGENTS.md); it does not
 replace it.
 
 ```bash
-scripts/quality-gate.sh                  # run it
-scripts/quality-gate.sh --dry-run        # print the commands only
-scripts/quality-gate.sh --strict-dylint  # deny Dylint warnings (or R2SLEIGH_STRICT_DYLINT=1)
+scripts/quality-gate.sh                      # every phase
+scripts/quality-gate.sh --only deps,dylint   # the phases named
+scripts/quality-gate.sh --dry-run            # print the commands only
 ```
 
 Phases
 ------
 
-| # | Phase | Runs |
-|---|-------|------|
-| 1 | Tools | checks every tool below is installed |
-| 2 | Dependencies | `cargo machete --with-metadata --skip-target-dir`; `cargo +nightly udeps --workspace --all-targets --all-features` |
-| 3 | Format and lint | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; `cargo test -p r2rewrite` |
-| 4 | Dylint | `tools/dylints/r2sleigh_lints` over the workspace |
-| 5 | Kani | every crate whose `src` contains a `kani::proof` harness; r2dec's proves D540's shift fold (`render/terms.rs`) |
-| 6 | Mutants | `cargo mutants` on `crates/r2ssa/src/var.rs`, output in `target/quality-gate/mutants-r2ssa-var` |
-| 7 | Harness contracts | the Python unit tests of `tests/equiv` and `tests/decbench`, and `tests/test_no_plugin.py` |
-| 8 | Certification contracts | `scripts/test_certify_render.py` |
-| 9 | Equivalence | builds `r2s`, then `tests/equiv/run_equiv.py` against `tests/equiv/baseline.json` |
+| Phase | Runs | In CI |
+|-------|------|-------|
+| `deps` | `cargo machete --skip-target-dir`; `cargo +<lints' nightly> udeps --workspace --all-targets --all-features` | `deps` job, every push |
+| `lint` | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings` | `quality` job, every push (`--only lint`) |
+| `rewrite` | `cargo test -p r2rewrite`, its rule proofs among them | `quality` job's unit tests, which run every crate's |
+| `dylint` | `cargo dylint --path tools/dylints/r2sleigh_lints --workspace -- --all-features --lib --bins`, its warning count held to `warning-baseline.txt` by `scripts/dylint_ratchet.py` | `dylint` job, every push |
+| `kani` | every crate whose `src` holds a `kani::proof` harness; r2dec's proves D540's shift fold (`render/terms.rs`) | `kani` job, second tier (about 21 minutes, 18 of them r2ssa's strided division proof) |
+| `mutants` | `cargo mutants` on `crates/r2ssa/src/var.rs`, each mutant built in its own tree (`CARGO_TARGET_DIR` unset), what it must not mutate (the Kani harnesses, the disjoint flag bits' `|`) marked `#[cfg_attr(test, mutants::skip)]` in the source with its reason; output in `$CARGO_TARGET_DIR/quality-gate/mutants-r2ssa-var` (default `target/`); 82 mutants, 69 caught and 13 unviable, in about 14 minutes | local only |
+| `contracts` | every gate's own Python tests (`scripts/test_*.py`, `tests/decbench`, `tests/test_no_plugin.py`), the ABI-row audit, the committed mutant outcomes | `capture-gate` job, every push |
+| `frame` | builds `r2s`, then `scripts/frame_agree.py --committed` at D633's bounds | local only |
+| `equiv` | `tests/equiv`'s unit tests, builds `r2s`, then `tests/equiv/run_equiv.py` against `tests/equiv/baseline.json` | `equivalence-harness` and the sharded `equivalence` jobs |
 
+CI runs no phase twice: the `quality` job runs `lint` and then every crate's
+tests, `rewrite` among them, and the equivalence jobs shard what `equiv` runs
+serially. `lint`'s `--all-targets` costs CI about 10 s: cold Clippy on four
+jobs took 89.5 s without it and 99.7 s with it.
+`mutants` stays local: CI's `contracts` re-reads the committed mutant outcomes
+(`mutants_d213.py --check`, `mutants_s31a.py --check`) instead of rerunning
+them. `frame` stays local until a job carries the committed census's binaries.
 Equivalence runs last because it exits 3 until a baseline is blessed
 ([testing.md](testing.md)). `R2SLEIGH_MUTANTS_JOBS` (default 2) and
 `R2SLEIGH_MUTANTS_TIMEOUT` (default 300 s) tune local resource use only.
@@ -39,25 +47,29 @@ Tools
 cargo install cargo-machete
 cargo install cargo-udeps --locked
 cargo install cargo-dylint dylint-link
-cargo install --locked kani-verifier
+cargo install --locked kani-verifier && cargo kani setup
 cargo install --locked cargo-mutants
-rustup toolchain install nightly
 rustup component add rustfmt clippy
 rustup toolchain install nightly-2026-10-01 --component rustc-dev --component llvm-tools-preview
 ```
 
-The Dylint toolchain is pinned in `tools/dylints/r2sleigh_lints/rust-toolchain`.
+One nightly serves Dylint and udeps: the channel pinned in
+`tools/dylints/r2sleigh_lints/rust-toolchain`.
 
 Reading failures
 ----------------
 
-- **machete / udeps**: check whether the dependency is really unused.
-- **Dylint**: warnings are reported by default because known debt remains;
-  CI fails when their count rises above
-  `tools/dylints/r2sleigh_lints/warning-baseline.txt` (lower it when it falls);
-  use `--strict-dylint` on a cleaned slice. A strict failure usually means
-  semantic storage or address facts are classified by string prefix instead of
-  a typed contract.
+- **machete / udeps**: check whether the dependency is really unused; remove
+  it, or allow it in the manifest's `[package.metadata.cargo-machete]` or
+  `[package.metadata.cargo-udeps.ignore]` with a comment saying why no Rust
+  path names it. `--with-metadata` is not used: it does not read a build
+  script's build-dependencies, and flags `cxx-build`, `heck` and
+  `sleigh-compiler` in `vendor/`.
+- **Dylint**: the warning count is held exactly to
+  `tools/dylints/r2sleigh_lints/warning-baseline.txt`: a rise fails, and so
+  does a fall until the baseline is lowered with it. A crate that has cleared a
+  rule denies it at its root. A new warning usually means semantic storage or
+  address facts are classified by string prefix instead of a typed contract.
 - **Kani**: fix the invariant or tighten the proof; never delete a harness.
 - **Mutants**: a survivor means the tests do not pin the behaviour.
 

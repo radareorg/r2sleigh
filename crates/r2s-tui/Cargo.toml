@@ -9,8 +9,5 @@ description = "The visual mode of r2s: disassembly, decompiler, hex, graph and l
 ratatui.workspace = true
 crossterm.workspace = true
 
-[dev-dependencies]
-insta.workspace = true
-
 [lints]
 workspace = true

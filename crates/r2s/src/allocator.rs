@@ -38,23 +38,24 @@ fn freed(size: usize) {
     unsafe { libmimalloc_sys::mi_collect(true) }
 }
 
-// SAFETY: each method forwards its arguments unchanged to mimalloc's own.
+// SAFETY: each method hands the layout's size and alignment to mimalloc's aligned entry points.
 #[cfg(not(feature = "dhat-heap"))]
 unsafe impl std::alloc::GlobalAlloc for Purging {
     unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
         #[cfg(feature = "alloc-count")]
         r2engine::allocation::allocated(layout.size());
-        unsafe { mimalloc::MiMalloc.alloc(layout) }
+        unsafe { libmimalloc_sys::mi_malloc_aligned(layout.size(), layout.align()).cast() }
     }
 
     unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
         #[cfg(feature = "alloc-count")]
         r2engine::allocation::allocated(layout.size());
-        unsafe { mimalloc::MiMalloc.alloc_zeroed(layout) }
+        unsafe { libmimalloc_sys::mi_zalloc_aligned(layout.size(), layout.align()).cast() }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
-        let moved = unsafe { mimalloc::MiMalloc.realloc(ptr, layout, size) };
+        let moved: *mut u8 =
+            unsafe { libmimalloc_sys::mi_realloc_aligned(ptr.cast(), size, layout.align()).cast() };
         // A failed realloc leaves the old block allocated, so it counts nothing.
         if !moved.is_null() {
             #[cfg(feature = "alloc-count")]
@@ -70,7 +71,7 @@ unsafe impl std::alloc::GlobalAlloc for Purging {
     unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
         #[cfg(feature = "alloc-count")]
         r2engine::allocation::freed(layout.size());
-        unsafe { mimalloc::MiMalloc.dealloc(ptr, layout) };
+        unsafe { libmimalloc_sys::mi_free(ptr.cast()) };
         freed(layout.size());
     }
 }

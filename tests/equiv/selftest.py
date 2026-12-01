@@ -471,7 +471,7 @@ class Outcome:
 
 def run_self_tests(config: gate.Config, workdir: Path,
                    only: list[str] | None = None) -> list[Outcome]:
-    """Grade every case on ``config.target``: its fixture build, ABI and runner."""
+    """Grade every case on ``config.target``, or those ``only`` names: fixture build, ABI, runner."""
     target = config.target
     binary = build_fixture(config.cc, workdir, target)
     dwarf = Dwarf.read(binary, target)
@@ -488,7 +488,7 @@ def run_self_tests(config: gate.Config, workdir: Path,
     counting = config.cost.measure == "instructions" and not (
         config.cost.fake_original or config.cost.fake_rendering)
     for case in CASES:
-        if only and case.name not in only:
+        if only is not None and case.name not in only:
             continue
         if case.counted and not counting:
             continue

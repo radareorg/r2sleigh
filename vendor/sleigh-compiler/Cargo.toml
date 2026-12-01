@@ -14,3 +14,8 @@ libsla-sys = "0.1"
 
 [build-dependencies]
 cxx-build = "1.0"
+
+# No Rust path names libsla-sys: it is linked for its libsla and read by `build.rs` as
+# `DEP_SLA_INCLUDE`, which only a dependency's `links = "sla"` states.
+[package.metadata.cargo-machete]
+ignored = ["libsla-sys"]
