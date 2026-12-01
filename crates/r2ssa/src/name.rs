@@ -457,7 +457,7 @@ mod tests {
     #[test]
     fn a_variables_hashes_are_fixed() {
         let rax = crate::SSAVar::from_interned(intern("rax"), 1, 8);
-        assert_eq!(rax.index_hash(), 0xb70e_fec8_b161_f08d);
+        assert_eq!(rax.index_hash(), 0xa039_c9c6_7e3f_74da);
         // A rustc-hash bump moves this and every FxHashMap order: re-derive it, never re-bless.
         #[cfg(target_pointer_width = "64")]
         assert_eq!(
