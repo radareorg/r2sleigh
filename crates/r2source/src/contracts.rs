@@ -380,6 +380,9 @@ pub enum SourceUnplacedClass {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct SourceArityFloor {
     causes: Box<[SourceFloorCause]>,
+    /// The argument registers past the parameters a call may read, sorted; `None` where any may be
+    /// (D411). Only a body's settled arity states them (D694).
+    past: Option<Box<[CanonicalStorageId]>>,
 }
 
 impl SourceArityFloor {
@@ -388,7 +391,21 @@ impl SourceArityFloor {
         let causes: BTreeSet<_> = causes.into_iter().collect();
         (!causes.is_empty()).then(|| Self {
             causes: causes.into_iter().collect(),
+            past: None,
         })
+    }
+
+    /// The same floor, a call reading no argument register past the parameters but those in `past`.
+    #[must_use]
+    pub fn reading_past(mut self, past: impl IntoIterator<Item = CanonicalStorageId>) -> Self {
+        let past: BTreeSet<_> = past.into_iter().collect();
+        self.past = Some(past.into_iter().collect());
+        self
+    }
+
+    /// The argument registers past the parameters a call may read; `None` where any may be.
+    pub fn past(&self) -> Option<&[CanonicalStorageId]> {
+        self.past.as_deref()
     }
 
     pub fn causes(&self) -> &[SourceFloorCause] {
@@ -403,6 +420,52 @@ impl SourceArityFloor {
             .iter()
             .all(|cause| *cause == SourceFloorCause::Homed)
     }
+}
+
+/// One parameter a settled arity states (D694): where it is, its slot, and the bits it is read at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceSettledParameter {
+    pub location: SourceParameterLocation,
+    pub slot: SourceSlot,
+    pub bits: u32,
+}
+
+/// A settled parameter's logical value: an unsigned integer, or a float in a float slot, of its
+/// read bits, appended to `types` where none is that wide; `None` where no type or carrier fits.
+fn settled_logical(
+    types: &mut Vec<SourceType>,
+    parameter: &SourceSettledParameter,
+) -> Option<SourceLogicalValue> {
+    let kind = match parameter.slot.class {
+        crate::convention::SlotClass::Float if matches!(parameter.bits, 32 | 64) => {
+            SourceTypeKind::Float
+        }
+        crate::convention::SlotClass::Float => return None,
+        _ if matches!(parameter.bits, 8 | 16 | 32 | 64) => SourceTypeKind::UnsignedInteger,
+        _ => return None,
+    };
+    let bits = u64::from(parameter.bits);
+    let carrier = u64::from(parameter.location.size_bytes()).checked_mul(8)?;
+    if bits > carrier {
+        return None;
+    }
+    let id = match (types.iter()).position(|held| held.kind() == kind && held.size_bits() == bits) {
+        Some(at) => u32::try_from(at).ok()?,
+        None => {
+            let id = u32::try_from(types.len()).ok()?;
+            types.push(SourceType::new(id, kind, bits, bits));
+            id
+        }
+    };
+    // A float is its register's whole carrier, as the minted interface reads one.
+    let projection = match kind != SourceTypeKind::Float && bits < carrier {
+        true => SourceCarrierKind::LowBits,
+        false => SourceCarrierKind::Full,
+    };
+    Some(SourceLogicalValue::new(
+        id,
+        SourceCarrierProjection::new(projection, 0, bits),
+    ))
 }
 
 /// How a call a result waits on is named (doc/adr-verified-layers.md, D37).
@@ -1768,6 +1831,135 @@ impl SourceFunctionInterface {
             result_above: self.result_above,
             security_check: self.security_check,
             arity_floor: self.arity_floor.clone(),
+            unbounded_reads: self.unbounded_reads,
+            unproven_result: self.unproven_result.clone(),
+            result_carriers: self.result_carriers,
+            closed_result: self.closed_result,
+            result_holds_input: self.result_holds_input,
+            no_return_reached: self.no_return_reached,
+            body_result: self.body_result,
+            types: self.types.clone(),
+            ..rebuilt
+        })
+    }
+
+    /// This interface restated to `parameters` and `floor` (D694), O(parameters x slots): a kept
+    /// location keeps its type, facts follow it; dropping a format, count or `va_list` is an error.
+    pub fn with_settled_parameters(
+        &self,
+        parameters: &[SourceSettledParameter],
+        floor: Option<SourceArityFloor>,
+    ) -> Result<Self, SourceFunctionInterfaceError> {
+        let index_of = |location: SourceParameterLocation| {
+            let at = parameters
+                .iter()
+                .position(|kept| kept.location == location)?;
+            u32::try_from(at).ok()
+        };
+        let moved = |old: u32| {
+            let old = self.parameters.get(usize::try_from(old).ok()?)?;
+            index_of(old.location)
+        };
+        let refused = || SourceFunctionInterfaceError::InvalidParameterOrder;
+        let mut types = (self.type_graph.as_ref()).map(|graph| graph.types().to_vec());
+        let mut logical = Vec::with_capacity(parameters.len());
+        let mut specs = Vec::with_capacity(parameters.len());
+        for (index, parameter) in parameters.iter().enumerate() {
+            let index = u32::try_from(index).map_err(|_| refused())?;
+            specs.push(SourceAbiParameterSpec::with_location(
+                index,
+                parameter.location,
+                parameter.slot,
+            ));
+            let held = (self.parameters.iter())
+                .position(|own| own.location == parameter.location)
+                .and_then(|at| self.parameter_logical_values.get(at).copied().flatten());
+            logical.push(match (held, types.as_mut()) {
+                (Some(value), _) => Some(value),
+                (None, Some(types)) => settled_logical(types, parameter),
+                (None, None) => None,
+            });
+        }
+        let type_graph = match (types, self.type_graph.as_ref()) {
+            (Some(types), Some(graph)) => Some(
+                SourceTypeGraph::new(types, graph.aggregates().to_vec()).map_err(|_| refused())?,
+            ),
+            _ => None,
+        };
+        let slots = self.stack_slots.iter().filter_map(|slot| {
+            let role = match slot.role {
+                SourceStackSlotRole::Parameter { parameter_index } => {
+                    SourceStackSlotRole::Parameter {
+                        parameter_index: moved(parameter_index)?,
+                    }
+                }
+                SourceStackSlotRole::ParameterHome {
+                    parameter_index,
+                    home_storage,
+                } => SourceStackSlotRole::ParameterHome {
+                    parameter_index: moved(parameter_index)?,
+                    home_storage,
+                },
+                role => role,
+            };
+            Some(SourceStackSlotSpec { role, ..*slot })
+        });
+        let mut rebuilt = Self::new_with_logical_types_internal(
+            self.revision_identity.to_vec(),
+            self.convention,
+            specs,
+            self.return_kind,
+            slots.collect::<Vec<_>>(),
+            logical,
+            self.return_logical_value,
+            type_graph,
+            self.stack_slot_roles_complete,
+        )?
+        .with_role_register_names(self.role_register_names);
+        if let Some(storage) = self.return_address_storage {
+            rebuilt = rebuilt.with_return_address_storage(storage)?;
+        }
+        if let Some(storage) = self.stack_pointer_storage {
+            rebuilt = rebuilt.with_stack_pointer_storage(storage)?;
+        }
+        if let Some(storage) = self.frame_pointer_storage {
+            rebuilt = rebuilt.with_frame_pointer_storage(storage)?;
+        }
+        if let Some(mechanism) = self.return_mechanism {
+            rebuilt = rebuilt.with_exact_stacked_return(
+                mechanism.stack_offset(),
+                mechanism.slot_size_bytes(),
+                mechanism.stack_pointer_delta_bytes(),
+                mechanism.address_size_bytes(),
+            )?;
+        }
+        let format_parameter = match &self.format_parameter {
+            Some(fact) => Some(crate::confidence::Fact {
+                value: moved(fact.value).ok_or_else(refused)?,
+                confidence: fact.confidence.clone(),
+            }),
+            None => None,
+        };
+        let tail_count = match self.tail_count {
+            Some(count) => Some(SourceTailCount {
+                parameter_index: moved(count.parameter_index).ok_or_else(refused)?,
+                ..count
+            }),
+            None => None,
+        };
+        let va_list_parameter = match self.va_list_parameter {
+            Some(index) => Some(moved(index).ok_or_else(refused)?),
+            None => None,
+        };
+        Ok(Self {
+            format_parameter,
+            variadic: self.variadic,
+            tail_count,
+            va_list_parameter,
+            body_proven_return_address: self.body_proven_return_address,
+            result_above: self.result_above,
+            security_check: self.security_check,
+            arity_floor: floor,
             unbounded_reads: self.unbounded_reads,
             unproven_result: self.unproven_result.clone(),
             result_carriers: self.result_carriers,
