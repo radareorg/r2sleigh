@@ -844,9 +844,10 @@ count bounds: 105 reach an indirect call or a body an unresolved transfer pins (
 call through a pointer, bash `xfree`, pumasim `QMutex::lock`), 2 only `_Znwm`'s uncited row. A/B: 2
 of 138 move, both back to master's text (`submitr`; `driver_post` exact at 4, its result `u32`
 again). The census is byte-identical, `census.py stats` moves no counter, the history gate moves 0
-answers. Wall at W = 1 (release, mean of two): vim 38.0 → 38.7 s, pumasim 30.2 → 30.6 s, 0pack
-`0x62ecf0` 15.6 → 16.0 s, bash `pdf` 17.1 → 16.5 s, 0pack `0x58e3d0` 11.3 → 11.0 s, within the runs'
-spread; peaks within 1%.
+answers. Wall at W = 1 on the first build (`28c59560`, release, mean of two): vim 38.0 → 38.7 s,
+pumasim 30.2 → 30.6 s, 0pack `0x62ecf0` 15.6 → 16.0 s, bash `pdf` 17.1 → 16.5 s, 0pack `0x58e3d0`
+11.3 → 11.0 s, within the runs' spread; peaks within 1%. The narrowing only removes work; on
+`c7ad467d` vim cold took 39.3, 38.3 s against round-19's 40.9, 39.1 s, peak 241 against 242 MB.
 
 Open: the undeclared imports these chains also reach (`tgoto`, `tputs`, `Gpm_Open`; bomb
 `phase_defused`'s `__isoc99_sscanf`) state nothing, so a call to one may read any register. A cited
