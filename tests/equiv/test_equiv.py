@@ -1803,6 +1803,7 @@ class _SelfTestCases(_OnTarget):
         """Every case of one kind gets its verdict; a counted one only under a run's counter."""
         target = self.TARGET
         names = [case.name for case in selftest.CASES if case.counted == counted]
+        self.assertTrue(names, "no case of this kind to grade")
         with tempfile.TemporaryDirectory() as tmp:
             measured = {}
             if counted:
