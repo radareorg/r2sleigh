@@ -663,12 +663,26 @@ The 278 functions that disagree, by class:
 Rows: 300, some functions in two sets. No disagreement is a loss settle could fix: each drop in
 count or exactness rests on a call the callee's statement leaves unbounded. The 232 floors are the
 measured price of checking every slot, which the composition (D694) and floor statements naming the
-slots they may read past are to repay. The census moves in 23 functions: 21 proof lines now name
-the call a slot past the count reaches; shapes `main` refuses its call to `shape_function_pointer`,
-whose `r8` and `r9` reach an indirect call; c_cleanup `main`'s `argv` reaches `guarded`, a floor,
-so its result is read whole. Engine tests judged: `_Znwm`'s uncited row (D411) floors its caller;
-a self-recursive writer is exact, so its caller's result is `Ambiguous`, the slot unfolded either
-way.
+slots they may read past are to repay.
+
+Against D693's own rows (`Resolved` where held, else the alone read), settle agrees with 1,948 of
+1,995 cold, 319 of 321 A/B and 208 of 209 census rows. Of the 50 that disagree, 45 rise (count or
+exactness) where the engine's `Resolved` never re-prepared against the final callee rows (R1, R3, a
+pinned body, the seeded cycle members); four vim callers of `emsgn` fall because `Resolved` read
+`emsgn`'s alone row (listing `rsi` through W7) and settle its final one (not listing it), the
+staleness D694 deletes; shapes `0x401515` is the rows' missing counted tail (the engine renders it
+exact).
+
+The census moves in 23 functions: 21 proof lines now name the call a slot past the count reaches;
+shapes `main` refuses its call to `shape_function_pointer`, whose `r8` and `r9` reach an indirect
+call; c_cleanup `main`'s `argv` reaches `guarded`, a floor, so its result is read whole. Engine
+tests judged: `_Znwm`'s uncited row (D411) floors its caller; a self-recursive writer is exact, so
+its caller's result is `Ambiguous`, the slot unfolded either way.
+
+Wall at W = 1, release, against round-19: vim 87.1 → 129.2 s, bash 13.8 → 28.3 s, 0pack 16.3 →
+19.0 s, pumasim 27.0 → 29.1 s, 0pack `0x58e3d0` 10.8 → 13.5 s. With the probe at the first slot
+only (otherwise this build) bash takes 15.2 s: the rise is the floors each further slot names,
+which `arity_owners` re-prepares (D694's deletion), not `settle`.
 
 ## What it deletes
 

@@ -1158,8 +1158,69 @@ mod tests {
         let homed = interface.clone().with_arity_floor(homed);
         assert!(CalleeArity::of(&homed, slots.len(), &placed).exact);
         let read = SourceArityFloor::of([SourceFloorCause::RegisterRead]).expect("a floor");
-        let read = interface.with_arity_floor(read);
+        let read = interface.clone().with_arity_floor(read);
         assert!(!CalleeArity::of(&read, slots.len(), &placed).exact);
+        // A variadic tail is the only read past the parameters unless a floor or the row says more.
+        assert!(CalleeArity::of(&variadic, slots.len(), &placed).tail_bounds);
+        let floored = read.with_variadic_tail();
+        assert!(!CalleeArity::of(&floored, slots.len(), &placed).tail_bounds);
+        let uncited =
+            (variadic.clone()).with_unbounded_reads(r2source::SourceUnboundedReads::UncitedRow);
+        let uncited = CalleeArity::of(&uncited, slots.len(), &placed);
+        assert!(!uncited.exact && !uncited.tail_bounds);
+        // The counting parameter is the slot its home takes.
+        let count = r2source::SourceTailCount::trips(1, 4, false);
+        let counted = variadic.with_tail_count(count).expect("a count parameter");
+        let counted = CalleeArity::of(&counted, slots.len(), &placed);
+        assert_eq!(counted.tail_count, Some((SlotId(1), count)));
+        // An argument-area parameter is read unless it is a hole.
+        let stacked = r2source::SourceFunctionInterface::new(
+            b"stacked".to_vec(),
+            r2source::ConventionId::SysVAmd64,
+            [
+                r2source::SourceAbiParameterSpec::on_stack(
+                    0,
+                    8,
+                    8,
+                    r2source::SourceSlot {
+                        id: 0,
+                        class: SlotClass::Integer,
+                        basis: r2source::Basis::Decoded,
+                    },
+                ),
+                r2source::SourceAbiParameterSpec::on_stack(
+                    1,
+                    16,
+                    8,
+                    r2source::SourceSlot {
+                        id: 1,
+                        class: SlotClass::Integer,
+                        basis: r2source::Basis::Convention,
+                    },
+                ),
+            ],
+            r2source::SourceFunctionReturn::Void,
+            Vec::<r2source::SourceStackSlotSpec>::new(),
+        )
+        .expect("an interface");
+        let stack = CalleeArity::of(&stacked, slots.len(), &placed).stack;
+        assert_eq!(
+            stack.iter().map(|(_, _, read)| *read).collect::<Vec<_>>(),
+            [true, false]
+        );
+    }
+
+    #[test]
+    fn a_body_with_argument_area_parameters_states_no_exact_arity_to_its_self_call() {
+        // A self call that hands on no stack argument may read the body's own: not exact.
+        let mut body = handed_area(AreaHeld::Observed, false);
+        body.columns[0].callee = Callee::Body(F);
+        let settled = settle_against(&body, &none);
+        assert!(settled.full);
+        assert!(!CalleeArity::settled(&body, &settled).exact);
+        body.area = Some(area(&[]));
+        let settled = settle_against(&body, &none);
+        assert!(CalleeArity::settled(&body, &settled).exact);
     }
 
     #[test]
