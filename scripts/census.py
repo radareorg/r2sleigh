@@ -568,6 +568,16 @@ def stats_lines(path=STATS):
     return held
 
 
+# Stats a sound engine holds at 0 in every case, whatever the baseline says: no bless moves them.
+ZERO = ("defects", "arity_unwitnessed")
+
+
+def stats_nonzero(measured):
+    """Every (case, stat) of ZERO that counted anything (D694: the one arity rule's witness)."""
+    return [f"{case}: {stat} {count}, held at 0" for (case, stat), count in sorted(measured.items())
+            if stat in ZERO and count != 0]
+
+
 def stats_moves(held, measured):
     """Every (case, stat) whose count differs from the baseline's, either way: a rise is a cost the
     change must name, a fall a baseline to lower with it (zero tolerance, D403)."""
@@ -594,6 +604,11 @@ def stats_cases(args):
             print(f"{case} (W = {w}): " + ", ".join(f"{stat} {count}" for stat, count in counted.items()),
                   flush=True)
     measured = by_width[min(by_width)]
+    nonzero = [f"W = {w}: {line}" for w, counts in sorted(by_width.items()) for line in stats_nonzero(counts)]
+    for line in nonzero:
+        print(line, file=sys.stderr)
+    if nonzero:
+        sys.exit(1)
     if args.bless:
         header = ("# R2S_STATS=1 counts per census.py TIMED case, held exactly by `census.py stats` (ROADMAP D403).\n"
                   "# A move either way fails; rewrite with `census.py stats --bless` and name the cause.\n"
