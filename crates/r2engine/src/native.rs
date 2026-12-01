@@ -176,6 +176,8 @@ pub struct CalleeRead {
     /// What a call's argument mapping onto `interface` rests on: empty only where the body's alone
     /// read states that same parameter list exactly with no premise (`mapping_premises`, D592).
     pub mapping: r2source::Premises,
+    /// The skeleton recovery settled the body's arity from (D694): `None` where no recovery ran.
+    pub skeleton: Option<Arc<r2ssa::arity::AritySkeleton>>,
 }
 
 /// Everything about the machine that does not change between functions.
@@ -944,12 +946,24 @@ fn state_asked(
         let read = program.callee_statement(address, &mut || {
             read_callee(native, target, address, ptr_bits)
         });
-        if let Some(interface) = &read.interface {
+        // A callee whose arity `Arity` settles is its alone read at that arity (D694).
+        let settled = callees.settled.get(&address).cloned().flatten();
+        if let Some(interface) = settled.as_ref().or(read.interface.as_ref()) {
+            let mapping = match &settled {
+                Some(settled) => mapping_premises(
+                    (read.interface.as_ref(), read.premises),
+                    (Some(settled), read.premises),
+                ),
+                None => read.mapping,
+            };
             callees.interfaces.insert(address, interface.clone());
-            (callees.mapped).insert(address, read.mapping);
+            (callees.mapped).insert(address, mapping);
         }
         if let Ok(facts) = &read.facts {
-            callees.record_reads(address, facts);
+            match &settled {
+                Some(settled) => callees.record_reads(address, &facts.stated_by(settled.clone())),
+                None => callees.record_reads(address, facts),
+            }
             stated = true;
         }
         if let Some(writes) = program.callee_writes(address) {
@@ -1504,12 +1518,18 @@ pub(crate) type AssumedMember = (
     Option<r2ssa::call_reads::StackWrites>,
 );
 
-/// What a body is resolved against beside its imports: its owners resolved, and the arities a
-/// cycle's least fixpoint assumes of its members (doc/adr-resolved-bodies.md, "Arity").
+/// What a body is resolved against beside its imports: its owners resolved, the results a cycle's
+/// least fixpoint assumes of its members, and each walked callee's settled arity (D694).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Stated<'a> {
     pub(crate) owners: &'a [(u64, Arc<CalleeRead>)],
     pub(crate) assumed: &'a [AssumedMember],
+    /// Each walked callee whose statement can move the body's arity, by its alone read at the arity
+    /// `Arity` settles (D694): `settle` reads its interface first.
+    pub(crate) settled: &'a [(u64, Arc<CalleeRead>)],
+    /// Whether those callees no owner or member states are stated by those reads in full: where the
+    /// body's own arity moves, as an owner's resolved read was (ruling OR4).
+    pub(crate) waited: bool,
     /// A resolved callee's result is its closed-world `CallBoundary`'s, as the root's is; an alone
     /// read is the open supply and reads none (D317).
     pub(crate) world: crate::program::World,
@@ -1528,6 +1548,7 @@ impl Stated<'_> {
         let stated = self.world == crate::program::World::Closed
             || !self.owners.is_empty()
             || !self.assumed.is_empty()
+            || !self.settled.is_empty()
             || self.decided.is_some();
         let mut premises = r2source::Premises::new();
         if stated {
@@ -1586,8 +1607,29 @@ fn resolved_alone(
     let targets = reached(&walked.root.body, native.program);
     declare_imports(native, target, &targets, ptr_bits, &mut imports);
     imports.keep(&targets, native.program);
-    // Each resolved owner of its result or arity, read as any callee's statement.
+    // Each resolved owner of its result, read as any callee's statement.
     imports.state(stated.owners);
+    // Each walked callee's settled arity, which recovery's `settle` reads (D694); where the body's
+    // arity moves, one no owner or member states is stated by its alone read, its writes composed.
+    for (callee, read) in stated.settled {
+        imports.settled.insert(*callee, read.interface.clone());
+        let Some(interface) = &read.interface else {
+            continue;
+        };
+        if !stated.waited || imports.interfaces.contains_key(callee) {
+            continue;
+        }
+        imports.interfaces.insert(*callee, interface.clone());
+        imports.mapped.insert(*callee, read.mapping);
+        if let Ok(facts) = &read.facts {
+            imports.record(*callee, facts);
+            if !imports.writes.contains_key(callee)
+                && let Some(writes) = native.program.callee_writes(*callee)
+            {
+                imports.writes.insert(*callee, writes);
+            }
+        }
+    }
     // An assumed member states its interface and what it writes: nothing it preserves or reaches.
     for (member, interface, writes) in stated.assumed {
         if let Some(writes) = writes {
@@ -1679,6 +1721,7 @@ pub(crate) fn callee_read(
                 facts: Err(Unreadable::NotPrepared),
                 premises: stated.premises(),
                 mapping: own_mapping(None, stated.premises()),
+                skeleton: None,
             };
         }
     };
@@ -1754,6 +1797,7 @@ fn read_of(
                 facts: Err(reason),
                 premises: stated,
                 mapping: own_mapping(None, stated),
+                skeleton: None,
             };
         }
     };
@@ -1765,6 +1809,8 @@ fn read_of(
         .machine_context()
         .function_interface()
         .cloned();
+    let boundary = artifact.shared_artifact().facts().body_boundary.clone();
+    let skeleton = boundary.and_then(|boundary| boundary.skeleton.clone());
     let declared = declared_callees(native, &artifact);
     let facts = match crate::isolation::isolated(|| CalleeFacts::derive(&artifact, declared)) {
         Ok(Some(derived)) => Ok(derived),
@@ -1778,6 +1824,7 @@ fn read_of(
         interface,
         facts,
         premises,
+        skeleton,
     }
 }
 
@@ -1956,6 +2003,9 @@ pub(crate) fn restate(
 #[derive(Default)]
 struct Callees {
     interfaces: BTreeMap<u64, r2source::SourceFunctionInterface>,
+    /// Each walked callee's settled arity, `None` where it states nothing, which `settle` reads in
+    /// place of `interfaces` (D694).
+    settled: BTreeMap<u64, Option<r2source::SourceFunctionInterface>>,
     /// What each interface's parameter list rests on (`mapping_premises`, D592).
     mapped: BTreeMap<u64, r2source::Premises>,
     preserved: CalleePreservedCarriers,
@@ -1986,6 +2036,7 @@ impl Callees {
     ) -> r2ssa::CalleeEvidence {
         r2ssa::CalleeEvidence {
             interfaces: self.interfaces.clone(),
+            settled: self.settled.clone(),
             mapping_premises: self.mapped.clone(),
             preserved: self.preserved.clone(),
             reach: self.reach.clone(),

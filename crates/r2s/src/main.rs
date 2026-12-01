@@ -85,6 +85,7 @@ fn report_stats(stats: r2engine::query::AnalysisStats) {
         ("sealed", stats.sealed),
         ("callee_reads", stats.callee_reads),
         ("resolved", stats.resolved),
+        ("arity", stats.arity),
         ("rendered", stats.rendered),
         ("references", stats.references),
         ("call_boundaries", stats.call_boundaries),
@@ -112,6 +113,8 @@ fn report_stats(stats: r2engine::query::AnalysisStats) {
         "r2s: stats: site_fates_relifted {}",
         stats.site_fates_relifted
     );
+    eprintln!("r2s: stats: arity_unwitnessed {}", stats.arity_unwitnessed);
+    eprintln!("r2s: stats: arity_restated {}", stats.arity_restated);
     if let Some(meter) = r2engine::query::call_reads_built() {
         eprintln!(
             "r2s: stats: call_reads_built {} of {} rows, {} reloaded of {}",

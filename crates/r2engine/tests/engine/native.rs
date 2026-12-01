@@ -10115,25 +10115,37 @@ fn a_result_cycle_and_a_write_cycle_state_one_answer() {
     assert!(b.contains("return r2sleigh_carrier_u32(7);"), "{b}");
 }
 
-/// D441, default-deny: `root` calls `a`, which calls `b`, and `b` writes `[rsp + 0x10]`, above `a`'s
-/// entry pointer, where `a`'s points assumed no write: the composed span bounds nothing.
+/// D441 beside D694: `root` calls `a`, which calls `b`, and `b` writes `[rsp + disp]`, above `a`'s
+/// entry pointer. `a`'s alone read floors (`xmm0` reaches `b`, which states nothing alone), so `a`
+/// is prepared again against `b` with `b`'s writes composed: its own points place the write, and
+/// `root` reloads its slot only where the write may reach it.
 #[test]
-fn a_composed_write_past_the_entry_pointer_bounds_nothing() {
-    let mut code = WRITE_CYCLE_ROOT.to_vec();
-    let a = member(
-        BASE + 0x20,
-        (&[0xbf, 0, 0, 0, 0], &[]),
-        Leaves::Call,
-        BASE + 0x60,
+fn a_write_past_the_entry_pointer_a_body_prepared_again_places_is_reloaded_only_where_it_lands() {
+    let render = |disp: u8| {
+        let mut code = WRITE_CYCLE_ROOT.to_vec();
+        let a = member(
+            BASE + 0x20,
+            (&[0xbf, 0, 0, 0, 0], &[]),
+            Leaves::Call,
+            BASE + 0x60,
+        );
+        code.extend(a);
+        code.resize(0x60, 0x90);
+        // 1060 b: mov dword [rsp + disp], 0; xor eax, eax; ret
+        code.extend([
+            0xc7, 0x44, 0x24, disp, 0x00, 0x00, 0x00, 0x00, 0x31, 0xc0, 0xc3,
+        ]);
+        surveyed_cycle(Vec::leak(code), None, BASE)
+    };
+    // `[rsp + 0x10]` is `root`'s `[rsp]`, below the slot it reloads; `[rsp + 0x18]` is that slot.
+    let beside = render(0x10);
+    assert!(
+        beside.contains("return r2sleigh_carrier_u32(5);"),
+        "{beside}"
     );
-    code.extend(a);
-    code.resize(0x60, 0x90);
-    // 1060 b: mov dword [rsp + 0x10], 0; xor eax, eax; ret
-    code.extend([
-        0xc7, 0x44, 0x24, 0x10, 0x00, 0x00, 0x00, 0x00, 0x31, 0xc0, 0xc3,
-    ]);
-    let text = surveyed_cycle(Vec::leak(code), None, BASE);
-    assert!(text.contains("r2sleigh_load_u32("), "{text}");
+    let onto = render(0x18);
+    assert!(onto.contains("r2sleigh_load_u32("), "{onto}");
+    assert!(!onto.contains("return r2sleigh_carrier_u32(5);"), "{onto}");
 }
 
 /// `pop rax; pop rax; call rdi; sub rsp, 0x10; ret`: the indirect call's pointer lies above the

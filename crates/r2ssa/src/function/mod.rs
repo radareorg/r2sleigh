@@ -2910,6 +2910,7 @@ impl TrustedSsaArtifact {
     ) -> Result<Constructed, SsaPrepareError> {
         let CalleeEvidence {
             interfaces: callee_interfaces,
+            settled: settled_arities,
             mapping_premises,
             preserved: callee_preserved_carriers,
             reach: callee_argument_reach,
@@ -3068,7 +3069,13 @@ impl TrustedSsaArtifact {
                 // The walked bodies it calls, each with what it states here: `settle`'s callees.
                 provisional_machine_context.set_walked_callees(
                     (callee_preserved_carriers.keys())
-                        .map(|entry| (*entry, callee_interfaces.get(entry).cloned()))
+                        .map(|entry| {
+                            let settled = settled_arities.get(entry).cloned();
+                            (
+                                *entry,
+                                settled.unwrap_or_else(|| callee_interfaces.get(entry).cloned()),
+                            )
+                        })
                         .collect(),
                 );
                 provisional_machine_context
@@ -4344,6 +4351,9 @@ pub type CalleeImports = BTreeMap<u64, crate::call_reads::ImportCall>;
 pub struct CalleeEvidence {
     /// The interface each callee's own body proved.
     pub interfaces: BTreeMap<u64, SourceFunctionInterface>,
+    /// What each walked callee's settled arity states (D694), `None` where it states nothing:
+    /// `settle` reads it in place of `interfaces`.
+    pub settled: BTreeMap<u64, Option<SourceFunctionInterface>>,
     /// What each interface's parameter list rests on: empty only where the callee's alone read
     /// states that list exactly (D592); a callee absent rests on the closed world.
     pub mapping_premises: BTreeMap<u64, r2source::Premises>,

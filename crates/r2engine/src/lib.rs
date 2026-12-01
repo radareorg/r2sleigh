@@ -936,6 +936,16 @@ impl CalleeFacts {
         &self.interface
     }
 
+    /// The same facts, the callee stated by `interface`: its alone read's restated to the arity its
+    /// callees settle (D694).
+    #[must_use]
+    pub fn stated_by(&self, interface: r2ssa::SourceFunctionInterface) -> Self {
+        Self {
+            interface,
+            ..self.clone()
+        }
+    }
+
     /// What the callee's own body does with each parameter, as the interprocedural fixpoint reads it.
     pub const fn summary(&self) -> &r2ssa::PreparedCalleeSummary {
         &self.summary

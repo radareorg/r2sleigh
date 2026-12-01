@@ -824,6 +824,58 @@ pub(crate) fn reaching_abi_value_in_block_with_policy(
     storage: CanonicalStorageId,
     allow_distinct_phi_inputs: bool,
 ) -> Option<ReachingAbiState> {
+    reaching_abi_value_from(
+        (function, prep, graph, machine_context),
+        (block_addr, boundary_op_index),
+        storage,
+        (allow_distinct_phi_inputs, None),
+    )
+}
+
+/// The caller-supplied register values the walk finds at the function's entry, by storage: one
+/// pass over the values, so many walks of one graph read them in `O(log R)` each (D694).
+pub(crate) struct EntryCandidates(BTreeMap<CanonicalStorageId, Vec<ValueId>>);
+
+impl EntryCandidates {
+    /// O(V log R).
+    pub(crate) fn of(graph: &SsaGraph) -> Self {
+        let mut candidates = BTreeMap::<CanonicalStorageId, Vec<ValueId>>::new();
+        for value in &graph.values {
+            let entry = (graph.def_inst(value.id).is_none() && value.var.version == 0)
+                .then_some(value.canonical_storage)
+                .flatten();
+            let lane = graph.formal_projection_storage(value.id);
+            let mut storages = [entry, lane];
+            if storages[0] == storages[1] {
+                storages[1] = None;
+            }
+            for storage in storages.into_iter().flatten() {
+                if value.var.size == storage.size {
+                    candidates.entry(storage).or_default().push(value.id);
+                }
+            }
+        }
+        Self(candidates)
+    }
+
+    fn at(&self, storage: CanonicalStorageId) -> &[ValueId] {
+        self.0.get(&storage).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// `reaching_abi_value_in_block_with_policy`, the entry's candidates read from `entries` where
+/// given: the same answer, without a pass over the values per walk.
+pub(crate) fn reaching_abi_value_from(
+    (function, prep, graph, machine_context): (
+        &SSAFunction,
+        Option<&crate::DecompilePrepFacts>,
+        &SsaGraph,
+        &SourceMachineContext,
+    ),
+    (block_addr, boundary_op_index): (u64, usize),
+    storage: CanonicalStorageId,
+    (allow_distinct_phi_inputs, entries): (bool, Option<&EntryCandidates>),
+) -> Option<ReachingAbiState> {
     let visited = BTreeMap::new();
     let search = ReachingAbi {
         function,
@@ -831,6 +883,7 @@ pub(crate) fn reaching_abi_value_in_block_with_policy(
         prep,
         graph,
         storage,
+        entries,
         policy: ReachingAbiPolicy {
             allow_distinct_phi_inputs,
             calls_are_barriers: true,
@@ -1114,6 +1167,7 @@ pub(crate) fn reaching_abi_value_before(
         prep: _,
         graph,
         storage,
+        entries,
         policy,
     } = search;
     let block = graph.block_id_for_addr(block_addr)?;
@@ -1303,19 +1357,27 @@ pub(crate) fn reaching_abi_value_before(
     // the function's first instruction comes back to the block after it
     // (`cfg::ENTRY_EDGE`), which is a merge like any other.
     if graph.block_by_addr.get(&block_addr) == Some(&graph.entry) {
-        let candidates = graph
-            .values
-            .iter()
-            .filter(|value| {
-                // The caller's value: a root's entry value, or the projection a formal lane minted (B3).
-                let entry = graph.def_inst(value.id).is_none()
-                    && value.var.version == 0
-                    && value.canonical_storage == Some(storage);
-                let lane = graph.formal_projection_storage(value.id) == Some(storage);
-                value.var.size == storage.size && (entry || lane)
-            })
-            .map(|value| value.id)
-            .collect::<Vec<_>>();
+        let scanned = || {
+            (graph.values.iter())
+                .filter(|value| {
+                    // The caller's value: a root's entry value, or the projection a formal lane
+                    // minted (B3); `EntryCandidates` holds the same, by storage.
+                    let entry = graph.def_inst(value.id).is_none()
+                        && value.var.version == 0
+                        && value.canonical_storage == Some(storage);
+                    let lane = graph.formal_projection_storage(value.id) == Some(storage);
+                    value.var.size == storage.size && (entry || lane)
+                })
+                .map(|value| value.id)
+                .collect::<Vec<_>>()
+        };
+        let candidates = match entries {
+            Some(entries) => {
+                debug_assert_eq!(entries.at(storage), scanned(), "{storage:?}");
+                entries.at(storage).to_vec()
+            }
+            None => scanned(),
+        };
         r2il::refusal_evidence!(
             "reaching-abi-value",
             "{storage:?} reaches the entry from {block_addr:#x}: {} entry candidates",

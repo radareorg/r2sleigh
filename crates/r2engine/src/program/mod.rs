@@ -7,6 +7,7 @@
 //! whole derivation runs just as well over a program built from byte literals.
 
 mod analysis;
+mod arity;
 mod fates;
 pub mod info;
 pub mod naming;
@@ -644,6 +645,7 @@ impl<S: Source + 'static> OpenProgram<S> {
             sealed: self.db.query_stats::<analysis::Sealed>(),
             callee_reads: self.db.query_stats::<analysis::CalleeReads>(),
             resolved: self.db.query_stats::<resolved::Resolved>(),
+            arity: self.db.query_stats::<arity::Arity>(),
             rendered: self.db.query_stats::<analysis::Rendered>(),
             references: self.db.query_stats::<requests::ReferenceIndex>(),
             call_boundaries: self.db.query_stats::<fates::CallBoundary>(),
@@ -662,6 +664,8 @@ impl<S: Source + 'static> OpenProgram<S> {
             site_fates_in_direct_sites: self.db.stats().site_fates_in_direct_sites,
             site_fates_never_joined: self.db.stats().site_fates_never_joined,
             site_fates_relifted: self.db.stats().site_fates_relifted,
+            arity_unwitnessed: self.db.stats().arity_unwitnessed,
+            arity_restated: self.db.stats().arity_restated,
         }
     }
 

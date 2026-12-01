@@ -110,6 +110,38 @@ fn a_cold_call_reads_its_callee_resolved_against_its_owner() {
     assert!(!text.contains("UnsupportedInstruction"), "{text}");
 }
 
+/// `g`'s row reads `rdi` exactly, so `f`'s floor naming `g` settles to one, exact; `f` prepared
+/// against `g` at that arity (D610) recovers what `Arity` settles: the one rule's witness (D694).
+#[test]
+fn a_body_prepared_again_recovers_the_arity_its_row_settles() {
+    let mut open = OpenProgram::of(Literal::of_code(
+        HANDED_ON_ONE,
+        &[
+            ("f", BASE, 0x09),
+            ("g", BASE + 0x10, 0x03),
+            ("caller", BASE + 0x20, 0x10),
+        ],
+    ));
+    let text = (open
+        .rendered(BASE + 0x20)
+        .expect("it renders")
+        .response
+        .output)
+        .into_text();
+    assert!(
+        text.contains("f((r2sleigh_word_u32*)(uint64_t)5U)"),
+        "{text}"
+    );
+    let stats = open.analysis_stats();
+    assert_eq!(stats.arity_unwitnessed, 0, "{stats:?}");
+    // One `Arity` composes `f` and `g`; `g` is stated by its alone read, never resolved.
+    assert_eq!(
+        (stats.arity.computed, stats.resolved.computed),
+        (1, 1),
+        "{stats:?}"
+    );
+}
+
 /// `HANDED_ON_ONE` with `tail`: `mov edi, 5; mov esi, 7; jmp f` in place of `caller`.
 const TAIL_PAST_A_FLOOR: &[u8] = &[
     0xe8, 0x0b, 0x00, 0x00, 0x00, // 1000 call 0x1010
@@ -1150,4 +1182,54 @@ fn a_merge_arm_its_block_never_leaves_to_the_read_under_reads_no_parameter() {
 fn a_merge_arm_whose_flag_no_edge_decides_is_read() {
     let (f, _) = f_and_its_caller(&LIVE_BRANCH_ARM, 0x1d);
     assert_eq!(parameter_count(&f), 4, "{f}");
+}
+
+/// gcc -O2 `long k2(double x) { return fpi(0, 0, 0, 0, 0, 0, x) + 1; }` and `long h2(long a,
+/// double y) { sinkv = a; return k2(y) + 1; }`: every integer register is written before the call
+/// through `fpi`, `xmm0` is not.
+const A_DOUBLE_HANDED_THROUGH: &[u8] = &[
+    0x48, 0x83, 0xec, 0x08, // 1000 sub rsp, 8
+    0x45, 0x31, 0xc9, // 1004 xor r9d, r9d
+    0x31, 0xc9, // 1007 xor ecx, ecx
+    0x45, 0x31, 0xc0, // 1009 xor r8d, r8d
+    0x31, 0xd2, // 100c xor edx, edx
+    0x31, 0xf6, // 100e xor esi, esi
+    0x31, 0xff, // 1010 xor edi, edi
+    0xff, 0x15, 0x48, 0x00, 0x00, 0x00, // 1012 call [rip + 0x48]: fpi
+    0x48, 0x83, 0xc4, 0x08, // 1018 add rsp, 8
+    0x48, 0x83, 0xc0, 0x01, // 101c add rax, 1
+    0xc3, // 1020 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1021 padding
+    0x48, 0x83, 0xec, 0x08, // 1030 sub rsp, 8
+    0x48, 0x89, 0x3d, 0x2d, 0x00, 0x00, 0x00, // 1034 mov [rip + 0x2d], rdi: sinkv
+    0xe8, 0xc0, 0xff, 0xff, 0xff, // 103b call 0x1000
+    0x48, 0x83, 0xc4, 0x08, // 1040 add rsp, 8
+    0x48, 0x83, 0xc0, 0x01, // 1044 add rax, 1
+    0xc3, // 1048 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1049 padding
+    0, 0, 0, 0, 0, 0, 0, 0, // 1060 fpi
+    0, 0, 0, 0, 0, 0, 0, 0, // 1068 sinkv
+];
+
+/// A float register an indirect call may read is one `k2` may read, though no float is its own
+/// parameter (no premise): `k2` is a floor, so `h2`, which hands it the `xmm0` it was passed, is
+/// one too and its call a residual, never `k2()` dropping the double (D694).
+#[test]
+fn a_float_register_an_indirect_call_may_read_floors_its_body_and_callers() {
+    let literal = Literal::of_code(
+        A_DOUBLE_HANDED_THROUGH,
+        &[("k2", BASE, 0x21), ("h2", BASE + 0x30, 0x19)],
+    )
+    .writable_data_after(BASE + 0x60);
+    let mut open = OpenProgram::of(literal);
+    let render = |open: &mut OpenProgram<_>, at| {
+        (open.rendered(at).expect("it renders").response.output).into_text()
+    };
+    let k2 = render(&mut open, BASE);
+    assert!(k2.contains("the parameters are a floor"), "{k2}");
+    let h2 = render(&mut open, BASE + 0x30);
+    assert!(!h2.contains("k2()"), "{h2}");
+    assert!(h2.contains("the parameters are a floor"), "{h2}");
 }

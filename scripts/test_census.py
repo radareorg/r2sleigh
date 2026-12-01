@@ -580,6 +580,12 @@ class StatsRatchet(unittest.TestCase):
     def test_a_stat_one_side_lacks_moves(self) -> None:
         self.assertEqual(census.stats_moves({}, {("c", "table_seals"): 3}), ["c: table_seals absent -> 3"])
 
+    def test_the_arity_witness_is_held_at_zero_whatever_the_baseline(self) -> None:
+        counted = {("pumasim session", "arity_unwitnessed"): 1, ("pumasim session", "arity_restated"): 1,
+                   ("bash pdf", "defects"): 0}
+        self.assertEqual(census.stats_nonzero(counted), ["pumasim session: arity_unwitnessed 1, held at 0"])
+        self.assertEqual(census.stats_nonzero({("c", "arity_unwitnessed"): 0}), [])
+
     def test_the_baseline_reads_back_what_the_printer_writes(self) -> None:
         text = "r2s: stats: sealed.computed 12\nr2s: stats: frames_built 7\n"
         self.assertEqual(census.STAT.findall(text), [("sealed.computed", "12"), ("frames_built", "7")])
