@@ -23,7 +23,7 @@ Phases
 | `lint` | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; `cargo test -p r2rewrite` | `quality` job runs fmt, Clippy without `--all-targets`, and every test |
 | `dylint` | `cargo dylint --path tools/dylints/r2sleigh_lints --workspace -- --all-features --lib --bins`, its warning count held to `warning-baseline.txt` by `scripts/dylint_ratchet.py` | `dylint` job, every push |
 | `kani` | every crate whose `src` holds a `kani::proof` harness; r2dec's proves D540's shift fold (`render/terms.rs`) | `kani` job, second tier (about 21 minutes, 18 of them r2ssa's strided division proof) |
-| `mutants` | `cargo mutants` on `crates/r2ssa/src/var.rs`, output in `$CARGO_TARGET_DIR/quality-gate/mutants-r2ssa-var` (default `target/`) | local only |
+| `mutants` | `cargo mutants` on `crates/r2ssa/src/var.rs`, each mutant built in its own tree (`CARGO_TARGET_DIR` unset), Kani harnesses and the one equivalent mutant excluded; output in `$CARGO_TARGET_DIR/quality-gate/mutants-r2ssa-var` (default `target/`); 80 mutants in about 14 minutes | local only |
 | `contracts` | every gate's own Python tests (`scripts/test_*.py`, `tests/decbench`, `tests/test_no_plugin.py`), the ABI-row audit, the committed mutant outcomes | `capture-gate` job, every push |
 | `frame` | builds `r2s`, then `scripts/frame_agree.py --committed` at D633's bounds | local only |
 | `equiv` | `tests/equiv`'s unit tests, builds `r2s`, then `tests/equiv/run_equiv.py` against `tests/equiv/baseline.json` | `equivalence-harness` and the sharded `equivalence` jobs |
