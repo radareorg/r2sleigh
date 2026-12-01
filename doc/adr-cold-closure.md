@@ -789,6 +789,118 @@ and in full later, and would build twice. This blocks landing absent a ruling: a
 the unsound first-slot rule's, or fund a staged preparation (a construction held and resumed) as its
 own item.
 
+## D587 and D695 as built
+
+- **D587's open part.** Every step a survey walk takes reads its body under the isolation its first
+  had: `open` (resumed past a call), `dispatch`, `halt`, `handed` and the pads' walk answer a
+  refusal on a panic, and the fixpoint replaces the walk by it (`Fixpoint::refuse`): it states no
+  call, comes back, and what it offered stands. An unwalked body leaves the reference index's
+  coverage unread, so `Escapes` refuses and the closed world proves no negative fact over any callee
+  (`a_resumed_walk_that_panics_refuses_that_walk_only`: `f`, void when read whole, is unproven).
+- **Purity by type.** `body::Bytes` holds the reads of bytes and of the container's mapping;
+  `body::Program: Bytes` adds the walk's questions. `native::AloneProgram: Bytes` holds what (4)
+  lists of an alone read; `native::Program` adds the resolution's callbacks. `Native` holds an
+  `AloneProgram`, and resolution goes through `Stated::resolver`, which only the database thread
+  sets, so a reader with no `Program` reaches no other body. The view's names, linkage, stated
+  starts and modes are `Arc` rows.
+- **Snapshot** (`program/snapshot.rs`). `Tables` is what a batch's workers share, `Sync` wherever
+  the source is (sources are `Sync`): the bytes, the container, the extents, the loader's slots, the
+  names and linkage by `Arc`, the request's control. `Gathered` is what the database thread asks for
+  one body before a worker reads it, in the read's own order: each call target's convention
+  (`declare_imports`), then each body callee's kept set (`Callees::keep`, so `Summary`). `Snapshot`
+  answers `AloneProgram` from both, records each byte range it reads in the database's recorder
+  (`query::db::ByteReads`, which `Db::resume` takes, so a row's dependencies have one owner) and
+  counts its work apart (`EngineExecutionControl::apart`). A question nothing gathered answers is no
+  guess: the read is missed and the database thread reads that body itself. The lookups both readers
+  make (`region_in`, `name_in`, `import_in`, code, frame saves) have one owner, `view.rs`.
+- **`Db::suspend`, `Db::resume`.** `suspend` begins a row as asking would (its frame pushed, its key
+  running), runs the gathering in the frame and sets the frame aside; `resume` holds the pure part's
+  value as `execute` holds an answer, its dependencies the gathering's and the worker's byte ranges.
+  A row finished after the stop is not held (D689); a `Suspended` dropped unfinished (a stop, a
+  miss, a panic) leaves nothing held and its key not running.
+- **The pool** (`pool.rs`). `Pool::breadth_first(roots, gather, run, finish)`: the database thread
+  gathers each key in queue order, at most W gathered and unfinished; a worker runs each task; the
+  database thread finishes each key in queue order, where the keys its result names join the queue
+  once each. It hosts the pool (`in_place_scope`) and is never a worker; a task's panic unwinds at
+  its turn (`isolation::raise` keeps its location). At W = 1 there are no workers and each task runs
+  on the database thread in the same order. The workers start with the first batch that has a task;
+  where the system refuses them (`ulimit -v`, a thread limit) the batch runs on one thread and
+  `threads_refused` says why, which r2s prints once.
+- **Scheduling.** `Arity` prepares its closure before its condensation (`prepare_alone`): breadth
+  first from the root over `callees`' edges, a held `Arity` row a leaf, each body's row
+  `CalleeReads`'; the condensation then reads held rows. Discovery follows the queue, not
+  completions, because the order of the database thread's own work shows in the counts (D403): a
+  `Summary` condensation enters the held leaves it meets, so which rows a gathering computes depends
+  on what an earlier one deposited, and `Walked` holds only its newest. In queue order the counts
+  are W's own, at the price of (2)'s asynchronous bound: a slow body at the head holds back the
+  discovery of what finished behind it. On vim's closure, simulated from each body's measured
+  preparation with a serial 1.5 ms gathering at W = 64: 3.7 s asynchronous, 6.6 s in queue order,
+  9.2 s by levels.
+- **Counting apart.** A worker's meters are its own and join the request's on the database thread at
+  its row's turn, so no two threads count into one line. r2s's allocator counted frees in one shared
+  word ("the engine frees on one thread"); each thread now counts its own and collects its own heap
+  every 64 MiB (D338 per thread). The two took vim at W = 64 from 21.6 to 16.6 s.
+- **Sleigh per worker.** A specification is thread-confined: `Sleigh` holds the symbol table and the
+  address spaces by value (`SleighBase`) beside its decode state (`ContextCache`,
+  `DisassemblyCache`, the parser contexts). Sharing the compiled tables needs `SleighBase` split, in
+  the vendored Ghidra, into an immutable language every thread reads and a per-thread decoder, with
+  an audit that decoding mutates neither (pattern expressions' reference counts, the spaces); not
+  done here. A worker loads its own on its first task (`EmbeddedMachine::profile`,
+  `shared_profile_for_analysis`): on vim's closure 28 of 64 workers loaded, 0.145 s each (4.1 s of
+  CPU, 0.2 s the longest). Which workers take a task is the scheduler's, so peak RSS at W = 64 is
+  not a function of the input alone (D338 holds at W = 1 only): pumasim's cold case peaked at
+  1.49 GB in one run and 1.04 GB in the next. A batch of short tasks loses to the loads: the
+  survey's first round of tables read ahead on the pool (a walk's snapshot of the round's returns,
+  measured and not kept) took pumasim from 29.3 to 29.4 s and 0pack `0x58e3d0` from 11.4 to 12.6 s,
+  both at 3.3 GB, 856 of 1,365 reads on workers.
+- **`anal.threads`** (r2s): `e anal.threads=W` and `R2S_THREADS`, every core by default (OR3). The
+  engine's `OpenProgram` defaults to one worker, so a library user or a test asks for its pool.
+
+Measured on the 64-core Linux host, release builds of the head's code, one process at a time but
+beside other work on the host (load average 8 to 13); two rounds, r1 / r2; peak RSS is `time`'s
+maximum resident set (KB / 1000):
+
+| Case | base, W = 1 | head, W = 1 | head, W = 64 | RSS, W = 1 / W = 64 | gate at W = 64 |
+|------|------------:|------------:|-------------:|--------------------:|----------------|
+| vim `afi; pdd @ 0x1d52a0` | 40.9 / 39.2 s | 38.8 / 39.6 s | 16.9 / 16.9 s | 248 MB / 1.73, 1.51 GB | ≤ 10 s: not met |
+| bash `pdf @ 0x1e1d0` | 19.5 / 16.7 s | 20.8 / 17.2 s | 9.6 / 9.4 s | 173 MB / 1.13, 1.24 GB | < 13.9 s: met |
+| pumasim `pdd @ 0x23fdf0` | 33.4 / 31.6 s | 31.5 / 30.5 s | 39.6 / 30.2 s | 370 MB / 1.49, 1.04 GB | < 27.6 s: not met |
+| 0pack `pdd @ 0x62ecf0` | 15.7 / 15.7 s | 16.1 / 16.1 s | 16.0 / 16.2 s | 271 MB / 404, 405 MB | < 16.5 s: met |
+| 0pack `pdd @ 0x58e3d0` | 11.2 / 11.3 s | 11.6 / 11.1 s | 11.5 / 11.4 s | 282 MB / 331, 339 MB | < 11.2 s: not met |
+
+pumasim's first W = 64 run is the outlier: the second, and an earlier run of the same code, took
+30.2 and 29.3 s. pumasim and 0pack gain little: their alone reads come in many small closures
+(pumasim's 593 over 84 `Arity` rows, 0pack's 61 over 19, against vim's 1,567 in one), so a batch is
+a few bodies wide, and the rest of their wall stays serial.
+
+Instructions at W = 1 (callgrind, head against base): vim 175.27 to 176.31 G (+0.59%), bash
+`0x1e1d0` +0.56%, pumasim `0x23fdf0` +0.18%, 0pack `0x62ecf0` +0.16% and `0x58e3d0` +0.10%, each
+printing the same bytes under valgrind. vim at W = 64 spends 51.3 s of user CPU and 4.6 s of system
+against 38.8 s and 1.5 s at W = 1: the loads, and the work a worker does slower beside 63 others.
+
+The five cases print the same bytes on the base, at W = 1 and at W = 64, with equal work counts at
+both widths; so do the census corpus (39 binaries) and pumasim's 50-function session. That session
+peaks at 446 MB at W = 1, 1.21 times the cold case (D588's bound 1.3), and at 1.59 GB at W = 64,
+which is 1.07 or 1.53 times the cold case as that run's loads fell: at the pinned W, D588 passes or
+fails by the run. `census.py time` grades this item at W = 1, since the base states no
+`anal.threads` (`graded_width`). SIGINT at W = 64 stops vim's cold `pdd` within 4 to 53 ms wherever
+it lands (2 to 12 s in), and the next `pdd` prints a fresh session's bytes. `history_gate.py` moves
+0 answers.
+
+The counts that move (`census.py stats`, alike at W = 1 and W = 64, re-blessed):
+`callee_reads.reused` and `arity.reused` rise because the discovery reads each closure body's row,
+and each held `Arity` leaf, once before the condensation reads it again; `walked.computed` rises and
+`walked.reused` falls by as much (vim 3,293 to 3,462 computed), the asks equal, because `Walked`
+holds only its newest and in the breadth-first order another walk is the newest more often when a
+body's walk is asked again. No computed preparation, frame, seal or condensation count moves.
+
+What the 10 s target needs beyond this: vim's closure batch takes 9.4 to 10.4 s at W = 64, 4.6 to
+5 s of it the database thread's gathering (each body's walk, and its callees' register effects and
+walks for their kept sets) and the rest the queue's head; the survey takes 3 s and its table reads
+4.2 s (one `later-tables` 1.5 s). The gathering's walks and register effects need a snapshot of the
+survey's returns oracle to run on workers (the one D696 needs, and the measured table read above
+had); short tasks need a specification that does not cost a load per worker.
+
 ## What it deletes
 
 - In `resolved.rs`: `arity_owners`, `arity_open`, the arity half of `member_owned`, the count and
