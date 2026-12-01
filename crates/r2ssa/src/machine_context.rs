@@ -3860,11 +3860,9 @@ impl CalleeStatement {
             (
                 *address,
                 Self {
-                    reads: (matches!(arity, crate::SourceArity::Exact(_))
-                        && !interface.is_variadic()
-                        && interface.unbounded_reads().is_none())
-                    .then(|| crate::call_reads::CallReads::callee_locations(interface))
-                    .flatten(),
+                    reads: (interface.bounds_call_reads())
+                        .then(|| crate::call_reads::CallReads::callee_locations(interface))
+                        .flatten(),
                     homes: (interface.parameters().iter())
                         .map(|parameter| interface.at_call_site(parameter.location()))
                         .collect(),

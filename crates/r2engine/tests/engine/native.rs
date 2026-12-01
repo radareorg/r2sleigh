@@ -7016,7 +7016,7 @@ fn a_self_call_whose_writes_move_each_round_bounds_nothing() {
     let started = std::time::Instant::now();
     let response = decompile(&machine.target(), &program, BASE + 0x20).expect("decompile");
     let text = response.output.text();
-    assert!(text.contains("r2sleigh_load_u32("), "{text}");
+    stays_unfolded(text);
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
 }
 
@@ -7208,8 +7208,21 @@ fn a_place_only_a_recursion_writes_stays_a_load() {
         &[],
         "recursive",
     );
-    assert!(text.contains("r2sleigh_load_u32("), "{text}");
+    stays_unfolded(&text);
+}
+
+/// The slot the root stored 5 in is never read back as 5 past a self-recursive callee's writes
+/// (D377). The root's result is a load of it, or, where the callee's exact arity lets its call
+/// leave the float lane too, a residual no reading call decides (D693: the self call reads what
+/// the body settles to, so the callee is exact).
+fn stays_unfolded(text: &str) {
+    assert!(text.contains("(uint32_t)5U)"), "{text}");
     assert!(!text.contains("r2sleigh_carrier_u32(5)"), "{text}");
+    assert!(!text.contains("return 5"), "{text}");
+    assert!(
+        text.contains("r2sleigh_load_u32(") || text.contains("the result is unproven (Ambiguous)"),
+        "{text}"
+    );
 }
 
 /// `READ_BACK_PAST_A_RECURSIVE_WRITER` with the self call made above the entry pointer: each
@@ -7237,8 +7250,7 @@ fn a_place_a_recursion_above_its_spend_writes_stays_a_load() {
     let machine = Machine::on("x86-64", "x86-64", 64, Platform::Linux);
     let bytes = READ_BACK_PAST_A_RECURSION_ABOVE_ITS_SPEND;
     let text = rendered_entered(&machine, bytes, &[], "recursive_above");
-    assert!(text.contains("r2sleigh_load_u32("), "{text}");
-    assert!(!text.contains("r2sleigh_carrier_u32(5)"), "{text}");
+    stays_unfolded(&text);
 }
 /// A body that returns and stores the guard without checking it is no prologue the bytes prove.
 #[test]

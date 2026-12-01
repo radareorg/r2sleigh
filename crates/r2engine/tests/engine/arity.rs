@@ -345,12 +345,17 @@ fn plt_caller(import: &str) -> String {
 }
 
 /// An import's arity is its declaration's, never its stub's: `_Znwm` is operator new as the C++
-/// runtime declares it, so the call renders with its one argument (P7, C++ runtime).
+/// runtime declares it, so the call renders with its one argument (P7, C++ runtime). Its row cites
+/// no header, so its reads are unbounded (D411): the caller's untouched `rsi` reaches the call and
+/// its own arity is a floor naming it, whichever slot past its count does.
 #[test]
 fn an_import_takes_its_arity_from_its_declaration() {
     let text = plt_caller("_Znwm");
     assert!(text.contains("_Znwm(16"), "{text}");
-    assert!(!text.contains("a floor"), "{text}");
+    assert!(
+        text.contains("the parameters are a floor: at least 0 (a register past them reaches the call to 0x1010)"),
+        "{text}"
+    );
 }
 
 /// An import no declaration states is a gap that says so, never a floor of 0 read off the

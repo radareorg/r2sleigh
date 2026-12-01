@@ -767,14 +767,14 @@ pub(crate) fn stack_pointer_reaching<'a>(
 }
 
 /// The convention's argument-area slots a call finds stored before it, from the first: each slot's
-/// offset at the call with the widths stored there, up to the first slot holding none, so the walk
-/// ends at the stores the run before the call makes; a transfer spends `spent` bytes of the stack
-/// before the callee reads it. `O(slots × widths)` stack walks.
+/// offset at the call with the widths stored there and the values found, up to the first slot
+/// holding none, so the walk ends at the stores the run before the call makes; a transfer spends
+/// `spent` bytes of the stack before the callee reads it. `O(slots × widths)` stack walks.
 pub(crate) fn stored_stack_homes(
     body: Body<'_>,
     (at, spent): (InstId, i64),
     mut stack_pointer: Option<&mut ReachingStorage<'_>>,
-) -> Vec<(i64, Vec<u32>)> {
+) -> Vec<(i64, Vec<u32>, Vec<ValueId>)> {
     let Body {
         function,
         prep,
@@ -801,25 +801,31 @@ pub(crate) fn stored_stack_homes(
         let Some(offset) = placement.offset_of(position) else {
             break;
         };
-        let stored = (widths.iter().copied())
-            .filter(|width| {
-                StackArgument::of(offset, *width, spent).is_some_and(|argument| {
-                    let at = CallPosition {
-                        function,
-                        prep,
-                        graph,
-                        block_addr,
-                        op_index,
-                    };
-                    reaching_stack_argument_before_call(at, argument, stack_pointer.as_deref_mut())
-                        .is_some()
-                })
-            })
-            .collect::<Vec<_>>();
+        let (mut stored, mut values) = (Vec::new(), Vec::new());
+        for width in widths.iter().copied() {
+            let Some(argument) = StackArgument::of(offset, width, spent) else {
+                continue;
+            };
+            let at = CallPosition {
+                function,
+                prep,
+                graph,
+                block_addr,
+                op_index,
+            };
+            if let Some((value, _)) =
+                reaching_stack_argument_before_call(at, argument, stack_pointer.as_deref_mut())
+            {
+                stored.push(width);
+                values.push(value);
+            }
+        }
         if stored.is_empty() {
             break;
         }
-        homes.push((offset, stored));
+        values.sort_unstable();
+        values.dedup();
+        homes.push((offset, stored, values));
     }
     homes
 }

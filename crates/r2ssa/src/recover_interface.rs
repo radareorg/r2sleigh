@@ -164,6 +164,20 @@ pub enum StackSlotRead {
 }
 
 impl RecoveredStackParameter {
+    pub(crate) const fn new(
+        offset: i64,
+        slot_bytes: u32,
+        observed_bytes: u32,
+        read: StackSlotRead,
+    ) -> Self {
+        Self {
+            offset,
+            slot_bytes,
+            observed_bytes,
+            read,
+        }
+    }
+
     /// The slot's offset from the stack pointer at entry.
     pub const fn offset(self) -> i64 {
         self.offset
@@ -427,25 +441,33 @@ fn recovered_return_mechanism(
     mechanism
 }
 
-/// The argument-area slots the function reads and never writes, from the
-/// first slot above the return address up to the first one it does not read.
+/// The argument-area reads of the body, from the first slot above the return address, as it holds
+/// each on its own (`own`), with the value of each read it does not observe, which a walked call
+/// may be handed: `settle` decides the slots (rule 4, doc/adr-cold-closure.md §1).
 ///
-/// A read is evidence only when its value reaches a program observation, the
-/// same authority the register slots rest on. A slot some store in the body
-/// writes is the function's own variable from then on, so its reads say
-/// nothing about the caller. A read that crosses a slot boundary describes
-/// something wider than one slot and ends the prefix there.
-fn recovered_stack_parameters(
+/// A read is evidence only when its value reaches a program observation, the same authority the
+/// register slots rest on. A read that crosses a slot boundary describes something wider than one
+/// slot and ends the prefix there. `O(accesses)`.
+fn area_skeleton_of(
     (facts, prep): (
         &crate::semantic::PreparedFunctionFacts,
         Option<&crate::DecompilePrepFacts>,
     ),
-    observations: &crate::deadphi::ProvenProgramObservations,
+    own: &crate::deadphi::ProvenProgramObservations,
     first_offset: i64,
     slot_bytes: u32,
-) -> ArgumentArea {
+) -> (crate::arity::AreaSkeleton, Vec<crate::ValueId>) {
+    use crate::arity::{AreaHeld, AreaSlotRead};
+    let mut area = crate::arity::AreaSkeleton {
+        first_offset,
+        slot_bytes,
+        reads: Box::default(),
+        unplaced: false,
+        unplaced_fed: Box::default(),
+    };
+    let mut fed = Vec::new();
     if slot_bytes == 0 {
-        return ArgumentArea::default();
+        return (area, fed);
     }
     // A slot the body writes can still be a parameter: at -O0 a function with
     // no argument registers advances its own argument in place. The argument
@@ -458,23 +480,26 @@ fn recovered_stack_parameters(
         .values()
         .flat_map(|certificate| certificate.insts.iter().copied())
         .collect::<crate::dense::IdSet<_>>();
-    let mut observed: BTreeMap<u64, Option<u32>> = BTreeMap::new();
-    let mut unproven: BTreeMap<u64, Option<u32>> = BTreeMap::new();
-    let mut unknown = false;
+    let (mut reads, mut unplaced_fed) = (Vec::new(), Vec::new());
     for access in facts.structured.memory_accesses.values() {
         if access.is_write || access.space != SpaceId::Ram || control.contains(access.id.inst) {
             continue;
         }
-        let (value, relative, reads) =
-            match area_read((facts, prep), observations, access, first_offset) {
-                AreaRead::Placed { value, relative } => (value, relative, &mut observed),
-                AreaRead::Unproven { value, relative } => (value, relative, &mut unproven),
-                AreaRead::Unplaced => {
-                    unknown = true;
-                    continue;
-                }
-                AreaRead::Elsewhere => continue,
-            };
+        let (value, relative, held) = match area_read((facts, prep), own, access, first_offset) {
+            AreaRead::Placed { value, relative } => (value, relative, AreaHeld::Observed),
+            AreaRead::Unproven { value, relative } => (value, relative, AreaHeld::Unproven),
+            AreaRead::Unread { value, relative } => (value, relative, AreaHeld::Unread),
+            AreaRead::Unplaced { value: Some(value) } => {
+                unplaced_fed.push(fed.len());
+                fed.push(value);
+                continue;
+            }
+            AreaRead::Unplaced { value: None } => {
+                area.unplaced = true;
+                continue;
+            }
+            AreaRead::Elsewhere => continue,
+        };
         let Some(relative) = relative
             .checked_sub(first_offset)
             .and_then(|relative| u64::try_from(relative).ok())
@@ -483,10 +508,9 @@ fn recovered_stack_parameters(
         };
         let slot = relative / u64::from(slot_bytes);
         let inside = u32::try_from(relative % u64::from(slot_bytes)).unwrap_or(u32::MAX);
-        let end = inside.saturating_add(access.width);
         r2il::refusal_evidence!(
             "interface-recovery",
-            "stack slot {slot} at entry offset {}: {value:?} reads {} bytes at +{inside}",
+            "stack slot {slot} at entry offset {}: {value:?} ({held:?}) reads {} bytes at +{inside}",
             first_offset.saturating_add(
                 i64::try_from(slot)
                     .unwrap_or(i64::MAX)
@@ -494,27 +518,20 @@ fn recovered_stack_parameters(
             ),
             access.width
         );
-        let entry = reads.entry(slot).or_insert(Some(0));
-        match entry {
-            Some(bytes) if end <= slot_bytes => *bytes = (*bytes).max(end),
-            _ => *entry = None,
-        }
+        let feeds = (held != AreaHeld::Observed).then(|| {
+            fed.push(value);
+            fed.len() - 1
+        });
+        reads.push(AreaSlotRead {
+            slot,
+            end: inside.saturating_add(access.width),
+            held,
+            fed: feeds,
+        });
     }
-    // An unproven read places a slot only below an observed one; above, or across two, it bounds
-    // nothing, as an unplaced read.
-    let highest = observed.keys().next_back().copied();
-    let mut below = BTreeMap::new();
-    for (slot, bytes) in unproven {
-        match bytes {
-            Some(bytes) if highest.is_some_and(|highest| slot < highest) => {
-                below.insert(slot, bytes);
-            }
-            _ => unknown = true,
-        }
-    }
-    let mut area = argument_area_slots((&observed, &below), first_offset, slot_bytes);
-    area.unknown |= unknown;
-    area
+    area.reads = reads.into_boxed_slice();
+    area.unplaced_fed = unplaced_fed.into_boxed_slice();
+    (area, fed)
 }
 
 /// What one frame read is to the argument area.
@@ -529,9 +546,14 @@ enum AreaRead {
         value: crate::ValueId,
         relative: i64,
     },
-    /// It may be of the area, at no proven place or with no proven observation.
-    Unplaced,
-    /// Proven unread, or no read of the area.
+    /// A value read at one entry offset that nothing observes or reads: only a walked call may.
+    Unread {
+        value: crate::ValueId,
+        relative: i64,
+    },
+    /// It may be of the area at no proven place: with the value where nothing else reads it.
+    Unplaced { value: Option<crate::ValueId> },
+    /// No read of the area, or proven unread at no exact place.
     Elsewhere,
 }
 
@@ -561,9 +583,7 @@ fn area_read(
     access: &crate::semantic::StructuredMemoryAccessFact,
     first_offset: i64,
 ) -> AreaRead {
-    if (access.value).is_some_and(|value| observations.proven_unread(value)) {
-        return AreaRead::Elsewhere;
-    }
+    let unread = (access.value).filter(|value| observations.proven_unread(*value));
     let start = frame_start(facts, access.object);
     // An address the frame places only up to an index names no one byte of its object.
     let indexed = prep.is_some_and(|prep| {
@@ -574,9 +594,10 @@ fn area_read(
         .then(|| start?.checked_add(access.object_offset?))
         .flatten();
     if let Some((value, relative)) = access.value.zip(exact) {
-        return match observations.contains(value) {
-            true => AreaRead::Placed { value, relative },
-            false => AreaRead::Unproven { value, relative },
+        return match (observations.contains(value), unread.is_some()) {
+            (true, _) => AreaRead::Placed { value, relative },
+            (false, false) => AreaRead::Unproven { value, relative },
+            (false, true) => AreaRead::Unread { value, relative },
         };
     }
     // A place the model did not pin to one byte may still lie in the area.
@@ -606,6 +627,9 @@ fn area_read(
     if !may {
         return AreaRead::Elsewhere;
     }
+    if unread.is_some() {
+        return AreaRead::Unplaced { value: unread };
+    }
     r2il::refusal_evidence!(
         "interface-recovery",
         "a read {:?} that may be of the argument area has no proven place or observation: complete {} object {:?} offset {:?} value {:?}",
@@ -615,80 +639,7 @@ fn area_read(
         access.object_offset,
         access.value
     );
-    AreaRead::Unplaced
-}
-
-/// Unread slots the argument area may hold below its highest read; past them its slots are a floor.
-const HOLE_BUDGET: usize = 64;
-
-/// The argument-area slots as the body reads them, and whether they stop at [`HOLE_BUDGET`].
-#[derive(Debug, Clone, Default)]
-struct ArgumentArea {
-    slots: Vec<RecoveredStackParameter>,
-    past_budget: bool,
-    /// A read crosses two slots, or may be of the area with no proven place or observation.
-    unknown: bool,
-}
-
-/// The slots below the highest read are parameters (rule 4), each `observed` its widest read, an
-/// `unproven` read no hole. Work: `O(reads + HOLE_BUDGET)`, whatever offset a read names.
-fn argument_area_slots(
-    (observed, unproven): (&BTreeMap<u64, Option<u32>>, &BTreeMap<u64, u32>),
-    first_offset: i64,
-    slot_bytes: u32,
-) -> ArgumentArea {
-    let highest = observed.keys().next_back().copied();
-    let mut area = ArgumentArea::default();
-    let parameters = &mut area.slots;
-    let mut holes = 0;
-    for slot in (0..).take_while(|slot| highest.is_some_and(|highest| *slot <= highest)) {
-        if !observed.contains_key(&slot) {
-            if holes == HOLE_BUDGET {
-                r2il::refusal_evidence!(
-                    "interface-recovery",
-                    "argument-area slot {slot} is past {HOLE_BUDGET} holes below the read at slot {highest:?}"
-                );
-                area.past_budget = true;
-                break;
-            }
-            holes += 1;
-        }
-        let rounded = |bytes: u32| bytes.next_power_of_two().min(slot_bytes);
-        let Some(observed_bytes) = (observed.get(&slot))
-            .map_or(Some(None), |bytes| bytes.map(|bytes| Some(rounded(bytes))))
-        else {
-            // A read crossing into the next slot places no parameter: the slots below stand.
-            r2il::refusal_evidence!(
-                "interface-recovery",
-                "argument-area slot {slot} is read across its end, so the slots stop below it"
-            );
-            area.unknown = true;
-            break;
-        };
-        let Some(offset) = i64::try_from(slot)
-            .ok()
-            .and_then(|slot| slot.checked_mul(i64::from(slot_bytes)))
-            .and_then(|displacement| first_offset.checked_add(displacement))
-        else {
-            break;
-        };
-        // An unproven read past the observed bytes leaves those bytes' use unknown (default deny).
-        let (observed_bytes, read) = match (observed_bytes, unproven.get(&slot)) {
-            (Some(bytes), Some(wider)) if rounded(*wider) > bytes => {
-                (rounded(*wider), StackSlotRead::Unproven)
-            }
-            (Some(bytes), _) => (bytes, StackSlotRead::Observed),
-            (None, Some(bytes)) => (rounded(*bytes), StackSlotRead::Unproven),
-            (None, None) => (slot_bytes, StackSlotRead::Unread),
-        };
-        parameters.push(RecoveredStackParameter {
-            offset,
-            slot_bytes,
-            observed_bytes,
-            read,
-        });
-    }
-    area
+    AreaRead::Unplaced { value: None }
 }
 
 /// True when this variable is a value the caller supplied.
@@ -2626,20 +2577,12 @@ fn recover_interface_inner(
         // The area starts where the convention's stack section does: past Microsoft x64's home.
         let first = (slots.stack_arguments()).map_or(0, |placement| placement.first_offset());
         match return_mechanism {
-            Some(RecoveredReturnMechanism::Link) => Some(recovered_stack_parameters(
-                (&facts, prep),
-                &observations,
-                first,
-                slot_bytes,
-            )),
-            Some(RecoveredReturnMechanism::Stacked { slot_bytes: spent }) => {
-                Some(recovered_stack_parameters(
-                    (&facts, prep),
-                    &observations,
-                    i64::from(spent) + first,
-                    slot_bytes,
-                ))
+            Some(RecoveredReturnMechanism::Link) => {
+                Some(area_skeleton_of((&facts, prep), &own, first, slot_bytes))
             }
+            Some(RecoveredReturnMechanism::Stacked { slot_bytes: spent }) => Some(
+                area_skeleton_of((&facts, prep), &own, i64::from(spent) + first, slot_bytes),
+            ),
             None => {
                 r2il::refusal_evidence!(
                     "interface-recovery",
@@ -2649,7 +2592,6 @@ fn recover_interface_inner(
             }
         }
     };
-    let past_budget = (argument_area.as_ref()).is_some_and(|area| area.past_budget);
     // A proven variadic tail is that escape: its cursor walks the homes and the area.
     let escapes = save_area.is_none() && escapes_incoming;
     // A supervisor call reads registers no operation names, so what it is handed is no read here.
@@ -2675,6 +2617,7 @@ fn recover_interface_inner(
         &entry_values,
         (
             crate::arity::AritySkeleton {
+                entry: func.entry,
                 sections: spans.clone().into_boxed_slice(),
                 uses: Box::default(),
                 widths: registers.iter().map(|(_, slot)| slot.size).collect(),
@@ -2685,18 +2628,17 @@ fn recover_interface_inner(
                 pins: [
                     unseen.then_some(SourceFloorCause::UnresolvedTransfer),
                     enters_supervisor.then_some(SourceFloorCause::SupervisorEntry),
-                    past_budget.then_some(SourceFloorCause::ArgumentAreaPastBudget),
                     escapes.then_some(SourceFloorCause::ArgumentAreaEscapes),
                 ]
                 .into_iter()
                 .flatten()
                 .collect(),
-                area: (argument_area.as_ref()).map(|area| crate::arity::AreaRead {
-                    slots: !area.slots.is_empty(),
-                    unknown: area.unknown,
-                }),
+                area: argument_area.as_ref().map(|(area, _)| area.clone()),
             },
-            spent,
+            (
+                spent,
+                argument_area.as_ref().map_or(&[][..], |(_, fed)| fed),
+            ),
         ),
     );
     let placed = |storage: CanonicalStorageId| slot_of(slots, &registers, storage);
@@ -2746,8 +2688,8 @@ fn recover_interface_inner(
         && result_is_the_return_address(graph, &facts, &live_out, return_mechanism);
     // Rule 4: a stack slot is a parameter only behind a register section it overflows from that is
     // full, since SysV and AAPCS64 reach the stack with registers of another class still free.
-    let stack_parameters = match (settled.full, &argument_area) {
-        (true, Some(area)) => area.slots.clone(),
+    let stack_parameters = match (settled.full, settled.area) {
+        (true, Some(area)) => area.slots,
         _ => Vec::new(),
     };
     let arity_floor = settled.floor;
@@ -2845,7 +2787,7 @@ fn arity_skeleton(
     ),
     (registers, uses): (&[(SlotClass, CanonicalStorageId)], &[SlotUse]),
     entry_values: &EntryValues,
-    (stated, spent): (crate::arity::AritySkeleton, i64),
+    (stated, (spent, area_fed)): (crate::arity::AritySkeleton, (i64, &[crate::ValueId])),
 ) -> crate::arity::AritySkeleton {
     use crate::arity::{Callee, Column};
     use crate::body_boundary::SlotId;
@@ -2872,7 +2814,8 @@ fn arity_skeleton(
     let walked = |target: u64| machine_context.is_some_and(|context| context.walks(target));
     let calls_a_body =
         (facts.call_sites.by_id.values()).any(|site| site.direct_target.is_some_and(walked));
-    let dependents = calls_a_body.then(|| dependents_of(graph, registers, uses, entry_values));
+    let dependents =
+        calls_a_body.then(|| dependents_of(graph, (registers, uses, entry_values), area_fed));
     let arrivals = calls_a_body.then(|| crate::semantic::arrival_merges(graph));
     // One solve of where the stack pointer stands, shared by every walked call's argument area.
     let mut stack_pointer = calls_a_body
@@ -2897,7 +2840,9 @@ fn arity_skeleton(
             written: IdSet::new(slots),
             feeds: Box::default(),
             stack: Box::default(),
+            stack_feeds: Box::default(),
             formats: Box::default(),
+            constants: Box::default(),
         };
         let walk = machine_context.zip(graph.walk_start(boundary.at));
         let body_call = matches!(callee, Callee::Body(_));
@@ -2939,8 +2884,8 @@ fn arity_skeleton(
                 machine_context: Some(context),
             };
             let mut feeds = Vec::with_capacity(slots);
-            let mut formats = Vec::new();
-            for (at, (_, slot)) in registers.iter().enumerate() {
+            let (mut formats, mut constants) = (Vec::new(), Vec::new());
+            for (at, (class, slot)) in registers.iter().enumerate() {
                 let reached = crate::semantic::reaching_abi_value_in_block_with_policy(
                     func, prep, graph, context, block, op, *slot, true,
                 );
@@ -2953,8 +2898,18 @@ fn arity_skeleton(
                     }
                     Some(crate::semantic::ReachingAbiState::Value(value)) => {
                         column.found.insert(SlotId::from_index(at));
-                        if let Some(count) = literal_format((graph, prep), context, value) {
-                            formats.push((SlotId::from_index(at), count));
+                        let constant = (*class == SlotClass::Integer)
+                            .then(|| {
+                                crate::semantic::resolve_const_value(graph, prep, value).or_else(
+                                    || crate::constant::prepared_folded_value(graph, prep, value),
+                                )
+                            })
+                            .flatten();
+                        if let Some(constant) = constant {
+                            constants.push((SlotId::from_index(at), constant));
+                            if let Some(count) = literal_format(context, constant) {
+                                formats.push((SlotId::from_index(at), count));
+                            }
                         }
                         fed.union_with(&dependents[value]);
                     }
@@ -2963,14 +2918,23 @@ fn arity_skeleton(
             }
             column.feeds = feeds.into_boxed_slice();
             column.formats = formats.into_boxed_slice();
+            column.constants = constants.into_boxed_slice();
             let stored = crate::semantic::stored_stack_homes(
                 body,
                 (boundary.at, spent),
                 stack_pointer.as_mut(),
             );
-            let stored = stored.into_iter();
-            column.stack = stored
-                .map(|(offset, widths)| (offset, widths.into()))
+            let mut stack_feeds = Vec::with_capacity(stored.len());
+            for (_, _, values) in &stored {
+                let mut fed = IdSet::new(slots + area_fed.len());
+                for value in values {
+                    fed.union_with(&dependents[*value]);
+                }
+                stack_feeds.push(fed);
+            }
+            column.stack_feeds = stack_feeds.into_boxed_slice();
+            column.stack = (stored.into_iter())
+                .map(|(offset, widths, _)| (offset, widths.into()))
                 .collect();
         }
         columns.push(column);
@@ -2983,28 +2947,22 @@ fn arity_skeleton(
     }
 }
 
-/// The operands a printf literal `value` points at consumes, none floating: a variadic callee's
+/// The operands the printf literal at `address` consumes, none floating: a variadic callee's
 /// tail where its format parameter is handed it. `O(literal)`.
-fn literal_format(
-    (graph, prep): (&SsaGraph, Option<&crate::DecompilePrepFacts>),
-    context: &crate::SourceMachineContext,
-    value: crate::ValueId,
-) -> Option<usize> {
-    let address = crate::semantic::resolve_const_value(graph, prep, value)
-        .or_else(|| crate::constant::prepared_folded_value(graph, prep, value))?;
+fn literal_format(context: &crate::SourceMachineContext, address: u64) -> Option<usize> {
     let literal = context.source_string_literal(address)?;
     let consumed = r2abi::format::printf_consumed_arguments(literal).ok()?;
     (!consumed.any_floating).then_some(consumed.count)
 }
 
-/// Each value with the register slots whose entry values flow into it, through copies, merges and
-/// operations but none that folds to a constant; a slot the body proves feeds nothing a callee
-/// could add. One worklist, each value's set growing at most R times: `O(R × (V + E))`.
+/// Each value with the register slots whose entry values flow into it, and past them (feed `R + j`)
+/// the argument-area read `area_fed[j]`, through copies, merges and operations but none that folds
+/// to a constant; a slot the body proves feeds nothing a callee could add. One worklist, each
+/// value's set growing at most `R + A` times: `O((R + A) × (V + E))`.
 fn dependents_of(
     graph: &SsaGraph,
-    registers: &[(SlotClass, CanonicalStorageId)],
-    uses: &[SlotUse],
-    entry_values: &EntryValues,
+    (registers, uses, entry_values): (&[(SlotClass, CanonicalStorageId)], &[SlotUse], &EntryValues),
+    area_fed: &[crate::ValueId],
 ) -> crate::dense::IdVec<crate::ValueId, crate::dense::IdSet<crate::body_boundary::SlotId>> {
     use crate::dense::{DenseId, IdSet};
     let mut carried = crate::dense::IdVec::from_fn(graph.values.len(), |_| IdSet::new(0));
@@ -3015,6 +2973,12 @@ fn dependents_of(
             if carried[*value].insert(crate::body_boundary::SlotId::from_index(at)) {
                 pending.push(*value);
             }
+        }
+    }
+    for (j, value) in area_fed.iter().enumerate() {
+        let fed = crate::body_boundary::SlotId::from_index(registers.len() + j);
+        if carried[*value].insert(fed) {
+            pending.push(*value);
         }
     }
     while let Some(value) = pending.pop() {
@@ -5027,11 +4991,11 @@ mod tests {
     fn an_unproven_read_wider_than_the_observed_one_keeps_the_slot_unknown() {
         let observed = BTreeMap::from([(0, Some(1)), (1, Some(8))]);
         let unproven = BTreeMap::from([(0, 8)]);
-        let area = argument_area_slots((&observed, &unproven), 8, 8);
+        let area = crate::arity::area_slots((&observed, &unproven), 8, 8);
         assert_eq!(area.slots[0].read(), StackSlotRead::Unproven);
         assert_eq!(area.slots[0].observed_bytes(), 8);
         let narrow = BTreeMap::from([(0, 1)]);
-        let area = argument_area_slots(
+        let area = crate::arity::area_slots(
             (&BTreeMap::from([(0, Some(4)), (1, Some(8))]), &narrow),
             8,
             8,
