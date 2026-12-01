@@ -1236,55 +1236,93 @@ fn a_float_register_an_indirect_call_may_read_floors_its_body_and_callers() {
 
 /// After `.plt`: `printf(*fmt, 0, 0, 0, 0, 0)` behind `count`, `fmt` in writable data, so its tail
 /// is unbounded; every float reaches the call as the function entered with it.
-const fn printf_counting(count: [u8; 5]) -> [u8; 0x50] {
+const fn printf_counting(count: [u8; 12]) -> [u8; 0x58] {
     let head: [u8; 0x17] = [
         0x48, 0x83, 0xec, 0x08, // 1020 sub rsp, 8
-        0x48, 0x8b, 0x3d, 0x1d, 0x00, 0x00, 0x00, // 1024 mov rdi, [rip + 0x1d]: fmt
+        0x48, 0x8b, 0x3d, 0x25, 0x00, 0x00, 0x00, // 1024 mov rdi, [rip + 0x25]: fmt
         0x31, 0xf6, // 102b xor esi, esi
         0x31, 0xd2, // 102d xor edx, edx
         0x31, 0xc9, // 102f xor ecx, ecx
         0x45, 0x31, 0xc0, // 1031 xor r8d, r8d
         0x45, 0x31, 0xc9, // 1034 xor r9d, r9d
     ];
-    let tail: [u8; 0x0c] = [
-        0xe8, 0xcf, 0xff, 0xff, 0xff, // 103c call stub
-        0x48, 0x83, 0xc4, 0x08, // 1041 add rsp, 8
-        0xc3, // 1045 ret
-        0xcc, 0xcc, // 1046 padding
+    let tail: [u8; 0x0d] = [
+        0xe8, 0xc8, 0xff, 0xff, 0xff, // 1043 call stub
+        0x90, // 1048 nop
+        0x48, 0x83, 0xc4, 0x08, // 1049 add rsp, 8
+        0xc3, // 104d ret
+        0xcc, 0xcc, // 104e padding; 1050 fmt
     ];
-    let mut text = [0u8; 0x30];
-    let mut at = 0;
-    while at < head.len() {
-        text[at] = head[at];
-        at += 1;
-    }
-    while at < head.len() + count.len() {
-        text[at] = count[at - head.len()];
-        at += 1;
-    }
-    while at < head.len() + count.len() + tail.len() {
-        text[at] = tail[at - head.len() - count.len()];
-        at += 1;
+    let mut text = [0u8; 0x38];
+    let parts: [&[u8]; 3] = [&head, &count, &tail];
+    let (mut at, mut part) = (0, 0);
+    while part < parts.len() {
+        let mut byte = 0;
+        while byte < parts[part].len() {
+            text[at] = parts[part][byte];
+            (at, byte) = (at + 1, byte + 1);
+        }
+        part += 1;
     }
     common::plt_then(&text)
 }
 
-/// gcc's `xor eax, eax` before a call passing no float, padded to five bytes.
-const NO_VECTOR: [u8; 0x50] = printf_counting([0x31, 0xc0, 0x90, 0x90, 0x90]);
-/// gcc's `mov eax, 1` before a call passing one double.
-const ONE_VECTOR: [u8; 0x50] = printf_counting([0xb8, 0x01, 0x00, 0x00, 0x00]);
-/// clang's `mov al, 1`, which leaves the rest of `rax` as it was.
-const ONE_VECTOR_IN_AL: [u8; 0x50] = printf_counting([0xb0, 0x01, 0x90, 0x90, 0x90]);
+/// Five bytes setting the count, then `nop`s.
+const fn counting(set: [u8; 5]) -> [u8; 12] {
+    let mut count = [0x90; 12];
+    let mut at = 0;
+    while at < set.len() {
+        count[at] = set[at];
+        at += 1;
+    }
+    count
+}
 
-/// The registers past the count of the function after `.plt` that its calls may read, where its
-/// arity is a floor; `None` where it is exact.
-fn listed_past(code: &'static [u8], import: &str) -> Option<Vec<u64>> {
-    let literal = Literal::plt_wrapped(import, code).writable_data_after(BASE + 0x48);
+/// gcc's `xor eax, eax` before a call passing no float.
+const NO_VECTOR: [u8; 0x58] = printf_counting(counting([0x31, 0xc0, 0x90, 0x90, 0x90]));
+/// gcc's `mov eax, 1` before a call passing one double.
+const ONE_VECTOR: [u8; 0x58] = printf_counting(counting([0xb8, 0x01, 0x00, 0x00, 0x00]));
+/// clang's `mov al, 1`, which leaves the rest of `rax` as it was.
+const ONE_VECTOR_IN_AL: [u8; 0x58] = printf_counting(counting([0xb0, 0x01, 0x90, 0x90, 0x90]));
+/// The count 1 or 0 as `fmt` is null or not: a merge of two constants.
+const ONE_OR_NO_VECTOR: [u8; 0x58] = printf_counting([
+    0x48, 0x85, 0xff, // 1037 test rdi, rdi
+    0xb8, 0x01, 0x00, 0x00, 0x00, // 103a mov eax, 1
+    0x74, 0x02, // 103f je 0x1043
+    0x31, 0xc0, // 1041 xor eax, eax
+]);
+/// `mov eax, 9`, past the 8 the psABI's range allows: no bound.
+const NINE_VECTORS: [u8; 0x58] = printf_counting(counting([0xb8, 0x09, 0x00, 0x00, 0x00]));
+/// gcc `-fno-plt`'s `printf(*fmt, 0, 0, 0, 0, 0)` at `xor eax, eax`, through the import's slot.
+const NO_VECTOR_THROUGH_THE_SLOT: &[u8] = &[
+    0x48, 0x83, 0xec, 0x08, // 1000 sub rsp, 8
+    0x48, 0x8b, 0x3d, 0x45, 0x00, 0x00, 0x00, // 1004 mov rdi, [rip + 0x45]: fmt
+    0x31, 0xf6, // 100b xor esi, esi
+    0x31, 0xd2, // 100d xor edx, edx
+    0x31, 0xc9, // 100f xor ecx, ecx
+    0x45, 0x31, 0xc0, // 1011 xor r8d, r8d
+    0x45, 0x31, 0xc9, // 1014 xor r9d, r9d
+    0x31, 0xc0, // 1017 xor eax, eax
+    0xff, 0x15, 0x29, 0x00, 0x00, 0x00, // 1019 call [rip + 0x29]: the slot
+    0x48, 0x83, 0xc4, 0x08, // 101f add rsp, 8
+    0xc3, // 1023 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1024 padding
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1032 padding
+    0xff, 0x25, 0x02, 0x00, 0x00, 0x00, // 1040 jmp [rip + 2]: the stub
+    0xcc, 0xcc, // 1046 padding
+    0, 0, 0, 0, 0, 0, 0, 0, // 1048 the slot
+    0, 0, 0, 0, 0, 0, 0, 0, // 1050 fmt
+];
+
+/// The registers past the count of the function at `at` that its calls may read, where its arity
+/// is a floor; `None` where it is exact.
+fn listed_past_at(literal: Literal, at: u64) -> Option<Vec<u64>> {
     let mut open = OpenProgram::of(literal);
-    let prepared = open.prepared(common::PLT_CALLER).expect("it prepares");
+    let prepared = open.prepared(at).expect("it prepares");
     let shared = prepared.artifact().shared_artifact();
     let interface = (shared.machine_context().function_interface()).expect("an interface");
-    assert!(interface.parameters().is_empty(), "{interface:?}");
     let floor = interface.arity_floor()?;
     let past = floor
         .past()
@@ -1292,22 +1330,125 @@ fn listed_past(code: &'static [u8], import: &str) -> Option<Vec<u64>> {
     Some(past.iter().map(|register| register.offset).collect())
 }
 
+/// [`listed_past_at`] of the function after `.plt` calling `import`, which takes no parameter.
+fn listed_past(code: &'static [u8], import: &str) -> Option<Vec<u64>> {
+    let literal = Literal::plt_wrapped(import, code).writable_data_after(BASE + 0x50);
+    listed_past_at(literal, common::PLT_CALLER)
+}
+
 /// x86-64 Sleigh's `xmm0` to `xmm7`, the System V float argument registers in order.
 const XMM: [u64; 8] = [
     0x1200, 0x1240, 0x1280, 0x12c0, 0x1300, 0x1340, 0x1380, 0x13c0,
 ];
 
-/// `al` bounds the vector registers a variadic call passes (psABI 3.2.3): at nought the caller is
-/// exact with none, at one a floor listing only `xmm0` (D715).
+/// `al` bounds the vector registers a call to a cited variadic import passes (psABI 3.2.3): at
+/// nought the caller is exact with none, at one a floor listing only `xmm0`, and a merge of
+/// constants by the largest; called through its slot as through its stub (D715).
 #[test]
 fn a_variadic_calls_vector_count_bounds_the_float_registers_it_may_read() {
     assert_eq!(listed_past(&NO_VECTOR, "printf"), None);
     assert_eq!(listed_past(&ONE_VECTOR, "printf"), Some(vec![XMM[0]]));
     assert_eq!(listed_past(&ONE_VECTOR_IN_AL, "printf"), Some(vec![XMM[0]]));
+    assert_eq!(listed_past(&ONE_OR_NO_VECTOR, "printf"), Some(vec![XMM[0]]));
+    let slot = Literal::of_code(NO_VECTOR_THROUGH_THE_SLOT, &[("f", BASE, 0x24)])
+        .importing_through(BASE + 0x40..BASE + 0x46, BASE + 0x48, "printf")
+        .running_on(GLIBC)
+        .writable_data_after(BASE + 0x50);
+    assert_eq!(listed_past_at(slot, BASE), None);
 }
 
-/// A callee no declaration states variadic ignores `al`, so every untouched float may be read.
+/// A count past the psABI's 8 bounds nothing, and a callee no declaration states variadic ignores
+/// `al`: every untouched float may be read.
 #[test]
-fn a_vector_count_bounds_no_callee_not_declared_variadic() {
+fn a_vector_count_bounds_no_callee_not_declared_variadic_and_none_past_eight() {
+    assert_eq!(listed_past(&NINE_VECTORS, "printf"), Some(XMM.to_vec()));
     assert_eq!(listed_past(&NO_VECTOR, "_ZN3Foo3barEv"), Some(XMM.to_vec()));
+}
+
+/// gcc -O2 `int vlog(const char *fmt, ...) { hook(); va_start(ap, fmt); sink(fmt, ap); ... }`,
+/// its register save area stored under `test al, al`, and `caller0`/`caller1` calling `vlog(fmt,
+/// 0, 0, 0, 0, 0)` at `al` 0 and 1: `hook` is handed every untouched `xmm`.
+const VARIADIC_FORWARDING_ITS_FLOATS: &[u8] = &[
+    0x53, // 1000 push rbx
+    0x48, 0x89, 0xfb, // 1001 mov rbx, rdi
+    0x48, 0x81, 0xec, 0xd0, 0x00, 0x00, 0x00, // 1004 sub rsp, 0xd0
+    0x48, 0x89, 0x74, 0x24, 0x28, // 100b mov [rsp + 0x28], rsi
+    0x48, 0x89, 0x54, 0x24, 0x30, // 1010 mov [rsp + 0x30], rdx
+    0x48, 0x89, 0x4c, 0x24, 0x38, // 1015 mov [rsp + 0x38], rcx
+    0x4c, 0x89, 0x44, 0x24, 0x40, // 101a mov [rsp + 0x40], r8
+    0x4c, 0x89, 0x4c, 0x24, 0x48, // 101f mov [rsp + 0x48], r9
+    0x84, 0xc0, // 1024 test al, al
+    0x74, 0x37, // 1026 je 0x105f
+    0x0f, 0x29, 0x44, 0x24, 0x50, // 1028 movaps [rsp + 0x50], xmm0
+    0x0f, 0x29, 0x4c, 0x24, 0x60, // 102d movaps [rsp + 0x60], xmm1
+    0x0f, 0x29, 0x54, 0x24, 0x70, // 1032 movaps [rsp + 0x70], xmm2
+    0x0f, 0x29, 0x9c, 0x24, 0x80, 0x00, 0x00, 0x00, // 1037 movaps [rsp + 0x80], xmm3
+    0x0f, 0x29, 0xa4, 0x24, 0x90, 0x00, 0x00, 0x00, // 103f movaps [rsp + 0x90], xmm4
+    0x0f, 0x29, 0xac, 0x24, 0xa0, 0x00, 0x00, 0x00, // 1047 movaps [rsp + 0xa0], xmm5
+    0x0f, 0x29, 0xb4, 0x24, 0xb0, 0x00, 0x00, 0x00, // 104f movaps [rsp + 0xb0], xmm6
+    0x0f, 0x29, 0xbc, 0x24, 0xc0, 0x00, 0x00, 0x00, // 1057 movaps [rsp + 0xc0], xmm7
+    0xff, 0x15, 0x8b, 0x00, 0x00, 0x00, // 105f call [rip + 0x8b]: hook
+    0x48, 0x8d, 0x84, 0x24, 0xe0, 0x00, 0x00, 0x00, // 1065 lea rax, [rsp + 0xe0]
+    0x48, 0x8d, 0x4c, 0x24, 0x08, // 106d lea rcx, [rsp + 8]: ap
+    0x48, 0x89, 0xdf, // 1072 mov rdi, rbx
+    0x48, 0x89, 0x44, 0x24, 0x10, // 1075 mov [rsp + 0x10], rax
+    0x48, 0x8d, 0x44, 0x24, 0x20, // 107a lea rax, [rsp + 0x20]
+    0xc7, 0x44, 0x24, 0x08, 0x08, 0x00, 0x00, 0x00, // 107f mov dword [rsp + 8], 8
+    0xc7, 0x44, 0x24, 0x0c, 0x30, 0x00, 0x00, 0x00, // 1087 mov dword [rsp + 0xc], 0x30
+    0x48, 0x89, 0x44, 0x24, 0x18, // 108f mov [rsp + 0x18], rax
+    0x48, 0x89, 0xce, // 1094 mov rsi, rcx
+    0xff, 0x15, 0x5b, 0x00, 0x00, 0x00, // 1097 call [rip + 0x5b]: sink
+    0x48, 0x81, 0xc4, 0xd0, 0x00, 0x00, 0x00, // 109d add rsp, 0xd0
+    0x5b, // 10a4 pop rbx
+    0xc3, // 10a5 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 10a6 padding
+    0x48, 0x83, 0xec, 0x08, // 10b0 sub rsp, 8
+    0x31, 0xf6, // 10b4 xor esi, esi
+    0x31, 0xd2, // 10b6 xor edx, edx
+    0x31, 0xc9, // 10b8 xor ecx, ecx
+    0x45, 0x31, 0xc0, // 10ba xor r8d, r8d
+    0x45, 0x31, 0xc9, // 10bd xor r9d, r9d
+    0x31, 0xc0, // 10c0 xor eax, eax
+    0xe8, 0x39, 0xff, 0xff, 0xff, // 10c2 call 0x1000
+    0x48, 0x83, 0xc4, 0x08, // 10c7 add rsp, 8
+    0xc3, // 10cb ret
+    0xcc, 0xcc, 0xcc, 0xcc, // 10cc padding
+    0x48, 0x83, 0xec, 0x08, // 10d0 sub rsp, 8
+    0x31, 0xf6, // 10d4 xor esi, esi
+    0x31, 0xd2, // 10d6 xor edx, edx
+    0x31, 0xc9, // 10d8 xor ecx, ecx
+    0x45, 0x31, 0xc0, // 10da xor r8d, r8d
+    0x45, 0x31, 0xc9, // 10dd xor r9d, r9d
+    0xb8, 0x01, 0x00, 0x00, 0x00, // 10e0 mov eax, 1
+    0xe8, 0x16, 0xff, 0xff, 0xff, // 10e5 call 0x1000
+    0x48, 0x83, 0xc4, 0x08, // 10ea add rsp, 8
+    0xc3, // 10ee ret
+    0xcc, // 10ef padding
+    0, 0, 0, 0, 0, 0, 0, 0, // 10f0 hook
+    0, 0, 0, 0, 0, 0, 0, 0, // 10f8 sink
+];
+
+/// A walked variadic body's row states nothing of the floats past its homes that its own calls
+/// are handed, so its callers' counts bound nothing: `vlog` may hand `hook` any `xmm` (D715).
+#[test]
+fn a_vector_count_bounds_no_walked_variadic_body() {
+    let literal = || {
+        Literal::of_code(
+            VARIADIC_FORWARDING_ITS_FLOATS,
+            &[
+                ("vlog", BASE, 0xa6),
+                ("caller0", BASE + 0xb0, 0x1c),
+                ("caller1", BASE + 0xd0, 0x1f),
+            ],
+        )
+        .writable_data_after(BASE + 0xf0)
+    };
+    let mut open = OpenProgram::of(literal());
+    let prepared = open.prepared(BASE).expect("it prepares");
+    let shared = prepared.artifact().shared_artifact();
+    let vlog = (shared.machine_context().function_interface()).expect("an interface");
+    assert!(vlog.is_variadic(), "{vlog:?}");
+    for caller in [BASE + 0xb0, BASE + 0xd0] {
+        assert_eq!(listed_past_at(literal(), caller), Some(XMM.to_vec()));
+    }
 }
