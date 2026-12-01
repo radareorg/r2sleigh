@@ -85,9 +85,9 @@ impl ProvenProgramObservations {
         let lanes = HeldArgumentLanes::of(facts, machine_context);
         let mut roots = crate::dense::IdMap::default();
         let mut masks = crate::dense::IdMap::<ValueId, ByteMask>::default();
-        for value in live_out.iter() {
+        for (value, demand) in live_out.roots(graph) {
             roots.get_or_insert_with(value, || "return".to_string());
-            masks.insert(value, ByteMask::All);
+            masks.insert(value, demand);
         }
         for obligation in facts.obligations.obligations().values() {
             if !obligation.id.kind.is_positive_observation_root() {

@@ -68,3 +68,49 @@ fn a_ret_note_states_the_result_afi_states() {
     );
     assert!(!listing.contains("returns rax"), "{listing}");
 }
+
+/// D358: clang 18 -O2 AArch64 float bodies name their parameters cold, as after `aa`: read by a
+/// caller, tailed to (`dcmp`), written on one path (`scale`) and read by no caller (`alone`).
+#[test]
+fn a_cold_arm64_float_body_names_its_parameters_as_aa_does() {
+    const FP: &str = "tests/fixtures/float_params_clang_aarch64_O2";
+    const PARTIAL: &str = "tests/fixtures/float_partial_clang_aarch64_O2";
+    for (fixture, at, prototype) in [
+        (FP, 0x210158, "float fcn_210158(float arg0, float arg1)"),
+        (
+            FP,
+            0x210160,
+            "double fcn_210160(uint32_t arg0, double arg1)",
+        ),
+        (FP, 0x21016c, "fcn_21016c(double arg0, double arg1)"),
+        (
+            PARTIAL,
+            0x210158,
+            "double fcn_210158(r2sleigh_word_u64* arg0, int32_t arg1, double arg2)",
+        ),
+        (
+            PARTIAL,
+            0x210174,
+            "float fcn_210174(r2sleigh_word_u32 arg0, float arg1, float arg2)",
+        ),
+        (
+            PARTIAL,
+            0x210188,
+            "fcn_210188(r2sleigh_word_u32 arg0, double arg1, double arg2)",
+        ),
+    ] {
+        let asked = format!("pdd @ {at:#x}");
+        let cold = shell(fixture, &asked);
+        let header = cold
+            .lines()
+            .find(|line| line.contains("fcn_"))
+            .unwrap_or_default();
+        assert!(header.ends_with(prototype), "{cold}");
+        let surveyed = shell(fixture, "aa");
+        assert_eq!(
+            shell(fixture, &format!("aa; {asked}")),
+            format!("{surveyed}{cold}"),
+            "{asked}"
+        );
+    }
+}

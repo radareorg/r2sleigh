@@ -342,7 +342,7 @@ class CountedNoise(unittest.TestCase):
 
     def replay(self, job):
         """count_cases over JOBS[job], each process's count read from the job instead of qemu."""
-        counts = {(name, command): JOBS[job][f"{name} {command}"] for name, command in census.COUNTED}
+        counts = {tuple(case.split(" ", 1)): pair for case, pair in JOBS[job].items()}
         seen = collections.Counter()
 
         def counted(qemu, plugin, binary, command, executable, workdir):
@@ -350,15 +350,17 @@ class CountedNoise(unittest.TestCase):
             base, head = counts[(binary.name, command)]
             return base if executable.endswith("base") else head
 
+        cases = [tuple(case.split(" ", 1)) for case in JOBS[job]]
         with tempfile.TemporaryDirectory() as root:
-            for name in {name for name, _ in census.COUNTED}:
+            for name in {name for name, _ in cases}:
                 (Path(root) / name).write_bytes(b"")
             for side in ("base", "head"):
                 (Path(root) / side).write_bytes(side.encode())
             args = argparse.Namespace(bins=root, r2s=[f"{root}/base", f"{root}/head"], qemu="qemu", runs=1,
-                                      budget=1.01, causes=str(census.CAUSES), base_commit=RD4)
+                                      budget=1.01, causes=str(census.CAUSES), base_commit=RD4, only=None, skip=None)
             out = io.StringIO()
-            with mock.patch.object(census, "qemu_plugin", return_value="plugin"), \
+            with mock.patch.object(census, "COUNTED", cases), \
+                    mock.patch.object(census, "qemu_plugin", return_value="plugin"), \
                     mock.patch.object(census, "guest_instructions", counted), \
                     contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                 try:
@@ -383,8 +385,11 @@ class CountedNoise(unittest.TestCase):
             return argparse.Namespace(returncode=0)
 
         with tempfile.TemporaryDirectory() as workdir, mock.patch.dict(census.os.environ, {"X": "1"}), \
+                mock.patch.object(census, "states_threads", return_value=True), \
                 mock.patch.object(census.subprocess, "run", side_effect=plugin_writes) as run:
             self.assertEqual(census.guest_instructions("q", "p", Path("b"), "pdd", "r2s", workdir), 7)
+        # Counted at W = 1, whatever the build's default width (D690, OR3).
+        self.assertEqual(run.call_args.args[0][3:], ["r2s", "-e", "anal.threads=1", "-q", "-c", "pdd", "b"])
         env = run.call_args.kwargs["env"]
         self.assertEqual(env, census.COUNT_ENV)
         self.assertTrue(all(key in ("PATH", "LC_ALL") or key.startswith("MIMALLOC_") for key in env))
@@ -398,13 +403,149 @@ class TimedCases(unittest.TestCase):
             self.assertIn(case, census.TIMED)
             self.assertIn(case, census.COUNTED)
 
+    def test_d690s_four_cold_cases_are_timed_counted_and_held(self) -> None:
+        self.assertEqual(census.COLD, [("vim", "afi; pdd @ 0x1d52a0"), ("pumasim", "pdd @ 0x0023fdf0"),
+                                       ("0pack", "pdd @ 0x0062ecf0"), ("bash", "pdf @ 0x1e1d0")])
+        held = {line.split(" | ")[0] for line in census.STATS.read_text().splitlines() if not line.startswith("#")}
+        for name, command in census.COLD:
+            self.assertIn((name, command), census.TIMED)
+            self.assertIn((name, command), census.COUNTED)
+            self.assertIn(f"{name} {command}", held)
+
     def test_a_missing_binary_fails(self) -> None:
         with tempfile.TemporaryDirectory() as empty:
             args = argparse.Namespace(bins=empty, r2s=["/nonexistent", "/nonexistent"], runs=1,
                                       count_r2s=None, budget=1.3, rss_budget=1.1, alloc_budget=1.02,
-                                      heap_budget=1.05, causes=str(census.CAUSES), base_commit=None)
+                                      heap_budget=1.05, causes=str(census.CAUSES), base_commit=None,
+                                      threads=census.PINNED_W, only=None)
             with self.assertRaises(SystemExit):
                 census.time_cases(args)
+
+    def test_a_run_that_fails_is_no_measurement(self) -> None:
+        with mock.patch.object(census, "states_threads", return_value=False), \
+                self.assertRaises(SystemExit) as failed:
+            census.measured(Path("/bin/true"), "pdd", "/bin/false")
+        self.assertIn("exited 1", str(failed.exception))
+
+
+class PinnedWidth(unittest.TestCase):
+    """D690: W reaches r2s as `anal.threads` wherever the build states it (D695), else W is 1."""
+
+    def setUp(self) -> None:
+        census.states_threads.cache_clear()
+        self.addCleanup(census.states_threads.cache_clear)
+
+    def probe(self, returncode, stderr=""):
+        done = argparse.Namespace(returncode=returncode, stderr=stderr)
+        with mock.patch.object(census.subprocess, "run", return_value=done) as run:
+            states = census.states_threads("r2s", Path("b"))
+        self.assertEqual(run.call_args.args[0], ["r2s", "-e", "anal.threads=1", "-q", "-c", "", "b"])
+        return states
+
+    def test_a_build_without_the_key_runs_at_one_with_no_flag(self) -> None:
+        self.assertFalse(self.probe(1, "r2s: Invalid config key anal.threads\n"))
+        with mock.patch.object(census, "states_threads", return_value=False):
+            self.assertEqual(census.invocation("r2s", Path("b"), "pdd", 64), (["r2s", "-q", "-c", "pdd", "b"], 1))
+
+    def test_a_build_with_the_key_is_pinned_at_every_w_one_included(self) -> None:
+        self.assertTrue(self.probe(0))
+        with mock.patch.object(census, "states_threads", return_value=True):
+            for w in (1, 64):
+                argv, width = census.invocation("r2s", Path("b"), "pdd", w)
+                self.assertEqual((argv[1:3], width), (["-e", f"anal.threads={w}"], w))
+
+    def test_a_probe_that_fails_otherwise_stops_the_run(self) -> None:
+        with self.assertRaises(SystemExit):
+            self.probe(1, "r2s: unrecognised binary: Could not read file magic\n")
+
+    def stats(self, at_width, threads):
+        """`stats` over one case whose counts at each W are `at_width[W]`, against a baseline of W = 1's."""
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "bash").write_bytes(b"")
+            baseline = Path(root) / "baseline.txt"
+            baseline.write_text("".join(f"bash pdf @ 0x1e1d0 | {stat} | {count}\n"
+                                        for stat, count in at_width[1].items()))
+            args = argparse.Namespace(bins=root, r2s="r2s", baseline=str(baseline), bless=False, threads=threads)
+            err = io.StringIO()
+            with mock.patch.object(census, "TIMED", [("bash", "pdf @ 0x1e1d0")]), \
+                    mock.patch.object(census, "states_threads", return_value=True), \
+                    mock.patch.object(census, "stats_of", lambda b, c, e, w: at_width[w]), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                try:
+                    census.stats_cases(args)
+                    return 0, err.getvalue()
+                except SystemExit as exit:
+                    return exit.code, err.getvalue()
+
+    def test_a_count_that_moves_with_w_fails(self) -> None:
+        held = {"resolved.computed": 618, "frames_built": 9}
+        self.assertEqual(self.stats({1: held, 64: held}, [1, 64]), (0, ""))
+        status, err = self.stats({1: held, 64: {**held, "resolved.computed": 619}}, [1, 64])
+        self.assertEqual((status, err.strip()), (1, "W = 64: bash pdf @ 0x1e1d0: resolved.computed 618 -> 619"))
+
+    def test_a_w_asked_that_the_build_lacks_is_said(self) -> None:
+        held = {"resolved.computed": 618}
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "bash").write_bytes(b"")
+            baseline = Path(root) / "baseline.txt"
+            baseline.write_text("bash pdf @ 0x1e1d0 | resolved.computed | 618\n")
+            args = argparse.Namespace(bins=root, r2s="r2s", baseline=str(baseline), bless=False, threads=[1, 64])
+            with mock.patch.object(census, "TIMED", [("bash", "pdf @ 0x1e1d0")]), \
+                    mock.patch.object(census, "states_threads", return_value=False), \
+                    mock.patch.object(census, "stats_of", lambda b, c, e, w: held), \
+                    contextlib.redirect_stdout(out):
+                census.stats_cases(args)
+        self.assertIn("states no anal.threads, so W = [64] is counted at W = 1", out.getvalue())
+
+    def timed(self, states, rss):
+        """`time` over one case: base and head reach W where `states[side]` holds, and each run's
+        peak RSS is `rss(side, W)`. Returns the exit status, every run as (side, W) and the table."""
+        sides = {"base-r2s": "base", "head-r2s": "head"}
+        runs = []
+
+        def measured(binary, command, executable, threads=1):
+            runs.append((sides[executable], threads))
+            return 1.0, rss(sides[executable], threads), "same", None, None
+
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "bash").write_bytes(b"")
+            args = argparse.Namespace(bins=root, r2s=list(sides), runs=1, count_r2s=None, budget=1.3,
+                                      rss_budget=1.1, alloc_budget=1.02, heap_budget=1.05,
+                                      causes=str(census.CAUSES), base_commit=None, threads=64, only=None)
+            out = io.StringIO()
+            with mock.patch.object(census, "TIMED", [("bash", "pdf @ 0x1e1d0")]), \
+                    mock.patch.object(census, "states_threads", lambda e, b: states[sides[e]]), \
+                    mock.patch.object(census, "measured", measured), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    census.time_cases(args)
+                    status = 0
+                except SystemExit as exit:
+                    status = exit.code
+        return status, runs, out.getvalue()
+
+    def test_sides_at_different_w_are_graded_at_one_and_the_lone_w_is_shown(self) -> None:
+        # D695's own change: the head states the key, the base does not; the pool's RSS is no rise.
+        status, runs, table = self.timed({"base": False, "head": True},
+                                         lambda side, w: 100.0 if w == 1 else 400.0)
+        self.assertEqual((status, runs), (0, [("base", 1), ("head", 1), ("head", 64)]))
+        self.assertIn("| bash pdf @ 0x1e1d0 | 1 |", table)
+        self.assertIn("head alone, ungraded | 64 |", table)
+
+    def test_both_sides_at_the_pinned_w_grade_rss_at_one_too(self) -> None:
+        status, runs, table = self.timed({"base": True, "head": True}, lambda side, w: 100.0)
+        self.assertEqual((status, runs), (0, [("base", 64), ("head", 64), ("base", 1), ("head", 1)]))
+        self.assertIn("| bash pdf @ 0x1e1d0 | 64 |", table)
+        risen = self.timed({"base": True, "head": True},
+                           lambda side, w: 120.0 if (side, w) == ("head", 1) else 100.0)
+        self.assertEqual(risen[0], 1)
+
+    def test_only_selects_a_binarys_cases(self) -> None:
+        cases = [("vim", "afi"), ("bash", "pdf"), ("vim", "pdd")]
+        self.assertEqual(census.selected(cases, ["vim"]), [("vim", "afi"), ("vim", "pdd")])
+        self.assertEqual(census.selected(cases, None), cases)
+        self.assertEqual(census.selected(cases, None, ["vim"]), [("bash", "pdf")])
 
 
 class SessionHeld(unittest.TestCase):

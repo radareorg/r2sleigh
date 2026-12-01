@@ -17,6 +17,79 @@ pub fn unread_slot(class: r2source::convention::SlotClass, width_bits: u32) -> O
     })
 }
 
+/// Parameter `slot`'s declared type at `width_bits` and what it rests on: a hole's typedef, else the
+/// signature's type, else the certified entity's, in the slot's class; the header and each extern's.
+pub(crate) fn parameter_fact(
+    source: &r2ssa::SsaArtifact,
+    report: &FunctionFacts,
+    slot: usize,
+    width_bits: u32,
+) -> Option<r2source::confidence::Fact<CTypeLike>> {
+    use r2source::confidence::{Basis, Confidence, Fact};
+    let ptr_bits = source
+        .machine_context()
+        .memory_model()
+        .default_address_bits();
+    // A hole states no type: its class's typedef at its width, which claims none (D165).
+    let hole = (source.machine_context().function_interface())
+        .and_then(|interface| interface.parameters().get(slot))
+        .filter(|parameter| parameter.is_hole())
+        .and_then(|parameter| unread_slot(parameter.class(), width_bits));
+    if let Some(hole) = hole {
+        return Some(Fact::new(hole, Confidence::of(Basis::Convention)));
+    }
+    let types = slot_types(source, report, slot);
+    let signed = report
+        .type_facts()
+        .render_authorized_signature()
+        .and_then(|signature| signature.params.get(slot)?.ty.clone())
+        .map(|ty| (ty, types));
+    let certified = u32::try_from(slot).ok().and_then(|slot| {
+        match report
+            .render()?
+            .certified_entities
+            .get(&r2ssa::SemanticId::Parameter(slot))?
+        {
+            CertifiedEntity::Parameter { ty, .. } => ty.clone(),
+            _ => None,
+        }
+    });
+    let certified = certified.map(|ty| (ty, Confidence::of(Basis::Solved)));
+    let class = slot_class(source, slot);
+    signed
+        .into_iter()
+        .chain(certified)
+        .map(|(ty, confidence)| crate::parameter_types::at_slot_class(ty, confidence, class))
+        .find_map(|(ty, confidence)| {
+            admissible_declaration_type(ty, width_bits, ptr_bits)
+                .map(|ty| Fact::new(ty, confidence))
+        })
+}
+
+/// What a parameter slot's type rests on: the step that rewrote it, else the interface's types.
+pub(crate) fn slot_types(
+    source: &r2ssa::SsaArtifact,
+    report: &FunctionFacts,
+    slot: usize,
+) -> r2source::confidence::Confidence {
+    use r2source::confidence::{Basis, Confidence};
+    let types = (source.machine_context().function_interface()).map_or_else(
+        || Confidence::of(Basis::Convention),
+        |interface| interface.types().clone(),
+    );
+    (report.type_facts().parameter_types.basis(slot)).map_or(types, Confidence::of)
+}
+
+/// The class of the register section a parameter slot arrives in, where the interface states it.
+pub(crate) fn slot_class(
+    source: &r2ssa::SsaArtifact,
+    slot: usize,
+) -> Option<r2source::convention::SlotClass> {
+    (source.machine_context().function_interface())
+        .and_then(|interface| interface.parameters().get(slot))
+        .map(r2source::SourceAbiParameterSpec::class)
+}
+
 /// The sign of formal `index`'s lane at `ty`'s width: the seeds on its entry value and on each
 /// offset-0 SUBPIECE of it at that width (D265, RULING 2.4). O(uses of the entry value).
 fn formal_sign(
@@ -1002,56 +1075,7 @@ impl SourceOwnedFunctionFacts {
         slot: usize,
         width_bits: u32,
     ) -> Option<r2source::confidence::Fact<CTypeLike>> {
-        use r2source::confidence::{Basis, Confidence, Fact};
-        let ptr_bits = self
-            .source
-            .machine_context()
-            .memory_model()
-            .default_address_bits();
-        // A hole states no type: its class's typedef at its width, which claims none (D165).
-        let hole = (self.source.machine_context().function_interface())
-            .and_then(|interface| interface.parameters().get(slot))
-            .filter(|parameter| parameter.is_hole())
-            .and_then(|parameter| unread_slot(parameter.class(), width_bits));
-        if let Some(hole) = hole {
-            return Some(Fact::new(hole, Confidence::of(Basis::Convention)));
-        }
-        let types = (self.source.machine_context().function_interface()).map_or_else(
-            || Confidence::of(Basis::Convention),
-            |interface| interface.types().clone(),
-        );
-        // A slot a step rewrote rests on that step's basis; the rest on the interface's types.
-        let types =
-            (self.report.type_facts().parameter_types.basis(slot)).map_or(types, Confidence::of);
-        let signed = self
-            .report
-            .type_facts()
-            .render_authorized_signature()
-            .and_then(|signature| signature.params.get(slot)?.ty.clone())
-            .map(|ty| (ty, types));
-        let certified = u32::try_from(slot).ok().and_then(|slot| {
-            match self
-                .report
-                .render()?
-                .certified_entities
-                .get(&r2ssa::SemanticId::Parameter(slot))?
-            {
-                CertifiedEntity::Parameter { ty, .. } => ty.clone(),
-                _ => None,
-            }
-        });
-        let certified = certified.map(|ty| (ty, Confidence::of(Basis::Solved)));
-        let class = (self.source.machine_context().function_interface())
-            .and_then(|interface| interface.parameters().get(slot))
-            .map(r2source::SourceAbiParameterSpec::class);
-        signed
-            .into_iter()
-            .chain(certified)
-            .map(|(ty, confidence)| crate::parameter_types::at_slot_class(ty, confidence, class))
-            .find_map(|(ty, confidence)| {
-                admissible_declaration_type(ty, width_bits, ptr_bits)
-                    .map(|ty| Fact::new(ty, confidence))
-            })
+        parameter_fact(&self.source, &self.report, slot, width_bits)
     }
 
     pub(crate) fn stamp_report_decompile_route(
