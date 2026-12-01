@@ -798,35 +798,48 @@ own item.
   reads no vector register its caller does not pass (the ABI premise every convention row rests on),
   so a call whose count is at most `k` may read only the first `k` float slots and the callee's own
   homes.
-- **Only a variadic callee.** A walked body whose statement is variadic (its register save area,
-  `CalleeArity::variadic`), or an import a cited declaration states variadic with no float parameter
-  (`Column::variadic`). A fixed callee ignores `%al`, an indirect call names no callee to prove
-  variadic, and an uncited row's `...` proves nothing (D411). A K&R call sets `%al` too, but a
-  prototyped callee may read floats no count counted, so a count alone bounds nothing.
-- **The count.** `Column::vectors`, a byte: the value ranges' upper bound on what the call's own
-  `CallUse` of the count register reads, or on the root its view says holds those low bytes (clang's
-  `mov al, 1` inserts into `rax`, whose range is the top); a merge of constants bounds it by the
-  largest. It stands only where at most the site's float argument count and where the site places
-  floats in the body's float slots. `count_register_set` shares the lookup.
-- **The rule.** `MayRead::Any` carries the float slots the call does not pass: an untouched one past
-  the count that is no callee home reaches no read. Integer slots, the argument area and a kept
-  value (it may sit in an integer register the tail reads) reach as before; `unproven`, the causes
-  it names for integers and `Column::reached` (the hand-on edges) do not move. `variadic` is fixed
-  per callee and the excluded set only shrinks as homes rise, so `settle` stays monotone.
+- **Only a cited variadic import.** `Column::vectors` stands only at a fixed callee a cited
+  declaration states variadic with no float parameter. A fixed callee ignores `%al`, an indirect
+  call names no callee to prove variadic, an uncited row's `...` proves nothing (D411), and a K&R
+  call sets `%al` too, but a prototyped callee may read floats no count counted. A named float
+  parameter keeps an import unbounded: deliberate conservatism (the psABI counts named vectors too,
+  and its homes could be excluded as a body's are), which no measured row needs.
+- **No walked body.** A walked variadic body's row states nothing of the floats past its homes that
+  its own calls are handed: D694 probes no save-area slot. gcc's `vlog(fmt, ...) { hook(); ... }`
+  hands `hook` every untouched `xmm` and still rows exact, so trusting a count through it made
+  `vlog`'s caller exact at `al = 0` where `hook` may read `xmm0`-`xmm7` (the first build did; review
+  repro, now an engine test). Bounding one needs that fact on its row, a new interface field or a
+  floor over the float section past its homes: a change to D694's save-area rule, held for a ruling.
+- **The count.** `count_register_bound` (`semantic/boundaries.rs`) owns the bound at a call: the value
+  ranges' upper bound on what the call's own `CallUse` of the count register reads
+  (`count_register_value`), or on the root its view says holds those low bytes (clang's `mov al, 1`
+  inserts into `rax`, whose range is the top); a merge of constants bounds it by the largest.
+  `passed_vectors` keeps it where at most the site's float argument count and where the site places
+  floats in the body's float slots. Two readers ask other questions: `count_register_set` whether
+  the body sets the count to a constant for that call alone (evidence the call is variadic, a
+  boundary refusal), and `site_boundary`'s `count_of` whether a lifted block states nought, over
+  the lift before SSA exists. r2engine `fates.rs` names only the register.
+- **The rule.** `MayRead::Any` carries the float range past the count: an untouched slot there
+  reaches no read. Integer slots, the argument area and a kept value (it may sit in an integer
+  register the tail reads) reach as before; `unproven`, the causes it names for integers and
+  `Column::reached` (the hand-on edges) do not move. The bound is fixed per column, whatever any
+  statement says, so `settle`'s order is untouched.
 - **AArch64 and Win64.** Neither states a count register, so nothing moves. AAPCS64 passes a
   variadic tail in x0-x7 and v0-v7 as it does named arguments and `va_start` saves every remaining v
   register, so only a literal format bounds the vector reads (`FormatTail`); Apple arm64 passes the
   tail on the stack (`variadic_on_stack`); Microsoft x64 copies a variadic float into its integer
   register.
-- **Cost.** O(the call's reads + R) per call in the skeleton, O(R) per call in `settle`; `Column`
-  stays 216 bytes (as a `usize`, `vectors` grew it to 232 and vim's cold peak by 6 MB).
+- **Cost.** O(the call's reads + R) per call to a cited variadic import in the skeleton, nothing at
+  any other call; O(1) per slot in `settle`'s `reaches`, no allocation. `Column` stays within 216
+  bytes (as a `usize`, `vectors` grew it to 232 and vim's cold peak by 6 MB).
 
 Measured against round-19 (`cb3b5243`) with the D694 probe, reverted; the base run reproduced
 D694's. Of the 109 rows (104 functions) the retired float premise floored where master was exact, 2
 are exact again, both master's: bomb `submitr` (7 parameters; `xor eax, eax` before a
 `__sprintf_chk` whose format no literal table fixes) and vim `netbeans_end(void)` (the same before
-`__sprintf_chk`). 12 vim floors name fewer calls (`diff_file` no longer names `vim_snprintf`). No
-row falls, no count moves, and no row is exact where master floored. The other 107 rest on what no
+`__sprintf_chk`); both through a cited import, so the walked-body narrowing keeps them (rerun on
+`c7ad467d`: 270 floors and 216 exacts against master, as before it). 3 vim floors name fewer
+calls. No row falls, no count moves, and no row is exact where master floored. The other 107 rest on what no
 count bounds: 105 reach an indirect call or a body an unresolved transfer pins (vim `vim_strchr`'s
 call through a pointer, bash `xfree`, pumasim `QMutex::lock`), 2 only `_Znwm`'s uncited row. A/B: 2
 of 138 move, both back to master's text (`submitr`; `driver_post` exact at 4, its result `u32`
