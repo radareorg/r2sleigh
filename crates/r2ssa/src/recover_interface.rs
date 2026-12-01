@@ -2872,13 +2872,11 @@ fn arity_skeleton(
             stack_loaded: Box::default(),
             formats: Box::default(),
             constants: Box::default(),
-            vectors: walk.and_then(|(context, at)| {
-                passed_vectors((graph, prep, facts, context), registers, call, at)
-            }),
-            variadic: !body_call
-                && (call.and_then(|call| call.raw_identity).zip(machine_context))
-                    .and_then(|(identity, context)| context.call_site_interface(identity))
-                    .is_some_and(declared_variadic),
+            vectors: walk
+                .filter(|(context, _)| !body_call && declared_variadic(context, call))
+                .and_then(|(context, at)| {
+                    passed_vectors((graph, prep, facts, context), registers, call, at)
+                }),
         };
         // Whether each slot's entry value may arrive (unseen, or no value the body wrote; a proven
         // slot is no probe and no hole), and a walked call's slots written before it (W7).
@@ -3034,9 +3032,17 @@ fn passed_vectors(
     (usize::from(passed) <= floats.len()).then_some(passed)
 }
 
-/// Whether a cited row declares `interface`'s callee variadic with no float parameter (D715); an
-/// uncited row (D411) proves no `...`. O(parameters).
-fn declared_variadic(interface: &crate::SourceCallSiteInterface) -> bool {
+/// Whether a cited row declares `call`'s callee variadic with no float parameter (D715); an uncited
+/// row (D411) proves no `...`. O(parameters).
+fn declared_variadic(
+    context: &crate::SourceMachineContext,
+    call: Option<&crate::semantic::CallSiteFact>,
+) -> bool {
+    let identity = call.and_then(|call| call.raw_identity);
+    let Some(interface) = identity.and_then(|identity| context.call_site_interface(identity))
+    else {
+        return false;
+    };
     let callee = interface.exact_callee_interface();
     interface.is_variadic()
         && callee.is_some_and(|callee| {

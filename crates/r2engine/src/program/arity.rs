@@ -380,7 +380,6 @@ mod tests {
                 formats: Box::default(),
                 constants: Box::default(),
                 vectors: None,
-                variadic: false,
             }]),
             save_area: None,
             pins: Box::default(),
