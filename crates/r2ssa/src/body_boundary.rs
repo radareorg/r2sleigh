@@ -81,6 +81,8 @@ pub struct BodyBoundary {
     pub slots: IdVec<SlotId, SlotUse>,
     pub locations: IdVec<SlotId, Slot>,
     pub floor: Option<SourceArityFloor>,
+    /// The skeleton `settle` decided the arity from, before any callee's statement (D694).
+    pub skeleton: Option<std::sync::Arc<crate::arity::AritySkeleton>>,
 }
 
 /// Rules 1 to 3 over one register section: how many leading slots are parameters, and why the

@@ -8,13 +8,14 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+use r2source::convention::SlotClass;
 use r2source::{SourceArityFloor, SourceFloorCause, SourceUnprovenCall};
 
-use crate::CallSiteId;
 use crate::body_boundary::{Section, SlotId, SlotUse};
 use crate::dense::{DenseId, IdSet};
 use crate::recover_interface::{RecoveredStackParameter, StackSlotRead};
 use crate::site_boundary::ByteMask;
+use crate::{CallSiteId, CanonicalStorageId};
 
 /// Who one call reaches: a walked body, whose statement decides what the call reads (the one call
 /// model, ruling OR5), or a callee whose reads are fixed here.
@@ -30,6 +31,8 @@ pub enum Callee {
 pub struct Column {
     pub call: CallSiteId,
     pub callee: Callee,
+    /// A tail transfer: its callee reads the body's own argument area.
+    pub tail: bool,
     /// The slots whose entry value may arrive: unseen there, or no value the body wrote (D37).
     pub may: IdSet<SlotId>,
     /// A body call's slots in which a callee finds a value: no merge hides it from the count.
@@ -39,11 +42,16 @@ pub struct Column {
     pub written: IdSet<SlotId>,
     /// A body call's slots, each with the entry slots the value found there carries.
     pub feeds: Box<[IdSet<SlotId>]>,
+    /// A body call's found slots whose value may be read back from memory, so may carry any opaque
+    /// slot's entry value (D694).
+    pub loaded: IdSet<SlotId>,
     /// A body call's argument-area slots stored before it, by offset at the call, with the widths
     /// stored: a stack home is found only at its offset and width.
     pub stack: Box<[(i64, Box<[u32]>)]>,
     /// Each stored slot's feeds, as `feeds` (parallel to `stack`).
     pub stack_feeds: Box<[IdSet<SlotId>]>,
+    /// Each stored slot whose value may be read back from memory, as `loaded` (beside `stack`).
+    pub stack_loaded: Box<[bool]>,
     /// A body call's integer slots holding a printf literal with no floating operand, each with the
     /// operands it consumes: a variadic callee's tail where its format parameter sits there.
     pub formats: Box<[(SlotId, usize)]>,
@@ -100,8 +108,19 @@ pub struct AritySkeleton {
     pub uses: Box<[SlotUse]>,
     /// The width of each register slot, the bytes a slot proven through a callee is read at.
     pub widths: Box<[u32]>,
-    /// The slots whose entry value is read past merges (gcc's `mov rbp, rsi`): each may reach every call.
+    /// Each register slot's class and register, so another body's statement is placed by storage.
+    pub registers: Box<[(SlotClass, CanonicalStorageId)]>,
+    /// The registers that name a slot beside its own: under shared positions (Microsoft x64), the
+    /// position's register of the other class.
+    pub aliases: Box<[(CanonicalStorageId, usize)]>,
+    /// Each register slot's widest entry read the body observes or hands on, a parameter's width.
+    pub observed: Box<[Option<CanonicalStorageId>]>,
+    /// The slots whose entry value is moved past merges (gcc's `mov rbp, rsi`): each may reach
+    /// every call, in any slot no value is found in.
     pub kept: IdSet<SlotId>,
+    /// The slots whose entry value may be written to memory: each may come back in any slot a
+    /// column's `loaded` names (D694).
+    pub opaque: IdSet<SlotId>,
     pub columns: Box<[Column]>,
     /// The named slots below a variadic save area, which proves the tail and probes no slot.
     pub save_area: Option<usize>,
@@ -110,6 +129,44 @@ pub struct AritySkeleton {
     pub pins: Box<[SourceFloorCause]>,
     /// The argument area, `None` where the exits do not agree on where it is.
     pub area: Option<AreaSkeleton>,
+}
+
+impl Column {
+    /// Whether the callee's statement can move what `skeleton` settles to (D694): an unread entry
+    /// slot or an area read may reach the call, or it is a tail transfer. O(R + feeds).
+    pub fn reached(&self, skeleton: &AritySkeleton) -> bool {
+        let fed = self.feeds.iter().chain(&self.stack_feeds);
+        let area = fed
+            .flat_map(IdSet::iter)
+            .any(|fed| fed.index() >= skeleton.uses.len());
+        self.reached_by((&skeleton.kept, &skeleton.uses), area)
+    }
+
+    /// `reached` before the feeds are found, `area` where an argument-area read may be fed to the
+    /// call: recovery finds them only where this holds, which every reached call satisfies. O(R).
+    pub fn reached_by(&self, (kept, uses): (&IdSet<SlotId>, &[SlotUse]), area: bool) -> bool {
+        let mut unread = (uses.iter().enumerate()).filter(|(_, used)| !used.proves());
+        let entry = unread.any(|(at, _)| {
+            let slot = SlotId::from_index(at);
+            kept.contains(slot) || self.may.contains(slot)
+        });
+        self.tail || area || entry
+    }
+}
+
+impl AritySkeleton {
+    /// The slot a callee's parameter in `storage` takes here: its register's, or the position an
+    /// alias names. O(R).
+    pub fn slot_of(&self, storage: CanonicalStorageId) -> Option<usize> {
+        let own =
+            (self.registers.iter()).position(|(_, slot)| slot.location() == storage.location());
+        own.or_else(|| {
+            let alias = self.aliases.iter().find(|(alias, _)| *alias == storage);
+            alias
+                .map(|(_, at)| *at)
+                .filter(|at| *at < self.registers.len())
+        })
+    }
 }
 
 /// What `settle` reads of one callee's statement, in its caller's slot order.
@@ -133,6 +190,9 @@ pub struct CalleeArity {
     pub tail_bounds: bool,
     /// A register parameter lies outside the caller's slots: no column finds it.
     pub unplaced: bool,
+    /// The caller's slots a call may read at most: its read parameters and the registers past them
+    /// its floor lists (D694); `None` where any may be.
+    pub may_read: Option<IdSet<SlotId>>,
 }
 
 impl CalleeArity {
@@ -143,50 +203,130 @@ impl CalleeArity {
         slots: usize,
         placed: &dyn Fn(crate::CanonicalStorageId) -> Option<usize>,
     ) -> Self {
+        let parameters = (interface.parameters().iter())
+            .map(|parameter| (parameter.location(), !parameter.is_hole()))
+            .collect::<Vec<_>>();
+        Self::over(
+            interface,
+            (&parameters, interface.arity_floor()),
+            slots,
+            placed,
+        )
+    }
+
+    /// What `settled` states of `skeleton`'s body to a call: `of` over [`restated`] of `interface`,
+    /// its alone statement; `None` where the skeleton places no register.
+    pub fn stated(
+        interface: &r2source::SourceFunctionInterface,
+        (skeleton, settled): (&AritySkeleton, &Settled),
+        slots: usize,
+        placed: &dyn Fn(crate::CanonicalStorageId) -> Option<usize>,
+    ) -> Option<Self> {
+        let parameters = settled_parameters(skeleton, settled)?;
+        let parameters = (parameters.iter())
+            .map(|parameter| {
+                let read = parameter.slot.basis != r2source::Basis::Convention;
+                (parameter.location, read)
+            })
+            .collect::<Vec<_>>();
+        Some(Self::over(
+            interface,
+            (&parameters, settled.floor.as_ref()),
+            slots,
+            placed,
+        ))
+    }
+
+    /// One statement: `parameters`, each where it is and whether it is read, with `floor`, and the
+    /// tail, row and return facts `interface` states. O(parameters) calls of `placed`.
+    fn over(
+        interface: &r2source::SourceFunctionInterface,
+        (parameters, floor): (
+            &[(r2source::SourceParameterLocation, bool)],
+            Option<&SourceArityFloor>,
+        ),
+        slots: usize,
+        placed: &dyn Fn(crate::CanonicalStorageId) -> Option<usize>,
+    ) -> Self {
+        let variadic = interface.is_variadic();
+        // As `bounds_all_but_a_tail` and `bounds_call_reads` read the interface, over `floor`.
+        let bounded = interface.unbounded_reads().is_none()
+            && !floor.is_some_and(SourceArityFloor::reads_past);
         let mut arity = Self {
-            exact: interface.bounds_call_reads(),
-            tail_bounds: interface.is_variadic() && interface.bounds_all_but_a_tail(),
+            exact: !variadic && bounded,
+            tail_bounds: variadic && bounded,
             reads: IdSet::new(slots),
             homes: IdSet::new(slots),
             stack: Box::default(),
             format: None,
             tail_count: None,
             unplaced: false,
+            may_read: None,
         };
-        let counted = (interface.tail_count()).filter(|_| interface.is_variadic());
-        let format = (interface.is_variadic())
+        // The format and counting parameters, by where the interface puts them.
+        let at = |index: u32| {
+            let parameter = interface.parameters().get(usize::try_from(index).ok()?)?;
+            Some(parameter.location())
+        };
+        let counted = (interface.tail_count()).filter(|_| variadic);
+        let counting = counted.and_then(|count| at(count.parameter_index));
+        let format = variadic
             .then(|| interface.format_parameter().map(|fact| fact.value))
-            .flatten();
+            .flatten()
+            .and_then(at);
         let mut stack = Vec::new();
-        for parameter in interface.parameters() {
-            let home = interface.at_call_site(parameter.location());
+        for (location, read) in parameters {
+            let home = interface.at_call_site(*location);
             if let Some(r2source::SourceParameterLocation::Stack {
                 offset, size_bytes, ..
             }) = home
             {
-                stack.push((offset, size_bytes, !parameter.is_hole()));
+                stack.push((offset, size_bytes, *read));
                 continue;
             }
-            match (parameter.register_storage()).and_then(placed) {
-                Some(at) => {
-                    if format == Some(parameter.index()) {
-                        arity.format = Some(SlotId::from_index(at));
+            match location.register().and_then(placed) {
+                Some(slot) => {
+                    let slot = SlotId::from_index(slot);
+                    if format == Some(*location) {
+                        arity.format = Some(slot);
                     }
-                    if let Some(count) =
-                        counted.filter(|count| count.parameter_index == parameter.index())
-                    {
-                        arity.tail_count = Some((SlotId::from_index(at), count));
+                    if let Some(count) = counted.filter(|_| counting == Some(*location)) {
+                        arity.tail_count = Some((slot, count));
                     }
-                    arity.homes.insert(SlotId::from_index(at));
-                    if !parameter.is_hole() {
-                        arity.reads.insert(SlotId::from_index(at));
+                    arity.homes.insert(slot);
+                    if *read {
+                        arity.reads.insert(slot);
                     }
                 }
                 None => arity.unplaced = true,
             }
         }
         arity.stack = stack.into_boxed_slice();
+        arity.may_read = arity.may_read_of((interface, floor), placed);
         arity
+    }
+
+    /// The caller's slots a call may read: its read parameters, past them `floor`'s listed
+    /// registers; `None` (any) for a tail, an uncited row, no list or an unplaced one. O(listed).
+    fn may_read_of(
+        &self,
+        (interface, floor): (
+            &r2source::SourceFunctionInterface,
+            Option<&SourceArityFloor>,
+        ),
+        placed: &dyn Fn(crate::CanonicalStorageId) -> Option<usize>,
+    ) -> Option<IdSet<SlotId>> {
+        if self.unplaced || interface.is_variadic() || interface.unbounded_reads().is_some() {
+            return None;
+        }
+        let mut may = self.reads.clone();
+        if self.exact {
+            return Some(may);
+        }
+        for storage in floor?.past()? {
+            may.insert(SlotId::from_index(placed(*storage)?));
+        }
+        Some(may)
     }
 }
 
@@ -202,11 +342,13 @@ impl CalleeArity {
             format: None,
             tail_count: None,
             unplaced: false,
+            may_read: Some(IdSet::new(slots)),
         }
     }
 
-    /// What `settled` states of `skeleton`'s body to a call of it: its parameters, those it reads,
-    /// exact where its floor reads nothing past them and the argument area holds no parameter.
+    /// What `settled` states of `skeleton`'s body to a call of it, never less than `stated` would
+    /// (tested): its parameters and those it reads, exact where its floor reads nothing past them,
+    /// no argument-area parameter and no save area; any slot (`None`) where `stated` reads any.
     fn settled(skeleton: &AritySkeleton, settled: &Settled) -> Self {
         let mut arity = Self::nothing(settled.uses.len());
         for ((_, range), count) in skeleton.sections.iter().zip(&settled.counts) {
@@ -218,8 +360,15 @@ impl CalleeArity {
             }
         }
         let stacked = settled.full && (settled.area.iter()).any(|area| !area.slots.is_empty());
-        arity.exact =
-            !stacked && !(settled.floor.as_ref()).is_some_and(SourceArityFloor::reads_past);
+        // A variadic body reads past what it names, as `over` states it of a variadic interface.
+        let variadic = skeleton.save_area.is_some();
+        arity.exact = !stacked
+            && !variadic
+            && !(settled.floor.as_ref()).is_some_and(SourceArityFloor::reads_past);
+        // As a floor reads to a caller: its slots where it lists those past its count.
+        let listed = (settled.floor.as_ref()).is_none_or(|floor| floor.past().is_some());
+        arity.may_read =
+            (!stacked && !variadic && (arity.exact || listed)).then(|| settled.may_read.clone());
         arity
     }
 }
@@ -238,6 +387,9 @@ pub struct Settled {
     /// The argument area's slots below its highest read, `None` where no exit places it.
     pub area: Option<SettledArea>,
     pub floor: Option<SourceArityFloor>,
+    /// The entry slots the body, or a call it hands one to, may read (D694): a sound upper bound,
+    /// every slot where a pin may read a register no slot names.
+    pub may_read: IdSet<SlotId>,
 }
 
 /// The argument-area slots as the body and its callees read them, and whether they stop at
@@ -352,29 +504,49 @@ fn settle_against(
             }
         }
     }
-    // What a call of unproven arity is handed of the argument area, any slot it finds a value in.
-    for (column, call) in skeleton.columns.iter().zip(&unproven) {
-        if call.is_some() {
-            let fed = column.feeds.iter().chain(&column.stack_feeds);
-            for fed in fed.flat_map(IdSet::iter).map(DenseId::index) {
-                if let Some(area) = fed.checked_sub(uses.len()) {
-                    handed.insert(area);
-                }
+    // What each call may read, whatever its callee's exactness (D694): its statement's may-read
+    // slots and listed area parameters, a bounded variadic call its fixed tail, else anything.
+    let mays = (skeleton.columns.iter().zip(&unproven))
+        .map(|(column, call)| {
+            let Callee::Body(entry) = column.callee else {
+                return MayRead::Any;
+            };
+            match (stated(entry), call) {
+                (Some(statement), call) => match (&statement.may_read, call) {
+                    (Some(reads), _) => MayRead::Slots(reads.clone(), &statement.stack),
+                    (None, None) => MayRead::Slots(
+                        bounded_reads(column, statement, integer.clone()),
+                        &statement.stack,
+                    ),
+                    (None, Some(_)) => MayRead::Any,
+                },
+                (None, _) => MayRead::Any,
+            }
+        })
+        .collect::<Vec<_>>();
+    // What a call may read of the argument area: each area read whose value it may find (D434).
+    for (column, may) in skeleton.columns.iter().zip(&mays) {
+        let fed = column.feeds.iter().chain(&column.stack_feeds);
+        let fed = fed.flat_map(IdSet::iter).map(DenseId::index);
+        for area in fed.filter(|fed| *fed >= uses.len()) {
+            if reaches(skeleton, column, area, may) {
+                handed.insert(area - uses.len());
             }
         }
     }
-    // Each slot's calls of unproven arity it may be handed, sorted, and whether one is a walked
-    // body's: all where the body keeps a read of it. `O(calls × R)`, then a sort per slot.
+    // Each slot's calls that may read it, sorted, and whether one is a walked body's (D694):
+    // bounded or not, a call reaches a slot whose entry value may sit where it reads: O(calls R²).
     let mut reached = vec![Vec::new(); uses.len()];
     let mut to_a_body = vec![false; uses.len()];
-    for (column, call) in skeleton.columns.iter().zip(&unproven) {
-        let Some(call) = call else {
-            continue;
+    for ((column, call), may) in skeleton.columns.iter().zip(&unproven).zip(&mays) {
+        let named = match (column.callee, call) {
+            (_, Some(call)) => *call,
+            (Callee::Body(entry), None) => SourceUnprovenCall::Stated(entry),
+            (Callee::Fixed(fixed), None) => fixed,
         };
         for (at, calls) in reached.iter_mut().enumerate() {
-            let slot = SlotId::from_index(at);
-            if skeleton.kept.contains(slot) || column.may.contains(slot) {
-                calls.push(*call);
+            if reaches(skeleton, column, at, may) {
+                calls.push(named);
                 to_a_body[at] |= matches!(column.callee, Callee::Body(_));
             }
         }
@@ -388,6 +560,7 @@ fn settle_against(
     // A call that does not hand its callee a parameter outside the register slots (one it reads
     // of the argument area, or one no slot places) is a pin: no slot's reach covers it.
     let mut causes = (skeleton.columns.iter().zip(&unproven))
+        .filter(|(column, _)| column.reached(skeleton))
         .filter_map(|(column, call)| {
             let Callee::Body(entry) = column.callee else {
                 return None;
@@ -404,24 +577,22 @@ fn settle_against(
                 .map(SourceFloorCause::HandedOn)
         })
         .collect::<Vec<_>>();
+    // A pin may read registers no slot names, so the body may read every slot.
+    let pinned = !causes.is_empty() || !skeleton.pins.is_empty();
+    let mut may_read = IdSet::new(uses.len());
     for (section, range) in &skeleton.sections {
         let (count, _) = crate::body_boundary::section_rule(&uses[range.clone()]);
-        // A float section nothing reads names no cause and probes no slot; a variadic one's tail
-        // past its named slots is the save area's.
-        let named_any = *section != Section::Float || count > 0;
-        let probed = named_any && skeleton.save_area.is_none();
+        // Every section is probed, the float one with no parameter too (D694, no premise); a
+        // variadic one's tail past its named slots is the save area's.
+        let probed = skeleton.save_area.is_none();
         // Why a slot past the count may still be read: a home no walked call may be handed (that
         // call names it below), or a cause the body states.
-        if named_any {
-            let past = (range.start + count..range.end).filter_map(|at| match &uses[at] {
-                SlotUse::Homed { .. } if !(probed && to_a_body[at]) => {
-                    Some(SourceFloorCause::Homed)
-                }
-                SlotUse::Unknown(cause) => Some(*cause),
-                _ => None,
-            });
-            causes.extend(past);
-        }
+        let past = (range.start + count..range.end).filter_map(|at| match &uses[at] {
+            SlotUse::Homed { .. } if !(probed && to_a_body[at]) => Some(SourceFloorCause::Homed),
+            SlotUse::Unknown(cause) => Some(*cause),
+            _ => None,
+        });
+        causes.extend(past);
         let count = match section {
             Section::Float => count,
             _ => count.max(named.min(range.len())),
@@ -445,6 +616,13 @@ fn settle_against(
                 causes.extend(reached[at].iter().copied().map(SourceFloorCause::HandedOn));
             }
         }
+        // What the body, or a call it hands one to, may read of the section: each slot a use may
+        // read or a call may be handed, probed or not (a save area's tail), D694.
+        for at in range.clone() {
+            if pinned || readable(&uses[at]) || !reached[at].is_empty() {
+                may_read.insert(SlotId::from_index(at));
+            }
+        }
         counts.push(count);
     }
     let full = uses.is_empty()
@@ -463,14 +641,208 @@ fn settle_against(
     let past_budget = (area.as_ref())
         .filter(|area| area.past_budget)
         .map(|_| SourceFloorCause::ArgumentAreaPastBudget);
+    // A floor lists the registers past its count a call may read, where the skeleton places them
+    // and nothing the slots do not name may be read: no pin and no argument-area read past them.
+    let listed = !pinned && read.is_none() && past_budget.is_none();
+    let listed = listed && skeleton.registers.len() == uses.len();
     causes.extend(skeleton.pins.iter().copied().chain(read).chain(past_budget));
+    let past = (skeleton.sections.iter().zip(&counts))
+        .flat_map(|((_, range), count)| range.start + count..range.end)
+        .filter(|at| may_read.contains(SlotId::from_index(*at)))
+        .filter_map(|at| skeleton.registers.get(at).map(|(_, register)| *register));
+    let past = past.collect::<Vec<_>>();
+    let floor = SourceArityFloor::of(causes).map(|floor| match listed {
+        true => floor.reading_past(past),
+        false => floor,
+    });
     Settled {
         counts: counts.into_boxed_slice(),
         uses: uses.into_boxed_slice(),
         full,
         area,
-        floor: SourceArityFloor::of(causes),
+        floor,
+        may_read,
     }
+}
+
+/// Whether a use may read its slot's entry value: anything but no read or a home nothing loads
+/// (D165).
+const fn readable(used: &SlotUse) -> bool {
+    matches!(
+        used,
+        SlotUse::Read { .. } | SlotUse::HandedOn { .. } | SlotUse::Unknown(_) | SlotUse::SaveArea
+    )
+}
+
+/// What one call may read of its caller's slots and argument area, whatever its callee's
+/// exactness (D694).
+enum MayRead<'s> {
+    /// Any slot and any argument-area slot: no statement bounds the call.
+    Any,
+    /// At most these slots, and the argument-area parameters the statement lists as read.
+    Slots(IdSet<SlotId>, &'s [(i64, u32, bool)]),
+}
+
+/// Whether feed `at`'s value (an entry slot's, or an area read's: kept and opaque) may be read by
+/// `column`'s call as `may` bounds it: carried, untouched, kept or reloaded (D694). O(reads).
+fn reaches(skeleton: &AritySkeleton, column: &Column, at: usize, may: &MayRead<'_>) -> bool {
+    let slot = SlotId::from_index(at);
+    let area = at >= skeleton.uses.len();
+    let kept = area || skeleton.kept.contains(slot);
+    let opaque = area || skeleton.opaque.contains(slot);
+    let untouched = column.may.contains(slot);
+    let carried = |fed: Option<&IdSet<SlotId>>| fed.is_some_and(|fed| fed.contains(slot));
+    let (reads, stack) = match may {
+        MayRead::Any => {
+            let found =
+                (column.feeds.iter().chain(&column.stack_feeds)).any(|fed| fed.contains(slot));
+            return kept || untouched || (area && found);
+        }
+        MayRead::Slots(reads, stack) => (reads, *stack),
+    };
+    // Where a value is found in the slot itself, what it carries says whether the entry arrives
+    // there; `may` answers only for one no value is found in (a merge `found` reads through).
+    let positional = untouched && !column.found.contains(slot) && reads.contains(slot);
+    let in_register = positional
+        || reads.iter().any(|read| {
+            let found = column.found.contains(read);
+            (found && carried(column.feeds.get(read.index())))
+                || (kept && !found)
+                || (opaque && column.loaded.contains(read))
+        });
+    let in_area = (stack.iter())
+        .filter(|(_, _, read)| *read)
+        .any(|(offset, width, _)| {
+            let held = (column.stack.iter())
+                .position(|(held, widths)| held == offset && widths.contains(width));
+            match held {
+                Some(held) => {
+                    carried(column.stack_feeds.get(held))
+                        || (opaque && column.stack_loaded.get(held).copied().unwrap_or(true))
+                }
+                None => opaque,
+            }
+        });
+    in_register || in_area
+}
+
+/// One register parameter a settled arity states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettledRegister {
+    /// Its slot among the skeleton's, the boundary's slot id.
+    pub at: usize,
+    pub class: SlotClass,
+    /// The convention's register.
+    pub slot: CanonicalStorageId,
+    /// The read that types it, never wider than the slot: a hole's is the slot's, a float hole's a
+    /// double's.
+    pub observed: CanonicalStorageId,
+    pub basis: r2source::Basis,
+}
+
+/// The register parameters `settled` states of `skeleton`'s body, section by section up to each
+/// count; `None` where the skeleton places no register. O(R).
+pub fn register_parameters(
+    skeleton: &AritySkeleton,
+    settled: &Settled,
+) -> Option<Vec<SettledRegister>> {
+    if skeleton.registers.len() != settled.uses.len() {
+        return None;
+    }
+    let slots = (skeleton.sections.iter().zip(&settled.counts))
+        .flat_map(|((_, range), count)| range.start..range.start + count);
+    let parameters = slots.map(|at| {
+        let (class, slot) = skeleton.registers[at];
+        let read = skeleton.observed.get(at).copied().flatten();
+        let observed = match (read, class) {
+            (Some(read), _) => read,
+            (None, SlotClass::Float) => CanonicalStorageId {
+                size: slot.size.min(8),
+                ..slot
+            },
+            (None, _) => slot,
+        };
+        SettledRegister {
+            at,
+            class,
+            slot,
+            observed,
+            basis: settled.uses[at].basis(),
+        }
+    });
+    Some(parameters.collect())
+}
+
+/// Every parameter `settled` states of `skeleton`'s body: its register parameters, then the
+/// argument area's behind a full section (rule 4). `None` where the skeleton places no register.
+fn settled_parameters(
+    skeleton: &AritySkeleton,
+    settled: &Settled,
+) -> Option<Vec<r2source::SourceSettledParameter>> {
+    use r2source::{SourceParameterLocation, SourceSettledParameter, SourceSlot};
+    let registers = register_parameters(skeleton, settled)?;
+    let mut parameters = (registers.iter())
+        .map(|parameter| {
+            let location = match parameter.class {
+                SlotClass::Float => parameter.observed,
+                _ => parameter.slot,
+            };
+            Some(SourceSettledParameter {
+                location: SourceParameterLocation::Register(location),
+                slot: SourceSlot {
+                    id: u32::try_from(parameter.at).ok()?,
+                    class: parameter.class,
+                    basis: parameter.basis,
+                },
+                bits: parameter.observed.size.checked_mul(8)?,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let area = (settled.area.as_ref()).filter(|_| settled.full);
+    for (position, parameter) in area
+        .into_iter()
+        .flat_map(|area| area.slots.iter())
+        .enumerate()
+    {
+        parameters.push(SourceSettledParameter {
+            location: SourceParameterLocation::Stack {
+                offset: parameter.offset(),
+                size_bytes: parameter.slot_bytes(),
+                callee_offset: parameter.offset(),
+            },
+            slot: SourceSlot {
+                id: u32::try_from(settled.uses.len() + position).ok()?,
+                class: SlotClass::Stack,
+                basis: parameter.basis(),
+            },
+            bits: parameter.observed_bytes().checked_mul(8)?,
+        });
+    }
+    Some(parameters)
+}
+
+/// `interface`, `skeleton`'s alone statement, restated to `settled` (D694) so `CalleeArity::of`
+/// reads it as `CalleeArity::stated` does; `None` where it places no register or cannot restate.
+pub fn restated(
+    interface: &r2source::SourceFunctionInterface,
+    skeleton: &AritySkeleton,
+    settled: &Settled,
+) -> Option<r2source::SourceFunctionInterface> {
+    let parameters = settled_parameters(skeleton, settled)?;
+    (interface.with_settled_parameters(&parameters, settled.floor.clone())).ok()
+}
+
+/// What a call `statement` bounds reads: its listed slots and the tail the call fixes.
+fn bounded_reads(
+    column: &Column,
+    statement: &CalleeArity,
+    integer: std::ops::Range<usize>,
+) -> IdSet<SlotId> {
+    let mut reads = statement.reads.clone();
+    for at in tail_of(column, statement, integer).unwrap_or_default() {
+        reads.insert(at);
+    }
+    reads
 }
 
 /// The area as the body reads it on its own and as each callee whose statement `credited` names
@@ -682,6 +1054,19 @@ mod tests {
         set
     }
 
+    /// The register at `offset`, `size` bytes wide.
+    fn register(offset: u64, size: u32) -> CanonicalStorageId {
+        CanonicalStorageId {
+            space: crate::CanonicalStorageSpace::Register,
+            offset,
+            size,
+        }
+    }
+
+    /// `rdi`, `rsi`, `rdx` and `rcx`'s offsets, then `xmm0` to `xmm3`'s.
+    const INTEGER: [u64; 4] = [0x38, 0x30, 0x10, 0x08];
+    const FLOAT: [u64; 4] = [0x1200, 0x1220, 0x1240, 0x1260];
+
     /// Two integer slots then two float ones; `uses` the body's own, no call, no pin.
     fn skeleton(uses: [SlotUse; 4]) -> AritySkeleton {
         AritySkeleton {
@@ -689,7 +1074,16 @@ mod tests {
             sections: Box::new([(Section::Integer, 0..2), (Section::Float, 2..4)]),
             uses: Box::new(uses),
             widths: Box::new([8, 8, 16, 16]),
+            registers: Box::new([
+                (SlotClass::Integer, register(INTEGER[0], 8)),
+                (SlotClass::Integer, register(INTEGER[1], 8)),
+                (SlotClass::Float, register(FLOAT[0], 16)),
+                (SlotClass::Float, register(FLOAT[1], 16)),
+            ]),
+            aliases: Box::default(),
+            observed: Box::new([None; 4]),
             kept: IdSet::new(4),
+            opaque: IdSet::new(4),
             columns: Box::default(),
             save_area: None,
             pins: Box::default(),
@@ -713,25 +1107,32 @@ mod tests {
         Column {
             call: CallSiteId(0),
             callee,
+            tail: false,
             may: set(untouched),
             found: set(&[0, 1, 2, 3]),
             written: IdSet::new(4),
             feeds: (0..4)
                 .map(|at| set(&[at][..usize::from(untouched.contains(&at))]))
                 .collect(),
+            loaded: IdSet::new(4),
             stack: Box::new([(0, Box::new([8]))]),
             stack_feeds: Box::new([IdSet::new(4)]),
+            stack_loaded: Box::new([false]),
             formats: Box::default(),
             constants: Box::default(),
         }
     }
 
-    /// A statement taking `homes`, reading every one but the holes, exact or a floor.
+    /// A statement taking `homes`, reading every one but the holes, exact or a floor that may read
+    /// any slot past them.
     fn stated(homes: &[usize], holes: &[usize], exact: bool) -> CalleeArity {
-        let reads = (homes.iter().copied()).filter(|at| !holes.contains(at));
+        let reads = set(&(homes.iter().copied())
+            .filter(|at| !holes.contains(at))
+            .collect::<Vec<_>>());
         CalleeArity {
             exact,
-            reads: set(&reads.collect::<Vec<_>>()),
+            may_read: exact.then(|| reads.clone()),
+            reads,
             homes: set(homes),
             stack: Box::default(),
             format: None,
@@ -811,16 +1212,22 @@ mod tests {
 
     #[test]
     fn an_exact_callee_whose_homes_are_not_found_is_a_stated_pin() {
+        // `g(rdi, xmm0)` exact, the call finding neither: the untouched `rsi` is in no slot `g`
+        // reads, but one the body copied may sit in either (D694).
         let mut body = skeleton([read(), SlotUse::Unread, SlotUse::Unread, SlotUse::Unread]);
         let mut column = call(Callee::Body(G), &[1]);
         column.found = set(&[1]);
         body.columns = Box::new([column]);
+        let settled = settle(&body, &|_| Some(stated(&[0, 2], &[], true)));
+        assert_eq!((&*settled.counts, settled.floor), (&[1, 0][..], None));
+        body.kept = set(&[1]);
         let settled = settle(&body, &|_| Some(stated(&[0, 2], &[], true)));
         let pinned = SourceFloorCause::HandedOn(SourceUnprovenCall::Stated(G));
         assert_eq!(
             (&*settled.counts, causes(&settled)),
             (&[1, 0][..], vec![pinned])
         );
+        body.kept = IdSet::new(4);
         // An argument-area home is found only at the offset and width the call stores there.
         let mut stacked = stated(&[0], &[], true);
         stacked.stack = Box::new([(0, 8, true)]);
@@ -895,10 +1302,21 @@ mod tests {
     }
 
     #[test]
-    fn the_float_section_names_no_cause_until_it_holds_a_parameter() {
+    fn a_float_slot_a_call_may_read_floors_a_section_with_no_parameter() {
+        // gcc -O2 `long k2(double x) { return fpi(0, 0, 0, 0, 0, 0, x) + 1; }`: every integer slot
+        // is written, `xmm0` reaches the call untouched; no premise makes `k2` exact (D694).
         let mut body = skeleton([read(), read(), SlotUse::Unread, SlotUse::Unread]);
+        body.columns = Box::new([call(Callee::Fixed(SourceUnprovenCall::Indirect), &[2, 3])]);
+        let settled = settle(&body, &none);
+        let indirect = SourceFloorCause::HandedOn(SourceUnprovenCall::Indirect);
+        assert_eq!(
+            (&*settled.counts, causes(&settled)),
+            (&[2, 0][..], vec![indirect])
+        );
+        assert_eq!(settled.may_read, set(&[0, 1, 2, 3]));
         body.columns = Box::new([call(Callee::Body(G), &[2, 3])]);
-        assert_eq!(settle(&body, &none).floor, None);
+        let unstated = SourceFloorCause::HandedOn(SourceUnprovenCall::Unstated(G));
+        assert_eq!(causes(&settle(&body, &none)), [unstated]);
         // A float the callee reads raises the section; the next float slot is then the probe.
         let settled = settle(&body, &|_| Some(stated(&[2], &[], false)));
         assert_eq!(&*settled.counts, &[2, 1]);
@@ -972,13 +1390,9 @@ mod tests {
                         .all(|(now, was)| now >= was)
                 );
                 last = [settled.counts[0], settled.counts[1]];
-                // An exact callee proves unread every slot past its count, and a full integer section
-                // beside a float one nothing reads leaves no slot to probe.
-                assert_eq!(
-                    settled.floor.is_none(),
-                    exact || count == 2,
-                    "{count} {exact}"
-                );
+                // An exact callee proves unread every slot past its count; a floor may read the
+                // float slots past a full integer section (D694).
+                assert_eq!(settled.floor.is_none(), exact, "{count} {exact}");
             }
         }
         assert_eq!(
@@ -1084,13 +1498,14 @@ mod tests {
     }
 
     #[test]
-    fn a_float_section_with_a_parameter_keeps_the_causes_past_it() {
+    fn a_float_section_names_the_causes_past_it_whatever_its_count() {
         let homed = SlotUse::Homed {
             loaded: false,
             escapes: false,
         };
         let mut body = skeleton([read(), read(), SlotUse::Unread, homed.clone()]);
-        assert_eq!(settle(&body, &none).floor, None);
+        let settled = settle(&body, &none);
+        assert_eq!(causes(&settled), [SourceFloorCause::Homed]);
         body.uses[2] = read();
         let settled = settle(&body, &none);
         assert_eq!(
@@ -1315,10 +1730,17 @@ mod tests {
             sections: Box::new([(Section::Integer, 0..3)]),
             uses: Box::new(uses),
             widths: Box::new([8, 8, 8]),
+            registers: (0..3)
+                .map(|at| (SlotClass::Integer, register(INTEGER[at], 8)))
+                .collect(),
+            aliases: Box::default(),
+            observed: Box::new([None; 3]),
             kept: IdSet::new(3),
+            opaque: IdSet::new(3),
             columns: Box::new([Column {
                 call: CallSiteId(0),
                 callee: Callee::Body(G),
+                tail: false,
                 may: set3(may),
                 found: set3(found),
                 written: set3(written),
@@ -1328,8 +1750,10 @@ mod tests {
                         false => IdSet::new(3),
                     })
                     .collect(),
+                loaded: IdSet::new(3),
                 stack: Box::default(),
                 stack_feeds: Box::default(),
+                stack_loaded: Box::default(),
                 formats: Box::default(),
                 constants: Box::default(),
             }]),
@@ -1339,7 +1763,8 @@ mod tests {
         }
     }
 
-    /// A statement over three slots: `homes`, the holes among them, exact or a floor.
+    /// A statement over three slots: `homes`, the holes among them, exact or a floor that may read
+    /// any slot past them.
     fn stated3(homes: &[usize], holes: &[usize], exact: bool) -> CalleeArity {
         let mut arity = CalleeArity {
             exact,
@@ -1350,6 +1775,7 @@ mod tests {
             tail_count: None,
             tail_bounds: false,
             unplaced: false,
+            may_read: None,
         };
         for at in homes {
             arity.homes.insert(SlotId::from_index(*at));
@@ -1357,6 +1783,7 @@ mod tests {
                 arity.reads.insert(SlotId::from_index(*at));
             }
         }
+        arity.may_read = exact.then(|| arity.reads.clone());
         arity
     }
 
@@ -1393,19 +1820,22 @@ mod tests {
 
     #[test]
     fn a_home_a_walked_call_may_be_handed_floors_by_naming_it() {
-        // `uses = [Unread, Homed, Unread]` with `rsi` arriving at `g`: `g` exact of none leaves the
-        // home; `g` a floor of none names itself; `g` exact with a home the call does not hold pins.
+        // `[Unread, Homed, Unread]`, `rsi` reaching `g`: exact of none, `g` keeps the home; a
+        // floor, or exact with an unheld home the kept one may sit in, names `g`; else it keeps it.
         let homed = SlotUse::Homed {
             loaded: false,
             escapes: false,
         };
-        let body = three([SlotUse::Unread, homed, SlotUse::Unread], (&[1], &[1], &[]));
+        let mut body = three([SlotUse::Unread, homed, SlotUse::Unread], (&[1], &[1], &[]));
         let exact = settle(&body, &|_| Some(stated3(&[], &[], true)));
         assert_eq!(causes(&exact), [SourceFloorCause::Homed]);
         let floor = settle(&body, &|_| Some(stated3(&[], &[], false)));
         let floored = SourceFloorCause::HandedOn(SourceUnprovenCall::Floor(G));
         assert_eq!(causes(&floor), [floored]);
-        let pinned = settle(&body, &|_| Some(stated3(&[0], &[0], true)));
+        let hole = settle(&body, &|_| Some(stated3(&[0], &[0], true)));
+        assert_eq!(causes(&hole), [SourceFloorCause::Homed]);
+        body.kept.insert(SlotId(1));
+        let pinned = settle(&body, &|_| Some(stated3(&[0], &[], true)));
         let stated = SourceFloorCause::HandedOn(SourceUnprovenCall::Stated(G));
         assert_eq!(causes(&pinned), [stated]);
     }
@@ -1588,8 +2018,9 @@ mod tests {
 
     #[test]
     fn a_stack_parameter_the_call_does_not_store_pins_even_a_full_section() {
+        // The call is handed the untouched `xmm0`, so its statement can move the body (D694).
         let mut body = skeleton([read(), read(), SlotUse::Unread, SlotUse::Unread]);
-        body.columns = Box::new([call(Callee::Body(G), &[])]);
+        body.columns = Box::new([call(Callee::Body(G), &[2])]);
         let mut stacked = stated(&[0, 1], &[], true);
         stacked.stack = Box::new([(8, 8, true)]);
         let unread = stacked.clone();
@@ -1758,5 +2189,552 @@ mod tests {
             }
         }
         assert!(checked > 1_000_000);
+    }
+
+    /// A floor over three slots that may read `may` (`None`: any) beside the `homes` it reads.
+    fn floor3(homes: &[usize], may: Option<&[usize]>) -> CalleeArity {
+        let mut arity = stated3(homes, &[], false);
+        arity.may_read = may.map(|may| {
+            let mut set = arity.reads.clone();
+            for at in may {
+                set.insert(SlotId::from_index(*at));
+            }
+            set
+        });
+        arity
+    }
+
+    #[test]
+    fn a_floor_that_lists_no_slot_past_its_count_leaves_the_slot_it_is_handed_unread() {
+        // c_cleanup `main(argc, argv)`: `argv` arrives at `guarded(x0)` untouched, and `guarded`,
+        // a floor, may read nothing past `x0` (D694).
+        let body = three(
+            [read(), SlotUse::Unread, SlotUse::Unread],
+            (&[1, 2], &[0, 1, 2], &[]),
+        );
+        let settled = settle(&body, &|_| Some(floor3(&[0], Some(&[]))));
+        assert_eq!((&*settled.counts, settled.floor), (&[1][..], None));
+        assert_eq!(settled.may_read, set3(&[0]));
+        // Listing `x2` past its count, it may read the `x2` the body hands it.
+        let settled = settle(&body, &|_| Some(floor3(&[0], Some(&[2]))));
+        let floored = SourceFloorCause::HandedOn(SourceUnprovenCall::Floor(G));
+        assert_eq!(causes(&settled), [floored]);
+        assert_eq!(settled.may_read, set3(&[0, 2]));
+        // Listing nothing, it may read any.
+        let settled = settle(&body, &|_| Some(floor3(&[0], None)));
+        assert_eq!(settled.may_read, set3(&[0, 1, 2]));
+    }
+
+    /// A set over three slots.
+    fn set3(slots: &[usize]) -> IdSet<SlotId> {
+        let mut set = IdSet::new(3);
+        for at in slots {
+            set.insert(SlotId::from_index(*at));
+        }
+        set
+    }
+
+    #[test]
+    fn a_slot_is_read_past_the_count_where_its_value_may_sit_in_a_slot_the_callee_may_read() {
+        // `mov rdx, rsi; call g`, `g` a floor reading `rdi` that may read `rdx`: `rsi` is carried
+        // where `g` may read it; elsewhere it is not.
+        let mut body = three(
+            [read(), SlotUse::Unread, SlotUse::Unread],
+            (&[], &[0, 1, 2], &[]),
+        );
+        body.kept = set3(&[1]);
+        body.columns[0].feeds = Box::new([set3(&[0]), IdSet::new(3), set3(&[1])]);
+        let floored = SourceFloorCause::HandedOn(SourceUnprovenCall::Floor(G));
+        let settled = settle(&body, &|_| Some(floor3(&[0], Some(&[2]))));
+        assert_eq!(causes(&settled), [floored]);
+        assert!(settled.may_read.contains(SlotId(1)));
+        let settled = settle(&body, &|_| Some(floor3(&[0], Some(&[1]))));
+        assert_eq!(settled.floor, None);
+        // A value no slot is found in may be the one the body moved.
+        body.columns[0].found = set3(&[0, 1]);
+        let settled = settle(&body, &|_| Some(floor3(&[0], Some(&[2]))));
+        assert_eq!(causes(&settled), [floored]);
+        // A value memory gives back may be one the body wrote there, bounded call or not.
+        body.columns[0].found = set3(&[0, 1, 2]);
+        body.columns[0].feeds = Box::new([set3(&[0]), IdSet::new(3), IdSet::new(3)]);
+        body.opaque = set3(&[1]);
+        body.columns[0].loaded = set3(&[2]);
+        let settled = settle(&body, &|_| Some(floor3(&[0], Some(&[2]))));
+        assert_eq!(causes(&settled), [floored]);
+        let settled = settle(&body, &|_| Some(stated3(&[0, 1, 2], &[1], true)));
+        let stated = SourceFloorCause::HandedOn(SourceUnprovenCall::Stated(G));
+        assert_eq!(
+            (&*settled.counts, causes(&settled)),
+            (&[1][..], vec![stated])
+        );
+        body.columns[0].loaded = IdSet::new(3);
+        let settled = settle(&body, &|_| Some(stated3(&[0, 1, 2], &[1], true)));
+        assert_eq!(settled.floor, None);
+    }
+
+    #[test]
+    fn a_value_found_in_the_slot_says_whether_the_entry_arrives_there() {
+        // vim `leftcol_changed`: `rdi` merges two loads of `curwin` (`may` holds it), carrying no
+        // entry slot: exact `getvvcol(rdi, ...)` reads no entry `rdi`, a carrying merge does.
+        let mut body = three([const { SlotUse::Unread }; 3], (&[0], &[0, 1, 2], &[]));
+        body.columns[0].feeds = Box::new([IdSet::new(3), IdSet::new(3), IdSet::new(3)]);
+        let settled = settle(&body, &|_| Some(stated3(&[0], &[], true)));
+        assert_eq!((&*settled.counts, settled.floor), (&[0][..], None));
+        assert!(!settled.may_read.contains(SlotId(0)));
+        body.columns[0].feeds[0] = set3(&[0]);
+        let settled = settle(&body, &|_| Some(stated3(&[0], &[], true)));
+        assert_eq!((&*settled.counts, settled.floor), (&[1][..], None));
+        // Where no value is found, the merge may hand the entry on.
+        body.columns[0].found = set3(&[1, 2]);
+        let settled = settle(&body, &|_| Some(floor3(&[1], Some(&[0]))));
+        let floored = SourceFloorCause::HandedOn(SourceUnprovenCall::Floor(G));
+        assert_eq!(causes(&settled), [floored]);
+    }
+
+    #[test]
+    fn a_floor_lists_the_registers_past_its_count_it_may_read_unless_a_pin_may_read_any() {
+        let body = three(
+            [read(), SlotUse::Unread, SlotUse::Unread],
+            (&[1, 2], &[0, 1, 2], &[]),
+        );
+        let settled = settle(&body, &|_| Some(floor3(&[0], Some(&[2]))));
+        let past = (settled.floor.as_ref()).and_then(SourceArityFloor::past);
+        assert_eq!(past, Some(&[register(INTEGER[2], 8)][..]));
+        // A pin may read any register: the body may read every slot and lists none.
+        let mut pinned = body.clone();
+        pinned.pins = Box::new([SourceFloorCause::UnresolvedTransfer]);
+        let settled = settle(&pinned, &|_| Some(floor3(&[0], Some(&[]))));
+        assert_eq!(settled.may_read, set3(&[0, 1, 2]));
+        let past = (settled.floor.as_ref()).and_then(SourceArityFloor::past);
+        assert_eq!(past, None);
+        // A float slot a call may read is one whether or not the section holds a parameter.
+        let mut floats = skeleton([read(), SlotUse::Unread, SlotUse::Unread, SlotUse::Unread]);
+        floats.columns = Box::new([call(Callee::Body(G), &[1, 2, 3])]);
+        let settled = settle(&floats, &|_| Some(stated(&[0], &[], false)));
+        assert_eq!(settled.may_read, set(&[0, 1, 2, 3]));
+    }
+
+    #[test]
+    fn a_callee_reads_its_floors_listed_registers_in_the_callers_slots() {
+        use r2source::convention::SlotClass;
+        let parameter = |index: u32, offset| {
+            let slot = r2source::SourceSlot {
+                id: index,
+                class: SlotClass::Integer,
+                basis: r2source::Basis::Decoded,
+            };
+            r2source::SourceAbiParameterSpec::new(index, register(offset, 8), slot)
+        };
+        let interface = r2source::SourceFunctionInterface::new(
+            b"callee".to_vec(),
+            r2source::ConventionId::SysVAmd64,
+            [parameter(0, INTEGER[0])],
+            r2source::SourceFunctionReturn::Void,
+            Vec::<r2source::SourceStackSlotSpec>::new(),
+        )
+        .expect("an interface");
+        let slots = INTEGER.map(|offset| register(offset, 8));
+        let placed = |storage: CanonicalStorageId| slots.iter().position(|s| *s == storage);
+        let floor =
+            SourceArityFloor::of([SourceFloorCause::HandedOn(SourceUnprovenCall::Indirect)])
+                .expect("a floor");
+        // A floor that lists none past its count may read any slot.
+        let any = interface.clone().with_arity_floor(floor.clone());
+        assert_eq!(CalleeArity::of(&any, 4, &placed).may_read, None);
+        let listed = floor.clone().reading_past([register(INTEGER[2], 8)]);
+        let listed = interface.clone().with_arity_floor(listed);
+        let arity = CalleeArity::of(&listed, 4, &placed);
+        assert_eq!(arity.may_read, Some(set(&[0, 2])));
+        assert!(!arity.exact);
+        // One it lists that no slot of the caller places may sit anywhere.
+        let elsewhere = floor.reading_past([register(0x99, 8)]);
+        let elsewhere = interface.clone().with_arity_floor(elsewhere);
+        assert_eq!(CalleeArity::of(&elsewhere, 4, &placed).may_read, None);
+        // An exact interface reads its parameters.
+        assert_eq!(
+            CalleeArity::of(&interface, 4, &placed).may_read,
+            Some(set(&[0]))
+        );
+    }
+
+    #[test]
+    fn a_settled_statement_reads_as_the_interface_restated_to_it_does() {
+        use r2source::convention::SlotClass;
+        let slot = |id: u32| r2source::SourceSlot {
+            id,
+            class: SlotClass::Integer,
+            basis: r2source::Basis::Decoded,
+        };
+        let interface = r2source::SourceFunctionInterface::new(
+            b"alone".to_vec(),
+            r2source::ConventionId::SysVAmd64,
+            [r2source::SourceAbiParameterSpec::new(
+                0,
+                register(INTEGER[0], 8),
+                slot(0),
+            )],
+            r2source::SourceFunctionReturn::Void,
+            Vec::<r2source::SourceStackSlotSpec>::new(),
+        )
+        .expect("an interface");
+        let mut body = three(
+            [read(), SlotUse::Unread, SlotUse::Unread],
+            (&[1, 2], &[0, 1, 2], &[]),
+        );
+        let placed = |storage: CanonicalStorageId| body.slot_of(storage);
+        for statement in [
+            stated3(&[0, 1], &[], true),
+            floor3(&[0], Some(&[2])),
+            floor3(&[0, 1], None),
+        ] {
+            let settled = settle(&body, &|_| Some(statement.clone()));
+            let restated = restated(&interface, &body, &settled).expect("it restates");
+            let stated = CalleeArity::stated(&interface, (&body, &settled), 3, &placed);
+            assert_eq!(Some(CalleeArity::of(&restated, 3, &placed)), stated);
+            let integers = restated.parameters().len();
+            assert_eq!(integers, settled.counts[0]);
+            assert_eq!(restated.arity_floor(), settled.floor.as_ref());
+        }
+        body.registers = Box::default();
+        let settled = settle(&body, &none);
+        assert_eq!(restated(&interface, &body, &settled), None);
+    }
+
+    #[test]
+    fn a_call_no_unread_slot_reaches_is_no_edge_and_pins_nothing() {
+        // Every entry slot the body's own read or the call's clobbers: no statement moves it.
+        let mut body = three([read(), read(), read()], (&[], &[0, 1, 2], &[]));
+        let mut stacked = stated3(&[0], &[], true);
+        stacked.stack = Box::new([(8, 8, true)]);
+        assert!(!body.columns[0].reached(&body));
+        assert_eq!(settle(&body, &|_| Some(stacked.clone())).floor, None);
+        // A tail transfer hands on the argument area itself.
+        body.columns[0].tail = true;
+        assert!(body.columns[0].reached(&body));
+        let settled = settle(&body, &|_| Some(stacked.clone()));
+        let pinned = SourceFloorCause::HandedOn(SourceUnprovenCall::Stated(G));
+        assert_eq!(causes(&settled), [pinned]);
+    }
+
+    /// Every statement over three slots with no format: each home set, each hole set within it,
+    /// exact, or a floor that may read any slot or its reads and any set past them.
+    fn statements3_may() -> Vec<CalleeArity> {
+        let subsets = |of: u8| (0..8u8).filter(move |bits| bits & !of == 0);
+        let slots = |bits: u8| (0..3).filter(|at| bits >> at & 1 == 1).collect::<Vec<_>>();
+        let mut all = Vec::new();
+        for homes in 0..8u8 {
+            for holes in subsets(homes) {
+                all.push(stated3(&slots(homes), &slots(holes), true));
+                let mut floor = stated3(&slots(homes), &slots(holes), false);
+                all.push(floor.clone());
+                let reads = homes & !holes;
+                for past in subsets(0b111 & !reads) {
+                    let mut may = floor.reads.clone();
+                    for at in slots(past) {
+                        may.insert(SlotId::from_index(at));
+                    }
+                    floor.may_read = Some(may);
+                    all.push(floor.clone());
+                }
+            }
+        }
+        all
+    }
+
+    /// `s'` rises from `s`: it lists more homes and reads, may read more (`None` the most), and is
+    /// exact only where `s` is.
+    fn rises_may(s: &CalleeArity, risen: &CalleeArity) -> bool {
+        let within = |a: &IdSet<SlotId>, b: &IdSet<SlotId>| a.iter().all(|at| b.contains(at));
+        let may = match (&s.may_read, &risen.may_read) {
+            (_, None) => true,
+            (None, Some(_)) => false,
+            (Some(a), Some(b)) => within(a, b),
+        };
+        rises(s, risen) && may
+    }
+
+    #[test]
+    fn a_rising_callee_never_lowers_a_count_or_a_may_read_set_and_exactness_is_the_may_read_set() {
+        // D694's order: counts and may-read sets only rise, exactness never at equal counts, and a
+        // body is exact iff it may read nothing past its count, with no pin or area read.
+        let statements = statements3_may();
+        let slots = |bits: u8| (0..3).filter(|at| bits >> at & 1 == 1).collect::<Vec<_>>();
+        let homed = SlotUse::Homed {
+            loaded: false,
+            escapes: false,
+        };
+        let kinds = [SlotUse::Unread, homed, read()];
+        let mut checked = 0usize;
+        for code in 0..27 {
+            let uses: [SlotUse; 3] =
+                std::array::from_fn(|at| kinds[code / 3usize.pow(at as u32) % 3].clone());
+            for may in 0..8u8 {
+                for found in [0b111u8, 0b011, 0b101] {
+                    for (kept, memory) in [(0u8, false), (0b010, false), (0b010, true)] {
+                        let mut body = three(uses.clone(), (&slots(may), &slots(found), &[]));
+                        for at in slots(kept) {
+                            body.kept.insert(SlotId::from_index(at));
+                        }
+                        if memory {
+                            body.opaque = set3(&[1]);
+                            body.columns[0].loaded = set3(&[2]);
+                        }
+                        let settled = statements
+                            .iter()
+                            .map(|statement| settle(&body, &|_| Some(statement.clone())))
+                            .collect::<Vec<_>>();
+                        for result in &settled {
+                            let past = (result.counts[0]..3)
+                                .any(|at| result.may_read.contains(SlotId::from_index(at)));
+                            let reads_past =
+                                (result.floor.as_ref()).is_some_and(SourceArityFloor::reads_past);
+                            assert_eq!(reads_past, past, "{body:?} {result:?}");
+                        }
+                        for (s, low) in statements.iter().zip(&settled) {
+                            for (risen, high) in statements.iter().zip(&settled) {
+                                if !rises_may(s, risen) {
+                                    continue;
+                                }
+                                checked += 1;
+                                assert!(high.counts[0] >= low.counts[0], "{s:?} {risen:?}");
+                                let within =
+                                    low.may_read.iter().all(|at| high.may_read.contains(at));
+                                assert!(within, "{body:?} {s:?} {risen:?}");
+                                if high.counts == low.counts {
+                                    assert!(
+                                        high.floor.is_some() || low.floor.is_none(),
+                                        "{body:?} {s:?} {risen:?}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 1_000_000);
+    }
+
+    /// What one slot holds at a call, as the oracle reads it.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Held {
+        /// The entry value, untouched; `found` where recovery also finds it there.
+        Entry {
+            found: bool,
+        },
+        /// A value the body wrote carrying entry slot `j`.
+        Carried(usize),
+        Const,
+        /// A value read back from memory: any opaque slot's entry value.
+        Loaded,
+        /// A value the body wrote that no found set sees (a merge of written values).
+        Hidden,
+        /// Nothing stored there (the argument-area slot only).
+        Unstored,
+    }
+
+    /// xorshift64: a fixed stream, so the oracle's cases are the same every run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % n
+        }
+
+        fn bits(&mut self, of: u8) -> u8 {
+            u8::try_from(self.below(1 << of)).expect("a few bits")
+        }
+
+        fn held(&mut self, slots: u64, stored: bool) -> Held {
+            match self.below(6 + u64::from(!stored)) {
+                0 => Held::Entry { found: false },
+                1 => Held::Entry { found: true },
+                2 => Held::Carried(usize::try_from(self.below(slots)).expect("small")),
+                3 => Held::Const,
+                4 => Held::Loaded,
+                5 => Held::Hidden,
+                _ => Held::Unstored,
+            }
+        }
+    }
+
+    fn bits_of(set: &IdSet<SlotId>) -> u8 {
+        set.iter().fold(0, |bits, slot| bits | 1 << slot.index())
+    }
+
+    fn set_of(bits: u8) -> IdSet<SlotId> {
+        set(&(0..4).filter(|at| bits >> at & 1 == 1).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn may_read_is_a_sound_upper_bound_over_both_sections_and_the_argument_area() {
+        // Random single calls over two integer and two float slots and one argument-area slot,
+        // against what the callee truly may read: the body's may-read set, its exactness, what it
+        // states to its own call and to a caller (`settled` never less than `stated`) all bound it.
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        let interface = r2source::SourceFunctionInterface::new(
+            b"alone".to_vec(),
+            r2source::ConventionId::SysVAmd64,
+            Vec::<r2source::SourceAbiParameterSpec>::new(),
+            r2source::SourceFunctionReturn::Void,
+            Vec::<r2source::SourceStackSlotSpec>::new(),
+        )
+        .expect("an interface");
+        let mut bad = Vec::new();
+        for _ in 0..200_000 {
+            let own = rng.bits(4) & rng.bits(4);
+            let opaque = match rng.below(3) {
+                0 => 1 << rng.below(4),
+                _ => 0,
+            };
+            let held: [Held; 4] = std::array::from_fn(|_| rng.held(4, true));
+            let stacked = rng.held(4, false);
+            // The callee: an indirect call, a body stating nothing, or a statement.
+            let statement = match rng.below(4) {
+                0 => None,
+                _ => {
+                    let homes = rng.bits(4);
+                    let reads = homes & rng.bits(4);
+                    let exact = rng.below(2) == 0;
+                    let past = rng.bits(4) & !homes;
+                    let may_read = match (exact, rng.below(3)) {
+                        (true, _) => Some(set_of(reads)),
+                        (false, 0) => None,
+                        (false, _) => Some(set_of(reads | past)),
+                    };
+                    let stack: Box<[(i64, u32, bool)]> = match rng.below(3) {
+                        0 => Box::default(),
+                        n => Box::new([(0, 8, n == 1)]),
+                    };
+                    Some(CalleeArity {
+                        exact,
+                        reads: set_of(reads),
+                        homes: set_of(homes),
+                        stack,
+                        format: None,
+                        tail_count: None,
+                        tail_bounds: false,
+                        unplaced: false,
+                        may_read,
+                    })
+                }
+            };
+            let callee = match rng.below(4) {
+                0 => Callee::Fixed(SourceUnprovenCall::Indirect),
+                _ => Callee::Body(G),
+            };
+            let statement = statement.filter(|_| callee == Callee::Body(G));
+            let mut body = skeleton(std::array::from_fn(|at| match own >> at & 1 {
+                1 => read(),
+                _ => SlotUse::Unread,
+            }));
+            body.opaque = set_of(opaque);
+            body.kept = set_of(own | opaque);
+            let mut column = call(callee, &[]);
+            column.found = IdSet::new(4);
+            column.feeds = (0..4).map(|_| IdSet::new(4)).collect();
+            for (at, held) in held.iter().chain([&stacked]).enumerate() {
+                let feeds = match at {
+                    4 => &mut column.stack_feeds[0],
+                    _ => &mut column.feeds[at],
+                };
+                let slot = SlotId::from_index(at);
+                match *held {
+                    Held::Entry { found } => {
+                        column.may.insert(slot);
+                        if found {
+                            column.found.insert(slot);
+                            feeds.insert(slot);
+                        }
+                    }
+                    Held::Carried(j) => {
+                        feeds.insert(SlotId::from_index(j));
+                        body.kept.insert(SlotId::from_index(j));
+                    }
+                    Held::Loaded if at == 4 => column.stack_loaded[0] = true,
+                    Held::Loaded => _ = column.loaded.insert(slot),
+                    Held::Const | Held::Hidden | Held::Unstored => {}
+                }
+                if at < 4 && !matches!(held, Held::Entry { .. } | Held::Hidden) {
+                    column.found.insert(slot);
+                    column.written.insert(slot);
+                }
+            }
+            if stacked == Held::Unstored {
+                column.stack = Box::default();
+                column.stack_feeds = Box::default();
+                column.stack_loaded = Box::default();
+            }
+            body.columns = Box::new([column]);
+            // What the callee truly may read, and what that hands it of the body's entry slots.
+            let (registers, area) = match &statement {
+                Some(statement) => match &statement.may_read {
+                    Some(may) => {
+                        let area = statement.stack.iter().any(|(_, _, read)| *read);
+                        (bits_of(may), area)
+                    }
+                    None => (0b1111, true),
+                },
+                None => (0b1111, true),
+            };
+            let carried = |held: Held| match held {
+                Held::Entry { .. } => None,
+                Held::Carried(j) => Some(1 << j),
+                Held::Loaded | Held::Unstored => Some(opaque),
+                Held::Const | Held::Hidden => Some(0),
+            };
+            let mut truth = own;
+            for (at, held) in held.iter().enumerate() {
+                if registers >> at & 1 == 1 {
+                    truth |= carried(*held).unwrap_or(1 << at);
+                }
+            }
+            if area {
+                truth |= carried(stacked).unwrap_or(0);
+            }
+            let settled = settle(&body, &|_| statement.clone());
+            let may = bits_of(&settled.may_read);
+            let reads_past = (settled.floor.as_ref()).is_some_and(SourceArityFloor::reads_past);
+            let below = (body.sections.iter().zip(&settled.counts))
+                .flat_map(|((_, range), count)| range.start..range.start + count)
+                .fold(0u8, |bits, at| bits | 1 << at);
+            let own_call = CalleeArity::settled(&body, &settled);
+            let own_may = own_call.may_read.as_ref().map_or(0b1111, bits_of);
+            let placed = |storage: CanonicalStorageId| body.slot_of(storage);
+            let stated = CalleeArity::stated(&interface, (&body, &settled), 4, &placed);
+            let stated = stated.expect("every slot is placed");
+            let stated_may = stated.may_read.as_ref().map_or(0b1111, bits_of);
+            let problems = [
+                (truth & !may != 0, "may_read misses a slot truly read"),
+                (
+                    !reads_past && truth & !below != 0,
+                    "exact, yet may read past",
+                ),
+                (
+                    truth & !own_may != 0,
+                    "the self call misses a slot truly read",
+                ),
+                (
+                    stated_may & !own_may != 0,
+                    "the self call reads less than callers",
+                ),
+                (
+                    own_call.exact && !stated.exact,
+                    "the self call is exact, callers' not",
+                ),
+            ];
+            for (failed, what) in problems {
+                if failed && bad.len() < 8 {
+                    bad.push(format!(
+                        "{what}: own {own:04b} opaque {opaque:04b} {held:?} {stacked:?} \
+                         {callee:?} {statement:?}: truth {truth:04b} {settled:?}"
+                    ));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 }

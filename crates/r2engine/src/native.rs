@@ -1986,6 +1986,8 @@ impl Callees {
     ) -> r2ssa::CalleeEvidence {
         r2ssa::CalleeEvidence {
             interfaces: self.interfaces.clone(),
+            // Each walked callee's settled arity: none until `Arity` composes them (D694).
+            settled: BTreeMap::new(),
             mapping_premises: self.mapped.clone(),
             preserved: self.preserved.clone(),
             reach: self.reach.clone(),
