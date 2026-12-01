@@ -471,10 +471,15 @@ const SYSTEM_V_AMD64: ConventionRow = ConventionRow {
                    \"Function Calling Sequence\": \"The standard calling sequence requirements \
                    apply only to global functions\"; section 3.2.3, \"Parameter Passing\": %al \
                    \"is used as hidden argument to specify the number of vector registers \
-                   used\", and its footnote: \"Note that the rest of %rax is undefined, only the \
-                   contents of %al is defined\"; Figure 3.4: %rax is a \"temporary register; with \
-                   variable arguments passes information about the number of vector registers \
-                   used; 1st return register\"",
+                   used. The contents of %al do not need to match exactly the number of \
+                   registers, but must be an upper bound on the number of vector registers used \
+                   and is in the range 0-8 inclusive\", and its footnote: \"Note that the rest of \
+                   %rax is undefined, only the contents of %al is defined\"; Figure 3.4: %rax is \
+                   a \"temporary register; with variable arguments passes information about the \
+                   number of vector registers used; 1st return register\"; section 3.5.7, \
+                   \"Variable Argument Lists\": \"When a function taking variable-arguments is \
+                   called, %al must be set to the total number of floating point parameters \
+                   passed to the function in vector registers\"",
     }),
     save_area: Some(RegisterSaveArea {
         anchor: SaveAreaAnchor::Base,
