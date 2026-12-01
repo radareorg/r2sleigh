@@ -2940,6 +2940,7 @@ pub(crate) fn reaching_source_return_register_in_block(
 
 /// Whether the body sets the convention's vector count for the call at `(block_addr, op_index)` and
 /// for nothing else: a constant at most 8 only that call reads (psABI 3.2.3, ADR "Variadic tail").
+/// Evidence the call is variadic, not a bound: [`count_register_bound`] answers that (D715).
 fn count_register_set(at: CallPosition<'_>, machine_context: &SourceMachineContext) -> bool {
     let CallPosition {
         prep,
@@ -2971,6 +2972,31 @@ fn count_register_set(at: CallPosition<'_>, machine_context: &SourceMachineConte
         "callsite ({block_addr:#x}, {op_index}) count register {value:?} set for it alone: {set}"
     );
     set
+}
+
+/// The most vector registers the call whose reads are `reads` passes in the count register `count`
+/// (psABI 3.2.3): the ranges' upper bound on its value, or on the value its view says holds those
+/// low bytes (clang's `mov al, 1` into `rax`). The SSA owner of the count's bound (D715). O(reads).
+pub(crate) fn count_register_bound(
+    (graph, prep, values): (
+        &SsaGraph,
+        Option<&crate::DecompilePrepFacts>,
+        &crate::values::ValueRanges,
+    ),
+    reads: &[InstId],
+    count: CanonicalStorageId,
+) -> Option<u64> {
+    let value = count_register_value(graph, reads, count)?;
+    let bits = count.size.saturating_mul(8);
+    let root = prep
+        .map(|prep| prep.view(value))
+        .filter(|view| view.prefix_bits >= bits)
+        .map(|view| view.root);
+    [Some(value), root]
+        .into_iter()
+        .flatten()
+        .filter_map(|value| values.upper_bound(value))
+        .min()
 }
 
 /// The value a call whose reads are `reads` takes in the count register `count`: the call's own

@@ -3004,8 +3004,9 @@ fn literal_format(context: &crate::SourceMachineContext, address: u64) -> Option
     (!consumed.any_floating).then_some(consumed.count)
 }
 
-/// The vector registers the call at `at` passes at most, its count register's value bound (psABI
-/// 3.2.3), where its convention's floats are the body's float slots; else `None`. O(reads + R).
+/// The vector registers the call at `at` passes at most, its count register's bound (psABI 3.2.3,
+/// `count_register_bound`), where its convention's floats are the body's float slots and the bound
+/// is at most their number; else `None`. O(reads + R).
 fn passed_vectors(
     (graph, prep, facts, context): (
         &SsaGraph,
@@ -3028,18 +3029,7 @@ fn passed_vectors(
     }
     let count = site.forms.count_register?;
     let reads = graph.boundary_reads_spelled_at(block, op);
-    let value = crate::semantic::count_register_value(graph, reads, count)?;
-    // The count is the value's low bytes: at most the value, or the root its view reads them from
-    // (clang's `mov al, 1` inserts them into `rax`).
-    let bits = count.size.saturating_mul(8);
-    let view = prep.map(|prep| prep.view(value));
-    let root = view
-        .filter(|view| view.prefix_bits >= bits)
-        .map(|view| view.root);
-    let bound = [Some(value), root].into_iter().flatten();
-    let passed = bound
-        .filter_map(|value| facts.values.upper_bound(value))
-        .min()?;
+    let passed = crate::semantic::count_register_bound((graph, prep, &facts.values), reads, count)?;
     let passed = u8::try_from(passed).ok()?;
     (usize::from(passed) <= floats.len()).then_some(passed)
 }
