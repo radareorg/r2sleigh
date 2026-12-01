@@ -641,33 +641,34 @@ A temporary env-gated probe, reverted: every `CalleeReads` and `Resolved` row a 
 dumped by a round-19 build (`8398130c`), and, in the D693 build, `settle` over each such
 function's alone skeleton with those final callee rows (`Resolved` where held, else the alone
 read). A row agrees where both sections' counts and floor or exact are equal. Bodies whose
-interface DWARF states have no skeleton (230 rows: pigz, the census's `*g` and zig binaries).
+interface DWARF states have no skeleton (230 rows). The rows carry no counted tail, so the probe
+credits none (the engine does).
 
 | | cold cases | 138 A/B functions | census corpus |
 |---|---:|---:|---:|
-| against round-19's `Resolved` | 1,383 of 1,424 | 295 of 297 | 209 of 209 |
-| against D693's own `Resolved` | 1,402 of 1,435 | 295 of 297 | 209 of 209 |
-| `settle` with no statement against D693's alone read | 1,435 of 1,435 | 296 of 296 | 209 of 209 |
+| against round-19's `Resolved` | 1,178 of 1,424 | 255 of 298 | 198 of 209 |
 
-The last row is invariant 2 for a preparation: an alone read's arity is `settle` over its
-skeleton. Against round-19 the alone reads move in 11 bodies, each a rise (more parameters or a
-floor made exact), all from the one call model. The 42 disagreements with round-19:
+The 278 functions that disagree, by class:
 
 | Class | Rows | Judgement |
 |-------|-----:|-----------|
-| A tail hand-off (R3), or a callee round-19's resolution left unstated, whose final row reads the slot | 24 | gain: vim `alloc` takes `alloc_check`'s one parameter (19 tails, 5 calls; R2 where the row is a floor) |
-| A pinned body rises through its callees (R1) | 7 | gain: bash `find_variable` hands `name` to `var_lookup`, which reads it |
-| Round-19's resolution below its own alone count | 4 | gain: vim `emsg2(s, a1)` passes `a1` to `vim_snprintf`'s written tail, as round-19's alone read counts it |
-| A cycle member whose final row is exact, stated at a floor or unstated by round-19's fixpoint | 3 | gain: vim `0x117850`, `0x210ee0`, `0xe44b0` (D691's seeded-member class) |
-| A callee stated otherwise by round-19's resolution | 2 | gain: vim `0x1c45d0` (R2 over `vim_snprintf`'s listed slots), `0xe1520` (a tail to a floor) |
-| Round-19 exact against callees its fixpoint assumed exact, whose final rows are floors | 1 | soundness: vim `0xa73d0` hands `rsi` to `0x221820`, a floor of none |
-| The argument area's reads rest on the full observations | 1 | left: pumasim `QGridLayout(QWidget*, int, int, int, int, const char*)` hands its stack `name` only to a walked call, so alone the read is unknown (`ArgumentAreaRead`); D694 states the area beside the walked calls, with each column's argument-area feeds |
+| A slot past the first past the count reaches a call its callee leaves unbounded | 232 | soundness, the reviewed rule: a floor callee (184; bash `xrealloc` hands `rcx` to `fatal_error`, whose format `dcgettext` returns), a callee round-19 never prepared (22, the probe's gap), an indirect call (8), a `Stated` one (5), mixed (13) |
+| A floor callee's unlisted written slot proves nothing (R2) | 22 | soundness: bash `err_unboundvar(name)` hands `name` to `report_error`'s tail, whose format no literal fixes |
+| A self call reads what the body settles to | 1 | gain: vim `check_snapshot_rec(a, b)` was 6 through `sete r8b`/`r9b` under W7 |
+| A tail hand-off (R3), a pinned body rising (R1), or a callee round-19 left unstated | 33 | gain, as before |
+| A variadic call whose literal or constant count fixes its tail bounds it | 8 | gain: bash `file_error` calls `report_error("%s: %s", name, strerror(errno))` |
+| A cycle member exact by its final rows | 3 | gain: vim `0x117850`, `0x210ee0`, `0xe44b0` |
+| The argument area handed to a floor callee's unlisted slot | 1 | soundness (R2): pumasim `QGridLayout(QWidget*, int, int, int, int, const char*)` hands `name` in `r8` to `QLayout`, a floor listing four |
 
-The census is byte-identical to round-19. `census.py stats` moves under the one call model (its
-baseline commit names each counter). cargo-mutants: 62 of 62 viable mutants of `arity.rs` caught.
-Wall at W = 1 against round-19: vim 88.7 → 90.3 s, pumasim 27.6 → 27.0 s, 0pack 16.1 → 18.9 s,
-bash 14.1 → 14.3 s. Of 0pack's rise about 1.3 s is the skeleton and the rest the one call model's
-`Summary` rows; D694's deletion of the arity re-preparations is to repay both.
+Rows: 300, some functions in two sets. No disagreement is a loss settle could fix: each drop in
+count or exactness rests on a call the callee's statement leaves unbounded. The 232 floors are the
+measured price of checking every slot, which the composition (D694) and floor statements naming the
+slots they may read past are to repay. The census moves in 23 functions: 21 proof lines now name
+the call a slot past the count reaches; shapes `main` refuses its call to `shape_function_pointer`,
+whose `r8` and `r9` reach an indirect call; c_cleanup `main`'s `argv` reaches `guarded`, a floor,
+so its result is read whole. Engine tests judged: `_Znwm`'s uncited row (D411) floors its caller;
+a self-recursive writer is exact, so its caller's result is `Ambiguous`, the slot unfolded either
+way.
 
 ## What it deletes
 
