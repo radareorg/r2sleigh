@@ -109,3 +109,75 @@ Reading failures
   `SymbolName` has no `PartialEq<str>`, `Deref`, `AsRef<str>` or `Borrow<str>`,
   so a comparison with a literal does not compile. The lint's test reads every
   allow's reason and holds their count (`NAME_READS_ALLOWED`), which only falls.
+
+## Lints (D699)
+
+- A predicate reads what rustc resolved: a value's type, a variant, a method's
+  owning type, a field's base. None reads source text (`span_to_snippet`, a
+  file). A workspace or std item a lint names is one row of `ITEMS` in
+  `tools/dylints/r2sleigh_lints/src/named.rs`: a def path with its crate
+  (`r2ssa::semantic::facts::PredicateFacts::switches`). Each crate resolves the
+  table once, `O(paths)` lookups, and a predicate compares `DefId`s, so a
+  same-named type in another crate or a fixture is a different item. A std type
+  without a stable path is named by its diagnostic item (`DIAGNOSTIC_ITEMS`).
+- rustc owns liveness. In every crate that loads a path's crate, a path that
+  resolves to nothing is the deny lint `lint_names_nothing`; the run compiles
+  every library, so each path is proven where it is declared, and a predicate
+  pair (a type and its field or method) is proven as one path.
+  `every_lint_name_predicate_names_live_code`
+  (`tools/dylints/r2sleigh_lints/tests/source_invariants.rs`) checks what rustc
+  cannot: that each path's root is a crate the run compiles, and that each bare
+  name (a method a lint matches on a resolved receiver, a binding name) is one
+  some crate's production code declares, as an item, field, binding or variant.
+  `NOT_NAMES` and `STD_METHODS` hold the exceptions, each needed by a lint. A
+  name pattern (`"should_"`) shapes names to come and is not checked.
+- The ui fixtures mirror the items they exercise at their real paths: an
+  `auxiliary/` crate named for the owner (`r2types`, `r2ssa`, `r2il`, `r2abi`,
+  `r2source`), or a fixture declaring `#![crate_name]` for its own crate. A
+  partial mirror allows `lint_names_nothing`; `ui/lint_names_nothing.rs` is the
+  owner crate missing its item.
+- A retired seam stays deleted through `assert_retired` in the same file,
+  crate-wide and with its reason. A crate's surface (a struct's fields, a
+  signature, a `#[cfg(test)]` item) is checked there too; the lints check
+  expressions. A lint never keys on a function's name to find code: when the
+  function goes, the lint guards nothing.
+- D699 deleted 67 lints. 78 of their 84 `"fn X"` predicates named deleted
+  functions. Of the six live ones, three are `#[cfg(test)]`, which a
+  `--lib --bins` run never compiles; `semantic_route_plan` is r2engine's, which
+  r2dec cannot call (it does not depend on r2engine); and what was asked of
+  `decompile_route_decision` and `render_engine_decompile_request` is now held
+  by `r2engine_decompile_request_and_route_planning_read_function_facts_only`
+  and by `FunctionFacts`' private fields. `type_spelling_reparsed` became
+  `the_type_spelling_parser_stays_a_test_fixture`.
+- `R2DEC_SOURCE_SHAPED_DECOMPILE_ORACLE` keyed on a raw `decompile(&func)`
+  call that no longer exists. Its rule (AGENTS.md, "Tests must not train the
+  engine") is held by
+  `rendered_c_comes_from_sealed_facts_and_no_test_blesses_a_summary_local`:
+  `r2dec::render` takes a `RenderInput`, built only from
+  `SourceOwnedFunctionFacts`, so text a test reads back passed the native
+  proofs; and no test in any crate asserts that output contains a `summary_`
+  local. Whether a positive `if (`/`while (` oracle is justified by native
+  facts is a review judgment no check makes.
+- Ruling on the retired lists: an entry stays only where no structural check
+  (a lint over resolved items, or a field or signature invariant) covers its
+  seam, since a tombstone only catches its own spelling. D699 first moved 78 of
+  the deleted lints' names onto the lists; 60 stay. 18 went: r2dec's route plan
+  helpers (r2dec does not depend on r2engine, and `R2DEC_ROUTE_POLICY_OWNERSHIP`
+  catches a route built or written by type) and r2dec's callee identity and
+  policy helpers (the call-target lints catch the builders and the
+  `ram:`/`const:` parse they wrapped).
+- Seven were restated over resolved items. `DISPLAY_NAMES_OUTSIDE_RENDERING`:
+  a call or field read whose value is a `DisplayNames`. The r2dec rules:
+  stripping `ram:`/`const:` off a string; calling `CalleeIdentity::from_direct_target`,
+  `is_import_policy_authorized`, `InterprocSummaryView::helper_view_for_name`
+  or `CalleeResolutionFacts::from_direct_call_targets`; selecting a route
+  (below); reading `loops`/`switches` of
+  `PreparedFunctionCertificates` or `predicates`/`switches` of `PredicateFacts`;
+  defaulting a missing expression to `CExpr::IntLit(1)`.
+- r2dec selects a route when it builds one (a `DecompileRouteFacts` literal, a
+  `DecompileRouteKind` used as a value, a call yielding an owned route that no
+  operand value carried, as a deserializer or a local helper does) or writes one
+  (an assignment, a `&mut` borrow, so `mem::replace` and `swap`). Reading a
+  route, cloning one read and comparing with `==` or `match` are not selecting;
+  a kind handed to any other function is. The type cannot carry this rule:
+  r2types sits below r2engine, and any constructor r2engine can call, r2dec can.

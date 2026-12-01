@@ -1,0 +1,22 @@
+warning: r2dec must consume the typed callee target policy contract instead of recomputing imported/modeled policy
+  --> $DIR/raw_callee_policy.rs:20:20
+   |
+LL |     let identity = CalleeIdentity::from_direct_target(0x401000, &ctx);
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(r2dec_call_target_policy_ownership)]` on by default
+
+warning: r2dec must consume the typed callee target policy contract instead of recomputing imported/modeled policy
+  --> $DIR/raw_callee_policy.rs:21:13
+   |
+LL |     let _ = identity.is_import_policy_authorized();
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: r2dec must consume the typed callee target policy contract instead of recomputing imported/modeled policy
+  --> $DIR/raw_callee_policy.rs:22:13
+   |
+LL |     let _ = InterprocSummaryView.helper_view_for_name("sym.imp.printf");
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: 3 warnings emitted
+

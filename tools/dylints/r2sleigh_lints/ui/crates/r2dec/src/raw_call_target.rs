@@ -1,0 +1,39 @@
+// aux-build:r2types.rs
+
+extern crate r2types;
+
+use std::collections::BTreeMap;
+
+use r2types::callee::{
+    CalleeFact, CalleeIdentityContext, CalleeTargetIdentityRequest, CalleeTargetResolutionRequest,
+};
+
+// A field of the same name on r2dec's own type is not the request's.
+struct LocalPolicy {
+    callee_facts: BTreeMap<u64, CalleeFact>,
+}
+
+fn main() {
+    let ctx = CalleeIdentityContext;
+    let name = "ram:401000";
+    let owned = String::from("const:4");
+    let facts = BTreeMap::new();
+    let _ = name.strip_prefix("ram:");
+    let _ = owned.trim_start_matches("const:");
+    let _ = name.strip_prefix("tmp:");
+    let _ = CalleeTargetIdentityRequest {
+        direct_target_context: Some(&ctx),
+    };
+    let request = CalleeTargetResolutionRequest {
+        identity: CalleeTargetIdentityRequest {
+            direct_target_context: None,
+        },
+        callee_facts: &facts,
+    };
+    let _ = request.callee_facts.contains_key(&0x401000);
+    let _ = request.identity.direct_target_context.is_none();
+    let local = LocalPolicy {
+        callee_facts: BTreeMap::new(),
+    };
+    let _ = local.callee_facts.contains_key(&0x401000);
+}

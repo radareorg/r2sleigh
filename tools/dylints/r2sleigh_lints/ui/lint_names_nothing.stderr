@@ -1,0 +1,12 @@
+error: a lint names `r2source::display_names::DisplayNames`, which `r2source` cannot resolve; restate the lint against what replaced it
+  --> $DIR/lint_names_nothing.rs:1:1
+   |
+LL | / #![crate_name = "r2source"]
+...  |
+LL | | fn main() {}
+   | |____________^
+   |
+   = note: `#[deny(lint_names_nothing)]` on by default
+
+error: aborting due to 1 previous error
+

@@ -232,6 +232,8 @@ fi
 
 if selected dylint; then
     phase "Dylint, held to its warning baseline"
+    # The lints' own ui fixtures and source invariants (D699), under the toolchain they pin.
+    run env -C tools/dylints/r2sleigh_lints cargo test
     # Exactly CI's invocation: the baseline counts the lib and bin targets' warnings.
     dylint=(cargo dylint --path tools/dylints/r2sleigh_lints --workspace -- --all-features --lib --bins)
     quote_command "${dylint[@]}"

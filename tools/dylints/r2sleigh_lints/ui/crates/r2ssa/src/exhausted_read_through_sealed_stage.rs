@@ -1,25 +1,51 @@
-#![allow(dead_code)]
+#![crate_name = "r2ssa"]
+#![allow(dead_code, lint_names_nothing, scan_in_loop, entity_keyed_map, unproven_negative)]
+// A partial mirror of r2ssa: its stages, at r2ssa's own paths.
 
 use std::ops::Deref;
 
+mod function {
+    pub struct SSAFunction {
+        pub exhausted: Option<::Exhausted>,
+    }
+
+    pub struct DecompilePrepFacts {
+        pub exhausted: Option<::Exhausted>,
+    }
+
+    pub struct TrustedSeal {
+        pub sealed: stage::Sealed,
+    }
+
+    pub struct SsaArtifact {
+        pub sealed: stage::Sealed,
+        pub facts: ::semantic::PreparedFunctionFacts,
+    }
+
+    pub mod stage {
+        pub struct Sealed {
+            pub ir: super::SSAFunction,
+            pub prep: super::DecompilePrepFacts,
+        }
+    }
+}
+
+mod semantic {
+    pub struct PreparedFunctionFacts;
+}
+
+use function::stage::Sealed;
+use function::{DecompilePrepFacts, SSAFunction, SsaArtifact, TrustedSeal};
+use semantic::PreparedFunctionFacts;
+
 #[derive(Clone, Copy)]
 struct Exhausted;
-
-struct SSAFunction {
-    exhausted: Option<Exhausted>,
-}
 
 impl SSAFunction {
     fn exhausted(&self) -> Option<Exhausted> {
         self.exhausted
     }
 }
-
-struct DecompilePrepFacts {
-    exhausted: Option<Exhausted>,
-}
-
-struct PreparedFunctionFacts;
 
 impl PreparedFunctionFacts {
     fn exhausted(&self) -> Option<Exhausted> {
@@ -31,11 +57,6 @@ struct Prepared {
     ir: SSAFunction,
 }
 
-struct Sealed {
-    ir: SSAFunction,
-    prep: DecompilePrepFacts,
-}
-
 impl Sealed {
     fn function(&self) -> &SSAFunction {
         &self.ir
@@ -44,15 +65,6 @@ impl Sealed {
     fn decompile_prep_facts(&self) -> &DecompilePrepFacts {
         &self.prep
     }
-}
-
-struct TrustedSeal {
-    sealed: Sealed,
-}
-
-struct SsaArtifact {
-    sealed: Sealed,
-    facts: PreparedFunctionFacts,
 }
 
 impl SsaArtifact {

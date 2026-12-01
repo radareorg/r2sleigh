@@ -1,3 +1,9 @@
+// aux-build:r2abi.rs
+
+extern crate r2abi;
+
+use r2abi::symbol::SymbolName;
+
 fn classify(name: &str) -> bool {
     name.starts_with("tmp:")
 }
@@ -67,13 +73,6 @@ impl Inputs {
 
 fn from_direct_call_targets() {}
 
-struct SymbolName(Box<str>);
-
-impl SymbolName {
-    fn text(&self) -> &str {
-        &self.0
-    }
-}
 
 #[allow(non_snake_case)]
 fn Return() {}
