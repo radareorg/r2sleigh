@@ -625,7 +625,7 @@ fn gaps(lines: &[Line], holders: Option<&crate::discovery::Holders>) -> Vec<crat
     gaps
 }
 
-impl<S: Source + 'static> OpenProgram<S> {
+impl<S: Source + Sync + 'static> OpenProgram<S> {
     /// One function's analysis, done once per state of this program.
     pub fn prepared(&mut self, entry: u64) -> Result<Arc<Prepared>, String> {
         self.request(|this| this.prepare(entry))
@@ -1249,7 +1249,7 @@ impl<S: Source + 'static> OpenProgram<S> {
 /// Every reference the program makes, from every function discovery believes, with the coverage it was read over.
 pub(super) struct ReferenceIndex;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for ReferenceIndex {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for ReferenceIndex {
     type Key = ();
     type Value = Result<super::analysis::Shared<References>, String>;
     const NAME: &'static str = "reference-index";
@@ -1261,7 +1261,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for ReferenceIndex {
 }
 
 /// Read every believed body's references, each from the walk `pdf` and `afb` read.
-fn indexed<S: Source + 'static>(view: &View<'_, S>) -> Result<References, String> {
+fn indexed<S: Source + Sync + 'static>(view: &View<'_, S>) -> Result<References, String> {
     let survey = view.db.get::<SurveyQuery>(&());
     let survey = survey.map_err(|cycle| format!("{cycle:?}"))?;
     let survey = survey.as_ref().clone()?.0;
@@ -1317,7 +1317,7 @@ type ListedLines =
     Result<(Vec<Line>, Vec<crate::body::Unresolved>), (Unread, Vec<crate::body::Unresolved>)>;
 
 /// One walked body listed as the index reads it, with where its walk stopped: `O(body)`.
-fn listed_lines<S: Source + 'static>(
+fn listed_lines<S: Source + Sync + 'static>(
     view: &View<'_, S>,
     walker: &super::returns::Walking<'_, S>,
     entry: u64,
@@ -1340,7 +1340,7 @@ fn listed_lines<S: Source + 'static>(
 
 /// `owner`'s lines at `addresses`, each once: a body lists an instruction once per block holding
 /// it and the index read the first that claims. `O(body + k log k)`.
-fn claimed_lines<S: Source + 'static>(
+fn claimed_lines<S: Source + Sync + 'static>(
     view: &View<'_, S>,
     walker: &super::returns::Walking<'_, S>,
     (owner, thumb): (u64, bool),
@@ -1372,7 +1372,7 @@ fn line_at(lines: &[Line], address: u64) -> Result<Line, String> {
 }
 
 /// The body `Walked` holds for `entry`, its decodes kept: the same walk, refusals and tables.
-fn listed_walk<S: Source + 'static>(
+fn listed_walk<S: Source + Sync + 'static>(
     view: &View<'_, S>,
     entry: u64,
     thumb: bool,
@@ -1397,7 +1397,7 @@ fn listed_walk<S: Source + 'static>(
 }
 
 /// One body listed as the reference index reads it, or why it is unread.
-fn claimed_by<S: Source + 'static>(
+fn claimed_by<S: Source + Sync + 'static>(
     view: &View<'_, S>,
     (target, machine): (&crate::native::NativeTarget<'_>, &crate::machine::Machine),
     entry: u64,
@@ -1440,7 +1440,7 @@ pub(super) struct SurveyQuery;
 
 /// Each body's pads, walked once every return is known, so a call only a pad makes is answered
 /// (D570); a defect reading one refuses that body's walk only (D587).
-fn pads_walked<S: Source + 'static>(
+fn pads_walked<S: Source + Sync + 'static>(
     view: &View<'_, S>,
     walker: &super::returns::Walking<'_, S>,
     walks: &mut BTreeMap<u64, Result<super::returns::BodyWalk, NativeRefusal>>,
@@ -1460,7 +1460,7 @@ fn pads_walked<S: Source + 'static>(
     }
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for SurveyQuery {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for SurveyQuery {
     type Key = ();
     type Value = Result<Surveyed, String>;
     const NAME: &'static str = "survey";
@@ -1633,7 +1633,7 @@ fn inverted(
 /// Which instruction set the discovered code at each address is in; empty where the machine has one.
 pub(super) struct Modes;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Modes {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Modes {
     type Key = ();
     /// Shared with a worker's snapshot (D695).
     type Value = Arc<ModeMap>;
@@ -1745,7 +1745,9 @@ impl ModeMap {
 }
 
 /// Where the program states a function begins, and whether it states the code there is Thumb.
-fn stated_functions<S: Source + 'static>(view: &View<'_, S>) -> Vec<(u64, Confidence, bool)> {
+fn stated_functions<S: Source + Sync + 'static>(
+    view: &View<'_, S>,
+) -> Vec<(u64, Confidence, bool)> {
     let stated = view.stated_starts().iter();
     stated
         .map(|(vaddr, thumb)| (vaddr, Confidence::of(Basis::Stated), thumb))

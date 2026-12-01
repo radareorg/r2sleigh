@@ -27,7 +27,7 @@ pub(super) struct Row {
     transient: bool,
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Arity {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Arity {
     type Key = Node;
     type Value = Shared<Row>;
     const NAME: &'static str = "arity";
@@ -43,6 +43,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Arity {
             }
         }
         let view = View::new(db, true);
+        prepare_alone(db, &view, root);
         let cycled = std::cell::Cell::new(false);
         let alone = |node: Node| {
             let read = alone(db, node);
@@ -115,8 +116,80 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Arity {
     }
 }
 
+/// What one body of the hand-on closure came to in the batch: a body whose row is held (a leaf), one
+/// the condensation asks for itself, or a worker's read.
+enum Prepared {
+    Leaf,
+    Asked,
+    Alone(super::analysis::AloneOutcome),
+}
+
+/// The hand-on closure's alone reads, on the pool before the condensation asks them, each row what
+/// `CalleeReads` computes; `O(V + E)` scheduling, at most W walks live (cold-closure, D695).
+fn prepare_alone<S: Source + Sync + 'static>(
+    db: &Db<ProgramInputs<S>>,
+    view: &View<'_, S>,
+    root: Node,
+) {
+    use super::analysis::{AloneGather, AloneOutcome};
+    use crate::pool::Step;
+    use crate::query::db::ByteReads;
+    let inputs = db.inputs();
+    let tables = super::snapshot::Tables::of(inputs, view);
+    let mut suspended = std::collections::BTreeMap::new();
+    let suspended = std::cell::RefCell::new(&mut suspended);
+    inputs.pool().breadth_first(
+        [root],
+        |&node| {
+            if held(db, node, root).is_some() {
+                return Step::Done(Prepared::Leaf);
+            }
+            let gathered =
+                db.suspend::<CalleeReads, _>(&node, || super::analysis::gather_alone(db, node));
+            match gathered {
+                Some((row, AloneGather::Task(task))) => {
+                    suspended.borrow_mut().insert(node, row);
+                    Step::Run(task)
+                }
+                Some((row, AloneGather::Read(read))) => {
+                    suspended.borrow_mut().insert(node, row);
+                    let taken = None;
+                    Step::Done(Prepared::Alone(AloneOutcome::Read { read, taken }))
+                }
+                // Held or running, or only this thread decodes it: asked as the condensation asks it.
+                _ => Step::Done(Prepared::Asked),
+            }
+        },
+        |task| Prepared::Alone(super::analysis::run_alone(&tables, *task)),
+        |&node, prepared| {
+            let row = suspended.borrow_mut().remove(&node);
+            let read = match (prepared, row) {
+                (Prepared::Leaf, _) => return Vec::new(),
+                (Prepared::Alone(AloneOutcome::Read { read, taken }), Some(row)) => {
+                    let reads = taken.map_or_else(ByteReads::default, |taken| {
+                        inputs.control.absorb(&taken.control);
+                        taken.reads
+                    });
+                    let row = db.resume(row, Shared(Arc::new(*read)), reads);
+                    Some(Arc::clone(&row.0))
+                }
+                (Prepared::Alone(AloneOutcome::Stopped), _) => crate::Stopped::throw(),
+                (Prepared::Alone(AloneOutcome::Panicked(panicked)), _) => {
+                    crate::isolation::raise(panicked)
+                }
+                // Dropped first, so the row is asked anew.
+                (_, row) => {
+                    drop(row);
+                    alone(db, node).ok()
+                }
+            };
+            callees(view, node, read)
+        },
+    );
+}
+
 /// A body's row where held, never the root's own.
-fn held<S: Source + 'static>(
+fn held<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     node: Node,
     root: Node,
@@ -129,7 +202,7 @@ fn held<S: Source + 'static>(
 
 /// A body's alone read; `Err` where asking it met a query cycle, which states nothing (D411) and
 /// holds nothing.
-fn alone<S: Source + 'static>(
+fn alone<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     node: Node,
 ) -> Result<Arc<CalleeRead>, crate::query::db::Cycle> {
@@ -139,7 +212,7 @@ fn alone<S: Source + 'static>(
 
 /// The hand-on graph's edges: each walked body but itself whose statement `settle` reads
 /// (`Column::reached`), in its entry's instruction set. O(calls x R + calls log calls).
-fn callees<S: Source + 'static>(
+fn callees<S: Source + Sync + 'static>(
     view: &View<'_, S>,
     node: Node,
     read: Option<Arc<CalleeRead>>,
@@ -175,7 +248,7 @@ fn callers(reached: &Reached<Node>, members: &[Dense]) -> Vec<Vec<usize>> {
 }
 
 /// One component of the hand-on graph, every component it reaches solved.
-struct Component<'c, 'v, S: Source + 'static> {
+struct Component<'c, 'v, S: Source + Sync + 'static> {
     view: &'c View<'v, S>,
     keys: &'c [Node],
     rows: &'c [Option<Shared<Row>>],
@@ -188,7 +261,7 @@ struct Component<'c, 'v, S: Source + 'static> {
 /// (the exact statement of nothing, the lattice's bottom).
 type Iterate = Option<Settled>;
 
-impl<S: Source + 'static> Component<'_, '_, S> {
+impl<S: Source + Sync + 'static> Component<'_, '_, S> {
     /// The members' statements at their joint least fixpoint.
     fn solve(&self) -> Vec<Option<Arc<r2source::SourceFunctionInterface>>> {
         let mut iterates = least_fixpoint(&self.callers, &mut |at, iterates| {

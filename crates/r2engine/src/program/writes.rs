@@ -37,7 +37,7 @@ enum Alone {
     Unheld(Kept),
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for IncomingWrites {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for IncomingWrites {
     type Key = Node;
     type Value = Composed;
     const NAME: &'static str = "incoming-writes";
@@ -125,7 +125,7 @@ impl Kept {
 
 /// A component's writes, member by member: an acyclic one's from its callees solved below it; a
 /// cycle's only where every member, assumed to write `cycle_seed`, computes that seed, else none.
-fn solved_component<S: Source + 'static>(
+fn solved_component<S: Source + Sync + 'static>(
     view: &View<'_, S>,
     (keys, answers): (&[Node], &[Option<StackWrites>]),
     members: &[Dense],
@@ -165,7 +165,7 @@ fn solved_component<S: Source + 'static>(
 }
 
 /// A body's answer where held, never the root's own.
-fn held<S: Source + 'static>(
+fn held<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     node: Node,
     root: Node,
@@ -176,7 +176,7 @@ fn held<S: Source + 'static>(
 }
 
 /// A body's bound as its alone read states it.
-fn alone<S: Source + 'static>(db: &Db<ProgramInputs<S>>, node: Node) -> Alone {
+fn alone<S: Source + Sync + 'static>(db: &Db<ProgramInputs<S>>, node: Node) -> Alone {
     let Ok(read) = db.get::<CalleeReads>(&node) else {
         return Alone::Unheld(Kept::Transient);
     };
@@ -191,7 +191,7 @@ fn alone<S: Source + 'static>(db: &Db<ProgramInputs<S>>, node: Node) -> Alone {
 
 /// The bodies a bound's blocking calls go to, each in the instruction set it is entered in; an
 /// import has no body, so its call stays unstated.
-fn blocking<S: Source + 'static>(view: &View<'_, S>, bound: &WritesBound) -> Vec<Node> {
+fn blocking<S: Source + Sync + 'static>(view: &View<'_, S>, bound: &WritesBound) -> Vec<Node> {
     let targets = bound.blocking().into_iter();
     let bodies =
         targets.filter(|target| crate::native::AloneProgram::import_at(view, *target).is_none());

@@ -673,6 +673,118 @@ impl<I: Inputs + 'static> Db<I> {
         }
     }
 
+    /// Begin `Q` at `key` as asking would, run `gather` in its frame and set the frame aside for
+    /// the row's pure part; `None` where `key` is held or running, which `get` answers (D695).
+    pub fn suspend<Q: Query<I>, T>(
+        &self,
+        key: &Q::Key,
+        gather: impl FnOnce() -> T,
+    ) -> Option<(Suspended<'_, Q, I>, T)> {
+        self.poll();
+        let table = self.table::<Q>();
+        let typed = table
+            .as_any()
+            .downcast_ref::<Table<Q, I>>()
+            .expect("a table is registered under its own query's type");
+        if typed.entries.borrow().contains_key(key)
+            || !typed.running.borrow_mut().insert(key.clone())
+        {
+            return None;
+        }
+        self.frames.borrow_mut().push(Frame {
+            held: Q::RETENTION != Retention::Newest,
+            query: Q::NAME,
+            ..Frame::default()
+        });
+        let running = Running {
+            db: self,
+            table: TypeId::of::<Q>(),
+            running: &typed.running,
+            key: Some(key.clone()),
+        };
+        let gathered = gather();
+        let frame = running.set_aside();
+        let suspended = Suspended {
+            db: self,
+            key: Some(key.clone()),
+            frame,
+            query: PhantomData,
+        };
+        Some((suspended, gathered))
+    }
+
+    /// Finish a suspended row with its pure part's value and byte ranges, held as `execute` holds
+    /// an answer; a row the request stopped before is not held (D689).
+    pub fn resume<Q: Query<I>>(
+        &self,
+        mut suspended: Suspended<'_, Q, I>,
+        value: Q::Value,
+        reads: ByteReads,
+    ) -> Rc<Q::Value> {
+        let table = self.table::<Q>();
+        let typed = table
+            .as_any()
+            .downcast_ref::<Table<Q, I>>()
+            .expect("a table is registered under its own query's type");
+        let key = suspended
+            .key
+            .take()
+            .expect("a suspended row is finished once");
+        let frame = std::mem::take(&mut suspended.frame);
+        typed.running.borrow_mut().remove(&key);
+        let Frame {
+            mut deps,
+            stopped: tainted,
+            pending,
+            deposit_moved,
+            beside,
+            ..
+        } = frame;
+        deps.extend(reads.0.into_inner().into_iter().map(Dep::Bytes));
+        let deps = coalesced(deps);
+        typed.count(|stats| stats.computed += 1);
+        self.stats.borrow_mut().computed += 1;
+        let stopped = tainted || self.inputs.stopped();
+        if stopped || Q::hold(&value) != Hold::Held {
+            if stopped {
+                self.forget(beside);
+            }
+            self.settle(pending, false);
+            return Rc::new(value);
+        }
+        let now = self.inputs.byte_revision();
+        let mut entries = typed.entries.borrow_mut();
+        let old = entries.remove(&key);
+        let read_by_held = old.as_ref().is_some_and(|old| old.read_by_held);
+        let old_pending = old.as_ref().map_or(0, |old| old.pending);
+        let (value, changed_at) = match old {
+            Some(Entry {
+                value: Some(old),
+                changed_at,
+                ..
+            }) if *old == value && !deposit_moved => {
+                self.stats.borrow_mut().backdated += 1;
+                (old, changed_at)
+            }
+            _ => (Rc::new(value), now),
+        };
+        entries.insert(
+            key.clone(),
+            Entry {
+                value: Some(Rc::clone(&value)),
+                deps: deps.into(),
+                verified_at: now,
+                changed_at,
+                read_by_held,
+                pending: old_pending,
+            },
+        );
+        typed.bound(&mut entries, &key);
+        drop(entries);
+        self.settle(pending, true);
+        value
+    }
+
     fn table<Q: Query<I>>(&self) -> Rc<dyn AnyTable<I>> {
         let mut tables = self.tables.borrow_mut();
         Rc::clone(tables.entry(TypeId::of::<Q>()).or_insert_with(|| {
@@ -703,6 +815,49 @@ impl<I: Inputs + 'static, K: Ord + 'static> Running<'_, I, K> {
             self.running.borrow_mut().remove(&key);
         }
         self.db.frames.borrow_mut().pop().unwrap_or_default()
+    }
+
+    /// The frame popped and set aside, its key still running until the row is finished (D695).
+    fn set_aside(mut self) -> Frame {
+        self.key.take();
+        self.db.frames.borrow_mut().pop().unwrap_or_default()
+    }
+}
+
+/// The byte ranges a suspended row's pure part reads, recorded as it reads them: its dependencies
+/// at [`Db::resume`], as a frame records a row computed here (D695).
+#[derive(Default)]
+pub struct ByteReads(RefCell<Vec<Range<u64>>>);
+
+impl ByteReads {
+    pub fn record(&self, range: Range<u64>) {
+        self.0.borrow_mut().push(range);
+    }
+}
+
+/// A row's gathering frame, set aside while its pure part runs elsewhere, its key running until
+/// [`Db::resume`]; dropped unfinished, it leaves nothing held (D695).
+pub struct Suspended<'a, Q: Query<I>, I: Inputs + 'static> {
+    db: &'a Db<I>,
+    key: Option<Q::Key>,
+    frame: Frame,
+    query: PhantomData<fn(&I) -> Q>,
+}
+
+impl<Q: Query<I>, I: Inputs + 'static> Drop for Suspended<'_, Q, I> {
+    fn drop(&mut self) {
+        let Some(key) = self.key.take() else {
+            return;
+        };
+        let table = self.db.table::<Q>();
+        let typed = table
+            .as_any()
+            .downcast_ref::<Table<Q, I>>()
+            .expect("a table is registered under its own query's type");
+        typed.running.borrow_mut().remove(&key);
+        let frame = std::mem::take(&mut self.frame);
+        self.db.forget(frame.beside);
+        self.db.settle(frame.pending, false);
     }
 }
 

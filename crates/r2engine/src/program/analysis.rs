@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::{ProgramInputs, Source, View};
-use crate::native::{CalleeRead, NativeRefusal, Prepared, Stated, Unreadable};
+use crate::native::{CalleeRead, NativeRefusal, NativeTarget, Prepared, Stated, Unreadable, Walk};
 use crate::query::db::{Db, Query, Retention};
 use crate::{EngineDecompileResponse, EngineSession, SealedFunctionAnalysis};
 
@@ -39,7 +39,7 @@ impl PartialEq for Analysis {
     }
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Analysed {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Analysed {
     type Key = Key;
     type Value = Analysis;
     const NAME: &'static str = "analysed";
@@ -72,7 +72,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Analysed {
 }
 
 /// The machine the function at `entry` runs on, under its language's convention, or why there is none.
-pub(super) fn target<'a, S: Source + 'static>(
+pub(super) fn target<'a, S: Source + Sync + 'static>(
     view: &View<'a, S>,
     entry: u64,
     thumb: bool,
@@ -109,7 +109,7 @@ impl Walking {
     }
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Walked {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Walked {
     type Key = (u64, bool);
     type Value = Walking;
     const NAME: &'static str = "walked";
@@ -141,7 +141,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Walked {
 /// is Thumb: read once for the survey, the walk and the listings.
 pub(super) struct DispatchTables;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for DispatchTables {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for DispatchTables {
     type Key = (u64, bool);
     type Value = Shared<crate::native::Tables>;
     const NAME: &'static str = "dispatch-tables";
@@ -165,7 +165,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for DispatchTables {
 /// where a walk through the first round's arms stops at a dispatch that round did not see (D367).
 pub(super) struct LaterTables;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for LaterTables {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for LaterTables {
     type Key = (u64, bool);
     type Value = Shared<crate::native::Tables>;
     const NAME: &'static str = "later-tables";
@@ -202,7 +202,7 @@ impl PartialEq for ConventionSealing {
     }
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for ConventionSeal {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for ConventionSeal {
     type Key = (u64, bool);
     type Value = ConventionSealing;
     const NAME: &'static str = "convention-seal";
@@ -246,7 +246,7 @@ impl PartialEq for Halting {
     }
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for SupervisorHalts {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for SupervisorHalts {
     type Key = (u64, bool);
     type Value = Halting;
     const NAME: &'static str = "supervisor-halts";
@@ -273,7 +273,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for SupervisorHalts {
 }
 
 /// The tables read for a body; a cycle reads as none, which is a walk following no table.
-pub(super) fn dispatch_tables<S: Source + 'static>(
+pub(super) fn dispatch_tables<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     key: (u64, bool),
 ) -> Shared<crate::native::Tables> {
@@ -288,7 +288,7 @@ pub(super) fn dispatch_tables<S: Source + 'static>(
 }
 
 /// Every round of a body's tables; a cycle reads as none, as `dispatch_tables`'.
-pub(super) fn later_tables<S: Source + 'static>(
+pub(super) fn later_tables<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     key: (u64, bool),
 ) -> Shared<crate::native::Tables> {
@@ -305,7 +305,7 @@ pub(super) fn later_tables<S: Source + 'static>(
 /// What one callee's body proves, resolved alone, by its entry and whether it is Thumb.
 pub(super) struct CalleeReads;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for CalleeReads {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for CalleeReads {
     type Key = (u64, bool);
     type Value = Shared<CalleeRead>;
     const NAME: &'static str = "callee-reads";
@@ -321,14 +321,48 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for CalleeReads {
 }
 
 /// One callee resolved on its walk against its imports and what else is `stated` of its callees.
-pub(super) fn callee_read<S: Source + 'static>(
+pub(super) fn callee_read<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     (address, thumb): (u64, bool),
     stated: Stated<'_>,
 ) -> CalleeRead {
-    let premises = stated.premises();
+    let view = View::new(db, true);
+    match alone_inputs(db, &view, (address, thumb)) {
+        Err(reason) => unread(reason, stated.premises()),
+        Ok((_, target, walk)) => {
+            // The database thread resolves what the statement asks of other bodies.
+            let stated = Stated {
+                resolver: Some(&view),
+                ..stated
+            };
+            crate::native::callee_read(&target, &view, address, &walk, stated)
+        }
+    }
+}
+
+/// What reading one body takes from the database, asked in its row's frame: its machine, its
+/// target and its walk, or why it has none to read.
+fn alone_inputs<'a, S: Source + Sync + 'static>(
+    db: &'a Db<ProgramInputs<S>>,
+    view: &View<'a, S>,
+    (address, thumb): (u64, bool),
+) -> Result<(&'a crate::machine::Machine, NativeTarget<'a>, Arc<Walk>), Unreadable> {
+    let target =
+        (view.machine_in(thumb)).map(|machine| (machine, view.target_of(machine, address)));
+    let walked = db
+        .get::<Walked>(&(address, thumb))
+        .expect("a walk asks for no callee");
+    match (target, walked.resolved()) {
+        (_, Err(_)) => Err(Unreadable::NotWalked),
+        (Some((machine, Ok(target))), Ok(walk)) => Ok((machine, target, Arc::clone(walk))),
+        _ => Err(Unreadable::NotPrepared),
+    }
+}
+
+/// A body that has no read, for `reason`, under what its statement rests on.
+fn unread(reason: Unreadable, premises: r2source::Premises) -> CalleeRead {
     let closed = r2source::Premises::from_iter([r2source::Premise::ClosedWorld]);
-    let unread = |reason| CalleeRead {
+    CalleeRead {
         interface: None,
         facts: Err(reason),
         premises,
@@ -338,25 +372,89 @@ pub(super) fn callee_read<S: Source + 'static>(
             premises
         },
         skeleton: None,
-    };
+    }
+}
+
+/// One body's alone read as the database thread gathered it for a worker: the target less its
+/// decoder, the specification the worker decodes with, the walk and the rows asked (D695). `Send`.
+pub(super) struct AloneTask<'a> {
+    parts: crate::native::TargetParts<'a>,
+    profile: r2sleigh_lift::TrustedSleighProfile,
+    walk: Arc<Walk>,
+    gathered: super::snapshot::Gathered,
+    address: u64,
+}
+
+/// What gathering one body's alone read gave: a task for a worker, the read itself where there is
+/// nothing to prepare, or neither where only this thread decodes its specification.
+pub(super) enum AloneGather<'a> {
+    Task(Box<AloneTask<'a>>),
+    Read(Box<CalleeRead>),
+    Here,
+}
+
+/// Gather the alone read of `key`, in its row's frame: everything it asks the database, asked in
+/// the order the read asks it (`CalleeReads`'s own `compute`), so the row records what it would.
+pub(super) fn gather_alone<'a, S: Source + Sync + 'static>(
+    db: &'a Db<ProgramInputs<S>>,
+    (address, thumb): (u64, bool),
+) -> AloneGather<'a> {
     let view = View::new(db, true);
-    let target = view
-        .machine_in(thumb)
-        .map(|machine| view.target_of(machine, address));
-    let walked = db
-        .get::<Walked>(&(address, thumb))
-        .expect("a walk asks for no callee");
-    match (target, walked.resolved()) {
-        (_, Err(_)) => unread(Unreadable::NotWalked),
-        (Some(Ok(target)), Ok(walked)) => {
-            // The database thread resolves what the statement asks of other bodies.
-            let stated = Stated {
-                resolver: Some(&view),
-                ..stated
-            };
-            crate::native::callee_read(&target, &view, address, walked, stated)
-        }
-        _ => unread(Unreadable::NotPrepared),
+    match alone_inputs(db, &view, (address, thumb)) {
+        Err(reason) => AloneGather::Read(Box::new(unread(reason, r2source::Premises::new()))),
+        Ok((machine, target, walk)) => match machine.profile {
+            Some(profile) => AloneGather::Task(Box::new(AloneTask {
+                parts: target.parts(),
+                profile,
+                gathered: super::snapshot::Gathered::of(&view, &walk),
+                walk,
+                address,
+            })),
+            None => AloneGather::Here,
+        },
+    }
+}
+
+/// What a worker's alone read came to.
+pub(super) enum AloneOutcome {
+    /// The read, the byte ranges it read beyond what was gathered and the work it counted, which
+    /// joins the request's where the row is held.
+    Read {
+        read: Box<CalleeRead>,
+        taken: Option<super::snapshot::Read>,
+    },
+    /// A question nothing gathered answers, or no decoder here: the database thread reads it.
+    Here,
+    Stopped,
+    /// A defect outside the read's own boundaries, raised again on the database thread at its turn.
+    Panicked(crate::isolation::Panicked),
+}
+
+/// One body read alone on a worker, against `tables` and what was gathered for it, decoding with
+/// this thread's own load of the specification: pure, it touches no database (D695).
+pub(super) fn run_alone<S: Source + Sync>(
+    tables: &super::snapshot::Tables<'_, S>,
+    task: AloneTask<'_>,
+) -> AloneOutcome {
+    let Ok(disasm) = r2sleigh_lift::Disassembler::shared_profile_for_analysis(task.profile) else {
+        return AloneOutcome::Here;
+    };
+    let target = task.parts.with(&disasm);
+    let snapshot = super::snapshot::Snapshot::new(tables, task.gathered);
+    let read = crate::Stopped::caught(|| {
+        crate::isolation::isolated(|| {
+            crate::native::alone_read(&target, &snapshot, task.address, &task.walk)
+        })
+    });
+    let taken = snapshot.into_read();
+    match read {
+        Err(crate::Stopped) => AloneOutcome::Stopped,
+        Ok(Err(panicked)) => AloneOutcome::Panicked(panicked),
+        Ok(Ok(_)) if taken.missed => AloneOutcome::Here,
+        Ok(Ok(read)) => AloneOutcome::Read {
+            read: Box::new(read),
+            taken: Some(taken),
+        },
     }
 }
 
@@ -379,7 +477,7 @@ impl PartialEq for Sealing {
     }
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Sealed {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Sealed {
     type Key = Key;
     type Value = Sealing;
     const NAME: &'static str = "sealed";
@@ -434,7 +532,7 @@ impl PartialEq for Render {
     }
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Rendered {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Rendered {
     type Key = Key;
     type Value = Render;
     const NAME: &'static str = "rendered";

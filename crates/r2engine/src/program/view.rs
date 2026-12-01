@@ -12,7 +12,7 @@ use crate::native::{NativeRefusal, NativeTarget};
 use crate::query::db::Db;
 
 /// Which instruction set the code the survey found is in.
-pub(super) fn modes<S: Source + 'static>(
+pub(super) fn modes<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
 ) -> Arc<super::requests::ModeMap> {
     let modes = db.get::<super::requests::Modes>(&());
@@ -34,7 +34,7 @@ pub(super) fn endianness(endian: super::Endian) -> r2il::Endianness {
 
 /// One open program, read through its database. Its tables are the held ones, shared by `Arc` with
 /// a worker's snapshot (D695).
-pub(crate) struct View<'a, S: Source + 'static> {
+pub(crate) struct View<'a, S: Source + Sync + 'static> {
     pub(super) db: &'a Db<ProgramInputs<S>>,
     names: Arc<NameDb>,
     imports: Arc<naming::Linkage>,
@@ -48,7 +48,7 @@ pub(crate) struct View<'a, S: Source + 'static> {
     halts: bool,
 }
 
-impl<S: Source + 'static> Clone for View<'_, S> {
+impl<S: Source + Sync + 'static> Clone for View<'_, S> {
     fn clone(&self) -> Self {
         Self {
             db: self.db,
@@ -62,7 +62,7 @@ impl<S: Source + 'static> Clone for View<'_, S> {
     }
 }
 
-impl<'a, S: Source + 'static> View<'a, S> {
+impl<'a, S: Source + Sync + 'static> View<'a, S> {
     /// What the row of the import sealed at `slot` states through `pick`, and the convention it
     /// is called under; `None` where no row binds it or the row states nothing there.
     fn import_through<T>(
@@ -124,6 +124,16 @@ impl<'a, S: Source + 'static> View<'a, S> {
     /// The program's linkage code: its stubs and the sections that hold only linkage code.
     pub(super) fn linkage(&self) -> &naming::Linkage {
         &self.imports
+    }
+
+    /// The same linkage, shared with a worker's snapshot (D695).
+    pub(super) fn linkage_shared(&self) -> Arc<naming::Linkage> {
+        Arc::clone(&self.imports)
+    }
+
+    /// What this binary calls each address it names, shared with a worker's snapshot (D695).
+    pub(super) fn names(&self) -> Arc<NameDb> {
+        Arc::clone(&self.names)
     }
 
     pub(super) fn source(&self) -> &'a S {
@@ -277,13 +287,13 @@ impl<'a, S: Source + 'static> View<'a, S> {
     }
 }
 
-impl<S: Source + 'static> crate::query::Decoders for View<'_, S> {
+impl<S: Source + Sync + 'static> crate::query::Decoders for View<'_, S> {
     fn at(&self, vaddr: u64) -> Option<&Machine> {
         self.machine_at(vaddr)
     }
 }
 
-impl<S: Source + 'static> crate::body::Bytes for View<'_, S> {
+impl<S: Source + Sync + 'static> crate::body::Bytes for View<'_, S> {
     fn loader_writes(&self) -> &[LoaderWrite] {
         &self.source().container().loader_writes
     }
@@ -314,7 +324,7 @@ impl<S: Source + 'static> crate::body::Bytes for View<'_, S> {
     }
 }
 
-impl<S: Source + 'static> crate::body::Program for View<'_, S> {
+impl<S: Source + Sync + 'static> crate::body::Program for View<'_, S> {
     fn is_entry(&self, vaddr: u64) -> bool {
         self.starts.holds(vaddr)
     }
@@ -387,7 +397,7 @@ impl<S: Source + 'static> crate::body::Program for View<'_, S> {
     }
 }
 
-impl<S: Source + 'static> crate::native::AloneProgram for View<'_, S> {
+impl<S: Source + Sync + 'static> crate::native::AloneProgram for View<'_, S> {
     /// The request's control, which can stop the work but never enters an answer.
     fn control(&self) -> crate::EngineExecutionControl {
         self.db.inputs().control.clone()
@@ -465,7 +475,7 @@ impl<S: Source + 'static> crate::native::AloneProgram for View<'_, S> {
     }
 }
 
-impl<S: Source + 'static> crate::native::Program for View<'_, S> {
+impl<S: Source + Sync + 'static> crate::native::Program for View<'_, S> {
     fn note_rebuilt(&self) {
         self.db.note_rebuilt();
     }

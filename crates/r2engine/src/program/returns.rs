@@ -74,7 +74,7 @@ impl BodyWalk {
 }
 
 /// Discovery's walker over one open program.
-pub(super) struct Walking<'p, S: Source + 'static> {
+pub(super) struct Walking<'p, S: Source + Sync + 'static> {
     program: View<'p, S>,
     primary: NativeTarget<'p>,
     thumb: Option<NativeTarget<'p>>,
@@ -165,7 +165,7 @@ impl crate::body::Program for Knowing<'_> {
     }
 }
 
-impl<'p, S: Source + 'static> Walking<'p, S> {
+impl<'p, S: Source + Sync + 'static> Walking<'p, S> {
     /// A walker over both instruction sets, entering each body in the set `entered` chooses.
     pub(super) fn new(program: View<'p, S>, entered: bool) -> Result<Self, String> {
         let decoder = |machine: Option<&'p Machine>| machine.map(|m| program.decoder_of(m));
@@ -256,7 +256,7 @@ impl<'p, S: Source + 'static> Walking<'p, S> {
     }
 }
 
-impl<S: Source + 'static> Walker for Walking<'_, S> {
+impl<S: Source + Sync + 'static> Walker for Walking<'_, S> {
     type Walk = BodyWalk;
     type Refusal = NativeRefusal;
 
@@ -380,7 +380,7 @@ impl<S: Source + 'static> Walker for Walking<'_, S> {
     }
 }
 
-impl<S: Source + 'static> Walking<'_, S> {
+impl<S: Source + Sync + 'static> Walking<'_, S> {
     /// A finished body walked on through its dispatch tables' arms (`Walker::dispatch`).
     fn dispatched(
         &self,
@@ -488,7 +488,7 @@ impl<S: Source + 'static> Walking<'_, S> {
 /// in Thumb; the lazy least fixpoint, sharing answers (doc/adr-query-database.md, Q3).
 pub(crate) struct ComesBack;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for ComesBack {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for ComesBack {
     type Key = (u64, bool);
     type Value = Return;
     const NAME: &'static str = "comes-back";

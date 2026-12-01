@@ -119,6 +119,15 @@ pub fn isolated<T>(work: impl FnOnce() -> T) -> Result<T, Panicked> {
     })
 }
 
+/// Raise on this thread a panic a worker caught, at the boundary that would have caught it here:
+/// its location is recorded for that boundary, and its message unwinds (D695).
+pub fn raise(panicked: Panicked) -> ! {
+    if DEPTH.with(Cell::get) > 0 {
+        RAISED.with(|raised| *raised.borrow_mut() = panicked.location);
+    }
+    std::panic::resume_unwind(Box::new(panicked.message))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +141,16 @@ mod tests {
         let location = caught.location.expect("the hook saw it");
         assert!(location.file.ends_with("isolation.rs"), "{location}");
         assert_eq!(location.line, line);
+    }
+
+    #[test]
+    fn a_panic_a_worker_caught_is_raised_here_with_its_location() {
+        let line = line!() + 1;
+        let worker = std::thread::spawn(|| isolated(|| -> u32 { panic!("on a worker") }));
+        let caught = (worker.join().expect("the worker ends")).expect_err("it panicked");
+        let raised = isolated(|| -> u32 { raise(caught.clone()) }).expect_err("raised here");
+        assert_eq!(raised, caught);
+        assert_eq!(raised.location.expect("where it was raised").line, line);
     }
 
     #[test]

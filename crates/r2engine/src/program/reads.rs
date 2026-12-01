@@ -12,7 +12,7 @@ use crate::query::references::Role;
 
 /// Whether the program enters `callee` only by the `calls` read: no other way in it shows, and every
 /// call the reference index claims is one of them (doc/adr-resolved-bodies.md, "Closed world").
-pub(super) fn only_called<S: Source + 'static>(
+pub(super) fn only_called<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     callee: u64,
     calls: u32,
@@ -39,7 +39,7 @@ pub(super) fn only_called<S: Source + 'static>(
 }
 
 /// Whether the `calls` read are every call the reference index claims to `callee`.
-pub(super) fn calls_claimed<S: Source + 'static>(
+pub(super) fn calls_claimed<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     callee: u64,
     calls: u32,
@@ -120,7 +120,7 @@ impl WaysIn {
     }
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Escapes {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Escapes {
     type Key = ();
     type Value = Option<Arc<WaysIn>>;
     const NAME: &'static str = "escapes";
@@ -265,7 +265,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Escapes {
 
 /// The first code byte the file holds that no walked body, linkage section or padding accounts
 /// for: the sections the container states as code, else its executable segments.
-fn unaccounted_code<S: Source + 'static>(
+fn unaccounted_code<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     survey: &super::requests::Survey,
     targets: &mut Vec<u64>,
@@ -330,7 +330,7 @@ struct Gap {
 
 /// Whether these bytes hold no code that could reach or name a function discovery does not know. Its direct
 /// transfers' targets, and after an exit every address it holds, join `targets` (doc/adr-result-side.md, "S18b as built"). `O(bytes)`.
-fn padding<S: Source + 'static>(
+fn padding<S: Source + Sync + 'static>(
     view: &View<'_, S>,
     disasm: &r2sleigh_lift::Disassembler,
     known: &dyn Fn(u64) -> bool,

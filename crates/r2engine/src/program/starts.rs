@@ -34,7 +34,7 @@ impl StatedStarts {
 /// Asked only for an entry a call or a jump offers, so a request that runs no discovery builds none.
 pub(super) struct StatedExtents;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for StatedExtents {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for StatedExtents {
     type Key = ();
     type Value = crate::discovery::Holders;
     const NAME: &'static str = "stated-extents";
@@ -67,7 +67,7 @@ pub(super) fn within(extents: &crate::discovery::Holders, vaddr: u64) -> Option<
 /// The program's stated starts, read once from the container and the decoded stubs.
 pub(super) struct Stated;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Stated {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Stated {
     type Key = ();
     /// Shared with a worker's snapshot (D695).
     type Value = std::sync::Arc<StatedStarts>;
@@ -119,7 +119,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Stated {
 
 /// A defined function symbol, or an export where the container states code: a directory states
 /// no type, and an exported address in code is called from outside (PE).
-fn begins_a_function<S: Source + 'static>(
+fn begins_a_function<S: Source + Sync + 'static>(
     inputs: &ProgramInputs<S>,
     symbol: &r2abi::statement::Symbol,
 ) -> bool {

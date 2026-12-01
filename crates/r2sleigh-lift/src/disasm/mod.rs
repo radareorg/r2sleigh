@@ -1750,6 +1750,9 @@ pub struct EmbeddedMachine {
     /// machine tuple spells it: `arm` and `thumb` share one instruction set
     /// and one architecture name, and only this tells the trusted lift apart.
     pub cpu: &'static str,
+    /// The embedded profile the specification is, which a worker loads as its own (the instance is
+    /// thread-confined, D695); `None` where none names it, which only its loading thread decodes.
+    pub profile: Option<TrustedSleighProfile>,
 }
 
 impl EmbeddedMachine {
@@ -1817,11 +1820,11 @@ fn machine_of(arch_name: &str, order: ByteOrder, windows: bool) -> Result<Embedd
         ))
     })?;
     // One parse per thread: the trusted lift reads the same specification through its profile.
-    let (arch, disasm) =
-        match TrustedSleighProfile::of_specification(spec.sla, spec.pspec, spec.name) {
-            Some(profile) => Disassembler::shared_arch_and_disassembler(profile)?,
-            None => embedded_arch_and_disassembler(spec.sla, spec.pspec, spec.name)?,
-        };
+    let profile = TrustedSleighProfile::of_specification(spec.sla, spec.pspec, spec.name);
+    let (arch, disasm) = match profile {
+        Some(profile) => Disassembler::shared_arch_and_disassembler(profile)?,
+        None => embedded_arch_and_disassembler(spec.sla, spec.pspec, spec.name)?,
+    };
     Ok(EmbeddedMachine {
         arch,
         disasm,
@@ -1829,6 +1832,7 @@ fn machine_of(arch_name: &str, order: ByteOrder, windows: bool) -> Result<Embedd
         compilers: spec.compilers,
         dwarf: crate::profile::DwarfRegisters::parse(spec.dwarf),
         cpu: spec.cpu,
+        profile,
     })
 }
 

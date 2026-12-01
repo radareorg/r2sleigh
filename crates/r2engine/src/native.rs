@@ -221,7 +221,60 @@ pub struct Assembly<'a> {
     pub compiler: &'a LanguageProfile,
 }
 
+/// A target less its decoder: what crosses to a worker, which decodes with its own thread's load of
+/// the same specification (D695). Every field is shared, so it is `Send`.
+pub(crate) struct TargetParts<'a> {
+    arch: &'a r2ssa::Arch,
+    cpu: &'a str,
+    convention: Arc<ConventionModel>,
+    compiler: &'a LanguageProfile,
+    call: Arc<ConventionModel>,
+    program: Option<Assembly<'a>>,
+    dwarf: &'a r2sleigh_lift::profile::DwarfRegisters,
+    imports: &'a crate::imports::Imports,
+    declarations: &'a r2abi::Declarations,
+    data_model: Option<&'static r2abi::CDataModel>,
+    premises: std::collections::BTreeSet<r2source::Premise>,
+}
+
+impl TargetParts<'_> {
+    /// The target again, decoding with `disasm`: the same specification, another thread's load.
+    pub(crate) fn with<'b>(&'b self, disasm: &'b Disassembler) -> NativeTarget<'b> {
+        NativeTarget {
+            arch: self.arch,
+            disasm,
+            cpu: self.cpu,
+            convention: Arc::clone(&self.convention),
+            compiler: self.compiler,
+            call: Arc::clone(&self.call),
+            program: self.program.clone(),
+            dwarf: self.dwarf,
+            imports: self.imports,
+            declarations: self.declarations,
+            data_model: self.data_model,
+            premises: self.premises.clone(),
+        }
+    }
+}
+
 impl<'a> NativeTarget<'a> {
+    /// The target less its decoder, which is the one thread-confined part (D695).
+    pub(crate) fn parts(&self) -> TargetParts<'a> {
+        TargetParts {
+            arch: self.arch,
+            cpu: self.cpu,
+            convention: Arc::clone(&self.convention),
+            compiler: self.compiler,
+            call: Arc::clone(&self.call),
+            program: self.program.clone(),
+            dwarf: self.dwarf,
+            imports: self.imports,
+            declarations: self.declarations,
+            data_model: self.data_model,
+            premises: self.premises.clone(),
+        }
+    }
+
     /// The target an import is placed in: the program's own convention, which its libraries run
     /// under; `None` where it is this function's too.
     pub fn importing(&self) -> Option<Self> {
@@ -1473,6 +1526,29 @@ fn kept_bodies(targets: &[u64], program: &dyn AloneProgram) -> Vec<u64> {
         .filter(|address| program.import_at(*address).is_none())
         .filter(|address| crate::stated::sealed_import(program, *address).is_none())
         .collect()
+}
+
+/// The call targets whose model an alone read of `walk` asks (`site_convention_at`), in the order
+/// `declare_imports` asks them: what the database thread gathers before a worker reads the body.
+pub(crate) fn alone_targets(walk: &Walk, program: &dyn AloneProgram) -> Vec<u64> {
+    reached(&walk.root.body, program)
+}
+
+/// The bodies whose kept set an alone read of `walk` asks (`kept_at`), in the order `Callees::keep`
+/// asks them: gathered too (D695). `O(targets log targets)`.
+pub(crate) fn alone_kept(walk: &Walk, program: &dyn AloneProgram) -> Vec<u64> {
+    kept_bodies(&reached(&walk.root.body, program), program)
+}
+
+/// One body read alone, against its imports and its callees' kept sets: what `CalleeReads` holds,
+/// read wherever `program` answers it, a worker's snapshot or the database's view (D695).
+pub(crate) fn alone_read(
+    target: &NativeTarget<'_>,
+    program: &dyn AloneProgram,
+    address: u64,
+    walk: &Walk,
+) -> CalleeRead {
+    callee_read(target, program, address, walk, Stated::default())
 }
 
 /// One callee's body, prepared against what the binary declares about it and its imports, and against no callee body of its own.
