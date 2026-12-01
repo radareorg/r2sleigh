@@ -653,6 +653,9 @@ floor made exact), all from the one call model. The 42 disagreements with round-
 
 The census is byte-identical to round-19. `census.py stats` moves under the one call model (its
 baseline commit names each counter). cargo-mutants: 62 of 62 viable mutants of `arity.rs` caught.
+Wall at W = 1 against round-19: vim 88.7 → 90.3 s, pumasim 27.6 → 27.0 s, 0pack 16.1 → 18.9 s,
+bash 14.1 → 14.3 s. Of 0pack's rise about 1.3 s is the skeleton and the rest the one call model's
+`Summary` rows; D694's deletion of the arity re-preparations is to repay both.
 
 ## What it deletes
 

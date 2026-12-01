@@ -739,52 +739,42 @@ impl StackArgument {
 }
 
 /// The merges that hand a call what the function was handed (`merges_of_arrivals`), found once
-/// for every call [`written_before_call`] asks of.
+/// for every call [`written_value`] asks of.
 pub(crate) fn arrival_merges(graph: &SsaGraph) -> crate::dense::IdSet<ValueId> {
     merges_of_arrivals(graph)
 }
 
-/// Whether the convention's count with no statement reads `slot` off the registers at the call at
-/// `at` (`convention_call_boundary`): a value the body wrote reaches it, no merge with an arrival
-/// nor an earlier call's clobber. One reaching walk.
-pub(crate) fn written_before_call(
-    body: Body<'_>,
-    at: InstId,
-    slot: CanonicalStorageId,
+/// Whether the convention's count with no statement reads what `reaching` (a slot's value at a
+/// call, merges unresolved) finds off the registers (`convention_call_boundary`): a value the body
+/// wrote, no merge with an arrival nor an earlier call's clobber.
+pub(crate) fn written_value(
+    graph: &SsaGraph,
+    reaching: Option<ReachingAbiState>,
     arrivals: &crate::dense::IdSet<ValueId>,
 ) -> bool {
-    let Body {
-        function,
-        prep,
-        graph,
-        machine_context,
-    } = body;
-    let (Some(machine_context), Some((block_addr, op_index))) =
-        (machine_context, graph.walk_start(at))
-    else {
-        return false;
-    };
-    let reaching = reaching_abi_value_in_block_with_policy(
-        function,
-        prep,
-        graph,
-        machine_context,
-        block_addr,
-        op_index,
-        slot,
-        false,
-    );
     matches!(reaching, Some(ReachingAbiState::Value(value))
         if graph.written_by_body(value)
             && !arrivals.contains(value)
             && !value_is_call_clobber(graph, value))
 }
 
+/// One solver of where the stack pointer stands at each call, which every call that asks shares.
+pub(crate) fn stack_pointer_reaching<'a>(
+    function: &'a SSAFunction,
+    graph: &'a SsaGraph,
+) -> Option<ReachingStorage<'a>> {
+    (function.stack_pointer_carrier()).map(|carrier| ReachingStorage::new(function, graph, carrier))
+}
+
 /// The convention's argument-area slots a call finds stored before it, from the first: each slot's
 /// offset at the call with the widths stored there, up to the first slot holding none, so the walk
 /// ends at the stores the run before the call makes; a transfer spends `spent` bytes of the stack
 /// before the callee reads it. `O(slots × widths)` stack walks.
-pub(crate) fn stored_stack_homes(body: Body<'_>, at: InstId, spent: i64) -> Vec<(i64, Vec<u32>)> {
+pub(crate) fn stored_stack_homes(
+    body: Body<'_>,
+    (at, spent): (InstId, i64),
+    mut stack_pointer: Option<&mut ReachingStorage<'_>>,
+) -> Vec<(i64, Vec<u32>)> {
     let Body {
         function,
         prep,
@@ -801,9 +791,6 @@ pub(crate) fn stored_stack_homes(body: Body<'_>, at: InstId, spent: i64) -> Vec<
     else {
         return homes;
     };
-    let mut stack_pointer = function
-        .stack_pointer_carrier()
-        .map(|carrier| ReachingStorage::new(function, graph, carrier));
     let stride = placement.stride_bytes();
     let mut widths = [stride, 8, 4, 2, 1]
         .into_iter()
@@ -824,7 +811,7 @@ pub(crate) fn stored_stack_homes(body: Body<'_>, at: InstId, spent: i64) -> Vec<
                         block_addr,
                         op_index,
                     };
-                    reaching_stack_argument_before_call(at, argument, stack_pointer.as_mut())
+                    reaching_stack_argument_before_call(at, argument, stack_pointer.as_deref_mut())
                         .is_some()
                 })
             })

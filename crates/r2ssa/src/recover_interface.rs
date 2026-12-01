@@ -2874,6 +2874,10 @@ fn arity_skeleton(
         (facts.call_sites.by_id.values()).any(|site| site.direct_target.is_some_and(walked));
     let dependents = calls_a_body.then(|| dependents_of(graph, registers, uses, entry_values));
     let arrivals = calls_a_body.then(|| crate::semantic::arrival_merges(graph));
+    // One solve of where the stack pointer stands, shared by every walked call's argument area.
+    let mut stack_pointer = calls_a_body
+        .then(|| crate::semantic::stack_pointer_reaching(func, graph))
+        .flatten();
     let mut columns = Vec::new();
     for boundary in facts.boundaries.calls.values() {
         let target =
@@ -2896,16 +2900,37 @@ fn arity_skeleton(
             formats: Box::default(),
         };
         let walk = machine_context.zip(graph.walk_start(boundary.at));
-        if let Some((context, _)) = walk {
-            for (at, (_, slot)) in registers.iter().enumerate() {
-                if arrives_untouched((func, prep, graph, context), boundary.at, *slot) {
+        let body_call = matches!(callee, Callee::Body(_));
+        // Whether each slot's entry value may arrive (unseen, or no value the body wrote; a proven
+        // slot is no probe and no hole), and a walked call's slots written before it (W7).
+        if let Some((context, (block, op))) = walk {
+            for (at, (class, slot)) in registers.iter().enumerate() {
+                let integer = *class == SlotClass::Integer;
+                if !(body_call && integer || !uses[at].proves()) {
+                    continue;
+                }
+                let reached = crate::semantic::reaching_abi_value_in_block_with_policy(
+                    func, prep, graph, context, block, op, *slot, false,
+                );
+                if reached.is_none_or(|state| match state {
+                    crate::semantic::ReachingAbiState::PreservedEntry => true,
+                    crate::semantic::ReachingAbiState::Value(value) => {
+                        !graph.written_by_body(value)
+                    }
+                }) {
                     column.may.insert(SlotId::from_index(at));
+                }
+                let arrivals = arrivals.as_ref().filter(|_| body_call && integer);
+                if arrivals.is_some_and(|arrivals| {
+                    crate::semantic::written_value(graph, reached, arrivals)
+                }) {
+                    column.written.insert(SlotId::from_index(at));
                 }
             }
         }
         // What a callee reading a slot finds there, whatever merges into it, and what that carries.
-        if let (Callee::Body(_), Some((context, (block, op))), Some(dependents), Some(arrivals)) =
-            (callee, walk, &dependents, &arrivals)
+        if let (true, Some((context, (block, op))), Some(dependents)) =
+            (body_call, walk, &dependents)
         {
             let body = crate::semantic::Body {
                 function: func,
@@ -2913,13 +2938,6 @@ fn arity_skeleton(
                 graph,
                 machine_context: Some(context),
             };
-            let integers = (registers.iter().enumerate())
-                .filter(|(_, (class, _))| *class == SlotClass::Integer);
-            for (at, (_, slot)) in integers {
-                if crate::semantic::written_before_call(body, boundary.at, *slot, arrivals) {
-                    column.written.insert(SlotId::from_index(at));
-                }
-            }
             let mut feeds = Vec::with_capacity(slots);
             let mut formats = Vec::new();
             for (at, (_, slot)) in registers.iter().enumerate() {
@@ -2945,7 +2963,12 @@ fn arity_skeleton(
             }
             column.feeds = feeds.into_boxed_slice();
             column.formats = formats.into_boxed_slice();
-            let stored = crate::semantic::stored_stack_homes(body, boundary.at, spent).into_iter();
+            let stored = crate::semantic::stored_stack_homes(
+                body,
+                (boundary.at, spent),
+                stack_pointer.as_mut(),
+            );
+            let stored = stored.into_iter();
             column.stack = stored
                 .map(|(offset, widths)| (offset, widths.into()))
                 .collect();
@@ -3027,30 +3050,6 @@ fn slot_of(
         .position(|(_, slot)| slot.location() == storage.location());
     own.or_else(|| shared_position(slots, storage).map(usize::from))
         .filter(|at| *at < registers.len())
-}
-
-/// Whether the call at `at` may be handed `slot` as the function entered with it: unseen there, or
-/// a value the body did not write.
-fn arrives_untouched(
-    (func, prep, graph, context): (
-        &SSAFunction,
-        Option<&crate::DecompilePrepFacts>,
-        &SsaGraph,
-        &crate::SourceMachineContext,
-    ),
-    at: crate::InstId,
-    slot: CanonicalStorageId,
-) -> bool {
-    let Some((block_addr, op_index)) = graph.walk_start(at) else {
-        return false;
-    };
-    let reached = crate::semantic::reaching_abi_value_in_block_with_policy(
-        func, prep, graph, context, block_addr, op_index, slot, false,
-    );
-    reached.is_none_or(|state| match state {
-        crate::semantic::ReachingAbiState::PreservedEntry => true,
-        crate::semantic::ReachingAbiState::Value(value) => !graph.written_by_body(value),
-    })
 }
 
 /// Whether an operation reads `value`, directly or through the merges it flows into: a merge alone
