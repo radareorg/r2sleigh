@@ -140,6 +140,17 @@ struct SSAVarFields {
     lane: bool,
 }
 
+/// `SSAVar::index_hash` over raw fields. Each round is a bijection of the state, and the first
+/// packs the name above the version, so variables one field (or one name and version) apart differ.
+fn index_hash_of(name: u32, version: u32, rest: [u64; 4]) -> u64 {
+    let round = |state: u64, word: u64| {
+        let mixed = (state ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        mixed ^ (mixed >> 29)
+    };
+    rest.into_iter()
+        .fold(round(u64::from(name) << 32, u64::from(version)), round)
+}
+
 impl From<SSAVarFields> for SSAVar {
     fn from(fields: SSAVarFields) -> Self {
         Self {
@@ -326,19 +337,16 @@ impl SSAVar {
     /// spelling contributes its interned identifier, which is assigned in the
     /// order spellings are first seen.
     pub fn index_hash(&self) -> u64 {
-        const ODD: u64 = 0x9e37_79b9_7f4a_7c15;
-        let mut mixed = u64::from(self.name.id());
-        for word in [
-            u64::from(self.version),
-            u64::from(self.size),
-            u64::from(self.flags),
-            self.constant_bits,
-            u64::from(self.rename_disambiguator),
-        ] {
-            mixed = (mixed ^ word).wrapping_mul(ODD);
-            mixed ^= mixed >> 29;
-        }
-        mixed
+        index_hash_of(
+            self.name.id(),
+            self.version,
+            [
+                u64::from(self.size),
+                u64::from(self.flags),
+                self.constant_bits,
+                u64::from(self.rename_disambiguator),
+            ],
+        )
     }
 
     /// The construction-time discriminator that separates two exact storages
@@ -605,12 +613,24 @@ mod tests {
         ]
     }
 
-    /// `index_hash` reads every identity field.
+    /// `index_hash` reads every identity field: one field changed always moves it.
     #[test]
     fn index_hash_tells_every_field_apart() {
         let vars = one_field_apart();
-        let hashes: std::collections::BTreeSet<u64> = vars.iter().map(SSAVar::index_hash).collect();
-        assert_eq!(hashes.len(), vars.len());
+        for var in &vars[1..] {
+            assert_ne!(var.index_hash(), vars[0].index_hash(), "{var:?}");
+        }
+    }
+
+    /// No two (name id, version) pairs collide, whatever order spellings were interned in.
+    #[test]
+    fn index_hash_keeps_every_name_and_version_apart() {
+        let hashes: std::collections::BTreeSet<u64> = (0..64u32)
+            .flat_map(|name| {
+                (0..64u32).map(move |version| index_hash_of(name, version, [8, 0, 0, 0]))
+            })
+            .collect();
+        assert_eq!(hashes.len(), 64 * 64);
     }
 
     /// `dense::HashIndex` places by the low bits and tags by the high 32: 4096 variables apart in a
