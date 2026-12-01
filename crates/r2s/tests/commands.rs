@@ -886,10 +886,13 @@ fn pdd_writes_from_the_sealed_facts() {
 /// it lacks and a value it cannot read are refused, and the value stays.
 #[test]
 fn a_configuration_key_is_read_set_and_refused_by_radare2s_names() {
-    let run = r2s("e; e asm.bytes=false; pd 1 @ 0x401330; e asm.bytes=maybe; e asm.bytes");
+    let run = r2s(
+        "e anal.threads=2; e; e asm.bytes=false; pd 1 @ 0x401330; e asm.bytes=maybe; e asm.bytes",
+    );
     assert_eq!(
         run.out,
-        "asm.bytes = true\n\
+        "anal.threads = 2\n\
+         asm.bytes = true\n\
          asm.demangle = true\n\
          asm.proof = false\n\
          asm.lines = true\n\

@@ -19,23 +19,26 @@ struct Purging;
 #[cfg(not(feature = "dhat-heap"))]
 const PURGE_EVERY: usize = 64 << 20;
 
-/// Bytes freed since the last collect. A plain load and store: the engine frees on one thread.
 #[cfg(not(feature = "dhat-heap"))]
-static FREED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    /// Bytes this thread freed since its last collect: each thread frees into its own heap, so one
+    /// shared count would be one contended line under the preparation pool (D695).
+    static FREED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
-/// Count `size` bytes freed; collect once [`PURGE_EVERY`] have been, a function of the
-/// allocation sequence alone.
+/// Count `size` bytes freed; collect this thread's heap once [`PURGE_EVERY`] have been, a function
+/// of the thread's allocation sequence alone.
 #[cfg(not(feature = "dhat-heap"))]
 fn freed(size: usize) {
-    use std::sync::atomic::Ordering::Relaxed;
-    let freed = FREED.load(Relaxed) + size;
-    if freed < PURGE_EVERY {
-        FREED.store(freed, Relaxed);
-        return;
+    let freed = FREED.with(|freed| {
+        let total = freed.get() + size;
+        freed.set(if total < PURGE_EVERY { total } else { 0 });
+        total
+    });
+    if freed >= PURGE_EVERY {
+        // SAFETY: mimalloc's collect takes no pointer and may run between any two calls.
+        unsafe { libmimalloc_sys::mi_collect(true) }
     }
-    FREED.store(0, Relaxed);
-    // SAFETY: mimalloc's collect takes no pointer and may run between any two calls.
-    unsafe { libmimalloc_sys::mi_collect(true) }
 }
 
 // SAFETY: each method hands the layout's size and alignment to mimalloc's aligned entry points.
