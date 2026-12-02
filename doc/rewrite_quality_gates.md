@@ -34,8 +34,8 @@ tests, `rewrite` among them, and the equivalence jobs shard what `equiv` runs
 serially. `lint`'s `--all-targets` costs CI about 10 s: cold Clippy on four
 jobs took 89.5 s without it and 99.7 s with it.
 `mutants` stays local: CI's `contracts` re-reads the committed mutant outcomes
-(`mutants_d213.py --check`, `mutants_s31a.py --check`) instead of rerunning
-them. `frame` stays local until a job carries the committed census's binaries.
+(`mutants_d213.py --check`, `mutants_s31a.py --check`, `mutants_d730.py --check`)
+instead of rerunning them. `frame` stays local until a job carries the committed census's binaries.
 Equivalence runs last because it exits 3 until a baseline is blessed
 ([testing.md](testing.md)). `R2SLEIGH_MUTANTS_JOBS` (default 2) and
 `R2SLEIGH_MUTANTS_TIMEOUT` (default 300 s) tune local resource use only.

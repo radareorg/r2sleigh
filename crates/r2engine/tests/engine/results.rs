@@ -518,9 +518,10 @@ fn one_condensation_answers_every_member_of_a_cycle() {
         open.rendered(at).expect("it renders");
     }
     let stats = open.analysis_stats();
+    // The last, `caller`'s own arity row (A1, D730): it and `even`, held, over one edge.
     assert_eq!(
         stats.condensed,
-        (2 + 2) + (2 + 2) + (3 + 3) + (3 + 3) + (2 + 2) + (2 + 2),
+        (2 + 2) + (2 + 2) + (3 + 3) + (3 + 3) + (2 + 2) + (2 + 2) + (2 + 1),
         "{stats:?}"
     );
     assert_eq!(stats.defects, 0, "{stats:?}");

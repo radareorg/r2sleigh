@@ -5,7 +5,7 @@ use std::any::TypeId;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use r2ssa::arity::{AritySkeleton, Callee, CalleeArity, Settled};
+use r2ssa::arity::{AritySkeleton, Callee, CalleeArity, Settled, Uncontained};
 use r2ssa::body_boundary::SlotUse;
 use r2ssa::dense::{DenseId, Node as Dense, Reached};
 
@@ -65,6 +65,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Arity {
             .collect::<Vec<_>>();
         let mut rows = vec![None::<Shared<Row>>; count];
         let mut solved = Vec::new();
+        let mut broken = Vec::new();
         for (_, members) in condensation.components() {
             if let [only] = members
                 && let Some(known) = held(db, keys[only.index()], root)
@@ -83,7 +84,18 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Arity {
                 reads: &reads,
                 callers: callers(&reached, members),
             };
-            for (member, statement) in members.iter().zip(component.solve()) {
+            for (member, (statement, uncontained)) in members.iter().zip(component.solve()) {
+                match uncontained {
+                    Some(uncontained) => {
+                        broken.extend(contained(db, keys[member.index()], uncontained))
+                    }
+                    // A declared interface (DWARF, a cited row) or no read: no recovery to check.
+                    None => r2il::refusal_evidence!(
+                        "arity-containment",
+                        "{:#x}: unchecked, no recovered skeleton",
+                        keys[member.index()].0
+                    ),
+                }
                 let transient = cycled.get();
                 let row = Row {
                     statement,
@@ -93,6 +105,8 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Arity {
                 solved.push(*member);
             }
         }
+        // Every row is counted before a broken one fails a debug build.
+        debug_assert!(broken.is_empty(), "A1 fails: {broken:x?}");
         let own = reached.root();
         let row = |node: &Dense| rows[node.index()].clone().expect("every component solved");
         if !cycled.get() {
@@ -213,6 +227,10 @@ fn prepare_alone<S: Source + Sync + 'static>(
                 |place, &node| {
                     if held(db, node, root).is_some() {
                         return Step::Done(Prepared::Leaf);
+                    }
+                    // A held read gathers nothing, so the walk asked last stays (a root's, D730).
+                    if let Ok(Some(read)) = db.held::<CalleeReads>(&node) {
+                        return Step::Done(Prepared::Read(Some(Arc::clone(&read.0))));
                     }
                     // Gathers run in the workers' order: none reuses a walk for being asked last.
                     db.drop_newest::<super::analysis::Walked>();
@@ -357,18 +375,31 @@ struct Component<'c, 'v, S: Source + Sync + 'static> {
     callers: Vec<Vec<usize>>,
 }
 
+/// A member's row: its statement, or nothing (D411).
+type Statement = Option<Arc<r2source::SourceFunctionInterface>>;
+
 /// One member's iterate: what its skeleton settles to so far, `None` before its first evaluation
 /// (the exact statement of nothing, the lattice's bottom).
 type Iterate = Option<Settled>;
 
 impl<S: Source + Sync + 'static> Component<'_, '_, S> {
-    /// The members' statements at their joint least fixpoint.
-    fn solve(&self) -> Vec<Option<Arc<r2source::SourceFunctionInterface>>> {
+    /// The members' statements at their joint least fixpoint, each with what A1 finds its settled
+    /// arity leaves out where it has one (D730).
+    fn solve(&self) -> Vec<(Statement, Option<Uncontained>)> {
         let mut iterates = least_fixpoint(&self.callers, &mut |at, iterates| {
             self.evaluate(at, iterates)
         });
         (0..self.members.len())
-            .map(|at| self.row(at, iterates[at].take()))
+            .map(|at| {
+                let skeleton = (self.reads[at].as_ref()).and_then(|read| read.skeleton.as_ref());
+                let uncontained = skeleton
+                    .zip(iterates[at].as_ref())
+                    .map(|(skeleton, settled)| {
+                        let statement_of = |entry| self.statement_of(skeleton, entry, &iterates);
+                        r2ssa::arity::uncontained(skeleton, settled, &statement_of)
+                    });
+                (self.row(at, iterates[at].take()), uncontained)
+            })
             .collect()
     }
 
@@ -377,23 +408,32 @@ impl<S: Source + Sync + 'static> Component<'_, '_, S> {
     fn evaluate(&self, at: usize, iterates: &[Iterate]) -> Option<Settled> {
         let read = self.reads[at].as_ref()?;
         let skeleton = read.skeleton.as_ref()?;
-        let statement_of = |entry: u64| {
-            let node = (entry, self.view.thumb_at(entry));
-            let dense = Dense::from_index(self.keys.binary_search(&node).ok()?);
-            match self.members.binary_search(&dense) {
-                Ok(member) => self.member_statement(member, skeleton, iterates),
-                Err(_) => {
-                    let row = self.rows[dense.index()].as_ref()?;
-                    let interface = row.0.statement.as_ref()?;
-                    Some(CalleeArity::of(
-                        interface,
-                        skeleton.registers.len(),
-                        &|storage| skeleton.slot_of(storage),
-                    ))
-                }
-            }
-        };
+        let statement_of = |entry| self.statement_of(skeleton, entry, iterates);
         Some(r2ssa::arity::settle(skeleton, &statement_of))
+    }
+
+    /// What the body at `entry` states to a caller whose slots `skeleton` lays out: a member as
+    /// `iterates` state it, every other body as its row does.
+    fn statement_of(
+        &self,
+        skeleton: &AritySkeleton,
+        entry: u64,
+        iterates: &[Iterate],
+    ) -> Option<CalleeArity> {
+        let node = (entry, self.view.thumb_at(entry));
+        let dense = Dense::from_index(self.keys.binary_search(&node).ok()?);
+        match self.members.binary_search(&dense) {
+            Ok(member) => self.member_statement(member, skeleton, iterates),
+            Err(_) => {
+                let row = self.rows[dense.index()].as_ref()?;
+                let interface = row.0.statement.as_ref()?;
+                Some(CalleeArity::of(
+                    interface,
+                    skeleton.registers.len(),
+                    &|storage| skeleton.slot_of(storage),
+                ))
+            }
+        }
     }
 
     /// What member `at` states to a caller whose slots `caller` lays out (`member_statement`).
@@ -410,6 +450,34 @@ impl<S: Source + Sync + 'static> Component<'_, '_, S> {
     fn row(&self, at: usize, settled: Iterate) -> Option<Arc<r2source::SourceFunctionInterface>> {
         row(self.reads[at].as_deref(), settled.as_ref())
     }
+}
+
+/// Counts A1's check on the body at `node` and names what its settled arity leaves out (D730):
+/// the body's entry and that, where A1 fails.
+fn contained<S: Source + Sync + 'static>(
+    db: &Db<ProgramInputs<S>>,
+    node: Node,
+    uncontained: Uncontained,
+) -> Option<(u64, Uncontained)> {
+    db.note_arity_contained(uncontained.is_empty());
+    let (witnessed, may_read, slots) = uncontained.witnessed;
+    r2il::refusal_evidence!(
+        "arity-containment",
+        "{:#x}: {witnessed} witnessed, {may_read} may be read of {slots}: checked",
+        node.0
+    );
+    if uncontained.is_empty() {
+        return None;
+    }
+    r2il::refusal_evidence!(
+        "arity-containment",
+        "{:#x}: read raw, not in may-read: slots {:?}, handed on {:?}, argument-area slots {:?}",
+        node.0,
+        uncontained.registers,
+        uncontained.handed,
+        uncontained.area
+    );
+    Some((node.0, uncontained))
 }
 
 /// What a member whose alone read is `read` states to a caller whose slots `caller` lays out: the
@@ -536,6 +604,7 @@ mod tests {
             observed: Box::new([None; 3]),
             kept: IdSet::new(3),
             opaque: IdSet::new(3),
+            raw: IdSet::new(3),
             columns: Box::new([Column {
                 call: r2ssa::CallSiteId(0),
                 callee: Callee::Body(callee),
@@ -553,6 +622,7 @@ mod tests {
                 formats: Box::default(),
                 constants: Box::default(),
                 vectors: None,
+                handed: Box::default(),
             }]),
             save_area: None,
             pins: Box::default(),
@@ -1001,7 +1071,15 @@ mod tests {
                 let seen = CalleeArity::stated(&interface, (&members[at], settled), 3, &placed)
                     .and_then(|stated| stated.may_read)
                     .map_or(0b111, |may| bits(&may));
+                // A1's check, the dual of `settle`'s reach, holds wherever the fixpoint is sound.
+                let statement_of = |entry: u64| {
+                    let member = members.iter().position(|m| m.entry == entry)?;
+                    let settled = first[member].as_ref()?;
+                    CalleeArity::stated(&interface, (&members[member], settled), 3, &placed)
+                };
+                let uncontained = r2ssa::arity::uncontained(&members[at], settled, &statement_of);
                 let problems = [
+                    (!uncontained.is_empty(), "A1's check fails on the fixpoint"),
                     (want[at] & !may != 0, "may_read misses a slot truly read"),
                     (
                         !reads_past && want[at] & !below != 0,

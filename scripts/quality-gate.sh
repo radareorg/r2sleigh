@@ -283,6 +283,7 @@ if selected contracts; then
     run python3 scripts/audit_abi_rows.py --cc gcc
     run python3 scripts/mutants_d213.py --check
     run python3 scripts/mutants_s31a.py --check
+    run python3 scripts/mutants_d730.py --check
     run python3 -m unittest tests/test_no_plugin.py
     run python3 -m unittest discover -s tests/decbench -p 'test_*.py'
 fi

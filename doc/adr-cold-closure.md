@@ -801,6 +801,97 @@ and in full later, and would build twice. This blocks landing absent a ruling: a
 the unsound first-slot rule's, or fund a staged preparation (a construction held and resumed) as its
 own item.
 
+## D730 as built
+
+A1 (doc/drafts/information-recovery.md §4.4: every entry slot read in any execution is in may(f)) is
+checked on every body with a recovered skeleton, apart from how arity is recovered. D694 broke it for
+three merges because a read fed only a return; the check fails on that class whatever rule recovers
+arity. It has two halves: what the body's own operations read, and what its calls are handed.
+
+- **The own witness** (`r2ssa::arity::RawReads`, stated at recovery on `AritySkeleton::raw` and
+  `AreaSlotRead::raw`). The values the body's own operations read a byte of: one byte closure from
+  roots of its own, never recovery's observations, uses or return roots. The roots: every input of
+  an operation with an effect (`demand::has_effect`); the `CallUse` of each listed, non-ignored
+  argument of a call no walked body's statement or unlisted read decides (a stated import); and in
+  every result lane, whatever the result decision, what wrote a byte a return hands back. An entry
+  register slot is read where an entry value or lane overlapping it is reached; an argument-area
+  slot where the value of a read of it is.
+- **The hand-on witness** (`Column::handed`, `r2ssa::arity::Handing`). For every other call, each
+  slot a `CallUse` fills, with the entry slots no own operation reads whose value reaches a byte of
+  it: a forward mark from those entry values, confirmed by one byte closure per marked value the body
+  wrote. A tail transfer and an untouched entry mint no `CallUse`; there the check reads recovery's
+  column facts (`may`, `found`, `feeds`, `kept`, `opaque`, `loaded`).
+- **What is not a read**, each a fact some other owner states:
+  1. a `CallUse` of a call whose callee's statement decides what it reads, alone: it is read at
+     `Arity`, where the callee's row is known (the hand-on half);
+  2. an entry byte a return hands back through merges, byte views (`Subpiece`, `Piece`) or an
+     insert's base: no operation reads it (an identity hand-back). A `Copy` hand-back is an operation
+     and is a read (the mutual recursion's accumulator); a `Phi` or byte view is not. Ruling 4 of the
+     rebuild plan is open on this boundary and on the argument-slot lanes, xmm0 and x0;
+  3. a merge arm an edge fold proves unread (D214), as the observations read it;
+  4. a store into a frame object whose address never escapes (`frame_reach`): a read of what an
+     object's loads give back reads every value stored into it, in rounds until no object is new.
+- **No exemption.** A variadic save area's slot is `SlotUse::SaveArea`, which `readable` puts in
+  may_read, so A2 holds it whole; the former exemption was dead and read recovery's classification.
+- **The check** (`r2ssa::arity::uncontained`): each raw register slot outside `Settled::may_read`;
+  for each call, the callee read as `settle` reads it (`call_may`, the body's own row for a self
+  call), per slot the call may read: the hand-on witness, an entry arriving where no value is found,
+  what a found value carries, a kept entry where none is found and an opaque one where one is loaded,
+  outside may_read (the dual of settle's per-entry-slot `reaches`); each raw area slot no settled
+  area slot covers, where the area is not unknown or past its budget and no floor reads past its
+  parameters with no list. `Arity` runs it on every member of every component it solves, and
+  `Analysed` asks a root's own row, which no caller asks. It counts `arity_contained` and
+  `arity_uncontained` (`R2S_STATS=1`), traces each row under `R2DEC_TRACE_REFUSAL`
+  (`arity-containment`: slots witnessed, may be read, of how many; a violation named; a body with no
+  recovered skeleton, a declared interface, `unchecked`), and asserts once per `Arity`, after every
+  row is counted, in debug builds. It never moves an arity: it observes.
+- **Shared with recovery**, so a defect there moves both and stays invisible: the byte closure
+  (`bytes::closure_under`), the edge folds, `frame_reach.escaped` and the frame objects, the entry
+  values' definition, the column facts above, and `call_may` (the callee's statement as settle reads
+  it). The roots, the hand-on marks and the per-slot dual are the check's own.
+- **Not witnessed**: the argument area a call is handed (`stack_feeds`), and a value a call finds
+  through memory the body did not frame (only `opaque` and `loaded` say so).
+- **The gates.** `scripts/census.py contain` asks `afi` of every function of each binary in one
+  traced session, prints the rows, the vacuous ones (nothing witnessed, or every slot readable) and
+  the functions checked, with no skeleton or with no row (`--unchecked` names them), and fails on
+  any `arity_uncontained`: CI runs it over the committed corpus and over each x86-64 equivalence
+  shard's builds, whether or not the shard's grading passed. `census.py stats` holds
+  `arity_uncontained` at 0 in every timed case, whatever the baseline.
+
+Measured after review (b9b2a44e and the walk fix): over the committed corpus 518 rows, 518 of 681
+functions checked (the other 163 declare their interface in DWARF: no skeleton), 212 rows
+non-vacuous (175 witness nothing, 131 may read every slot, 103 both); over the 60 x86-64
+equivalence builds 1,340 rows, 1,340 of 1,340 functions, 764 non-vacuous. No violation in either.
+Before review: 237 and 716 rows, 153 and 585 non-vacuous, no root checked. The 20,000-system oracle
+in `program/arity.rs` asserts the check empty on every sound fixpoint.
+
+Mutation (`scripts/mutants_d730.py`, each killed by
+`a1_every_slot_a_settled_body_reads_raw_or_hands_on_is_one_it_may_read` through the debug
+assertion): dropping the D694 direct-return roots, dropping the unproven result's lane roots, and
+`a-found-value-carries-nothing-to-a-call` (settle's `reaches` ignores what a found value carries:
+`f` hands `rsi` to `g` in `rdx`, which `g` may read past its parameters). Skipping the `HandedOn`
+assignment is no A1 defect, since `reached` still puts the slot in may_read; it lowers counts, and
+nine engine arity tests and ten r2ssa settle tests kill it.
+
+Weaker witnesses, tried first, each failed on round 19 without a soundness defect, and set the four
+rules above: a value-level walk read `-O0` homes (`pure_zero_guard`, branchy -O0 `0x401322`: the
+home is loaded only for a callee that reads nothing), an `xor edx, edx` whose fold left a dead
+`Subpiece` (rv -O2 `bit_count`), the bytes above `setg dl` that `movzx` drops (branchy gcc -O1
+`0x401207`), an `rdx` handed back through a merge at the return (rv -O2 `mul_div`) and the
+`cmove` arm a fold proves dead (manual_limits clang -O1 `table_walk`, `0x4012a0`).
+
+Cost: one `over_every_return` per result lane and one closure round per framed object first read,
+`O(K × (V + E) + lanes × (B + E))` per recovery; the hand-on marks `O(R × (V + E))` and one closure
+per marked written `CallUse`; the check `O(calls × R² / 64)` per row. A root's own row is one more
+`Arity` per analysed root, its callees' rows held: `arity.computed` +1 per timed root (+2 for vim's
+`afi; pdd`, +37 over the pumasim session's 50), no other count moved by it. A held alone read no
+longer drops the newest walk in `prepare_alone`, since it gathers nothing: the root's walk stays
+(bash `pdf` re-walks 8 bodies fewer, the pumasim session 114). Release wall at W = 64 against round
+19 (afb80220), three runs: 0pack `pdd` 0x58e3d0 1.04 and 0x62ecf0 0.98, pumasim `pdd` 0x23fdf0 1.00
+and 0x4baf30 1.01, the pumasim session 1.01, vim `afi; pdd` 1.01, bash `pdf` 1.01; peak RSS within
+1.07; every output the same. The session's RSS against one cold request (2.01x, D588's 1.3x) fails
+as round 19's does (1.93x).
+
 ## D715 as built
 
 - **The fact.** System V psABI 1.0, 3.2.3: at a call to a function declared with `...` or with no

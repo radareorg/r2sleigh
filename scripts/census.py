@@ -8,6 +8,13 @@
                                                    empty for `R2S_BLESS=1` to fill (tests/db/README.md)
   census.py sites DIR                              each staged function whose proof line counts a
                                                    residual its text holds no site for; fails on any
+  census.py contain --r2s R2S [--unchecked] [PATH...]
+                                                   A1's containment (D730): `aa` then `afi` of every
+                                                   function, one session per binary (a directory: its
+                                                   binaries, recursively); the settled rows and the
+                                                   functions checked (--unchecked names the rest), and
+                                                   fails on any row whose may-read set misses a slot
+                                                   its body reads raw or hands on
   census.py time --r2s BASE --r2s HEAD [--runs N] [--budget R] [--rss-budget R] [--threads W]
                  [--count-r2s BASE --count-r2s HEAD] [--alloc-budget R] [--heap-budget R]
                  [--causes FILE] [--base-commit SHA] [--only NAME]... --bins DIR
@@ -577,7 +584,7 @@ def stats_lines(path=STATS):
 
 
 # Stats a sound engine holds at 0 in every case, whatever the baseline says: no bless moves them.
-ZERO = ("defects", "arity_unwitnessed", "unwalked")
+ZERO = ("defects", "arity_unwitnessed", "unwalked", "arity_uncontained")
 
 
 def stats_nonzero(measured):
@@ -629,6 +636,70 @@ def stats_cases(args):
     for line in moves:
         print(line, file=sys.stderr)
     if moves:
+        sys.exit(1)
+
+
+def binaries_in(paths):
+    """Each path, a directory read as its executables (no suffix) recursively; the corpus where none."""
+    found = []
+    for path in map(Path, paths):
+        inside = sorted(path.rglob("*")) if path.is_dir() else [path]
+        found.extend(p for p in inside if p.is_file() and os.access(p, os.X_OK) and p.suffix == "")
+    return found if paths else corpus()
+
+
+def contained(binary, executable):
+    """A1's containment over `afi` of every function in one session: the settled rows checked and
+    failed, each function `afl` lists with whether a row was checked for it, and the trace line
+    naming each failure."""
+    listing = r2s(binary, "afl", executable)
+    functions = [line.split()[0] for line in listing.splitlines() if line.startswith("0x")]
+    command = "; ".join(["aa", *(f"afi @ {address}" for address in functions)])
+    argv, _ = invocation(executable, binary, command, 1)
+    done = subprocess.run(argv, capture_output=True, text=True, errors="replace",
+                          env={**os.environ, "R2S_STATS": "1", "R2DEC_TRACE_REFUSAL": "1"})
+    counted = dict((name, int(count)) for name, count in STAT.findall(done.stderr))
+    if done.returncode != 0 or not counted:
+        sys.exit(f"{binary.name}: `aa; afi` of every function exited {done.returncode} and printed no stats")
+    traced = [line.split(": ", 1)[-1] for line in done.stderr.splitlines() if "arity-containment" in line]
+    def entries(suffix):
+        return {int(line.split(":")[0], 16) for line in traced if line.endswith(suffix)}
+    checked, declared = entries(": checked"), entries(": unchecked, no recovered skeleton")
+    # `N witnessed, M may be read of S`: a row with nothing witnessed, or every slot readable, is vacuous.
+    shapes = [tuple(map(int, re.findall(r"\d+", line.split(": ", 1)[1])[:3]))
+              for line in traced if line.endswith(": checked")]
+    vacuous = sum(witnessed == 0 or may == slots for witnessed, may, slots in shapes)
+    named = [line for line in traced if "not in may-read" in line]
+    rows, failed = counted.get("arity_contained", 0), counted.get("arity_uncontained", 0)
+    marked = {f: "checked" if int(f, 16) in checked else "no skeleton" if int(f, 16) in declared else "no row"
+              for f in functions}
+    return rows, failed, list(marked.items()), named, vacuous
+
+
+def contain(args):
+    """A1 on every settled row of each binary (doc/adr-cold-closure.md, "D730 as built"); the functions
+    with no row are counted, and listed with --unchecked."""
+    binaries = binaries_in(args.binaries)
+    if not binaries:
+        sys.exit("contain: no binary")
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+        results = list(pool.map(lambda binary: contained(binary, args.r2s), binaries))
+    checked = failed = vacuous = 0
+    marks = collections.Counter()
+    for binary, (rows, uncontained, listed, named, empty) in zip(binaries, results):
+        checked, failed, vacuous = checked + rows, failed + uncontained, vacuous + empty
+        marks.update(mark for _, mark in listed)
+        if uncontained:
+            print(f"{binary}: {uncontained} of {rows} settled rows miss a slot read raw")
+            print("".join(f"  {line}\n" for line in named), end="")
+        for mark in ("no skeleton", "no row"):
+            if args.unchecked and (missing := [f for f, had in listed if had == mark]):
+                print(f"{binary}: {mark}: {' '.join(missing)}")
+    print(f"contain: {checked} settled rows ({vacuous} vacuous: nothing witnessed or every slot readable), "
+          f"{marks['checked']} of {sum(marks.values())} functions checked ({marks['no skeleton']} with no "
+          f"recovered skeleton, {marks['no row']} with no row) over {len(binaries)} binaries, {failed} miss a "
+          f"slot read raw or handed on")
+    if failed:
         sys.exit(1)
 
 
@@ -925,6 +996,11 @@ def main():
     p = sub.add_parser("sites")
     p.add_argument("dir")
     p.set_defaults(func=sites)
+    p = sub.add_parser("contain")
+    p.add_argument("--r2s", required=True)
+    p.add_argument("--unchecked", action="store_true")
+    p.add_argument("binaries", nargs="*")
+    p.set_defaults(func=contain)
     p = sub.add_parser("time")
     p.add_argument("--r2s", action="append", required=True)
     p.add_argument("--bins", required=True)
