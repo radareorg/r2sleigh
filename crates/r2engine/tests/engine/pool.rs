@@ -1,7 +1,7 @@
 //! The preparation pool (D695): the workers read bodies alone, and the database thread gathers and
 //! finishes every row in one order, so the width moves no answer and no work count.
 
-use crate::common::{self, BASE, Literal};
+use crate::common::{self, BASE, Faulting, Literal};
 use r2engine::program::OpenProgram;
 
 /// `call` from `at` to `to`, as its five bytes.
@@ -80,35 +80,6 @@ fn a_tree_is_read_alone_once_per_body_at_every_width() {
         let reads = program.analysis_stats().callee_reads;
         assert_eq!(reads.recomputed, 0, "W = {width}");
         assert!(reads.computed >= 12, "W = {width}: {reads:?}");
-    }
-}
-
-/// A literal program whose bytes at `at` cannot be read without a defect.
-struct Faulting {
-    literal: Literal,
-    at: u64,
-}
-
-impl r2engine::program::Source for Faulting {
-    fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
-        assert_ne!(vaddr, self.at, "a defect reading {vaddr:#x}");
-        self.literal.read(vaddr, max)
-    }
-
-    fn container(&self) -> &r2engine::program::Container {
-        self.literal.container()
-    }
-
-    fn identity(&self) -> u64 {
-        self.literal.identity()
-    }
-
-    fn byte_revision(&self) -> u64 {
-        self.literal.byte_revision()
-    }
-
-    fn written_since(&self, revision: u64, range: &std::ops::Range<u64>) -> bool {
-        self.literal.written_since(revision, range)
     }
 }
 

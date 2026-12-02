@@ -4,12 +4,12 @@
 use crate::common;
 
 use common::{
-    ARM_ENTRY, BASE, CALLER, FORKED, GUARDED_JOIN, HANDED, HANDS, JOINED, Literal, MOVED, ONE,
-    OVERWRITTEN, PASSES, PLT_CALLER, PLT_STUB, SHIFT_MERGE, SLOT, STEPPED, STUB, THUMB_CALLED,
+    ARM_ENTRY, BASE, CALLER, FORKED, Faulting, GUARDED_JOIN, HANDED, HANDS, JOINED, Literal, MOVED,
+    ONE, OVERWRITTEN, PASSES, PLT_CALLER, PLT_STUB, SHIFT_MERGE, SLOT, STEPPED, STUB, THUMB_CALLED,
     THUMB_LEAF, TRANSFERRED, TWO, VENEER, handing, opened, table_switch, transferring,
 };
 use r2engine::discovery::Basis;
-use r2engine::program::{Container, LoaderWrite, OpenProgram, Source, WriteKind};
+use r2engine::program::{LoaderWrite, OpenProgram, WriteKind};
 use r2engine::query::{
     AnnotationKind, ArgumentSlot, CallArgument, CallBoundaryRefusal, Confidence, Line, Listing,
     Stop, UnstatedImport,
@@ -948,35 +948,6 @@ fn a_function_whose_analysis_is_refused_is_still_listed_and_says_why() {
     assert!(listed(&analysed.lines.value).contains(&0x100e));
 }
 
-/// The literal program, with one address whose bytes cannot be read without a defect.
-struct Faulting {
-    literal: Literal,
-    at: u64,
-}
-
-impl Source for Faulting {
-    fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
-        assert_ne!(vaddr, self.at, "a defect reading {vaddr:#x}");
-        self.literal.read(vaddr, max)
-    }
-
-    fn container(&self) -> &Container {
-        self.literal.container()
-    }
-
-    fn identity(&self) -> u64 {
-        self.literal.identity()
-    }
-
-    fn byte_revision(&self) -> u64 {
-        self.literal.byte_revision()
-    }
-
-    fn written_since(&self, revision: u64, range: &std::ops::Range<u64>) -> bool {
-        self.literal.written_since(revision, range)
-    }
-}
-
 #[test]
 fn a_walk_that_panics_is_the_listings_refusal_and_the_session_goes_on() {
     // The listing it falls back to reads the body the walk holds, and the walk is
@@ -996,7 +967,7 @@ fn a_walk_that_panics_is_the_listings_refusal_and_the_session_goes_on() {
         Err(refused) => refused,
     };
     assert!(refused.contains("the walk panicked at "), "{refused}");
-    assert!(refused.contains("listing.rs"), "{refused}");
+    assert!(refused.contains("common/mod.rs"), "{refused}");
     let defect = format!("a defect reading {ret:#x}");
     assert!(refused.contains(&defect), "{refused}");
     // The same defect refused the analysis first, and that is said too.

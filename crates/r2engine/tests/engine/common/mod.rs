@@ -1220,6 +1220,35 @@ impl Source for Literal {
     }
 }
 
+/// A literal program whose instruction at `at` cannot be read without a defect.
+pub struct Faulting {
+    pub literal: Literal,
+    pub at: u64,
+}
+
+impl Source for Faulting {
+    fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
+        assert_ne!(vaddr, self.at, "a defect reading {vaddr:#x}");
+        self.literal.read(vaddr, max)
+    }
+
+    fn container(&self) -> &Container {
+        self.literal.container()
+    }
+
+    fn identity(&self) -> u64 {
+        self.literal.identity()
+    }
+
+    fn byte_revision(&self) -> u64 {
+        self.literal.byte_revision()
+    }
+
+    fn written_since(&self, revision: u64, range: &Range<u64>) -> bool {
+        self.literal.written_since(revision, range)
+    }
+}
+
 /// The literal program, opened.
 pub fn opened() -> OpenProgram<Literal> {
     OpenProgram::of(Literal::new())
