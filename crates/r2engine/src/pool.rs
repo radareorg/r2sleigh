@@ -240,6 +240,13 @@ impl Drop for Pinning<'_> {
 }
 
 /// The tasks a batch hands its first workers, by place, each pulled by one of them.
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        cache_outside_query_database,
+        reason = "one batch's tasks in flight, no program fact"
+    )
+)]
 type Pulled<T> = std::sync::Mutex<std::sync::mpsc::Receiver<(usize, T)>>;
 
 /// One of a batch's first workers: run each task it pulls until the batch drops the sender.
