@@ -217,18 +217,29 @@ pub struct Pads {
 /// One basic block: what it lifts to, the bytes it is, and where it goes.
 #[derive(Debug, Clone)]
 pub struct BodyBlock {
-    pub lifted: R2ILBlock,
-    /// The block's own bytes, which a capture hands to the trusted lift.
-    pub bytes: Vec<u8>,
+    /// The block's lift and bytes, joined from its instructions' as the walk decoded them: a
+    /// capture of the bytes takes it as the trusted lift where it is genuine (D716).
+    pub lift: r2sleigh_lift::WalkedBlock,
     /// Where control continues from this block.
     pub successors: Vec<(AdvisorySuccessorKind, u64)>,
     /// Each transfer to another function the walk read in this block, in operation order.
     pub transfers: Vec<Transfer>,
 }
 
+impl BodyBlock {
+    pub const fn lifted(&self) -> &R2ILBlock {
+        self.lift.block()
+    }
+
+    /// The block's own bytes, which a capture hands to the trusted lift.
+    pub fn bytes(&self) -> &[u8] {
+        self.lift.bytes()
+    }
+}
+
 impl r2ssa::site_boundary::Lifted for BodyBlock {
     fn lifted(&self) -> &R2ILBlock {
-        &self.lifted
+        self.lift.block()
     }
 }
 
@@ -404,8 +415,8 @@ enum Keep {
 /// One instruction the walk decoded, and where control goes after it.
 #[derive(Debug, Clone)]
 struct Instruction {
-    lifted: R2ILBlock,
-    bytes: Vec<u8>,
+    /// Its lift and the bytes it decoded, a part of its block's genuine lift where it is one (D716).
+    lift: r2sleigh_lift::LiftedInstruction,
     terminator: BlockTerminator,
     /// The decode window and context, where the walk keeps its decodes.
     decode: Option<Box<(Vec<u8>, Continuation)>>,
@@ -417,16 +428,19 @@ struct Instruction {
 }
 
 impl Instruction {
+    const fn lifted(&self) -> &R2ILBlock {
+        self.lift.block()
+    }
+
     /// The address after this instruction.
     fn end(&self) -> u64 {
-        self.lifted.addr + self.lifted.size as u64
+        self.lifted().addr + self.lifted().size as u64
     }
 
     /// A copy of the lift, no decode window: what a block of a cut holds.
     fn copied(&self) -> Self {
         Self {
-            lifted: self.lifted.clone(),
-            bytes: self.bytes.clone(),
+            lift: self.lift.clone(),
             terminator: self.terminator.clone(),
             decode: None,
             halts: self.halts,
@@ -1231,7 +1245,7 @@ impl Walk {
             let Some(instruction) = self.decode(addr, disasm, program) else {
                 continue;
             };
-            let end = u64::from(instruction.lifted.size) - 1;
+            let end = u64::from(instruction.lifted().size) - 1;
             if arm && let Some(with) = self.inside(addr + 1, end) {
                 self.overlap(addr, with);
                 continue;
@@ -1303,11 +1317,17 @@ impl Walk {
         let mut fetch = code.bytes.clone();
         fetch.resize(WINDOW, 0);
 
-        // The decoder's context continues where this follows the last decode, exactly as a block lift of the same bytes would.
-        let Ok(one) = disasm.lift_after(&fetch, addr, self.context) else {
+        // The decoder's context continues where this follows the last decode, exactly as a block
+        // lift of the same bytes would; the lift says where that holds (D716).
+        let Ok(one) = disasm.lift_instruction(&fetch, addr, self.context) else {
             return self.stop(addr, UnresolvedReason::Undecodable);
         };
-        let lifted = one.block;
+        let r2sleigh_lift::InstructionLift {
+            instruction: lift,
+            continuation,
+            targets,
+        } = one;
+        let lifted = lift.block();
         if lifted.size == 0 {
             return self.stop(addr, UnresolvedReason::Undecodable);
         }
@@ -1319,15 +1339,14 @@ impl Walk {
         }
 
         // Whether a call comes back is the callee's fact, decided where it is recorded.
-        let terminator = BasicBlock::from_r2il_continuing(&lifted, true).terminator;
-        let bytes = fetch[..lifted.size as usize].to_vec();
-        self.context = Some(one.continuation);
-        for target in one.targets {
+        let terminator = BasicBlock::from_r2il_continuing(lifted, true).terminator;
+        self.context = Some(continuation);
+        for target in targets {
             self.target_contexts
                 .entry(target.address)
                 .or_insert(target.foreign);
         }
-        let decode = self.decodes.then(|| Box::new((fetch, one.continuation)));
+        let decode = self.decodes.then(|| Box::new((fetch, continuation)));
         let arch = disasm.arch_spec();
         let (supervisor, vector) = supervisor_entry(&lifted.ops, arch);
         let halts = (vector.and_then(|vector| program.interrupt_halts(&arch.name, vector)))
@@ -1337,8 +1356,7 @@ impl Walk {
                     .flatten()
             });
         Some(Instruction {
-            lifted,
-            bytes,
+            lift,
             terminator,
             decode,
             halts,
@@ -1458,16 +1476,16 @@ impl Walk {
         previous: Option<&Instruction>,
         program: &dyn Program,
     ) -> (Vec<u64>, Option<Instruction>) {
-        let addr = instruction.lifted.addr;
+        let addr = instruction.lifted().addr;
         let next = instruction.end();
         let mut successors = Vec::new();
-        self.loads.extend(constant_loads(&instruction.lifted.ops));
+        self.loads.extend(constant_loads(&instruction.lifted().ops));
         if self.handles.at != Some(addr) || self.leaders.contains(&addr) {
             self.handles = Handles::default();
         }
         let handles_before = self.handles.held.clone();
         if self.holds_values {
-            self.handles.step(&instruction.lifted, program);
+            self.handles.step(instruction.lifted(), program);
             self.handles.at = Some(next);
         }
         if let BlockTerminator::IndirectCall { fallthrough } = instruction.terminator
@@ -1523,7 +1541,7 @@ impl Walk {
                 }
                 self.call_sites.push((target, addr));
                 // A predicated call reaches the next instruction when its predicate fails, whatever the callee does.
-                let predicated = r2il::predicated_call(&instruction.lifted.ops, next);
+                let predicated = r2il::predicated_call(&instruction.lifted().ops, next);
                 let foreign = self.target_contexts.get(&target).copied().unwrap_or(false);
                 // A call to an import stub whose row halts on the argument it is handed (D211).
                 let halts = (!predicated)
@@ -1551,11 +1569,11 @@ impl Walk {
             // back -- unless it calls through a slot whose pointer the
             // program states, and what it states there never returns.
             BlockTerminator::IndirectCall { fallthrough } => {
-                let ops = &instruction.lifted.ops;
+                let ops = &instruction.lifted().ops;
                 let at = ops
                     .iter()
                     .rposition(|op| matches!(op, r2il::R2ILOp::CallInd { .. }));
-                let through = at.and_then(|at| r2ssa::loaded_target_slot(&instruction.lifted, at));
+                let through = at.and_then(|at| r2ssa::loaded_target_slot(instruction.lifted(), at));
                 let through = through.map(|slot| slot.offset);
                 if let Some(slot) = through
                     && crate::stated::sealed_import(program, slot).is_some()
@@ -1603,12 +1621,12 @@ impl Walk {
         }
         if let Some(link) = &self.link {
             let addresses =
-                r2il::return_addresses(&instruction.lifted.ops, link).collect::<Box<[_]>>();
+                r2il::return_addresses(&instruction.lifted().ops, link).collect::<Box<[_]>>();
             if !addresses.is_empty() {
                 self.return_addresses.insert(addr, addresses);
             }
         }
-        self.decoded.insert(addr, instruction.lifted.size);
+        self.decoded.insert(addr, instruction.lifted().size);
         self.last = Some(addr);
         match &mut self.lifted {
             Some(lifted) => {
@@ -1626,7 +1644,7 @@ impl Walk {
         instruction: &Instruction,
         previous: Option<&Instruction>,
     ) -> Option<u64> {
-        let ops = &instruction.lifted.ops;
+        let ops = &instruction.lifted().ops;
         let at = ops.iter().position(r2il::R2ILOp::is_control_flow)?;
         let r2il::R2ILOp::CallInd { target } = &ops[at] else {
             return None;
@@ -1636,18 +1654,14 @@ impl Walk {
             None => previous.filter(|_| self.last.is_some()),
         }
         .filter(|previous| {
-            previous.end() == instruction.lifted.addr
-                && !self.leaders.contains(&instruction.lifted.addr)
-                && !previous
-                    .lifted
-                    .ops
-                    .iter()
-                    .any(r2il::R2ILOp::is_control_flow)
+            previous.end() == instruction.lifted().addr
+                && !self.leaders.contains(&instruction.lifted().addr)
+                && !(previous.lifted().ops.iter()).any(r2il::R2ILOp::is_control_flow)
         });
         let mut origins = r2ssa::origin::BlockOrigins::default();
         for op in previous
             .into_iter()
-            .flat_map(|previous| &previous.lifted.ops)
+            .flat_map(|previous| &previous.lifted().ops)
         {
             origins.step(op);
         }
@@ -1665,11 +1679,11 @@ impl Walk {
         held: &[Held],
         program: &dyn Program,
     ) -> Option<(Option<u64>, Never)> {
-        let ops = &instruction.lifted.ops;
+        let ops = &instruction.lifted().ops;
         // An indirect branch or call: r2il's transfer names no direct target.
         let transfer = |op: &r2il::R2ILOp| op.transfer().is_some_and(|transfer| !transfer.direct);
         let at = ops.iter().rposition(transfer)?;
-        let slot = r2ssa::loaded_target_slot(&instruction.lifted, at)?.offset;
+        let slot = r2ssa::loaded_target_slot(instruction.lifted(), at)?.offset;
         crate::stated::sealed_import(program, slot)?;
         // Only a proven "never" halts a transfer; a bound's call stays closed, and its tail goes on.
         if let Some(never) = (program.exit_through(slot)).filter(|never| never.proves().is_some()) {
@@ -1746,7 +1760,7 @@ impl Walk {
             let mut parts = lifted.by_ref().take(span.len).collect::<Vec<_>>();
             decodes.extend(parts.iter_mut().filter_map(|instruction| {
                 let (window, continuation) = *instruction.decode.take()?;
-                let lift = instruction.lifted.clone();
+                let lift = instruction.lifted().clone();
                 Some(Decoded {
                     lift,
                     window,
@@ -1928,7 +1942,7 @@ pub fn pads_beside(
     program: &dyn Program,
 ) -> Pads {
     let normal = (body.blocks.iter())
-        .flat_map(|block| block.lifted.instructions.iter().map(|run| (run.addr, 0)))
+        .flat_map(|block| block.lifted().instructions.iter().map(|run| (run.addr, 0)))
         .collect::<BTreeMap<_, _>>();
     let unwinds = body.pads.unwinds.clone();
     let link = program.return_address_register();
@@ -1973,8 +1987,8 @@ fn slot_call(
     base: usize,
     slot_calls: &BTreeMap<u64, u64>,
 ) -> Option<Transfer> {
-    let slot = *slot_calls.get(&instruction.lifted.addr)?;
-    let ops = &instruction.lifted.ops;
+    let slot = *slot_calls.get(&instruction.lifted().addr)?;
+    let ops = &instruction.lifted().ops;
     let at = ops
         .iter()
         .rposition(|op| matches!(op, r2il::R2ILOp::CallInd { .. }))?;
@@ -2022,16 +2036,12 @@ fn transfer_of(
     // The operation that transfers there: a guarded branch is the one naming the arm, not the guard.
     let at = match kind {
         r2source::AdvisoryCallTransfer::TailJump => {
-            instruction.lifted.ops.iter().position(|op| {
+            instruction.lifted().ops.iter().position(|op| {
                 op.transfer()
                     .is_some_and(|transfer| transfer.direct && transfer.target.offset == target)
             })?
         }
-        _ => instruction
-            .lifted
-            .ops
-            .iter()
-            .position(r2il::R2ILOp::is_control_flow)?,
+        _ => (instruction.lifted().ops.iter()).position(r2il::R2ILOp::is_control_flow)?,
     };
     Some(Transfer {
         op: base + at,
@@ -2058,10 +2068,10 @@ fn successors_after<P: std::borrow::Borrow<Instruction>>(
     // what says so, and the walk followed it for the same reason.
     let returns = matches!(last.terminator, BlockTerminator::IndirectBranch)
         && link.is_some_and(|link| {
-            (parts.iter()).any(|part| r2il::returns_to(&part.borrow().lifted.ops, end, link))
+            (parts.iter()).any(|part| r2il::returns_to(&part.borrow().lifted().ops, end, link))
         });
     let arms = dispatched
-        .get(&last.lifted.addr)
+        .get(&last.lifted().addr)
         .map(Vec::as_slice)
         .unwrap_or_default();
     match (closed, returns) {
@@ -2072,28 +2082,19 @@ fn successors_after<P: std::borrow::Borrow<Instruction>>(
 }
 
 fn finish(parts: &mut Vec<Instruction>, ending: &Ending<'_>, closed: bool) -> BodyBlock {
-    let start = parts[0].lifted.addr;
-    let end = parts
-        .last()
-        .expect("a block holds at least one instruction")
-        .end();
     let successors = successors_after(parts, ending, closed);
-    let size = u32::try_from(end - start).unwrap_or(u32::MAX);
-    let mut bytes = Vec::with_capacity(size as usize);
-    for part in parts.iter() {
-        bytes.extend_from_slice(&part.bytes);
-    }
     let mut transfers = Vec::new();
     let mut base = 0;
     for part in parts.iter() {
         transfers.extend(transfer_of(part, base, ending.tail_calls));
         transfers.extend(slot_call(part, base, ending.slot_calls));
-        base += part.lifted.ops.len();
+        base += part.lifted().ops.len();
     }
-    let lifted = R2ILBlock::join(start, size, parts.drain(..).map(|part| part.lifted));
+    let lift = r2sleigh_lift::WalkedBlock::join(parts.drain(..).map(|part| part.lift).collect());
+    let lifted = lift.block();
     // A tail transfer through a loaded slot leaves by what the slot holds: the slot is its target.
     if let Some(last) = lifted.ops.len().checked_sub(1)
-        && let Some(slot) = r2ssa::terminal_indirect_loaded_slot(&lifted, last)
+        && let Some(slot) = r2ssa::terminal_indirect_loaded_slot(lifted, last)
     {
         transfers.push(Transfer {
             op: last,
@@ -2102,8 +2103,7 @@ fn finish(parts: &mut Vec<Instruction>, ending: &Ending<'_>, closed: bool) -> Bo
         });
     }
     BodyBlock {
-        lifted,
-        bytes,
+        lift,
         successors,
         transfers,
     }
@@ -2216,8 +2216,7 @@ mod transfer_tests {
             cond,
         });
         let instruction = Instruction {
-            lifted,
-            bytes: Vec::new(),
+            lift: r2sleigh_lift::LiftedInstruction::unattested(lifted, Vec::new()),
             decode: None,
             halts: None,
             supervisor: false,

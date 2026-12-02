@@ -102,6 +102,7 @@ class SleighProxy : public Sleigh {
         unique_ptr<vector<string>> getUserOpNamesProxy() const;
         int32_t getAlignmentProxy() const;
         unique_ptr<vector<ContextTargetProxy>> getContextTargetsProxy() const;
+        bool contextCommittedProxy() const;
         void clearCache(const DocumentStorage &processorSpec);
         void initializeFromSla(const std::string &sla);
         void initializeFromRawSla(const std::string &sla);

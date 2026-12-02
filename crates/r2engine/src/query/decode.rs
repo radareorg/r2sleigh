@@ -560,7 +560,7 @@ mod tests {
         let body = crate::body::lift_body(BASE, &thumb.0.disasm, &program, &Default::default())
             .expect("the body walks");
         let mut walked = std::collections::BTreeMap::<u64, Vec<r2il::R2ILOp>>::new();
-        for lifted in body.blocks.iter().map(|block| &block.lifted) {
+        for lifted in body.blocks.iter().map(|block| block.lifted()) {
             for (index, op) in lifted.ops.iter().enumerate() {
                 let at = lifted.instruction_of(index);
                 walked
@@ -803,7 +803,7 @@ mod tests {
         let blocks = body
             .blocks
             .into_iter()
-            .map(|block| block.lifted)
+            .map(|block| block.lift.into_block())
             .collect::<Vec<_>>();
         let starts = blocks.iter().map(|block| block.addr).collect::<Vec<_>>();
         assert_eq!(starts, [0x1000, 0x1002, 0x1003]);
@@ -949,7 +949,9 @@ mod tests {
         let program = Mapped::new(BASE, image);
         let walked = crate::body::lift_body(BASE, &machine.0.disasm, &program, &Default::default());
         let blocks = walked.expect("it walks").blocks.into_iter();
-        let blocks = blocks.map(|block| block.lifted).collect::<Vec<_>>();
+        let blocks = blocks
+            .map(|block| block.lift.into_block())
+            .collect::<Vec<_>>();
         let body = WalkedBody::new(BASE, &blocks, machine.0.tables());
         let answered = Answered {
             decoders: &machine,

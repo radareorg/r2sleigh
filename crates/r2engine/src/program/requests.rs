@@ -159,7 +159,11 @@ fn shape_of(
         .flat_map(|pads| &pads.blocks)
         .map(|block| {
             let successors = block.successors.clone();
-            (block.lifted.addr, u64::from(block.lifted.size), successors)
+            (
+                block.lifted().addr,
+                u64::from(block.lifted().size),
+                successors,
+            )
         });
     let mut blocks = blocks.chain(pad_blocks).collect::<Vec<_>>();
     blocks.sort_by_key(|(start, _, _)| *start);
@@ -174,7 +178,11 @@ fn shape_of(
 fn walked_shape(walk: &crate::native::Walk, pads: Option<&crate::body::Pads>) -> Shape {
     let blocks = (walk.body().blocks.iter()).map(|block| {
         let successors = block.successors.clone();
-        (block.lifted.addr, u64::from(block.lifted.size), successors)
+        (
+            block.lifted().addr,
+            u64::from(block.lifted().size),
+            successors,
+        )
     });
     shape_of(blocks, walk.dispatches(), pads)
 }
@@ -195,10 +203,12 @@ impl WalkView {
         program: &dyn crate::body::Program,
         walk: &crate::native::Walk,
     ) -> Self {
-        let pads = walk.pads(target.disasm, program);
+        // Every target the database thread builds holds its decoder.
+        let pads =
+            (target.decoder()).map_or_else(|_| Default::default(), |d| walk.pads(d, program));
         let shape = walked_shape(walk, Some(&pads));
         let mut lifted = walk.lifted();
-        lifted.extend(pads.blocks.iter().map(|block| block.lifted.clone()));
+        lifted.extend(pads.blocks.iter().map(|block| block.lifted().clone()));
         lifted.sort_by_key(|block| block.addr);
         let unresolved = (walk.body().unresolved.iter())
             .filter(|stop| stop.reason == crate::body::UnresolvedReason::IndirectBranch)
@@ -341,7 +351,7 @@ impl Shape {
         let spans =
             (artifact.obligations().native_spans().values()).map(|span| span.instruction_addr());
         let pads = (pads.into_iter()).flat_map(|pads| &pads.blocks);
-        let runs = pads.flat_map(|block| block.lifted.instructions.iter().map(|run| run.addr));
+        let runs = pads.flat_map(|block| block.lifted().instructions.iter().map(|run| run.addr));
         let starts = spans.chain(runs).collect::<std::collections::BTreeSet<_>>();
         (self.placed(starts, |start| *start).into_iter())
             .map(|(block, held)| super::info::Block {
@@ -725,7 +735,8 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
             let walk = this.body_of(entry).map_err(|refusal| refusal.to_string())?;
             let pads = (this.target(entry).ok())
                 // A pad walk that panics leaves the description without pads, as a listing's does.
-                .and_then(|target| isolated(|| walk.pads(target.disasm, &view)).ok());
+                .and_then(|target| target.decoder().ok())
+                .and_then(|disasm| isolated(|| walk.pads(disasm, &view)).ok());
             let shape = walked_shape(&walk, pads.as_ref());
             let blocks = shape.info_blocks(artifact, pads.as_ref());
             let read = |sealed: &SealedFunctionAnalysis| {

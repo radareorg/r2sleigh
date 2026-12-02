@@ -243,7 +243,8 @@ impl<'a, S: Source + Sync + 'static> View<'a, S> {
         let call = call.map_err(|cycle| NativeRefusal::Prepare(format!("{cycle:?}")))?;
         Ok(NativeTarget {
             arch: machine.tables(),
-            disasm: &machine.disasm,
+            decoder: Some(&machine.disasm),
+            program_counter: machine.disasm.program_counter(),
             cpu: machine.cpu,
             convention: assembly.convention,
             call: (*call).clone()?,

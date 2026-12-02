@@ -101,6 +101,7 @@ fn report_stats(stats: r2engine::query::AnalysisStats) {
     eprintln!("r2s: stats: rebuilt {}", stats.rebuilt);
     eprintln!("r2s: stats: frames_built {}", stats.frames_built);
     eprintln!("r2s: stats: table_seals {}", stats.table_seals);
+    eprintln!("r2s: stats: relifted {}", stats.relifted);
     eprintln!(
         "r2s: stats: site_fates_in_direct_sites {}",
         stats.site_fates_in_direct_sites

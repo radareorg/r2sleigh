@@ -166,6 +166,13 @@ libsla-sys passes the record through as `context_targets` (`bridge.hh`,
 (`ContextTarget`, with `differs`).
 
 Carried in this tree, fork pull requests owed to 0verflowme/libsla-sys and
+0verflowme/libsla (D716): `Sleigh::contextCommitted` passed through as
+`context_committed` (`bridge.hh`, `bridge.cc`, `sys.rs`) and read after each p-code
+decode into `PcodeDisassembly::context_committed`. Where no decode has committed
+context since the last reset, an instruction decoded in the processor specification's
+own context, so a walk's lift of a run of them is the block lift of their bytes.
+
+Carried in this tree, fork pull requests owed to 0verflowme/libsla-sys and
 0verflowme/libsla: GP-2493 renamed `CPUI_EXTRACT` to `CPUI_ZPULL` and added
 `CPUI_SPULL` (74); `sys.rs` states both, and libsla maps them to
 `AnalysisOp::Extract` and `AnalysisOp::SignedExtract`.

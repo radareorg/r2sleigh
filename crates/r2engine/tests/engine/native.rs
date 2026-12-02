@@ -171,7 +171,8 @@ impl Machine {
         let under = &self.conventions[name];
         NativeTarget {
             arch: self.embedded.tables(),
-            disasm: &self.embedded.disasm,
+            decoder: Some(&self.embedded.disasm),
+            program_counter: self.embedded.disasm.program_counter(),
             cpu: self.embedded.cpu,
             convention: std::sync::Arc::clone(&under.convention),
             call: std::sync::Arc::clone(&under.convention),

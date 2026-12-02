@@ -255,6 +255,7 @@ fn pcode_disassembly() {
             held: 1,
             flow: true,
         }],
+        context_committed: true,
     };
     test_round_trip(&value);
 }

@@ -160,6 +160,9 @@ pub struct DbStats {
     pub frame_decision_steps: u64,
     /// Dispatch-table convention seals made by requests that have ended (D403).
     pub table_seals: u64,
+    /// Captures decoded again by requests that have ended, their walk's lift holding no genuine
+    /// block (D716).
+    pub relifted: u64,
     /// Nodes entered plus edges followed by program-graph condensations (D412).
     pub condensed: u64,
     /// Site fates `DirectSites` computed itself: 0 where the callers-first read held `N ⊆ N⁺` (D354).
@@ -421,6 +424,7 @@ impl<I: Inputs + 'static> Db<I> {
         stats.frame_walk_steps += control.frame_walk_steps();
         stats.frame_decision_steps += control.frame_decision_steps();
         stats.table_seals += control.table_seals();
+        stats.relifted += control.relifts();
     }
 
     /// Leave the request where it was stopped; `O(1)`, one load (D689). Called at every compute

@@ -263,7 +263,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for SupervisorHalts {
         let arch = (container.arch.name.as_str(), container.arch.bits);
         let kernel = super::kernel(container);
         let read = crate::isolation::isolated(|| {
-            let walk = crate::body::Lifting::start(entry, target.disasm, &view).ok()?;
+            let walk = crate::body::Lifting::start(entry, target.decoder().ok()?, &view).ok()?;
             let none = walk.supervisor_calls().is_empty();
             let body = walk.into_body();
             (!none).then(|| crate::native::supervisor_halts(&target, &view, kernel, arch, body))
@@ -375,18 +375,17 @@ fn unread(reason: Unreadable, premises: r2source::Premises) -> CalleeRead {
     }
 }
 
-/// One body's alone read as the database thread gathered it for a worker: the target less its
-/// decoder, the specification the worker decodes with, the walk and the rows asked (D695). `Send`.
+/// One body's alone read as the database thread gathered it for a worker, `Send`: the target less
+/// its decoder, the walk whose lift the read takes, and the rows asked (D695, D716).
 pub(super) struct AloneTask<'a> {
     parts: crate::native::TargetParts<'a>,
-    profile: r2sleigh_lift::TrustedSleighProfile,
     walk: Arc<Walk>,
     gathered: super::snapshot::Gathered,
     address: u64,
 }
 
-/// What gathering one body's alone read gave: a task for a worker, the read itself where there is
-/// nothing to prepare, or neither where only this thread decodes its specification.
+/// What gathering one body's alone read gave: a task for a worker, the read itself where nothing
+/// is left to prepare, or neither where only this thread decodes its capture again (D716).
 pub(super) enum AloneGather<'a> {
     Task(Box<AloneTask<'a>>),
     Read(Box<CalleeRead>),
@@ -402,16 +401,13 @@ pub(super) fn gather_alone<'a, S: Source + Sync + 'static>(
     let view = View::new(db, true);
     match alone_inputs(db, &view, (address, thumb)) {
         Err(reason) => AloneGather::Read(Box::new(unread(reason, r2source::Premises::new()))),
-        Ok((machine, target, walk)) => match machine.profile {
-            Some(profile) => AloneGather::Task(Box::new(AloneTask {
-                parts: target.parts(),
-                profile,
-                gathered: super::snapshot::Gathered::of(&view, &walk),
-                walk,
-                address,
-            })),
-            None => AloneGather::Here,
-        },
+        Ok((_, _, walk)) if !walk.genuine() => AloneGather::Here,
+        Ok((_, target, walk)) => AloneGather::Task(Box::new(AloneTask {
+            parts: target.parts(),
+            gathered: super::snapshot::Gathered::of(&view, &walk),
+            walk,
+            address,
+        })),
     }
 }
 
@@ -430,16 +426,13 @@ pub(super) enum AloneOutcome {
     Panicked(crate::isolation::Panicked),
 }
 
-/// One body read alone on a worker, against `tables` and what was gathered for it, decoding with
-/// this thread's own load of the specification: pure, it touches no database (D695).
+/// One body read alone on a worker, against `tables` and what was gathered for it, its lift its
+/// walk's: pure, it touches no database and holds no specification (D695, D716).
 pub(super) fn run_alone<S: Source + Sync>(
     tables: &super::snapshot::Tables<'_, S>,
     task: AloneTask<'_>,
 ) -> AloneOutcome {
-    let Ok(disasm) = r2sleigh_lift::Disassembler::shared_profile_for_analysis(task.profile) else {
-        return AloneOutcome::Here;
-    };
-    let target = task.parts.with(&disasm);
+    let target = task.parts.target();
     let snapshot = super::snapshot::Snapshot::new(tables, task.gathered);
     let read = crate::Stopped::caught(|| {
         crate::isolation::isolated(|| {

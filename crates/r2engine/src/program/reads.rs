@@ -292,7 +292,7 @@ fn unaccounted_code<S: Source + Sync + 'static>(
             || covered.iter().any(|held| held.contains(&address))
     };
     let walker = super::returns::Walking::new(view.clone(), true).ok()?;
-    let disasm = walker.target(false).disasm;
+    let disasm = walker.disasm(false);
     // An x86 instruction states an address whole; AArch64 splits one across `adrp` and `add`, which
     // only a body's def-use joins, so its code after an exit stays unheld.
     let whole = r2abi::family(&container.arch.name) == Some("x86");

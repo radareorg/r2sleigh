@@ -791,7 +791,7 @@ impl<'a> Lift<'a> {
             .into_iter()
             .chain(tracked)
             .collect::<Vec<_>>();
-        let ops = || body.blocks.iter().flat_map(|block| &block.lifted.ops);
+        let ops = || body.blocks.iter().flat_map(|block| &block.lifted().ops);
         let around = |constant: u64| {
             let constant = u128::from(constant);
             [constant.wrapping_sub(1), constant, constant.wrapping_add(1)]
@@ -932,7 +932,7 @@ fn read_as_boolean(op: &R2ILOp) -> Vec<&Varnode> {
 fn instructions(body: &r2engine::body::Body) -> BTreeMap<u64, Instruction> {
     let mut found = BTreeMap::new();
     for block in &body.blocks {
-        let lifted = &block.lifted;
+        let lifted = block.lifted();
         let at = |index: usize| lifted.instruction_of(index);
         let mut parts: Vec<(u64, Vec<R2ILOp>)> = vec![(lifted.addr, Vec::new())];
         for (index, op) in lifted.ops.iter().enumerate() {

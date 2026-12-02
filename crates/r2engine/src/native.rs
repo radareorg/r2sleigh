@@ -112,6 +112,10 @@ pub trait AloneProgram: crate::body::Bytes {
     fn frame_saves(&self, _entry: u64) -> Vec<r2source::SourceFrameSave> {
         Vec::new()
     }
+
+    /// A read here needed a decoder its thread does not hold (D716): a worker's snapshot hands the
+    /// read back to the database thread, which holds one.
+    fn needs_decoder(&self) {}
 }
 
 /// The program being analysed, as the engine needs to see it: an alone read's questions, the
@@ -185,7 +189,11 @@ pub struct CalleeRead {
 /// Everything about the machine that does not change between functions.
 pub struct NativeTarget<'a> {
     pub arch: &'a r2ssa::Arch,
-    pub disasm: &'a Disassembler,
+    /// The decoder, held only on the database thread: a preparation reads its walk's lift and
+    /// decodes nothing, so a worker holds no specification (D716).
+    pub decoder: Option<&'a Disassembler>,
+    /// The register the processor specification names as the program counter.
+    pub program_counter: &'a str,
     /// The processor context the decoder runs in, as the snapshot's machine
     /// tuple spells it. `arm` and `thumb` share an architecture, and this is
     /// the one fact the trusted lift has to tell them apart.
@@ -221,10 +229,11 @@ pub struct Assembly<'a> {
     pub compiler: &'a LanguageProfile,
 }
 
-/// A target less its decoder: what crosses to a worker, which decodes with its own thread's load of
-/// the same specification (D695). Every field is shared, so it is `Send`.
+/// A target less its decoder: what crosses to a worker, which reads its walk's lift and decodes
+/// nothing (D695, D716). Every field is shared, so it is `Send`.
 pub(crate) struct TargetParts<'a> {
     arch: &'a r2ssa::Arch,
+    program_counter: &'a str,
     cpu: &'a str,
     convention: Arc<ConventionModel>,
     compiler: &'a LanguageProfile,
@@ -238,11 +247,12 @@ pub(crate) struct TargetParts<'a> {
 }
 
 impl TargetParts<'_> {
-    /// The target again, decoding with `disasm`: the same specification, another thread's load.
-    pub(crate) fn with<'b>(&'b self, disasm: &'b Disassembler) -> NativeTarget<'b> {
+    /// The target again, with no decoder: a worker's (D716).
+    pub(crate) fn target(&self) -> NativeTarget<'_> {
         NativeTarget {
             arch: self.arch,
-            disasm,
+            decoder: None,
+            program_counter: self.program_counter,
             cpu: self.cpu,
             convention: Arc::clone(&self.convention),
             compiler: self.compiler,
@@ -262,6 +272,7 @@ impl<'a> NativeTarget<'a> {
     pub(crate) fn parts(&self) -> TargetParts<'a> {
         TargetParts {
             arch: self.arch,
+            program_counter: self.program_counter,
             cpu: self.cpu,
             convention: Arc::clone(&self.convention),
             compiler: self.compiler,
@@ -273,6 +284,12 @@ impl<'a> NativeTarget<'a> {
             data_model: self.data_model,
             premises: self.premises.clone(),
         }
+    }
+
+    /// The decoder, which only the database thread holds: a walk asks it, never a preparation.
+    pub(crate) fn decoder(&self) -> Result<&'a Disassembler, NativeRefusal> {
+        self.decoder
+            .ok_or(NativeRefusal::Machine("this thread holds no decoder"))
     }
 
     /// The target an import is placed in: the program's own convention, which its libraries run
@@ -469,11 +486,11 @@ pub fn lifted(target: &NativeTarget<'_>, walk: &Walk) -> String {
     for block in &body.blocks {
         out.push_str(&format!(
             "\nBlock {:#x} ({} bytes, {} ops)\n",
-            block.lifted.addr,
-            block.lifted.size,
-            block.lifted.ops.len()
+            block.lifted().addr,
+            block.lifted().size,
+            block.lifted().ops.len()
         ));
-        for (index, op) in block.lifted.ops.iter().enumerate() {
+        for (index, op) in block.lifted().ops.iter().enumerate() {
             out.push_str(&format!(
                 "  {index:3}: {}\n",
                 spell_registers(&op.to_string(), &names)
@@ -594,8 +611,8 @@ impl Outline {
     fn of(walked: &Walked) -> Self {
         let blocks = (walked.body.blocks.iter())
             .map(|block| OutlineBlock {
-                addr: block.lifted.addr,
-                size: block.lifted.size,
+                addr: block.lifted().addr,
+                size: block.lifted().size,
                 successors: block.successors.clone(),
             })
             .collect();
@@ -649,9 +666,14 @@ impl Walk {
     /// its table read, so the graph built over the blocks reaches every arm.
     pub fn lifted(&self) -> Vec<r2il::R2ILBlock> {
         let blocks = (self.root.body.blocks.iter())
-            .map(|block| block.lifted.clone())
+            .map(|block| block.lifted().clone())
             .collect::<Vec<_>>();
         switched(blocks, &self.tables)
+    }
+
+    /// Whether a capture of the body reads its walk's lift whole, decoding nothing (D716).
+    pub fn genuine(&self) -> bool {
+        self.root.genuine()
     }
 
     /// What the body's calls unwind to, walked beside its blocks for a listing (D570, D599).
@@ -762,9 +784,9 @@ pub(crate) fn listed_walk(
     read: &TableRounds<'_>,
 ) -> Result<ListedWalk, NativeRefusal> {
     Native::over(target, program)?;
+    let disasm = target.decoder()?;
     let walk = |dispatched: &BTreeMap<u64, Vec<u64>>| {
-        crate::body::listed_body(entry, target.disasm, program, dispatched)
-            .map_err(NativeRefusal::Body)
+        crate::body::listed_body(entry, disasm, program, dispatched).map_err(NativeRefusal::Body)
     };
     // Tables already read were read because the body stops at a dispatch: one walk through them.
     let (mut walked, mut tables) = match held {
@@ -794,9 +816,12 @@ pub(crate) fn listed_walk(
     let pads = std::mem::take(&mut body.pads.blocks);
     let mut blocks = std::mem::take(&mut body.blocks);
     blocks.extend(pads);
-    blocks.sort_by_key(|block| block.lifted.addr);
+    blocks.sort_by_key(|block| block.lifted().addr);
     let lifted = switched(
-        blocks.into_iter().map(|block| block.lifted).collect(),
+        blocks
+            .into_iter()
+            .map(|block| block.lift.into_block())
+            .collect(),
         &tables.read,
     );
     Ok(ListedWalk {
@@ -813,11 +838,14 @@ pub(crate) fn dispatch_tables(
     program: &dyn Program,
     entry: u64,
 ) -> Tables {
-    let native = match Native::over(target, program) {
-        Ok(native) => native,
+    let (native, disasm) = match Native::over(target, program).and_then(|native| {
+        let disasm = target.decoder()?;
+        Ok((native, disasm))
+    }) {
+        Ok(read) => read,
         Err(refusal) => return Tables::refused(refusal),
     };
-    let Ok(walk) = crate::body::Lifting::start(entry, target.disasm, program) else {
+    let Ok(walk) = crate::body::Lifting::start(entry, disasm, program) else {
         return Tables::default();
     };
     if walk.dispatches().next().is_none() {
@@ -868,11 +896,14 @@ pub(crate) fn later_tables(
     if first.read.is_empty() || first.whole {
         return first.clone();
     }
-    let native = match Native::over(target, program) {
-        Ok(native) => native,
+    let (native, disasm) = match Native::over(target, program).and_then(|native| {
+        let disasm = target.decoder()?;
+        Ok((native, disasm))
+    }) {
+        Ok(read) => read,
         Err(refusal) => return Tables::refused(refusal),
     };
-    let Ok(mut walk) = crate::body::Lifting::start(entry, target.disasm, program) else {
+    let Ok(mut walk) = crate::body::Lifting::start(entry, disasm, program) else {
         return first.clone();
     };
     let restatement = native.restatement(entry);
@@ -888,7 +919,7 @@ pub(crate) fn later_tables(
         .map(|table| table.instruction)
         .collect::<Vec<_>>();
     while !last.is_empty() {
-        walk.dispatch(&tables.dispatched(), target.disasm, program);
+        walk.dispatch(&tables.dispatched(), disasm, program);
         let new = (walk.dispatches()).filter(|stop| !stopped.contains(stop));
         let new = new.collect::<BTreeSet<_>>();
         if new.is_empty() {
@@ -1289,7 +1320,7 @@ pub(crate) fn handed(
             else {
                 continue;
             };
-            let instruction = block.lifted.instruction_of(transfer.op);
+            let instruction = block.lifted().instruction_of(transfer.op);
             for (index, storage) in code_registers(target, &native.machine, declared) {
                 seeds.push(r2ssa::reaching_constant::Seed {
                     block: at,
@@ -1306,7 +1337,7 @@ pub(crate) fn handed(
     let start = body
         .blocks
         .iter()
-        .position(|block| block.lifted.addr == entry);
+        .position(|block| block.lifted().addr == entry);
     let edges = (body.blocks.iter().enumerate())
         .flat_map(|(at, block)| (block.successors.iter()).map(move |(_, address)| (at, *address)));
     let flow =
@@ -2257,6 +2288,11 @@ struct Walked {
 }
 
 impl Walked {
+    /// Whether every block's lift is genuine, so a capture of the body decodes nothing (D716).
+    fn genuine(&self) -> bool {
+        (self.body.blocks.iter()).all(|block| block.lift.is_genuine())
+    }
+
     /// The same walk cut to the blocks an unresolved indirect branch is reachable from: a value there is built
     /// from the paths that arrive at it, and a kept block's edge to a cut one leaves the function. O(blocks + edges).
     fn reaching_unresolved(&self) -> Self {
@@ -2268,7 +2304,7 @@ impl Walked {
     fn reaching(&self, at: impl Iterator<Item = u64>) -> Self {
         let blocks = self.body.blocks.iter().map(|block| {
             let successors = block.successors.iter().map(|(_, to)| *to);
-            (block.lifted.addr, successors)
+            (block.lifted().addr, successors)
         });
         let index = Adjacency::of(blocks);
         let stops = at.filter_map(|stop| index.held(stop));
@@ -2775,7 +2811,8 @@ impl<'a> Native<'a> {
         entry: u64,
         dispatched: &BTreeMap<u64, Vec<u64>>,
     ) -> Result<Walked, NativeRefusal> {
-        let body = crate::body::lift_body(entry, self.target.disasm, program, dispatched)
+        let disasm = self.target.decoder()?;
+        let body = crate::body::lift_body(entry, disasm, program, dispatched)
             .map_err(NativeRefusal::Body)?;
         Ok(self.walked(body))
     }
@@ -3000,7 +3037,8 @@ impl<'a> Native<'a> {
     /// Whether an instruction lives at an address, which is what makes a table
     /// entry a place control can go.
     fn decodes(&self, target: u64) -> bool {
-        decodes(self.target.disasm, self.program, target)
+        // Only a walk reads tables, on the database thread: with no decoder no arm is proven.
+        (self.target.decoder()).is_ok_and(|disasm| decodes(disasm, self.program, target))
     }
 
     /// The text a prepared body points at.
@@ -3183,10 +3221,38 @@ impl<'a> Native<'a> {
         let library = library_evidence(self.program, self.target.imports, &calls);
         let reentering = reentering_calls(self.program, &calls);
         let snapshot = self.snapshot(walked, calls, capture)?;
-        let lifted = Disassembler::lift_owned_function(snapshot)
-            .map_err(|error| NativeRefusal::Lift(error.to_string()))?;
+        let lifted = self.trusted_lift(walked, snapshot)?;
         let exits = walked.body.exits.clone();
         Ok((lifted, callees.evidence(library, reentering, exits)))
+    }
+
+    /// The trusted lift of a capture of `walked`: the walk's own where every block is genuine,
+    /// `O(bytes + ops)`; else decoded again on the database thread only, and counted (D716).
+    fn trusted_lift(
+        &self,
+        walked: &Walked,
+        snapshot: r2source::OwnedFunctionSnapshot,
+    ) -> Result<r2sleigh_lift::TrustedLiftedFunction, NativeRefusal> {
+        let lift = |error: r2sleigh_lift::LiftError| NativeRefusal::Lift(error.to_string());
+        if walked.genuine() {
+            let blocks = walked.body.blocks.iter().map(|block| &block.lift);
+            let from_walk =
+                r2sleigh_lift::TrustedLiftedFunction::from_walk(snapshot.clone(), blocks);
+            match from_walk {
+                Ok(lifted) => return Ok(lifted),
+                Err(error) => r2il::refusal_evidence!(
+                    "walked-lift",
+                    "{:#x}: the walk's lift is not the capture's: {error}",
+                    walked.body.entry
+                ),
+            }
+        }
+        if self.target.decoder.is_none() {
+            self.program.needs_decoder();
+            return Err(NativeRefusal::Machine("this thread holds no decoder"));
+        }
+        self.program.control().note_relift();
+        Disassembler::lift_owned_function(snapshot).map_err(lift)
     }
 
     /// One walked body captured against what is stated about it: the function image r2source admits.
@@ -3223,13 +3289,13 @@ impl<'a> Native<'a> {
             .blocks
             .iter()
             .map(|block| NativeBlock {
-                address: block.lifted.addr,
-                bytes: block.bytes.clone(),
+                address: block.lifted().addr,
+                bytes: block.bytes().to_vec(),
                 successors: block.successors.clone(),
                 switch: tables
                     .iter()
                     .find(|table| {
-                        (block.lifted.addr..block.lifted.addr + u64::from(block.lifted.size))
+                        (block.lifted().addr..block.lifted().addr + u64::from(block.lifted().size))
                             .contains(&table.instruction)
                     })
                     .map(|table| r2source::native::NativeSwitch {
@@ -3238,7 +3304,8 @@ impl<'a> Native<'a> {
                     }),
                 unresolved: walked.body.unresolved.iter().any(|stop| {
                     stop.reason == crate::body::UnresolvedReason::IndirectBranch
-                        && (block.lifted.addr..block.lifted.addr + u64::from(block.lifted.size))
+                        && (block.lifted().addr
+                            ..block.lifted().addr + u64::from(block.lifted().size))
                             .contains(&stop.addr)
                 }),
             })
@@ -3341,7 +3408,7 @@ fn call_sites(body: &crate::body::Body, program: &dyn AloneProgram) -> Vec<Nativ
     let mut sites = Vec::new();
     for block in &body.blocks {
         for transfer in &block.transfers {
-            let Some(instruction) = block.lifted.instruction_of(transfer.op) else {
+            let Some(instruction) = block.lifted().instruction_of(transfer.op) else {
                 continue;
             };
             sites.push(NativeCall {
@@ -3513,7 +3580,7 @@ pub(crate) fn supervisor_halts(
     body: crate::body::Body,
 ) -> BTreeMap<u64, r2source::Citation> {
     let entry = body.entry;
-    let spec = target.disasm.arch_spec();
+    let spec = target.arch.spec();
     let table = r2abi::Syscalls::for_kernel(kernel, arch, bits);
     let number = table
         .and_then(|table| r2sleigh_lift::lifted_register_storage(spec, table.number_register()));
@@ -3620,7 +3687,7 @@ pub(crate) fn decodes(disasm: &Disassembler, program: &dyn crate::body::Bytes, a
 fn referenced(body: &crate::body::Body) -> BTreeSet<u64> {
     let mut addresses = BTreeSet::new();
     for block in &body.blocks {
-        for op in &block.lifted.ops {
+        for op in &block.lifted().ops {
             for varnode in op.data_inputs() {
                 // Whether a constant is an address is decided by what is
                 // there, not by how large it is: a binary linked low puts its
@@ -3644,7 +3711,7 @@ fn literal_accesses(body: &crate::body::Body) -> (BTreeMap<u64, usize>, Vec<std:
     let mut loads = BTreeMap::new();
     let mut stores = Vec::new();
     let accesses = (body.blocks.iter())
-        .flat_map(|block| &block.lifted.ops)
+        .flat_map(|block| &block.lifted().ops)
         .flat_map(r2il::R2ILOp::memory_accesses);
     for access in accesses {
         let (addr, size) = (access.addr, access.size);
@@ -3695,7 +3762,7 @@ fn machine(target: &NativeTarget<'_>) -> Result<NativeMachine, NativeRefusal> {
         .compiler
         .return_address
         .as_deref()
-        .unwrap_or_else(|| target.disasm.program_counter());
+        .unwrap_or(target.program_counter);
     let return_address = storage(target.arch, return_address_name)?;
     let stack_pointer_name = target
         .compiler
@@ -4451,7 +4518,8 @@ mod tests {
         let declarations = r2abi::Declarations::default();
         let target = NativeTarget {
             arch: embedded.tables(),
-            disasm: &embedded.disasm,
+            decoder: Some(&embedded.disasm),
+            program_counter: embedded.disasm.program_counter(),
             cpu: embedded.cpu,
             call: Arc::new(convention.clone()),
             convention: Arc::new(convention),

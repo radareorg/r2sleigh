@@ -196,6 +196,12 @@ std::unique_ptr<std::vector<ContextTargetProxy>> SleighProxy::getContextTargetsP
     return targets;
 }
 
+/// Whether a decode committed context since the last reset: until one does, every decode reads the
+/// processor specification's own context.
+bool SleighProxy::contextCommittedProxy() const {
+    return contextCommitted();
+}
+
 /// Discard every parser context cached by instruction address while retaining
 /// the decoded Sleigh specification. Context no decode committed is still the
 /// specification's, so only the parses go; otherwise the context is rebuilt too.

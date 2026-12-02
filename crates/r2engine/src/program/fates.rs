@@ -1763,7 +1763,7 @@ pub(super) fn read_body<S: Source + Sync + 'static, R>(
         walker: &walker,
         target,
         body,
-        flow: flow_of(body, target.disasm.arch_spec().memory_endianness),
+        flow: flow_of(body, target.arch.spec().memory_endianness),
         shallow: reading(Depth::Shallow),
         deep: reading(Depth::Deep),
     }))
@@ -1928,7 +1928,8 @@ fn calls_in(block: usize, found: &BodyBlock) -> impl Iterator<Item = DirectCall>
             block,
             op: transfer.op,
             callee: transfer.target,
-            instruction: (found.lifted.instruction_of(transfer.op)).unwrap_or(found.lifted.addr),
+            instruction: (found.lifted().instruction_of(transfer.op))
+                .unwrap_or(found.lifted().addr),
         })
 }
 
@@ -1944,9 +1945,9 @@ fn flow_of(body: &Body, endian: r2il::Endianness) -> CallerFlow<'_, BodyBlock> {
         }
         let after = body
             .blocks
-            .partition_point(|block| block.lifted.addr <= stop.addr);
+            .partition_point(|block| block.lifted().addr <= stop.addr);
         let at = after.checked_sub(1)?;
-        let block = &body.blocks[at].lifted;
+        let block = body.blocks[at].lifted();
         (stop.addr < block.addr + u64::from(block.size)).then_some(at)
     });
     CallerFlow::new(&body.blocks, edges, open, endian)
@@ -2057,7 +2058,7 @@ impl<S: Source + Sync + 'static> Reading<'_, S> {
         let mut seal = None;
         for (at, block) in body.blocks.iter().enumerate() {
             let mut origins = r2ssa::origin::BlockOrigins::default();
-            for (op, operation) in block.lifted.ops.iter().enumerate() {
+            for (op, operation) in block.lifted().ops.iter().enumerate() {
                 let format = (operation.is_call())
                     .then(|| effects.callee_at(at, op))
                     .flatten()
@@ -2066,7 +2067,7 @@ impl<S: Source + Sync + 'static> Reading<'_, S> {
                     self.unfloated(&origins, format).or_else(|| {
                         let seal = seal.get_or_insert_with(|| self.convention_seal(body));
                         let sealed = seal.as_deref()?;
-                        let instruction = block.lifted.instruction_of(op)?;
+                        let instruction = block.lifted().instruction_of(op)?;
                         let address = sealed.folded_before_call(instruction, format.register)?;
                         self.unfloated_at(address)
                     })
@@ -2258,7 +2259,7 @@ impl Effects {
 fn callees_of(body: &Body) -> BTreeMap<(usize, usize), u64> {
     let mut callees = BTreeMap::new();
     for (at, block) in body.blocks.iter().enumerate() {
-        let ops = &block.lifted.ops;
+        let ops = &block.lifted().ops;
         for (op, operation) in ops.iter().enumerate() {
             if let R2ILOp::Call { target } = operation {
                 callees.insert((at, op), target.offset);
