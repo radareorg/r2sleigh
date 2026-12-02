@@ -110,6 +110,8 @@ pub struct Results<R> {
     received: std::sync::mpsc::Receiver<Sent<R>>,
     /// Each place spawned and not taken: `None` until its result is here.
     places: std::cell::RefCell<BTreeMap<usize, Option<std::thread::Result<R>>>>,
+    /// How many places hold `None`: tasks spawned that have not sent their result.
+    running: std::cell::Cell<usize>,
 }
 
 impl<R> Default for Results<R> {
@@ -119,6 +121,7 @@ impl<R> Default for Results<R> {
             sent,
             received,
             places: std::cell::RefCell::default(),
+            running: std::cell::Cell::new(0),
         }
     }
 }
@@ -127,18 +130,50 @@ impl<R> Results<R> {
     /// The result of the task spawned at `place`, waiting on the workers until it is here; `None`
     /// where no task was spawned there or it was taken.
     pub fn take(&self, place: usize) -> Option<std::thread::Result<R>> {
-        loop {
-            let mut places = self.places.borrow_mut();
-            match places.get(&place) {
-                None => return None,
-                Some(Some(_)) => return places.remove(&place).flatten(),
-                Some(None) => drop(places),
-            }
-            let (done, result) = self.received.recv().expect("each task sends its result");
+        while self.places.borrow().get(&place)?.is_none() {
+            self.receive(true);
+        }
+        self.places.borrow_mut().remove(&place).flatten()
+    }
+
+    /// File every result the workers have sent; where `wait`, wait for one first.
+    fn receive(&self, wait: bool) {
+        let mut next = match wait {
+            true => Some(self.received.recv().expect("each task sends its result")),
+            false => self.received.try_recv().ok(),
+        };
+        while let Some((done, result)) = next {
             if let Some(slot) = self.places.borrow_mut().get_mut(&done) {
                 *slot = Some(result);
+                self.running.set(self.running.get() - 1);
             }
+            next = self.received.try_recv().ok();
         }
+    }
+
+    /// Run `task` on a worker of `scope`, which sends its result back as `place`'s.
+    fn spawn<'s, T: Send + 's>(
+        &self,
+        scope: &rayon::Scope<'s>,
+        place: usize,
+        task: T,
+        run: &'s (impl Fn(T) -> R + Sync),
+    ) where
+        R: Send + 's,
+    {
+        self.places.borrow_mut().insert(place, None);
+        self.running.set(self.running.get() + 1);
+        let sent = self.sent.clone();
+        scope.spawn(move |_| {
+            let result = std::panic::catch_unwind(AssertUnwindSafe(|| run(task)));
+            // The receiver is gone only where this thread unwinds: nothing reads it.
+            let _ = sent.send((place, result));
+        });
+    }
+
+    /// Whether the key at `place`, spawned, can be finished: its result is here or was taken.
+    fn here(&self, place: usize) -> bool {
+        self.places.borrow().get(&place).is_none_or(Option::is_some)
     }
 }
 
@@ -153,8 +188,9 @@ struct Window<K, R> {
 }
 
 impl<K: Ord + Clone, R: Send> Window<K, R> {
-    /// Finish each key in queue order, gathering ahead until `width` are unfinished; a task's
-    /// panic unwinds here, at its key's turn.
+    /// Finish each key in queue order as its result arrives, gathering ahead in queue order while
+    /// fewer than `width` tasks run, so a slow head holds no worker idle; a task's panic unwinds
+    /// here, at its key's turn. Each step finishes or gathers a key or waits on a running task.
     fn drive<'s, T: Send + 's>(
         mut self,
         scope: &rayon::Scope<'s>,
@@ -165,49 +201,48 @@ impl<K: Ord + Clone, R: Send> Window<K, R> {
     ) where
         R: 's,
     {
-        for finished in 0.. {
-            self.fill(scope, results, finished, gather, run);
-            let Some(key) = self.queue.keys.get(finished).cloned() else {
+        let mut finished = 0;
+        loop {
+            results.receive(false);
+            if finished < self.gathered
+                && (self.done.contains_key(&finished) || results.here(finished))
+            {
+                let key = self.queue.keys[finished].clone();
+                let result = match self.done.remove(&finished) {
+                    Some(result) => Some(result),
+                    None => results.take(finished).map(|result| {
+                        result.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+                    }),
+                };
+                self.queue.extend(finish(&key, result));
+                finished += 1;
+            } else if self.gathered < self.queue.keys.len() && results.running.get() < self.width {
+                self.gather(scope, results, gather, run);
+            } else if finished == self.queue.keys.len() {
                 return;
-            };
-            let result = match self.done.remove(&finished) {
-                Some(result) => Some(result),
-                None => results.take(finished).map(|result| {
-                    result.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
-                }),
-            };
-            self.queue.extend(finish(&key, result));
+            } else {
+                results.receive(true);
+            }
         }
     }
 
-    /// Gather the keys after the last one gathered while fewer than `width` are unfinished.
-    fn fill<'s, T: Send + 's>(
+    /// Gather the next key: its result where nothing is left to run, else its task on a worker.
+    fn gather<'s, T: Send + 's>(
         &mut self,
         scope: &rayon::Scope<'s>,
         results: &Results<R>,
-        finished: usize,
         gather: &mut impl FnMut(usize, &K) -> Step<T, R>,
         run: &'s (impl Fn(T) -> R + Sync),
     ) where
         R: 's,
     {
-        while self.gathered < self.queue.keys.len() && self.gathered - finished < self.width {
-            let at = self.gathered;
-            self.gathered += 1;
-            match gather(at, &self.queue.keys[at].clone()) {
-                Step::Done(result) => {
-                    self.done.insert(at, result);
-                }
-                Step::Run(task) => {
-                    results.places.borrow_mut().insert(at, None);
-                    let sent = results.sent.clone();
-                    scope.spawn(move |_| {
-                        let result = std::panic::catch_unwind(AssertUnwindSafe(|| run(task)));
-                        // The receiver is gone only where this thread unwinds: nothing reads it.
-                        let _ = sent.send((at, result));
-                    });
-                }
+        let at = self.gathered;
+        self.gathered += 1;
+        match gather(at, &self.queue.keys[at].clone()) {
+            Step::Done(result) => {
+                self.done.insert(at, result);
             }
+            Step::Run(task) => results.spawn(scope, at, task, run),
         }
     }
 }
@@ -318,10 +353,13 @@ mod tests {
         assert_eq!(results.len(), 1);
     }
 
-    /// Keys 0..4 in one window, the gather of key 3 taking key 1's result before its turn.
+    /// Keys 0..4 in one window, the gather of key 3 taking key 1's result before its turn; on
+    /// workers key 0 runs until key 3 is gathered, so key 1's turn cannot come first.
     fn taken_early(width: usize) -> (Vec<Option<u32>>, Option<u32>) {
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
         let pool = Pool::new(width).expect("a pool");
         let results = Results::default();
+        let last = AtomicBool::new(width == 1);
         let (mut early, mut finished) = (None, Vec::new());
         pool.breadth_first(
             [0u32, 1, 2, 3],
@@ -329,11 +367,17 @@ mod tests {
             |place, key| {
                 if *key == 3 {
                     early = results.take(1).map(|result| result.expect("no panic"));
+                    last.store(true, SeqCst);
                 }
                 assert_eq!(place, *key as usize);
                 Step::Run(*key)
             },
-            |key| key * 10,
+            |key| {
+                while key == 0 && !last.load(SeqCst) {
+                    std::thread::yield_now();
+                }
+                key * 10
+            },
             |_, result| {
                 finished.push(result);
                 Vec::new()
@@ -353,6 +397,40 @@ mod tests {
             taken_early(4),
             (vec![Some(0), None, Some(20), Some(30)], Some(10))
         );
+    }
+
+    #[test]
+    fn a_slow_head_holds_no_worker_idle() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        // Key 0 runs until every other key is gathered: two workers, eight keys behind it.
+        let gathered = AtomicUsize::new(0);
+        let pool = Pool::new(2).expect("a pool");
+        let mut finished = Vec::new();
+        pool.breadth_first(
+            0u32..9,
+            &Results::default(),
+            |_, key| {
+                gathered.fetch_add(1, SeqCst);
+                Step::Run(*key)
+            },
+            |key| {
+                let waited = std::time::Instant::now();
+                while key == 0 && gathered.load(SeqCst) < 9 {
+                    assert!(
+                        waited.elapsed().as_secs() < 10,
+                        "the head held the rest back"
+                    );
+                    std::thread::yield_now();
+                }
+                key
+            },
+            |key, result| {
+                finished.push((*key, result));
+                Vec::new()
+            },
+        );
+        let order = (0..9).map(|key| (key, Some(key))).collect::<Vec<_>>();
+        assert_eq!(finished, order);
     }
 
     #[test]
