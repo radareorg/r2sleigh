@@ -2247,16 +2247,28 @@ impl<'a> Walker<'a> {
         }
         let amount = self.defs.constant(self.func, other);
         let up = !subtract && non_negative(self.func, self.defs, other);
-        let moved = points.iter().map(|point| match (*point, amount) {
-            // Machine addresses are modular, as in the lifted arithmetic.
-            (Point::Exact(offset), Some(amount)) => Point::Exact(if subtract {
+        // Machine addresses are modular, as in the lifted arithmetic.
+        let shift = |offset: i64, amount: i64| {
+            if subtract {
                 offset.wrapping_sub(amount)
             } else {
                 offset.wrapping_add(amount)
-            }),
-            (kept @ (Point::Indexed { .. } | Point::Derived(_)), Some(_)) => kept,
-            (derived @ Point::Derived(_), None) => derived,
-            (Point::Exact(from) | Point::Indexed { from, .. }, None) => Point::Indexed { from, up },
+            }
+        };
+        // An index's start moves with every constant, and one index that may be negative keeps
+        // the sum `Either` (D731).
+        let moved = points.iter().map(|point| match (*point, amount) {
+            (Point::Exact(offset), Some(amount)) => Point::Exact(shift(offset, amount)),
+            (Point::Indexed { from, up }, Some(amount)) => Point::Indexed {
+                from: shift(from, amount),
+                up,
+            },
+            (derived @ Point::Derived(_), _) => derived,
+            (Point::Exact(from), None) => Point::Indexed { from, up },
+            (Point::Indexed { from, up: prior }, None) => Point::Indexed {
+                from,
+                up: prior && up,
+            },
         });
         Value::Points(moved.collect())
     }
@@ -2389,9 +2401,8 @@ fn non_negative(func: &SSAFunction, defs: &Definitions, var: VarId) -> bool {
 /// Values [`clear_top_bits`] visits for one question before it refuses, proving nothing.
 const CLEAR_TOP_VISITS: u32 = 32;
 
-/// How many of a value's most significant bits are proven zero, `O(visits)`: a value below
-/// `2^(w - z)` shifted left by `k <= z`, or times one below `2^(w - y)` where `z + y >= w`, cannot
-/// wrap, so it keeps `z - k` (or `z + y - w`) of them.
+/// How many of a value's most significant bits are proven zero, `O(visits)`; the rules are in
+/// doc/adr-frame-model.md, "Upward indices".
 fn clear_top_bits(func: &SSAFunction, defs: &Definitions, var: VarId, visits: &mut u32) -> u32 {
     let width = func.var(var).size * 8;
     if let Some(bits) = func.var(var).constant_bits() {
@@ -2820,9 +2831,8 @@ mod tests {
         extents
     }
 
-    /// D731: an index is upward only where its top bit is proven clear. `zext32(w1) << 32` and
-    /// `(x1 & INT64_MAX) * 2` may set it, so a store through `sp - k + index` reaches either way;
-    /// `zext32(w1) << 3` and `zext32(w1) * 24` cannot, and stay upward.
+    /// D731: `zext32(w1) << 32` and `(x1 & INT64_MAX) * 2` may set the top bit, so are no upward
+    /// index; `zext32(w1) << 3` and `zext32(w1) * 24` cannot, and stay upward.
     #[test]
     fn a_shift_or_multiple_that_may_set_the_top_bit_is_no_upward_index() {
         use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
@@ -2882,5 +2892,85 @@ mod tests {
         assert_eq!(at(0x80), BTreeSet::from([Extent::Either]), "{extents:?}");
         assert_eq!(at(0xc0), BTreeSet::from([Extent::Upward]), "{extents:?}");
         assert_eq!(at(0x100), BTreeSet::from([Extent::Upward]), "{extents:?}");
+    }
+
+    /// The extents of one store through `sp - 0x40` moved by each step; `unique[0x10]` is
+    /// `zext32(w1) << 3`.
+    fn stored_through(steps: &[(bool, r2il::Varnode)]) -> BTreeMap<i64, BTreeSet<Extent>> {
+        use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.push(R2ILOp::IntZExt {
+            dst: Varnode::unique(0x08, 8),
+            src: Varnode::register(8, 4),
+        });
+        block.push(R2ILOp::IntLeft {
+            dst: Varnode::unique(0x10, 8),
+            a: Varnode::unique(0x08, 8),
+            b: Varnode::constant(3, 8),
+        });
+        let mut address = Varnode::unique(0x100, 8);
+        block.push(R2ILOp::IntSub {
+            dst: address.clone(),
+            a: Varnode::register(16, 8),
+            b: Varnode::constant(0x40, 8),
+        });
+        for (at, (subtract, by)) in (0x108..).step_by(8).zip(steps) {
+            let (dst, a, b) = (Varnode::unique(at, 8), address, by.clone());
+            block.push(if *subtract {
+                R2ILOp::IntSub {
+                    dst: dst.clone(),
+                    a,
+                    b,
+                }
+            } else {
+                R2ILOp::IntAdd {
+                    dst: dst.clone(),
+                    a,
+                    b,
+                }
+            });
+            address = dst;
+        }
+        block.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: address,
+            val: Varnode::constant(0, 8),
+        });
+        extents_of(&[block])
+    }
+
+    /// D731: an index that may be negative stays `Either` when a non-negative one follows it.
+    #[test]
+    fn a_signed_index_is_not_made_upward_by_a_later_one() {
+        use r2il::Varnode;
+        let scaled = Varnode::unique(0x10, 8);
+        let signed = stored_through(&[(false, Varnode::register(0, 8)), (false, scaled.clone())]);
+        assert_eq!(
+            signed,
+            BTreeMap::from([(-0x40, BTreeSet::from([Extent::Either]))])
+        );
+        let upward = stored_through(&[(false, scaled.clone()), (false, scaled)]);
+        assert_eq!(
+            upward,
+            BTreeMap::from([(-0x40, BTreeSet::from([Extent::Upward]))])
+        );
+    }
+
+    /// D731: a constant after an upward index moves where the index starts, either way.
+    #[test]
+    fn a_constant_after_an_upward_index_moves_its_start() {
+        use r2il::Varnode;
+        let scaled = Varnode::unique(0x10, 8);
+        let eight = Varnode::constant(8, 8);
+        let below = stored_through(&[(false, scaled.clone()), (true, eight.clone())]);
+        assert_eq!(
+            below,
+            BTreeMap::from([(-0x48, BTreeSet::from([Extent::Upward]))])
+        );
+        let above = stored_through(&[(false, scaled), (false, eight)]);
+        assert_eq!(
+            above,
+            BTreeMap::from([(-0x38, BTreeSet::from([Extent::Upward]))])
+        );
     }
 }
