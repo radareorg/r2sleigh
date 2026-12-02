@@ -827,8 +827,8 @@ own item.
   and `holds` call the batch's waker first (`Db::waking`): it waits for that key's worker result
   (`Results::take`) and resumes the row, which the read then reuses, as at W = 1. A read no waker
   finishes is a counted defect; a worker's defect met there unwinds to its batch
-  (`isolation::Deferred`), not to the asker's boundary. No census case wakes a row; the db and
-  pool tests drive it.
+  (`isolation::Deferred`), not to the asker's boundary. None of the five cold cases woke a row
+  (probed at W = 8 in queue order); the db and pool tests drive it.
 - **The pool** (`pool.rs`). `Pool::breadth_first(roots, results, gather, run, finish)`: each key is
   gathered and finished on the database thread once, and the keys a finish names join the queue
   once each. At W = 1 there are no workers: each key is gathered, run and finished in queue order.
