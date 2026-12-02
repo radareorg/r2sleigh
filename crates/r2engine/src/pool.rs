@@ -33,6 +33,15 @@ pub struct Pool {
         )
     )]
     warm: std::cell::Cell<usize>,
+    /// Whether an `on_first` batch is live: its first workers wait in `pull` for its tasks alone.
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            cache_outside_query_database,
+            reason = "the workers' schedule, no program fact"
+        )
+    )]
+    pinning: std::cell::Cell<bool>,
     apart: Apart,
 }
 
@@ -89,6 +98,7 @@ impl Pool {
             width,
             workers: std::cell::OnceCell::new(),
             warm: std::cell::Cell::new(0),
+            pinning: std::cell::Cell::new(false),
             apart: Apart::ByWork,
         })
     }
@@ -159,7 +169,9 @@ impl Pool {
     {
         let mut queue = Queue::of(roots);
         let width = (results.first).map_or(self.width, |first| first.min(self.width.min(DECODERS)));
-        let Some(workers) = self.workers().filter(|_| width >= 2) else {
+        // A batch asked inside a live `on_first` one runs here: those workers serve only that one.
+        let pinned = results.first.is_some() && self.pinning.get();
+        let Some(workers) = self.workers().filter(|_| width >= 2 && !pinned) else {
             return here(&mut queue, &mut gather, &run, &mut finish);
         };
         let window = Window::of(queue, width);
@@ -170,6 +182,7 @@ impl Pool {
             });
         }
         self.warm.set(self.warm.get().max(width));
+        let _live = Pinning::of(&self.pinning);
         let (handed, pulled) = std::sync::mpsc::channel::<(usize, T)>();
         let (pulled, run, sent) = (&std::sync::Mutex::new(pulled), &run, &results.sent);
         workers.in_place_scope(|scope| {
@@ -207,6 +220,22 @@ impl Pool {
             },
         );
         ran.into_values().collect()
+    }
+}
+
+/// Marks an `on_first` batch live until it ends, however it ends.
+struct Pinning<'a>(&'a std::cell::Cell<bool>);
+
+impl<'a> Pinning<'a> {
+    fn of(live: &'a std::cell::Cell<bool>) -> Self {
+        live.set(true);
+        Self(live)
+    }
+}
+
+impl Drop for Pinning<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
     }
 }
 
@@ -551,6 +580,31 @@ mod tests {
             )
         }));
         assert!(caught.is_err());
+    }
+
+    #[test]
+    fn a_batch_on_the_first_workers_asked_inside_one_runs_here() {
+        // The outer batch's workers wait for its tasks alone: an inner one would never run.
+        let pool = Pool::new(4).expect("a pool");
+        let mut inner = Vec::new();
+        pool.breadth_first(
+            [0u32, 1],
+            &Results::on_first(2),
+            |_, key| Step::Run(*key),
+            |key| key,
+            |_, _| {
+                inner.push(pool.runs(2, |part| part, |_| rayon::current_thread_index()));
+                Vec::new()
+            },
+        );
+        assert_eq!(inner, [[None, None], [None, None]]);
+        // Once it ends, a batch goes to the workers again.
+        let after = pool.runs(2, |part| part, |_| rayon::current_thread_index());
+        assert!(
+            after
+                .iter()
+                .all(|worker| worker.is_some_and(|worker| worker < 2))
+        );
     }
 
     /// Recurse through `depth` frames of 64 KiB each.
