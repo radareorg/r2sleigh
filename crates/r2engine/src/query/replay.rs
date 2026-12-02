@@ -103,7 +103,7 @@ pub fn replay<S: Source + Sync + 'static>(
     };
     // The body `pdd` reads, each instruction with its own lift (no dispatch: the refuter's leaves hold none).
     let (_, decoded) =
-        crate::body::listed_body(request.entry, &machine.disasm, program, &BTreeMap::new())
+        crate::body::listed_body(request.entry, machine.disasm, program, &BTreeMap::new())
             .map_err(ReplayRefusal::Body)?;
     let instructions = (decoded.iter())
         .map(|one| {

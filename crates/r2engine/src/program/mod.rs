@@ -11,6 +11,7 @@ mod analysis;
 mod arity;
 mod fates;
 pub mod info;
+mod lines;
 pub mod naming;
 mod pointers;
 mod ranks;
@@ -740,7 +741,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     /// The decoder the code at this address is written in: whichever is
     /// nearest below it of a mapping symbol and a function discovery placed,
     /// the container's statement winning a tie.
-    fn machine_at(&self, vaddr: u64) -> Option<&Machine> {
+    pub fn machine_at(&self, vaddr: u64) -> Option<&Machine> {
         self.view().machine_at(vaddr)
     }
 
@@ -756,8 +757,8 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
 }
 
 impl<S: Source + Sync + 'static> Decoders for OpenProgram<S> {
-    fn at(&self, vaddr: u64) -> Option<&Machine> {
-        self.machine_at(vaddr)
+    fn at(&self, vaddr: u64) -> Option<crate::machine::Decoder<'_>> {
+        self.machine_at(vaddr).map(Machine::decoder)
     }
 }
 

@@ -502,6 +502,9 @@ pub(super) struct Survey {
     pub(super) unwinding: usize,
     /// The indirect transfers no walk followed, program-wide; `None` where a body is unwalked (D619).
     pub(super) unresolved: Option<usize>,
+    /// Whether each function comes back, by `ComesBack`'s key, as the survey settled it: what a
+    /// worker's read of a body is told, each answer it takes checked against the held row (D717).
+    pub(super) returns: Arc<BTreeMap<(u64, bool), crate::discovery::Return>>,
 }
 
 impl Survey {
@@ -556,6 +559,11 @@ impl Survey {
         entries
     }
 
+    /// Whether the walk of the body at `entry` reached an instruction that enters the supervisor.
+    pub(super) fn enters_the_supervisor(&self, entry: u64) -> bool {
+        self.supervisor.contains_key(&entry)
+    }
+
     /// Whether the body at `entry` was walked as Thumb, or why it was not walked.
     pub(super) fn walked_in(&self, entry: u64) -> Option<Result<bool, &NativeRefusal>> {
         self.walked
@@ -577,10 +585,10 @@ pub struct Syscall {
 }
 
 /// The one decoder a body was walked with, whatever the address.
-struct Walked<'m>(&'m crate::machine::Machine);
+struct Walked<'m>(crate::machine::Decoder<'m>);
 
 impl Decoders for Walked<'_> {
-    fn at(&self, _vaddr: u64) -> Option<&crate::machine::Machine> {
+    fn at(&self, _vaddr: u64) -> Option<crate::machine::Decoder<'_>> {
         Some(self.0)
     }
 }
@@ -1282,6 +1290,8 @@ fn indexed<S: Source + Sync + 'static>(view: &View<'_, S>) -> Result<References,
         return Ok(index.finish(coverage));
     }
     let walker = super::returns::Walking::new(view.clone(), true)?;
+    // Each body listed on the pool where it reads apart; the rest here, in address order (D717).
+    let mut listed = super::lines::listed(view, &survey, walked);
     for (&entry, thumb) in walked {
         view.db.poll();
         let thumb = match thumb {
@@ -1293,7 +1303,11 @@ fn indexed<S: Source + Sync + 'static>(view: &View<'_, S>) -> Result<References,
                 continue;
             }
         };
-        match listed_lines(view, &walker, entry, thumb)? {
+        let lines = match listed.remove(&entry) {
+            Some(lines) => lines,
+            None => listed_lines(view, &walker, entry, thumb)?,
+        };
+        match lines {
             Ok((lines, unresolved)) => {
                 if !unresolved.is_empty() {
                     coverage.unresolved.insert(entry, unresolved);
@@ -1313,7 +1327,7 @@ fn indexed<S: Source + Sync + 'static>(view: &View<'_, S>) -> Result<References,
 }
 
 /// One body's lines, or why it is unread, each beside where its walk stopped.
-type ListedLines =
+pub(super) type ListedLines =
     Result<(Vec<Line>, Vec<crate::body::Unresolved>), (Unread, Vec<crate::body::Unresolved>)>;
 
 /// One walked body listed as the index reads it, with where its walk stopped: `O(body)`.
@@ -1328,14 +1342,24 @@ fn listed_lines<S: Source + Sync + 'static>(
         Ok(walk) => walk,
         Err(refusal) => return Ok(Err((Unread::Refused(refusal), Vec::new()))),
     };
-    let unresolved = walk.body.unresolved.clone();
     let machine = walker.machine(thumb).ok_or("no machine")?;
-    Ok(
-        match claimed_by(view, (walker.target(thumb), machine), entry, walk) {
-            Ok(lines) => Ok((lines, unresolved)),
-            Err(unread) => Err((unread, unresolved)),
-        },
-    )
+    let decoder = (&walker.target(thumb).call, machine.decoder());
+    let endian = super::view::endian(view.source());
+    Ok(listed_from((view, view), decoder, (entry, endian), walk))
+}
+
+/// One body's lines from its listed walk, with where the walk stopped, or why it is unread.
+pub(super) fn listed_from(
+    reads: (&dyn crate::native::Walkable, &dyn crate::query::Parameters),
+    decoder: (&Arc<r2ssa::ConventionModel>, crate::machine::Decoder<'_>),
+    at: (u64, r2il::Endianness),
+    walk: crate::native::ListedWalk,
+) -> ListedLines {
+    let unresolved = walk.body.unresolved.clone();
+    match claimed_by(reads, decoder, at, walk) {
+        Ok(lines) => Ok((lines, unresolved)),
+        Err(unread) => Err((unread, unresolved)),
+    }
 }
 
 /// `owner`'s lines at `addresses`, each once: a body lists an instruction once per block holding
@@ -1396,26 +1420,24 @@ fn listed_walk<S: Source + Sync + 'static>(
     walked.unwrap_or_else(|panicked| Err(panicked.into()))
 }
 
-/// One body listed as the reference index reads it, or why it is unread.
-fn claimed_by<S: Source + Sync + 'static>(
-    view: &View<'_, S>,
-    (target, machine): (&crate::native::NativeTarget<'_>, &crate::machine::Machine),
-    entry: u64,
+/// One body listed as the reference index reads it, through `program` and `parameters`, decoded
+/// with `decoder` under the program's call model `call`, or why it is unread.
+fn claimed_by(
+    (program, parameters): (&dyn crate::native::Walkable, &dyn crate::query::Parameters),
+    (call, decoder): (&Arc<r2ssa::ConventionModel>, crate::machine::Decoder<'_>),
+    (entry, endian): (u64, r2il::Endianness),
     walk: crate::native::ListedWalk,
 ) -> Result<Vec<Line>, Unread> {
     let lifted = &walk.lifted;
-    let body = WalkedBody::new(entry, lifted, target.arch);
+    let body = WalkedBody::new(entry, lifted, decoder.tables);
     let answered = Answered {
-        decoders: &Walked(machine),
-        memory: Memory {
-            program: view,
-            endian: super::view::endian(view.source()),
-        },
-        calls: Some(std::sync::Arc::clone(&target.call)),
+        decoders: &Walked(decoder),
+        memory: Memory { program, endian },
+        calls: Some(Arc::clone(call)),
         proved: None,
         body: Some(&body),
         holdings: false,
-        parameters: Some(view),
+        parameters: Some(parameters),
     };
     let lines = crate::query::decode::walked_by_block(&answered, lifted, walk.decodes);
     // A line that needed the def-use graph, and it did not build, leaves the body unread.
@@ -1480,8 +1502,10 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for SurveyQuery {
         let walker = super::returns::Walking::new(view.clone(), true)?;
         let walker = walker.recording_unwinds().pooled();
         let mut found = crate::discovery::functions(&view, seeds, &walker);
-        let keyed = (std::mem::take(&mut found.returns).into_iter())
-            .map(|((address, thumb), answer)| (view.returns_key(address, thumb), answer));
+        let returns = (std::mem::take(&mut found.returns).into_iter())
+            .map(|((address, thumb), answer)| (view.returns_key(address, thumb), answer))
+            .collect::<BTreeMap<_, _>>();
+        let keyed = returns.iter().map(|(key, answer)| (*key, answer.clone()));
         db.deposit::<super::returns::ComesBack>(keyed);
         pads_walked(&view, &walker, &mut found.walks);
         for (vaddr, confidence) in found.placeless {
@@ -1540,6 +1564,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for SurveyQuery {
             after_exits,
             unwinding,
             unresolved,
+            returns: Arc::new(returns),
         })))
     }
 }
@@ -1558,6 +1583,7 @@ fn empty_survey(placeless: BTreeMap<u64, Confidence>) -> Survey {
         after_exits: Vec::new(),
         unwinding: 0,
         unresolved: Some(0),
+        returns: Arc::default(),
     }
 }
 

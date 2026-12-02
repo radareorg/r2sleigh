@@ -154,6 +154,36 @@ fn a_survey_spread_over_workers_answers_as_one_thread_does() {
     assert_eq!(nested.matches("switch (").count(), 2, "{nested}");
 }
 
+/// The reference index listed over workers is the one listed on one thread (D717): every claim and
+/// its coverage, what `axt` lists of an address, and the counts. A 1,365-body tree spreads its
+/// plain bodies; 400 nested switches list through the tables their walks held.
+#[test]
+fn an_index_listed_over_workers_is_the_one_listed_on_one_thread() {
+    let index = |literal: Literal, width: usize, wanted: u64| {
+        let mut program = OpenProgram::of(literal);
+        program.set_threads(width).expect("the pool starts");
+        let index = program.references().expect("it indexes").value;
+        let to = program.references_to(wanted).expect("it lists").referring;
+        let to = (to.iter())
+            .map(|one| format!("{:?} {:?} {:?}", one.fact, one.owners, one.line))
+            .collect::<Vec<_>>();
+        (
+            format!("{index:?}"),
+            to,
+            format!("{:?}", program.analysis_stats()),
+        )
+    };
+    let programs: [(fn() -> Literal, u64); 2] = [
+        (|| tree(4, 5), BASE + 0x40 * 1364),
+        (|| switches(400), BASE + 0x60 * 7 + 0x1c),
+    ];
+    for (literal, wanted) in programs {
+        let one = index(literal(), 1, wanted);
+        assert!(!one.1.is_empty(), "{wanted:#x} is referenced");
+        assert_eq!(index(literal(), 4, wanted), one);
+    }
+}
+
 /// `f`: `call g; ret`; `g`: `mov eax, [rip + word]; add eax, edi; ret`, its word inside `.rodata`.
 const LOADS_A_WORD: &[u8] = &[
     0xe8, 0x0b, 0x00, 0x00, 0x00, // 1000 call 0x1010

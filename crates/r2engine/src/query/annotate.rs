@@ -638,7 +638,7 @@ fn follow_copies(
 fn spelled_over(answered: &Answered<'_>, lines: &[Line]) -> Vec<Option<Vec<CanonicalStorageId>>> {
     let spelled = |line: &Line| {
         let syntax = line.syntax.as_ref()?;
-        let arch = answered.decoders.at(line.address)?.tables();
+        let arch = answered.decoders.at(line.address)?.tables;
         let names = arch.registers_by_name();
         let found = syntax.registers.iter().filter_map(|span| {
             let name = syntax.body.get(span.start..span.end)?.to_ascii_lowercase();

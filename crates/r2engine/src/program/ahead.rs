@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::analysis::{DispatchTables, LaterTables, Shared};
 use super::returns::{Asks, BodyWalk};
-use super::snapshot::{Answers, Conventions, Gathered, Read, Snapshot, Tables, Walks};
+use super::snapshot::{Answers, Gathered, Read, Snapshot, Tables, Walks};
 use super::{HaltingStubs, ProgramInputs, Source, View};
 use crate::discovery::{Oracle, Return};
 use crate::query::db::Db;
@@ -210,11 +210,10 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
         let Read {
             reads,
             control,
-            asked,
-            ruled,
+            checks,
             ..
         } = read;
-        let same = || same_reads(db, self.answers, (&asked, &ruled));
+        let same = || checks.same(db, self.answers);
         let later = value.leaves_later();
         let held = match key {
             Key::First(node) => {
@@ -310,27 +309,4 @@ fn gather<'a, S: Source + Sync + 'static>(
         first,
         probe,
     })
-}
-
-/// Whether each answer and each convention a read took is the one the database holds, asked again
-/// in the reading row's frame; a `ComesBack` row nothing holds is never computed here.
-fn same_reads<S: Source + Sync + 'static>(
-    db: &Db<ProgramInputs<S>>,
-    answers: &BTreeMap<Node, Return>,
-    (asked, ruled): (&[Node], &Conventions),
-) -> bool {
-    use super::returns::ComesBack;
-    let answered = |key: &Node| {
-        db.holds::<ComesBack>(key)
-            && (db.get::<ComesBack>(key)).is_ok_and(|held| answers.get(key) == Some(&*held))
-    };
-    let view = View::new(db, false);
-    let same_model = |(callee, model): &(u64, Option<Arc<r2ssa::ConventionModel>>)| {
-        let held = crate::native::AloneProgram::site_convention_at(&view, *callee);
-        match (model, held) {
-            (Some(model), Some(held)) => Arc::ptr_eq(model, &held),
-            (model, held) => model.is_none() && held.is_none(),
-        }
-    };
-    asked.iter().all(answered) && ruled.iter().all(same_model)
 }

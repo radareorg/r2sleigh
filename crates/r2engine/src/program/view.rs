@@ -298,8 +298,8 @@ impl<'a, S: Source + Sync + 'static> View<'a, S> {
 }
 
 impl<S: Source + Sync + 'static> crate::query::Decoders for View<'_, S> {
-    fn at(&self, vaddr: u64) -> Option<&Machine> {
-        self.machine_at(vaddr)
+    fn at(&self, vaddr: u64) -> Option<crate::machine::Decoder<'_>> {
+        self.machine_at(vaddr).map(Machine::decoder)
     }
 }
 

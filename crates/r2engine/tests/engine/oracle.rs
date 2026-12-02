@@ -11,7 +11,7 @@ use common::{
 };
 use r2engine::program::{OpenProgram, Source};
 use r2engine::query::{
-    AnnotationKind, ArgumentSlot, CallArgument, Decoders, Line, Listing, Operand, Stop, Trips,
+    AnnotationKind, ArgumentSlot, CallArgument, Line, Listing, Operand, Stop, Trips,
 };
 use r2il::eval::{Access, AccessKind, Flow, Mapped, State, TransferKind, step};
 use r2il::{Endianness, R2ILOp, SpaceId, Varnode};
@@ -307,7 +307,7 @@ fn judged(literal: Literal, entry: u64, injected: &[(u64, Injected)]) -> Vec<Fai
         .expect("it lists");
     // The body as the analysis walked it, through each table it read, so a run follows a dispatch into its arms.
     let walk = program.walk(entry).expect("it walks");
-    let machine = Decoders::at(&program, entry).expect("a decoder");
+    let machine = program.machine_at(entry).expect("a decoder");
     let lift = Lift::of(walk.body(), machine, program.endian(), program.source());
     let mut ledger = Ledger::default();
     ledger.claim("pdf", &pdf);

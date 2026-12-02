@@ -92,6 +92,17 @@ pub(super) type Models = BTreeMap<r2abi::ConventionId, Option<Arc<ConventionMode
 /// Each call target a read asked the model of, and the model it was told.
 pub(super) type Conventions = Vec<(u64, Option<Arc<ConventionModel>>)>;
 
+/// What a body's supervisor calls are sealed to, as the view reading it would say: unsealed (a
+/// table read's view seals none), the body's held `SupervisorHalts` row, or a row nothing gathered,
+/// which a read asking it misses.
+#[derive(Default)]
+pub(super) enum Supervisor {
+    #[default]
+    Unsealed,
+    Sealed(Arc<BTreeMap<u64, r2source::Citation>>),
+    Ungathered,
+}
+
 /// The rows the database thread asked for one body before a worker reads it alone: what its calls
 /// run under and what each body it calls keeps. Gathered in the order the read asks them.
 #[derive(Default)]
@@ -154,6 +165,10 @@ pub(super) struct Snapshot<'a, S> {
     asked: Asks<(u64, bool)>,
     /// The models the rulings gave, in the order read: the row's to read again.
     ruled: Asks<(u64, Option<Arc<ConventionModel>>)>,
+    /// What the body's supervisor calls are sealed to.
+    supervisor: Supervisor,
+    /// Each callee whose argument registers `pointer_use` read, and the model it read them from.
+    targets: Asks<(u64, Option<Arc<ConventionModel>>)>,
     missed: Cell<bool>,
 }
 
@@ -161,11 +176,54 @@ pub(super) struct Snapshot<'a, S> {
 pub(super) struct Read {
     pub(super) reads: ByteReads,
     pub(super) control: crate::EngineExecutionControl,
-    /// Each `ComesBack` row the read took from the survey's answers.
-    pub(super) asked: Vec<(u64, bool)>,
-    /// Each call target the read ruled the convention of, and the model it ruled.
-    pub(super) ruled: Conventions,
+    /// What the read took from the snapshot that the database holds a row for.
+    pub(super) checks: Checks,
     pub(super) missed: bool,
+}
+
+/// What a read took from a snapshot that the database holds a row for: each asked again in the
+/// frame of the row the read is for, which makes them its dependencies, and compared (D696).
+pub(super) struct Checks {
+    /// Each `ComesBack` row the read took from the survey's answers.
+    asked: Vec<(u64, bool)>,
+    /// Each call target the read ruled the convention of, and the model it ruled.
+    ruled: Conventions,
+    /// Each callee whose convention's argument registers `pointer_use` read, and its model.
+    targets: Conventions,
+}
+
+impl Checks {
+    /// Whether each answer and each convention the read took is the one the database holds, asked
+    /// again in the frame running; a `ComesBack` row nothing holds is never computed here.
+    pub(super) fn same<S: Source + Sync + 'static>(
+        &self,
+        db: &crate::query::db::Db<ProgramInputs<S>>,
+        answers: &BTreeMap<(u64, bool), crate::discovery::Return>,
+    ) -> bool {
+        use super::returns::ComesBack;
+        let answered = |key: &(u64, bool)| {
+            db.holds::<ComesBack>(key)
+                && (db.get::<ComesBack>(key)).is_ok_and(|held| answers.get(key) == Some(&*held))
+        };
+        let view = super::View::new(db, false);
+        let same =
+            |model: &Option<Arc<ConventionModel>>, held: Option<&Arc<ConventionModel>>| match (
+                model, held,
+            ) {
+                (Some(model), Some(held)) => Arc::ptr_eq(model, held),
+                (model, held) => model.is_none() && held.is_none(),
+            };
+        let ruled = |(callee, model): &(u64, Option<Arc<ConventionModel>>)| {
+            let held = crate::native::AloneProgram::site_convention_at(&view, *callee);
+            same(model, held.as_ref())
+        };
+        let targets = |(callee, model): &(u64, Option<Arc<ConventionModel>>)| {
+            let held = view.target(*callee).ok();
+            same(model, held.as_ref().map(|target| &target.convention))
+        };
+        (self.asked.iter().all(answered) && self.ruled.iter().all(ruled))
+            && self.targets.iter().all(targets)
+    }
 }
 
 impl<'a, S: Source> Snapshot<'a, S> {
@@ -179,8 +237,29 @@ impl<'a, S: Source> Snapshot<'a, S> {
             reads: ByteReads::default(),
             asked: Asks::default(),
             ruled: Asks::default(),
+            supervisor: Supervisor::Unsealed,
+            targets: Asks::default(),
             missed: Cell::new(false),
         }
+    }
+
+    /// A snapshot one body's listing takes on a worker, as the reference index reads it: the
+    /// walk's facts, the survey's answers and the body's supervisor seal (D717).
+    pub(super) fn listing(
+        tables: &'a Tables<'a, S>,
+        walks: &'a Walks<'a>,
+        answers: Answers<'a>,
+        supervisor: Supervisor,
+    ) -> Self {
+        Self {
+            supervisor,
+            ..Self::reading(tables, walks, Gathered::default(), answers)
+        }
+    }
+
+    /// Count a question this snapshot cannot answer: the database thread reads the body itself.
+    pub(super) fn miss(&self) {
+        self.missed.set(true);
     }
 
     /// A snapshot one body's table read takes on a worker: the conventions gathered for its calls,
@@ -217,8 +296,11 @@ impl<'a, S: Source> Snapshot<'a, S> {
         Read {
             reads: self.reads,
             control: self.control,
-            asked: self.asked.into_inner(),
-            ruled: self.ruled.into_inner(),
+            checks: Checks {
+                asked: self.asked.into_inner(),
+                ruled: self.ruled.into_inner(),
+                targets: self.targets.into_inner(),
+            },
             missed: self.missed.get(),
         }
     }
@@ -357,6 +439,17 @@ impl<S: Source> crate::body::Program for Snapshot<'_, S> {
         self.answer(callee, foreign)?.never().cloned()
     }
 
+    fn supervisor_halts(&self, _entry: u64, instruction: u64) -> Option<r2source::Citation> {
+        match &self.supervisor {
+            Supervisor::Unsealed => None,
+            Supervisor::Sealed(halts) => halts.get(&instruction).copied(),
+            Supervisor::Ungathered => {
+                self.miss();
+                None
+            }
+        }
+    }
+
     fn exit_through(&self, slot: u64) -> Option<crate::discovery::Never> {
         let walks = self.walks()?;
         super::view::exit_through_in(self, &walks.parts, slot)
@@ -393,5 +486,27 @@ impl<S: Source> crate::body::Program for Snapshot<'_, S> {
 
     fn landing_pad(&self, last: u64) -> Option<u64> {
         self.container().unwind.pad_for(last)
+    }
+}
+
+impl<S: Source> crate::query::Parameters for Snapshot<'_, S> {
+    /// As the view reads it, where the callee's convention places no argument in a held register:
+    /// nothing; a held one asks the callee's pointer parameters, which the database thread reads.
+    fn pointer_use(
+        &self,
+        callee: crate::query::Callee,
+        held: &dyn Fn(&CanonicalStorageId) -> bool,
+    ) -> Option<r2source::confidence::Basis> {
+        let (crate::query::Callee::At(address) | crate::query::Callee::ThroughSlot(address)) =
+            callee;
+        let walks = self.walks()?;
+        let ruled = walks.rulings.convention_at(self.container(), address).ok();
+        let model = ruled.and_then(|ruled| walks.models.get(&ruled.id).cloned().flatten());
+        self.targets.record((address, model.clone()));
+        let arguments = model?.arguments(r2abi::SlotClass::Integer).to_vec();
+        if arguments.iter().any(held) {
+            self.miss();
+        }
+        None
     }
 }

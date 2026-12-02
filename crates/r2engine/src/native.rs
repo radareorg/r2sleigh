@@ -259,6 +259,16 @@ impl<'a> TargetParts<'a> {
         &self.convention
     }
 
+    /// What a call here may run under.
+    pub(crate) const fn call(&self) -> &Arc<ConventionModel> {
+        &self.call
+    }
+
+    /// The architecture's tables, shared by every thread.
+    pub(crate) const fn arch(&self) -> &'a r2ssa::Arch {
+        self.arch
+    }
+
     /// The target again, decoding with `disasm`: the same specification, another thread's load.
     pub(crate) fn with<'b>(&'b self, disasm: &'b Disassembler) -> NativeTarget<'b> {
         NativeTarget {
@@ -777,7 +787,7 @@ pub(crate) struct ListedWalk {
 /// The walk `walk_reading` makes, keeping each instruction's own decode.
 pub(crate) fn listed_walk(
     target: &NativeTarget<'_>,
-    program: &dyn Program,
+    program: &dyn Walkable,
     entry: u64,
     held: Option<Tables>,
     read: &TableRounds<'_>,
