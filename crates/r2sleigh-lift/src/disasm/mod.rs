@@ -2444,16 +2444,6 @@ impl Disassembler {
         ))
     }
 
-    /// One shared load, giving the plugin its processor-qualified architecture
-    /// and a non-certifying disassembler view beside it.
-    pub fn shared_arch_and_disassembler(
-        profile: TrustedSleighProfile,
-    ) -> Result<(Arc<r2il::ArchSpec>, Self)> {
-        let disassembler = Self::shared_profile_for_analysis(profile)?;
-        let arch = Arc::clone(&disassembler.spec.arch);
-        Ok((arch, disassembler))
-    }
-
     /// Whether two views use the exact same parsed C++ Sleigh instance.
     pub fn shares_loaded_specification(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.spec, &other.spec)
@@ -4422,9 +4412,10 @@ mod sleigh_specification_load_cost {
         // lift boundary discards decode entries left by the previous source.
         let lifter = Disassembler::shared_trusted_profile(TrustedSleighProfile::X86_64)
             .expect("trusted disassembler");
-        let (shared_arch, shared_plugin_side) =
-            Disassembler::shared_arch_and_disassembler(TrustedSleighProfile::X86_64)
-                .expect("shared architecture and analysis view");
+        let shared_plugin_side =
+            Disassembler::shared_profile_for_analysis(TrustedSleighProfile::X86_64)
+                .expect("shared analysis view");
+        let shared_arch = Arc::clone(&shared_plugin_side.spec.arch);
         assert!(lifter.shares_loaded_specification(&shared_plugin_side));
         assert_eq!(shared_arch.name, arch.name);
         assert_eq!(shared_arch.program_counter, arch.program_counter);

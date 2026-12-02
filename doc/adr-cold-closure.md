@@ -1001,8 +1001,8 @@ survey and resolution work on the pool; no alone-read schedule reaches their gat
   such a run under one session, unbroken, genuine. A block lift clears the cache at the block's
   start and decodes the same instructions in the same order, so by induction over the run (no
   commit before instruction k in either decode) it gives the same operations, spans and bytes.
-  x86 and AArch64 specifications hold no `globalset`, so every block they walk is genuine; ARM holds
-  three: a Thumb `it` commits at its fall-through, and the rest of that run, until a reset, is not.
+  No x86 or AArch64 language file holds a `globalset`, so every block they walk is genuine; three of
+  ARM's do: a Thumb `it` commits at its fall-through, and the rest of that run, until a reset, is not.
 - **One assembler.** `TrustedLiftedFunction::from_walk` checks each captured block against the
   walked block of the same address and bytes, all under one authority whose profile lifts the
   capture's machine, and then runs what `lift_owned_function` runs after its decode (`assembled`:
@@ -1114,8 +1114,9 @@ Options, for a ruling; none is built:
   1,393 fewer.
 - D716: every capture's Sleigh decode on the preparation path (`lift_owned_function` runs only
   where a walk is not genuine, counted), each worker's specification load (`run_alone`'s
-  `shared_profile_for_analysis`, `AloneTask::profile`, `TargetParts::with`), and the `r2ssa::Arch`
-  tables a worker's or an AArch64 preparation built again.
+  `shared_profile_for_analysis`, `AloneTask::profile`, `TargetParts::with`), the `r2ssa::Arch`
+  tables a worker's or an AArch64 preparation built again, and `shared_arch_and_disassembler`, the
+  non-certifying machine view no caller reads once the machine certifies.
 - Not deleted: `Walked`'s `Newest` re-walks of skeleton bodies inside the closure. A batch's gathers
   must commute (D695 as built), so each releases the newest walk, and a body walked for a caller's
   kept set is walked again for its own read.
