@@ -276,6 +276,27 @@ void SleighProxy::initializeFromRawSla(const std::string &sla) {
     }
 }
 
+/// Thrown by every Translate decode method of a SleighProxy, which threads share (D719).
+static LowlevelError sharedSpecificationDecodes() {
+    return LowlevelError("a shared Sleigh specification does not decode: decode through a DecoderProxy");
+}
+
+void SleighProxy::allowContextSet(bool val) const {
+    throw sharedSpecificationDecodes();
+}
+
+int4 SleighProxy::instructionLength(const Address &baseaddr) const {
+    throw sharedSpecificationDecodes();
+}
+
+int4 SleighProxy::oneInstruction(PcodeEmit &emit, const Address &baseaddr) const {
+    throw sharedSpecificationDecodes();
+}
+
+int4 SleighProxy::printAssembly(AssemblyEmit &emit, const Address &baseaddr) const {
+    throw sharedSpecificationDecodes();
+}
+
 int4 DecoderProxy::disassemblePcode(const RustLoadImage &loadImage, RustPcodeEmit &emit, const Address &baseaddr) {
     // The loader is stored in the loader proxy only for as long as this manager lives
     RustLoadImageManager manager { *loader.get(), loadImage };

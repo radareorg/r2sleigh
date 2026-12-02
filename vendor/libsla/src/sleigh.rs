@@ -938,12 +938,13 @@ impl GhidraSleigh {
             .processor_spec
             .as_ref()
             .expect("a built specification retains its processor specification");
-        let decoder = sys::new_decoder(&specification.sleigh, processor_spec).map_err(|err| {
-            Error::DependencyError {
+        // SAFETY: both live on the C++ heap behind the `Arc` this decoder holds, which nothing
+        // mutates; `decoder` is declared before `specification`, so it is dropped first.
+        let decoder = unsafe { sys::new_decoder(&specification.sleigh, processor_spec) }
+            .map_err(|err| Error::DependencyError {
                 message: Cow::Borrowed("failed to make a Ghidra sleigh decoder"),
                 source: Box::new(err),
-            }
-        })?;
+            })?;
         Ok(Self {
             decoder,
             specification,

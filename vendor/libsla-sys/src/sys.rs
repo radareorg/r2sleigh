@@ -392,11 +392,14 @@ mod default {
         fn parseProcessorConfig(self: Pin<&mut SleighProxy>, store: &DocumentStorage)
         -> Result<()>;
 
-        // One thread's decoding with a built specification. It reads `sleigh` and
-        // `processor_spec`, which the caller keeps alive and unmoved until it is dropped.
+        // One thread's decoding with a built specification.
         type DecoderProxy;
+        /// # Safety
+        ///
+        /// The decoder keeps references to `sleigh` and `processor_spec`: both must stay alive and
+        /// unmoved until it is dropped.
         #[rust_name = "new_decoder"]
-        fn construct_new_decoder(
+        unsafe fn construct_new_decoder(
             sleigh: &SleighProxy,
             processor_spec: &DocumentStorage,
         ) -> Result<UniquePtr<DecoderProxy>>;

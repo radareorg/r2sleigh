@@ -18,6 +18,10 @@ roxmltree = "0.21"
 workspace = true
 optional = true
 
+[dev-dependencies]
+# Compiles the test languages no vendored specification provides (`tests/next_instruction_pair.rs`).
+sleigh-compiler = "2.0"
+
 [features]
 default = []
 # The languages each feature reads (`TrustedSleighProfile`, `selection`); only these are compiled.

@@ -205,7 +205,9 @@ public:
 /// object and an Address.
 class Sleigh : public SleighBase {
   friend class SleighDecoder;
-  SleighDecoder *own_decoder;		///< The decoder this Sleigh's own Translate methods use
+  /// The decoder this Sleigh's own Translate methods use. A Sleigh shared by threads must not decode
+  /// through it (libsla-sys's SleighProxy throws instead): it is one decoder, written by each decode.
+  SleighDecoder *own_decoder;
 public:
   Sleigh(LoadImage *ld,ContextDatabase *c_db);		///< Constructor
   virtual ~Sleigh(void);				///< Destructor

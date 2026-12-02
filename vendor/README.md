@@ -180,14 +180,19 @@ its `ContextCache`, the `DisassemblyCache` of parses, the `PcodeCacher`, the com
 record) and decodes through a `const Sleigh *`; a `Sleigh` keeps one for its own
 `Translate` methods, so Ghidra's callers are unchanged. `ParserContext` and
 `DisassemblyCache` name their decoder, so `inst_next2` decodes with it (`context.hh`,
-`context.cc`; `inject_sleigh.cc`'s null pointer retyped). `TripleSymbol::resolve` and
+`context.cc`; `inject_sleigh.cc`'s null pointer retyped); no vendored language uses
+`inst_next2`, so r2sleigh-lift's `tests/next_instruction_pair.rs` compiles one that does. `TripleSymbol::resolve` and
 its four overrides are `const` (`slghsymbol.hh`, `slghsymbol.cc`; their bodies only
 read), so every method a decode calls on the specification's tables is `const`; the
 tables' `mutable` fields are written only by the compiler (`Constructor::inerror`,
 `PatternEquation::resultpattern`) and the join records no Sleigh path asks for
 (doc/adr-cold-closure.md, "D719 as built", lists each field). libsla-sys splits
 `SleighProxy`, the shared specification, from `DecoderProxy`, one thread's decoder
-(`bridge.hh`, `bridge.cc`, `sys.rs`); libsla splits `GhidraSpecification` (`Send`,
+(`bridge.hh`, `bridge.cc`, `sys.rs`; `new_decoder` is `unsafe`, as the decoder borrows
+both). `SleighProxy` overrides the four `Translate` methods that would decode through
+the `Sleigh`'s own decoder (`instructionLength`, `oneInstruction`, `printAssembly`,
+`allowContextSet`) to throw, so no `const Translate *` to a shared one can write it;
+`sleigh.hh` states this beside `own_decoder`. libsla splits `GhidraSpecification` (`Send`,
 `Sync`) from `GhidraSleigh`, its decoder, whose decodes take `&mut self`. libsla-sys's
 `build.rs` passes the sanitizer the Rust is built with (`CARGO_CFG_SANITIZE`) to the C++,
 so ThreadSanitizer sees both sides of every read of the shared tables; the C++ compiler

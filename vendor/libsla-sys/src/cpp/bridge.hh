@@ -103,6 +103,11 @@ class SleighProxy : public Sleigh {
         int32_t getAlignmentProxy() const;
         void initializeFromSla(const std::string &sla);
         void initializeFromRawSla(const std::string &sla);
+        // A shared specification never decodes: these would write its own decoder from any thread.
+        void allowContextSet(bool val) const final;
+        int4 instructionLength(const Address &baseaddr) const final;
+        int4 oneInstruction(PcodeEmit &emit, const Address &baseaddr) const final;
+        int4 printAssembly(AssemblyEmit &emit, const Address &baseaddr) const final;
 };
 
 /// One thread's decoding with a shared SleighProxy: its loader, context database and SleighDecoder.
