@@ -133,6 +133,15 @@ pub(super) struct Walking<'p, S: Source + Sync + 'static> {
     unwinds: bool,
     /// What a round's steps read on the pool, where the survey takes them there (D696).
     pooled: Option<Pooled<'p, S>>,
+    /// The widest a round of this walker has spread: that many workers hold a specification.
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            cache_outside_query_database,
+            reason = "one survey's schedule, no program fact"
+        )
+    )]
+    spread: std::cell::Cell<usize>,
 }
 
 /// What the survey's steps read on a worker: the batch's tables and the walk's facts, `Sync`.
@@ -255,6 +264,10 @@ enum Taken {
 /// (cold-closure "Step 0" (6)), the work of about 500 walks or resumes of 0.2 to 0.3 ms (vim,
 /// pumasim, 0pack); a round spreads over no more workers than its steps repay (D696).
 const STEPS_PER_WORKER: usize = 512;
+
+/// The steps a worker that already holds its specification takes per round: what keeps a run's
+/// scheduling (a gather, a send, a finish) below a tenth of its walks.
+const STEPS_PER_WARM_WORKER: usize = 64;
 
 /// One step taken on this thread against `pooled` and the round's returns, decoding with this
 /// thread's own loads of the program's specifications: pure, it touches no database (D696).
@@ -391,6 +404,7 @@ impl<'p, S: Source + Sync + 'static> Walking<'p, S> {
             entered,
             unwinds: false,
             pooled: None,
+            spread: std::cell::Cell::new(1),
         })
     }
 
@@ -520,7 +534,11 @@ impl<S: Source + Sync + 'static> Walker for Walking<'_, S> {
     ) -> BTreeMap<u64, Stepped<BodyWalk, NativeRefusal>> {
         let db = self.program.db;
         let pool = db.inputs().pool();
-        let spread = pool.spread(steps.len(), STEPS_PER_WORKER);
+        // Workers an earlier round spread over hold their specifications: a round takes up to as
+        // many where each run still gets a worker's share of steps.
+        let warm = self.spread.get().min(steps.len() / STEPS_PER_WARM_WORKER);
+        let spread = pool.spread(steps.len(), STEPS_PER_WORKER).max(warm);
+        self.spread.set(self.spread.get().max(spread));
         let (Some(pooled), None, 2..) = (&self.pooled, oracle.known, spread) else {
             return crate::discovery::round_here(self, steps, oracle);
         };
