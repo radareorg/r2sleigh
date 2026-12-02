@@ -124,9 +124,9 @@
 0pack pdd @ 0x0058e3d0 | survey.recomputed | 0
 0pack pdd @ 0x0058e3d0 | survey.reused | 10
 0pack pdd @ 0x0058e3d0 | table_seals | 547
-0pack pdd @ 0x0058e3d0 | walked.computed | 47
+0pack pdd @ 0x0058e3d0 | walked.computed | 48
 0pack pdd @ 0x0058e3d0 | walked.recomputed | 0
-0pack pdd @ 0x0058e3d0 | walked.reused | 1
+0pack pdd @ 0x0058e3d0 | walked.reused | 0
 0pack pdd @ 0x0062ecf0 | analysed.computed | 1
 0pack pdd @ 0x0062ecf0 | analysed.recomputed | 0
 0pack pdd @ 0x0062ecf0 | analysed.reused | 1
@@ -166,9 +166,9 @@
 0pack pdd @ 0x0062ecf0 | survey.recomputed | 0
 0pack pdd @ 0x0062ecf0 | survey.reused | 363
 0pack pdd @ 0x0062ecf0 | table_seals | 547
-0pack pdd @ 0x0062ecf0 | walked.computed | 3099
+0pack pdd @ 0x0062ecf0 | walked.computed | 3101
 0pack pdd @ 0x0062ecf0 | walked.recomputed | 0
-0pack pdd @ 0x0062ecf0 | walked.reused | 3
+0pack pdd @ 0x0062ecf0 | walked.reused | 1
 bash aa; pdd @ 0x2e630 | analysed.computed | 1
 bash aa; pdd @ 0x2e630 | analysed.recomputed | 0
 bash aa; pdd @ 0x2e630 | analysed.reused | 1
@@ -250,9 +250,9 @@ bash pdf @ 0x1e1d0 | survey.computed | 1
 bash pdf @ 0x1e1d0 | survey.recomputed | 0
 bash pdf @ 0x1e1d0 | survey.reused | 355
 bash pdf @ 0x1e1d0 | table_seals | 183
-bash pdf @ 0x1e1d0 | walked.computed | 2052
+bash pdf @ 0x1e1d0 | walked.computed | 2063
 bash pdf @ 0x1e1d0 | walked.recomputed | 0
-bash pdf @ 0x1e1d0 | walked.reused | 19
+bash pdf @ 0x1e1d0 | walked.reused | 8
 pumasim aa; pdd @ 0x3b6b20 | analysed.computed | 1
 pumasim aa; pdd @ 0x3b6b20 | analysed.recomputed | 0
 pumasim aa; pdd @ 0x3b6b20 | analysed.reused | 1
@@ -376,9 +376,9 @@ pumasim pdd @ 0x0023fdf0 | survey.computed | 1
 pumasim pdd @ 0x0023fdf0 | survey.recomputed | 0
 pumasim pdd @ 0x0023fdf0 | survey.reused | 4179
 pumasim pdd @ 0x0023fdf0 | table_seals | 1384
-pumasim pdd @ 0x0023fdf0 | walked.computed | 8134
+pumasim pdd @ 0x0023fdf0 | walked.computed | 8148
 pumasim pdd @ 0x0023fdf0 | walked.recomputed | 0
-pumasim pdd @ 0x0023fdf0 | walked.reused | 20
+pumasim pdd @ 0x0023fdf0 | walked.reused | 6
 pumasim pdd @ 0x004baf30 | analysed.computed | 1
 pumasim pdd @ 0x004baf30 | analysed.recomputed | 0
 pumasim pdd @ 0x004baf30 | analysed.reused | 1
@@ -418,9 +418,9 @@ pumasim pdd @ 0x004baf30 | survey.computed | 1
 pumasim pdd @ 0x004baf30 | survey.recomputed | 0
 pumasim pdd @ 0x004baf30 | survey.reused | 4746
 pumasim pdd @ 0x004baf30 | table_seals | 1384
-pumasim pdd @ 0x004baf30 | walked.computed | 8476
+pumasim pdd @ 0x004baf30 | walked.computed | 8511
 pumasim pdd @ 0x004baf30 | walked.recomputed | 0
-pumasim pdd @ 0x004baf30 | walked.reused | 37
+pumasim pdd @ 0x004baf30 | walked.reused | 2
 pumasim session: pdd of 50 functions | analysed.computed | 50
 pumasim session: pdd of 50 functions | analysed.recomputed | 0
 pumasim session: pdd of 50 functions | analysed.reused | 50
@@ -460,9 +460,9 @@ pumasim session: pdd of 50 functions | survey.computed | 1
 pumasim session: pdd of 50 functions | survey.recomputed | 0
 pumasim session: pdd of 50 functions | survey.reused | 7075
 pumasim session: pdd of 50 functions | table_seals | 1384
-pumasim session: pdd of 50 functions | walked.computed | 11425
+pumasim session: pdd of 50 functions | walked.computed | 11554
 pumasim session: pdd of 50 functions | walked.recomputed | 0
-pumasim session: pdd of 50 functions | walked.reused | 156
+pumasim session: pdd of 50 functions | walked.reused | 27
 vim afb @ 0x1d52a0 | analysed.computed | 0
 vim afb @ 0x1d52a0 | analysed.recomputed | 0
 vim afb @ 0x1d52a0 | analysed.reused | 0
