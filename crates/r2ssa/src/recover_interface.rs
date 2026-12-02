@@ -1858,56 +1858,49 @@ fn recover_interface_inner(
         float: slots.results().float,
         second: slots.results().second,
     };
+    // The direct returns' values in the lane a tail-exact result is decided over, found once.
+    let mut direct = None;
     let tail = match tail_result_storage(func, &facts, lanes) {
         TailResult::NoTailBoundary => TailResult::NoTailBoundary,
         TailResult::Exact(result) => TailResult::Exact(result),
-        // The body hands control to a callee it names nothing about, and
-        // that callee's result is this function's result on that path. A
-        // register the body never wrote is not evidence of a void result
-        // here; it is evidence that the answer lives in a body not read.
-        // Claiming void from it gave every caller of an import thunk a
-        // callee that returns nothing, and the caller then read the return
-        // register as a value no statement had assigned.
-        // A body that returns a value on a path of its own answers the
-        // boundary the tail transfer leaves open. `shape_mutual_even` ends
-        // one arm with `return accumulator ^ ...` and tails to its partner on
-        // the other; the convention gives both the same result register, so
-        // the arm that writes it says what the function returns. An import
-        // thunk has no such arm and still refuses.
-        TailResult::Unproven
-            if direct_return_result(func, graph, &facts, lanes.integer).is_some() =>
-        {
-            let slot = slots.result();
-            r2il::refusal_evidence!(
-                "interface-recovery",
-                "a tail transfer owns one path and a direct return owns another; \
-                 the direct return's {slot:?} is the result"
-            );
-            TailResult::Exact(slot.map_or(SourceCallResult::Void, SourceCallResult::register))
-        }
+        // A tail to a callee nothing describes leaves the result in a body not read; a direct
+        // return that writes the lane (`shape_mutual_even`'s `return accumulator ^ ...`) says
+        // where it is. An import thunk has no such arm and still refuses.
         TailResult::Unproven => {
-            r2il::refusal_evidence!(
-                "interface-recovery",
-                "a tail transfer to a target without a complete prototype owns the result \
-                 boundary, so the result is unproven; tails {:?}",
-                facts
-                    .call_sites
-                    .by_id
-                    .values()
-                    .filter(|call| call.transfer == crate::CallSiteTransfer::TailCall)
-                    .map(|call| {
-                        let boundary = facts.boundaries.calls.get(&call.id);
-                        (
-                            call.id,
-                            call.at,
-                            call.direct_target,
-                            boundary.map(|boundary| boundary.complete),
-                            boundary.and_then(|boundary| boundary.result_kind),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            );
-            TailResult::Unproven
+            let slot = lanes.integer;
+            direct =
+                slot.zip(slot.and_then(|slot| direct_return_result(func, graph, &facts, slot)));
+            match direct.as_ref() {
+                Some((slot, _)) => {
+                    r2il::refusal_evidence!(
+                        "interface-recovery",
+                        "a tail transfer owns one path and a direct return owns another; \
+                         the direct return's {slot:?} is the result"
+                    );
+                    TailResult::Exact(SourceCallResult::register(*slot))
+                }
+                None => {
+                    r2il::refusal_evidence!(
+                        "interface-recovery",
+                        "a tail transfer to a target without a complete prototype owns the \
+                         result boundary, so the result is unproven; tails {:?}",
+                        (facts.call_sites.by_id.values())
+                            .filter(|call| call.transfer == crate::CallSiteTransfer::TailCall)
+                            .map(|call| {
+                                let boundary = facts.boundaries.calls.get(&call.id);
+                                (
+                                    call.id,
+                                    call.at,
+                                    call.direct_target,
+                                    boundary.map(|boundary| boundary.complete),
+                                    boundary.and_then(|boundary| boundary.result_kind),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    );
+                    TailResult::Unproven
+                }
+            }
         }
     };
     // Why the direct returns beside void tails leave the result unproven, where they do.
@@ -1929,7 +1922,12 @@ fn recover_interface_inner(
             };
             let (observed, above) = match width.fills(slot) {
                 true => (slot, r2source::SourceAbove::Undefined),
-                false => joined_with_direct_returns(func, graph, &facts, (slot, narrow), width),
+                false => {
+                    let (_, returned) =
+                        direct.insert((slot, direct_returns(func, graph, &facts, &[slot])));
+                    let returns = (func, graph, &facts, &*returned);
+                    joined_with_direct_returns(returns, (slot, narrow), width)
+                }
             };
             RecoveredFunctionResult::Register(RecoveredResult {
                 slot,
@@ -1942,18 +1940,35 @@ fn recover_interface_inner(
             RecoveredFunctionResult::Pair { low, high }
         }
         // A void tail leaves nothing; a direct return that defines a byte is still a result.
-        TailResult::Exact(SourceCallResult::Void) => {
-            let (result, cause) = direct_returns_beside_void_tails(func, graph, &facts, slots);
-            beside_void_tails = cause;
-            result
-        }
+        TailResult::Exact(SourceCallResult::Void) => match slots.result() {
+            None => RecoveredFunctionResult::Void,
+            Some(slot) => {
+                let (_, returned) =
+                    direct.insert((slot, direct_returns(func, graph, &facts, &[slot])));
+                let returns = (func, graph, &facts, &*returned);
+                let (result, cause) = direct_returns_beside_void_tails(returns, slots, slot);
+                beside_void_tails = cause;
+                result
+            }
+        },
         TailResult::NoTailBoundary => RecoveredFunctionResult::Void,
     };
     let no_tail_boundary = matches!(tail, TailResult::NoTailBoundary);
     let tail_unproven = matches!(tail, TailResult::Unproven);
     let mut result_causes = BTreeSet::new();
     result_causes.extend(beside_void_tails);
-    let mut live_out = crate::liveout::FunctionLiveOut::default();
+    // What the direct returns beside a tail hand back is a result a tail's statement or their own
+    // write decides: those values are its roots, as a body's with no tail are (D694).
+    let decided = match result {
+        RecoveredFunctionResult::Register(decided) => vec![decided.slot()],
+        RecoveredFunctionResult::Pair { low, high } => vec![low, high],
+        _ => Vec::new(),
+    };
+    let mut live_out = match (direct, no_tail_boundary || decided.is_empty()) {
+        (_, true) => crate::liveout::FunctionLiveOut::default(),
+        (Some((slot, returned)), false) if decided == [slot] => returned,
+        (_, false) => direct_returns(func, graph, &facts, &decided),
+    };
     let mut result_carriers = None;
     let pair_read = closed
         == Some(r2source::SourceClosedResult::Read(
@@ -2153,7 +2168,7 @@ fn recover_interface_inner(
         && result == RecoveredFunctionResult::Void
         && let Some(float) = slots.results().float
     {
-        let tails = owned_tail_blocks(func, graph, &facts, float);
+        let tails = owned_tail_blocks(func, graph, &facts, &[float]);
         let float_live_out =
             crate::liveout::FunctionLiveOut::compute(func, graph, &[float]).without(&tails);
         // A path that never writes the lane reaches the entry unresolved, or through a merge's arm.
@@ -2278,10 +2293,29 @@ fn recover_interface_inner(
             result,
             RecoveredFunctionResult::Register(RecoveredResult { float: false, .. })
         );
+    // A caller may read any lane of an unproven result: what the body writes to one no decision
+    // roots is observed at the bytes it writes, an entry byte it hands back never (D358, D694).
+    let mut returned = live_out.roots(graph);
+    if result == RecoveredFunctionResult::Unproven {
+        let rooted = (live_out.iter())
+            .filter_map(|value| graph.value(value)?.canonical_storage)
+            .collect::<Vec<_>>();
+        let mut lanes = (slots.results.iter().map(|lane| lane.storage))
+            .filter(|lane| !rooted.iter().any(|storage| overlaps(*storage, *lane)))
+            .peekable();
+        if lanes.peek().is_some() {
+            let written = func.written_or_captured();
+            for lane in lanes {
+                let at_returns = direct_returns(func, graph, &facts, &[lane]);
+                returned.extend(written_roots(graph, &written, &at_returns));
+            }
+        }
+    }
     r2il::refusal_evidence!(
         "interface-recovery",
-        "observation roots: live_out={} unresolved_blocks={} positive obligations={}",
+        "observation roots: live_out={} returned={} unresolved_blocks={} positive obligations={}",
         live_out.len(),
+        returned.len(),
         live_out.unresolved_blocks().count(),
         facts
             .obligations
@@ -2290,9 +2324,13 @@ fn recover_interface_inner(
             .filter(|obligation| obligation.id.kind.is_positive_observation_root())
             .count()
     );
-    let Some(observations) =
-        crate::deadphi::ProvenProgramObservations::find(graph, &live_out, &facts, machine_context)
-    else {
+    let Some(observations) = crate::deadphi::ProvenProgramObservations::find_beside(
+        graph,
+        &returned,
+        &facts,
+        machine_context,
+        &|_| false,
+    ) else {
         r2il::refusal_evidence!(
             "interface-recovery",
             "no proven program observations: result_slot={:?} live_out={} unresolved_blocks={}",
@@ -2392,7 +2430,7 @@ fn recover_interface_inner(
     };
     let own = crate::deadphi::ProvenProgramObservations::find_beside(
         graph,
-        &live_out,
+        &returned,
         &facts,
         machine_context,
         &body_call,
@@ -3502,40 +3540,26 @@ enum TailResult {
     Unproven,
 }
 
-/// The result carrier licensed by every source-proven tail boundary.
-/// The result a return path of this body's own proves, when the function also
-/// leaves through a tail transfer nothing describes.
-///
-/// A block that ends in a tail branch is a returning block with no write of
-/// the result register on its own path, so the ordinary live-out walk reports
-/// it unresolved. What the other paths write is still a fact about this
-/// function: the convention gives the tail callee the same result register, so
-/// a path that fills it says the function has a result and where it is.
+/// The direct returns' values in `candidate` where they prove it the result of a body that also
+/// leaves by a tail nothing describes, whose callee fills the same lane; else `None`.
 fn direct_return_result(
     func: &SSAFunction,
     graph: &SsaGraph,
     facts: &crate::semantic::PreparedFunctionFacts,
-    candidate: Option<CanonicalStorageId>,
-) -> Option<CanonicalStorageId> {
-    let candidate = candidate?;
-    let tail_blocks = owned_tail_blocks(func, graph, facts, candidate);
-    if tail_blocks.is_empty() {
+    candidate: CanonicalStorageId,
+) -> Option<crate::liveout::FunctionLiveOut> {
+    let tails = owned_tail_blocks(func, graph, facts, &[candidate]);
+    if tails.is_empty() {
         return None;
     }
-    let live_out = crate::liveout::FunctionLiveOut::compute(func, graph, &[candidate]);
-    if live_out.is_empty() {
-        return None;
-    }
+    let direct =
+        crate::liveout::FunctionLiveOut::compute(func, graph, &[candidate]).without(&tails);
     // Every path the walk could not answer has to be one a tail transfer owns,
     // and at least one path has to have answered.
-    if live_out
-        .unresolved_blocks()
-        .any(|block| !tail_blocks.contains(&block))
-    {
+    if direct.unresolved_blocks().next().is_some() || direct.by_return().next().is_none() {
         return None;
     }
     // A direct return answers only where it defines a byte: a canary's residue defines none (D200).
-    let direct = live_out.without(&tail_blocks);
     let returns = Returns {
         func,
         graph,
@@ -3546,21 +3570,58 @@ fn direct_return_result(
     let defines = recovered_result_over(&returns, candidate, false)
         .register()
         .is_some();
-    (direct.by_return().next().is_some() && defines).then_some(candidate)
+    defines.then_some(direct)
+}
+
+/// The definitions `at_returns` hands back, each at the bytes its instruction `written` wrote: an
+/// entry byte a merge hands back is the caller's, not read (D358). O(values reached × bytes).
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        scan_in_loop,
+        reason = "one lane's definitions at the returns, each read off the lift's record of its op; only a later projection walks its own inputs"
+    )
+)]
+fn written_roots(
+    graph: &SsaGraph,
+    written: &crate::lanes::Written,
+    at_returns: &crate::liveout::FunctionLiveOut,
+) -> Vec<(crate::ValueId, crate::bytes::ByteMask)> {
+    (at_returns.written_definitions(graph).into_iter())
+        .filter_map(|value| {
+            let storage = graph.value(value)?.canonical_storage?;
+            let bytes = written_bytes(written, graph, value, &mut BTreeSet::new());
+            let width = crate::lanes::written_width(&bytes, storage)?;
+            Some((value, crate::bytes::ByteMask::whole(width)))
+        })
+        .collect()
+}
+
+/// What `lanes` hold at the body's direct returns: a tail whose callee may write one is set aside,
+/// one that passes them returns them (`owned_tail_blocks`). O(blocks + values reached).
+fn direct_returns(
+    func: &SSAFunction,
+    graph: &SsaGraph,
+    facts: &crate::semantic::PreparedFunctionFacts,
+    lanes: &[CanonicalStorageId],
+) -> crate::liveout::FunctionLiveOut {
+    let tails = owned_tail_blocks(func, graph, facts, lanes);
+    crate::liveout::FunctionLiveOut::compute(func, graph, lanes).without(&tails)
 }
 
 /// The tail callee's `narrow` width joined with every direct return's written width (an unknown
 /// one keeps the whole `slot`), and the fill above that the tail and every direct return state alike.
 fn joined_with_direct_returns(
-    func: &SSAFunction,
-    graph: &SsaGraph,
-    facts: &crate::semantic::PreparedFunctionFacts,
+    (func, graph, facts, live_out): (
+        &SSAFunction,
+        &SsaGraph,
+        &crate::semantic::PreparedFunctionFacts,
+        &crate::liveout::FunctionLiveOut,
+    ),
     (slot, narrow): (CanonicalStorageId, CanonicalStorageId),
     tail: SourceResultWidth,
 ) -> (CanonicalStorageId, r2source::SourceAbove) {
     let undefined = r2source::SourceAbove::Undefined;
-    let tails = owned_tail_blocks(func, graph, facts, slot);
-    let live_out = crate::liveout::FunctionLiveOut::compute(func, graph, &[slot]).without(&tails);
     if live_out.unresolved_blocks().next().is_some() {
         return (slot, undefined);
     }
@@ -3571,7 +3632,7 @@ fn joined_with_direct_returns(
         func,
         graph,
         facts,
-        live_out: &live_out,
+        live_out,
         entry_undefined: false,
     };
     match recovered_result_over(&returns, slot, false) {
@@ -3590,19 +3651,18 @@ fn joined_with_direct_returns(
 /// What the direct returns beside tail transfers to void callees leave: void where none defines a
 /// byte, unproven, with its cause, where one is clobbered or hands back the caller's input.
 fn direct_returns_beside_void_tails(
-    func: &SSAFunction,
-    graph: &SsaGraph,
-    facts: &crate::semantic::PreparedFunctionFacts,
+    (func, graph, facts, live_out): (
+        &SSAFunction,
+        &SsaGraph,
+        &crate::semantic::PreparedFunctionFacts,
+        &crate::liveout::FunctionLiveOut,
+    ),
     slots: &ConventionModel,
+    slot: CanonicalStorageId,
 ) -> (RecoveredFunctionResult, Option<SourceResultCause>) {
-    let Some(slot) = slots.result() else {
-        return (RecoveredFunctionResult::Void, None);
-    };
-    let tails = owned_tail_blocks(func, graph, facts, slot);
-    let live_out = crate::liveout::FunctionLiveOut::compute(func, graph, &[slot]).without(&tails);
     let entry_undefined = entry_defines_nothing(graph, slots, slot);
     let untouched = live_out.unresolved_blocks().next().is_some()
-        || returns_the_callers_value(graph, &live_out, slot);
+        || returns_the_callers_value(graph, live_out, slot);
     if live_out.clobbered_blocks().next().is_some() {
         let cause = SourceResultCause::Clobbered;
         return (RecoveredFunctionResult::Unproven, Some(cause));
@@ -3615,7 +3675,7 @@ fn direct_returns_beside_void_tails(
         func,
         graph,
         facts,
-        live_out: &live_out,
+        live_out,
         entry_undefined,
     };
     (recovered_result_over(&returns, slot, false), None)
@@ -3640,7 +3700,7 @@ pub(crate) fn body_result_lanes(
         .collect::<Vec<_>>();
     let read = |slot: CanonicalStorageId| {
         // A tail whose callee may write the lane proves nothing of it.
-        if !owned_tail_blocks(func, graph, facts, slot).is_empty() {
+        if !owned_tail_blocks(func, graph, facts, &[slot]).is_empty() {
             return Lane::Open;
         }
         let reach = crate::liveout::FunctionLiveOut::over_every_return(func, graph, slot);
@@ -3812,7 +3872,12 @@ fn forwarded_carriers(
     slots: &ConventionModel,
     (integer, float): (CanonicalStorageId, CanonicalStorageId),
 ) -> r2source::SourceResultCarriers {
-    let direct = direct_returns_beside_void_tails(func, graph, facts, slots);
+    let direct = slots
+        .result()
+        .map_or((RecoveredFunctionResult::Void, None), |slot| {
+            let returned = direct_returns(func, graph, facts, &[slot]);
+            direct_returns_beside_void_tails((func, graph, facts, &returned), slots, slot)
+        });
     if direct != (RecoveredFunctionResult::Void, None) {
         r2il::refusal_evidence!(
             "forwarded-carriers",
@@ -3832,17 +3897,20 @@ fn forwarded_carriers(
     }
 }
 
-/// The blocks that leave by a tail transfer whose callee may change `lane`; one that passes it
-/// hands it back as a return does (`liveout::passing_tail`).
+/// The blocks that leave by a tail transfer whose callee may change one of `lanes`; one that passes
+/// them hands them back as a return does (`liveout::passing_tail`).
 fn owned_tail_blocks(
     func: &SSAFunction,
     graph: &SsaGraph,
     facts: &crate::semantic::PreparedFunctionFacts,
-    lane: CanonicalStorageId,
+    lanes: &[CanonicalStorageId],
 ) -> BTreeSet<u64> {
+    let passes = |target: Option<u64>, lane: &CanonicalStorageId| {
+        target.is_some_and(|target| func.call_passes(target, *lane))
+    };
     (facts.call_sites.by_id.values())
         .filter(|call| call.transfer == crate::CallSiteTransfer::TailCall)
-        .filter(|call| !(call.direct_target).is_some_and(|target| func.call_passes(target, lane)))
+        .filter(|call| !lanes.iter().all(|lane| passes(call.direct_target, lane)))
         .filter_map(|call| graph.block_addr_of(call.at))
         .collect()
 }

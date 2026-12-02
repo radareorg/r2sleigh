@@ -74,21 +74,11 @@ pub struct ProvenProgramObservations {
 pub(crate) use crate::bytes::ByteMask;
 
 impl ProvenProgramObservations {
-    /// Close exact live outputs and non-refusal obligations over SSA def-use.
-    pub fn find(
+    /// Close `returned` (each at the bytes a caller reads) and the non-refusal obligations over
+    /// def-use beside the calls `beside` names, whose arguments root nothing (cold-closure §1).
+    pub(crate) fn find_beside(
         graph: &SsaGraph,
-        live_out: &FunctionLiveOut,
-        facts: &PreparedFunctionFacts,
-        machine_context: Option<&crate::SourceMachineContext>,
-    ) -> Option<Self> {
-        Self::find_beside(graph, live_out, facts, machine_context, &|_| false)
-    }
-
-    /// What the body observes on its own beside the calls `beside` names: no argument of one is a
-    /// root, and none reads what it is handed (doc/adr-cold-closure.md, §1). `O(V + E)`, as `find`.
-    pub fn find_beside(
-        graph: &SsaGraph,
-        live_out: &FunctionLiveOut,
+        returned: &[(ValueId, ByteMask)],
         facts: &PreparedFunctionFacts,
         machine_context: Option<&crate::SourceMachineContext>,
         beside: &dyn Fn(InstId) -> bool,
@@ -99,9 +89,10 @@ impl ProvenProgramObservations {
         let lanes = HeldArgumentLanes::of(facts, machine_context);
         let mut roots = crate::dense::IdMap::default();
         let mut masks = crate::dense::IdMap::<ValueId, ByteMask>::default();
-        for (value, demand) in live_out.roots(graph) {
+        for &(value, demand) in returned {
             roots.get_or_insert_with(value, || "return".to_string());
-            masks.insert(value, demand);
+            let joined = masks.get(value).map_or(demand, |known| known.union(demand));
+            masks.insert(value, joined);
         }
         for obligation in facts.obligations.obligations().values() {
             let argument = obligation.id.kind == SemanticObligationKind::CallArgument;
@@ -693,8 +684,10 @@ mod tests {
         let live = FunctionLiveOut::compute(&func, &graph, &return_storages());
         let facts =
             crate::semantic::PreparedFunctionFacts::collect(&func, &graph).expect("settles");
-        let observations = ProvenProgramObservations::find(&graph, &live, &facts, None)
-            .expect("complete obligations");
+        let returned = live.roots(&graph);
+        let observations =
+            ProvenProgramObservations::find_beside(&graph, &returned, &facts, None, &|_| false)
+                .expect("complete obligations");
         let entry = graph
             .values
             .iter()

@@ -522,12 +522,12 @@ mod tests {
         )
         .expect("prepared");
         let graph = artifact.graph();
-        let live_out = crate::liveout::FunctionLiveOut::default();
-        let observations = crate::deadphi::ProvenProgramObservations::find(
+        let observations = crate::deadphi::ProvenProgramObservations::find_beside(
             graph,
-            &live_out,
+            &[],
             artifact.facts(),
             None,
+            &|_| false,
         )
         .expect("observations");
         register_save_area(

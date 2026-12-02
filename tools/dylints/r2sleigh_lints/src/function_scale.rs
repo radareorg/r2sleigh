@@ -358,7 +358,6 @@ const STANDING_BLOCK_KEYS: &[(&str, usize)] = &[
     ("r2ssa::phi::LiveIn::position", 1),
     ("r2ssa::phi::PhiPlacement::phis", 1),
     ("r2ssa::phi::live_in_by_block", 1),
-    ("r2ssa::recover_interface::direct_return_result", 1),
     (
         "r2ssa::semantic::control_domains::collect_control_domain_facts",
         4,

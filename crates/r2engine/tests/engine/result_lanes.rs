@@ -137,8 +137,8 @@ fn a_float_an_unstated_call_leaves_is_never_void() {
     }
 }
 
-/// `both` writes RAX and XMM0: a call to it states RAX, as its header does (W46), and XMM0 stays a
-/// lane its result may be in, so `fwd_both` (RAX restored) is no void one.
+/// `both` writes RAX and XMM0: a call states RAX as its header does (W46), XMM0 stays a lane its
+/// result may be in, the doubles read into it are parameters (D694), `fwd_both` is no void one.
 #[test]
 fn a_callee_with_two_written_lanes_mints_a_call_and_its_float_forwarder_is_not_void() {
     let header = cold(BASE + 0xa0);
@@ -146,8 +146,14 @@ fn a_callee_with_two_written_lanes_mints_a_call_and_its_float_forwarder_is_not_v
         .lines()
         .find(|line| line.contains("both("))
         .expect("a header");
+    let types = common::parameters(header)
+        .into_iter()
+        .map(|(ty, _)| ty)
+        .collect::<Vec<_>>();
+    assert_eq!(types, ["double", "double"], "{header}");
+    let (result, _) = header.split_once(" both(").expect("a name");
     let caller = cold(BASE + 0xb0);
-    let declared = format!("    {header};");
+    let declared = format!("    {result} both({});", types.join(", "));
     assert!(caller.lines().any(|line| line == declared), "{caller}");
     for text in [cold(BASE + 0xc0), analysed(BASE + 0xc0)] {
         assert!(!text.starts_with("void "), "{text}");
