@@ -8,6 +8,11 @@
                                                    empty for `R2S_BLESS=1` to fill (tests/db/README.md)
   census.py sites DIR                              each staged function whose proof line counts a
                                                    residual its text holds no site for; fails on any
+  census.py contain --r2s R2S [PATH...]            A1's containment (D730): `aa` then `afi` of every
+                                                   function, one session per binary (a directory: its
+                                                   binaries, recursively); the settled rows checked,
+                                                   and fails on any whose may-read set misses a slot
+                                                   its body reads raw
   census.py time --r2s BASE --r2s HEAD [--runs N] [--budget R] [--rss-budget R] [--threads W]
                  [--count-r2s BASE --count-r2s HEAD] [--alloc-budget R] [--heap-budget R]
                  [--causes FILE] [--base-commit SHA] [--only NAME]... --bins DIR
@@ -577,7 +582,7 @@ def stats_lines(path=STATS):
 
 
 # Stats a sound engine holds at 0 in every case, whatever the baseline says: no bless moves them.
-ZERO = ("defects", "arity_unwitnessed", "unwalked")
+ZERO = ("defects", "arity_unwitnessed", "unwalked", "arity_uncontained")
 
 
 def stats_nonzero(measured):
@@ -629,6 +634,50 @@ def stats_cases(args):
     for line in moves:
         print(line, file=sys.stderr)
     if moves:
+        sys.exit(1)
+
+
+def binaries_in(paths):
+    """Each path, a directory read as its executables (no suffix) recursively; the corpus where none."""
+    found = []
+    for path in map(Path, paths):
+        inside = sorted(path.rglob("*")) if path.is_dir() else [path]
+        found.extend(p for p in inside if p.is_file() and os.access(p, os.X_OK) and p.suffix == "")
+    return found if paths else corpus()
+
+
+def contained(binary, executable):
+    """The settled rows A1's containment checked over `afi` of every function, and those it failed, with
+    the trace naming each failure where any did."""
+    listing = r2s(binary, "afl", executable)
+    addresses = [line.split()[0] for line in listing.splitlines() if line.startswith("0x")]
+    command = "; ".join(["aa", *(f"afi @ {address}" for address in addresses)])
+    counted = stats_of(binary, command, executable)
+    checked, failed = counted.get("arity_contained", 0), counted.get("arity_uncontained", 0)
+    named = []
+    if failed:
+        argv, _ = invocation(executable, binary, command, 1)
+        done = subprocess.run(argv, capture_output=True, text=True, errors="replace",
+                              env={**os.environ, "R2DEC_TRACE_REFUSAL": "1"})
+        named = [line.split(": ", 1)[-1] for line in done.stderr.splitlines() if "not in may-read" in line]
+    return checked, failed, named
+
+
+def contain(args):
+    """A1 on every settled row of each binary (doc/adr-cold-closure.md, "D730 as built")."""
+    binaries = binaries_in(args.binaries)
+    if not binaries:
+        sys.exit("contain: no binary")
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+        results = list(pool.map(lambda binary: contained(binary, args.r2s), binaries))
+    checked = failed = 0
+    for binary, (rows, uncontained, named) in zip(binaries, results):
+        checked, failed = checked + rows, failed + uncontained
+        if uncontained:
+            print(f"{binary}: {uncontained} of {rows} settled rows miss a slot read raw")
+            print("".join(f"  {line}\n" for line in named), end="")
+    print(f"contain: {checked} settled rows over {len(binaries)} binaries, {failed} miss a slot read raw")
+    if failed:
         sys.exit(1)
 
 
@@ -925,6 +974,10 @@ def main():
     p = sub.add_parser("sites")
     p.add_argument("dir")
     p.set_defaults(func=sites)
+    p = sub.add_parser("contain")
+    p.add_argument("--r2s", required=True)
+    p.add_argument("binaries", nargs="*")
+    p.set_defaults(func=contain)
     p = sub.add_parser("time")
     p.add_argument("--r2s", action="append", required=True)
     p.add_argument("--bins", required=True)

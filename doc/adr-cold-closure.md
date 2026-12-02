@@ -832,9 +832,10 @@ because a read fed only a return; the check fails on that class whatever rule re
   `arity_contained` and `arity_uncontained` (`R2S_STATS=1`), names a violation under
   `R2DEC_TRACE_REFUSAL` (`arity-containment`) and asserts it in debug builds. It never moves an
   arity: it observes.
-- **The corpus gate.** `scripts/census.py contain` asks `afi` of every function of each binary in
-  one session and fails on any `arity_uncontained`: CI runs it over the committed corpus and over
-  each equivalence shard's builds.
+- **The gates.** `scripts/census.py contain` asks `afi` of every function of each binary in one
+  session and fails on any `arity_uncontained`: CI runs it over the committed corpus and over each
+  x86-64 equivalence shard's builds. `census.py stats` holds `arity_uncontained` at 0 in every
+  timed case, whatever the baseline (bash `pdf` 711 rows, vim 1,561, the pumasim session 1,532).
 
 Measured on round 19 (afb80220): 237 settled rows over the committed corpus and 716 over the x86-64
 equivalence builds (both compilers, -O0 to -O2), no violation. Mutation: dropping the D694 return

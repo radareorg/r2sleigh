@@ -276,6 +276,9 @@ jobs:
           shared-key: ci-shell
       - name: Build
         run: cargo build --profile ci -p r2s --features sleigh
+      # A1 (D730): every settled row's may-read set holds each slot its body reads raw; seconds.
+      - name: A1 containment over the committed corpus
+        run: python3 scripts/census.py contain --r2s target/ci/r2s
       - uses: actions/upload-artifact@v7
         with:
           name: r2s
@@ -870,6 +873,8 @@ jobs:
             --opts ${{ matrix.opt }} \
             --jobs 4 \
             --out "$RUNNER_TEMP/equiv"
+      - name: A1 containment over the shard's builds (D730)
+        run: python3 scripts/census.py contain --r2s target/ci/r2s "$RUNNER_TEMP"/equiv/build/*/*/shown/*
       - uses: actions/upload-artifact@v7
         if: always()
         with:

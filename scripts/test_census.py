@@ -586,9 +586,58 @@ class StatsRatchet(unittest.TestCase):
         self.assertEqual(census.stats_nonzero(counted), ["pumasim session: arity_unwitnessed 1, held at 0"])
         self.assertEqual(census.stats_nonzero({("c", "arity_unwitnessed"): 0}), [])
 
+    def test_a_row_a1_finds_uncontained_is_held_at_zero_whatever_the_baseline(self) -> None:
+        counted = {("bash pdf", "arity_uncontained"): 1, ("bash pdf", "arity_contained"): 40}
+        self.assertEqual(census.stats_nonzero(counted), ["bash pdf: arity_uncontained 1, held at 0"])
+
     def test_the_baseline_reads_back_what_the_printer_writes(self) -> None:
         text = "r2s: stats: sealed.computed 12\nr2s: stats: frames_built 7\n"
         self.assertEqual(census.STAT.findall(text), [("sealed.computed", "12"), ("frames_built", "7")])
+
+
+class Containment(unittest.TestCase):
+    """D730: A1 on every settled row, read from one session's work counts per binary."""
+
+    def run_over(self, counts: dict[Path, tuple[int, int]], *paths: str) -> tuple[int | None, str]:
+        def stats_of(binary, command, executable):
+            self.assertTrue(command.startswith("aa; afi @ 0x1000"), command)
+            checked, failed = counts[binary]
+            return {"arity_contained": checked, "arity_uncontained": failed}
+
+        traced = mock.Mock(stderr="refusal evidence arity-containment at x: 0x1000: read raw, not in may-read: slots [1]\n")
+        out = io.StringIO()
+        with mock.patch.object(census, "r2s", return_value="0x1000 1 2 main\n"), \
+                mock.patch.object(census, "stats_of", side_effect=stats_of), \
+                mock.patch.object(census, "invocation", return_value=(["r2s"], 1)), \
+                mock.patch.object(census.subprocess, "run", return_value=traced), \
+                contextlib.redirect_stdout(out):
+            try:
+                census.contain(argparse.Namespace(r2s="r2s", binaries=list(paths)))
+            except SystemExit as exit:
+                return exit.code, out.getvalue()
+        return None, out.getvalue()
+
+    def test_every_row_contained_passes_and_counts_the_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            for name in ("a", "b"):
+                (Path(root) / "shown").mkdir(exist_ok=True)
+                (Path(root) / "shown" / name).write_bytes(b"")
+                (Path(root) / "shown" / name).chmod(0o755)
+            (Path(root) / "shown" / "notes.txt").write_text("")
+            counts = {Path(root) / "shown" / "a": (3, 0), Path(root) / "shown" / "b": (4, 0)}
+            code, out = self.run_over(counts, root)
+        self.assertIsNone(code)
+        self.assertIn("contain: 7 settled rows over 2 binaries, 0 miss a slot read raw", out)
+
+    def test_a_row_missing_a_slot_fails_and_is_named(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            binary = Path(root) / "shapes"
+            binary.write_bytes(b"")
+            binary.chmod(0o755)
+            code, out = self.run_over({binary: (27, 1)}, str(binary))
+        self.assertEqual(code, 1)
+        self.assertIn("1 of 27 settled rows miss a slot read raw", out)
+        self.assertIn("0x1000: read raw, not in may-read: slots [1]", out)
 
 
 class CarrierLocals(unittest.TestCase):
