@@ -1001,29 +1001,46 @@ survey and resolution work on the pool; no alone-read schedule reaches their gat
   such a run under one session, unbroken, genuine. A block lift clears the cache at the block's
   start and decodes the same instructions in the same order, so by induction over the run (no
   commit before instruction k in either decode) it gives the same operations, spans and bytes.
+  One premise is Sleigh's: the walk decodes a block's last instructions with the bytes the image
+  holds past them, the block lift with zeros, and the two agree only where no constructor that a
+  zero tail matches is more specific than the one the real tail matched. A test walks runs before
+  five non-zero tails (two, `9b d9 38` and `9b db e3`, extend `fwait` into the run); the oracle
+  below checks it on every capture.
   No x86 or AArch64 language file holds a `globalset`, so every block they walk is genuine; three of
   ARM's do: a Thumb `it` commits at its fall-through, and the rest of that run, until a reset, is not.
-- **One assembler.** `TrustedLiftedFunction::from_walk` checks each captured block against the
-  walked block of the same address and bytes, all under one authority whose profile lifts the
-  capture's machine, and then runs what `lift_owned_function` runs after its decode (`assembled`:
-  carriers restated, switch cases, the link-register call, the graph and layout checked). A debug
-  build compares every walked lift with a block lift of the same capture and panics on a difference.
-- **AArch64.** The engine walks AArch64 with AppleSilicon's decoder, and `from_machine` names v8A
-  for every AArch64 capture. AppleSilicon's `.slaspec` is v8A's with `AARCH64_AMXext.sinc` included
-  after it (AMX constructors and their user operations, declared last), so `lifts_for` admits its
-  lift for a v8A capture. The oracle compared every walked AArch64 lift of the workspace tests and
-  of the ci-profile census with v8A's block lift and found none different.
-- **A walk that is not genuine** is gathered on the database thread (`AloneGather::Here`), decoded
-  again there by `lift_owned_function`, and counted: `relifted`, a new stat, 0 on every case
-  `census.py stats` holds. A worker that met one would call `AloneProgram::needs_decoder`, and the
-  read would come back to the database thread as a counted defect. `relifted` and `defects` at 0
-  are the witnesses that no worker decoded.
+- **One assembler.** `TrustedLiftedFunction::from_walk` takes, for each captured block, the
+  walked block of the same address and bytes, genuine, one session's, decoded by exactly the
+  profile `from_machine` selects for the capture, and runs what `lift_owned_function` runs after
+  its decode (`assembled`: carriers restated, switch cases, the link-register call, the graph and
+  layout checked). Where the walk does not hold the capture it hands the capture back
+  (`Unwalked`), so nothing is cloned for a fallback. A debug build compares the walked lift with a
+  block lift of the same capture and panics where one lifts and the other refuses, or where their
+  blocks differ; it runs only on a thread already holding the specification (the database thread,
+  which prepares every body at W = 1), so it loads none on a worker.
+- **AArch64 is decoded again.** The engine walks AArch64 with AppleSilicon's decoder, and
+  `from_machine` names v8A for every AArch64 capture. AppleSilicon admits the AMX encodings, which
+  v8A refuses, so its lift is not v8A's: a Linux AArch64 body holding `0x00201001` rendered a
+  `UserOperation(__amx_ldx)` gap where the base refuses the function. A walk's lift serves only a
+  capture of its own profile, so every AArch64 capture is gathered on the database thread and
+  decoded with v8A there, as the base decoded it, counted in `relifted`. Which specification is
+  an AArch64 machine has two owners (`selection` for the walk, `from_tuple` for the capture); one
+  owner moves output on AMX encodings and needs a ruling. Cost below.
+- **One predicate.** `Walk::lifts_capture(target)` (every block genuine under the profile the
+  target's capture tuple selects, `capture_profile`, the tuple `machine` states) decides both the
+  gather (`AloneGather::Here` where it fails) and `trusted_lift`. A capture the walk said it held and
+  did not is a defect, `unwalked`, held at 0 by `census.py stats` beside `defects`; it is then
+  decoded again where a decoder is held. Otherwise a walk that is not the capture's is decoded
+  again by `lift_owned_function` on the database thread and counted in `relifted`.
 - **Workers hold no specification.** `TargetParts::target` gives a target with no decoder, and
-  `NativeTarget::program_counter` travels with it. The per-worker load (0.145 s, 34–43 MB, D695)
+  `NativeTarget::program_counter` travels with it. A worker's read that parsed a specification
+  (`specification_loads_here` moved) is handed back to the database thread as a counted defect,
+  so the claim is tested at every width in every build (`a_worker_reads_its_walk_s_lift_and_decodes_nothing`
+  fails at W = 4 with the oracle unguarded). The table and pad readers take the decoder as an
+  argument, so no reader on a worker can default it. The per-worker load (0.145 s, 34–43 MB, D695)
   is gone, and so is a cost D695 did not name: a worker's lift carried its own load's architecture,
   so `construct` rebuilt the `r2ssa::Arch` tables for every worker preparation (`arch-tables`: 634
-  on bash at W = 8, now 0). AArch64 rebuilt them on every preparation at every W, its v8A relift
-  not being the machine's specification.
+  on bash at W = 8, now 0). AArch64, decoded again with v8A, still rebuilds them on every
+  preparation, as the base did.
 - **Vendor.** libsla-sys passes `Sleigh::contextCommitted` through and libsla reads it after each
   p-code decode (vendor/README.md).
 - **Cost.** A capture's lift is `O(bytes + ops)` copied off its walk, where it was a Sleigh decode
@@ -1031,34 +1048,42 @@ survey and resolution work on the pool; no alone-read schedule reaches their gat
   authority and one span per instruction; at most W walks are live (D695), so the held lift is the
   walk's, never a second copy.
 
-Measured on the 64-core host, release, base `552c4496` against the head in one session, each case
-twice with base and head interleaved; load is the 1-minute average beside each pair. Peak RSS is
-`time`'s maximum resident set; instructions are `perf stat -e instructions:u` at W = 1.
+Measured on the 64-core host, release, base `552c4496` against the head after review in one
+session, each case twice with base and head interleaved; load (1-minute average) 2 to 13 at W = 1,
+3 to 10 at W = 64. Peak RSS is `time`'s maximum resident set; instructions are
+`perf stat -e instructions:u` at W = 1. The 0pack rows at W = 1 are a second pass (load 5 to 10):
+the first had a load-20 outlier.
 
 | Case | W = 1, base / head | W = 64, base / head | RSS W = 1, base / head | RSS W = 64, base / head | instructions, W = 1 |
 |------|-------------------:|--------------------:|-----------------------:|------------------------:|--------------------:|
-| vim `afi; pdd @ 0x1d52a0` | 39.7, 40.0 / 38.9, 38.3 s | 14.4, 14.1 / 13.5, 13.7 s | 248 / 249 MB | 2.91, 1.67 GB / 517, 501 MB | 169.3 → 163.9 G (−3.2%) |
-| bash `pdf @ 0x1e1d0` | 16.7, 17.1 / 16.5, 16.8 s | 8.5, 9.5 / 7.8, 8.3 s | 170 / 171 MB | 1.33, 1.72 GB / 397, 398 MB | 72.1 → 70.0 G (−2.9%) |
-| pumasim `pdd @ 0x23fdf0` | 31.3, 31.1 / 30.5, 31.0 s | 31.4, 30.8 / 29.2, 29.1 s | 369 / 370 MB | 1.03, 0.89 GB / 423, 435 MB | 135.5 → 133.2 G (−1.7%) |
-| 0pack `pdd @ 0x62ecf0` | 17.9, 16.6 / 16.9, 16.1 s | 17.3, 17.5 / 17.0, 16.1 s | 277 / 278 MB | 400, 401 / 289, 287 MB | 73.8 → 73.0 G (−1.2%) |
-| 0pack `pdd @ 0x58e3d0` | 11.5, 11.2 / 11.3, 11.6 s | 12.1, 12.0 / 11.1, 11.5 s | 282 / 277 MB | 334, 337 / 303, 303 MB | 54.6 → 53.9 G (−1.4%) |
+| vim `afi; pdd @ 0x1d52a0` | 40.5, 41.3 / 39.9, 40.6 s | 13.6, 13.8 / 12.8, 12.8 s | 249 / 250 MB | 1.78, 1.66 GB / 506, 470 MB | 169.3 → 164.0 G (−3.2%) |
+| bash `pdf @ 0x1e1d0` | 17.4, 17.7 / 17.9, 17.8 s | 8.4, 8.4 / 7.7, 7.8 s | 171 / 177 MB | 2.64, 1.38 GB / 384, 426 MB | 72.1 → 70.1 G (−2.8%) |
+| pumasim `pdd @ 0x23fdf0` | 31.9, 31.7 / 31.2, 31.5 s | 29.3, 29.4 / 28.0, 27.9 s | 369 / 372 MB | 888, 953 / 429, 436 MB | 135.5 → 133.3 G (−1.6%) |
+| 0pack `pdd @ 0x62ecf0` | 16.5, 17.4 / 16.8, 16.9 s | 16.3, 16.0 / 15.4, 15.5 s | 276 / 279 MB | 401, 446 / 292, 292 MB | 73.8 → 73.0 G (−1.1%) |
+| 0pack `pdd @ 0x58e3d0` | 12.3, 14.5 / 12.2, 11.2 s | 11.6, 12.1 / 12.5, 11.5 s | 282 / 281 MB | 334, 337 / 299, 298 MB | 54.6 → 53.9 G (−1.3%) |
 
-Loads were 1.3 to 7.9, but 11 for base's first 0pack `0x62ecf0` run at W = 1; `0x58e3d0` was timed
-again on a quiet host (load 1.3 to 1.7), the numbers above. The pumasim session of 50 functions at
-W = 64 (D588) printed the same bytes and peaked at 539 and 528 MB against base's 1.66 GB: 1.23 to
-1.26 times its cold case (423 to 435 MB), inside D588's 1.3, where D695 measured 1.7 to 1.8.
+AArch64, decoded again on the database thread (ls-toybox `pdd @ 0x501c8`, `tar_main`, 859
+captures decoded again at W = 1 and W = 64 alike, `defects` and `unwalked` 0, the base's bytes): 12.0 and 12.2 s against 12.1 and 12.1 s at W = 1, 11.6
+and 12.3 s against 12.2 and 12.6 s at W = 64, peak RSS at W = 64 168 MB against 292 MB. Its serial
+survey dominates there, so the pool's parallelism the base had on AArch64 bought nothing measurable.
 
-The five cases print the same bytes as the base at W = 1 and W = 64, with equal work counts
-(`census.py stats` at W = 1 and 64 moves no counter but the new `relifted`, 0 everywhere); the
-census corpus (39 binaries) is byte-identical at W = 1, at W = 64 and on a ci-profile build that
-runs the oracle on every preparation; `history_gate.py` moves 0 answers. SIGINT at W = 64 stops
-vim's cold `pdd` within 7 to 167 ms (load 6 to 10) wherever it lands, 1 to 12 s in, and the next
-`pdd` prints a fresh session's bytes.
+The five cases print the base's bytes at W = 1 and W = 64; `census.py stats` at W = 1 and 64
+moves no counter (new rows only: `unwalked` 0 everywhere, the libarm.so `aa` case); the census
+corpus (39 binaries) is byte-identical at W = 1, at W = 64 and on a ci-profile build that runs the
+strengthened oracle; `history_gate.py` moves 0 answers. SIGINT at W = 64 stops vim's cold `pdd`
+within 7 to 37 ms 1 to 10 s in, and the next `pdd` prints a fresh session's bytes.
 
 RSS at W = 64 approaches W = 1 without reaching it: up to W live preparations (0pack's alone reads
-peak at 116 MB each, D691) and each worker's allocator heap remain. At W = 64 vim peaks at 2.0
-times its W = 1 peak, bash 2.3, pumasim 1.2, 0pack 1.0 and 1.1. At W = 1 the head's peak is within
-1.6 MB of the base's (a walk keeps a span per instruction), and 5 MB lower on `0x58e3d0`.
+peak at 116 MB each, D691) and each worker's allocator heap remain. At W = 64 vim peaks at 1.9 to
+2.0 times its W = 1 peak, bash 2.2 to 2.4, pumasim 1.2, 0pack 1.05 and 1.06. At W = 1 the head's
+peak is within 7 MB of the base's (a walk keeps a span per instruction).
+
+**Thumb.** An `it` commits context, and every later instruction of the run loses its authority
+until the next reset, including later blocks a block lift would decode alike; such a body is
+gathered on the database thread and decoded again per capture, where the base ran it on a worker.
+Live but small: libarm.so `aa` decodes 13 captures again (0.45 s, the base's time), now a
+`census.py stats` case. A block could stay genuine where the run's committed context provably
+equals the initial one at its start; that needs the context read back from libsla and is not built.
 
 ## D718 measured: the decided body's second preparation is a second statement
 
@@ -1081,7 +1106,7 @@ W = 1, the five cases run at once), and neither holds.
 | vim `afi; pdd @ 0x1d52a0` | 1,568 | 3 | 3 (0.03 s) | 1 (0.00 s) | areas 2, lane reads 1 |
 | bash `pdf @ 0x1e1d0` | 824 | 73 | 73 (2.93 s) | 29 (0.29 s) | areas 41, reach 13, lane reads 1 |
 | pumasim `pdd @ 0x23fdf0` | 686 | 93 | 93 (5.01 s) | 37 (0.53 s) | areas 36, reach 53, lane reads 1 |
-| 0pack `pdd @ 0x62ecf0` | 76 | 15 | 15 (2.93 s) | 4 (0.10 s) | areas 9, reach 7, lane reads 1 |
+| 0pack `pdd @ 0x62ecf0` | 76 | 15 | 15 (2.93 s) | 4 (0.10 s) | areas 9, reach 7, narrow results 3, lane reads 1 |
 | 0pack `pdd @ 0x58e3d0` | 7 | 2 | 2 (2.57 s) | 1 (0.03 s) | areas, reach, lane reads |
 
   Kept sets and callee results never differ (the one call model, D693). Every expensive second
@@ -1089,8 +1114,15 @@ W = 1, the five cases run at once), and neither holds.
   `0x58e3d0` its own alone read (construct 1.11 s, seal 0.15 s, collect 0.57 s, derive 0.09 s at
   W = 1) exists only for the root's `Supply`, and the root is then prepared again against its
   resolved callees (1.9 s). D691's 205 `closed_alone` re-preparations on vim are gone since D694.
-- **The gate is unmet.** With D716, 0pack `0x58e3d0` takes 11.3 and 11.6 s at W = 1 against
-  11.2 s (base 11.5 and 11.2 s on the same quiet host; instructions 54.6 → 53.9 G).
+- **Rechecked after review.** Premise 1 holds in code: `BoundaryResult::decided` takes
+  `Supply::of(open)`, the body's own open read (D317). Premise 2 was reproduced on the reviewed
+  head with the same probe (each preparation's `BuildKey` hashes, applied and reverted): on
+  `0x58e3d0` the root's first `BuildKey` differs from its alone read's in `areas`, `lane_reads`
+  and `upward`, and on `0x62ecf0` the 0pack row above recurs (4 of 15 equal, premises aside).
+- **The gate is unmet.** With D716, 0pack `0x58e3d0` takes 11.0 to 12.3 s at W = 1 over four
+  runs against 11.2 s (base 11.8 to 14.5 s, load 6 to 13; on a quiet host earlier, 11.3 and 11.6
+  against base 11.5 and 11.2 s); instructions 54.6 → 53.9 G. The resolved and rebuilt counts do not
+  move: no work was removed, only the relift's share.
 
 Options, for a ruling; none is built:
 
@@ -1113,7 +1145,7 @@ Options, for a ruling; none is built:
   did not ask (1,447 − 910 = 537 on vim, from `state_asked` and `IncomingWrites`); the A/B read
   1,393 fewer.
 - D716: every capture's Sleigh decode on the preparation path (`lift_owned_function` runs only
-  where a walk is not genuine, counted), each worker's specification load (`run_alone`'s
+  where a walk is not the capture's, AArch64 and Thumb runs after an `it`, counted), each worker's specification load (`run_alone`'s
   `shared_profile_for_analysis`, `AloneTask::profile`, `TargetParts::with`), the `r2ssa::Arch`
   tables a worker's or an AArch64 preparation built again, and `shared_arch_and_disassembler`, the
   non-certifying machine view no caller reads once the machine certifies.
