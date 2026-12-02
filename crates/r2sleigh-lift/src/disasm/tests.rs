@@ -1397,7 +1397,7 @@ fn trusted_space_map_matches_exported_architecture() {
         .expect("trusted profile authority");
     let spaces = disassembler.address_spaces();
 
-    assert_eq!(spaces.len(), disassembler.spec.space_map.len());
+    assert_eq!(spaces.len(), disassembler.spec().space_map.len());
     for space in spaces {
         let mapped = disassembler
             .translate_space(&space)

@@ -57,16 +57,18 @@ pub trait Sleigh {
     /// Get the [VarnodeData] that represents the named register.
     fn register_from_name(&self, name: impl AsRef<str>) -> Result<VarnodeData>;
 
-    /// Disassemble the instructions at the given address into pcode.
+    /// Disassemble the instructions at the given address into pcode. A decode writes the decoder's
+    /// own state (its cached parses and context), never the specification's.
     fn disassemble_pcode(
-        &self,
+        &mut self,
         loader: &dyn InstructionLoader,
         address: Address,
     ) -> Result<PcodeDisassembly>;
 
-    /// Disassemble the instructions at the given address into native assembly instructions.
+    /// Disassemble the instructions at the given address into native assembly instructions, writing
+    /// the decoder's own state as [`Sleigh::disassemble_pcode`] does.
     fn disassemble_native(
-        &self,
+        &mut self,
         loader: &dyn InstructionLoader,
         address: Address,
     ) -> Result<NativeDisassembly>;
@@ -752,7 +754,13 @@ impl GhidraSleighBuilder<HasSpec> {
         }
     }
 
+    /// Build the specification and one decoder of it.
     pub fn build(self, sla: impl AsRef<[u8]>) -> Result<GhidraSleigh> {
+        GhidraSleigh::new(std::sync::Arc::new(self.specification(sla)?))
+    }
+
+    /// Build the specification alone, for every thread to decode with ([`GhidraSleigh::new`]).
+    pub fn specification(self, sla: impl AsRef<[u8]>) -> Result<GhidraSpecification> {
         let_cxx_string!(sla = sla);
         let mut sleigh = sys::new_sleigh(sys::new_context_internal());
 
@@ -780,7 +788,7 @@ impl GhidraSleighBuilder<HasSpec> {
             // SAFETY: Address spaces returned from sleigh are safe to dereference
             .map(|i| AddressSpace::from(unsafe { &*sleigh.address_space(i) }))
             .collect();
-        Ok(GhidraSleigh {
+        Ok(GhidraSpecification {
             sleigh,
             processor_spec: self.store,
             spaces,
@@ -788,22 +796,25 @@ impl GhidraSleighBuilder<HasSpec> {
     }
 }
 
-/// Sleigh instance that uses Ghidra libsla for its disassembly.
-pub struct GhidraSleigh {
-    /// The sleigh object. This object holds a reference to the image loader.
+/// A compiled Sleigh specification with its processor specification: the symbol table, constructors,
+/// decision trees, address spaces and registers every decode reads and none writes. One is shared by
+/// every thread that decodes with it, each through its own [`GhidraSleigh`].
+pub struct GhidraSpecification {
+    /// The specification. Its own decoder, which Ghidra's `Translate` methods use, is never asked to decode.
     sleigh: UniquePtr<sys::SleighProxy>,
-    /// The processor context defaults reapplied after a decode-cache reset.
+    /// The processor context defaults each decoder takes, and takes again after a reset.
     processor_spec: UniquePtr<sys::DocumentStorage>,
-    /// The specification's address spaces, read once: a reset keeps them.
+    /// The specification's address spaces, read once.
     spaces: Vec<AddressSpace>,
 }
 
-impl GhidraSleigh {
-    /// Create a new sleigh builder. Use this to construct a sleigh instance.
-    pub fn builder() -> GhidraSleighBuilder<MissingSpec> {
-        Default::default()
-    }
+// SAFETY: once built, `&self` reaches only const C++ methods (the getters below and a decoder's
+// construction) that read tables no decode writes: libsla-sys's `SleighDecoder` holds everything a
+// decode writes, and every method a decode calls on the tables is const (vendor/README.md, D719).
+unsafe impl Send for GhidraSpecification {}
+unsafe impl Sync for GhidraSpecification {}
 
+impl GhidraSpecification {
     /// Convert an address to a system address. Returns `None` if the provided address space cannot
     /// be mapped to a system address space.
     fn sys_address(&self, address: &Address) -> Option<UniquePtr<sys::Address>> {
@@ -831,20 +842,20 @@ impl GhidraSleigh {
 
         None
     }
-}
 
-impl Sleigh for GhidraSleigh {
-    fn default_code_space(&self) -> AddressSpace {
+    /// Get the default address space for code execution
+    pub fn default_code_space(&self) -> AddressSpace {
         unsafe { &*self.sleigh.default_code_space() }.into()
     }
 
-    fn address_spaces(&self) -> Vec<AddressSpace> {
+    /// List all available address spaces
+    pub fn address_spaces(&self) -> Vec<AddressSpace> {
         self.spaces.clone()
     }
 
     /// Get the register name for a varnode targeting a register. This will return `None` if the
     /// target is not a valid register.
-    fn register_name(&self, target: &VarnodeData) -> Option<String> {
+    pub fn register_name(&self, target: &VarnodeData) -> Option<String> {
         let base = self.sys_address_space(&target.address.address_space)?;
 
         // If offset + size overflows then Ghidra can accidentally match a register
@@ -865,7 +876,8 @@ impl Sleigh for GhidraSleigh {
         }
     }
 
-    fn register_from_name(&self, name: impl AsRef<str>) -> Result<VarnodeData> {
+    /// Get the [VarnodeData] that represents the named register.
+    pub fn register_from_name(&self, name: impl AsRef<str>) -> Result<VarnodeData> {
         let_cxx_string!(name = name.as_ref());
         self.sleigh
             .register_from_name(&name)
@@ -876,20 +888,110 @@ impl Sleigh for GhidraSleigh {
             })
     }
 
+    /// Get a sorted map of registers to register names.
+    pub fn register_name_map(&self) -> BTreeMap<VarnodeData, String> {
+        self.sleigh
+            .all_register_names()
+            .into_iter()
+            .map(|data| (data.register().into(), data.name().to_string()))
+            .collect()
+    }
+
+    /// The byte modulo every instruction begins on, as the specification's `define alignment`
+    /// states it; 1 where it states none.
+    pub fn instruction_alignment(&self) -> u32 {
+        // Ghidra stores a positive modulo; anything else states no alignment.
+        u32::try_from(self.sleigh.alignment())
+            .ok()
+            .filter(|alignment| *alignment > 0)
+            .unwrap_or(1)
+    }
+
+    /// The names of the language's user-defined p-code operations, in the order the
+    /// specification declares them.
+    pub fn user_op_names(&self) -> Vec<String> {
+        self.sleigh
+            .user_op_names()
+            .into_iter()
+            .map(|name| name.to_string())
+            .collect()
+    }
+}
+
+/// One thread's decoding with a shared [`GhidraSpecification`]: the context database, the cached
+/// parses and the commit record a decode writes. It is neither `Send` nor `Sync`.
+pub struct GhidraSleigh {
+    /// The decoder, which reads `specification`: declared first, so it is dropped first.
+    decoder: UniquePtr<sys::DecoderProxy>,
+    specification: std::sync::Arc<GhidraSpecification>,
+}
+
+impl GhidraSleigh {
+    /// Create a new sleigh builder. Use this to construct a sleigh instance.
+    pub fn builder() -> GhidraSleighBuilder<MissingSpec> {
+        Default::default()
+    }
+
+    /// A decoder of `specification`, in its processor specification's context.
+    pub fn new(specification: std::sync::Arc<GhidraSpecification>) -> Result<Self> {
+        let processor_spec = specification
+            .processor_spec
+            .as_ref()
+            .expect("a built specification retains its processor specification");
+        let decoder = sys::new_decoder(&specification.sleigh, processor_spec).map_err(|err| {
+            Error::DependencyError {
+                message: Cow::Borrowed("failed to make a Ghidra sleigh decoder"),
+                source: Box::new(err),
+            }
+        })?;
+        Ok(Self {
+            decoder,
+            specification,
+        })
+    }
+
+    /// The specification this decodes with.
+    pub fn specification(&self) -> &std::sync::Arc<GhidraSpecification> {
+        &self.specification
+    }
+}
+
+impl Sleigh for GhidraSleigh {
+    fn default_code_space(&self) -> AddressSpace {
+        self.specification.default_code_space()
+    }
+
+    fn address_spaces(&self) -> Vec<AddressSpace> {
+        self.specification.address_spaces()
+    }
+
+    /// Get the register name for a varnode targeting a register. This will return `None` if the
+    /// target is not a valid register.
+    fn register_name(&self, target: &VarnodeData) -> Option<String> {
+        self.specification.register_name(target)
+    }
+
+    fn register_from_name(&self, name: impl AsRef<str>) -> Result<VarnodeData> {
+        self.specification.register_from_name(name)
+    }
+
     fn disassemble_pcode(
-        &self,
+        &mut self,
         loader: &dyn InstructionLoader,
         address: Address,
     ) -> Result<PcodeDisassembly> {
-        let sys_address = self.sys_address(&address).expect("invalid address");
+        let sys_address = self
+            .specification
+            .sys_address(&address)
+            .expect("invalid address");
         let loader = InstructionLoaderWrapper(loader);
         let rust_loader = rust::RustLoadImage(&loader);
         let mut output = PcodeDisassemblyOutput {
-            spaces: &self.spaces,
+            spaces: &self.specification.spaces,
             instructions: Vec::new(),
         };
         let mut emitter = rust::RustPcodeEmit(&mut output);
-        let response = self.sleigh.disassemble_pcode(
+        let response = self.decoder.pin_mut().disassemble_pcode(
             &rust_loader,
             &mut emitter,
             sys_address.as_ref().unwrap(),
@@ -897,7 +999,7 @@ impl Sleigh for GhidraSleigh {
 
         let origin = handle_disassembly_response(response, loader, address)?;
         let context_targets = self
-            .sleigh
+            .decoder
             .context_targets()
             .iter()
             .map(|target| ContextTarget {
@@ -913,21 +1015,24 @@ impl Sleigh for GhidraSleigh {
             origin,
             instructions: output.instructions,
             context_targets,
-            context_committed: self.sleigh.context_committed(),
+            context_committed: self.decoder.context_committed(),
         })
     }
 
     fn disassemble_native(
-        &self,
+        &mut self,
         loader: &dyn InstructionLoader,
         address: Address,
     ) -> Result<NativeDisassembly> {
-        let sys_address = self.sys_address(&address).expect("invalid address");
+        let sys_address = self
+            .specification
+            .sys_address(&address)
+            .expect("invalid address");
         let loader = InstructionLoaderWrapper(loader);
         let rust_loader = rust::RustLoadImage(&loader);
         let mut output = NativeDisassemblyOutput::default();
         let mut emitter = rust::RustAssemblyEmit(&mut output);
-        let response = self.sleigh.disassemble_native(
+        let response = self.decoder.pin_mut().disassemble_native(
             &rust_loader,
             &mut emitter,
             sys_address.as_ref().unwrap(),
@@ -942,37 +1047,21 @@ impl Sleigh for GhidraSleigh {
     }
 
     fn register_name_map(&self) -> BTreeMap<VarnodeData, String> {
-        self.sleigh
-            .all_register_names()
-            .into_iter()
-            .map(|data| (data.register().into(), data.name().to_string()))
-            .collect()
+        self.specification.register_name_map()
     }
 
     fn instruction_alignment(&self) -> u32 {
-        // Ghidra stores a positive modulo; anything else states no alignment.
-        u32::try_from(self.sleigh.alignment())
-            .ok()
-            .filter(|alignment| *alignment > 0)
-            .unwrap_or(1)
+        self.specification.instruction_alignment()
     }
 
     fn user_op_names(&self) -> Vec<String> {
-        self.sleigh
-            .user_op_names()
-            .into_iter()
-            .map(|name| name.to_string())
-            .collect()
+        self.specification.user_op_names()
     }
 
     fn clear_cache(&mut self) -> Result<()> {
-        let processor_spec = self
-            .processor_spec
-            .as_ref()
-            .expect("a built Sleigh instance retains its processor specification");
-        self.sleigh
+        self.decoder
             .pin_mut()
-            .clear_cache(processor_spec)
+            .clear_cache()
             .map_err(|err| Error::DependencyError {
                 message: Cow::Borrowed("failed to clear Ghidra sleigh's decode cache"),
                 source: Box::new(err),

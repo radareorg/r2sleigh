@@ -7,8 +7,8 @@ use super::requests::{ListedLines, Survey};
 use super::snapshot::{Answers, Read, Snapshot, Supervisor, Tables, Walks};
 use super::{Source, View};
 
-/// The bodies a worker lists per batch: its first pays its specification load, about 0.13 s, the
-/// work of about 160 listings of 0.8 ms (0pack's index, 7.25 s over 8,699 bodies) (D717).
+/// The bodies a cold worker lists per batch, sized against D696's 0.13 s specification load (160
+/// listings of 0.8 ms); a decoder now costs about 60 us, the size kept until retuned (D719).
 const BODIES_PER_WORKER: usize = 160;
 
 /// What the database thread gathered for one body's listing, asked as `listed_walk` asks it.
@@ -132,7 +132,7 @@ fn gather<'a, S: Source + Sync + 'static>(
 }
 
 /// One body listed on a worker, against the snapshot and the survey's answers, decoding with this
-/// thread's own load of the specification: pure, it touches no database.
+/// thread's own decoder of the specification: pure, it touches no database.
 fn list_apart<S: Source + Sync>(
     (tables, walks, apart): (&Tables<'_, S>, &Walks<'_>, crate::pool::Apart),
     returns: &BTreeMap<(u64, bool), crate::discovery::Return>,

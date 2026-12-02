@@ -142,7 +142,7 @@ struct Pooled<'p, S> {
 }
 
 /// A walk's steps over any program a walk reads, decoding with these decoders: the database
-/// thread's view and its machines, or a worker's snapshot and its own loads (D696).
+/// thread's view and its machines, or a worker's snapshot and its own decoders (D696, D719).
 struct Reader<'r> {
     program: &'r dyn crate::body::Program,
     decoders: Decoders<'r>,
@@ -257,12 +257,12 @@ enum Taken {
     Stopped,
 }
 
-/// The steps that repay a worker's specification load: 0.13 s against walks of 0.2 to 0.3 ms
-/// (doc/adr-cold-closure.md, "D696 and D717 as built").
+/// A cold worker's steps per batch, sized to repay D696's 0.13 s specification load (walks of 0.2
+/// to 0.3 ms); a worker's decoder now costs about 60 us, the size kept until retuned (D719).
 const STEPS_PER_WORKER: usize = 512;
 
 /// One step taken on this thread against `pooled` and the round's returns, decoding with this
-/// thread's own loads of the program's specifications: pure, it touches no database (D696).
+/// thread's own decoders of the program's specifications: pure, it touches no database (D696).
 fn step_apart<S: Source + Sync>(
     (pooled, unwinds, apart): (&Pooled<'_, S>, bool, crate::pool::Apart),
     returning: &std::collections::BTreeSet<u64>,
@@ -554,7 +554,7 @@ impl<S: Source + Sync + 'static> Steps for Walking<'_, S> {
 
 impl<S: Source + Sync + 'static> Walker for Walking<'_, S> {
     /// On pinned workers where the survey asked for it, no earlier run's answers are read and the
-    /// round repays its loads (`Pool::spread`); else here through the view, in address order (D696).
+    /// round repays its spread (`Pool::spread`); else here through the view, in address order.
     fn round(
         &self,
         steps: BTreeMap<u64, Step<BodyWalk>>,

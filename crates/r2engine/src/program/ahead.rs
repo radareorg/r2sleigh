@@ -22,8 +22,8 @@ enum Key {
     Later(Node),
 }
 
-/// The table reads whose work repays a worker's specification load: one costs 2 to 4 ms (vim,
-/// pumasim, 0pack; 2.5 ms on ls), against a load of 0.13 s (D696).
+/// A cold worker's table reads per batch, sized against D696's 0.13 s specification load (one read
+/// costs 2 to 4 ms); a worker's decoder now costs about 60 us, the size kept until retuned (D719).
 const READS_PER_WORKER: usize = 52;
 
 /// One task of a batch: a run of first reads, by its place, or one later read.
@@ -232,7 +232,7 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
     }
 
     /// One row's read on a worker, against the snapshot and the survey's answers, decoding with
-    /// this thread's own load of the specification: pure, it touches no database.
+    /// this thread's own decoder of the specification: pure, it touches no database.
     fn read_apart(&self, task: Task<'_>) -> Taken {
         let Some(disasm) = self.apart.load(task.profile) else {
             return Taken::Here;
@@ -283,7 +283,7 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
 }
 
 /// What a body's table read asks before it walks, asked in its row's frame as its query asks it;
-/// `None` where only this thread reads it (no target, or no specification a worker loads).
+/// `None` where only this thread reads it (no target, or no embedded profile a worker decodes).
 fn gather<'a, S: Source + Sync + 'static>(
     db: &'a Db<ProgramInputs<S>>,
     key: Key,

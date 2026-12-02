@@ -13,7 +13,7 @@
 //! # use crate::libsla::*;
 //! # use sleigh_config;
 //! # fn main() -> crate::libsla::Result<()> {
-//! let sleigh = GhidraSleigh::builder()
+//! let mut sleigh = GhidraSleigh::builder()
 //!     .processor_spec(sleigh_config::processor_x86::PSPEC_X86_64)?
 //!     .build(sleigh_config::processor_x86::SLA_X86_64)?;
 //!
@@ -48,7 +48,7 @@
 //! # use crate::libsla::*;
 //! # use sleigh_config;
 //! # fn main() -> crate::libsla::Result<()> {
-//! let sleigh = GhidraSleigh::builder()
+//! let mut sleigh = GhidraSleigh::builder()
 //!     .processor_spec(sleigh_config::processor_x86::PSPEC_X86_64)?
 //!     .build(sleigh_config::processor_x86::SLA_X86_64)?;
 //!

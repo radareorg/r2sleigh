@@ -427,13 +427,13 @@ pub(super) enum AloneOutcome {
 }
 
 /// One body read alone on a worker, against `tables` and what was gathered for it, its lift its
-/// walk's: pure, it touches no database and holds no specification (D695, D716).
+/// walk's: pure, it touches no database and makes no decoder (D695, D716, D719).
 pub(super) fn run_alone<S: Source + Sync>(
     tables: &super::snapshot::Tables<'_, S>,
     task: AloneTask<'_>,
 ) -> AloneOutcome {
     let target = task.parts.target();
-    let loads = r2sleigh_lift::specification_loads_here();
+    let decoders = r2sleigh_lift::decoders_made_here();
     let snapshot = super::snapshot::Snapshot::new(tables, task.gathered);
     let read = crate::Stopped::caught(|| {
         crate::isolation::isolated(|| {
@@ -444,8 +444,8 @@ pub(super) fn run_alone<S: Source + Sync>(
     match read {
         Err(crate::Stopped) => AloneOutcome::Stopped,
         Ok(Err(panicked)) => AloneOutcome::Panicked(panicked),
-        // A read that parsed a specification decoded on this thread: it is the database thread's.
-        Ok(Ok(_)) if taken.missed || r2sleigh_lift::specification_loads_here() != loads => {
+        // A read that made a decoder decoded on this thread: it is the database thread's.
+        Ok(Ok(_)) if taken.missed || r2sleigh_lift::decoders_made_here() != decoders => {
             AloneOutcome::Here
         }
         Ok(Ok(read)) => AloneOutcome::Read {

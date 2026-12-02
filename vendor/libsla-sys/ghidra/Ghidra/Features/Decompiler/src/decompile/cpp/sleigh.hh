@@ -24,6 +24,8 @@
 namespace ghidra {
 
 class LoadImage;
+class Sleigh;
+class SleighDecoder;
 
 /// \brief Class for describing a relative p-code branch destination
 ///
@@ -110,7 +112,7 @@ public:
 /// accessing the ContextDatabase and resolving context variables from the SLEIGH spec.
 /// ParserContext objects are stored in a hash-table keyed by the address of the instruction.
 class DisassemblyCache {
-  Translate *translate;		///< The Translate object that owns this cache
+  SleighDecoder *decoder;	///< The decoder that owns this cache
   ContextCache *contextcache;	///< Cached values from the ContextDatabase
   AddrSpace *constspace;	///< The constant address space
   int4 minimumreuse;		///< Can call getParserContext this many times, before a ParserContext is reused
@@ -121,7 +123,7 @@ class DisassemblyCache {
   void initialize(int4 min,int4 hashsize);	///< Initialize the hash-table of ParserContexts
   void free(void);		///< Free the hash-table of ParserContexts
 public:
-  DisassemblyCache(Translate *trans,ContextCache *ccache,AddrSpace *cspace,int4 cachesize,int4 windowsize);	///< Constructor
+  DisassemblyCache(SleighDecoder *dec,ContextCache *ccache,AddrSpace *cspace,int4 cachesize,int4 windowsize);	///< Constructor
   ~DisassemblyCache(void) { free(); }	///< Destructor
   ParserContext *getParserContext(const Address &addr);		///< Get the parser for a particular Address
   void invalidate(void);	///< Mark every cached parse stale, keeping the allocations
@@ -155,6 +157,42 @@ public:
   virtual void appendCrossBuild(OpTpl *bld,int4 secnum);
 };
 
+/// \brief One thread's decoding with a Sleigh: everything a decode writes
+///
+/// A Sleigh's tables (SleighBase) are fixed once it is initialized, and decoding calls only const
+/// methods on them.  What a decode writes lives here: the loader, the context database and its cache,
+/// the cached parses and p-code, and the record of commits.  Threads sharing one Sleigh each decode
+/// through their own SleighDecoder; the Sleigh's Translate methods decode through the one it owns.
+class SleighDecoder {
+  friend class Sleigh;
+  const Sleigh *sleigh;			///< The specification decoded with: read, never written
+  LoadImage *loader;			///< The mapped bytes in the program
+  ContextDatabase *context_db;		///< Database of context values steering disassembly
+  ContextCache *cache;			///< Cache of recently used context values
+  DisassemblyCache *discache;		///< Cache of recently parsed instructions
+  PcodeCacher pcode_cache;		///< Cache of p-code data just prior to emitting
+  bool contextcommitted;		///< A decode has committed context since the last reset
+  vector<ContextTarget> contexttargets;	///< The last p-code decode's commits aimed past its fall-through
+  void clearForDelete(void);		///< Delete the context and disassembly caches
+  void allocateParseCache(void);	///< Size the parse cache for the specification's delay slots
+  ParserContext *obtainContext(const Address &addr,ParserContext::parse_state state);
+  void resolve(ParserContext &pos);	///< Generate a parse tree suitable for disassembly
+  void resolveHandles(ParserContext &pos) const;	///< Prepare the parse tree for p-code generation
+public:
+  SleighDecoder(const Sleigh *s,LoadImage *ld,ContextDatabase *c_db);	///< Constructor
+  SleighDecoder(const SleighDecoder &op2) = delete;	///< It owns its caches: never copied
+  SleighDecoder &operator=(const SleighDecoder &op2) = delete;	///< It owns its caches: never assigned
+  ~SleighDecoder(void) { clearForDelete(); }	///< Destructor
+  void reset(LoadImage *ld,ContextDatabase *c_db);	///< Reset the decoder for a new program
+  void initialize(void);		///< Register the specification's context fields and allocate the parse cache
+  bool contextCommitted(void) const { return contextcommitted; }	///< Has a decode committed context since the last reset
+  const vector<ContextTarget> &contextTargets(void) const { return contexttargets; }	///< The last oneInstruction()'s commits kept out of the database
+  void invalidateParseCache(void);	///< Forget every parse; the context database stays
+  int4 instructionLength(const Address &baseaddr);
+  int4 oneInstruction(PcodeEmit &emit,const Address &baseaddr);
+  int4 printAssembly(AssemblyEmit &emit,const Address &baseaddr);
+};
+
 /// \brief A full SLEIGH engine
 ///
 /// Its provided with a LoadImage of the bytes to be disassembled and
@@ -166,25 +204,12 @@ public:
 /// P-code is produced via the oneInstruction() method, provided with a PcodeEmit
 /// object and an Address.
 class Sleigh : public SleighBase {
-  LoadImage *loader;			///< The mapped bytes in the program
-  ContextDatabase *context_db;		///< Database of context values steering disassembly
-  ContextCache *cache;			///< Cache of recently used context values
-  mutable DisassemblyCache *discache;	///< Cache of recently parsed instructions
-  mutable PcodeCacher pcode_cache;	///< Cache of p-code data just prior to emitting
-  mutable bool contextcommitted;	///< A decode has committed context since the last reset
-  mutable vector<ContextTarget> contexttargets;	///< The last p-code decode's commits aimed past its fall-through
-  void clearForDelete(void);		///< Delete the context and disassembly caches
-protected:
-  ParserContext *obtainContext(const Address &addr,ParserContext::parse_state state) const;
-  void resolve(ParserContext &pos) const;	///< Generate a parse tree suitable for disassembly
-  void resolveHandles(ParserContext &pos) const;	///< Prepare the parse tree for p-code generation
+  friend class SleighDecoder;
+  SleighDecoder *own_decoder;		///< The decoder this Sleigh's own Translate methods use
 public:
   Sleigh(LoadImage *ld,ContextDatabase *c_db);		///< Constructor
   virtual ~Sleigh(void);				///< Destructor
   void reset(LoadImage *ld,ContextDatabase *c_db);	///< Reset the engine for a new program
-  bool contextCommitted(void) const { return contextcommitted; }	///< Has a decode committed context since the last reset
-  const vector<ContextTarget> &contextTargets(void) const { return contexttargets; }	///< The last oneInstruction()'s commits kept out of the database
-  void invalidateParseCache(void) const;	///< Forget every parse; the context database stays
   virtual void initialize(DocumentStorage &store);
   virtual void registerContext(const string &name,int4 sbit,int4 ebit);
   virtual void setContextDefault(const string &nm,uintm val);

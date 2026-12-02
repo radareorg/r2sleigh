@@ -24,7 +24,7 @@ pub struct Pool {
     /// batch runs on this thread, and the refusal is the caller's to state.
     #[cfg_attr(dylint_lib = "r2sleigh_lints", allow(cache_outside_query_database))]
     workers: std::cell::OnceCell<Result<rayon::ThreadPool, String>>,
-    /// How many of the first workers a pinned batch ran on, each holding the decoders it loaded.
+    /// How many of the first workers a pinned batch ran on, each holding the decoders it made.
     #[cfg_attr(
         dylint_lib = "r2sleigh_lints",
         allow(
@@ -53,15 +53,15 @@ pub enum Apart {
     #[default]
     ByWork,
     Everywhere,
-    /// As `Everywhere`, every worker's specification load refused: each row is taken here.
+    /// As `Everywhere`, every worker's decoder refused: each row is taken here.
     Unloaded,
     /// As `Everywhere`, every worker's read missing a question: each row is taken here.
     Missed,
 }
 
 impl Apart {
-    /// A worker's own load of `profile`'s specification, certifying as the database thread's is, so
-    /// its walk's lift is the capture's and no seal decodes again (D716); none where it is refused.
+    /// A worker's own decoder of `profile`'s shared specification, certifying as the database
+    /// thread's is, so its walk's lift is the capture's and no seal decodes again (D716, D719).
     pub fn load(
         self,
         profile: r2sleigh_lift::TrustedSleighProfile,
@@ -78,12 +78,12 @@ impl Apart {
     }
 }
 
-/// The fewest cold workers a decoding batch spreads over, each taking a load's work or more: its
-/// wall, a load beside its share, is then at most half its serial work (D696).
+/// The fewest cold workers a decoding batch spreads over, each taking a D696 load's work (0.13 s)
+/// or more; a decoder now costs about 60 us, the rule kept as a schedule until retuned (D719).
 pub const MARGIN: usize = 4;
 
-/// The most workers a decoding batch is pinned to, each holding its own Sleigh specification of 35
-/// to 43 MB; survey walls stop falling past 8 to 16. A schedule, never a bound (D696).
+/// The most workers a decoding batch is pinned to: survey walls stop falling past 8 to 16, each
+/// holding a decoder of the one shared specification (D719). A schedule, never a bound (D696).
 pub const DECODERS: usize = 16;
 
 /// A warm worker's run is this fraction of a cold one's: what keeps its handoff below its work.

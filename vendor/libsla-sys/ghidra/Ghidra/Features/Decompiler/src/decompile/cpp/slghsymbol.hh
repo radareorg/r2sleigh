@@ -153,7 +153,7 @@ class TripleSymbol : public SleighSymbol {
 public:
   TripleSymbol(void) {}
   TripleSymbol(const string &nm) : SleighSymbol(nm) {}
-  virtual Constructor *resolve(ParserWalker &walker) { return (Constructor *)0; }
+  virtual Constructor *resolve(ParserWalker &walker) const { return (Constructor *)0; }
   virtual PatternExpression *getPatternExpression(void) const=0;
   virtual void getFixedHandle(FixedHandle &hand,ParserWalker &walker) const=0;
   virtual int4 getSize(void) const { return 0; }	// Size out of context
@@ -222,7 +222,7 @@ class ValueMapSymbol : public ValueSymbol {
 public:
   ValueMapSymbol(void) {}	// For use with decode
   ValueMapSymbol(const string &nm,PatternValue *pv,const vector<intb> &vt) : ValueSymbol(nm,pv) { valuetable=vt; checkTableFill(); }
-  virtual Constructor *resolve(ParserWalker &walker);
+  virtual Constructor *resolve(ParserWalker &walker) const;
   virtual void getFixedHandle(FixedHandle &hand,ParserWalker &walker) const;
   virtual void print(ostream &s,ParserWalker &walker) const;
   virtual symbol_type getType(void) const { return valuemap_symbol; }
@@ -238,7 +238,7 @@ class NameSymbol : public ValueSymbol {
 public:
   NameSymbol(void) {}		// For use with decode
   NameSymbol(const string &nm,PatternValue *pv,const vector<string> &nt) : ValueSymbol(nm,pv) { nametable=nt; checkTableFill(); }
-  virtual Constructor *resolve(ParserWalker &walker);
+  virtual Constructor *resolve(ParserWalker &walker) const;
   virtual void print(ostream &s,ParserWalker &walker) const;
   virtual symbol_type getType(void) const { return name_symbol; }
   virtual void encode(Encoder &encoder) const;
@@ -304,7 +304,7 @@ class VarnodeListSymbol : public ValueSymbol {
 public:
   VarnodeListSymbol(void) {}	// For use with decode
   VarnodeListSymbol(const string &nm,PatternValue *pv,const vector<SleighSymbol *> &vt); 
-  virtual Constructor *resolve(ParserWalker &walker);
+  virtual Constructor *resolve(ParserWalker &walker) const;
   virtual void getFixedHandle(FixedHandle &hand,ParserWalker &walker) const;
   virtual int4 getSize(void) const;
   virtual void print(ostream &s,ParserWalker &walker) const;
@@ -593,7 +593,7 @@ public:
   TokenPattern *getPattern(void) const { return pattern; }
   int4 getNumConstructors(void) const { return construct.size(); }
   Constructor *getConstructor(uintm id) const { return construct[id]; }
-  virtual Constructor *resolve(ParserWalker &walker) { return decisiontree->resolve(walker); }
+  virtual Constructor *resolve(ParserWalker &walker) const { return decisiontree->resolve(walker); }
   virtual PatternExpression *getPatternExpression(void) const { throw SleighError("Cannot use subtable in expression"); }
   virtual void getFixedHandle(FixedHandle &hand,ParserWalker &walker) const {
     throw SleighError("Cannot use subtable in expression"); }

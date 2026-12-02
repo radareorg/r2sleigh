@@ -43,7 +43,7 @@ impl<'a, S: Source + Sync + 'static> Tables<'a, S> {
 }
 
 /// What a walk reads on any thread beside the bytes and the container, and the specifications a
-/// worker loads its decoders from (D696): held rows shared by `Arc`, `Sync`.
+/// worker makes its decoders of (D696, D719): held rows shared by `Arc`, `Sync`.
 pub(super) struct Walks<'a> {
     starts: Arc<StatedStarts>,
     halting: Arc<BTreeMap<u64, crate::body::Halting>>,

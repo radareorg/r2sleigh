@@ -154,7 +154,7 @@ fn test_pcode() -> Result<()> {
     let load_image = InstructionBytes::new(
         b"\x55\x48\x89\xe5\x89\x7d\xfc\x8b\x45\xfc\x0f\xaf\xc0\x5d\xc3".to_vec(),
     );
-    let sleigh = GhidraSleigh::builder()
+    let mut sleigh = GhidraSleigh::builder()
         .processor_spec(PROCESSOR_SPEC)?
         .build(SLEIGH_SPEC)?;
     let mut offset = 0;
@@ -194,7 +194,7 @@ fn clear_cache_reloads_bytes_at_a_reused_address() -> Result<()> {
 fn test_assembly() -> Result<()> {
     let load_image =
         InstructionBytes::new(b"\x55\x48\x89\xe5\x89\x7d\xfc\x8b\x45\xfc\x01\xc0\x5d\xc3".to_vec());
-    let sleigh = GhidraSleigh::builder()
+    let mut sleigh = GhidraSleigh::builder()
         .processor_spec(PROCESSOR_SPEC)?
         .build(SLEIGH_SPEC)?;
     let mut offset = 0;
@@ -330,7 +330,7 @@ pub fn invalid_register_name() -> Result<()> {
 #[test]
 pub fn insufficient_data() -> Result<()> {
     let load_image = InstructionBytes::new(b"\x00".to_vec());
-    let sleigh = GhidraSleigh::builder()
+    let mut sleigh = GhidraSleigh::builder()
         .processor_spec(PROCESSOR_SPEC)?
         .build(SLEIGH_SPEC)?;
     let offset = 0;
@@ -352,7 +352,7 @@ pub fn insufficient_data() -> Result<()> {
 #[test]
 pub fn invalid_instruction() -> Result<()> {
     let load_image = InstructionBytes::new(std::iter::repeat_n(0xFF, 16).collect());
-    let sleigh = GhidraSleigh::builder()
+    let mut sleigh = GhidraSleigh::builder()
         .processor_spec(PROCESSOR_SPEC)?
         .build(SLEIGH_SPEC)?;
     let offset = 0;
@@ -411,7 +411,7 @@ fn multiple_sleigh_data_sharing() -> Result<()> {
     Ok(())
 }
 
-fn verify_sleigh(sleigh: GhidraSleigh) {
+fn verify_sleigh(mut sleigh: GhidraSleigh) {
     // 0x55 = PUSH RBP
     let loader = InstructionBytes::new(vec![0x55]);
     let address = Address::new(sleigh.default_code_space(), 0);
