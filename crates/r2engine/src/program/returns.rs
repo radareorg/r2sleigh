@@ -242,6 +242,7 @@ impl Steps for Reader<'_> {
 /// decoder; or the request's stop.
 enum Taken {
     Stepped(
+        u64,
         Stepped<BodyWalk, NativeRefusal>,
         ByteReads,
         crate::EngineExecutionControl,
@@ -249,6 +250,11 @@ enum Taken {
     Here(u64, Step<BodyWalk>),
     Stopped,
 }
+
+/// The steps a worker takes per round: its first pays its specification load, about 0.13 s
+/// (cold-closure "Step 0" (6)), the work of about 500 walks or resumes of 0.2 to 0.3 ms (vim,
+/// pumasim, 0pack); a round spreads over no more workers than its steps repay (D696).
+const STEPS_PER_WORKER: usize = 512;
 
 /// One step taken on this thread against `pooled` and the round's returns, decoding with this
 /// thread's own loads of the program's specifications: pure, it touches no database (D696).
@@ -286,7 +292,7 @@ fn step_apart<S: Source + Sync>(
         crate::Stopped::caught(|| crate::discovery::step(&reader, address, step, &returns));
     let taken = snapshot.into_read();
     match stepped {
-        Ok(stepped) => Taken::Stepped(stepped, taken.reads, taken.control),
+        Ok(stepped) => Taken::Stepped(address, stepped, taken.reads, taken.control),
         Err(crate::Stopped) => Taken::Stopped,
     }
 }
@@ -512,39 +518,41 @@ impl<S: Source + Sync + 'static> Walker for Walking<'_, S> {
         steps: BTreeMap<u64, Step<BodyWalk>>,
         oracle: &Oracle<'_>,
     ) -> BTreeMap<u64, Stepped<BodyWalk, NativeRefusal>> {
-        let (Some(pooled), None) = (&self.pooled, oracle.known) else {
+        let db = self.program.db;
+        let pool = db.inputs().pool();
+        let spread = pool.spread(steps.len(), STEPS_PER_WORKER);
+        let (Some(pooled), None, 2..) = (&self.pooled, oracle.known, spread) else {
             return crate::discovery::round_here(self, steps, oracle);
         };
-        let db = self.program.db;
         let returning = oracle.returning;
         let returns = |callee, thumb| oracle.comes_back(|at| self.declared(at), callee, thumb);
-        let keys = steps.keys().copied().collect::<Vec<_>>();
-        let mut steps = steps;
+        let mut parts = crate::pool::parts(steps, spread);
         let mut stepped = BTreeMap::new();
-        db.inputs().pool().breadth_first(
-            keys,
+        pool.breadth_first(
+            0..parts.len(),
             &crate::pool::Results::default(),
-            |_, address| {
-                let step = steps
-                    .remove(address)
-                    .expect("each key gathers its own step");
-                crate::pool::Step::Run((*address, step))
+            |_, part| crate::pool::Step::Run(std::mem::take(&mut parts[*part])),
+            |part| {
+                let steps = part.into_iter();
+                (steps.map(|task| step_apart(pooled, returning, task))).collect::<Vec<_>>()
             },
-            |task| step_apart(pooled, returning, task),
-            |&address, taken| {
-                let one = match taken.expect("no step's result is taken early") {
-                    Taken::Stepped(one, reads, control) => {
-                        db.reads_all(reads);
-                        db.inputs().control.absorb(&control);
-                        one
-                    }
-                    // A decoder only this thread holds: the same step, through the view.
-                    Taken::Here(address, step) => {
-                        crate::discovery::step(self, address, step, &returns)
-                    }
-                    Taken::Stopped => crate::Stopped::throw(),
-                };
-                stepped.insert(address, one);
+            |_, taken| {
+                for taken in taken.expect("no step's result is taken early") {
+                    let (address, one) = match taken {
+                        Taken::Stepped(address, one, reads, control) => {
+                            db.reads_all(reads);
+                            db.inputs().control.absorb(&control);
+                            (address, one)
+                        }
+                        // A decoder only this thread holds: the same step, through the view.
+                        Taken::Here(address, step) => (
+                            address,
+                            crate::discovery::step(self, address, step, &returns),
+                        ),
+                        Taken::Stopped => crate::Stopped::throw(),
+                    };
+                    stepped.insert(address, one);
+                }
                 Vec::new()
             },
         );

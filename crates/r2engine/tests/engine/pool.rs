@@ -91,6 +91,69 @@ fn a_tree_is_read_alone_once_per_body_at_every_width() {
     }
 }
 
+/// `NESTED_SWITCH` (an outer switch whose arm holds an inner one, read only in a later round)
+/// copied `n` times, 0x60 apart, each dispatch's table address and table entries rebased to its copy.
+fn switches(n: u64) -> Literal {
+    const STRIDE: u64 = 0x60;
+    let mut code = Vec::new();
+    let mut functions = Vec::new();
+    for at in 0..n {
+        let base = at * STRIDE;
+        let mut body = common::NESTED_SWITCH.to_vec();
+        let mut rebase = |offset: usize, width: usize| {
+            let mut word = [0u8; 8];
+            word[..width].copy_from_slice(&body[offset..offset + width]);
+            let moved = (u64::from_le_bytes(word) + base).to_le_bytes();
+            body[offset..offset + width].copy_from_slice(&moved[..width]);
+        };
+        // Each `jmp [reg*8 + table]`'s displacement, then the four entries.
+        for offset in [0x0a, 0x18] {
+            rebase(offset, 4);
+        }
+        for offset in [0x40, 0x48, 0x50, 0x58] {
+            rebase(offset, 8);
+        }
+        code.extend(body);
+        functions.push((format!("s{at}"), BASE + base, 0x34));
+    }
+    let functions = (functions.iter())
+        .map(|(name, entry, size)| (name.as_str(), *entry, *size))
+        .collect::<Vec<_>>();
+    Literal::of_code(Box::leak(code.into_boxed_slice()), &functions)
+}
+
+/// What a session surveys and renders of the entries `rendered`, and the work it counted.
+fn surveyed(literal: Literal, width: usize, rendered: &[u64]) -> (String, String) {
+    let mut program = OpenProgram::of(literal);
+    program.set_threads(width).expect("the pool starts");
+    let functions = program.functions().expect("it surveys");
+    let mut said = format!("{functions:?}\n");
+    for entry in rendered {
+        let rendering = program.rendered(*entry).expect("it renders");
+        said.push_str(&rendering.response.output.into_text());
+    }
+    let work = program.control().work_spent();
+    (said, format!("{:?} {work}", program.analysis_stats()))
+}
+
+/// Programs large enough that a round spreads over workers: 1,365 bodies walk first in one round
+/// (two workers' worth, `STEPS_PER_WORKER`), and 80 bodies' first tables and their later rounds
+/// read ahead (two, `READS_PER_WORKER`) (D696). W = 1 takes every step on the database thread, W = 4
+/// on workers: one survey, one rendering, one count.
+#[test]
+fn a_survey_spread_over_workers_answers_as_one_thread_does() {
+    let programs: [(fn() -> Literal, u64); 2] = [
+        (|| tree(4, 5), BASE + 0x40 * 1364),
+        (|| switches(80), BASE + 0x60 * 79),
+    ];
+    for (literal, rendered) in programs {
+        let one = surveyed(literal(), 1, &[rendered]);
+        assert_eq!(surveyed(literal(), 4, &[rendered]), one);
+    }
+    let nested = surveyed(switches(80), 4, &[BASE + 0x60 * 41]).0;
+    assert_eq!(nested.matches("switch (").count(), 2, "{nested}");
+}
+
 /// `f`: `call g; ret`; `g`: `mov eax, [rip + word]; add eax, edi; ret`, its word inside `.rodata`.
 const LOADS_A_WORD: &[u8] = &[
     0xe8, 0x0b, 0x00, 0x00, 0x00, // 1000 call 0x1010

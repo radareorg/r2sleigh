@@ -42,6 +42,14 @@ impl Pool {
         self.width
     }
 
+    /// How many parts a batch of `items` is split into, each run by one worker that first pays its
+    /// specification load (D695), which about `per` items' work repays: at most W, and 1 (this
+    /// thread, which holds its own) where the work cannot repay two. A schedule, never an analysis
+    /// bound: each item's result is the same whichever part runs it (D696).
+    pub fn spread(&self, items: usize, per: usize) -> usize {
+        (items / per.max(1)).clamp(1, self.width)
+    }
+
     /// Why the workers did not start, where the system refused them (a thread or address-space
     /// limit): every batch since ran on one thread.
     pub fn refused(&self) -> Option<&str> {
@@ -101,6 +109,22 @@ impl Pool {
         workers
             .in_place_scope(|scope| window.drive(scope, results, &mut gather, &run, &mut finish));
     }
+}
+
+/// `items` in `parts` runs of consecutive items, the earlier runs one longer where they do not
+/// divide evenly. `O(items)`.
+pub fn parts<T>(items: impl IntoIterator<Item = T>, parts: usize) -> Vec<Vec<T>> {
+    let items = items.into_iter().collect::<Vec<_>>();
+    let parts = parts.clamp(1, items.len().max(1));
+    let (each, longer) = (items.len() / parts, items.len() % parts);
+    let mut items = items.into_iter();
+    (0..parts)
+        .map(|part| {
+            (&mut items)
+                .take(each + usize::from(part < longer))
+                .collect()
+        })
+        .collect()
 }
 
 /// What a worker sends back: the place of its key in the queue, and its task's result or panic.
@@ -358,6 +382,18 @@ mod tests {
             0 => frame[0],
             _ => deep(depth - 1).wrapping_add(frame[1]),
         }
+    }
+
+    #[test]
+    fn a_batch_spreads_only_as_far_as_its_work_repays_and_parts_keep_its_order() {
+        let pool = Pool::new(8).expect("a pool");
+        assert_eq!(pool.spread(0, 512), 1);
+        assert_eq!(pool.spread(1023, 512), 1);
+        assert_eq!(pool.spread(1024, 512), 2);
+        assert_eq!(pool.spread(1 << 20, 512), 8);
+        assert_eq!(parts(0..7, 3), [vec![0, 1, 2], vec![3, 4], vec![5, 6]]);
+        assert_eq!(parts(0..2, 5), [vec![0], vec![1]]);
+        assert_eq!(parts(std::iter::empty::<u8>(), 3), [Vec::<u8>::new()]);
     }
 
     #[test]
