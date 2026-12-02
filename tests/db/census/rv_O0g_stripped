@@ -706,7 +706,7 @@ NAME=0x00001549
 FILE=tests/fixtures/rv_O0g_stripped
 CMDS=aa; pdd @ 0x00001549
 EXPECT=<<EOF
-r2sleigh_word_u32 fcn_1549(int32_t arg0, r2sleigh_word_u64* arg1)
+r2sleigh_word_u32 fcn_1549(int32_t arg0, r2sleigh_word_u64 arg1)
 {
     r2sleigh_result_u32 fcn_11a9(r2sleigh_word_u32, r2sleigh_word_u32);
     r2sleigh_word_u32 fcn_11c1(r2sleigh_word_u32*, int32_t);
@@ -820,7 +820,7 @@ r2sleigh_word_u32 fcn_1549(int32_t arg0, r2sleigh_word_u64* arg1)
             rax_27 = r2sleigh_load_u64((void*)(uint64_t)0x4018U);
         } else {
             tmp_16dc_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 16U));
-            tmp_16e3_8_1 = r2sleigh_load_u64((void*)((uint64_t)tmp_16dc_8_1 + (uint64_t)1U * 8U));
+            tmp_16e3_8_1 = r2sleigh_load_u64((void*)(uint64_t)((uint64_t)tmp_16dc_8_1 + (uint64_t)8U));
             rax_27 = tmp_16e3_8_1;
         }
         {

@@ -582,16 +582,26 @@ impl<'a> AddressCollector<'a> {
             .flat_map(move |block| block.insts.iter().filter_map(move |inst| graph.inst(*inst)))
     }
 
-    /// A store's effect on the slots, where `payload` is one.
-    fn stored(&mut self, payload: &InstPayload, stack: &mut Spills) {
-        if let InstPayload::Op(
+    /// What an operation writes, taken from the slots (D731). This pass reads no callee
+    /// statement (D289), so any call or user operation may write every slot: a slot a callee
+    /// provably leaves alone was promoted out of memory before this pass reads the graph.
+    fn written(&self, payload: &InstPayload, stack: &mut Spills) {
+        let InstPayload::Op(op) = payload else {
+            return;
+        };
+        match *op {
             SSAOp::Store { space, addr, val }
             | SSAOp::StoreGuarded {
                 space, addr, val, ..
-            },
-        ) = *payload
-        {
-            self.store(space, addr, val, stack);
+            } => self.store(space, addr, val, stack),
+            ref op
+                if op.is_call()
+                    || op.is_memory_write()
+                    || matches!(op, SSAOp::CallOther { .. }) =>
+            {
+                stack.clear();
+            }
+            _ => {}
         }
     }
 
@@ -601,7 +611,7 @@ impl<'a> AddressCollector<'a> {
         let mut moved = Vec::new();
         for inst in self.block_insts(block_addr) {
             let Some(dst) = inst.output else {
-                self.stored(&inst.payload, stack);
+                self.written(&inst.payload, stack);
                 continue;
             };
             let derived = match &inst.payload {
@@ -628,22 +638,28 @@ impl<'a> AddressCollector<'a> {
                 InstPayload::Op(op) => self.derive_op_expression(op),
             };
             self.settle(dst, derived, &mut moved);
+            self.written(&inst.payload, stack);
         }
         moved
     }
 
-    /// A store replaces whatever any read of the place would have found, at
-    /// every width, and the slot then holds the stored value's expression.
+    /// A store replaces what every slot of its space it may overlap held, and the slot it
+    /// writes then holds the stored value's expression. One no root places, or placed from
+    /// another base, may overlap any slot (D731).
     fn store(&self, space: SpaceId, addr: ValueId, val: ValueId, stack: &mut Spills) {
+        let width = self.graph.var(val).size;
         let Some(root) = self.stack_root(addr) else {
+            stack.retain(|slot, _| slot.space != space);
             return;
         };
-        stack.retain(|slot, _| slot.root != root || slot.space != space);
-        let slot = SpillSlotKey {
-            root,
-            space,
-            width: self.graph.var(val).size,
+        let disjoint = |slot: &SpillSlotKey| {
+            let (low, high) = (slot.root.offset, slot.root.offset + i64::from(slot.width));
+            high <= root.offset || root.offset + i64::from(width) <= low
         };
+        stack.retain(|slot, _| {
+            slot.space != space || (slot.root.base == root.base && disjoint(slot))
+        });
+        let slot = SpillSlotKey { root, space, width };
         match self.cell(val) {
             Derived::Expr(expression) => {
                 stack.insert(slot, Held::Expr(expression));
@@ -1756,5 +1772,128 @@ mod tests {
         assert_eq!(uses.len(), 1);
         assert_eq!(uses[0].version, written);
         assert_ne!(uses[0].location.object, written.object);
+    }
+
+    /// A one-parameter interface whose frame is addressed from `sp`.
+    fn spilled_parameter_interface(revision: &[u8]) -> SourceFunctionInterface {
+        let register_storage = |offset| CanonicalStorageId {
+            space: CanonicalStorageSpace::Register,
+            offset,
+            size: 8,
+        };
+        let stack_pointer_storage = register_storage(16);
+        SourceFunctionInterface::new_exact(
+            revision.to_vec(),
+            r2source::ConventionId::Aapcs64,
+            [SourceAbiParameterSpec::new(
+                0,
+                register_storage(0),
+                r2source::SourceSlot::integer(0),
+            )],
+            SourceFunctionReturn::Void,
+            [SourceStackSlotSpec::new_local(
+                StackAddressBase::StackPointer,
+                stack_pointer_storage,
+                -8,
+                8,
+            )],
+        )
+        .and_then(|interface| interface.with_stack_pointer_storage(stack_pointer_storage))
+        .expect("exact source interface")
+    }
+
+    /// `unique[at] = sp - below`.
+    fn frame_address(block: &mut R2ILBlock, at: u64, below: u64) {
+        block.push(R2ILOp::IntSub {
+            dst: Varnode::unique(at, 8),
+            a: Varnode::register(16, 8),
+            b: Varnode::constant(below, 8),
+        });
+    }
+
+    fn reload_parameter(artifact: &SsaArtifact, name: &str) -> Option<usize> {
+        let value = (artifact.graph().values.iter())
+            .find(|value| value.var.name().starts_with(name))
+            .map(|value| value.id)
+            .expect(name);
+        let expression = artifact.addresses().parameter_expression(value)?;
+        Some(expression.parameter)
+    }
+
+    /// D731: a store that overlaps a spill slot without starting at it replaces part of what the
+    /// slot held, so a reload there is not the spilled parameter; a disjoint store leaves it.
+    #[test]
+    fn a_store_overlapping_a_spill_slot_kills_what_it_held() {
+        let arch = aarch64_two_arg_arch();
+        let mut block = R2ILBlock::new(0x1100, 4);
+        frame_address(&mut block, 0x10, 8);
+        frame_address(&mut block, 0x18, 16);
+        frame_address(&mut block, 0x30, 4);
+        block.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x10, 8),
+            val: Varnode::register(0, 8),
+        });
+        block.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x18, 8),
+            val: Varnode::register(8, 8),
+        });
+        block.push(R2ILOp::Load {
+            dst: Varnode::unique(0x20, 8),
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x10, 8),
+        });
+        block.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x30, 8),
+            val: Varnode::register(8, 4),
+        });
+        block.push(R2ILOp::Load {
+            dst: Varnode::unique(0x28, 8),
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x10, 8),
+        });
+        let interface = spilled_parameter_interface(b"overlapping-spill-store");
+        let artifact = SsaArtifact::for_decompile_with_interface(&[block], Some(&arch), interface)
+            .expect("decompile artifact");
+        assert_eq!(reload_parameter(&artifact, "tmp:1100:20"), Some(0));
+        assert_eq!(reload_parameter(&artifact, "tmp:1100:28"), None);
+    }
+
+    /// D731: a call handed the slot's address may write it, so a reload past the call is not the
+    /// spilled parameter.
+    #[test]
+    fn a_call_handed_a_spill_slot_kills_what_it_held() {
+        let arch = aarch64_two_arg_arch();
+        let mut block = R2ILBlock::new(0x1100, 4);
+        frame_address(&mut block, 0x10, 8);
+        block.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x10, 8),
+            val: Varnode::register(0, 8),
+        });
+        block.push(R2ILOp::Load {
+            dst: Varnode::unique(0x20, 8),
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x10, 8),
+        });
+        block.push(R2ILOp::Copy {
+            dst: Varnode::register(8, 8),
+            src: Varnode::unique(0x10, 8),
+        });
+        block.push(R2ILOp::Call {
+            target: Varnode::constant(0x2000, 8),
+        });
+        block.push(R2ILOp::Load {
+            dst: Varnode::unique(0x28, 8),
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x10, 8),
+        });
+        let interface = spilled_parameter_interface(b"call-written-spill");
+        let artifact = SsaArtifact::for_decompile_with_interface(&[block], Some(&arch), interface)
+            .expect("decompile artifact");
+        assert_eq!(reload_parameter(&artifact, "tmp:1100:20"), Some(0));
+        assert_eq!(reload_parameter(&artifact, "tmp:1100:28"), None);
     }
 }

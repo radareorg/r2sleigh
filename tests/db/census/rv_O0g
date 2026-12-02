@@ -937,7 +937,7 @@ int32_t main(int32_t argc, char** argv)
             rax_27 = (uint64_t)g_msg;
         } else {
             tmp_16dc_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 16U));
-            tmp_16e3_8_1 = r2sleigh_load_u64((void*)((uint64_t)tmp_16dc_8_1 + (uint64_t)1U * 8U));
+            tmp_16e3_8_1 = r2sleigh_load_u64((void*)(uint64_t)((uint64_t)tmp_16dc_8_1 + (uint64_t)8U));
             rax_27 = tmp_16e3_8_1;
         }
         {
