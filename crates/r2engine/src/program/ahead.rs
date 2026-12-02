@@ -22,16 +22,16 @@ enum Key {
     Later(Node),
 }
 
+/// The table reads whose work repays a worker's specification load: one costs 2 to 4 ms (vim,
+/// pumasim, 0pack; 2.5 ms on ls), against a load of 0.13 s (D696).
+const READS_PER_WORKER: usize = 52;
+
 /// One task of a batch: a run of first reads, by its place, or one later read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Batch {
     Firsts(usize),
     Later(Node),
 }
-
-/// The first table reads a worker takes per batch: one costs 2 to 4 ms (vim, pumasim, 0pack), so
-/// about this many repay its specification load (D696).
-const READS_PER_WORKER: usize = 32;
 
 /// What one dispatch round's reads ahead share: the batch's snapshot tables, the walk's facts, the
 /// survey's answers by `ComesBack`'s key and the returns the round begins from.
@@ -40,6 +40,7 @@ pub(super) struct Ahead<'a, 'p, S> {
     pub(super) walks: &'a Walks<'p>,
     pub(super) answers: &'a BTreeMap<Node, Return>,
     pub(super) returning: &'a BTreeSet<u64>,
+    pub(super) apart: crate::pool::Apart,
 }
 
 /// What the database thread gathered for one row's read, in its frame. `Send`.
@@ -95,33 +96,15 @@ impl<S: Source + Sync + 'static> Drop for Abandon<'_, S> {
 }
 
 impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
-    /// The round's table reads of `asked` on the pool, a later read only where a probe of the walk
-    /// reaches a new dispatch; `O(rows)`, at most W runs live (cold-closure, "D696 and D717").
+    /// The round's table reads of `asked` on the first workers, where they repay their loads
+    /// (`Pool::spread`), else none; a later read only where a probe of the walk reaches a new
+    /// dispatch, on the same workers. `O(rows)`, at most the spread's runs live (D696).
     pub(super) fn read(&self, db: &Db<ProgramInputs<S>>, asked: BTreeMap<Node, (Asks, &BodyWalk)>) {
         use crate::pool::{Results, Step};
         let abandon = Abandon {
             db,
             suspended: RefCell::default(),
         };
-        let pool = db.inputs().pool();
-        let firsts = (asked.iter())
-            .filter(|(_, (asks, _))| *asks == Asks::First)
-            .map(|(node, _)| *node);
-        let firsts = firsts.collect::<Vec<_>>();
-        let spread = pool.spread(firsts.len(), READS_PER_WORKER);
-        let mut runs = match spread {
-            2.. => crate::pool::parts(firsts, spread),
-            _ => Vec::new(),
-        };
-        let laters = (asked.iter())
-            .filter(|(_, (asks, _))| *asks == Asks::Later)
-            .map(|(node, _)| Batch::Later(*node));
-        let roots = (0..runs.len()).map(Batch::Firsts).chain(laters);
-        let roots = roots.collect::<Vec<_>>();
-        // No worker is started for nothing to read.
-        if roots.is_empty() {
-            return;
-        }
         let probed = |node: &Node| match asked.get(node) {
             Some((Asks::First, walk)) => Some((*walk).clone()),
             _ => None,
@@ -151,8 +134,20 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
                 }
             }
         };
-        pool.breadth_first(
-            roots,
+        // The batch's workers: those its first rounds and known later rounds repay, or none.
+        let of = |asks| (asked.iter()).filter(move |(_, (wanted, _))| *wanted == asks);
+        let firsts = of(Asks::First).map(|(node, _)| *node).collect::<Vec<_>>();
+        let laters = of(Asks::Later).map(|(node, _)| Batch::Later(*node));
+        let pool = db.inputs().pool();
+        let spread = pool.spread(firsts.len() + laters.clone().count(), READS_PER_WORKER);
+        if spread < 2 {
+            return;
+        }
+        let mut runs = crate::pool::parts(firsts, spread);
+        let roots = (0..runs.len()).map(Batch::Firsts).chain(laters);
+        pool.breadth_first_on(
+            spread,
+            roots.collect::<Vec<_>>(),
             &Results::default(),
             |_, &batch| {
                 let keys = match batch {
@@ -163,11 +158,8 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
                     Batch::Firsts(_) => Key::First(node),
                     Batch::Later(_) => Key::Later(node),
                 };
-                Step::Run(
-                    keys.into_iter()
-                        .filter_map(|node| suspended(key(node)))
-                        .collect(),
-                )
+                let keys = keys.into_iter().map(key);
+                Step::Run(keys.filter_map(&suspended).collect())
             },
             |tasks: Vec<Task<'_>>| {
                 let read = |task: Task<'_>| (task.key, self.read_apart(task));
@@ -175,7 +167,9 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
             },
             |_, taken| {
                 let taken = taken.expect("no table read is taken early").into_iter();
-                (taken.filter_map(|(key, taken)| self.taken(db, &abandon, key, taken))).collect()
+                (taken.filter_map(|(key, taken)| self.taken(db, &abandon, key, taken)))
+                    .map(Batch::Later)
+                    .collect()
             },
         );
     }
@@ -188,7 +182,7 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
         abandon: &Abandon<'_, S>,
         key: Key,
         taken: Taken,
-    ) -> Option<Batch> {
+    ) -> Option<Node> {
         abandon.suspended.borrow_mut().remove(&key);
         match taken {
             Taken::Tables(read) => self.finish(db, key, *read),
@@ -210,7 +204,7 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
         db: &Db<ProgramInputs<S>>,
         key: Key,
         (value, read): (crate::native::Tables, Read),
-    ) -> Option<Batch> {
+    ) -> Option<Node> {
         let Read {
             reads,
             control,
@@ -234,7 +228,7 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
         }
         db.inputs().control.absorb(&control);
         match key {
-            Key::First(node) if later => Some(Batch::Later(node)),
+            Key::First(node) if later => Some(node),
             _ => None,
         }
     }
@@ -242,8 +236,7 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
     /// One row's read on a worker, against the snapshot and the survey's answers, decoding with
     /// this thread's own load of the specification: pure, it touches no database.
     fn read_apart(&self, task: Task<'_>) -> Taken {
-        let load = r2sleigh_lift::Disassembler::shared_profile_for_analysis;
-        let Ok(disasm) = load(task.profile) else {
+        let Some(disasm) = self.apart.load(task.profile) else {
             return Taken::Here;
         };
         let (Key::First((entry, thumb)) | Key::Later((entry, thumb))) = task.key;
@@ -281,7 +274,7 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
         let taken = snapshot.into_read();
         match read {
             Err(crate::Stopped) => Taken::Stopped,
-            Ok(_) if taken.missed => Taken::Here,
+            Ok(_) if self.apart.missed(taken.missed) => Taken::Here,
             Ok(Ok(value)) => Taken::Tables(Box::new((value, taken))),
             Ok(Err(panicked)) => {
                 let value = crate::native::Tables::refused(panicked.into());

@@ -29,8 +29,8 @@ enum Listed {
     Stopped,
 }
 
-/// The bodies of `walked` listed on the pool whose reads the database holds, by entry; the rest are
-/// absent, for the index to list here in address order. `O(bodies)`, at most W runs live (D717).
+/// The bodies of `walked` listed on pinned workers whose reads the database holds, by entry; the
+/// rest are absent, for the index to list here in address order. `O(bodies)` (D717).
 pub(super) fn listed<S: Source + Sync + 'static>(
     view: &View<'_, S>,
     survey: &Survey,
@@ -55,37 +55,32 @@ pub(super) fn listed<S: Source + Sync + 'static>(
     let tables = Tables::of(db.inputs(), view);
     let endian = super::view::endian(view.source());
     let mut runs = crate::pool::parts(bodies, spread);
-    let mut taken = BTreeMap::new();
-    pool.breadth_first(
-        0..runs.len(),
-        &crate::pool::Results::default(),
-        |_, run| {
-            let run = std::mem::take(&mut runs[*run]).into_iter();
-            crate::pool::Step::Run(
-                run.filter_map(|entry| gather(view, survey, entry))
-                    .collect(),
-            )
+    let apart = pool.apart();
+    let listed = pool.runs(
+        runs.len(),
+        |run| {
+            let run = std::mem::take(&mut runs[run]).into_iter();
+            run.filter_map(|entry| gather(view, survey, entry))
+                .collect()
         },
         |run: Vec<Task<'_>>| {
             let list = |task: Task<'_>| {
                 (
                     task.entry,
-                    list_apart((&tables, &walks), survey, endian, task),
+                    list_apart((&tables, &walks, apart), survey, endian, task),
                 )
             };
             run.into_iter().map(list).collect::<Vec<_>>()
         },
-        |_, listed| {
-            for (entry, one) in listed.expect("no listing is taken early") {
-                match one {
-                    Listed::Read(read) => _ = taken.insert(entry, *read),
-                    Listed::Here => {}
-                    Listed::Stopped => crate::Stopped::throw(),
-                }
-            }
-            Vec::new()
-        },
     );
+    let mut taken = BTreeMap::new();
+    for (entry, one) in listed.into_iter().flatten() {
+        match one {
+            Listed::Read(read) => _ = taken.insert(entry, *read),
+            Listed::Here => {}
+            Listed::Stopped => crate::Stopped::throw(),
+        }
+    }
     // Each body's reads, in address order, as the index would record them listing it here.
     let mut lines = BTreeMap::new();
     for (entry, (listed, read)) in taken {
@@ -131,13 +126,12 @@ fn gather<'a, S: Source + Sync + 'static>(
 /// One body listed on a worker, against the snapshot and the survey's answers, decoding with this
 /// thread's own load of the specification: pure, it touches no database.
 fn list_apart<S: Source + Sync>(
-    (tables, walks): (&Tables<'_, S>, &Walks<'_>),
+    (tables, walks, apart): (&Tables<'_, S>, &Walks<'_>, crate::pool::Apart),
     survey: &Survey,
     endian: r2il::Endianness,
     task: Task<'_>,
 ) -> Listed {
-    let load = r2sleigh_lift::Disassembler::shared_profile_for_analysis;
-    let Ok(disasm) = load(task.profile) else {
+    let Some(disasm) = apart.load(task.profile) else {
         return Listed::Here;
     };
     let target = task.parts.with(&disasm);
@@ -181,7 +175,7 @@ fn list_apart<S: Source + Sync>(
     let read = snapshot.into_read();
     match listed {
         Err(crate::Stopped) => Listed::Stopped,
-        Ok(_) if read.missed => Listed::Here,
+        Ok(_) if apart.missed(read.missed) => Listed::Here,
         Ok(listed) => Listed::Read(Box::new((listed, read))),
     }
 }

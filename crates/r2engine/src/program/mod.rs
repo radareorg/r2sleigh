@@ -647,9 +647,17 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     /// so no answer and no work count moves with it (D695).
     pub fn set_threads(&mut self, width: usize) -> Result<(), String> {
         if width != self.threads() {
+            let apart = self.db.inputs().pool.apart();
             self.db.inputs_mut().pool = crate::pool::Pool::new(width)?;
+            self.db.inputs_mut().pool.set_apart(apart);
         }
         Ok(())
+    }
+
+    /// How decoding batches go to workers: a test of the workers' path on a small program (D696).
+    #[doc(hidden)]
+    pub fn set_apart(&mut self, apart: crate::pool::Apart) {
+        self.db.inputs_mut().pool.set_apart(apart);
     }
 
     /// How many workers alone reads run on.

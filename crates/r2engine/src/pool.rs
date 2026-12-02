@@ -24,7 +24,60 @@ pub struct Pool {
     /// batch runs on this thread, and the refusal is the caller's to state.
     #[cfg_attr(dylint_lib = "r2sleigh_lints", allow(cache_outside_query_database))]
     workers: std::cell::OnceCell<Result<rayon::ThreadPool, String>>,
+    /// How many of the first workers a pinned batch ran on, each holding the decoders it loaded.
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            cache_outside_query_database,
+            reason = "the workers' schedule, no program fact"
+        )
+    )]
+    warm: std::cell::Cell<usize>,
+    apart: Apart,
 }
+
+/// How decoding batches go to workers: by their work, or, for a test of the workers' path on a
+/// small program, over every worker a batch has items for, where wanted refusing each row (D696).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Apart {
+    #[default]
+    ByWork,
+    Everywhere,
+    /// As `Everywhere`, every worker's specification load refused: each row is taken here.
+    Unloaded,
+    /// As `Everywhere`, every worker's read missing a question: each row is taken here.
+    Missed,
+}
+
+impl Apart {
+    /// A worker's own load of `profile`'s specification; none where it is refused.
+    pub fn load(
+        self,
+        profile: r2sleigh_lift::TrustedSleighProfile,
+    ) -> Option<r2sleigh_lift::Disassembler> {
+        let load = r2sleigh_lift::Disassembler::shared_profile_for_analysis;
+        (self != Self::Unloaded)
+            .then(|| load(profile).ok())
+            .flatten()
+    }
+
+    /// Whether a worker's read missed a question the snapshot does not answer.
+    pub fn missed(self, missed: bool) -> bool {
+        missed || self == Self::Missed
+    }
+}
+
+/// The fewest cold workers a decoding batch spreads over, each taking a load's work or more: its
+/// wall, a load beside its share, is then at most half its serial work (D696).
+pub const MARGIN: usize = 4;
+
+/// The most workers a decoding batch is pinned to, each holding its own Sleigh specification of 35
+/// to 43 MB; survey walls stop falling past 8 to 16. A schedule, never a bound (D696).
+pub const DECODERS: usize = 16;
+
+/// A warm worker's run is this fraction of a cold one's: what keeps its handoff below its work.
+const WARM: usize = 8;
 
 impl Pool {
     /// A pool of `width` workers, which is a resource and never an analysis bound (D695).
@@ -35,17 +88,35 @@ impl Pool {
         Ok(Self {
             width,
             workers: std::cell::OnceCell::new(),
+            warm: std::cell::Cell::new(0),
+            apart: Apart::ByWork,
         })
+    }
+
+    /// How decoding batches go to workers.
+    pub const fn apart(&self) -> Apart {
+        self.apart
+    }
+
+    #[doc(hidden)]
+    pub fn set_apart(&mut self, apart: Apart) {
+        self.apart = apart;
     }
 
     pub const fn width(&self) -> usize {
         self.width
     }
 
-    /// The parts a batch of `items` takes, one worker's specification load repaid by `per` items: at
-    /// most W, 1 (this thread) where it repays fewer than two; a schedule, never a bound (D696).
+    /// The parts a decoding batch of `items` takes, `per` items the work of one specification load:
+    /// a part per load's work where that fills [`MARGIN`] workers, else as many warm workers as
+    /// take `per / WARM` each; at most W and [`DECODERS`], 1 (this thread) below two (D696).
     pub fn spread(&self, items: usize, per: usize) -> usize {
-        (items / per.max(1)).clamp(1, self.width)
+        if self.apart != Apart::ByWork {
+            return items.clamp(1, self.width.min(DECODERS));
+        }
+        let cold = Some(items / per.max(1)).filter(|cold| *cold >= MARGIN);
+        let warm = (self.warm.get()).min(items / (per / WARM).max(1));
+        (cold.unwrap_or(1).max(warm)).clamp(1, self.width.min(DECODERS))
     }
 
     /// Why the workers did not start, where the system refused them (a thread or address-space
@@ -89,23 +160,99 @@ impl Pool {
     {
         let mut queue = Queue::of(roots);
         let Some(workers) = self.workers() else {
-            while let Some((place, key)) = queue.next() {
-                let result = match gather(place, &key) {
-                    Step::Run(task) => run(task),
-                    Step::Done(result) => result,
-                };
-                queue.extend(finish(&key, Some(result)));
-            }
-            return;
+            return here(&mut queue, &mut gather, &run, &mut finish);
         };
-        let window = Window {
-            queue,
-            width: self.width,
-            done: BTreeMap::new(),
-            gathered: 0,
+        let window = Window::of(queue, self.width);
+        workers.in_place_scope(|scope| {
+            let mut hand = |place, task| results.spawn(scope, place, task, &run);
+            window.drive(results, &mut gather, &mut hand, &mut finish);
+        });
+    }
+
+    /// As [`Pool::breadth_first`], every task on the first `first` workers alone (at most W and
+    /// [`DECODERS`]), so the workers that ever decode are the first a batch spread over and an
+    /// earlier batch warmed (D696). Below two, each key runs here in queue order.
+    pub fn breadth_first_on<K, T, R>(
+        &self,
+        first: usize,
+        roots: impl IntoIterator<Item = K>,
+        results: &Results<R>,
+        mut gather: impl FnMut(usize, &K) -> Step<T, R>,
+        run: impl Fn(T) -> R + Sync,
+        mut finish: impl FnMut(&K, Option<R>) -> Vec<K>,
+    ) where
+        K: Ord + Clone,
+        T: Send,
+        R: Send,
+    {
+        let mut queue = Queue::of(roots);
+        let first = first.min(self.width.min(DECODERS));
+        let Some(workers) = self.workers().filter(|_| first >= 2) else {
+            return here(&mut queue, &mut gather, &run, &mut finish);
         };
-        workers
-            .in_place_scope(|scope| window.drive(scope, results, &mut gather, &run, &mut finish));
+        self.warm.set(self.warm.get().max(first));
+        let (handed, pulled) = std::sync::mpsc::channel::<(usize, T)>();
+        let (pulled, run, sent) = (&std::sync::Mutex::new(pulled), &run, &results.sent);
+        workers.in_place_scope(|scope| {
+            // Each of the first workers pulls tasks until the batch drops `handed`.
+            scope.spawn_broadcast(move |_, worker| {
+                if worker.index() >= first {
+                    return;
+                }
+                let next = || pulled.lock().ok().and_then(|pulled| pulled.recv().ok());
+                while let Some((place, task)) = next() {
+                    let result = std::panic::catch_unwind(AssertUnwindSafe(|| run(task)));
+                    // The receiver outlives the batch: the send cannot fail.
+                    let _ = sent.send((place, result));
+                }
+            });
+            let handed = handed;
+            let mut hand = |place, task| {
+                results.register(place);
+                // A worker pulls it before the batch ends: the send cannot fail.
+                let _ = handed.send((place, task));
+            };
+            Window::of(queue, first).drive(results, &mut gather, &mut hand, &mut finish);
+        });
+    }
+
+    /// `parts` tasks on the first `parts` workers, each gathered here, their results in part
+    /// order; a part's panic unwinds here (D696).
+    pub fn runs<T: Send, R: Send>(
+        &self,
+        parts: usize,
+        mut gather: impl FnMut(usize) -> T,
+        run: impl Fn(T) -> R + Sync,
+    ) -> Vec<R> {
+        let mut ran = BTreeMap::new();
+        self.breadth_first_on(
+            parts,
+            0..parts,
+            &Results::default(),
+            |_, part| Step::Run(gather(*part)),
+            run,
+            |part, result| {
+                ran.insert(*part, result.expect("no part's result is taken early"));
+                Vec::new()
+            },
+        );
+        ran.into_values().collect()
+    }
+}
+
+/// Each key of `queue` gathered, run and finished on this thread, in queue order.
+fn here<K: Ord + Clone, T, R>(
+    queue: &mut Queue<K>,
+    gather: &mut impl FnMut(usize, &K) -> Step<T, R>,
+    run: &impl Fn(T) -> R,
+    finish: &mut impl FnMut(&K, Option<R>) -> Vec<K>,
+) {
+    while let Some((place, key)) = queue.next() {
+        let result = match gather(place, &key) {
+            Step::Run(task) => run(task),
+            Step::Done(result) => result,
+        };
+        queue.extend(finish(&key, Some(result)));
     }
 }
 
@@ -194,6 +341,12 @@ impl<R> Results<R> {
         }
     }
 
+    /// A task at `place` handed to a worker, its result awaited.
+    fn register(&self, place: usize) {
+        self.places.borrow_mut().insert(place, None);
+        self.running.set(self.running.get() + 1);
+    }
+
     /// Run `task` on a worker of `scope`, which sends its result back as `place`'s.
     fn spawn<'s, T: Send + 's>(
         &self,
@@ -204,8 +357,7 @@ impl<R> Results<R> {
     ) where
         R: Send + 's,
     {
-        self.places.borrow_mut().insert(place, None);
-        self.running.set(self.running.get() + 1);
+        self.register(place);
         let sent = self.sent.clone();
         scope.spawn(move |_| {
             let result = std::panic::catch_unwind(AssertUnwindSafe(|| run(task)));
@@ -226,19 +378,26 @@ struct Window<K, R> {
 }
 
 impl<K: Ord + Clone, R: Send> Window<K, R> {
+    fn of(queue: Queue<K>, width: usize) -> Self {
+        Self {
+            queue,
+            width,
+            done: BTreeMap::new(),
+            gathered: 0,
+        }
+    }
+
     /// Finish each key as its result arrives (the first place among those here), gathering the
-    /// next queued key while fewer than `width` tasks run; a task's panic unwinds at its finish.
-    /// Each step finishes or gathers a key or waits on a running task, so it ends.
-    fn drive<'s, T: Send + 's>(
+    /// next queued key while fewer than `width` tasks run, each `hand`ed to a worker; a task's
+    /// panic unwinds at its finish. Each step finishes or gathers a key or waits on a running
+    /// task, so it ends.
+    fn drive<T>(
         mut self,
-        scope: &rayon::Scope<'s>,
         results: &Results<R>,
         gather: &mut impl FnMut(usize, &K) -> Step<T, R>,
-        run: &'s (impl Fn(T) -> R + Sync),
+        hand: &mut impl FnMut(usize, T),
         finish: &mut impl FnMut(&K, Option<R>) -> Vec<K>,
-    ) where
-        R: 's,
-    {
+    ) {
         let mut finished = 0;
         loop {
             results.receive(false);
@@ -258,32 +417,17 @@ impl<K: Ord + Clone, R: Send> Window<K, R> {
                 self.queue.extend(finish(&key, result));
                 finished += 1;
             } else if self.gathered < self.queue.keys.len() && results.running.get() < self.width {
-                self.gather(scope, results, gather, run);
+                let at = self.gathered;
+                self.gathered += 1;
+                match gather(at, &self.queue.keys[at].clone()) {
+                    Step::Done(result) => _ = self.done.insert(at, result),
+                    Step::Run(task) => hand(at, task),
+                }
             } else if finished == self.queue.keys.len() {
                 return;
             } else {
                 results.receive(true);
             }
-        }
-    }
-
-    /// Gather the next key: its result where nothing is left to run, else its task on a worker.
-    fn gather<'s, T: Send + 's>(
-        &mut self,
-        scope: &rayon::Scope<'s>,
-        results: &Results<R>,
-        gather: &mut impl FnMut(usize, &K) -> Step<T, R>,
-        run: &'s (impl Fn(T) -> R + Sync),
-    ) where
-        R: 's,
-    {
-        let at = self.gathered;
-        self.gathered += 1;
-        match gather(at, &self.queue.keys[at].clone()) {
-            Step::Done(result) => {
-                self.done.insert(at, result);
-            }
-            Step::Run(task) => results.spawn(scope, at, task, run),
         }
     }
 }
@@ -373,6 +517,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_batch_on_the_first_workers_runs_on_none_other_and_finishes_each_key_once() {
+        for (width, first) in [(1, 4), (4, 1), (4, 2), (16, 3), (64, 16)] {
+            let pool = Pool::new(width).expect("a pool");
+            let mut finished = Vec::new();
+            pool.breadth_first_on(
+                first,
+                [1u32],
+                &Results::default(),
+                |_, key| Step::Run(*key),
+                |key| (key, rayon::current_thread_index()),
+                |key, result| {
+                    finished.push(result.expect("nothing takes a result early"));
+                    (2 * key..=2 * key + 1)
+                        .filter(|next| *next <= 100)
+                        .collect()
+                },
+            );
+            finished.sort_unstable();
+            let keys = finished.iter().map(|(key, _)| *key);
+            assert_eq!(keys.collect::<Vec<_>>(), (1..=100).collect::<Vec<_>>());
+            let on = finished.iter().map(|(_, worker)| *worker);
+            let here = width == 1 || first < 2;
+            assert!(on.into_iter().all(|worker| match here {
+                true => worker.is_none(),
+                false => worker.is_some_and(|worker| worker < first),
+            }));
+        }
+        // A part's panic unwinds where the batch was asked.
+        let pool = Pool::new(4).expect("a pool");
+        let caught = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            pool.runs(
+                3,
+                |part| part,
+                |part| assert_ne!(part, 1, "a defect in part 1"),
+            )
+        }));
+        assert!(caught.is_err());
+    }
+
     /// Recurse through `depth` frames of 64 KiB each.
     fn deep(depth: usize) -> u8 {
         let frame = std::hint::black_box([depth as u8; 64 << 10]);
@@ -386,9 +570,17 @@ mod tests {
     fn a_batch_spreads_only_as_far_as_its_work_repays_and_parts_keep_its_order() {
         let pool = Pool::new(8).expect("a pool");
         assert_eq!(pool.spread(0, 512), 1);
-        assert_eq!(pool.spread(1023, 512), 1);
-        assert_eq!(pool.spread(1024, 512), 2);
+        // Two or three loads' work repays no cold worker: the database thread reads it.
+        assert_eq!(pool.spread(4 * 512 - 1, 512), 1);
+        assert_eq!(pool.spread(4 * 512, 512), 4);
         assert_eq!(pool.spread(1 << 20, 512), 8);
+        let wide = Pool::new(64).expect("a pool");
+        assert_eq!(wide.spread(1 << 20, 512), DECODERS);
+        // Once four workers ran a pinned batch, a smaller one takes them at a warm run's share.
+        assert_eq!(wide.runs(4, |part| part, |part| part), [0, 1, 2, 3]);
+        assert_eq!(wide.spread(512, 512), 4);
+        assert_eq!(wide.spread(2 * 64, 512), 2);
+        assert_eq!(wide.spread(64, 512), 1);
         assert_eq!(parts(0..7, 3), [vec![0, 1, 2], vec![3, 4], vec![5, 6]]);
         assert_eq!(parts(0..2, 5), [vec![0], vec![1]]);
         assert_eq!(parts(std::iter::empty::<u8>(), 3), [Vec::<u8>::new()]);

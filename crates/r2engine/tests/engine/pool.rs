@@ -3,6 +3,7 @@
 //! work count.
 
 use crate::common::{self, BASE, Faulting, Literal};
+use r2engine::pool::Apart;
 use r2engine::program::OpenProgram;
 
 /// `call` from `at` to `to`, as its five bytes.
@@ -122,9 +123,14 @@ fn switches(n: u64) -> Literal {
 }
 
 /// What a session surveys and renders of the entries `rendered`, and the work it counted.
-fn surveyed(literal: Literal, width: usize, rendered: &[u64]) -> (String, String) {
+fn surveyed(
+    literal: Literal,
+    (width, apart): (usize, Apart),
+    rendered: &[u64],
+) -> (String, String) {
     let mut program = OpenProgram::of(literal);
     program.set_threads(width).expect("the pool starts");
+    program.set_apart(apart);
     let functions = program.functions().expect("it surveys");
     let mut said = format!("{functions:?}\n");
     for entry in rendered {
@@ -135,48 +141,72 @@ fn surveyed(literal: Literal, width: usize, rendered: &[u64]) -> (String, String
     (said, format!("{:?} {work}", program.analysis_stats()))
 }
 
-/// A survey spread over workers (1,365 first walks, 80 first and later table reads, D696) answers
-/// and counts as one thread does.
+/// The reference index, `axt` of `wanted` and the counts a session lists.
+fn indexed(literal: Literal, (width, apart): (usize, Apart), wanted: u64) -> [String; 3] {
+    let mut program = OpenProgram::of(literal);
+    program.set_threads(width).expect("the pool starts");
+    program.set_apart(apart);
+    let index = program.references().expect("it indexes").value;
+    let to = program.references_to(wanted).expect("it lists").referring;
+    let to = (to.iter()).map(|one| format!("{:?} {:?} {:?}\n", one.fact, one.owners, one.line));
+    let stats = format!("{:?}", program.analysis_stats());
+    [format!("{index:?}"), to.collect(), stats]
+}
+
+/// A program, the entry it renders and the address `axt` asks of.
+type Spread = (fn() -> Literal, u64, u64);
+
+/// Programs whose survey resumes walks over rounds, reads first and later tables, and lists bodies.
+fn spread() -> [Spread; 3] {
+    [
+        (|| tree(1, 8), BASE + 0x40 * 8, BASE + 0x40 * 8),
+        (|| tree(3, 3), BASE + 0x40 * 39, BASE + 0x40 * 39),
+        (|| switches(24), BASE + 0x60 * 23, BASE + 0x60 * 7 + 0x1c),
+    ]
+}
+
+/// A survey and an index spread over workers (every batch on as many as it has items, D696, D717)
+/// answer and count as one thread does.
 #[test]
-fn a_survey_spread_over_workers_answers_as_one_thread_does() {
-    let programs: [(fn() -> Literal, u64); 2] = [
-        (|| tree(4, 5), BASE + 0x40 * 1364),
-        (|| switches(80), BASE + 0x60 * 79),
-    ];
-    for (literal, rendered) in programs {
-        let one = surveyed(literal(), 1, &[rendered]);
-        assert_eq!(surveyed(literal(), 4, &[rendered]), one);
+fn a_survey_and_an_index_spread_over_workers_answer_as_one_thread_does() {
+    for (literal, rendered, wanted) in spread() {
+        let one = surveyed(literal(), (1, Apart::ByWork), &[rendered]);
+        assert_eq!(
+            surveyed(literal(), (4, Apart::Everywhere), &[rendered]),
+            one
+        );
+        let one = indexed(literal(), (1, Apart::ByWork), wanted);
+        assert!(!one[1].is_empty(), "{wanted:#x} is referenced");
+        assert_eq!(indexed(literal(), (4, Apart::Everywhere), wanted), one);
     }
-    let nested = surveyed(switches(80), 4, &[BASE + 0x60 * 41]).0;
+    let nested = surveyed(switches(24), (4, Apart::Everywhere), &[BASE + 0x60 * 11]).0;
     assert_eq!(nested.matches("switch (").count(), 2, "{nested}");
 }
 
-/// The reference index listed over workers (a 1,365-body tree, 400 nested switches) is the one
-/// listed on one thread: claims, coverage, `axt` and counts (D717).
+/// Every row a worker cannot take (its specification refused, or a question its snapshot does not
+/// answer) is taken on the database thread: the bytes and counts are one thread's (D696, D717).
 #[test]
-fn an_index_listed_over_workers_is_the_one_listed_on_one_thread() {
-    let index = |literal: Literal, width: usize, wanted: u64| {
-        let mut program = OpenProgram::of(literal);
-        program.set_threads(width).expect("the pool starts");
-        let index = program.references().expect("it indexes").value;
-        let to = program.references_to(wanted).expect("it lists").referring;
-        let to = (to.iter())
-            .map(|one| format!("{:?} {:?} {:?}", one.fact, one.owners, one.line))
-            .collect::<Vec<_>>();
-        (
-            format!("{index:?}"),
-            to,
-            format!("{:?}", program.analysis_stats()),
-        )
-    };
-    let programs: [(fn() -> Literal, u64); 2] = [
-        (|| tree(4, 5), BASE + 0x40 * 1364),
-        (|| switches(400), BASE + 0x60 * 7 + 0x1c),
-    ];
-    for (literal, wanted) in programs {
-        let one = index(literal(), 1, wanted);
-        assert!(!one.1.is_empty(), "{wanted:#x} is referenced");
-        assert_eq!(index(literal(), 4, wanted), one);
+fn every_row_a_worker_refuses_is_taken_here_as_one_thread_takes_it() {
+    for (literal, rendered, wanted) in spread() {
+        let one = surveyed(literal(), (1, Apart::ByWork), &[rendered]);
+        let listed = indexed(literal(), (1, Apart::ByWork), wanted);
+        for refused in [Apart::Unloaded, Apart::Missed] {
+            let apart = (4, refused);
+            assert_eq!(surveyed(literal(), apart, &[rendered]), one, "{refused:?}");
+            assert_eq!(indexed(literal(), apart, wanted), listed, "{refused:?}");
+        }
+    }
+}
+
+/// A survey and an index too small to repay a worker's specification load read on one thread at
+/// any width: the same as W = 1 (D696).
+#[test]
+fn a_batch_that_repays_no_load_reads_on_one_thread() {
+    for (literal, rendered, wanted) in spread() {
+        let one = surveyed(literal(), (1, Apart::ByWork), &[rendered]);
+        assert_eq!(surveyed(literal(), (64, Apart::ByWork), &[rendered]), one);
+        let one = indexed(literal(), (1, Apart::ByWork), wanted);
+        assert_eq!(indexed(literal(), (64, Apart::ByWork), wanted), one);
     }
 }
 

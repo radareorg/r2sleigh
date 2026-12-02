@@ -131,15 +131,6 @@ pub(super) struct Walking<'p, S: Source + Sync + 'static> {
     unwinds: bool,
     /// What a round's steps read on the pool, where the survey takes them there (D696).
     pooled: Option<Pooled<'p, S>>,
-    /// The widest a round of this walker has spread: that many workers hold a specification.
-    #[cfg_attr(
-        dylint_lib = "r2sleigh_lints",
-        allow(
-            cache_outside_query_database,
-            reason = "one survey's schedule, no program fact"
-        )
-    )]
-    spread: std::cell::Cell<usize>,
 }
 
 /// What the survey's steps read on a worker: the batch's tables and the walk's facts, `Sync`.
@@ -261,31 +252,27 @@ enum Taken {
 /// (doc/adr-cold-closure.md, "D696 and D717 as built").
 const STEPS_PER_WORKER: usize = 512;
 
-/// The steps a worker that already holds its specification takes per round: what keeps a run's
-/// scheduling (a gather, a send, a finish) below a tenth of its walks.
-const STEPS_PER_WARM_WORKER: usize = 64;
-
 /// One step taken on this thread against `pooled` and the round's returns, decoding with this
 /// thread's own loads of the program's specifications: pure, it touches no database (D696).
 fn step_apart<S: Source + Sync>(
-    pooled: &Pooled<'_, S>,
+    (pooled, unwinds, apart): (&Pooled<'_, S>, bool, crate::pool::Apart),
     returning: &std::collections::BTreeSet<u64>,
     (address, step): (u64, Step<BodyWalk>),
 ) -> Taken {
-    let load = Disassembler::shared_profile_for_analysis;
-    let Ok(primary) = load(pooled.walks.primary) else {
+    let Some(primary) = apart.load(pooled.walks.primary) else {
         return Taken::Here(address, step);
     };
-    let thumb = match pooled.walks.thumb.map(load).transpose() {
-        Ok(thumb) => thumb,
-        Err(_) => return Taken::Here(address, step),
+    let thumb = match pooled.walks.thumb.map(|thumb| apart.load(thumb)) {
+        None => None,
+        Some(Some(thumb)) => Some(thumb),
+        Some(None) => return Taken::Here(address, step),
     };
     let snapshot = super::snapshot::Snapshot::walking(&pooled.tables, &pooled.walks);
     let reader = Reader {
         program: &snapshot,
         primary: &primary,
         thumb: thumb.as_ref(),
-        unwinds: true,
+        unwinds,
     };
     let rows = (
         pooled.walks.parts.declarations(),
@@ -297,12 +284,21 @@ fn step_apart<S: Source + Sync>(
         returning,
     };
     let returns = |callee, thumb| oracle.comes_back(declared, callee, thumb);
+    // Kept for a question the snapshot cannot answer, which this thread then takes through the view.
+    let kept = match &step {
+        Step::Walk { thumb } => Step::Walk { thumb: *thumb },
+        Step::Open { walk, callees } => Step::Open {
+            walk: walk.clone(),
+            callees: callees.clone(),
+        },
+    };
     let stepped =
         crate::Stopped::caught(|| crate::discovery::step(&reader, address, step, &returns));
     let taken = snapshot.into_read();
     match stepped {
-        Ok(stepped) => Taken::Stepped(address, stepped, taken.reads, taken.control),
         Err(crate::Stopped) => Taken::Stopped,
+        Ok(_) if apart.missed(taken.missed) => Taken::Here(address, kept),
+        Ok(stepped) => Taken::Stepped(address, stepped, taken.reads, taken.control),
     }
 }
 
@@ -400,7 +396,6 @@ impl<'p, S: Source + Sync + 'static> Walking<'p, S> {
             entered,
             unwinds: false,
             pooled: None,
-            spread: std::cell::Cell::new(1),
         })
     }
 
@@ -542,41 +537,35 @@ impl<S: Source + Sync + 'static> Steps for Walking<'_, S> {
 }
 
 impl<S: Source + Sync + 'static> Walker for Walking<'_, S> {
-    /// On the pool where the survey asked for it and no earlier run's answers are read; at W = 1
-    /// the pool takes each step here in address order, through the same snapshot (D696).
+    /// On pinned workers where the survey asked for it, no earlier run's answers are read and the
+    /// round repays its loads (`Pool::spread`); else here through the view, in address order (D696).
     fn round(
         &self,
         steps: BTreeMap<u64, Step<BodyWalk>>,
         oracle: &Oracle<'_>,
     ) -> BTreeMap<u64, Stepped<BodyWalk, NativeRefusal>> {
-        let db = self.program.db;
-        let pool = db.inputs().pool();
-        // Workers an earlier round spread over hold their specifications: a round takes up to as
-        // many where each run still gets a worker's share of steps.
-        let warm = self.spread.get().min(steps.len() / STEPS_PER_WARM_WORKER);
-        let spread = pool.spread(steps.len(), STEPS_PER_WORKER).max(warm);
-        self.spread.set(self.spread.get().max(spread));
+        let pool = self.program.db.inputs().pool();
+        let spread = pool.spread(steps.len(), STEPS_PER_WORKER);
         let (Some(pooled), None, 2..) = (&self.pooled, oracle.known, spread) else {
             return crate::discovery::round_here(self, steps, oracle);
         };
-        let returning = oracle.returning;
+        let (returning, unwinds) = (oracle.returning, self.unwinds);
+        let apart = (pooled, unwinds, pool.apart());
         let returns = |callee, thumb| oracle.comes_back(|at| self.declared(at), callee, thumb);
         let mut parts = crate::pool::parts(steps, spread);
-        let mut stepped = BTreeMap::new();
-        pool.breadth_first(
-            0..parts.len(),
-            &crate::pool::Results::default(),
-            |_, part| crate::pool::Step::Run(std::mem::take(&mut parts[*part])),
+        let taken = pool.runs(
+            parts.len(),
+            |part| std::mem::take(&mut parts[part]),
             |part| {
-                let steps = part.into_iter();
-                (steps.map(|task| step_apart(pooled, returning, task))).collect::<Vec<_>>()
-            },
-            |_, taken| {
-                let taken = taken.expect("no step's result is taken early");
-                stepped.extend(taken.into_iter().map(|taken| self.taken(taken, &returns)));
-                Vec::new()
+                let step = |task| step_apart(apart, returning, task);
+                part.into_iter().map(step).collect::<Vec<_>>()
             },
         );
+        // Parts are runs of consecutive addresses: each step joins the survey in address order.
+        let mut stepped = BTreeMap::new();
+        for part in taken {
+            stepped.extend(part.into_iter().map(|taken| self.taken(taken, &returns)));
+        }
         stepped
     }
 
@@ -607,6 +596,7 @@ impl<S: Source + Sync + 'static> Walker for Walking<'_, S> {
             walks: &pooled.walks,
             answers: &answers,
             returning: oracle.returning,
+            apart: self.program.db.inputs().pool().apart(),
         };
         ahead.read(self.program.db, asked.collect());
     }
