@@ -253,6 +253,48 @@ bash pdf @ 0x1e1d0 | table_seals | 183
 bash pdf @ 0x1e1d0 | walked.computed | 2063
 bash pdf @ 0x1e1d0 | walked.recomputed | 0
 bash pdf @ 0x1e1d0 | walked.reused | 8
+ls-focal aa; afl | analysed.computed | 0
+ls-focal aa; afl | analysed.recomputed | 0
+ls-focal aa; afl | analysed.reused | 0
+ls-focal aa; afl | arity.computed | 0
+ls-focal aa; afl | arity.recomputed | 0
+ls-focal aa; afl | arity.reused | 0
+ls-focal aa; afl | arity_restated | 0
+ls-focal aa; afl | arity_unwitnessed | 0
+ls-focal aa; afl | call_boundaries.computed | 0
+ls-focal aa; afl | call_boundaries.recomputed | 0
+ls-focal aa; afl | call_boundaries.reused | 0
+ls-focal aa; afl | callee_reads.computed | 0
+ls-focal aa; afl | callee_reads.recomputed | 0
+ls-focal aa; afl | callee_reads.reused | 0
+ls-focal aa; afl | defects | 0
+ls-focal aa; afl | direct_sites.computed | 0
+ls-focal aa; afl | direct_sites.recomputed | 0
+ls-focal aa; afl | direct_sites.reused | 0
+ls-focal aa; afl | frames_built | 0
+ls-focal aa; afl | rebuilt | 0
+ls-focal aa; afl | references.computed | 0
+ls-focal aa; afl | references.recomputed | 0
+ls-focal aa; afl | references.reused | 0
+ls-focal aa; afl | rendered.computed | 0
+ls-focal aa; afl | rendered.recomputed | 0
+ls-focal aa; afl | rendered.reused | 0
+ls-focal aa; afl | resolved.computed | 0
+ls-focal aa; afl | resolved.recomputed | 0
+ls-focal aa; afl | resolved.reused | 0
+ls-focal aa; afl | sealed.computed | 0
+ls-focal aa; afl | sealed.recomputed | 0
+ls-focal aa; afl | sealed.reused | 0
+ls-focal aa; afl | site_fates_in_direct_sites | 0
+ls-focal aa; afl | site_fates_never_joined | 0
+ls-focal aa; afl | site_fates_relifted | 0
+ls-focal aa; afl | survey.computed | 1
+ls-focal aa; afl | survey.recomputed | 0
+ls-focal aa; afl | survey.reused | 2
+ls-focal aa; afl | table_seals | 122
+ls-focal aa; afl | walked.computed | 0
+ls-focal aa; afl | walked.recomputed | 0
+ls-focal aa; afl | walked.reused | 0
 pumasim aa; pdd @ 0x3b6b20 | analysed.computed | 1
 pumasim aa; pdd @ 0x3b6b20 | analysed.recomputed | 0
 pumasim aa; pdd @ 0x3b6b20 | analysed.reused | 1
