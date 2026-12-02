@@ -103,8 +103,9 @@ pub fn isolated<T>(work: impl FnOnce() -> T) -> Result<T, Panicked> {
     let result = std::panic::catch_unwind(AssertUnwindSafe(work));
     DEPTH.with(|depth| depth.set(depth.get() - 1));
     result.map_err(|payload| {
-        // A stop is the request's, not this function's defect: it unwinds to the request (D689).
-        if payload.is::<crate::Stopped>() {
+        // A stop is the request's, not this function's defect: it unwinds to the request (D689);
+        // a worker's defect read before its turn unwinds to its batch (D695).
+        if payload.is::<crate::Stopped>() || payload.is::<Deferred>() {
             std::panic::resume_unwind(payload);
         }
         let message = payload
@@ -117,6 +118,32 @@ pub fn isolated<T>(work: impl FnOnce() -> T) -> Result<T, Panicked> {
             message,
         }
     })
+}
+
+/// A defect a worker's task raised, met where a gather read its row before its turn: it unwinds
+/// through every boundary to the batch that spawned the task, which raises it there (D695).
+pub(crate) enum Deferred {
+    Panicked(Panicked),
+    Payload(Box<dyn std::any::Any + Send>),
+}
+
+impl Deferred {
+    pub(crate) fn throw(self) -> ! {
+        std::panic::resume_unwind(Box::new(self))
+    }
+
+    /// `work`'s value, or the defect a deferral carried out of it, raised here; any other panic
+    /// goes on unwinding.
+    pub(crate) fn raised<T>(work: impl FnOnce() -> T) -> T {
+        let caught = std::panic::catch_unwind(AssertUnwindSafe(work));
+        caught.unwrap_or_else(|payload| match payload.downcast::<Self>() {
+            Ok(deferred) => match *deferred {
+                Self::Panicked(panicked) => raise(panicked),
+                Self::Payload(payload) => std::panic::resume_unwind(payload),
+            },
+            Err(payload) => std::panic::resume_unwind(payload),
+        })
+    }
 }
 
 /// Raise on this thread a panic a worker caught, at the boundary that would have caught it here:

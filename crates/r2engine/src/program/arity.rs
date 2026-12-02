@@ -1,6 +1,8 @@
 //! Each body's arity: `settle` over its alone skeleton, composed callee first over the hand-on
 //! graph's condensation, a component to its joint least fixpoint (doc/adr-cold-closure.md, D694).
 
+use std::any::TypeId;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use r2ssa::arity::{AritySkeleton, Callee, CalleeArity, Settled};
@@ -116,76 +118,157 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Arity {
     }
 }
 
-/// What one body of the hand-on closure came to in the batch: a body whose row is held (a leaf), one
-/// the condensation asks for itself, or a worker's read.
+/// What one body of the hand-on closure came to in the batch: a body whose arity row is held (a
+/// leaf), a row finished at its gather, or a worker's read whose row waits suspended.
 enum Prepared {
     Leaf,
-    Asked,
+    Read(Option<Arc<CalleeRead>>),
     Alone(super::analysis::AloneOutcome),
 }
 
+/// The batch's rows suspended while their reads run, by key: their places in the queue, and the
+/// rows a gather finished before their turn (D695).
+#[derive(Default)]
+struct Suspended {
+    places: std::cell::RefCell<std::collections::BTreeMap<Node, usize>>,
+    early: std::cell::RefCell<std::collections::BTreeMap<Node, Option<Arc<CalleeRead>>>>,
+}
+
+/// Abandons, however the batch ends, every row it left suspended: nothing held, none running.
+struct Abandon<'a, S: Source + Sync + 'static> {
+    db: &'a Db<ProgramInputs<S>>,
+    suspended: Rc<Suspended>,
+}
+
+impl<S: Source + Sync + 'static> Drop for Abandon<'_, S> {
+    fn drop(&mut self) {
+        for node in std::mem::take(&mut *self.suspended.places.borrow_mut()).into_keys() {
+            self.db.abandon::<CalleeReads>(&node);
+        }
+    }
+}
+
 /// The hand-on closure's alone reads, on the pool before the condensation asks them, each row what
-/// `CalleeReads` computes; `O(V + E)` scheduling, at most W walks live (cold-closure, D695).
+/// `CalleeReads` computes; `O(V + E)` scheduling, at most W walks live (cold-closure, D695). A row
+/// a gather asks while its read runs is finished then, as at W = 1, where it is held by then.
 fn prepare_alone<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     view: &View<'_, S>,
     root: Node,
 ) {
-    use super::analysis::{AloneGather, AloneOutcome};
-    use crate::pool::Step;
-    use crate::query::db::ByteReads;
+    use super::analysis::AloneGather;
+    use crate::pool::{Results, Step};
     let inputs = db.inputs();
     let tables = super::snapshot::Tables::of(inputs, view);
-    let mut suspended = std::collections::BTreeMap::new();
-    let suspended = std::cell::RefCell::new(&mut suspended);
-    inputs.pool().breadth_first(
-        [root],
-        |&node| {
-            if held(db, node, root).is_some() {
-                return Step::Done(Prepared::Leaf);
-            }
-            let gathered =
-                db.suspend::<CalleeReads, _>(&node, || super::analysis::gather_alone(db, node));
-            match gathered {
-                Some((row, AloneGather::Task(task))) => {
-                    suspended.borrow_mut().insert(node, row);
-                    Step::Run(task)
-                }
-                Some((row, AloneGather::Read(read))) => {
-                    suspended.borrow_mut().insert(node, row);
-                    let taken = None;
-                    Step::Done(Prepared::Alone(AloneOutcome::Read { read, taken }))
-                }
-                // Held or running, or only this thread decodes it: asked as the condensation asks it.
-                _ => Step::Done(Prepared::Asked),
-            }
-        },
-        |task| Prepared::Alone(super::analysis::run_alone(&tables, *task)),
-        |&node, prepared| {
-            let row = suspended.borrow_mut().remove(&node);
-            let read = match (prepared, row) {
-                (Prepared::Leaf, _) => return Vec::new(),
-                (Prepared::Alone(AloneOutcome::Read { read, taken }), Some(row)) => {
-                    let reads = taken.map_or_else(ByteReads::default, |taken| {
-                        inputs.control.absorb(&taken.control);
-                        taken.reads
+    let results = Rc::new(Results::<Prepared>::default());
+    let suspended = Rc::new(Suspended::default());
+    let waker = {
+        let (results, suspended) = (Rc::clone(&results), Rc::clone(&suspended));
+        Rc::new(
+            move |db: &Db<ProgramInputs<S>>, query, key: &dyn std::any::Any| {
+                let node = key
+                    .downcast_ref::<Node>()
+                    .filter(|_| query == TypeId::of::<CalleeReads>());
+                let place = node.and_then(|node| suspended.places.borrow_mut().remove(node));
+                let (Some(&node), Some(place)) = (node, place) else {
+                    return false;
+                };
+                let read = match results.take(place) {
+                    Some(Ok(Prepared::Alone(outcome))) => finished(db, node, outcome, true),
+                    Some(Err(payload)) => {
+                        db.abandon::<CalleeReads>(&node);
+                        crate::isolation::Deferred::Payload(payload).throw()
+                    }
+                    _ => unreachable!("a suspended row's place holds its read"),
+                };
+                suspended.early.borrow_mut().insert(node, read);
+                true
+            },
+        )
+    };
+    let _abandon = Abandon {
+        db,
+        suspended: Rc::clone(&suspended),
+    };
+    crate::isolation::Deferred::raised(|| {
+        db.waking(waker, || {
+            inputs.pool().breadth_first(
+                [root],
+                &results,
+                |place, &node| {
+                    if held(db, node, root).is_some() {
+                        return Step::Done(Prepared::Leaf);
+                    }
+                    let gathered = db.suspend::<CalleeReads, _>(&node, || {
+                        super::analysis::gather_alone(db, node)
                     });
-                    let row = db.resume(row, Shared(Arc::new(*read)), reads);
-                    Some(Arc::clone(&row.0))
-                }
-                (Prepared::Alone(AloneOutcome::Stopped), _) => crate::Stopped::throw(),
-                (Prepared::Alone(AloneOutcome::Panicked(panicked)), _) => {
-                    crate::isolation::raise(panicked)
-                }
-                // Dropped first, so the row is asked anew.
-                (_, row) => {
-                    drop(row);
-                    alone(db, node).ok()
-                }
-            };
-            callees(view, node, read)
-        },
-    );
+                    match gathered {
+                        Some(AloneGather::Task(task)) => {
+                            suspended.places.borrow_mut().insert(node, place);
+                            Step::Run(task)
+                        }
+                        Some(AloneGather::Read(read)) => {
+                            let read = Shared(Arc::new(*read));
+                            let row = db.resume::<CalleeReads>(&node, read, Default::default());
+                            Step::Done(Prepared::Read(Some(Arc::clone(&row.0))))
+                        }
+                        // Only this thread decodes it: read here, before anything is gathered past it.
+                        Some(AloneGather::Here) => {
+                            db.abandon::<CalleeReads>(&node);
+                            Step::Done(Prepared::Read(alone(db, node).ok()))
+                        }
+                        // Held or running: asked as the condensation asks it.
+                        None => Step::Done(Prepared::Read(alone(db, node).ok())),
+                    }
+                },
+                |task| Prepared::Alone(super::analysis::run_alone(&tables, *task)),
+                |&node, prepared| {
+                    let read = match prepared {
+                        Some(Prepared::Leaf) => return Vec::new(),
+                        Some(Prepared::Read(read)) => read,
+                        Some(Prepared::Alone(outcome)) => {
+                            suspended.places.borrow_mut().remove(&node);
+                            finished(db, node, outcome, false)
+                        }
+                        None => suspended.early.borrow_mut().remove(&node).flatten(),
+                    };
+                    callees(view, node, read)
+                },
+            );
+        });
+    });
+}
+
+/// The suspended row at `node` finished with its worker's read; at its turn or, `early`, where a
+/// gather asks it, when a defect defers to the batch rather than to the gather's boundary.
+fn finished<S: Source + Sync + 'static>(
+    db: &Db<ProgramInputs<S>>,
+    node: Node,
+    outcome: super::analysis::AloneOutcome,
+    early: bool,
+) -> Option<Arc<CalleeRead>> {
+    use super::analysis::AloneOutcome;
+    if let AloneOutcome::Read { read, taken } = outcome {
+        db.inputs().control.absorb(&taken.control);
+        let row = db.resume::<CalleeReads>(&node, Shared(Arc::new(*read)), taken.reads);
+        return Some(Arc::clone(&row.0));
+    }
+    db.abandon::<CalleeReads>(&node);
+    match outcome {
+        AloneOutcome::Read { .. } | AloneOutcome::Stopped => crate::Stopped::throw(),
+        AloneOutcome::Panicked(panicked) if early => {
+            crate::isolation::Deferred::Panicked(panicked).throw()
+        }
+        AloneOutcome::Panicked(panicked) => crate::isolation::raise(panicked),
+        // What was gathered answers every question a read asks: a miss is a defect.
+        AloneOutcome::Here => {
+            db.defect(format_args!(
+                "alone read {:#x} not finished on a worker",
+                node.0
+            ));
+            alone(db, node).ok()
+        }
+    }
 }
 
 /// A body's row where held, never the root's own.

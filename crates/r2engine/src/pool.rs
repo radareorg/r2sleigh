@@ -1,7 +1,7 @@
 //! The preparation pool: pure tasks on workers, every gather and finish on the database's thread in
 //! one queue order whatever the width (doc/adr-cold-closure.md, "D587 and D695 as built").
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
 
 /// What the database thread gathered for one key: a task for a worker, or the key's result where
@@ -63,13 +63,16 @@ impl Pool {
     }
 
     /// Breadth first from `roots`: gathers and finishes here in queue order, at most `width` keys
-    /// gathered and unfinished, each key once, so it ends; `O(keys + edges)` scheduling.
+    /// gathered and unfinished, each key once, so it ends; `O(keys + edges)` scheduling. A key's
+    /// task result is in `results` from its gather, under its place, until taken: at its turn, where
+    /// `finish` sees it, or before (`Results::take`), where `finish` sees `None`.
     pub fn breadth_first<K, T, R>(
         &self,
         roots: impl IntoIterator<Item = K>,
-        mut gather: impl FnMut(&K) -> Step<T, R>,
+        results: &Results<R>,
+        mut gather: impl FnMut(usize, &K) -> Step<T, R>,
         run: impl Fn(T) -> R + Sync,
-        mut finish: impl FnMut(&K, R) -> Vec<K>,
+        mut finish: impl FnMut(&K, Option<R>) -> Vec<K>,
     ) where
         K: Ord + Clone,
         T: Send,
@@ -77,64 +80,103 @@ impl Pool {
     {
         let mut queue = Queue::of(roots);
         let Some(workers) = self.workers() else {
-            while let Some(key) = queue.next() {
-                let result = match gather(&key) {
+            while let Some((place, key)) = queue.next() {
+                let result = match gather(place, &key) {
                     Step::Run(task) => run(task),
                     Step::Done(result) => result,
                 };
-                queue.extend(finish(&key, result));
+                queue.extend(finish(&key, Some(result)));
             }
             return;
         };
-        let window = Window::of(queue, self.width);
-        workers.in_place_scope(|scope| window.drive(scope, &mut gather, &run, &mut finish));
+        let window = Window {
+            queue,
+            width: self.width,
+            done: BTreeMap::new(),
+            gathered: 0,
+        };
+        workers
+            .in_place_scope(|scope| window.drive(scope, results, &mut gather, &run, &mut finish));
     }
 }
 
 /// What a worker sends back: the place of its key in the queue, and its task's result or panic.
 type Sent<R> = (usize, std::thread::Result<R>);
 
-/// The queue on workers: the results of the keys gathered and not yet finished, by their place.
+/// The results of the tasks a batch spawned, by their keys' places: each taken once, at its key's
+/// turn or before it, on the database thread (D695).
+pub struct Results<R> {
+    sent: std::sync::mpsc::Sender<Sent<R>>,
+    received: std::sync::mpsc::Receiver<Sent<R>>,
+    /// Each place spawned and not taken: `None` until its result is here.
+    places: std::cell::RefCell<BTreeMap<usize, Option<std::thread::Result<R>>>>,
+}
+
+impl<R> Default for Results<R> {
+    fn default() -> Self {
+        let (sent, received) = std::sync::mpsc::channel();
+        Self {
+            sent,
+            received,
+            places: std::cell::RefCell::default(),
+        }
+    }
+}
+
+impl<R> Results<R> {
+    /// The result of the task spawned at `place`, waiting on the workers until it is here; `None`
+    /// where no task was spawned there or it was taken.
+    pub fn take(&self, place: usize) -> Option<std::thread::Result<R>> {
+        loop {
+            let mut places = self.places.borrow_mut();
+            match places.get(&place) {
+                None => return None,
+                Some(Some(_)) => return places.remove(&place).flatten(),
+                Some(None) => drop(places),
+            }
+            let (done, result) = self.received.recv().expect("each task sends its result");
+            if let Some(slot) = self.places.borrow_mut().get_mut(&done) {
+                *slot = Some(result);
+            }
+        }
+    }
+}
+
+/// The queue on workers: the keys gathered and not yet finished.
 struct Window<K, R> {
     queue: Queue<K>,
     width: usize,
-    ready: Vec<Option<std::thread::Result<R>>>,
-    sent: std::sync::mpsc::Sender<Sent<R>>,
-    received: std::sync::mpsc::Receiver<Sent<R>>,
+    /// Results a gather gave with no task, by place.
+    done: BTreeMap<usize, R>,
+    /// How many keys are gathered.
+    gathered: usize,
 }
 
 impl<K: Ord + Clone, R: Send> Window<K, R> {
-    fn of(queue: Queue<K>, width: usize) -> Self {
-        let (sent, received) = std::sync::mpsc::channel();
-        Self {
-            queue,
-            width,
-            ready: Vec::new(),
-            sent,
-            received,
-        }
-    }
-
     /// Finish each key in queue order, gathering ahead until `width` are unfinished; a task's
     /// panic unwinds here, at its key's turn.
     fn drive<'s, T: Send + 's>(
         mut self,
         scope: &rayon::Scope<'s>,
-        gather: &mut impl FnMut(&K) -> Step<T, R>,
+        results: &Results<R>,
+        gather: &mut impl FnMut(usize, &K) -> Step<T, R>,
         run: &'s (impl Fn(T) -> R + Sync),
-        finish: &mut impl FnMut(&K, R) -> Vec<K>,
+        finish: &mut impl FnMut(&K, Option<R>) -> Vec<K>,
     ) where
         R: 's,
     {
         for finished in 0.. {
-            self.fill(scope, finished, gather, run);
+            self.fill(scope, results, finished, gather, run);
             let Some(key) = self.queue.keys.get(finished).cloned() else {
                 return;
             };
-            match self.take(finished) {
-                Ok(result) => self.queue.extend(finish(&key, result)),
-                Err(payload) => std::panic::resume_unwind(payload),
-            }
+            let result = match self.done.remove(&finished) {
+                Some(result) => Some(result),
+                None => results.take(finished).map(|result| {
+                    result.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+                }),
+            };
+            self.queue.extend(finish(&key, result));
         }
     }
 
@@ -142,47 +184,31 @@ impl<K: Ord + Clone, R: Send> Window<K, R> {
     fn fill<'s, T: Send + 's>(
         &mut self,
         scope: &rayon::Scope<'s>,
+        results: &Results<R>,
         finished: usize,
-        gather: &mut impl FnMut(&K) -> Step<T, R>,
+        gather: &mut impl FnMut(usize, &K) -> Step<T, R>,
         run: &'s (impl Fn(T) -> R + Sync),
     ) where
         R: 's,
     {
-        while self.ready.len() < self.queue.keys.len() && self.ready.len() - finished < self.width {
-            let at = self.ready.len();
-            self.ready.push(None);
-            match gather(&self.queue.keys[at]) {
-                Step::Done(result) => self.ready[at] = Some(Ok(result)),
-                Step::Run(task) => self.spawn(scope, at, task, run),
+        while self.gathered < self.queue.keys.len() && self.gathered - finished < self.width {
+            let at = self.gathered;
+            self.gathered += 1;
+            match gather(at, &self.queue.keys[at].clone()) {
+                Step::Done(result) => {
+                    self.done.insert(at, result);
+                }
+                Step::Run(task) => {
+                    results.places.borrow_mut().insert(at, None);
+                    let sent = results.sent.clone();
+                    scope.spawn(move |_| {
+                        let result = std::panic::catch_unwind(AssertUnwindSafe(|| run(task)));
+                        // The receiver is gone only where this thread unwinds: nothing reads it.
+                        let _ = sent.send((at, result));
+                    });
+                }
             }
         }
-    }
-
-    /// Run `task` on a worker of `scope`, which sends its result back as key `at`'s.
-    fn spawn<'s, T: Send + 's>(
-        &self,
-        scope: &rayon::Scope<'s>,
-        at: usize,
-        task: T,
-        run: &'s (impl Fn(T) -> R + Sync),
-    ) where
-        R: 's,
-    {
-        let sent = self.sent.clone();
-        scope.spawn(move |_| {
-            let result = std::panic::catch_unwind(AssertUnwindSafe(|| run(task)));
-            // The receiver is gone only where this thread unwinds: nothing reads it.
-            let _ = sent.send((at, result));
-        });
-    }
-
-    /// Key `at`'s result, waiting on the workers until it is here.
-    fn take(&mut self, at: usize) -> std::thread::Result<R> {
-        while self.ready[at].is_none() {
-            let (done, result) = self.received.recv().expect("each task sends its result");
-            self.ready[done] = Some(result);
-        }
-        self.ready[at].take().expect("its result is here")
     }
 }
 
@@ -212,10 +238,11 @@ impl<K: Ord + Clone> Queue<K> {
         }
     }
 
-    fn next(&mut self) -> Option<K> {
-        let key = self.keys.get(self.next).cloned();
-        self.next += usize::from(key.is_some());
-        key
+    /// The next key and its place.
+    fn next(&mut self) -> Option<(usize, K)> {
+        let key = self.keys.get(self.next).cloned()?;
+        self.next += 1;
+        Some((self.next - 1, key))
     }
 }
 
@@ -229,7 +256,8 @@ mod tests {
         let (mut gathers, mut finishes, mut results) = (Vec::new(), Vec::new(), Vec::new());
         pool.breadth_first(
             [1u32],
-            |key| {
+            &Results::default(),
+            |_, key| {
                 gathers.push(*key);
                 match key % 3 {
                     0 => Step::Done(u64::from(*key)),
@@ -243,7 +271,7 @@ mod tests {
             },
             |key, result| {
                 finishes.push(*key);
-                results.push(result);
+                results.push(result.expect("nothing takes a result early"));
                 [2 * key, 2 * key + 1]
                     .into_iter()
                     .filter(|next| *next <= n)
@@ -279,7 +307,8 @@ mod tests {
         let mut results = Vec::new();
         pool.breadth_first(
             [48usize],
-            |&depth| Step::Run(depth),
+            &Results::default(),
+            |_, &depth| Step::Run(depth),
             deep,
             |_, result| {
                 results.push(result);
@@ -289,6 +318,43 @@ mod tests {
         assert_eq!(results.len(), 1);
     }
 
+    /// Keys 0..4 in one window, the gather of key 3 taking key 1's result before its turn.
+    fn taken_early(width: usize) -> (Vec<Option<u32>>, Option<u32>) {
+        let pool = Pool::new(width).expect("a pool");
+        let results = Results::default();
+        let (mut early, mut finished) = (None, Vec::new());
+        pool.breadth_first(
+            [0u32, 1, 2, 3],
+            &results,
+            |place, key| {
+                if *key == 3 {
+                    early = results.take(1).map(|result| result.expect("no panic"));
+                }
+                assert_eq!(place, *key as usize);
+                Step::Run(*key)
+            },
+            |key| key * 10,
+            |_, result| {
+                finished.push(result);
+                Vec::new()
+            },
+        );
+        (finished, early)
+    }
+
+    #[test]
+    fn a_result_taken_before_its_turn_is_finished_as_taken() {
+        // At W = 1 key 1 is finished before key 3 is gathered: nothing is left to take.
+        assert_eq!(
+            taken_early(1),
+            (vec![Some(0), Some(10), Some(20), Some(30)], None)
+        );
+        assert_eq!(
+            taken_early(4),
+            (vec![Some(0), None, Some(20), Some(30)], Some(10))
+        );
+    }
+
     #[test]
     fn a_task_that_panics_unwinds_at_its_turn() {
         let pool = Pool::new(4).expect("a pool");
@@ -296,7 +362,8 @@ mod tests {
         let caught = std::panic::catch_unwind(AssertUnwindSafe(|| {
             pool.breadth_first(
                 [1u32, 2, 3],
-                |key| Step::Run(*key),
+                &Results::default(),
+                |_, key| Step::Run(*key),
                 |key| {
                     assert_ne!(key, 2, "a defect in task 2");
                     key

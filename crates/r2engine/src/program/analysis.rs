@@ -421,7 +421,7 @@ pub(super) enum AloneOutcome {
     /// joins the request's where the row is held.
     Read {
         read: Box<CalleeRead>,
-        taken: Option<super::snapshot::Read>,
+        taken: super::snapshot::Read,
     },
     /// A question nothing gathered answers, or no decoder here: the database thread reads it.
     Here,
@@ -453,7 +453,7 @@ pub(super) fn run_alone<S: Source + Sync>(
         Ok(Ok(_)) if taken.missed => AloneOutcome::Here,
         Ok(Ok(read)) => AloneOutcome::Read {
             read: Box::new(read),
-            taken: Some(taken),
+            taken,
         },
     }
 }
