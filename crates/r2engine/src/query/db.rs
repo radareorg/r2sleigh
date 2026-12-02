@@ -365,6 +365,14 @@ impl<I: Inputs + 'static> Db<I> {
         frame.deps.push(Dep::Bytes(range));
     }
 
+    /// Record that the query running reads every range `reads` holds: a pure part's reads, made
+    /// on another thread for this frame (D696).
+    pub fn reads_all(&self, reads: ByteReads) {
+        for range in reads.0.into_inner() {
+            self.reads(range);
+        }
+    }
+
     /// How many computations of the query named `query` are running, this one included.
     pub fn running(&self, query: &'static str) -> usize {
         (self.frames.borrow().iter())
@@ -737,6 +745,44 @@ impl<I: Inputs + 'static> Db<I> {
         typed.hold(self, key, value, frame).0
     }
 
+    /// Finish the suspended row at `key` as [`Db::resume`] does where `asked`, run in the row's
+    /// frame so the rows it asks are the row's dependencies, says the pure part read what the
+    /// database holds; else drop it as [`Db::abandon`] does. Whether it was held (D696).
+    pub fn resume_asking<Q: Query<I>>(
+        &self,
+        key: &Q::Key,
+        value: Q::Value,
+        reads: ByteReads,
+        asked: impl FnOnce() -> bool,
+    ) -> bool {
+        let table = self.table::<Q>();
+        let typed = table
+            .as_any()
+            .downcast_ref::<Table<Q, I>>()
+            .expect("a table is registered under its own query's type");
+        let frame = typed.suspended.borrow_mut().remove(key);
+        self.frames
+            .borrow_mut()
+            .push(frame.expect("a suspended row is finished once"));
+        // Popped and its key released however `asked` ends; an unwound row is not held.
+        let running = Running {
+            db: self,
+            table: TypeId::of::<Q>(),
+            running: &typed.running,
+            key: Some(key.clone()),
+        };
+        let same = asked();
+        let mut frame = running.finish();
+        if !same {
+            self.forget(frame.beside);
+            self.settle(frame.pending, false);
+            return false;
+        }
+        (frame.deps).extend(reads.0.into_inner().into_iter().map(Dep::Bytes));
+        typed.hold(self, key, value, frame);
+        true
+    }
+
     /// Release `Q`'s newest answer as computing another would (`Retention::Newest`), so no later
     /// ask reuses it for having been asked last (D695).
     pub fn drop_newest<Q: Query<I>>(&self) {
@@ -846,8 +892,37 @@ impl<I: Inputs + 'static, K: Ord + 'static> Running<'_, I, K> {
 pub struct ByteReads(RefCell<Vec<Range<u64>>>);
 
 impl ByteReads {
+    /// Record `range`, widening the last one where they touch, as a frame does: a walk reads one
+    /// window per instruction, mostly adjacent.
     pub fn record(&self, range: Range<u64>) {
-        self.0.borrow_mut().push(range);
+        let mut ranges = self.0.borrow_mut();
+        match ranges.last_mut() {
+            Some(last) if range.start <= last.end && last.start <= range.end => {
+                last.start = last.start.min(range.start);
+                last.end = last.end.max(range.end);
+            }
+            _ => ranges.push(range),
+        }
+    }
+}
+
+/// The rows a suspended row's pure part took from a snapshot, by key, in the order it took them:
+/// asked again in the row's frame at [`Db::resume_asking`], so they are its dependencies (D696).
+pub struct Asks<K>(RefCell<Vec<K>>);
+
+impl<K> Default for Asks<K> {
+    fn default() -> Self {
+        Self(RefCell::default())
+    }
+}
+
+impl<K> Asks<K> {
+    pub fn record(&self, key: K) {
+        self.0.borrow_mut().push(key);
+    }
+
+    pub fn into_inner(self) -> Vec<K> {
+        self.0.into_inner()
     }
 }
 
@@ -1357,6 +1432,29 @@ mod tests {
         };
         db.abandon::<Sum>(&(0, 2));
         (even, db.stats())
+    }
+
+    /// A row whose pure part read apart is held only where what it read is what the database
+    /// holds, asked again in its frame, which makes the asks its dependencies (D696).
+    #[test]
+    fn a_row_resumed_asking_depends_on_its_asks_and_is_dropped_where_they_differ() {
+        let mut db = Db::new(Memory::new((1..=16).collect()));
+        db.suspend::<Even, _>(&(0, 2), || ()).expect("nothing held");
+        let asked = || *db.get::<Sum>(&(0, 2)).expect("acyclic") == 3;
+        assert!(db.resume_asking::<Even>(&(0, 2), false, ByteReads::default(), asked));
+        assert_eq!(
+            db.held::<Even>(&(0, 2)).unwrap().map(|even| *even),
+            Some(false)
+        );
+        // The ask is the row's dependency: a write under `Sum` moves `Even`.
+        db.inputs_mut().write(1, 3);
+        assert!(*db.get::<Even>(&(0, 2)).unwrap());
+        // A read that differs is dropped: nothing held, nothing running, and asking computes it.
+        db.suspend::<Even, _>(&(2, 4), || ()).expect("nothing held");
+        assert!(!db.resume_asking::<Even>(&(2, 4), true, ByteReads::default(), || false));
+        assert!(!db.holds::<Even>(&(2, 4)));
+        assert!(!*db.get::<Even>(&(2, 4)).unwrap());
+        assert_eq!(db.stats().defects, 0);
     }
 
     #[test]

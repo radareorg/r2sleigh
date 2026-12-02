@@ -6,11 +6,13 @@ use crate::body::{Body, BodyError, Trace};
 use crate::machine::Machine;
 
 use super::{ProgramInputs, Source, View};
-use crate::discovery::{Return, Transfers, Walker};
+use crate::discovery::{Oracle, Return, Step, Stepped, Steps, Transfers, Walker};
 use crate::native::{NativeRefusal, NativeTarget};
-use crate::query::db::{Db, Query, Retention};
+use crate::query::db::{ByteReads, Db, Query, Retention};
+use r2sleigh_lift::Disassembler;
 
 /// One body being walked, and whether it is walked as Thumb.
+#[derive(Clone)]
 pub(super) struct BodyWalk {
     entry: u64,
     trace: Trace,
@@ -24,7 +26,15 @@ pub(super) struct BodyWalk {
 /// The supervisor calls of one body a kernel row proves halting, by instruction (D505).
 type Halts = BTreeMap<u64, r2source::Citation>;
 
+/// The tables a dispatch round asks of one body.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Asks {
+    First,
+    Later,
+}
+
 /// The tables a survey's walk followed: none asked yet, none to ask, or the read it followed.
+#[derive(Clone)]
 enum Tabled {
     Unread,
     Untabled,
@@ -32,6 +42,45 @@ enum Tabled {
 }
 
 impl BodyWalk {
+    /// The tables a dispatch round asks of this body: its first round, where it stops at a
+    /// dispatch and has read none; its later rounds, where its walk through the first round's arms
+    /// stops at a dispatch that round did not see.
+    pub(super) fn asks(&self) -> Option<Asks> {
+        match &self.tables {
+            Tabled::Unread if self.trace.dispatches().next().is_some() => Some(Asks::First),
+            Tabled::Read(first) if first.0.later_reached(self.trace.dispatches()) => {
+                Some(Asks::Later)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether following the arms of `first`, this body's first round, reaches a dispatch that round
+    /// did not see: whether a dispatch round asks the later rounds, as `Walking::dispatched` follows
+    /// them, against `returns`. `None` where reading on is a defect, which the round meets itself.
+    pub(super) fn reaches_later(
+        mut self,
+        first: &crate::native::Tables,
+        program: &dyn crate::body::Program,
+        disasm: &Disassembler,
+        returns: &dyn Fn(u64, bool) -> bool,
+    ) -> Option<bool> {
+        let followed = crate::isolation::isolated(|| {
+            let knowing = Knowing {
+                program,
+                thumb: self.thumb,
+                returns,
+                halts: &self.halts,
+            };
+            let arms = first.dispatched();
+            if !arms.is_empty() {
+                self.trace.dispatch(&arms, disasm, &knowing);
+            }
+            first.later_reached(self.trace.dispatches())
+        });
+        followed.ok()
+    }
+
     /// The blocks the walk traced, and their bytes.
     pub(super) fn extent(&self) -> crate::body::TraceExtent {
         self.trace.extent()
@@ -82,6 +131,164 @@ pub(super) struct Walking<'p, S: Source + Sync + 'static> {
     entered: bool,
     /// Whether each walk records its calls' unwinds: the survey walks their pads, a return does not (D599).
     unwinds: bool,
+    /// What a round's steps read on the pool, where the survey takes them there (D696).
+    pooled: Option<Pooled<'p, S>>,
+}
+
+/// What the survey's steps read on a worker: the batch's tables and the walk's facts, `Sync`.
+struct Pooled<'p, S> {
+    tables: super::snapshot::Tables<'p, S>,
+    walks: super::snapshot::Walks<'p>,
+}
+
+/// A walk's steps over any program a walk reads, decoding with these decoders: the database
+/// thread's view and its machines, or a worker's snapshot and its own loads (D696).
+struct Reader<'r> {
+    program: &'r dyn crate::body::Program,
+    primary: &'r Disassembler,
+    thumb: Option<&'r Disassembler>,
+    /// Whether each walk records its calls' unwinds (D599).
+    unwinds: bool,
+}
+
+impl Reader<'_> {
+    /// The decoder a body is walked with.
+    fn disasm(&self, thumb: bool) -> &Disassembler {
+        match (thumb, self.thumb) {
+            (true, Some(thumb)) => thumb,
+            _ => self.primary,
+        }
+    }
+}
+
+/// What the walk reached since last asked; a target the lift states another context for is in the other set.
+fn reached_since(trace: &mut Trace, thumb: bool) -> Transfers {
+    let reached = trace.reached();
+    let entered_in = reached
+        .calls
+        .iter()
+        .chain(&reached.tail_calls)
+        .filter_map(|target| Some((*target, thumb != *trace.target_contexts().get(target)?)))
+        .collect();
+    Transfers {
+        calls: reached.calls,
+        tail_calls: reached.tail_calls,
+        gated: reached.gated,
+        falls_into: reached.falls_into,
+        leaves: reached.leaves,
+        entered_in,
+    }
+}
+
+impl Steps for Reader<'_> {
+    type Walk = BodyWalk;
+    type Refusal = NativeRefusal;
+
+    fn walk(
+        &self,
+        address: u64,
+        thumb: bool,
+        returns: &dyn Fn(u64, bool) -> bool,
+    ) -> Result<(BodyWalk, Transfers), NativeRefusal> {
+        let thumb = thumb && self.thumb.is_some();
+        // A defect reading one body refuses that body's walk, never the survey (D587).
+        let walked = crate::isolation::isolated(|| {
+            let halts = Halts::default();
+            let knowing = Knowing {
+                program: self.program,
+                thumb,
+                returns,
+                halts: &halts,
+            };
+            let trace = Trace::start(address, self.disasm(thumb), &knowing, self.unwinds);
+            let mut trace = trace.map_err(NativeRefusal::Body)?;
+            let transfers = reached_since(&mut trace, thumb);
+            let walk = BodyWalk {
+                entry: address,
+                trace,
+                thumb,
+                tables: Tabled::Unread,
+                halts,
+            };
+            Ok((walk, transfers))
+        });
+        walked.unwrap_or_else(|panicked| Err(NativeRefusal::from(panicked)))
+    }
+
+    /// Each step on from a walk is isolated as its first is: a defect reading on refuses that
+    /// body's walk, never the survey (D587).
+    fn open(
+        &self,
+        walk: &mut BodyWalk,
+        callee: u64,
+        returns: &dyn Fn(u64, bool) -> bool,
+    ) -> Result<Transfers, NativeRefusal> {
+        let opened = crate::isolation::isolated(|| {
+            let knowing = Knowing {
+                program: self.program,
+                thumb: walk.thumb,
+                returns,
+                halts: &walk.halts,
+            };
+            walk.trace.open(callee, self.disasm(walk.thumb), &knowing);
+            reached_since(&mut walk.trace, walk.thumb)
+        });
+        opened.map_err(NativeRefusal::from)
+    }
+}
+
+/// What one step came to on a worker: its result, the byte ranges it read and the work it counted,
+/// which join the survey's on the database thread; or the step back, where this thread holds no
+/// decoder; or the request's stop.
+enum Taken {
+    Stepped(
+        Stepped<BodyWalk, NativeRefusal>,
+        ByteReads,
+        crate::EngineExecutionControl,
+    ),
+    Here(u64, Step<BodyWalk>),
+    Stopped,
+}
+
+/// One step taken on this thread against `pooled` and the round's returns, decoding with this
+/// thread's own loads of the program's specifications: pure, it touches no database (D696).
+fn step_apart<S: Source + Sync>(
+    pooled: &Pooled<'_, S>,
+    returning: &std::collections::BTreeSet<u64>,
+    (address, step): (u64, Step<BodyWalk>),
+) -> Taken {
+    let load = Disassembler::shared_profile_for_analysis;
+    let Ok(primary) = load(pooled.walks.primary) else {
+        return Taken::Here(address, step);
+    };
+    let thumb = match pooled.walks.thumb.map(load).transpose() {
+        Ok(thumb) => thumb,
+        Err(_) => return Taken::Here(address, step),
+    };
+    let snapshot = super::snapshot::Snapshot::walking(&pooled.tables, &pooled.walks);
+    let reader = Reader {
+        program: &snapshot,
+        primary: &primary,
+        thumb: thumb.as_ref(),
+        unwinds: true,
+    };
+    let rows = (
+        pooled.walks.parts.declarations(),
+        pooled.walks.parts.imports(),
+    );
+    let declared = |at| crate::native::declared_return(rows, &snapshot, at);
+    let oracle = Oracle {
+        known: None,
+        returning,
+    };
+    let returns = |callee, thumb| oracle.comes_back(declared, callee, thumb);
+    let stepped =
+        crate::Stopped::caught(|| crate::discovery::step(&reader, address, step, &returns));
+    let taken = snapshot.into_read();
+    match stepped {
+        Ok(stepped) => Taken::Stepped(stepped, taken.reads, taken.control),
+        Err(crate::Stopped) => Taken::Stopped,
+    }
 }
 
 /// The program as one walk in one instruction set reads it, told which callees are known to come back.
@@ -177,13 +384,43 @@ impl<'p, S: Source + Sync + 'static> Walking<'p, S> {
             thumb,
             entered,
             unwinds: false,
+            pooled: None,
         })
     }
 
     /// The same walker, each walk recording its calls' unwinds for `walk_pads` (D570).
-    pub(super) const fn recording_unwinds(mut self) -> Self {
+    pub(super) fn recording_unwinds(mut self) -> Self {
         self.unwinds = true;
         self
+    }
+
+    /// The same walker, taking each round's steps on the pool against a snapshot of the program
+    /// (D696); a decoder no worker can load leaves them on this thread, at every width alike.
+    pub(super) fn pooled(mut self) -> Self {
+        let walks = super::snapshot::Walks::of(&self.program, &self.primary);
+        let tables = super::snapshot::Tables::of(self.program.db.inputs(), &self.program);
+        self.pooled = walks.map(|walks| Pooled { tables, walks });
+        self
+    }
+
+    /// Answers by the key `ComesBack` holds them under.
+    fn keyed<'a>(
+        &'a self,
+        returns: &'a BTreeMap<(u64, bool), Return>,
+    ) -> impl Iterator<Item = ((u64, bool), Return)> + 'a {
+        (returns.iter()).map(|(&(address, thumb), answer)| {
+            (self.program.returns_key(address, thumb), answer.clone())
+        })
+    }
+
+    /// The steps of a walk read through the view, decoding with the program's own machines.
+    fn reader(&self) -> Reader<'_> {
+        Reader {
+            program: &self.program,
+            primary: self.primary.disasm,
+            thumb: self.thumb.as_ref().map(|thumb| thumb.disasm),
+            unwinds: self.unwinds,
+        }
     }
 
     /// Walk the landing pads of a body the survey walked, its callees' returns as `returns` says
@@ -238,28 +475,9 @@ impl<'p, S: Source + Sync + 'static> Walking<'p, S> {
         let disasm = self.target(thumb).disasm;
         crate::body::lift_body(entry, disasm, &knowing, &BTreeMap::new())
     }
-
-    /// What the walk reached since last asked; a target the lift states another context for is in the other set.
-    fn step(trace: &mut Trace, thumb: bool) -> Transfers {
-        let reached = trace.reached();
-        let entered_in = reached
-            .calls
-            .iter()
-            .chain(&reached.tail_calls)
-            .filter_map(|target| Some((*target, thumb != *trace.target_contexts().get(target)?)))
-            .collect();
-        Transfers {
-            calls: reached.calls,
-            tail_calls: reached.tail_calls,
-            gated: reached.gated,
-            falls_into: reached.falls_into,
-            leaves: reached.leaves,
-            entered_in,
-        }
-    }
 }
 
-impl<S: Source + Sync + 'static> Walker for Walking<'_, S> {
+impl<S: Source + Sync + 'static> Steps for Walking<'_, S> {
     type Walk = BodyWalk;
     type Refusal = NativeRefusal;
 
@@ -270,64 +488,98 @@ impl<S: Source + Sync + 'static> Walker for Walking<'_, S> {
         returns: &dyn Fn(u64, bool) -> bool,
     ) -> Result<(BodyWalk, Transfers), NativeRefusal> {
         let thumb = match self.entered {
-            true => thumb && self.thumb.is_some(),
+            true => thumb,
             false => self.program.thumb_at(address),
         };
-        // A defect reading one body refuses that body's walk, never the survey (D587).
-        let walked = crate::isolation::isolated(|| {
-            let halts = Halts::default();
-            let knowing = Knowing {
-                program: &self.program,
-                thumb,
-                returns,
-                halts: &halts,
-            };
-            let disasm = self.target(thumb).disasm;
-            let trace = Trace::start(address, disasm, &knowing, self.unwinds);
-            let mut trace = trace.map_err(NativeRefusal::Body)?;
-            let transfers = Self::step(&mut trace, thumb);
-            let walk = BodyWalk {
-                entry: address,
-                trace,
-                thumb,
-                tables: Tabled::Unread,
-                halts,
-            };
-            Ok((walk, transfers))
-        });
-        walked.unwrap_or_else(|panicked| Err(NativeRefusal::from(panicked)))
+        self.reader().walk(address, thumb, returns)
     }
 
-    /// Each step on from a walk is isolated as its first is: a defect reading on refuses that
-    /// body's walk, never the survey (D587).
     fn open(
         &self,
         walk: &mut BodyWalk,
         callee: u64,
         returns: &dyn Fn(u64, bool) -> bool,
     ) -> Result<Transfers, NativeRefusal> {
-        let opened = crate::isolation::isolated(|| {
-            let knowing = Knowing {
-                program: &self.program,
-                thumb: walk.thumb,
-                returns,
-                halts: &walk.halts,
-            };
-            let disasm = self.target(walk.thumb).disasm;
-            walk.trace.open(callee, disasm, &knowing);
-            Self::step(&mut walk.trace, walk.thumb)
-        });
-        opened.map_err(NativeRefusal::from)
+        self.reader().open(walk, callee, returns)
+    }
+}
+
+impl<S: Source + Sync + 'static> Walker for Walking<'_, S> {
+    /// On the pool where the survey asked for it and no earlier run's answers are read; at W = 1
+    /// the pool takes each step here in address order, through the same snapshot (D696).
+    fn round(
+        &self,
+        steps: BTreeMap<u64, Step<BodyWalk>>,
+        oracle: &Oracle<'_>,
+    ) -> BTreeMap<u64, Stepped<BodyWalk, NativeRefusal>> {
+        let (Some(pooled), None) = (&self.pooled, oracle.known) else {
+            return crate::discovery::round_here(self, steps, oracle);
+        };
+        let db = self.program.db;
+        let returning = oracle.returning;
+        let returns = |callee, thumb| oracle.comes_back(|at| self.declared(at), callee, thumb);
+        let keys = steps.keys().copied().collect::<Vec<_>>();
+        let mut steps = steps;
+        let mut stepped = BTreeMap::new();
+        db.inputs().pool().breadth_first(
+            keys,
+            &crate::pool::Results::default(),
+            |_, address| {
+                let step = steps
+                    .remove(address)
+                    .expect("each key gathers its own step");
+                crate::pool::Step::Run((*address, step))
+            },
+            |task| step_apart(pooled, returning, task),
+            |&address, taken| {
+                let one = match taken.expect("no step's result is taken early") {
+                    Taken::Stepped(one, reads, control) => {
+                        db.reads_all(reads);
+                        db.inputs().control.absorb(&control);
+                        one
+                    }
+                    // A decoder only this thread holds: the same step, through the view.
+                    Taken::Here(address, step) => {
+                        crate::discovery::step(self, address, step, &returns)
+                    }
+                    Taken::Stopped => crate::Stopped::throw(),
+                };
+                stepped.insert(address, one);
+                Vec::new()
+            },
+        );
+        stepped
     }
 
     fn poll(&self) {
         self.program.db.poll();
     }
 
-    fn answered(&self, returns: BTreeMap<(u64, bool), Return>) {
-        let keyed = (returns.into_iter())
-            .map(|((address, thumb), answer)| (self.program.returns_key(address, thumb), answer));
-        self.program.db.deposit::<ComesBack>(keyed);
+    fn answered(&self, returns: &BTreeMap<(u64, bool), Return>) {
+        self.program.db.deposit::<ComesBack>(self.keyed(returns));
+    }
+
+    /// Each body's first round of tables the dispatch round asks, read on the pool against the
+    /// answers just deposited (D696); a row a worker cannot read is left to the round.
+    fn read_ahead(
+        &self,
+        walks: &BTreeMap<u64, Result<BodyWalk, NativeRefusal>>,
+        answers: &BTreeMap<(u64, bool), Return>,
+        oracle: &Oracle<'_>,
+    ) {
+        let (Some(pooled), None) = (&self.pooled, oracle.known) else {
+            return;
+        };
+        let asked = (walks.values().filter_map(|walk| walk.as_ref().ok()))
+            .filter_map(|walk| Some(((walk.entry, walk.thumb), (walk.asks()?, walk))));
+        let answers = self.keyed(answers).collect::<BTreeMap<_, _>>();
+        let ahead = super::ahead::Ahead {
+            tables: &pooled.tables,
+            walks: &pooled.walks,
+            answers: &answers,
+            returning: oracle.returning,
+        };
+        ahead.read(self.program.db, asked.collect());
     }
 
     fn dispatch(
@@ -362,7 +614,8 @@ impl<S: Source + Sync + 'static> Walker for Walking<'_, S> {
     }
 
     fn declared(&self, address: u64) -> Option<crate::discovery::Return> {
-        crate::native::declared_return(&self.primary, &self.program, address)
+        let rows = (self.primary.declarations, self.primary.imports);
+        crate::native::declared_return(rows, &self.program, address)
     }
 
     fn ends<'a>(&self, walk: &'a BodyWalk) -> (Vec<&'a crate::discovery::Never>, usize) {
@@ -425,7 +678,7 @@ impl<S: Source + Sync + 'static> Walking<'_, S> {
             }
             tables = super::analysis::later_tables(self.program.db, key);
         }
-        followed.then(|| Self::step(&mut walk.trace, walk.thumb))
+        followed.then(|| reached_since(&mut walk.trace, walk.thumb))
     }
 
     /// A finished body walked again to end at each supervisor call that halts it (`Walker::halt`).
@@ -455,7 +708,7 @@ impl<S: Source + Sync + 'static> Walking<'_, S> {
             halts: &halts,
         };
         let mut trace = Trace::start(walk.entry, target.disasm, &knowing, self.unwinds).ok()?;
-        let transfers = Self::step(&mut trace, walk.thumb);
+        let transfers = reached_since(&mut trace, walk.thumb);
         (walk.trace, walk.halts, walk.tables) = (trace, halts, Tabled::Unread);
         Some(transfers)
     }

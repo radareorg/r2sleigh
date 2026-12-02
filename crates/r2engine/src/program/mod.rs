@@ -6,6 +6,7 @@
 //! and keeps it current as the bytes move. It never opens anything, so the
 //! whole derivation runs just as well over a program built from byte literals.
 
+mod ahead;
 mod analysis;
 mod arity;
 mod fates;
@@ -60,6 +61,65 @@ pub(super) struct Ruled {
     pub(super) stated: bool,
 }
 
+/// Which convention each function runs under, by the ids of those the program assembled: what
+/// `CalleeConvention` reads, `Sync` so a worker's snapshot rules alike (D696).
+#[derive(Clone)]
+pub(super) struct Rulings {
+    assembled: Result<r2abi::ConventionId, Unassembled>,
+    go: Option<Result<r2abi::ConventionId, Unassembled>>,
+    go_abi0: Option<Result<r2abi::ConventionId, Unassembled>>,
+    go_unstated: Option<Result<r2abi::ConventionId, Unassembled>>,
+    stated: BTreeMap<r2abi::ConventionId, Result<r2abi::ConventionId, Unassembled>>,
+}
+
+impl Rulings {
+    /// The convention the function at `entry` runs under: the one its declaration states, else its
+    /// language's (Go: ABIInternal, ABI0 where pclntab marks assembly, else refused). O(log functions).
+    pub(super) fn convention_at(
+        &self,
+        container: &Container,
+        entry: u64,
+    ) -> Result<Ruled, Unassembled> {
+        let declared = container.declarations.function_at(entry);
+        let (arch, bits) = (&container.arch.name, container.arch.bits);
+        let stated =
+            declared.map_or(Ok(None), |it| stated_convention(arch, bits, it.convention))?;
+        let ruled = |held: &Result<r2abi::ConventionId, Unassembled>, stated| match held {
+            Ok(id) => Ok(Ruled { id: *id, stated }),
+            Err(why) => Err(why.clone()),
+        };
+        if let Some(id) = stated
+            && let Some(held) = self.stated.get(&id)
+        {
+            return ruled(held, true);
+        }
+        let languages = &container.languages;
+        match (&self.go, &self.go_abi0, languages.at(entry)) {
+            (Some(go), None, SourceLanguage::Go) => ruled(go, true),
+            (Some(go), Some(abi0), SourceLanguage::Go) => match &languages.go_assembly {
+                Some(assembly) if assembly.contains(&entry) => ruled(abi0, true),
+                Some(_) => ruled(go, true),
+                None => ruled(self.go_unstated.as_ref().unwrap_or(abi0), false),
+            },
+            // A declaration stating the default is a statement of it; no declaration is none.
+            _ => ruled(&self.assembled, stated.is_some()),
+        }
+    }
+
+    /// Every convention id a function may run under.
+    pub(super) fn ids(&self) -> impl Iterator<Item = r2abi::ConventionId> + '_ {
+        let go = [&self.go, &self.go_abi0, &self.go_unstated];
+        (std::iter::once(&self.assembled).chain(go.into_iter().flatten()))
+            .chain(self.stated.values())
+            .filter_map(|held| held.as_ref().ok().copied())
+    }
+
+    /// The program's default convention, where it assembled one.
+    pub(super) fn default(&self) -> Option<r2abi::ConventionId> {
+        self.assembled.as_ref().ok().copied()
+    }
+}
+
 /// The decoders for a program's instruction sets and what a native request needs of them.
 struct Machines {
     machine: Machine,
@@ -76,6 +136,8 @@ struct Machines {
     go_unstated: Option<Result<Assembled, Unassembled>>,
     /// Each other convention a function's debug information states (`ms_abi`, `sysv_abi`).
     stated: BTreeMap<r2abi::ConventionId, Result<Assembled, Unassembled>>,
+    /// Which of those conventions each function runs under, by id.
+    rulings: Rulings,
     /// The rows the program's C library states, and how each import binds one: read once.
     imports: crate::imports::Imports,
     /// The C data model of the architecture under that C library.
@@ -156,6 +218,20 @@ impl Machines {
         let imports = container.symbols.iter().filter(|symbol| symbol.import);
         rows.read_mangled(imports.map(|symbol| symbol.name.as_ref()));
         let linkage = crate::imports::Linkage::of(container);
+        fn id(held: &Result<Assembled, Unassembled>) -> Result<r2abi::ConventionId, Unassembled> {
+            held.as_ref()
+                .map(|held| held.convention)
+                .map_err(Clone::clone)
+        }
+        let rulings = Rulings {
+            assembled: id(&assembled),
+            go: go.as_ref().map(id),
+            go_abi0: go_abi0.as_ref().map(id),
+            go_unstated: go_unstated.as_ref().map(id),
+            stated: (stated.iter())
+                .map(|(key, held)| (*key, id(held)))
+                .collect(),
+        };
         Ok(Self {
             machine,
             thumb,
@@ -164,41 +240,15 @@ impl Machines {
             go_abi0,
             go_unstated,
             stated,
+            rulings,
             imports: crate::imports::Imports::new(rows, library, linkage).on(&arch, bits),
             data_model: r2abi::CDataModel::of(&arch, bits, library),
         })
     }
 
-    /// The convention the function at `entry` runs under: the one its declaration states, else its
-    /// language's (Go: ABIInternal, ABI0 where pclntab marks assembly, else refused). O(log functions).
+    /// The convention the function at `entry` runs under (`Rulings::convention_at`).
     fn convention_at(&self, container: &Container, entry: u64) -> Result<Ruled, Unassembled> {
-        let declared = container.declarations.function_at(entry);
-        let (arch, bits) = (&container.arch.name, container.arch.bits);
-        let stated =
-            declared.map_or(Ok(None), |it| stated_convention(arch, bits, it.convention))?;
-        let ruled = |held: &Result<Assembled, Unassembled>, stated| match held {
-            Ok(held) => Ok(Ruled {
-                id: held.convention,
-                stated,
-            }),
-            Err(why) => Err(why.clone()),
-        };
-        if let Some(id) = stated
-            && let Some(held) = self.stated.get(&id)
-        {
-            return ruled(held, true);
-        }
-        let languages = &container.languages;
-        match (&self.go, &self.go_abi0, languages.at(entry)) {
-            (Some(go), None, SourceLanguage::Go) => ruled(go, true),
-            (Some(go), Some(abi0), SourceLanguage::Go) => match &languages.go_assembly {
-                Some(assembly) if assembly.contains(&entry) => ruled(abi0, true),
-                Some(_) => ruled(go, true),
-                None => ruled(self.go_unstated.as_ref().unwrap_or(abi0), false),
-            },
-            // A declaration stating the default is a statement of it; no declaration is none.
-            _ => ruled(&self.assembled, stated.is_some()),
-        }
+        self.rulings.convention_at(container, entry)
     }
 
     /// Every convention the program assembled: its default, Go's three, then each one stated.

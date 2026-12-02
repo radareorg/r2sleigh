@@ -59,14 +59,16 @@ fn session(literal: Literal, width: usize) -> (String, String) {
 }
 
 /// W = 1 and W = 4 give the same bytes and the same counts: the pool computes only pure values,
-/// and the database's gathers commute, whichever order the workers finish in (invariant 3).
+/// and the database's gathers commute, whichever order the workers finish in (invariant 3). A chain
+/// is surveyed in one round per link, each walk held at its call until its callee comes back (D696).
 #[test]
 fn every_width_answers_alike_and_counts_alike() {
-    let programs: [fn() -> Literal; 4] = [
+    let programs: [fn() -> Literal; 5] = [
         Literal::new,
         common::table_switch,
         || tree(3, 2),
         || tree(4, 3),
+        || tree(1, 8),
     ];
     for literal in programs {
         let one = session(literal(), 1);

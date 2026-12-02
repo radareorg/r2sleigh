@@ -702,8 +702,10 @@ impl Trace {
         self.0.unwinds = Vec::new();
     }
 
-    /// Continue past every call to `callee`, visiting only what is not yet decoded.
+    /// Continue past every call to `callee`, visiting only what is not yet decoded. The decoder's
+    /// context starts afresh: whichever thread decoded last is the schedule's, not the walk's (D696).
     pub fn open(&mut self, callee: u64, disasm: &Disassembler, program: &dyn Program) {
+        self.0.context = None;
         self.0.open(callee, disasm, program);
     }
 
@@ -714,13 +716,15 @@ impl Trace {
         stops.map(|stop| stop.addr)
     }
 
-    /// Continue through the arms of dispatches, by the instruction making each, visiting only what is not yet decoded.
+    /// Continue through the arms of dispatches, by the instruction making each, visiting only what
+    /// is not yet decoded; the decoder's context starts afresh, as on `open`.
     pub fn dispatch(
         &mut self,
         arms: &BTreeMap<u64, Vec<u64>>,
         disasm: &Disassembler,
         program: &dyn Program,
     ) {
+        self.0.context = None;
         self.0.follow(arms, disasm, program);
     }
 

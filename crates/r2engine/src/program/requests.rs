@@ -1477,7 +1477,8 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for SurveyQuery {
         if seeds.is_empty() {
             return Ok(Surveyed(Arc::new(empty_survey(placeless))));
         }
-        let walker = super::returns::Walking::new(view.clone(), true)?.recording_unwinds();
+        let walker = super::returns::Walking::new(view.clone(), true)?;
+        let walker = walker.recording_unwinds().pooled();
         let mut found = crate::discovery::functions(&view, seeds, &walker);
         let keyed = (std::mem::take(&mut found.returns).into_iter())
             .map(|((address, thumb), answer)| (view.returns_key(address, thumb), answer));

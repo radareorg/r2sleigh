@@ -114,9 +114,15 @@ pub trait AloneProgram: crate::body::Bytes {
     }
 }
 
+/// What a read that walks a body asks, an alone read's questions and the walk's, with none of the
+/// resolution's: a worker's snapshot answers it (D696).
+pub trait Walkable: AloneProgram + crate::body::Program {}
+
+impl<T: AloneProgram + crate::body::Program + ?Sized> Walkable for T {}
+
 /// The program being analysed, as the engine needs to see it: an alone read's questions, the
 /// walk's, and the resolution's, which read other bodies' answers through the database.
-pub trait Program: AloneProgram + crate::body::Program {
+pub trait Program: Walkable {
     /// Count a build its callees' statements moved, so it was built anew (D365, D399).
     fn note_rebuilt(&self) {}
 
@@ -237,7 +243,22 @@ pub(crate) struct TargetParts<'a> {
     premises: std::collections::BTreeSet<r2source::Premise>,
 }
 
-impl TargetParts<'_> {
+impl<'a> TargetParts<'a> {
+    /// The library rows this program's imports bind.
+    pub(crate) const fn imports(&self) -> &'a crate::imports::Imports {
+        self.imports
+    }
+
+    /// What the binary's own debug information declares.
+    pub(crate) const fn declarations(&self) -> &'a r2abi::Declarations {
+        self.declarations
+    }
+
+    /// The function's convention.
+    pub(crate) const fn convention(&self) -> &Arc<ConventionModel> {
+        &self.convention
+    }
+
     /// The target again, decoding with `disasm`: the same specification, another thread's load.
     pub(crate) fn with<'b>(&'b self, disasm: &'b Disassembler) -> NativeTarget<'b> {
         NativeTarget {
@@ -810,7 +831,7 @@ pub(crate) fn listed_walk(
 /// against the imports' declarations alone; no arm is lifted. A refused read leaves the walk no table and says why.
 pub(crate) fn dispatch_tables(
     target: &NativeTarget<'_>,
-    program: &dyn Program,
+    program: &dyn Walkable,
     entry: u64,
 ) -> Tables {
     let native = match Native::over(target, program) {
@@ -861,7 +882,7 @@ fn read_regions(
 /// round's tables, so a round lifts only what its arms newly reach (D367).
 pub(crate) fn later_tables(
     target: &NativeTarget<'_>,
-    program: &dyn Program,
+    program: &dyn Walkable,
     entry: u64,
     first: &Tables,
 ) -> Tables {
@@ -1064,7 +1085,13 @@ impl Tables {
     /// Whether a walk through the first round's arms stopping at `stops` asks the later rounds:
     /// it stops at a dispatch the first round did not see. O(stops log stops).
     pub(crate) fn later_reached(&self, mut stops: impl Iterator<Item = u64>) -> bool {
-        !self.whole && !self.read.is_empty() && stops.any(|stop| !self.stopped.contains(&stop))
+        self.leaves_later() && stops.any(|stop| !self.stopped.contains(&stop))
+    }
+
+    /// Whether a walk through these arms may still ask a later round: some table was read, and not
+    /// every round. `O(1)`.
+    pub(crate) fn leaves_later(&self) -> bool {
+        !self.whole && !self.read.is_empty()
     }
 
     fn stops(stop: &crate::body::Unresolved) -> bool {
@@ -1349,12 +1376,11 @@ pub(crate) fn handed(
     allow(name_decides_fact, reason = "table lookup by C identifier")
 )]
 pub(crate) fn declared_return(
-    target: &NativeTarget<'_>,
-    program: &dyn Program,
+    (declarations, imports): (&r2abi::Declarations, &crate::imports::Imports),
+    program: &dyn AloneProgram,
     address: u64,
 ) -> Option<crate::discovery::Return> {
     use crate::discovery::{Citation, Never, Return};
-    let declarations = target.declarations;
     // `DW_AT_noreturn` is a declaration with no premise (D255); folded bodies declared apart state none.
     let stated = (declarations.function_at(address)).is_some_and(|prototype| prototype.noreturn);
     if let Some(citation) = Citation::debug_info(declarations, address).filter(|_| stated) {
@@ -1371,7 +1397,7 @@ pub(crate) fn declared_return(
             .map(|citation| Return::Never(Never::cited(citation)));
     };
     // Only a cited row states a "never" (D485); every other call comes back.
-    let row = target.imports.row(name.text()).filter(|row| row.noreturn);
+    let row = imports.row(name.text()).filter(|row| row.noreturn);
     Some(match row.and_then(Citation::of) {
         Some(citation) => Return::Never(Never::cited(citation)),
         None => Return::Comes,
