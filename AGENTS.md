@@ -214,8 +214,9 @@ line read and judged), certification, release `pdd` timing on the large
 0pack and pumasim functions, and `scripts/structure-report.sh`, whose counts
 are then blessed for the item. Equivalence, certification, tests, proofs and
 Dylints are never suspended, except on `rebuild` (ROADMAP D27) and the
-`round-19` integration branch (ROADMAP D714), where equivalence,
-certification and the census report until it merges.
+`round-19` integration branch (ROADMAP D714), where certification and the
+census report until it merges; there equivalence still blocks every item
+that changes arity, results, types or rendering.
 
 The exit bar, for any item touching `r2ssa`, `r2source`, `r2rewrite`,
 `r2types`, `r2engine`, `r2dec` or `r2s`:
