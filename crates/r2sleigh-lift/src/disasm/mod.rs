@@ -207,7 +207,13 @@ pub enum TrustedSleighProfile {
 }
 
 impl TrustedSleighProfile {
-    /// Every profile this build embeds.
+    /// How many profiles this build embeds: `profile as usize` indexes them in declaration order.
+    const COUNT: usize = 2 * cfg!(feature = "x86") as usize
+        + 6 * cfg!(feature = "arm") as usize
+        + 4 * cfg!(feature = "mips") as usize
+        + 2 * cfg!(feature = "riscv") as usize;
+
+    /// Every profile this build embeds, in declaration order.
     fn embedded() -> Vec<Self> {
         #[cfg_attr(
             not(any(feature = "x86", feature = "arm", feature = "mips", feature = "riscv")),
@@ -585,6 +591,7 @@ struct GenuineLiftAuthorityState {
 /// Equality is session identity, not manifest equality. Independently loading
 /// identical specifications therefore cannot replay proof authority, while the
 /// stable manifest hash remains available for diagnostics and cache partitioning.
+/// A session is one load, whichever thread's decoder decoded with it (D719).
 #[derive(Clone)]
 pub struct GenuineLiftAuthority(Arc<GenuineLiftAuthorityState>);
 
@@ -631,6 +638,8 @@ impl GenuineLiftAuthority {
         self.0.manifest_hash
     }
 
+    /// Whether both are one load of one specification, not one decoder's state: sound because an
+    /// attested lift decodes in the processor spec's context, which every public boundary resets.
     pub fn same_session(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
@@ -1042,7 +1051,7 @@ impl TrustedLiftedFunction {
         #[cfg(debug_assertions)]
         let oracle = (lifts[0].authority.profile())
             .is_some_and(Disassembler::holds_decoder_here)
-            .then(|| Disassembler::lift_owned_function(source.clone()));
+            .then(|| uncounted(|| Disassembler::lift_owned_function(source.clone())));
         let mut lifts = lifts.into_iter();
         let lifted = assembled(source, &trusted_arch, |block| {
             (lifts.next())
@@ -1953,9 +1962,10 @@ fn build_register_name_map(sleigh: &GhidraSpecification) -> FxHashMap<(u64, u32)
 }
 
 /// The one load of each trusted embedded profile in the process, shared by every thread (D719).
-/// A load holds the lock, so no profile is parsed twice; each thread then keeps its `Arc`.
-static SPECIFICATIONS: std::sync::Mutex<Vec<(TrustedSleighProfile, Arc<LoadedSpecification>)>> =
-    std::sync::Mutex::new(Vec::new());
+/// A load holds only its profile's lock, so no profile is parsed twice and no other waits on it.
+static SPECIFICATIONS: [std::sync::Mutex<Option<Arc<LoadedSpecification>>>;
+    TrustedSleighProfile::COUNT] =
+    [const { std::sync::Mutex::new(None) }; TrustedSleighProfile::COUNT];
 
 /// Specifications this process has parsed, shared or not.
 static SPECIFICATION_LOADS: AtomicU64 = AtomicU64::new(0);
@@ -1965,13 +1975,29 @@ thread_local! {
     /// specification; see [`Disassembler::shared_trusted_profile`].
     static DECODERS: RefCell<FxHashMap<TrustedSleighProfile, Rc<ThreadDecoder>>> =
         RefCell::new(FxHashMap::default());
-    /// Decoders this thread has made, shared or not: a worker's stays 0 (D716).
+    /// Decoders this thread has made, shared or not.
     static DECODERS_MADE: Cell<u64> = const { Cell::new(0) };
+    /// Instructions this thread has decoded, the debug oracle's excepted: a worker's read adds none.
+    static DECODES: Cell<u64> = const { Cell::new(0) };
 }
 
-/// How many Sleigh decoders this thread has made: a reader of walked lifts makes none (D716, D719).
+/// How many Sleigh decoders this thread has made: one per profile it decodes (D719).
 pub fn decoders_made_here() -> u64 {
     DECODERS_MADE.with(Cell::get)
+}
+
+/// How many instructions this thread has decoded: a reader of walked lifts decodes none (D716, D719).
+pub fn decodes_here() -> u64 {
+    DECODES.with(Cell::get)
+}
+
+/// `check`'s decodes, uncounted: the debug oracle checks a read and is not the read's work.
+#[cfg(debug_assertions)]
+fn uncounted<T>(check: impl FnOnce() -> T) -> T {
+    let decodes = decodes_here();
+    let checked = check();
+    DECODES.with(|count| count.set(decodes));
+    checked
 }
 
 /// How many Sleigh specifications this process has parsed: one per profile however many threads
@@ -1980,14 +2006,17 @@ pub fn specification_loads() -> u64 {
     SPECIFICATION_LOADS.load(Ordering::Relaxed)
 }
 
-/// The process's one load of `profile`, parsed on first use. `O(profiles)` under the lock.
+/// The process's one load of `profile`, parsed on first use under its own lock. `O(1)`.
 fn shared_specification(profile: TrustedSleighProfile) -> Result<Arc<LoadedSpecification>> {
-    let mut loaded = (SPECIFICATIONS.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((_, spec)) = loaded.iter().find(|(held, _)| *held == profile) {
+    let cell = &SPECIFICATIONS[profile as usize];
+    let mut loaded = cell
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(spec) = loaded.as_ref() {
         return Ok(Arc::clone(spec));
     }
     let spec = load_embedded_specification(profile.specification(), Some(profile))?;
-    loaded.push((profile, Arc::clone(&spec)));
+    *loaded = Some(Arc::clone(&spec));
     Ok(spec)
 }
 
@@ -2819,6 +2848,7 @@ impl Disassembler {
 
     /// Sleigh's P-code for the instruction at `addr`; building it commits the parse's context.
     fn pcode(&self, bytes: &[u8], addr: u64) -> Result<PcodeDisassembly> {
+        DECODES.with(|count| count.set(count.get() + 1));
         self.decoder.change_decode_state();
         let address = Address::new(self.spec().sleigh.default_code_space(), addr);
         let loader = ByteLoader::new(bytes, addr);
@@ -3015,6 +3045,7 @@ impl Disassembler {
 
     /// Sleigh's own spelling of the instruction at `addr`, in whatever context the decoder holds.
     fn native_parts(&self, bytes: &[u8], addr: u64) -> Result<(String, String, usize)> {
+        DECODES.with(|count| count.set(count.get() + 1));
         self.decoder.change_decode_state();
         let address = Address::new(self.spec().sleigh.default_code_space(), addr);
         let loader = ByteLoader::new(bytes, addr);

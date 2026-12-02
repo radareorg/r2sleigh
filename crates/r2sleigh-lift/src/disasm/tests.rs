@@ -1798,3 +1798,62 @@ fn an_instruction_after_committed_context_joins_no_genuine_block() {
     let first = walked_run(&thumb, &IT_BLOCK[..2], 0x1000);
     assert!(WalkedBlock::join(first).is_genuine());
 }
+
+/// One function's blocks walked on two threads, one whose decoder first committed an `it`, are the
+/// blocks one thread walks: one session, the same lift, which `walked_lifts` joins (D716, D719).
+#[cfg(feature = "arm")]
+#[test]
+fn blocks_walked_on_two_threads_are_one_thread_s_walk() {
+    // cmp r0, #0; it eq; moveq r0, #1; bx lr
+    const IT_BLOCK: [u8; 8] = [0x00, 0x28, 0x08, 0xbf, 0x01, 0x20, 0x70, 0x47];
+    // push {r7, lr}; mov r7, sp | movs r0, #1; pop {r7, pc}
+    const BLOCKS: [(u64, [u8; 4]); 2] = [
+        (0x1000, [0x80, 0xb5, 0x6f, 0x46]),
+        (0x1004, [0x01, 0x20, 0x80, 0xbd]),
+    ];
+    let walk = |(addr, bytes): (u64, [u8; 4]), committed_first: bool| {
+        let thumb =
+            Disassembler::shared_trusted_profile(TrustedSleighProfile::ArmThumbLe).expect("Thumb");
+        if committed_first {
+            // The `it` at the block's own address commits context in this thread's decoder.
+            let committed = walked_run(&thumb, &IT_BLOCK, addr);
+            assert!(committed.iter().any(|part| part.authority.is_none()));
+        }
+        let walked = WalkedBlock::join(walked_run(&thumb, &bytes, addr));
+        let genuine = walked.genuine_block().expect("a genuine block");
+        let block = (thumb.lift_genuine_block(&bytes, addr, bytes.len())).expect("a block lift");
+        assert_eq!(genuine.block().ops, block.block().ops);
+        genuine
+    };
+    let one: Vec<_> = BLOCKS.iter().map(|block| walk(*block, false)).collect();
+    let two: Vec<_> = std::thread::scope(|scope| {
+        let threads = [
+            scope.spawn(|| walk(BLOCKS[0], false)),
+            scope.spawn(|| walk(BLOCKS[1], true)),
+        ];
+        threads
+            .map(|thread| thread.join().expect("a walking thread"))
+            .into()
+    });
+    assert!(
+        two[0].authority().same_session(two[1].authority()),
+        "one session"
+    );
+    for (ours, theirs) in two.iter().zip(&one) {
+        assert!(ours.authority().same_session(theirs.authority()));
+        assert_eq!(ours.block().ops, theirs.block().ops);
+        assert_eq!(ours.block().instructions, theirs.block().instructions);
+        assert_eq!(ours.instruction_spans(), theirs.instruction_spans());
+        assert_eq!(ours.source_bytes(), theirs.source_bytes());
+    }
+}
+
+/// `profile as usize` indexes the per-profile specification cells: each embedded profile, in order.
+#[test]
+fn each_embedded_profile_indexes_its_own_specification_cell() {
+    let embedded = TrustedSleighProfile::embedded();
+    assert_eq!(embedded.len(), TrustedSleighProfile::COUNT);
+    for (index, profile) in embedded.into_iter().enumerate() {
+        assert_eq!(profile as usize, index, "{profile:?}");
+    }
+}
