@@ -58,7 +58,7 @@ tail call through an import's GOT slot (ROADMAP D705), whose bound import the wa
 | Floors | 796 | 602 (−194, −24%) |
 | Own unresolved-transfer pins | 149 | 9 (the `jmp reg` ones) |
 | `CallNotRendered` | 2,272 | 1,811 (−20%) |
-| Residual uses | 7,550 | 6,300 (−17%) |
+| Residual uses (residual calls in the C) | 7,550 | 6,300 (−17%) |
 | Unproven results | 1,438 | 1,438 |
 
 The 78.8% reach was an upper bound: of the 627 floors reached, 194 cleared, 113 kept another root,
@@ -213,7 +213,7 @@ reader is known to read at most k bits, which needs the closed world; R3 never p
 | Unproven results | 1,438 → 833 | 118 → 75 | 114 → 76 | 114 → 82 |
 | Decided at 32 / 64 bits | 230 / 375 | 24 / 19 | 6 / 32 | 8 / 24 |
 | `r2sleigh_carrier_` | 4,691 → 1,942 | 455 → 175 | 373 → 247 | 308 → 194 |
-| Never-assigned reads, residuals, `CallNotRendered` | unchanged | unchanged | unchanged | unchanged |
+| Never-assigned reads, `pddj` residual entries (bash 6,307), `CallNotRendered` | unchanged | unchanged | unchanged | unchanged |
 
 R3 recovers widths and removes carriers; it removes no residual. Callers of a result that is read
 already render `rax_N = callee()`; the unassigned reads follow calls whose result r2ssa states as void
@@ -402,11 +402,13 @@ needs to four frameworks, three of which the engine already has in part:
 
 ## 6. Order, by measured reach and cost
 
-Ranked by measured residual reduction first, labels second.
+Ranked by residual reduction (measured where an A/B ran, otherwise estimated from reach, which the
+D705 A/B shows overstates about threefold), labels second.
 
 | # | Fix | Kind | Owner | Measured or expected | Ruling |
 |---|---|---|---|---|---|
-| 1 | Header-generated import rows (glibc, libreadline, bionic) | a | r2abi | 348 of 796 bash floors reach one; 237 + 38 of the census's 1,002 call gaps are import gaps (27%) before any cascade; universal (not yet A/B'd) | citation policy for non-libc libraries |
+| 1a | Complete the glibc and POSIX rows from the headers: 24 of bash's 201 glibc-bound imports have none (`getgid`, `getegid`, `getppid`, `getpgrp`, `setpgid`, `tcsetpgrp`, `killpg`, `dup`, `alarm`, `tzset`, `stpcpy`, the `__xstat` family, `__sigsetjmp`, …) | a | r2abi | estimated, not A/B'd: these and 1b reach 348 of 796 bash floors; import gaps are 237 + 38 of the census's 1,002 call gaps (27%) before any cascade | none (refines roots) |
+| 1b | Bind unversioned imports of a library DT_NEEDED names (readline's `using_history`, `rl_add_defun`, …: today "unversioned and DT_NEEDED names more than its C library"), and cite that library's rows | a | r2engine `imports.rs` (D701), r2abi | the readline share of the same 348 | the D701 binding premise; citation policy for non-libc rows |
 | 2 | GOT tail calls and GOT filler (D705), and one tail path in r2dec | a | r2engine walk, r2dec | A/B: bash floors −24%, call gaps −20%, residual uses −17%; PLT-stub binaries unchanged | none |
 | 3 | Variadic tails through gettext formats (V1) | a + b | r2abi, r2ssa | up to 23 of 53 bash pin edges (16 at `builtin_error`); a share of the 205 variadic and count gaps in the census (unmeasured) | P_gettext |
 | 4 | Bounded relative jump tables (signed index) | c | r2ssa values, indirect | table `jmp reg` pins (vim `0x7ab78`) and 94–99% of the uncovered bytes in vim, ls and pumasim | none |
@@ -422,10 +424,17 @@ monotone (2).
 
 ## 7. Also found
 
-- The equivalence gate is red on `round-19` 7ffe2b9f against `baseline.json`: 12 `shapes.c` records
-  (`shape_mutual_even`, `shape_mutual_odd`, `shape_recurse_mutual`, `main`), mostly new `differs`, with
-  no probe active. Mutual recursion points at D693/D694; round 19's exit must resolve it (D714 lets it
-  report until then).
+- **A soundness regression, bisected to the D694 merge (cb3b5243); D693's merge is clean.** Under gcc
+  and clang -O1/-O2, `shapes.c`'s mutual recursion (`shape_mutual_even` ↔ `shape_mutual_odd`, each a tail
+  jump to the other, each base case `xor rax, rsi; ret`) is stated with exactly one parameter: the call
+  drops the accumulator and the base case reads `RSI_0` as a residual, so 9 records `differ` where master
+  holds all 182. `Arity` composes alone skeletons, where the result is unproven, so a read whose value
+  feeds only a return is counted neither as evidence nor in may-read. That breaks A1 (every slot read in
+  any execution is in may(f)): the implementation dropped reads the theorem requires. A fix with a
+  regression test from the bytes and a blocking equivalence run is in progress.
+- **Process.** D714 lets equivalence report without blocking inside round 19, which is how a dropped
+  argument went unseen for three merges. Equivalence must block every item that changes what is proven
+  (arity, results, types, rendering); only the census and timing may report until the round's exit.
 - r2s takes no address expressions (`s main+4`, `pd 3 @ 0x2fcab-8`): the survey's S2, met here while
   measuring.
 - Probe worktrees, never to be merged, kept as seeds: D705 `.claude/worktrees/agent-adc37d0a08e054efa`;
