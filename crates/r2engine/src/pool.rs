@@ -112,10 +112,24 @@ pub struct Results<R> {
     sent: std::sync::mpsc::Sender<Sent<R>>,
     received: std::sync::mpsc::Receiver<Sent<R>>,
     /// Each place spawned and not taken: `None` until its result is here.
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            cache_outside_query_database,
+            reason = "one batch's results in flight, no program fact"
+        )
+    )]
     places: std::cell::RefCell<BTreeMap<usize, Option<std::thread::Result<R>>>>,
     /// How many places hold `None`: tasks spawned that have not sent their result.
     running: std::cell::Cell<usize>,
     /// The places spawned whose result arrived, or was taken, and that are not finished.
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            cache_outside_query_database,
+            reason = "one batch's schedule, no program fact"
+        )
+    )]
     arrived: std::cell::RefCell<BTreeSet<usize>>,
 }
 

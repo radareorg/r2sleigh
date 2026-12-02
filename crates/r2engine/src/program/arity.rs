@@ -130,7 +130,21 @@ enum Prepared {
 /// rows a gather finished before their turn (D695).
 #[derive(Default)]
 struct Suspended {
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            cache_outside_query_database,
+            reason = "one batch's schedule, no program fact"
+        )
+    )]
     places: std::cell::RefCell<std::collections::BTreeMap<Node, usize>>,
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            cache_outside_query_database,
+            reason = "rows already held in the database, handed to their finish"
+        )
+    )]
     early: std::cell::RefCell<std::collections::BTreeMap<Node, Option<Arc<CalleeRead>>>>,
 }
 
