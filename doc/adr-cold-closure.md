@@ -837,11 +837,12 @@ because a read fed only a return; the check fails on that class whatever rule re
   x86-64 equivalence shard's builds. `census.py stats` holds `arity_uncontained` at 0 in every
   timed case, whatever the baseline (bash `pdf` 711 rows, vim 1,561, the pumasim session 1,532).
 
-Measured on round 19 (afb80220): 237 settled rows over the committed corpus and 716 over the x86-64
-equivalence builds (both compilers, -O0 to -O2), no violation. Mutation: dropping the D694 return
-roots (`scripts/mutants_d730.py`) gives 12 violations over those builds and the shapes.c -O1/-O2
-pair, all in the mutual recursion; dropping the unproven result's lane roots is caught only by
-`result_lanes`-style fixtures from bytes, which no corpus build reaches.
+Measured on round 19 (afb80220): 237 settled rows over the committed corpus and 716 over the 60
+x86-64 equivalence builds (both compilers, -O0 to -O2), no violation. Mutation
+(`scripts/mutants_d730.py`, each killed by `a1_every_slot_a_settled_body_reads_raw_is_one_it_may_read`):
+dropping the D694 return roots leaves the mutual recursion's rows uncontained in the equivalence
+builds of shapes.c at -O1 and -O2 (the committed corpus holds no such pair); dropping the unproven
+result's lane roots moves no corpus row, and only the two-lane fixture from bytes catches it.
 
 Weaker witnesses, tried first, each failed on round 19 without a soundness defect, and set the four
 rules above: a value-level walk read `-O0` homes (`pure_zero_guard`, branchy -O0 `0x401322`: the
