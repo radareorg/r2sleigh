@@ -873,7 +873,9 @@ jobs:
             --opts ${{ matrix.opt }} \
             --jobs 4 \
             --out "$RUNNER_TEMP/equiv"
+      # A shard whose grading fails (a judged ratchet) still checks A1 over what it built.
       - name: A1 containment over the shard's builds (D730)
+        if: ${{ !cancelled() }}
         run: python3 scripts/census.py contain --r2s target/ci/r2s "$RUNNER_TEMP"/equiv/build/*/*/shown/*
       - uses: actions/upload-artifact@v7
         if: always()

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """D730's mutation target (ROADMAP D45): each mutant drops a return root the D694 fix added to recovery
-(doc/adr-cold-closure.md, "D694 as built", "Return roots"), the tests that should kill it run, and the file is
-restored. A1's containment check (`r2ssa::arity::uncontained`, asserted in debug builds) must catch each,
-whatever the rendering assertions beside it say.
+(doc/adr-cold-closure.md, "D694 as built", "Return roots"), or a hand-on `settle` composes into a may-read
+set; the tests that should kill it run, and the file is restored. A1's containment check
+(`r2ssa::arity::uncontained`, asserted in debug builds) must catch each, whatever the rendering assertions
+beside it say.
 
   mutants_d730.py [--check] [NAME...]    run (or only --check that every edit applies once) the named mutants, else all
 
@@ -18,6 +19,7 @@ from mutants_d213 import run  # noqa: E402
 ARITY = "cargo test -p r2engine --test engine arity::a1_"
 
 RECOVER = "crates/r2ssa/src/recover_interface.rs"
+SETTLE = "crates/r2ssa/src/arity.rs"
 
 MUTANTS = [
     # The direct returns beside a tail root nothing: the mutual recursion's accumulator is read only there.
@@ -30,6 +32,13 @@ MUTANTS = [
     ("an-unproven-results-lanes-root-nothing",
      [(RECOVER, "    if result == RecoveredFunctionResult::Unproven {\n        let rooted",
        "    if false {\n        let rooted")],
+     [ARITY]),
+    # A value a call finds in a slot carries nothing to it: `f` hands `rsi` to `g` in `rsi` and `rdx`, both of
+    # which `g` may read past its parameters, and `settle` drops `rsi` from `f`'s may-read set.
+    ("a-found-value-carries-nothing-to-a-call",
+     [(SETTLE, "            (found && carried(column.feeds.get(read.index())))\n"
+               "                || (kept && !found)",
+       "            (kept && !found)")],
      [ARITY]),
 ]
 
