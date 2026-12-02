@@ -38,10 +38,11 @@ root. A function may have several roots.
 | A callee whose header shows no floor | 107 (13.4%): mostly variadic tails, not a homes rule (below) |
 
 The last bucket, by the `settle` rule that names the callee (53 edges): a variadic callee states its
-format but the call's format is not a literal, 23 (16 at one gettext-style site); a variadic callee
-states no format parameter although the call passes a printf literal, 18 (17 at bash's own
-`(const char*, …)` reporter); a refused callee whose row is a floor, 9; other, 3. `HOLE_BUDGET`, homes
-and stack parameters name none.
+format but the call's format is not a literal, 23 (16 at `builtin_error`, whose callers pass formats
+`dcgettext` returns, e.g. `make_local_variable` at `0x3ef97`); a variadic callee states no format
+parameter although the call passes a printf literal, 18 (17 at `0x30090`, a body that interprets its
+format itself, so no rule states its tail); a refused callee whose row is a floor, 9; other, 3.
+`HOLE_BUDGET`, homes and stack parameters name none.
 
 Of the 149 functions whose own floor is an unresolved transfer, 140 hold `jmp qword [reloc.X]`: a
 tail call through an import's GOT slot (ROADMAP D705), whose bound import the walk already knows
@@ -66,7 +67,9 @@ and 320 are still reached through the 9 `jmp reg` pins. One of those, `fcn.0003c
 reaches 303 floors. vim, pigz, bomb and ls-focal reach imports through PLT stubs, so they have no GOT
 tails and do not move. r2dec still renders the slot tail as an `UnresolvedIndirectBranch` residual
 because its indirect-branch path does not ask the tail certificate its direct tails use (with one tail
-path, 126 of 155 sites render, e.g. `return strcpy(xmalloc(strlen(arg0) + 1), arg0)`).
+path, 126 of 155 sites render, e.g. `return strcpy(xmalloc(strlen(arg0) + 1), arg0)`). Of the 23
+signatures B changed, two got weaker (2: the refinement theorem stops at the lattices). The probe's
+worktree, a seed for the real D705: `.claude/worktrees/agent-adc37d0a08e054efa`.
 
 ### 1.3 Results (bash)
 
@@ -123,9 +126,14 @@ over the call graph with premises. Three kinds of loss follow:
 premises) and let S(ρ) be its least fixpoint. If ρ' refines ρ (each root at least as precise), then
 S(ρ') refines S(ρ) pointwise. Proof: Φ(·, ρ') ⊑ Φ(·, ρ) pointwise, so every post-fixpoint of Φ(·, ρ)
 is a post-fixpoint of Φ(·, ρ'), hence lfp Φ(·, ρ') ⊑ lfp Φ(·, ρ) (Knaster–Tarski). ∎
-So a root refined from top can only improve or keep every dependent fact, and roots are ranked by
-measured reach. Precision is ordered per component: evidence sets by ⊇ (more proven reads), may-read
-sets by ⊆; each is a least fixpoint in its own order, so the theorem applies to each. The theorem does **not** cover a changed rule: D693 made `settle` sound and moved 232
+So within the arity and result lattices a root refined from top can only improve or keep every
+dependent fact, and roots are ranked by measured reach. Precision is ordered per component: evidence
+sets by ⊇ (more proven reads), may-read sets by ⊆; each is a least fixpoint in its own order. The
+theorem stops at the lattices: re-preparation, type inference (D610) and rendering consume them and are
+not monotone. The D705 A/B changed 23 signatures; most narrowed toward bash's declared `int`
+parameters, but `word_split`'s second parameter went from `u8*` to unproven and `fcn_3bae0`'s first
+from `void*` to `u64`, and 45 refusal texts named the wrong cause. Every fix, a root refinement
+included, therefore needs the census differential with each moved line judged. The theorem does **not** cover a changed rule: D693 made `settle` sound and moved 232
 rows to floors. A rule change is a new Φ and needs its own differential.
 
 ## 3. Kind (a): facts stated and discarded
@@ -154,13 +162,15 @@ lane's fact into existence E ∈ {⊥, Exists, Void, ⊤} and a type τ.
 **R1 (existence from a reader).** Premise P_C: the caller was compiled from well-defined C (or a
 language using the C ABI) by a compiler conforming to the platform ABI. If a live use in κ(cs) reads
 lane ℓ and its reaching definition is cs's definition of ℓ, then g returns a value in ℓ.
-*Proof.* ℓ is call-clobbered in the ABI (SysV psABI §3.2.1, Figure 3.4: rax "not preserved across
-function calls"; AAPCS64 §6.1.1 for x0–x7). A compiler may treat a value in ℓ after the call as
+*Proof.* ℓ is call-clobbered in the ABI (SysV psABI v1.0 §3.2.1, and Figure 3.4 in §3.2.3: rax, rdx
+and xmm0–xmm1 are "callee saved: No" [V]; AAPCS64 §6.1.1 Table 2, r0–r7 "Parameter/result registers
+(Caller-saved)", and §6.1.2 for v0–v7 [V]). A compiler may treat a value in ℓ after the call as
 defined only if (i) it is the call's result, or (ii) under interprocedural register allocation
 (`-fipa-ra`) the compiler knows g does not write ℓ. The read's reaching definition is cs's definition
 of ℓ, which exists only when ℓ ∉ kept(g), that is, when g may write ℓ, so (ii) is impossible. Under
 P_C the read corresponds to a source-level use of a value, so (i) holds; using the value of a call to
-a function returning void violates C11 6.3.2.2. ∎
+a function returning void violates C11 6.3.2.2p1 ("shall not be used in any way"), and using the
+value of a function whose body falls off its end is undefined (6.9.1p12) [V]. ∎
 This holds with no closed world, as `decided_result` already decides `Read`. It refines Van
 Emmerik's returns(p) = modifieds(p) ∩ ret-filter ∩ ⋃_{c calls p} live(c) (thesis 2007, eq. 3.11
 [V]): the union over callers needs every caller for *void*, not for *existence*.
@@ -182,15 +192,37 @@ modulo 2^w) matches the machine for unsigned targets, and conversion to a signed
 implementation-defined (GCC and Clang: modulo, the existing ub-free premise). For w > k the C value is
 preserved (6.3.1.3p1), so a `uint{k}_t` widens by zero extension and an `int{k}_t` by sign extension,
 which equal v_r by the range hypothesis. ∎
+The ABI leaves the bits of a narrow returned value above its type unspecified, and the consumer
+extends (psABI §3.2.3 and its footnote 20 [V]). R3 does not rest on the ABI: it reads the bits the
+analysed callee actually leaves, so it holds for this binary whatever its callers assume.
 x86-64 and AArch64 32-bit writes zero the upper half, so where the returned value's definition is
 itself a 32-bit write, or an explicit zero or sign extension, k is bounded with no new domain; the
 range domain of 5.1 narrows further (masks, `setcc`, wrapping arithmetic). R3 changes policy: D610 seeks the source's type ("only agreement pins it"); R3 prints a type that is
 exact for every reader. **Ruling needed.**
 
-**What it recovers.** R1 + R3 decide every result with a reader, with no closed world: the 615
-`WidthUnbounded` bash functions, and the result-lane reads their callers leave unassigned. They do
-not reduce the 534 never-assigned reads that follow a call gap; those fall with the import rows and the
-arity roots (section 6, fixes 2, 4, 5 and 6).
+**Signedness.** The fill decides the sign the proof allows: a zero fill admits `uint{k}_t` (or the
+sign-unknown word), a sign fill `int{k}_t`. A signed type over a zero fill is exact only if every
+reader is known to read at most k bits, which needs the closed world; R3 never pairs them.
+
+**A/B (temporary probe in `read_width`, reading the fill r2ssa already states,
+`RecoveredResult::above`):**
+
+| | bash (all 1,568) | vim (120) | ls-focal (120) | ls-toybox, AArch64 (120) |
+|---|---|---|---|---|
+| `WidthUnbounded` | 615 → 10 | 43 → 0 | 39 → 1 | 35 → 3 |
+| Unproven results | 1,438 → 833 | 118 → 75 | 114 → 76 | 114 → 82 |
+| Decided at 32 / 64 bits | 230 / 375 | 24 / 19 | 6 / 32 | 8 / 24 |
+| `r2sleigh_carrier_` | 4,691 → 1,942 | 455 → 175 | 373 → 247 | 308 → 194 |
+| Never-assigned reads, residuals, `CallNotRendered` | unchanged | unchanged | unchanged | unchanged |
+
+R3 recovers widths and removes carriers; it removes no residual. Callers of a result that is read
+already render `rax_N = callee()`; the unassigned reads follow calls whose result r2ssa states as void
+or unstated, and the 534 after a call gap fall only with the import, variadic and transfer roots.
+No 8- or 16-bit result is decided (x86 narrow writes leave the upper bytes, so `movzx eax, al` lands at
+32). 62% of bash's decisions are full-width words where the source may hold a pointer (`xmalloc`):
+D610 would call those `PointerWide`; R3 calls them a 64-bit word, exact by width, silent on
+pointerness. Six functions checked against the disassembly and every caller are exact. The
+equivalence corpus has no `WidthUnbounded` record, so its gate cannot grade R3; a fixture is needed.
 
 ### 4.2 The closed world decided per function
 
@@ -203,6 +235,9 @@ landing pads).
 targets, fallthrough targets and constants in the *superset decoding* of U, an instruction at every
 byte offset (and every instruction set on an interworking machine). If g's entry is not in
 C(U) ∪ Escapes ∪ StatedEntries, then the ways into g are exactly its walked call sites.
+Precondition: every address constant that lands inside walked code lands on a walked instruction
+boundary, or the superset decoding also starts there (overlapping-instruction shapes, audit W6);
+checked in O(constants · log instructions).
 *Proof.* An execution that reaches g from U executes instructions starting at offsets of U; decoding
 is a function of offset and mode, so each such instruction is in the superset. Its transfer into g is
 direct (target in C(U)), a fallthrough (in C(U)), or indirect through a value that by P_K is a
@@ -217,6 +252,26 @@ symbol as naming that import, and `Escapes` stops reading words of the container
 (`.gnu.hash`, `.dynsym`, `.rela`, the ELF header) as stored code pointers. Resolving bounded relative
 jump tables (vim `0x7ab78`, `movsxd; add; jmp rax`) removes most of U. **Ruling needed** (P_K stated
 as a premise on the proof line).
+
+**A/B (temporary switch in `Escapes`, 120 functions each):**
+
+| | ls-focal | vim | bash |
+|---|---|---|---|
+| `pddj` moved | 31 | 18 | 5 |
+| Gained the closed-world premise | 8 | 7 | 2 |
+| Result cause moves | WidthUnbounded → PointerWide 16, → WidthBetween 2, → proven word 3; Written → Unread 3 | WidthUnbounded → WidthBetween 3, → word 2, → PointerWide 1; Written → word 2 | 3 to a word or WidthBetween |
+| Anything → `void` | 0 | 0 | 0 |
+| Never-assigned reads changed | 0 | 0 | 0 |
+
+Constants landing inside walked code all land on instruction starts (0 per binary from the reference
+index); the precondition holds. Three moved functions checked against the disassembly are sound. The
+payoff is small for two reasons that are rulings, not mathematics: a decided `Unread` renders as an
+unproven carrier, not `void` (doc/adr-scratch-result.md, "Rendering of Unproven"), and the
+equivalence harness calls each function from outside, comparing `rax` against the source's DWARF
+return type (`tests/equiv/spec.py`, `rt/equiv_rt.c`), so a result that is void only in the closed world
+cannot be graded per function. CW-local is a correctness cleanup (one byte no longer refuses an image)
+worth about +5% wall, not an information lever, unless void-in-context gets its own rendering and
+its own grade.
 
 ### 4.3 Indirect calls read the union of their possible targets
 
@@ -261,8 +316,9 @@ are f's own reads. Then count(f) = 1 + max ev(f) and exact(f) ⟺ no pin ∧ max
   that already holds the value, which breaks call-site counting. A1 and A2 avoid that: the
   call-site side reads the callee's summary (the one call model), never the ABI's clobber rule.
 - **A3 (determinism).** Both are least fixpoints of monotone maps on finite lattices (2^A per body),
-  so every fair chaotic iteration reaches them, whatever the order or the thread count (Cousot and
-  Cousot 1977; Bourdoncle 1993). Cost O((V + E)·|A|) bit operations, |A| ≤ 16: one word per body.
+  so every fair asynchronous iteration reaches them, whatever the order or the thread count: Cousot,
+  "Asynchronous iterative methods", Grenoble R.R. 88, 1977, Thm 2.3.1 [V] (monotone operator, fair
+  schedule, from a prefixed point; no continuity or chain condition assumed). Cost O((V + E)·|A|) bit operations, |A| ≤ 16: one word per body.
 
 ### 4.5 Variadic counts through gettext
 
@@ -270,17 +326,19 @@ are f's own reads. Then count(f) = 1 + max ev(f) and exact(f) ⟺ no pin ∧ max
 directives in number and type, and with no translation the family returns msgid. Under P_gettext and
 ub-free, the variadic arguments of a printf-family call whose format is the untouched result of
 `gettext`, `dgettext` or `dcgettext` on a literal msgid are those msgid's directives consume; the
-float count is bounded by AL on x86-64 (psABI §3.5.7). For `ngettext`, msgid and msgid_plural must
-agree. **Ruling needed.**
+vector-register count is bounded by AL on x86-64 (psABI §3.2.3: "an upper bound … in the range 0–8"
+[V]). For `ngettext` the directives are msgid_plural's: gettext checks every translated form against
+msgid_plural, and allows a form fewer directives, never more ("Translating plural forms"; `format.c`
+[V]). A form consuming fewer arguments is harmless: excess arguments are evaluated and ignored (C11
+7.21.6.1p2). The premise rests on `msgfmt --check-format` ("both strings should have the same number
+of '%' format specifiers, with matching types", for entries flagged `c-format` [V]) and on gettext
+returning msgid when no translation exists (gettext(3) [V]); a catalog built without the check
+breaks it. **Ruling needed.**
 
-**V2 (format parameters by composition).** If a variadic body g passes its parameter p_i untouched as
-the format argument of a cited format function that takes a `va_list` (`vfprintf`, `vsnprintf`, …),
-and the `va_list` it passes is g's own (`va_start` over g's variadic area), then p_i is g's format
-parameter: a call to g with a literal (or V1) format fixes g's variadic tail exactly as for printf.
-*Proof.* C11 7.16.1: `va_start` initializes the list to the arguments after the last named parameter;
-the cited function consumes them as the format directs; g passes p_i unchanged, so the directives that
-consume g's variadic arguments are p_i's. ∎ This closes 18 of the 53 edges of 1.2's last bucket (17 at
-one bash reporter); V1 closes the gettext-style ones.
+The composition rule (a variadic body that hands its parameter and its own `va_list` to a cited
+`v*printf` has a format parameter) already exists: `recover_interface.rs` `body_proven_format_parameter`,
+which is how `builtin_error` states its format. V1 is what its gettext-formatted callers lack. A body
+that interprets its format itself (bash `0x30090`) has no stated tail, and stays a floor.
 
 ## 5. Kind (c): domains
 
@@ -344,17 +402,31 @@ needs to four frameworks, three of which the engine already has in part:
 
 ## 6. Order, by measured reach and cost
 
+Ranked by measured residual reduction first, labels second.
+
 | # | Fix | Kind | Owner | Measured or expected | Ruling |
 |---|---|---|---|---|---|
-| 1 | Result existence and width split (R1 + R3). A def that is itself a w-bit write (x86-64 and AArch64 zero the upper half) or an explicit extension already bounds k; the range domain of #7 narrows further | b | r2types, r2ssa | the 615 `WidthUnbounded` bash functions (39%) and 151 of 707 in the census, with their readers | machine-exact types |
-| 2 | Header-generated import rows (glibc, libreadline, bionic) | a | r2abi | 348 of 796 bash floors reach one; 275 import gaps in the census; universal | citation policy for non-libc libraries |
-| 3 | Per-function closed world (CW-local), with the two preconditions | b | r2engine, r2image | from 0 to 20–73% of functions closed: `Void`, `Unread` and exhaustive width | P_K |
-| 4 | Variadic tails: gettext formats (V1) and format parameters by composition (V2) | a + b | r2abi, r2ssa | 205 variadic and count gaps in the census; 41 of 53 bash pin edges | P_gettext |
-| 5 | GOT tail calls and GOT filler (D705), and one tail path in r2dec | a | r2engine walk, r2dec | bash floors −24%, call gaps −20%; PLT-stub binaries unchanged | none |
-| 6 | Bounded relative jump tables (signed index) | c | r2ssa values, indirect | table `jmp reg` pins (vim `0x7ab78`) and 94–99% of the uncovered bytes in vim, ls and pumasim | none |
-| 7 | Wrapped ranges and known bits (5.1) | c | r2ssa values | the precondition of 6, narrower widths in 1, frames | none |
-| 8 | Type environment and cast removal (C1 with the promotion rule) | c | r2types → r2dec | casts per line below 0.72 | none |
+| 1 | Header-generated import rows (glibc, libreadline, bionic) | a | r2abi | 348 of 796 bash floors reach one; 237 + 38 of the census's 1,002 call gaps are import gaps (27%) before any cascade; universal (not yet A/B'd) | citation policy for non-libc libraries |
+| 2 | GOT tail calls and GOT filler (D705), and one tail path in r2dec | a | r2engine walk, r2dec | A/B: bash floors −24%, call gaps −20%, residual uses −17%; PLT-stub binaries unchanged | none |
+| 3 | Variadic tails through gettext formats (V1) | a + b | r2abi, r2ssa | up to 23 of 53 bash pin edges (16 at `builtin_error`); a share of the 205 variadic and count gaps in the census (unmeasured) | P_gettext |
+| 4 | Bounded relative jump tables (signed index) | c | r2ssa values, indirect | table `jmp reg` pins (vim `0x7ab78`) and 94–99% of the uncovered bytes in vim, ls and pumasim | none |
+| 5 | Result width from the callee (R3), existence from a reader (R1) | b | r2types | A/B: bash `WidthUnbounded` 615 → 10, unproven results 1,438 → 833, carriers −59%; 0 residuals | machine-exact types |
+| 6 | Wrapped ranges and known bits (5.1) | c | r2ssa values | the precondition of 4; 8- and 16-bit widths for 5; frames | none |
+| 7 | Type environment and cast removal (C1 with the promotion rule) | c | r2types → r2dec | casts per line below 0.72 | none |
+| 8 | Per-function closed world (CW-local), with the two preconditions | b | r2engine, r2image | A/B: 4–26% of `pddj` move, labels only, 0 `void`, 0 residuals; a cleanup unless void-in-context is ruled | P_K |
 | — | Indirect calls over the address-taken union (T1); function-pointer tail calls | b | — | deferred: the union is already "any slot"; a function-pointer tail (bash `fcn.0003c420`, reaching 303 floors) needs field-sensitive function-pointer flow | — |
 
-Fixes 2, 5 and 6 refine roots, so the refinement theorem guarantees no dependent fact is lost. Fixes 1,
-3 and 4 change rules and each needs a differential against round 19.
+Fixes 1, 2 and 4 refine roots, so no lattice fact can be lost; fixes 3, 5 and 8 change rules. All of
+them need the census differential against round 19, because types and rendering downstream are not
+monotone (2).
+
+## 7. Also found
+
+- The equivalence gate is red on `round-19` 7ffe2b9f against `baseline.json`: 12 `shapes.c` records
+  (`shape_mutual_even`, `shape_mutual_odd`, `shape_recurse_mutual`, `main`), mostly new `differs`, with
+  no probe active. Mutual recursion points at D693/D694; round 19's exit must resolve it (D714 lets it
+  report until then).
+- r2s takes no address expressions (`s main+4`, `pd 3 @ 0x2fcab-8`): the survey's S2, met here while
+  measuring.
+- Probe worktrees, never to be merged, kept as seeds: D705 `.claude/worktrees/agent-adc37d0a08e054efa`;
+  CW-local `.claude/worktrees/agent-ae49a4758b2905f34`; R3 `.claude/worktrees/agent-a859ad6f8072f0297`.
