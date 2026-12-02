@@ -604,6 +604,7 @@
     "pinned_shapes_gcc_x64_O0::sym.vfold": 17,
     "pinned_shapes_gcc_x64_O0::sym.shape_signed_divmod": 6,
     "pinned_shapes_gcc_x64_O0::sym.shape_function_pointer": 22,
+    "pinned_shapes_gcc_x64_O0::sym.main": 18,
     "system_ls_3be94317::fcn.10000071c": 4,
     "system_ls_3be94317::fcn.100000790": 4,
     "system_ls_3be94317::fcn.100000804": 4,
