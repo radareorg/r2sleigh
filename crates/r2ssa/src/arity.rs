@@ -58,6 +58,10 @@ pub struct Column {
     /// A body call's integer slots holding a constant: a counted tail's bound where its count
     /// parameter sits there.
     pub constants: Box<[(SlotId, u64)]>,
+    /// At a fixed callee a cited declaration states variadic with no float parameter, the vector
+    /// registers its count register passes at most: the call reads only the first `vectors` float
+    /// slots (System V psABI 3.2.3, r2abi's row; D715). `None` anywhere else.
+    pub vectors: Option<u8>,
 }
 
 /// How the body on its own holds one read of the argument area.
@@ -505,11 +509,21 @@ fn settle_against(
         }
     }
     // What each call may read, whatever its callee's exactness (D694): its statement's may-read
-    // slots and listed area parameters, a bounded variadic call its fixed tail, else anything.
+    // slots and area parameters, a fixed variadic tail, else anything; a cited variadic import's
+    // floats only up to its count (D715).
+    let float = (skeleton.sections.iter())
+        .find(|(section, _)| matches!(section, Section::Float))
+        .map(|(_, range)| range.clone())
+        .unwrap_or_default();
     let mays = (skeleton.columns.iter().zip(&unproven))
         .map(|(column, call)| {
-            let Callee::Body(entry) = column.callee else {
-                return MayRead::Any;
+            let entry = match column.callee {
+                Callee::Fixed(_) => {
+                    let passed = column.vectors.map(usize::from);
+                    let uncounted = passed.map(|passed| float.start.saturating_add(passed));
+                    return MayRead::Any(uncounted.map(|from| from..float.end));
+                }
+                Callee::Body(entry) => entry,
             };
             match (stated(entry), call) {
                 (Some(statement), call) => match (&statement.may_read, call) {
@@ -518,9 +532,9 @@ fn settle_against(
                         bounded_reads(column, statement, integer.clone()),
                         &statement.stack,
                     ),
-                    (None, Some(_)) => MayRead::Any,
+                    (None, Some(_)) => MayRead::Any(None),
                 },
-                (None, _) => MayRead::Any,
+                (None, _) => MayRead::Any(None),
             }
         })
         .collect::<Vec<_>>();
@@ -677,8 +691,9 @@ const fn readable(used: &SlotUse) -> bool {
 /// What one call may read of its caller's slots and argument area, whatever its callee's
 /// exactness (D694).
 enum MayRead<'s> {
-    /// Any slot and any argument-area slot: no statement bounds the call.
-    Any,
+    /// Any slot and any argument-area slot but the float slots in this range, those past the
+    /// vectors a cited variadic import's count passes (D715): no statement bounds the call.
+    Any(Option<Range<usize>>),
     /// At most these slots, and the argument-area parameters the statement lists as read.
     Slots(IdSet<SlotId>, &'s [(i64, u32, bool)]),
 }
@@ -693,10 +708,13 @@ fn reaches(skeleton: &AritySkeleton, column: &Column, at: usize, may: &MayRead<'
     let untouched = column.may.contains(slot);
     let carried = |fed: Option<&IdSet<SlotId>>| fed.is_some_and(|fed| fed.contains(slot));
     let (reads, stack) = match may {
-        MayRead::Any => {
+        MayRead::Any(uncounted) => {
             let found =
                 (column.feeds.iter().chain(&column.stack_feeds)).any(|fed| fed.contains(slot));
-            return kept || untouched || (area && found);
+            // An untouched slot the call does not pass sits where no read reaches; a kept one may
+            // sit in any slot, an integer one among them.
+            let passed = area || uncounted.as_ref().is_none_or(|out| !out.contains(&at));
+            return kept || (untouched && passed) || (area && found);
         }
         MayRead::Slots(reads, stack) => (reads, *stack),
     };
@@ -1120,6 +1138,7 @@ mod tests {
             stack_loaded: Box::new([false]),
             formats: Box::default(),
             constants: Box::default(),
+            vectors: None,
         }
     }
 
@@ -1322,6 +1341,63 @@ mod tests {
         assert_eq!(&*settled.counts, &[2, 1]);
         let floored = SourceFloorCause::HandedOn(SourceUnprovenCall::Floor(G));
         assert_eq!(causes(&settled), [floored]);
+    }
+
+    /// A variadic statement naming `homes`, its tail unbounded: what a walked body with a register
+    /// save area states (`CalleeArity::settled`), may read any slot.
+    fn variadic(homes: &[usize]) -> CalleeArity {
+        CalleeArity {
+            tail_bounds: true,
+            ..stated(homes, &[], false)
+        }
+    }
+
+    #[test]
+    fn a_cited_variadic_imports_count_bounds_the_vector_registers_its_call_may_read() {
+        // gcc -O2 `void f(char *s) { printf(s, 0, ...); }` with both floats untouched at the call:
+        // `mov eax, 1` passes `xmm0` alone, `xor eax, eax` neither (psABI 3.2.3, D715).
+        let mut body = skeleton([read(), read(), SlotUse::Unread, SlotUse::Unread]);
+        let printf = SourceUnprovenCall::Stated(G);
+        let mut column = call(Callee::Fixed(printf), &[2, 3]);
+        column.vectors = Some(1);
+        body.columns = Box::new([column]);
+        let settled = settle(&body, &none);
+        let floor = SourceFloorCause::HandedOn(printf);
+        assert_eq!(
+            (&*settled.counts, causes(&settled)),
+            (&[2, 0][..], vec![floor])
+        );
+        assert_eq!(settled.may_read, set(&[0, 1, 2]));
+        body.columns[0].vectors = Some(0);
+        let settled = settle(&body, &none);
+        assert_eq!((&*settled.counts, &settled.floor), (&[2, 0][..], &None));
+        assert_eq!(settled.may_read, set(&[0, 1]));
+        // A kept float may sit in any slot, an integer one the tail reads among them.
+        body.kept = set(&[3]);
+        assert_eq!(settle(&body, &none).may_read, set(&[0, 1, 3]));
+    }
+
+    #[test]
+    fn a_count_bounds_no_walked_body_and_no_call_without_one() {
+        // A walked body's row states nothing of the floats past its homes that its own calls are
+        // handed (D694 probes no save-area slot): gcc's `vlog(fmt, ...) { hook(); ... }` hands
+        // `hook` every untouched `xmm`, so `vlog` may read them whatever `al` says (D715).
+        let mut body = skeleton([read(), read(), SlotUse::Unread, SlotUse::Unread]);
+        let mut column = call(Callee::Body(G), &[2, 3]);
+        column.vectors = Some(0);
+        body.columns = Box::new([column.clone()]);
+        let all = set(&[0, 1, 2, 3]);
+        for statement in [variadic(&[0]), stated(&[0], &[], false)] {
+            assert_eq!(settle(&body, &|_| Some(statement.clone())).may_read, all);
+        }
+        assert_eq!(settle(&body, &none).may_read, all);
+        // A fixed callee with no count stated for it: an indirect call, an undeclared import.
+        column.vectors = None;
+        for fixed in [SourceUnprovenCall::Indirect, SourceUnprovenCall::Stated(G)] {
+            column.callee = Callee::Fixed(fixed);
+            body.columns = Box::new([column.clone()]);
+            assert_eq!(settle(&body, &none).may_read, all);
+        }
     }
 
     #[test]
@@ -1756,6 +1832,7 @@ mod tests {
                 stack_loaded: Box::default(),
                 formats: Box::default(),
                 constants: Box::default(),
+                vectors: None,
             }]),
             save_area: None,
             pins: Box::default(),
@@ -2561,6 +2638,12 @@ mod tests {
         }
     }
 
+    /// What a cited variadic import may read of two integer and two float slots under the psABI's
+    /// premise (3.2.3): every integer slot and the first `count` floats (D715).
+    fn counted_reads(count: u8) -> u8 {
+        0b0011 | (0b1100 & ((1u8 << count) - 1) << 2)
+    }
+
     fn bits_of(set: &IdSet<SlotId>) -> u8 {
         set.iter().fold(0, |bits, slot| bits | 1 << slot.index())
     }
@@ -2571,9 +2654,9 @@ mod tests {
 
     #[test]
     fn may_read_is_a_sound_upper_bound_over_both_sections_and_the_argument_area() {
-        // Random single calls over two integer and two float slots and one argument-area slot,
-        // against what the callee truly may read: the body's may-read set, its exactness, what it
-        // states to its own call and to a caller (`settled` never less than `stated`) all bound it.
+        // Random single calls over two integer, two float and one area slot against what the callee
+        // truly may read. A cited variadic import's truth is the psABI premise itself, the floats its
+        // count passes (D715): this checks the rule is applied soundly, not the premise.
         let mut rng = Rng(0x2545_f491_4f6c_dd1d);
         let interface = r2source::SourceFunctionInterface::new(
             b"alone".to_vec(),
@@ -2592,6 +2675,11 @@ mod tests {
             };
             let held: [Held; 4] = std::array::from_fn(|_| rng.held(4, true));
             let stacked = rng.held(4, false);
+            // The count a call passes; a walked body's column carries one only to show it unread.
+            let vectors = match rng.below(4) {
+                0 => None,
+                n => Some(u8::try_from(n - 1).expect("small")),
+            };
             // The callee: an indirect call, a body stating nothing, or a statement.
             let statement = match rng.below(4) {
                 0 => None,
@@ -2634,6 +2722,7 @@ mod tests {
             body.opaque = set_of(opaque);
             body.kept = set_of(own | opaque);
             let mut column = call(callee, &[]);
+            column.vectors = vectors;
             column.found = IdSet::new(4);
             column.feeds = (0..4).map(|_| IdSet::new(4)).collect();
             for (at, held) in held.iter().chain([&stacked]).enumerate() {
@@ -2669,7 +2758,8 @@ mod tests {
                 column.stack_loaded = Box::default();
             }
             body.columns = Box::new([column]);
-            // What the callee truly may read, and what that hands it of the body's entry slots.
+            // What the callee truly may read, and what that hands it of the body's entry slots; a
+            // fixed callee with a count, a cited variadic import, the floats it passes and the area.
             let (registers, area) = match &statement {
                 Some(statement) => match &statement.may_read {
                     Some(may) => {
@@ -2678,7 +2768,10 @@ mod tests {
                     }
                     None => (0b1111, true),
                 },
-                None => (0b1111, true),
+                None => match (callee, vectors) {
+                    (Callee::Fixed(_), Some(count)) => (counted_reads(count), true),
+                    _ => (0b1111, true),
+                },
             };
             let carried = |held: Held| match held {
                 Held::Entry { .. } => None,

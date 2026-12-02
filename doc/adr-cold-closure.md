@@ -755,8 +755,8 @@ master's floor and 6 to a floor at another count. The 114 new floors were traced
 callee whose listed past registers are the vector registers (the 87 agree with master and print no
 trace; they follow from the same change): `xmm0`-`xmm7` reach, untouched, an indirect call or a
 variadic call whose format is no literal, whose `al` count is not read (vim `ml_flush_line` under
-`diff_buf_delete`, bomb `submitr`). The `al` bound on a variadic call's vector reads is the
-follow-up that recovers them. The other 164 floors rest on a call that may read the register it is
+`diff_buf_delete`, bomb `submitr`). The `al` bound on a variadic call's vector reads recovers 2
+of them (D715 as built, below). The other 164 floors rest on a call that may read the register it is
 handed: an indirect call, an unresolved transfer, a variadic tail, an import with no declaration
 (`_Znwm`, `__xstat64`, `tgoto`, `__isoc99_sscanf`) and cycles through them, three on an exact callee
 whose home the call finds no value for (vim `hash_find`'s tail jump). The 216 exact rows are
@@ -788,6 +788,71 @@ bodies are read only under `Arity` (a bound of 5.3 s), but about 280 are read un
 and in full later, and would build twice. This blocks landing absent a ruling: accept this wall over
 the unsound first-slot rule's, or fund a staged preparation (a construction held and resumed) as its
 own item.
+
+## D715 as built
+
+- **The fact.** System V psABI 1.0, 3.2.3: at a call to a function declared with `...` or with no
+  prototype, `%al` "must be an upper bound on the number of vector registers used and is in the
+  range 0-8 inclusive"; 3.5.7: it "must be set to the total number of floating point parameters
+  passed to the function in vector registers". r2abi's SysV row now quotes both. A variadic callee
+  reads no vector register its caller does not pass (the ABI premise every convention row rests on),
+  so a call whose count is at most `k` may read only the first `k` float slots and the callee's own
+  homes.
+- **Only a cited variadic import.** `Column::vectors` stands only at a fixed callee a cited
+  declaration states variadic with no float parameter. A fixed callee ignores `%al`, an indirect
+  call names no callee to prove variadic, an uncited row's `...` proves nothing (D411), and a K&R
+  call sets `%al` too, but a prototyped callee may read floats no count counted. A named float
+  parameter keeps an import unbounded: deliberate conservatism (the psABI counts named vectors too,
+  and its homes could be excluded as a body's are), which no measured row needs.
+- **No walked body.** A walked variadic body's row states nothing of the floats past its homes that
+  its own calls are handed: D694 probes no save-area slot. gcc's `vlog(fmt, ...) { hook(); ... }`
+  hands `hook` every untouched `xmm` and still rows exact, so trusting a count through it made
+  `vlog`'s caller exact at `al = 0` where `hook` may read `xmm0`-`xmm7` (the first build did; review
+  repro, now an engine test). Bounding one needs that fact on its row, a new interface field or a
+  floor over the float section past its homes: a change to D694's save-area rule, held for a ruling.
+- **The count.** `count_register_bound` (`semantic/boundaries.rs`) owns the bound at a call: the value
+  ranges' upper bound on what the call's own `CallUse` of the count register reads
+  (`count_register_value`), or on the root its view says holds those low bytes (clang's `mov al, 1`
+  inserts into `rax`, whose range is the top); a merge of constants bounds it by the largest.
+  `passed_vectors` keeps it where at most the site's float argument count and where the site places
+  floats in the body's float slots. Two readers ask other questions: `count_register_set` whether
+  the body sets the count to a constant for that call alone (evidence the call is variadic, a
+  boundary refusal), and `site_boundary`'s `count_of` whether a lifted block states nought, over
+  the lift before SSA exists. r2engine `fates.rs` names only the register.
+- **The rule.** `MayRead::Any` carries the float range past the count: an untouched slot there
+  reaches no read. Integer slots, the argument area and a kept value (it may sit in an integer
+  register the tail reads) reach as before; `unproven`, the causes it names for integers and
+  `Column::reached` (the hand-on edges) do not move. The bound is fixed per column, whatever any
+  statement says, so `settle`'s order is untouched.
+- **AArch64 and Win64.** Neither states a count register, so nothing moves. AAPCS64 passes a
+  variadic tail in x0-x7 and v0-v7 as it does named arguments and `va_start` saves every remaining v
+  register, so only a literal format bounds the vector reads (`FormatTail`); Apple arm64 passes the
+  tail on the stack (`variadic_on_stack`); Microsoft x64 copies a variadic float into its integer
+  register.
+- **Cost.** O(the call's reads + R) per call to a cited variadic import in the skeleton, nothing at
+  any other call; O(1) per slot in `settle`'s `reaches`, no allocation. `Column` stays within 216
+  bytes (as a `usize`, `vectors` grew it to 232 and vim's cold peak by 6 MB).
+
+Measured against round-19 (`cb3b5243`) with the D694 probe, reverted; the base run reproduced
+D694's. Of the 109 rows (104 functions) the retired float premise floored where master was exact, 2
+are exact again, both master's: bomb `submitr` (7 parameters; `xor eax, eax` before a
+`__sprintf_chk` whose format no literal table fixes) and vim `netbeans_end(void)` (the same before
+`__sprintf_chk`); both through a cited import, so the walked-body narrowing keeps them (rerun on
+`c7ad467d`: 270 floors and 216 exacts against master, as before it). 3 vim floors name fewer
+calls. No row falls, no count moves, and no row is exact where master floored. The other 107 rest on what no
+count bounds: 105 reach an indirect call or a body an unresolved transfer pins (vim `vim_strchr`'s
+call through a pointer, bash `xfree`, pumasim `QMutex::lock`), 2 only `_Znwm`'s uncited row. A/B: 2
+of 138 move, both back to master's text (`submitr`; `driver_post` exact at 4, its result `u32`
+again). The census is byte-identical, `census.py stats` moves no counter, the history gate moves 0
+answers. Wall at W = 1 on the first build (`28c59560`, release, mean of two): vim 38.0 → 38.7 s,
+pumasim 30.2 → 30.6 s, 0pack `0x62ecf0` 15.6 → 16.0 s, bash `pdf` 17.1 → 16.5 s, 0pack `0x58e3d0`
+11.3 → 11.0 s, within the runs' spread; peaks within 1%. The narrowing only removes work; on
+`c7ad467d` vim cold took 39.3, 38.3 s against round-19's 40.9, 39.1 s, peak 241 against 242 MB.
+
+Open: the undeclared imports these chains also reach (`tgoto`, `tputs`, `Gpm_Open`; bomb
+`phase_defused`'s `__isoc99_sscanf`) state nothing, so a call to one may read any register. A cited
+row would bound each, a variadic one by its count; every chain among the 107 that reaches one also
+reaches an indirect call or a pin.
 
 ## What it deletes
 
