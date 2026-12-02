@@ -2380,32 +2380,50 @@ fn call_push(func: &SSAFunction, block: u64, index: usize, val: VarId, refunds: 
         })
 }
 
-/// Whether a value is never negative: an extension from narrower, or a masked, shifted or
-/// scaled one.
+/// Whether a value is never negative: its top bit is proven clear (D731).
 fn non_negative(func: &SSAFunction, defs: &Definitions, var: VarId) -> bool {
+    let mut visits = CLEAR_TOP_VISITS;
+    clear_top_bits(func, defs, var, &mut visits) >= 1
+}
+
+/// Values [`clear_top_bits`] visits for one question before it refuses, proving nothing.
+const CLEAR_TOP_VISITS: u32 = 32;
+
+/// How many of a value's most significant bits are proven zero, `O(visits)`: a value below
+/// `2^(w - z)` shifted left by `k <= z`, or times one below `2^(w - y)` where `z + y >= w`, cannot
+/// wrap, so it keeps `z - k` (or `z + y - w`) of them.
+fn clear_top_bits(func: &SSAFunction, defs: &Definitions, var: VarId, visits: &mut u32) -> u32 {
     let width = func.var(var).size * 8;
-    match defs.op(defs.copied(var)).map(|(_, op)| op) {
-        Some(SSAOp::IntZExt { .. }) => true,
-        Some(SSAOp::IntAnd { a, b, .. }) => [*a, *b].iter().any(|mask| {
-            func.var(*mask)
-                .constant_bits()
-                .is_some_and(|bits| width >= 1 && bits >> (width - 1) & 1 == 0)
-        }),
-        Some(SSAOp::IntRight { b, .. }) => {
-            func.var(*b).constant_bits().is_some_and(|bits| bits > 0)
-        }
-        Some(SSAOp::IntLeft { a, b, .. } | SSAOp::IntMult { a, b, .. }) => {
-            non_negative(func, defs, *a)
-                && func
-                    .var(*b)
-                    .constant_bits()
-                    .is_some_and(|bits| bits < u64::from(width))
-        }
-        _ => func
-            .var(var)
-            .constant_bits()
-            .is_some_and(|bits| width >= 1 && bits >> (width - 1) & 1 == 0),
+    if let Some(bits) = func.var(var).constant_bits() {
+        return match width {
+            1..64 => (bits & ((1 << width) - 1)).leading_zeros() - (64 - width),
+            64 => bits.leading_zeros(),
+            _ => 0,
+        };
     }
+    let Some(left) = visits.checked_sub(1) else {
+        return 0;
+    };
+    *visits = left;
+    let mut of = |var: &VarId| clear_top_bits(func, defs, *var, visits);
+    let count = |var: &VarId| func.var(*var).constant_bits();
+    let zeros = match defs.op(defs.copied(var)).map(|(_, op)| op) {
+        Some(SSAOp::IntZExt { src, .. }) => width
+            .checked_sub(func.var(*src).size * 8)
+            .map_or(0, |fill| fill + of(src)),
+        Some(SSAOp::IntAnd { a, b, .. }) => of(a).max(of(b)),
+        Some(SSAOp::IntRight { a, b, .. }) => {
+            let shift = count(b).map_or(0, |bits| bits.min(u64::from(width)) as u32);
+            of(a) + shift
+        }
+        Some(SSAOp::IntLeft { a, b, .. }) => match count(b) {
+            Some(shift) if shift < u64::from(width) => of(a).saturating_sub(shift as u32),
+            _ => 0,
+        },
+        Some(SSAOp::IntMult { a, b, .. }) => (of(a) + of(b)).saturating_sub(width),
+        _ => 0,
+    };
+    zeros.min(width)
 }
 
 /// Spans sorted with overlapping and touching ones joined. O(n log n).
@@ -2756,5 +2774,113 @@ mod tests {
         };
         assert!(opaque.unplaced() && opaque.reaches(-8, &none));
         assert!(!FramePoints::default().reaches(-8, &none));
+    }
+
+    /// The extent each frame point an access or escape states has, by entry offset.
+    fn extents_of(blocks: &[r2il::R2ILBlock]) -> BTreeMap<i64, BTreeSet<Extent>> {
+        use r2il::{ArchSpec, RegisterDef};
+        let mut arch = ArchSpec::new("aarch64");
+        arch.addr_size = 8;
+        arch.add_register(RegisterDef::new("x0", 0, 8));
+        arch.add_register(RegisterDef::new("x1", 8, 8));
+        arch.add_register(RegisterDef::new("w1", 8, 4));
+        arch.add_register(RegisterDef::new("sp", 16, 8));
+        let register = |offset| crate::CanonicalStorageId {
+            space: crate::CanonicalStorageSpace::Register,
+            offset,
+            size: 8,
+        };
+        let parameters = [0, 1].map(|index: u32| {
+            crate::SourceAbiParameterSpec::new(
+                index,
+                register(u64::from(index) * 8),
+                r2source::SourceSlot::integer(index),
+            )
+        });
+        let interface = crate::SourceFunctionInterface::new_exact(
+            b"non-negative-index".to_vec(),
+            r2source::ConventionId::Aapcs64,
+            parameters,
+            crate::SourceFunctionReturn::Void,
+            [],
+        )
+        .and_then(|interface| interface.with_stack_pointer_storage(register(16)))
+        .expect("exact interface");
+        let artifact = crate::SsaArtifact::for_decompile_with_interface(
+            blocks,
+            Some(&crate::Arch::from(arch)),
+            interface,
+        )
+        .expect("artifact");
+        let points = artifact.function().frame_points().expect("walked frame");
+        let mut extents = BTreeMap::<i64, BTreeSet<Extent>>::new();
+        for point in points.reaching() {
+            extents.entry(point.at).or_default().insert(point.extent);
+        }
+        extents
+    }
+
+    /// D731: an index is upward only where its top bit is proven clear. `zext32(w1) << 32` and
+    /// `(x1 & INT64_MAX) * 2` may set it, so a store through `sp - k + index` reaches either way;
+    /// `zext32(w1) << 3` and `zext32(w1) * 24` cannot, and stay upward.
+    #[test]
+    fn a_shift_or_multiple_that_may_set_the_top_bit_is_no_upward_index() {
+        use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.push(R2ILOp::IntZExt {
+            dst: Varnode::unique(0x08, 8),
+            src: Varnode::register(8, 4),
+        });
+        block.push(R2ILOp::IntAnd {
+            dst: Varnode::unique(0x10, 8),
+            a: Varnode::register(8, 8),
+            b: Varnode::constant(0x7fff_ffff_ffff_ffff, 8),
+        });
+        let indices = [
+            (0x40, 0x08, true, 32),
+            (0x80, 0x10, false, 2),
+            (0xc0, 0x08, true, 3),
+            (0x100, 0x08, false, 24),
+        ];
+        for (below, operand, shift, by) in indices {
+            let (a, b) = (Varnode::unique(operand, 8), Varnode::constant(by, 8));
+            let scaled = Varnode::unique(0x1000 + below, 8);
+            block.push(if shift {
+                R2ILOp::IntLeft {
+                    dst: scaled.clone(),
+                    a,
+                    b,
+                }
+            } else {
+                R2ILOp::IntMult {
+                    dst: scaled.clone(),
+                    a,
+                    b,
+                }
+            });
+            let base = Varnode::unique(0x2000 + below, 8);
+            block.push(R2ILOp::IntSub {
+                dst: base.clone(),
+                a: Varnode::register(16, 8),
+                b: Varnode::constant(below, 8),
+            });
+            let address = Varnode::unique(0x3000 + below, 8);
+            block.push(R2ILOp::IntAdd {
+                dst: address.clone(),
+                a: base,
+                b: scaled,
+            });
+            block.push(R2ILOp::Store {
+                space: SpaceId::Ram,
+                addr: address,
+                val: Varnode::constant(0, 8),
+            });
+        }
+        let extents = extents_of(&[block]);
+        let at = |below: i64| extents.get(&-below).cloned().unwrap_or_default();
+        assert_eq!(at(0x40), BTreeSet::from([Extent::Either]), "{extents:?}");
+        assert_eq!(at(0x80), BTreeSet::from([Extent::Either]), "{extents:?}");
+        assert_eq!(at(0xc0), BTreeSet::from([Extent::Upward]), "{extents:?}");
+        assert_eq!(at(0x100), BTreeSet::from([Extent::Upward]), "{extents:?}");
     }
 }
