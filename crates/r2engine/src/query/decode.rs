@@ -169,7 +169,7 @@ pub fn instructions(
 }
 
 /// What one lifted instruction reads, writes and is, named by the lift.
-fn stated(lift: &r2il::R2ILBlock, machine: &crate::machine::Machine) -> Semantics {
+fn stated(lift: &r2il::R2ILBlock, machine: crate::machine::Decoder<'_>) -> Semantics {
     let named = |ranges: Vec<r2il::Varnode>| {
         r2il::join_tiles(ranges, |whole| machine.disasm.declares_register(whole))
             .into_iter()
@@ -186,7 +186,7 @@ fn stated(lift: &r2il::R2ILBlock, machine: &crate::machine::Machine) -> Semantic
                 writes: named(accesses.writes),
             })
             .ok_or(Unexpressed::Unimplemented),
-        operations: crate::native::spelled_operations(&machine.arch, &lift.ops),
+        operations: crate::native::spelled_operations(machine.arch, &lift.ops),
     }
 }
 
@@ -461,8 +461,8 @@ mod tests {
     struct Everywhere(Machine);
 
     impl Decoders for Everywhere {
-        fn at(&self, _vaddr: u64) -> Option<&Machine> {
-            Some(&self.0)
+        fn at(&self, _vaddr: u64) -> Option<crate::machine::Decoder<'_>> {
+            Some(self.0.decoder())
         }
     }
 
@@ -503,10 +503,10 @@ mod tests {
     }
 
     impl Decoders for Boundary {
-        fn at(&self, vaddr: u64) -> Option<&Machine> {
+        fn at(&self, vaddr: u64) -> Option<crate::machine::Decoder<'_>> {
             Some(match vaddr < self.at {
-                true => &self.arm,
-                false => &self.thumb,
+                true => self.arm.decoder(),
+                false => self.thumb.decoder(),
             })
         }
     }

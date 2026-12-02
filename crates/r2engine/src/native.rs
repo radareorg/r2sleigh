@@ -118,9 +118,15 @@ pub trait AloneProgram: crate::body::Bytes {
     fn needs_decoder(&self) {}
 }
 
+/// What a read that walks a body asks, an alone read's questions and the walk's, with none of the
+/// resolution's: a worker's snapshot answers it (D696).
+pub trait Walkable: AloneProgram + crate::body::Program {}
+
+impl<T: AloneProgram + crate::body::Program + ?Sized> Walkable for T {}
+
 /// The program being analysed, as the engine needs to see it: an alone read's questions, the
 /// walk's, and the resolution's, which read other bodies' answers through the database.
-pub trait Program: AloneProgram + crate::body::Program {
+pub trait Program: Walkable {
     /// Count a build its callees' statements moved, so it was built anew (D365, D399).
     fn note_rebuilt(&self) {}
 
@@ -189,8 +195,8 @@ pub struct CalleeRead {
 /// Everything about the machine that does not change between functions.
 pub struct NativeTarget<'a> {
     pub arch: &'a r2ssa::Arch,
-    /// The decoder, held only on the database thread: a preparation reads its walk's lift and
-    /// decodes nothing, so a worker holds no specification (D716).
+    /// The decoder: the database thread's, or a decoding worker's own load (D696); none on a
+    /// preparation's worker, which reads its walk's lift and decodes nothing (D716).
     pub decoder: Option<&'a Disassembler>,
     /// The register the processor specification names as the program counter.
     pub program_counter: &'a str,
@@ -229,8 +235,8 @@ pub struct Assembly<'a> {
     pub compiler: &'a LanguageProfile,
 }
 
-/// A target less its decoder: what crosses to a worker, which reads its walk's lift and decodes
-/// nothing (D695, D716). Every field is shared, so it is `Send`.
+/// A target less its decoder: what crosses to a worker, a preparation's decoding nothing (D716), a
+/// walk's, table read's or listing's with its own load (D696). Every field is shared, so `Send`.
 pub(crate) struct TargetParts<'a> {
     arch: &'a r2ssa::Arch,
     program_counter: &'a str,
@@ -246,12 +252,47 @@ pub(crate) struct TargetParts<'a> {
     premises: std::collections::BTreeSet<r2source::Premise>,
 }
 
-impl TargetParts<'_> {
-    /// The target again, with no decoder: a worker's (D716).
+impl<'a> TargetParts<'a> {
+    /// The library rows this program's imports bind.
+    pub(crate) const fn imports(&self) -> &'a crate::imports::Imports {
+        self.imports
+    }
+
+    /// What the binary's own debug information declares.
+    pub(crate) const fn declarations(&self) -> &'a r2abi::Declarations {
+        self.declarations
+    }
+
+    /// The function's convention.
+    pub(crate) const fn convention(&self) -> &Arc<ConventionModel> {
+        &self.convention
+    }
+
+    /// What a call here may run under.
+    pub(crate) const fn call(&self) -> &Arc<ConventionModel> {
+        &self.call
+    }
+
+    /// The architecture's tables, shared by every thread.
+    pub(crate) const fn arch(&self) -> &'a r2ssa::Arch {
+        self.arch
+    }
+
+    /// The target again, with no decoder: a preparation's worker (D716).
     pub(crate) fn target(&self) -> NativeTarget<'_> {
+        self.decoding(None)
+    }
+
+    /// The target again, decoding with `disasm`: the same specification, a decoding worker's load
+    /// (D696).
+    pub(crate) fn with<'b>(&'b self, disasm: &'b Disassembler) -> NativeTarget<'b> {
+        self.decoding(Some(disasm))
+    }
+
+    fn decoding<'b>(&'b self, decoder: Option<&'b Disassembler>) -> NativeTarget<'b> {
         NativeTarget {
             arch: self.arch,
-            decoder: None,
+            decoder,
             program_counter: self.program_counter,
             cpu: self.cpu,
             convention: Arc::clone(&self.convention),
@@ -286,7 +327,7 @@ impl<'a> NativeTarget<'a> {
         }
     }
 
-    /// The decoder, which only the database thread holds: a walk asks it, never a preparation.
+    /// The decoder a walk asks, never a preparation: a preparation's worker holds none (D716).
     pub(crate) fn decoder(&self) -> Result<&'a Disassembler, NativeRefusal> {
         self.decoder
             .ok_or(NativeRefusal::Machine("this thread holds no decoder"))
@@ -779,7 +820,7 @@ pub(crate) struct ListedWalk {
 /// The walk `walk_reading` makes, keeping each instruction's own decode.
 pub(crate) fn listed_walk(
     target: &NativeTarget<'_>,
-    program: &dyn Program,
+    program: &dyn Walkable,
     entry: u64,
     held: Option<Tables>,
     read: &TableRounds<'_>,
@@ -836,7 +877,7 @@ pub(crate) fn listed_walk(
 /// against the imports' declarations alone; no arm is lifted. A refused read leaves the walk no table and says why.
 pub(crate) fn dispatch_tables(
     target: &NativeTarget<'_>,
-    program: &dyn Program,
+    program: &dyn Walkable,
     entry: u64,
 ) -> Tables {
     let (native, disasm) = match Native::over(target, program).and_then(|native| {
@@ -890,7 +931,7 @@ fn read_regions(
 /// round's tables, so a round lifts only what its arms newly reach (D367).
 pub(crate) fn later_tables(
     target: &NativeTarget<'_>,
-    program: &dyn Program,
+    program: &dyn Walkable,
     entry: u64,
     first: &Tables,
 ) -> Tables {
@@ -1096,7 +1137,13 @@ impl Tables {
     /// Whether a walk through the first round's arms stopping at `stops` asks the later rounds:
     /// it stops at a dispatch the first round did not see. O(stops log stops).
     pub(crate) fn later_reached(&self, mut stops: impl Iterator<Item = u64>) -> bool {
-        !self.whole && !self.read.is_empty() && stops.any(|stop| !self.stopped.contains(&stop))
+        self.leaves_later() && stops.any(|stop| !self.stopped.contains(&stop))
+    }
+
+    /// Whether a walk through these arms may still ask a later round: some table was read, and not
+    /// every round. `O(1)`.
+    pub(crate) fn leaves_later(&self) -> bool {
+        !self.whole && !self.read.is_empty()
     }
 
     fn stops(stop: &crate::body::Unresolved) -> bool {
@@ -1381,12 +1428,11 @@ pub(crate) fn handed(
     allow(name_decides_fact, reason = "table lookup by C identifier")
 )]
 pub(crate) fn declared_return(
-    target: &NativeTarget<'_>,
-    program: &dyn Program,
+    (declarations, imports): (&r2abi::Declarations, &crate::imports::Imports),
+    program: &dyn AloneProgram,
     address: u64,
 ) -> Option<crate::discovery::Return> {
     use crate::discovery::{Citation, Never, Return};
-    let declarations = target.declarations;
     // `DW_AT_noreturn` is a declaration with no premise (D255); folded bodies declared apart state none.
     let stated = (declarations.function_at(address)).is_some_and(|prototype| prototype.noreturn);
     if let Some(citation) = Citation::debug_info(declarations, address).filter(|_| stated) {
@@ -1403,7 +1449,7 @@ pub(crate) fn declared_return(
             .map(|citation| Return::Never(Never::cited(citation)));
     };
     // Only a cited row states a "never" (D485); every other call comes back.
-    let row = target.imports.row(name.text()).filter(|row| row.noreturn);
+    let row = imports.row(name.text()).filter(|row| row.noreturn);
     Some(match row.and_then(Citation::of) {
         Some(citation) => Return::Never(Never::cited(citation)),
         None => Return::Comes,

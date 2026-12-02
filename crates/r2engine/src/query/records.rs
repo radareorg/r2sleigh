@@ -6,12 +6,12 @@
 //! happened to equal an address it knew; these are the answers it needs
 //! instead, and what is left for it is column layout.
 
-use crate::machine::Machine;
+use crate::machine::Decoder;
 use r2il::Endianness;
 use r2sleigh_lift::{NumberSpan, Syntax};
 
 use super::references::Role;
-use crate::native::Program;
+use crate::native::Walkable;
 use r2source::confidence::{Basis, Confidence, Fact, Mark};
 
 /// Which decoder the code at an address is written in.
@@ -21,7 +21,7 @@ use r2source::confidence::{Basis, Confidence, Fact, Mark};
 /// boundary decodes the rest of itself wrongly unless it asks again at every
 /// line.
 pub trait Decoders {
-    fn at(&self, vaddr: u64) -> Option<&Machine>;
+    fn at(&self, vaddr: u64) -> Option<Decoder<'_>>;
 }
 
 /// A call's callee, as the call names it.
@@ -55,7 +55,7 @@ pub trait Parameters {
 /// data is big, so asking the Sleigh specification which way a pool word reads
 /// gives the wrong answer on exactly the binaries that have pool words.
 pub struct Memory<'a> {
-    pub program: &'a dyn Program,
+    pub program: &'a dyn Walkable,
     pub endian: Endianness,
 }
 

@@ -90,6 +90,32 @@ pub fn install() {
     unsafe { libmimalloc_sys::mi_option_set(PURGE_DELAY, NEVER) };
 }
 
+/// Ready the allocator for a pool of `width` workers: only workers load Sleigh in parallel, so a
+/// run at W = 1 keeps glibc's arenas as they are (D26, D696).
+pub fn workers(width: usize) {
+    if width > 1 {
+        arenas_grow_in_large_steps();
+    }
+}
+
+/// glibc's `M_TOP_PAD` (`malloc.h`).
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const M_TOP_PAD: std::ffi::c_int = -2;
+
+/// A thread arena grows by `M_TOP_PAD` per `mprotect` under the address-space lock: 64 workers'
+/// Sleigh loads took 1.7 s each at 128 KiB, 0.34 s at 64 MiB (cold-closure, "D696 and D717").
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn arenas_grow_in_large_steps() {
+    unsafe extern "C" {
+        fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    // SAFETY: glibc's `mallopt` is thread-safe and takes no pointer; arenas read it as they grow.
+    unsafe { mallopt(M_TOP_PAD, 64 << 20) };
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn arenas_grow_in_large_steps() {}
+
 /// The heap profile of one run, where the build takes one and `R2S_HEAP_PROFILE` asks; written to
 /// `dhat-heap.json` when it drops.
 pub struct Profile {

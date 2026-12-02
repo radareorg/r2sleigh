@@ -64,7 +64,9 @@ impl Session {
     fn of(path: &str, image: Image) -> Result<Self, String> {
         let mut program = OpenProgram::of(Opened::of(image));
         // `anal.threads` defaults to every core (ruling OR3); `R2S_THREADS` states another.
-        program.set_threads(default_threads()?)?;
+        let width = default_threads()?;
+        crate::allocator::workers(width);
+        program.set_threads(width)?;
         Ok(Self {
             color: 0,
             grepped: false,

@@ -23,7 +23,11 @@ pub(crate) const KEYS: &[Key] = &[
         name: "anal.threads",
         summary: "workers that read callee bodies in parallel, every core by default (r2s only)",
         get: |session| session.program.threads().to_string(),
-        set: |session, value| session.program.set_threads(threads(value)?),
+        set: |session, value| {
+            let width = threads(value)?;
+            crate::allocator::workers(width);
+            session.program.set_threads(width)
+        },
     },
     Key {
         name: "asm.bytes",

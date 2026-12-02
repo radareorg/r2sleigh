@@ -102,7 +102,9 @@ TIMED = [("0pack", "pdd @ 0x0058e3d0"), ("0pack", "pdd @ 0x0062ecf0"),
          # The walk alone (D55, OR7) and the reference index, each cold.
          ("vim", "afb @ 0x1d52a0"), ("0pack", "ax"),
          # Thumb runs an `it` commits context in: their captures are decoded again, counted (D716).
-         ("libarm.so", "aa")]
+         ("libarm.so", "aa"),
+         # A mid-size survey no decoding batch repays: W = 64 must cost no more than W = 1 (D696).
+         ("ls-focal", "aa; afl")]
 # A session holds what a later request reads again, not what one request built: its peak RSS against
 # one cold request's of the same build (D588, doc/adr-memory-model.md "Retention").
 SESSION_HELD = ("pumasim session: pdd of 50 functions", "pumasim pdd @ 0x0023fdf0", 1.3)
