@@ -42,9 +42,8 @@ enum Tabled {
 }
 
 impl BodyWalk {
-    /// The tables a dispatch round asks of this body: its first round, where it stops at a
-    /// dispatch and has read none; its later rounds, where its walk through the first round's arms
-    /// stops at a dispatch that round did not see.
+    /// The tables a dispatch round asks of this body: its first round where it stops at a dispatch,
+    /// its later rounds where its walk through the first round's arms stops at a new one.
     pub(super) fn asks(&self) -> Option<Asks> {
         match &self.tables {
             Tabled::Unread if self.trace.dispatches().next().is_some() => Some(Asks::First),
@@ -55,9 +54,8 @@ impl BodyWalk {
         }
     }
 
-    /// Whether following the arms of `first`, this body's first round, reaches a dispatch that round
-    /// did not see: whether a dispatch round asks the later rounds, as `Walking::dispatched` follows
-    /// them, against `returns`. `None` where reading on is a defect, which the round meets itself.
+    /// Whether following `first`'s arms, as `Walking::dispatched` does, reaches a dispatch it did
+    /// not see, against `returns`; `None` where reading on is a defect the round meets itself.
     pub(super) fn reaches_later(
         mut self,
         first: &crate::native::Tables,
@@ -246,9 +244,8 @@ impl Steps for Reader<'_> {
     }
 }
 
-/// What one step came to on a worker: its result, the byte ranges it read and the work it counted,
-/// which join the survey's on the database thread; or the step back, where this thread holds no
-/// decoder; or the request's stop.
+/// A step on a worker: its result with its byte ranges and counts, the step back where this thread
+/// holds no decoder, or the request's stop.
 enum Taken {
     Stepped(
         u64,
@@ -260,9 +257,8 @@ enum Taken {
     Stopped,
 }
 
-/// The steps a worker takes per round: its first pays its specification load, about 0.13 s
-/// (cold-closure "Step 0" (6)), the work of about 500 walks or resumes of 0.2 to 0.3 ms (vim,
-/// pumasim, 0pack); a round spreads over no more workers than its steps repay (D696).
+/// The steps that repay a worker's specification load: 0.13 s against walks of 0.2 to 0.3 ms
+/// (doc/adr-cold-closure.md, "D696 and D717 as built").
 const STEPS_PER_WORKER: usize = 512;
 
 /// The steps a worker that already holds its specification takes per round: what keeps a run's
@@ -433,6 +429,27 @@ impl<'p, S: Source + Sync + 'static> Walking<'p, S> {
         })
     }
 
+    /// A step a worker took, its reads and counts joining the survey's here; a step whose decoder
+    /// only this thread holds is taken here, through the view.
+    fn taken(
+        &self,
+        taken: Taken,
+        returns: &dyn Fn(u64, bool) -> bool,
+    ) -> (u64, Stepped<BodyWalk, NativeRefusal>) {
+        match taken {
+            Taken::Stepped(address, one, reads, control) => {
+                self.program.db.reads_all(reads);
+                self.program.db.inputs().control.absorb(&control);
+                (address, one)
+            }
+            Taken::Here(address, step) => (
+                address,
+                crate::discovery::step(self, address, step, returns),
+            ),
+            Taken::Stopped => crate::Stopped::throw(),
+        }
+    }
+
     /// The steps of a walk read through the view, decoding with the program's own machines.
     fn reader(&self) -> Reader<'_> {
         Reader {
@@ -555,22 +572,8 @@ impl<S: Source + Sync + 'static> Walker for Walking<'_, S> {
                 (steps.map(|task| step_apart(pooled, returning, task))).collect::<Vec<_>>()
             },
             |_, taken| {
-                for taken in taken.expect("no step's result is taken early") {
-                    let (address, one) = match taken {
-                        Taken::Stepped(address, one, reads, control) => {
-                            db.reads_all(reads);
-                            db.inputs().control.absorb(&control);
-                            (address, one)
-                        }
-                        // A decoder only this thread holds: the same step, through the view.
-                        Taken::Here(address, step) => (
-                            address,
-                            crate::discovery::step(self, address, step, &returns),
-                        ),
-                        Taken::Stopped => crate::Stopped::throw(),
-                    };
-                    stepped.insert(address, one);
-                }
+                let taken = taken.expect("no step's result is taken early");
+                stepped.extend(taken.into_iter().map(|taken| self.taken(taken, &returns)));
                 Vec::new()
             },
         );

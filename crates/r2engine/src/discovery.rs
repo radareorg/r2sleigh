@@ -87,9 +87,8 @@ pub struct Transfers {
     pub entered_in: BTreeMap<u64, bool>,
 }
 
-/// One body's walk read on from where it stands: walked first, or continued past a call once that
-/// call is known to come back. A step reads its own walk and the returns it is told, nothing else,
-/// so the steps of one round may be taken in any order or at once (D696).
+/// A body walked first, or continued past a call once known to come back: a step reads only its
+/// walk and the returns it is told (doc/adr-cold-closure.md, "D696 and D717 as built").
 pub trait Steps {
     type Walk;
     type Refusal;
@@ -129,9 +128,8 @@ pub enum Stepped<W, E> {
     Opened(Vec<Transfers>, Result<W, E>),
 }
 
-/// Whether a call to a callee comes back, as one round reads it: an earlier run's answer or a
-/// declaration, else whether the callee joined `returning` before the round began. No step of the
-/// round moves it (D696).
+/// Whether a call comes back, as one round reads it: an earlier run's answer or a declaration, else
+/// whether the callee joined `returning` before the round began; no step moves it (D696).
 pub struct Oracle<'a> {
     /// What an earlier run settled, where the fixpoint reads one: then it runs on the database's
     /// thread, which holds those answers.
@@ -195,9 +193,8 @@ pub fn round_here<W: Walker + ?Sized>(
 
 /// How discovery reads bodies: walked once, and continued past a call once that call is known to come back.
 pub trait Walker: Steps {
-    /// Take each step of one round against `oracle`, one result per body, by address. Each step
-    /// reads only its own walk and the oracle, so a walker may take them in any order or at once;
-    /// here they are taken in address order on this thread (D696).
+    /// Each step of one round against `oracle`, by address; steps may run in any order or at once,
+    /// and here run in address order on this thread (D696).
     fn round(
         &self,
         steps: BTreeMap<u64, Step<Self::Walk>>,
@@ -213,10 +210,8 @@ pub trait Walker: Steps {
     /// dispatch is read, so that reading one finds its callees decided.
     fn answered(&self, _returns: &BTreeMap<(u64, bool), Return>) {}
 
-    /// Read ahead, where the walker can read them apart, the tables the dispatch round about to run
-    /// over `walks` asks, against the `answers` it was just told and `oracle`, the returns the
-    /// round begins from: each read ahead is one the round asks, read as the round would read it
-    /// (D696). Nothing by default.
+    /// Read ahead the tables the dispatch round over `walks` asks, against `answers` just told and
+    /// the round's `oracle`, each as the round would read it (D696); nothing by default.
     fn read_ahead(
         &self,
         _walks: &BTreeMap<u64, Result<Self::Walk, Self::Refusal>>,
@@ -434,10 +429,8 @@ enum Wait {
     TailCall,
 }
 
-/// The joint least fixpoint of the believed functions and those that can return, one whatever the
-/// order because walks are bounded by fixed stated entries. It is reached in rounds: each round's
-/// steps read one snapshot of the returns and are merged in address order (D696,
-/// doc/adr-cold-closure.md "D696 as built").
+/// The joint least fixpoint of the believed functions and those that return, reached in rounds
+/// over one snapshot of the returns each (doc/adr-cold-closure.md, "D696 and D717 as built").
 struct Fixpoint<'w, W: Walker> {
     walker: &'w W,
     /// What an earlier run settled, by address and instruction set, which this one neither walks nor revises.
@@ -490,9 +483,8 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
         }
     }
 
-    /// Rounds until no body is left to walk or resume, then the reads that wait on a still fixpoint.
-    /// Each round walks or resumes a body only where the returns grew or a body joined, and both
-    /// only grow over finite sets, so it ends.
+    /// Rounds until no body is left to walk or resume, then the reads at a still fixpoint; the
+    /// returns and the believed only grow over finite sets, so it ends.
     fn run(&mut self) {
         loop {
             self.walker.poll();
@@ -1231,9 +1223,8 @@ mod tests {
         (seen(found), format!("{:?}", found.returns), walks)
     }
 
-    /// A chain of calls each held at its call until its callee comes back a round later: the
-    /// rounds resume every walk to its end, as one serial walk would, whatever order a round's
-    /// steps are taken in (D696).
+    /// Walks held at calls until their callees come back a round later reach the fixpoint, whatever
+    /// order a round's steps take (D696).
     #[test]
     fn rounds_resume_each_walk_to_the_fixpoint_whatever_order_their_steps_take() {
         let bodies: [(u64, &[Step]); 6] = [

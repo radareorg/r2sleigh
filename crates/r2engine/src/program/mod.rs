@@ -74,6 +74,28 @@ pub(super) struct Rulings {
 }
 
 impl Rulings {
+    /// The ids of the conventions the program assembled: its default, Go's three, each one stated.
+    fn of(
+        assembled: &Result<Assembled, Unassembled>,
+        [go, go_abi0, go_unstated]: [&Option<Result<Assembled, Unassembled>>; 3],
+        stated: &BTreeMap<r2abi::ConventionId, Result<Assembled, Unassembled>>,
+    ) -> Self {
+        let id = |held: &Result<Assembled, Unassembled>| {
+            held.as_ref()
+                .map(|held| held.convention)
+                .map_err(Clone::clone)
+        };
+        Self {
+            assembled: id(assembled),
+            go: go.as_ref().map(id),
+            go_abi0: go_abi0.as_ref().map(id),
+            go_unstated: go_unstated.as_ref().map(id),
+            stated: (stated.iter())
+                .map(|(key, held)| (*key, id(held)))
+                .collect(),
+        }
+    }
+
     /// The convention the function at `entry` runs under: the one its declaration states, else its
     /// language's (Go: ABIInternal, ABI0 where pclntab marks assembly, else refused). O(log functions).
     pub(super) fn convention_at(
@@ -219,20 +241,7 @@ impl Machines {
         let imports = container.symbols.iter().filter(|symbol| symbol.import);
         rows.read_mangled(imports.map(|symbol| symbol.name.as_ref()));
         let linkage = crate::imports::Linkage::of(container);
-        fn id(held: &Result<Assembled, Unassembled>) -> Result<r2abi::ConventionId, Unassembled> {
-            held.as_ref()
-                .map(|held| held.convention)
-                .map_err(Clone::clone)
-        }
-        let rulings = Rulings {
-            assembled: id(&assembled),
-            go: go.as_ref().map(id),
-            go_abi0: go_abi0.as_ref().map(id),
-            go_unstated: go_unstated.as_ref().map(id),
-            stated: (stated.iter())
-                .map(|(key, held)| (*key, id(held)))
-                .collect(),
-        };
+        let rulings = Rulings::of(&assembled, [&go, &go_abi0, &go_unstated], &stated);
         Ok(Self {
             machine,
             thumb,

@@ -1,6 +1,5 @@
-//! Each walked body's lines as the reference index reads them, listed on the pool: pure per-body
-//! rows read against a snapshot, each held only where what it read is what the database holds
-//! (doc/adr-cold-closure.md, "D717 as built").
+//! Each walked body's lines as the reference index reads them, listed on the pool and checked
+//! against the database (doc/adr-cold-closure.md, "D696 and D717 as built").
 
 use std::collections::BTreeMap;
 
@@ -30,11 +29,8 @@ enum Listed {
     Stopped,
 }
 
-/// Each walked body of `walked` listed on the pool, in runs as many as their work repays a worker
-/// for, against the survey's answers, by entry: only bodies every answer and convention of whose
-/// listing the database holds, asked again in the index's frame; every other body, and every body
-/// of a program whose calls a mode map enters or whose work repays fewer than two workers, is
-/// absent, for the index to list here in address order. `O(bodies)` scheduling, at most W runs live.
+/// The bodies of `walked` listed on the pool whose reads the database holds, by entry; the rest are
+/// absent, for the index to list here in address order. `O(bodies)`, at most W runs live (D717).
 pub(super) fn listed<S: Source + Sync + 'static>(
     view: &View<'_, S>,
     survey: &Survey,

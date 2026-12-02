@@ -1,6 +1,5 @@
-//! The tables a survey's dispatch round asks, read ahead on the pool: each row the round asks, read
-//! as the round would read it, or left for the round to read on the database's thread
-//! (doc/adr-cold-closure.md, "D696 as built").
+//! The tables a survey's dispatch round asks, read ahead on the pool or left to the round
+//! (doc/adr-cold-closure.md, "D696 and D717 as built").
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -96,15 +95,8 @@ impl<S: Source + Sync + 'static> Drop for Abandon<'_, S> {
 }
 
 impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
-    /// Each table read the round asks of `asked`, read on the pool: the first reads in runs, as many
-    /// as their work repays a worker for (none, where it repays fewer than two: the round reads
-    /// them here), each later read apart. A body's first read that leaves later rounds open queues
-    /// its later read, taken only where its walk through the first round's arms, against the
-    /// returns the round begins from, reaches a dispatch that round did not see: the round reads on
-    /// against returns that only grow, so it reaches that dispatch too. A row is held only where
-    /// every answer and convention its read took is the one the database holds, asked again in its
-    /// frame, so it records and holds what computing it here would; every other row is left to the
-    /// round. `O(rows)` scheduling, at most W runs live.
+    /// The round's table reads of `asked` on the pool, a later read only where a probe of the walk
+    /// reaches a new dispatch; `O(rows)`, at most W runs live (cold-closure, "D696 and D717").
     pub(super) fn read(&self, db: &Db<ProgramInputs<S>>, asked: BTreeMap<Node, (Asks, &BodyWalk)>) {
         use crate::pool::{Results, Step};
         let abandon = Abandon {
@@ -182,21 +174,33 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
                 tasks.into_iter().map(read).collect::<Vec<_>>()
             },
             |_, taken| {
-                let mut later = Vec::new();
-                for (key, taken) in taken.expect("no table read is taken early") {
-                    abandon.suspended.borrow_mut().remove(&key);
-                    match taken {
-                        Taken::Tables(read) => later.extend(self.finish(db, key, *read)),
-                        Taken::Unasked | Taken::Here => abandon.abandon(key),
-                        Taken::Stopped => {
-                            abandon.abandon(key);
-                            crate::Stopped::throw()
-                        }
-                    }
-                }
-                later
+                let taken = taken.expect("no table read is taken early").into_iter();
+                (taken.filter_map(|(key, taken)| self.taken(db, &abandon, key, taken))).collect()
             },
         );
+    }
+
+    /// One row a worker read: held where the database holds what it read, naming the later read a
+    /// held first read leaves open; else abandoned, for the round to read.
+    fn taken(
+        &self,
+        db: &Db<ProgramInputs<S>>,
+        abandon: &Abandon<'_, S>,
+        key: Key,
+        taken: Taken,
+    ) -> Option<Batch> {
+        abandon.suspended.borrow_mut().remove(&key);
+        match taken {
+            Taken::Tables(read) => self.finish(db, key, *read),
+            Taken::Unasked | Taken::Here => {
+                abandon.abandon(key);
+                None
+            }
+            Taken::Stopped => {
+                abandon.abandon(key);
+                crate::Stopped::throw()
+            }
+        }
     }
 
     /// Hold `key`'s row with its worker's read where the database holds what it read, and name the
@@ -287,10 +291,8 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
     }
 }
 
-/// What a body's table read asks the database before it walks, asked in its row's frame as the
-/// row's query asks it (after the first round, for a later read): the view, the target and the
-/// halting stubs. `None` where only this thread can read it: no target, or no specification a
-/// worker loads.
+/// What a body's table read asks before it walks, asked in its row's frame as its query asks it;
+/// `None` where only this thread reads it (no target, or no specification a worker loads).
 fn gather<'a, S: Source + Sync + 'static>(
     db: &'a Db<ProgramInputs<S>>,
     key: Key,

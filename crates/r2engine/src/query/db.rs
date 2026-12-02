@@ -745,9 +745,8 @@ impl<I: Inputs + 'static> Db<I> {
         typed.hold(self, key, value, frame).0
     }
 
-    /// Finish the suspended row at `key` as [`Db::resume`] does where `asked`, run in the row's
-    /// frame so the rows it asks are the row's dependencies, says the pure part read what the
-    /// database holds; else drop it as [`Db::abandon`] does. Whether it was held (D696).
+    /// [`Db::resume`] where `asked`, run in the row's frame (its asks the row's dependencies), says
+    /// the pure part read what the database holds; else [`Db::abandon`]. Whether held (D696).
     pub fn resume_asking<Q: Query<I>>(
         &self,
         key: &Q::Key,

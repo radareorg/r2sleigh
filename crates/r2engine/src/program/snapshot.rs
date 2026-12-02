@@ -42,10 +42,8 @@ impl<'a, S: Source + Sync + 'static> Tables<'a, S> {
     }
 }
 
-/// What a walk reads on any thread beside the bytes and the container: the starts that bound a
-/// body, the stubs whose rows halt on an argument, the register a call leaves its return address
-/// in, the program's import rows and convention for its slots, and the specifications a worker
-/// loads its own decoders from (D696). Held rows, shared by `Arc`; `Sync`.
+/// What a walk reads on any thread beside the bytes and the container, and the specifications a
+/// worker loads its decoders from (D696): held rows shared by `Arc`, `Sync`.
 pub(super) struct Walks<'a> {
     starts: Arc<StatedStarts>,
     halting: Arc<BTreeMap<u64, crate::body::Halting>>,
@@ -92,9 +90,8 @@ pub(super) type Models = BTreeMap<r2abi::ConventionId, Option<Arc<ConventionMode
 /// Each call target a read asked the model of, and the model it was told.
 pub(super) type Conventions = Vec<(u64, Option<Arc<ConventionModel>>)>;
 
-/// What a body's supervisor calls are sealed to, as the view reading it would say: unsealed (a
-/// table read's view seals none), the body's held `SupervisorHalts` row, or a row nothing gathered,
-/// which a read asking it misses.
+/// A body's supervisor seal as its reader's view says: none (a table read's), its `SupervisorHalts`
+/// row, or one nothing gathered, which a read asking it misses.
 #[derive(Default)]
 pub(super) enum Supervisor {
     #[default]

@@ -58,9 +58,8 @@ fn session(literal: Literal, width: usize) -> (String, String) {
     (said, format!("{:?} {work}", program.analysis_stats()))
 }
 
-/// W = 1 and W = 4 give the same bytes and the same counts: the pool computes only pure values,
-/// and the database's gathers commute, whichever order the workers finish in (invariant 3). A chain
-/// is surveyed in one round per link, each walk held at its call until its callee comes back (D696).
+/// W = 1 and W = 4 give the same bytes and counts, whatever order the workers finish in (invariant
+/// 3); a chain is surveyed a round per link (D696).
 #[test]
 fn every_width_answers_alike_and_counts_alike() {
     let programs: [fn() -> Literal; 5] = [
@@ -136,10 +135,8 @@ fn surveyed(literal: Literal, width: usize, rendered: &[u64]) -> (String, String
     (said, format!("{:?} {work}", program.analysis_stats()))
 }
 
-/// Programs large enough that a round spreads over workers: 1,365 bodies walk first in one round
-/// (two workers' worth, `STEPS_PER_WORKER`), and 80 bodies' first tables and their later rounds
-/// read ahead (two, `READS_PER_WORKER`) (D696). W = 1 takes every step on the database thread, W = 4
-/// on workers: one survey, one rendering, one count.
+/// A survey spread over workers (1,365 first walks, 80 first and later table reads, D696) answers
+/// and counts as one thread does.
 #[test]
 fn a_survey_spread_over_workers_answers_as_one_thread_does() {
     let programs: [(fn() -> Literal, u64); 2] = [
@@ -154,9 +151,8 @@ fn a_survey_spread_over_workers_answers_as_one_thread_does() {
     assert_eq!(nested.matches("switch (").count(), 2, "{nested}");
 }
 
-/// The reference index listed over workers is the one listed on one thread (D717): every claim and
-/// its coverage, what `axt` lists of an address, and the counts. A 1,365-body tree spreads its
-/// plain bodies; 400 nested switches list through the tables their walks held.
+/// The reference index listed over workers (a 1,365-body tree, 400 nested switches) is the one
+/// listed on one thread: claims, coverage, `axt` and counts (D717).
 #[test]
 fn an_index_listed_over_workers_is_the_one_listed_on_one_thread() {
     let index = |literal: Literal, width: usize, wanted: u64| {

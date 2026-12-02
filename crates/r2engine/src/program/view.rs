@@ -524,9 +524,8 @@ impl<S: Source + Sync + 'static> crate::native::Program for View<'_, S> {
     }
 }
 
-/// The model a call to `callee` runs under where the program states it: a bound import's program
-/// default, a body's own where it is stated; `None` runs it under `AnyCall` (RULING 1.6, 2.6). Both
-/// readers rule it here, through `ruled` and `model` (D696).
+/// The model a call to `callee` runs under where the program states it (`None`: `AnyCall`, RULING
+/// 1.6, 2.6); the view and a worker's snapshot both rule it here (D696).
 #[cfg_attr(
     dylint_lib = "r2sleigh_lints",
     allow(name_decides_fact, reason = "table lookup by C identifier")

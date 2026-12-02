@@ -42,10 +42,8 @@ impl Pool {
         self.width
     }
 
-    /// How many parts a batch of `items` is split into, each run by one worker that first pays its
-    /// specification load (D695), which about `per` items' work repays: at most W, and 1 (this
-    /// thread, which holds its own) where the work cannot repay two. A schedule, never an analysis
-    /// bound: each item's result is the same whichever part runs it (D696).
+    /// The parts a batch of `items` takes, one worker's specification load repaid by `per` items: at
+    /// most W, 1 (this thread) where it repays fewer than two; a schedule, never a bound (D696).
     pub fn spread(&self, items: usize, per: usize) -> usize {
         (items / per.max(1)).clamp(1, self.width)
     }

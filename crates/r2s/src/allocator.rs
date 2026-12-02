@@ -95,10 +95,8 @@ pub fn install() {
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const M_TOP_PAD: std::ffi::c_int = -2;
 
-/// The C++ allocations of each worker's Sleigh load go to glibc, whose thread arena grows by
-/// `M_TOP_PAD` per `mprotect` under the address space's write lock: at the 128 KiB default, 64
-/// workers loading at once took 1.7 s each, at 64 MiB 0.34 s; untouched pad is not resident
-/// (doc/adr-cold-closure.md, "D696 as built").
+/// A thread arena grows by `M_TOP_PAD` per `mprotect` under the address-space lock: 64 workers'
+/// Sleigh loads took 1.7 s each at 128 KiB, 0.34 s at 64 MiB (cold-closure, "D696 and D717").
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn arenas_grow_in_large_steps() {
     unsafe extern "C" {
