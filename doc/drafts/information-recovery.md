@@ -448,8 +448,10 @@ monotone (2).
   feeds only a return is counted neither as evidence nor in may-read. That breaks A1 (every slot read in
   any execution is in may(f)): the implementation dropped reads the theorem requires. A fix with a
   regression test from the bytes and a blocking equivalence run is in progress.
-- **Process.** D714 lets equivalence report without blocking inside round 19, which is how a dropped
-  argument went unseen for three merges. Equivalence must block every item that changes what is proven
+- **Process.** Equivalence did run on #430 and named D694's `differs` (run 46736751426), but the
+  ratchet was already red since D693's merge (one judged residual-trap left unblessed), round items
+  merged locally without their own PRs, and #430's checks went unread: that is how a dropped argument
+  went unseen for three merges. Equivalence must block every item that changes what is proven
   (arity, results, types, rendering); only the census and timing may report until the round's exit.
 - r2s takes no address expressions (`s main+4`, `pd 3 @ 0x2fcab-8`): the survey's S2, met here while
   measuring.

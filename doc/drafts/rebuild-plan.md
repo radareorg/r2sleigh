@@ -62,7 +62,7 @@ Status: draft (2026-12-02). Synthesised from four lenses (interprocedural facts;
 
 ## 5. Process
 
-- **Encode D714 in CI.** `ci.yml:78` turns `full` off unless the base is master or labelled `full-ci`; both equivalence jobs need it, so no round-19 stacked PR ran equivalence. Add `round-19` and the `r19-*` stack bases to that test.
+- **Encode D714 in CI.** #430 carries `full-ci`, so equivalence ran and named D694's `differs`, but the ratchet was already red and the checks went unread. Keep the ratchets green on the integration branch, read the PR's checks at every push, and run both ratchets for any PR based on a round branch (D729).
 - **A1 containment, independent of recovery:** may(f) ⊇ every entry slot with a raw SSA use, minus A2's exemptions; an engine test over shapes.c (fails on cb3b5243) and a D45 mutant.
 - **Census:** keep the text diff; a typed column triages moves, never blesses them.
 - **Experiments on probe branches**, never environment switches.
