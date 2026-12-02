@@ -83,6 +83,10 @@ import threading
 import time
 import tomllib
 
+# Each job reads on one thread: the jobs fan out over the cores, so r2s's every-core default
+# (ruling OR3) would oversubscribe them. Set R2S_THREADS to run each at another width.
+os.environ.setdefault("R2S_THREADS", "1")
+
 VERDICTS = ("r2s-right", "r2-right", "unfilled", "deliberate")
 # A judged radare2-only value names radare2's line (6.2.4) when radare2 is wrong or spells it on purpose, an open row otherwise.
 MISSED_WITNESS = {"r2s-right": "r2_line", "deliberate": "r2_line", "r2-right": "row", "unfilled": "row"}

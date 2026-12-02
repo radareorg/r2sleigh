@@ -22,6 +22,7 @@ fn run(name: &str, script: &str) -> String {
 
 fn run_at(path: &std::path::Path, script: &str) -> String {
     let done = Command::new(env!("CARGO_BIN_EXE_r2s"))
+        .env("R2S_THREADS", "1")
         .args(["-q", "-c", script])
         .arg(path)
         .output()

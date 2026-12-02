@@ -36,6 +36,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from census import COMMITTED, ROOT, corpus, r2s  # noqa: E402
 
+# Each job reads on one thread: the jobs fan out over the cores, so r2s's every-core default
+# (ruling OR3) would oversubscribe them. Set R2S_THREADS to run each at another width.
+os.environ.setdefault("R2S_THREADS", "1")
+
 AFV = re.compile(r"^var (?P<ty>.+) (?P<name>\S+) @ entry\.sp(?P<sign>[-+])0x(?P<off>[0-9a-f]+)"
                  r"(?: ; (?P<fate>.+))?$")
 ARRAY = re.compile(r"^(?P<name>\w+)\[(?P<n>\d+)\]$")

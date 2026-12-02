@@ -51,6 +51,7 @@ fn r2s(script: &str) -> Run {
 fn on(binary: PathBuf, script: &str) -> Run {
     let done = started(
         Command::new(env!("CARGO_BIN_EXE_r2s"))
+            .env("R2S_THREADS", "1")
             .args(["-q", "-c", script])
             .arg(binary),
     )
@@ -924,6 +925,7 @@ fn a_configuration_key_is_read_set_and_refused_by_radare2s_names() {
     // `-e` sets a key before the script runs, and a bad one ends the shell.
     let flagged = started(
         Command::new(env!("CARGO_BIN_EXE_r2s"))
+            .env("R2S_THREADS", "1")
             .args(["-q", "-e", "scr.color=1", "-c", "pd 1 @ 0x401330"])
             .arg(fixture()),
     )
@@ -932,6 +934,7 @@ fn a_configuration_key_is_read_set_and_refused_by_radare2s_names() {
     assert!(String::from_utf8_lossy(&flagged.stdout).contains("\x1b["));
     let refused = started(
         Command::new(env!("CARGO_BIN_EXE_r2s"))
+            .env("R2S_THREADS", "1")
             .args(["-q", "-e", "asm.byte=1", "-c", "q"])
             .arg(fixture()),
     )
@@ -1497,6 +1500,7 @@ fn the_blocks_and_the_graph_ask_the_walk_alone() {
     {
         let done = started(
             Command::new(env!("CARGO_BIN_EXE_r2s"))
+                .env("R2S_THREADS", "1")
                 .env("R2S_STATS", "1")
                 .args(["-q", "-c", &format!("{command} @ {address}")])
                 .arg(binary),
@@ -1632,6 +1636,7 @@ fn a_closed_pipe_ends_the_shell_quietly() {
     use std::io::Read;
     let mut child = started(
         Command::new(env!("CARGO_BIN_EXE_r2s"))
+            .env("R2S_THREADS", "1")
             // Twenty listings, past any pipe's buffer, so a write meets the closed end.
             .args(["-q", "-c", &["pd 20000"; 20].join(";")])
             .arg(fixture()),
@@ -1653,12 +1658,14 @@ fn a_pipe_closed_between_prompts_ends_the_shell_at_the_prompt() {
     use std::io::{Read, Write};
     let mut child = {
         let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
-        (Command::new(env!("CARGO_BIN_EXE_r2s")).arg(fixture()))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("the shell runs")
+        (Command::new(env!("CARGO_BIN_EXE_r2s"))
+            .env("R2S_THREADS", "1")
+            .arg(fixture()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the shell runs")
     };
     let mut stdout = child.stdout.take().expect("piped");
     let mut seen = Vec::new();

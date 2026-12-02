@@ -25,6 +25,7 @@ struct Run {
 /// so a regression fails this test rather than the machine running it.
 fn bounded(script: &str) -> Run {
     let mut child = Command::new("sh")
+        .env("R2S_THREADS", "1")
         .args([
             "-c",
             r#"ulimit -v 1000000; exec "$0" -q -c "$1" "$2""#,

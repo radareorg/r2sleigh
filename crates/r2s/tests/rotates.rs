@@ -11,6 +11,7 @@ fn murmur3() -> String {
         .join("../..")
         .join("tests/fixtures/hashes_gcc_x64_O2_stripped");
     let done = Command::new(env!("CARGO_BIN_EXE_r2s"))
+        .env("R2S_THREADS", "1")
         .args(["-q", "-c", "aa; pdd @ 0x401680"])
         .arg(binary)
         .output()

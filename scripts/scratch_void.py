@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import os
 import re
 import subprocess
 import sys
@@ -40,6 +41,10 @@ import c_types  # noqa: E402
 import r2s_batch  # noqa: E402
 from dwarf import Dwarf, function_symbols, loaded_code  # noqa: E402
 from target import TARGETS, Target, by_name  # noqa: E402
+
+# Each job reads on one thread: the jobs fan out over the cores, so r2s's every-core default
+# (ruling OR3) would oversubscribe them. Set R2S_THREADS to run each at another width.
+os.environ.setdefault("R2S_THREADS", "1")
 
 CLASSES = ("void-open", "void-closed", "refused", "unanswered")
 VOIDS = ("void-open", "void-closed")
