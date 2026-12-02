@@ -739,6 +739,18 @@ caught by a test beside the rule (rerun at those sites: 21 of 22 caught, the las
 - **Deleted:** `arity_owners`, `arity_open`, `member_owned`'s arity half, `Assumed`'s count, floor
   and their raise, `proves()`'s exact clause; `Component` is Tarjan over result edges and the cycle
   fixpoint tracks results and writes only.
+- **Return roots** (the mutual-recursion fix). Recovery's provisional context states no interface
+  of the body's own, so no `ReturnValue` obligation carries an input: recovery's own return roots
+  are the only ones, and they were filled only for a body with no tail and a decided carrier. gcc
+  and clang -O1/-O2 `shape_mutual_even`/`_odd` read `accumulator` only in `return accumulator ^ c`
+  and in the walked tail's argument, which `find_beside` drops; both settled at exactly one and 11
+  shapes.c records differed. Now a result a tail's statement or a direct return decides roots what
+  the direct returns hand back, as with no tail, and each lane of an unproven result no decision
+  roots roots what the body wrote there, at the bytes its instruction wrote, never an entry byte a
+  merge hands back (D358's float rule, every lane): a caller may read any of them. A1 holds again:
+  a read reaching a lane a caller may read is evidence and in `may_read`, in the skeleton and in
+  every preparation (one root list for `observations` and `own`). Cost: `O(lanes × (B + calls))`
+  per unproven-result recovery over the build's written record, borrowed.
 
 Tests: the exhaustive monotonicity and exactness relation over every three-slot body (more than
 1M rising pairs); an oracle over 200,000 random calls on two integer, two float and one area slot

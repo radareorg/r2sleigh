@@ -1452,3 +1452,91 @@ fn a_vector_count_bounds_no_walked_variadic_body() {
         assert_eq!(listed_past_at(literal(), caller), Some(XMM.to_vec()));
     }
 }
+
+/// gcc -O2 `shapes.c`'s `shape_mutual_odd` and `shape_mutual_even`, each a tail jump to the other
+/// carrying `accumulator` in `rsi`, each base case `xor rax, rsi; ret`.
+const MUTUAL_TAIL_JUMPS: &[u8] = &[
+    0xf3, 0x0f, 0x1e, 0xfa, // 1000 endbr64
+    0x48, 0x89, 0xf0, // 1004 mov rax, rsi
+    0x48, 0x85, 0xff, // 1007 test rdi, rdi
+    0x75, 0x0c, // 100a jne 0x1018
+    0x48, 0x35, 0x5a, 0x5a, 0x5a, 0x5a, // 100c xor rax, 0x5a5a5a5a
+    0xc3, // 1012 ret
+    0x0f, 0x1f, 0x44, 0x00, 0x00, // 1013 nop
+    0x48, 0xc1, 0xe0, 0x04, // 1018 shl rax, 4
+    0x48, 0x01, 0xf0, // 101c add rax, rsi
+    0x48, 0x8d, 0x34, 0xb8, // 101f lea rsi, [rax + rdi*4]
+    0x48, 0x83, 0xef, 0x01, // 1023 sub rdi, 1
+    0xeb, 0x07, // 1027 jmp 0x1030
+    0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00, // 1029 nop
+    0xf3, 0x0f, 0x1e, 0xfa, // 1030 endbr64
+    0x48, 0x85, 0xff, // 1034 test rdi, rdi
+    0x75, 0x0f, // 1037 jne 0x1048
+    0xb8, 0xa5, 0xa5, 0xa5, 0xa5, // 1039 mov eax, 0xa5a5a5a5
+    0x48, 0x31, 0xf0, // 103e xor rax, rsi
+    0xc3, // 1041 ret
+    0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00, // 1042 nop
+    0x48, 0x89, 0xf0, // 1048 mov rax, rsi
+    0x48, 0xc1, 0xe0, 0x05, // 104b shl rax, 5
+    0x48, 0x29, 0xf0, // 104f sub rax, rsi
+    0x48, 0x8d, 0x34, 0x38, // 1052 lea rsi, [rax + rdi]
+    0x48, 0x83, 0xef, 0x01, // 1056 sub rdi, 1
+    0xeb, 0xa4, // 105a jmp 0x1000
+    0x0f, 0x1f, 0x40, 0x00, // 105c nop
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1060 padding
+];
+
+/// A read whose value only a direct return hands back beside a tail transfer is a read: both take
+/// two parameters and each tail call passes two, never the accumulator as a residual (D694).
+#[test]
+fn a_read_a_direct_return_hands_back_beside_a_tail_is_a_parameter_of_both_members() {
+    let mut open = OpenProgram::of(Literal::of_code(
+        MUTUAL_TAIL_JUMPS,
+        &[("odd", BASE, 0x29), ("even", BASE + 0x30, 0x2c)],
+    ));
+    for (at, partner) in [(BASE, "even"), (BASE + 0x30, "odd")] {
+        let text = (open.rendered(at).expect("it renders").response.output).into_text();
+        assert_eq!(common::parameters(&text).len(), 2, "{text}");
+        let arguments = common::call_arguments(&text, partner).expect(&text);
+        assert_eq!(arguments.len(), 2, "{text}");
+        assert!(!text.contains("r2sleigh_residual"), "{text}");
+    }
+}
+
+/// `f`: `lea rax, [rdi + 1]; movapd xmm0, xmm1; ret`, writing both result lanes, so alone its result
+/// is unproven; `caller`: `movapd xmm1, xmm0; mov edi, 5; call f; addsd xmm0, xmm0`.
+const BOTH_LANES_WRITTEN: &[u8] = &[
+    0x48, 0x8d, 0x47, 0x01, // 1000 lea rax, [rdi + 1]
+    0x66, 0x0f, 0x28, 0xc1, // 1004 movapd xmm0, xmm1
+    0xc3, // 1008 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1009 padding
+    0x48, 0x83, 0xec, 0x08, // 1010 sub rsp, 8
+    0x66, 0x0f, 0x28, 0xc8, // 1014 movapd xmm1, xmm0
+    0xbf, 0x05, 0x00, 0x00, 0x00, // 1018 mov edi, 5
+    0xe8, 0xde, 0xff, 0xff, 0xff, // 101d call 0x1000
+    0xf2, 0x0f, 0x58, 0xc0, // 1022 addsd xmm0, xmm0
+    0x48, 0x83, 0xc4, 0x08, // 1026 add rsp, 8
+    0xc3, // 102a ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 102b padding
+];
+
+/// A caller may read either lane of an unproven result, so what feeds the float lane is read: `f`
+/// takes the `xmm1` `caller` hands it, never `f(5)` dropping the double (D694).
+#[test]
+fn a_read_feeding_a_lane_of_an_unproven_result_is_a_parameter() {
+    let text = OpenProgram::of(Literal::of_code(
+        BOTH_LANES_WRITTEN,
+        &[("f", BASE, 0x09), ("caller", BASE + 0x10, 0x1b)],
+    ))
+    .rendered(BASE + 0x10)
+    .expect("it renders")
+    .response
+    .output
+    .into_text();
+    let arguments = common::call_arguments(&text, "f").expect(&text);
+    assert_eq!(arguments.len(), 3, "{text}");
+    assert_eq!(common::bare(&arguments[2]), "arg0", "{text}");
+    assert_eq!(common::parameters(&text).len(), 1, "{text}");
+}
