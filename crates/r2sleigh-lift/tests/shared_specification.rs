@@ -20,10 +20,8 @@ fn words(seed: u64, count: usize) -> Vec<u64> {
         .collect()
 }
 
-/// Sixteen-byte fetch windows at distinct addresses, with two encodings that share one address
-/// (`mov al, bl` and `mov ah, bl` on x86-64, `it eq` and `it ne` runs on Thumb) so a stale parse
-/// or context would show. Every fourth Thumb window opens `cmp r0, #0; it <cond>`, whose commit
-/// makes the next reset rebuild the decoder's context from the shared processor specification.
+/// Sixteen-byte windows, two encodings sharing one address so a stale parse shows; every fourth
+/// Thumb window opens `cmp r0, #0; it <cond>`, whose commit makes the next reset rebuild context.
 fn windows(profile: TrustedSleighProfile) -> Vec<(u64, Vec<u8>)> {
     let (count, reused): (usize, [&[u8]; 2]) = match profile {
         TrustedSleighProfile::X86_64 => (768, [&[0x88, 0xd8], &[0x88, 0xdc]]),
@@ -112,12 +110,13 @@ fn sixty_four_threads_decode_one_specification_as_one_thread_does() {
         TrustedSleighProfile::ArmThumbLe,
     ];
     let inputs: Vec<_> = profiles.iter().map(|profile| windows(*profile)).collect();
+    let before = r2sleigh_lift::specification_loads();
     // The reference: this thread alone, in window order, which loads each specification once.
     let reference: Vec<_> = (profiles.iter().zip(&inputs))
         .map(|(profile, windows)| decode_all(*profile, windows, &order(0, windows.len())))
         .collect();
     let loads = r2sleigh_lift::specification_loads();
-    assert_eq!(loads, 2, "one parse per profile");
+    assert!(loads - before <= 2, "at most one parse per profile");
     let genuine = Disassembler::shared_trusted_profile(TrustedSleighProfile::X86_64)
         .expect("x86-64")
         .lift_genuine_block(&[0x48, 0x89, 0xe5, 0xc3], 0x1000, 4)

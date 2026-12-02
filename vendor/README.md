@@ -190,7 +190,8 @@ tables' `mutable` fields are written only by the compiler (`Constructor::inerror
 (`bridge.hh`, `bridge.cc`, `sys.rs`); libsla splits `GhidraSpecification` (`Send`,
 `Sync`) from `GhidraSleigh`, its decoder, whose decodes take `&mut self`. libsla-sys's
 `build.rs` passes the sanitizer the Rust is built with (`CARGO_CFG_SANITIZE`) to the C++,
-so ThreadSanitizer sees both sides of every read of the shared tables.
+so ThreadSanitizer sees both sides of every read of the shared tables; the C++ compiler
+must then be clang (`CC`, `CXX`), whose instrumentation the Rust runtime links.
 
 Carried in this tree, fork pull requests owed to 0verflowme/libsla-sys and
 0verflowme/libsla: GP-2493 renamed `CPUI_EXTRACT` to `CPUI_ZPULL` and added

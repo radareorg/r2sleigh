@@ -37,26 +37,8 @@ use user_operation::{
     Extension, ModelledUserOperation, PackedExtension, ShuffledQuadword, WordShuffle,
 };
 
-/// One parsed Sleigh specification: everything derived from the `.sla` and the
-/// processor spec, and nothing derived from who asked for it or which thread
-/// decodes with it. Immutable once loaded, it is shared by every thread, each
-/// decoding through its own [`ThreadDecoder`] (D719).
-///
-/// Parsing one is the single most expensive thing this crate does -- 58 to 91
-/// milliseconds for x86-64, against 21 to 83 *micro*seconds to lift a block --
-/// and it was being done three times over. `Disassembler::from_trusted_profile`
-/// did it on the lift path, and `create_disassembler_for_arch` in the plugin
-/// did it twice more for one `R2ILContext`: once through `build_arch_spec` for
-/// the architecture and once through `from_sla` for the disassembler. Splitting
-/// the parse from the caller's identity is what lets all three share one, and
-/// putting the split here rather than a cache at each call site is what stops
-/// there being a fourth.
-///
-/// The lift authority is minted with the specification rather than per
-/// disassembler because minting copies the whole `.sla` into an `Arc` and
-/// hashes it. Its documented meaning is unchanged: equality is the identity of
-/// a load event, and there is now one load event per specification instead of
-/// one per caller. It is handed out only to a caller holding a trusted profile.
+/// One parse of a Sleigh specification (about a thousand block lifts) and what it states, shared by
+/// every thread and caller: one load, one authority (cold-closure, "D719 as built").
 struct LoadedSpecification {
     /// The compiled specification, which every thread's decoder reads and none writes.
     sleigh: Arc<GhidraSpecification>,
@@ -77,9 +59,8 @@ struct LoadedSpecification {
     /// The operation each `CallOther` index names, where this lift models it,
     /// resolved once from `arch.user_ops` so no lift compares a name.
     modelled_user_ops: Vec<Option<ModelledUserOperation>>,
-    /// Present only for a specification loaded from embedded bytes, which are
-    /// the only ones that can certify. One load is one session, whichever
-    /// thread decodes with it.
+    /// Present only for a specification loaded from embedded bytes, which alone certify; one
+    /// load is one session, whichever thread decodes with it.
     authority: Option<GenuineLiftAuthority>,
     /// The unique space's byte order (Ghidra's is the translator's), which places a truncated read.
     unique_big_endian: bool,
@@ -87,10 +68,8 @@ struct LoadedSpecification {
     register_big_endian: bool,
 }
 
-/// One thread's decoder of a shared specification: the state a Sleigh decode
-/// writes (the context database, the cached parses, the commit record) and the
-/// stamp of its last change. Public lift boundaries invalidate the cached parses
-/// before admitting another byte source.
+/// One thread's decoder of a shared specification, all a decode writes, and the stamp of its last
+/// change; every public lift boundary invalidates its cached parses before another byte source.
 struct ThreadDecoder {
     spec: Arc<LoadedSpecification>,
     sleigh: RefCell<GhidraSleigh>,
@@ -2500,13 +2479,8 @@ impl Disassembler {
         Ok(Self::wrap(decoder, specification.2, Some(profile)))
     }
 
-    /// This thread's decoder of the process's one load of an embedded profile.
-    ///
-    /// Parsing the compiled specification dominates lifting cost, so the
-    /// process parses each trusted embedded profile once and every thread
-    /// shares it; a thread keeps one decoder of it, the only state a decode
-    /// writes. Its address-keyed decode state is cleared once at every public
-    /// byte-source boundary before reuse.
+    /// This thread's decoder of the process's one load of an embedded profile, made on first use;
+    /// its cached parses are cleared at every public byte-source boundary before reuse.
     fn shared_loaded_profile(profile: TrustedSleighProfile) -> Result<Rc<ThreadDecoder>> {
         if let Some(decoder) = DECODERS.with(|held| held.borrow().get(&profile).map(Rc::clone)) {
             return Ok(decoder);
