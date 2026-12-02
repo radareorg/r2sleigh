@@ -405,9 +405,8 @@ impl<'p, S: Source + Sync + 'static> Walking<'p, S> {
         self
     }
 
-    /// The same walker, taking each round's steps on the pool against a snapshot of the program
-    /// (D696); a decoder no worker can load leaves them on this thread, at every width alike. At
-    /// W = 1 no batch spreads, so no snapshot is built.
+    /// The same walker, taking each round's steps on the pool against a snapshot of the program, none
+    /// at W = 1 where no batch spreads; a step no worker can take is taken here (D696).
     pub(super) fn pooled(mut self) -> Self {
         if self.program.db.inputs().pool().width() < 2 {
             return self;

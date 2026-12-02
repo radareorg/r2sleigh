@@ -107,9 +107,8 @@ impl Pool {
         self.width
     }
 
-    /// The parts a decoding batch of `items` takes, `per` items the work of one specification load:
-    /// a part per load's work where that fills [`MARGIN`] workers, else as many warm workers as
-    /// take `per / WARM` each; at most W and [`DECODERS`], 1 (this thread) below two (D696).
+    /// A decoding batch's parts, `per` items a load's work: one per load where [`MARGIN`] fill, else
+    /// the warm workers at `per / WARM` each; at most W and [`DECODERS`], 1 (here) below two (D696).
     pub fn spread(&self, items: usize, per: usize) -> usize {
         if self.apart != Apart::ByWork {
             return items.clamp(1, self.width.min(DECODERS));
@@ -169,9 +168,8 @@ impl Pool {
         });
     }
 
-    /// As [`Pool::breadth_first`], every task on the first `first` workers alone (at most W and
-    /// [`DECODERS`]), so the workers that ever decode are the first a batch spread over and an
-    /// earlier batch warmed (D696). Below two, each key runs here in queue order.
+    /// As [`Pool::breadth_first`], every task on the first `first` workers (at most W, [`DECODERS`]):
+    /// the workers that ever decode are the first a batch spread over (D696); below two, here.
     pub fn breadth_first_on<K, T, R>(
         &self,
         first: usize,
@@ -387,10 +385,8 @@ impl<K: Ord + Clone, R: Send> Window<K, R> {
         }
     }
 
-    /// Finish each key as its result arrives (the first place among those here), gathering the
-    /// next queued key while fewer than `width` tasks run, each `hand`ed to a worker; a task's
-    /// panic unwinds at its finish. Each step finishes or gathers a key or waits on a running
-    /// task, so it ends.
+    /// Finish each key as its result arrives, gather (and `hand` on) the next while fewer than `width`
+    /// run, a panic unwinding at its finish; each step finishes, gathers or waits, so it ends.
     fn drive<T>(
         mut self,
         results: &Results<R>,

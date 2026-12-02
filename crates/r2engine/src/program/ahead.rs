@@ -96,9 +96,8 @@ impl<S: Source + Sync + 'static> Drop for Abandon<'_, S> {
 }
 
 impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
-    /// The round's table reads of `asked` on the first workers, where they repay their loads
-    /// (`Pool::spread`), else none; a later read only where a probe of the walk reaches a new
-    /// dispatch, on the same workers. `O(rows)`, at most the spread's runs live (D696).
+    /// The round's table reads on the first workers where they repay their loads (`Pool::spread`),
+    /// a later read where a probe of the walk reaches a new dispatch; `O(rows)` (D696).
     pub(super) fn read(&self, db: &Db<ProgramInputs<S>>, asked: BTreeMap<Node, (Asks, &BodyWalk)>) {
         use crate::pool::{Results, Step};
         let abandon = Abandon {
