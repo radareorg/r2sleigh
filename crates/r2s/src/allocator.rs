@@ -88,7 +88,14 @@ pub fn install() {
     const NEVER: std::ffi::c_long = 1_000_000_000;
     // SAFETY: mimalloc reads its options on every purge decision; nothing else runs yet.
     unsafe { libmimalloc_sys::mi_option_set(PURGE_DELAY, NEVER) };
-    arenas_grow_in_large_steps();
+}
+
+/// Ready the allocator for a pool of `width` workers: only workers load Sleigh in parallel, so a
+/// run at W = 1 keeps glibc's arenas as they are (D26, D696).
+pub fn workers(width: usize) {
+    if width > 1 {
+        arenas_grow_in_large_steps();
+    }
 }
 
 /// glibc's `M_TOP_PAD` (`malloc.h`).
@@ -102,7 +109,7 @@ fn arenas_grow_in_large_steps() {
     unsafe extern "C" {
         fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
     }
-    // SAFETY: glibc reads the option at its next arena growth; no other thread runs yet.
+    // SAFETY: glibc's `mallopt` is thread-safe and takes no pointer; arenas read it as they grow.
     unsafe { mallopt(M_TOP_PAD, 64 << 20) };
 }
 
