@@ -88,7 +88,28 @@ pub fn install() {
     const NEVER: std::ffi::c_long = 1_000_000_000;
     // SAFETY: mimalloc reads its options on every purge decision; nothing else runs yet.
     unsafe { libmimalloc_sys::mi_option_set(PURGE_DELAY, NEVER) };
+    arenas_grow_in_large_steps();
 }
+
+/// glibc's `M_TOP_PAD` (`malloc.h`).
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const M_TOP_PAD: std::ffi::c_int = -2;
+
+/// The C++ allocations of each worker's Sleigh load go to glibc, whose thread arena grows by
+/// `M_TOP_PAD` per `mprotect` under the address space's write lock: at the 128 KiB default, 64
+/// workers loading at once took 1.7 s each, at 64 MiB 0.34 s; untouched pad is not resident
+/// (doc/adr-cold-closure.md, "D696 as built").
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn arenas_grow_in_large_steps() {
+    unsafe extern "C" {
+        fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    // SAFETY: glibc reads the option at its next arena growth; no other thread runs yet.
+    unsafe { mallopt(M_TOP_PAD, 64 << 20) };
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn arenas_grow_in_large_steps() {}
 
 /// The heap profile of one run, where the build takes one and `R2S_HEAP_PROFILE` asks; written to
 /// `dhat-heap.json` when it drops.
