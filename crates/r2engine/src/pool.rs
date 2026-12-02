@@ -158,51 +158,24 @@ impl Pool {
         R: Send,
     {
         let mut queue = Queue::of(roots);
-        let Some(workers) = self.workers() else {
+        let width = (results.first).map_or(self.width, |first| first.min(self.width.min(DECODERS)));
+        let Some(workers) = self.workers().filter(|_| width >= 2) else {
             return here(&mut queue, &mut gather, &run, &mut finish);
         };
-        let window = Window::of(queue, self.width);
-        workers.in_place_scope(|scope| {
-            let mut hand = |place, task| results.spawn(scope, place, task, &run);
-            window.drive(results, &mut gather, &mut hand, &mut finish);
-        });
-    }
-
-    /// As [`Pool::breadth_first`], every task on the first `first` workers (at most W, [`DECODERS`]):
-    /// the workers that ever decode are the first a batch spread over (D696); below two, here.
-    pub fn breadth_first_on<K, T, R>(
-        &self,
-        first: usize,
-        roots: impl IntoIterator<Item = K>,
-        results: &Results<R>,
-        mut gather: impl FnMut(usize, &K) -> Step<T, R>,
-        run: impl Fn(T) -> R + Sync,
-        mut finish: impl FnMut(&K, Option<R>) -> Vec<K>,
-    ) where
-        K: Ord + Clone,
-        T: Send,
-        R: Send,
-    {
-        let mut queue = Queue::of(roots);
-        let first = first.min(self.width.min(DECODERS));
-        let Some(workers) = self.workers().filter(|_| first >= 2) else {
-            return here(&mut queue, &mut gather, &run, &mut finish);
-        };
-        self.warm.set(self.warm.get().max(first));
+        let window = Window::of(queue, width);
+        if results.first.is_none() {
+            return workers.in_place_scope(|scope| {
+                let mut hand = |place, task| results.spawn(scope, place, task, &run);
+                window.drive(results, &mut gather, &mut hand, &mut finish);
+            });
+        }
+        self.warm.set(self.warm.get().max(width));
         let (handed, pulled) = std::sync::mpsc::channel::<(usize, T)>();
         let (pulled, run, sent) = (&std::sync::Mutex::new(pulled), &run, &results.sent);
         workers.in_place_scope(|scope| {
             // Each of the first workers pulls tasks until the batch drops `handed`.
             scope.spawn_broadcast(move |_, worker| {
-                if worker.index() >= first {
-                    return;
-                }
-                let next = || pulled.lock().ok().and_then(|pulled| pulled.recv().ok());
-                while let Some((place, task)) = next() {
-                    let result = std::panic::catch_unwind(AssertUnwindSafe(|| run(task)));
-                    // The receiver outlives the batch: the send cannot fail.
-                    let _ = sent.send((place, result));
-                }
+                _ = (worker.index() < width).then(|| pull(pulled, run, sent))
             });
             let handed = handed;
             let mut hand = |place, task| {
@@ -210,7 +183,7 @@ impl Pool {
                 // A worker pulls it before the batch ends: the send cannot fail.
                 let _ = handed.send((place, task));
             };
-            Window::of(queue, first).drive(results, &mut gather, &mut hand, &mut finish);
+            window.drive(results, &mut gather, &mut hand, &mut finish);
         });
     }
 
@@ -223,10 +196,9 @@ impl Pool {
         run: impl Fn(T) -> R + Sync,
     ) -> Vec<R> {
         let mut ran = BTreeMap::new();
-        self.breadth_first_on(
-            parts,
+        self.breadth_first(
             0..parts,
-            &Results::default(),
+            &Results::on_first(parts),
             |_, part| Step::Run(gather(*part)),
             run,
             |part, result| {
@@ -235,6 +207,23 @@ impl Pool {
             },
         );
         ran.into_values().collect()
+    }
+}
+
+/// The tasks a batch hands its first workers, by place, each pulled by one of them.
+type Pulled<T> = std::sync::Mutex<std::sync::mpsc::Receiver<(usize, T)>>;
+
+/// One of a batch's first workers: run each task it pulls until the batch drops the sender.
+fn pull<T, R>(
+    pulled: &Pulled<T>,
+    run: &(impl Fn(T) -> R + Sync),
+    sent: &std::sync::mpsc::Sender<Sent<R>>,
+) {
+    let next = || pulled.lock().ok().and_then(|pulled| pulled.recv().ok());
+    while let Some((place, task)) = next() {
+        let result = std::panic::catch_unwind(AssertUnwindSafe(|| run(task)));
+        // The receiver outlives the batch: the send cannot fail.
+        let _ = sent.send((place, result));
     }
 }
 
@@ -276,6 +265,8 @@ type Sent<R> = (usize, std::thread::Result<R>);
 /// The results of the tasks a batch spawned, by their keys' places: each taken once, at its key's
 /// turn or before it, on the database thread (D695).
 pub struct Results<R> {
+    /// Where its batch runs every task on the first workers alone, how many (D696).
+    first: Option<usize>,
     sent: std::sync::mpsc::Sender<Sent<R>>,
     received: std::sync::mpsc::Receiver<Sent<R>>,
     /// Each place spawned and not taken: `None` until its result is here.
@@ -304,6 +295,7 @@ impl<R> Default for Results<R> {
     fn default() -> Self {
         let (sent, received) = std::sync::mpsc::channel();
         Self {
+            first: None,
             sent,
             received,
             places: std::cell::RefCell::default(),
@@ -314,6 +306,15 @@ impl<R> Default for Results<R> {
 }
 
 impl<R> Results<R> {
+    /// A batch's results whose every task runs on its first `first` workers alone (at most W and
+    /// [`DECODERS`]): the workers that ever decode are the first a batch spread over (D696).
+    pub fn on_first(first: usize) -> Self {
+        Self {
+            first: Some(first),
+            ..Self::default()
+        }
+    }
+
     /// The result of the task spawned at `place`, waiting on the workers until it is here; `None`
     /// where no task was spawned there or it was taken.
     pub fn take(&self, place: usize) -> Option<std::thread::Result<R>> {
@@ -518,10 +519,9 @@ mod tests {
         for (width, first) in [(1, 4), (4, 1), (4, 2), (16, 3), (64, 16)] {
             let pool = Pool::new(width).expect("a pool");
             let mut finished = Vec::new();
-            pool.breadth_first_on(
-                first,
+            pool.breadth_first(
                 [1u32],
-                &Results::default(),
+                &Results::on_first(first),
                 |_, key| Step::Run(*key),
                 |key| (key, rayon::current_thread_index()),
                 |key, result| {

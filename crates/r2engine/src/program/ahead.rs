@@ -144,10 +144,9 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
         }
         let mut runs = crate::pool::parts(firsts, spread);
         let roots = (0..runs.len()).map(Batch::Firsts).chain(laters);
-        pool.breadth_first_on(
-            spread,
+        pool.breadth_first(
             roots.collect::<Vec<_>>(),
-            &Results::default(),
+            &Results::on_first(spread),
             |_, &batch| {
                 let keys = match batch {
                     Batch::Firsts(run) => std::mem::take(&mut runs[run]),
