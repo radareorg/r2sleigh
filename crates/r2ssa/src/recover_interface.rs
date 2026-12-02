@@ -2598,9 +2598,30 @@ fn recover_interface_inner(
             spans.push((section, start..registers.len()));
         }
     }
-    // The bytes the body's own operations read, A1's raw witness (D730).
+    // The bytes the body's own operations read, A1's raw witness (D730): a call no walked body's
+    // statement or unlisted read decides reads its listed arguments.
     let results = slots.results.iter().map(|lane| lane.storage);
-    let raw = crate::arity::RawReads::of((func, graph), &facts, results);
+    let read_by_call = |read: crate::InstId| {
+        let Some(crate::SSAOp::CallUse { storage, .. }) = graph.op(read) else {
+            return false;
+        };
+        let call = graph.call_reading(read);
+        let call = call.and_then(|at| facts.call_sites.by_inst.get(at));
+        let boundary = (call.filter(|call| !walked_at(**call)))
+            .and_then(|call| facts.boundaries.calls.get(call))
+            .filter(|boundary| !boundary.may_read_unlisted());
+        boundary.is_some_and(|boundary| {
+            (boundary.arguments.iter())
+                .filter(|argument| !boundary.ignores(argument))
+                .any(|argument| match argument.slot {
+                    crate::semantic::CallBoundarySlot::Register {
+                        storage: listed, ..
+                    } => overlaps(listed, *storage),
+                    crate::semantic::CallBoundarySlot::Stack(_) => false,
+                })
+        })
+    };
+    let raw = crate::arity::RawReads::of((func, graph), &facts, results, read_by_call);
     // The argument area as the body reads it, or `None` where the exits do not agree on where it is.
     let return_mechanism = recovered_return_mechanism(&facts);
     let argument_area = {
@@ -2895,6 +2916,9 @@ fn arity_skeleton(
         .flatten();
     // Every walk below ends at the entry with the same candidates: found once, O(V log R).
     let entries = crate::semantic::EntryCandidates::of(graph);
+    // Where the entry values the body reads nothing of are handed, A1's witness (D730).
+    let handing = (!facts.boundaries.calls.is_empty())
+        .then(|| crate::arity::Handing::of(graph, registers, &stated.raw));
     let mut columns = Vec::new();
     for boundary in facts.boundaries.calls.values() {
         let call = facts.call_sites.by_id.get(&boundary.call_site);
@@ -2929,6 +2953,9 @@ fn arity_skeleton(
                 .and_then(|(context, at)| {
                     passed_vectors((graph, prep, facts, context), registers, call, at)
                 }),
+            handed: (handing.as_ref()).map_or_else(Box::default, |handing| {
+                handing.at(graph, registers, &graph.call_boundary_reads(boundary.at))
+            }),
         };
         // Whether each slot's entry value may arrive (unseen, or no value the body wrote; a proven
         // slot is no probe and no hole), and a walked call's slots written before it (W7).

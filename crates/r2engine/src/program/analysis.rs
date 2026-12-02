@@ -61,7 +61,10 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Analysed {
             Err(refusal) => return Analysis(Err(refusal)),
         };
         let analysed = crate::isolation::isolated(|| {
-            crate::native::analysed_from(&target, &view, (entry, walk))
+            let analysed = crate::native::analysed_from(&target, &view, (entry, walk));
+            // The body's own arity row, which no caller asks of a root, holds A1 too (D730).
+            let _ = db.get::<super::arity::Arity>(&(entry, thumb));
+            analysed
         });
         Analysis(
             analysed

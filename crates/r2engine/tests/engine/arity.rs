@@ -134,10 +134,11 @@ fn a_body_prepared_again_recovers_the_arity_its_row_settles() {
     );
     let stats = open.analysis_stats();
     assert_eq!(stats.arity_unwitnessed, 0, "{stats:?}");
-    // One `Arity` composes `f` and `g`; `g` is stated by its alone read, never resolved.
+    // One `Arity` composes `f` and `g`, the root's own one more (A1, D730); `g` is stated by its
+    // alone read, never resolved.
     assert_eq!(
         (stats.arity.computed, stats.resolved.computed),
-        (1, 1),
+        (2, 1),
         "{stats:?}"
     );
 }
@@ -1545,21 +1546,49 @@ fn a_read_feeding_a_lane_of_an_unproven_result_is_a_parameter() {
     assert_eq!(common::parameters(&text).len(), 1, "{text}");
 }
 
-/// A1, whatever renders: every slot a settled body reads raw is in its may-read set, on both rows of
-/// the mutual recursion and on the two-lane callee's, its one row (D730; `mutants_d730.py`).
+/// `g`: `sub rsp, 8; call rdi; add rsp, 8; ret`, so every slot but `rdi` it may hand the indirect
+/// call is one it may read past its one parameter; `f`: `mov rdx, rsi; jmp g`.
+const HANDED_TO_A_FLOOR: &[u8] = &[
+    0x48, 0x83, 0xec, 0x08, // 1000 sub rsp, 8
+    0xff, 0xd7, // 1004 call rdi
+    0x48, 0x83, 0xc4, 0x08, // 1006 add rsp, 8
+    0xc3, // 100a ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 100b padding
+    0x48, 0x89, 0xf2, // 1010 mov rdx, rsi
+    0xe9, 0xe8, 0xff, 0xff, 0xff, // 1013 jmp 0x1000
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1018 padding
+];
+
+/// A1, whatever renders: every slot a settled body reads raw, or hands a callee in a slot the
+/// callee may read, is in its may-read set: on both rows of the mutual recursion, on the two-lane
+/// callee's and its caller's, and on `f`, which hands `rsi` to `g` in `rsi` and `rdx` and reads
+/// nothing itself (D730; `mutants_d730.py`).
 #[test]
-fn a1_every_slot_a_settled_body_reads_raw_is_one_it_may_read() {
-    let contained = |code: &'static [u8], bodies: &[(&str, u64, u64)], rows: u64| {
+fn a1_every_slot_a_settled_body_reads_raw_or_hands_on_is_one_it_may_read() {
+    let contained = |code: &'static [u8], bodies: &[(&str, u64, u64)]| {
         let mut open = OpenProgram::of(Literal::of_code(code, bodies));
         for (_, at, _) in bodies {
             let _ = open.rendered(*at);
         }
         let stats = open.analysis_stats();
-        assert_eq!(stats.arity_contained, rows, "{bodies:?}");
+        // Every body is a root here, so each has a row; a transient one may be solved again.
+        assert!(
+            stats.arity_contained >= bodies.len() as u64,
+            "{bodies:?}: {stats:?}"
+        );
         assert_eq!(stats.arity_uncontained, 0, "{stats:?}");
     };
-    let mutual = [("odd", BASE, 0x29), ("even", BASE + 0x30, 0x2c)];
-    contained(MUTUAL_TAIL_JUMPS, &mutual, 2);
-    let lanes = [("f", BASE, 0x09), ("caller", BASE + 0x10, 0x1b)];
-    contained(BOTH_LANES_WRITTEN, &lanes, 1);
+    contained(
+        MUTUAL_TAIL_JUMPS,
+        &[("odd", BASE, 0x29), ("even", BASE + 0x30, 0x2c)],
+    );
+    contained(
+        BOTH_LANES_WRITTEN,
+        &[("f", BASE, 0x09), ("caller", BASE + 0x10, 0x1b)],
+    );
+    contained(
+        HANDED_TO_A_FLOOR,
+        &[("g", BASE, 0x0b), ("f", BASE + 0x10, 0x08)],
+    );
 }
