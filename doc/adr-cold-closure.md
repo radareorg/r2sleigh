@@ -1042,9 +1042,11 @@ survey and resolution work on the pool; no alone-read schedule reaches their gat
 - **Loads.** A worker's Sleigh load allocates through glibc, whose thread arena grows by `M_TOP_PAD`
   (128 KiB) per `mprotect` under the address space's write lock: 64 workers loading at once took
   1.73 s each, 104.7 s of thread time. r2s sets 64 MiB (`allocator.rs`): 0.34 s each, 14.4 s in all;
-  untouched pad is not resident (vim `afl` at W = 64 2,905 MB before, 2,930 MB after). The pad
-  also keeps freed top memory untrimmed (W = 1 RSS +2 to 3%), so r2s sets it only when the session
-  asks for more than one worker (`allocator::workers`); a process-wide tuning (ruling needed, D26).
+  untouched pad is not resident (vim `afl` at W = 64 2,905 MB before, 2,930 MB after). r2s sets it
+  only when the session asks for more than one worker (`allocator::workers`), a process-wide tuning
+  (ruling needed, D26). The review's W = 1 RSS rise (+2 to 3%) was not the pad: with it unset at
+  W = 1 pumasim still peaked at 372 MB against 365; the survey's second copy of its answers and its
+  W = 1 snapshot were (368 MB without them, `1a9576d1`).
 - **Table reads ahead** (`ahead.rs`). Before each dispatch round each body's first round
   (`DispatchTables`) is suspended in its row's frame, read on a worker against the survey's answers
   just deposited, and held (`Db::resume_asking`) only where every `ComesBack` answer and convention
