@@ -1720,7 +1720,7 @@ fn a_walked_block_is_genuine_only_as_one_session_s_unbroken_run() {
     let tail = walked_run(&other, last.bytes(), last.block().addr);
     mixed.extend(tail);
     assert!(!WalkedBlock::join(mixed).is_genuine(), "two sessions");
-    let mut unattested = parts.clone();
+    let mut unattested = parts;
     let last = unattested.pop().expect("an instruction");
     let bare = LiftedInstruction::unattested(last.block().clone(), last.bytes().to_vec());
     unattested.push(bare);
