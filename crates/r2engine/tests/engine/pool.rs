@@ -121,9 +121,8 @@ fn a_panic_on_a_worker_is_the_same_refusal_at_every_width() {
     assert_eq!(rendered(4), one);
 }
 
-/// A worker reads its walk's lift and holds no decoder: at every width the tree's preparations
-/// decode nothing again, and none is handed back to the database thread as a defect, which a
-/// read that parsed a specification on its worker is (D716).
+/// A worker reads its walk's lift and parses no specification (else its read is handed back as a
+/// defect): at every width nothing is decoded again and no defect counted (D716).
 #[test]
 fn a_worker_reads_its_walk_s_lift_and_decodes_nothing() {
     for width in [1, 4] {

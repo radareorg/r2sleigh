@@ -1024,9 +1024,8 @@ impl TrustedLiftedFunction {
         &self.lifted
     }
 
-    /// The lift of `source` read off its walk, decoding nothing (D716): `Err` hands `source` back
-    /// where a captured block has no genuine walked block of its address and bytes, one session's,
-    /// decoded by the profile `source`'s machine selects; the inner result is the assembly's.
+    /// The lift of `source` read off its walk, decoding nothing; `Err` hands `source` back where the
+    /// walk does not hold it (`walked_lifts`), and the inner result is the assembly's (D716).
     pub fn from_walk<'w>(
         source: OwnedFunctionSnapshot,
         walked: impl IntoIterator<Item = &'w WalkedBlock>,
@@ -2723,9 +2722,8 @@ impl Disassembler {
         })
     }
 
-    /// One instruction's lift after `after`, whether its decode committed context, the context it
-    /// leaves and its targets' contexts: the one decode [`Self::lift_after`] and
-    /// [`Self::lift_instruction`] project.
+    /// One instruction's lift after `after`, whether it committed context, the context it leaves and
+    /// its targets': the one decode `lift_after` and `lift_instruction` project.
     fn lifted_parts(
         &self,
         bytes: &[u8],

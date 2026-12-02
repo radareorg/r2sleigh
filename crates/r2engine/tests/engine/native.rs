@@ -1909,9 +1909,8 @@ fn decompile_metered(bytes: Vec<u8>) -> (r2engine::EngineExecutionControl, usize
     (program.control, switches)
 }
 
-/// A Linux AArch64 body holding an AMX encoding, which only AppleSilicon's decoder (the walk's)
-/// admits: a capture is lifted with v8A, so the walk's lift is not the capture's, and the capture
-/// is decoded again on the database thread and refused, as a block lift refuses it (D716).
+/// An AMX encoding only AppleSilicon (the walk's decoder) admits: the capture is lifted with v8A,
+/// so it is decoded again on the database thread and refused, as the base refuses it (D716).
 #[test]
 fn an_encoding_only_the_walk_s_decoder_admits_is_refused_as_the_capture_s_lift_refuses_it() {
     const AMX: &[u8] = &[

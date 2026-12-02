@@ -1710,9 +1710,8 @@ fn a_walked_run_joins_into_the_block_lift_of_its_bytes() {
     assert_eq!(walked.source_bytes(), block.source_bytes());
 }
 
-/// A walk decodes a block's last instructions with the bytes the image holds past it, a block
-/// lift with zeros there: whatever follows, the walked run is the block lift of the bytes it
-/// decoded, and a tail that extends `fwait` into `fstcw` is decoded into the run (D716).
+/// A walk decodes a block's end with the image's next bytes, a block lift with zeros: whatever
+/// follows, the walked run is the block lift of the bytes it decoded (D716).
 #[cfg(feature = "x86")]
 #[test]
 fn a_walked_run_is_the_block_lift_whatever_bytes_follow_it() {
