@@ -53,6 +53,14 @@ pub(super) fn listed<S: Source + Sync + 'static>(
         return BTreeMap::new();
     };
     let tables = Tables::of(db.inputs(), view);
+    // Each walked body's answer as `ComesBack` holds it: what a worker's listing is told.
+    let returns = (walked.keys())
+        .filter_map(|entry| {
+            let key = view.returns_key(*entry, false);
+            let held = db.held::<super::returns::ComesBack>(&key).ok().flatten()?;
+            Some((key, (*held).clone()))
+        })
+        .collect::<BTreeMap<_, _>>();
     let endian = super::view::endian(view.source());
     let mut runs = crate::pool::parts(bodies, spread);
     let apart = pool.apart();
@@ -67,7 +75,7 @@ pub(super) fn listed<S: Source + Sync + 'static>(
             let list = |task: Task<'_>| {
                 (
                     task.entry,
-                    list_apart((&tables, &walks, apart), survey, endian, task),
+                    list_apart((&tables, &walks, apart), &returns, endian, task),
                 )
             };
             run.into_iter().map(list).collect::<Vec<_>>()
@@ -85,7 +93,7 @@ pub(super) fn listed<S: Source + Sync + 'static>(
     let mut lines = BTreeMap::new();
     for (entry, (listed, read)) in taken {
         db.poll();
-        if read.checks.same(db, &survey.returns) {
+        if read.checks.same(db, &returns) {
             db.reads_all(read.reads);
             db.inputs().control.absorb(&read.control);
             lines.insert(entry, listed);
@@ -127,7 +135,7 @@ fn gather<'a, S: Source + Sync + 'static>(
 /// thread's own load of the specification: pure, it touches no database.
 fn list_apart<S: Source + Sync>(
     (tables, walks, apart): (&Tables<'_, S>, &Walks<'_>, crate::pool::Apart),
-    survey: &Survey,
+    returns: &BTreeMap<(u64, bool), crate::discovery::Return>,
     endian: r2il::Endianness,
     task: Task<'_>,
 ) -> Listed {
@@ -136,7 +144,7 @@ fn list_apart<S: Source + Sync>(
     };
     let target = task.parts.with(&disasm);
     let answers = Answers {
-        answers: &survey.returns,
+        answers: returns,
         thumb: false,
         both: false,
     };

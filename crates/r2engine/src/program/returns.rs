@@ -406,8 +406,12 @@ impl<'p, S: Source + Sync + 'static> Walking<'p, S> {
     }
 
     /// The same walker, taking each round's steps on the pool against a snapshot of the program
-    /// (D696); a decoder no worker can load leaves them on this thread, at every width alike.
+    /// (D696); a decoder no worker can load leaves them on this thread, at every width alike. At
+    /// W = 1 no batch spreads, so no snapshot is built.
     pub(super) fn pooled(mut self) -> Self {
+        if self.program.db.inputs().pool().width() < 2 {
+            return self;
+        }
         let walks = super::snapshot::Walks::of(&self.program, &self.primary);
         let tables = super::snapshot::Tables::of(self.program.db.inputs(), &self.program);
         self.pooled = walks.map(|walks| Pooled { tables, walks });

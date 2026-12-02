@@ -502,9 +502,6 @@ pub(super) struct Survey {
     pub(super) unwinding: usize,
     /// The indirect transfers no walk followed, program-wide; `None` where a body is unwalked (D619).
     pub(super) unresolved: Option<usize>,
-    /// Whether each function comes back, by `ComesBack`'s key, as the survey settled it: what a
-    /// worker's read of a body is told, each answer it takes checked against the held row (D717).
-    pub(super) returns: Arc<BTreeMap<(u64, bool), crate::discovery::Return>>,
 }
 
 impl Survey {
@@ -1564,7 +1561,6 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for SurveyQuery {
             after_exits,
             unwinding,
             unresolved,
-            returns: Arc::new(returns),
         })))
     }
 }
@@ -1583,7 +1579,6 @@ fn empty_survey(placeless: BTreeMap<u64, Confidence>) -> Survey {
         after_exits: Vec::new(),
         unwinding: 0,
         unresolved: Some(0),
-        returns: Arc::default(),
     }
 }
 
