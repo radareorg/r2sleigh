@@ -274,7 +274,7 @@ fi
 if selected contracts; then
     phase "Harness and gate contracts"
     # Each gate's own tests, on fixtures and committed files; they run no shell binary.
-    for test in certify_render check_shards stack_tip census scaling audit_abi_rows compile_check \
+    for test in certify_render check_shards ci_plan stack_tip census scaling audit_abi_rows compile_check \
         diff_r2 run_refuter c_types differential_truth spec_evidence upstream_drift mutants_d75 \
         scratch_void roadmap_gaps s35_clauses arm64_canary void_soundness memory_sites \
         dylint_ratchet; do

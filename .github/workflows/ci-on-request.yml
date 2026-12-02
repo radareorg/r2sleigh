@@ -1,8 +1,11 @@
 name: CI on request
 
-# The whole pipeline, both tiers, where a pull request's base moves to master (the
-# next to merge) or it gains the `full-ci` label. A separate workflow so an edit or
-# label that asks for nothing posts no skipped check over the gates' results.
+# `ci.yml` again where a pull request's base moves onto master or a round's branch (`round-*`),
+# since `ci.yml` does not run on an edit: its `plan` grades the new base (both tiers on master,
+# equivalence on a round, D729). Both tiers where it gains the `full-ci` label. Whether GitHub's
+# own retarget, when a parent branch is deleted, sends this `edited` is unverified (D729).
+# A separate workflow so an edit or label that asks for nothing posts no skipped check over the
+# gates' results; a move onto an `r<N>-*` base (no regex here) waits for the next push.
 on:
   pull_request:
     types: [labeled, edited]
@@ -12,10 +15,11 @@ permissions:
 
 jobs:
   full:
-    name: Full CI on request
+    name: CI on request
     if: >-
       (github.event.action == 'labeled' && github.event.label.name == 'full-ci') ||
-      (github.event.action == 'edited' && github.event.changes.base.ref.from != '' && github.event.pull_request.base.ref == 'master')
+      (github.event.action == 'edited' && github.event.changes.base.ref.from != '' &&
+      (github.event.pull_request.base.ref == 'master' || startsWith(github.event.pull_request.base.ref, 'round-')))
     uses: ./.github/workflows/ci.yml
     with:
-      full: true
+      full: ${{ github.event.action == 'labeled' }}
