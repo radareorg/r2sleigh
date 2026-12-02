@@ -1035,8 +1035,9 @@ survey and resolution work on the pool; no alone-read schedule reaches their gat
   (vim `afl` 3.6 s at W = 8, 3.4 at 16, 3.5 at 64). Below two it reads on the database thread, as
   at W = 1. Every task of a spread batch runs on the first `spread` workers
   (`Results::on_first`: those workers pull from one queue, the rest return at once), so the
-  workers that ever decode for the survey and the index are the first 16 at most, a function of the
-  input and W; preparations (D695) still take any worker. First built, a batch split at break-even
+  workers that ever decode for the survey and the index are among the first `spread` (16 at most;
+  which of them takes a task is the schedule's); preparations (D695) still take any worker. A batch
+  asked while such a batch is live runs on the database thread, since its workers serve only it. First built, a batch split at break-even
   over any worker rayon woke and each later table read was its own task: ls-focal `aa; afl` at
   W = 64 took 0.82 s and 454 MB against 0.50 s and 93 MB at W = 1, pumasim's `afl` 2.9 GB.
 - **Loads.** A worker's Sleigh load allocates through glibc, whose thread arena grows by `M_TOP_PAD`
@@ -1144,8 +1145,11 @@ W = 64 to 6.0–6.2 s. `aa; afl` and `ax` over the 408 ELF files print base's st
 status at W = 1 and 64; the census (39 binaries) is byte-identical to base at W = 1 and 64;
 `census.py stats` moves no counter at either W (ls-focal's new rows blessed); `history_gate.py`
 moves 0 answers of 15 functions. The final head (`Results::on_first`) prints the same corpus
-and census bytes at W = 1 and 64, and ls-focal 0.56 s, vim `afl` 3.65 s, 0pack `ax` 5.9 s at
-W = 64.
+and census bytes at W = 1 and 64; at W = 64 (load 3 to 4.5) ls-focal 0.56 s, vim `afl` 3.65 s,
+0pack `ax` 5.9 s, and the five cold cases against base vim 14.5 to 10.5 s, bash 9.3 to 8.9 s,
+pumasim 32.1 to 24.9 s, 0pack `0x62ecf0` 17.4 to 13.9 s and `0x58e3d0` 12.4 to 9.0 s. SIGINT at
+W = 64 stops vim's cold request within 16 to 98 ms, 0.5 to 7 s in (survey and closure), and the
+next request prints a fresh session's bytes.
 
 Gates. pumasim (< 27.6 s) and 0pack `0x58e3d0` (< 11.2 s) are met at W = 64; vim's ≤ 10 s is not
 in this session (10.2 to 10.3 s, base 14.3 to 14.7 s against 13.9 to 14.2 s when first built). D717's
