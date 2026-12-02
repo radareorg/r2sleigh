@@ -100,7 +100,9 @@ TIMED = [("0pack", "pdd @ 0x0058e3d0"), ("0pack", "pdd @ 0x0062ecf0"),
          # The chain's analysed cases (D402): `aa` walks every body, so a per-body cost shows here first.
          ("pumasim", "aa; pdd @ 0x3b6b20"), ("bash", "aa; pdd @ 0x2e630"),
          # The walk alone (D55, OR7) and the reference index, each cold.
-         ("vim", "afb @ 0x1d52a0"), ("0pack", "ax")]
+         ("vim", "afb @ 0x1d52a0"), ("0pack", "ax"),
+         # Thumb runs an `it` commits context in: their captures are decoded again, counted (D716).
+         ("libarm.so", "aa")]
 # A session holds what a later request reads again, not what one request built: its peak RSS against
 # one cold request's of the same build (D588, doc/adr-memory-model.md "Retention").
 SESSION_HELD = ("pumasim session: pdd of 50 functions", "pumasim pdd @ 0x0023fdf0", 1.3)
@@ -573,7 +575,7 @@ def stats_lines(path=STATS):
 
 
 # Stats a sound engine holds at 0 in every case, whatever the baseline says: no bless moves them.
-ZERO = ("defects", "arity_unwitnessed")
+ZERO = ("defects", "arity_unwitnessed", "unwalked")
 
 
 def stats_nonzero(measured):
