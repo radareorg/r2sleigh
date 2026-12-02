@@ -111,6 +111,22 @@ are `R_X86_64_64` loader writes against undefined `__cxxabiv1` type-info vtables
 which name no function of the image. Separately, words in `.gnu.hash`, `.dynsym`, `.rela` and the ELF
 header that equal a function address make 19 bash and 40 vim functions escape for no reason.
 
+### 1.5 Never-assigned reads not right after a call gap (354)
+
+Classified by the reaching definition (a script matched 20 hand labels; `scratchpad/na/`):
+
+| Class | Reads | The missing rule | Owner |
+|---|---|---|---|
+| The defining call is a gap further back (through copies and phis) | 128 | none of its own: falls with the import, variadic and transfer roots | — |
+| A 128-bit frame load whose address is never spelled (`movups xmm0, [rbp-0x80]`; rust, toybox, pigz) | 59 | a frame address is its object's place at any access width or direction: the 64-bit loads and the 128-bit stores of the same slots already read `frame + k` | r2ssa frame objects |
+| A return merging a value with a void call's clobber (`free`) | 39 | none sound without the caller: C allows a non-void function to fall off its end (C11 6.9.1p12), so only the closed world's `Unread` decides it, and only if `Unread` renders without carrying the merge | rendering of `Unread` |
+| A partial-register or lane merge whose live lanes are rewritten whole (`movsx ebx, bl`; four lane inserts) | ~25 | the bits above a fully rewritten lane are dead | r2ssa lanes |
+| A stack parameter the body also writes | 24 | a written parameter is still the parameter (C parameters are mutable objects); a narrower read is a lane of it | r2ssa `caller_stack_slots` |
+| DWARF formals at `DW_OP_GNU_parameter_ref` in `.isra`/`.part` clones | 20 | a formal the clone does not receive is no register argument | r2image DWARF |
+| A call to a function every path of which exits, not stated noreturn (pigz `fail`) | 11 | composed never (D229) | r2engine discovery |
+| A `va_list` overflow-area copy never rendered | 4 | — | r2dec |
+| Flag and parity chains (unclassified) | 43 | — | — |
+
 ## 2. The model
 
 A rendered construct needs facts. Each fact lives in a lattice with a top element for unknown, and a
