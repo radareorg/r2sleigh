@@ -1012,34 +1012,47 @@ survey and resolution work on the pool; no alone-read schedule reaches their gat
   context continues depends on what that thread decoded last), so no result reads the thread or W.
   The facts not monotone in the returns keep their readers serial and at the points they were: the
   dispatch round's walk through the arms (live returns, address order), the hand-on and halt reads
-  at a still fixpoint, and the first-wins `ComesBack` deposits at the same still fixpoints. Order
-  can in principle move a body's first-offered instruction set, the instruction budget and an
-  overlap's winner; the 408-file corpus moves none.
+  at a still fixpoint, and the first-wins `ComesBack` deposits at the same still fixpoints. The
+  proof covers the believed set and the returns only. Three facts are decided by the order offers
+  and walks arrive in, which is now round then address (fixed, the same at every W) and was base's
+  worklist order: a body's instruction set where two callers offer it in different sets, which
+  instructions the `BODY_INSTRUCTIONS` budget stops after, and an overlap's winner. They are
+  accepted divergences from base, not proven equal (ruling needed): no ARM ELF of the corpus offers
+  any address in both sets (12 files, `aa; afl`, counted by instrumenting `offer`), so no gate case
+  can exercise the first, and the 408-file corpus moves none.
 - **Workers.** `Walking::pooled` (the survey's walker) builds `snapshot::Walks`: stated starts,
   halting stubs, the link register, the convention rulings (`Rulings`, now `CalleeConvention`'s one
   owner inside `Machines`) and models, the primary target's parts and the profiles a worker loads
   its decoders from. A worker's `Snapshot` answers `body::Program` from them; the slot questions
   (`exit_through_in`, `halts_on_through_in`, `yields_through_in`) and `site_convention_in` have one
   owner each, which the view calls too; `declared_return` takes the rows and an `AloneProgram`.
-- **Spread** (`Pool::spread`). A worker's first task pays its specification load, about 0.13 s: the
-  work of about 500 walks or resumes (0.2 to 0.3 ms each on vim, pumasim and 0pack), 32 first table
-  reads (2 to 4 ms) or 160 listings (0.8 ms). A batch splits into runs of consecutive items, one
-  per worker, as many as its work repays and at most W; one that repays fewer than two runs on the
-  database thread, which holds its own specification. A later round of the same survey also takes
-  as many runs as an earlier one warmed, where each still gets 64 steps. Without the spread every
-  idle worker took one step and paid a load: bomb `aa; afl` at W = 64 took 0.65 s and 2.8 GB against
-  base's 0.13 s and 69 MB; with it 0.14 s and 70 MB.
+- **Spread** (`Pool::spread`, after review). A worker's first task pays its specification load,
+  about 0.13 s: the work of about 512 walks or resumes (0.2 to 0.3 ms each), 52 first table reads
+  (2.5 ms on ls, 2 to 4 ms on vim, pumasim, 0pack) or 160 listings (0.8 ms). A batch spreads over
+  cold workers only where it fills `MARGIN` = 4 of them with a load's work each (its wall, a load
+  beside its share, is then at most half its serial work), or over workers an earlier batch warmed
+  at an eighth of that each; at most W and `DECODERS` = 16, where the survey's wall stops falling
+  (vim `afl` 3.6 s at W = 8, 3.4 at 16, 3.5 at 64). Below two it reads on the database thread, as
+  at W = 1. Every task of a spread batch runs on the first `spread` workers
+  (`Results::on_first`: those workers pull from one queue, the rest return at once), so the
+  workers that ever decode for the survey and the index are the first 16 at most, a function of the
+  input and W; preparations (D695) still take any worker. First built, a batch split at break-even
+  over any worker rayon woke and each later table read was its own task: ls-focal `aa; afl` at
+  W = 64 took 0.82 s and 454 MB against 0.50 s and 93 MB at W = 1, pumasim's `afl` 2.9 GB.
 - **Loads.** A worker's Sleigh load allocates through glibc, whose thread arena grows by `M_TOP_PAD`
   (128 KiB) per `mprotect` under the address space's write lock: 64 workers loading at once took
   1.73 s each, 104.7 s of thread time. r2s sets 64 MiB (`allocator.rs`): 0.34 s each, 14.4 s in all;
-  untouched pad is not resident (vim `afl` at W = 64 2,905 MB before, 2,930 MB after).
+  untouched pad is not resident (vim `afl` at W = 64 2,905 MB before, 2,930 MB after). The pad
+  also keeps freed top memory untrimmed (W = 1 RSS +2 to 3%), so r2s sets it only when the session
+  asks for more than one worker (`allocator::workers`); a process-wide tuning (ruling needed, D26).
 - **Table reads ahead** (`ahead.rs`). Before each dispatch round each body's first round
   (`DispatchTables`) is suspended in its row's frame, read on a worker against the survey's answers
   just deposited, and held (`Db::resume_asking`) only where every `ComesBack` answer and convention
   it took equals the held row, asked again in the row's frame, which makes them its dependencies
   (`Checks::same`). A first read that leaves later rounds open queues a probe: a clone of the body's
   walk followed through the first round's arms against the round's returns; where it reaches a
-  dispatch that round did not see, `LaterTables` is read the same way. The probe asks a subset of
+  dispatch that round did not see, `LaterTables` is read the same way, on the batch's workers (a
+  known later read is counted in the batch's spread). The probe asks a subset of
   what the round asks, since the round follows the arms against returns that only grow. Every other
   row (a miss, an answer the database holds otherwise, a body only this thread decodes) is left to
   the serial loop, which reads them in address order as before; held rows count their seals once.
@@ -1054,7 +1067,10 @@ survey and resolution work on the pool; no alone-read schedule reaches their gat
   through its mode map (Thumb), is listed on the database thread in address order, as before. On
   0pack 233 of 8,699 bodies list there (0.81 s). vim's cold `afi; pdd` does not build the index at
   this base (the closed world refuses at `0x7abaa`, "code no body holds", before asking it), so D717
-  moves 0pack `ax` and `axt`, not vim.
+  moves 0pack `ax` and `axt`, not vim. The ROADMAP gate ("never relifting", "vim cold wall falls")
+  is not met: a worker relifts each body (`listed_walk`), and reusing the walk's lines needs D716's
+  lift; vim's 5.9 s index is built by `ax` (15.3 to 15.6 s at W = 1, `afl` 7.1 to 7.7 s), graded
+  below.
 
 Measured on the 64-core Linux host, release, base `552c4496` built in the same session, the head
 `c8f392ff`, each case twice with base and head interleaved; W = 64 at load 2.5 to 4.7, W = 1 beside
@@ -1089,6 +1105,55 @@ stay serial. RSS at W = 64 is the workers' specifications: each worker that take
 base's 0.3 to 0.9 GB, past CI's 1.1 budget, while bash falls from 2.9 to 1.7 GB. D716's "workers
 hold no Sleigh specification" now meets survey walks that decode on workers: they need a shared
 immutable `SleighBase` (above) or their walks back on one thread.
+
+### D696 and D717 after review
+
+- **Workers.** Decoding batches (survey rounds, table reads ahead, index listings) run on the first
+  `spread` workers only, under the spread rule above; a round's steps, the fallbacks among them,
+  join the survey in address order once the batch is back; a worker step whose snapshot missed a
+  question is retaken here from a copy of the step (every worker path now maps a miss to the
+  database thread); a worker walk records unwinds as its walker does. `Apart` (a hidden pool
+  setting) sends every batch to workers and can refuse every load or read: the pool tests hold
+  W = 4 to W = 1's bytes and counts with each worker row taken, refused or missed.
+- **One owner.** The survey no longer keeps a second copy of the answers it deposits for
+  `ComesBack`; the index reads each walked body's held answer when it lists on workers. No walker
+  snapshot is built at W = 1.
+
+Measured on the 64-core host, release, base `552c4496` (source checked file by file) and the head
+at `7124c1f1`, interleaved, twice each (a / b); load 1 to 3 except the first W = 64 vim and bash
+runs (7 to 10). Every run printed base's bytes and base's `R2S_STATS` counts:
+
+| Case | base, W = 1 | head, W = 1 | base, W = 64 | head, W = 64 | RSS W = 1, base / head | RSS W = 64, base / head |
+|------|------------:|------------:|-------------:|-------------:|-----------------------:|------------------------:|
+| vim `afi; pdd @ 0x1d52a0` | 39.1 / 40.6 s | 40.4 / 40.6 s | 14.3 / 14.7 s | 10.3 / 10.2 s | 248 / 255 MB | 1.66–2.00 / 1.79–2.25 GB |
+| bash `pdf @ 0x1e1d0` | 17.2 / 17.8 s | 17.7 / 17.6 s | 9.0 / 9.5 s | 8.8 / 8.7 s | 170 / 174–175 MB | 1.70–2.09 / 1.42–1.43 GB |
+| pumasim `pdd @ 0x23fdf0` | 31.4 / 31.4 s | 32.1 / 30.8 s | 30.5 / 30.5 s | 24.6 / 24.1 s | 365 / 374–378 MB | 0.92–0.95 / 1.09 GB |
+| 0pack `pdd @ 0x62ecf0` | 16.5 / 16.4 s | 16.5 / 16.3 s | 16.9 / 16.8 s | 13.7 / 13.6 s | 275 / 281 MB | 0.40 / 1.02–1.03 GB |
+| 0pack `pdd @ 0x58e3d0` | 11.3 / 11.6 s | 11.6 / 11.5 s | 11.4 / 12.0 s | 9.1 / 9.0 s | 280 / 282 MB | 0.33 / 1.02–1.03 GB |
+| vim `ax` | 15.6 / 15.3 s | 15.3 / 15.3 s | 16.0 / 15.8 s | 9.0 / 8.7 s | 209 / 204 MB | 0.21 / 0.98–0.99 GB |
+| 0pack `ax` | 13.7 / 14.0 s | 13.7 / 13.5 s | 13.5 / 13.6 s | 5.9 / 6.1 s | 169–171 / 174–181 MB | 0.17 / 1.09 GB |
+| ls-focal `aa; afl` | 0.58 / 0.58 s | 0.50 / 0.54 s | 0.53 / 0.52 s | 0.48 / 0.54 s | 93 / 94–95 MB | 93 / 95 MB |
+| vim `afl` | 7.1 / 7.7 s | 7.0 / 7.2 s | 7.3 / 7.3 s | 3.5 / 3.4 s | 205 / 204 MB | 205 / 660–675 MB |
+| pumasim `afl` | 10.3 / 10.6 s | 10.3 / 10.2 s | 10.1 / 10.4 s | 4.5 / 4.6 s | 226 / 218 MB | 226 / 937–943 MB |
+
+rust_full, pigz and freebsd-ls `aa; afl` at W = 64 sit within 0.04 s and 3 MB of base. The
+listing's held answers (`1a9576d1`) take pumasim's W = 1 peak to 367–369 MB and 0pack `ax` at
+W = 64 to 6.0–6.2 s. `aa; afl` and `ax` over the 408 ELF files print base's stdout, stderr and
+status at W = 1 and 64; the census (39 binaries) is byte-identical to base at W = 1 and 64;
+`census.py stats` moves no counter at either W (ls-focal's new rows blessed); `history_gate.py`
+moves 0 answers of 15 functions. The final head (`Results::on_first`) prints the same corpus
+and census bytes at W = 1 and 64, and ls-focal 0.56 s, vim `afl` 3.65 s, 0pack `ax` 5.9 s at
+W = 64.
+
+Gates. pumasim (< 27.6 s) and 0pack `0x58e3d0` (< 11.2 s) are met at W = 64; vim's ≤ 10 s is not
+in this session (10.2 to 10.3 s, base 14.3 to 14.7 s against 13.9 to 14.2 s when first built). D717's
+gate is not met: no vim cold request builds the index, the workers relift each body (reuse waits on
+D716), and its gain is `ax`'s (vim 15.8 to 8.7 s, 0pack 13.6 to 6.0 s at W = 64). RSS at W = 64 is
+up to 16 specifications (35 to 43 MB each) beside the preparations': pumasim 1.09 GB and 0pack
+1.03 GB against base's 0.92 and 0.33, past CI's `--rss-budget 1.1`; `DECODERS` = 8 would take about
+0.3 GB off for about 0.6 s of pumasim's survey. Rulings needed: that RSS against D338/OR2 and
+D716's "workers hold no specification" (or a shared `SleighBase`); the glibc pad (D26); the three
+order-decided discovery facts above; D717 graded on `ax`.
 
 ## What it deletes
 
