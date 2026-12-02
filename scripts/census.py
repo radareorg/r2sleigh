@@ -72,6 +72,10 @@ import tempfile
 import time
 from pathlib import Path
 
+# Each job reads on one thread: the jobs fan out over the cores, so r2s's every-core default
+# (ruling OR3) would oversubscribe them. Set R2S_THREADS to run each at another width.
+os.environ.setdefault("R2S_THREADS", "1")
+
 ROOT = Path(__file__).resolve().parent.parent
 # The functions where a quadratic pass shows first, and the two largest listings, in radare2's test binaries.
 # One session over pumasim's largest functions and a sample down to its smallest: what a session holds

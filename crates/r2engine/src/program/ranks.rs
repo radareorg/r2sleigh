@@ -74,7 +74,7 @@ impl Ranks {
 /// The survey's call graph condensed, a program-wide index computed once under `aa`.
 pub(super) struct CallRanks;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for CallRanks {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for CallRanks {
     type Key = ();
     type Value = Option<Arc<Ranks>>;
     const NAME: &'static str = "call-ranks";

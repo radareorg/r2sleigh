@@ -44,6 +44,8 @@ pub struct Session {
     pub rails: bool,
     /// Whether `pdd` writes each line's lowest instruction before it: `asm.pdd.addr` (r2s only).
     pub pdd_addr: bool,
+    /// Whether the workers' refusal to start was said: once, on stderr (D695).
+    pub threads_refusal_said: bool,
 }
 
 impl Session {
@@ -60,7 +62,9 @@ impl Session {
     }
 
     fn of(path: &str, image: Image) -> Result<Self, String> {
-        let program = OpenProgram::of(Opened::of(image));
+        let mut program = OpenProgram::of(Opened::of(image));
+        // `anal.threads` defaults to every core (ruling OR3); `R2S_THREADS` states another.
+        program.set_threads(default_threads()?)?;
         Ok(Self {
             color: 0,
             grepped: false,
@@ -75,6 +79,7 @@ impl Session {
             columns: None,
             rails: false,
             pdd_addr: false,
+            threads_refusal_said: false,
             addr: program.start().unwrap_or(0),
             seeks: Seeks::default(),
             program,
@@ -128,6 +133,15 @@ impl Session {
     /// The binary, to be written to.
     pub fn image_mut(&mut self) -> &mut Image {
         &mut self.program.source_mut().image
+    }
+}
+
+/// The workers alone reads run on by default: `R2S_THREADS` where set, else every core the system
+/// reports (ruling OR3, D695).
+fn default_threads() -> Result<usize, String> {
+    match std::env::var("R2S_THREADS") {
+        Ok(value) => crate::config::threads(&value),
+        Err(_) => Ok(std::thread::available_parallelism().map_or(1, usize::from)),
     }
 }
 

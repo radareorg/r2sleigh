@@ -33,7 +33,7 @@ struct Fixture {
     entries: &'static [u64],
 }
 
-impl r2engine::body::Program for Fixture {
+impl r2engine::body::Bytes for Fixture {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let offset = usize::try_from(vaddr.checked_sub(BASE)?).ok()?;
         let slice = self.bytes.get(offset..)?;
@@ -53,7 +53,9 @@ impl r2engine::body::Program for Fixture {
                 write: false,
             })
     }
+}
 
+impl r2engine::body::Program for Fixture {
     fn is_entry(&self, vaddr: u64) -> bool {
         self.entries.contains(&vaddr)
     }
@@ -249,9 +251,9 @@ const INTO_DATA: &[u8] = &[
 /// `INTO_DATA` with its code ending at 0x1002 and the rest mapped where nothing runs.
 struct DataAfterCode;
 
-impl r2engine::body::Program for DataAfterCode {
+impl r2engine::body::Bytes for DataAfterCode {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
-        r2engine::body::Program::read(&reader(INTO_DATA), vaddr, max)
+        r2engine::body::Bytes::read(&reader(INTO_DATA), vaddr, max)
     }
 
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
@@ -266,7 +268,9 @@ impl r2engine::body::Program for DataAfterCode {
             .into_iter()
             .find(|region| region.holds(vaddr, vaddr + 1))
     }
+}
 
+impl r2engine::body::Program for DataAfterCode {
     fn is_entry(&self, _vaddr: u64) -> bool {
         false
     }
@@ -298,9 +302,9 @@ fn no_instruction_is_lifted_where_the_program_maps_data() {
 /// loader fills zeros, as a debug companion's `.text` or a packer's empty segment does.
 struct ZeroFilledTail;
 
-impl r2engine::body::Program for ZeroFilledTail {
+impl r2engine::body::Bytes for ZeroFilledTail {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
-        r2engine::body::Program::read(&reader(INTO_DATA), vaddr, max)
+        r2engine::body::Bytes::read(&reader(INTO_DATA), vaddr, max)
     }
 
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
@@ -313,7 +317,9 @@ impl r2engine::body::Program for ZeroFilledTail {
         };
         region.holds(vaddr, vaddr + 1).then_some(region)
     }
+}
 
+impl r2engine::body::Program for ZeroFilledTail {
     fn is_entry(&self, _vaddr: u64) -> bool {
         false
     }
@@ -322,7 +328,7 @@ impl r2engine::body::Program for ZeroFilledTail {
 /// `ZeroFilledTail` with a patch holding 0x1002: `ret`, which a patch states as the file would.
 struct PatchedZeroFill;
 
-impl r2engine::body::Program for PatchedZeroFill {
+impl r2engine::body::Bytes for PatchedZeroFill {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         ZeroFilledTail.read(vaddr, max)
     }
@@ -334,7 +340,9 @@ impl r2engine::body::Program for PatchedZeroFill {
     fn patched(&self, vaddr: u64) -> bool {
         vaddr == 0x1002
     }
+}
 
+impl r2engine::body::Program for PatchedZeroFill {
     fn is_entry(&self, _vaddr: u64) -> bool {
         false
     }
@@ -434,7 +442,7 @@ struct Mapped {
     bytes: &'static [u8],
 }
 
-impl r2engine::body::Program for Mapped {
+impl r2engine::body::Bytes for Mapped {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let offset = usize::try_from(vaddr.checked_sub(self.base)?).ok()?;
         let slice = self.bytes.get(offset..).filter(|slice| !slice.is_empty())?;
@@ -453,7 +461,9 @@ impl r2engine::body::Program for Mapped {
                 write: false,
             })
     }
+}
 
+impl r2engine::body::Program for Mapped {
     fn is_entry(&self, _vaddr: u64) -> bool {
         false
     }
@@ -561,7 +571,7 @@ const RELOCATED_CALLS: &[u8] = &[
 /// [`RELOCATED_CALLS`] with what the loader writes into each field.
 struct Relocated(Vec<r2engine::program::LoaderWrite>);
 
-impl r2engine::body::Program for Relocated {
+impl r2engine::body::Bytes for Relocated {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         reader(RELOCATED_CALLS).read(vaddr, max)
     }
@@ -570,12 +580,14 @@ impl r2engine::body::Program for Relocated {
         reader(RELOCATED_CALLS).region(vaddr)
     }
 
-    fn is_entry(&self, _vaddr: u64) -> bool {
-        false
-    }
-
     fn loader_writes(&self) -> &[r2engine::program::LoaderWrite] {
         &self.0
+    }
+}
+
+impl r2engine::body::Program for Relocated {
+    fn is_entry(&self, _vaddr: u64) -> bool {
+        false
     }
 }
 

@@ -23,6 +23,7 @@ fn stripped() -> PathBuf {
 /// What the shell printed for one script, and whether it succeeded.
 fn shell(binary: &Path, script: &str) -> (String, bool) {
     let done = Command::new(env!("CARGO_BIN_EXE_r2s"))
+        .env("R2S_THREADS", "1")
         .args(["-q", "-c", script])
         .arg(binary)
         .output()

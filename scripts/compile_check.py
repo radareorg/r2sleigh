@@ -20,6 +20,7 @@ Usage:
 import argparse
 import itertools
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -29,6 +30,10 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 import certify_render as gate
+
+# Each job reads on one thread: the jobs fan out over the cores, so r2s's every-core default
+# (ruling OR3) would oversubscribe them. Set R2S_THREADS to run each at another width.
+os.environ.setdefault("R2S_THREADS", "1")
 
 FLAGS = [
     "-fsyntax-only",

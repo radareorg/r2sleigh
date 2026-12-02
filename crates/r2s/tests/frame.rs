@@ -13,6 +13,7 @@ fn run(fixture: &str, script: &str) -> String {
         .join("../../tests/coverage/pinned")
         .join(fixture);
     let done = Command::new(env!("CARGO_BIN_EXE_r2s"))
+        .env("R2S_THREADS", "1")
         .args(["-q", "-c", script])
         .arg(binary)
         .output()

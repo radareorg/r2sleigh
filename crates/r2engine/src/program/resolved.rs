@@ -30,7 +30,7 @@ pub(super) struct Members {
     pub(super) members: std::rc::Rc<[Node]>,
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Component {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Component {
     type Key = Node;
     type Value = Members;
     const NAME: &'static str = "component";
@@ -64,7 +64,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Component {
 
 /// The bodies whose statement could prove this function's result, resolved alone; an import's is
 /// its declaration's.
-fn owners<S: Source + 'static>(
+fn owners<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     view: &View<'_, S>,
     node: Node,
@@ -77,14 +77,18 @@ fn owners<S: Source + 'static>(
 
 /// The bodies among a read's result owners, in address order, each in the instruction set it is
 /// entered in.
-fn bodies<S: Source + 'static>(view: &View<'_, S>, read: &CalleeRead) -> Vec<Node> {
+fn bodies<S: Source + Sync + 'static>(view: &View<'_, S>, read: &CalleeRead) -> Vec<Node> {
     owned_bodies(view, result_owners(read.interface.as_ref()))
 }
 
 /// The bodies among `owners`, in address order, each in the instruction set it is entered in.
-fn owned_bodies<S: Source + 'static>(view: &View<'_, S>, owners: BTreeSet<u64>) -> Vec<Node> {
+fn owned_bodies<S: Source + Sync + 'static>(
+    view: &View<'_, S>,
+    owners: BTreeSet<u64>,
+) -> Vec<Node> {
     let owners = owners.into_iter();
-    let bodies = owners.filter(|owner| crate::native::Program::import_at(view, *owner).is_none());
+    let bodies =
+        owners.filter(|owner| crate::native::AloneProgram::import_at(view, *owner).is_none());
     bodies.map(|owner| (owner, view.thumb_at(owner))).collect()
 }
 
@@ -116,7 +120,7 @@ fn result_owners(interface: Option<&SourceFunctionInterface>) -> BTreeSet<u64> {
 /// One function resolved against the resolved callees its result waits on, at its settled arity.
 pub(super) struct Resolved;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Resolved {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Resolved {
     type Key = Node;
     type Value = Shared<CalleeRead>;
     const NAME: &'static str = "resolved";
@@ -167,7 +171,7 @@ fn proves(read: &CalleeRead) -> bool {
 
 /// A function resolved against its owners outside its component, or alone where none of them
 /// states its result.
-fn outside_resolved<S: Source + 'static>(
+fn outside_resolved<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     node: Node,
     alone: &Shared<CalleeRead>,
@@ -194,7 +198,7 @@ fn outside_resolved<S: Source + 'static>(
 
 /// A function read alone, again in the closed world where its `CallBoundary` decides its result or
 /// its settled arity moves it.
-fn closed_alone<S: Source + 'static>(
+fn closed_alone<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     view: &View<'_, S>,
     node: Node,
@@ -211,7 +215,7 @@ fn closed_alone<S: Source + 'static>(
 
 /// A body prepared again against its result owners resolved and the members a cycle assumes, each
 /// walked callee its arity waits on at its settled arity (D694), and the closed decision asked.
-fn resolved_again<S: Source + 'static>(
+fn resolved_again<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     node: Node,
     alone: &Shared<CalleeRead>,
@@ -227,6 +231,7 @@ fn resolved_again<S: Source + 'static>(
         world: super::World::Closed,
         asks: true,
         decided,
+        resolver: None,
     };
     let read = at_row(db, node, alone, callee_read(db, node, stated));
     Shared(Arc::new(resealed(alone, read)))
@@ -235,7 +240,7 @@ fn resolved_again<S: Source + 'static>(
 /// A body prepared again at its row's arity (D694). Its recovery reads its own resolved result, so
 /// a slot it hands back only where the result is unproven is no read; callers read the row, so the
 /// read is restated to it, its result and facts its own. The witness: no answer differs from it.
-fn at_row<S: Source + 'static>(
+fn at_row<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     node: Node,
     alone: &Shared<CalleeRead>,
@@ -307,7 +312,7 @@ fn arity(interface: &SourceFunctionInterface) -> Places {
 }
 
 /// A body's statement as `Arity` settles it; `None` where its read states none.
-fn statement<S: Source + 'static>(
+fn statement<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     node: Node,
 ) -> Option<Arc<SourceFunctionInterface>> {
@@ -318,7 +323,7 @@ fn statement<S: Source + 'static>(
 }
 
 /// Whether the arity `Arity` settles is not the one a body's alone read states.
-fn arity_moves<S: Source + 'static>(
+fn arity_moves<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     node: Node,
     alone: &CalleeRead,
@@ -332,7 +337,7 @@ fn arity_moves<S: Source + 'static>(
 
 /// A body's alone read at its settled arity, its facts the alone read's: what a resolution reads of
 /// a callee its arity waits on (D694), resting on the closed world where the arity moves (D592).
-fn at_settled_arity<S: Source + 'static>(
+fn at_settled_arity<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     node: Node,
     alone: &Arc<CalleeRead>,
@@ -363,7 +368,7 @@ fn at_settled_arity<S: Source + 'static>(
 
 /// Each walked callee but itself whose statement `settle` reads (`Column::reached`), by its alone
 /// read at its settled arity (D694). O(calls log calls) held rows.
-fn settled_callees<S: Source + 'static>(
+fn settled_callees<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     node: Node,
     alone: &CalleeRead,
@@ -537,7 +542,7 @@ fn join(
 
 /// A cycle's results as their least fixpoint (doc/adr-resolved-bodies.md, "A cycle's results"),
 /// each member at its settled arity; the answer for `node`, the other open members' deposited.
-fn least_fixpoint<S: Source + 'static>(
+fn least_fixpoint<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     view: &View<'_, S>,
     members: &[Node],
@@ -608,7 +613,7 @@ struct Cycle<'m> {
 }
 
 impl<'m> Cycle<'m> {
-    fn new<S: Source + 'static>(db: &Db<ProgramInputs<S>>, members: &'m [Node]) -> Self {
+    fn new<S: Source + Sync + 'static>(db: &Db<ProgramInputs<S>>, members: &'m [Node]) -> Self {
         let alone = members.iter().map(|member| {
             db.get::<CalleeReads>(member)
                 .expect("a read asks for no resolution")
@@ -640,7 +645,7 @@ impl<'m> Cycle<'m> {
 
     /// Resolve an open member against what is assumed of the members it calls: whether its
     /// assumption rose.
-    fn resolve<S: Source + 'static>(
+    fn resolve<S: Source + Sync + 'static>(
         &mut self,
         db: &Db<ProgramInputs<S>>,
         view: &View<'_, S>,
@@ -672,6 +677,7 @@ impl<'m> Cycle<'m> {
             world: super::World::Closed,
             asks: true,
             decided,
+            resolver: None,
         };
         let read = callee_read(db, member, stated);
         let rose = Assumed::raise(&mut self.assumed[at], &read);
@@ -680,7 +686,7 @@ impl<'m> Cycle<'m> {
     }
 
     /// An open member's owners outside the component, and the members it calls, each stated.
-    fn index<S: Source + 'static>(
+    fn index<S: Source + Sync + 'static>(
         &mut self,
         db: &Db<ProgramInputs<S>>,
         view: &View<'_, S>,
@@ -729,7 +735,10 @@ fn owned(read: &CalleeRead) -> CalleeRead {
 }
 
 /// A function as `Resolved` answers it.
-fn resolved<S: Source + 'static>(db: &Db<ProgramInputs<S>>, node: Node) -> Shared<CalleeRead> {
+fn resolved<S: Source + Sync + 'static>(
+    db: &Db<ProgramInputs<S>>,
+    node: Node,
+) -> Shared<CalleeRead> {
     let read = db
         .get::<Resolved>(&node)
         .expect("components below a cycle close");

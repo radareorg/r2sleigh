@@ -21,6 +21,7 @@ pub mod isolation;
 pub mod machine;
 pub mod names;
 pub mod native;
+pub mod pool;
 pub mod program;
 pub mod query;
 pub mod stated;
@@ -567,6 +568,20 @@ impl EngineExecutionControl {
 
     fn replace_deadline(&mut self, deadline: Instant) {
         self.deadline = Some(deadline);
+    }
+
+    /// The same stop and deadline, counting into meters of its own: a worker's, which
+    /// [`EngineExecutionControl::absorb`] adds back on the database thread (D695).
+    pub(crate) fn apart(&self) -> Self {
+        Self::new(self.cancellation.clone(), self.deadline)
+    }
+
+    /// Add what a control `apart` from this one counted.
+    pub(crate) fn absorb(&self, apart: &Self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.meter.add(&apart.meter);
+        (self.table_seals).fetch_add(apart.table_seals.load(Relaxed), Relaxed);
+        (self.round_lifts).fetch_add(apart.round_lifts.load(Relaxed), Relaxed);
     }
 
     /// Whether anything checking this control could have stopped by now: cancellation is sticky and the deadline only passes.

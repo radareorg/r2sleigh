@@ -33,7 +33,7 @@ enum Cut {
 /// What the declaration or the body says of each parameter, with its strongest support.
 pub(super) struct PointerParameters;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for PointerParameters {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for PointerParameters {
     type Key = Callee;
     type Value = Pointed;
     const NAME: &'static str = "pointer-parameters";
@@ -56,7 +56,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for PointerParameters {
     }
 }
 
-impl<S: Source + 'static> Parameters for OpenProgram<S> {
+impl<S: Source + Sync + 'static> Parameters for OpenProgram<S> {
     fn pointer_use(
         &self,
         callee: Callee,
@@ -66,7 +66,7 @@ impl<S: Source + 'static> Parameters for OpenProgram<S> {
     }
 }
 
-impl<S: Source + 'static> Parameters for View<'_, S> {
+impl<S: Source + Sync + 'static> Parameters for View<'_, S> {
     fn pointer_use(
         &self,
         callee: Callee,
@@ -93,7 +93,7 @@ impl<S: Source + 'static> Parameters for View<'_, S> {
     dylint_lib = "r2sleigh_lints",
     allow(name_decides_fact, reason = "table lookup by C identifier")
 )]
-fn derived<S: Source + 'static>(
+fn derived<S: Source + Sync + 'static>(
     view: &View<'_, S>,
     callee: Callee,
 ) -> (BTreeMap<CanonicalStorageId, Basis>, Cut) {
@@ -103,7 +103,7 @@ fn derived<S: Source + 'static>(
     };
     // A slot names its import only where the loader binds it and seals it, as pdd's CallSlot does.
     let import = match callee {
-        Callee::At(_) => crate::native::Program::import_at(view, address),
+        Callee::At(_) => crate::native::AloneProgram::import_at(view, address),
         Callee::ThroughSlot(_) => {
             crate::stated::sealed_import(view, address).map(r2abi::SymbolName::new)
         }
@@ -140,7 +140,7 @@ impl PartialEq for Summarised {
     }
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for CalleeSummary {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for CalleeSummary {
     type Key = (u64, bool);
     type Value = Summarised;
     const NAME: &'static str = "callee-summary";
@@ -165,7 +165,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for CalleeSummary {
 }
 
 /// What a callee's prepared body does with its parameters: loads or stores through one, or hands it on to a callee that does.
-fn body_pointers<S: Source + 'static>(
+fn body_pointers<S: Source + Sync + 'static>(
     view: &View<'_, S>,
     target: &crate::native::NativeTarget<'_>,
     address: u64,

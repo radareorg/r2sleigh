@@ -13,6 +13,7 @@ fn hashes() -> PathBuf {
 /// The shell's stdout for `script`, run with stdout a pipe.
 fn piped(binary: PathBuf, script: &str) -> String {
     let done = Command::new(env!("CARGO_BIN_EXE_r2s"))
+        .env("R2S_THREADS", "1")
         .args(["-q", "-c", script])
         .arg(binary)
         .env_remove("NO_COLOR")

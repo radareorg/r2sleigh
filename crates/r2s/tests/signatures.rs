@@ -18,6 +18,7 @@ fn r2s(script: &str) -> String {
 
 fn r2s_on(fixture: &str, script: &str) -> String {
     let done = Command::new(env!("CARGO_BIN_EXE_r2s"))
+        .env("R2S_THREADS", "1")
         .args(["-q", "-c", script])
         .arg(pinned(fixture))
         .output()

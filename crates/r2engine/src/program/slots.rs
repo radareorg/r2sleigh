@@ -40,7 +40,7 @@ impl SlotProof {
 /// take is anything else (doc/adr-call-boundary.md, "S30 as built").
 pub(super) struct DeclaredSlot;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for DeclaredSlot {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for DeclaredSlot {
     type Key = u64;
     type Value = Option<SlotProof>;
     const NAME: &'static str = "declared-slot";
@@ -82,7 +82,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for DeclaredSlot {
 /// them; `None` otherwise. Asked per (body, register) as a take hands one on.
 pub(super) struct SlotParameter;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for SlotParameter {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for SlotParameter {
     type Key = (u64, bool, CanonicalStorageId);
     type Value = Option<SlotProof>;
     const NAME: &'static str = "slot-parameter";
@@ -103,7 +103,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for SlotParameter {
 
 /// The slots the register the take's instruction leaves `target` in reaches; `None` unless one
 /// register holds it and every path hands it only into cited slots.
-fn taken_into_slots<S: Source + 'static>(
+fn taken_into_slots<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     take: &super::reads::Take,
     target: u64,
@@ -119,7 +119,7 @@ fn taken_into_slots<S: Source + 'static>(
 /// (instruction, target): the owner's walk, flow and transfers read once for all its takes (D400).
 pub(super) struct OwnerTakes;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for OwnerTakes {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for OwnerTakes {
     type Key = (u64, bool);
     type Value = Option<Box<[((u64, u64), Option<RegisterFate>)]>>;
     const NAME: &'static str = "owner-takes";
@@ -143,7 +143,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for OwnerTakes {
 
 /// The fate of the one register `take`'s instruction leaves its target's address in; `None` where
 /// no one register holds it.
-fn take_fate<S: Source + 'static>(
+fn take_fate<S: Source + Sync + 'static>(
     read: &BodyRead<'_, S>,
     reads: &SiteReads<'_>,
     take: &super::reads::Take,
@@ -199,7 +199,7 @@ fn take_fate<S: Source + 'static>(
     dylint_lib = "r2sleigh_lints",
     allow(name_decides_fact, reason = "table lookup by C identifier")
 )]
-fn into_slots<S: Source + 'static>(
+fn into_slots<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     fate: RegisterFate,
 ) -> Option<SlotProof> {
@@ -212,7 +212,7 @@ fn into_slots<S: Source + 'static>(
         let Transfer::Direct(target) = handoff.target else {
             return None;
         };
-        let slot = match crate::native::Program::import_at(&view, target) {
+        let slot = match crate::native::AloneProgram::import_at(&view, target) {
             Some(name) => {
                 let walker = super::returns::Walking::new(view.clone(), true).ok()?;
                 let native = walker.target(view.thumb_at(target));
@@ -249,9 +249,9 @@ enum Callee {
 }
 
 impl<'r> SiteReads<'r> {
-    fn of<S: Source + 'static>(db: &Db<ProgramInputs<S>>, read: &BodyRead<'r, S>) -> Self {
+    fn of<S: Source + Sync + 'static>(db: &Db<ProgramInputs<S>>, read: &BodyRead<'r, S>) -> Self {
         let view = View::new(db, true);
-        let callee = |target: u64| match crate::native::Program::import_at(&view, target) {
+        let callee = |target: u64| match crate::native::AloneProgram::import_at(&view, target) {
             Some(_) => (
                 target,
                 Callee::Import(super::fates::import_reads(db, target)),

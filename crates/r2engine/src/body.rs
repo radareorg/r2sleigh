@@ -34,9 +34,9 @@ use r2ssa::cfg::{BasicBlock, BlockTerminator};
 /// Sleigh wants for a decode wherever the address is mapped.
 pub const WINDOW: usize = 16;
 
-/// The program the walk reads, and the one question about it a walk cannot
-/// answer for itself.
-pub trait Program {
+/// A program's bytes and what its container states about where they lie: all a read of a walked
+/// body asks, so a worker's snapshot answers it without the query database (D695).
+pub trait Bytes {
     /// As many bytes as are mapped at `vaddr`, up to `max`, or `None` where
     /// nothing is mapped.
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>>;
@@ -74,16 +74,20 @@ pub trait Program {
         }
     }
 
+    /// Leave the read where its request was stopped (D689): asked once per address a walk pops,
+    /// so no body, however large, runs on past a stop.
+    fn poll(&self) {}
+}
+
+/// The program the walk reads, and the one question about it a walk cannot
+/// answer for itself.
+pub trait Program: Bytes {
     /// Whether another function begins here.
     ///
     /// This is what bounds a body. The walk can see that control transfers; it
     /// cannot see that the target belongs to someone else, and a program that
     /// knows its own functions can.
     fn is_entry(&self, vaddr: u64) -> bool;
-
-    /// Leave the walk where its request was stopped (D689): asked once per address the walk pops,
-    /// so no body, however large, runs on past a stop.
-    fn poll(&self) {}
 
     /// Whether control comes back from a call to this address, entered in the walk's instruction set
     /// unless `foreign`, which one body's walk cannot establish; unproven, it does.
@@ -2153,13 +2157,17 @@ mod transfer_tests {
 
     struct Nothing;
 
-    impl Program for Nothing {
+    impl Bytes for Nothing {
         fn read(&self, _vaddr: u64, _max: usize) -> Option<Vec<u8>> {
             None
         }
+
         fn region(&self, _vaddr: u64) -> Option<Region> {
             None
         }
+    }
+
+    impl Program for Nothing {
         fn is_entry(&self, _vaddr: u64) -> bool {
             false
         }

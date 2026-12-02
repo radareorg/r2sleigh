@@ -188,7 +188,7 @@ impl Supply {
     }
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for CallBoundary {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for CallBoundary {
     /// The callee and the world; a function's supply is its open read's (D317).
     type Key = (CalleeKey, World);
     type Value = Option<CallBoundary>;
@@ -206,7 +206,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for CallBoundary {
         match (callee, world) {
             (CalleeKey::Import(ImportId(at)), _) => {
                 let walker = super::returns::Walking::new(view.clone(), true).ok()?;
-                let name = crate::native::Program::import_at(&view, at)?;
+                let name = crate::native::AloneProgram::import_at(&view, at)?;
                 let target = walker.target(view.thumb_at(at));
                 Some(CallBoundary::Import {
                     reads: crate::native::import_reads(target, name.text()),
@@ -313,7 +313,7 @@ struct Returned {
 /// Every call to one function joined, with no returned lane forwarded: the forwarder graph's node.
 pub(super) struct DirectSites;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for DirectSites {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for DirectSites {
     type Key = u64;
     type Value = Option<Direct>;
     const NAME: &'static str = "direct-sites";
@@ -327,7 +327,10 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for DirectSites {
 
 /// The fates of every call to `callee`, joined; a returned lane is kept for its caller only where
 /// that could move the decision (doc/adr-result-side.md, "S31a as built").
-fn direct_sites<S: Source + 'static>(db: &Db<ProgramInputs<S>>, callee: u64) -> Option<Direct> {
+fn direct_sites<S: Source + Sync + 'static>(
+    db: &Db<ProgramInputs<S>>,
+    callee: u64,
+) -> Option<Direct> {
     let survey = db.get::<SurveyQuery>(&()).ok()?;
     let survey = Arc::clone(&survey.as_ref().as_ref().ok()?.0);
     let (held, float_second) = held_lanes(db, callee)?;
@@ -410,7 +413,7 @@ fn direct_sites<S: Source + 'static>(db: &Db<ProgramInputs<S>>, callee: u64) -> 
 
 /// Whether every take of `callee` hands it into cited slots one of which reads an integer result,
 /// that read joined into `lanes` (D227): `O(log takes)` where nothing takes it.
-fn slot_reads<S: Source + 'static>(
+fn slot_reads<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     callee: u64,
     lanes: &mut [JoinedLane; LANES],
@@ -526,7 +529,7 @@ impl Forwarding {
 /// forwarder graph (doc/adr-result-side.md, section 4, "Forwarding and cycles").
 pub(super) struct ComponentForwarding;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for ComponentForwarding {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for ComponentForwarding {
     type Key = u64;
     type Value = Option<Forwarding>;
     const NAME: &'static str = "forwarded";
@@ -593,7 +596,7 @@ struct CallersFirst<'a> {
 impl CallersFirst<'_> {
     /// The bodies asked, or none where the survey has no ranks. Work: `O(|A| log |A| + Σ deg)`: each
     /// body is pushed, popped and admitted once, and each admission asks one held `DirectSites`.
-    fn read<S: Source + 'static>(db: &Db<ProgramInputs<S>>, root: u64) -> Option<Asked> {
+    fn read<S: Source + Sync + 'static>(db: &Db<ProgramInputs<S>>, root: u64) -> Option<Asked> {
         let ranks = (*db.get::<super::ranks::CallRanks>(&()).ok()?).clone()?;
         let survey = db.get::<SurveyQuery>(&()).ok()?;
         let survey = Arc::clone(&survey.as_ref().as_ref().ok()?.0);
@@ -625,7 +628,7 @@ impl CallersFirst<'_> {
     }
 
     /// `body`'s site fates asked, then each admitted callee whose last caller it was resolved.
-    fn pop<S: Source + 'static>(&mut self, db: &Db<ProgramInputs<S>>, body: u64) {
+    fn pop<S: Source + Sync + 'static>(&mut self, db: &Db<ProgramInputs<S>>, body: u64) {
         let Some(node) = self.ranks.node(body) else {
             return;
         };
@@ -647,7 +650,7 @@ impl CallersFirst<'_> {
 
     /// Each ready body's `DirectSites` joins its callers' held fates, and each caller it returns a
     /// lane to is admitted; ends since a body is admitted, so made ready, once.
-    fn resolve<S: Source + 'static>(&mut self, db: &Db<ProgramInputs<S>>) {
+    fn resolve<S: Source + Sync + 'static>(&mut self, db: &Db<ProgramInputs<S>>) {
         while let Some(callee) = self.ready.pop() {
             let direct = db.get::<DirectSites>(&callee).ok();
             let Some(direct) = direct.as_deref().and_then(Option::as_ref) else {
@@ -662,7 +665,7 @@ impl CallersFirst<'_> {
 
     /// `entry` admitted and its callers `DirectSites` reads pushed; one whose forwarding is held
     /// stops, as the condensation does.
-    fn admit<S: Source + 'static>(&mut self, db: &Db<ProgramInputs<S>>, entry: u64) {
+    fn admit<S: Source + Sync + 'static>(&mut self, db: &Db<ProgramInputs<S>>, entry: u64) {
         let Some(node) = self.ranks.node(entry) else {
             return;
         };
@@ -736,7 +739,10 @@ impl Asked {
 }
 
 /// The callers `node`'s calls return a lane on to, each once, ascending.
-fn callers_returned_to<S: Source + 'static>(db: &Db<ProgramInputs<S>>, node: u64) -> Vec<u64> {
+fn callers_returned_to<S: Source + Sync + 'static>(
+    db: &Db<ProgramInputs<S>>,
+    node: u64,
+) -> Vec<u64> {
     let direct = db.get::<DirectSites>(&node).ok();
     let returned = direct.as_deref().and_then(Option::as_ref);
     let callers = returned
@@ -803,7 +809,7 @@ fn slotted(
 
 /// One component's members solved together: the least fixpoint of the reads a lane forwarded inside
 /// the component takes, then each inside edge that reaches no read is a cycle, never dead.
-fn solve<S: Source + 'static>(
+fn solve<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     members: &[u64],
     outside: impl Fn(u64) -> Option<Option<Forwarding>>,
@@ -970,7 +976,7 @@ fn read_inside(theirs: JoinedLane, bytes: ByteMask) -> Option<Forwarded> {
 /// that lane (D444): a forwarder is in a later component, so the question ends.
 pub(super) struct EveryWayIn;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for EveryWayIn {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for EveryWayIn {
     type Key = (u64, usize);
     type Value = bool;
     const NAME: &'static str = "every-way-in";
@@ -988,7 +994,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for EveryWayIn {
 
 /// Every byte of `callee`'s lane `at` any reader takes, where every read is known (D610): a walk of the
 /// callers it is returned to, each mask growing at most 128 times, `O((V + E) × 128)`, cycles included.
-fn every_read<S: Source + 'static>(
+fn every_read<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     callee: u64,
     at: usize,
@@ -1024,7 +1030,7 @@ fn every_read<S: Source + 'static>(
 
 /// Whether the reads joined for `callee` are every read (D610): its calls are every way in, or each
 /// other way in is a take into cited slots whose type states the read (S30, D227).
-fn reads_known<S: Source + 'static>(
+fn reads_known<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     callee: u64,
     forwarding: &Forwarding,
@@ -1038,7 +1044,7 @@ fn reads_known<S: Source + 'static>(
 }
 
 /// An integer read stated with the widest read's extent, where every read of the lane is known.
-fn bounded<S: Source + 'static>(
+fn bounded<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     entry: u64,
     result: SourceClosedResult,
@@ -1060,7 +1066,7 @@ fn bounded<S: Source + 'static>(
 
 /// Whether `forwarding`'s calls are every way into `callee`, and each of `forwarders`' are on its
 /// lane; a cycle of asks is an error, which answers false. The all-lane ask passes every forwarder.
-fn ways_in<S: Source + 'static>(
+fn ways_in<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     callee: u64,
     forwarding: &Forwarding,
@@ -1084,7 +1090,7 @@ fn group_read(supply: Supply, lanes: &[JoinedLane; LANES]) -> bool {
 
 /// Which result lanes of `callee`'s convention a body may leave a result in: the typed three, and
 /// each other lane that is an argument location. The x87 lanes hold nothing on entry (SysV 3.2.1).
-fn held_lanes<S: Source + 'static>(
+fn held_lanes<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     callee: u64,
 ) -> Option<([bool; LANES], Option<usize>)> {
@@ -1177,7 +1183,7 @@ fn read(lane: &mut JoinedLane, bytes: ByteMask, width: Option<Option<u32>>) {
 impl BoundaryResult {
     /// The decision from the open read's supply and the calls' forwarding (the demand): every way
     /// in is asked only where every lane, or the integer lane alone on its own forwarders, is dead.
-    fn decided<S: Source + 'static>(
+    fn decided<S: Source + Sync + 'static>(
         db: &Db<ProgramInputs<S>>,
         (entry, thumb): (u64, bool),
         forwarding: &Forwarding,
@@ -1256,7 +1262,7 @@ fn integer_dead_at_every_call(supply: Supply, forwarding: &Forwarding) -> bool {
 
 /// `DeclaredVoid`: every way in hands the address only into cited `void (*)(...)` slots, so
 /// under `UbFreeSource` nothing reads the result (doc/adr-result-side.md, S30 as built).
-fn declared_void<S: Source + 'static>(
+fn declared_void<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     entry: u64,
     supply: Supply,
@@ -1454,7 +1460,7 @@ fn of_callee(calls: &[AfterCall], callee: u64) -> impl Iterator<Item = &AfterCal
 /// The boundary at every direct call of one walked body, by caller entry and whether it is Thumb.
 pub(super) struct SiteFates;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for SiteFates {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for SiteFates {
     type Key = (u64, bool);
     type Value = Option<Arc<[AfterCall]>>;
     const NAME: &'static str = "site-fates";
@@ -1566,7 +1572,7 @@ impl PartialEq for Projection {
 /// `SiteFates` takes it (`Retention::Consumed`, D589).
 pub(super) struct LaneFlows;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for LaneFlows {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for LaneFlows {
     type Key = (u64, bool);
     type Value = Option<Projection>;
     const NAME: &'static str = "lane-flows";
@@ -1586,7 +1592,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for LaneFlows {
 /// (doc/adr-result-side.md, section 5): no world, and its calls read shallowly, so no row reads another.
 pub(super) struct RegisterEffects;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for RegisterEffects {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for RegisterEffects {
     type Key = (u64, bool);
     type Value = Option<RegisterEffect>;
     const NAME: &'static str = "register-effects";
@@ -1624,7 +1630,7 @@ pub(super) struct LiftSummary {
 /// graph and each member deposited. A callee with no row or another machine keeps nothing.
 pub(super) struct Summary;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Summary {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Summary {
     type Key = (u64, bool);
     type Value = Option<LiftSummary>;
     const NAME: &'static str = "summary";
@@ -1730,7 +1736,7 @@ fn greatest_kept(
 }
 
 /// One walked body as the site fates and the register effect read it: the one prefix both share.
-pub(super) struct BodyRead<'a, S: Source + 'static> {
+pub(super) struct BodyRead<'a, S: Source + Sync + 'static> {
     walker: &'a super::returns::Walking<'a, S>,
     target: &'a NativeTarget<'a>,
     pub(super) body: &'a Body,
@@ -1742,7 +1748,7 @@ pub(super) struct BodyRead<'a, S: Source + 'static> {
 }
 
 /// The walked body at `key` with its target and flow, handed to `then`; none where it has no walk.
-pub(super) fn read_body<S: Source + 'static, R>(
+pub(super) fn read_body<S: Source + Sync + 'static, R>(
     db: &Db<ProgramInputs<S>>,
     (entry, thumb): (u64, bool),
     then: impl FnOnce(&BodyRead<'_, S>) -> R,
@@ -1763,7 +1769,7 @@ pub(super) fn read_body<S: Source + 'static, R>(
     }))
 }
 
-impl<'a, S: Source + 'static> BodyRead<'a, S> {
+impl<'a, S: Source + Sync + 'static> BodyRead<'a, S> {
     /// The convention a call clobbers by, where its call effect is stated; none clobbers nothing.
     pub(super) fn clobbering(&self) -> Option<&'a r2source::ConventionModel> {
         let model = &*self.target.call;
@@ -1799,7 +1805,7 @@ impl<'a, S: Source + 'static> BodyRead<'a, S> {
 
 /// The deep reading of the body at `key` without its walk, handed to `then`; none where its
 /// machine or target is unknown.
-fn read_reading<S: Source + 'static, R>(
+fn read_reading<S: Source + Sync + 'static, R>(
     db: &Db<ProgramInputs<S>>,
     (entry, thumb): (u64, bool),
     depth: Depth,
@@ -1812,7 +1818,7 @@ fn read_reading<S: Source + 'static, R>(
 }
 
 /// The reading of a body's calls under `target` at `depth`.
-fn reading_of<'a, S: Source + 'static>(
+fn reading_of<'a, S: Source + Sync + 'static>(
     db: &'a Db<ProgramInputs<S>>,
     view: &'a View<'a, S>,
     target: &'a NativeTarget<'a>,
@@ -1832,7 +1838,7 @@ fn reading_of<'a, S: Source + 'static>(
 
 /// The register effect of the walked body at `entry` over its flow, its calls read shallowly by
 /// `reading`.
-fn effect_on_flow<S: Source + 'static>(
+fn effect_on_flow<S: Source + Sync + 'static>(
     reading: &Reading<'_, S>,
     effects: &Effects,
     walker: &super::returns::Walking<'_, S>,
@@ -1857,7 +1863,7 @@ fn effect_on_flow<S: Source + 'static>(
     // An import has no row, so a call to one keeps nothing without asking.
     let callee = |block: usize, op: usize| {
         let entered = effects.callee_at(block, op)?;
-        crate::native::Program::import_at(reading.view, entered)
+        crate::native::AloneProgram::import_at(reading.view, entered)
             .is_none()
             .then_some(entered)
     };
@@ -1884,7 +1890,7 @@ fn effect_on_flow<S: Source + 'static>(
 
 /// The function's target under its own `CalleeConvention`; none under a row that refuses its
 /// boundary (Go ABI0's stack results), whose lanes state nothing (D385, default-deny).
-fn own_target<'p, S: Source + 'static>(
+fn own_target<'p, S: Source + Sync + 'static>(
     view: &View<'p, S>,
     entry: u64,
     thumb: bool,
@@ -1948,7 +1954,7 @@ fn flow_of(body: &Body, endian: r2il::Endianness) -> CallerFlow<'_, BodyBlock> {
 
 /// The argument registers a call to the import at `callee` may read, as its placed row states;
 /// `None` where no row binds it, which reads every location.
-pub(super) fn import_reads<S: Source + 'static>(
+pub(super) fn import_reads<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     callee: u64,
 ) -> Option<Vec<CanonicalStorageId>> {
@@ -1972,7 +1978,7 @@ enum Depth {
 }
 
 /// What the calls of a body are read against: the database, the machine and the registers.
-struct Reading<'a, S: Source + 'static> {
+struct Reading<'a, S: Source + Sync + 'static> {
     db: &'a Db<ProgramInputs<S>>,
     view: &'a View<'a, S>,
     lanes: ResultLanes,
@@ -1984,7 +1990,7 @@ struct Reading<'a, S: Source + 'static> {
     depth: Depth,
 }
 
-impl<S: Source + 'static> Reading<'_, S> {
+impl<S: Source + Sync + 'static> Reading<'_, S> {
     /// What each call of `body` does to the result registers: by callee for the calls the walk
     /// read, and what nothing is known of for the rest.
     fn effects(&self, body: &Body) -> Effects {
@@ -2105,7 +2111,7 @@ impl<S: Source + 'static> Reading<'_, S> {
     /// A call to `callee`: an import overwrites every result register and takes what it reads (and,
     /// for a printf format, what a float-free format takes); an image function, what its body does.
     fn callee(&self, callee: u64) -> (CallEffect, Option<Formatted>) {
-        if crate::native::Program::import_at(self.view, callee).is_some() {
+        if crate::native::AloneProgram::import_at(self.view, callee).is_some() {
             let boundary = self
                 .db
                 .get::<CallBoundary>(&(CalleeKey::Import(ImportId(callee)), World::Open));
@@ -2506,7 +2512,7 @@ mod tests {
         assert!(direct.unread, "{direct:?}");
         assert!(super::held_lanes(db, 0x1010).is_none());
         let view = crate::program::View::new(db, true);
-        assert!(crate::native::Program::site_convention_at(&view, 0x1010).is_none());
+        assert!(crate::native::AloneProgram::site_convention_at(&view, 0x1010).is_none());
         let any = db
             .get::<crate::program::AnyCall>(&ConventionId::SysVAmd64)
             .expect("held");

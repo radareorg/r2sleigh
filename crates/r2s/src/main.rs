@@ -248,12 +248,27 @@ fn run_script(session: &mut session::Session, reader: &mut line::Reader, script:
     let mut run = Run::default();
     interrupt::running(session, |session| {
         for (index, statements) in lines.into_iter().enumerate() {
-            if !run.line(session, statements, index + 1 == total) {
+            let goes_on = run.line(session, statements, index + 1 == total);
+            refused_threads(session);
+            if !goes_on {
                 break;
             }
         }
     });
     run
+}
+
+/// Say once that the system refused `anal.threads` its workers, so one thread read: W moves no
+/// answer, but a width asked and not run is no width to report silently (D695).
+fn refused_threads(session: &mut session::Session) {
+    if session.threads_refusal_said {
+        return;
+    }
+    if let Some(why) = session.program.threads_refused() {
+        let width = session.program.threads();
+        eprintln!("r2s: anal.threads={width}: the workers did not start ({why}); one thread read");
+        session.threads_refusal_said = true;
+    }
 }
 
 /// What running a script has come to so far.

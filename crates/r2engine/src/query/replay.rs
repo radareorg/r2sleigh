@@ -84,7 +84,7 @@ pub enum ReplayStop {
 
 /// Run the lift at `request.entry` from the recorded state until it returns; an image address reads
 /// the recording at the address plus the bias, any other as is. `O(executed operations)`.
-pub fn replay<S: Source + 'static>(
+pub fn replay<S: Source + Sync + 'static>(
     program: &OpenProgram<S>,
     request: &ReplayRequest,
 ) -> Result<ReplayResponse, ReplayRefusal> {

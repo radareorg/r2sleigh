@@ -18,6 +18,7 @@ mod requests;
 mod resolved;
 mod returns;
 mod slots;
+mod snapshot;
 pub mod source;
 mod starts;
 mod view;
@@ -36,8 +37,6 @@ pub use source::*;
 use std::collections::BTreeMap;
 
 use crate::machine::Machine;
-
-use std::rc::Rc;
 
 use crate::names::NameDb;
 use crate::native::{NativeRefusal, NativeTarget, Prepared, Unassembled};
@@ -239,7 +238,7 @@ fn stated_convention(
 /// moves it (doc/adr-call-boundary.md, "The joined model").
 pub(super) struct Convention;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Convention {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Convention {
     type Key = r2abi::ConventionId;
     type Value = Result<std::sync::Arc<r2source::ConventionModel>, NativeRefusal>;
     const NAME: &'static str = "convention";
@@ -281,7 +280,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Convention {
 /// assembled, Go's among them, joined (D385). O(conventions x registers).
 pub(super) struct AnyCall;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for AnyCall {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for AnyCall {
     type Key = r2abi::ConventionId;
     type Value = Result<std::sync::Arc<r2source::ConventionModel>, NativeRefusal>;
     const NAME: &'static str = "any-call";
@@ -312,7 +311,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for AnyCall {
 /// effect and a call's site model read (D385). Held: the container decides it.
 pub(super) struct CalleeConvention;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for CalleeConvention {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for CalleeConvention {
     type Key = u64;
     type Value = Result<Ruled, Unassembled>;
     const NAME: &'static str = "callee-convention";
@@ -379,7 +378,7 @@ fn assemble(
 }
 
 /// One open program: its source, its decoders, and the tables read out of both.
-pub struct OpenProgram<S: Source + 'static> {
+pub struct OpenProgram<S: Source + Sync + 'static> {
     /// The source and the decoders, and every fact derived from them that has
     /// moved onto queries (doc/adr-query-database.md).
     db: Db<ProgramInputs<S>>,
@@ -390,7 +389,7 @@ pub struct OpenProgram<S: Source + 'static> {
     stopped: bool,
 }
 
-impl<S: Source + 'static> OpenProgram<S> {
+impl<S: Source + Sync + 'static> OpenProgram<S> {
     pub fn of(source: S) -> Self {
         let container = source.container();
         let slots = container
@@ -438,6 +437,7 @@ impl<S: Source + 'static> OpenProgram<S> {
                 source,
                 slots,
                 machines: std::cell::OnceCell::new(),
+                pool: crate::pool::Pool::new(1).expect("one worker is this thread"),
             }),
         }
     }
@@ -463,10 +463,9 @@ impl<S: Source + 'static> OpenProgram<S> {
     }
 
     /// What this binary calls each address it names.
-    pub fn names(&self) -> Rc<NameDb> {
-        self.db
-            .get::<Names>(&())
-            .expect("the names ask only for the imports")
+    pub fn names(&self) -> std::sync::Arc<NameDb> {
+        let names = self.db.get::<Names>(&());
+        std::sync::Arc::clone(&names.expect("the names ask only for the imports"))
     }
 
     /// Where a session starts: `entry0` (so `s entry0` agrees), the declared entry, any entry,
@@ -515,10 +514,9 @@ impl<S: Source + 'static> OpenProgram<S> {
     }
 
     /// Which stub stands for which import.
-    pub fn imports(&self) -> Rc<naming::Linkage> {
-        self.db
-            .get::<Imports>(&())
-            .expect("the imports ask for nothing")
+    pub fn imports(&self) -> std::sync::Arc<naming::Linkage> {
+        let imports = self.db.get::<Imports>(&());
+        std::sync::Arc::clone(&imports.expect("the imports ask for nothing"))
     }
 
     /// Whether what a native request needs of the machine was assembled when it loaded.
@@ -583,6 +581,26 @@ impl<S: Source + 'static> OpenProgram<S> {
         self.stop = stop.clone();
         self.stopped = false;
         self.db.inputs_mut().control.replace_cancellation(stop);
+    }
+
+    /// Run alone reads on `width` workers, none where it is 1: a resource, never an analysis bound,
+    /// so no answer and no work count moves with it (D695).
+    pub fn set_threads(&mut self, width: usize) -> Result<(), String> {
+        if width != self.threads() {
+            self.db.inputs_mut().pool = crate::pool::Pool::new(width)?;
+        }
+        Ok(())
+    }
+
+    /// How many workers alone reads run on.
+    pub fn threads(&self) -> usize {
+        self.db.inputs().pool.width()
+    }
+
+    /// Why the workers did not start, where the system refused them (a thread or address-space
+    /// limit): alone reads since ran on this thread, the same rows one at a time (D695).
+    pub fn threads_refused(&self) -> Option<&str> {
+        self.db.inputs().pool.refused()
     }
 
     /// The stop requests run under now, for a caller that sets its own and then restores it.
@@ -687,13 +705,13 @@ impl<S: Source + 'static> OpenProgram<S> {
     }
 }
 
-impl<S: Source + 'static> Decoders for OpenProgram<S> {
+impl<S: Source + Sync + 'static> Decoders for OpenProgram<S> {
     fn at(&self, vaddr: u64) -> Option<&Machine> {
         self.machine_at(vaddr)
     }
 }
 
-impl<S: Source + 'static> crate::body::Program for OpenProgram<S> {
+impl<S: Source + Sync + 'static> crate::body::Bytes for OpenProgram<S> {
     fn loader_writes(&self) -> &[LoaderWrite] {
         &self.source().container().loader_writes
     }
@@ -710,12 +728,14 @@ impl<S: Source + 'static> crate::body::Program for OpenProgram<S> {
         self.view().region(vaddr)
     }
 
-    fn is_entry(&self, vaddr: u64) -> bool {
-        self.view().is_entry(vaddr)
-    }
-
     fn poll(&self) {
         self.db.poll();
+    }
+}
+
+impl<S: Source + Sync + 'static> crate::body::Program for OpenProgram<S> {
+    fn is_entry(&self, vaddr: u64) -> bool {
+        self.view().is_entry(vaddr)
     }
 
     fn returns(&self, callee: u64, foreign: bool) -> bool {
@@ -767,7 +787,7 @@ impl<S: Source + 'static> crate::body::Program for OpenProgram<S> {
     }
 }
 
-impl<S: Source + 'static> crate::native::Program for OpenProgram<S> {
+impl<S: Source + Sync + 'static> crate::native::AloneProgram for OpenProgram<S> {
     fn control(&self) -> crate::EngineExecutionControl {
         // The token and the meter are shared: the request's own control, not a copy.
         self.db.inputs().control.clone()
@@ -805,16 +825,18 @@ impl<S: Source + 'static> crate::native::Program for OpenProgram<S> {
         self.view().import_at(vaddr)
     }
 
-    fn target_at(&self, vaddr: u64) -> Option<NativeTarget<'_>> {
-        self.target(vaddr).ok()
-    }
-
     fn site_convention_at(&self, callee: u64) -> Option<std::sync::Arc<r2ssa::ConventionModel>> {
-        crate::native::Program::site_convention_at(&self.view(), callee)
+        crate::native::AloneProgram::site_convention_at(&self.view(), callee)
     }
 
     fn kept_at(&self, entry: u64) -> Option<std::collections::BTreeSet<r2ssa::CanonicalStorageId>> {
-        crate::native::Program::kept_at(&self.view(), entry)
+        crate::native::AloneProgram::kept_at(&self.view(), entry)
+    }
+}
+
+impl<S: Source + Sync + 'static> crate::native::Program for OpenProgram<S> {
+    fn target_at(&self, vaddr: u64) -> Option<NativeTarget<'_>> {
+        self.target(vaddr).ok()
     }
 
     fn reads_at(&self, entry: u64) -> Option<r2ssa::site_boundary::LaneReads> {
@@ -922,9 +944,17 @@ pub(crate) struct ProgramInputs<S> {
     /// The decoders and their assembly, loaded the first time a question needs them; the container decides them, so no write moves them.
     #[cfg_attr(dylint_lib = "r2sleigh_lints", allow(cache_outside_query_database))]
     machines: std::cell::OnceCell<Result<Machines, Unassembled>>,
+    /// The workers alone reads run on: a resource, never an analysis bound, so no answer reads its
+    /// width (`anal.threads`, D695).
+    pool: crate::pool::Pool,
 }
 
 impl<S: Source> ProgramInputs<S> {
+    /// The workers alone reads run on.
+    pub(super) const fn pool(&self) -> &crate::pool::Pool {
+        &self.pool
+    }
+
     fn machines(&self) -> Result<&Machines, Unassembled> {
         let loaded = self
             .machines
@@ -954,22 +984,16 @@ impl<S: Source> ProgramInputs<S> {
     /// Whether the container states this address holds instructions: a section it says holds
     /// code, or, where it states no sections, a region it maps executable.
     fn holds_code(&self, vaddr: u64) -> bool {
-        let container = self.source.container();
-        match &self.code {
-            Some(code) => code.holds(vaddr),
-            None => {
-                (container.segment_at(vaddr)).is_some_and(|segment| segment.permissions.execute)
-            }
-        }
+        view::holds_code_in(self.code.as_ref(), self.source.container(), vaddr)
     }
 
     /// Whether a function can begin here: code the file holds bytes for (audit W29).
     fn places_function(&self, vaddr: u64) -> bool {
-        self.holds_code(vaddr) && self.source.container().file_backed(vaddr, 1) > 0
+        view::places_function_in(self.code.as_ref(), self.source.container(), vaddr)
     }
 }
 
-impl<S: Source + 'static> Inputs for ProgramInputs<S> {
+impl<S: Source + Sync + 'static> Inputs for ProgramInputs<S> {
     fn byte_revision(&self) -> u64 {
         self.source.byte_revision()
     }
@@ -985,11 +1009,11 @@ impl<S: Source + 'static> Inputs for ProgramInputs<S> {
 
 /// The source as a query reads it: every byte read is recorded against the
 /// query running, so no query can read the program without depending on it.
-struct Recorded<'a, S: Source + 'static> {
+struct Recorded<'a, S: Source + Sync + 'static> {
     db: &'a Db<ProgramInputs<S>>,
 }
 
-impl<S: Source + 'static> Source for Recorded<'_, S> {
+impl<S: Source + Sync + 'static> Source for Recorded<'_, S> {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let read = self.db.inputs().source.read(vaddr, max)?;
         // Only what is mapped: no write can land in the unmapped rest.
@@ -1021,19 +1045,21 @@ impl<S: Source + 'static> Source for Recorded<'_, S> {
 /// walk, so a stale table would be a body that ends in the wrong place.
 struct Imports;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Imports {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Imports {
     type Key = ();
-    type Value = naming::Linkage;
+    /// Shared with a worker's snapshot (D695).
+    type Value = std::sync::Arc<naming::Linkage>;
     const NAME: &'static str = "imports";
     const RETENTION: Retention = Retention::Held;
 
     fn compute(db: &Db<ProgramInputs<S>>, (): &()) -> Self::Value {
         // A stub is named by decoding it, so without a decoder there is none.
         let Ok(machines) = db.inputs().machines() else {
-            return naming::Linkage::default();
+            return std::sync::Arc::default();
         };
         let machine = &machines.machine;
-        naming::imports(&Recorded { db }, &machine.disasm, machine.arch.alignment)
+        let linkage = naming::imports(&Recorded { db }, &machine.disasm, machine.arch.alignment);
+        std::sync::Arc::new(linkage)
     }
 }
 
@@ -1041,7 +1067,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Imports {
 /// register, the value and the row's citation (D211). One pass over the stubs, `O(stubs log rows)`.
 pub(super) struct HaltingStubs;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for HaltingStubs {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for HaltingStubs {
     type Key = ();
     type Value = BTreeMap<u64, crate::body::Halting>;
     const NAME: &'static str = "halting-stubs";
@@ -1071,9 +1097,10 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for HaltingStubs {
 /// What this binary calls each address it names.
 struct Names;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Names {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Names {
     type Key = ();
-    type Value = NameDb;
+    /// Shared with a worker's snapshot (D695).
+    type Value = std::sync::Arc<NameDb>;
     const NAME: &'static str = "names";
     const RETENTION: Retention = Retention::Held;
 
@@ -1089,6 +1116,6 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Names {
             &imports.stubs,
             &source.container().loader_writes,
         );
-        names
+        std::sync::Arc::new(names)
     }
 }

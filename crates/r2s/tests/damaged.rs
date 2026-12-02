@@ -14,6 +14,7 @@ fn fixture(name: &str) -> PathBuf {
 
 fn run(args: &[&str], name: &str, script: &str) -> (bool, String, String) {
     let done = Command::new(env!("CARGO_BIN_EXE_r2s"))
+        .env("R2S_THREADS", "1")
         .args(args)
         .args(["-q", "-c", script])
         .arg(fixture(name))

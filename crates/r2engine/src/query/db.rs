@@ -262,6 +262,8 @@ struct Entry<V> {
 struct Table<Q: Query<I>, I: Inputs> {
     entries: RefCell<BTreeMap<Q::Key, Entry<Q::Value>>>,
     running: RefCell<BTreeSet<Q::Key>>,
+    /// The running keys whose frames are set aside while their pure part runs elsewhere (D695).
+    suspended: RefCell<BTreeMap<Q::Key, Frame>>,
     /// The key computed last, the one value a `Newest` query holds.
     newest: RefCell<Option<Q::Key>>,
     stats: std::cell::Cell<QueryStats>,
@@ -280,6 +282,10 @@ trait AnyTable<I: Inputs> {
     fn as_any(&self) -> &dyn Any;
 }
 
+/// Finishes the suspended row of a query (its type) at a key, where something asks it before its
+/// turn: the row is then held, or the waker says it could not finish it (D695).
+pub type Waker<I> = Rc<dyn Fn(&Db<I>, TypeId, &dyn Any) -> bool>;
+
 /// The program's derived facts.
 pub struct Db<I: Inputs> {
     inputs: I,
@@ -287,6 +293,8 @@ pub struct Db<I: Inputs> {
     /// The dependencies of each query running, innermost last.
     frames: RefCell<Vec<Frame>>,
     stats: RefCell<DbStats>,
+    /// Who finishes a suspended row asked before its turn, while a batch runs (D695).
+    waker: RefCell<Option<Waker<I>>>,
 }
 
 impl<I: Inputs + 'static> Db<I> {
@@ -296,6 +304,7 @@ impl<I: Inputs + 'static> Db<I> {
             tables: RefCell::new(FxHashMap::default()),
             frames: RefCell::new(Vec::new()),
             stats: RefCell::new(DbStats::default()),
+            waker: RefCell::new(None),
         }
     }
 
@@ -429,6 +438,7 @@ impl<I: Inputs + 'static> Db<I> {
             .as_any()
             .downcast_ref::<Table<Q, I>>()
             .expect("a table is registered under its own query's type");
+        self.wake(typed, key);
         let held = typed.entries.borrow().contains_key(key);
         let (value, changed_at) = match held {
             true => typed.check(self, key)?,
@@ -500,6 +510,7 @@ impl<I: Inputs + 'static> Db<I> {
             .as_any()
             .downcast_ref::<Table<Q, I>>()
             .expect("a table is registered under its own query's type");
+        self.wake(typed, key);
         typed.entries.borrow().contains_key(key)
     }
 
@@ -510,6 +521,7 @@ impl<I: Inputs + 'static> Db<I> {
             .as_any()
             .downcast_ref::<Table<Q, I>>()
             .expect("a table is registered under its own query's type");
+        self.wake(typed, key);
         let Some((value, deps)) = typed.green(self, key)? else {
             return Ok(None);
         };
@@ -673,12 +685,128 @@ impl<I: Inputs + 'static> Db<I> {
         }
     }
 
+    /// Begin `Q` at `key` as asking would, run `gather` in its frame and set the frame aside for
+    /// the row's pure part, its key running until [`Db::resume`] or [`Db::abandon`]; `None` where
+    /// `key` is held or running, which `get` answers (D695).
+    pub fn suspend<Q: Query<I>, T>(&self, key: &Q::Key, gather: impl FnOnce() -> T) -> Option<T> {
+        self.poll();
+        let table = self.table::<Q>();
+        let typed = table
+            .as_any()
+            .downcast_ref::<Table<Q, I>>()
+            .expect("a table is registered under its own query's type");
+        if typed.entries.borrow().contains_key(key)
+            || !typed.running.borrow_mut().insert(key.clone())
+        {
+            return None;
+        }
+        self.frames.borrow_mut().push(Frame {
+            held: Q::RETENTION != Retention::Newest,
+            query: Q::NAME,
+            ..Frame::default()
+        });
+        let running = Running {
+            db: self,
+            table: TypeId::of::<Q>(),
+            running: &typed.running,
+            key: Some(key.clone()),
+        };
+        let gathered = gather();
+        let frame = running.set_aside();
+        typed.suspended.borrow_mut().insert(key.clone(), frame);
+        Some(gathered)
+    }
+
+    /// Finish the suspended row at `key` with its pure part's value and byte ranges, held as
+    /// `execute` holds an answer, through the same policy; a row the request stopped is not held.
+    pub fn resume<Q: Query<I>>(
+        &self,
+        key: &Q::Key,
+        value: Q::Value,
+        reads: ByteReads,
+    ) -> Rc<Q::Value> {
+        let table = self.table::<Q>();
+        let typed = table
+            .as_any()
+            .downcast_ref::<Table<Q, I>>()
+            .expect("a table is registered under its own query's type");
+        let frame = typed.suspended.borrow_mut().remove(key);
+        let mut frame = frame.expect("a suspended row is finished once");
+        typed.running.borrow_mut().remove(key);
+        (frame.deps).extend(reads.0.into_inner().into_iter().map(Dep::Bytes));
+        typed.hold(self, key, value, frame).0
+    }
+
+    /// Release `Q`'s newest answer as computing another would (`Retention::Newest`), so no later
+    /// ask reuses it for having been asked last (D695).
+    pub fn drop_newest<Q: Query<I>>(&self) {
+        let table = self.table::<Q>();
+        let typed = table
+            .as_any()
+            .downcast_ref::<Table<Q, I>>()
+            .expect("a table is registered under its own query's type");
+        let Some(previous) = typed.newest.borrow_mut().take() else {
+            return;
+        };
+        let mut entries = typed.entries.borrow_mut();
+        match entries.get_mut(&previous) {
+            Some(entry) if entry.read_by_held || entry.pending > 0 => entry.value = None,
+            Some(_) => {
+                entries.remove(&previous);
+            }
+            None => {}
+        }
+    }
+
+    /// Drop the suspended row at `key` unfinished: nothing held, its key no longer running.
+    pub fn abandon<Q: Query<I>>(&self, key: &Q::Key) {
+        let table = self.table::<Q>();
+        let typed = table
+            .as_any()
+            .downcast_ref::<Table<Q, I>>()
+            .expect("a table is registered under its own query's type");
+        let Some(frame) = typed.suspended.borrow_mut().remove(key) else {
+            return;
+        };
+        typed.running.borrow_mut().remove(key);
+        self.forget(frame.beside);
+        self.settle(frame.pending, false);
+    }
+
+    /// Run `work` with `waker` finishing any suspended row asked before its turn, so a row reads
+    /// alike whether it was finished or is still running elsewhere (D695).
+    pub fn waking<T>(&self, waker: Waker<I>, work: impl FnOnce() -> T) -> T {
+        struct Restore<'a, I: Inputs>(&'a Db<I>, Option<Waker<I>>);
+        impl<I: Inputs> Drop for Restore<'_, I> {
+            fn drop(&mut self) {
+                *self.0.waker.borrow_mut() = self.1.take();
+            }
+        }
+        let previous = self.waker.borrow_mut().replace(waker);
+        let _restore = Restore(self, previous);
+        work()
+    }
+
+    /// Finish the suspended row at `key` before anything reads `Q` there; a row no waker finishes
+    /// is a defect, and asking it is then a cycle.
+    fn wake<Q: Query<I>>(&self, typed: &Table<Q, I>, key: &Q::Key) {
+        if !typed.suspended.borrow().contains_key(key) {
+            return;
+        }
+        let waker = self.waker.borrow().clone();
+        let woken = waker.is_some_and(|waker| waker(self, TypeId::of::<Q>(), key));
+        if !woken || typed.suspended.borrow().contains_key(key) {
+            self.defect(format_args!("{} {key:?} asked while suspended", Q::NAME));
+        }
+    }
+
     fn table<Q: Query<I>>(&self) -> Rc<dyn AnyTable<I>> {
         let mut tables = self.tables.borrow_mut();
         Rc::clone(tables.entry(TypeId::of::<Q>()).or_insert_with(|| {
             Rc::new(Table::<Q, I> {
                 entries: RefCell::new(BTreeMap::new()),
                 running: RefCell::new(BTreeSet::new()),
+                suspended: RefCell::new(BTreeMap::new()),
                 newest: RefCell::new(None),
                 stats: std::cell::Cell::default(),
                 query: PhantomData,
@@ -703,6 +831,23 @@ impl<I: Inputs + 'static, K: Ord + 'static> Running<'_, I, K> {
             self.running.borrow_mut().remove(&key);
         }
         self.db.frames.borrow_mut().pop().unwrap_or_default()
+    }
+
+    /// The frame popped and set aside, its key still running until the row is finished (D695).
+    fn set_aside(mut self) -> Frame {
+        self.key.take();
+        self.db.frames.borrow_mut().pop().unwrap_or_default()
+    }
+}
+
+/// The byte ranges a suspended row's pure part reads, recorded as it reads them: its dependencies
+/// at [`Db::resume`], as a frame records a row computed here (D695).
+#[derive(Default)]
+pub struct ByteReads(RefCell<Vec<Range<u64>>>);
+
+impl ByteReads {
+    pub fn record(&self, range: Range<u64>) {
+        self.0.borrow_mut().push(range);
     }
 }
 
@@ -873,6 +1018,18 @@ impl<Q: Query<I>, I: Inputs + 'static> Table<Q, I> {
             key: Some(key.clone()),
         };
         let value = Q::compute(db, key);
+        Ok(self.hold(db, key, value, frame.finish()))
+    }
+
+    /// Hold `value`, computed at `key` in `frame`, unless it stopped or is not held: one policy for
+    /// an answer computed here and a suspended row finished (D695); its value and `changed_at`.
+    fn hold(
+        &self,
+        db: &Db<I>,
+        key: &Q::Key,
+        value: Q::Value,
+        frame: Frame,
+    ) -> (Rc<Q::Value>, Option<u64>) {
         let Frame {
             deps,
             stopped: tainted,
@@ -880,7 +1037,7 @@ impl<Q: Query<I>, I: Inputs + 'static> Table<Q, I> {
             deposit_moved,
             beside,
             ..
-        } = frame.finish();
+        } = frame;
         let deps = coalesced(deps);
         self.count(|stats| stats.computed += 1);
         db.stats.borrow_mut().computed += 1;
@@ -902,7 +1059,7 @@ impl<Q: Query<I>, I: Inputs + 'static> Table<Q, I> {
                 }
             }
             db.settle(pending, false);
-            return Ok((Rc::new(value), None));
+            return (Rc::new(value), None);
         }
         let now = db.inputs.byte_revision();
         let old = entries.remove(key);
@@ -933,7 +1090,7 @@ impl<Q: Query<I>, I: Inputs + 'static> Table<Q, I> {
         self.bound(&mut entries, key);
         drop(entries);
         db.settle(pending, true);
-        Ok((value, Some(changed_at)))
+        (value, Some(changed_at))
     }
 }
 
@@ -1175,6 +1332,43 @@ mod tests {
         db.inputs_mut().write(2, 100);
         assert_eq!(*db.get::<Reader>(&3).unwrap(), Some(1 + 2 + 100 + 4 + 1));
         assert!(!db.holds::<Taken>(&3));
+    }
+
+    /// Gather `Sum` at (0, 2) and set it aside, then ask it through `Even` before resuming it:
+    /// with a waker the asker reads the finished row, as if it had been held before it asked;
+    /// without one, `Sum` itself is asked.
+    fn asked_while_suspended(wakes: bool) -> (Result<bool, Cycle>, DbStats) {
+        let db = Db::new(Memory::new((1..=16).collect()));
+        let gathered = db.suspend::<Sum, _>(&(0, 2), || read(&db, 0..2).to_vec());
+        let sum = gathered
+            .expect("nothing held")
+            .iter()
+            .map(|b| u64::from(*b))
+            .sum::<u64>();
+        let waker: Waker<Memory> = Rc::new(move |db, query, key| {
+            let key = key
+                .downcast_ref::<(u64, u64)>()
+                .filter(|_| query == TypeId::of::<Sum>());
+            key.is_some_and(|key| *db.resume::<Sum>(key, sum, ByteReads::default()) == 3)
+        });
+        let even = match wakes {
+            true => db.waking(waker, || db.get::<Even>(&(0, 2)).map(|even| *even)),
+            false => db.get::<Sum>(&(0, 2)).map(|sum| sum.is_multiple_of(2)),
+        };
+        db.abandon::<Sum>(&(0, 2));
+        (even, db.stats())
+    }
+
+    #[test]
+    fn a_row_asked_while_suspended_is_finished_first() {
+        let (even, stats) = asked_while_suspended(true);
+        assert_eq!(even, Ok(false));
+        // Computed once (finished, then `Even`), the asker's read a reuse; no defect.
+        assert_eq!((stats.computed, stats.reused, stats.defects), (2, 1, 0));
+        // With no waker it is a defect, and the ask a cycle.
+        let (sum, stats) = asked_while_suspended(false);
+        assert!(sum.is_err());
+        assert_eq!((stats.computed, stats.defects), (0, 1));
     }
 
     #[test]

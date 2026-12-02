@@ -1,7 +1,7 @@
 //! D570: a call's landing pad is a block of the function, held apart from the normal flow that
 //! every analysis reads until D598 states a pad's entry.
 
-use crate::common::{BASE, Literal};
+use crate::common::{BASE, Faulting, Literal};
 use r2abi::frames::LsdaRead;
 use r2engine::program::{EdgeKind, OpenProgram};
 
@@ -21,10 +21,10 @@ const UNWINDING: &[u8] = &[
     0xc3, // 0x1025 ret
 ];
 
-fn program(lsda: Option<LsdaRead>) -> OpenProgram<Literal> {
+fn literal(lsda: Option<LsdaRead>) -> Literal {
     let literal = Literal::of_code(UNWINDING, &[("outer", BASE, 0x11), ("callee", CALLEE, 6)]);
     let gxx = &r2abi::runtime::PERSONALITIES[1];
-    let literal = match lsda {
+    match lsda {
         None => literal,
         Some(LsdaRead::Read(_)) => literal.unwinding_to(
             BASE..BASE + 0x11,
@@ -32,8 +32,11 @@ fn program(lsda: Option<LsdaRead>) -> OpenProgram<Literal> {
             LsdaRead::Read(gxx),
         ),
         Some(read) => literal.unwinding_to(BASE..BASE + 0x11, &[], read),
-    };
-    OpenProgram::of(literal)
+    }
+}
+
+fn program(lsda: Option<LsdaRead>) -> OpenProgram<Literal> {
+    OpenProgram::of(literal(lsda))
 }
 
 fn read() -> Option<LsdaRead> {
@@ -97,4 +100,40 @@ fn a_frame_whose_personality_has_no_row_joins_no_pad() {
         .collect::<Vec<_>>();
     assert_eq!(starts, [BASE]);
     assert!(graph.blocks[0].block.edges.is_empty());
+}
+
+/// `outer`'s pads, walked once every return is decided, meet a defect at the pad's call: that walk
+/// is refused, never the survey. An unwalked `outer` states no call, so the closed world proves
+/// nothing of `callee` (D587); `callee`'s return was decided before any pad was walked, and stands.
+#[test]
+fn a_pads_walk_that_panics_refuses_that_walk_only() {
+    let at = PAD + 2;
+    let survey = |at| {
+        let mut open = OpenProgram::of(Faulting {
+            literal: literal(read()),
+            at,
+        });
+        open.analyse_program().expect("the survey goes on");
+        let rendering = open.rendered(CALLEE).expect("callee renders");
+        let closed = (rendering.response.premises).contains(&r2source::Premise::ClosedWorld);
+        let returns = open.function_info(CALLEE).expect("described").returns;
+        (open, closed, returns)
+    };
+    let (_, whole, returns) = survey(u64::MAX);
+    assert!(whole, "every call is read where nothing faults");
+    let (mut open, closed, refused_returns) = survey(at);
+    assert!(!closed, "an unwalked body leaves the closed world unproven");
+    assert_eq!(refused_returns, returns);
+    let index = open.references().expect("the index is read").value;
+    let defect = format!("a defect reading {at:#x}");
+    assert!(
+        matches!(
+            index.coverage.unread.get(&BASE),
+            Some(r2engine::query::references::Unread::Refused(
+                r2engine::native::NativeRefusal::Panicked { message, .. }
+            )) if message.contains(&defect)
+        ),
+        "{:?}",
+        index.coverage.unread
+    );
 }

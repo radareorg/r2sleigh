@@ -4,12 +4,12 @@
 use crate::common;
 
 use common::{
-    ARM_ENTRY, BASE, CALLER, FORKED, GUARDED_JOIN, HANDED, HANDS, JOINED, Literal, MOVED, ONE,
-    OVERWRITTEN, PASSES, PLT_CALLER, PLT_STUB, SHIFT_MERGE, SLOT, STEPPED, STUB, THUMB_CALLED,
+    ARM_ENTRY, BASE, CALLER, FORKED, Faulting, GUARDED_JOIN, HANDED, HANDS, JOINED, Literal, MOVED,
+    ONE, OVERWRITTEN, PASSES, PLT_CALLER, PLT_STUB, SHIFT_MERGE, SLOT, STEPPED, STUB, THUMB_CALLED,
     THUMB_LEAF, TRANSFERRED, TWO, VENEER, handing, opened, table_switch, transferring,
 };
 use r2engine::discovery::Basis;
-use r2engine::program::{Container, LoaderWrite, OpenProgram, Source, WriteKind};
+use r2engine::program::{LoaderWrite, OpenProgram, WriteKind};
 use r2engine::query::{
     AnnotationKind, ArgumentSlot, CallArgument, CallBoundaryRefusal, Confidence, Line, Listing,
     Stop, UnstatedImport,
@@ -948,35 +948,6 @@ fn a_function_whose_analysis_is_refused_is_still_listed_and_says_why() {
     assert!(listed(&analysed.lines.value).contains(&0x100e));
 }
 
-/// The literal program, with one address whose bytes cannot be read without a defect.
-struct Faulting {
-    literal: Literal,
-    at: u64,
-}
-
-impl Source for Faulting {
-    fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
-        assert_ne!(vaddr, self.at, "a defect reading {vaddr:#x}");
-        self.literal.read(vaddr, max)
-    }
-
-    fn container(&self) -> &Container {
-        self.literal.container()
-    }
-
-    fn identity(&self) -> u64 {
-        self.literal.identity()
-    }
-
-    fn byte_revision(&self) -> u64 {
-        self.literal.byte_revision()
-    }
-
-    fn written_since(&self, revision: u64, range: &std::ops::Range<u64>) -> bool {
-        self.literal.written_since(revision, range)
-    }
-}
-
 #[test]
 fn a_walk_that_panics_is_the_listings_refusal_and_the_session_goes_on() {
     // The listing it falls back to reads the body the walk holds, and the walk is
@@ -996,7 +967,7 @@ fn a_walk_that_panics_is_the_listings_refusal_and_the_session_goes_on() {
         Err(refused) => refused,
     };
     assert!(refused.contains("the walk panicked at "), "{refused}");
-    assert!(refused.contains("listing.rs"), "{refused}");
+    assert!(refused.contains("common/mod.rs"), "{refused}");
     let defect = format!("a defect reading {ret:#x}");
     assert!(refused.contains(&defect), "{refused}");
     // The same defect refused the analysis first, and that is said too.
@@ -1005,4 +976,57 @@ fn a_walk_that_panics_is_the_listings_refusal_and_the_session_goes_on() {
     let one = program.function_listing(ONE).expect("the session goes on");
     assert!(one.refused.is_none());
     assert_eq!(one.lines.value.first().map(|line| line.address), Some(ONE));
+}
+
+/// `f` is `ret`; `caller` is `call f; mov [rsi], eax; mov [rdi], rdx; xorps xmm0, xmm0; xorps xmm1,
+/// xmm1; ret`: every call leaves `f`'s one held lane dead.
+const CALLS_THEN_READS: &[u8] = &[
+    0xc3, // 1000 ret
+    0xf4, // 1001 hlt
+    0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00, // 1002 nop word [rax + rax]
+    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // 1008 padding
+    0xe8, 0xeb, 0xff, 0xff, 0xff, // 1010 call 0x1000
+    0x89, 0x06, // 1015 mov [rsi], eax
+    0x48, 0x89, 0x17, // 1017 mov [rdi], rdx
+    0x0f, 0x57, 0xc0, // 101a xorps xmm0, xmm0
+    0x0f, 0x57, 0xc9, // 101d xorps xmm1, xmm1
+    0xc3, // 1020 ret
+    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // 1021 padding
+];
+
+/// `caller`'s walk resumed past `call f` meets a defect: that walk is refused, not the survey, and
+/// an unwalked body states no call, so the closed world proves nothing of `f` (D587).
+#[test]
+fn a_resumed_walk_that_panics_refuses_that_walk_only() {
+    let functions = [("f", BASE, 0x01), ("caller", BASE + 0x10, 0x11)];
+    let opened = |at| {
+        let literal = Literal::of_code(CALLS_THEN_READS, &functions);
+        OpenProgram::of(Faulting { literal, at })
+    };
+    let header = |open: &mut OpenProgram<Faulting>| {
+        open.analyse_program().expect("the survey goes on");
+        let rendering = open.rendered(BASE).expect("f renders");
+        let closed = (rendering.response.premises).contains(&Premise::ClosedWorld);
+        (rendering.response.output.into_text(), closed)
+    };
+    // No defect where nothing reads: every call `f` has is read.
+    let (whole, closed) = header(&mut opened(u64::MAX));
+    assert!(whole.starts_with("void f(") && closed, "{whole}");
+    let read_on = BASE + 0x15;
+    let mut open = opened(read_on);
+    let (text, closed) = header(&mut open);
+    assert!(!text.starts_with("void f(") && !closed, "{text}");
+    let index = open.references().expect("the index is read").value;
+    let defect = format!("a defect reading {read_on:#x}");
+    assert!(
+        matches!(
+            index.coverage.unread.get(&(BASE + 0x10)),
+            Some(r2engine::query::references::Unread::Refused(
+                r2engine::native::NativeRefusal::Panicked { message, .. }
+            )) if message.contains(&defect)
+        ),
+        "{:?}",
+        index.coverage.unread
+    );
+    assert_eq!(index.coverage.indirect, None);
 }

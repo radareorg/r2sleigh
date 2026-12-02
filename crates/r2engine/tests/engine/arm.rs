@@ -371,7 +371,7 @@ const IT_BLOCK: [u8; 8] = [0x00, 0x28, 0x08, 0xbf, 0x01, 0x20, 0x70, 0x47];
 /// The bytes of one function and nothing else, as the body walk reads them.
 struct Walked(&'static [u8]);
 
-impl r2engine::body::Program for Walked {
+impl r2engine::body::Bytes for Walked {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let offset = usize::try_from(vaddr.checked_sub(ARM)?).ok()?;
         let rest = self.0.get(offset..).filter(|rest| !rest.is_empty())?;
@@ -391,7 +391,9 @@ impl r2engine::body::Program for Walked {
                 write: false,
             })
     }
+}
 
+impl r2engine::body::Program for Walked {
     fn is_entry(&self, _vaddr: u64) -> bool {
         false
     }

@@ -18,6 +18,7 @@ fn on(binary: &str, demangle: bool, script: &str) -> (bool, String) {
         .join("../..")
         .join(binary);
     let done = Command::new(env!("CARGO_BIN_EXE_r2s"))
+        .env("R2S_THREADS", "1")
         .arg("-e")
         .arg(format!("asm.demangle={demangle}"))
         .args(["-q", "-c", script])
@@ -94,6 +95,7 @@ fn every_afl_name_of_0pack_and_pumasim_seeks_through_the_call_line() {
     for binary in ["0pack", "pumasim"] {
         let path = bins.join("elf").join(binary);
         let afl = Command::new(env!("CARGO_BIN_EXE_r2s"))
+            .env("R2S_THREADS", "1")
             .args(["-q", "-c", "afl"])
             .arg(&path)
             .output()
@@ -114,6 +116,7 @@ fn every_afl_name_of_0pack_and_pumasim_seeks_through_the_call_line() {
             .map(|(_, name)| sought(name))
             .collect::<String>();
         let mut shell = Command::new(env!("CARGO_BIN_EXE_r2s"))
+            .env("R2S_THREADS", "1")
             .arg("-q")
             .arg(&path)
             .stdin(std::process::Stdio::piped())

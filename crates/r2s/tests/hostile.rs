@@ -12,6 +12,7 @@ fn finishes_within(fixture: &str, script: &str, limit: Duration) -> Option<i32> 
         .join("../../tests/fixtures")
         .join(fixture);
     let mut child = Command::new(env!("CARGO_BIN_EXE_r2s"))
+        .env("R2S_THREADS", "1")
         .args(["-q", "-c", script])
         .arg(binary)
         .stdout(Stdio::null())

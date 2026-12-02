@@ -118,7 +118,7 @@ const FNV1A32_O2: &[u8] = &[
 /// One function at `BASE`, its result decided by the closed world or by nothing.
 struct Decided(&'static [u8], Option<r2source::SourceClosedDecision>);
 
-impl r2engine::body::Program for Decided {
+impl r2engine::body::Bytes for Decided {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let offset = usize::try_from(vaddr.checked_sub(BASE)?).ok()?;
         let slice = self.0.get(offset..)?;
@@ -137,13 +137,15 @@ impl r2engine::body::Program for Decided {
                 write: false,
             })
     }
+}
 
+impl r2engine::body::Program for Decided {
     fn is_entry(&self, vaddr: u64) -> bool {
         vaddr == BASE
     }
 }
 
-impl r2engine::native::Program for Decided {
+impl r2engine::native::AloneProgram for Decided {
     fn holds_static_data(&self, _vaddr: u64) -> bool {
         false
     }
@@ -160,7 +162,9 @@ impl r2engine::native::Program for Decided {
     fn import_at(&self, _vaddr: u64) -> Option<r2abi::SymbolName> {
         None
     }
+}
 
+impl r2engine::native::Program for Decided {
     fn closed_result(&self, entry: u64) -> Option<r2source::SourceClosedDecision> {
         self.1.filter(|_| entry == BASE)
     }

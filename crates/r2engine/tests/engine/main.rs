@@ -41,6 +41,7 @@ mod oracle;
 mod parameter_side;
 mod pass_through;
 mod pointee_widths;
+mod pool;
 mod ranges;
 mod references;
 mod rendered;
