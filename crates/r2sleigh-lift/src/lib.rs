@@ -48,7 +48,7 @@ pub use disasm::{
     GenuineInstructionSpan, GenuineLiftAuthority, GenuineLiftedBlock, GenuineLiftedFunction,
     GenuineLiftedFunctionAuthority, InstructionLift, Lifted, LiftedInstruction, PassRun,
     TargetContext, TrustedLiftedFunction, TrustedSleighProfile, Unwalked, WalkedBlock,
-    specification_loads_here,
+    decoders_made_here, decodes_here, specification_loads,
 };
 use r2il::ArchSpec;
 use r2il::Endianness;

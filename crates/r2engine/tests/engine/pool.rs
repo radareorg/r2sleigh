@@ -198,8 +198,8 @@ fn every_row_a_worker_refuses_is_taken_here_as_one_thread_takes_it() {
     }
 }
 
-/// A survey and an index too small to repay a worker's specification load read on one thread at
-/// any width: the same as W = 1 (D696).
+/// A survey and an index too small to repay a spread over cold workers read on one thread at any
+/// width: the same as W = 1 (D696).
 #[test]
 fn a_batch_that_repays_no_load_reads_on_one_thread() {
     for (literal, rendered, wanted) in spread() {
@@ -242,8 +242,8 @@ fn a_panic_on_a_worker_is_the_same_refusal_at_every_width() {
     assert_eq!(rendered(4), one);
 }
 
-/// A worker reads its walk's lift and parses no specification (else its read is handed back as a
-/// defect): at every width nothing is decoded again and no defect counted (D716).
+/// A worker reads its walk's lift and makes no decoder (else its read is handed back as a defect):
+/// at every width nothing is decoded again and no defect counted (D716, D719).
 #[test]
 fn a_worker_reads_its_walk_s_lift_and_decodes_nothing() {
     for width in [1, 4] {

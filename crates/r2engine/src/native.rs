@@ -195,7 +195,7 @@ pub struct CalleeRead {
 /// Everything about the machine that does not change between functions.
 pub struct NativeTarget<'a> {
     pub arch: &'a r2ssa::Arch,
-    /// The decoder: the database thread's, or a decoding worker's own load (D696); none on a
+    /// The decoder: the database thread's, or a decoding worker's own (D696, D719); none on a
     /// preparation's worker, which reads its walk's lift and decodes nothing (D716).
     pub decoder: Option<&'a Disassembler>,
     /// The register the processor specification names as the program counter.
@@ -236,7 +236,7 @@ pub struct Assembly<'a> {
 }
 
 /// A target less its decoder: what crosses to a worker, a preparation's decoding nothing (D716), a
-/// walk's, table read's or listing's with its own load (D696). Every field is shared, so `Send`.
+/// walk's, table read's or listing's with its own decoder (D719). Every field is shared, so `Send`.
 pub(crate) struct TargetParts<'a> {
     arch: &'a r2ssa::Arch,
     program_counter: &'a str,
@@ -309,7 +309,7 @@ impl<'a> TargetParts<'a> {
 }
 
 impl<'a> NativeTarget<'a> {
-    /// The target less its decoder, which is the one thread-confined part (D695).
+    /// The target less its decoder, the one part a thread holds alone (D695, D719).
     pub(crate) fn parts(&self) -> TargetParts<'a> {
         TargetParts {
             arch: self.arch,

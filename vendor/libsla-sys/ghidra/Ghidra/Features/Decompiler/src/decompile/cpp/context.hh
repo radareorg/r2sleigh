@@ -96,7 +96,7 @@ struct ContextTarget {
 
 class ParserWalker;		// Forward declaration
 class ParserWalkerChange;
-class Translate;
+class SleighDecoder;
 
 /// \brief Context maintained while parsing a single instruction
 ///
@@ -120,7 +120,7 @@ public:
     pcode = 2			///< Instruction is parsed in preparation for generating p-code
   };
 private:
-  Translate *translate;			///< The parent instruction parser
+  SleighDecoder *decoder;		///< The parent instruction parser
   parse_state parsestate;		///< Overall state of the parse
   AddrSpace *const_space;		///< Address space for constants
   uint1 buf[MAX_INSTRUCTION_LEN];	///< Buffer of bytes in the instruction stream
@@ -137,7 +137,7 @@ private:
   int4 alloc;				///< Number of unallocated ConstructState nodes remaining
   int4 delayslot;			///< delayslot depth
 public:
-  ParserContext(ContextCache *ccache,Translate *trans);	///< Constructor
+  ParserContext(ContextCache *ccache,SleighDecoder *dec);	///< Constructor
   ~ParserContext(void);					///< Destructor
   uint1 *getBuffer(void) { return buf; }		///< Get bytes in the stream at the point this instruction is encoded
   void initialize(AddrSpace *spc,int4 maxstate = INITIAL_STATE_NUM);	///< Preallocate nodes for constructor trees

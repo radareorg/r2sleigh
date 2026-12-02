@@ -90,8 +90,8 @@ pub fn install() {
     unsafe { libmimalloc_sys::mi_option_set(PURGE_DELAY, NEVER) };
 }
 
-/// Ready the allocator for a pool of `width` workers: only workers load Sleigh in parallel, so a
-/// run at W = 1 keeps glibc's arenas as they are (D26, D696).
+/// Ready the allocator for a pool of `width` workers; a run at W = 1 keeps glibc's arenas as they
+/// are (D26, D696). No worker loads Sleigh since D719, so the pad below waits on D26's ruling.
 pub fn workers(width: usize) {
     if width > 1 {
         arenas_grow_in_large_steps();
@@ -103,7 +103,7 @@ pub fn workers(width: usize) {
 const M_TOP_PAD: std::ffi::c_int = -2;
 
 /// A thread arena grows by `M_TOP_PAD` per `mprotect` under the address-space lock: 64 workers'
-/// Sleigh loads took 1.7 s each at 128 KiB, 0.34 s at 64 MiB (cold-closure, "D696 and D717").
+/// Sleigh loads took 1.7 s each at 128 KiB, 0.34 s at 64 MiB (D696; D719 measures it without).
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn arenas_grow_in_large_steps() {
     unsafe extern "C" {

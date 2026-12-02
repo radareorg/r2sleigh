@@ -79,6 +79,14 @@ fn main() {
         build.flag("-fno-omit-frame-pointer");
     }
 
+    // The C++ is built with the sanitizer the Rust is (`-Zsanitizer`), so ThreadSanitizer sees the
+    // reads of one specification shared by every thread (D719).
+    if let Ok(sanitizers) = std::env::var("CARGO_CFG_SANITIZE") {
+        for sanitizer in sanitizers.split(',') {
+            build.flag(format!("-fsanitize={sanitizer}"));
+        }
+    }
+
     build
         .files(LIBSLA_SOURCE_FILES.iter().map(|s| source_path.join(s)))
         .files(ZLIB_SOURCE_FILES.iter().map(|s| zlib_path.join(s)))

@@ -12,7 +12,7 @@ pub struct Machine {
 }
 
 /// What a listing reads of a machine: its decoder, its architecture and the tables built over it.
-/// A worker's decoder is its own load of the same specification, beside the shared tables (D717).
+/// A worker's decoder is its own, of the one shared specification, beside the shared tables (D719).
 #[derive(Clone, Copy)]
 pub struct Decoder<'a> {
     pub disasm: &'a r2sleigh_lift::Disassembler,

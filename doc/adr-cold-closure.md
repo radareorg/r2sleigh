@@ -1324,6 +1324,211 @@ specification, certifying (`Apart::load`, `TargetParts::with`), on their first `
 a worker's table seal reads its walk's lift and `relifted` is the same at every W (an AArch64 seal
 decoded again there still loads v8A). A shared immutable `SleighBase` is the follow-up.
 
+## D719 as built
+
+- **A decode writes only its decoder** (vendored Ghidra, `sleigh.hh`, `sleigh.cc`). `SleighDecoder`
+  holds the loader, the context database and its `ContextCache`, the `DisassemblyCache` of parses,
+  the `PcodeCacher`, `contextcommitted` and `contexttargets`, and decodes (`obtainContext`,
+  `resolve`, `resolveHandles`, `oneInstruction`, `printAssembly`, `instructionLength`) reading the
+  specification through a `const Sleigh *`. A `Sleigh` keeps one for its own `Translate` methods,
+  so Ghidra's callers are unchanged. `ParserContext` and `DisassemblyCache` name their decoder, so
+  `inst_next2` decodes in the thread's own context (no vendored language uses it).
+  `TripleSymbol::resolve` and its four overrides are `const`; their bodies only read.
+- **What a decode reads is never written**, field by field (`SleighProxy` is the bridge's `Sleigh`):
+
+| Owner | Fields | Written | During a decode |
+|---|---|---|---|
+| `AddrSpaceManager` | `baselist`, `name2Space`, `shortcut2Space`, the eight space pointers | `insertSpace`, at load | read |
+| `AddrSpaceManager` | `resolvelist`, `nohighptr`; `joinallocate`, `splitset`, `splitlist` (`mutable`) | decompiler setup; `findAddJoin` | never: no Sleigh, pattern, template, context or bridge path calls either |
+| `Translate` | `target_isbigendian`, `unique_base`, `alignment`; `floatformats` | `decode`, at load; decompiler | read; never |
+| `SleighBase` | `root`, `symtab` (its `curscope` set once by `decode`), `maxdelayslotbytes`, `unique_allocatemask`, `numSections`, `userop`, `varnode_xref`, `contextsymbols`; `indexer` | `decode` and `buildXrefs`, at load | read; never |
+| `Sleigh`, `SleighProxy` | `own_decoder` and its `loader` and `context` | registration and the processor spec, at load | never once built: Rust reaches only the getters and `new_decoder`, and `SleighProxy`'s four `Translate` decode methods throw |
+| symbols, constructors, decision trees, patterns, expressions, templates | every field, the expressions' `refcount` | `decode` (`layClaim`), destruction | read, through `const` methods only |
+| `Constructor::inerror`, `PatternEquation::resultpattern` (`mutable`) | | the spec compiler (`setError`, `genPattern`) | never: a loaded `.sla` builds no `pateq` |
+| `AddrSpace` | every field, `refcount` | `insertSpace`, `~AddrSpaceManager` | read |
+| the processor spec's `DocumentStorage` | `doclist`, `tagmap`, the elements | `parseDocument` under `parseDocumentMutex`, at load | read by each decoder's construction and committed reset (`getTag`, `XmlDecode` over `const Element`) |
+| each decoder | `ContextInternal`, `ContextCache` (its `mutable` window), `DisassemblyCache`, each `ParserContext` (`mutable n2addr`), `PcodeCacher`, the commit record, `RustLoadImageProxy::inner` | its own thread | written |
+
+  The decode path holds no `const_cast`. Process globals, from `nm` of every libsla object: the
+  element and attribute ids (static initialisation), their lookup maps and lists (filled once under
+  libsla's `Once`, then read), `uintbmasks` and `opcode_name` (read only), the spec compiler's and
+  p-code parser's scanner state (never reached by a decode) and the XML parser's (behind
+  `parseDocumentMutex`, at load); the only function-local statics are that mutex and
+  `marshal.cc`'s registration lists.
+- **By type.** libsla's `GhidraSpecification` is `Send + Sync`: `&self` reaches the getters above
+  and `new_decoder`, which reads `contextsymbols`, the constant space, the delay-slot sizes and the
+  processor spec. `GhidraSleigh` is one decoder, neither `Send` nor `Sync`, holding the `Arc` that
+  keeps its specification alive (declared after the decoder, so dropped after it) and decoding
+  through `&mut self`. r2sleigh-lift loads each trusted profile once per process
+  (`SPECIFICATIONS`, one lock per profile: a `LoadedSpecification` with its derived tables, `ArchSpec`
+  and authority) and keeps one `ThreadDecoder` per thread and profile (`DECODERS`). A decoder costs
+  47 to 73 µs and about 35 KB resident when made, against a 76 to 105 ms parse and 34 MB (x86-64,
+  release; 400 decoders of one specification took 14 MB).
+- **What else moves.** (1) One load is one session: every thread's lifts of a profile carry one
+  `GenuineLiftAuthority`, so a capture whose walked blocks were decoded on different threads is one
+  session's in `walked_lifts`; it is one specification. `from_trusted_profile` still mints its own.
+  (2) Address-space ids, the spaces' addresses, are equal on every thread. (3) The worker guard
+  counts decodes (`decodes_here`) where it counted loads, and the debug oracle runs, uncounted,
+  where the thread holds a decoder (`holds_decoder_here`) where it held a load: with the oracle
+  counted, `a_worker_reads_its_walk_s_lift_and_decodes_nothing` fails at W = 4.
+- **Determinism.** A decode reads the specification, the bytes, the address and its decoder's
+  context; a decoder continues only its own last decode (the stamps are process-unique) and resets
+  at every public boundary, so no output reads the thread or the order.
+  `crates/r2sleigh-lift/tests/shared_specification.rs` and the ThreadSanitizer gate: see "D719
+  after review".
+- **Left as it was.** The decoding batches' schedule (`Pool::spread`, `MARGIN`, `WARM`,
+  `DECODERS`, `STEPS_PER_WORKER`, `READS_PER_WORKER`, `BODIES_PER_WORKER`) was sized for D696's
+  0.13 s load and is kept: retuning it for a 60 µs decoder is its own measured change. AArch64
+  captures are still decoded again with v8A on the database thread (D716), now through that
+  thread's decoder of the one v8A load; a preparation worker could make its own v8A decoder, but
+  where captures decode is D716's and OR20's. The glibc pad (`allocator::workers`) lost its premise
+  and stays for D26's ruling: without it (head, W = 64, three runs each) RSS moved within ±20 MB and
+  wall within the spread on six of eight cases; vim and bash averaged 0.3 s slower (10.3 against
+  10.0 s, 8.5 against 8.2 s).
+
+Measured on the 64-core host (a VMware guest), release, base `00cf00fc` against the head
+`204479b6`, base and head interleaved; peak RSS is `wait4`'s; every run printed base's bytes. The
+first pass's vim, bash and pumasim rows overlapped a stray filesystem scan, so theirs are a second
+pass on the quiet host (pumasim's first W = 64 run of each build, 24.2 and 24.3 s, is left out as a
+cold start, and one head vim run at W = 1, 43.9 s at a load of 5):
+
+| Case | W = 64, base / head | RSS W = 64, base / head | W = 1, base / head | RSS W = 1, base / head | head RSS, W = 64 / W = 1 |
+|------|--------------------:|------------------------:|-------------------:|-----------------------:|-------------------------:|
+| vim `afi; pdd @ 0x1d52a0` | 9.54, 9.55, 10.37 / 9.12, 9.34, 9.38 s | 805–874 / 435–522 MB | 36.8–38.6 / 37.3–38.8 s | 245 / 245 MB | 1.78–2.13 |
+| bash `pdf @ 0x1e1d0` | 8.05, 8.15, 8.17 / 8.06, 8.20, 8.75 s | 356–405 / 365–410 MB | 16.7, 17.0 / 16.8, 17.0 s | 174 / 176 MB | 2.07–2.33 |
+| pumasim `pdd @ 0x23fdf0` | 21.93, 22.21, 22.23 / 21.67, 21.68, 21.91 s | 1,052–1,079 / 430–449 MB | 29.2, 29.2 / 29.3, 29.4 s | 363 / 367 MB | 1.17–1.22 |
+| 0pack `pdd @ 0x62ecf0` | 12.44, 14.27 / 12.25, 13.40 s | 973, 980 / 371, 381 MB | 16.6, 16.7 / 16.9, 17.3 s | 280 / 277 MB | 1.34–1.38 |
+| 0pack `pdd @ 0x58e3d0` | 8.97, 9.16 / 8.58, 9.06 s | 1,001, 1,011 / 382, 392 MB | 11.7, 12.2 / 11.8, 12.0 s | 278 / 281 MB | 1.36–1.42 |
+| 0pack `ax` | 5.66, 5.67 / 4.99, 5.45 s | 1,066, 1,072 / 484, 493 MB | 14.0, 14.1 / 14.3, 14.4 s | 187 / 176 MB | 2.75–2.80 |
+
+The survey alone (pumasim `afl`, W = 64, four runs): 4.18 to 4.52 s against 3.65 to 4.06 s, 906 to
+931 MB against 306 to 325 MB, 19.7 to 20.1 s of user time against 13.7 to 14.4 s (the 16 loads).
+Instructions at W = 1 (callgrind, 0pack `pdd @ 0x58e3d0`, the same bytes): 56,115,934,120 against
+56,122,010,877 (+0.011%: each decoder's construction).
+
+What W = 64 still holds, by component (head, one run each; `/proc/PID/smaps` sampled every 50 ms,
+the largest sample; the live Rust heap is an `alloc-count` build's heap peak, whose shared counters
+ran it 1.2 to 5 times slower at W = 64, so its concurrency, and that column, only approximate the
+release run's):
+
+| Case | peak RSS, W = 1 / 64 | file-backed | stacks at W = 64 | glibc's `[heap]`: the specification | anonymous (mimalloc's Rust heap), W = 1 / 64 | live Rust heap at its peak, W = 1 / 64 |
+|------|---------------------:|------------:|-----------------:|--------------------------------------:|----------------------:|-----------------------------------:|
+| vim `afi; pdd @ 0x1d52a0` | 245 / 475 MB | 24 MB | 4 MB | 33 MB | 183 / 415 MB | 130 / 164 MB |
+| bash `pdf @ 0x1e1d0` | 177 / 388 MB | 23 MB | 4 MB | 33 MB | 120 / 332 MB | 66 / 90 MB |
+| pumasim `pdd @ 0x23fdf0` | 367 / 442 MB | 31 MB | 3 MB | 33 MB | 298 / 381 MB | 242 / 243 MB |
+| 0pack `pdd @ 0x62ecf0` | 277 / 374 MB | 29 MB | 2 MB | 33 MB | 210 / 316 MB | 177 / 178 MB |
+| 0pack `pdd @ 0x58e3d0` | 281 / 400 MB | 31 MB | 2 MB | 33 MB | 207 / 340 MB | 173 / 174 MB |
+| 0pack `ax` | 175 / 486 MB | 28 MB | 2 MB | 33 MB | 103 / 424 MB | 69 / 223 MB |
+
+The specification is the 33 MB of glibc's main heap at both widths, where base held one more load
+per decoding worker at W = 64 (vim 330 MB more, pumasim and 0pack 580 to 630 MB). What W = 64 adds
+is the Rust heap: live data of work in flight (vim 34 MB, bash 23 MB, 0pack `ax` 154 MB, the
+index's listings held until they merge in address order; none on pumasim and 0pack `pdd`, whose
+peak is a serial phase), and memory mimalloc's 65 thread heaps hold without it being live: bytes
+each thread frees and purges only every 64 MiB it has freed (D338; purging every 16 MiB takes bash
+from 364 to 345 MB at W = 64, every 4 MiB to 315 MB, at 8.15 and 8.34 s, and every MiB does not
+finish in 300 s), partly filled pages per thread and size class (0pack `0x58e3d0`: mimalloc's pages
+peak at 1.2 K at W = 1 and 1.9 K at W = 64), and blocks freed by another thread than their heap's,
+which return when that thread next allocates or collects. Stacks take 2 to 4 MB; the decoders, about
+35 KB each when made, a few MB over 64 threads, below the sampler's resolution. So the gate's
+1.3 times is met on pumasim (1.17 to 1.22) and not met on 0pack `pdd` (1.34 to 1.42), vim, bash and
+0pack `ax` (1.8 to 2.8). None of the excess is a specification: it is the Rust heap's retention
+(D26, D338) and work in flight, the index's held listings on `ax` (D717); the row's gate stays open
+on those cases.
+
+Wall at W = 64 is not worse than base's in the same session on any case: vim, pumasim and 0pack
+`ax` are faster (decoding workers no longer pay a 0.13 s load, 5 to 6 s of CPU on pumasim), bash
+and 0pack `pdd` within the run-to-run spread. The census (39 binaries) is byte-identical between
+base and head at W = 1 and at W = 64, and between W = 1 and W = 64 on each; `census.py stats
+--threads 1 --threads 64` moves no counter in the 15 timed cases; `history_gate.py` moves 0 answers
+of 15 functions.
+
+### D719 after review
+
+- **The shared specification cannot decode.** `SleighProxy` overrides the four `Translate` methods
+  that would decode through the `Sleigh`'s own decoder (`instructionLength`, `oneInstruction`,
+  `printAssembly`, `allowContextSet`) to throw, so a `const Translate *` to a shared one cannot
+  write it; Rust already reaches only its getters (`UniquePtr` in an `Arc`). `new_decoder` is an
+  `unsafe` bridge function: the decoder borrows the specification and its processor spec, which
+  `GhidraSleigh` keeps in the `Arc` it drops after the decoder.
+- **`inst_next2`** decodes through the asking decoder (`ParserContext` names it). No vendored
+  language uses it, so `tests/next_instruction_pair.rs` compiles one that does with the vendored
+  compiler and decodes it on two threads; decoding the pair through the shared `Sleigh` fails it.
+- **One lock per profile.** `SPECIFICATIONS` is a cell per embedded profile (`profile as usize`),
+  so a 76 to 105 ms parse blocks only its own profile's first users.
+- **The worker guard counts decodes** (`decodes_here`, every P-code and native decode), not
+  decoders made: a worker already holding a decoder decoded unseen. The debug oracle in `from_walk`
+  is uncounted; counted, `a_worker_reads_its_walk_s_lift_and_decodes_nothing` fails at W = 4.
+- **A session is one load.** `same_session` holds for parts decoded by different threads' decoders,
+  which is sound because an attested lift decodes in the processor spec's context and every public
+  boundary resets it. `blocks_walked_on_two_threads_are_one_thread_s_walk` walks a Thumb function's
+  blocks on two threads, one decoder having committed an `it` at the same address first; without
+  the boundary reset it fails.
+- **The stress test** (`tests/shared_specification.rs`) covers x86-64, Thumb, AArch64 v8A and
+  AppleSilicon, and MIPS32 BE with a `b; addiu` delay slot (32-byte windows: a branch reads 16 bytes
+  past its slot). The reference is an independent load per profile on its own thread; the 64
+  threads, each in its own order and profile rotation, race the first shared load of each profile,
+  and the test asserts exactly one shared parse per profile and one decoder per thread and profile.
+  It passes in debug and release.
+- **ThreadSanitizer gate**, std instrumented so the locks' happens-before is seen:
+
+  ```bash
+  CC=clang CXX=clang++ RUSTFLAGS=-Zsanitizer=thread CARGO_TARGET_DIR=<scratch> \
+    cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu -p r2sleigh-lift \
+    --all-features --test shared_specification --test next_instruction_pair
+  ```
+
+  On nightly 1.98.0 (2026-06-17, with `rust-src`; `libsla.a` references `__tsan_read8`), with the
+  first loads racing through `SPECIFICATIONS`: no report, both tests pass. A write to the shared
+  `SleighProxy` planted in `DecoderProxy::disassemblePcode` is reported 6 times. This replaces the
+  `-Cunsafe-allow-abi-mismatch` run above, whose uninstrumented std cannot see a `Mutex` and so
+  cannot check publication through the cells.
+
+Measured again on the 64-core host (load 1 to 7), release, base `00cf00fc` against this head,
+interleaved, W = 64 three times and W = 1 once; every run printed base's bytes:
+
+| Case | W = 64, base / head | RSS W = 64, base / head | W = 1, base / head | RSS W = 1, base / head | head RSS, W = 64 / W = 1 |
+|------|--------------------:|------------------------:|-------------------:|-----------------------:|-------------------------:|
+| vim `afi; pdd @ 0x1d52a0` | 9.95, 9.67, 9.74 / 9.31, 9.32, 9.70 s | 811–847 / 474–479 MB | 38.2 / 37.9 s | 245 / 244 MB | 1.94–1.96 |
+| bash `pdf @ 0x1e1d0` | 7.98, 7.76, 7.71 / 7.97, 8.11, 8.00 s | 358–365 / 370–386 MB | 16.2 / 16.1 s | 176 / 175 MB | 2.11–2.21 |
+| pumasim `pdd @ 0x23fdf0` | 23.21, 23.37, 23.26 / 23.35, 21.93, 22.91 s | 1,065 / 438–447 MB | 30.3 / 30.5 s | 364 / 366 MB | 1.20–1.22 |
+| 0pack `pdd @ 0x62ecf0` | 12.95, 13.74, 13.09 / 12.26, 13.26, 13.28 s | 980–999 / 388–399 MB | 16.1 / 15.5 s | 280 / 274 MB | 1.42–1.46 |
+| 0pack `pdd @ 0x58e3d0` | 10.62, 8.64, 8.60 / 8.11, 8.92, 8.33 s | 979–1,019 / 386–400 MB | 11.1 / 11.0 s | 278 / 276 MB | 1.40–1.45 |
+| 0pack `ax` | 5.73, 5.66, 5.59 / 5.53, 5.22, 5.49 s | 1,045–1,064 / 482–503 MB | 12.9 / 13.2 s | 179 / 184 MB | 2.62–2.73 |
+
+Wall at W = 64, medians against round 19's: vim 9.32 (9.8), bash 8.00 (8.1; one run 8.11, base's
+median 7.76), pumasim 22.91 (23.5), 0pack 13.26 (13.6) and 8.33 (8.7), 0pack `ax` 5.49 s (5.8); bash
+is the one case slower than base here, within its spread.
+
+What W = 64 holds, from the release binary's own allocator (`MIMALLOC_SHOW_STATS=1`, one run each;
+these replace the `alloc-count` column above, whose build ran 1.2 to 5 times slower at W = 64).
+Rust's heap is mimalloc's; the specification and the rest of the C++ are glibc's 33 MB `[heap]` at
+both widths, outside these counts:
+
+| Case | peak RSS, W = 1 / 64 | mimalloc committed peak, W = 1 / 64 (base W = 64) | pages in use at peak, W = 1 / 64 | abandoned pages at peak, W = 1 / 64 | purged, W = 1 / 64 |
+|------|---------------------:|--------------------------------------------------:|---------------------------------:|------------------------------------:|-------------------:|
+| vim `afi; pdd @ 0x1d52a0` | 244 / 486 MiB | 222 / 825 MiB (842) | 1.6 K / 3.0 K | 1.3 K / 1.2 K | 5.1 / 10.3 GiB |
+| bash `pdf @ 0x1e1d0` | 173 / 378 MiB | 166 / 579 MiB (806) | 867 / 1.8 K | 638 / 439 | 1.6 / 3.5 GiB |
+| pumasim `pdd @ 0x23fdf0` | 366 / 447 MiB | 381 / 602 MiB (702) | 2.2 K / 2.9 K | 1.8 K / 1.8 K | 2.0 / 3.9 GiB |
+| 0pack `pdd @ 0x62ecf0` | 274 / 374 MiB | 282 / 543 MiB (634) | 1.3 K / 2.2 K | 1.0 K / 1.1 K | 1.8 / 2.4 GiB |
+| 0pack `pdd @ 0x58e3d0` | 276 / 389 MiB | 284 / 516 MiB (600) | 1.2 K / 2.0 K | 980 / 1.0 K | 1.7 / 2.0 GiB |
+| 0pack `ax` | 177 / 476 MiB | 187 / 725 MiB (789) | 1.0 K / 2.5 K | 930 / 1.1 K | 1.5 / 2.0 GiB |
+
+At W = 1 mimalloc's committed peak is within 25 MiB of the peak RSS; at W = 64 it is 130 to 340
+MiB above it, memory the 65 thread heaps took and purged again (the purged totals double). The pages in use at
+the peak roughly double while the abandoned ones (left by a thread for another to reclaim) stay
+level, so the excess over W = 1 is pages each thread heap holds at once: live work in flight (on
+`ax`, D717's listings held until they merge in address order, +1.5 K pages) and partly filled pages
+per thread and size class, which a thread returns only every 64 MiB it frees (D338's
+`PURGE_EVERY`, D26). None of it is a specification. So the 1.3 times gate is met on pumasim
+(1.20 to 1.22) and stays open on vim, bash, 0pack `pdd` and 0pack `ax`, owed to D338/D26 (purge
+cadence and per-thread retention) and D717 (held listings on `ax`); its ruling is theirs.
+
+The census (39 binaries) is byte-identical to base at W = 1 and at W = 64, and between W = 1 and
+W = 64; `census.py stats --threads 1 --threads 64` moves no counter; `history_gate.py` moves 0
+answers of 15 functions.
+
+
 ## What it deletes
 
 - In `resolved.rs`: `arity_owners`, `arity_open`, the arity half of `member_owned`, the count and
@@ -1339,6 +1544,11 @@ decoded again there still loads v8A). A shared immutable `SleighBase` is the fol
   `r2ssa::Arch` tables a worker's or an AArch64 preparation built again, and
   `shared_arch_and_disassembler`, the non-certifying machine view no caller reads once the machine
   certifies.
+- D719: each decoding worker's Sleigh load (35 to 43 MB, 0.13 s; `Apart::load` now makes a
+  decoder of the one shared load), each thread's own parse and its counters (`LOADED`, `LOADS`,
+  `specification_loads_here`, `loaded_here`: now `SPECIFICATIONS`, `DECODERS`,
+  `decoders_made_here`, `decodes_here`, `holds_decoder_here`), and `Sleigh`'s `mutable` decode state, now
+  `SleighDecoder`'s.
 - Not deleted: `Walked`'s `Newest` re-walks of skeleton bodies inside the closure. A batch's gathers
   must commute (D695 as built), so each releases the newest walk, and a body walked for a caller's
   kept set is walked again for its own read.

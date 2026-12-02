@@ -88,6 +88,8 @@ public:
   virtual void ingestStream(istream &s);
 };
 
+/// A compiled specification: once built, every method reachable from Rust is const and reads only tables
+/// no decode writes, so threads share one. Each thread decodes through its own DecoderProxy.
 class SleighProxy : public Sleigh {
     unique_ptr<RustLoadImageProxy> loader;
     unique_ptr<ContextDatabase> context;
@@ -95,20 +97,40 @@ class SleighProxy : public Sleigh {
     public:
         SleighProxy(unique_ptr<RustLoadImageProxy> loader, unique_ptr<ContextDatabase> context);
         void parseProcessorConfig(const DocumentStorage &store);
-        int4 disassemblePcode(const RustLoadImage &loadImage, RustPcodeEmit &emit, const Address &baseaddr) const;
-        int4 disassembleNative(const RustLoadImage &loadImage, RustAssemblyEmit &emit, const Address &baseaddr) const;
         std::unique_ptr<std::string> getRegisterNameProxy(AddrSpace *base, uintb off, int4 size) const;
         unique_ptr<vector<RegisterVarnodeName>> getAllRegistersProxy() const;
         unique_ptr<vector<string>> getUserOpNamesProxy() const;
         int32_t getAlignmentProxy() const;
-        unique_ptr<vector<ContextTargetProxy>> getContextTargetsProxy() const;
-        bool contextCommittedProxy() const;
-        void clearCache(const DocumentStorage &processorSpec);
         void initializeFromSla(const std::string &sla);
         void initializeFromRawSla(const std::string &sla);
+        // A shared specification never decodes: these would write its own decoder from any thread.
+        void allowContextSet(bool val) const final;
+        int4 instructionLength(const Address &baseaddr) const final;
+        int4 oneInstruction(PcodeEmit &emit, const Address &baseaddr) const final;
+        int4 printAssembly(AssemblyEmit &emit, const Address &baseaddr) const final;
 };
 
+/// One thread's decoding with a shared SleighProxy: its loader, context database and SleighDecoder.
+/// It reads the specification and its processor specification, which outlive it.
+class DecoderProxy {
+    const SleighProxy &sleigh;
+    const DocumentStorage &processorSpec;
+    unique_ptr<RustLoadImageProxy> loader;
+    unique_ptr<ContextDatabase> context;
+    SleighDecoder decoder;
+
+    public:
+        DecoderProxy(const SleighProxy &sleigh, const DocumentStorage &processorSpec);
+        int4 disassemblePcode(const RustLoadImage &loadImage, RustPcodeEmit &emit, const Address &baseaddr);
+        int4 disassembleNative(const RustLoadImage &loadImage, RustAssemblyEmit &emit, const Address &baseaddr);
+        unique_ptr<vector<ContextTargetProxy>> getContextTargetsProxy() const;
+        bool contextCommittedProxy() const;
+        void clearCache();
+};
+
+void applyProcessorSpec(const AddrSpaceManager &spaces, const DocumentStorage &store, ContextDatabase &context);
 unique_ptr<SleighProxy> construct_new_sleigh(unique_ptr<ContextDatabase> context);
+unique_ptr<DecoderProxy> construct_new_decoder(const SleighProxy &sleigh, const DocumentStorage &processorSpec);
 unique_ptr<ContextDatabase> construct_new_context();
 
 template<typename T, typename... Args>

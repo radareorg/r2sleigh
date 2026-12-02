@@ -166,11 +166,37 @@ libsla-sys passes the record through as `context_targets` (`bridge.hh`,
 (`ContextTarget`, with `differs`).
 
 Carried in this tree, fork pull requests owed to 0verflowme/libsla-sys and
-0verflowme/libsla (D716): `Sleigh::contextCommitted` passed through as
-`context_committed` (`bridge.hh`, `bridge.cc`, `sys.rs`) and read after each p-code
-decode into `PcodeDisassembly::context_committed`. Where no decode has committed
+0verflowme/libsla (D716): `contextCommitted` (on `SleighDecoder` since D719) passed
+through as `context_committed` (`bridge.hh`, `bridge.cc`, `sys.rs`) and read after each
+p-code decode into `PcodeDisassembly::context_committed`. Where no decode has committed
 context since the last reset, an instruction decoded in the processor specification's
 own context, so a walk's lift of a run of them is the block lift of their bytes.
+
+Carried in this tree (D719), fork pull requests owed to 0verflowme/ghidra,
+0verflowme/libsla-sys and 0verflowme/libsla, and a Ghidra pull request to offer
+upstream: one `Sleigh` decodes on many threads. `SleighDecoder` (`sleigh.hh`,
+`sleigh.cc`) holds everything a decode writes (the loader, the context database and
+its `ContextCache`, the `DisassemblyCache` of parses, the `PcodeCacher`, the commit
+record) and decodes through a `const Sleigh *`; a `Sleigh` keeps one for its own
+`Translate` methods, so Ghidra's callers are unchanged. `ParserContext` and
+`DisassemblyCache` name their decoder, so `inst_next2` decodes with it (`context.hh`,
+`context.cc`; `inject_sleigh.cc`'s null pointer retyped); no vendored language uses
+`inst_next2`, so r2sleigh-lift's `tests/next_instruction_pair.rs` compiles one that does. `TripleSymbol::resolve` and
+its four overrides are `const` (`slghsymbol.hh`, `slghsymbol.cc`; their bodies only
+read), so every method a decode calls on the specification's tables is `const`; the
+tables' `mutable` fields are written only by the compiler (`Constructor::inerror`,
+`PatternEquation::resultpattern`) and the join records no Sleigh path asks for
+(doc/adr-cold-closure.md, "D719 as built", lists each field). libsla-sys splits
+`SleighProxy`, the shared specification, from `DecoderProxy`, one thread's decoder
+(`bridge.hh`, `bridge.cc`, `sys.rs`; `new_decoder` is `unsafe`, as the decoder borrows
+both). `SleighProxy` overrides the four `Translate` methods that would decode through
+the `Sleigh`'s own decoder (`instructionLength`, `oneInstruction`, `printAssembly`,
+`allowContextSet`) to throw, so no `const Translate *` to a shared one can write it;
+`sleigh.hh` states this beside `own_decoder`. libsla splits `GhidraSpecification` (`Send`,
+`Sync`) from `GhidraSleigh`, its decoder, whose decodes take `&mut self`. libsla-sys's
+`build.rs` passes the sanitizer the Rust is built with (`CARGO_CFG_SANITIZE`) to the C++,
+so ThreadSanitizer sees both sides of every read of the shared tables; the C++ compiler
+must then be clang (`CC`, `CXX`), whose instrumentation the Rust runtime links.
 
 Carried in this tree, fork pull requests owed to 0verflowme/libsla-sys and
 0verflowme/libsla: GP-2493 renamed `CPUI_EXTRACT` to `CPUI_ZPULL` and added
