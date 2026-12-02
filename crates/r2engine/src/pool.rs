@@ -11,6 +11,10 @@ pub enum Step<T, R> {
     Done(R),
 }
 
+/// A worker's stack: the main thread's under Linux's default `RLIMIT_STACK`, where r2s runs the
+/// database, so a read that fits at W = 1 fits on a worker (an overflow aborts, never refuses).
+pub const WORKER_STACK: usize = 8 << 20;
+
 /// W workers, started by the first batch with a task to run; at W = 1 none, and each task runs on
 /// the database thread in the same order.
 pub struct Pool {
@@ -51,6 +55,7 @@ impl Pool {
         }
         let workers = self.workers.get_or_init(|| {
             let builder = rayon::ThreadPoolBuilder::new().num_threads(self.width);
+            let builder = builder.stack_size(WORKER_STACK);
             let workers = builder.thread_name(|_| "r2s-worker".to_owned()).build();
             workers.map_err(|why| why.to_string())
         });
@@ -256,6 +261,32 @@ mod tests {
         for width in [2, 4, 16] {
             assert_eq!(traced(width, 200), one, "W = {width}");
         }
+    }
+
+    /// Recurse through `depth` frames of 64 KiB each.
+    fn deep(depth: usize) -> u8 {
+        let frame = std::hint::black_box([depth as u8; 64 << 10]);
+        match depth {
+            0 => frame[0],
+            _ => deep(depth - 1).wrapping_add(frame[1]),
+        }
+    }
+
+    #[test]
+    fn a_worker_holds_what_the_database_thread_does() {
+        // 3 MiB of frames or more: past a default 2 MiB thread, inside the main thread's 8 MiB.
+        let pool = Pool::new(4).expect("a pool");
+        let mut results = Vec::new();
+        pool.breadth_first(
+            [48usize],
+            |&depth| Step::Run(depth),
+            deep,
+            |_, result| {
+                results.push(result);
+                Vec::new()
+            },
+        );
+        assert_eq!(results.len(), 1);
     }
 
     #[test]
