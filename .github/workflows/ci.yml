@@ -9,7 +9,7 @@ on:
   schedule:
     - cron: "23 2 * * *"
   workflow_dispatch:
-  # `ci-on-request.yml` calls the whole pipeline for a base moved to master or a `full-ci` label.
+  # `ci-on-request.yml` calls the pipeline for a moved base (`plan` grades it) or a `full-ci` label.
   workflow_call:
     inputs:
       full:
@@ -57,15 +57,23 @@ jobs:
   # sweep (38 of 52 jobs, most of the runner-minutes), runs on master, nightly,
   # by hand, in the merge queue, on a pull request whose base is master (the
   # next to merge) or that carries the `full-ci` label, and when
-  # `ci-on-request.yml` calls it. Every gate still runs before a merge; a
-  # restack of a 30-PR stack queues 30 first tiers, not 1,560 jobs.
+  # `ci-on-request.yml` calls it for that label. Every gate still runs before a merge; a
+  # restack of a 30-PR stack queues 30 first tiers, not 1,560 jobs. A pull
+  # request on a round's branch (`round-19`, or a stacked `r19-*` item) also
+  # runs both equivalence ratchets (ROADMAP D714, D729); they block only where
+  # branch protection requires them. scripts/ci_plan.py decides; test_ci_plan.py
+  # holds its cases and these jobs' wiring.
   plan:
     name: Plan
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     outputs:
       full: ${{ steps.plan.outputs.full }}
+      equivalence: ${{ steps.plan.outputs.equivalence }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts
       - id: plan
         env:
           EVENT: ${{ github.event_name }}
@@ -73,12 +81,9 @@ jobs:
           BASE: ${{ github.event.pull_request.base.ref }}
           LABELED_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
         run: |
-          full=true
-          if [ "$EVENT" = pull_request ] && [ "$REQUESTED" != true ]; then
-            [ "$BASE" = master ] || [ "$LABELED_FULL" = true ] || full=false
-          fi
-          echo "full=$full" >> "$GITHUB_OUTPUT"
-          echo "full=$full ($EVENT, base ${BASE:-none}, requested ${REQUESTED:-false})" >> "$GITHUB_STEP_SUMMARY"
+          plan="$(python3 scripts/ci_plan.py)"
+          echo "$plan" >> "$GITHUB_OUTPUT"
+          echo "${plan//$'\n'/ } ($EVENT, base ${BASE:-none}, requested ${REQUESTED:-false})" >> "$GITHUB_STEP_SUMMARY"
 
   # ── Quality checks (single compile pipeline) ───────────────────────
   quality:
@@ -832,7 +837,7 @@ jobs:
     name: Equivalence ${{ matrix.compiler }}-${{ matrix.opt }} ${{ matrix.part.name }}
     runs-on: ubuntu-24.04
     needs: [plan, build]
-    if: needs.plan.outputs.full == 'true'
+    if: needs.plan.outputs.equivalence == 'true'
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -885,7 +890,7 @@ jobs:
     name: Equivalence Ratchet
     runs-on: ubuntu-24.04
     needs: [plan, equivalence-shard]
-    if: ${{ !cancelled() && needs.plan.outputs.full == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.equivalence == 'true' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
@@ -919,7 +924,7 @@ jobs:
     name: AArch64 toolchain packages
     runs-on: ubuntu-24.04
     needs: [plan]
-    if: needs.plan.outputs.full == 'true'
+    if: needs.plan.outputs.equivalence == 'true'
     timeout-minutes: 20
     steps:
       - name: Cache qemu-user 8.2.2 with plugins
@@ -997,7 +1002,7 @@ jobs:
     name: Equivalence aarch64 ${{ matrix.compiler }}-${{ matrix.opt }} ${{ matrix.part.name }}
     runs-on: ubuntu-24.04
     needs: [plan, build, aarch64-toolchain]
-    if: needs.plan.outputs.full == 'true'
+    if: needs.plan.outputs.equivalence == 'true'
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -1063,7 +1068,7 @@ jobs:
     name: Equivalence Ratchet aarch64
     runs-on: ubuntu-24.04
     needs: [plan, equivalence-shard-aarch64]
-    if: ${{ !cancelled() && needs.plan.outputs.full == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.equivalence == 'true' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
