@@ -712,9 +712,8 @@ impl<I: Inputs + 'static> Db<I> {
         }
     }
 
-    /// Begin `Q` at `key` as asking would, run `gather` in its frame and set the frame aside for
-    /// the row's pure part, its key running until [`Db::resume`] or [`Db::abandon`]; `None` where
-    /// `key` is held or running, which `get` answers (D695).
+    /// Begin `Q` at `key` as asking would, run `gather` in its frame and set it aside (D695) until
+    /// [`Db::resume`] or [`Db::abandon`]; `None` where `key` is held or running: `get` answers it.
     pub fn suspend<Q: Query<I>, T>(&self, key: &Q::Key, gather: impl FnOnce() -> T) -> Option<T> {
         self.poll();
         let table = self.table::<Q>();
@@ -1427,9 +1426,8 @@ mod tests {
         assert!(!db.holds::<Taken>(&3));
     }
 
-    /// Gather `Sum` at (0, 2) and set it aside, then ask it through `Even` before resuming it:
-    /// with a waker the asker reads the finished row, as if it had been held before it asked;
-    /// without one, `Sum` itself is asked.
+    /// `Sum` at (0, 2) suspended, then asked through `Even` before it resumes: with a waker the
+    /// asker reads the finished row, as if held before it asked; without one, `Sum` is asked.
     fn asked_while_suspended(wakes: bool) -> (Result<bool, Cycle>, DbStats) {
         let db = Db::new(Memory::new((1..=16).collect()));
         let gathered = db.suspend::<Sum, _>(&(0, 2), || read(&db, 0..2).to_vec());

@@ -910,11 +910,8 @@ fn a_dispatch_table_whose_entry_leaves_what_the_container_states_is_code_is_refu
 
 #[test]
 fn a_function_whose_analysis_is_refused_is_still_listed_and_says_why() {
-    // `pdf` used to begin by preparing the function, so a refusal -- or a
-    // panic, or running out of memory -- took the disassembly with it. The
-    // bytes never depend on the analysis: the plain walk is listed, and the
-    // dispatch it could not follow is named rather than guessed at.
-    // A stop is the request's and lists nothing (D689), so a defect reading the table refuses here.
+    // The listing never depends on the analysis: the plain walk is listed, the unfollowed dispatch
+    // named. A stop lists nothing (D689), so here a defect reading the table refuses the analysis.
     let mut program = OpenProgram::of(Faulting {
         literal: table_switch(),
         at: BASE + 0x30,

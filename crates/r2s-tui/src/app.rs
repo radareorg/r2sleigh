@@ -112,12 +112,8 @@ pub(crate) enum Message {
     Output(String),
 }
 
-/// One kind of answer the state holds: the one shown, and the one asked for.
-///
-/// At most one request per slot is in flight. When the user moves on while it
-/// is, its answer is dropped on arrival and the slot asks for what is wanted
-/// then; so a slot never queues work the user has already left. A slow pane's
-/// request is stopped then, rather than waited for (D689).
+/// One kind of answer the state holds, shown and asked for, one request in flight: moving on stops
+/// a slow pane's (D689) and drops a late answer, so a slot never queues work the user has left.
 pub(crate) struct Slot<T> {
     pub(crate) held: Option<T>,
     /// The tag, key and stop of the request in flight.
@@ -625,9 +621,8 @@ impl App {
         self.commands.iter().for_each(Stop::stop);
     }
 
-    /// Stop the rendering, graph and list fetches in flight that `stopped` names by whether a
-    /// pane shows them, and free their slots: a pane that shows one again asks again, from the
-    /// answers the engine held before the stop (D689).
+    /// Stop the rendering, graph and list fetches in flight that `stopped` names, freeing their
+    /// slots; a pane showing one again asks again, from what the engine held before it (D689).
     fn stop_fetches(&mut self, stopped: impl Fn(&Key) -> bool) {
         let slots = [
             &mut self.rendering.asked,

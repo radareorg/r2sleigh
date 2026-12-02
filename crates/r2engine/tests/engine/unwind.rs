@@ -102,9 +102,8 @@ fn a_frame_whose_personality_has_no_row_joins_no_pad() {
     assert!(graph.blocks[0].block.edges.is_empty());
 }
 
-/// `outer`'s pads, walked once every return is decided, meet a defect at the pad's call: that walk
-/// is refused, never the survey. An unwalked `outer` states no call, so the closed world proves
-/// nothing of `callee` (D587); `callee`'s return was decided before any pad was walked, and stands.
+/// A defect at `outer`'s pad call refuses its pads' walk, never the survey: unwalked, `outer`
+/// states no call, so nothing is proven of `callee` (D587), whose return, decided before, stands.
 #[test]
 fn a_pads_walk_that_panics_refuses_that_walk_only() {
     let at = PAD + 2;

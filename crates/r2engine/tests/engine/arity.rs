@@ -377,10 +377,8 @@ fn plt_caller(import: &str) -> String {
         .into_text()
 }
 
-/// An import's arity is its declaration's, never its stub's: `_Znwm` is operator new as the C++
-/// runtime declares it, so the call renders with its one argument (P7, C++ runtime). Its row cites
-/// no header, so its reads are unbounded (D411): the caller's untouched `rsi` reaches the call and
-/// its own arity is a floor naming it, whichever slot past its count does.
+/// An import's arity is its declaration's, never its stub's: `_Znwm`'s call renders one argument
+/// (P7); its row cites no header (D411), so the caller's untouched `rsi` reaches it and floors it.
 #[test]
 fn an_import_takes_its_arity_from_its_declaration() {
     let text = plt_caller("_Znwm");
@@ -1186,8 +1184,7 @@ fn a_merge_arm_whose_flag_no_edge_decides_is_read() {
 }
 
 /// gcc -O2 `long k2(double x) { return fpi(0, 0, 0, 0, 0, 0, x) + 1; }` and `long h2(long a,
-/// double y) { sinkv = a; return k2(y) + 1; }`: every integer register is written before the call
-/// through `fpi`, `xmm0` is not.
+/// double y) { sinkv = a; return k2(y) + 1; }`: `fpi`'s call finds each integer written, xmm0 not.
 const A_DOUBLE_HANDED_THROUGH: &[u8] = &[
     0x48, 0x83, 0xec, 0x08, // 1000 sub rsp, 8
     0x45, 0x31, 0xc9, // 1004 xor r9d, r9d
@@ -1214,9 +1211,8 @@ const A_DOUBLE_HANDED_THROUGH: &[u8] = &[
     0, 0, 0, 0, 0, 0, 0, 0, // 1068 sinkv
 ];
 
-/// A float register an indirect call may read is one `k2` may read, though no float is its own
-/// parameter (no premise): `k2` is a floor, so `h2`, which hands it the `xmm0` it was passed, is
-/// one too and its call a residual, never `k2()` dropping the double (D694).
+/// `k2` may read a float an indirect call may read, none its parameter: `k2` floors, so `h2`,
+/// handing it its `xmm0`, floors with a residual call, never `k2()` dropping the double (D694).
 #[test]
 fn a_float_register_an_indirect_call_may_read_floors_its_body_and_callers() {
     let literal = Literal::of_code(
@@ -1342,9 +1338,8 @@ const XMM: [u64; 8] = [
     0x1200, 0x1240, 0x1280, 0x12c0, 0x1300, 0x1340, 0x1380, 0x13c0,
 ];
 
-/// `al` bounds the vector registers a call to a cited variadic import passes (psABI 3.2.3): at
-/// nought the caller is exact with none, at one a floor listing only `xmm0`, and a merge of
-/// constants by the largest; called through its slot as through its stub (D715).
+/// `al` bounds the vectors a call to a cited variadic import passes (psABI 3.2.3): 0 is exact, 1 a
+/// floor listing `xmm0`, a merge of constants its largest; through its slot as its stub (D715).
 #[test]
 fn a_variadic_calls_vector_count_bounds_the_float_registers_it_may_read() {
     assert_eq!(listed_past(&NO_VECTOR, "printf"), None);
@@ -1366,9 +1361,8 @@ fn a_vector_count_bounds_no_callee_not_declared_variadic_and_none_past_eight() {
     assert_eq!(listed_past(&NO_VECTOR, "_ZN3Foo3barEv"), Some(XMM.to_vec()));
 }
 
-/// gcc -O2 `int vlog(const char *fmt, ...) { hook(); va_start(ap, fmt); sink(fmt, ap); ... }`,
-/// its register save area stored under `test al, al`, and `caller0`/`caller1` calling `vlog(fmt,
-/// 0, 0, 0, 0, 0)` at `al` 0 and 1: `hook` is handed every untouched `xmm`.
+/// gcc -O2 `int vlog(const char *fmt, ...) { hook(); va_start(ap, fmt); ... }`, saving under `test
+/// al, al`, and `caller0`/`caller1` passing `al` 0 and 1: `hook` is handed every untouched `xmm`.
 const VARIADIC_FORWARDING_ITS_FLOATS: &[u8] = &[
     0x53, // 1000 push rbx
     0x48, 0x89, 0xfb, // 1001 mov rbx, rdi
@@ -1488,9 +1482,8 @@ const MUTUAL_TAIL_JUMPS: &[u8] = &[
     0xcc, // 1060 padding
 ];
 
-/// A read whose value only a direct return hands back beside a tail transfer is a read: both take
-/// two parameters and each tail call passes two, never the accumulator as a residual (D694); and
-/// both settled may-read sets hold `rsi`, which each body reads raw (A1, D730).
+/// A read only a direct return beside a tail hands back is a read: both take two parameters, each
+/// tail passes two, no accumulator residual (D694); both may-read sets hold `rsi` (A1, D730).
 #[test]
 fn a_read_a_direct_return_hands_back_beside_a_tail_is_a_parameter_of_both_members() {
     let mut open = OpenProgram::of(Literal::of_code(
@@ -1560,10 +1553,8 @@ const HANDED_TO_A_FLOOR: &[u8] = &[
     0xcc, // 1018 padding
 ];
 
-/// A1, whatever renders: every slot a settled body reads raw, or hands a callee in a slot the
-/// callee may read, is in its may-read set: on both rows of the mutual recursion, on the two-lane
-/// callee's and its caller's, and on `f`, which hands `rsi` to `g` in `rsi` and `rdx` and reads
-/// nothing itself (D730; `mutants_d730.py`).
+/// A1, whatever renders: a slot a settled body reads raw, or hands a callee where it may read, is
+/// in its may-read set, as `f` handing `rsi` to `g` in `rsi` and `rdx` (D730; `mutants_d730.py`).
 #[test]
 fn a1_every_slot_a_settled_body_reads_raw_or_hands_on_is_one_it_may_read() {
     let contained = |code: &'static [u8], bodies: &[(&str, u64, u64)]| {

@@ -1,6 +1,5 @@
-//! The preparation pool (D695): the workers read bodies alone, and the database thread gathers and
-//! finishes every row in the workers' order; gathers commute, so the width moves no answer and no
-//! work count.
+//! The preparation pool (D695): workers read bodies alone, the database thread gathers and finishes
+//! each row in their order; gathers commute, so the width moves no answer and no work count.
 
 use crate::common::{self, BASE, Faulting, Literal};
 use r2engine::pool::Apart;

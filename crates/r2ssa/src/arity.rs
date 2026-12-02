@@ -1,9 +1,5 @@
-//! The one arity rule (doc/adr-cold-closure.md, §1): recovery states a body's skeleton, and
-//! [`settle`] decides its arity from it and the statements of the bodies it calls.
-//!
-//! Per section, `count = max(c0, j + 1 for each entry slot j that a slot a callee surely reads
-//! carries)`, monotone in the callees' statements; exact where no pin stands and no slot past the
-//! count may be handed a call its callee's statement leaves unbounded. Pure and total, no cap.
+//! The one arity rule (adr-cold-closure.md §1): recovery states a body's skeleton, and [`settle`]
+//! decides its arity from it and its callees' statements, monotone in them; pure, total, no cap.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -58,9 +54,8 @@ pub struct Column {
     /// A body call's integer slots holding a constant: a counted tail's bound where its count
     /// parameter sits there.
     pub constants: Box<[(SlotId, u64)]>,
-    /// At a fixed callee a cited declaration states variadic with no float parameter, the vector
-    /// registers its count register passes at most: the call reads only the first `vectors` float
-    /// slots (System V psABI 3.2.3, r2abi's row; D715). `None` anywhere else.
+    /// At a fixed callee cited variadic with no float parameter, the most vectors its count passes:
+    /// the call reads only the first `vectors` float slots (psABI 3.2.3, D715); else `None`.
     pub vectors: Option<u8>,
     /// Each slot a `CallUse` of the call fills, with the entry slots no operation of the body reads
     /// whose value reaches a byte of it (`RawReads::handed`): A1's witness of a hand-on (D730).
@@ -358,9 +353,8 @@ impl CalleeArity {
         }
     }
 
-    /// What `settled` states of `skeleton`'s body to a call of it, never less than `stated` would
-    /// (tested): its parameters and those it reads, exact where its floor reads nothing past them,
-    /// no argument-area parameter and no save area; any slot (`None`) where `stated` reads any.
+    /// What `settled` states of `skeleton`'s body to a call, never less than `stated` (tested): its
+    /// parameters and reads, exact with no read past them, no area parameter and no save area.
     fn settled(skeleton: &AritySkeleton, settled: &Settled) -> Self {
         let mut arity = Self::nothing(settled.uses.len());
         for ((_, range), count) in skeleton.sections.iter().zip(&settled.counts) {
@@ -414,10 +408,8 @@ pub struct SettledArea {
     pub unknown: bool,
 }
 
-/// The arity `skeleton` settles to when each body it calls states what `statement_of` returns
-/// (`None`: no statement), a call to the body itself reading what it settles to. Pure and total;
-/// `O(calls × R² + callees log callees)` for R register slots, the square the entry slots each read
-/// slot carries, once per round of the self call's fixpoint.
+/// The arity `skeleton` settles to when each callee states what `statement_of` returns, a self call
+/// what it settles to; pure, total, `O(calls × R² + callees log callees)` per self-call round.
 pub fn settle(
     skeleton: &AritySkeleton,
     statement_of: &dyn Fn(u64) -> Option<CalleeArity>,
@@ -427,9 +419,8 @@ pub fn settle(
     if !recurses {
         return settle_against(skeleton, statement_of);
     }
-    // The self call reads the iterate, from an exact statement of nothing: the counts only rise
-    // (credited reads only grow, at most R) and at equal counts exactness falls at most once, so
-    // this ends within 2(R + 1) rounds at the least counts and the greatest exactness.
+    // The self call reads the iterate from an exact statement of nothing: counts only rise (at
+    // most R) and exactness falls at most once per count, so this ends within 2(R + 1) rounds.
     let mut own = CalleeArity::nothing(skeleton.uses.len());
     loop {
         let settled = settle_against(skeleton, &|callee| match callee == entry {
@@ -688,9 +679,8 @@ enum MayRead<'s> {
     Slots(IdSet<SlotId>, &'s [(i64, u32, bool)]),
 }
 
-/// What `column`'s call may read, `call` its reason to read past what it lists (`unproven`): its
-/// statement's may-read slots, a bounded call's listed reads, else anything; a cited variadic
-/// import's floats only up to its count (D715).
+/// What `column`'s call may read, `call` its `unproven` reason: its statement's may-read slots, a
+/// bounded call's listed reads, else anything; a cited variadic import's floats to its count, D715.
 fn call_may<'s>(
     column: &Column,
     stated: impl Fn(u64) -> Option<&'s CalleeArity>,
@@ -892,9 +882,8 @@ fn bounded_reads(
     reads
 }
 
-/// The area as the body reads it on its own and as each callee whose statement `credited` names
-/// reads it; a read only `handed` to a call of unproven arity may be read (D434), and one no call
-/// is handed is no read. `O(reads log reads + HOLE_BUDGET)`.
+/// The area as the body and each `credited` callee read it; one only `handed` to a call of unproven
+/// arity may be read (D434), one no call is handed is none. `O(reads log reads + HOLE_BUDGET)`.
 fn settled_area(
     area: &AreaSkeleton,
     (credited, handed): (
@@ -1037,9 +1026,8 @@ fn unproven<'s>(
     }
 }
 
-/// The integer slots a variadic `statement`'s tail takes at `column`'s call where the call fixes
-/// its count: a printf literal at its format parameter, or a constant at its count parameter;
-/// from the slot past its last integer home. `None` where the call fixes none.
+/// The integer slots past its last home a variadic `statement`'s tail takes where `column`'s call
+/// fixes its count (a printf literal at its format, a constant at its count parameter), else None.
 fn tail_of(
     column: &Column,
     statement: &CalleeArity,
@@ -1089,9 +1077,8 @@ impl Uncontained {
     }
 }
 
-/// A1 checked apart from how arity is recovered: every slot `skeleton`'s body reads raw, and
-/// every entry slot a call may find in a slot its callee (as `statement_of` states it, the body's
-/// own as `settled`) may read, is one `settled` may read. O(calls × R² / 64 + area reads).
+/// A1 apart from recovery: each slot the body reads raw, or a call may find where its callee
+/// (itself as `settled`) may read, is one `settled` may read (D730). O(calls × R²/64 + area reads).
 pub fn uncontained(
     skeleton: &AritySkeleton,
     settled: &Settled,
@@ -1155,10 +1142,8 @@ pub fn uncontained(
     }
 }
 
-/// The entry slots `column`'s call may find in a slot it `reads`, slot by slot: its `CallUse`'s
-/// witness (`Column::handed`), an entry arriving where no value is found, what a found value
-/// carries, a kept entry where none is found and an opaque one where one is loaded (D730). Read
-/// per read slot, the dual of `settle`'s per entry slot `reaches`. O(R² / 64).
+/// The entry slots `column`'s call may find in each slot it `reads`, the dual of `reaches` (D730):
+/// its `CallUse` witness, arrivals, what a found value carries, kept and opaque ones. O(R²/64).
 fn handed_in(
     skeleton: &AritySkeleton,
     column: &Column,
@@ -1387,9 +1372,8 @@ impl Handing {
         Self { entries, marks }
     }
 
-    /// The call's `CallUse`s `reads` by the slot each fills, with the unread entry slots whose value
-    /// reaches a byte it reads: the mark, confirmed by one closure per marked `CallUse` whose value
-    /// the body wrote. O(reads × (V + E)) at most, none where nothing is marked.
+    /// Each `CallUse` in `reads` by the slot it fills, with the unread entry slots reaching a byte
+    /// it reads: the mark, confirmed by one closure where the body wrote it. O(reads × (V + E)).
     pub(crate) fn at(
         &self,
         graph: &crate::graph::SsaGraph,
@@ -1776,9 +1760,8 @@ mod tests {
 
     #[test]
     fn a_count_bounds_no_walked_body_and_no_call_without_one() {
-        // A walked body's row states nothing of the floats past its homes that its own calls are
-        // handed (D694 probes no save-area slot): gcc's `vlog(fmt, ...) { hook(); ... }` hands
-        // `hook` every untouched `xmm`, so `vlog` may read them whatever `al` says (D715).
+        // A walked body states nothing of floats past its homes its calls are handed (no save-area
+        // probe): `vlog(fmt, ...) { hook(); ... }` may read every `xmm` whatever `al` says (D715).
         let mut body = skeleton([read(), read(), SlotUse::Unread, SlotUse::Unread]);
         let mut column = call(Callee::Body(G), &[2, 3]);
         column.vectors = Some(0);
@@ -2185,9 +2168,8 @@ mod tests {
         assert_eq!(causes_now, expected);
     }
 
-    /// One integer section of three slots, `uses` the body's own, and one call to `G` at which the
-    /// entry slots `may` arrive as they entered, a value is found in `found`, and `written` hold
-    /// what the body wrote; each found slot carries itself where it arrives untouched.
+    /// Three integer slots used as `uses`, one call to `G` where slots `may` arrive untouched (a
+    /// found one carrying itself), values are `found` and `written` hold what the body wrote.
     fn three(
         uses: [SlotUse; 3],
         (may, found, written): (&[usize], &[usize], &[usize]),
@@ -2332,9 +2314,8 @@ mod tests {
         );
     }
 
-    /// Both integer slots read, and an argument-area read at slot 0 the body holds as `held`, fed
-    /// (feed 4, past the four register slots) to `g`'s second register slot or its first stack
-    /// home.
+    /// Both integer slots read and an area read at slot 0 held as `held`, fed (feed 4, past the
+    /// four register slots) to `g`'s second register slot or its first stack home.
     fn handed_area(held: AreaHeld, in_stack: bool) -> AritySkeleton {
         let mut body = skeleton([read(), read(), SlotUse::Unread, SlotUse::Unread]);
         body.area = Some(area(&[AreaSlotRead {
@@ -3057,8 +3038,7 @@ mod tests {
     #[test]
     fn may_read_is_a_sound_upper_bound_over_both_sections_and_the_argument_area() {
         // Random single calls over two integer, two float and one area slot against what the callee
-        // truly may read. A cited variadic import's truth is the psABI premise itself, the floats its
-        // count passes (D715): this checks the rule is applied soundly, not the premise.
+        // truly may read; a variadic import's truth is the psABI premise (D715), unchecked here.
         let mut rng = Rng(0x2545_f491_4f6c_dd1d);
         let interface = r2source::SourceFunctionInterface::new(
             b"alone".to_vec(),

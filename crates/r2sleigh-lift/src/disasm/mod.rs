@@ -586,12 +586,8 @@ struct GenuineLiftAuthorityState {
     profile: Option<TrustedSleighProfile>,
 }
 
-/// Opaque run-local authority for one exact Sleigh configuration.
-///
-/// Equality is session identity, not manifest equality. Independently loading
-/// identical specifications therefore cannot replay proof authority, while the
-/// stable manifest hash remains available for diagnostics and cache partitioning.
-/// A session is one load, whichever thread's decoder decoded with it (D719).
+/// Opaque run-local authority for one Sleigh load: equal only to itself, whichever thread decoded
+/// with it (D719), so identical loads replay no proof authority; the manifest hash is diagnostic.
 #[derive(Clone)]
 pub struct GenuineLiftAuthority(Arc<GenuineLiftAuthorityState>);
 

@@ -176,10 +176,8 @@ impl<S: Source + Sync + 'static> Drop for Abandon<'_, S> {
     }
 }
 
-/// The hand-on closure's alone reads, on the pool before the condensation asks them, each row what
-/// `CalleeReads` computes; `O(V + E)` scheduling, at most W walks live (cold-closure, D695). Gathers
-/// commute, so the workers' order moves no row and no count: a row a gather asks while its read
-/// runs is finished then, and no gather reuses the walk asked last.
+/// The hand-on closure's alone reads on the pool before the condensation asks them, each row what
+/// `CalleeReads` computes; `O(V + E)`, at most W walks live, gathers commuting (D695 as built).
 fn prepare_alone<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     view: &View<'_, S>,
@@ -480,9 +478,8 @@ fn contained<S: Source + Sync + 'static>(
     Some((node.0, uncontained))
 }
 
-/// What a member whose alone read is `read` states to a caller whose slots `caller` lays out: the
-/// bottom before its first evaluation, its `iterate` after; a declaration (an interface no recovery
-/// ran for) as stated; nothing (D411) with no interface.
+/// What a member whose alone read is `read` states to a caller laid out as `caller`: the bottom,
+/// then its `iterate`; a declaration (no recovery ran) as stated; nothing (D411) with no interface.
 fn member_statement(
     read: Option<&CalleeRead>,
     caller: &AritySkeleton,
@@ -521,9 +518,8 @@ fn row(
     restated.map(Arc::new)
 }
 
-/// A component's joint least fixpoint by worklist, callers evaluated again when what they read of a
-/// member rises. An iterate only rises, each of its `c` facts per slot at most once or twice, over
-/// `R` registers and `A <= HOLE_BUDGET` area slots: `O(k + c·(R + A)·E)` evaluations (D694).
+/// A component's joint least fixpoint by worklist, a caller evaluated again when what it reads of a
+/// member rises; iterates only rise, so `O(k + c·(R + A)·E)` evaluations (D694).
 fn least_fixpoint(
     callers: &[Vec<usize>],
     evaluate: &mut dyn FnMut(usize, &[Iterate]) -> Option<Settled>,

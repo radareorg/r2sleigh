@@ -1,6 +1,5 @@
-//! The preparation pool: pure tasks on workers, every gather and finish on the database's thread,
-//! each key once; the order is the workers' at W > 1, so a caller's gathers must commute
-//! (doc/adr-cold-closure.md, "D587 and D695 as built").
+//! The preparation pool: pure tasks on workers, each key gathered and finished once on the database
+//! thread in the workers' order, so gathers must commute (doc/adr-cold-closure.md, D695 as built).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
@@ -150,12 +149,8 @@ impl Pool {
         workers.as_ref().ok()
     }
 
-    /// From `roots`, each key gathered and finished here once, the keys a finish names joining the
-    /// queue, so it ends; `O(keys + edges)` scheduling. At W = 1 each key is gathered, run and
-    /// finished in queue order; on workers a key is finished as its result arrives and the next
-    /// queued key gathered while fewer than `width` tasks run, so the order is the workers' and
-    /// what a caller's gathers do must not depend on it. A key's task result is in `results` from
-    /// its gather until taken: at its finish, or before (`Results::take`), where `finish` sees `None`.
+    /// From `roots`, each key gathered and finished here once in the workers' order, the keys a
+    /// finish names queued; `O(keys + edges)`. One taken early (`Results::take`) finishes `None`.
     pub fn breadth_first<K, T, R>(
         &self,
         roots: impl IntoIterator<Item = K>,

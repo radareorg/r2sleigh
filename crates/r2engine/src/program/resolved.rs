@@ -237,9 +237,8 @@ fn resolved_again<S: Source + Sync + 'static>(
     Shared(Arc::new(resealed(alone, read)))
 }
 
-/// A body prepared again at its row's arity (D694). Its recovery reads its own resolved result, so
-/// a slot it hands back only where the result is unproven is no read; callers read the row, so the
-/// read is restated to it, its result and facts its own. The witness: no answer differs from it.
+/// A body prepared again at its row's arity (D694): where its recovery disagrees (a slot handed
+/// back only for an unproven result), the read is restated to the row, its result and facts kept.
 fn at_row<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     node: Node,

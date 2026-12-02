@@ -1865,9 +1865,8 @@ fn recover_interface_inner(
     let tail = match tail_result_storage(func, &facts, lanes) {
         TailResult::NoTailBoundary => TailResult::NoTailBoundary,
         TailResult::Exact(result) => TailResult::Exact(result),
-        // A tail to a callee nothing describes leaves the result in a body not read; a direct
-        // return that writes the lane (`shape_mutual_even`'s `return accumulator ^ ...`) says
-        // where it is. An import thunk has no such arm and still refuses.
+        // A tail to an undescribed callee leaves the result unread, unless a direct return writes
+        // the lane (`shape_mutual_even`'s `return accumulator ^ ...`); an import thunk refuses.
         TailResult::Unproven => {
             let slot = lanes.integer;
             direct =
@@ -2670,10 +2669,8 @@ fn recover_interface_inner(
     let enters_supervisor = (graph.insts.iter()).any(|inst| {
         matches!(&inst.payload, crate::graph::InstPayload::Op(op) if func.enters_supervisor(op))
     });
-    // The one arity rule (doc/adr-cold-closure.md, §1): the body's skeleton, settled against what
-    // the walked bodies it calls state in this context.
-    // What a transfer spends of the stack before its callee reads its argument area: a body with
-    // no return of its own spends what the machine's call pushes.
+    // The one arity rule (adr-cold-closure.md §1) settles the skeleton below; a body with no
+    // return of its own spends what the call pushes before its callee reads the argument area.
     let pushed = machine_context
         .filter(|context| context.call_moves_stack_pointer())
         .and_then(crate::SourceMachineContext::stack_pointer_carrier)
@@ -2846,9 +2843,8 @@ fn recover_interface_inner(
 /// Each register's entry values and the lanes minted for them, by the register's location.
 type EntryValues = BTreeMap<r2source::CanonicalLocation, Vec<crate::ValueId>>;
 
-/// The body's arity skeleton (doc/adr-cold-closure.md, §1) beside `stated`'s sections, area and
-/// pins: its own uses, the slots it keeps a read of, and each call that may read past what it lists,
-/// a walked body's with each slot's arrival. `O(calls × R)` reaching walks, `O(R × (V + E))` feeds.
+/// The body's arity skeleton (adr-cold-closure.md §1): its uses, kept slots and each call that may
+/// read past its list, beside `stated`'s. `O(calls × R)` reaching walks, `O(R × (V + E))` feeds.
 fn arity_skeleton(
     (func, prep, graph, facts, machine_context): (
         &SSAFunction,
@@ -3081,9 +3077,8 @@ fn literal_format(context: &crate::SourceMachineContext, address: u64) -> Option
     (!consumed.any_floating).then_some(consumed.count)
 }
 
-/// The vector registers the call at `at` passes at most, its count register's bound (psABI 3.2.3,
-/// `count_register_bound`), where its convention's floats are the body's float slots and the bound
-/// is at most their number; else `None`. O(reads + R).
+/// The most vector registers the call at `at` passes, its count's bound (psABI 3.2.3), where the
+/// convention's floats are the body's float slots and the bound fits them; else None. O(reads + R).
 fn passed_vectors(
     (graph, prep, facts, context): (
         &SsaGraph,
@@ -3131,10 +3126,8 @@ fn declared_variadic(
         })
 }
 
-/// Each value with the register slots whose entry values flow into it, and past them (feed `R + j`)
-/// the argument-area read `area_fed[j]`, through copies, merges and operations but none that folds
-/// to a constant; a slot the body proves feeds nothing a callee could add. One worklist, each
-/// value's set growing at most `R + A` times: `O((R + A) × (V + E))`.
+/// Each value's feeding entry slots, none from a proven one (feed `R + j`: area read `area_fed[j]`)
+/// past all but constant folds; one worklist, each set rising at most `R + A` times: O((R+A)(V+E)).
 fn dependents_of(
     graph: &SsaGraph,
     (registers, uses, entry_values): (&[(SlotClass, CanonicalStorageId)], &[SlotUse], &EntryValues),

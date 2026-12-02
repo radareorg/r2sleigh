@@ -1,6 +1,5 @@
-//! One parsed specification per profile serves every thread, each decoding through its own decoder:
-//! the same bytes decode to the same lift, spelling and context on any thread, in any order, as an
-//! independent load decodes them (D719).
+//! One parsed specification per profile serves every thread's own decoder: the same bytes lift,
+//! spell and set context alike on any thread, in any order, as an independent load does (D719).
 
 #![cfg(all(feature = "x86", feature = "arm", feature = "mips"))]
 
@@ -37,9 +36,8 @@ fn words(seed: u64, count: usize) -> Vec<u64> {
 /// The bytes a window holds and a run's fetch reads: a MIPS branch reads 16 past its delay slot.
 const WINDOW: usize = 32;
 
-/// Windows of [`WINDOW`] bytes, two encodings sharing one address so a stale parse shows. Every fourth
-/// Thumb window opens `cmp r0, #0; it <cond>`, whose commit makes the next reset rebuild context;
-/// every fourth MIPS window opens `b`, its delay slot `addiu v0, zero, 1`.
+/// Windows of [`WINDOW`] bytes, two encodings at one address so a stale parse shows; every fourth
+/// opens Thumb's `cmp r0, #0; it <cond>` (context rebuilt at reset) or MIPS's `b` and delay slot.
 fn windows(profile: Profile) -> Vec<(u64, Vec<u8>)> {
     let (count, reused): (usize, [&[u8]; 2]) = match profile {
         Profile::X86_64 => (768, [&[0x88, 0xd8], &[0x88, 0xdc]]),

@@ -83,9 +83,8 @@ pub enum Fetched {
 pub enum Request {
     /// Move the shell's cursor; nothing is answered.
     Seek(u64),
-    /// Fetch what a pane shows. `tag` is the visual mode's, returned with the
-    /// answer so it can tell a current answer from one it no longer wants;
-    /// once `stop` is set, nothing is answered.
+    /// Fetch what a pane shows; `tag`, returned with the answer, tells a current answer from one no
+    /// longer wanted, and once `stop` is set nothing is answered.
     Fetch { tag: u64, key: Key, stop: Stop },
     /// Write bytes into the patch layer.
     Write { at: u64, bytes: Vec<u8> },
