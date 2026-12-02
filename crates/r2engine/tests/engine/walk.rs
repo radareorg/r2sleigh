@@ -703,7 +703,9 @@ fn a_capture_of_a_walk_takes_the_walk_s_lift() {
         r2source::native::capture(&machine, function).expect("a capture")
     };
     let walked = body.blocks.iter().map(|block| &block.lift);
-    let walked = TrustedLiftedFunction::from_walk(capture(false), walked).expect("the walk's lift");
+    let walked = (TrustedLiftedFunction::from_walk(capture(false), walked))
+        .expect("the walk holds the capture")
+        .expect("the walk's lift");
     let decoded = r2sleigh_lift::Disassembler::lift_owned_function(capture(false)).expect("a lift");
     let blocks = |lift: &TrustedLiftedFunction| {
         let blocks = lift.lifted().blocks().iter();
@@ -716,5 +718,10 @@ fn a_capture_of_a_walk_takes_the_walk_s_lift() {
     assert_eq!(blocks(&walked), blocks(&decoded));
     let other = body.blocks.iter().map(|block| &block.lift);
     let refused = TrustedLiftedFunction::from_walk(capture(true), other);
-    assert!(refused.is_err(), "a capture of bytes the walk did not lift");
+    let handed = refused.expect_err("a capture of bytes the walk did not lift");
+    assert_eq!(
+        handed.source.image().entry_address(),
+        BASE,
+        "the capture handed back"
+    );
 }

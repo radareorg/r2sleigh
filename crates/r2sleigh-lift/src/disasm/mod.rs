@@ -326,16 +326,6 @@ impl TrustedSleighProfile {
         }
     }
 
-    /// Whether this profile lifts a capture of `capture`'s machine: itself, or AppleSilicon for v8A,
-    /// whose text, the engine's AArch64 walk decoder, is v8A's with `AARCH64_AMXext.sinc` (D716).
-    fn lifts_for(self, capture: Self) -> bool {
-        #[cfg(feature = "arm")]
-        if (capture, self) == (Self::Aarch64Le, Self::Aarch64AppleSilicon) {
-            return true;
-        }
-        self == capture
-    }
-
     /// Select an embedded specification from one exact source-owned machine
     /// tuple. Only tuples manually verified against the active radare analyzer
     /// are admitted; aliases, empty CPU defaults, and inferred host values are
@@ -349,7 +339,7 @@ impl TrustedSleighProfile {
         )
     }
 
-    fn from_tuple(
+    pub fn from_tuple(
         arch_id: &str,
         cpu_id: &str,
         bits: u32,
@@ -827,6 +817,12 @@ impl WalkedBlock {
         self.genuine.is_some()
     }
 
+    /// Whether a capture lifted with `profile` takes this block as is: genuine, and decoded by that
+    /// profile's own specification, never another that admits more encodings (D716).
+    pub fn lifts_capture(&self, profile: TrustedSleighProfile) -> bool {
+        (self.genuine.as_ref()).is_some_and(|(authority, _)| authority.profile() == Some(profile))
+    }
+
     /// The genuine block this is, where it is one.
     fn genuine_block(&self) -> Option<GenuineLiftedBlock> {
         let (authority, spans) = self.genuine.as_ref()?;
@@ -1028,55 +1024,93 @@ impl TrustedLiftedFunction {
         &self.lifted
     }
 
-    /// The lift of `source` from its walk's genuine blocks of the same addresses and bytes under one
-    /// authority whose profile lifts its machine, decoding nothing (D716); else an error.
+    /// The lift of `source` read off its walk, decoding nothing (D716): `Err` hands `source` back
+    /// where a captured block has no genuine walked block of its address and bytes, one session's,
+    /// decoded by the profile `source`'s machine selects; the inner result is the assembly's.
     pub fn from_walk<'w>(
         source: OwnedFunctionSnapshot,
         walked: impl IntoIterator<Item = &'w WalkedBlock>,
-    ) -> Result<Self> {
-        let profile = TrustedSleighProfile::from_machine(source.machine())?;
-        let walked = walked.into_iter().collect::<Vec<_>>();
-        let authority = (walked.iter())
-            .find_map(|block| block.genuine.as_ref().map(|(authority, _)| authority))
-            .filter(|authority| {
-                authority
-                    .profile()
-                    .is_some_and(|own| own.lifts_for(profile))
-            })
-            .cloned()
-            .ok_or_else(|| {
-                LiftError::Unsupported("the walk holds no genuine lift of this machine".to_string())
-            })?;
-        let trusted_arch = Arc::clone(authority.shared_arch_spec());
+    ) -> std::result::Result<Result<Self>, Unwalked> {
+        let lifts = match walked_lifts(&source, walked) {
+            Ok(lifts) => lifts,
+            Err(reason) => return Err(Unwalked { source, reason }),
+        };
+        let trusted_arch = Arc::clone(lifts[0].authority.shared_arch_spec());
         #[cfg(debug_assertions)]
-        let oracle = Disassembler::lift_owned_function(source.clone());
+        let oracle = (lifts[0].authority.profile())
+            .is_some_and(Disassembler::loaded_here)
+            .then(|| Disassembler::lift_owned_function(source.clone()));
+        let mut lifts = lifts.into_iter();
         let lifted = assembled(source, &trusted_arch, |block| {
-            let at = walked.binary_search_by_key(&block.address(), |walked| walked.block.addr);
-            let walked = at.ok().map(|at| walked[at]);
-            let walked = walked.filter(|walked| *walked.bytes == *block.bytes());
-            let genuine = walked.and_then(WalkedBlock::genuine_block);
-            genuine
-                .filter(|genuine| genuine.authority.same_session(&authority))
-                .ok_or_else(|| {
-                    LiftError::Parse(format!(
-                        "no genuine walked block is the captured block at {:#x}",
-                        block.address()
-                    ))
-                })
+            (lifts.next())
+                .filter(|lift| lift.block.addr == block.address())
+                .ok_or_else(|| LiftError::Parse("the walked blocks are not the capture's".into()))
         });
         #[cfg(debug_assertions)]
-        if let (Ok(walked), Ok(decoded)) = (&lifted, &oracle) {
-            agree_with_block_lift(walked, decoded);
+        if let Some(oracle) = oracle {
+            agree_with_block_lift(&lifted, &oracle);
         }
-        lifted
+        Ok(lifted)
     }
+}
+
+/// A capture its walk does not hold: the capture, handed back, and why (D716).
+#[derive(Debug)]
+pub struct Unwalked {
+    pub source: OwnedFunctionSnapshot,
+    pub reason: LiftError,
+}
+
+/// Each captured block's genuine walked lift, in the capture's order: same address and bytes, one
+/// session, the profile the capture's machine selects. `O(blocks log blocks)`, decoding nothing.
+fn walked_lifts<'w>(
+    source: &OwnedFunctionSnapshot,
+    walked: impl IntoIterator<Item = &'w WalkedBlock>,
+) -> Result<Vec<GenuineLiftedBlock>> {
+    let profile = TrustedSleighProfile::from_machine(source.machine())?;
+    let walked = walked.into_iter().collect::<Vec<_>>();
+    let mut session: Option<GenuineLiftAuthority> = None;
+    let blocks = source.image().blocks();
+    let mut lifts = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        let at = walked.binary_search_by_key(&block.address(), |walked| walked.block.addr);
+        let walked = at.ok().map(|at| walked[at]);
+        let genuine = (walked.filter(|walked| *walked.bytes == *block.bytes()))
+            .filter(|walked| walked.lifts_capture(profile))
+            .and_then(WalkedBlock::genuine_block)
+            .filter(|genuine| {
+                let held = session.get_or_insert_with(|| genuine.authority.clone());
+                genuine.authority.same_session(held)
+            });
+        lifts.push(genuine.ok_or_else(|| {
+            LiftError::Parse(format!(
+                "no genuine walked block of {profile:?} is the captured block at {:#x}",
+                block.address()
+            ))
+        })?);
+    }
+    if lifts.is_empty() {
+        return Err(LiftError::Parse("a capture holds no block".to_string()));
+    }
+    Ok(lifts)
 }
 
 /// A walked lift's blocks against a block lift of the same capture: equal operations, spans and
 /// bytes, or a defect in the walk's claim that its lift is the block lift (D716; debug builds).
 #[cfg(debug_assertions)]
-fn agree_with_block_lift(walked: &TrustedLiftedFunction, decoded: &TrustedLiftedFunction) {
-    let (walked, decoded) = (walked.lifted.blocks(), decoded.lifted.blocks());
+fn agree_with_block_lift(
+    walked: &Result<TrustedLiftedFunction>,
+    decoded: &Result<TrustedLiftedFunction>,
+) {
+    let (walked, decoded) = match (walked, decoded) {
+        (Ok(walked), Ok(decoded)) => (walked.lifted.blocks(), decoded.lifted.blocks()),
+        (Err(_), Err(_)) => return,
+        (walked, decoded) => panic!(
+            "the walk's lift and the block lift disagree on whether the capture lifts: {:?} / {:?}",
+            walked.as_ref().err(),
+            decoded.as_ref().err()
+        ),
+    };
     assert_eq!(
         walked.len(),
         decoded.len(),
@@ -1915,6 +1949,20 @@ fn build_register_name_map(sleigh: &GhidraSleigh) -> FxHashMap<(u64, u32), Strin
     map
 }
 
+thread_local! {
+    /// Each lifting thread's one parse per trusted embedded profile (the C++ instance is
+    /// thread-confined); see [`Disassembler::shared_trusted_profile`].
+    static LOADED: RefCell<FxHashMap<TrustedSleighProfile, Rc<LoadedSpecification>>> =
+        RefCell::new(FxHashMap::default());
+    /// Specifications this thread has parsed, cached or not: a worker's stays 0 (D716).
+    static LOADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many Sleigh specifications this thread has parsed: a reader of walked lifts parses none (D716).
+pub fn specification_loads_here() -> u64 {
+    LOADS.with(std::cell::Cell::get)
+}
+
 impl LoadedSpecification {
     /// Parse one specification. `certifying` says whether the bytes are
     /// embedded, which is the only case that may mint authority.
@@ -1924,6 +1972,7 @@ impl LoadedSpecification {
         arch_name: &str,
         (certifying, profile): (bool, Option<TrustedSleighProfile>),
     ) -> Result<Self> {
+        LOADS.with(|loads| loads.set(loads.get() + 1));
         let sleigh = GhidraSleigh::builder()
             .processor_spec(pspec)
             .map_err(|e| LiftError::Parse(format!("Invalid processor spec: {}", e)))?
@@ -2403,11 +2452,6 @@ impl Disassembler {
     /// one parse per trusted embedded profile. Its address-keyed decode state
     /// is cleared once at every public byte-source boundary before reuse.
     fn shared_loaded_profile(profile: TrustedSleighProfile) -> Result<Rc<LoadedSpecification>> {
-        thread_local! {
-            static LOADED: RefCell<FxHashMap<TrustedSleighProfile, Rc<LoadedSpecification>>> =
-                RefCell::new(FxHashMap::default());
-        }
-
         if let Some(spec) = LOADED.with(|loaded| loaded.borrow().get(&profile).map(Rc::clone)) {
             return Ok(spec);
         }
@@ -2419,6 +2463,11 @@ impl Disassembler {
             loaded.borrow_mut().insert(profile, Rc::clone(&spec));
         });
         Ok(spec)
+    }
+
+    /// Whether this thread already holds its load of `profile`: asking for it loads nothing.
+    pub fn loaded_here(profile: TrustedSleighProfile) -> bool {
+        LOADED.with(|loaded| loaded.borrow().contains_key(&profile))
     }
 
     /// A certifying view of the thread-owned embedded profile.
@@ -2642,14 +2691,10 @@ impl Disassembler {
         addr: u64,
         after: Option<Continuation>,
     ) -> Result<Lifted> {
-        self.resume(addr, after)?;
-        let pcode = self.pcode(bytes, addr)?;
-        let targets = target_contexts(&pcode);
-        let block = self.translated(pcode, addr)?;
-        let end = addr + u64::from(block.size);
+        let (block, _, continuation, targets) = self.lifted_parts(bytes, addr, after)?;
         Ok(Lifted {
             block,
-            continuation: self.continuation(end),
+            continuation,
             targets,
         })
     }
@@ -2662,12 +2707,7 @@ impl Disassembler {
         addr: u64,
         after: Option<Continuation>,
     ) -> Result<InstructionLift> {
-        self.resume(addr, after)?;
-        let pcode = self.pcode(bytes, addr)?;
-        let targets = target_contexts(&pcode);
-        let committed = pcode.context_committed;
-        let block = self.translated(pcode, addr)?;
-        let end = addr + u64::from(block.size);
+        let (block, committed, continuation, targets) = self.lifted_parts(bytes, addr, after)?;
         let size = usize::try_from(block.size).unwrap_or(usize::MAX);
         let decoded = bytes.get(..size);
         let authority =
@@ -2678,9 +2718,27 @@ impl Disassembler {
                 bytes: decoded.unwrap_or(bytes).into(),
                 authority,
             },
-            continuation: self.continuation(end),
+            continuation,
             targets,
         })
+    }
+
+    /// One instruction's lift after `after`, whether its decode committed context, the context it
+    /// leaves and its targets' contexts: the one decode [`Self::lift_after`] and
+    /// [`Self::lift_instruction`] project.
+    fn lifted_parts(
+        &self,
+        bytes: &[u8],
+        addr: u64,
+        after: Option<Continuation>,
+    ) -> Result<(R2ILBlock, bool, Continuation, Vec<TargetContext>)> {
+        self.resume(addr, after)?;
+        let pcode = self.pcode(bytes, addr)?;
+        let targets = target_contexts(&pcode);
+        let committed = pcode.context_committed;
+        let block = self.translated(pcode, addr)?;
+        let end = addr + u64::from(block.size);
+        Ok((block, committed, self.continuation(end), targets))
     }
 
     /// Keep the context `after` left if it is this specification's last decode and ended at `addr`, else start afresh.

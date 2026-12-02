@@ -671,9 +671,10 @@ impl Walk {
         switched(blocks, &self.tables)
     }
 
-    /// Whether a capture of the body reads its walk's lift whole, decoding nothing (D716).
-    pub fn genuine(&self) -> bool {
-        self.root.genuine()
+    /// Whether a capture of the body against `target` reads its walk's lift whole, decoding
+    /// nothing (D716).
+    pub fn lifts_capture(&self, target: &NativeTarget<'_>) -> bool {
+        self.root.lifts_capture(target)
     }
 
     /// What the body's calls unwind to, walked beside its blocks for a listing (D570, D599).
@@ -857,7 +858,7 @@ pub(crate) fn dispatch_tables(
         root.indirect_stops().collect::<BTreeSet<_>>(),
     );
     drop(root);
-    let mut tables = native.read_tables(&cut, &[], native.restatement(entry));
+    let mut tables = native.read_tables(disasm, &cut, &[], native.restatement(entry));
     tables.stopped = stops;
     tables
 }
@@ -865,14 +866,14 @@ pub(crate) fn dispatch_tables(
 /// Each region's tables, read against what earlier rounds and regions read; a region the
 /// convention cannot seal leaves its dispatches unresolved.
 fn read_regions(
-    native: &Native<'_>,
+    (native, disasm): (&Native<'_>, &Disassembler),
     regions: impl Iterator<Item = Walked>,
     held: &[NativePointerTable],
 ) -> Vec<NativePointerTable> {
     let mut fresh = Vec::new();
     for region in regions {
         let held = held.iter().chain(&fresh).cloned().collect::<Vec<_>>();
-        let read = native.read_tables(&region, &held, Restatement::default());
+        let read = native.read_tables(disasm, &region, &held, Restatement::default());
         match &read.refusal {
             Some(refusal) => r2il::refusal_evidence!(
                 "dispatch-table",
@@ -943,7 +944,7 @@ pub(crate) fn later_tables(
                 body,
             })
         });
-        let fresh = read_regions(&native, regions, &tables.read);
+        let fresh = read_regions((&native, disasm), regions, &tables.read);
         last = fresh.iter().map(|table| table.instruction).collect();
         tables.read.extend(fresh);
     }
@@ -2288,9 +2289,13 @@ struct Walked {
 }
 
 impl Walked {
-    /// Whether every block's lift is genuine, so a capture of the body decodes nothing (D716).
-    fn genuine(&self) -> bool {
-        (self.body.blocks.iter()).all(|block| block.lift.is_genuine())
+    /// Whether every block's lift is genuine under the profile a capture against `target` is
+    /// lifted with, so the capture decodes nothing (D716). `O(blocks)`.
+    fn lifts_capture(&self, target: &NativeTarget<'_>) -> bool {
+        let Some(profile) = capture_profile(target) else {
+            return false;
+        };
+        (self.body.blocks.iter()).all(|block| block.lift.lifts_capture(profile))
     }
 
     /// The same walk cut to the blocks an unresolved indirect branch is reachable from: a value there is built
@@ -2722,6 +2727,7 @@ impl<'a> Native<'a> {
     /// refused read says why and reads none.
     fn read_tables(
         &self,
+        disasm: &Disassembler,
         region: &Walked,
         held: &[NativePointerTable],
         restatement: Restatement,
@@ -2731,7 +2737,7 @@ impl<'a> Native<'a> {
         };
         match self.table_reads(region, held, restatement) {
             Ok(reads) => Tables {
-                read: self.pointer_tables(reads.iter().filter(fresh)),
+                read: self.pointer_tables(disasm, reads.iter().filter(fresh)),
                 ..Tables::default()
             },
             Err(refusal) => Tables::refused(refusal),
@@ -2850,12 +2856,13 @@ impl<'a> Native<'a> {
     /// control flow, which is the one thing worse than an unresolved branch.
     fn pointer_tables<'r>(
         &self,
+        disasm: &Disassembler,
         reads: impl Iterator<Item = &'r r2ssa::indirect::DispatchTableRead>,
     ) -> Vec<NativePointerTable> {
         let (mut asked, mut tables) = (0, Vec::new());
         for read in reads {
             asked += 1;
-            tables.extend(self.pointer_table(read));
+            tables.extend(self.pointer_table(disasm, read));
         }
         r2il::refusal_evidence!(
             "dispatch-table",
@@ -2875,7 +2882,7 @@ impl<'a> Native<'a> {
         artifact: Resolution,
     ) -> Result<Resolution, NativeRefusal> {
         let reads = r2ssa::indirect::dispatch_table_reads(artifact.shared_artifact().as_ref());
-        let calls = self.pointer_tables(reads.iter().filter(|read| read.call));
+        let calls = self.pointer_tables(self.target.decoder()?, reads.iter().filter(|r| r.call));
         if calls.is_empty() {
             return Ok(artifact);
         }
@@ -2934,6 +2941,7 @@ impl<'a> Native<'a> {
     /// since a table repeats its default arm for every hole in the case values.
     fn pointer_table(
         &self,
+        disasm: &Disassembler,
         read: &r2ssa::indirect::DispatchTableRead,
     ) -> Option<NativePointerTable> {
         let at = read.address;
@@ -2993,7 +3001,8 @@ impl<'a> Native<'a> {
         };
         let distinct = targets.iter().copied().collect::<BTreeSet<_>>();
         // An arm is code the container states is instructions, and decodes there.
-        let arm = |target: u64| self.program.holds_code(target) && self.decodes(target);
+        let arm =
+            |target: u64| self.program.holds_code(target) && decodes(disasm, self.program, target);
         if let Some(target) = distinct.iter().find(|target| !arm(**target)) {
             refused(format_args!(
                 "{} entries of {} bytes: entry target {target:#x} is not an instruction",
@@ -3032,13 +3041,6 @@ impl<'a> Native<'a> {
             targets,
             targets.iter().map(name).collect::<Vec<_>>(),
         ))
-    }
-
-    /// Whether an instruction lives at an address, which is what makes a table
-    /// entry a place control can go.
-    fn decodes(&self, target: u64) -> bool {
-        // Only a walk reads tables, on the database thread: with no decoder no arm is proven.
-        (self.target.decoder()).is_ok_and(|disasm| decodes(disasm, self.program, target))
     }
 
     /// The text a prepared body points at.
@@ -3226,27 +3228,33 @@ impl<'a> Native<'a> {
         Ok((lifted, callees.evidence(library, reentering, exits)))
     }
 
-    /// The trusted lift of a capture of `walked`: the walk's own where every block is genuine,
-    /// `O(bytes + ops)`; else decoded again on the database thread only, and counted (D716).
+    /// The trusted lift of a capture of `walked`: the walk's own where every block lifts the
+    /// capture, `O(bytes + ops)`; else decoded again on the database thread only, counted (D716).
     fn trusted_lift(
         &self,
         walked: &Walked,
         snapshot: r2source::OwnedFunctionSnapshot,
     ) -> Result<r2sleigh_lift::TrustedLiftedFunction, NativeRefusal> {
         let lift = |error: r2sleigh_lift::LiftError| NativeRefusal::Lift(error.to_string());
-        if walked.genuine() {
-            let blocks = walked.body.blocks.iter().map(|block| &block.lift);
-            let from_walk =
-                r2sleigh_lift::TrustedLiftedFunction::from_walk(snapshot.clone(), blocks);
-            match from_walk {
-                Ok(lifted) => return Ok(lifted),
-                Err(error) => r2il::refusal_evidence!(
-                    "walked-lift",
-                    "{:#x}: the walk's lift is not the capture's: {error}",
-                    walked.body.entry
-                ),
+        let snapshot = match walked.lifts_capture(self.target) {
+            false => snapshot,
+            true => {
+                let blocks = walked.body.blocks.iter().map(|block| &block.lift);
+                match r2sleigh_lift::TrustedLiftedFunction::from_walk(snapshot, blocks) {
+                    Ok(lifted) => return lifted.map_err(lift),
+                    // The walk said it holds the capture's lift and does not: a defect, held at 0.
+                    Err(r2sleigh_lift::Unwalked { source, reason }) => {
+                        r2il::refusal_evidence!(
+                            "walked-lift",
+                            "{:#x}: the walk's lift is not the capture's: {reason}",
+                            walked.body.entry
+                        );
+                        self.program.control().note_unwalked();
+                        source
+                    }
+                }
             }
-        }
+        };
         if self.target.decoder.is_none() {
             self.program.needs_decoder();
             return Err(NativeRefusal::Machine("this thread holds no decoder"));
@@ -4346,6 +4354,12 @@ fn profile(arch: &ArchSpec) -> Result<(&'static str, u32, SourceEndianness), Nat
         }
     };
     Ok((family, bits, endianness))
+}
+
+/// The trusted profile a capture against `target` is lifted with: the tuple `machine` states.
+fn capture_profile(target: &NativeTarget<'_>) -> Option<r2sleigh_lift::TrustedSleighProfile> {
+    let (family, bits, endianness) = profile(target.arch).ok()?;
+    r2sleigh_lift::TrustedSleighProfile::from_tuple(family, target.cpu, bits, endianness).ok()
 }
 
 /// The canonical storage one register name stands for.

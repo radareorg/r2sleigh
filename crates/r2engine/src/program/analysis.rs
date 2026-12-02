@@ -401,7 +401,7 @@ pub(super) fn gather_alone<'a, S: Source + Sync + 'static>(
     let view = View::new(db, true);
     match alone_inputs(db, &view, (address, thumb)) {
         Err(reason) => AloneGather::Read(Box::new(unread(reason, r2source::Premises::new()))),
-        Ok((_, _, walk)) if !walk.genuine() => AloneGather::Here,
+        Ok((_, target, walk)) if !walk.lifts_capture(&target) => AloneGather::Here,
         Ok((_, target, walk)) => AloneGather::Task(Box::new(AloneTask {
             parts: target.parts(),
             gathered: super::snapshot::Gathered::of(&view, &walk),
@@ -433,6 +433,7 @@ pub(super) fn run_alone<S: Source + Sync>(
     task: AloneTask<'_>,
 ) -> AloneOutcome {
     let target = task.parts.target();
+    let loads = r2sleigh_lift::specification_loads_here();
     let snapshot = super::snapshot::Snapshot::new(tables, task.gathered);
     let read = crate::Stopped::caught(|| {
         crate::isolation::isolated(|| {
@@ -443,7 +444,10 @@ pub(super) fn run_alone<S: Source + Sync>(
     match read {
         Err(crate::Stopped) => AloneOutcome::Stopped,
         Ok(Err(panicked)) => AloneOutcome::Panicked(panicked),
-        Ok(Ok(_)) if taken.missed => AloneOutcome::Here,
+        // A read that parsed a specification decoded on this thread: it is the database thread's.
+        Ok(Ok(_)) if taken.missed || r2sleigh_lift::specification_loads_here() != loads => {
+            AloneOutcome::Here
+        }
         Ok(Ok(read)) => AloneOutcome::Read {
             read: Box::new(read),
             taken,

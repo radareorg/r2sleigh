@@ -1909,6 +1909,35 @@ fn decompile_metered(bytes: Vec<u8>) -> (r2engine::EngineExecutionControl, usize
     (program.control, switches)
 }
 
+/// A Linux AArch64 body holding an AMX encoding, which only AppleSilicon's decoder (the walk's)
+/// admits: a capture is lifted with v8A, so the walk's lift is not the capture's, and the capture
+/// is decoded again on the database thread and refused, as a block lift refuses it (D716).
+#[test]
+fn an_encoding_only_the_walk_s_decoder_admits_is_refused_as_the_capture_s_lift_refuses_it() {
+    const AMX: &[u8] = &[
+        0x01, 0x10, 0x20, 0x00, // 0x1000 AMX ldx x1, AppleSilicon's alone
+        0xc0, 0x03, 0x5f, 0xd6, // 0x1004 ret
+    ];
+    let machine = Machine::new("aarch64", "aarch64", 64);
+    let target = machine.target();
+    let program = Metered {
+        fixture: Fixture {
+            bytes: AMX.to_vec(),
+            name: "amx",
+        },
+        control: r2engine::EngineExecutionControl::default(),
+    };
+    let refused = decompile(&target, &program, BASE).expect_err("the capture's lift refuses");
+    let refused = format!("{refused:?}");
+    assert!(
+        refused.contains("Unable to resolve constructor"),
+        "{refused}"
+    );
+    let control = &program.control;
+    assert!(control.relifts() > 0, "decoded again");
+    assert_eq!(control.unwalked(), 0, "no walk claimed the capture");
+}
+
 /// The SSA work a decompile of `bytes` spends, and how many switches it renders.
 fn decompile_work(bytes: Vec<u8>) -> (u64, usize) {
     let (control, switches) = decompile_metered(bytes);

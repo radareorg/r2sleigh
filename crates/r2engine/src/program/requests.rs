@@ -199,13 +199,11 @@ struct WalkView {
 impl WalkView {
     /// O(body): the pads are walked beside the body once.
     fn of(
-        target: &crate::native::NativeTarget<'_>,
+        disasm: &r2sleigh_lift::Disassembler,
         program: &dyn crate::body::Program,
         walk: &crate::native::Walk,
     ) -> Self {
-        // Every target the database thread builds holds its decoder.
-        let pads =
-            (target.decoder()).map_or_else(|_| Default::default(), |d| walk.pads(d, program));
+        let pads = walk.pads(disasm, program);
         let shape = walked_shape(walk, Some(&pads));
         let mut lifted = walk.lifted();
         lifted.extend(pads.blocks.iter().map(|block| block.lifted().clone()));
@@ -869,7 +867,11 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
             Err(error) if refuses_the_body(&error) => return Ok(Err(error)),
             Err(error) => return Err(unwalked(entry, error)),
         };
-        let view = isolated(|| WalkView::of(&target, &self.view(), &walk))
+        let disasm = match target.decoder() {
+            Ok(disasm) => disasm,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let view = isolated(|| WalkView::of(disasm, &self.view(), &walk))
             .map_err(|panicked| format!("nothing is listed at {entry:#x}: its pads {panicked}"))?;
         Ok(Ok((target, view)))
     }
@@ -947,7 +949,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
             lifted,
             pads,
             ..
-        } = WalkView::of(target, &self.view(), walk);
+        } = WalkView::of(target.decoder()?, &self.view(), walk);
         let body = WalkedBody::new(entry, &lifted, target.arch);
         // The `ret` notes read the sealed fact `afi` reads; a refused seal states none (D584).
         let sealed = match self.sealing(entry) {
@@ -1020,7 +1022,8 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
                 return Ok((listing, shape));
             }
         };
-        let walked = WalkView::of(target, &self.view(), &walk);
+        let disasm = target.decoder().map_err(|refusal| refusal.to_string())?;
+        let walked = WalkView::of(disasm, &self.view(), &walk);
         let listing = FunctionListing {
             lines: self.walked_lines(target, entry, &walked.lifted),
             refused: Some(AnalysisRefused {

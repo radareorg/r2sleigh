@@ -486,6 +486,8 @@ pub struct EngineExecutionControl {
     round_lifts: Arc<std::sync::atomic::AtomicU64>,
     /// Captures decoded again because their walk's lift held no genuine block (D716).
     relifts: Arc<std::sync::atomic::AtomicU64>,
+    /// Captures a walk said it held the lift of and did not: a defect, held at 0 (D716).
+    unwalked: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl EngineExecutionControl {
@@ -498,6 +500,7 @@ impl EngineExecutionControl {
             table_seals: Arc::default(),
             round_lifts: Arc::default(),
             relifts: Arc::default(),
+            unwalked: Arc::default(),
         }
     }
 
@@ -554,6 +557,15 @@ impl EngineExecutionControl {
         (self.relifts).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Captures whose walk said it held their lift and did not: a defect, held at 0 (D716).
+    pub fn unwalked(&self) -> u64 {
+        self.unwalked.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn note_unwalked(&self) {
+        (self.unwalked).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn with_cancellation_and_deadline(
         cancellation: EngineCancellationToken,
         deadline: Instant,
@@ -595,6 +607,7 @@ impl EngineExecutionControl {
         (self.table_seals).fetch_add(apart.table_seals.load(Relaxed), Relaxed);
         (self.round_lifts).fetch_add(apart.round_lifts.load(Relaxed), Relaxed);
         (self.relifts).fetch_add(apart.relifts.load(Relaxed), Relaxed);
+        (self.unwalked).fetch_add(apart.unwalked.load(Relaxed), Relaxed);
     }
 
     /// Whether anything checking this control could have stopped by now: cancellation is sticky and the deadline only passes.

@@ -679,6 +679,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
                 + self.control().frame_decision_steps(),
             table_seals: self.db.stats().table_seals + self.control().table_seals(),
             relifted: self.db.stats().relifted + self.control().relifts(),
+            unwalked: self.db.stats().unwalked + self.control().unwalked(),
             condensed: self.db.stats().condensed,
             site_fates_in_direct_sites: self.db.stats().site_fates_in_direct_sites,
             site_fates_never_joined: self.db.stats().site_fates_never_joined,

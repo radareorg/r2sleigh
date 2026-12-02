@@ -1665,9 +1665,20 @@ fn the_processor_spec_marks_hidden_registers() {
 /// Each instruction of `bytes` at `addr` lifted one after another, as a walk lifts a run: the
 /// window past the run's bytes is the zero fill a block lift reads there too.
 fn walked_run(disassembler: &Disassembler, bytes: &[u8], addr: u64) -> Vec<LiftedInstruction> {
+    walked_run_before(disassembler, bytes, addr, &[])
+}
+
+/// [`walked_run`] in an image holding `tail` past the run, which the walk's window reads.
+fn walked_run_before(
+    disassembler: &Disassembler,
+    bytes: &[u8],
+    addr: u64,
+    tail: &[u8],
+) -> Vec<LiftedInstruction> {
+    let image = [bytes, tail].concat();
     let (mut parts, mut at, mut after) = (Vec::new(), 0, None);
     while at < bytes.len() {
-        let mut window = bytes[at..].to_vec();
+        let mut window = image[at..].to_vec();
         window.resize(16, 0);
         let one = (disassembler.lift_instruction(&window, addr + at as u64, after))
             .expect("the run decodes");
@@ -1697,6 +1708,40 @@ fn a_walked_run_joins_into_the_block_lift_of_its_bytes() {
     assert_eq!(walked.block().instructions, block.block().instructions);
     assert_eq!(walked.instruction_spans(), block.instruction_spans());
     assert_eq!(walked.source_bytes(), block.source_bytes());
+}
+
+/// A walk decodes a block's last instructions with the bytes the image holds past it, a block
+/// lift with zeros there: whatever follows, the walked run is the block lift of the bytes it
+/// decoded, and a tail that extends `fwait` into `fstcw` is decoded into the run (D716).
+#[cfg(feature = "x86")]
+#[test]
+fn a_walked_run_is_the_block_lift_whatever_bytes_follow_it() {
+    // push rbp; mov rbp, rsp; nop; fwait
+    const RUN: [u8; 6] = [0x55, 0x48, 0x89, 0xe5, 0x90, 0x9b];
+    let tails: [&[u8]; 5] = [
+        &[0xd9, 0x38],
+        &[0xff; 16],
+        &[0x0f; 16],
+        &[0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00],
+        &[0xdb, 0xe3],
+    ];
+    let machine = embedded_machine("x86-64").expect("x86-64");
+    let mut sizes = Vec::new();
+    for tail in tails {
+        let walked = WalkedBlock::join(walked_run_before(&machine.disasm, &RUN, 0x1000, tail));
+        let bytes = walked.bytes().to_vec();
+        sizes.push(bytes.len());
+        let walked = walked.genuine_block().expect("a genuine run");
+        let block = (machine
+            .disasm
+            .lift_genuine_block(&bytes, 0x1000, bytes.len()))
+        .expect("a block lift");
+        assert_eq!(walked.block().ops, block.block().ops, "tail {tail:02x?}");
+        assert_eq!(walked.block().instructions, block.block().instructions);
+        assert_eq!(walked.instruction_spans(), block.instruction_spans());
+    }
+    // `9b d9 38` is `fstcw [rax]` and `9b db e3` is `finit`: those tails are decoded into the run.
+    assert_eq!(sizes, [8, 6, 6, 6, 8]);
 }
 
 /// A walked block is genuine only as one certifying session's run with no gap: a missing
