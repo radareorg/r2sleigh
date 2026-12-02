@@ -46,8 +46,9 @@ pub use disasm::{
 pub use disasm::{
     Continuation, Decoded, Disassembler, GENUINE_LIFT_PROVENANCE_SCHEMA_VERSION,
     GenuineInstructionSpan, GenuineLiftAuthority, GenuineLiftedBlock, GenuineLiftedFunction,
-    GenuineLiftedFunctionAuthority, Lifted, PassRun, TargetContext, TrustedLiftedFunction,
-    TrustedSleighProfile,
+    GenuineLiftedFunctionAuthority, InstructionLift, Lifted, LiftedInstruction, PassRun,
+    TargetContext, TrustedLiftedFunction, TrustedSleighProfile, Unwalked, WalkedBlock,
+    specification_loads_here,
 };
 use r2il::ArchSpec;
 use r2il::Endianness;

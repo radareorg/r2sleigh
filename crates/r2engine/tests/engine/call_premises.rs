@@ -193,7 +193,8 @@ fn a_closed_result_moves_no_loop_or_switch_certificate() {
     let declarations = r2abi::Declarations::default();
     let target = r2engine::native::NativeTarget {
         arch: embedded.tables(),
-        disasm: &embedded.disasm,
+        decoder: Some(&embedded.disasm),
+        program_counter: embedded.disasm.program_counter(),
         cpu: embedded.cpu,
         convention: std::sync::Arc::clone(&convention),
         call: convention,

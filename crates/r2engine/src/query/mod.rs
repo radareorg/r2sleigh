@@ -61,6 +61,11 @@ pub struct AnalysisStats {
     pub frame_decision_steps: u64,
     /// Convention seals made to read dispatch tables, every round (D403).
     pub table_seals: u64,
+    /// Captures decoded again because their walk's lift held no genuine block; 0 on x86 and
+    /// AArch64, which commit no decoder context (D716).
+    pub relifted: u64,
+    /// Captures a walk said it held the lift of and did not: a defect, held at 0 (D716).
+    pub unwalked: u64,
     /// Nodes entered plus edges followed by the program's condensations, `V + E` each (D412).
     pub condensed: u64,
     /// Site fates `DirectSites` computed itself; 0 where the callers-first read held `N ⊆ N⁺` (D354).

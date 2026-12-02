@@ -446,6 +446,11 @@ pub struct PcodeDisassembly {
     /// keeps out of its own context: `blx`'s instruction set at its target.
     #[cfg_attr(feature = "serde", serde(default))]
     pub context_targets: Vec<ContextTarget>,
+
+    /// Whether a decode committed context since the decoder's last reset, this one included: where
+    /// none did, the instruction decoded in the processor specification's own context and left it.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub context_committed: bool,
 }
 
 /// A global context value an instruction commits at another address than its fall-through.
@@ -908,6 +913,7 @@ impl Sleigh for GhidraSleigh {
             origin,
             instructions: output.instructions,
             context_targets,
+            context_committed: self.sleigh.context_committed(),
         })
     }
 

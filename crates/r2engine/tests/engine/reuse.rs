@@ -186,7 +186,7 @@ fn a_patch_that_changes_a_callee_s_instruction_set_makes_its_analysis_stale() {
 const RETURNS_OBJECT: [u8; 7] = [0x8b, 0x05, 0xfa, 0x0f, 0x00, 0x00, 0xc3];
 
 /// The amd64 machine a capture of an x86-64 function states.
-fn amd64(embedded: &r2sleigh_lift::EmbeddedMachine) -> r2source::native::NativeMachine {
+pub(crate) fn amd64(embedded: &r2sleigh_lift::EmbeddedMachine) -> r2source::native::NativeMachine {
     let register = |name: &str| {
         let register = embedded
             .arch

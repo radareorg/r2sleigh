@@ -446,12 +446,12 @@ fn an_instruction_an_it_predicates_is_listed_as_the_walk_decodes_it() {
         .iter()
         .flat_map(|block| {
             block
-                .lifted
+                .lifted()
                 .ops
                 .iter()
                 .enumerate()
                 .filter_map(|(index, op)| {
-                    (block.lifted.instruction_of(index) == Some(guarded)).then_some(op.clone())
+                    (block.lifted().instruction_of(index) == Some(guarded)).then_some(op.clone())
                 })
         })
         .collect();
@@ -478,6 +478,17 @@ fn an_instruction_an_it_predicates_is_listed_as_the_walk_decodes_it() {
     assert_eq!(spelled(&pd.value), Some(continuing.syntax.text()), "pd");
     let pdf = program.function_listing(ARM).expect("it lists").lines;
     assert_eq!(spelled(&pdf.value), Some(continuing.syntax.text()), "pdf");
+}
+
+/// `it eq` commits the next instruction's condition, so the walk's lift of the body is no block
+/// lift of its bytes: its capture is decoded again on the database thread, and counted (D716).
+#[test]
+fn a_capture_of_a_walk_an_it_committed_context_in_is_decoded_again() {
+    let mut program = thumb_over(&IT_BLOCK);
+    program.prepared(ARM).expect("it is analysed");
+    let stats = program.analysis_stats();
+    assert!(stats.relifted > 0, "{stats:?}");
+    assert_eq!(stats.defects, 0);
 }
 
 /// One Thumb function spanning the whole of `code`.

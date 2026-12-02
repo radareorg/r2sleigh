@@ -120,3 +120,16 @@ fn a_panic_on_a_worker_is_the_same_refusal_at_every_width() {
     assert!(one.0.contains("a defect reading 0x1020"), "{}", one.0);
     assert_eq!(rendered(4), one);
 }
+
+/// A worker reads its walk's lift and parses no specification (else its read is handed back as a
+/// defect): at every width nothing is decoded again and no defect counted (D716).
+#[test]
+fn a_worker_reads_its_walk_s_lift_and_decodes_nothing() {
+    for width in [1, 4] {
+        let mut program = OpenProgram::of(tree(3, 2));
+        program.set_threads(width).expect("the pool starts");
+        program.rendered(BASE).expect("it renders");
+        let stats = program.analysis_stats();
+        assert_eq!((stats.relifted, stats.defects), (0, 0), "W = {width}");
+    }
+}

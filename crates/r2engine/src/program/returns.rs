@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::body::{Body, BodyError, Trace};
 use crate::machine::Machine;
+use r2sleigh_lift::Disassembler;
 
 use super::{ProgramInputs, Source, View};
 use crate::discovery::{Return, Transfers, Walker};
@@ -78,6 +79,8 @@ pub(super) struct Walking<'p, S: Source + Sync + 'static> {
     program: View<'p, S>,
     primary: NativeTarget<'p>,
     thumb: Option<NativeTarget<'p>>,
+    /// Each instruction set's decoder, as `primary` and `thumb`.
+    decoders: (&'p Disassembler, Option<&'p Disassembler>),
     /// Whether a body is walked in the instruction set its callers enter it in, rather than the one the program places there.
     entered: bool,
     /// Whether each walk records its calls' unwinds: the survey walks their pads, a return does not (D599).
@@ -168,13 +171,16 @@ impl crate::body::Program for Knowing<'_> {
 impl<'p, S: Source + Sync + 'static> Walking<'p, S> {
     /// A walker over both instruction sets, entering each body in the set `entered` chooses.
     pub(super) fn new(program: View<'p, S>, entered: bool) -> Result<Self, String> {
-        let decoder = |machine: Option<&'p Machine>| machine.map(|m| program.decoder_of(m));
-        let primary = decoder(program.machine_in(false)).ok_or("no machine")??;
-        let thumb = decoder(program.machine_in(true)).transpose()?;
+        let decoder = |machine: Option<&'p Machine>| {
+            machine.map(|m| program.decoder_of(m).map(|target| (target, &m.disasm)))
+        };
+        let (primary, disasm) = decoder(program.machine_in(false)).ok_or("no machine")??;
+        let (thumb, thumb_disasm) = decoder(program.machine_in(true)).transpose()?.unzip();
         Ok(Self {
             program,
             primary,
             thumb,
+            decoders: (disasm, thumb_disasm),
             entered,
             unwinds: false,
         })
@@ -203,8 +209,7 @@ impl<'p, S: Source + Sync + 'static> Walking<'p, S> {
                 returns,
                 halts: &walk.halts,
             };
-            let disasm = self.target(walk.thumb).disasm;
-            walk.trace.walk_pads(disasm, &knowing);
+            walk.trace.walk_pads(self.disasm(walk.thumb), &knowing);
         });
         walked.map_err(NativeRefusal::from)
     }
@@ -214,6 +219,14 @@ impl<'p, S: Source + Sync + 'static> Walking<'p, S> {
         match (thumb, &self.thumb) {
             (true, Some(thumb)) => thumb,
             _ => &self.primary,
+        }
+    }
+
+    /// The decoder of the instruction set `target` reads.
+    pub(super) fn disasm(&self, thumb: bool) -> &'p Disassembler {
+        match (thumb, self.decoders.1) {
+            (true, Some(thumb)) => thumb,
+            _ => self.decoders.0,
         }
     }
 
@@ -235,8 +248,7 @@ impl<'p, S: Source + Sync + 'static> Walking<'p, S> {
             returns,
             halts: &none,
         };
-        let disasm = self.target(thumb).disasm;
-        crate::body::lift_body(entry, disasm, &knowing, &BTreeMap::new())
+        crate::body::lift_body(entry, self.disasm(thumb), &knowing, &BTreeMap::new())
     }
 
     /// What the walk reached since last asked; a target the lift states another context for is in the other set.
@@ -282,8 +294,7 @@ impl<S: Source + Sync + 'static> Walker for Walking<'_, S> {
                 returns,
                 halts: &halts,
             };
-            let disasm = self.target(thumb).disasm;
-            let trace = Trace::start(address, disasm, &knowing, self.unwinds);
+            let trace = Trace::start(address, self.disasm(thumb), &knowing, self.unwinds);
             let mut trace = trace.map_err(NativeRefusal::Body)?;
             let transfers = Self::step(&mut trace, thumb);
             let walk = BodyWalk {
@@ -313,8 +324,7 @@ impl<S: Source + Sync + 'static> Walker for Walking<'_, S> {
                 returns,
                 halts: &walk.halts,
             };
-            let disasm = self.target(walk.thumb).disasm;
-            walk.trace.open(callee, disasm, &knowing);
+            walk.trace.open(callee, self.disasm(walk.thumb), &knowing);
             Self::step(&mut walk.trace, walk.thumb)
         });
         opened.map_err(NativeRefusal::from)
@@ -410,7 +420,7 @@ impl<S: Source + Sync + 'static> Walking<'_, S> {
             returns,
             halts: &walk.halts,
         };
-        let disasm = self.target(walk.thumb).disasm;
+        let disasm = self.disasm(walk.thumb);
         let mut followed = false;
         loop {
             let arms = tables.0.dispatched();
@@ -454,7 +464,8 @@ impl<S: Source + Sync + 'static> Walking<'_, S> {
             returns,
             halts: &halts,
         };
-        let mut trace = Trace::start(walk.entry, target.disasm, &knowing, self.unwinds).ok()?;
+        let disasm = self.disasm(walk.thumb);
+        let mut trace = Trace::start(walk.entry, disasm, &knowing, self.unwinds).ok()?;
         let transfers = Self::step(&mut trace, walk.thumb);
         (walk.trace, walk.halts, walk.tables) = (trace, halts, Tabled::Unread);
         Some(transfers)
@@ -481,7 +492,7 @@ impl<S: Source + Sync + 'static> Walking<'_, S> {
             })
             // A handed constant is a function only where it decodes, in the instruction set it is entered in.
             .filter(|(address, thumb)| {
-                crate::native::decodes(self.target(*thumb).disasm, &self.program, *address)
+                crate::native::decodes(self.disasm(*thumb), &self.program, *address)
             })
             .collect()
     }

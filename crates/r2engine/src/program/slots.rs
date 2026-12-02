@@ -150,9 +150,9 @@ fn take_fate<S: Source + Sync + 'static>(
 ) -> Option<RegisterFate> {
     let (from, target) = (take.from, take.target);
     let blocks = &read.body.blocks;
-    let held = blocks.partition_point(|block| block.lifted.addr <= from);
+    let held = blocks.partition_point(|block| block.lifted().addr <= from);
     let block = held.checked_sub(1)?;
-    let lifted = &blocks[block].lifted;
+    let lifted = blocks[block].lifted();
     let ops = (0..lifted.ops.len()).filter(|op| lifted.instruction_of(*op) == Some(from));
     let ops = ops.collect::<Vec<_>>();
     let last = *ops.last()?;
@@ -269,7 +269,7 @@ impl<'r> SiteReads<'r> {
                     .or(direct.then_some(transfer.target.offset))
                     .map(callee)
             };
-            callees.push(block.lifted.ops.iter().enumerate().map(read).collect());
+            callees.push(block.lifted().ops.iter().enumerate().map(read).collect());
         }
         Self {
             callees,

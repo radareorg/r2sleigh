@@ -159,7 +159,11 @@ fn shape_of(
         .flat_map(|pads| &pads.blocks)
         .map(|block| {
             let successors = block.successors.clone();
-            (block.lifted.addr, u64::from(block.lifted.size), successors)
+            (
+                block.lifted().addr,
+                u64::from(block.lifted().size),
+                successors,
+            )
         });
     let mut blocks = blocks.chain(pad_blocks).collect::<Vec<_>>();
     blocks.sort_by_key(|(start, _, _)| *start);
@@ -174,7 +178,11 @@ fn shape_of(
 fn walked_shape(walk: &crate::native::Walk, pads: Option<&crate::body::Pads>) -> Shape {
     let blocks = (walk.body().blocks.iter()).map(|block| {
         let successors = block.successors.clone();
-        (block.lifted.addr, u64::from(block.lifted.size), successors)
+        (
+            block.lifted().addr,
+            u64::from(block.lifted().size),
+            successors,
+        )
     });
     shape_of(blocks, walk.dispatches(), pads)
 }
@@ -191,14 +199,14 @@ struct WalkView {
 impl WalkView {
     /// O(body): the pads are walked beside the body once.
     fn of(
-        target: &crate::native::NativeTarget<'_>,
+        disasm: &r2sleigh_lift::Disassembler,
         program: &dyn crate::body::Program,
         walk: &crate::native::Walk,
     ) -> Self {
-        let pads = walk.pads(target.disasm, program);
+        let pads = walk.pads(disasm, program);
         let shape = walked_shape(walk, Some(&pads));
         let mut lifted = walk.lifted();
-        lifted.extend(pads.blocks.iter().map(|block| block.lifted.clone()));
+        lifted.extend(pads.blocks.iter().map(|block| block.lifted().clone()));
         lifted.sort_by_key(|block| block.addr);
         let unresolved = (walk.body().unresolved.iter())
             .filter(|stop| stop.reason == crate::body::UnresolvedReason::IndirectBranch)
@@ -341,7 +349,7 @@ impl Shape {
         let spans =
             (artifact.obligations().native_spans().values()).map(|span| span.instruction_addr());
         let pads = (pads.into_iter()).flat_map(|pads| &pads.blocks);
-        let runs = pads.flat_map(|block| block.lifted.instructions.iter().map(|run| run.addr));
+        let runs = pads.flat_map(|block| block.lifted().instructions.iter().map(|run| run.addr));
         let starts = spans.chain(runs).collect::<std::collections::BTreeSet<_>>();
         (self.placed(starts, |start| *start).into_iter())
             .map(|(block, held)| super::info::Block {
@@ -725,7 +733,8 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
             let walk = this.body_of(entry).map_err(|refusal| refusal.to_string())?;
             let pads = (this.target(entry).ok())
                 // A pad walk that panics leaves the description without pads, as a listing's does.
-                .and_then(|target| isolated(|| walk.pads(target.disasm, &view)).ok());
+                .and_then(|target| target.decoder().ok())
+                .and_then(|disasm| isolated(|| walk.pads(disasm, &view)).ok());
             let shape = walked_shape(&walk, pads.as_ref());
             let blocks = shape.info_blocks(artifact, pads.as_ref());
             let read = |sealed: &SealedFunctionAnalysis| {
@@ -858,7 +867,11 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
             Err(error) if refuses_the_body(&error) => return Ok(Err(error)),
             Err(error) => return Err(unwalked(entry, error)),
         };
-        let view = isolated(|| WalkView::of(&target, &self.view(), &walk))
+        let disasm = match target.decoder() {
+            Ok(disasm) => disasm,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let view = isolated(|| WalkView::of(disasm, &self.view(), &walk))
             .map_err(|panicked| format!("nothing is listed at {entry:#x}: its pads {panicked}"))?;
         Ok(Ok((target, view)))
     }
@@ -936,7 +949,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
             lifted,
             pads,
             ..
-        } = WalkView::of(target, &self.view(), walk);
+        } = WalkView::of(target.decoder()?, &self.view(), walk);
         let body = WalkedBody::new(entry, &lifted, target.arch);
         // The `ret` notes read the sealed fact `afi` reads; a refused seal states none (D584).
         let sealed = match self.sealing(entry) {
@@ -1009,7 +1022,8 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
                 return Ok((listing, shape));
             }
         };
-        let walked = WalkView::of(target, &self.view(), &walk);
+        let disasm = target.decoder().map_err(|refusal| refusal.to_string())?;
+        let walked = WalkView::of(disasm, &self.view(), &walk);
         let listing = FunctionListing {
             lines: self.walked_lines(target, entry, &walked.lifted),
             refused: Some(AnalysisRefused {

@@ -393,6 +393,11 @@ mod default {
         #[rust_name = "context_targets"]
         fn getContextTargetsProxy(self: &SleighProxy) -> UniquePtr<CxxVector<ContextTargetProxy>>;
 
+        // Whether a decode committed context since the last reset: until one does, every decode
+        // reads the processor specification's own context.
+        #[rust_name = "context_committed"]
+        fn contextCommittedProxy(self: &SleighProxy) -> bool;
+
         /// Discard parser contexts cached by instruction address without
         /// decoding the Sleigh specification again.
         #[rust_name = "clear_cache"]

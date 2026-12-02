@@ -70,7 +70,7 @@ impl Gathered {
 }
 
 /// One body's alone read on a worker, its byte ranges recorded and its work counted apart; a
-/// question nothing gathered answers is `missed`, and the database thread reads the body itself.
+/// question nothing gathered answers, or a decode, is `missed`: the database thread reads it.
 pub(super) struct Snapshot<'a, S> {
     tables: &'a Tables<'a, S>,
     gathered: Gathered,
@@ -194,5 +194,9 @@ impl<S: Source> crate::native::AloneProgram for Snapshot<'_, S> {
 
     fn frame_saves(&self, entry: u64) -> Vec<r2source::SourceFrameSave> {
         super::view::frame_saves_in(self.container(), entry)
+    }
+
+    fn needs_decoder(&self) {
+        self.missed.set(true);
     }
 }

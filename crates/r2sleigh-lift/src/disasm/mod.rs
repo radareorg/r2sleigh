@@ -339,7 +339,7 @@ impl TrustedSleighProfile {
         )
     }
 
-    fn from_tuple(
+    pub fn from_tuple(
         arch_id: &str,
         cpu_id: &str,
         bits: u32,
@@ -572,6 +572,8 @@ struct GenuineLiftAuthorityState {
     arch_name: Arc<str>,
     arch: Arc<r2il::ArchSpec>,
     manifest_hash: u64,
+    /// The embedded profile the specification was loaded as, where it was loaded as one.
+    profile: Option<TrustedSleighProfile>,
 }
 
 /// Opaque run-local authority for one exact Sleigh configuration.
@@ -584,17 +586,22 @@ pub struct GenuineLiftAuthority(Arc<GenuineLiftAuthorityState>);
 
 impl GenuineLiftAuthority {
     fn new(
-        sla_bytes: Arc<[u8]>,
-        pspec: Arc<str>,
-        arch_name: Arc<str>,
+        (sla_bytes, pspec, arch_name): (Arc<[u8]>, Arc<str>, Arc<str>),
         arch: Arc<r2il::ArchSpec>,
+        profile: Option<TrustedSleighProfile>,
     ) -> Self {
         let manifest_hash = stable_lift_manifest_hash(&sla_bytes, &pspec, &arch_name);
         Self(Arc::new(GenuineLiftAuthorityState {
             arch_name,
             arch,
             manifest_hash,
+            profile,
         }))
+    }
+
+    /// The embedded profile this load is, where it was loaded as one.
+    pub fn profile(&self) -> Option<TrustedSleighProfile> {
+        self.0.profile
     }
 
     /// Exact architecture derived from the retained Sleigh specification.
@@ -705,6 +712,126 @@ impl GenuineLiftedBlock {
 
     pub fn authority(&self) -> &GenuineLiftAuthority {
         &self.authority
+    }
+}
+
+/// One instruction a walk lifted (D716): its block, the bytes it decoded and, where a certifying
+/// view decoded it with no context committed since the decoder's last reset, its authority.
+#[derive(Debug, Clone)]
+pub struct LiftedInstruction {
+    block: R2ILBlock,
+    bytes: Box<[u8]>,
+    /// Present only where the instruction decoded in the processor specification's own context and
+    /// left it so: then a run of such instructions lifts as a block lift of their bytes does.
+    authority: Option<GenuineLiftAuthority>,
+}
+
+impl LiftedInstruction {
+    pub const fn block(&self) -> &R2ILBlock {
+        &self.block
+    }
+
+    /// The bytes the instruction decoded, as many as its size.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// A lift no session vouches for, as a test states one: it is part of no genuine block.
+    pub fn unattested(block: R2ILBlock, bytes: Vec<u8>) -> Self {
+        Self {
+            block,
+            bytes: bytes.into(),
+            authority: None,
+        }
+    }
+}
+
+/// One instruction lifted for a walk, as [`Disassembler::lift_after`] lifts it, with what makes it a
+/// part of a genuine block.
+#[derive(Debug)]
+pub struct InstructionLift {
+    pub instruction: LiftedInstruction,
+    pub continuation: Continuation,
+    pub targets: Vec<TargetContext>,
+}
+
+/// One block a walk joined from the instructions it lifted, read by the walk's readers and, where
+/// every instruction carries one authority, the genuine lift a capture of its bytes takes (D716).
+#[derive(Debug, Clone)]
+pub struct WalkedBlock {
+    block: R2ILBlock,
+    bytes: Arc<[u8]>,
+    genuine: Option<(GenuineLiftAuthority, Arc<[GenuineInstructionSpan]>)>,
+}
+
+impl WalkedBlock {
+    /// The block of `parts`, which a walk decoded one after another in address order: genuine where
+    /// every part carries one authority and starts where the one before it ends. `O(ops)`.
+    pub fn join(parts: Vec<LiftedInstruction>) -> Self {
+        let addr = parts.first().map_or(0, |part| part.block.addr);
+        let mut authority = parts.first().and_then(|part| part.authority.clone());
+        let mut spans = Vec::with_capacity(parts.len());
+        let mut bytes = Vec::with_capacity(parts.iter().map(|part| part.bytes.len()).sum());
+        let (mut end, mut ops) = (addr, 0u64);
+        for part in &parts {
+            let one = (authority.as_ref().zip(part.authority.as_ref()))
+                .is_some_and(|(held, own)| held.same_session(own));
+            if !one || part.block.addr != end {
+                authority = None;
+            }
+            let count = u64::try_from(part.block.ops.len()).unwrap_or(u64::MAX);
+            spans.push(GenuineInstructionSpan {
+                addr: part.block.addr,
+                size: part.block.size,
+                first_canonical_op: ops,
+                canonical_op_count: count,
+            });
+            bytes.extend_from_slice(&part.bytes);
+            end = part.block.addr.saturating_add(u64::from(part.block.size));
+            ops = ops.saturating_add(count);
+        }
+        let size = u32::try_from(end - addr).unwrap_or(u32::MAX);
+        let whole = usize::try_from(size).is_ok_and(|size| size == bytes.len());
+        let block = R2ILBlock::join(addr, size, parts.into_iter().map(|part| part.block));
+        Self {
+            block,
+            bytes: bytes.into(),
+            genuine: authority.filter(|_| whole).map(|held| (held, spans.into())),
+        }
+    }
+
+    pub const fn block(&self) -> &R2ILBlock {
+        &self.block
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn into_block(self) -> R2ILBlock {
+        self.block
+    }
+
+    /// Whether the block is the genuine lift of its bytes, which a capture of them takes as is.
+    pub const fn is_genuine(&self) -> bool {
+        self.genuine.is_some()
+    }
+
+    /// Whether a capture lifted with `profile` takes this block as is: genuine, and decoded by that
+    /// profile's own specification, never another that admits more encodings (D716).
+    pub fn lifts_capture(&self, profile: TrustedSleighProfile) -> bool {
+        (self.genuine.as_ref()).is_some_and(|(authority, _)| authority.profile() == Some(profile))
+    }
+
+    /// The genuine block this is, where it is one.
+    fn genuine_block(&self) -> Option<GenuineLiftedBlock> {
+        let (authority, spans) = self.genuine.as_ref()?;
+        Some(GenuineLiftedBlock {
+            authority: authority.clone(),
+            block: self.block.clone(),
+            source_bytes: Arc::clone(&self.bytes),
+            instruction_spans: Arc::clone(spans),
+        })
     }
 }
 
@@ -896,6 +1023,218 @@ impl TrustedLiftedFunction {
     pub fn lifted(&self) -> &GenuineLiftedFunction {
         &self.lifted
     }
+
+    /// The lift of `source` read off its walk, decoding nothing; `Err` hands `source` back where the
+    /// walk does not hold it (`walked_lifts`), and the inner result is the assembly's (D716).
+    pub fn from_walk<'w>(
+        source: OwnedFunctionSnapshot,
+        walked: impl IntoIterator<Item = &'w WalkedBlock>,
+    ) -> std::result::Result<Result<Self>, Unwalked> {
+        let lifts = match walked_lifts(&source, walked) {
+            Ok(lifts) => lifts,
+            Err(reason) => return Err(Unwalked { source, reason }),
+        };
+        let trusted_arch = Arc::clone(lifts[0].authority.shared_arch_spec());
+        #[cfg(debug_assertions)]
+        let oracle = (lifts[0].authority.profile())
+            .is_some_and(Disassembler::loaded_here)
+            .then(|| Disassembler::lift_owned_function(source.clone()));
+        let mut lifts = lifts.into_iter();
+        let lifted = assembled(source, &trusted_arch, |block| {
+            (lifts.next())
+                .filter(|lift| lift.block.addr == block.address())
+                .ok_or_else(|| LiftError::Parse("the walked blocks are not the capture's".into()))
+        });
+        #[cfg(debug_assertions)]
+        if let Some(oracle) = oracle {
+            agree_with_block_lift(&lifted, &oracle);
+        }
+        Ok(lifted)
+    }
+}
+
+/// A capture its walk does not hold: the capture, handed back, and why (D716).
+#[derive(Debug)]
+pub struct Unwalked {
+    pub source: OwnedFunctionSnapshot,
+    pub reason: LiftError,
+}
+
+/// Each captured block's genuine walked lift, in the capture's order: same address and bytes, one
+/// session, the profile the capture's machine selects. `O(blocks log blocks)`, decoding nothing.
+fn walked_lifts<'w>(
+    source: &OwnedFunctionSnapshot,
+    walked: impl IntoIterator<Item = &'w WalkedBlock>,
+) -> Result<Vec<GenuineLiftedBlock>> {
+    let profile = TrustedSleighProfile::from_machine(source.machine())?;
+    let walked = walked.into_iter().collect::<Vec<_>>();
+    let mut session: Option<GenuineLiftAuthority> = None;
+    let blocks = source.image().blocks();
+    let mut lifts = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        let at = walked.binary_search_by_key(&block.address(), |walked| walked.block.addr);
+        let walked = at.ok().map(|at| walked[at]);
+        let genuine = (walked.filter(|walked| *walked.bytes == *block.bytes()))
+            .filter(|walked| walked.lifts_capture(profile))
+            .and_then(WalkedBlock::genuine_block)
+            .filter(|genuine| {
+                let held = session.get_or_insert_with(|| genuine.authority.clone());
+                genuine.authority.same_session(held)
+            });
+        lifts.push(genuine.ok_or_else(|| {
+            LiftError::Parse(format!(
+                "no genuine walked block of {profile:?} is the captured block at {:#x}",
+                block.address()
+            ))
+        })?);
+    }
+    if lifts.is_empty() {
+        return Err(LiftError::Parse("a capture holds no block".to_string()));
+    }
+    Ok(lifts)
+}
+
+/// A walked lift's blocks against a block lift of the same capture: equal operations, spans and
+/// bytes, or a defect in the walk's claim that its lift is the block lift (D716; debug builds).
+#[cfg(debug_assertions)]
+fn agree_with_block_lift(
+    walked: &Result<TrustedLiftedFunction>,
+    decoded: &Result<TrustedLiftedFunction>,
+) {
+    let (walked, decoded) = match (walked, decoded) {
+        (Ok(walked), Ok(decoded)) => (walked.lifted.blocks(), decoded.lifted.blocks()),
+        (Err(_), Err(_)) => return,
+        (walked, decoded) => panic!(
+            "the walk's lift and the block lift disagree on whether the capture lifts: {:?} / {:?}",
+            walked.as_ref().err(),
+            decoded.as_ref().err()
+        ),
+    };
+    assert_eq!(
+        walked.len(),
+        decoded.len(),
+        "a walked lift holds another block count"
+    );
+    for (walked, decoded) in walked.iter().zip(decoded) {
+        let (one, other) = (walked.block(), decoded.block());
+        assert!(
+            (
+                one.addr,
+                one.size,
+                &one.ops,
+                &one.op_metadata,
+                &one.instructions
+            ) == (
+                other.addr,
+                other.size,
+                &other.ops,
+                &other.op_metadata,
+                &other.instructions
+            ) && walked.instruction_spans() == decoded.instruction_spans()
+                && walked.source_bytes() == decoded.source_bytes(),
+            "the walk's lift of the block at {:#x} is not its block lift",
+            one.addr
+        );
+    }
+}
+
+/// A capture's lift from the genuine lift `lift` gives each block, carriers restated, dispatches and
+/// link-register calls stated, the graph checked: one owner for a decoded and a walked lift (D716).
+fn assembled(
+    source: OwnedFunctionSnapshot,
+    trusted_arch: &r2il::ArchSpec,
+    mut lift: impl FnMut(&r2source::OwnedFunctionBlock) -> Result<GenuineLiftedBlock>,
+) -> Result<TrustedLiftedFunction> {
+    // The capture's carriers are restated in this architecture's numbering
+    // before anything reads them, including the agreement check below.
+    let source = arch_resolved_source(source, trusted_arch)?;
+    // A lift reads the machine and the bytes alone: an absent interface is no failure, but a present
+    // one contradicting the machine lifted is wrong rather than missing.
+    if let Some(interface) = source.function_interface()
+        && (!captured_frame_pointer_storage_matches_arch(interface, trusted_arch)
+            || !captured_return_mechanism_matches_arch(interface, trusted_arch))
+    {
+        return Err(LiftError::Unsupported(
+            "captured frame/return mechanism conflicts with the exact lifted machine".to_string(),
+        ));
+    }
+    let mut ranges = Vec::with_capacity(source.image().blocks().len());
+    let mut blocks = Vec::with_capacity(source.image().blocks().len());
+    // The register a call returns through, in the coordinates the lift
+    // spells. Absent on a machine that pushes the return address instead.
+    let link = source
+        .machine_roles()
+        .return_address_storage()
+        .filter(|storage| storage.space == r2source::CanonicalStorageSpace::Register)
+        .map(|storage| r2il::Varnode {
+            space: r2il::SpaceId::Register,
+            offset: storage.offset,
+            size: storage.size,
+        });
+    for block in source.image().blocks() {
+        let size = u32::try_from(block.bytes().len()).map_err(|_| {
+            LiftError::Parse("owned source block exceeds r2il size range".to_string())
+        })?;
+        ranges.push(GenuineFunctionBlockRange::new(block.address(), size));
+        let mut lifted_block = lift(block)?;
+        // The snapshot's switch-case successors are the table a dispatch read, which the bytes do
+        // not state: without them `murmur3_32` lost its tail switch and every statement after it.
+        if let Some(switch_addr) = block.switch_instruction() {
+            let cases: Vec<r2il::SwitchCase> = block
+                .successors()
+                .iter()
+                .filter(|successor| successor.kind() == r2source::AdvisorySuccessorKind::SwitchCase)
+                .filter_map(|successor| {
+                    successor.case_value().map(|value| r2il::SwitchCase {
+                        value,
+                        target: successor.target(),
+                    })
+                })
+                .collect();
+            if !cases.is_empty() {
+                let default_target = block
+                    .successors()
+                    .iter()
+                    .find(|successor| {
+                        successor.kind() == r2source::AdvisorySuccessorKind::SwitchDefault
+                    })
+                    .map(|successor| successor.target());
+                lifted_block.block.switch_info = Some(r2il::SwitchInfo {
+                    switch_addr,
+                    default_target,
+                    cases,
+                });
+            }
+        }
+        // `sub pc, r3, 0x3f` is a branch by its opcode and a call by the return address the block
+        // leaves in the link register, which every derivation below reads off the operation.
+        if let Some(link) = link.as_ref() {
+            let next = lifted_block
+                .block
+                .addr
+                .wrapping_add(u64::from(lifted_block.block.size));
+            if r2il::returns_to(&lifted_block.block.ops, next, link)
+                && let Some(last) = lifted_block
+                    .block
+                    .ops
+                    .iter()
+                    .rposition(|op| matches!(op, r2il::R2ILOp::BranchInd { .. }))
+                && let r2il::R2ILOp::BranchInd { target } = lifted_block.block.ops[last].clone()
+            {
+                lifted_block.block.ops[last] = r2il::R2ILOp::CallInd { target };
+            }
+        }
+        blocks.push(lifted_block);
+    }
+    validate_owned_snapshot_cfg(&source, &blocks)?;
+    let layout = GenuineFunctionLayout::new(
+        source.source_revision_identity(),
+        source.image().entry_address(),
+        ranges,
+        source.image().external_exits().iter().copied(),
+    )?;
+    let lifted = GenuineLiftedFunction::try_from_layout(layout, blocks)?;
+    Ok(TrustedLiftedFunction { source, lifted })
 }
 
 impl GenuineLiftedFunction {
@@ -1609,10 +1948,30 @@ fn build_register_name_map(sleigh: &GhidraSleigh) -> FxHashMap<(u64, u32), Strin
     map
 }
 
+thread_local! {
+    /// Each lifting thread's one parse per trusted embedded profile (the C++ instance is
+    /// thread-confined); see [`Disassembler::shared_trusted_profile`].
+    static LOADED: RefCell<FxHashMap<TrustedSleighProfile, Rc<LoadedSpecification>>> =
+        RefCell::new(FxHashMap::default());
+    /// Specifications this thread has parsed, cached or not: a worker's stays 0 (D716).
+    static LOADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many Sleigh specifications this thread has parsed: a reader of walked lifts parses none (D716).
+pub fn specification_loads_here() -> u64 {
+    LOADS.with(std::cell::Cell::get)
+}
+
 impl LoadedSpecification {
     /// Parse one specification. `certifying` says whether the bytes are
     /// embedded, which is the only case that may mint authority.
-    fn load(sla_bytes: &[u8], pspec: &str, arch_name: &str, certifying: bool) -> Result<Self> {
+    fn load(
+        sla_bytes: &[u8],
+        pspec: &str,
+        arch_name: &str,
+        (certifying, profile): (bool, Option<TrustedSleighProfile>),
+    ) -> Result<Self> {
+        LOADS.with(|loads| loads.set(loads.get() + 1));
         let sleigh = GhidraSleigh::builder()
             .processor_spec(pspec)
             .map_err(|e| LiftError::Parse(format!("Invalid processor spec: {}", e)))?
@@ -1640,12 +1999,8 @@ impl LoadedSpecification {
             (big_endian(SpaceId::Unique), big_endian(SpaceId::Register));
         let modelled_user_ops = user_operation::resolve_modelled_user_operations(&arch.user_ops);
         let authority = certifying.then(|| {
-            GenuineLiftAuthority::new(
-                Arc::from(sla_bytes),
-                Arc::from(pspec),
-                Arc::from(arch_name),
-                Arc::clone(&arch),
-            )
+            let manifest = (Arc::from(sla_bytes), Arc::from(pspec), Arc::from(arch_name));
+            GenuineLiftAuthority::new(manifest, Arc::clone(&arch), profile)
         });
 
         let hidden_storage = hidden_storage(&arch.registers);
@@ -1697,12 +2052,14 @@ fn hidden_storage(registers: &[r2il::RegisterDef]) -> Vec<(u64, u64)> {
 /// provides an intentionally independent instance for controls and callers
 /// that need a distinct authority.
 fn load_embedded_specification(
-    sla_bytes: &'static [u8],
-    pspec: &'static str,
-    arch_name: &'static str,
+    (sla_bytes, pspec, arch_name): (&'static [u8], &'static str, &'static str),
+    profile: Option<TrustedSleighProfile>,
 ) -> Result<Rc<LoadedSpecification>> {
     Ok(Rc::new(LoadedSpecification::load(
-        sla_bytes, pspec, arch_name, true,
+        sla_bytes,
+        pspec,
+        arch_name,
+        (true, profile),
     )?))
 }
 
@@ -1723,7 +2080,7 @@ pub fn embedded_arch_and_disassembler(
     pspec: &'static str,
     arch_name: &'static str,
 ) -> Result<(Arc<r2il::ArchSpec>, Disassembler)> {
-    let spec = load_embedded_specification(sla_bytes, pspec, arch_name)?;
+    let spec = load_embedded_specification((sla_bytes, pspec, arch_name), None)?;
     let arch = Arc::clone(&spec.arch);
     Ok((arch, Disassembler::wrap(spec, arch_name, None)))
 }
@@ -1819,10 +2176,13 @@ fn machine_of(arch_name: &str, order: ByteOrder, windows: bool) -> Result<Embedd
             "no embedded Sleigh specification for {arch_name} in {order:?}"
         ))
     })?;
-    // One parse per thread: the trusted lift reads the same specification through its profile.
+    // One parse per thread, certifying: a walk's lift is the lift a capture of its bytes takes (D716).
     let profile = TrustedSleighProfile::of_specification(spec.sla, spec.pspec, spec.name);
     let (arch, disasm) = match profile {
-        Some(profile) => Disassembler::shared_arch_and_disassembler(profile)?,
+        Some(profile) => {
+            let disasm = Disassembler::shared_trusted_profile(profile)?;
+            (Arc::clone(&disasm.spec.arch), disasm)
+        }
         None => embedded_arch_and_disassembler(spec.sla, spec.pspec, spec.name)?,
     };
     Ok(EmbeddedMachine {
@@ -2053,7 +2413,7 @@ impl Disassembler {
             sla_bytes,
             pspec,
             arch_name,
-            trusted_profile.is_some(),
+            (trusted_profile.is_some(), trusted_profile),
         )?);
         Ok(Self::wrap(spec, arch_name, trusted_profile))
     }
@@ -2079,9 +2439,9 @@ impl Disassembler {
     /// This cold path mints an independent genuine lift authority. Prefer
     /// [`Self::shared_trusted_profile`] for session work.
     pub fn from_trusted_profile(profile: TrustedSleighProfile) -> Result<Self> {
-        let (sla_bytes, pspec, arch_name) = profile.specification();
-        let spec = load_embedded_specification(sla_bytes, pspec, arch_name)?;
-        Ok(Self::wrap(spec, arch_name, Some(profile)))
+        let specification = profile.specification();
+        let spec = load_embedded_specification(specification, Some(profile))?;
+        Ok(Self::wrap(spec, specification.2, Some(profile)))
     }
 
     /// The sole owner of a loaded embedded profile on this thread.
@@ -2091,23 +2451,22 @@ impl Disassembler {
     /// one parse per trusted embedded profile. Its address-keyed decode state
     /// is cleared once at every public byte-source boundary before reuse.
     fn shared_loaded_profile(profile: TrustedSleighProfile) -> Result<Rc<LoadedSpecification>> {
-        thread_local! {
-            static LOADED: RefCell<FxHashMap<TrustedSleighProfile, Rc<LoadedSpecification>>> =
-                RefCell::new(FxHashMap::default());
-        }
-
         if let Some(spec) = LOADED.with(|loaded| loaded.borrow().get(&profile).map(Rc::clone)) {
             return Ok(spec);
         }
 
         // Load outside the map borrow: construction is fallible and must not
         // leave the thread-local cache mutably borrowed while it runs.
-        let (sla_bytes, pspec, arch_name) = profile.specification();
-        let spec = load_embedded_specification(sla_bytes, pspec, arch_name)?;
+        let spec = load_embedded_specification(profile.specification(), Some(profile))?;
         LOADED.with(|loaded| {
             loaded.borrow_mut().insert(profile, Rc::clone(&spec));
         });
         Ok(spec)
+    }
+
+    /// Whether this thread already holds its load of `profile`: asking for it loads nothing.
+    pub fn loaded_here(profile: TrustedSleighProfile) -> bool {
+        LOADED.with(|loaded| loaded.borrow().contains_key(&profile))
     }
 
     /// A certifying view of the thread-owned embedded profile.
@@ -2133,16 +2492,6 @@ impl Disassembler {
         ))
     }
 
-    /// One shared load, giving the plugin its processor-qualified architecture
-    /// and a non-certifying disassembler view beside it.
-    pub fn shared_arch_and_disassembler(
-        profile: TrustedSleighProfile,
-    ) -> Result<(Arc<r2il::ArchSpec>, Self)> {
-        let disassembler = Self::shared_profile_for_analysis(profile)?;
-        let arch = Arc::clone(&disassembler.spec.arch);
-        Ok((arch, disassembler))
-    }
-
     /// Whether two views use the exact same parsed C++ Sleigh instance.
     pub fn shares_loaded_specification(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.spec, &other.spec)
@@ -2166,125 +2515,16 @@ impl Disassembler {
         let trusted_arch = disassembler
             .genuine_authority
             .as_ref()
-            .map(GenuineLiftAuthority::arch_spec)
+            .map(GenuineLiftAuthority::shared_arch_spec)
+            .cloned()
             .ok_or_else(|| {
                 LiftError::Unsupported(
                     "trusted lift lost its exact architecture authority".to_string(),
                 )
             })?;
-        // The capture's carriers are restated in this architecture's numbering
-        // before anything reads them, including the agreement check below.
-        let source = arch_resolved_source(source, trusted_arch)?;
-        // Lifting is a function of the machine tuple and the image bytes; the
-        // function interface is evidence about the ABI and is never read below.
-        // An absent interface is therefore a fact about the source, not a lift
-        // failure, and the obligations that depend on it residualize downstream
-        // instead of suppressing the whole function.
-        //
-        // A present interface must still agree with the machine that was
-        // actually lifted, because an interface contradicting the machine is
-        // wrong rather than merely missing. Agreement between the interface and
-        // the captured field flags is already an invariant established when the
-        // snapshot is constructed, so it is not re-checked here.
-        if let Some(interface) = source.function_interface()
-            && (!captured_frame_pointer_storage_matches_arch(interface, trusted_arch)
-                || !captured_return_mechanism_matches_arch(interface, trusted_arch))
-        {
-            return Err(LiftError::Unsupported(
-                "captured frame/return mechanism conflicts with the exact lifted machine"
-                    .to_string(),
-            ));
-        }
-        let mut ranges = Vec::with_capacity(source.image().blocks().len());
-        let mut blocks = Vec::with_capacity(source.image().blocks().len());
-        // The register a call returns through, in the coordinates the lift
-        // spells. Absent on a machine that pushes the return address instead.
-        let link = source
-            .machine_roles()
-            .return_address_storage()
-            .filter(|storage| storage.space == r2source::CanonicalStorageSpace::Register)
-            .map(|storage| r2il::Varnode {
-                space: r2il::SpaceId::Register,
-                offset: storage.offset,
-                size: storage.size,
-            });
-        for block in source.image().blocks() {
-            let size = u32::try_from(block.bytes().len()).map_err(|_| {
-                LiftError::Parse("owned source block exceeds r2il size range".to_string())
-            })?;
-            ranges.push(GenuineFunctionBlockRange::new(block.address(), size));
-            let mut lifted_block = disassembler.lift_genuine_block(
-                block.bytes(),
-                block.address(),
-                block.bytes().len(),
-            )?;
-            // radare2 resolves jump tables, and the snapshot carries what it
-            // found as switch-case successors. Lifting reads only the bytes, so
-            // without this the dispatch arrives as an indirect branch with no
-            // targets and the renderer says so and drops the rest of the
-            // function: `murmur3_32` rendered four statements of thirty-five and
-            // no return at all, because its tail switch on `len & 3` was thrown
-            // away between the snapshot and the lift.
-            if let Some(switch_addr) = block.switch_instruction() {
-                let cases: Vec<r2il::SwitchCase> = block
-                    .successors()
-                    .iter()
-                    .filter(|successor| {
-                        successor.kind() == r2source::AdvisorySuccessorKind::SwitchCase
-                    })
-                    .filter_map(|successor| {
-                        successor.case_value().map(|value| r2il::SwitchCase {
-                            value,
-                            target: successor.target(),
-                        })
-                    })
-                    .collect();
-                if !cases.is_empty() {
-                    let default_target = block
-                        .successors()
-                        .iter()
-                        .find(|successor| {
-                            successor.kind() == r2source::AdvisorySuccessorKind::SwitchDefault
-                        })
-                        .map(|successor| successor.target());
-                    lifted_block.block.switch_info = Some(r2il::SwitchInfo {
-                        switch_addr,
-                        default_target,
-                        cases,
-                    });
-                }
-            }
-            // Sleigh lifts `sub pc, r3, 0x3f` as a branch, because that is
-            // the opcode. What makes it a call is the return address the
-            // block left in the link register: control comes back, and every
-            // derivation below reads the operation to know that.
-            if let Some(link) = link.as_ref() {
-                let next = lifted_block
-                    .block
-                    .addr
-                    .wrapping_add(u64::from(lifted_block.block.size));
-                if r2il::returns_to(&lifted_block.block.ops, next, link)
-                    && let Some(last) = lifted_block
-                        .block
-                        .ops
-                        .iter()
-                        .rposition(|op| matches!(op, r2il::R2ILOp::BranchInd { .. }))
-                    && let r2il::R2ILOp::BranchInd { target } = lifted_block.block.ops[last].clone()
-                {
-                    lifted_block.block.ops[last] = r2il::R2ILOp::CallInd { target };
-                }
-            }
-            blocks.push(lifted_block);
-        }
-        validate_owned_snapshot_cfg(&source, &blocks)?;
-        let layout = GenuineFunctionLayout::new(
-            source.source_revision_identity(),
-            source.image().entry_address(),
-            ranges,
-            source.image().external_exits().iter().copied(),
-        )?;
-        let lifted = GenuineLiftedFunction::try_from_layout(layout, blocks)?;
-        Ok(TrustedLiftedFunction { source, lifted })
+        assembled(source, &trusted_arch, |block| {
+            disassembler.lift_genuine_block(block.bytes(), block.address(), block.bytes().len())
+        })
     }
 
     /// Create an analysis-only disassembler from caller-provided specification bytes.
@@ -2450,16 +2690,53 @@ impl Disassembler {
         addr: u64,
         after: Option<Continuation>,
     ) -> Result<Lifted> {
+        let (block, _, continuation, targets) = self.lifted_parts(bytes, addr, after)?;
+        Ok(Lifted {
+            block,
+            continuation,
+            targets,
+        })
+    }
+
+    /// [`Self::lift_after`]'s lift with its bytes and, where this view certifies and no decode has
+    /// committed context since the last reset, its authority: a run of such is a block lift (D716).
+    pub fn lift_instruction(
+        &self,
+        bytes: &[u8],
+        addr: u64,
+        after: Option<Continuation>,
+    ) -> Result<InstructionLift> {
+        let (block, committed, continuation, targets) = self.lifted_parts(bytes, addr, after)?;
+        let size = usize::try_from(block.size).unwrap_or(usize::MAX);
+        let decoded = bytes.get(..size);
+        let authority =
+            (self.genuine_authority.clone()).filter(|_| !committed && decoded.is_some());
+        Ok(InstructionLift {
+            instruction: LiftedInstruction {
+                block,
+                bytes: decoded.unwrap_or(bytes).into(),
+                authority,
+            },
+            continuation,
+            targets,
+        })
+    }
+
+    /// One instruction's lift after `after`, whether it committed context, the context it leaves and
+    /// its targets': the one decode `lift_after` and `lift_instruction` project.
+    fn lifted_parts(
+        &self,
+        bytes: &[u8],
+        addr: u64,
+        after: Option<Continuation>,
+    ) -> Result<(R2ILBlock, bool, Continuation, Vec<TargetContext>)> {
         self.resume(addr, after)?;
         let pcode = self.pcode(bytes, addr)?;
         let targets = target_contexts(&pcode);
+        let committed = pcode.context_committed;
         let block = self.translated(pcode, addr)?;
         let end = addr + u64::from(block.size);
-        Ok(Lifted {
-            block,
-            continuation: self.continuation(end),
-            targets,
-        })
+        Ok((block, committed, self.continuation(end), targets))
     }
 
     /// Keep the context `after` left if it is this specification's last decode and ended at `addr`, else start afresh.
@@ -4148,7 +4425,9 @@ mod sleigh_specification_load_cost {
         let (sla, pspec, name) = TrustedSleighProfile::X86_64.specification();
         for round in 0..3 {
             let started = std::time::Instant::now();
-            let cold = LoadedSpecification::load(sla, pspec, name, true).expect("cold load");
+            let profile = Some(TrustedSleighProfile::X86_64);
+            let cold =
+                LoadedSpecification::load(sla, pspec, name, (true, profile)).expect("cold load");
             eprintln!(
                 "round {round}: cold parse = {}us",
                 started.elapsed().as_micros()
@@ -4189,9 +4468,10 @@ mod sleigh_specification_load_cost {
         // lift boundary discards decode entries left by the previous source.
         let lifter = Disassembler::shared_trusted_profile(TrustedSleighProfile::X86_64)
             .expect("trusted disassembler");
-        let (shared_arch, shared_plugin_side) =
-            Disassembler::shared_arch_and_disassembler(TrustedSleighProfile::X86_64)
-                .expect("shared architecture and analysis view");
+        let shared_plugin_side =
+            Disassembler::shared_profile_for_analysis(TrustedSleighProfile::X86_64)
+                .expect("shared analysis view");
+        let shared_arch = Arc::clone(&shared_plugin_side.spec.arch);
         assert!(lifter.shares_loaded_specification(&shared_plugin_side));
         assert_eq!(shared_arch.name, arch.name);
         assert_eq!(shared_arch.program_counter, arch.program_counter);
