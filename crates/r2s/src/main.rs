@@ -117,6 +117,8 @@ fn report_stats(stats: r2engine::query::AnalysisStats) {
     );
     eprintln!("r2s: stats: arity_unwitnessed {}", stats.arity_unwitnessed);
     eprintln!("r2s: stats: arity_restated {}", stats.arity_restated);
+    eprintln!("r2s: stats: arity_contained {}", stats.arity_contained);
+    eprintln!("r2s: stats: arity_uncontained {}", stats.arity_uncontained);
     if let Some(meter) = r2engine::query::call_reads_built() {
         eprintln!(
             "r2s: stats: call_reads_built {} of {} rows, {} reloaded of {}",

@@ -78,6 +78,10 @@ pub struct AnalysisStats {
     pub arity_unwitnessed: u64,
     /// Bodies prepared again whose recovered arity was restated to their row's (D694).
     pub arity_restated: u64,
+    /// Settled bodies A1's containment was checked on (D730).
+    pub arity_contained: u64,
+    /// Of those, the bodies whose may-read set misses a slot they read raw: 0 (D730).
+    pub arity_uncontained: u64,
 }
 pub use proved::Proved;
 pub use r2source::confidence::{Confidence, Fact, Mark};

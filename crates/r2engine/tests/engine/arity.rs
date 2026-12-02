@@ -1488,7 +1488,8 @@ const MUTUAL_TAIL_JUMPS: &[u8] = &[
 ];
 
 /// A read whose value only a direct return hands back beside a tail transfer is a read: both take
-/// two parameters and each tail call passes two, never the accumulator as a residual (D694).
+/// two parameters and each tail call passes two, never the accumulator as a residual (D694); and
+/// both settled may-read sets hold `rsi`, which each body reads raw (A1, D730).
 #[test]
 fn a_read_a_direct_return_hands_back_beside_a_tail_is_a_parameter_of_both_members() {
     let mut open = OpenProgram::of(Literal::of_code(
@@ -1502,6 +1503,9 @@ fn a_read_a_direct_return_hands_back_beside_a_tail_is_a_parameter_of_both_member
         assert_eq!(arguments.len(), 2, "{text}");
         assert!(!text.contains("r2sleigh_residual"), "{text}");
     }
+    let stats = open.analysis_stats();
+    assert!(stats.arity_contained >= 2, "{stats:?}");
+    assert_eq!(stats.arity_uncontained, 0, "{stats:?}");
 }
 
 /// `f`: `lea rax, [rdi + 1]; movapd xmm0, xmm1; ret`, writing both result lanes, so alone its result
@@ -1539,4 +1543,23 @@ fn a_read_feeding_a_lane_of_an_unproven_result_is_a_parameter() {
     assert_eq!(arguments.len(), 3, "{text}");
     assert_eq!(common::bare(&arguments[2]), "arg0", "{text}");
     assert_eq!(common::parameters(&text).len(), 1, "{text}");
+}
+
+/// A1, whatever renders: every slot a settled body reads raw is in its may-read set, on both rows of
+/// the mutual recursion and on the two-lane callee's, its one row (D730; `mutants_d730.py`).
+#[test]
+fn a1_every_slot_a_settled_body_reads_raw_is_one_it_may_read() {
+    let contained = |code: &'static [u8], bodies: &[(&str, u64, u64)], rows: u64| {
+        let mut open = OpenProgram::of(Literal::of_code(code, bodies));
+        for (_, at, _) in bodies {
+            let _ = open.rendered(*at);
+        }
+        let stats = open.analysis_stats();
+        assert_eq!(stats.arity_contained, rows, "{bodies:?}");
+        assert_eq!(stats.arity_uncontained, 0, "{stats:?}");
+    };
+    let mutual = [("odd", BASE, 0x29), ("even", BASE + 0x30, 0x2c)];
+    contained(MUTUAL_TAIL_JUMPS, &mutual, 2);
+    let lanes = [("f", BASE, 0x09), ("caller", BASE + 0x10, 0x1b)];
+    contained(BOTH_LANES_WRITTEN, &lanes, 1);
 }

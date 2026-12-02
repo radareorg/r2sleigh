@@ -449,7 +449,8 @@ fn recovered_return_mechanism(
 /// register slots rest on. A read that crosses a slot boundary describes something wider than one
 /// slot and ends the prefix there. `O(accesses)`.
 fn area_skeleton_of(
-    (facts, prep): (
+    (raw, facts, prep): (
+        &crate::arity::RawReads,
         &crate::semantic::PreparedFunctionFacts,
         Option<&crate::DecompilePrepFacts>,
     ),
@@ -527,6 +528,7 @@ fn area_skeleton_of(
             end: inside.saturating_add(access.width),
             held,
             fed: feeds,
+            raw: raw.reads(value),
         });
     }
     area.reads = reads.into_boxed_slice();
@@ -2596,6 +2598,9 @@ fn recover_interface_inner(
             spans.push((section, start..registers.len()));
         }
     }
+    // The bytes the body's own operations read, A1's raw witness (D730).
+    let results = slots.results.iter().map(|lane| lane.storage);
+    let raw = crate::arity::RawReads::of((func, graph), &facts, results);
     // The argument area as the body reads it, or `None` where the exits do not agree on where it is.
     let return_mechanism = recovered_return_mechanism(&facts);
     let argument_area = {
@@ -2615,12 +2620,20 @@ fn recover_interface_inner(
         // The area starts where the convention's stack section does: past Microsoft x64's home.
         let first = (slots.stack_arguments()).map_or(0, |placement| placement.first_offset());
         match return_mechanism {
-            Some(RecoveredReturnMechanism::Link) => {
-                Some(area_skeleton_of((&facts, prep), &own, first, slot_bytes))
+            Some(RecoveredReturnMechanism::Link) => Some(area_skeleton_of(
+                (&raw, &facts, prep),
+                &own,
+                first,
+                slot_bytes,
+            )),
+            Some(RecoveredReturnMechanism::Stacked { slot_bytes: spent }) => {
+                Some(area_skeleton_of(
+                    (&raw, &facts, prep),
+                    &own,
+                    i64::from(spent) + first,
+                    slot_bytes,
+                ))
             }
-            Some(RecoveredReturnMechanism::Stacked { slot_bytes: spent }) => Some(
-                area_skeleton_of((&facts, prep), &own, i64::from(spent) + first, slot_bytes),
-            ),
             None => {
                 r2il::refusal_evidence!(
                     "interface-recovery",
@@ -2671,6 +2684,7 @@ fn recover_interface_inner(
                     .collect(),
                 kept: crate::dense::IdSet::new(registers.len()),
                 opaque: crate::dense::IdSet::new(registers.len()),
+                raw: crate::arity::raw_entry_reads((graph, &raw), &registers),
                 columns: Box::default(),
                 // The variadic tail starts at the first unnamed slot, so each slot below it is a parameter.
                 save_area: save_area.as_ref().map(|area| area.named),

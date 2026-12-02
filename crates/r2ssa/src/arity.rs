@@ -5,7 +5,7 @@
 //! carries)`, monotone in the callees' statements; exact where no pin stands and no slot past the
 //! count may be handed a call its callee's statement leaves unbounded. Pure and total, no cap.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use r2source::convention::SlotClass;
@@ -85,6 +85,8 @@ pub struct AreaSlotRead {
     pub held: AreaHeld,
     /// Its feed past the register slots (`AritySkeleton::uses`), where the body does not observe it.
     pub fed: Option<usize>,
+    /// An operation of the body reads a byte of its value (`RawReads`): A1's witness (D730).
+    pub raw: bool,
 }
 
 /// The argument area as the body reads it on its own (rule 4), and what a walked call is handed of
@@ -125,6 +127,9 @@ pub struct AritySkeleton {
     /// The slots whose entry value may be written to memory: each may come back in any slot a
     /// column's `loaded` names (D694).
     pub opaque: IdSet<SlotId>,
+    /// The slots whose entry value an operation of the body reads a byte of (`RawReads`): A1's
+    /// witness, which no observation decides and `uncontained` holds `settle` to (D730).
+    pub raw: IdSet<SlotId>,
     pub columns: Box<[Column]>,
     /// The named slots below a variadic save area, which proves the tail and probes no slot.
     pub save_area: Option<usize>,
@@ -1038,6 +1043,194 @@ fn tail_of(
     )
 }
 
+/// The raw reads of a body its settled arity does not hold: A1 broken (doc/adr-cold-closure.md,
+/// "D730 as built").
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Uncontained {
+    /// The register slots read raw that `Settled::may_read` lacks.
+    pub registers: Vec<usize>,
+    /// The argument-area slots read raw that no settled slot, unknown area or open floor covers.
+    pub area: Vec<u64>,
+}
+
+impl Uncontained {
+    pub fn is_empty(&self) -> bool {
+        self.registers.is_empty() && self.area.is_empty()
+    }
+}
+
+/// A1 checked apart from how arity is recovered: every slot `skeleton`'s body reads raw is one
+/// `settled` may read, but a variadic save area's stores (A2's exemption). O(R + area reads).
+pub fn uncontained(skeleton: &AritySkeleton, settled: &Settled) -> Uncontained {
+    let saved = |at: usize| matches!(skeleton.uses.get(at), Some(SlotUse::SaveArea));
+    let registers = (skeleton.raw.iter().map(DenseId::index))
+        .filter(|at| !saved(*at) && !settled.may_read.contains(SlotId::from_index(*at)))
+        .collect();
+    // A floor listing no register past its count may read any slot past it, as a caller reads it.
+    let unlisted =
+        (settled.floor.as_ref()).is_some_and(|floor| floor.reads_past() && floor.past().is_none());
+    let any = |area: &SettledArea| area.unknown || area.past_budget;
+    let area = (skeleton.area.iter().flat_map(|area| area.reads.iter()))
+        .filter(|read| read.raw && !unlisted)
+        .filter(|read| {
+            settled.area.as_ref().is_none_or(|area| {
+                !any(area) && usize::try_from(read.slot).is_ok_and(|slot| slot >= area.slots.len())
+            })
+        })
+        .map(|read| read.slot)
+        .collect::<std::collections::BTreeSet<_>>();
+    Uncontained {
+        registers,
+        area: area.into_iter().collect(),
+    }
+}
+
+/// The values the body's own operations read a byte of, from roots of its own, never recovery's:
+/// A1's raw witness (doc/adr-cold-closure.md, "D730 as built").
+pub(crate) struct RawReads {
+    read: IdSet<crate::ValueId>,
+}
+
+impl RawReads {
+    /// O(K × (V + E) + lanes × (B + E)) for K framed objects a read reaches: a round adds the
+    /// stores of objects first read, so the rounds end within K + 1.
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            scan_in_loop,
+            reason = "one backward walk per result lane, the convention's few (four on System V x86-64), and one closure per round, the rounds bounded by the framed objects first read"
+        )
+    )]
+    pub(crate) fn of(
+        (func, graph): (&crate::SSAFunction, &crate::graph::SsaGraph),
+        facts: &crate::semantic::PreparedFunctionFacts,
+        lanes: impl IntoIterator<Item = CanonicalStorageId>,
+    ) -> Self {
+        use crate::SSAOp;
+        use crate::bytes::ByteMask;
+        use crate::graph::InstPayload;
+        use crate::semantic::ObjectKind::{FrameObject, StackSlot};
+        let framed = |object: crate::ObjectId| {
+            let kind = facts.objects.object(object).map(|object| &object.kind);
+            matches!(kind, Some(StackSlot { base, .. } | FrameObject { base, .. })
+                if *base == crate::function::StackAddressBase::StackPointer)
+                && !facts.objects.frame_reach.escaped(object)
+        };
+        // Each framed store's value by its object, and the object each framed load reads.
+        let mut stored = IdSet::new(graph.insts.len());
+        let mut stores = BTreeMap::<_, Vec<crate::ValueId>>::new();
+        let mut loaded = crate::dense::IdVec::from_fn(graph.values.len(), |_| None);
+        let accesses = facts.structured.memory_accesses.values();
+        for access in accesses.filter(|access| framed(access.object)) {
+            match (access.is_write, access.value) {
+                (true, Some(value)) => {
+                    stored.insert(access.id.inst);
+                    stores.entry(access.object).or_default().push(value);
+                }
+                (false, Some(value)) => loaded[value] = Some(access.object),
+                (_, None) => {}
+            }
+        }
+        let mut roots = Vec::new();
+        for inst in graph
+            .insts
+            .iter()
+            .filter(|inst| crate::demand::has_effect(inst))
+        {
+            let saved = match &inst.payload {
+                InstPayload::Op(SSAOp::CallUse { .. }) => continue,
+                InstPayload::Op(SSAOp::Store { val, .. }) if stored.contains(inst.id) => Some(*val),
+                _ => None,
+            };
+            roots.extend(
+                graph
+                    .inputs(inst.id)
+                    .iter()
+                    .filter(|input| Some(**input) != saved),
+            );
+        }
+        // Every result lane, whatever is decided (D694): what wrote the bytes a merge, a byte view
+        // or an insert's base hands back is read, an entry byte never (ruling 4 open).
+        let mut handed = IdSet::new(graph.values.len());
+        let mut back = Vec::new();
+        for lane in lanes {
+            let returned = crate::liveout::FunctionLiveOut::over_every_return(func, graph, lane);
+            back.extend(returned.values.iter());
+        }
+        while let Some(value) = back.pop() {
+            if !handed.insert(value) {
+                continue;
+            }
+            let Some(inst) = graph.def_inst(value).and_then(|inst| graph.inst(inst)) else {
+                continue;
+            };
+            match &inst.payload {
+                InstPayload::Phi { .. }
+                | InstPayload::Op(SSAOp::Subpiece { .. } | SSAOp::Piece { .. }) => {
+                    back.extend(graph.inputs(inst.id).iter().copied());
+                }
+                InstPayload::Op(SSAOp::Insert(insert)) => {
+                    back.push(insert.src);
+                    roots.extend([insert.value, insert.position]);
+                }
+                InstPayload::Op(_) => roots.push(value),
+            }
+        }
+        let mut read = IdSet::new(graph.values.len());
+        let mut drawn = BTreeSet::new();
+        while !roots.is_empty() {
+            let all = roots
+                .drain(..)
+                .map(|value| (value, ByteMask::All, crate::edge_fold::ALL));
+            let closure = crate::bytes::closure_under(graph, all.collect::<Vec<_>>());
+            for (value, bytes) in closure.bytes.iter() {
+                if bytes.is_empty() || !read.insert(value) {
+                    continue;
+                }
+                if let Some(object) = loaded[value].filter(|object| drawn.insert(*object)) {
+                    roots.extend(stores.get(&object).into_iter().flatten());
+                }
+            }
+        }
+        Self { read }
+    }
+
+    /// Whether an operation of the body reads a byte of `value`.
+    pub(crate) fn reads(&self, value: crate::ValueId) -> bool {
+        self.read.contains(value)
+    }
+}
+
+/// The register slots whose entry value (or an entry lane of it) an operation of the body reads
+/// a byte of (`RawReads`, D730). O(V × R).
+pub(crate) fn raw_entry_reads(
+    (graph, raw): (&crate::graph::SsaGraph, &RawReads),
+    registers: &[(SlotClass, CanonicalStorageId)],
+) -> IdSet<SlotId> {
+    let mut reads = IdSet::new(registers.len());
+    for value in graph.values.iter() {
+        let entry = graph.def_inst(value.id).is_none() && value.var.version == 0;
+        let entry = entry || graph.formal_projection_storage(value.id).is_some();
+        let Some(storage) = value.canonical_storage.filter(|_| entry) else {
+            continue;
+        };
+        for (at, (_, slot)) in registers.iter().enumerate() {
+            if overlaps(storage, *slot) && raw.reads(value.id) {
+                r2il::refusal_evidence!("arity-containment", "{:?} is read raw", value.var);
+                reads.insert(SlotId::from_index(at));
+            }
+        }
+    }
+    reads
+}
+
+/// Whether two storages share a byte.
+fn overlaps(one: CanonicalStorageId, other: CanonicalStorageId) -> bool {
+    one.space == other.space
+        && one.offset < other.offset + u64::from(other.size)
+        && other.offset < one.offset + u64::from(one.size)
+}
+
 /// The low `bytes` bytes of a register, one bit each.
 fn low_bytes(bytes: u32) -> ByteMask {
     ByteMask(match bytes {
@@ -1102,6 +1295,7 @@ mod tests {
             observed: Box::new([None; 4]),
             kept: IdSet::new(4),
             opaque: IdSet::new(4),
+            raw: IdSet::new(4),
             columns: Box::default(),
             save_area: None,
             pins: Box::default(),
@@ -1434,6 +1628,7 @@ mod tests {
             end: 8,
             held: AreaHeld::Observed,
             fed: None,
+            raw: false,
         }]));
         assert_eq!(
             causes(&settle(&body, &none)),
@@ -1813,6 +2008,7 @@ mod tests {
             observed: Box::new([None; 3]),
             kept: IdSet::new(3),
             opaque: IdSet::new(3),
+            raw: IdSet::new(3),
             columns: Box::new([Column {
                 call: CallSiteId(0),
                 callee: Callee::Body(G),
@@ -1942,6 +2138,7 @@ mod tests {
             end: 8,
             held,
             fed: Some(0),
+            raw: false,
         }]));
         let mut column = call(Callee::Body(G), &[]);
         let mut fed = IdSet::new(5);
@@ -2121,6 +2318,7 @@ mod tests {
             end,
             held,
             fed: None,
+            raw: false,
         }
     }
 

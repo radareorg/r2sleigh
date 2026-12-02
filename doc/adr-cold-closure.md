@@ -801,6 +801,59 @@ and in full later, and would build twice. This blocks landing absent a ruling: a
 the unsound first-slot rule's, or fund a staged preparation (a construction held and resumed) as its
 own item.
 
+## D730 as built
+
+A1 (doc/drafts/information-recovery.md §4.4: every entry slot read in any execution is in may(f)) is
+checked on every settled row, apart from how arity is recovered. D694 broke it for three merges
+because a read fed only a return; the check fails on that class whatever rule recovers arity.
+
+- **The witness** (`r2ssa::arity::RawReads`, stated at recovery on `AritySkeleton::raw` and
+  `AreaSlotRead::raw`). The values the body's own operations read a byte of: one byte closure
+  (`crate::bytes::closure_under`, edge folds included) from roots of its own, never recovery's
+  observations, uses or return roots. The roots: every input of an operation with an effect
+  (`demand::has_effect`); and in every result lane, whatever the result decision, what wrote a
+  byte a return hands back. An entry register slot is read where an entry value or lane overlapping
+  it is reached; an argument-area slot where the value of a read of it is.
+- **What is not a read**, each a fact some other owner states:
+  1. a call's argument pseudo-use (`CallUse`): what a call reads is its callee's statement, which
+     `settle` composes;
+  2. an entry byte a return hands back through merges, byte views (`Subpiece`, `Piece`) or an
+     insert's base: no operation reads it (an identity hand-back; ruling 4 of the rebuild plan is
+     open on the argument-slot lanes, xmm0 and x0);
+  3. a merge arm an edge fold proves unread (D214), as the observations read it;
+  4. a store into a frame object whose address never escapes (`frame_reach`): a read of what an
+     object's loads give back reads every value stored into it, in rounds until no object is new.
+- **The one exemption** reads recovery's classification: a slot whose use is `SaveArea`, a
+  variadic body's register save area (A2). No other exemption.
+- **The check** (`r2ssa::arity::uncontained`): each raw register slot outside `Settled::may_read`;
+  each raw area slot no settled area slot covers, where the area is not unknown or past its budget
+  and no floor reads past its parameters with no list (a caller then reads the call as reading
+  anything). `Arity` runs it on every member of every component it solves, counts
+  `arity_contained` and `arity_uncontained` (`R2S_STATS=1`), names a violation under
+  `R2DEC_TRACE_REFUSAL` (`arity-containment`) and asserts it in debug builds. It never moves an
+  arity: it observes.
+- **The corpus gate.** `scripts/census.py contain` asks `afi` of every function of each binary in
+  one session and fails on any `arity_uncontained`: CI runs it over the committed corpus and over
+  each equivalence shard's builds.
+
+Measured on round 19 (afb80220): 237 settled rows over the committed corpus and 716 over the x86-64
+equivalence builds (both compilers, -O0 to -O2), no violation. Mutation: dropping the D694 return
+roots (`scripts/mutants_d730.py`) gives 12 violations over those builds and the shapes.c -O1/-O2
+pair, all in the mutual recursion; dropping the unproven result's lane roots is caught only by
+`result_lanes`-style fixtures from bytes, which no corpus build reaches.
+
+Weaker witnesses, tried first, each failed on round 19 without a soundness defect, and set the four
+rules above: a value-level walk read `-O0` homes (`pure_zero_guard`, branchy -O0 `0x401322`: the
+home is loaded only for a callee that reads nothing), an `xor edx, edx` whose fold left a dead
+`Subpiece` (rv -O2 `bit_count`), the bytes above `setg dl` that `movzx` drops (branchy gcc -O1
+`0x401207`), an `rdx` handed back through a merge at the return (rv -O2 `mul_div`) and the
+`cmove` arm a fold proves dead (manual_limits clang -O1 `table_walk`, `0x4012a0`).
+
+Cost: one `over_every_return` per result lane and one closure round per framed object first read,
+`O(K × (V + E) + lanes × (B + E))` per recovery. Release wall at W = 64 against round 19, three runs:
+0pack `pdd` 0x58e3d0 0.97 and 0x62ecf0 0.97, pumasim `pdd` 0x23fdf0 1.01 and 0x4baf30 0.99, the
+pumasim session 0.98, `aa; pdd` 0.98; peak RSS within 1.06; every output the same.
+
 ## D715 as built
 
 - **The fact.** System V psABI 1.0, 3.2.3: at a call to a function declared with `...` or with no
