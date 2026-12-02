@@ -228,6 +228,10 @@ fn prepare_alone<S: Source + Sync + 'static>(
                     if held(db, node, root).is_some() {
                         return Step::Done(Prepared::Leaf);
                     }
+                    // A held read gathers nothing, so the walk asked last stays (a root's, D730).
+                    if let Ok(Some(read)) = db.held::<CalleeReads>(&node) {
+                        return Step::Done(Prepared::Read(Some(Arc::clone(&read.0))));
+                    }
                     // Gathers run in the workers' order: none reuses a walk for being asked last.
                     db.drop_newest::<super::analysis::Walked>();
                     let gathered = db.suspend::<CalleeReads, _>(&node, || {
