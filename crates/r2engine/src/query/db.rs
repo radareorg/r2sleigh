@@ -737,6 +737,27 @@ impl<I: Inputs + 'static> Db<I> {
         typed.hold(self, key, value, frame).0
     }
 
+    /// Release `Q`'s newest answer as computing another would (`Retention::Newest`), so no later
+    /// ask reuses it for having been asked last (D695).
+    pub fn drop_newest<Q: Query<I>>(&self) {
+        let table = self.table::<Q>();
+        let typed = table
+            .as_any()
+            .downcast_ref::<Table<Q, I>>()
+            .expect("a table is registered under its own query's type");
+        let Some(previous) = typed.newest.borrow_mut().take() else {
+            return;
+        };
+        let mut entries = typed.entries.borrow_mut();
+        match entries.get_mut(&previous) {
+            Some(entry) if entry.read_by_held || entry.pending > 0 => entry.value = None,
+            Some(_) => {
+                entries.remove(&previous);
+            }
+            None => {}
+        }
+    }
+
     /// Drop the suspended row at `key` unfinished: nothing held, its key no longer running.
     pub fn abandon<Q: Query<I>>(&self, key: &Q::Key) {
         let table = self.table::<Q>();

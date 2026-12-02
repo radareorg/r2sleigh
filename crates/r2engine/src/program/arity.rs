@@ -149,8 +149,9 @@ impl<S: Source + Sync + 'static> Drop for Abandon<'_, S> {
 }
 
 /// The hand-on closure's alone reads, on the pool before the condensation asks them, each row what
-/// `CalleeReads` computes; `O(V + E)` scheduling, at most W walks live (cold-closure, D695). A row
-/// a gather asks while its read runs is finished then, as at W = 1, where it is held by then.
+/// `CalleeReads` computes; `O(V + E)` scheduling, at most W walks live (cold-closure, D695). Gathers
+/// commute, so the workers' order moves no row and no count: a row a gather asks while its read
+/// runs is finished then, and no gather reuses the walk asked last.
 fn prepare_alone<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     view: &View<'_, S>,
@@ -199,6 +200,8 @@ fn prepare_alone<S: Source + Sync + 'static>(
                     if held(db, node, root).is_some() {
                         return Step::Done(Prepared::Leaf);
                     }
+                    // Gathers run in the workers' order: none reuses a walk for being asked last.
+                    db.drop_newest::<super::analysis::Walked>();
                     let gathered = db.suspend::<CalleeReads, _>(&node, || {
                         super::analysis::gather_alone(db, node)
                     });

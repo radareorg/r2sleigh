@@ -1,5 +1,6 @@
-//! The preparation pool: pure tasks on workers, every gather and finish on the database's thread in
-//! one queue order whatever the width (doc/adr-cold-closure.md, "D587 and D695 as built").
+//! The preparation pool: pure tasks on workers, every gather and finish on the database's thread,
+//! each key once; the order is the workers' at W > 1, so a caller's gathers must commute
+//! (doc/adr-cold-closure.md, "D587 and D695 as built").
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
@@ -16,7 +17,7 @@ pub enum Step<T, R> {
 pub const WORKER_STACK: usize = 8 << 20;
 
 /// W workers, started by the first batch with a task to run; at W = 1 none, and each task runs on
-/// the database thread in the same order.
+/// the database thread in queue order.
 pub struct Pool {
     width: usize,
     /// The workers, a resource and no program fact, or why the system refused them: then every
@@ -62,10 +63,12 @@ impl Pool {
         workers.as_ref().ok()
     }
 
-    /// Breadth first from `roots`: gathers and finishes here in queue order, at most `width` keys
-    /// gathered and unfinished, each key once, so it ends; `O(keys + edges)` scheduling. A key's
-    /// task result is in `results` from its gather, under its place, until taken: at its turn, where
-    /// `finish` sees it, or before (`Results::take`), where `finish` sees `None`.
+    /// From `roots`, each key gathered and finished here once, the keys a finish names joining the
+    /// queue, so it ends; `O(keys + edges)` scheduling. At W = 1 each key is gathered, run and
+    /// finished in queue order; on workers a key is finished as its result arrives and the next
+    /// queued key gathered while fewer than `width` tasks run, so the order is the workers' and
+    /// what a caller's gathers do must not depend on it. A key's task result is in `results` from
+    /// its gather until taken: at its finish, or before (`Results::take`), where `finish` sees `None`.
     pub fn breadth_first<K, T, R>(
         &self,
         roots: impl IntoIterator<Item = K>,
@@ -112,6 +115,8 @@ pub struct Results<R> {
     places: std::cell::RefCell<BTreeMap<usize, Option<std::thread::Result<R>>>>,
     /// How many places hold `None`: tasks spawned that have not sent their result.
     running: std::cell::Cell<usize>,
+    /// The places spawned whose result arrived, or was taken, and that are not finished.
+    arrived: std::cell::RefCell<BTreeSet<usize>>,
 }
 
 impl<R> Default for Results<R> {
@@ -122,6 +127,7 @@ impl<R> Default for Results<R> {
             received,
             places: std::cell::RefCell::default(),
             running: std::cell::Cell::new(0),
+            arrived: std::cell::RefCell::default(),
         }
     }
 }
@@ -146,6 +152,7 @@ impl<R> Results<R> {
             if let Some(slot) = self.places.borrow_mut().get_mut(&done) {
                 *slot = Some(result);
                 self.running.set(self.running.get() - 1);
+                self.arrived.borrow_mut().insert(done);
             }
             next = self.received.try_recv().ok();
         }
@@ -170,11 +177,6 @@ impl<R> Results<R> {
             let _ = sent.send((place, result));
         });
     }
-
-    /// Whether the key at `place`, spawned, can be finished: its result is here or was taken.
-    fn here(&self, place: usize) -> bool {
-        self.places.borrow().get(&place).is_none_or(Option::is_some)
-    }
 }
 
 /// The queue on workers: the keys gathered and not yet finished.
@@ -188,9 +190,9 @@ struct Window<K, R> {
 }
 
 impl<K: Ord + Clone, R: Send> Window<K, R> {
-    /// Finish each key in queue order as its result arrives, gathering ahead in queue order while
-    /// fewer than `width` tasks run, so a slow head holds no worker idle; a task's panic unwinds
-    /// here, at its key's turn. Each step finishes or gathers a key or waits on a running task.
+    /// Finish each key as its result arrives (the first place among those here), gathering the
+    /// next queued key while fewer than `width` tasks run; a task's panic unwinds at its finish.
+    /// Each step finishes or gathers a key or waits on a running task, so it ends.
     fn drive<'s, T: Send + 's>(
         mut self,
         scope: &rayon::Scope<'s>,
@@ -204,15 +206,18 @@ impl<K: Ord + Clone, R: Send> Window<K, R> {
         let mut finished = 0;
         loop {
             results.receive(false);
-            if finished < self.gathered
-                && (self.done.contains_key(&finished) || results.here(finished))
-            {
-                let key = self.queue.keys[finished].clone();
-                let result = match self.done.remove(&finished) {
+            let arrived = results.arrived.borrow().first().copied();
+            let here = self.done.first_key_value().map(|(at, _)| *at);
+            if let Some(at) = here.into_iter().chain(arrived).min() {
+                let key = self.queue.keys[at].clone();
+                let result = match self.done.remove(&at) {
                     Some(result) => Some(result),
-                    None => results.take(finished).map(|result| {
-                        result.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
-                    }),
+                    None => {
+                        results.arrived.borrow_mut().remove(&at);
+                        results.take(at).map(|result| {
+                            result.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+                        })
+                    }
                 };
                 self.queue.extend(finish(&key, result));
                 finished += 1;
@@ -317,12 +322,18 @@ mod tests {
     }
 
     #[test]
-    fn every_width_gathers_and_finishes_in_one_order() {
-        let one = traced(1, 200);
+    fn every_width_gathers_and_finishes_each_key_once() {
+        let mut one = traced(1, 200);
+        // At W = 1 in queue order.
         assert_eq!(one.0, (1..=200).collect::<Vec<_>>());
         assert_eq!(one.0, one.1);
+        one.2.sort_unstable();
         for width in [2, 4, 16] {
-            assert_eq!(traced(width, 200), one, "W = {width}");
+            let (mut gathers, mut finishes, mut results) = traced(width, 200);
+            gathers.sort_unstable();
+            finishes.sort_unstable();
+            results.sort_unstable();
+            assert_eq!((gathers, finishes, results), one, "W = {width}");
         }
     }
 
@@ -353,8 +364,8 @@ mod tests {
         assert_eq!(results.len(), 1);
     }
 
-    /// Keys 0..4 in one window, the gather of key 3 taking key 1's result before its turn; on
-    /// workers key 0 runs until key 3 is gathered, so key 1's turn cannot come first.
+    /// Keys 0..4, the gather of key 3 taking key 1's result before key 1 is finished; on workers
+    /// keys 0 and 1 run until key 3 is gathered, so neither is finished first.
     fn taken_early(width: usize) -> (Vec<Option<u32>>, Option<u32>) {
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
         let pool = Pool::new(width).expect("a pool");
@@ -366,14 +377,14 @@ mod tests {
             &results,
             |place, key| {
                 if *key == 3 {
-                    early = results.take(1).map(|result| result.expect("no panic"));
                     last.store(true, SeqCst);
+                    early = results.take(1).map(|result| result.expect("no panic"));
                 }
                 assert_eq!(place, *key as usize);
                 Step::Run(*key)
             },
             |key| {
-                while key == 0 && !last.load(SeqCst) {
+                while key < 2 && !last.load(SeqCst) {
                     std::thread::yield_now();
                 }
                 key * 10
@@ -383,6 +394,7 @@ mod tests {
                 Vec::new()
             },
         );
+        finished.sort_unstable();
         (finished, early)
     }
 
@@ -395,7 +407,7 @@ mod tests {
         );
         assert_eq!(
             taken_early(4),
-            (vec![Some(0), None, Some(20), Some(30)], Some(10))
+            (vec![None, Some(0), Some(20), Some(30)], Some(10))
         );
     }
 
@@ -429,12 +441,13 @@ mod tests {
                 Vec::new()
             },
         );
+        finished.sort_unstable();
         let order = (0..9).map(|key| (key, Some(key))).collect::<Vec<_>>();
         assert_eq!(finished, order);
     }
 
     #[test]
-    fn a_task_that_panics_unwinds_at_its_turn() {
+    fn a_task_that_panics_unwinds_at_its_finish() {
         let pool = Pool::new(4).expect("a pool");
         let mut finished = Vec::new();
         let caught = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -452,7 +465,8 @@ mod tests {
                 },
             );
         }));
+        // Key 2 is never finished; whichever finished first, the defect unwinds.
         assert!(caught.is_err());
-        assert_eq!(finished, [1]);
+        assert!(!finished.contains(&2));
     }
 }

@@ -1,5 +1,6 @@
 //! The preparation pool (D695): the workers read bodies alone, and the database thread gathers and
-//! finishes every row in one order, so the width moves no answer and no work count.
+//! finishes every row in the workers' order; gathers commute, so the width moves no answer and no
+//! work count.
 
 use crate::common::{self, BASE, Faulting, Literal};
 use r2engine::program::OpenProgram;
@@ -58,10 +59,15 @@ fn session(literal: Literal, width: usize) -> (String, String) {
 }
 
 /// W = 1 and W = 4 give the same bytes and the same counts: the pool computes only pure values,
-/// and the database's gathers and finishes take one order whatever the width (invariant 3).
+/// and the database's gathers commute, whichever order the workers finish in (invariant 3).
 #[test]
 fn every_width_answers_alike_and_counts_alike() {
-    let programs: [fn() -> Literal; 3] = [Literal::new, common::table_switch, || tree(3, 2)];
+    let programs: [fn() -> Literal; 4] = [
+        Literal::new,
+        common::table_switch,
+        || tree(3, 2),
+        || tree(4, 3),
+    ];
     for literal in programs {
         let one = session(literal(), 1);
         for width in [2, 4] {
