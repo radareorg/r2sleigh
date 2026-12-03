@@ -281,6 +281,7 @@ mod tests {
                 linked_guard: None,
             },
             refused: None,
+            assigned_by_type: None,
         })
         .expect("a model")
     }

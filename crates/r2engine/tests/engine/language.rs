@@ -28,28 +28,88 @@ fn rendered(program: Literal) -> Result<String, String> {
     }
 }
 
+/// The proof line's floor under a convention that assigns registers by type (D744).
+const BY_TYPE: &str = "the parameters are a floor: at least 0 (the convention assigns registers by \
+                       each argument's type)";
+
+/// Go's ABIInternal assigns registers by each argument's type, so RAX and RBX may be one string
+/// or two integers: a Go function states no parameter until LP's Go profile (ruling 2026-12-03).
 #[test]
-fn a_go_function_takes_its_arguments_where_go_passes_them() {
+fn a_go_function_states_no_parameter_count() {
     let adds = || Literal::of_code(ADDS, &[("main.adds", BASE, 5)]);
     let go = rendered(adds().in_go(Some((1, 18)), Some(&[]))).expect("Go 1.18 renders");
-    // RAX and RBX are Go's first two integer slots: two parameters, both summed into the result.
-    let parameters = common::parameters(&go);
-    assert_eq!(parameters.len(), 2, "{go}");
-    let returned = go
-        .lines()
-        .find(|line| line.trim_start().starts_with("return"))
-        .unwrap_or_else(|| panic!("no return: {go}"));
-    for (_, name) in &parameters {
-        assert!(
-            returned.contains(name.as_str()),
-            "{name} is not summed: {go}"
-        );
-    }
-    assert!(!go.contains("residual"), "{go}");
-    // The same bytes as C: RAX and RBX are no System V argument, so they are read from entry.
+    assert!(common::parameters(&go).is_empty(), "{go}");
+    assert!(go.contains(BY_TYPE), "{go}");
+    assert!(go.contains("residual"), "{go}");
+    // The same bytes as C: RAX and RBX are no System V argument, and no floor is stated.
     let c = rendered(adds()).expect("C renders");
     assert!(common::parameters(&c).is_empty(), "{c}");
-    assert!(c.contains("residual"), "{c}");
+    assert!(
+        c.contains("residual") && !c.contains("parameters are a floor"),
+        "{c}"
+    );
+}
+
+/// Go `caller`: `mov eax, 1; mov ebx, 2; call adds; ret`, then `adds` as [`ADDS`].
+const CALLS_ADDS: &[u8] = &[
+    0xb8, 0x01, 0x00, 0x00, 0x00, // 0x00 mov eax, 1
+    0xbb, 0x02, 0x00, 0x00, 0x00, // 0x05 mov ebx, 2
+    0xe8, 0x01, 0x00, 0x00, 0x00, // 0x0a call 0x10
+    0xc3, // 0x0f ret
+    0x48, 0x8d, 0x04, 0x18, 0xc3, // 0x10 adds: lea rax, [rax + rbx]; ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+];
+
+/// Go `caller`: `call adds; ret`, handing on the RAX and RBX it arrived with.
+const HANDS_ON: &[u8] = &[
+    0xe8, 0x0b, 0x00, 0x00, 0x00, // 0x00 call 0x10
+    0xc3, // 0x05 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 0x06
+    0x48, 0x8d, 0x04, 0x18, 0xc3, // 0x10 adds: lea rax, [rax + rbx]; ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+];
+
+/// Go `caller`: `call one; call adds; ret`, `adds(one(), ..)` with `one`'s result left in RAX.
+const FORWARDS: &[u8] = &[
+    0xe8, 0x0b, 0x00, 0x00, 0x00, // 0x00 call 0x10
+    0xe8, 0x16, 0x00, 0x00, 0x00, // 0x05 call 0x20
+    0xc3, // 0x0a ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 0x0b
+    0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3, // 0x10 one: mov eax, 1; ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 0x16
+    0x48, 0x8d, 0x04, 0x18, 0xc3, // 0x20 adds: lea rax, [rax + rbx]; ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+];
+
+/// The gap a call from a Go body leaves: no register run counts its arguments (D744).
+const CALL_BY_TYPE: &str =
+    "call to main_adds: the convention assigns registers by each argument's type";
+
+/// A Go `caller` over `code`, its callee `main.adds` at `adds` (and `main.one` at 0x10).
+fn go_caller(code: &'static [u8], adds: u64) -> Literal {
+    let mut symbols = vec![("main.caller", BASE, 0x10), ("main.adds", BASE + adds, 5)];
+    if adds == 0x20 {
+        symbols.push(("main.one", BASE + 0x10, 6));
+    }
+    Literal::of_code(code, &symbols).in_go(Some((1, 21)), Some(&[]))
+}
+
+/// A Go callee's arity is unknown to its caller, whatever the caller leaves in the argument
+/// registers: written, handed on or a forwarded result, no call to it renders, and neither header
+/// spells `(void)`, which states no parameter (C17 6.7.6.3p10, D744).
+#[test]
+fn a_go_callee_s_arity_is_unknown_to_its_caller() {
+    for (code, adds) in [(CALLS_ADDS, 0x10), (HANDS_ON, 0x10), (FORWARDS, 0x20)] {
+        let mut program = OpenProgram::of(go_caller(code, adds).running_on(GLIBC));
+        let callee = program.rendered(BASE + adds).expect("renders");
+        let callee = callee.response.output.into_text();
+        assert!(common::parameters(&callee).is_empty(), "{callee}");
+        assert!(callee.contains("main_adds()"), "{callee}");
+        let caller = rendered(go_caller(code, adds)).expect("Go renders");
+        assert!(!caller.contains("main_adds("), "{caller}");
+        assert!(caller.contains(CALL_BY_TYPE), "{caller}");
+        assert!(!caller.contains("(void)"), "{caller}");
+    }
 }
 
 #[test]
