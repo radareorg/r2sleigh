@@ -1725,7 +1725,12 @@ answers of 15 functions.
   - `ifunc_rel64` `0x40a370`'s handed-on miss is fc0a0cb2's too, and stands.
   The engine fixture `a_released_wide_insert_base_is_rendered_where_it_is_read` keeps its v2 input:
   the byte rule reads v3 at the inserted lane's bytes, so the vector result lane is no 16-byte read.
-  x86-64 equivalence holds 828 of 828.
+  x86-64 equivalence holds 828 of 828. AArch64, not graded at the exit, moved three records (CI run
+  47155907866, bisected to 7e6bb13af): `branchy.c` gcc-O1/O2 `inverted_void` and
+  `flag_materialisation.c` gcc-O1 `classify` read x0 only as w0 and hand its upper bytes back
+  through a `Phi`, no read by OR22 as ruled, so x0 is a four-byte parameter and the carried unproven
+  return reads the rest as an `unadmitted-argument` residual. fc0a0cb2's `u64` parameter rested on
+  rooting that entry `Phi` whole; the three are blessed in `baseline-aarch64.json` (P7).
 
 ## What it deletes
 
