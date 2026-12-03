@@ -2059,7 +2059,7 @@ impl<'a> Walker<'a> {
             .map_or_else(|| value.clone(), |known| known.join(&value));
         // A stack pointer no offset places points below its last place by an unstated amount: at
         // no place, so nothing derived from it opens a run over the fixed frame (D755).
-        if !joined.placed() && self.is_stack_pointer(var) {
+        if self.is_stack_pointer(var) && !joined.placed() {
             joined = Value::Top;
         }
         if self.values.get(var) != Some(&joined) {
@@ -2349,6 +2349,14 @@ impl<'a> Walker<'a> {
     /// A tail transfer hands on what each register holds where it runs: the nearest definition up
     /// its dominator chain (D381), where SSA keeps the merge (D757).
     fn hand_to_tails(&mut self) {
+        let mut tails = BTreeMap::<u64, BTreeSet<usize>>::new();
+        let calls = (self.site.calls.iter()).filter(|call| call.tail);
+        for (block, at) in calls.filter_map(|call| self.defs.position(call.op)) {
+            tails.entry(block).or_default().insert(at);
+        }
+        if tails.is_empty() {
+            return;
+        }
         let mut wanted = BTreeMap::<crate::CanonicalStorageId, BTreeSet<VarId>>::new();
         for (var, _) in self.values.iter().filter(|(var, _)| *var != self.entry_sp) {
             let storage = self.func.storage_of(var).filter(|storage| {
@@ -2359,12 +2367,7 @@ impl<'a> Walker<'a> {
                 wanted.entry(storage).or_default().insert(var);
             }
         }
-        let mut tails = BTreeMap::<u64, BTreeSet<usize>>::new();
-        let calls = (self.site.calls.iter()).filter(|call| call.tail);
-        for (block, at) in calls.filter_map(|call| self.defs.position(call.op)) {
-            tails.entry(block).or_default().insert(at);
-        }
-        if wanted.is_empty() || tails.is_empty() {
+        if wanted.is_empty() {
             return;
         }
         let handed = (self.held_at_tails(&tails, &wanted).iter())
