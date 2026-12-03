@@ -278,7 +278,6 @@ Each question waits on the user; the row named builds nothing the ruling decides
 | OR18 | D418 | Lift foundation ruling 5's deferral, so D418 lands in round 24 after D413 and the build key? | none proposed |
 | OR20 | D716 | AArch64 walks decode with AppleSilicon and captures with v8A: two owners of one decoder choice. Which spec owns AArch64 (output moves on AMX words)? | one owner per container: Apple Mach-O AppleSilicon, else v8A |
 | OR19 | D694, **SM**, **LP** | SM's "arity on a cold `pdd`" was conditional on **LP**. Does D694 keep that condition, or does it hold for every language once **LP** profiles it? | keep the condition as written until **LP** lands |
-| OR22 | D694, D730 | Is an entry value a return hands back untouched on an argument-slot lane (xmm0, x0) through a `Phi` or byte view (an identity hand-back, adr-cold-closure.md:828) accepted as a named loss, the slot no read, while a `Copy` hand-back is a read? (rebuild plan ruling 4) | accept as a named loss in D694's class, each census move judged; where a reading caller proves the result exists (D721), A2 makes the slot a parameter |
 | OR23 | D700, D156, D713 | Is the decompiler rewrite's spelling stage D3 ([decompiler-rewrite](doc/adr-decompiler-rewrite.md) "Spelling (D3)": every term unsigned C at its width) amended for typed declarations and cast lemmas? (rebuild plan ruling 6; not the history row "D3 Stages are types") | amend: a term is spelled at its r2types type where that type holds its class's bits, a cast is deleted only under a lemma (C1 with C's promotion rule) the certificate re-checks, unsigned at its width stays the fallback |
 | OR24 | D705 | Do sealed-slot tails stay in D619's (history) survey count of opaque calls and unresolved dispatch (`indirect transfers unread`) once D705 states each as a tail call to its bound import? (rebuild plan ruling 7) | they leave the count once stated; the moved header goldens judged |
 | OR25 | D723 | Is P_K (every runtime transfer target is a constant the image holds, a pushed return address or a stated entry; draft 4.2) adopted as a premise named on the proof line, with its precondition that address constants inside walked code land on instruction starts checked? | adopt it, named on the proof line, the precondition checked in `O(constants · log instructions)` |
@@ -289,6 +288,7 @@ Rulings in force
 
 | Date | Ruling | Rows |
 |------|--------|------|
+| 2026-12-03 | OR22 ruled: a value that only flows back unchanged into the register it came from (push/pop, a save to a slot and back, a `Copy`, `Phi` or byte view of the entry value) is no read of that slot; any other use is | D734, D694, D730 |
 | 2026-12-03 | After round 19, PR #431 (radare2 plugin for iaito) comes before round 20: round 19b | D745 to D754 |
 | 2026-12-03 | radare2 may host r2s at the `r2s` boundary only; bytes through its I/O, none of its analysis; the engine owns the containing function | D745, D749 |
 | 2026-12-03 | #431 drops its r2pipe backend; radare2 master only until a release holds #27362; a successor PR credits trufae's commits | D746, D753 |
