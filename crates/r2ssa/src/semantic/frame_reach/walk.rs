@@ -2307,28 +2307,60 @@ impl<'a> Walker<'a> {
         partial
     }
 
-    /// A tail transfer hands its callee every register: an address one holds where the transfer
-    /// runs escapes (D381). `O((values + blocks) log blocks)` through one dominator index.
+    /// A tail transfer hands on what each register holds where it runs: the nearest definition up
+    /// its dominator chain (D381). `O(tails x ops on their chains)`, cut once all are decided.
     fn hand_to_tails(&mut self) {
-        let tails = (self.site.calls.iter()).filter(|call| call.tail);
-        let reach = self.defs.reach_of(self.func, tails.map(|call| call.op));
-        if reach.is_empty() {
-            return;
+        let mut wanted = BTreeMap::<crate::CanonicalStorageId, BTreeSet<VarId>>::new();
+        for (var, _) in self.values.iter().filter(|(var, _)| *var != self.entry_sp) {
+            let storage = self.func.storage_of(var).filter(|storage| {
+                storage.space == crate::CanonicalStorageSpace::Register
+                    && !self.sinks.bases.contains(&Some(*storage))
+            });
+            if let Some(storage) = storage {
+                wanted.entry(storage).or_default().insert(var);
+            }
         }
-        let handed = (self.values.iter())
-            .filter(|(var, _)| *var != self.entry_sp)
-            .filter(|(var, _)| {
-                self.func.storage_of(*var).is_some_and(|storage| {
-                    storage.space == crate::CanonicalStorageSpace::Register
-                        && !self.sinks.bases.contains(&Some(storage))
-                })
-            })
-            .filter(|(var, _)| self.defs.defined_before_some(*var, &reach))
-            .map(|(_, value)| value.clone())
+        let tails = (self.site.calls.iter()).filter(|call| call.tail);
+        let held = (tails.filter_map(|call| self.defs.position(call.op)))
+            .flat_map(|at| self.held_at(at, &wanted))
+            .collect::<BTreeSet<_>>();
+        let handed = (held.iter())
+            .filter_map(|var| self.values.get(*var).cloned())
             .collect::<Vec<_>>();
         for value in &handed {
             self.escape(value);
         }
+    }
+
+    /// The `wanted` values their registers hold before operation `at` of `block`.
+    fn held_at(
+        &self,
+        (block, at): (u64, usize),
+        wanted: &BTreeMap<crate::CanonicalStorageId, BTreeSet<VarId>>,
+    ) -> Vec<VarId> {
+        let mut decided = BTreeSet::new();
+        let mut held = Vec::new();
+        let mut up = Some((block, Some(at)));
+        while let Some((addr, before)) = up.filter(|_| decided.len() < wanted.len()) {
+            let block = self.func.get_block(addr);
+            let ops = block.map_or(&[][..], |block| {
+                &block.ops()[..before.unwrap_or(block.ops().len())]
+            });
+            let phis = block.map_or(&[][..], |block| block.phis());
+            let defined =
+                (ops.iter().rev().filter_map(SSAOp::dst)).chain(phis.iter().map(|phi| &phi.dst));
+            for var in defined {
+                let found = self.func.storage_of(*var);
+                if let Some((storage, vars)) = found.and_then(|found| wanted.get_key_value(&found))
+                    && decided.insert(*storage)
+                    && vars.contains(var)
+                {
+                    held.push(*var);
+                }
+            }
+            up = self.func.idom(addr).map(|dominator| (dominator, None));
+        }
+        held
     }
 
     /// The round's table: every escape no callee decides, and what the decision reads.

@@ -344,6 +344,39 @@ fn a_frame_address_handed_to_a_tail_is_written_through() {
     hold(vec![failure]);
 }
 
+/// `f: sub rsp, 0x28`, two arguments kept at `[rsp + 8]` and `[rsp + 0x10]`, `lea rax, [rsp + 8]`
+/// overwritten by their sum, then `add rsp, 0x28; jmp g`.
+const TAIL_AFTER_A_DEAD_ADDRESS: &[u8] = &[
+    0x48, 0x83, 0xec, 0x28, // 1000 sub rsp, 0x28
+    0x48, 0x89, 0x7c, 0x24, 0x08, // 1004 mov [rsp + 8], rdi
+    0x48, 0x89, 0x74, 0x24, 0x10, // 1009 mov [rsp + 0x10], rsi
+    0x48, 0x8d, 0x44, 0x24, 0x08, // 100e lea rax, [rsp + 8]
+    0x48, 0x8b, 0x44, 0x24, 0x08, // 1013 mov rax, [rsp + 8]
+    0x48, 0x03, 0x44, 0x24, 0x10, // 1018 add rax, [rsp + 0x10]
+    0x48, 0x83, 0xc4, 0x28, // 101d add rsp, 0x28
+    0xeb, 0x0d, // 1021 jmp 0x1030
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // to 0x1030
+    0x48, 0x89, 0xf8, // 1030 mov rax, rdi
+    0xc3, // 1033 ret
+];
+
+/// Only the address a register holds where the tail runs is handed on: `rax`'s dead
+/// `rsp + 8` opens no escape run, so the two slots stay two objects (D381, D755).
+#[test]
+fn an_address_overwritten_before_a_tail_is_not_handed_on() {
+    let functions = [("f", BASE, 0x23), ("g", BASE + 0x30, 4)];
+    let mut open = OpenProgram::of(Literal::of_code(TAIL_AFTER_A_DEAD_ADDRESS, &functions));
+    let info = open.function_info(BASE).expect("it is described");
+    let offsets = (info.locals.iter())
+        .map(|local| local.offset)
+        .collect::<Vec<_>>();
+    assert!(
+        offsets.contains(&-0x20) && offsets.contains(&-0x18),
+        "{:?}",
+        info.locals
+    );
+}
+
 /// `TAIL_WRITES` with `f: mov eax, K; cmp rax, K; je out; jmp clear; out: ret`: the compare decides
 /// the tail away only in an image linked at its addresses, and no header states this one (D447).
 const DECIDED_TAIL: &[u8] = &[

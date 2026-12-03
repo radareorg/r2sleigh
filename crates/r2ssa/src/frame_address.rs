@@ -2,7 +2,6 @@
 //!
 //! One walker for the stack-protector check and slot promotion, through copies, constants and
 //! same-place merges; `O(definitions + operands)` to build, `O(1)` per question.
-use std::collections::{BTreeMap, BTreeSet};
 
 use crate::arena::OpId;
 use crate::dense::{Csr, DenseId, IdMap};
@@ -33,20 +32,6 @@ pub(crate) struct Definitions {
     constants: IdMap<VarId, Option<u64>>,
     /// The merge solve moved a state past its height; whoever built these refuses the function.
     exhausted: Option<crate::fixpoint::Exhausted>,
-}
-
-/// Where a set of operations sits, for [`Definitions::defined_before_some`].
-pub(crate) struct Reach {
-    /// Each block holding one of the operations, with the last one's index.
-    last: BTreeMap<u64, usize>,
-    /// Each block strictly dominating a block in `last`.
-    above: BTreeSet<u64>,
-}
-
-impl Reach {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.last.is_empty()
-    }
 }
 
 /// What a merge of addresses is, solved once over every merge of the function.
@@ -289,44 +274,6 @@ impl Definitions {
         match (self.position(a), self.position(b)) {
             (Some((block_a, at)), Some((block_b, bt))) if block_a == block_b => at < bt,
             (Some((block_a, _)), Some((block_b, _))) => func.dominates(block_a, block_b),
-            _ => false,
-        }
-    }
-
-    /// The blocks `ops` sit in, each with its last index, and every block strictly dominating one:
-    /// each idom chain is walked until it meets a marked block, so `O(ops + blocks)` inserts.
-    pub(crate) fn reach_of(
-        &self,
-        func: &SSAFunction,
-        ops: impl IntoIterator<Item = OpId>,
-    ) -> Reach {
-        let mut last = BTreeMap::new();
-        for (block, at) in ops.into_iter().filter_map(|op| self.position(op)) {
-            let held = last.entry(block).or_insert(at);
-            *held = (*held).max(at);
-        }
-        let mut above = BTreeSet::new();
-        for block in last.keys() {
-            let mut up = func.idom(*block);
-            while let Some(dominator) = up.filter(|dominator| above.insert(*dominator)) {
-                up = func.idom(dominator);
-            }
-        }
-        Reach { last, above }
-    }
-
-    /// Whether `var`'s definition, an operation or a merge, runs before some operation of `reach` on
-    /// every path to it. `O(log blocks)`.
-    pub(crate) fn defined_before_some(&self, var: VarId, reach: &Reach) -> bool {
-        let reaches = |block: u64, at: Option<usize>| {
-            reach.above.contains(&block)
-                || (reach.last.get(&block)).is_some_and(|last| at.is_none_or(|at| at < *last))
-        };
-        match (self.defs.get(var), self.phi_blocks.get(var)) {
-            (Some((def, _)), _) => {
-                (self.position(*def)).is_some_and(|(block, at)| reaches(block, Some(at)))
-            }
-            (None, Some(head)) => reaches(*head, None),
             _ => false,
         }
     }
