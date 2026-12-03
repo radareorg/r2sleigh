@@ -1750,13 +1750,18 @@ pub(crate) fn mapping_premises(
     premises
 }
 
-/// A mapping onto the arity `Arity` settles over direct calls: `settle` reads callee facts only, so
-/// the row witnesses itself as an alone read's own statement does (ruling 2026-12-02, D718).
+/// A mapping onto the arity `Arity` settles over direct calls: the alone read's premises, never
+/// the closed world, since `settle` asks no caller (ruling 2026-12-02, D718, invariant 5).
 pub(crate) fn settled_mapping(
     settled: &r2ssa::SourceFunctionInterface,
     alone_premises: r2source::Premises,
 ) -> r2source::Premises {
-    own_mapping(Some(settled), alone_premises)
+    let mut premises = alone_premises;
+    // A floor's slots past it are mapped by what the caller writes, which the closed world bounds.
+    if !settled.arity().is_exact() {
+        premises.insert(r2source::Premise::ClosedWorld);
+    }
+    premises
 }
 
 /// A read's mapping onto its own interface: the read is its own alone read (D592).
