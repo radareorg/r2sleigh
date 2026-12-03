@@ -1590,6 +1590,45 @@ fn fill(words: &mut [u64], from: usize, to: usize) {
     }
 }
 
+/// Each register's definition on the dominator-tree path a walk is at, with the log that restores
+/// what a subtree's definitions replaced.
+#[derive(Default)]
+struct Holding {
+    current: BTreeMap<crate::CanonicalStorageId, VarId>,
+    undo: Vec<(crate::CanonicalStorageId, Option<VarId>)>,
+}
+
+impl Holding {
+    fn define(&mut self, storage: Option<crate::CanonicalStorageId>, var: VarId) {
+        if let Some(storage) = storage {
+            self.undo.push((storage, self.current.insert(storage, var)));
+        }
+    }
+
+    /// The definitions held now that are `wanted` versions.
+    fn wanted<'a>(
+        &'a self,
+        wanted: &'a BTreeMap<crate::CanonicalStorageId, BTreeSet<VarId>>,
+    ) -> impl Iterator<Item = VarId> + 'a {
+        let held = move |(storage, var): (&_, &VarId)| {
+            (wanted.get(storage)).is_some_and(|vars| vars.contains(var))
+        };
+        (self.current.iter())
+            .filter(move |at| held(*at))
+            .map(|(_, var)| *var)
+    }
+
+    /// Back to the state the log had at `mark`.
+    fn rewind(&mut self, mark: usize) {
+        for (storage, previous) in self.undo.drain(mark..).rev() {
+            match previous {
+                Some(var) => self.current.insert(storage, var),
+                None => self.current.remove(&storage),
+            };
+        }
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// Blocks `reaching_rewrites` evaluated.
@@ -2308,7 +2347,7 @@ impl<'a> Walker<'a> {
     }
 
     /// A tail transfer hands on what each register holds where it runs: the nearest definition up
-    /// its dominator chain (D381). `O(tails x ops on their chains)`, cut once all are decided.
+    /// its dominator chain (D381), each tail's found in one walk of the tree.
     fn hand_to_tails(&mut self) {
         let mut wanted = BTreeMap::<crate::CanonicalStorageId, BTreeSet<VarId>>::new();
         for (var, _) in self.values.iter().filter(|(var, _)| *var != self.entry_sp) {
@@ -2320,11 +2359,15 @@ impl<'a> Walker<'a> {
                 wanted.entry(storage).or_default().insert(var);
             }
         }
-        let tails = (self.site.calls.iter()).filter(|call| call.tail);
-        let held = (tails.filter_map(|call| self.defs.position(call.op)))
-            .flat_map(|at| self.held_at(at, &wanted))
-            .collect::<BTreeSet<_>>();
-        let handed = (held.iter())
+        let mut tails = BTreeMap::<u64, BTreeSet<usize>>::new();
+        let calls = (self.site.calls.iter()).filter(|call| call.tail);
+        for (block, at) in calls.filter_map(|call| self.defs.position(call.op)) {
+            tails.entry(block).or_default().insert(at);
+        }
+        if wanted.is_empty() || tails.is_empty() {
+            return;
+        }
+        let handed = (self.held_at_tails(&tails, &wanted).iter())
             .filter_map(|var| self.values.get(*var).cloned())
             .collect::<Vec<_>>();
         for value in &handed {
@@ -2332,35 +2375,67 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// The `wanted` values their registers hold before operation `at` of `block`.
-    fn held_at(
+    /// The `wanted` values their registers hold before each tail operation (`tails`, by block):
+    /// SSA renaming's preorder walk of the dominator tree. `O(blocks + ops + tails x registers)`.
+    fn held_at_tails(
         &self,
-        (block, at): (u64, usize),
+        tails: &BTreeMap<u64, BTreeSet<usize>>,
         wanted: &BTreeMap<crate::CanonicalStorageId, BTreeSet<VarId>>,
-    ) -> Vec<VarId> {
-        let mut decided = BTreeSet::new();
-        let mut held = Vec::new();
-        let mut up = Some((block, Some(at)));
-        while let Some((addr, before)) = up.filter(|_| decided.len() < wanted.len()) {
-            let block = self.func.get_block(addr);
-            let ops = block.map_or(&[][..], |block| {
-                &block.ops()[..before.unwrap_or(block.ops().len())]
-            });
-            let phis = block.map_or(&[][..], |block| block.phis());
-            let defined =
-                (ops.iter().rev().filter_map(SSAOp::dst)).chain(phis.iter().map(|phi| &phi.dst));
-            for var in defined {
-                let found = self.func.storage_of(*var);
-                if let Some((storage, vars)) = found.and_then(|found| wanted.get_key_value(&found))
-                    && decided.insert(*storage)
-                    && vars.contains(var)
-                {
-                    held.push(*var);
-                }
+    ) -> BTreeSet<VarId> {
+        let mut held = BTreeSet::new();
+        let mut holding = Holding::default();
+        let mut path = Vec::<(u64, usize)>::new();
+        let mut reached = BTreeSet::new();
+        let tree = self.func.domtree();
+        for addr in tree.preorder() {
+            while let Some(&(top, mark)) = path.last()
+                && Some(top) != tree.idom(addr)
+            {
+                path.pop();
+                holding.rewind(mark);
             }
-            up = self.func.idom(addr).map(|dominator| (dominator, None));
+            path.push((addr, holding.undo.len()));
+            let at = tails.get(&addr);
+            self.held_in_block(addr, (at, wanted), &mut holding, &mut held);
+            if at.is_some() {
+                reached.insert(addr);
+            }
+        }
+        // A block the tree does not reach has no dominator: only its own definitions are held.
+        for (addr, at) in tails.iter().filter(|(addr, _)| !reached.contains(*addr)) {
+            let mut alone = Holding::default();
+            self.held_in_block(*addr, (Some(at), wanted), &mut alone, &mut held);
         }
         held
+    }
+
+    /// One block of [`Self::held_at_tails`]: its merges, then its operations in order, each tail
+    /// reading what `holding` states before it runs.
+    fn held_in_block(
+        &self,
+        addr: u64,
+        (tails, wanted): (
+            Option<&BTreeSet<usize>>,
+            &BTreeMap<crate::CanonicalStorageId, BTreeSet<VarId>>,
+        ),
+        holding: &mut Holding,
+        held: &mut BTreeSet<VarId>,
+    ) {
+        let Some(block) = self.func.get_block(addr) else {
+            return;
+        };
+        let storage = |var: VarId| (self.func.storage_of(var)).filter(|at| wanted.contains_key(at));
+        for phi in block.phis() {
+            holding.define(storage(phi.dst), phi.dst);
+        }
+        for (at, op) in block.ops().iter().enumerate() {
+            if tails.is_some_and(|tails| tails.contains(&at)) {
+                held.extend(holding.wanted(wanted));
+            }
+            if let Some(var) = op.dst() {
+                holding.define(storage(*var), *var);
+            }
+        }
     }
 
     /// The round's table: every escape no callee decides, and what the decision reads.
