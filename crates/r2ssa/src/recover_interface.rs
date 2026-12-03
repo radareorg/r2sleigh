@@ -2668,7 +2668,7 @@ fn recover_interface_inner(
     let enters_supervisor = (graph.insts.iter()).any(|inst| {
         matches!(&inst.payload, crate::graph::InstPayload::Op(op) if func.enters_supervisor(op))
     });
-    // The one arity rule (adr-cold-closure.md §1) settles the skeleton below; a body with no
+    // The one arity rule (doc/adr-cold-closure.md §1) settles the skeleton below; a body with no
     // return of its own spends what the call pushes before its callee reads the argument area.
     let pushed = machine_context
         .filter(|context| context.call_moves_stack_pointer())
@@ -2842,8 +2842,8 @@ fn recover_interface_inner(
 /// Each register's entry values and the lanes minted for them, by the register's location.
 type EntryValues = BTreeMap<r2source::CanonicalLocation, Vec<crate::ValueId>>;
 
-/// The body's arity skeleton (adr-cold-closure.md §1): its uses, kept slots and each call that may
-/// read past its list, beside `stated`'s. `O(calls × R)` reaching walks, `O(R × (V + E))` feeds.
+/// The body's arity skeleton (doc/adr-cold-closure.md §1): its uses, kept slots and each call that
+/// may read past its list, beside `stated`'s: `O(calls × R)` reaching walks, `O(R(V + E))` feeds.
 fn arity_skeleton(
     (func, prep, graph, facts, machine_context): (
         &SSAFunction,

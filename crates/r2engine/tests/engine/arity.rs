@@ -1553,8 +1553,8 @@ const HANDED_TO_A_FLOOR: &[u8] = &[
     0xcc, // 1018 padding
 ];
 
-/// A1, whatever renders: a slot a settled body reads raw, or hands a callee where it may read, is
-/// in its may-read set, as `f` handing `rsi` to `g` in `rsi` and `rdx` (D730; `mutants_d730.py`).
+/// A1, whatever renders: a slot a settled body reads raw or hands a callee where it may read is in
+/// its may-read set, on every body of the three fixtures below (D730; `mutants_d730.py`).
 #[test]
 fn a1_every_slot_a_settled_body_reads_raw_or_hands_on_is_one_it_may_read() {
     let contained = |code: &'static [u8], bodies: &[(&str, u64, u64)]| {
@@ -1570,14 +1570,17 @@ fn a1_every_slot_a_settled_body_reads_raw_or_hands_on_is_one_it_may_read() {
         );
         assert_eq!(stats.arity_uncontained, 0, "{stats:?}");
     };
+    // Both rows of the mutual recursion.
     contained(
         MUTUAL_TAIL_JUMPS,
         &[("odd", BASE, 0x29), ("even", BASE + 0x30, 0x2c)],
     );
+    // The two-lane callee and its caller.
     contained(
         BOTH_LANES_WRITTEN,
         &[("f", BASE, 0x09), ("caller", BASE + 0x10, 0x1b)],
     );
+    // `f` hands `rsi` to `g` in `rsi` and `rdx` and reads nothing itself.
     contained(
         HANDED_TO_A_FLOOR,
         &[("g", BASE, 0x0b), ("f", BASE + 0x10, 0x08)],

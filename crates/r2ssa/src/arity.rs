@@ -1,4 +1,4 @@
-//! The one arity rule (adr-cold-closure.md §1): recovery states a body's skeleton, and [`settle`]
+//! The one arity rule (doc/adr-cold-closure.md §1): recovery states a body's skeleton, [`settle`]
 //! decides its arity from it and its callees' statements, monotone in them; pure, total, no cap.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -352,8 +352,8 @@ impl CalleeArity {
         }
     }
 
-    /// What `settled` states of `skeleton`'s body to a call, never less than `stated` (tested): its
-    /// parameters and reads, exact with no read past them, no area parameter and no save area.
+    /// What `settled` states of the body to a call, at least `stated` (tested): its parameters and
+    /// reads, exact with none past them, area parameter or save area; any slot where `stated` does.
     fn settled(skeleton: &AritySkeleton, settled: &Settled) -> Self {
         let mut arity = Self::nothing(settled.uses.len());
         let parameters = (skeleton.sections.iter().zip(&settled.counts))
@@ -418,8 +418,8 @@ pub fn settle(
     if !recurses {
         return settle_against(skeleton, statement_of);
     }
-    // The self call reads the iterate from an exact statement of nothing: counts only rise (at
-    // most R) and exactness falls at most once per count, so this ends within 2(R + 1) rounds.
+    // The self call reads the iterate from exact-nothing: counts rise at most R times, exactness
+    // falls once per count, so within 2(R + 1) rounds at the least counts and greatest exactness.
     let mut own = CalleeArity::nothing(skeleton.uses.len());
     loop {
         let settled = settle_against(skeleton, &|callee| match callee == entry {

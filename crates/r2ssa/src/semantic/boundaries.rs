@@ -2935,8 +2935,8 @@ pub(crate) fn reaching_source_return_register_in_block(
     found
 }
 
-/// Whether the body sets the vector count for the call at `(block_addr, op_index)` alone, a
-/// constant at most 8 only it reads (psABI 3.2.3): variadic evidence, never a bound (D715).
+/// Whether the body alone sets the vector count for the call at `(block_addr, op_index)`, to a
+/// constant ≤ 8 only it reads: variadic evidence; [`count_register_bound`] bounds it (D715).
 fn count_register_set(at: CallPosition<'_>, machine_context: &SourceMachineContext) -> bool {
     let CallPosition {
         prep,

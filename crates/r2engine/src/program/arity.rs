@@ -538,8 +538,8 @@ fn row(
     restated.map(Arc::new)
 }
 
-/// A component's joint least fixpoint by worklist, a caller evaluated again when what it reads of a
-/// member rises; iterates only rise, so `O(k + c·(R + A)·E)` evaluations (D694).
+/// A component's joint least fixpoint by worklist, a caller rerun when what it reads of a member
+/// rises: each slot's `c` facts rise at most twice, A ≤ HOLE_BUDGET: `O(k + c·(R + A)·E)` (D694).
 fn least_fixpoint(
     callers: &[Vec<usize>],
     evaluate: &mut dyn FnMut(usize, &[Iterate]) -> Option<Settled>,

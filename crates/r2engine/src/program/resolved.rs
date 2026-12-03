@@ -273,6 +273,7 @@ fn at_row<S: Source + Sync + 'static>(
     // Where its own interface cannot be restated, the row itself: its alone read at that arity.
     let restated = (recovered.with_settled_parameters(&parameters, row.arity_floor().cloned()))
         .unwrap_or_else(|_| row.as_ref().clone());
+    // The witness: no answer's arity differs from its row's (held at 0 by `census.py stats`).
     if arity(&restated) != arity(&row) {
         db.note_arity_unwitnessed();
     }
