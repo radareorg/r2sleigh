@@ -589,10 +589,11 @@ impl<'a> AddressCollector<'a> {
             return;
         };
         match *op {
-            SSAOp::Store { space, addr, val } => self.store(space, addr, val, true, stack),
+            SSAOp::Store { space, addr, val } => self.store(space, addr, val, stack),
+            // It may not happen: it states no slot's value, only replaces what it may overlap.
             SSAOp::StoreGuarded {
                 space, addr, val, ..
-            } => self.store(space, addr, val, false, stack),
+            } => _ = self.overwrite(space, addr, self.graph.var(val).size, stack),
             ref op
                 if op.is_call()
                     || op.is_memory_write()
@@ -641,29 +642,13 @@ impl<'a> AddressCollector<'a> {
         moved
     }
 
-    /// A store replaces what every slot it may overlap held (any, unplaced or from another base);
-    /// only a `definite` one leaves its slot the stored value's expression (D731).
-    fn store(
-        &self,
-        space: SpaceId,
-        addr: ValueId,
-        val: ValueId,
-        definite: bool,
-        stack: &mut Spills,
-    ) {
+    /// A definite store replaces what every slot it may overlap held and leaves its slot the
+    /// stored value's expression (D731).
+    fn store(&self, space: SpaceId, addr: ValueId, val: ValueId, stack: &mut Spills) {
         let width = self.graph.var(val).size;
-        let Some(root) = self.stack_root(addr) else {
-            stack.retain(|slot, _| slot.space != space);
+        let Some(root) = self.overwrite(space, addr, width, stack) else {
             return;
         };
-        stack.retain(|slot, _| {
-            slot.space != space
-                || (slot.root.base == root.base
-                    && !overlap((slot.root.offset, slot.width), (root.offset, width)))
-        });
-        if !definite {
-            return;
-        }
         let slot = SpillSlotKey { root, space, width };
         match self.cell(val) {
             Derived::Expr(expression) => {
@@ -674,6 +659,27 @@ impl<'a> AddressCollector<'a> {
             }
             Derived::Not => {}
         }
+    }
+
+    /// Drop every slot a write of `width` bytes at `addr` may overlap (any, unplaced or from
+    /// another base); the root it writes at, where one places it (D731).
+    fn overwrite(
+        &self,
+        space: SpaceId,
+        addr: ValueId,
+        width: u32,
+        stack: &mut Spills,
+    ) -> Option<StackAddressRoot> {
+        let Some(root) = self.stack_root(addr) else {
+            stack.retain(|slot, _| slot.space != space);
+            return None;
+        };
+        stack.retain(|slot, _| {
+            slot.space != space
+                || (slot.root.base == root.base
+                    && !overlap((slot.root.offset, slot.width), (root.offset, width)))
+        });
+        Some(root)
     }
 
     /// A load reads its slot's expression, or, at a known address in RAM,
@@ -1952,35 +1958,36 @@ mod tests {
         reload_parameter(&artifact, "tmp:1100:28")
     }
 
+    /// `x0 + 8` stored over the spill slot at `unique[0x10]`, by a guarded store if `guarded`.
+    fn store_over_spill(block: &mut R2ILBlock, guarded: bool) {
+        block.push(R2ILOp::IntAdd {
+            dst: Varnode::unique(0x50, 8),
+            a: Varnode::register(0, 8),
+            b: Varnode::constant(8, 8),
+        });
+        let (addr, val) = (Varnode::unique(0x10, 8), Varnode::unique(0x50, 8));
+        block.push(if guarded {
+            R2ILOp::StoreGuarded {
+                space: SpaceId::Ram,
+                addr,
+                val,
+                guard: Varnode::register(8, 1),
+                ordering: r2il::MemoryOrdering::Relaxed,
+            }
+        } else {
+            R2ILOp::Store {
+                space: SpaceId::Ram,
+                addr,
+                val,
+            }
+        });
+    }
+
     /// D731: a guarded store may not happen, so the slot holds the spill or the new value, and a
     /// guarded load may not happen, so its result is neither the slot's value nor known.
     #[test]
     fn a_guarded_access_states_no_spill_slot_value() {
-        let store = |guarded: bool| {
-            move |block: &mut R2ILBlock| {
-                block.push(R2ILOp::IntAdd {
-                    dst: Varnode::unique(0x50, 8),
-                    a: Varnode::register(0, 8),
-                    b: Varnode::constant(8, 8),
-                });
-                let (addr, val) = (Varnode::unique(0x10, 8), Varnode::unique(0x50, 8));
-                block.push(if guarded {
-                    R2ILOp::StoreGuarded {
-                        space: SpaceId::Ram,
-                        addr,
-                        val,
-                        guard: Varnode::register(8, 1),
-                        ordering: r2il::MemoryOrdering::Relaxed,
-                    }
-                } else {
-                    R2ILOp::Store {
-                        space: SpaceId::Ram,
-                        addr,
-                        val,
-                    }
-                });
-            }
-        };
+        let store = |guarded: bool| move |block: &mut R2ILBlock| store_over_spill(block, guarded);
         assert_eq!(spill_then(store(false), false), Some(0));
         assert_eq!(spill_then(store(true), false), None);
         assert_eq!(spill_then(|_| {}, false), Some(0));
