@@ -224,8 +224,8 @@ pub(crate) fn amd64(embedded: &r2sleigh_lift::EmbeddedMachine) -> r2source::nati
     }
 }
 
-/// The C for that function in a program whose object at 0x2000 is, where `declared`, an `int32_t`.
-fn rendered_returning_object(declared: bool) -> String {
+/// That function lifted in a program whose object at 0x2000 is, where `declared`, an `int32_t`.
+fn lifted_returning_object(declared: bool) -> r2sleigh_lift::TrustedLiftedFunction {
     use r2source::native::{NativeBlock, NativeFunction};
     let embedded = r2sleigh_lift::embedded_machine("x86-64").expect("an x86-64 machine");
     let machine = amd64(&embedded);
@@ -264,7 +264,13 @@ fn rendered_returning_object(declared: bool) -> String {
         member_calls: Vec::new(),
     };
     let snapshot = r2source::native::capture(&machine, function).expect("a capture");
-    let lifted = r2sleigh_lift::Disassembler::lift_owned_function(snapshot).expect("a lift");
+    r2sleigh_lift::Disassembler::lift_owned_function(snapshot).expect("a lift")
+}
+
+/// The C for that function in a program whose object at 0x2000 is, where `declared`, an `int32_t`.
+fn rendered_returning_object(declared: bool) -> String {
+    let embedded = r2sleigh_lift::embedded_machine("x86-64").expect("an x86-64 machine");
+    let lifted = lifted_returning_object(declared);
     let artifact = r2ssa::TrustedSsaArtifact::prepare(lifted).expect("a prepared body");
     let input = r2engine::EngineFunctionDecompileRequestInput::single_function(
         r2engine::EngineFunctionInput {
@@ -545,4 +551,37 @@ fn a_return_one_arm_leaves_untouched_proves_no_result() {
         !text.contains("uint64_t RAX"),
         "a value only one arm produces is no result: {text}"
     );
+}
+
+/// A root read for its interface only takes it from its seal (OR21, D718): collecting the seal
+/// states the same interface, skeleton and premises.
+#[test]
+fn a_seal_states_the_boundary_its_collection_states() {
+    let control = r2ssa::SsaExecutionControl::default();
+    let seal = r2ssa::TrustedSsaArtifact::seal_with_callee_interfaces(
+        lifted_returning_object(false),
+        None,
+        &control,
+        &r2ssa::CalleeEvidence::default(),
+        &std::collections::BTreeSet::new(),
+    )
+    .expect("a seal");
+    let boundary = seal
+        .boundary_without_facts()
+        .expect("no declaration and no format call");
+    let (interface, skeleton) = (boundary.interface.cloned(), boundary.skeleton.cloned());
+    let premises = boundary.premises;
+    assert!(interface.is_some(), "the body's interface is recovered");
+    let artifact = seal.collect(&control).expect("collected facts");
+    let collected = artifact.artifact();
+    let boundary = collected.facts().body_boundary.as_ref();
+    assert_eq!(
+        collected.machine_context().function_interface(),
+        interface.as_ref()
+    );
+    assert_eq!(
+        boundary.and_then(|boundary| boundary.skeleton.as_ref()),
+        skeleton.as_ref()
+    );
+    assert_eq!(collected.function().premises_with_result(), premises);
 }

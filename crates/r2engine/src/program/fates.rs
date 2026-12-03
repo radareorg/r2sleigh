@@ -229,7 +229,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for CallBoundary {
                 let thumb = view.thumb_at(entry);
                 // Each call's per-lane statement composes a callee's supply into the open read (D317).
                 let open = db
-                    .get::<super::analysis::CalleeReads>(&(entry, thumb))
+                    .get::<super::analysis::AloneInterface>(&(entry, thumb))
                     .ok()?;
                 let open = open.0.interface.as_ref()?;
                 let forwarding = (*db.get::<ComponentForwarding>(&entry).ok()?).clone()?;

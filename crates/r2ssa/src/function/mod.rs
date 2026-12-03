@@ -485,10 +485,34 @@ pub struct TrustedSeal {
     entry_bytes: Option<usize>,
 }
 
+/// What a seal states of its body's boundary before its facts are collected (OR21, D718).
+#[derive(Debug, PartialEq, Eq)]
+pub struct SealedBoundary<'a> {
+    pub interface: Option<&'a r2source::SourceFunctionInterface>,
+    pub skeleton: Option<&'a Arc<crate::arity::AritySkeleton>>,
+    pub premises: BTreeSet<r2source::Premise>,
+}
+
 impl TrustedSeal {
     /// The context the function is sealed in: its interface, recovered or stated, and its owners.
     pub const fn machine_context(&self) -> &SourceMachineContext {
         &self.machine_context
+    }
+
+    /// What the collected artifact states of the boundary, checked by `collect`; `None` where
+    /// `seal_body_proven_interface` may move it: a declared result, a call naming a format.
+    pub fn boundary_without_facts(&self) -> Option<SealedBoundary<'_>> {
+        let context = &self.machine_context;
+        let interface = context.function_interface();
+        let declared = interface.is_some_and(r2source::SourceFunctionInterface::types_are_declared);
+        let formats = (context.call_site_interfaces().values())
+            .any(|call| call.format_parameter_rule().is_some());
+        (!declared && !formats).then(|| SealedBoundary {
+            interface,
+            skeleton: (self.finish.body_boundary.as_ref())
+                .and_then(|boundary| boundary.skeleton.as_ref()),
+            premises: self.sealed.function().premises_with_result(),
+        })
     }
 
     /// Every constant a sealed value folds to with what preparation admitted, in value order.
@@ -555,6 +579,11 @@ impl TrustedSeal {
         self,
         control: &C,
     ) -> Result<TrustedSsaArtifact, SsaPrepareError> {
+        #[cfg(debug_assertions)]
+        let unmoved = self.boundary_without_facts().map(|boundary| {
+            let interface = boundary.interface.cloned();
+            (interface, boundary.skeleton.cloned(), boundary.premises)
+        });
         let Self {
             sealed,
             machine_context,
@@ -565,6 +594,24 @@ impl TrustedSeal {
         } = self;
         let artifact =
             SsaArtifact::collect_sealed(sealed, machine_context, finish, control, entry_bytes)?;
+        #[cfg(debug_assertions)]
+        if let Some((interface, skeleton, premises)) = unmoved {
+            let boundary = artifact.facts().body_boundary.as_ref();
+            let collected = SealedBoundary {
+                interface: artifact.machine_context().function_interface(),
+                skeleton: boundary.and_then(|boundary| boundary.skeleton.as_ref()),
+                premises: artifact.function().premises_with_result(),
+            };
+            let sealed = SealedBoundary {
+                interface: interface.as_ref(),
+                skeleton: skeleton.as_ref(),
+                premises,
+            };
+            assert_eq!(
+                sealed, collected,
+                "collecting moved a boundary it states unmoved"
+            );
+        }
         Ok(TrustedSsaArtifact {
             artifact: Arc::new(artifact),
             source_block_count,

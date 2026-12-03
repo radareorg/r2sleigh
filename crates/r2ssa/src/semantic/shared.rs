@@ -1439,15 +1439,15 @@ pub(crate) fn reaching_abi_value_before(
     let merges = |merged: CanonicalStorageId| {
         merged == storage || machine_context.is_low_lane_of(storage, merged)
     };
-    let phi_insts = (graph.phi_insts(block).iter().copied())
-        .filter(|phi| {
-            (graph.inst(*phi))
-                .and_then(|phi| graph.written_storage(phi))
-                .is_some_and(merges)
-        })
-        .collect::<Vec<_>>();
-    if let [phi_inst] = phi_insts.as_slice() {
-        let phi = graph.inst(*phi_inst)?;
+    let mut phi_insts = (graph.phi_insts(block).iter().copied()).filter(|phi| {
+        (graph.inst(*phi))
+            .and_then(|phi| graph.written_storage(phi))
+            .is_some_and(merges)
+    });
+    // One merge answers; a second refuses, so no phi past it is read.
+    let (phi_inst, more) = (phi_insts.next(), phi_insts.next());
+    if let (Some(phi_inst), None) = (phi_inst, more) {
+        let phi = graph.inst(phi_inst)?;
         if policy.allow_distinct_phi_inputs {
             return phi
                 .output
@@ -1470,11 +1470,11 @@ pub(crate) fn reaching_abi_value_before(
         );
         return None;
     }
-    if !phi_insts.is_empty() {
+    if more.is_some() {
         r2il::refusal_evidence!(
             "reaching-abi-value",
             "{block_addr:#x} has {} phis for {storage:?}",
-            phi_insts.len()
+            phi_insts.count() + 2
         );
         return None;
     }
@@ -1507,17 +1507,32 @@ pub(crate) fn reaching_abi_value_before(
         );
         return None;
     }
-    // The path holds this block while its predecessors are walked, and only then.
-    visited.insert(block_addr, boundary_op_index);
-    let joined = (predecessors.iter()).try_for_each(|predecessor| {
-        match reaching_abi_value_at_end(search, *predecessor, visited, ends)? {
-            ReachingAbiPath::Reaches(state) => values.push(state),
-            ReachingAbiPath::Cycle => {}
+    // The block joins the path while its predecessors are walked and leaves it after: each
+    // predecessor's walk sees exactly the path to it (one map, never copied per block).
+    #[cfg(debug_assertions)]
+    let path = visited.len();
+    let entered = visited.insert(block_addr, boundary_op_index);
+    debug_assert!(entered.is_none(), "{block_addr:#x} is already on the path");
+    let mut refused = false;
+    for predecessor in &predecessors {
+        match reaching_abi_value_at_end(search, *predecessor, visited, ends) {
+            Some(ReachingAbiPath::Reaches(state)) => values.push(state),
+            Some(ReachingAbiPath::Cycle) => {}
+            None => {
+                refused = true;
+                break;
+            }
         }
-        Some(())
-    });
-    visited.remove(&block_addr);
-    joined?;
+    }
+    match entered {
+        Some(at) => _ = visited.insert(block_addr, at),
+        None => _ = visited.remove(&block_addr),
+    }
+    #[cfg(debug_assertions)]
+    assert_eq!(visited.len(), path, "{block_addr:#x}: a walk left the path");
+    if refused {
+        return None;
+    }
     let [first, rest @ ..] = values.as_slice() else {
         // Every way in came round a loop: this block is reachable only
         // through itself, and nothing outside it defined the storage.

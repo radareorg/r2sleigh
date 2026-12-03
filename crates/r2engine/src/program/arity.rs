@@ -9,7 +9,7 @@ use r2ssa::arity::{AritySkeleton, Callee, CalleeArity, Settled, Uncontained};
 use r2ssa::body_boundary::SlotUse;
 use r2ssa::dense::{DenseId, Node as Dense, Reached};
 
-use super::analysis::{CalleeReads, Shared};
+use super::analysis::{AloneInterface, CalleeReads, Shared};
 use super::{ProgramInputs, Source, View};
 use crate::native::CalleeRead;
 use crate::query::db::{Db, Hold, Query, Retention};
@@ -228,9 +228,12 @@ fn prepare_alone<S: Source + Sync + 'static>(
                     if held(db, node, root).is_some() {
                         return Step::Done(Prepared::Leaf);
                     }
-                    // A held read gathers nothing, so the walk asked last stays (a root's, D730).
-                    if let Ok(Some(read)) = db.held::<CalleeReads>(&node) {
-                        return Step::Done(Prepared::Read(Some(Arc::clone(&read.0))));
+                    // A held read gathers nothing, so the walk asked last stays (a root's, D730), nor
+                    // does a root read for its interface only (D718).
+                    let read = db.held::<CalleeReads>(&node).ok().flatten();
+                    if read.is_some() || interface_only(db, node) {
+                        let read = read.map(|read| Arc::clone(&read.0));
+                        return Step::Done(Prepared::Read(read.or_else(|| alone(db, node).ok())));
                     }
                     // Gathers run in the workers' order: none reuses a walk for being asked last.
                     db.drop_newest::<super::analysis::Walked>();
@@ -324,8 +327,16 @@ fn alone<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     node: Node,
 ) -> Result<Arc<CalleeRead>, crate::query::db::Cycle> {
+    if interface_only(db, node) {
+        return Ok(Arc::clone(&db.get::<AloneInterface>(&node)?.0));
+    }
     let read = db.get::<CalleeReads>(&node)?;
     Ok(Arc::clone(&read.0))
+}
+
+/// Whether only a body's interface was read, which is all an arity reads (OR21, D718).
+fn interface_only<S: Source + Sync + 'static>(db: &Db<ProgramInputs<S>>, node: Node) -> bool {
+    !db.holds::<CalleeReads>(&node) && db.holds::<AloneInterface>(&node)
 }
 
 /// The hand-on graph's edges: each walked body but itself whose statement `settle` reads

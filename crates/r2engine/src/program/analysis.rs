@@ -323,6 +323,50 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for CalleeReads {
     }
 }
 
+/// A body's alone read as its closed decision and its arity read them: its held `CalleeReads` row,
+/// else the body read for its interface only, which states the same (OR21, D718).
+pub(super) struct AloneInterface;
+
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for AloneInterface {
+    type Key = (u64, bool);
+    type Value = Shared<CalleeRead>;
+    const NAME: &'static str = "alone-interface";
+    const RETENTION: Retention = Retention::Held;
+
+    /// Work: a held row's `Arc`, or one construction and seal where the seal is the answer.
+    fn compute(db: &Db<ProgramInputs<S>>, &(address, thumb): &(u64, bool)) -> Shared<CalleeRead> {
+        let held = db.held::<CalleeReads>(&(address, thumb));
+        if let Ok(Some(read)) = &held {
+            return (**read).clone();
+        }
+        // No alone read asks a closed decision or an arity, so none runs below this one.
+        if held.is_err() {
+            db.defect(format_args!(
+                "alone-interface {address:#x} inside its own alone read"
+            ));
+            let premises = r2source::Premises::new();
+            return Shared(Arc::new(unread(Unreadable::NotPrepared, premises)));
+        }
+        let view = View::new(db, true);
+        let read = match alone_inputs(db, &view, (address, thumb)) {
+            Err(reason) => unread(reason, r2source::Premises::new()),
+            Ok((_, target, walk)) => {
+                let stated = Stated {
+                    resolver: Some(&view),
+                    ..Stated::default()
+                };
+                crate::native::interface_read(&target, &view, address, &walk, stated)
+            }
+        };
+        let read = Shared(Arc::new(read));
+        // A read that had to be collected is the `CalleeReads` row itself: held there for its readers.
+        if !matches!(read.0.facts, Err(crate::native::Unreadable::InterfaceOnly)) {
+            db.deposit::<CalleeReads>([((address, thumb), read.clone())]);
+        }
+        read
+    }
+}
+
 /// One callee resolved on its walk against its imports and what else is `stated` of its callees.
 pub(super) fn callee_read<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
