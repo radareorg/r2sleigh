@@ -3001,6 +3001,38 @@ mod tests {
         );
     }
 
+    /// D755: `sp - (1 << 12) - 0xd70` is the exact place -0x1d70, no index from -0xd70, so the
+    /// address stored away leaves there.
+    #[test]
+    fn a_shifted_immediate_is_no_index() {
+        use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.push(R2ILOp::IntLeft {
+            dst: Varnode::unique(0, 8),
+            a: Varnode::constant(1, 8),
+            b: Varnode::constant(0xc, 4),
+        });
+        block.push(R2ILOp::IntSub {
+            dst: Varnode::unique(0x100, 8),
+            a: Varnode::register(16, 8),
+            b: Varnode::unique(0, 8),
+        });
+        block.push(R2ILOp::IntSub {
+            dst: Varnode::unique(0x108, 8),
+            a: Varnode::unique(0x100, 8),
+            b: Varnode::constant(0xd70, 8),
+        });
+        block.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: Varnode::register(0, 8),
+            val: Varnode::unique(0x108, 8),
+        });
+        assert_eq!(
+            extents_of(&[block]),
+            BTreeMap::from([(-0x1d70, BTreeSet::from([Extent::Either]))])
+        );
+    }
+
     /// D755: a stack pointer stepped down in a loop (`alloca` in a loop) holds no exact place: the
     /// frame is dynamic at the loop's head and every place may be reached.
     #[test]
