@@ -246,6 +246,11 @@ impl Definitions {
         u64::try_from(base.wrapping_add(offset)).ok()
     }
 
+    /// The block whose merge defines `var`.
+    pub(crate) fn phi_block(&self, var: VarId) -> Option<u64> {
+        self.phi_blocks.get(var).copied()
+    }
+
     /// The sources of the merge defining `var`, empty where no merge does.
     pub(crate) fn phi_sources(&self, var: VarId) -> &[VarId] {
         self.phis.get(var).map_or(&[], Vec::as_slice)

@@ -505,6 +505,14 @@ impl Value {
         Self::Points(BTreeSet::from([point]))
     }
 
+    /// Every point is an exact place.
+    fn placed(&self) -> bool {
+        match self {
+            Self::Points(points) => (points.iter()).all(|point| matches!(point, Point::Exact(_))),
+            Self::Top => false,
+        }
+    }
+
     fn exact(&self) -> Option<i64> {
         match self {
             Self::Points(points) if points.len() == 1 => match points.first() {
@@ -2011,6 +2019,9 @@ impl<'a> Walker<'a> {
             .get(var)
             .map_or_else(|| value.clone(), |known| known.join(&value));
         if self.values.get(var) != Some(&joined) {
+            if !joined.placed() && self.is_stack_pointer(var) {
+                self.dynamic_at(var);
+            }
             self.values.insert(var, joined);
             self.pending.push(var);
         }
@@ -2018,6 +2029,23 @@ impl<'a> Walker<'a> {
 
     fn escape(&mut self, value: &Value) {
         self.points.escape(value);
+    }
+
+    fn is_stack_pointer(&self, var: VarId) -> bool {
+        let pointer = self.func.storage_of(self.entry_sp);
+        pointer.is_some() && self.func.storage_of(var) == pointer
+    }
+
+    /// The stack pointer `var` holds an address no offset places: the frame is dynamic (D355), and
+    /// what is reached through it is bounded by no place, so every place may be (D755).
+    fn dynamic_at(&mut self, var: VarId) {
+        let instruction = match self.defs.op(var) {
+            Some((id, _)) => self.func.instruction_of(*id),
+            None => self.defs.phi_block(var),
+        };
+        let frame = instruction.map(|instruction| DynamicFrame { instruction });
+        self.points.dynamic = self.points.dynamic.into_iter().chain(frame).min();
+        self.points.set_whole();
     }
 
     /// An access at `op` no exact load or store states, joined with what `op` was found to do.
@@ -2138,15 +2166,6 @@ impl<'a> Walker<'a> {
             SSAOp::IntAdd { dst, a, b } | SSAOp::IntSub { dst, a, b } => {
                 let subtract = matches!(op, SSAOp::IntSub { .. });
                 let next = self.displaced(var, value, (*a, *b), subtract);
-                // The stack pointer moved by what no constant states: the frame is dynamic.
-                let pointer = self.func.storage_of(*dst) == self.func.storage_of(self.entry_sp);
-                if pointer && value.exact().is_some() && next.exact().is_none() {
-                    let instruction = self
-                        .func
-                        .instruction_of(id)
-                        .map(|at| DynamicFrame { instruction: at });
-                    self.points.dynamic = self.points.dynamic.into_iter().chain(instruction).min();
-                }
                 self.set(*dst, next);
             }
             // Handed to a callee's position, it leaves by the callee's reach, the decision's to read.
@@ -2789,6 +2808,15 @@ mod tests {
 
     /// The extent each frame point an access or escape states has, by entry offset.
     fn extents_of(blocks: &[r2il::R2ILBlock]) -> BTreeMap<i64, BTreeSet<Extent>> {
+        let points = points_of(blocks);
+        let mut extents = BTreeMap::<i64, BTreeSet<Extent>>::new();
+        for point in points.reaching() {
+            extents.entry(point.at).or_default().insert(point.extent);
+        }
+        extents
+    }
+
+    fn points_of(blocks: &[r2il::R2ILBlock]) -> FramePoints {
         use r2il::{ArchSpec, RegisterDef};
         let mut arch = ArchSpec::new("aarch64");
         arch.addr_size = 8;
@@ -2823,12 +2851,11 @@ mod tests {
             interface,
         )
         .expect("artifact");
-        let points = artifact.function().frame_points().expect("walked frame");
-        let mut extents = BTreeMap::<i64, BTreeSet<Extent>>::new();
-        for point in points.reaching() {
-            extents.entry(point.at).or_default().insert(point.extent);
-        }
-        extents
+        artifact
+            .function()
+            .frame_points()
+            .expect("walked frame")
+            .clone()
     }
 
     /// D731: `zext32(w1) << 32` and `(x1 & INT64_MAX) * 2` may set the top bit, so are no upward
@@ -2972,5 +2999,48 @@ mod tests {
             above,
             BTreeMap::from([(-0x38, BTreeSet::from([Extent::Upward]))])
         );
+    }
+
+    /// D755: a stack pointer stepped down in a loop (`alloca` in a loop) holds no exact place: the
+    /// frame is dynamic at the loop's head and every place may be reached.
+    #[test]
+    fn a_stack_pointer_moved_in_a_loop_is_a_dynamic_frame() {
+        use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
+        let sp = Varnode::register(16, 8);
+        let step = R2ILOp::IntSub {
+            dst: sp.clone(),
+            a: sp.clone(),
+            b: Varnode::constant(0x10, 8),
+        };
+        let mut entry = R2ILBlock::new(0x1000, 4);
+        entry.push(step.clone());
+        let mut body = R2ILBlock::new(0x1004, 4);
+        body.push(step);
+        body.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: sp,
+            val: Varnode::constant(0, 8),
+        });
+        body.push(R2ILOp::IntNotEqual {
+            dst: Varnode::unique(0x200, 1),
+            a: Varnode::register(8, 8),
+            b: Varnode::constant(0, 8),
+        });
+        body.push(R2ILOp::CBranch {
+            target: Varnode::ram(0x1004, 8),
+            cond: Varnode::unique(0x200, 1),
+        });
+        let mut exit = R2ILBlock::new(0x1008, 4);
+        exit.push(R2ILOp::Return {
+            target: Varnode::register(8, 8),
+        });
+        let points = points_of(&[entry, body, exit]);
+        assert_eq!(
+            points.dynamic_frame(),
+            Some(DynamicFrame {
+                instruction: 0x1004
+            })
+        );
+        assert!(points.whole);
     }
 }
