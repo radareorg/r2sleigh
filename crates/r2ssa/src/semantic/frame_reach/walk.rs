@@ -2402,13 +2402,6 @@ impl<'a> Walker<'a> {
             path.push((addr, holding.undo.len()));
             self.held_in_block(addr, (tails, wanted), &mut holding, &mut held);
         }
-        // A block the tree does not reach has no dominator: only its own definitions are held.
-        let alone = (self.func.block_addrs().iter().copied())
-            .filter(|addr| *addr != tree.entry && tree.idom(*addr).is_none());
-        for addr in alone {
-            let mut holding = Holding::default();
-            self.held_in_block(addr, (tails, wanted), &mut holding, &mut held);
-        }
         held
     }
 
