@@ -1442,9 +1442,8 @@ fn calls_through_a_diamond_into_a_loop() -> SsaArtifact {
     .expect("the calls prepare")
 }
 
-/// A batch of walks sharing clean blocks' answers (`ReachingWalks`) answers every boundary of every
-/// block as each walk alone does, twice over, for every storage and both merge policies; no block
-/// a loop reaches is clean (doc/adr-cold-closure.md, Reaching walks).
+/// A batch sharing clean blocks' answers (`ReachingWalks`) answers each boundary as a walk alone,
+/// twice, per storage and policy; no block a loop reaches is clean (doc/adr-cold-closure.md).
 #[test]
 fn a_batch_of_walks_answers_as_each_walk_alone() {
     let artifact = calls_through_a_diamond_into_a_loop();

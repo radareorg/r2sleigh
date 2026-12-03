@@ -1175,8 +1175,13 @@ pub(crate) fn convention_call_boundary(
         };
         // A call whose signature nothing knows takes its arity from the registers this body provably
         // wrote before it, and at least the `at_least` its callee's own body reads, whoever wrote them.
-        // Below the floor the callee reads the slot whatever merges into it.
-        let reaching = reaching_abi_value_at(&at, machine_context, *slot, position < at_least);
+        let reaching = reaching_abi_value_at(
+            &at,
+            machine_context,
+            *slot,
+            // Below the floor the callee reads the slot whatever merges into it.
+            position < at_least,
+        );
         let value = match reaching {
             // What an earlier call left ends the count, unless the body writes a later slot: then the
             // result may be passed on (an accumulator) and the count is unproven.
