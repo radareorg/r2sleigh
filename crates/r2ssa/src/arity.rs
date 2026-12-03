@@ -1321,33 +1321,13 @@ impl RawReads {
             let inputs = graph.inputs(inst.id).iter();
             roots.extend(inputs.filter(|input| Some(**input) != saved));
         }
-        // Every result lane, whatever is decided (D694): what wrote the bytes a merge, a byte view
-        // or an insert's base hands back is read, an entry byte never (ruling 4 open).
-        let mut handed = IdSet::new(graph.values.len());
+        // Every result lane, whatever is decided (D694, D734).
         let mut back = Vec::new();
         for lane in lanes {
             let returned = crate::liveout::FunctionLiveOut::over_every_return(func, graph, lane);
             back.extend(returned.values.iter());
         }
-        while let Some(value) = back.pop() {
-            if !handed.insert(value) {
-                continue;
-            }
-            let Some(inst) = graph.def_inst(value).and_then(|inst| graph.inst(inst)) else {
-                continue;
-            };
-            match &inst.payload {
-                InstPayload::Phi { .. }
-                | InstPayload::Op(SSAOp::Subpiece { .. } | SSAOp::Piece { .. }) => {
-                    back.extend(graph.inputs(inst.id).iter().copied());
-                }
-                InstPayload::Op(SSAOp::Insert(insert)) => {
-                    back.push(insert.src);
-                    roots.extend([insert.value, insert.position]);
-                }
-                InstPayload::Op(_) => roots.push(value),
-            }
-        }
+        roots.extend(handed_back_roots(graph, back));
         Self {
             read: read_through_stores(graph, roots, &loaded, &stores),
         }
@@ -1357,6 +1337,39 @@ impl RawReads {
     pub(crate) fn reads(&self, value: crate::ValueId) -> bool {
         self.read.contains(value)
     }
+}
+
+/// What an operation reads of the values `returned` hands back: through merges, byte views and an
+/// insert's base to the operations that wrote them, an entry byte never (D358, OR22). O(V).
+pub(crate) fn handed_back_roots(
+    graph: &crate::graph::SsaGraph,
+    returned: impl IntoIterator<Item = crate::ValueId>,
+) -> Vec<crate::ValueId> {
+    use crate::SSAOp;
+    use crate::graph::InstPayload;
+    let mut handed = IdSet::new(graph.values.len());
+    let mut back = returned.into_iter().collect::<Vec<_>>();
+    let mut roots = Vec::new();
+    while let Some(value) = back.pop() {
+        if !handed.insert(value) {
+            continue;
+        }
+        let Some(inst) = graph.def_inst(value).and_then(|inst| graph.inst(inst)) else {
+            continue;
+        };
+        match &inst.payload {
+            InstPayload::Phi { .. }
+            | InstPayload::Op(SSAOp::Subpiece { .. } | SSAOp::Piece { .. }) => {
+                back.extend(graph.inputs(inst.id).iter().copied());
+            }
+            InstPayload::Op(SSAOp::Insert(insert)) => {
+                back.push(insert.src);
+                roots.extend([insert.value, insert.position]);
+            }
+            InstPayload::Op(_) => roots.push(value),
+        }
+    }
+    roots
 }
 
 /// The values the closure of `roots` reaches a byte of, a read value's framed object adding its

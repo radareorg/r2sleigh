@@ -1514,29 +1514,6 @@ fn float_bytes(closed: r2source::SourceClosedResult) -> Option<u8> {
     }
 }
 
-/// A written float lane no read decided as an observation root: what the body wrote there, at the
-/// widest lane it wrote, so a merge handing back the caller's entry reads none of it (D358).
-fn float_root(
-    func: &SSAFunction,
-    graph: &SsaGraph,
-    facts: &crate::semantic::PreparedFunctionFacts,
-    (live_out, float): (crate::liveout::FunctionLiveOut, CanonicalStorageId),
-) -> Option<crate::liveout::FunctionLiveOut> {
-    let written = live_out.written(graph);
-    let storages = written
-        .iter()
-        .filter_map(|value| graph.value(value)?.canonical_storage);
-    // The register a lane write puts whole (AArch64's z0 under q0) is the slot the width is read in.
-    let size = storages.map(|storage| storage.size).max()?.max(float.size);
-    let slot = CanonicalStorageId { size, ..float };
-    match recovered_result(func, graph, facts, &written, slot) {
-        RecoveredFunctionResult::Register(wrote) => {
-            Some(live_out.written_only(wrote.observed().size))
-        }
-        _ => None,
-    }
-}
-
 /// The low `bytes` of the float slot, where they fit it.
 fn float_lane(float: CanonicalStorageId, bytes: u8) -> CanonicalStorageId {
     CanonicalStorageId {
@@ -2037,7 +2014,7 @@ fn recover_interface_inner(
                         float: true,
                         above: r2source::SourceAbove::Undefined,
                     });
-                    candidate_live_out = float_live_out.demanding(observed.size);
+                    candidate_live_out = float_live_out;
                     applied = closed;
                 }
                 _ => {
@@ -2071,16 +2048,13 @@ fn recover_interface_inner(
                         above: r2source::SourceAbove::Undefined,
                     });
                     result_carriers = None;
-                    candidate_live_out = float_live_out.demanding(observed.size);
+                    candidate_live_out = float_live_out;
                     applied = closed;
                 }
                 // A written float lane is a carrier no read decided: never void (D200). One an unstated
                 // call fills is that call's (`result_calls`).
                 None if result == RecoveredFunctionResult::Void => {
                     result = RecoveredFunctionResult::Unproven;
-                    // What feeds the written lane is observed: its inputs are parameters.
-                    let root = float_root(func, graph, &facts, (float_live_out.clone(), float));
-                    candidate_live_out = root.unwrap_or(float_live_out);
                     if result_register_written(func, graph, float, Some(&facts), (true, false))
                         .is_some()
                     {
@@ -2095,8 +2069,7 @@ fn recover_interface_inner(
                         float_unwritten: false,
                     });
                 }
-                // An argument handed back beside a written float: the callers' reads choose, and
-                // what feeds the written lane is observed, as the integer one names no value (D358).
+                // An argument handed back beside a written float: the callers' reads choose (D358).
                 None if handed_back => {
                     result_carriers = Some(r2source::SourceResultCarriers {
                         integer: candidate,
@@ -2106,8 +2079,6 @@ fn recover_interface_inner(
                         float_second: None,
                         float_unwritten: false,
                     });
-                    let root = float_root(func, graph, &facts, (float_live_out, float));
-                    candidate_live_out = root.unwrap_or(candidate_live_out);
                 }
                 None => {}
             }
@@ -2144,7 +2115,6 @@ fn recover_interface_inner(
         }
         if !candidate_live_out.is_empty()
             && (candidate_live_out.unresolved_blocks().next().is_none()
-                || candidate_live_out.is_written_only()
                 || result.register().is_some()
                 || matches!(result, RecoveredFunctionResult::Pair { .. }))
         {
@@ -2293,24 +2263,16 @@ fn recover_interface_inner(
             result,
             RecoveredFunctionResult::Register(RecoveredResult { float: false, .. })
         );
-    // A caller may read any lane of an unproven result: what the body writes to one no decision
-    // roots is observed at the bytes it writes, an entry byte it hands back never (D358, D694).
-    let mut returned = live_out.roots(graph);
-    if result == RecoveredFunctionResult::Unproven {
-        let rooted = (live_out.iter())
-            .filter_map(|value| graph.value(value)?.canonical_storage)
-            .collect::<Vec<_>>();
-        let mut lanes = (slots.results.iter().map(|lane| lane.storage))
-            .filter(|lane| !rooted.iter().any(|storage| overlaps(*storage, *lane)))
-            .peekable();
-        if lanes.peek().is_some() {
-            let written = func.written_or_captured();
-            for lane in lanes {
-                let at_returns = direct_returns(func, graph, &facts, &[lane]);
-                returned.extend(written_roots(graph, &written, &at_returns));
-            }
-        }
-    }
+    // Every result lane at the direct returns, whatever the decision, by A1's own rule: the
+    // operations that wrote what a return hands back are read (D734, adr-cold-closure.md).
+    let at_returns = (slots.results.iter()).flat_map(|lane| {
+        direct_returns(func, graph, &facts, &[lane.storage])
+            .iter()
+            .collect::<Vec<_>>()
+    });
+    let returned = (crate::arity::handed_back_roots(graph, at_returns).into_iter())
+        .map(|value| (value, crate::bytes::ByteMask::All))
+        .collect::<Vec<_>>();
     r2il::refusal_evidence!(
         "interface-recovery",
         "observation roots: live_out={} returned={} unresolved_blocks={} positive obligations={}",
@@ -3723,30 +3685,6 @@ fn direct_return_result(
     defines.then_some(direct)
 }
 
-/// The definitions `at_returns` hands back, each at the bytes its instruction `written` wrote: an
-/// entry byte a merge hands back is the caller's, not read (D358). O(values reached × bytes).
-#[cfg_attr(
-    dylint_lib = "r2sleigh_lints",
-    allow(
-        scan_in_loop,
-        reason = "one lane's definitions at the returns, each read off the lift's record of its op; only a later projection walks its own inputs"
-    )
-)]
-fn written_roots(
-    graph: &SsaGraph,
-    written: &crate::lanes::Written,
-    at_returns: &crate::liveout::FunctionLiveOut,
-) -> Vec<(crate::ValueId, crate::bytes::ByteMask)> {
-    (at_returns.written_definitions(graph).into_iter())
-        .filter_map(|value| {
-            let storage = graph.value(value)?.canonical_storage?;
-            let bytes = written_bytes(written, graph, value, &mut BTreeSet::new());
-            let width = crate::lanes::written_width(&bytes, storage)?;
-            Some((value, crate::bytes::ByteMask::whole(width)))
-        })
-        .collect()
-}
-
 /// What `lanes` hold at the body's direct returns: a tail whose callee may write one is set aside,
 /// one that passes them returns them (`owned_tail_blocks`). O(blocks + values reached).
 fn direct_returns(
@@ -4844,6 +4782,49 @@ mod tests {
         let arch = arch();
         let func = SSAFunction::from_blocks_with_arch(&[block], Some(&arch)).expect("ssa");
         recover_interface(&func, &candidates()).expect("recovery")
+    }
+
+    /// `x0 = x1 + 1; ret`: x1 is read whether the closed world decides nothing, a read or a cited
+    /// `void`. The observation is free of the result decision (D734).
+    #[test]
+    fn a_result_decision_moves_no_parameter() {
+        let mut block = R2ILBlock::new(0x1000, 8);
+        block.push(R2ILOp::IntAdd {
+            dst: Varnode::register(0, 8),
+            a: Varnode::register(8, 8),
+            b: Varnode::constant(1, 8),
+        });
+        block.push(R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        });
+        let func = SSAFunction::from_blocks_with_arch(&[block], Some(&arch())).expect("ssa");
+        let slots = candidates();
+        let parameters = |closed| {
+            let stated = Stated {
+                closed,
+                ..Stated::default()
+            };
+            let recovered = recover_interface_inner(&func, None, &slots, None, stated)
+                .expect("settles")
+                .expect("recovery");
+            (recovered.parameters().iter())
+                .map(RecoveredParameter::slot)
+                .collect::<Vec<_>>()
+        };
+        let slot = r2source::SourceSlotOrigin {
+            import: 0x2000,
+            parameter: 0,
+        };
+        let alone = parameters(None);
+        assert_eq!(alone, [register(0, 8), register(8, 8)]);
+        let read = r2source::SourceReadLanes::Integer { widest: Some(8) };
+        for decided in [
+            r2source::SourceClosedResult::Read(read),
+            r2source::SourceClosedResult::DeclaredVoid(slot),
+            r2source::SourceClosedResult::Unread,
+        ] {
+            assert_eq!(parameters(Some(decided)), alone, "{decided:?}");
+        }
     }
 
     /// A body writing x0 and x1 on every return, proven a pair by a call reading x1, is one register

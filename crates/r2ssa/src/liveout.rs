@@ -38,11 +38,6 @@ pub struct FunctionLiveOut {
     unresolved: BTreeSet<u64>,
     /// The unresolved blocks a call or a supervisor call left holding a value nothing states.
     clobbered: BTreeSet<u64>,
-    /// The low bytes of each root a caller reads, where a lane narrower than the register is
-    /// proven; every byte where `None` (doc/adr-call-boundary.md, D358).
-    demand: Option<crate::bytes::ByteMask>,
-    /// The lane is a carrier no read decided: the body's definitions are its roots (D358).
-    written_only: bool,
 }
 
 /// Whether `last` is a direct tail transfer out of the body to a callee that leaves every one of
@@ -300,71 +295,7 @@ impl FunctionLiveOut {
         }
         kept.unresolved = self.unresolved.difference(blocks).copied().collect();
         kept.clobbered = self.clobbered.difference(blocks).copied().collect();
-        kept.demand = self.demand;
-        kept.written_only = self.written_only;
         kept
-    }
-
-    /// The same values, each read at its low `bytes` alone.
-    pub(crate) fn demanding(mut self, bytes: u32) -> Self {
-        self.demand = Some(crate::bytes::ByteMask::whole(bytes));
-        self
-    }
-
-    /// A carrier no read decided, rooted at the body's definitions alone, each at its low `bytes`.
-    pub(crate) fn written_only(mut self, bytes: u32) -> Self {
-        self.written_only = true;
-        self.demanding(bytes)
-    }
-
-    /// Whether the roots are the body's definitions alone, so a return no write reaches reads none.
-    pub(crate) const fn is_written_only(&self) -> bool {
-        self.written_only
-    }
-
-    /// The definitions of the body that reach a return through merges: an entry value a merge
-    /// hands back is the caller's, not read. O(values and merges reached).
-    pub(crate) fn written_definitions(&self, graph: &SsaGraph) -> Vec<ValueId> {
-        let mut seen = crate::dense::IdSet::default();
-        let mut pending = self.values.iter().collect::<Vec<_>>();
-        let mut found = Vec::new();
-        while let Some(value) = pending.pop() {
-            if !seen.insert(value) {
-                continue;
-            }
-            let Some(inst) = graph.def_inst(value) else {
-                continue;
-            };
-            match graph.inst(inst).map(|inst| &inst.payload) {
-                Some(crate::graph::InstPayload::Phi { .. }) => {
-                    pending.extend(graph.inputs(inst).iter().copied());
-                }
-                _ => found.push(value),
-            }
-        }
-        found.sort_unstable();
-        found
-    }
-
-    /// The body's definitions alone, as the values reaching the returns.
-    pub(crate) fn written(&self, graph: &SsaGraph) -> Self {
-        let mut written = Self::default();
-        for value in self.written_definitions(graph) {
-            written.values.insert(value);
-        }
-        written
-    }
-
-    /// What a return observes and the bytes it reads of each.
-    pub(crate) fn roots(&self, graph: &SsaGraph) -> Vec<(ValueId, crate::bytes::ByteMask)> {
-        let demand = self.demand.unwrap_or(crate::bytes::ByteMask::All);
-        match self.written_only {
-            true => self.written_definitions(graph),
-            false => self.values.iter().collect(),
-        }
-        .into_iter()
-        .map(|value| (value, demand))
-        .collect()
     }
 
     /// The values this body defines that reach the end of block `from` in `storage`.

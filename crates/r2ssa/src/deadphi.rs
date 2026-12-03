@@ -684,7 +684,10 @@ mod tests {
         let live = FunctionLiveOut::compute(&func, &graph, &return_storages());
         let facts =
             crate::semantic::PreparedFunctionFacts::collect(&func, &graph).expect("settles");
-        let returned = live.roots(&graph);
+        let returned = live
+            .iter()
+            .map(|value| (value, ByteMask::All))
+            .collect::<Vec<_>>();
         let observations =
             ProvenProgramObservations::find_beside(&graph, &returned, &facts, None, &|_| false)
                 .expect("complete obligations");

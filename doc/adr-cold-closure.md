@@ -1658,6 +1658,24 @@ W = 64; `census.py stats --threads 1 --threads 64` moves no counter; `history_ga
 answers of 15 functions.
 
 
+## D734 as built
+
+- **Rule.** Recovery's observation roots every result lane of the convention at the direct returns,
+  whatever the result decision, by A1's rule (`r2ssa::arity::handed_back_roots`, shared with
+  `RawReads`): back through merges, byte views and an insert's base to the operations that wrote
+  what a return hands back, each rooted whole; an entry byte handed back through them is no read
+  (D358, OR22). The roots no longer read the decision: not the decided lane's live-out and its
+  demand, not D694's `if result == Unproven` gate, not `float_root`'s raw float live-out. So a
+  body's alone read, its `Arity` row and every later preparation of it observe one set of reads.
+- **Returns.** The direct returns (`direct_returns`: a lane at a tail whose callee may write it is
+  the callee's); `RawReads` walks every return, as a witness may over-read.
+- **Limits.** A root is read whole, so a caller reading a lane narrower no longer narrows what feeds
+  it. A 16-byte vector read mints no parameter (`storage_bits`): a body writing a vector result lane
+  (AArch64 v0 to v3) from a vector argument read whole mints no interface, a visible refusal. The
+  engine fixture `a_released_wide_insert_base_is_rendered_where_it_is_read` moved its scratch from
+  v2 to v4, a lane no result names: its old pass hid v3's read by reading the decision.
+- **Cost.** `O(lanes × (B + E))` for the live-outs and `O(V)` for the walk back, per preparation.
+
 ## What it deletes
 
 - In `resolved.rs`: `arity_owners`, `arity_open`, the arity half of `member_owned`, the count and
