@@ -13,6 +13,15 @@ use crate::recover_interface::{RecoveredStackParameter, StackSlotRead};
 use crate::site_boundary::ByteMask;
 use crate::{CallSiteId, CanonicalStorageId};
 
+/// Whether A1's containment witness (D730) runs: where debug assertions do, the `ci` profile and
+/// the dev and test builds; a release build skips it (D743).
+pub const WITNESS: bool = cfg!(debug_assertions);
+
+/// A call's slot and the entry slots no operation of the body reads whose value reaches it (D730).
+pub type HandedEntries = (usize, IdSet<SlotId>);
+/// The hand-on marks of one call, each slot a `CallUse` of it fills.
+pub type HandedOn = Box<[HandedEntries]>;
+
 /// Who one call reaches: a walked body, whose statement decides what the call reads (the one call
 /// model, ruling OR5), or a callee whose reads are fixed here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,8 +67,8 @@ pub struct Column {
     /// the call reads only the first `vectors` float slots (psABI 3.2.3, D715); else `None`.
     pub vectors: Option<u8>,
     /// Each slot a `CallUse` of the call fills, with the entry slots no operation of the body reads
-    /// whose value reaches a byte of it (`RawReads::handed`): A1's witness of a hand-on (D730).
-    pub handed: Box<[(usize, IdSet<SlotId>)]>,
+    /// whose value reaches a byte of it: A1's witness of a hand-on (D730), `None` without `WITNESS`.
+    pub handed: Option<HandedOn>,
 }
 
 /// How the body on its own holds one read of the argument area.
@@ -83,8 +92,9 @@ pub struct AreaSlotRead {
     pub held: AreaHeld,
     /// Its feed past the register slots (`AritySkeleton::uses`), where the body does not observe it.
     pub fed: Option<usize>,
-    /// An operation of the body reads a byte of its value (`RawReads`): A1's witness (D730).
-    pub raw: bool,
+    /// An operation of the body reads a byte of its value: A1's witness (D730), `None` without
+    /// `WITNESS`.
+    pub raw: Option<bool>,
 }
 
 /// The argument area as the body reads it on its own (rule 4), and what a walked call is handed of
@@ -125,9 +135,9 @@ pub struct AritySkeleton {
     /// The slots whose entry value may be written to memory: each may come back in any slot a
     /// column's `loaded` names (D694).
     pub opaque: IdSet<SlotId>,
-    /// The slots whose entry value an operation of the body reads a byte of (`RawReads`): A1's
-    /// witness, which no observation decides and `uncontained` holds `settle` to (D730).
-    pub raw: IdSet<SlotId>,
+    /// The slots whose entry value an operation of the body reads a byte of: A1's witness, which no
+    /// observation decides and `uncontained` holds `settle` to (D730); `None` without `WITNESS`.
+    pub raw: Option<IdSet<SlotId>>,
     pub columns: Box<[Column]>,
     /// The named slots below a variadic save area, which proves the tail and probes no slot.
     pub save_area: Option<usize>,
@@ -1163,16 +1173,16 @@ impl Uncontained {
 }
 
 /// A1 apart from recovery: each slot the body reads raw, or a call may find where its callee
-/// (itself as `settled`) may read, is one `settled` may read (D730). O(calls × R²/64 + area reads).
+/// (itself as `settled`) may read, is one `settled` may read (D730); `None` where the skeleton
+/// holds no witness (D743). O(calls × R²/64 + area reads).
 pub fn uncontained(
     skeleton: &AritySkeleton,
     settled: &Settled,
     statement_of: &dyn Fn(u64) -> Option<CalleeArity>,
-) -> Uncontained {
+) -> Option<Uncontained> {
+    let raw = skeleton.raw.as_ref()?;
     let lacks = |at: &usize| !settled.may_read.contains(SlotId::from_index(*at));
-    let registers = (skeleton.raw.iter().map(DenseId::index))
-        .filter(lacks)
-        .collect();
+    let registers = (raw.iter().map(DenseId::index)).filter(lacks).collect();
     // Each call's callee read as `settle` reads it: a self call reads the row itself.
     let own = CalleeArity::settled(skeleton, settled);
     let statements = (skeleton.columns.iter())
@@ -1190,32 +1200,39 @@ pub fn uncontained(
         matches!(section, Section::Integer | Section::Shared)
     });
     let float = section_of(skeleton, |section| matches!(section, Section::Float));
-    let mut witnessed = skeleton.raw.clone();
-    let handed = (skeleton.columns.iter())
-        .filter_map(|column| {
-            let call = unproven(column, stated, integer.clone());
-            let may = call_may(column, stated, call, (integer.clone(), float.clone()));
-            let found = handed_in(skeleton, column, |at| may.reads(at));
-            witnessed.union_with(&found);
-            let fed = found.iter().map(DenseId::index).filter(lacks);
-            let fed = fed.collect::<Vec<_>>();
-            (!fed.is_empty()).then_some((column.call, fed))
-        })
-        .collect();
+    let mut witnessed = raw.clone();
+    let mut handed = Vec::new();
+    for column in &skeleton.columns {
+        let call = unproven(column, stated, integer.clone());
+        let may = call_may(column, stated, call, (integer.clone(), float.clone()));
+        let found = handed_in(skeleton, (column, column.handed.as_deref()?), |at| {
+            may.reads(at)
+        });
+        witnessed.union_with(&found);
+        let fed = found.iter().map(DenseId::index).filter(lacks);
+        let fed = fed.collect::<Vec<_>>();
+        if !fed.is_empty() {
+            handed.push((column.call, fed));
+        }
+    }
     // A floor listing no register past its count may read any slot past it, as a caller reads it.
     let unlisted =
         (settled.floor.as_ref()).is_some_and(|floor| floor.reads_past() && floor.past().is_none());
     let any = |area: &SettledArea| area.unknown || area.past_budget;
-    let area = (skeleton.area.iter().flat_map(|area| area.reads.iter()))
-        .filter(|read| read.raw && !unlisted)
-        .filter(|read| {
+    let reads = skeleton.area.iter().flat_map(|area| area.reads.iter());
+    let read_raw = reads
+        .map(|read| Some((read.slot, read.raw?)))
+        .collect::<Option<Vec<_>>>()?;
+    let area = (read_raw.into_iter())
+        .filter(|(_, raw)| *raw && !unlisted)
+        .filter(|(slot, _)| {
             settled.area.as_ref().is_none_or(|area| {
-                !any(area) && usize::try_from(read.slot).is_ok_and(|slot| slot >= area.slots.len())
+                !any(area) && usize::try_from(*slot).is_ok_and(|slot| slot >= area.slots.len())
             })
         })
-        .map(|read| read.slot)
+        .map(|(slot, _)| slot)
         .collect::<std::collections::BTreeSet<_>>();
-    Uncontained {
+    Some(Uncontained {
         registers,
         handed,
         area: area.into_iter().collect(),
@@ -1224,19 +1241,19 @@ pub fn uncontained(
             settled.may_read.iter().count(),
             skeleton.uses.len(),
         ),
-    }
+    })
 }
 
 /// The entry slots `column`'s call may find in each slot it `reads`, the dual of `reaches` (D730):
 /// its `CallUse` witness, arrivals, what a found value carries, kept and opaque ones. O(R²/64).
 fn handed_in(
     skeleton: &AritySkeleton,
-    column: &Column,
+    (column, handed): (&Column, &[HandedEntries]),
     reads: impl Fn(usize) -> bool,
 ) -> IdSet<SlotId> {
     let slots = skeleton.uses.len();
     let mut fed = IdSet::new(slots);
-    for (at, witnessed) in column.handed.iter().filter(|(at, _)| reads(*at)) {
+    for (at, witnessed) in handed.iter().filter(|(at, _)| reads(*at)) {
         debug_assert!(*at < slots);
         fed.union_with(witnessed);
     }
@@ -1486,7 +1503,7 @@ impl Handing {
         graph: &crate::graph::SsaGraph,
         registers: &[(SlotClass, CanonicalStorageId)],
         reads: &[crate::InstId],
-    ) -> Box<[(usize, IdSet<SlotId>)]> {
+    ) -> HandedOn {
         let mut handed = Vec::new();
         for read in reads {
             let Some(crate::SSAOp::CallUse { src, storage }) = graph.op(*read) else {
@@ -1596,7 +1613,7 @@ mod tests {
             observed: Box::new([None; 4]),
             kept: IdSet::new(4),
             opaque: IdSet::new(4),
-            raw: IdSet::new(4),
+            raw: Some(IdSet::new(4)),
             columns: Box::default(),
             save_area: None,
             pins: Box::default(),
@@ -1634,7 +1651,7 @@ mod tests {
             formats: Box::default(),
             constants: Box::default(),
             vectors: None,
-            handed: Box::default(),
+            handed: Some(Box::default()),
         }
     }
 
@@ -1676,6 +1693,21 @@ mod tests {
         assert_eq!(&*settled.counts, &[2, 1]);
         assert_eq!(settled.floor, None);
         assert!(settled.full);
+    }
+
+    /// A skeleton built without A1's witness checks nothing, not vacuously everything (D743).
+    #[test]
+    fn a_skeleton_with_no_witness_is_unchecked_not_contained() {
+        let mut body = skeleton([read(), SlotUse::Unread, SlotUse::Unread, SlotUse::Unread]);
+        body.columns = Box::new([call(Callee::Body(G), &[1])]);
+        let settled = settle(&body, &none);
+        assert!(uncontained(&body, &settled, &none).is_some_and(|found| found.is_empty()));
+        let mut unwitnessed = body.clone();
+        unwitnessed.raw = None;
+        assert_eq!(uncontained(&unwitnessed, &settled, &none), None);
+        let mut unhanded = body;
+        unhanded.columns[0].handed = None;
+        assert_eq!(uncontained(&unhanded, &settled, &none), None);
     }
 
     #[test]
@@ -1929,7 +1961,7 @@ mod tests {
             end: 8,
             held: AreaHeld::Observed,
             fed: None,
-            raw: false,
+            raw: Some(false),
         }]));
         assert_eq!(
             causes(&settle(&body, &none)),
@@ -2302,7 +2334,7 @@ mod tests {
             observed: Box::new([None; 3]),
             kept: IdSet::new(3),
             opaque: IdSet::new(3),
-            raw: IdSet::new(3),
+            raw: Some(IdSet::new(3)),
             columns: Box::new([Column {
                 call: CallSiteId(0),
                 callee: Callee::Body(G),
@@ -2323,7 +2355,7 @@ mod tests {
                 formats: Box::default(),
                 constants: Box::default(),
                 vectors: None,
-                handed: Box::default(),
+                handed: Some(Box::default()),
             }]),
             save_area: None,
             pins: Box::default(),
@@ -2432,7 +2464,7 @@ mod tests {
             end: 8,
             held,
             fed: Some(0),
-            raw: false,
+            raw: Some(false),
         }]));
         let mut column = call(Callee::Body(G), &[]);
         let mut fed = IdSet::new(5);
@@ -2612,7 +2644,7 @@ mod tests {
             end,
             held,
             fed: None,
-            raw: false,
+            raw: Some(false),
         }
     }
 

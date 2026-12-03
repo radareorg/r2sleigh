@@ -529,7 +529,7 @@ jobs:
         run: |
           set -o pipefail
           python3 scripts/census.py stats --r2s "$RUNNER_TEMP/head/r2s" --bins "$RUNNER_TEMP/testbins/elf" \
-            --threads 1 --threads 64 | tee -a "$GITHUB_STEP_SUMMARY"
+            --witness --threads 1 --threads 64 | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Every instruction of each r2s process under qemu's counting plugin, in a fixed environment, the
   # base counted twice and both binaries' sha256 printed (D343, D439); vim's cold case on its own.

@@ -1,6 +1,7 @@
 # R2S_STATS=1 counts per census.py TIMED case, held exactly by `census.py stats` (ROADMAP D403).
 # A move either way fails; rewrite with `census.py stats --bless` and name the cause.
-# Release work only: a release and a `ci`-profile build print the same counts.
+# Release work only: a release and a `ci`-profile build print the same counts, but for
+# A1's witness (arity_contained, arity_uncontained), which only a `ci` build prints (D743).
 0pack afl | analysed.computed | 0
 0pack afl | analysed.recomputed | 0
 0pack afl | analysed.reused | 0

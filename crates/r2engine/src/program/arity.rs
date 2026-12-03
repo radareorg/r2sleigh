@@ -85,7 +85,9 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Arity {
                 callers: callers(&reached, members),
             };
             for (member, (statement, uncontained)) in members.iter().zip(component.solve()) {
-                broken.extend(contained(db, keys[member.index()], uncontained));
+                if r2ssa::arity::WITNESS {
+                    broken.extend(contained(db, keys[member.index()], uncontained));
+                }
                 let transient = cycled.get();
                 let row = Row {
                     statement,
@@ -405,7 +407,7 @@ type Iterate = Option<Settled>;
 
 impl<S: Source + Sync + 'static> Component<'_, '_, S> {
     /// The members' statements at their joint least fixpoint, each with what A1 finds its settled
-    /// arity leaves out where it has one (D730).
+    /// arity leaves out where it has one and the witness runs (D730, D743).
     fn solve(&self) -> Vec<(Statement, Option<Uncontained>)> {
         let mut iterates = least_fixpoint(&self.callers, &mut |at, iterates| {
             self.evaluate(at, iterates)
@@ -413,9 +415,8 @@ impl<S: Source + Sync + 'static> Component<'_, '_, S> {
         (0..self.members.len())
             .map(|at| {
                 let skeleton = (self.reads[at].as_ref()).and_then(|read| read.skeleton.as_ref());
-                let uncontained = skeleton
-                    .zip(iterates[at].as_ref())
-                    .map(|(skeleton, settled)| {
+                let uncontained =
+                    (skeleton.zip(iterates[at].as_ref())).and_then(|(skeleton, settled)| {
                         let statement_of = |entry| self.statement_of(skeleton, entry, &iterates);
                         r2ssa::arity::uncontained(skeleton, settled, &statement_of)
                     });
@@ -631,7 +632,7 @@ mod tests {
             observed: Box::new([None; 3]),
             kept: IdSet::new(3),
             opaque: IdSet::new(3),
-            raw: IdSet::new(3),
+            raw: Some(IdSet::new(3)),
             columns: Box::new([Column {
                 call: r2ssa::CallSiteId(0),
                 callee: Callee::Body(callee),
@@ -649,7 +650,7 @@ mod tests {
                 formats: Box::default(),
                 constants: Box::default(),
                 vectors: None,
-                handed: Box::default(),
+                handed: Some(Box::default()),
             }]),
             save_area: None,
             pins: Box::default(),
@@ -1131,7 +1132,8 @@ mod tests {
             let settled = first[member].as_ref()?;
             CalleeArity::stated(interface, (&members[member], settled), 3, &placed)
         };
-        let uncontained = r2ssa::arity::uncontained(&members[at], settled, &statement_of);
+        let uncontained = r2ssa::arity::uncontained(&members[at], settled, &statement_of)
+            .expect("the members hold A1's witness");
         let problems = [
             (!uncontained.is_empty(), "A1's check fails on the fixpoint"),
             (want & !may != 0, "may_read misses a slot truly read"),

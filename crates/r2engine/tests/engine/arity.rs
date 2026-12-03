@@ -1498,8 +1498,9 @@ fn a_read_a_direct_return_hands_back_beside_a_tail_is_a_parameter_of_both_member
         assert!(!text.contains("r2sleigh_residual"), "{text}");
     }
     let stats = open.analysis_stats();
-    assert!(stats.arity_contained >= 2, "{stats:?}");
-    assert_eq!(stats.arity_uncontained, 0, "{stats:?}");
+    if let Some(contained) = witnessed(&stats) {
+        assert!(contained >= 2, "{stats:?}");
+    }
 }
 
 /// `f`: `lea rax, [rdi + 1]; movapd xmm0, xmm1; ret`, writing both result lanes, so alone its result
@@ -1553,6 +1554,16 @@ const HANDED_TO_A_FLOOR: &[u8] = &[
     0xcc, // 1018 padding
 ];
 
+/// The rows A1 checked, none failing, where the build runs the witness; none counted otherwise (D743).
+fn witnessed(stats: &r2engine::query::AnalysisStats) -> Option<u64> {
+    let counted = (stats.arity_contained).zip(stats.arity_uncontained);
+    assert_eq!(counted.is_some(), r2ssa::arity::WITNESS, "{stats:?}");
+    counted.map(|(contained, uncontained)| {
+        assert_eq!(uncontained, 0, "{stats:?}");
+        contained
+    })
+}
+
 /// A1, whatever renders: a slot a settled body reads raw or hands a callee where it may read is in
 /// its may-read set, on every body of the three fixtures below (D730; `mutants_d730.py`).
 #[test]
@@ -1564,11 +1575,9 @@ fn a1_every_slot_a_settled_body_reads_raw_or_hands_on_is_one_it_may_read() {
         }
         let stats = open.analysis_stats();
         // Every body is a root here, so each has a row; a transient one may be solved again.
-        assert!(
-            stats.arity_contained >= bodies.len() as u64,
-            "{bodies:?}: {stats:?}"
-        );
-        assert_eq!(stats.arity_uncontained, 0, "{stats:?}");
+        if let Some(contained) = witnessed(&stats) {
+            assert!(contained >= bodies.len() as u64, "{bodies:?}: {stats:?}");
+        }
     };
     // Both rows of the mutual recursion.
     contained(
