@@ -1276,7 +1276,7 @@ impl RawReads {
         dylint_lib = "r2sleigh_lints",
         allow(
             scan_in_loop,
-            reason = "one backward walk per result lane, the convention's few (four on System V x86-64), and one closure per round, the rounds bounded by the framed objects first read"
+            reason = "one backward walk per result lane, the convention's few (four on System V x86-64)"
         )
     )]
     pub(crate) fn of(
