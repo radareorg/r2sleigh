@@ -855,12 +855,54 @@ impl EntryCandidates {
                 }
             }
         }
-        Self(candidates)
+        let candidates = Self(candidates);
+        #[cfg(debug_assertions)]
+        candidates.check(graph);
+        candidates
+    }
+
+    /// The walk's own predicate holds of every listed value, each list ascends, and no pair is
+    /// missing: the scan every walk once repeated, checked once per graph. O(V log R).
+    #[cfg(debug_assertions)]
+    fn check(&self, graph: &SsaGraph) {
+        let mut pairs = 0;
+        for value in &graph.values {
+            let lane = graph.formal_projection_storage(value.id);
+            let entry = value.canonical_storage.filter(|entry| Some(*entry) != lane);
+            let storages = [entry, lane].into_iter().flatten();
+            pairs += storages
+                .filter(|at| entry_candidate(graph, value, *at))
+                .count();
+        }
+        for (storage, values) in &self.0 {
+            assert!(values.is_sorted_by(|one, next| one < next), "{storage:?}");
+            assert!(
+                (values.iter()).all(|id| graph
+                    .value(*id)
+                    .is_some_and(|at| entry_candidate(graph, at, *storage))),
+                "{storage:?}"
+            );
+        }
+        assert_eq!(self.0.values().map(Vec::len).sum::<usize>(), pairs);
     }
 
     fn at(&self, storage: CanonicalStorageId) -> &[ValueId] {
         self.0.get(&storage).map_or(&[], Vec::as_slice)
     }
+}
+
+/// Whether `value` is the caller's `storage` at the entry: a root's entry value, or the projection
+/// a formal lane minted (B3).
+fn entry_candidate(
+    graph: &SsaGraph,
+    value: &crate::graph::GraphValue,
+    storage: CanonicalStorageId,
+) -> bool {
+    let entry = graph.def_inst(value.id).is_none()
+        && value.var.version == 0
+        && value.canonical_storage == Some(storage);
+    let lane = graph.formal_projection_storage(value.id) == Some(storage);
+    value.var.size == storage.size && (entry || lane)
 }
 
 /// `reaching_abi_value_in_block_with_policy`, the entry's candidates read from `entries` where
@@ -1355,26 +1397,13 @@ pub(crate) fn reaching_abi_value_before(
     // the function's first instruction comes back to the block after it
     // (`cfg::ENTRY_EDGE`), which is a merge like any other.
     if graph.block_by_addr.get(&block_addr) == Some(&graph.entry) {
-        let scanned = || {
-            (graph.values.iter())
-                .filter(|value| {
-                    // The caller's value: a root's entry value, or the projection a formal lane
-                    // minted (B3); `EntryCandidates` holds the same, by storage.
-                    let entry = graph.def_inst(value.id).is_none()
-                        && value.var.version == 0
-                        && value.canonical_storage == Some(storage);
-                    let lane = graph.formal_projection_storage(value.id) == Some(storage);
-                    value.var.size == storage.size && (entry || lane)
-                })
-                .map(|value| value.id)
-                .collect::<Vec<_>>()
-        };
+        // `EntryCandidates` holds the same by storage, checked where it is built.
         let candidates = match entries {
-            Some(entries) => {
-                debug_assert_eq!(entries.at(storage), scanned(), "{storage:?}");
-                entries.at(storage).to_vec()
-            }
-            None => scanned(),
+            Some(entries) => entries.at(storage).to_vec(),
+            None => (graph.values.iter())
+                .filter(|value| entry_candidate(graph, value, storage))
+                .map(|value| value.id)
+                .collect::<Vec<_>>(),
         };
         r2il::refusal_evidence!(
             "reaching-abi-value",
@@ -1393,8 +1422,12 @@ pub(crate) fn reaching_abi_value_before(
         );
         return None;
     }
-    // The block joins the path while its predecessors are walked: one map, never copied per block.
+    // The block joins the path while its predecessors are walked and leaves it after: each
+    // predecessor's walk sees exactly the path to it (one map, never copied per block).
+    #[cfg(debug_assertions)]
+    let path = visited.len();
     let entered = visited.insert(block_addr, boundary_op_index);
+    debug_assert!(entered.is_none(), "{block_addr:#x} is already on the path");
     let mut refused = false;
     for predecessor in &predecessors {
         match reaching_abi_value_at_end(search, *predecessor, visited, memo) {
@@ -1410,6 +1443,8 @@ pub(crate) fn reaching_abi_value_before(
         Some(at) => _ = visited.insert(block_addr, at),
         None => _ = visited.remove(&block_addr),
     }
+    #[cfg(debug_assertions)]
+    assert_eq!(visited.len(), path, "{block_addr:#x}: a walk left the path");
     if refused {
         return None;
     }
