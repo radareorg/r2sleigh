@@ -1390,6 +1390,98 @@ fn calls_among_lane_writes() -> SsaArtifact {
     .expect("the calls prepare")
 }
 
+/// Calls among whole and lane writes of `rdi` in a diamond, then a block, a loop and a return.
+fn calls_through_a_diamond_into_a_loop() -> SsaArtifact {
+    let call = || R2ILOp::Call {
+        target: Varnode::ram(0xa000, 8),
+    };
+    let copy = |offset, size, value| R2ILOp::Copy {
+        dst: Varnode::register(offset, size),
+        src: Varnode::constant(value, size),
+    };
+    let to = |target| R2ILOp::Branch {
+        target: Varnode::ram(target, 8),
+    };
+    let when = |target| R2ILOp::CBranch {
+        target: Varnode::ram(target, 8),
+        cond: Varnode::register(24, 1),
+    };
+    let add = R2ILOp::IntAdd {
+        dst: Varnode::register(0, 8),
+        a: Varnode::register(0, 8),
+        b: Varnode::constant(1, 8),
+    };
+    let block = |addr, ops: Vec<R2ILOp>| {
+        let mut block = R2ILBlock::new(addr, 4);
+        ops.into_iter().for_each(|op| block.push(op));
+        block
+    };
+    let blocks = [
+        block(0x9000, vec![copy(8, 8, 7), call(), when(0x9020)]),
+        block(0x9004, vec![copy(8, 4, 3), to(0x9040)]),
+        block(0x9020, vec![call(), to(0x9040)]),
+        block(0x9040, vec![call(), copy(12, 4, 5), to(0x9050)]),
+        block(
+            0x9050,
+            vec![call(), add, copy(8, 8, 9), call(), when(0x9050)],
+        ),
+        block(
+            0x9054,
+            vec![R2ILOp::Return {
+                target: Varnode::register(16, 8),
+            }],
+        ),
+    ];
+    crate::testing::prepared_under(
+        &blocks,
+        &return_boundary_arch(),
+        Some(preserved_stack_interface()),
+        Vec::new(),
+        crate::testing::conventions([register_storage(0, 8)], [register_storage(32, 8)]),
+    )
+    .expect("the calls prepare")
+}
+
+/// A batch of walks sharing clean blocks' answers (`ReachingWalks`) answers every boundary of every
+/// block as each walk alone does, twice over, for every storage and both merge policies; no block
+/// a loop reaches is clean (doc/adr-cold-closure.md, Reaching walks).
+#[test]
+fn a_batch_of_walks_answers_as_each_walk_alone() {
+    let artifact = calls_through_a_diamond_into_a_loop();
+    let graph = artifact.graph();
+    let body = (
+        artifact.function(),
+        Some(artifact.decompile_prep_facts()),
+        graph,
+        artifact.machine_context(),
+    );
+    let clean = (graph.blocks.iter())
+        .filter(|block| graph.walk_stops.clean(block.id))
+        .map(|block| block.addr)
+        .collect::<Vec<_>>();
+    assert_eq!(clean, [0x9000, 0x9004, 0x9020, 0x9040]);
+    let storages = [(0, 8), (8, 8), (8, 4), (12, 4), (16, 8), (32, 8), (40, 8)]
+        .map(|(offset, size)| register_storage(offset, size));
+    let mut decided = BTreeSet::new();
+    let boundaries = (graph.blocks.iter())
+        .flat_map(|block| (0..=graph.op_insts(block.id).len()).map(|at| (block.addr, at)))
+        .collect::<Vec<_>>();
+    for (storage, distinct) in storages.into_iter().flat_map(|s| [(s, false), (s, true)]) {
+        let mut walks = super::ReachingWalks::default();
+        for at in boundaries.iter().chain(&boundaries).copied() {
+            let walk = |walks| super::reaching_abi_value_from(body, at, storage, (distinct, walks));
+            let alone = walk(None);
+            decided.insert(match alone {
+                None => "refused",
+                Some(super::ReachingAbiState::PreservedEntry) => "entry",
+                Some(super::ReachingAbiState::Value(_)) => "value",
+            });
+            assert_eq!(walk(Some(&mut walks)), alone, "{storage:?} at {at:x?}");
+        }
+    }
+    assert_eq!(decided, BTreeSet::from(["entry", "refused", "value"]));
+}
+
 /// `WalkStops` answers a block as `step` over every operation read back does, from every range of
 /// every block, for whole, lane and unrelated storages (adr-cold-closure.md, Reaching walks).
 #[test]
@@ -1415,26 +1507,25 @@ fn the_walk_index_answers_every_block_range_as_the_scan() {
     ]
     .map(|(offset, size)| register_storage(offset, size));
     let mut decided = BTreeSet::new();
-    for storage in storages {
-        for block in graph.blocks.iter() {
-            let ops = graph.op_insts(block.id).len();
-            for to in 0..=ops {
-                for from in 0..=to {
-                    let [indexed, scanned] =
-                        super::in_block_answers(body, storage, block.id, (from, to));
-                    decided.insert(match scanned {
-                        None => "reads on",
-                        Some(None) => "refused",
-                        Some(Some(_)) => "reached",
-                    });
-                    assert_eq!(
-                        indexed, scanned,
-                        "{storage:?} at {:#x}:{from}..{to}",
-                        block.addr
-                    );
-                }
-            }
-        }
+    let ranges = (graph.blocks.iter())
+        .flat_map(|block| (0..=graph.op_insts(block.id).len()).map(move |to| (block, to)))
+        .flat_map(|(block, to)| (0..=to).map(move |from| (block, (from, to))))
+        .collect::<Vec<_>>();
+    for (storage, (block, range)) in storages
+        .iter()
+        .flat_map(|s| ranges.iter().map(move |r| (*s, *r)))
+    {
+        let [indexed, scanned] = super::in_block_answers(body, storage, block.id, range);
+        decided.insert(match scanned {
+            None => "reads on",
+            Some(None) => "refused",
+            Some(Some(_)) => "reached",
+        });
+        assert_eq!(
+            indexed, scanned,
+            "{storage:?} at {:#x}:{range:?}",
+            block.addr
+        );
     }
     assert_eq!(decided, BTreeSet::from(["reached", "reads on", "refused"]));
     assert!(graph.walk_indexes_current());

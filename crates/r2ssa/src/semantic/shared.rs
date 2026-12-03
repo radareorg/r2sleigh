@@ -828,7 +828,23 @@ pub(crate) fn reaching_abi_value_in_block_with_policy(
         (function, prep, graph, machine_context),
         (block_addr, boundary_op_index),
         storage,
-        allow_distinct_phi_inputs,
+        (allow_distinct_phi_inputs, None),
+    )
+}
+
+/// The value `storage` holds before `at`'s operation, the walk joining `at`'s batch.
+pub(crate) fn reaching_abi_value_at(
+    at: &super::boundaries::CallPosition<'_>,
+    machine_context: &SourceMachineContext,
+    storage: CanonicalStorageId,
+    allow_distinct_phi_inputs: bool,
+) -> Option<ReachingAbiState> {
+    let mut walks = at.walks.map(std::cell::RefCell::borrow_mut);
+    reaching_abi_value_from(
+        (at.function, at.prep, at.graph, machine_context),
+        (at.block_addr, at.op_index),
+        storage,
+        (allow_distinct_phi_inputs, walks.as_deref_mut()),
     )
 }
 
@@ -863,20 +879,46 @@ fn reaching_abi<'a>(
     }
 }
 
-/// The value `storage` holds before operation `boundary_op_index` of a block: a walk back from it.
+/// What a batch of walks over one graph shares: each clean block's answer at its end, by storage
+/// and policy (`WalkStops::clean`; doc/adr-cold-closure.md, Reaching walks). Nothing outlives it.
+#[derive(Default)]
+pub(crate) struct ReachingWalks(
+    BTreeMap<(CanonicalStorageId, bool), crate::dense::IdMap<crate::graph::BlockId, Answer>>,
+);
+
+/// A walk's answer at a block's end.
+type Answer = Option<ReachingAbiPath>;
+
+/// The answers one walk has found at block ends: its own, and its batch's for clean blocks.
+pub(crate) struct Ends<'a> {
+    walk: BTreeMap<u64, Answer>,
+    clean: Option<&'a mut crate::dense::IdMap<crate::graph::BlockId, Answer>>,
+}
+
+/// The value `storage` holds before operation `boundary_op_index` of a block: a walk back from it,
+/// sharing what `walks` holds.
 pub(crate) fn reaching_abi_value_from(
     body: WalkBody<'_>,
     (block_addr, boundary_op_index): (u64, usize),
     storage: CanonicalStorageId,
-    allow_distinct_phi_inputs: bool,
+    (allow_distinct_phi_inputs, walks): (bool, Option<&mut ReachingWalks>),
 ) -> Option<ReachingAbiState> {
     let search = reaching_abi(body, storage, allow_distinct_phi_inputs);
+    let blocks = search.graph.blocks.len();
+    let clean = walks.map(|walks| {
+        (walks.0.entry((storage, allow_distinct_phi_inputs)))
+            .or_insert_with(|| crate::dense::IdMap::new(blocks))
+    });
+    let mut ends = Ends {
+        walk: BTreeMap::new(),
+        clean,
+    };
     match reaching_abi_value_before(
         search,
         block_addr,
         boundary_op_index,
         &mut BTreeMap::new(),
-        &mut BTreeMap::new(),
+        &mut ends,
     )? {
         ReachingAbiPath::Reaches(state) => Some(state),
         ReachingAbiPath::Cycle => None,
@@ -893,19 +935,27 @@ pub(crate) fn reaching_abi_value_at_end(
     search: ReachingAbi<'_>,
     block_addr: u64,
     visited: &mut BTreeMap<u64, usize>,
-    memo: &mut BTreeMap<u64, Option<ReachingAbiPath>>,
+    ends: &mut Ends<'_>,
 ) -> Option<ReachingAbiPath> {
-    let boundary = (search.graph)
-        .op_insts(search.graph.block_id_for_addr(block_addr)?)
-        .len();
+    let block = search.graph.block_id_for_addr(block_addr)?;
+    let boundary = search.graph.op_insts(block).len();
     if visited.contains_key(&block_addr) {
-        return reaching_abi_value_before(search, block_addr, boundary, visited, memo);
+        return reaching_abi_value_before(search, block_addr, boundary, visited, ends);
     }
-    if let Some(known) = memo.get(&block_addr) {
+    // No cycle reaches a clean block, so no path's `visited` changes its answer: the batch's holds.
+    let clean = search.graph.walk_stops.clean(block);
+    let known = match &ends.clean {
+        Some(shared) if clean => shared.get(block),
+        _ => ends.walk.get(&block_addr),
+    };
+    if let Some(known) = known {
         return *known;
     }
-    let result = reaching_abi_value_before(search, block_addr, boundary, visited, memo);
-    memo.insert(block_addr, result);
+    let result = reaching_abi_value_before(search, block_addr, boundary, visited, ends);
+    match &mut ends.clean {
+        Some(shared) if clean => shared.insert(block, result),
+        _ => ends.walk.insert(block_addr, result),
+    };
     result
 }
 
@@ -1353,7 +1403,7 @@ pub(crate) fn reaching_abi_value_before(
     block_addr: u64,
     boundary_op_index: usize,
     visited: &mut BTreeMap<u64, usize>,
-    memo: &mut BTreeMap<u64, Option<ReachingAbiPath>>,
+    ends: &mut Ends<'_>,
 ) -> Option<ReachingAbiPath> {
     let ReachingAbi {
         machine_context,
@@ -1460,7 +1510,7 @@ pub(crate) fn reaching_abi_value_before(
     // The path holds this block while its predecessors are walked, and only then.
     visited.insert(block_addr, boundary_op_index);
     let joined = (predecessors.iter()).try_for_each(|predecessor| {
-        match reaching_abi_value_at_end(search, *predecessor, visited, memo)? {
+        match reaching_abi_value_at_end(search, *predecessor, visited, ends)? {
             ReachingAbiPath::Reaches(state) => values.push(state),
             ReachingAbiPath::Cycle => {}
         }

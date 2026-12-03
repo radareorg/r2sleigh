@@ -400,49 +400,69 @@ pub(crate) struct WalkStops {
     unstored: Vec<(BlockId, u32)>,
     /// The widest register write's bytes: a write overlapping `s` starts this close before it.
     widest: u32,
+    /// Each block with no cycle among its ancestors, itself included (`acyclic_ancestry`).
+    clean: Vec<bool>,
 }
 
 impl WalkStops {
     pub(crate) fn of(graph: &SsaGraph) -> Self {
         let mut stops = Self::default();
-        for block in graph.blocks.iter() {
-            for (index, inst) in graph.op_insts(block.id).iter().enumerate() {
-                let (Some(op), Ok(index)) = (graph.op(*inst), u32::try_from(index)) else {
-                    continue;
-                };
-                if matches!(op, SSAOp::Return { .. }) || op.is_call() {
-                    stops.barriers.push((block.id, op.is_call(), index));
-                }
-                if op.dst().is_none() {
-                    continue;
-                }
-                let written = graph
-                    .inst(*inst)
-                    .and_then(|inst| graph.written_storage(inst));
-                let Some(storage) = written else {
-                    stops.unstored.push((block.id, index));
-                    continue;
-                };
-                if storage.space != CanonicalStorageSpace::Register {
-                    continue;
-                }
-                let kind = match op {
-                    _ if op.is_call() => WriteKind::Call,
-                    SSAOp::CallDefine { .. } => WriteKind::CallDefine,
-                    SSAOp::Insert(insert) => WriteKind::Insert(
-                        graph.var(insert.position).constant_bits(),
-                        graph.var(insert.value).size,
-                    ),
-                    _ => WriteKind::Other,
-                };
-                stops.widest = stops.widest.max(storage.size);
-                stops.writes.push((block.id, storage, kind, index));
+        let ops = graph.blocks.iter().flat_map(|block| {
+            let insts = graph.op_insts(block.id).iter().enumerate();
+            insts.map(move |(index, inst)| (block.id, index, *inst))
+        });
+        for (block, index, inst) in ops {
+            if let (Some(op), Ok(index)) = (graph.op(inst), u32::try_from(index)) {
+                stops.hold(graph, (block, index), (op, inst));
             }
         }
         stops.writes.sort_unstable();
         stops.barriers.sort_unstable();
         stops.unstored.sort_unstable();
+        stops.clean = acyclic_ancestry(&graph.blocks);
         stops
+    }
+
+    /// Hold operation `index` of `block`, `op`, where a walk may stop at it.
+    fn hold(
+        &mut self,
+        graph: &SsaGraph,
+        (block, index): (BlockId, u32),
+        (op, inst): (&SSAOp<ValueId>, InstId),
+    ) {
+        if matches!(op, SSAOp::Return { .. }) || op.is_call() {
+            self.barriers.push((block, op.is_call(), index));
+        }
+        if op.dst().is_none() {
+            return;
+        }
+        let Some(storage) = graph
+            .inst(inst)
+            .and_then(|inst| graph.written_storage(inst))
+        else {
+            self.unstored.push((block, index));
+            return;
+        };
+        if storage.space != CanonicalStorageSpace::Register {
+            return;
+        }
+        let kind = match op {
+            _ if op.is_call() => WriteKind::Call,
+            SSAOp::CallDefine { .. } => WriteKind::CallDefine,
+            SSAOp::Insert(insert) => WriteKind::Insert(
+                graph.var(insert.position).constant_bits(),
+                graph.var(insert.value).size,
+            ),
+            _ => WriteKind::Other,
+        };
+        self.widest = self.widest.max(storage.size);
+        self.writes.push((block, storage, kind, index));
+    }
+
+    /// Whether no cycle reaches `block`: a walk's answer at its end is then one per storage and
+    /// policy, whatever path asked, so a batch of walks shares it (`ReachingWalks`).
+    pub(crate) fn clean(&self, block: BlockId) -> bool {
+        self.clean.get(block.0 as usize).copied().unwrap_or(false)
     }
 
     /// The register writes of `block` that may overlap `storage`, in runs of one storage and kind,
@@ -514,6 +534,83 @@ impl WalkStops {
             .iter()
             .map(|(_, index)| *index as usize)
     }
+}
+
+/// Each block none of whose ancestors, by predecessor edges and itself included, lies on a cycle:
+/// Kosaraju's components, then every block after a cyclic one marked. O(B + E).
+fn acyclic_ancestry(blocks: &[GraphBlock]) -> Vec<bool> {
+    let mut successors = vec![Vec::new(); blocks.len()];
+    for block in blocks {
+        for predecessor in &block.predecessors {
+            successors[predecessor.0 as usize].push(block.id.0 as usize);
+        }
+    }
+    let mut cyclic = cyclic_blocks(blocks, &finish_order(&successors));
+    let mut work = (0..blocks.len())
+        .filter(|block| cyclic[*block])
+        .collect::<Vec<_>>();
+    while let Some(block) = work.pop() {
+        let after = successors[block].iter().copied();
+        work.extend(after.filter(|successor| !std::mem::replace(&mut cyclic[*successor], true)));
+    }
+    cyclic.into_iter().map(|cyclic| !cyclic).collect()
+}
+
+/// Every block in the order a depth-first search over `successors` finishes it, iteratively: a CFG
+/// may be deeper than the stack.
+fn finish_order(successors: &[Vec<usize>]) -> Vec<usize> {
+    let mut order = Vec::with_capacity(successors.len());
+    let (mut seen, mut stack) = (vec![false; successors.len()], Vec::new());
+    for root in 0..successors.len() {
+        if !std::mem::replace(&mut seen[root], true) {
+            stack.push((root, 0));
+        }
+        while let Some((node, next)) = stack.last_mut() {
+            let node = *node;
+            let Some(&successor) = successors[node].get(*next) else {
+                order.push(node);
+                stack.pop();
+                continue;
+            };
+            *next += 1;
+            if !std::mem::replace(&mut seen[successor], true) {
+                stack.push((successor, 0));
+            }
+        }
+    }
+    order
+}
+
+/// Each block on a cycle: in a component of two or more over predecessors, taken in reverse
+/// `order`, or on its own edge.
+fn cyclic_blocks(blocks: &[GraphBlock], order: &[usize]) -> Vec<bool> {
+    let index = |block: &BlockId| block.0 as usize;
+    let (mut component, mut cyclic) = (vec![usize::MAX; blocks.len()], vec![false; blocks.len()]);
+    for (id, root) in order.iter().copied().rev().enumerate() {
+        if component[root] != usize::MAX {
+            continue;
+        }
+        component[root] = id;
+        let (mut members, mut stack) = (Vec::new(), vec![root]);
+        while let Some(node) = stack.pop() {
+            members.push(node);
+            // Claimed one at a time, so a predecessor listed twice is taken once.
+            let unseen = (blocks[node].predecessors.iter().map(index)).filter(|predecessor| {
+                let fresh = component[*predecessor] == usize::MAX;
+                if fresh {
+                    component[*predecessor] = id;
+                }
+                fresh
+            });
+            stack.extend(unseen);
+        }
+        let looped = |node: &usize| blocks[*node].predecessors.iter().any(|p| index(p) == *node);
+        let on_cycle = members.len() > 1 || members.iter().any(looped);
+        members
+            .into_iter()
+            .for_each(|member| cyclic[member] = on_cycle);
+    }
+    cyclic
 }
 
 /// The last entry of a sorted run keyed `key` whose index is in `from..to`.
