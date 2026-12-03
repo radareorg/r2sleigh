@@ -10,7 +10,7 @@ rejected, merged and superseded rows leave this file when their round merges, ex
 rows the gap table names and the built rows whose gate is open (round 26); a row still cited here is marked "(history)".
 [doc/roadmap-history.md](doc/roadmap-history.md) indexes every removed row by number: rows removed on 2026-11-15 read
 in full with `git show f011873c0:ROADMAP.md`, rows and measurements removed on 2026-11-30 with
-`git show 10c75bd2:ROADMAP.md`. Row ids are never renumbered; the next free row is D755.
+`git show 10c75bd2:ROADMAP.md`. Row ids are never renumbered; the next free row is D756.
 
 Rows cite the [end-to-end audit](doc/reviews/2026-10-end-to-end-audit.md) as `audit W1` (correctness), `M`
 (missing), `D` (design), `P` (performance), `B` (build) and `T` (tests), always with the word `audit`, since the
@@ -112,8 +112,8 @@ any request can be stopped; the local gate is CI's and Dylint predicates name li
 
 Items, in order (the tail follows rebuild plan section 6: the CI condition, the A1 test, the decision-free arity
 observation, then OR21's row): D689, D55, D698, D699, D690, D403, D358, D691, D692, D693, D694, D695, D587, D696, D23,
-D714, D715, D716, D717, D719, D729, D730, D731, D743, D744, D734 (observation and property test; its deletion follows the next
-item), D718.
+D714, D715, D716, D717, D719, D729, D730, D731, D743, D744, D755, D734 (observation and property test; its deletion
+follows the next item), D718.
 
 Exit gate: the AGENTS.md exit bar (fmt, clippy `-D warnings`, workspace tests `--no-fail-fast` with the count, structure
 report blessed). Latency: vim cold `afi; pdd @ 0x1d52a0` within 4 s at W = 64 on the Linux host, resolved
@@ -585,6 +585,7 @@ r2engine
 | D752 | `r2s/src/host` | The `t` mode prints D724's typed record, not a debug dump | golden file | open; round 19b; after D724 |
 | D753 | #431 `pipe.rs` | The r2pipe backend is dropped from #431 (ruling 2026-12-03); revisit as its own item if needed | no `/tmp` socket or detached worker remains | open; round 19b |
 | D754 | CI | A lane builds `core.c` against pinned radare2 master, runs smoke.py and iaito's decompiler test; records memory inside radare2 and one manual iaito session | required check | open; round 19b |
+| D755 | r2ssa `frame_address.rs` (`constant_within`), `frame_reach/walk.rs` | A shifted immediate is a constant: AArch64 `sub sp, sp, 1, lsl 12` lifts as `sp - (0x1 << 0xc)`, which `constant_within` does not fold, so the frame walk states an index point; since D731 (f65ae4ac) its start moves with the next constant, and r2pay-arm64.so `0x9080` states `struct r2sleigh_bits_27520` over 593 slots from entry.sp-0xda0 to the saves | a red walk test (`sp - (1 << 12)` is `Exact`); diff_r2 `afv` r2pay `0x9080` states `uint32_t stack_m3488` again and its judgment goes stale | open; round 19 |
 
 r2dec
 -----
