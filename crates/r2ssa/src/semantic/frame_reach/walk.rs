@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::arena::OpId;
 use crate::call_reads::StackArea;
 use crate::control::SsaWorkControl;
-use crate::dense::{Csr, DenseId, IdMap, IdVec, Node};
+use crate::dense::{Csr, DenseId, IdMap, IdSet, IdVec, Node};
 use crate::frame_address::Definitions;
 use crate::function::SSAFunction;
 use crate::machine_context::SourceMachineContext;
@@ -1590,6 +1590,12 @@ fn fill(words: &mut [u64], from: usize, to: usize) {
     }
 }
 
+/// The values a tail transfer may hand on, and the registers that hold them.
+struct Wanted {
+    registers: BTreeSet<crate::CanonicalStorageId>,
+    vars: IdSet<VarId>,
+}
+
 /// Each register's definition on the dominator-tree path a walk is at, with the log that restores
 /// what a subtree's definitions replaced.
 #[derive(Default)]
@@ -1605,17 +1611,11 @@ impl Holding {
         }
     }
 
-    /// The definitions held now that are `wanted` versions.
-    fn wanted<'a>(
-        &'a self,
-        wanted: &'a BTreeMap<crate::CanonicalStorageId, BTreeSet<VarId>>,
-    ) -> impl Iterator<Item = VarId> + 'a {
-        let held = move |(storage, var): (&_, &VarId)| {
-            (wanted.get(storage)).is_some_and(|vars| vars.contains(var))
-        };
-        (self.current.iter())
-            .filter(move |at| held(*at))
-            .map(|(_, var)| *var)
+    /// The definitions held now that are `wanted` versions; each is held under its own storage.
+    fn wanted<'a>(&'a self, wanted: &'a IdSet<VarId>) -> impl Iterator<Item = VarId> + 'a {
+        (self.current.values())
+            .filter(|var| wanted.contains(**var))
+            .copied()
     }
 
     /// Back to the state the log had at `mark`.
@@ -2349,46 +2349,48 @@ impl<'a> Walker<'a> {
     /// A tail transfer hands on what each register holds where it runs: the nearest definition up
     /// its dominator chain (D381), where SSA keeps the merge (D757).
     fn hand_to_tails(&mut self) {
-        let mut tails = BTreeMap::<u64, BTreeSet<usize>>::new();
+        // A tail is an operation `defs` places in a lifted block.
+        let mut tails = IdSet::<OpId>::new(self.func.id_limit());
         let calls = (self.site.calls.iter()).filter(|call| call.tail);
-        for (block, at) in calls.filter_map(|call| self.defs.position(call.op)) {
-            tails.entry(block).or_default().insert(at);
-        }
+        tails.extend(
+            calls
+                .filter(|call| self.defs.position(call.op).is_some())
+                .map(|call| call.op),
+        );
         if tails.is_empty() {
             return;
         }
-        let mut wanted = BTreeMap::<crate::CanonicalStorageId, BTreeSet<VarId>>::new();
+        let mut wanted = Wanted {
+            registers: BTreeSet::new(),
+            vars: IdSet::new(self.func.values().len()),
+        };
         for (var, _) in self.values.iter().filter(|(var, _)| *var != self.entry_sp) {
             let storage = self.func.storage_of(var).filter(|storage| {
                 storage.space == crate::CanonicalStorageSpace::Register
                     && !self.sinks.bases.contains(&Some(*storage))
             });
             if let Some(storage) = storage {
-                wanted.entry(storage).or_default().insert(var);
+                wanted.registers.insert(storage);
+                wanted.vars.insert(var);
             }
         }
-        if wanted.is_empty() {
+        if wanted.vars.is_empty() {
             return;
         }
         let handed = (self.held_at_tails(&tails, &wanted).iter())
-            .filter_map(|var| self.values.get(*var).cloned())
+            .filter_map(|var| self.values.get(var).cloned())
             .collect::<Vec<_>>();
         for value in &handed {
             self.escape(value);
         }
     }
 
-    /// The `wanted` values their registers hold before each tail operation (`tails`, by block):
-    /// SSA renaming's preorder walk of the dominator tree. `O(blocks + ops + tails x registers)`.
-    fn held_at_tails(
-        &self,
-        tails: &BTreeMap<u64, BTreeSet<usize>>,
-        wanted: &BTreeMap<crate::CanonicalStorageId, BTreeSet<VarId>>,
-    ) -> BTreeSet<VarId> {
-        let mut held = BTreeSet::new();
+    /// The `wanted` values their registers hold before each tail operation: SSA renaming's preorder
+    /// walk of the dominator tree. `O(blocks + ops + tails x registers + (values + ops) / 64)`.
+    fn held_at_tails(&self, tails: &IdSet<OpId>, wanted: &Wanted) -> IdSet<VarId> {
+        let mut held = IdSet::new(self.func.values().len());
         let mut holding = Holding::default();
         let mut path = Vec::<(u64, usize)>::new();
-        let mut reached = BTreeSet::new();
         let tree = self.func.domtree();
         for addr in tree.preorder() {
             while let Some(&(top, mark)) = path.last()
@@ -2398,16 +2400,7 @@ impl<'a> Walker<'a> {
                 holding.rewind(mark);
             }
             path.push((addr, holding.undo.len()));
-            let at = tails.get(&addr);
-            self.held_in_block(addr, (at, wanted), &mut holding, &mut held);
-            if at.is_some() {
-                reached.insert(addr);
-            }
-        }
-        // A block the tree does not reach has no dominator: only its own definitions are held.
-        for (addr, at) in tails.iter().filter(|(addr, _)| !reached.contains(*addr)) {
-            let mut alone = Holding::default();
-            self.held_in_block(*addr, (Some(at), wanted), &mut alone, &mut held);
+            self.held_in_block(addr, (tails, wanted), &mut holding, &mut held);
         }
         held
     }
@@ -2417,23 +2410,21 @@ impl<'a> Walker<'a> {
     fn held_in_block(
         &self,
         addr: u64,
-        (tails, wanted): (
-            Option<&BTreeSet<usize>>,
-            &BTreeMap<crate::CanonicalStorageId, BTreeSet<VarId>>,
-        ),
+        (tails, wanted): (&IdSet<OpId>, &Wanted),
         holding: &mut Holding,
-        held: &mut BTreeSet<VarId>,
+        held: &mut IdSet<VarId>,
     ) {
         let Some(block) = self.func.get_block(addr) else {
             return;
         };
-        let storage = |var: VarId| (self.func.storage_of(var)).filter(|at| wanted.contains_key(at));
+        let storage =
+            |var: VarId| (self.func.storage_of(var)).filter(|at| wanted.registers.contains(at));
         for phi in block.phis() {
             holding.define(storage(phi.dst), phi.dst);
         }
-        for (at, op) in block.ops().iter().enumerate() {
-            if tails.is_some_and(|tails| tails.contains(&at)) {
-                held.extend(holding.wanted(wanted));
+        for (id, op) in block.sited() {
+            if tails.contains(id) {
+                held.extend(holding.wanted(&wanted.vars));
             }
             if let Some(var) = op.dst() {
                 holding.define(storage(*var), *var);
