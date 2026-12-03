@@ -14,7 +14,8 @@
                                                    binaries, recursively); the settled rows and the
                                                    functions checked (--unchecked names the rest), and
                                                    fails on any row whose may-read set misses a slot
-                                                   its body reads raw or hands on
+                                                   its body reads raw or hands on, and on a build that
+                                                   runs no witness (a release build, D743)
   census.py time --r2s BASE --r2s HEAD [--runs N] [--budget R] [--rss-budget R] [--threads W]
                  [--count-r2s BASE --count-r2s HEAD] [--alloc-budget R] [--heap-budget R]
                  [--causes FILE] [--base-commit SHA] [--only NAME]... --bins DIR
@@ -34,9 +35,10 @@
                                                    qemu-user, in a fixed environment, the base
                                                    counted twice; fails as `time` does for
                                                    allocations
-  census.py stats --r2s R2S [--baseline FILE] [--bless] [--threads W]... --bins DIR
+  census.py stats --r2s R2S [--baseline FILE] [--bless] [--witness] [--threads W]... --bins DIR
                                                    the engine's work counts (`R2S_STATS=1`) per timed
-                                                   case at each W; fails on any move from the baseline
+                                                   case at each W; fails on any move from the baseline,
+                                                   and with --witness on a build that prints no A1 count
   census.py exponent --r2s R2S [--min-instructions N] [--sample N] [--max-exponent X]
                     [--out FILE] BINARY...         how `pdd` instructions retired, CPU time and
                                                    peak RSS grow with a function's instructions
@@ -585,6 +587,9 @@ def stats_lines(path=STATS):
 
 # Stats a sound engine holds at 0 in every case, whatever the baseline says: no bless moves them.
 ZERO = ("defects", "arity_unwitnessed", "unwalked", "arity_uncontained")
+# A1's witness, which only a `ci`-profile build runs and prints (D743).
+WITNESS = ("arity_contained", "arity_uncontained")
+NO_WITNESS = "this build runs no A1 witness (D743): build r2s with `--profile ci`"
 
 
 def stats_nonzero(measured):
@@ -615,23 +620,32 @@ def stats_cases(args):
             print(f"{case}: this build states no {THREADS}, so W = {collapsed} is counted at W = 1", flush=True)
         for w in sorted(set(reached.values())):
             counted = stats_of(binary, command, args.r2s, w)
+            if args.witness and not any(stat in WITNESS for stat in counted):
+                sys.exit(f"stats --witness: {NO_WITNESS}")
             by_width[w].update(((case, stat), count) for stat, count in counted.items())
             print(f"{case} (W = {w}): " + ", ".join(f"{stat} {count}" for stat, count in counted.items()),
                   flush=True)
     measured = by_width[min(by_width)]
+    witnessed = any(stat in WITNESS for _, stat in measured)
+    if not witnessed:
+        print(f"{NO_WITNESS}; its counts are not held", flush=True)
     nonzero = [f"W = {w}: {line}" for w, counts in sorted(by_width.items()) for line in stats_nonzero(counts)]
     for line in nonzero:
         print(line, file=sys.stderr)
     if nonzero:
         sys.exit(1)
     if args.bless:
+        if not witnessed:
+            sys.exit(f"stats --bless: {NO_WITNESS}")
         header = ("# R2S_STATS=1 counts per census.py TIMED case, held exactly by `census.py stats` (ROADMAP D403).\n"
                   "# A move either way fails; rewrite with `census.py stats --bless` and name the cause.\n"
-                  "# Release work only: a release and a `ci`-profile build print the same counts.\n")
+                  "# Release work only: a release and a `ci`-profile build print the same counts, but for\n"
+                  "# A1's witness (arity_contained, arity_uncontained), which only a `ci` build prints (D743).\n")
         Path(args.baseline).write_text(header + "".join(
             f"{case} | {stat} | {count}\n" for (case, stat), count in sorted(measured.items())))
         return
     held = stats_lines(args.baseline)
+    held = {key: count for key, count in held.items() if witnessed or key[1] not in WITNESS}
     moves = [f"W = {w}: {line}" for w, counts in sorted(by_width.items()) for line in stats_moves(held, counts)]
     for line in moves:
         print(line, file=sys.stderr)
@@ -661,6 +675,8 @@ def contained(binary, executable):
     counted = dict((name, int(count)) for name, count in STAT.findall(done.stderr))
     if done.returncode != 0 or not counted:
         sys.exit(f"{binary.name}: `aa; afi` of every function exited {done.returncode} and printed no stats")
+    if "arity_contained" not in counted:
+        sys.exit(f"{binary.name}: {NO_WITNESS}")
     traced = [line.split(": ", 1)[-1] for line in done.stderr.splitlines() if "arity-containment" in line]
     def entries(suffix):
         return {int(line.split(":")[0], 16) for line in traced if line.endswith(suffix)}
@@ -682,6 +698,9 @@ def contain(args):
     binaries = binaries_in(args.binaries)
     if not binaries:
         sys.exit("contain: no binary")
+    # A listing prints the witness counts where the build runs it: refuse before any session (D743).
+    if WITNESS[0] not in stats_of(binaries[0], "afl", args.r2s):
+        sys.exit(f"contain: {NO_WITNESS}")
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         results = list(pool.map(lambda binary: contained(binary, args.r2s), binaries))
     checked = failed = vacuous = 0
@@ -1031,6 +1050,7 @@ def main():
     p.add_argument("--bins", required=True)
     p.add_argument("--baseline", default=str(STATS))
     p.add_argument("--bless", action="store_true")
+    p.add_argument("--witness", action="store_true", help="refuse a build that prints no A1 count (D743)")
     p.add_argument("--threads", type=int, action="append", help="each W the counts are held at; 1 by default")
     p.set_defaults(func=stats_cases)
     p = sub.add_parser("exponent")

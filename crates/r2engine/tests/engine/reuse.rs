@@ -111,9 +111,16 @@ fn a_listing_prepares_no_function_and_builds_no_binding_plan() {
         })
         .expect("it lists");
     assert_eq!(answer.value.len(), 6);
+    // A build that runs A1's witness counts its rows from 0 (D743).
+    let witness = r2ssa::arity::WITNESS.then_some(0);
+    let nothing = r2engine::query::AnalysisStats {
+        arity_contained: witness,
+        arity_uncontained: witness,
+        ..Default::default()
+    };
     assert_eq!(
         program.analysis_stats(),
-        r2engine::query::AnalysisStats::default(),
+        nothing,
         "a listing asked the engine to analyse a function"
     );
 }

@@ -465,7 +465,8 @@ class PinnedWidth(unittest.TestCase):
             baseline = Path(root) / "baseline.txt"
             baseline.write_text("".join(f"bash pdf @ 0x1e1d0 | {stat} | {count}\n"
                                         for stat, count in at_width[1].items()))
-            args = argparse.Namespace(bins=root, r2s="r2s", baseline=str(baseline), bless=False, threads=threads)
+            args = argparse.Namespace(bins=root, r2s="r2s", baseline=str(baseline), bless=False,
+                                      witness=False, threads=threads)
             err = io.StringIO()
             with mock.patch.object(census, "TIMED", [("bash", "pdf @ 0x1e1d0")]), \
                     mock.patch.object(census, "states_threads", return_value=True), \
@@ -490,7 +491,8 @@ class PinnedWidth(unittest.TestCase):
             (Path(root) / "bash").write_bytes(b"")
             baseline = Path(root) / "baseline.txt"
             baseline.write_text("bash pdf @ 0x1e1d0 | resolved.computed | 618\n")
-            args = argparse.Namespace(bins=root, r2s="r2s", baseline=str(baseline), bless=False, threads=[1, 64])
+            args = argparse.Namespace(bins=root, r2s="r2s", baseline=str(baseline), bless=False,
+                                      witness=False, threads=[1, 64])
             with mock.patch.object(census, "TIMED", [("bash", "pdf @ 0x1e1d0")]), \
                     mock.patch.object(census, "states_threads", return_value=False), \
                     mock.patch.object(census, "stats_of", lambda b, c, e, w: held), \
@@ -595,11 +597,82 @@ class StatsRatchet(unittest.TestCase):
         self.assertEqual(census.STAT.findall(text), [("sealed.computed", "12"), ("frames_built", "7")])
 
 
+class WitnessInCiOnly(unittest.TestCase):
+    """D743: A1's witness runs in a `ci`-profile build alone; a release build prints neither count."""
+
+    BASELINE = {"resolved.computed": 618, "arity_contained": 40, "arity_uncontained": 0}
+
+    def stats(self, measured, bless=False, witness=False):
+        """`stats` over one case printing `measured`, against a baseline of `BASELINE`."""
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "bash").write_bytes(b"")
+            baseline = Path(root) / "baseline.txt"
+            baseline.write_text("".join(f"bash pdf @ 0x1e1d0 | {stat} | {count}\n"
+                                        for stat, count in self.BASELINE.items()))
+            args = argparse.Namespace(bins=root, r2s="r2s", baseline=str(baseline), bless=bless,
+                                      witness=witness, threads=[1])
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(census, "TIMED", [("bash", "pdf @ 0x1e1d0")]), \
+                    mock.patch.object(census, "states_threads", return_value=True), \
+                    mock.patch.object(census, "stats_of", lambda b, c, e, w: measured), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    census.stats_cases(args)
+                    status = 0
+                except SystemExit as exit:
+                    status = exit.code
+            return status, out.getvalue() + err.getvalue(), baseline.read_text()
+
+    def test_a_release_build_is_held_on_every_count_but_the_witness(self) -> None:
+        status, out, _ = self.stats({"resolved.computed": 618})
+        self.assertEqual(status, 0, out)
+        self.assertIn("runs no A1 witness", out)
+        status, out, _ = self.stats({"resolved.computed": 619})
+        self.assertEqual(status, 1, out)
+        self.assertIn("resolved.computed 618 -> 619", out)
+
+    def test_a_ci_build_is_held_on_the_witness_too(self) -> None:
+        self.assertEqual(self.stats(self.BASELINE)[0], 0)
+        status, out, _ = self.stats({**self.BASELINE, "arity_contained": 39})
+        self.assertEqual(status, 1, out)
+        self.assertIn("arity_contained 40 -> 39", out)
+
+    def test_witness_refuses_a_build_that_prints_no_witness(self) -> None:
+        status, out, _ = self.stats({"resolved.computed": 618}, witness=True)
+        self.assertNotEqual(status, 0, out)
+        self.assertIn("--profile ci", str(status) + out)
+        self.assertEqual(self.stats(self.BASELINE, witness=True)[0], 0)
+
+    def test_a_release_build_blesses_nothing(self) -> None:
+        status, out, kept = self.stats({"resolved.computed": 600}, bless=True)
+        self.assertNotEqual(status, 0, out)
+        self.assertIn("--profile ci", str(status) + out)
+        self.assertIn("arity_contained | 40", kept)
+
+    def test_contain_refuses_a_build_that_runs_no_witness(self) -> None:
+        done = mock.Mock(returncode=0, stderr="r2s: stats: defects 0\n")
+        with tempfile.TemporaryDirectory() as root:
+            binary = Path(root) / "a"
+            binary.write_bytes(b"")
+            binary.chmod(0o755)
+            with mock.patch.object(census, "r2s", return_value="0x1000 1 2 main\n"), \
+                    mock.patch.object(census, "invocation", side_effect=lambda r2s, b, c, w: ([r2s, c, str(b)], 1)), \
+                    mock.patch.object(census.subprocess, "run", return_value=done) as run, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as stopped:
+                    census.contain(argparse.Namespace(r2s="r2s", binaries=[root], unchecked=False))
+        self.assertIn("--profile ci", str(stopped.exception.code))
+        # The refusal comes from the listing's probe, before any `aa; afi` session runs.
+        self.assertEqual([call.args[0][1] for call in run.call_args_list], ["afl"])
+
+
 class Containment(unittest.TestCase):
     """D730: A1 on every settled row, read from one traced session's counts per binary."""
 
     def run_over(self, runs: dict[Path, tuple[int, int, str]], *paths: str) -> tuple[int | None, str]:
         def run(argv, **_):
+            if argv[-2] == "afl":
+                return mock.Mock(returncode=0, stderr="r2s: stats: arity_contained 0\n")
             self.assertTrue(argv[-2].startswith("aa; afi @ 0x1000; afi @ 0x2000"), argv)
             checked, failed, trace = runs[Path(argv[-1])]
             stats = f"r2s: stats: arity_contained {checked}\nr2s: stats: arity_uncontained {failed}\n"

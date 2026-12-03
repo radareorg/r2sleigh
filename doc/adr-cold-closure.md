@@ -866,6 +866,15 @@ arity. It has two halves: what the body's own operations read, and what its call
   (`arity-containment`: slots witnessed, may be read, of how many; a violation named; a body with no
   recovered skeleton, a declared interface, `unchecked`), and asserts once per `Arity`, after every
   row is counted, in debug builds. It never moves an arity: it observes.
+- **Where it runs** (D743, ruling 2026-12-03): where debug assertions do (`r2ssa::arity::WITNESS`),
+  the `ci` profile every CI gate grades and the dev and test builds. A release build computes no
+  `RawReads`, no hand-on marks and no check, and prints neither count, so `census.py contain` refuses
+  it; `census.py stats` holds the two counts only where a build prints them, and blesses only there
+  (CI's step passes `--witness`, refusing a build that prints none). The skeleton's witness fields
+  (`raw`, a column's `handed`, an area read's `raw`) are `None` there, and `uncontained` with them,
+  so no consumer reads an empty witness as a fact. `Analysed` still asks the root's own `Arity` row
+  in every build: it costs about 0.002% of bash `pdf @ 0x1e1d0` and keeps the `arity.*` work counts
+  the same in a release and a `ci` build.
 - **Shared with recovery**, so a defect there moves both and stays invisible: the byte closure
   (`bytes::closure_under`), the edge folds, `frame_reach.escaped` and the frame objects, the entry
   values' definition, the column facts above, and `call_may` (the callee's statement as settle reads

@@ -450,7 +450,7 @@ fn recovered_return_mechanism(
 /// slot and ends the prefix there. `O(accesses)`.
 fn area_skeleton_of(
     (raw, facts, prep): (
-        &crate::arity::RawReads,
+        Option<&crate::arity::RawReads>,
         &crate::semantic::PreparedFunctionFacts,
         Option<&crate::DecompilePrepFacts>,
     ),
@@ -528,7 +528,7 @@ fn area_skeleton_of(
             end: inside.saturating_add(access.width),
             held,
             fed: feeds,
-            raw: raw.reads(value),
+            raw: raw.map(|raw| raw.reads(value)),
         });
     }
     area.reads = reads.into_boxed_slice();
@@ -2596,8 +2596,8 @@ fn recover_interface_inner(
             spans.push((section, start..registers.len()));
         }
     }
-    // The bytes the body's own operations read, A1's raw witness (D730): a call no walked body's
-    // statement or unlisted read decides reads its listed arguments.
+    // The bytes the body's own operations read, A1's raw witness (D730, `WITNESS` builds only): a
+    // call no walked body's statement or unlisted read decides reads its listed arguments.
     let results = slots.results.iter().map(|lane| lane.storage);
     let read_by_call = |read: crate::InstId| {
         let Some(crate::SSAOp::CallUse { storage, .. }) = graph.op(read) else {
@@ -2619,7 +2619,8 @@ fn recover_interface_inner(
                 })
         })
     };
-    let raw = crate::arity::RawReads::of((func, graph), &facts, results, read_by_call);
+    let raw = crate::arity::WITNESS
+        .then(|| crate::arity::RawReads::of((func, graph), &facts, results, read_by_call));
     // The argument area as the body reads it, or `None` where the exits do not agree on where it is.
     let return_mechanism = recovered_return_mechanism(&facts);
     let argument_area = {
@@ -2640,14 +2641,14 @@ fn recover_interface_inner(
         let first = (slots.stack_arguments()).map_or(0, |placement| placement.first_offset());
         match return_mechanism {
             Some(RecoveredReturnMechanism::Link) => Some(area_skeleton_of(
-                (&raw, &facts, prep),
+                (raw.as_ref(), &facts, prep),
                 &own,
                 first,
                 slot_bytes,
             )),
             Some(RecoveredReturnMechanism::Stacked { slot_bytes: spent }) => {
                 Some(area_skeleton_of(
-                    (&raw, &facts, prep),
+                    (raw.as_ref(), &facts, prep),
                     &own,
                     i64::from(spent) + first,
                     slot_bytes,
@@ -2701,7 +2702,8 @@ fn recover_interface_inner(
                     .collect(),
                 kept: crate::dense::IdSet::new(registers.len()),
                 opaque: crate::dense::IdSet::new(registers.len()),
-                raw: crate::arity::raw_entry_reads((graph, &raw), &registers),
+                raw: (raw.as_ref())
+                    .map(|raw| crate::arity::raw_entry_reads((graph, raw), &registers)),
                 columns: Box::default(),
                 // The variadic tail starts at the first unnamed slot, so each slot below it is a parameter.
                 save_area: save_area.as_ref().map(|area| area.named),
@@ -2870,8 +2872,9 @@ fn arity_skeleton(
         .then(|| crate::semantic::stack_pointer_reaching(func, graph))
         .flatten();
     // Where the entry values the body reads nothing of are handed, A1's witness (D730).
-    let handing = (!facts.boundaries.calls.is_empty())
-        .then(|| crate::arity::Handing::of(graph, registers, &stated.raw));
+    let handing = (stated.raw.as_ref())
+        .filter(|_| !facts.boundaries.calls.is_empty())
+        .map(|raw| crate::arity::Handing::of(graph, registers, raw));
     let mut around = Around {
         body: crate::semantic::Body {
             function: func,
@@ -3040,7 +3043,7 @@ fn column_at(
             .and_then(|(context, at)| {
                 passed_vectors((graph, prep, facts, context), around.registers, call, at)
             }),
-        handed: handing.map_or_else(Box::default, |handing| {
+        handed: handing.map(|handing| {
             handing.at(
                 graph,
                 around.registers,
