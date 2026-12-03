@@ -12,9 +12,10 @@ agent-first. Two consequences shape everything else.
 
 **The engine owns its facts.** Whoever discovers the work owns the program,
 and whoever owns the program decides what is analysed and what a changed byte
-invalidates. The radare2 plugin is deleted; `r2s` opens the binary and every
-fact arrives through `r2engine::program::Source`. radare2 remains the
-differential target for discovery, naming, decoding and cross-references.
+invalidates. Every fact arrives through `r2engine::program::Source`. Standalone
+`r2s` opens the binary. The optional radare2 adapter supplies the selected
+descriptor's bytes and the effective I/O view. radare2 remains the differential
+target for discovery, naming, decoding and cross-references.
 
 **The primary consumer is an agent.** Agents fail on analysis tools for
 structural reasons (a hidden cursor, a turn per hop, text to parse, empty

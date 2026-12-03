@@ -7,8 +7,8 @@ Working rules for contributors and coding agents. Order and status are in
 
 `r2image`, `r2abi`, `r2il`, `r2sleigh-lift`, `r2ssa`, `r2source`, `r2rewrite`,
 `r2types`, `r2engine`, `r2dec`, `r2s` and `r2s-tui` are one subsystem. `r2s` is
-the tool; `../radare2` is the differential target the engine is graded against
-and a source of upstream fixes, not a host.
+the tool. `../radare2` is the differential target and a source of upstream
+fixes. The optional radare2 adapter lives at the `r2s` command boundary.
 
 The goal is an engine where one fact has one owner, facts flow through typed
 contracts, decompiler, types and analysis views agree, expensive work is
@@ -138,7 +138,8 @@ exit (see Validation Bar): when you touch a long comment, shorten it.
 ## radare2
 
 radare2 is the differential target for discovery, naming, decoding and
-cross-references. The engine links nothing from `libr`.
+cross-references. The engine links nothing from `libr`. The core plugin gives
+`r2s` the active byte view and cursor through its host adapter.
 
 - A disagreement may be radare2's defect: judge who is right.
 - A radare2 fix unrelated to Sleigh goes upstream as its own PR, one idea each,
