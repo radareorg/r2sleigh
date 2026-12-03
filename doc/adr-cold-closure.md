@@ -1695,7 +1695,9 @@ answers of 15 functions.
   entry, an op; `Piece`, `Subpiece`, an insert, a merge).
 - **Cost.** `O(lanes × (B + E))` for the live-outs and `O(V × 65)` for the byte walk back, per
   preparation (as first built, `compute` walked once per return: `unproven_returns` Ir 2.432, 2.239
-  once one walk), and one more observation closure where the decided roots differ. `census.py time`
+  once one walk; a walk is metered at the code that asked for it, so `scaling.py --meter` pins the
+  dimension's other per-return walks at scans 2.192 and that call put back reads 2.647 and fails),
+  and one more observation closure where the decided roots differ. `census.py time`
   against fc0a0cb2 at W = 64, median of 3 on a shared host: every timed case within 0.97 to 1.03
   but the pumasim 50-function session (73.3 to 77.5 s, 1.06) and bash `aa; pdd @ 0x2e630` (3.12
   to 3.39 s, 1.09); peak RSS within 0.98 to 1.06. The session's RSS against one cold `pdd` (1.96x,

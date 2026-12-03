@@ -60,7 +60,7 @@ fn passing_tail(
         && (storages.iter()).all(|storage| func.call_passes(target.offset, *storage))
 }
 /// Whether `block`, walked back until `return_storage` is covered, covers it, and whether a call
-/// ends the walk first; `record` takes each definition read (adr-call-boundary.md). O(ops).
+/// ends the walk first; `record` takes each definition read (adr-call-boundary.md). O(ops + phis).
 fn reach_in_block(
     func: &SSAFunction,
     graph: &SsaGraph,
@@ -97,20 +97,24 @@ fn reach_in_block(
             break;
         }
     }
-    // Only a write that covers the whole return storage replaces the
-    // merge. A narrower one leaves the remaining bytes to the phi.
-    let overwritten = || {
-        ops().any(|op| {
-            (op.dst().and_then(storage_of))
-                .is_some_and(|written| covers_fully(written, return_storage))
-        })
-    };
+    // Only a write covering the whole return storage replaces the merge; a narrower one leaves the
+    // rest to the phi. Asked once, of the first phi that contributes: one scan of the ops per block.
+    let mut overwritten = None;
     let phis = (graph.phi_insts(block).iter()).filter_map(|inst| graph.inst(*inst)?.output);
     for phi in phis {
         let Some(storage) = storage_of(&phi) else {
             continue;
         };
-        if !contributes_to(storage, return_storage) || overwritten() {
+        if !contributes_to(storage, return_storage) {
+            continue;
+        }
+        let overwritten = *overwritten.get_or_insert_with(|| {
+            ops().any(|op| {
+                (op.dst().and_then(storage_of))
+                    .is_some_and(|written| covers_fully(written, return_storage))
+            })
+        });
+        if overwritten {
             continue;
         }
         defined_here |= covers_fully(storage, return_storage);
@@ -145,6 +149,7 @@ impl FunctionLiveOut {
             reason = "the members of one entity (a certificate, carrier, return or component): a few ids each, where a dense index would cost O(values) per entity"
         )
     )]
+    #[cfg_attr(feature = "work-meter", track_caller)]
     pub fn compute(
         func: &SSAFunction,
         graph: &SsaGraph,
@@ -212,6 +217,7 @@ impl FunctionLiveOut {
             reason = "the members of one entity (a certificate, carrier, return or component): a few ids each, where a dense index would cost O(values) per entity"
         )
     )]
+    #[cfg_attr(feature = "work-meter", track_caller)]
     fn collect_reaching(
         &mut self,
         func: &SSAFunction,
@@ -259,13 +265,14 @@ impl FunctionLiveOut {
                 pending.push_back((predecessor, written));
             }
         }
-        // A walk per return is a rescan the meter sees (D417, D443).
+        // Counted at the code that asked for the walk, each walker here being `track_caller` (D417, D443).
         crate::dense::count_visits(walked);
         (found && !reaches_entry, clobbered_any)
     }
 
     /// What reaches any return in `lane`, in one backward walk from every returning block: each
-    /// block at most twice, O(blocks + edges), where `compute` walks once per return.
+    /// block at most twice, O((blocks + edges) log blocks + ops), where `compute` walks once per return.
+    #[cfg_attr(feature = "work-meter", track_caller)]
     pub(crate) fn over_every_return(
         func: &SSAFunction,
         graph: &SsaGraph,
@@ -275,7 +282,8 @@ impl FunctionLiveOut {
     }
 
     /// The same over the returns not `set_aside`: its values are `compute(&[lane])
-    /// .without(set_aside)`'s, a union of walks being the walk from their union. O(blocks + edges).
+    /// .without(set_aside)`'s, a union of walks being the walk from their union. Cost as above.
+    #[cfg_attr(feature = "work-meter", track_caller)]
     pub(crate) fn over_returns_beside(
         func: &SSAFunction,
         graph: &SsaGraph,
@@ -313,6 +321,7 @@ impl FunctionLiveOut {
     }
 
     /// The values this body defines that reach the end of block `from` in `storage`.
+    #[cfg_attr(feature = "work-meter", track_caller)]
     pub(crate) fn reaching(
         func: &SSAFunction,
         graph: &SsaGraph,

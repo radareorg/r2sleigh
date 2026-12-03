@@ -30,11 +30,18 @@ class Growth(unittest.TestCase):
 class Verdict(unittest.TestCase):
     def test_over_budget_fails_unless_open(self) -> None:
         self.assertIn("above 2.3", scaling.verdict("d", 3.9, 2.3, {}))
-        self.assertIsNone(scaling.verdict("d", 3.9, 2.3, {"d": "D397"}))
+        self.assertIsNone(scaling.verdict("d", 3.9, 2.3, {"d": ("D397", None)}))
 
     def test_an_open_dimension_that_holds_fails_until_its_entry_goes(self) -> None:
-        self.assertIn("delete its OPEN entry (D397)", scaling.verdict("d", 2.0, 2.3, {"d": "D397"}))
+        self.assertIn("delete its OPEN entry (D397)", scaling.verdict("d", 2.0, 2.3, {"d": ("D397", None)}))
         self.assertIsNone(scaling.verdict("d", 2.0, 2.3, {}))
+
+    def test_a_held_dimension_fails_above_its_pin_and_passes_at_or_below_it(self) -> None:
+        held = {"d": ("D443", 2.192)}
+        self.assertIsNone(scaling.verdict("d", 2.192, 2.05, held))
+        self.assertIsNone(scaling.verdict("d", 2.100, 2.05, held))
+        self.assertIn("a new superlinear term", scaling.verdict("d", 2.647, 2.05, held))
+        self.assertIn("delete its OPEN entry (D443)", scaling.verdict("d", 2.0, 2.05, held))
 
 
 class Sites(unittest.TestCase):
@@ -47,13 +54,18 @@ class Sites(unittest.TestCase):
 
     def test_an_open_dimension_fails_on_a_site_its_row_does_not_own(self) -> None:
         grown = [("own.rs:7", "own.rs:7 4x"), ("new.rs:9", "new.rs:9 4x")]
-        failed = scaling.unowned("d", grown, {"d": "D1"}, {"D1": ("own.rs",)})
+        failed = scaling.unowned("d", grown, {"d": ("D1", None)}, {"D1": ("own.rs",)})
         self.assertEqual(len(failed), 1)
         self.assertIn("new.rs:9", failed[0])
         self.assertEqual(len(scaling.unowned("e", grown[:1], {}, {})), 1)
 
-    def test_every_open_meter_dimension_is_a_dimension(self) -> None:
-        self.assertLessEqual(set(scaling.SCAN_OPEN), set(scaling.DIMENSIONS))
+    def test_every_open_dimension_is_a_dimension_its_row_owns(self) -> None:
+        for rows in (scaling.OPEN, scaling.SCAN_OPEN):
+            self.assertLessEqual(set(rows), set(scaling.DIMENSIONS))
+            for owner, held in rows.values():
+                self.assertRegex(owner, r"^D\d+$")
+                self.assertTrue(held is None or held > 2.0, owner)
+        self.assertLessEqual(set(scaling.OPEN_SITES), {owner for owner, _ in scaling.SCAN_OPEN.values()})
 
 
 class Generators(unittest.TestCase):
