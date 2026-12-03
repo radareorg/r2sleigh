@@ -876,7 +876,7 @@ pub(crate) fn reaching_abi_value_from(
     storage: CanonicalStorageId,
     (allow_distinct_phi_inputs, entries): (bool, Option<&EntryCandidates>),
 ) -> Option<ReachingAbiState> {
-    let visited = BTreeMap::new();
+    let mut visited = BTreeMap::new();
     let search = ReachingAbi {
         function,
         machine_context,
@@ -898,7 +898,7 @@ pub(crate) fn reaching_abi_value_from(
         search,
         block_addr,
         boundary_op_index,
-        &visited,
+        &mut visited,
         &mut BTreeMap::new(),
     )? {
         ReachingAbiPath::Reaches(state) => Some(state),
@@ -915,7 +915,7 @@ pub(crate) fn trace_call_definitions() -> bool {
 pub(crate) fn reaching_abi_value_at_end(
     search: ReachingAbi<'_>,
     block_addr: u64,
-    visited: &BTreeMap<u64, usize>,
+    visited: &mut BTreeMap<u64, usize>,
     memo: &mut BTreeMap<u64, Option<ReachingAbiPath>>,
 ) -> Option<ReachingAbiPath> {
     let boundary = (search.graph)
@@ -1158,7 +1158,7 @@ pub(crate) fn reaching_abi_value_before(
     search: ReachingAbi<'_>,
     block_addr: u64,
     boundary_op_index: usize,
-    visited: &BTreeMap<u64, usize>,
+    visited: &mut BTreeMap<u64, usize>,
     memo: &mut BTreeMap<u64, Option<ReachingAbiPath>>,
 ) -> Option<ReachingAbiPath> {
     let ReachingAbi {
@@ -1182,8 +1182,6 @@ pub(crate) fn reaching_abi_value_before(
     if scanned_from.is_some_and(|scanned| boundary_op_index <= scanned) {
         return Some(ReachingAbiPath::Cycle);
     }
-    let mut path_visited = visited.clone();
-    path_visited.insert(block_addr, boundary_op_index);
     r2il::refusal_evidence!(
         "reaching-abi-value",
         "walk ({block_addr:#x}, {scan_start}..{boundary_op_index}) of {} ops for {storage:?}",
@@ -1312,15 +1310,15 @@ pub(crate) fn reaching_abi_value_before(
     let merges = |merged: CanonicalStorageId| {
         merged == storage || machine_context.is_low_lane_of(storage, merged)
     };
-    let phi_insts = (graph.phi_insts(block).iter().copied())
-        .filter(|phi| {
-            (graph.inst(*phi))
-                .and_then(|phi| graph.written_storage(phi))
-                .is_some_and(merges)
-        })
-        .collect::<Vec<_>>();
-    if let [phi_inst] = phi_insts.as_slice() {
-        let phi = graph.inst(*phi_inst)?;
+    let mut phi_insts = (graph.phi_insts(block).iter().copied()).filter(|phi| {
+        (graph.inst(*phi))
+            .and_then(|phi| graph.written_storage(phi))
+            .is_some_and(merges)
+    });
+    // One merge answers; a second refuses, so no phi past it is read.
+    let (phi_inst, more) = (phi_insts.next(), phi_insts.next());
+    if let (Some(phi_inst), None) = (phi_inst, more) {
+        let phi = graph.inst(phi_inst)?;
         if policy.allow_distinct_phi_inputs {
             return phi
                 .output
@@ -1343,11 +1341,11 @@ pub(crate) fn reaching_abi_value_before(
         );
         return None;
     }
-    if !phi_insts.is_empty() {
+    if more.is_some() {
         r2il::refusal_evidence!(
             "reaching-abi-value",
             "{block_addr:#x} has {} phis for {storage:?}",
-            phi_insts.len()
+            phi_insts.count() + 2
         );
         return None;
     }
@@ -1395,11 +1393,25 @@ pub(crate) fn reaching_abi_value_before(
         );
         return None;
     }
+    // The block joins the path while its predecessors are walked: one map, never copied per block.
+    let entered = visited.insert(block_addr, boundary_op_index);
+    let mut refused = false;
     for predecessor in &predecessors {
-        match reaching_abi_value_at_end(search, *predecessor, &path_visited, memo)? {
-            ReachingAbiPath::Reaches(state) => values.push(state),
-            ReachingAbiPath::Cycle => {}
+        match reaching_abi_value_at_end(search, *predecessor, visited, memo) {
+            Some(ReachingAbiPath::Reaches(state)) => values.push(state),
+            Some(ReachingAbiPath::Cycle) => {}
+            None => {
+                refused = true;
+                break;
+            }
         }
+    }
+    match entered {
+        Some(at) => _ = visited.insert(block_addr, at),
+        None => _ = visited.remove(&block_addr),
+    }
+    if refused {
+        return None;
     }
     let [first, rest @ ..] = values.as_slice() else {
         // Every way in came round a loop: this block is reachable only
