@@ -6,7 +6,7 @@ use crate::common;
 use common::{BASE, GLIBC, Literal};
 use r2engine::program::info::Fate;
 use r2engine::program::{Libc, OpenProgram, PlatformEvidence};
-use r2ssa::body_boundary::SlotUse;
+use r2ssa::body_boundary::{SlotId, SlotUse};
 use r2ssa::{SourceFloorCause, SourceUnprovenCall};
 
 /// `f` writes both result registers and reads no argument (`xor eax, eax; pxor xmm0, xmm0`): its
@@ -1707,6 +1707,24 @@ const MOVED_TO_A_PINNED_TAIL: &[u8] = &[
     0xcc, // 101a padding
 ];
 
+/// Thumb `g`: `svc 0; bx lr`, a floor listing nothing; `f`: armeb `0x11094`'s `push {lr}; movs r3,
+/// 0; sub sp, 0xc; str r2, [sp, 4]; mov r2, r3; str r3, [sp]; bl g`: `g` may read `r2`'s entry.
+const STORED_FOR_A_FLOOR: &[u8] = &[
+    0x00, 0xdf, // 1000 svc 0
+    0x70, 0x47, // 1002 bx lr
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1004 padding
+    0x00, 0xb5, // 1010 push {lr}
+    0x00, 0x23, // 1012 movs r3, 0
+    0x83, 0xb0, // 1014 sub sp, 0xc
+    0x01, 0x92, // 1016 str r2, [sp, 4]
+    0x1a, 0x46, // 1018 mov r2, r3
+    0x00, 0x93, // 101a str r3, [sp]
+    0xff, 0xf7, 0xf0, 0xff, // 101c bl 0x1000
+    0x03, 0xb0, // 1020 add sp, 0xc
+    0x00, 0xbd, // 1022 pop {pc}
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1024 padding
+];
+
 /// `.plt`, then `caller`: `test rdi, rdi; je out; cvtsi2ss xmm0, rdi; call ceilf; ret; out: call g;
 /// ret` and `g`: `ret`. ceilf's 16-byte xmm0 holds the entry's upper bytes, which `ceilf(float)` never
 /// reads (ts3server `0x5d1450`).
@@ -1728,6 +1746,38 @@ const CEILF_OF_AN_INTEGER: [u8; 0x58] = common::plt_then(&[
     0xcc, // 1049
 ]);
 
+/// `.plt`, then `caller`: `sub rsp, 8; addss xmm0, xmm1; call ceilf; add rsp, 8; ret`: ceilf's
+/// listed float reads the entry xmm0 and xmm1 through the sum alone.
+const CEILF_OF_A_SUM: [u8; 0x32] = common::plt_then(&[
+    0x48, 0x83, 0xec, 0x08, // 1020 sub rsp, 8
+    0xf3, 0x0f, 0x58, 0xc1, // 1024 addss xmm0, xmm1
+    0xe8, 0xe3, 0xff, 0xff, 0xff, // 1028 call 0x1010
+    0x48, 0x83, 0xc4, 0x08, // 102d add rsp, 8
+    0xc3, // 1031 ret
+]);
+
+/// A1's own witness from below: the entry bytes a stated import's listed argument reads are read
+/// raw, so narrowing its root to the listed bytes drops none of them (`mutants_d730.py`).
+#[test]
+fn a1_a_stated_import_reads_the_entry_bytes_its_listed_argument_covers() {
+    use r2ssa::dense::DenseId;
+    let literal = Literal::plt_wrapped("ceilf", &CEILF_OF_A_SUM);
+    let mut open = OpenProgram::of(literal);
+    let prepared = open.prepared(common::PLT_CALLER).expect("it prepares");
+    let artifact = prepared.artifact().shared_artifact();
+    let boundary = artifact.facts().body_boundary.as_ref();
+    let skeleton = (boundary.and_then(|boundary| boundary.skeleton.as_ref())).expect("a skeleton");
+    let Some(raw) = skeleton.raw.as_ref() else {
+        assert!(!r2ssa::arity::WITNESS, "{skeleton:?}");
+        return;
+    };
+    let float = (skeleton.registers.iter())
+        .position(|(class, _)| *class == r2source::convention::SlotClass::Float)
+        .expect("a float slot");
+    let (xmm0, xmm1) = (SlotId::from_index(float), SlotId::from_index(float + 1));
+    assert!(raw.contains(xmm0) && raw.contains(xmm1), "{skeleton:?}");
+}
+
 /// The rows A1 checked, none failing, where the build runs the witness; none counted otherwise (D743).
 fn witnessed(stats: &r2engine::query::AnalysisStats) -> Option<u64> {
     let counted = (stats.arity_contained).zip(stats.arity_uncontained);
@@ -1739,13 +1789,15 @@ fn witnessed(stats: &r2engine::query::AnalysisStats) -> Option<u64> {
 }
 
 /// A1, whatever renders: a slot a settled body reads raw or hands a callee where it may read is in
-/// its may-read set, on every body of the three fixtures below (D730; `mutants_d730.py`).
+/// its may-read set, on every body of the fixtures below (D730; `mutants_d730.py`).
 #[test]
 fn a1_every_slot_a_settled_body_reads_raw_or_hands_on_is_one_it_may_read() {
     let contained = |literal: Literal, bodies: &[(&str, u64, u64)]| {
         let mut open = OpenProgram::of(literal);
+        // `afi` asks the row where no C is graded (ARM 32-bit).
         for (_, at, _) in bodies {
             let _ = open.rendered(*at);
+            let _ = open.function_info(*at);
         }
         let stats = open.analysis_stats();
         // Every body is a root here, so each has a row; a transient one may be solved again.
@@ -1775,6 +1827,12 @@ fn a1_every_slot_a_settled_body_reads_raw_or_hands_on_is_one_it_may_read() {
     of_code(
         MOVED_TO_A_PINNED_TAIL,
         &[("g", BASE, 0x03), ("f", BASE + 0x10, 0x0a)],
+    );
+    // `f` stores `r2` where a floor listing nothing may read its argument area.
+    let bodies = [("g", BASE, 0x04), ("f", BASE + 0x10, 0x14)];
+    contained(
+        Literal::of_code(STORED_FOR_A_FLOOR, &bodies).in_thumb(),
+        &bodies,
     );
     // A stated import reads its listed argument's bytes of the register it is handed.
     let ceilf = Literal::plt_wrapped("ceilf", &CEILF_OF_AN_INTEGER);

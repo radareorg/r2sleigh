@@ -872,6 +872,16 @@ mod tests {
         Hidden,
     }
 
+    /// What a call's first argument-area slot holds, as the oracle reads it.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Stored {
+        Nothing,
+        /// Entry slot `j`'s value, kept nowhere else (armeb `0x11094`'s `str r2, [sp, 4]`).
+        Entry(usize),
+        /// A value read back from memory: any opaque slot's entry value.
+        Loaded,
+    }
+
     /// xorshift64: a fixed stream, so the oracle's cases are the same every run.
     struct Rng(u64);
 
@@ -892,7 +902,7 @@ mod tests {
     struct Model {
         own: u8,
         opaque: u8,
-        calls: Vec<(Option<usize>, [Held; 3])>,
+        calls: Vec<(Option<usize>, [Held; 3], Stored)>,
     }
 
     fn bits(set: &IdSet<SlotId>) -> u8 {
@@ -914,7 +924,8 @@ mod tests {
             }
         }
         let template = skeleton.columns[0].clone();
-        let columns = model.calls.iter().enumerate().map(|(n, (callee, held))| {
+        let calls = model.calls.iter().enumerate();
+        let columns = calls.map(|(n, (callee, held, stored))| {
             let mut column = Column {
                 call: r2ssa::CallSiteId(u32::try_from(n).expect("few calls")),
                 callee: callee.map_or(Callee::Fixed(SourceUnprovenCall::Indirect), |c| {
@@ -926,6 +937,7 @@ mod tests {
                 ..template.clone()
             };
             hold_slots(&mut column, &mut kept, held);
+            store_slot(&mut column, *stored);
             column
         });
         skeleton.columns = columns.collect();
@@ -966,6 +978,18 @@ mod tests {
         }
     }
 
+    /// `column` as the call finds its first argument-area slot (`stored`), stored at offset 0.
+    fn store_slot(column: &mut Column, stored: Stored) {
+        let fed = match stored {
+            Stored::Nothing => return,
+            Stored::Entry(j) => set(&[j]),
+            Stored::Loaded => IdSet::new(3),
+        };
+        column.stack = Box::new([(0, Box::new([8]))]);
+        column.stack_feeds = Box::new([fed]);
+        column.stack_loaded = Box::new([stored == Stored::Loaded]);
+    }
+
     /// The entry slots each member truly may read: its own, and each slot whose value sits where a
     /// callee may read it, to the least fixpoint.
     fn truth(models: &[Model]) -> Vec<u8> {
@@ -986,7 +1010,13 @@ mod tests {
     /// The entry slots `model` hands a callee in a slot it may read, as far as `may` states.
     fn handed_reads(model: &Model, may: &[u8]) -> u8 {
         let mut reads = 0;
-        for (callee, held) in &model.calls {
+        for (callee, held, stored) in &model.calls {
+            // Only an indirect callee reads the argument area: no member reads one.
+            reads |= match (callee, *stored) {
+                (None, Stored::Entry(j)) => 1 << j,
+                (None, Stored::Loaded) => model.opaque,
+                _ => 0,
+            };
             let callee_may = callee.map_or(0b111, |c| may[c]);
             let read = (held.iter().enumerate()).filter(|(slot, _)| callee_may >> slot & 1 == 1);
             for (slot, held) in read {
@@ -1066,7 +1096,7 @@ mod tests {
             let want = truth(&models);
             let callers = (0..k)
                 .map(|at| {
-                    let calls = |m: &Model| m.calls.iter().any(|(c, _)| *c == Some(at));
+                    let calls = |m: &Model| m.calls.iter().any(|(c, ..)| *c == Some(at));
                     (0..k).filter(|c| calls(&models[*c])).collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>();
@@ -1109,7 +1139,12 @@ mod tests {
                 n @ 7..=9 => Held::Moved(usize::try_from(n - 7).expect("small")),
                 _ => Held::Hidden,
             });
-            calls.push(((callee < k).then_some(callee), held));
+            let stored = match rng.below(6) {
+                n @ 0..=2 => Stored::Entry(usize::try_from(n).expect("small")),
+                3 => Stored::Loaded,
+                _ => Stored::Nothing,
+            };
+            calls.push(((callee < k).then_some(callee), held, stored));
         }
         let own = u8::try_from(rng.below(8) & rng.below(8)).expect("three bits");
         let opaque = match rng.below(3) {

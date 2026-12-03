@@ -1203,8 +1203,8 @@ impl Uncontained {
     }
 }
 
-/// A1 apart from recovery (D730): each slot read raw, or a call may find where its callee may
-/// read, is one `settled` may read; `None` with no witness (D743). O(calls × R²/64 + area reads).
+/// A1 apart from recovery (D730): each slot read raw, or a call may find where its callee may read,
+/// is one `settled` may read; `None` unwitnessed (D743). O(calls × (R + stored) × R/64 + area).
 pub fn uncontained(
     skeleton: &AritySkeleton,
     settled: &Settled,
@@ -1235,9 +1235,7 @@ pub fn uncontained(
     for column in &skeleton.columns {
         let call = unproven(column, stated, integer.clone());
         let may = call_may(column, stated, call, (integer.clone(), float.clone()));
-        let found = handed_in(skeleton, (column, column.handed.as_deref()?), |at| {
-            may.reads(at)
-        });
+        let found = handed_in(skeleton, (column, column.handed.as_deref()?), &may);
         witnessed.union_with(&found);
         let fed = found.iter().map(DenseId::index).filter(lacks);
         let fed = fed.collect::<Vec<_>>();
@@ -1274,36 +1272,67 @@ pub fn uncontained(
     })
 }
 
-/// The entry slots `column`'s call may find in each slot it `reads`, the dual of `reaches` (D730):
-/// its `CallUse` witness, arrivals, what a found value carries, kept and opaque ones. O(R²/64).
+/// The entry slots `column`'s call may find where `may` lets it read, the exact dual of `reaches`
+/// (D730): its `CallUse` witness, arrivals, carried, kept, stored and opaque ones. O(R²/64 + stack).
 fn handed_in(
     skeleton: &AritySkeleton,
     (column, handed): (&Column, &[HandedEntries]),
-    reads: impl Fn(usize) -> bool,
+    may: &MayRead<'_>,
 ) -> IdSet<SlotId> {
     let slots = skeleton.uses.len();
     let mut fed = IdSet::new(slots);
-    for (at, witnessed) in handed.iter().filter(|(at, _)| reads(*at)) {
+    let carries = |fed: &mut IdSet<SlotId>, carried: Option<&IdSet<SlotId>>| {
+        let carried = carried.into_iter().flat_map(IdSet::iter);
+        for entry in carried.filter(|entry| entry.index() < slots) {
+            fed.insert(entry);
+        }
+    };
+    for (at, witnessed) in handed.iter().filter(|(at, _)| may.reads(*at)) {
         debug_assert!(*at < slots);
         fed.union_with(witnessed);
     }
-    for at in (0..slots).filter(|at| reads(*at)) {
+    // An unbounded call finds a kept entry anywhere and an untouched one in any slot it is passed.
+    let any = matches!(may, MayRead::Any(_));
+    if any {
+        fed.union_with(&skeleton.kept);
+    }
+    for at in (0..slots).filter(|at| may.reads(*at)) {
         let slot = SlotId::from_index(at);
-        match column.found.contains(slot) {
-            true => {
-                let carried = column.feeds.get(at).into_iter().flat_map(IdSet::iter);
-                for entry in carried.filter(|entry| entry.index() < slots) {
-                    fed.insert(entry);
-                }
-            }
-            false => {
-                if column.may.contains(slot) {
-                    fed.insert(slot);
-                }
-                fed.union_with(&skeleton.kept);
-            }
+        let found = column.found.contains(slot);
+        if found {
+            carries(&mut fed, column.feeds.get(at));
+        } else {
+            fed.union_with(&skeleton.kept);
+        }
+        if column.may.contains(slot) && (any || !found) {
+            fed.insert(slot);
         }
         if column.loaded.contains(slot) {
+            fed.union_with(&skeleton.opaque);
+        }
+    }
+    // The argument area: every stored slot for an unbounded call, else each listed read parameter
+    // where the call stores one at its offset and width, any opaque entry where it stores none.
+    let read = match may {
+        MayRead::Any(_) => (column.stack_feeds.iter().zip(&column.stack_loaded))
+            .map(|(carried, loaded)| (Some(carried), *loaded))
+            .collect::<Vec<_>>(),
+        MayRead::Slots(_, stack) => (stack.iter())
+            .filter(|(_, _, read)| *read)
+            .map(|(offset, width, _)| {
+                let at = (column.stack.iter())
+                    .position(|(held, widths)| held == offset && widths.contains(width));
+                let loaded = at.and_then(|at| column.stack_loaded.get(at).copied());
+                (
+                    at.and_then(|at| column.stack_feeds.get(at)),
+                    loaded.unwrap_or(true),
+                )
+            })
+            .collect(),
+    };
+    for (carried, loaded) in read {
+        carries(&mut fed, carried);
+        if loaded {
             fed.union_with(&skeleton.opaque);
         }
     }
