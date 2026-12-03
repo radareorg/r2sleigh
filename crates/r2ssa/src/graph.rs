@@ -329,6 +329,47 @@ pub struct SsaGraph {
     pub(crate) formal_roots: crate::dense::IdMap<ValueId, CanonicalStorageId>,
     /// Each entry-lane formal at the low end of its root, with the root.
     pub(crate) entry_lanes: Vec<(SSAVar, SSAVar)>,
+    /// The caller-supplied values a reaching walk finds at the entry, by storage.
+    pub(crate) entry_candidates: EntryCandidates,
+}
+
+/// The caller's values at the entry by storage, each as wide as its storage: a root's entry value
+/// or a formal lane's projection (B3). Built with the graph, so a walk reads them in O(log R) (D404).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct EntryCandidates(Vec<(CanonicalStorageId, ValueId)>);
+
+impl EntryCandidates {
+    /// O(V + C log C) for C candidates.
+    pub(crate) fn of(graph: &SsaGraph) -> Self {
+        let mut candidates = Vec::new();
+        for value in &graph.values {
+            let entry = (graph.def_inst(value.id).is_none() && value.var.version == 0)
+                .then_some(value.canonical_storage)
+                .flatten();
+            let lane = graph.formal_projection_storage(value.id);
+            let lane = lane.filter(|lane| Some(*lane) != entry);
+            for storage in [entry, lane].into_iter().flatten() {
+                if value.var.size == storage.size {
+                    candidates.push((storage, value.id));
+                }
+            }
+        }
+        candidates.sort_unstable();
+        Self(candidates)
+    }
+
+    /// The candidates for `storage`, by value.
+    pub(crate) fn at(&self, storage: CanonicalStorageId) -> &[(CanonicalStorageId, ValueId)] {
+        let start = self.0.partition_point(|(held, _)| *held < storage);
+        let end = start + self.0[start..].partition_point(|(held, _)| *held == storage);
+        &self.0[start..end]
+    }
+
+    /// Hold `value`, an entry value minted after the graph was built (`ensure_entry_value`).
+    fn insert(&mut self, storage: CanonicalStorageId, value: ValueId) {
+        let at = self.0.partition_point(|held| *held < (storage, value));
+        self.0.insert(at, (storage, value));
+    }
 }
 
 /// Each instruction's runs, by address, so the insts one instruction became are found by search.
@@ -595,7 +636,7 @@ impl SsaGraph {
             .map(|(lane, root)| (function.var(lane).clone(), function.var(root).clone()))
             .collect();
         let value_index = value_index_of(&values);
-        Self {
+        let mut graph = Self {
             entry,
             block_order,
             blocks: blocks.into(),
@@ -615,7 +656,18 @@ impl SsaGraph {
             formal_projections,
             formal_roots,
             entry_lanes,
-        }
+            entry_candidates: EntryCandidates::default(),
+        };
+        graph.entry_candidates = EntryCandidates::of(&graph);
+        graph
+    }
+
+    /// The caller-supplied values of `storage` a walk reaching the entry finds, by value.
+    pub(crate) fn entry_candidates(
+        &self,
+        storage: CanonicalStorageId,
+    ) -> &[(CanonicalStorageId, ValueId)] {
+        self.entry_candidates.at(storage)
     }
 
     /// Whether the caller supplied this value: an entry value with no
@@ -934,6 +986,7 @@ impl SsaGraph {
         (self.value_index).insert(id.0, hash, |at| values[at as usize].var.index_hash());
         self.def_of.push(None);
         self.use_offsets.push(self.use_sites.len() as u32);
+        self.entry_candidates.insert(storage, id);
         Some(id)
     }
 

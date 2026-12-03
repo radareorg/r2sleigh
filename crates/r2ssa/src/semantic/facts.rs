@@ -2626,8 +2626,6 @@ pub(crate) struct ReachingAbi<'a> {
     pub(crate) prep: Option<&'a crate::DecompilePrepFacts>,
     pub(crate) graph: &'a SsaGraph,
     pub(crate) storage: CanonicalStorageId,
-    /// The entry's candidates, found once for many walks of one graph (D694).
-    pub(crate) entries: Option<&'a super::EntryCandidates>,
     pub(crate) policy: ReachingAbiPolicy,
 }
 

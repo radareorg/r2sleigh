@@ -507,7 +507,7 @@ fn malformed_shift_graph_reports_instruction_width_mismatch() {
         }),
     };
     let values = vec![value, count, result];
-    let graph = SsaGraph {
+    let mut graph = SsaGraph {
         entry: BlockId(0),
         block_order: vec![BlockId(0)],
         blocks: vec![crate::GraphBlock {
@@ -551,7 +551,9 @@ fn malformed_shift_graph_reports_instruction_width_mismatch() {
         formal_projections: crate::dense::IdMap::default(),
         formal_roots: crate::dense::IdMap::default(),
         entry_lanes: Vec::new(),
+        entry_candidates: crate::graph::EntryCandidates::default(),
     };
+    graph.entry_candidates = crate::graph::EntryCandidates::of(&graph);
     let inst = graph.inst(InstId(0)).expect("shift instruction");
     let mut builder = MachineBuilder::for_graph(&graph);
 
