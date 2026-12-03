@@ -95,8 +95,7 @@ fn go_caller(code: &'static [u8], adds: u64) -> Literal {
 }
 
 /// A Go callee's arity is unknown to its caller, whatever the caller leaves in the argument
-/// registers: written, handed on or a forwarded result, no call to it renders, and neither header
-/// spells `(void)`, which states no parameter (C17 6.7.6.3p10, D744).
+/// registers: no call to it renders, and neither header spells `(void)` (D744).
 #[test]
 fn a_go_callee_s_arity_is_unknown_to_its_caller() {
     for (code, adds) in [(CALLS_ADDS, 0x10), (HANDS_ON, 0x10), (FORWARDS, 0x20)] {

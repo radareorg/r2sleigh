@@ -144,7 +144,8 @@ boundary with several results is a render-tree node D2 must place.
 - Until LP1's Go profile counts parameters, a Go body under ABIInternal states
   none: ABIInternal assigns registers by each argument's type, so its arity is
   a floor at 0 with cause `AssignedByType`, cited on the r2abi row, and its
-  header spells `()`, never `(void)`. No register run counts a call's
+  header spells `()`, never `(void)`, which states no parameter (C17
+  6.7.6.3p10). No register run counts a call's
   arguments under that convention either (an untouched slot may be handed on,
   RAX may forward a result), so every call from a Go body whose callee states
   no exact arity refuses with `CallBoundaryRefusal::AssignedByType` (ruling

@@ -85,9 +85,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Arity {
                 callers: callers(&reached, members),
             };
             for (member, (statement, uncontained)) in members.iter().zip(component.solve()) {
-                if r2ssa::arity::WITNESS {
-                    broken.extend(contained(db, keys[member.index()], uncontained));
-                }
+                broken.extend(contained(db, keys[member.index()], uncontained));
                 let transient = cycled.get();
                 let row = Row {
                     statement,
@@ -481,6 +479,10 @@ fn contained<S: Source + Sync + 'static>(
     node: Node,
     uncontained: Option<Uncontained>,
 ) -> Option<(u64, Uncontained)> {
+    // A build without the witness computes no check, so it counts and traces none (D743).
+    if !r2ssa::arity::WITNESS {
+        return None;
+    }
     let Some(uncontained) = uncontained else {
         r2il::refusal_evidence!(
             "arity-containment",
