@@ -1238,6 +1238,22 @@ Options, for a ruling; none is built:
    about 0.66 s on `0x58e3d0`, the only route found to its gate. It holds only where `finish` would
    not seal again (no declaration, no folded literal, no member call), so it is conditional and a
    second computation of the alone interface beside `CalleeReads`.
+
+**As built under ruling OR21 (option 3, root only).** A root's alone read exists for its own
+`CallBoundary` supply and its own `Arity` row (A1, D730), neither of which reads facts. Both now
+ask `AloneInterface`: the held `CalleeReads` row where one is held, else `native::interface_read`,
+which stops at the first seal where `finish` takes it as the answer (open, undeclared, no folded
+literal) and r2ssa's `TrustedSeal::boundary_without_facts` states that collecting moves nothing it
+states (`seal_body_proven_interface` moves a declared result and a body-proven format, so either
+refuses it). Elsewhere it collects and deposits the `CalleeReads` row. So only a body nothing has
+yet read in full is read for its interface, which on the counted cases is exactly the root: no
+callee is constructed twice, and a body read later as a callee is read in full, as before.
+`TrustedSeal::collect` asserts the equality in debug builds. Release, qemu instructions at W = 1
+against 9c91adf8: 0pack `0x58e3d0` 56.72 to 53.06 G (master 57.56 G, the gate), pumasim
+`0x23fdf0` 139.17 to 136.87 G, 0pack `0x62ecf0` 76.59 to 76.17 G, bash `pdf @ 0x1e1d0` 74.63 to
+74.33 G; the `aa` cases and vim within 0.02%. Output, census and equivalence (828 of 828)
+unchanged; `census.py stats` moves one alone read and one frame per cold root.
+
 ## D696 and D717 as built
 
 - **Rounds** (`discovery.rs`). The survey's fixpoint runs in rounds. A round's steps are every

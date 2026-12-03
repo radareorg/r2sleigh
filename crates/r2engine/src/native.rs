@@ -1252,6 +1252,8 @@ pub enum Unreadable {
     NothingProved,
     /// Reading it panicked: a defect in the analysis, kept to this callee.
     Panicked(crate::isolation::Panicked),
+    /// It was read for its interface only, which its facts' readers never ask (OR21, D718).
+    InterfaceOnly,
 }
 
 impl Unread {
@@ -1268,6 +1270,7 @@ impl std::fmt::Display for Unread {
             Unreadable::NotWalked => "its body could not be walked",
             Unreadable::NotPrepared => "its body could not be prepared",
             Unreadable::NothingProved => "it proved nothing about its boundary",
+            Unreadable::InterfaceOnly => "it was read for its interface only",
             Unreadable::Panicked(panicked) => {
                 return write!(f, "{:#x}: its analysis {panicked}", self.address);
             }
@@ -1768,6 +1771,22 @@ fn resolved_alone(
     walked: &Walk,
     stated: Stated<'_>,
 ) -> Result<Resolution, Unreadable> {
+    let (first, imports) = first_alone(native, target, (address, ptr_bits), walked, stated)?;
+    let closed = (stated.resolver).filter(|_| stated.world == crate::program::World::Closed);
+    let finished = native.finish(walked, &imports, closed, first);
+    finished
+        .map(|(resolution, _)| resolution)
+        .map_err(|_| Unreadable::NotPrepared)
+}
+
+/// A body's first seal against its imports and what `stated` states of its callees, with them.
+fn first_alone(
+    native: &Native<'_>,
+    target: &NativeTarget<'_>,
+    (address, ptr_bits): (u64, u32),
+    walked: &Walk,
+    stated: Stated<'_>,
+) -> Result<(First, Callees), Unreadable> {
     let mut imports = Callees::default();
     let targets = reached(&walked.root.body, native.program);
     declare_imports(native, target, &targets, ptr_bits, &mut imports);
@@ -1829,11 +1848,7 @@ fn resolved_alone(
         seal: seal.map_err(|why| unreadable(NativeRefusal::of_preparation(why)))?,
         asked,
     };
-    let closed = (stated.resolver).filter(|_| stated.world == crate::program::World::Closed);
-    let finished = native.finish(walked, &imports, closed, first);
-    finished
-        .map(|(resolution, _)| resolution)
-        .map_err(unreadable)
+    Ok((first, imports))
 }
 
 /// What a callee's own body proves about its parameters, prepared as every caller prepares it.
@@ -1903,6 +1918,63 @@ pub(crate) fn callee_read(
         resolved.unwrap_or_else(|panicked| Err(Unreadable::Panicked(panicked))),
         premises,
     )
+}
+
+/// A body's alone read for its interface only where its first seal is the answer and collecting
+/// moves nothing it states: no facts collected or derived (OR21, D718). Else `callee_read`'s.
+pub(crate) fn interface_read(
+    target: &NativeTarget<'_>,
+    program: &dyn AloneProgram,
+    address: u64,
+    walked: &Walk,
+    stated: Stated<'_>,
+) -> CalleeRead {
+    let Ok(machine) = machine(target) else {
+        return callee_read(target, program, address, walked, stated);
+    };
+    let native = Native {
+        target,
+        program,
+        machine,
+        control: program.control().ssa_execution_control(),
+    };
+    let ptr_bits = crate::engine_effective_ptr_bits(target.arch);
+    let premises = stated.premises();
+    let read = crate::isolation::isolated(|| {
+        let (first, imports) = first_alone(&native, target, (address, ptr_bits), walked, stated)?;
+        // `finish` takes this first seal as the answer: open, undeclared, no folded literal.
+        let open = stated.world == crate::program::World::Open;
+        let undeclared = first.declared_root.interface.is_none();
+        let boundary = (first.seal.boundary_without_facts()).filter(|_| open && undeclared);
+        let unfolded = |_: &r2ssa::SealedBoundary<'_>| {
+            native.folded_literals(&first.seal, &walked.root).is_empty()
+        };
+        if let Some(boundary) = boundary.filter(unfolded) {
+            let mut premises = premises;
+            premises.extend(boundary.premises);
+            let interface = boundary.interface.cloned();
+            return Ok(CalleeRead {
+                mapping: own_mapping(interface.as_ref(), premises),
+                interface,
+                facts: Err(Unreadable::InterfaceOnly),
+                premises,
+                skeleton: boundary.skeleton.cloned(),
+            });
+        }
+        let closed = (stated.resolver).filter(|_| !open);
+        let finished = native.finish(walked, &imports, closed, first);
+        let resolved = finished.map(|(resolution, _)| resolution);
+        Ok(read_of(
+            &native,
+            resolved.map_err(|_| Unreadable::NotPrepared),
+            premises,
+        ))
+    });
+    match read {
+        Ok(Ok(read)) => read,
+        Ok(Err(reason)) => read_of(&native, Err(reason), premises),
+        Err(panicked) => read_of(&native, Err(Unreadable::Panicked(panicked)), premises),
+    }
 }
 
 /// A body's first seal, by its entry, and the declaration and closed decision it was captured
