@@ -510,3 +510,50 @@ fn a_place_the_frame_pointer_states_outlives_a_dynamic_frame() {
     let at = (info.locals.iter()).any(|local| local.offset == -0x18);
     assert!(at, "{:?}", info.locals);
 }
+
+/// Two arguments kept at `[rbp - 0x10]` and `[rbp - 0x20]`, an aligned buffer `(rsp + 0xf) & -16`
+/// handed to `call rax`, then `sub rsp, rax` (bash `glob_vector`, 754392adc `0x0806f2f0`).
+const ALIGNED_BUFFER_IN_A_DYNAMIC_FRAME: &[u8] = &[
+    0x55, // 1000 push rbp
+    0x48, 0x89, 0xe5, // 1001 mov rbp, rsp
+    0x48, 0x83, 0xec, 0x40, // 1004 sub rsp, 0x40
+    0x48, 0x89, 0x4d, 0xf0, // 1008 mov [rbp - 0x10], rcx
+    0x48, 0x89, 0x55, 0xe0, // 100c mov [rbp - 0x20], rdx
+    0x48, 0x8d, 0x4c, 0x24, 0x0f, // 1010 lea rcx, [rsp + 0xf]
+    0x48, 0x83, 0xe1, 0xf0, // 1015 and rcx, -16
+    0xff, 0xd0, // 1019 call rax
+    0x48, 0x29, 0xc4, // 101b sub rsp, rax
+    0x48, 0x8b, 0x45, 0xf0, // 101e mov rax, [rbp - 0x10]
+    0x48, 0x03, 0x45, 0xe0, // 1022 add rax, [rbp - 0x20]
+    0xc9, // 1026 leave
+    0xc3, // 1027 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+];
+
+/// A masked stack pointer in a dynamic frame opens no escape run: the locals above the aligned
+/// buffer keep their own slots, and the arity stays two (D755).
+#[test]
+fn an_aligned_buffer_in_a_dynamic_frame_swallows_no_local() {
+    let program =
+        Literal::of_code(ALIGNED_BUFFER_IN_A_DYNAMIC_FRAME, &[("alloca", BASE, 0x28)]).pe();
+    let mut open = OpenProgram::of(program);
+    let prepared = open.prepared(BASE).expect("it prepares");
+    let artifact = prepared.artifact().shared_artifact();
+    let dynamic = (artifact.function().frame_points()).and_then(|points| points.dynamic_frame());
+    assert_eq!(dynamic.map(|frame| frame.instruction), Some(BASE + 0x1b));
+    let info = open.function_info(BASE).expect("it is described");
+    let offsets = (info.locals.iter())
+        .map(|local| local.offset)
+        .collect::<Vec<_>>();
+    assert!(
+        offsets.contains(&-0x18) && offsets.contains(&-0x28),
+        "{:?}",
+        info.locals
+    );
+    assert!(
+        offsets.iter().all(|offset| *offset >= -0x48),
+        "{:?}",
+        info.locals
+    );
+    assert_eq!(info.arguments.len(), 2, "{:?}", info.arguments);
+}

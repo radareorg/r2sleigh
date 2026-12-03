@@ -1989,7 +1989,7 @@ lacking = "r2"
 r2s = '^var struct r2sleigh_bits_1120 stack_m188 @ entry\.sp-0xbc$'
 verdict = "r2s-right"
 upstream = "afva states no stack slot accessed through a register copied from sp (r2pay-arm64.so 0x9098 `mov x19, sp`, 0xace0 `add x9, x9, 0xce4`)"
-reason = "class E, an escape run (D755): r2pay-arm64.so 0x9080 takes entry.sp-0xbc's address through x19, copied from sp at 0x9098 (`add x9, x19, 1, lsl 12; add x9, x9, 0xce4` at 0xacdc and 0xc284), and stores it at [x19, 0x1680] (0xace4) and [x19, 0x1638] (0xc28c); r2s states the run from there to the saves at entry.sp-0x30 as one 140-byte object, radare2 names no x19 slot. Only this run: any other struct here, such as the alloca'd pointer's 27520-bit run D755 removed, stays unjudged"
+reason = "class E, an escape run (D755): r2pay-arm64.so 0x9080 takes entry.sp-0xbc's address through x19, copied from sp at 0x9098 (`add x9, x19, 1, lsl 12; add x9, x9, 0xce4` at 0xacdc and 0xc284), and stores it at [x19, 0x1680] (0xace4) and [x19, 0x1638] (0xc28c); r2s states the run from there to the saves at entry.sp-0x30 as one 140-byte object, radare2 names no x19 slot. The run crosses the stack-protector slot at entry.sp-0x38 (0x90a4) because the dynamic frame is whole, so the canary is undecided and ends nothing; in a frame that is not whole it would end the run there, at 132 bytes. Only this run: any other struct here, such as the alloca'd pointer's 27520-bit run D755 removed, stays unjudged"
 
 # ── D490 judged in full (round 12): each class below names its mechanism and witness; `inside=`, `holds=`,
 # `above formals=` and `refused:` are the frame witnesses diff_r2.py prints on the lacking side ──
