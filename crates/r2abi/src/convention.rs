@@ -230,6 +230,9 @@ pub struct ConventionRow {
     pub stack_bound: Option<StackGuard>,
     /// What its boundaries carry that no call boundary states, which refuses every function.
     pub refused: Option<&'static str>,
+    /// Why no run of its argument registers is a count of parameters: it assigns each argument by
+    /// its type's parts, which no language profile reads yet (ROADMAP LP, D744).
+    pub assigned_by_type: Option<&'static str>,
     pub overrides: &'static [SpecOverride],
     /// That the result lanes are every lane a result comes back in, and how they pair; none where
     /// no document states the set complete, so no result of the convention is ever `void`.
@@ -489,6 +492,7 @@ const SYSTEM_V_AMD64: ConventionRow = ConventionRow {
     }),
     home: None,
     refused: None,
+    assigned_by_type: None,
     entry_stack: Some(EntryStack {
         alignment: 16,
         residue: 8,
@@ -529,6 +533,7 @@ const MICROSOFT_X64: ConventionRow = ConventionRow {
     save_area: None,
     home: Some(HomeArea { step: 8 }),
     refused: None,
+    assigned_by_type: None,
     entry_stack: Some(EntryStack {
         alignment: 16,
         residue: 8,
@@ -573,6 +578,7 @@ const I386_CDECL: ConventionRow = ConventionRow {
     save_area: None,
     home: None,
     refused: None,
+    assigned_by_type: None,
     entry_stack: Some(EntryStack {
         alignment: 16,
         residue: 12,
@@ -649,6 +655,7 @@ const AAPCS64: ConventionRow = ConventionRow {
     }),
     home: None,
     refused: None,
+    assigned_by_type: None,
     entry_stack: Some(EntryStack {
         alignment: 16,
         residue: 0,
@@ -710,6 +717,7 @@ const AAPCS32: ConventionRow = ConventionRow {
     save_area: None,
     home: None,
     refused: None,
+    assigned_by_type: None,
     entry_stack: Some(EntryStack {
         alignment: 8,
         residue: 0,
@@ -753,6 +761,7 @@ const RISCV_LP64: ConventionRow = ConventionRow {
     save_area: None,
     home: None,
     refused: None,
+    assigned_by_type: None,
     entry_stack: Some(EntryStack {
         alignment: 16,
         residue: 0,
@@ -775,6 +784,14 @@ const GO_ABI0: Cspec = Cspec {
     prototype: Some("abi0"),
 };
 
+const GO_ASSIGNED_BY_TYPE: &str = "Go internal ABI (go1.25.1, src/cmd/compile/abi-internal.md), \
+    \"Function call argument and result passing\": \"arguments and results are recursively broken \
+    down into values of base types and these base values are assigned to registers from these \
+    sequences\"; \"If T is a string type, interface type, or slice type, recursively register-assign \
+    V’s components (2 for strings and interfaces, 3 for slices)\"; \"any argument or result that \
+    contains a non-trivial array or does not fit entirely in the remaining available registers is \
+    passed on the stack\"";
+
 const GO_AMD64: ConventionRow = ConventionRow {
     id: ConventionId::GoAmd64,
     cspec: GO_INTERNAL,
@@ -784,6 +801,7 @@ const GO_AMD64: ConventionRow = ConventionRow {
     frame_pointer: Some(RegName("rbp")),
     home: None,
     refused: None,
+    assigned_by_type: Some(GO_ASSIGNED_BY_TYPE),
     entry_stack: Some(EntryStack {
         alignment: 8,
         residue: 0,
@@ -953,6 +971,12 @@ mod tests {
         assert_eq!(name("riscv", Kernel::Linux, Some((1, 21))), None);
         let abi0 = ConventionId::go("x86", 64, Kernel::Linux, None).expect("ABI0");
         assert!(abi0.row().refused.is_some());
+        // Go's rows assign by type, so no register run is a parameter count (D744); no other does.
+        for id in ConventionId::ALL {
+            let go = id.radare2_name().starts_with("golang");
+            let cited = id.row().assigned_by_type.filter(|it| !it.is_empty());
+            assert_eq!(cited.is_some(), go, "{id:?}");
+        }
     }
 
     /// What no compiler specification states is the platform's: the red zone is System V's

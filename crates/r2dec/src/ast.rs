@@ -1584,6 +1584,7 @@ impl CallRefusal {
                 B::CountRegisterSet => "count-register-set",
                 B::ImportUnstated(r2ssa::UnstatedImport::Undeclared) => "import-undeclared",
                 B::ImportUnstated(r2ssa::UnstatedImport::Unplaced) => "import-unplaced",
+                B::AssignedByType => "assigned-by-type",
             },
             Self::NoCallSite => "no-call-site",
             Self::NoCertificate => "no-certificate",

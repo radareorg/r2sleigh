@@ -4002,6 +4002,7 @@ pub fn convention_model(
         link,
         forms: forms(&at, prototype, row, bits, (library, guards)),
         refused: row.refused,
+        assigned_by_type: row.assigned_by_type,
     };
     ConventionModel::new(parts).map_err(|why| NativeRefusal::Machine(why.why()))
 }

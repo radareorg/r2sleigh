@@ -2716,6 +2716,7 @@ fn recover_interface_inner(
                 .flatten()
                 .collect(),
                 area: argument_area.as_ref().map(|(area, _)| area.clone()),
+                by_type: slots.assigned_by_type.is_some(),
             },
             (
                 spent,
@@ -2859,6 +2860,13 @@ fn arity_skeleton(
     (stated, (spent, area_fed)): (crate::arity::AritySkeleton, (i64, &[crate::ValueId])),
 ) -> crate::arity::AritySkeleton {
     use crate::arity::Callee;
+    // A by-type body settles from its uses and pins alone, so no call's column is built (D744).
+    if stated.by_type {
+        return crate::arity::AritySkeleton {
+            uses: uses.into(),
+            ..stated
+        };
+    }
     let kept = kept_past_merges(graph, registers);
     let walked = |target: u64| machine_context.is_some_and(|context| context.walks(target));
     let calls_a_body =

@@ -253,6 +253,8 @@ pub struct ConventionParts {
     pub forms: BoundaryForms,
     /// Why every function under the convention is refused, where it is.
     pub refused: Option<&'static str>,
+    /// Why no run of argument registers counts parameters, where the row assigns by type (D744).
+    pub assigned_by_type: Option<&'static str>,
 }
 
 /// A convention's parts, checked once, with the index every register question reads (S34).
@@ -727,6 +729,7 @@ pub mod testing {
                 linked_guard: None,
             },
             refused: None,
+            assigned_by_type: None,
         })
     }
 
@@ -909,6 +912,7 @@ mod tests {
                 linked_guard: None,
             },
             refused: None,
+            assigned_by_type: None,
         }
     }
 

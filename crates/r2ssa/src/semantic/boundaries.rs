@@ -1316,12 +1316,29 @@ pub(crate) fn convention_call_boundary(
             written: position(arguments.len()),
         });
     }
+    // What the scan found under a convention that assigns by type is shown, never proven (D744).
+    unproven = assigned_by_type(convention, (block_addr, op_index)).or(unproven);
     Ok(ConventionCallBoundary {
         convention: convention.id,
         arguments,
         unproven,
         results: call_results(&at, live_out, convention),
     })
+}
+
+/// Why no call under `convention` has a counted arity: it assigns registers by each argument's
+/// type, so no register run (an untouched slot, a forwarded result) ends a count (D744).
+fn assigned_by_type(
+    convention: &r2source::ConventionModel,
+    (block_addr, op_index): (u64, usize),
+) -> Option<CallBoundaryRefusal> {
+    convention.assigned_by_type?;
+    r2il::refusal_evidence!(
+        "convention-arity-unproven",
+        "callsite ({block_addr:#x}, {op_index}): {:?} assigns registers by type",
+        convention.id
+    );
+    Some(CallBoundaryRefusal::AssignedByType)
 }
 
 /// A count or slot position as a refusal states it.

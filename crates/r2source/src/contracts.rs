@@ -352,6 +352,8 @@ pub enum SourceFloorCause {
     HandedOn(SourceUnprovenCall),
     /// A declared parameter of a class the convention places nowhere here; it and the rest drop.
     Unplaced(SourceUnplacedClass),
+    /// The convention assigns registers by each argument's type, which no profile reads (D744).
+    AssignedByType,
 }
 
 /// Why a call may read argument locations past the parameters its contract lists (D411).

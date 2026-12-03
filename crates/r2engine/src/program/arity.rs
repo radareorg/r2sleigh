@@ -654,6 +654,7 @@ mod tests {
             }]),
             save_area: None,
             pins: Box::default(),
+            by_type: false,
             area: None,
         }
     }

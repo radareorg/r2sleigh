@@ -146,6 +146,9 @@ pub struct AritySkeleton {
     pub pins: Box<[SourceFloorCause]>,
     /// The argument area, `None` where the exits do not agree on where it is.
     pub area: Option<AreaSkeleton>,
+    /// The convention assigns registers by each argument's type (Go ABIInternal), so no run of
+    /// slots counts parameters: the body settles to none, every slot readable (D744).
+    pub by_type: bool,
 }
 
 impl Column {
@@ -423,6 +426,9 @@ pub fn settle(
     skeleton: &AritySkeleton,
     statement_of: &dyn Fn(u64) -> Option<CalleeArity>,
 ) -> Settled {
+    if skeleton.by_type {
+        return by_type(skeleton);
+    }
     let entry = skeleton.entry;
     let recurses = (skeleton.columns.iter()).any(|column| column.callee == Callee::Body(entry));
     if !recurses {
@@ -441,6 +447,25 @@ pub fn settle(
             return settled;
         }
         own = next;
+    }
+}
+
+/// A body under a convention that assigns by type: no parameter and no argument-area one, a floor
+/// of its pins and that cause listing no register, so a call may read any slot (D744). O(R).
+fn by_type(skeleton: &AritySkeleton) -> Settled {
+    let slots = skeleton.uses.len();
+    let mut may_read = IdSet::new(slots);
+    for at in 0..slots {
+        may_read.insert(SlotId::from_index(at));
+    }
+    let causes = (skeleton.pins.iter().copied()).chain([SourceFloorCause::AssignedByType]);
+    Settled {
+        counts: vec![0; skeleton.sections.len()].into_boxed_slice(),
+        uses: skeleton.uses.clone(),
+        full: false,
+        area: None,
+        floor: SourceArityFloor::of(causes),
+        may_read,
     }
 }
 
@@ -1617,6 +1642,7 @@ mod tests {
             columns: Box::default(),
             save_area: None,
             pins: Box::default(),
+            by_type: false,
             area: Some(area(&[])),
         }
     }
@@ -1708,6 +1734,39 @@ mod tests {
         let mut unhanded = body;
         unhanded.columns[0].handed = None;
         assert_eq!(uncontained(&unhanded, &settled, &none), None);
+    }
+
+    /// D744: under a convention that assigns by type, a body reading every slot and handing two
+    /// to an exact callee settles to no parameter, a floor listing nothing, every slot readable.
+    #[test]
+    fn a_convention_that_assigns_by_type_settles_to_no_parameter() {
+        let mut body = skeleton([read(), read(), read(), read()]);
+        body.columns = Box::new([call(Callee::Body(G), &[0, 1])]);
+        body.pins = Box::new([SourceFloorCause::UnresolvedTransfer]);
+        let callee = |_| Some(stated(&[0, 1], &[], true));
+        assert_eq!(&*settle(&body, &callee).counts, &[2, 2]);
+        body.by_type = true;
+        let settled = settle(&body, &callee);
+        assert_eq!(&*settled.counts, &[0, 0]);
+        assert!(!settled.full);
+        let by_type = SourceFloorCause::AssignedByType;
+        assert_eq!(
+            causes(&settled),
+            [SourceFloorCause::UnresolvedTransfer, by_type]
+        );
+        let floor = settled.floor.as_ref().expect("a floor");
+        assert!(floor.reads_past() && floor.past().is_none());
+        assert_eq!(settled.may_read, set(&[0, 1, 2, 3]));
+        assert!(
+            register_parameters(&body, &settled)
+                .expect("placed")
+                .is_empty()
+        );
+        assert!(uncontained(&body, &settled, &callee).is_some_and(|found| found.is_empty()));
+        // Its caller reads a floor past which any slot may be read.
+        let to_caller = CalleeArity::settled(&body, &settled);
+        assert!(!to_caller.exact && to_caller.may_read.is_none());
+        assert!(to_caller.homes.is_empty() && to_caller.reads.is_empty());
     }
 
     #[test]
@@ -2359,6 +2418,7 @@ mod tests {
             }]),
             save_area: None,
             pins: Box::default(),
+            by_type: false,
             area: Some(area(&[])),
         }
     }
