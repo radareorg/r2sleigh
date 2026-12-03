@@ -1325,9 +1325,13 @@ impl RawReads {
         let mut back = Vec::new();
         for lane in lanes {
             let returned = crate::liveout::FunctionLiveOut::over_every_return(func, graph, lane);
-            back.extend(returned.values.iter());
+            back.extend((returned.values.iter()).map(|value| (value, crate::bytes::ByteMask::All)));
         }
-        roots.extend(handed_back_roots(graph, back));
+        roots.extend(
+            handed_back_roots(graph, back)
+                .into_iter()
+                .map(|(value, _)| value),
+        );
         Self {
             read: read_through_stores(graph, roots, &loaded, &stores),
         }
@@ -1339,37 +1343,57 @@ impl RawReads {
     }
 }
 
-/// What an operation reads of the values `returned` hands back: through merges, byte views and an
-/// insert's base to the operations that wrote them, an entry byte never (D358, OR22). O(V).
+/// What an operation reads of the bytes `returned` hands back: through merges, byte views and an
+/// insert's base, by the byte rule, to the operations that wrote them; an entry byte handed back
+/// through them is no read, a `Copy` hand-back is (D358, OR22). In value order; a value is walked
+/// again only when it gains a byte: O(V × 65).
 pub(crate) fn handed_back_roots(
     graph: &crate::graph::SsaGraph,
-    returned: impl IntoIterator<Item = crate::ValueId>,
-) -> Vec<crate::ValueId> {
+    returned: impl IntoIterator<Item = (crate::ValueId, crate::bytes::ByteMask)>,
+) -> Vec<(crate::ValueId, crate::bytes::ByteMask)> {
     use crate::SSAOp;
+    use crate::bytes::ByteMask;
     use crate::graph::InstPayload;
-    let mut handed = IdSet::new(graph.values.len());
+    let width = |value: crate::ValueId| ByteMask::whole(graph.var(value).size);
+    let mut handed = crate::dense::IdMap::<crate::ValueId, ByteMask>::new(graph.values.len());
+    let mut roots = crate::dense::IdMap::<crate::ValueId, ByteMask>::new(graph.values.len());
     let mut back = returned.into_iter().collect::<Vec<_>>();
-    let mut roots = Vec::new();
-    while let Some(value) = back.pop() {
-        if !handed.insert(value) {
+    while let Some((value, mask)) = back.pop() {
+        let entry = handed.get_or_insert_with(value, || ByteMask::NONE);
+        let before = *entry;
+        *entry = before.union(mask.intersection(width(value)));
+        let mask = *entry;
+        if mask == before {
             continue;
         }
         let Some(inst) = graph.def_inst(value).and_then(|inst| graph.inst(inst)) else {
             continue;
         };
+        let inputs = crate::bytes::observed_input_bytes(graph, inst, mask);
+        let mut root = |value, mask: ByteMask| {
+            let known = roots.get_or_insert_with(value, || ByteMask::NONE);
+            *known = known.union(mask);
+        };
         match &inst.payload {
             InstPayload::Phi { .. }
             | InstPayload::Op(SSAOp::Subpiece { .. } | SSAOp::Piece { .. }) => {
-                back.extend(graph.inputs(inst.id).iter().copied());
+                back.extend(inputs.map(|(_, input, mask)| (input, mask)));
             }
-            InstPayload::Op(SSAOp::Insert(insert)) => {
-                back.push(insert.src);
-                roots.extend([insert.value, insert.position]);
+            InstPayload::Op(SSAOp::Insert(_)) => {
+                for (index, input, mask) in inputs {
+                    match index {
+                        0 => back.push((input, mask)),
+                        _ => root(input, mask),
+                    }
+                }
             }
-            InstPayload::Op(_) => roots.push(value),
+            InstPayload::Op(_) => root(value, mask),
         }
     }
-    roots
+    (roots.iter())
+        .map(|(value, mask)| (value, mask.intersection(width(value))))
+        .filter(|(_, mask)| !mask.is_empty())
+        .collect()
 }
 
 /// The values the closure of `roots` reaches a byte of, a read value's framed object adding its
@@ -1585,6 +1609,163 @@ mod tests {
             space: crate::CanonicalStorageSpace::Register,
             offset,
             size,
+        }
+    }
+
+    /// What `handed_back_roots` roots of x0 at the returns of `blocks`: each root's defining op and
+    /// bytes, `entry` for a value nothing defines.
+    fn handed_back(blocks: &[r2il::R2ILBlock]) -> Vec<(String, crate::bytes::ByteMask)> {
+        let mut spec = r2il::ArchSpec::new("aarch64");
+        spec.addr_size = 8;
+        for (name, offset) in [("x0", 0), ("x1", 8), ("x2", 16)] {
+            spec.add_register(r2il::RegisterDef::new(name, offset, 8));
+        }
+        let arch = crate::Arch::new(spec);
+        let func = crate::SSAFunction::from_blocks_with_arch(blocks, Some(&arch)).expect("ssa");
+        let graph = crate::graph::SsaGraph::from_function(&func);
+        let x0 = register(0, 8);
+        let lane = crate::liveout::FunctionLiveOut::over_every_return(&func, &graph, x0);
+        let returned = (lane.values.iter()).map(|value| (value, crate::bytes::ByteMask::All));
+        let name = |value| match graph.def_inst(value).and_then(|inst| graph.op(inst)) {
+            Some(op) => format!("{op:?}")
+                .split([' ', '(', '{'])
+                .next()
+                .unwrap_or("op")
+                .into(),
+            None => "entry".to_string(),
+        };
+        (handed_back_roots(&graph, returned).into_iter())
+            .map(|(value, mask)| (name(value), mask))
+            .collect()
+    }
+
+    /// The one return-root rule A1's witness and recovery share (D730, D734): through merges, byte
+    /// views and an insert's base by the byte rule to what wrote the bytes, an entry byte never; any
+    /// op, a `Copy` hand-back of the lane's own entry too (OR22), is a root.
+    #[test]
+    fn handed_back_roots_reach_what_wrote_the_returned_bytes() {
+        use r2il::{R2ILBlock, R2ILOp, Varnode};
+        let reg = Varnode::register;
+        let add = |dst: Varnode, a: Varnode| {
+            let b = Varnode::constant(1, a.size);
+            R2ILOp::IntAdd { dst, a, b }
+        };
+        let ret = || R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        };
+        let copy = |dst, src| R2ILOp::Copy { dst, src };
+        let block = |at: u64, ops: Vec<R2ILOp>| {
+            let mut block = R2ILBlock::new(at, 8);
+            ops.into_iter().for_each(|op| block.push(op));
+            block
+        };
+        let whole = crate::bytes::ByteMask::whole;
+        let cases: Vec<(&str, Vec<R2ILBlock>, Vec<(&str, crate::bytes::ByteMask)>)> = vec![
+            ("entry", vec![block(F, vec![ret()])], vec![]),
+            (
+                "copy: an operation, read",
+                vec![block(F, vec![copy(reg(0, 8), reg(8, 8)), ret()])],
+                vec![("Copy", whole(8))],
+            ),
+            (
+                "copies back to the lane's own entry: a read (OR22)",
+                vec![block(
+                    F,
+                    vec![
+                        copy(reg(16, 8), reg(0, 8)),
+                        copy(reg(0, 8), reg(16, 8)),
+                        ret(),
+                    ],
+                )],
+                vec![("Copy", whole(8))],
+            ),
+            (
+                "an op: what wrote the lane",
+                vec![block(F, vec![add(reg(0, 8), reg(8, 8)), ret()])],
+                vec![("IntAdd", whole(8))],
+            ),
+            (
+                "piece: the written half, not the entry half",
+                vec![block(
+                    F,
+                    vec![
+                        add(Varnode::unique(0x10, 4), reg(8, 4)),
+                        R2ILOp::Piece {
+                            dst: reg(0, 8),
+                            hi: Varnode::unique(0x10, 4),
+                            lo: reg(16, 4),
+                        },
+                        ret(),
+                    ],
+                )],
+                vec![("IntAdd", whole(4))],
+            ),
+            (
+                "subpiece: only the bytes it views",
+                vec![block(
+                    F,
+                    vec![
+                        add(Varnode::unique(0x10, 8), reg(8, 8)),
+                        add(Varnode::unique(0x20, 8), reg(16, 8)),
+                        R2ILOp::Piece {
+                            dst: Varnode::unique(0x30, 16),
+                            hi: Varnode::unique(0x20, 8),
+                            lo: Varnode::unique(0x10, 8),
+                        },
+                        R2ILOp::Subpiece {
+                            dst: reg(0, 8),
+                            src: Varnode::unique(0x30, 16),
+                            offset: 8,
+                        },
+                        ret(),
+                    ],
+                )],
+                vec![("IntAdd", whole(8))],
+            ),
+            (
+                "insert: the base walked past its lane, the lane and position read",
+                vec![block(
+                    F,
+                    vec![
+                        add(Varnode::unique(0x10, 8), reg(8, 8)),
+                        add(Varnode::unique(0x20, 4), reg(16, 4)),
+                        R2ILOp::Insert {
+                            dst: reg(0, 8),
+                            src: Varnode::unique(0x10, 8),
+                            value: Varnode::unique(0x20, 4),
+                            position: Varnode::constant(0, 8),
+                        },
+                        ret(),
+                    ],
+                )],
+                vec![
+                    ("IntAdd", crate::bytes::ByteMask::Bytes(0xf0)),
+                    ("IntAdd", whole(4)),
+                    ("entry", whole(8)),
+                ],
+            ),
+            (
+                "merge: the arm the body wrote, not the arm it handed back",
+                vec![
+                    block(
+                        F,
+                        vec![R2ILOp::CBranch {
+                            target: Varnode::constant(F + 0x10, 8),
+                            cond: reg(16, 1),
+                        }],
+                    ),
+                    block(F + 8, vec![add(reg(0, 8), reg(8, 8))]),
+                    block(F + 0x10, vec![ret()]),
+                ],
+                vec![("IntAdd", whole(8))],
+            ),
+        ];
+        for (case, blocks, expected) in cases {
+            let found = handed_back(&blocks);
+            let expected = (expected.into_iter())
+                .map(|(name, mask)| (name.to_string(), mask))
+                .collect::<Vec<_>>();
+            assert_eq!(found, expected, "{case}");
         }
     }
 

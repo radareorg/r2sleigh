@@ -1959,6 +1959,8 @@ fn recover_interface_inner(
         ))
     );
     let mut applied = None;
+    // The bytes a closed float read decides, the width what feeds the lane is read at (D358).
+    let mut decided_bytes = None;
     let mut result_holds_input = false;
     let mut unreached = false;
     // An exact tail-call interface owns this boundary. Looking at the value
@@ -2015,6 +2017,7 @@ fn recover_interface_inner(
                         above: r2source::SourceAbove::Undefined,
                     });
                     candidate_live_out = float_live_out;
+                    decided_bytes = Some(observed.size);
                     applied = closed;
                 }
                 _ => {
@@ -2049,6 +2052,7 @@ fn recover_interface_inner(
                     });
                     result_carriers = None;
                     candidate_live_out = float_live_out;
+                    decided_bytes = Some(observed.size);
                     applied = closed;
                 }
                 // A written float lane is a carrier no read decided: never void (D200). One an unstated
@@ -2266,13 +2270,22 @@ fn recover_interface_inner(
     // Every result lane at the direct returns, whatever the decision, by A1's own rule: the
     // operations that wrote what a return hands back are read (D734, adr-cold-closure.md).
     let at_returns = (slots.results.iter()).flat_map(|lane| {
-        direct_returns(func, graph, &facts, &[lane.storage])
-            .iter()
-            .collect::<Vec<_>>()
+        let at = direct_returns(func, graph, &facts, &[lane.storage]);
+        let all = |value| (value, crate::bytes::ByteMask::All);
+        at.iter().map(all).collect::<Vec<_>>()
     });
-    let returned = (crate::arity::handed_back_roots(graph, at_returns).into_iter())
-        .map(|value| (value, crate::bytes::ByteMask::All))
-        .collect::<Vec<_>>();
+    let returned = crate::arity::handed_back_roots(graph, at_returns);
+    // What the decided result reads, by the same rule: the width a slot of `returned` is read at,
+    // never whether it is one (D734). `None` where it roots what `returned` does.
+    let decided = (result != RecoveredFunctionResult::Unproven)
+        .then(|| {
+            let demand = decided_bytes.map_or(crate::bytes::ByteMask::All, |bytes| {
+                crate::bytes::ByteMask::whole(bytes)
+            });
+            let roots = live_out.iter().map(|value| (value, demand));
+            crate::arity::handed_back_roots(graph, roots)
+        })
+        .filter(|decided| *decided != returned);
     r2il::refusal_evidence!(
         "interface-recovery",
         "observation roots: live_out={} returned={} unresolved_blocks={} positive obligations={}",
@@ -2361,6 +2374,18 @@ fn recover_interface_inner(
         save_area = None;
         observed = observed_reads(None);
     }
+    // The entry reads the decided result's observation makes: a slot's width, never a slot.
+    let decided_observed = decided.map(|decided| {
+        let found = crate::deadphi::ProvenProgramObservations::find_beside(
+            graph,
+            &decided,
+            &facts,
+            machine_context,
+            &|_| false,
+        );
+        let found = found.expect("the inventory that observed the body is complete");
+        observed_entry_read_storages(func, graph, &found, save_area.as_ref().map(|a| &a.saved))
+    });
     // A call's read of a register its certified boundary does not pass is no read (`liveness`).
     let ignored_reads = crate::function::unpassed_call_reads(graph, machine_context);
     // Each register's entry values and the lanes minted for them, found in one pass. O(V log V).
@@ -2653,12 +2678,17 @@ fn recover_interface_inner(
                 widths: registers.iter().map(|(_, slot)| slot.size).collect(),
                 registers: registers.clone().into_boxed_slice(),
                 aliases: aliases_of(slots, registers.len()),
-                // Each slot's widest read the body observes or hands on: what types a parameter.
+                // Each slot's widest read the body observes or hands on: what types a parameter,
+                // at the width the decided result reads it where that reads it at all (D734).
                 observed: (registers.iter())
                     .map(|(_, slot)| {
-                        (observed.iter().chain(&handed_storages))
-                            .filter_map(|read| observed_in_slot(*read, *slot, machine_context))
-                            .max_by_key(|read| read.size)
+                        let widest = |reads: &[CanonicalStorageId]| {
+                            (reads.iter().chain(&handed_storages))
+                                .filter_map(|read| observed_in_slot(*read, *slot, machine_context))
+                                .max_by_key(|read| read.size)
+                        };
+                        let read = widest(&observed)?;
+                        Some(decided_observed.as_deref().and_then(widest).unwrap_or(read))
                     })
                     .collect(),
                 kept: crate::dense::IdSet::new(registers.len()),
@@ -4825,6 +4855,70 @@ mod tests {
         ] {
             assert_eq!(parameters(Some(decided)), alone, "{decided:?}");
         }
+    }
+
+    /// `q0 = (x2 + 1):(x1 + 1); ret`: a closed read of q0's low four bytes reads x1 at four and keeps x2,
+    /// which only q0's high half reads: a decided width narrows a slot, never removes one (D734).
+    #[test]
+    fn a_narrower_decided_read_keeps_every_slot() {
+        let mut spec = arch_spec();
+        spec.add_register(RegisterDef::new("q0", 0x100, 16));
+        let mut block = R2ILBlock::new(0x1000, 8);
+        for x in [8, 16] {
+            block.push(R2ILOp::IntAdd {
+                dst: Varnode::register(x, 8),
+                a: Varnode::register(x, 8),
+                b: Varnode::constant(1, 8),
+            });
+        }
+        block.push(R2ILOp::Piece {
+            dst: Varnode::register(0x100, 16),
+            hi: Varnode::register(16, 8),
+            lo: Varnode::register(8, 8),
+        });
+        block.push(R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        });
+        let arch = crate::Arch::new(spec);
+        let func = SSAFunction::from_blocks_with_arch(&[block], Some(&arch)).expect("ssa");
+        let slots = candidate_model()
+            .arguments(
+                r2source::convention::SlotClass::Float,
+                [register(0x100, 16)],
+            )
+            .result(r2source::convention::SlotClass::Float, register(0x100, 16))
+            .build();
+        let parameters = |closed| {
+            let stated = Stated {
+                closed,
+                ..Stated::default()
+            };
+            let recovered = recover_interface_inner(&func, None, &slots, None, stated)
+                .expect("settles")
+                .expect("recovery");
+            (recovered.parameters().iter())
+                .map(|parameter| (parameter.slot(), parameter.observed().size))
+                .collect::<Vec<_>>()
+        };
+        let alone = parameters(None);
+        assert_eq!(
+            alone,
+            [
+                (register(0, 8), 8),
+                (register(8, 8), 8),
+                (register(16, 8), 8)
+            ]
+        );
+        let float = r2source::SourceReadLanes::Float { bytes: 4 };
+        let decided = parameters(Some(r2source::SourceClosedResult::Read(float)));
+        assert_eq!(
+            decided,
+            [
+                (register(0, 8), 8),
+                (register(8, 8), 4),
+                (register(16, 8), 8)
+            ]
+        );
     }
 
     /// A body writing x0 and x1 on every return, proven a pair by a call reading x1, is one register

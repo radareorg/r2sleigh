@@ -1488,7 +1488,7 @@ fn an_aarch64_call_past_a_merge_reads_its_stack_argument_from_the_reaching_stack
 
 /// A lane written into a vector register whose other bytes nobody reads.
 ///
-/// `dup` fills all of v4, `mov v4.s[1], w1` inserts one lane into it, and the
+/// `dup` fills all of v2, `mov v2.s[1], w1` inserts one lane into it, and the
 /// `and` keeps the vector a 256-bit carrier; only the inserted lane reaches the
 /// return, so `r2ssa::demand` releases the inserts'
 /// bases to one shared zero constant wider than any C integer. The rendering
@@ -1499,10 +1499,10 @@ fn an_aarch64_call_past_a_merge_reads_its_stack_argument_from_the_reaching_stack
 #[test]
 fn a_released_wide_insert_base_is_rendered_where_it_is_read() {
     const LANE_INSERT: &[u8] = &[
-        0x04, 0x0c, 0x04, 0x4e, // dup v4.4s, w0
-        0x24, 0x1c, 0x0c, 0x4e, // mov v4.s[1], w1
-        0x84, 0x1c, 0x23, 0x4e, // and v4.16b, v4.16b, v3.16b
-        0x80, 0x3c, 0x0c, 0x0e, // umov w0, v4.s[1]
+        0x02, 0x0c, 0x04, 0x4e, // dup v2.4s, w0
+        0x22, 0x1c, 0x0c, 0x4e, // mov v2.s[1], w1
+        0x42, 0x1c, 0x23, 0x4e, // and v2.16b, v2.16b, v3.16b
+        0x40, 0x3c, 0x0c, 0x0e, // umov w0, v2.s[1]
         0xc0, 0x03, 0x5f, 0xd6, // ret
     ];
     let machine = Machine::new("aarch64", "aarch64", 64);
