@@ -25,15 +25,15 @@ from pathlib import Path
 
 BUDGET = 2.3
 # A dimension graded past N = 64: a superlinear term with a small constant passes there (D693's
-# reaching walks read 2.07 at 64 and 2.42 at 512 in one block).
-N_OF = {"calls_in_one_block": 256, "calls_across_blocks": 128}
+# reaching walks read 2.07 at 64 and 2.42 at 512 in one block; D457's 2.26 at 64, 2.44 at 128).
+N_OF = {"calls_in_one_block": 256, "calls_across_blocks": 128, "rmw_round_trips": 128}
 # Element visits at METER_N: a linear pass reads 2 exactly but for its constant terms (D417).
 SCAN_BUDGET = 2.05
 METER_N = 512
 # A site whose own visits more than triple from N to 2N grows faster than n^1.58.
 SITE_GROWTH = 3.0
 # A dimension that fails today, by the row that owns its cost; held exactly both ways.
-# rmw_round_trips: memory SSA asks every held location per access, Ir 2.367 at N = 64 (D457).
+# rmw_round_trips: memory SSA asks every held location per access, Ir 2.435 at N = 128 (D457).
 OPEN = {"rmw_round_trips": "D457"}
 # A meter dimension that fails today, by the row that owns its cost; held exactly both ways.
 SCAN_OPEN = {}
