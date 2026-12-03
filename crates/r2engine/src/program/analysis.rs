@@ -335,8 +335,17 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for AloneInterface {
 
     /// Work: a held row's `Arc`, or one construction and seal where the seal is the answer.
     fn compute(db: &Db<ProgramInputs<S>>, &(address, thumb): &(u64, bool)) -> Shared<CalleeRead> {
-        if let Ok(Some(read)) = db.held::<CalleeReads>(&(address, thumb)) {
-            return (*read).clone();
+        let held = db.held::<CalleeReads>(&(address, thumb));
+        if let Ok(Some(read)) = &held {
+            return (**read).clone();
+        }
+        // No alone read asks a closed decision or an arity, so none runs below this one.
+        if held.is_err() {
+            db.defect(format_args!(
+                "alone-interface {address:#x} inside its own alone read"
+            ));
+            let premises = r2source::Premises::new();
+            return Shared(Arc::new(unread(Unreadable::NotPrepared, premises)));
         }
         let view = View::new(db, true);
         let read = match alone_inputs(db, &view, (address, thumb)) {

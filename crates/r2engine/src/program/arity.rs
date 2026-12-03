@@ -228,12 +228,12 @@ fn prepare_alone<S: Source + Sync + 'static>(
                     if held(db, node, root).is_some() {
                         return Step::Done(Prepared::Leaf);
                     }
-                    // A held read gathers nothing, so the walk asked last stays (a root's, D730).
-                    if let Ok(Some(read)) = db.held::<CalleeReads>(&node) {
-                        return Step::Done(Prepared::Read(Some(Arc::clone(&read.0))));
-                    }
-                    if interface_only(db, node) {
-                        return Step::Done(Prepared::Read(alone(db, node).ok()));
+                    // A held read gathers nothing, so the walk asked last stays (a root's, D730), nor
+                    // does a root read for its interface only (D718).
+                    let read = db.held::<CalleeReads>(&node).ok().flatten();
+                    if read.is_some() || interface_only(db, node) {
+                        let read = read.map(|read| Arc::clone(&read.0));
+                        return Step::Done(Prepared::Read(read.or_else(|| alone(db, node).ok())));
                     }
                     // Gathers run in the workers' order: none reuses a walk for being asked last.
                     db.drop_newest::<super::analysis::Walked>();

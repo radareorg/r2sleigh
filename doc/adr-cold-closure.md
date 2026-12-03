@@ -1249,7 +1249,8 @@ refuses it). Elsewhere it collects and deposits the `CalleeReads` row. So only a
 yet read in full is read for its interface, which on the counted cases is exactly the root: no
 callee is constructed twice, and a body read later as a callee is read in full, as before.
 `TrustedSeal::collect` asserts the equality in debug builds. Release, qemu instructions at W = 1
-against 9c91adf8: 0pack `0x58e3d0` 56.72 to 53.06 G (master 57.56 G, the gate), pumasim
+against 9c91adf8: 0pack `0x58e3d0` 56.72 to 53.06 G (master 57.56 G; its gate, W = 1 wall,
+10.4 and 11.0 s against master's 11.3 and 11.5 s, interleaved), pumasim
 `0x23fdf0` 139.17 to 136.87 G, 0pack `0x62ecf0` 76.59 to 76.17 G, bash `pdf @ 0x1e1d0` 74.63 to
 74.33 G; the `aa` cases and vim within 0.02%. Output, census and equivalence (828 of 828)
 unchanged; `census.py stats` moves one alone read and one frame per cold root.
