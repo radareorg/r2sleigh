@@ -104,7 +104,6 @@ const BLOCK_NAMES: &[&str] = &[
     "block",
     "successor",
     "predecessor",
-    "dominator",
     "succ",
     "pred",
 ];
