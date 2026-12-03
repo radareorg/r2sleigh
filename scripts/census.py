@@ -11,10 +11,12 @@
   census.py contain --r2s R2S [--unchecked] [PATH...]
                                                    A1's containment (D730): `aa` then `afi` of every
                                                    function, one session per binary (a directory: its
-                                                   binaries, recursively); the settled rows and the
-                                                   functions checked (--unchecked names the rest), and
-                                                   fails on any row whose may-read set misses a slot
-                                                   its body reads raw or hands on, and on a build that
+                                                   ELF files, recursively, those of an architecture the
+                                                   build decodes no code for counted apart); the
+                                                   settled rows and the functions checked (--unchecked
+                                                   names the rest), and fails on any row whose may-read
+                                                   set misses a slot its body reads raw or hands on, on
+                                                   any panic or failed session, and on a build that
                                                    runs no witness (a release build, D743)
   census.py time --r2s BASE --r2s HEAD [--runs N] [--budget R] [--rss-budget R] [--threads W]
                  [--count-r2s BASE --count-r2s HEAD] [--alloc-budget R] [--heap-budget R]
@@ -653,28 +655,51 @@ def stats_cases(args):
         sys.exit(1)
 
 
+def is_elf(path):
+    """Whether `path` starts with ELF's magic: a shared object's `.so.6` suffix and a missing exec bit
+    decide nothing."""
+    try:
+        with open(path, "rb") as file:
+            return file.read(4) == b"\x7fELF"
+    except OSError:
+        return False
+
+
 def binaries_in(paths):
-    """Each path, a directory read as its executables (no suffix) recursively; the corpus where none."""
+    """Each path, a directory read as its ELF files recursively; the corpus where none."""
     found = []
     for path in map(Path, paths):
         inside = sorted(path.rglob("*")) if path.is_dir() else [path]
-        found.extend(p for p in inside if p.is_file() and os.access(p, os.X_OK) and p.suffix == "")
+        found.extend(p for p in inside if p.is_file() and is_elf(p))
     return found if paths else corpus()
+
+
+UNDECODED = re.compile(r"^r2s: this build decodes no .*$", re.MULTILINE)
+PANIC = re.compile(r"^thread .* panicked at (\S+?):?$", re.MULTILINE)
 
 
 def contained(binary, executable):
     """A1's containment over `afi` of every function in one session: the settled rows checked and
-    failed, each function `afl` lists with whether a row was checked for it, and the trace line
-    naming each failure."""
+    failed, each function `afl` lists with whether a row was checked for it, the trace line naming
+    each failure, and each panic or failed session; `None` for an architecture the build decodes
+    no code for."""
     listing = r2s(binary, "afl", executable)
+    if UNDECODED.search(listing):
+        return None
     functions = [line.split()[0] for line in listing.splitlines() if line.startswith("0x")]
-    command = "; ".join(["aa", *(f"afi @ {address}" for address in functions)])
-    argv, _ = invocation(executable, binary, command, 1)
-    done = subprocess.run(argv, capture_output=True, text=True, errors="replace",
-                          env={**os.environ, "R2S_STATS": "1", "R2DEC_TRACE_REFUSAL": "1"})
+    # One command a line on stdin: a libc's `afi` of every function is past one argument's limit.
+    argv, _ = invocation(executable, binary, "aa", 1)
+    argv = [arg for arg in argv if arg not in ("-c", "aa")]
+    script = "".join(f"{command}\n" for command in ["aa", *(f"afi @ {f}" for f in functions), "q"])
+    # Only the containment rows are traced: every predicate's trace runs to gigabytes on a libc.
+    done = subprocess.run(argv, input=script, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                          text=True, errors="replace", env={**os.environ, "R2S_STATS": "1",
+                                                            "R2DEC_TRACE_REFUSAL": "arity-containment"})
     counted = dict((name, int(count)) for name, count in STAT.findall(done.stderr))
+    broken = [f"panicked at {at}" for at in PANIC.findall(done.stderr)]
     if done.returncode != 0 or not counted:
-        sys.exit(f"{binary.name}: `aa; afi` of every function exited {done.returncode} and printed no stats")
+        broken.append(f"`aa; afi` of every function exited {done.returncode} and printed no stats")
+        return 0, 0, [(f, "no row") for f in functions], [], 0, broken
     if "arity_contained" not in counted:
         sys.exit(f"{binary.name}: {NO_WITNESS}")
     traced = [line.split(": ", 1)[-1] for line in done.stderr.splitlines() if "arity-containment" in line]
@@ -689,7 +714,20 @@ def contained(binary, executable):
     rows, failed = counted.get("arity_contained", 0), counted.get("arity_uncontained", 0)
     marked = {f: "checked" if int(f, 16) in checked else "no skeleton" if int(f, 16) in declared else "no row"
               for f in functions}
-    return rows, failed, list(marked.items()), named, vacuous
+    return rows, failed, list(marked.items()), named, vacuous, broken
+
+
+def witness_runs(binaries, executable):
+    """Whether the build prints A1's witness counts, read off the first binary whose listing prints
+    any count: a release build prints none (D743)."""
+    for binary in binaries:
+        argv, _ = invocation(executable, binary, "afl", 1)
+        done = subprocess.run(argv, capture_output=True, text=True, errors="replace",
+                              env={**os.environ, "R2S_STATS": "1"})
+        counted = dict(STAT.findall(done.stderr))
+        if done.returncode == 0 and counted:
+            return WITNESS[0] in counted
+    sys.exit("contain: no binary this build decodes")
 
 
 def contain(args):
@@ -699,26 +737,34 @@ def contain(args):
     if not binaries:
         sys.exit("contain: no binary")
     # A listing prints the witness counts where the build runs it: refuse before any session (D743).
-    if WITNESS[0] not in stats_of(binaries[0], "afl", args.r2s):
+    if not witness_runs(binaries, args.r2s):
         sys.exit(f"contain: {NO_WITNESS}")
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
         results = list(pool.map(lambda binary: contained(binary, args.r2s), binaries))
     checked = failed = vacuous = 0
     marks = collections.Counter()
-    for binary, (rows, uncontained, listed, named, empty) in zip(binaries, results):
+    broken = []
+    undecoded = sum(result is None for result in results)
+    for binary, result in zip(binaries, results):
+        if result is None:
+            continue
+        rows, uncontained, listed, named, empty, panics = result
         checked, failed, vacuous = checked + rows, failed + uncontained, vacuous + empty
         marks.update(mark for _, mark in listed)
+        broken.extend(f"{binary}: {panic}" for panic in panics)
         if uncontained:
             print(f"{binary}: {uncontained} of {rows} settled rows miss a slot read raw")
             print("".join(f"  {line}\n" for line in named), end="")
         for mark in ("no skeleton", "no row"):
             if args.unchecked and (missing := [f for f, had in listed if had == mark]):
                 print(f"{binary}: {mark}: {' '.join(missing)}")
+    print("".join(f"{line}\n" for line in broken), end="")
     print(f"contain: {checked} settled rows ({vacuous} vacuous: nothing witnessed or every slot readable), "
           f"{marks['checked']} of {sum(marks.values())} functions checked ({marks['no skeleton']} with no "
-          f"recovered skeleton, {marks['no row']} with no row) over {len(binaries)} binaries, {failed} miss a "
-          f"slot read raw or handed on")
-    if failed:
+          f"recovered skeleton, {marks['no row']} with no row) over {len(binaries) - undecoded} binaries, "
+          f"{failed} miss a slot read raw or handed on; {len(broken)} panics or failed sessions; "
+          f"{undecoded} binaries of an architecture this build decodes no code for")
+    if failed or broken:
         sys.exit(1)
 
 

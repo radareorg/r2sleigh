@@ -1536,6 +1536,33 @@ fn the_blocks_and_the_graph_ask_the_walk_alone() {
     }
 }
 
+/// A session read from a pipe ends with its work counts, as a `-c` script does: `census.py contain`
+/// sends a libc's `afi` of every function on stdin, past one argument's length.
+#[test]
+fn a_piped_session_ends_with_its_work_counts() {
+    use std::io::Write;
+    let mut child = {
+        let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+        (Command::new(env!("CARGO_BIN_EXE_r2s"))
+            .env("R2S_THREADS", "1")
+            .env("R2S_STATS", "1")
+            .arg("-q")
+            .arg(fixture()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the shell runs")
+    };
+    let mut stdin = child.stdin.take().expect("piped");
+    writeln!(stdin, "afb @ {FNV1A32}\nq").expect("the shell reads");
+    drop(stdin);
+    let done = child.wait_with_output().expect("the shell is waited for");
+    let stats = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{stats}");
+    assert!(stats.contains("r2s: stats: walked.computed 1\n"), "{stats}");
+}
+
 /// `afb` lists gcc -O0's `classify` block by block as radare2 does: the guard
 /// jumps to the default and falls into the dispatch, and the dispatch -- whose
 /// index is reloaded from the parameter's home the guard compared -- reaches

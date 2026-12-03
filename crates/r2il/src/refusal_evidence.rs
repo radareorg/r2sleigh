@@ -26,13 +26,32 @@
 
 use std::sync::OnceLock;
 
-/// Whether refusal tracing is on.
+/// Which predicates `R2DEC_TRACE_REFUSAL` traces: unset none, `1` or empty every one, else the
+/// comma-separated predicate names it lists (`arity-containment` alone for `census.py contain`).
+fn traced() -> &'static Option<Option<Box<[String]>>> {
+    static TRACED: OnceLock<Option<Option<Box<[String]>>>> = OnceLock::new();
+    TRACED.get_or_init(|| {
+        let value = std::env::var("R2DEC_TRACE_REFUSAL").ok()?;
+        let every = value.is_empty() || value == "1";
+        Some((!every).then(|| value.split(',').map(str::to_owned).collect()))
+    })
+}
+
+/// Whether refusal tracing is on, for any predicate.
 ///
 /// Read once. The predicates this guards sit in loops over every value in a
 /// function, and an environment lookup per refusal was measurable.
 pub fn tracing() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("R2DEC_TRACE_REFUSAL").is_some())
+    traced().is_some()
+}
+
+/// Whether `predicate`'s operands are printed: tracing is on and names it, or names none.
+pub fn traces(predicate: &str) -> bool {
+    match traced() {
+        None => false,
+        Some(None) => true,
+        Some(Some(names)) => names.iter().any(|name| name == predicate),
+    }
 }
 
 /// Print the operands of a predicate that is about to refuse.
@@ -42,7 +61,7 @@ pub fn tracing() -> bool {
 #[macro_export]
 macro_rules! refusal_evidence {
     ($predicate:literal, $($operands:tt)*) => {
-        if $crate::refusal_evidence::tracing() {
+        if $crate::refusal_evidence::traces($predicate) {
             ::std::eprintln!(
                 "refusal evidence {} at {}:{}: {}",
                 $predicate,

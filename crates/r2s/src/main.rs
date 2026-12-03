@@ -238,6 +238,10 @@ fn main() {
             break;
         }
     }
+    // A session read from a pipe counts its work as a `-c` script does: one too long for an argument.
+    if std::env::var_os("R2S_STATS").is_some() {
+        report_stats(session.program.analysis_stats());
+    }
 }
 
 /// Run a script line by line, reporting whether any statement failed and

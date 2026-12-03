@@ -111,6 +111,7 @@ Diagnostics
 -----------
 
 `R2DEC_TRACE_REFUSAL=1` prints every `refusal_evidence!` site with its
-predicate, file, line and operands. Use it to find where a refusal happens,
+predicate, file, line and operands; a comma-separated list of predicate names
+(`R2DEC_TRACE_REFUSAL=arity-containment`) prints only those. Use it to find where a refusal happens,
 then a debugger to see why. `pdil` (the lift) and `pddo` (the obligations)
 narrow a defect to the lift or the rendering.
