@@ -329,6 +329,304 @@ pub struct SsaGraph {
     pub(crate) formal_roots: crate::dense::IdMap<ValueId, CanonicalStorageId>,
     /// Each entry-lane formal at the low end of its root, with the root.
     pub(crate) entry_lanes: Vec<(SSAVar, SSAVar)>,
+    /// The caller-supplied values a reaching walk finds at the entry, by storage.
+    pub(crate) entry_candidates: EntryCandidates,
+    /// The operations of each block a reaching walk may stop at.
+    pub(crate) walk_stops: WalkStops,
+}
+
+/// The caller's values at the entry by storage, each as wide as its storage: a root's entry
+/// value or a formal lane's projection (B3; doc/adr-cold-closure.md, Reaching walks).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct EntryCandidates(Vec<(CanonicalStorageId, ValueId)>);
+
+impl EntryCandidates {
+    /// O(V + C log C) for C candidates.
+    pub(crate) fn of(graph: &SsaGraph) -> Self {
+        let mut candidates = Vec::new();
+        for value in &graph.values {
+            let entry = (graph.def_inst(value.id).is_none() && value.var.version == 0)
+                .then_some(value.canonical_storage)
+                .flatten();
+            let lane = graph.formal_projection_storage(value.id);
+            let lane = lane.filter(|lane| Some(*lane) != entry);
+            for storage in [entry, lane].into_iter().flatten() {
+                if value.var.size == storage.size {
+                    candidates.push((storage, value.id));
+                }
+            }
+        }
+        candidates.sort_unstable();
+        Self(candidates)
+    }
+
+    /// The candidates for `storage`, by value.
+    pub(crate) fn at(&self, storage: CanonicalStorageId) -> &[(CanonicalStorageId, ValueId)] {
+        let start = self.0.partition_point(|(held, _)| *held < storage);
+        let end = start + self.0[start..].partition_point(|(held, _)| *held == storage);
+        &self.0[start..end]
+    }
+
+    /// Hold `value`, an entry value minted after the graph was built (`ensure_entry_value`).
+    fn insert(&mut self, storage: CanonicalStorageId, value: ValueId) {
+        let at = self.0.partition_point(|held| *held < (storage, value));
+        self.0.insert(at, (storage, value));
+    }
+}
+
+/// What a reaching walk's `step` reads of a register write besides its storage, so it decides
+/// every write of one key alike (doc/adr-cold-closure.md, Reaching walks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub(crate) enum WriteKind {
+    Call,
+    CallDefine,
+    /// The constant bit position, if any, and the inserted value's bytes.
+    Insert(Option<u64>, u32),
+    Other,
+}
+
+/// A register write: its block, storage, kind and operation index.
+pub(crate) type RegisterWrite = (BlockId, CanonicalStorageId, WriteKind, u32);
+
+/// Each block's operations a reaching walk may stop at, found before a boundary by search, not
+/// by a scan: O(ops log ops) to build (doc/adr-cold-closure.md, Reaching walks).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct WalkStops {
+    /// Register writes by block, storage, kind, then operation index.
+    writes: Vec<RegisterWrite>,
+    /// Returns (`false`) and calls (`true`) by block, then operation index.
+    barriers: Vec<(BlockId, bool, u32)>,
+    /// Definitions with no canonical storage, which a walk passes over, by block.
+    unstored: Vec<(BlockId, u32)>,
+    /// The widest register write's bytes: a write overlapping `s` starts this close before it.
+    widest: u32,
+    /// Each block with no cycle among its ancestors, itself included (`acyclic_ancestry`).
+    clean: Vec<bool>,
+}
+
+impl WalkStops {
+    pub(crate) fn of(graph: &SsaGraph) -> Self {
+        let mut stops = Self::default();
+        let ops = graph.blocks.iter().flat_map(|block| {
+            let insts = graph.op_insts(block.id).iter().enumerate();
+            insts.map(move |(index, inst)| (block.id, index, *inst))
+        });
+        for (block, index, inst) in ops {
+            if let (Some(op), Ok(index)) = (graph.op(inst), u32::try_from(index)) {
+                stops.hold(graph, (block, index), (op, inst));
+            }
+        }
+        stops.writes.sort_unstable();
+        stops.barriers.sort_unstable();
+        stops.unstored.sort_unstable();
+        stops.clean = acyclic_ancestry(&graph.blocks);
+        stops
+    }
+
+    /// Hold operation `index` of `block`, `op`, where a walk may stop at it.
+    fn hold(
+        &mut self,
+        graph: &SsaGraph,
+        (block, index): (BlockId, u32),
+        (op, inst): (&SSAOp<ValueId>, InstId),
+    ) {
+        if matches!(op, SSAOp::Return { .. }) || op.is_call() {
+            self.barriers.push((block, op.is_call(), index));
+        }
+        if op.dst().is_none() {
+            return;
+        }
+        let Some(storage) = graph
+            .inst(inst)
+            .and_then(|inst| graph.written_storage(inst))
+        else {
+            self.unstored.push((block, index));
+            return;
+        };
+        if storage.space != CanonicalStorageSpace::Register {
+            return;
+        }
+        let kind = match op {
+            _ if op.is_call() => WriteKind::Call,
+            SSAOp::CallDefine { .. } => WriteKind::CallDefine,
+            SSAOp::Insert(insert) => WriteKind::Insert(
+                graph.var(insert.position).constant_bits(),
+                graph.var(insert.value).size,
+            ),
+            _ => WriteKind::Other,
+        };
+        self.widest = self.widest.max(storage.size);
+        self.writes.push((block, storage, kind, index));
+    }
+
+    /// Whether no cycle reaches `block`: a walk's answer at its end is then one per storage and
+    /// policy, whatever path asked, so a batch of walks shares it (`ReachingWalks`).
+    pub(crate) fn clean(&self, block: BlockId) -> bool {
+        self.clean.get(block.0 as usize).copied().unwrap_or(false)
+    }
+
+    /// The register writes of `block` that may overlap `storage`, in runs of one storage and kind,
+    /// each run's operation indices ascending: O(K log ops) for K keys near `storage`.
+    pub(crate) fn writes_near(
+        &self,
+        block: BlockId,
+        storage: CanonicalStorageId,
+    ) -> impl Iterator<Item = &[RegisterWrite]> {
+        let key = |offset: u64| CanonicalStorageId {
+            space: CanonicalStorageSpace::Register,
+            offset,
+            size: 0,
+        };
+        let low = key(storage.offset.saturating_sub(u64::from(self.widest)));
+        let high = key(storage.offset.saturating_add(u64::from(storage.size)));
+        let register = storage.space == CanonicalStorageSpace::Register;
+        let start = self
+            .writes
+            .partition_point(|(at, held, ..)| (*at, *held) < (block, low));
+        let end = self
+            .writes
+            .partition_point(|(at, held, ..)| (*at, *held) < (block, high));
+        let mut window = if register {
+            &self.writes[start..end.max(start)]
+        } else {
+            &[][..]
+        };
+        std::iter::from_fn(move || {
+            let (_, held, kind, _) = *window.first()?;
+            let run = window.partition_point(|(_, at, of, _)| (*at, *of) == (held, kind));
+            let (taken, rest) = window.split_at(run);
+            window = rest;
+            Some(taken)
+        })
+    }
+
+    /// The last return (`calls` false) or call of `block` among operations `from..to`.
+    pub(crate) fn last_barrier(
+        &self,
+        block: BlockId,
+        calls: bool,
+        from: usize,
+        to: usize,
+    ) -> Option<usize> {
+        last_in(
+            &self.barriers,
+            |(at, call, index)| ((*at, *call), *index),
+            (block, calls),
+            from,
+            to,
+        )
+    }
+
+    /// The definitions with no storage of `block` among operations `from..to`, ascending.
+    pub(crate) fn unstored(
+        &self,
+        block: BlockId,
+        from: usize,
+        to: usize,
+    ) -> impl Iterator<Item = usize> + '_ {
+        let start = self
+            .unstored
+            .partition_point(|(at, index)| (*at, (*index as usize)) < (block, from));
+        let end = self
+            .unstored
+            .partition_point(|(at, index)| (*at, (*index as usize)) < (block, to));
+        self.unstored[start..end.max(start)]
+            .iter()
+            .map(|(_, index)| *index as usize)
+    }
+}
+
+/// Each block none of whose ancestors, by predecessor edges and itself included, lies on a cycle:
+/// Kosaraju's components, then every block after a cyclic one marked. O(B + E).
+fn acyclic_ancestry(blocks: &[GraphBlock]) -> Vec<bool> {
+    let mut successors = vec![Vec::new(); blocks.len()];
+    for block in blocks {
+        for predecessor in &block.predecessors {
+            successors[predecessor.0 as usize].push(block.id.0 as usize);
+        }
+    }
+    let mut cyclic = cyclic_blocks(blocks, &finish_order(&successors));
+    let mut work = (0..blocks.len())
+        .filter(|block| cyclic[*block])
+        .collect::<Vec<_>>();
+    while let Some(block) = work.pop() {
+        let after = successors[block].iter().copied();
+        work.extend(after.filter(|successor| !std::mem::replace(&mut cyclic[*successor], true)));
+    }
+    cyclic.into_iter().map(|cyclic| !cyclic).collect()
+}
+
+/// Every block in the order a depth-first search over `successors` finishes it, iteratively: a CFG
+/// may be deeper than the stack.
+fn finish_order(successors: &[Vec<usize>]) -> Vec<usize> {
+    let mut order = Vec::with_capacity(successors.len());
+    let (mut seen, mut stack) = (vec![false; successors.len()], Vec::new());
+    for root in 0..successors.len() {
+        if !std::mem::replace(&mut seen[root], true) {
+            stack.push((root, 0));
+        }
+        while let Some((node, next)) = stack.last_mut() {
+            let node = *node;
+            let Some(&successor) = successors[node].get(*next) else {
+                order.push(node);
+                stack.pop();
+                continue;
+            };
+            *next += 1;
+            if !std::mem::replace(&mut seen[successor], true) {
+                stack.push((successor, 0));
+            }
+        }
+    }
+    order
+}
+
+/// Each block on a cycle: in a component of two or more over predecessors, taken in reverse
+/// `order`, or on its own edge.
+fn cyclic_blocks(blocks: &[GraphBlock], order: &[usize]) -> Vec<bool> {
+    let index = |block: &BlockId| block.0 as usize;
+    let (mut component, mut cyclic) = (vec![usize::MAX; blocks.len()], vec![false; blocks.len()]);
+    for (id, root) in order.iter().copied().rev().enumerate() {
+        if component[root] != usize::MAX {
+            continue;
+        }
+        component[root] = id;
+        let (mut members, mut stack) = (Vec::new(), vec![root]);
+        while let Some(node) = stack.pop() {
+            members.push(node);
+            // Claimed one at a time, so a predecessor listed twice is taken once.
+            let unseen = (blocks[node].predecessors.iter().map(index)).filter(|predecessor| {
+                let fresh = component[*predecessor] == usize::MAX;
+                if fresh {
+                    component[*predecessor] = id;
+                }
+                fresh
+            });
+            stack.extend(unseen);
+        }
+        let looped = |node: &usize| blocks[*node].predecessors.iter().any(|p| index(p) == *node);
+        let on_cycle = members.len() > 1 || members.iter().any(looped);
+        members
+            .into_iter()
+            .for_each(|member| cyclic[member] = on_cycle);
+    }
+    cyclic
+}
+
+/// The last entry of a sorted run keyed `key` whose index is in `from..to`.
+pub(crate) fn last_in<T, K: Ord + Copy>(
+    entries: &[T],
+    split: impl Fn(&T) -> (K, u32),
+    key: K,
+    from: usize,
+    to: usize,
+) -> Option<usize> {
+    let before = entries.partition_point(|entry| {
+        let (at, index) = split(entry);
+        (at, index as usize) < (key, to)
+    });
+    let (at, index) = split(entries.get(before.checked_sub(1)?)?);
+    (at == key && index as usize >= from).then_some(index as usize)
 }
 
 /// Each instruction's runs, by address, so the insts one instruction became are found by search.
@@ -595,7 +893,7 @@ impl SsaGraph {
             .map(|(lane, root)| (function.var(lane).clone(), function.var(root).clone()))
             .collect();
         let value_index = value_index_of(&values);
-        Self {
+        let mut graph = Self {
             entry,
             block_order,
             blocks: blocks.into(),
@@ -615,7 +913,31 @@ impl SsaGraph {
             formal_projections,
             formal_roots,
             entry_lanes,
-        }
+            entry_candidates: EntryCandidates::default(),
+            walk_stops: WalkStops::default(),
+        };
+        graph.index_walks();
+        graph
+    }
+
+    /// Build what a reaching walk reads of the graph instead of scanning it (`EntryCandidates`,
+    /// `WalkStops`).
+    pub(crate) fn index_walks(&mut self) {
+        self.entry_candidates = EntryCandidates::of(self);
+        self.walk_stops = WalkStops::of(self);
+    }
+
+    /// Whether the walk indexes still describe the graph: what a fixture that edits values breaks.
+    pub(crate) fn walk_indexes_current(&self) -> bool {
+        self.entry_candidates == EntryCandidates::of(self) && self.walk_stops == WalkStops::of(self)
+    }
+
+    /// The caller-supplied values of `storage` a walk reaching the entry finds, by value.
+    pub(crate) fn entry_candidates(
+        &self,
+        storage: CanonicalStorageId,
+    ) -> &[(CanonicalStorageId, ValueId)] {
+        self.entry_candidates.at(storage)
     }
 
     /// Whether the caller supplied this value: an entry value with no
@@ -934,6 +1256,7 @@ impl SsaGraph {
         (self.value_index).insert(id.0, hash, |at| values[at as usize].var.index_hash());
         self.def_of.push(None);
         self.use_offsets.push(self.use_sites.len() as u32);
+        self.entry_candidates.insert(storage, id);
         Some(id)
     }
 

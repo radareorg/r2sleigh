@@ -3,7 +3,8 @@
 
   scaling.py [--r2s R2S] [--meter R2S] [--n N] [--budget R] [--only DIM] [--out DIR]
 
-Each dimension generates the same function at sizes 0, N and 2N, builds it with `cc`, and counts
+Each dimension generates the same function at sizes 0, N and 2N (N its own in `N_OF`, else 64, or
+`--n` for all), builds it with `cc`, and counts
 `r2s -q -c "aa; pdd @ f"` under callgrind. The size-0 count is the fixed cost (startup, the
 Sleigh load, the rest of the binary), so a linear pass reads (Ir(2N) - Ir(0)) / (Ir(N) - Ir(0)) = 2
 and a quadratic one 4; the budget is 2.3. A dimension another row owns that fails today is held
@@ -23,6 +24,9 @@ import tempfile
 from pathlib import Path
 
 BUDGET = 2.3
+# A dimension graded past N = 64: a superlinear term with a small constant passes there (D693's
+# reaching walks read 2.07 at 64 and 2.42 at 512 in one block).
+N_OF = {"calls_in_one_block": 256, "calls_across_blocks": 128}
 # Element visits at METER_N: a linear pass reads 2 exactly but for its constant terms (D417).
 SCAN_BUDGET = 2.05
 METER_N = 512
@@ -41,6 +45,14 @@ START = "_start:\n    call f\n    mov $60, %eax\n    xor %edi, %edi\n    syscall
 def calls_in_one_block(n):
     """n calls to one walked callee in one block: a per-call scan of the block is O(n^2) (1cd65fdcc)."""
     body = "".join(f"    mov ${i}, %edi\n    call g\n" for i in range(n))
+    return "s", f".text\n.globl _start\n{START}g:\n    ret\nf:\n    push %rbx\n{body}    pop %rbx\n    ret\n"
+
+
+def calls_across_blocks(n):
+    """n calls to one walked callee, each closing a block a branch joins after it: a walk per call
+    back through every earlier block is O(n^2) (D693)."""
+    body = "".join(f"    mov ${i}, %edi\n    call g\n    cmp ${i}, %esi\n    je .L{i}\n    nop\n.L{i}:\n"
+                   for i in range(n))
     return "s", f".text\n.globl _start\n{START}g:\n    ret\nf:\n    push %rbx\n{body}    pop %rbx\n    ret\n"
 
 
@@ -92,6 +104,7 @@ def rmw_round_trips(n):
 
 DIMENSIONS = {
     "calls_in_one_block": calls_in_one_block,
+    "calls_across_blocks": calls_across_blocks,
     "unproven_returns": unproven_returns,
     "struct_parameter_accesses": struct_parameter_accesses,
     "halting_calls": halting_calls,
@@ -179,7 +192,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--r2s", help="a build to count under callgrind")
     parser.add_argument("--meter", help="a work-meter build to count by element visits")
-    parser.add_argument("--n", type=int, default=64)
+    parser.add_argument("--n", type=int)
     parser.add_argument("--meter-n", type=int, default=METER_N)
     parser.add_argument("--budget", type=float, default=BUDGET)
     parser.add_argument("--scan-budget", type=float, default=SCAN_BUDGET)
@@ -205,7 +218,8 @@ def main():
         for name in args.only or DIMENSIONS:
             rows = []
             if args.r2s:
-                counts = [instructions(args.r2s, binary, address, work) for binary, address in built(name, args.n)]
+                n = args.n or N_OF.get(name, 64)
+                counts = [instructions(args.r2s, binary, address, work) for binary, address in built(name, n)]
                 rows.append(("Ir", counts, args.budget, OPEN, []))
             if args.meter:
                 runs = [scans(args.meter, binary, address) for binary, address in built(name, args.meter_n)]

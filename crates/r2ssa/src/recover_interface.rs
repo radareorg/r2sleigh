@@ -2914,11 +2914,11 @@ fn arity_skeleton(
     let mut stack_pointer = calls_a_body
         .then(|| crate::semantic::stack_pointer_reaching(func, graph))
         .flatten();
-    // Every walk below ends at the entry with the same candidates: found once, O(V log R).
-    let entries = crate::semantic::EntryCandidates::of(graph);
     // Where the entry values the body reads nothing of are handed, A1's witness (D730).
     let handing = (!facts.boundaries.calls.is_empty())
         .then(|| crate::arity::Handing::of(graph, registers, &stated.raw));
+    // The skeleton's walks share what no path changes (doc/adr-cold-closure.md, Reaching walks).
+    let mut walks = crate::semantic::ReachingWalks::default();
     let mut columns = Vec::new();
     for boundary in facts.boundaries.calls.values() {
         let call = facts.call_sites.by_id.get(&boundary.call_site);
@@ -2969,7 +2969,7 @@ fn arity_skeleton(
                     (func, prep, graph, context),
                     (block, op),
                     *slot,
-                    (false, Some(&entries)),
+                    (false, Some(&mut walks)),
                 );
                 if reached.is_none_or(|state| match state {
                     crate::semantic::ReachingAbiState::PreservedEntry => true,
@@ -3006,7 +3006,7 @@ fn arity_skeleton(
                     (func, prep, graph, context),
                     (block, op),
                     *slot,
-                    (true, Some(&entries)),
+                    (true, Some(&mut walks)),
                 );
                 let mut fed = IdSet::new(slots);
                 match reached {

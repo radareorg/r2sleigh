@@ -1567,6 +1567,8 @@ mod tests {
                 value.canonical_storage = Some(*at);
             }
         }
+        // The storages moved after the build, so the walk indexes are taken again.
+        graph.index_walks();
         let lane = |written: RegisterStorage, lsb_bit_offset, size_bits| RegisterProjection {
             written,
             disposition: RegisterProjectionDisposition::Bound {

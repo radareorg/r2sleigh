@@ -358,16 +358,15 @@ impl FormatForwardingLookup<'_> {
         let index = usize::try_from(rule.msgid_argument_index()).ok()?;
         let storage = interface.arguments().get(index)?.register_storage()?;
         let (block_addr, op_index) = graph.walk_start(fact.at)?;
-        match reaching_abi_argument_in_block(
+        let at = CallPosition {
             function,
             prep,
             graph,
-            machine_context,
-            self.entry_values,
             block_addr,
             op_index,
-            storage,
-        )? {
+            walks: None,
+        };
+        match reaching_abi_argument_in_block(&at, machine_context, self.entry_values, storage)? {
             SourceCallArgumentValue::Value(msgid) => {
                 r2il::refusal_evidence!(
                     "variadic-format-literal",
@@ -563,6 +562,7 @@ pub(crate) fn variadic_callsite_arguments(
                     graph: recovery.graph,
                     block_addr: recovery.block_addr,
                     op_index: recovery.op_index,
+                    walks: None,
                 },
                 argument,
                 stack_pointer.as_deref_mut(),
@@ -582,15 +582,19 @@ pub(crate) fn variadic_callsite_arguments(
             arguments.push(argument);
             continue;
         }
+        let at = CallPosition {
+            function: recovery.function,
+            prep: recovery.prep,
+            graph: recovery.graph,
+            block_addr: recovery.block_addr,
+            op_index: recovery.op_index,
+            walks: None,
+        };
         let reaching = |storage| {
             reaching_abi_argument_in_block(
-                recovery.function,
-                recovery.prep,
-                recovery.graph,
+                &at,
                 recovery.machine_context,
                 recovery.entry_values,
-                recovery.block_addr,
-                recovery.op_index,
                 storage,
             )
             .ok_or(VariadicCallsiteArgumentCountRefusal::UnresolvedArgumentCarrier)
@@ -708,6 +712,8 @@ pub(crate) struct CallPosition<'a> {
     pub(crate) graph: &'a SsaGraph,
     pub(crate) block_addr: u64,
     pub(crate) op_index: usize,
+    /// The batch of reaching walks this position's walks join (`ReachingWalks`), where one is open.
+    pub(crate) walks: Option<&'a std::cell::RefCell<super::ReachingWalks>>,
 }
 
 /// One stack argument: where the caller writes it, where the callee reads it,
@@ -812,6 +818,7 @@ pub(crate) fn stored_stack_homes(
                 graph,
                 block_addr,
                 op_index,
+                walks: None,
             };
             if let Some((value, _)) =
                 reaching_stack_argument_before_call(at, argument, stack_pointer.as_deref_mut())
@@ -1072,6 +1079,7 @@ pub(crate) fn convention_call_boundary(
     written_anywhere: &mut BTreeMap<CanonicalStorageId, bool>,
     arrival_merges: &crate::dense::IdSet<ValueId>,
     mut stack_pointer: Option<&mut ReachingStorage<'_>>,
+    walks: Option<&std::cell::RefCell<super::ReachingWalks>>,
 ) -> Result<ConventionCallBoundary, CallBoundaryRefusal> {
     let convention = (machine_context.convention()).ok_or(CallBoundaryRefusal::NoConvention)?;
     let at = CallPosition {
@@ -1080,6 +1088,7 @@ pub(crate) fn convention_call_boundary(
         graph,
         block_addr,
         op_index,
+        walks,
     };
     let arity = stated.map(|statement| statement.arity);
     let homes = stated.and_then(|statement| statement.homes.as_deref());
@@ -1126,16 +1135,7 @@ pub(crate) fn convention_call_boundary(
     // function, which nothing could pass, proves the count ends below it.
     let written_later = |position: usize| {
         for slot in slots.iter().skip(position + 1).copied() {
-            match reaching_abi_value_in_block_with_policy(
-                function,
-                prep,
-                graph,
-                machine_context,
-                block_addr,
-                op_index,
-                slot,
-                false,
-            ) {
+            match reaching_abi_value_at(&at, machine_context, slot, false) {
                 Some(ReachingAbiState::Value(value))
                     if graph.written_by_body(value) && !value_is_call_clobber(graph, value) =>
                 {
@@ -1178,17 +1178,8 @@ pub(crate) fn convention_call_boundary(
         };
         // A call whose signature nothing knows takes its arity from the registers this body provably
         // wrote before it, and at least the `at_least` its callee's own body reads, whoever wrote them.
-        let reaching = reaching_abi_value_in_block_with_policy(
-            function,
-            prep,
-            graph,
-            machine_context,
-            block_addr,
-            op_index,
-            *slot,
-            // Below the floor the callee reads the slot whatever merges into it.
-            position < at_least,
-        );
+        // Below the floor the callee reads the slot whatever merges into it.
+        let reaching = reaching_abi_value_at(&at, machine_context, *slot, position < at_least);
         let value = match reaching {
             // What an earlier call left ends the count, unless the body writes a later slot: then the
             // result may be passed on (an accumulator) and the count is unproven.
@@ -1283,18 +1274,7 @@ pub(crate) fn convention_call_boundary(
         // nothing is there, and a call that passes arguments would be spelled
         // as one that passes none.
         (graph.block_id_for_addr(block_addr)).ok_or(CallBoundaryRefusal::ArgumentAreaUnseen)?;
-        if call_entering_stack_pointer_offset(
-            CallPosition {
-                function,
-                prep,
-                graph,
-                block_addr,
-                op_index,
-            },
-            stack_pointer.as_deref_mut(),
-        )
-        .is_none()
-        {
+        if call_entering_stack_pointer_offset(at, stack_pointer.as_deref_mut()).is_none() {
             r2il::refusal_evidence!(
                 "convention-argument-area",
                 "callsite ({block_addr:#x}, {op_index}) cannot see the argument area its convention passes on"
@@ -1308,17 +1288,9 @@ pub(crate) fn convention_call_boundary(
             else {
                 break;
             };
-            let Some((value, entry_offset)) = reaching_stack_argument_before_call(
-                CallPosition {
-                    function,
-                    prep,
-                    graph,
-                    block_addr,
-                    op_index,
-                },
-                argument,
-                stack_pointer.as_deref_mut(),
-            ) else {
+            let Some((value, entry_offset)) =
+                reaching_stack_argument_before_call(at, argument, stack_pointer.as_deref_mut())
+            else {
                 break;
             };
             arguments.push(SourceCallArgumentFact {
@@ -1443,16 +1415,7 @@ fn stated_call_arguments(
         match *home {
             r2source::SourceParameterLocation::Register(slot) => {
                 // The callee reads the slot whatever merges into it.
-                let reaching = reaching_abi_value_in_block_with_policy(
-                    at.function,
-                    at.prep,
-                    at.graph,
-                    machine_context,
-                    at.block_addr,
-                    at.op_index,
-                    slot,
-                    true,
-                );
+                let reaching = reaching_abi_value_at(&at, machine_context, slot, true);
                 let value = match reaching {
                     Some(ReachingAbiState::Value(value)) => SourceCallArgumentValue::Value(value),
                     Some(ReachingAbiState::PreservedEntry) => {
@@ -1610,6 +1573,8 @@ pub(crate) fn collect_source_boundary_facts(
     // for the whole boundary pass and attach that identity when the reaching
     // proof says the carrier was untouched.
     let entry_values = unique_entry_values_by_storage(graph);
+    // The calls' walks share what no path changes (doc/adr-cold-closure.md, Reaching walks).
+    let walks = std::cell::RefCell::new(super::ReachingWalks::default());
     // One reaching solve of the stack pointer for every call that asks where it stands.
     let mut stack_pointer_states = function
         .stack_pointer_carrier()
@@ -1705,13 +1670,16 @@ pub(crate) fn collect_source_boundary_facts(
                             // That is a description of where the value comes
                             // from, not a failure to find it.
                             let found = reaching_abi_argument_in_block(
-                                function,
-                                prep,
-                                graph,
+                                &CallPosition {
+                                    function,
+                                    prep,
+                                    graph,
+                                    block_addr,
+                                    op_index,
+                                    walks: Some(&walks),
+                                },
                                 machine_context,
                                 &entry_values,
-                                block_addr,
-                                op_index,
                                 storage,
                             );
                             if found.is_none() {
@@ -1760,6 +1728,7 @@ pub(crate) fn collect_source_boundary_facts(
                                         graph,
                                         block_addr,
                                         op_index,
+                                        walks: None,
                                     },
                                     value,
                                     held.unwrap_or(storage),
@@ -1796,6 +1765,7 @@ pub(crate) fn collect_source_boundary_facts(
                                     graph,
                                     block_addr,
                                     op_index,
+                                    walks: None,
                                 },
                                 StackArgument {
                                     offset,
@@ -1994,6 +1964,7 @@ pub(crate) fn collect_source_boundary_facts(
                 &mut written_anywhere,
                 &arrival_merges,
                 stack_pointer_states.as_mut(),
+                Some(&walks),
             );
             // One record of what the fallback was asked and what it answered.
             r2il::refusal_evidence!(
@@ -3027,25 +2998,18 @@ fn scrubs_the_guard(
     count: CanonicalStorageId,
 ) -> bool {
     let CallPosition {
-        function,
-        prep,
-        graph,
-        ..
+        function, graph, ..
     } = at;
     let Some((block_addr, op_index)) = graph.def_inst(value).and_then(|def| graph.walk_start(def))
     else {
         return false;
     };
-    let previous = reaching_abi_value_in_block_with_policy(
-        function,
-        prep,
-        graph,
-        machine_context,
+    let from = CallPosition {
         block_addr,
         op_index,
-        count,
-        false,
-    );
+        ..at
+    };
+    let previous = reaching_abi_value_at(&from, machine_context, count, false);
     let Some(ReachingAbiState::Value(previous)) = previous else {
         return false;
     };
@@ -3085,26 +3049,12 @@ pub(crate) fn value_is_call_clobber(graph: &SsaGraph, value: ValueId) -> bool {
 
 /// Resolve one call argument carrier, keeping the preserved-entry case.
 pub(crate) fn reaching_abi_argument_in_block(
-    function: &SSAFunction,
-    prep: Option<&crate::DecompilePrepFacts>,
-    graph: &SsaGraph,
+    at: &CallPosition<'_>,
     machine_context: &SourceMachineContext,
     entry_values: &BTreeMap<CanonicalStorageId, Option<ValueId>>,
-    block_addr: u64,
-    boundary_op_index: usize,
     storage: CanonicalStorageId,
 ) -> Option<SourceCallArgumentValue> {
-    reaching_abi_value_in_block_with_policy(
-        function,
-        prep,
-        graph,
-        machine_context,
-        block_addr,
-        boundary_op_index,
-        storage,
-        true,
-    )
-    .map(|state| match state {
+    reaching_abi_value_at(at, machine_context, storage, true).map(|state| match state {
         ReachingAbiState::PreservedEntry => entry_values
             .get(&storage)
             .copied()
@@ -3391,6 +3341,7 @@ mod tests {
             graph,
             block_addr: 0x1000,
             op_index: 0,
+            walks: None,
         };
         let count = CanonicalStorageId {
             space: r2source::CanonicalStorageSpace::Register,
