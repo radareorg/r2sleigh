@@ -1693,6 +1693,41 @@ const HANDED_TO_A_FLOOR: &[u8] = &[
     0xcc, // 1018 padding
 ];
 
+/// `g`: `syscall; ret`, a floor listing no register; `f`: `mov rsi, rdi; xor edi, edi; jmp g`, so
+/// `g` may read `rdi`'s entry in `rsi` (ld-2.31.so `print_missing_version`'s shape).
+const MOVED_TO_A_PINNED_TAIL: &[u8] = &[
+    0x0f, 0x05, // 1000 syscall
+    0xc3, // 1002 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1003 padding
+    0x48, 0x89, 0xfe, // 1010 mov rsi, rdi
+    0x31, 0xff, // 1013 xor edi, edi
+    0xe9, 0xe6, 0xff, 0xff, 0xff, // 1015 jmp 0x1000
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 101a padding
+];
+
+/// `.plt`, then `caller`: `test rdi, rdi; je out; cvtsi2ss xmm0, rdi; call ceilf; ret; out: call g;
+/// ret` and `g`: `ret`. ceilf's 16-byte xmm0 holds the entry's upper bytes, which `ceilf(float)` never
+/// reads (ts3server `0x5d1450`).
+const CEILF_OF_AN_INTEGER: [u8; 0x58] = common::plt_then(&[
+    0x48, 0x85, 0xff, // 1020 test rdi, rdi
+    0x74, 0x13, // 1023 je 0x1038
+    0xf3, 0x48, 0x0f, 0x2a, 0xc7, // 1025 cvtsi2ss xmm0, rdi
+    0x48, 0x83, 0xec, 0x08, // 102a sub rsp, 8
+    0xe8, 0xdd, 0xff, 0xff, 0xff, // 102e call 0x1010
+    0x48, 0x83, 0xc4, 0x08, // 1033 add rsp, 8
+    0xc3, // 1037 ret
+    0x48, 0x83, 0xec, 0x08, // 1038 sub rsp, 8
+    0xe8, 0x07, 0x00, 0x00, 0x00, // 103c call 0x1048
+    0x48, 0x83, 0xc4, 0x08, // 1041 add rsp, 8
+    0xc3, // 1045 ret
+    0xcc, 0xcc, // 1046 padding
+    0xc3, // 1048 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1049
+]);
+
 /// The rows A1 checked, none failing, where the build runs the witness; none counted otherwise (D743).
 fn witnessed(stats: &r2engine::query::AnalysisStats) -> Option<u64> {
     let counted = (stats.arity_contained).zip(stats.arity_uncontained);
@@ -1707,8 +1742,8 @@ fn witnessed(stats: &r2engine::query::AnalysisStats) -> Option<u64> {
 /// its may-read set, on every body of the three fixtures below (D730; `mutants_d730.py`).
 #[test]
 fn a1_every_slot_a_settled_body_reads_raw_or_hands_on_is_one_it_may_read() {
-    let contained = |code: &'static [u8], bodies: &[(&str, u64, u64)]| {
-        let mut open = OpenProgram::of(Literal::of_code(code, bodies));
+    let contained = |literal: Literal, bodies: &[(&str, u64, u64)]| {
+        let mut open = OpenProgram::of(literal);
         for (_, at, _) in bodies {
             let _ = open.rendered(*at);
         }
@@ -1718,20 +1753,34 @@ fn a1_every_slot_a_settled_body_reads_raw_or_hands_on_is_one_it_may_read() {
             assert!(contained >= bodies.len() as u64, "{bodies:?}: {stats:?}");
         }
     };
+    let of_code = |code, bodies: &[(&str, u64, u64)]| {
+        contained(Literal::of_code(code, bodies), bodies);
+    };
     // Both rows of the mutual recursion.
-    contained(
+    of_code(
         MUTUAL_TAIL_JUMPS,
         &[("odd", BASE, 0x29), ("even", BASE + 0x30, 0x2c)],
     );
     // The two-lane callee and its caller.
-    contained(
+    of_code(
         BOTH_LANES_WRITTEN,
         &[("f", BASE, 0x09), ("caller", BASE + 0x10, 0x1b)],
     );
     // `f` hands `rsi` to `g` in `rsi` and `rdx` and reads nothing itself.
-    contained(
+    of_code(
         HANDED_TO_A_FLOOR,
         &[("g", BASE, 0x0b), ("f", BASE + 0x10, 0x08)],
+    );
+    // `f` hands `rdi` to a floor listing nothing, in `rsi` alone.
+    of_code(
+        MOVED_TO_A_PINNED_TAIL,
+        &[("g", BASE, 0x03), ("f", BASE + 0x10, 0x0a)],
+    );
+    // A stated import reads its listed argument's bytes of the register it is handed.
+    let ceilf = Literal::plt_wrapped("ceilf", &CEILF_OF_AN_INTEGER);
+    contained(
+        ceilf,
+        &[("caller", common::PLT_CALLER, 0x26), ("g", BASE + 0x48, 1)],
     );
 }
 

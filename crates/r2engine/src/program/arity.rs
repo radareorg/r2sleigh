@@ -861,8 +861,10 @@ mod tests {
         Entry {
             found: bool,
         },
-        /// A value the body wrote carrying entry slot `j`.
+        /// A value the body wrote carrying entry slot `j`, moved past merges (`kept`).
         Carried(usize),
+        /// A value the body wrote carrying entry slot `j`, found only where it is (`mov rcx, rsi`).
+        Moved(usize),
         Const,
         /// A value read back from memory: any opaque slot's entry value.
         Loaded,
@@ -942,11 +944,13 @@ mod tests {
                     column.feeds[slot].insert(id);
                 }
                 Held::Entry { found: false } => _ = column.may.insert(id),
-                Held::Carried(j) => {
+                Held::Carried(j) | Held::Moved(j) => {
                     column.found.insert(id);
                     column.written.insert(id);
                     column.feeds[slot].insert(SlotId::from_index(j));
-                    kept.insert(SlotId::from_index(j));
+                    if matches!(held, Held::Carried(_)) {
+                        kept.insert(SlotId::from_index(j));
+                    }
                 }
                 Held::Const => {
                     column.found.insert(id);
@@ -988,7 +992,7 @@ mod tests {
             for (slot, held) in read {
                 reads |= match *held {
                     Held::Entry { .. } => 1 << slot,
-                    Held::Carried(j) => 1 << j,
+                    Held::Carried(j) | Held::Moved(j) => 1 << j,
                     Held::Loaded => model.opaque,
                     Held::Const | Held::Hidden => 0,
                 };
@@ -1096,12 +1100,13 @@ mod tests {
         let mut calls = Vec::new();
         for _ in 0..1 + rng.below(2) {
             let callee = usize::try_from(rng.below(k as u64 + 1)).expect("small");
-            let held = std::array::from_fn(|_| match rng.below(8) {
+            let held = std::array::from_fn(|_| match rng.below(11) {
                 0 => Held::Entry { found: false },
                 1 => Held::Entry { found: true },
                 n @ 2..=4 => Held::Carried(usize::try_from(n - 2).expect("small")),
                 5 => Held::Const,
                 6 => Held::Loaded,
+                n @ 7..=9 => Held::Moved(usize::try_from(n - 7).expect("small")),
                 _ => Held::Hidden,
             });
             calls.push(((callee < k).then_some(callee), held));

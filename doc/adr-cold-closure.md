@@ -925,6 +925,44 @@ and 0x4baf30 1.01, the pumasim session 1.01, vim `afi; pdd` 1.01, bash `pdf` 1.0
 1.07; every output the same. The session's RSS against one cold request (2.01x, D588's 1.3x) fails
 as round 19's does (1.93x).
 
+### A1 over radare2's ELF corpus
+
+`contain` graded only the committed corpus and the equivalence builds; a `ci` sweep of `aa; afv` of
+every function over the 172 radare2 test ELFs this build decodes failed A1 on 21, from D730's merge
+(3938ac24) on: no later merge introduced either class.
+
+- **`settle` under-read (a soundness defect).** For a call that may read any slot
+  (`MayRead::Any`: an unstated callee, a variadic or unlisted floor) `reaches` read only kept and
+  untouched entries, never what a found value carries, a reloaded opaque one, or a stored
+  argument-area slot; the `Slots` branch did. ld-2.31.so `print_missing_version` (`mov rcx, rsi;
+  mov r8, rdx; jmp _dl_dprintf`, whose literal tail is not fixed at the tail) left rsi and rdx out of
+  may_read, so a caller could drop them. Both branches now share one per-slot test, the `Any` one
+  over every passed slot: `O(R)` per slot, `settle` still `O(calls × R²)`. The oracle missed it
+  because each value it carried was also kept; `Moved` now carries one that is not.
+- **The witness over-read.** A stated import's `CallUse` was rooted whole: ts3server `0x5d1450`
+  hands `ceilf(float)` a 16-byte xmm0 whose upper bytes are the entry's, read in no execution. A
+  root is now the bytes its listed arguments cover (`listed_bytes`, by offset on a little-endian
+  register file, else whole).
+- **The gate.** `contain` reads ELF files by magic (a `.so.6` or a missing exec bit no longer hides
+  one), counts an architecture the build decodes no code for apart, fails on a panic or a failed
+  session instead of stopping, and traces only `arity-containment` (`R2DEC_TRACE_REFUSAL` takes a
+  predicate list: every predicate's trace held 32 GB of a libc's stderr). Its commands go on stdin,
+  a libc's `afi` of every function being past one argument's length, and a piped `r2s` session
+  prints its `R2S_STATS` counts at its end as a `-c` one does.
+- **Measured** (172 ELFs, 91,634 functions): 86,041 settled rows, 22 misses, 25 panics, 5,577 CPU
+  seconds (10 min 40 s at 64 threads). CI keeps `contain` on the committed corpus and the
+  equivalence builds: the whole corpus is about 93 runner CPU minutes, and it stays red on two
+  standing defects, each its own item:
+  - **ARM32 VFP slots (22 rows, 8 binaries; recovery under-reads).** `__gnu_Unwind_Save_VFP_D`
+    (`vstmia r0, {d0-d15}`) reads every byte of s0..s15, but `observed_in_slot` credits a wide read
+    to its low lane only, so the row states s1..s3 of each q register `unread` (in release C too).
+    Making each covered slot a read would render a double as two floats: it needs a ruling on one
+    parameter spanning overlapping slots. A debug underflow in `mint_entry_lane_projections`
+    (`then_some` evaluating an offset below the lane) refused these functions before any row.
+  - **A 4 GiB frame object (5 binaries).** `accessed_object_extent` takes an index bounded only by
+    its 32-bit type as proven, so lab1B `0x80489b7`'s `stack_m33` is `u32::MAX` bytes
+    (`struct r2sleigh_bits_4294967288`, release too) and `program/info.rs` overflows in debug.
+
 ## D715 as built
 
 - **The fact.** System V psABI 1.0, 3.2.3: at a call to a function declared with `...` or with no
