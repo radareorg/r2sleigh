@@ -1688,7 +1688,8 @@ answers of 15 functions.
   against fc0a0cb2 at W = 64, median of 3 on a shared host: every timed case within 0.97 to 1.03
   but the pumasim 50-function session (73.3 to 77.5 s, 1.06) and bash `aa; pdd @ 0x2e630` (3.12
   to 3.39 s, 1.09); peak RSS within 0.98 to 1.06. The session's RSS against one cold `pdd` (1.96x,
-  over 1.3x) fails at fc0a0cb2 too (2.01x). Instruction counts were not taken (no qemu run).
+  over 1.3x) fails at fc0a0cb2 too (2.01x). `census.py count --only bash` (guest instructions, W =
+  1): `aa; pdd @ 0x2e630` 0.9998, so its 1.09 is noise; `pdf @ 0x1e1d0` 1.0099.
 - **Corpus.** `tests/fixtures/result_lanes_gcc_x64_O2` puts the classes below in the census and
   `contain`: `twice` and `scal` (width), `keep_rdx` (glibc's `push`/`pop` of rdx) and `dead_lane`
   (ls's `sete dl; sete cl; or edx, ecx`). At fc0a0cb2 `contain` misses `keep_rdx`'s rdx.
