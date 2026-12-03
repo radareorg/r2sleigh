@@ -1197,9 +1197,8 @@ impl Uncontained {
     }
 }
 
-/// A1 apart from recovery: each slot the body reads raw, or a call may find where its callee
-/// (itself as `settled`) may read, is one `settled` may read (D730); `None` where the skeleton
-/// holds no witness (D743). O(calls × R²/64 + area reads).
+/// A1 apart from recovery (D730): each slot read raw, or a call may find where its callee may
+/// read, is one `settled` may read; `None` with no witness (D743). O(calls × R²/64 + area reads).
 pub fn uncontained(
     skeleton: &AritySkeleton,
     settled: &Settled,
