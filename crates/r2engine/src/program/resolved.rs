@@ -234,7 +234,7 @@ fn resolved_again<S: Source + Sync + 'static>(
         resolver: None,
     };
     let read = callee_read(db, node, stated);
-    let row = witness(db, node, read.interface.as_ref());
+    let row = witness(db, (node, statement(db, node)), read.interface.as_ref());
     Shared(Arc::new(resealed(alone, read, row.as_deref())))
 }
 
@@ -242,10 +242,10 @@ fn resolved_again<S: Source + Sync + 'static>(
 /// arity its row settles, the row answered; `census.py stats` holds the misses at 0.
 pub(super) fn witness<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
-    node: Node,
+    (node, row): (Node, Option<Arc<SourceFunctionInterface>>),
     recovered: Option<&SourceFunctionInterface>,
 ) -> Option<Arc<SourceFunctionInterface>> {
-    let (Some(recovered), Some(row)) = (recovered, statement(db, node)) else {
+    let (Some(recovered), Some(row)) = (recovered, row) else {
         return None;
     };
     if arity(recovered) == arity(&row) {
@@ -563,7 +563,8 @@ fn least_fixpoint<S: Source + Sync + 'static>(
     let mut deposited = Vec::new();
     for (at, read) in answers {
         let read = read.expect("every open member is answered");
-        witness(db, members[at], read.0.interface.as_ref());
+        let row = statement(db, members[at]);
+        witness(db, (members[at], row), read.0.interface.as_ref());
         match members[at] == node {
             true => own = Some(read),
             false => deposited.push((members[at], read)),
