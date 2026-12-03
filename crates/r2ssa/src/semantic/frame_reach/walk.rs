@@ -2403,13 +2403,8 @@ impl<'a> Walker<'a> {
             self.held_in_block(addr, (tails, wanted), &mut holding, &mut held);
         }
         // A block the tree does not reach has no dominator: only its own definitions are held.
-        let mut alone = (self.site.calls.iter())
-            .filter(|call| call.tail)
-            .filter_map(|call| self.defs.position(call.op).map(|(block, _)| block))
-            .filter(|block| *block != tree.entry && tree.idom(*block).is_none())
-            .collect::<Vec<_>>();
-        alone.sort_unstable();
-        alone.dedup();
+        let alone = (self.func.block_addrs().iter().copied())
+            .filter(|addr| *addr != tree.entry && tree.idom(*addr).is_none());
         for addr in alone {
             let mut holding = Holding::default();
             self.held_in_block(addr, (tails, wanted), &mut holding, &mut held);
