@@ -2347,7 +2347,7 @@ impl<'a> Walker<'a> {
     }
 
     /// A tail transfer hands on what each register holds where it runs: the nearest definition up
-    /// its dominator chain (D381), each tail's found in one walk of the tree.
+    /// its dominator chain (D381), where SSA keeps the merge (D757).
     fn hand_to_tails(&mut self) {
         let mut wanted = BTreeMap::<crate::CanonicalStorageId, BTreeSet<VarId>>::new();
         for (var, _) in self.values.iter().filter(|(var, _)| *var != self.entry_sp) {

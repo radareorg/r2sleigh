@@ -5,6 +5,7 @@ use crate::common;
 
 use common::{BASE, Literal, PLT_CALLER};
 use r2engine::program::OpenProgram;
+use r2engine::program::info::Fate;
 use r2source::{Negative, NegativeFact};
 
 /// Each type that states a negative fact, by the facts it states (D411): every column is some
@@ -375,6 +376,40 @@ fn an_address_overwritten_before_a_tail_is_not_handed_on() {
         "{:?}",
         info.locals
     );
+}
+
+/// `f: sub rsp, 0x28; mov [rsp + 8], rdi`, then `lea rsi, [rsp + 8]` on one arm only, then
+/// `add rsp, 0x28; jmp rax`; `STRAIGHT` takes the address on every path.
+const ADDRESS_ON_ONE_ARM_BEFORE_A_TAIL: &[u8] = &[
+    0x48, 0x83, 0xec, 0x28, // 1000 sub rsp, 0x28
+    0x48, 0x89, 0x7c, 0x24, 0x08, // 1004 mov [rsp + 8], rdi
+    0x85, 0xd2, // 1009 test edx, edx
+    0x74, 0x05, // 100b je 0x1012
+    0x48, 0x8d, 0x74, 0x24, 0x08, // 100d lea rsi, [rsp + 8]
+    0x48, 0x83, 0xc4, 0x28, // 1012 add rsp, 0x28
+    0xff, 0xe0, // 1016 jmp rax
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // padding
+];
+
+/// The tail may be handed `rsi`'s address on one path, so the slot stays in memory as on a
+/// straight path. Nothing reads `rsi` at a tail, so SSA keeps no merge for it there.
+#[test]
+#[ignore = "red until D757: the slot is promoted, as no merge states the address the tail holds"]
+fn an_address_one_arm_takes_before_a_tail_is_handed_on() {
+    let mut straight = ADDRESS_ON_ONE_ARM_BEFORE_A_TAIL.to_vec();
+    straight[0x0b..0x0d].copy_from_slice(&[0x90, 0x90]);
+    let straight: &'static [u8] = Box::leak(straight.into_boxed_slice());
+    for code in [straight, ADDRESS_ON_ONE_ARM_BEFORE_A_TAIL] {
+        let mut open = OpenProgram::of(Literal::of_code(code, &[("f", BASE, 0x18)]));
+        let info = open.function_info(BASE).expect("it is described");
+        let slot = (info.locals.iter()).find(|local| local.offset == -0x20);
+        assert!(
+            slot.is_some_and(|local| !matches!(local.fate, Some(Fate::Promoted { .. }))),
+            "{:?}",
+            info.locals
+        );
+    }
 }
 
 /// `TAIL_WRITES` with `f: mov eax, K; cmp rax, K; je out; jmp clear; out: ret`: the compare decides
