@@ -234,30 +234,32 @@ fn resolved_again<S: Source + Sync + 'static>(
         resolver: None,
     };
     let read = callee_read(db, node, stated);
-    witness(db, node, read.interface.as_ref());
-    Shared(Arc::new(resealed(alone, read)))
+    let row = witness(db, node, read.interface.as_ref());
+    Shared(Arc::new(resealed(alone, read, row.as_deref())))
 }
 
 /// The one rule's witness (D694, D734): a body prepared again, a root's own included, states the
-/// arity its row settles; `census.py stats` holds the count at 0.
+/// arity its row settles, the row answered; `census.py stats` holds the misses at 0.
 pub(super) fn witness<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     node: Node,
     recovered: Option<&SourceFunctionInterface>,
-) {
+) -> Option<Arc<SourceFunctionInterface>> {
     let (Some(recovered), Some(row)) = (recovered, statement(db, node)) else {
-        return;
+        return None;
     };
-    if arity(recovered) != arity(&row) {
-        r2il::refusal_evidence!(
-            "arity-witness",
-            "{:#x}: prepared again {:?}, settled {:?}",
-            node.0,
-            recovered.arity(),
-            row.arity()
-        );
-        db.note_arity_unwitnessed();
+    if arity(recovered) == arity(&row) {
+        return Some(row);
     }
+    r2il::refusal_evidence!(
+        "arity-witness",
+        "{:#x}: prepared again {:?}, settled {:?}",
+        node.0,
+        recovered.arity(),
+        row.arity()
+    );
+    db.note_arity_unwitnessed();
+    None
 }
 
 /// Each parameter's slot, class and argument-area offset, and whether and where the floor reads
@@ -306,32 +308,27 @@ fn arity_moves<S: Source + Sync + 'static>(
 }
 
 /// A body's alone read at its settled arity, its facts the alone read's: what a resolution reads of
-/// a callee its arity waits on (D694), resting on the closed world where the arity moves (D592).
+/// a callee its arity waits on (D694). `settle` reads callee facts only, so no ClosedWorld (D718).
 fn at_settled_arity<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     node: Node,
     alone: &Arc<CalleeRead>,
 ) -> Arc<CalleeRead> {
-    let (Some(interface), Some(settled)) = (alone.interface.as_ref(), statement(db, node)) else {
+    let Some(settled) = statement(db, node) else {
         return Arc::clone(alone);
     };
     if !arity_moves(db, node, alone) {
         return Arc::clone(alone);
     }
-    let mut premises = alone.premises;
-    premises.insert(r2source::Premise::ClosedWorld);
     let restated = settled.as_ref().clone();
     let facts = (alone.facts.as_ref())
         .map(|facts| facts.stated_by(restated.clone()))
         .map_err(Clone::clone);
     Arc::new(CalleeRead {
-        mapping: crate::native::mapping_premises(
-            (Some(interface), alone.premises),
-            (Some(&restated), premises),
-        ),
+        mapping: crate::native::settled_mapping(&restated, alone.premises),
         interface: Some(restated),
         facts,
-        premises,
+        premises: alone.premises,
         skeleton: alone.skeleton.clone(),
     })
 }
@@ -365,10 +362,24 @@ fn settled_callees<S: Source + Sync + 'static>(
     callees.into_iter().filter_map(read).collect()
 }
 
-/// A read made again against what is stated of it: its mapping is the alone read's witness (D592).
-fn resealed(alone: &Shared<CalleeRead>, mut read: CalleeRead) -> CalleeRead {
-    let alone = (alone.0.interface.as_ref(), alone.0.premises);
-    read.mapping = crate::native::mapping_premises(alone, (read.interface.as_ref(), read.premises));
+/// A read made again against what is stated of it: one stating its `row`'s parameters is mapped as
+/// the row is, with no ClosedWorld (ruling 2026-12-02); another by its alone read's witness (D592).
+fn resealed(
+    alone: &Shared<CalleeRead>,
+    mut read: CalleeRead,
+    row: Option<&SourceFunctionInterface>,
+) -> CalleeRead {
+    let stated = read
+        .interface
+        .as_ref()
+        .map(SourceFunctionInterface::parameters);
+    read.mapping = match row.filter(|row| Some(row.parameters()) == stated) {
+        Some(row) => crate::native::settled_mapping(row, alone.0.premises),
+        None => crate::native::mapping_premises(
+            (alone.0.interface.as_ref(), alone.0.premises),
+            (read.interface.as_ref(), read.premises),
+        ),
+    };
     read
 }
 

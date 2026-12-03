@@ -1078,10 +1078,7 @@ fn state_asked(
         let settled = callees.settled.get(&address).cloned().flatten();
         if let Some(interface) = settled.as_ref().or(read.interface.as_ref()) {
             let mapping = match &settled {
-                Some(settled) => mapping_premises(
-                    (read.interface.as_ref(), read.premises),
-                    (Some(settled), read.premises),
-                ),
+                Some(settled) => settled_mapping(settled, read.premises),
                 None => read.mapping,
             };
             callees.interfaces.insert(address, interface.clone());
@@ -1751,6 +1748,15 @@ pub(crate) fn mapping_premises(
         premises.extend(used_premises.iter());
     }
     premises
+}
+
+/// A mapping onto the arity `Arity` settles over direct calls: `settle` reads callee facts only, so
+/// the row witnesses itself as an alone read's own statement does (ruling 2026-12-02, D718).
+pub(crate) fn settled_mapping(
+    settled: &r2ssa::SourceFunctionInterface,
+    alone_premises: r2source::Premises,
+) -> r2source::Premises {
+    own_mapping(Some(settled), alone_premises)
 }
 
 /// A read's mapping onto its own interface: the read is its own alone read (D592).

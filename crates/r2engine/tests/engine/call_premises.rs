@@ -255,3 +255,35 @@ fn a_closed_result_moves_no_loop_or_switch_certificate() {
         }
     }
 }
+
+/// `caller` calls `f`, a floor alone that `Arity` settles exact over its direct call to `g` (see
+/// `arity.rs`'s `HANDED_ON_ONE`): the call rests on no closed world (ruling 2026-12-02, D718).
+#[test]
+fn a_call_to_an_arity_settled_over_direct_calls_rests_on_no_closed_world() {
+    const CODE: &[u8] = &[
+        0xe8, 0x0b, 0x00, 0x00, 0x00, // 1000 call 0x1010
+        0x83, 0xc0, 0x01, // 1005 add eax, 1
+        0xc3, // 1008 ret
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // 1009 padding
+        0x8b, 0x07, // 1010 mov eax, [rdi]
+        0xc3, // 1012 ret
+        0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+        0xcc, // 1013 padding
+        0xbf, 0x05, 0x00, 0x00, 0x00, // 1020 mov edi, 5
+        0xbe, 0x07, 0x00, 0x00, 0x00, // 1025 mov esi, 7
+        0xe8, 0xd1, 0xff, 0xff, 0xff, // 102a call 0x1000
+        0xc3, // 102f ret
+    ];
+    let functions = [
+        ("f", BASE, 9),
+        ("g", BASE + 0x10, 3),
+        ("caller", BASE + 0x20, 0x10),
+    ];
+    let mut program = OpenProgram::of(Literal::of_code(CODE, &functions));
+    let notes = notes(&mut program, BASE + 0x20, BASE + 0x2a);
+    let note = call_note(&notes);
+    assert!(
+        !note.confidence.premises.contains(&Premise::ClosedWorld),
+        "{note:?}"
+    );
+}

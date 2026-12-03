@@ -127,8 +127,10 @@ The demand is results only again ([resolved-bodies](adr-resolved-bodies.md), "De
 only").
 
 - A resolution states each callee its arity waits on by that callee's alone read with its settled
-  arity. The statement carries `Premise::ClosedWorld` in `mapped`, as an assumed member's does
-  (D592). No resolution asks `Resolved` of an arity owner.
+  arity. `settle` reads callee facts only, so the statement's mapping is the row's own, as an
+  exact alone read's is: no `Premise::ClosedWorld` (ruling 2026-12-02, D718); a floor row's
+  mapping keeps it, since a call past a floor is mapped by what the caller writes. An assumed
+  member's still carries it (D592). No resolution asks `Resolved` of an arity owner.
 - A body is resolved again only where its settled arity, a result owner or the closed decision
   moves it.
 - `Component` is Tarjan over result edges. A cycle's fixpoint tracks results and writes only.
@@ -263,8 +265,10 @@ Built only if D691 measures it net-positive.
    change no value. W = 1 and W = N give byte-identical output and equal work counts (D403).
 4. Default-deny (D411): a missing, refused or stopped row is the top. An exact arity's witness is
    its `Arity` row, minted only by `settle`. The ceiling is a `Negative`.
-5. Premises: a settled statement rests on `Premise::ClosedWorld` and the premises of the rows it
-   read, as a resolved owner's mapping does (D592).
+5. Premises: a settled statement rests on the premises of the rows it read, never on
+   `Premise::ClosedWorld` alone: arity settled over direct calls needs no caller (ruling
+   2026-12-02, amending D592's). ClosedWorld stays on caller-side facts: void, `Unread`, an
+   exhaustive width, an indirect target set, a floor's mapping and an assumed cycle member.
 6. Stops are per row: a stopped row and its readers are never held, and finished rows stay.
 7. Isolation: each task runs under `isolation::isolated`, installed per pool thread, so a panic
    refuses that body (D587).
@@ -729,9 +733,10 @@ caught by a test beside the rule (rerun at those sites: 21 of 22 caught, the las
 - **`Resolved`** waits on result owners only. It prepares a body again where a result owner proves,
   the closed world decides, or its settled arity differs from its alone read's; that preparation's
   `settle` reads each reached callee's row, and where the arity moves those callees are stated by
-  their alone reads at the settled arity (ClosedWorld in the mapping, D592) with composed writes.
-  Its observation reads no result decision (D734), so it states its row's arity: the restatement
-  to the row (`at_row`, `arity_restated`) is deleted. The witness `arity_unwitnessed` counts
+  their alone reads at the settled arity (mapped as the row, no ClosedWorld: invariant 5) with
+  composed writes. Its observation reads no result decision (D734), so it states its row's arity,
+  and a read stating its row's parameters is mapped as the row is: the restatement to the row
+  (`at_row`, `arity_restated`) is deleted. The witness `arity_unwitnessed` counts
   answers whose arity is not the row's, held at 0 in every stats case by `census.py stats`.
 - **Reaching walks.** Since D693's one call model a slot a walked callee keeps crosses every earlier
   call, so a walk for it runs back to the entry, and the skeleton's and the boundary pass's
