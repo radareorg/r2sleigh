@@ -1675,6 +1675,11 @@ answers of 15 functions.
   engine fixture `a_released_wide_insert_base_is_rendered_where_it_is_read` moved its scratch from
   v2 to v4, a lane no result names: its old pass hid v3's read by reading the decision.
 - **Cost.** `O(lanes × (B + E))` for the live-outs and `O(V)` for the walk back, per preparation.
+- **Moves.** pumasim `QWidget::repaint` (`0x292420`) states 6 alone, in its row and in its own `pdd`
+  (was 7, 7 and 6), and its callers pass 6. On the 50-function pumasim session the `double` an xmm0
+  merge handed back leaves `QPainter::drawPixmap` (both), `QCommonStyle::drawControl`, both
+  `drawComplexControl`s, and `QWidget::resize`'s floor falls from 4 to 3: no such Qt signature takes
+  a double. The census corpus is byte-identical; x86-64 equivalence holds 828 of 828.
 
 ## What it deletes
 
