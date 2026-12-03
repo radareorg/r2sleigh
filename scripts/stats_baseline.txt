@@ -9,7 +9,6 @@
 0pack afl | arity.recomputed | 0
 0pack afl | arity.reused | 0
 0pack afl | arity_contained | 0
-0pack afl | arity_restated | 0
 0pack afl | arity_uncontained | 0
 0pack afl | arity_unwitnessed | 0
 0pack afl | call_boundaries.computed | 0
@@ -55,7 +54,6 @@
 0pack ax | arity.recomputed | 0
 0pack ax | arity.reused | 0
 0pack ax | arity_contained | 0
-0pack ax | arity_restated | 0
 0pack ax | arity_uncontained | 0
 0pack ax | arity_unwitnessed | 0
 0pack ax | call_boundaries.computed | 5
@@ -101,20 +99,19 @@
 0pack pdd @ 0x0058e3d0 | arity.recomputed | 0
 0pack pdd @ 0x0058e3d0 | arity.reused | 13
 0pack pdd @ 0x0058e3d0 | arity_contained | 5
-0pack pdd @ 0x0058e3d0 | arity_restated | 0
 0pack pdd @ 0x0058e3d0 | arity_uncontained | 0
 0pack pdd @ 0x0058e3d0 | arity_unwitnessed | 0
 0pack pdd @ 0x0058e3d0 | call_boundaries.computed | 36
 0pack pdd @ 0x0058e3d0 | call_boundaries.recomputed | 0
 0pack pdd @ 0x0058e3d0 | call_boundaries.reused | 167
-0pack pdd @ 0x0058e3d0 | callee_reads.computed | 5
+0pack pdd @ 0x0058e3d0 | callee_reads.computed | 4
 0pack pdd @ 0x0058e3d0 | callee_reads.recomputed | 0
-0pack pdd @ 0x0058e3d0 | callee_reads.reused | 26
+0pack pdd @ 0x0058e3d0 | callee_reads.reused | 23
 0pack pdd @ 0x0058e3d0 | defects | 0
 0pack pdd @ 0x0058e3d0 | direct_sites.computed | 4
 0pack pdd @ 0x0058e3d0 | direct_sites.recomputed | 0
 0pack pdd @ 0x0058e3d0 | direct_sites.reused | 8
-0pack pdd @ 0x0058e3d0 | frames_built | 7
+0pack pdd @ 0x0058e3d0 | frames_built | 6
 0pack pdd @ 0x0058e3d0 | rebuilt | 0
 0pack pdd @ 0x0058e3d0 | references.computed | 0
 0pack pdd @ 0x0058e3d0 | references.recomputed | 0
@@ -147,20 +144,19 @@
 0pack pdd @ 0x0062ecf0 | arity.recomputed | 0
 0pack pdd @ 0x0062ecf0 | arity.reused | 161
 0pack pdd @ 0x0062ecf0 | arity_contained | 59
-0pack pdd @ 0x0062ecf0 | arity_restated | 0
 0pack pdd @ 0x0062ecf0 | arity_uncontained | 0
 0pack pdd @ 0x0062ecf0 | arity_unwitnessed | 0
 0pack pdd @ 0x0062ecf0 | call_boundaries.computed | 223
 0pack pdd @ 0x0062ecf0 | call_boundaries.recomputed | 0
 0pack pdd @ 0x0062ecf0 | call_boundaries.reused | 10262
-0pack pdd @ 0x0062ecf0 | callee_reads.computed | 61
+0pack pdd @ 0x0062ecf0 | callee_reads.computed | 60
 0pack pdd @ 0x0062ecf0 | callee_reads.recomputed | 0
-0pack pdd @ 0x0062ecf0 | callee_reads.reused | 290
+0pack pdd @ 0x0062ecf0 | callee_reads.reused | 287
 0pack pdd @ 0x0062ecf0 | defects | 0
 0pack pdd @ 0x0062ecf0 | direct_sites.computed | 345
 0pack pdd @ 0x0062ecf0 | direct_sites.recomputed | 0
 0pack pdd @ 0x0062ecf0 | direct_sites.reused | 690
-0pack pdd @ 0x0062ecf0 | frames_built | 76
+0pack pdd @ 0x0062ecf0 | frames_built | 75
 0pack pdd @ 0x0062ecf0 | rebuilt | 0
 0pack pdd @ 0x0062ecf0 | references.computed | 0
 0pack pdd @ 0x0062ecf0 | references.recomputed | 0
@@ -193,20 +189,19 @@ bash aa; pdd @ 0x2e630 | arity.computed | 3
 bash aa; pdd @ 0x2e630 | arity.recomputed | 0
 bash aa; pdd @ 0x2e630 | arity.reused | 12
 bash aa; pdd @ 0x2e630 | arity_contained | 3
-bash aa; pdd @ 0x2e630 | arity_restated | 0
 bash aa; pdd @ 0x2e630 | arity_uncontained | 0
 bash aa; pdd @ 0x2e630 | arity_unwitnessed | 0
 bash aa; pdd @ 0x2e630 | call_boundaries.computed | 3
 bash aa; pdd @ 0x2e630 | call_boundaries.recomputed | 0
 bash aa; pdd @ 0x2e630 | call_boundaries.reused | 0
-bash aa; pdd @ 0x2e630 | callee_reads.computed | 4
+bash aa; pdd @ 0x2e630 | callee_reads.computed | 3
 bash aa; pdd @ 0x2e630 | callee_reads.recomputed | 0
-bash aa; pdd @ 0x2e630 | callee_reads.reused | 19
+bash aa; pdd @ 0x2e630 | callee_reads.reused | 16
 bash aa; pdd @ 0x2e630 | defects | 0
 bash aa; pdd @ 0x2e630 | direct_sites.computed | 138
 bash aa; pdd @ 0x2e630 | direct_sites.recomputed | 0
 bash aa; pdd @ 0x2e630 | direct_sites.reused | 276
-bash aa; pdd @ 0x2e630 | frames_built | 7
+bash aa; pdd @ 0x2e630 | frames_built | 6
 bash aa; pdd @ 0x2e630 | rebuilt | 0
 bash aa; pdd @ 0x2e630 | references.computed | 0
 bash aa; pdd @ 0x2e630 | references.recomputed | 0
@@ -239,20 +234,19 @@ bash pdf @ 0x1e1d0 | arity.computed | 53
 bash pdf @ 0x1e1d0 | arity.recomputed | 0
 bash pdf @ 0x1e1d0 | arity.reused | 898
 bash pdf @ 0x1e1d0 | arity_contained | 712
-bash pdf @ 0x1e1d0 | arity_restated | 0
 bash pdf @ 0x1e1d0 | arity_uncontained | 0
 bash pdf @ 0x1e1d0 | arity_unwitnessed | 0
 bash pdf @ 0x1e1d0 | call_boundaries.computed | 86
 bash pdf @ 0x1e1d0 | call_boundaries.recomputed | 0
 bash pdf @ 0x1e1d0 | call_boundaries.reused | 0
-bash pdf @ 0x1e1d0 | callee_reads.computed | 751
+bash pdf @ 0x1e1d0 | callee_reads.computed | 750
 bash pdf @ 0x1e1d0 | callee_reads.recomputed | 0
-bash pdf @ 0x1e1d0 | callee_reads.reused | 2416
+bash pdf @ 0x1e1d0 | callee_reads.reused | 2413
 bash pdf @ 0x1e1d0 | defects | 0
 bash pdf @ 0x1e1d0 | direct_sites.computed | 293
 bash pdf @ 0x1e1d0 | direct_sites.recomputed | 0
 bash pdf @ 0x1e1d0 | direct_sites.reused | 586
-bash pdf @ 0x1e1d0 | frames_built | 824
+bash pdf @ 0x1e1d0 | frames_built | 823
 bash pdf @ 0x1e1d0 | rebuilt | 2
 bash pdf @ 0x1e1d0 | references.computed | 0
 bash pdf @ 0x1e1d0 | references.recomputed | 0
@@ -285,7 +279,6 @@ libarm.so aa | arity.computed | 0
 libarm.so aa | arity.recomputed | 0
 libarm.so aa | arity.reused | 0
 libarm.so aa | arity_contained | 0
-libarm.so aa | arity_restated | 0
 libarm.so aa | arity_uncontained | 0
 libarm.so aa | arity_unwitnessed | 0
 libarm.so aa | call_boundaries.computed | 0
@@ -331,7 +324,6 @@ ls-focal aa; afl | arity.computed | 0
 ls-focal aa; afl | arity.recomputed | 0
 ls-focal aa; afl | arity.reused | 0
 ls-focal aa; afl | arity_contained | 0
-ls-focal aa; afl | arity_restated | 0
 ls-focal aa; afl | arity_uncontained | 0
 ls-focal aa; afl | arity_unwitnessed | 0
 ls-focal aa; afl | call_boundaries.computed | 0
@@ -377,13 +369,12 @@ pumasim aa; pdd @ 0x3b6b20 | arity.computed | 8
 pumasim aa; pdd @ 0x3b6b20 | arity.recomputed | 0
 pumasim aa; pdd @ 0x3b6b20 | arity.reused | 32
 pumasim aa; pdd @ 0x3b6b20 | arity_contained | 13
-pumasim aa; pdd @ 0x3b6b20 | arity_restated | 0
 pumasim aa; pdd @ 0x3b6b20 | arity_uncontained | 0
 pumasim aa; pdd @ 0x3b6b20 | arity_unwitnessed | 0
 pumasim aa; pdd @ 0x3b6b20 | call_boundaries.computed | 32
 pumasim aa; pdd @ 0x3b6b20 | call_boundaries.recomputed | 0
 pumasim aa; pdd @ 0x3b6b20 | call_boundaries.reused | 283
-pumasim aa; pdd @ 0x3b6b20 | callee_reads.computed | 13
+pumasim aa; pdd @ 0x3b6b20 | callee_reads.computed | 12
 pumasim aa; pdd @ 0x3b6b20 | callee_reads.recomputed | 0
 pumasim aa; pdd @ 0x3b6b20 | callee_reads.reused | 65
 pumasim aa; pdd @ 0x3b6b20 | defects | 0
@@ -423,7 +414,6 @@ pumasim afl | arity.computed | 0
 pumasim afl | arity.recomputed | 0
 pumasim afl | arity.reused | 0
 pumasim afl | arity_contained | 0
-pumasim afl | arity_restated | 0
 pumasim afl | arity_uncontained | 0
 pumasim afl | arity_unwitnessed | 0
 pumasim afl | call_boundaries.computed | 0
@@ -469,20 +459,19 @@ pumasim pdd @ 0x0023fdf0 | arity.computed | 85
 pumasim pdd @ 0x0023fdf0 | arity.recomputed | 0
 pumasim pdd @ 0x0023fdf0 | arity.reused | 1595
 pumasim pdd @ 0x0023fdf0 | arity_contained | 503
-pumasim pdd @ 0x0023fdf0 | arity_restated | 0
 pumasim pdd @ 0x0023fdf0 | arity_uncontained | 0
 pumasim pdd @ 0x0023fdf0 | arity_unwitnessed | 0
 pumasim pdd @ 0x0023fdf0 | call_boundaries.computed | 527
 pumasim pdd @ 0x0023fdf0 | call_boundaries.recomputed | 0
 pumasim pdd @ 0x0023fdf0 | call_boundaries.reused | 11149
-pumasim pdd @ 0x0023fdf0 | callee_reads.computed | 593
+pumasim pdd @ 0x0023fdf0 | callee_reads.computed | 592
 pumasim pdd @ 0x0023fdf0 | callee_reads.recomputed | 0
-pumasim pdd @ 0x0023fdf0 | callee_reads.reused | 2359
+pumasim pdd @ 0x0023fdf0 | callee_reads.reused | 2356
 pumasim pdd @ 0x0023fdf0 | defects | 0
 pumasim pdd @ 0x0023fdf0 | direct_sites.computed | 4131
 pumasim pdd @ 0x0023fdf0 | direct_sites.recomputed | 0
 pumasim pdd @ 0x0023fdf0 | direct_sites.reused | 8262
-pumasim pdd @ 0x0023fdf0 | frames_built | 685
+pumasim pdd @ 0x0023fdf0 | frames_built | 684
 pumasim pdd @ 0x0023fdf0 | rebuilt | 6
 pumasim pdd @ 0x0023fdf0 | references.computed | 0
 pumasim pdd @ 0x0023fdf0 | references.recomputed | 0
@@ -515,20 +504,19 @@ pumasim pdd @ 0x004baf30 | arity.computed | 99
 pumasim pdd @ 0x004baf30 | arity.recomputed | 0
 pumasim pdd @ 0x004baf30 | arity.reused | 1940
 pumasim pdd @ 0x004baf30 | arity_contained | 481
-pumasim pdd @ 0x004baf30 | arity_restated | 0
 pumasim pdd @ 0x004baf30 | arity_uncontained | 0
 pumasim pdd @ 0x004baf30 | arity_unwitnessed | 0
 pumasim pdd @ 0x004baf30 | call_boundaries.computed | 547
 pumasim pdd @ 0x004baf30 | call_boundaries.recomputed | 0
 pumasim pdd @ 0x004baf30 | call_boundaries.reused | 11757
-pumasim pdd @ 0x004baf30 | callee_reads.computed | 527
+pumasim pdd @ 0x004baf30 | callee_reads.computed | 526
 pumasim pdd @ 0x004baf30 | callee_reads.recomputed | 0
-pumasim pdd @ 0x004baf30 | callee_reads.reused | 2144
+pumasim pdd @ 0x004baf30 | callee_reads.reused | 2141
 pumasim pdd @ 0x004baf30 | defects | 0
 pumasim pdd @ 0x004baf30 | direct_sites.computed | 4681
 pumasim pdd @ 0x004baf30 | direct_sites.recomputed | 0
 pumasim pdd @ 0x004baf30 | direct_sites.reused | 9362
-pumasim pdd @ 0x004baf30 | frames_built | 634
+pumasim pdd @ 0x004baf30 | frames_built | 633
 pumasim pdd @ 0x004baf30 | rebuilt | 3
 pumasim pdd @ 0x004baf30 | references.computed | 0
 pumasim pdd @ 0x004baf30 | references.recomputed | 0
@@ -559,22 +547,21 @@ pumasim session: pdd of 50 functions | analysed.recomputed | 0
 pumasim session: pdd of 50 functions | analysed.reused | 50
 pumasim session: pdd of 50 functions | arity.computed | 463
 pumasim session: pdd of 50 functions | arity.recomputed | 0
-pumasim session: pdd of 50 functions | arity.reused | 10395
+pumasim session: pdd of 50 functions | arity.reused | 10400
 pumasim session: pdd of 50 functions | arity_contained | 1569
-pumasim session: pdd of 50 functions | arity_restated | 1
 pumasim session: pdd of 50 functions | arity_uncontained | 0
 pumasim session: pdd of 50 functions | arity_unwitnessed | 0
 pumasim session: pdd of 50 functions | call_boundaries.computed | 1167
 pumasim session: pdd of 50 functions | call_boundaries.recomputed | 0
 pumasim session: pdd of 50 functions | call_boundaries.reused | 16651
-pumasim session: pdd of 50 functions | callee_reads.computed | 1740
+pumasim session: pdd of 50 functions | callee_reads.computed | 1703
 pumasim session: pdd of 50 functions | callee_reads.recomputed | 0
-pumasim session: pdd of 50 functions | callee_reads.reused | 9419
+pumasim session: pdd of 50 functions | callee_reads.reused | 9334
 pumasim session: pdd of 50 functions | defects | 0
 pumasim session: pdd of 50 functions | direct_sites.computed | 6707
 pumasim session: pdd of 50 functions | direct_sites.recomputed | 0
 pumasim session: pdd of 50 functions | direct_sites.reused | 13410
-pumasim session: pdd of 50 functions | frames_built | 2376
+pumasim session: pdd of 50 functions | frames_built | 2349
 pumasim session: pdd of 50 functions | rebuilt | 28
 pumasim session: pdd of 50 functions | references.computed | 1
 pumasim session: pdd of 50 functions | references.recomputed | 0
@@ -599,7 +586,7 @@ pumasim session: pdd of 50 functions | table_seals | 1384
 pumasim session: pdd of 50 functions | unwalked | 0
 pumasim session: pdd of 50 functions | walked.computed | 11440
 pumasim session: pdd of 50 functions | walked.recomputed | 0
-pumasim session: pdd of 50 functions | walked.reused | 141
+pumasim session: pdd of 50 functions | walked.reused | 142
 vim afb @ 0x1d52a0 | analysed.computed | 0
 vim afb @ 0x1d52a0 | analysed.recomputed | 0
 vim afb @ 0x1d52a0 | analysed.reused | 0
@@ -607,7 +594,6 @@ vim afb @ 0x1d52a0 | arity.computed | 0
 vim afb @ 0x1d52a0 | arity.recomputed | 0
 vim afb @ 0x1d52a0 | arity.reused | 0
 vim afb @ 0x1d52a0 | arity_contained | 0
-vim afb @ 0x1d52a0 | arity_restated | 0
 vim afb @ 0x1d52a0 | arity_uncontained | 0
 vim afb @ 0x1d52a0 | arity_unwitnessed | 0
 vim afb @ 0x1d52a0 | call_boundaries.computed | 0
@@ -653,20 +639,19 @@ vim afi; pdd @ 0x1d52a0 | arity.computed | 3
 vim afi; pdd @ 0x1d52a0 | arity.recomputed | 0
 vim afi; pdd @ 0x1d52a0 | arity.reused | 10
 vim afi; pdd @ 0x1d52a0 | arity_contained | 1563
-vim afi; pdd @ 0x1d52a0 | arity_restated | 0
 vim afi; pdd @ 0x1d52a0 | arity_uncontained | 0
 vim afi; pdd @ 0x1d52a0 | arity_unwitnessed | 0
 vim afi; pdd @ 0x1d52a0 | call_boundaries.computed | 155
 vim afi; pdd @ 0x1d52a0 | call_boundaries.recomputed | 0
 vim afi; pdd @ 0x1d52a0 | call_boundaries.reused | 1661
-vim afi; pdd @ 0x1d52a0 | callee_reads.computed | 1567
+vim afi; pdd @ 0x1d52a0 | callee_reads.computed | 1566
 vim afi; pdd @ 0x1d52a0 | callee_reads.recomputed | 0
-vim afi; pdd @ 0x1d52a0 | callee_reads.reused | 3242
+vim afi; pdd @ 0x1d52a0 | callee_reads.reused | 3239
 vim afi; pdd @ 0x1d52a0 | defects | 0
 vim afi; pdd @ 0x1d52a0 | direct_sites.computed | 3
 vim afi; pdd @ 0x1d52a0 | direct_sites.recomputed | 0
 vim afi; pdd @ 0x1d52a0 | direct_sites.reused | 5
-vim afi; pdd @ 0x1d52a0 | frames_built | 1568
+vim afi; pdd @ 0x1d52a0 | frames_built | 1567
 vim afi; pdd @ 0x1d52a0 | rebuilt | 0
 vim afi; pdd @ 0x1d52a0 | references.computed | 0
 vim afi; pdd @ 0x1d52a0 | references.recomputed | 0

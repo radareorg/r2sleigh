@@ -116,7 +116,6 @@ fn report_stats(stats: r2engine::query::AnalysisStats) {
         stats.site_fates_relifted
     );
     eprintln!("r2s: stats: arity_unwitnessed {}", stats.arity_unwitnessed);
-    eprintln!("r2s: stats: arity_restated {}", stats.arity_restated);
     // A build that runs no A1 witness prints neither count, so no gate reads a vacuous 0 (D743).
     if let (Some(contained), Some(uncontained)) = (stats.arity_contained, stats.arity_uncontained) {
         eprintln!("r2s: stats: arity_contained {contained}");

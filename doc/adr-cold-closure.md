@@ -127,8 +127,10 @@ The demand is results only again ([resolved-bodies](adr-resolved-bodies.md), "De
 only").
 
 - A resolution states each callee its arity waits on by that callee's alone read with its settled
-  arity. The statement carries `Premise::ClosedWorld` in `mapped`, as an assumed member's does
-  (D592). No resolution asks `Resolved` of an arity owner.
+  arity. `settle` asks no caller, so the statement is mapped on the alone read's premises and no
+  `Premise::ClosedWorld` (ruling 2026-12-02, D718; `native::settled_mapping`); a floor row's
+  mapping keeps it, since a call past a floor is mapped by what the caller writes. An assumed
+  member's still carries it (D592). No resolution asks `Resolved` of an arity owner.
 - A body is resolved again only where its settled arity, a result owner or the closed decision
   moves it.
 - `Component` is Tarjan over result edges. A cycle's fixpoint tracks results and writes only.
@@ -263,8 +265,11 @@ Built only if D691 measures it net-positive.
    change no value. W = 1 and W = N give byte-identical output and equal work counts (D403).
 4. Default-deny (D411): a missing, refused or stopped row is the top. An exact arity's witness is
    its `Arity` row, minted only by `settle`. The ceiling is a `Negative`.
-5. Premises: a settled statement rests on `Premise::ClosedWorld` and the premises of the rows it
-   read, as a resolved owner's mapping does (D592).
+5. Premises: a settled statement is mapped on its alone read's premises, never on
+   `Premise::ClosedWorld`: arity settled over direct calls needs no caller (ruling 2026-12-02,
+   amending D592's). A callee row's premises are not carried, since `Row` holds none; a callee
+   stated under a premise would need them. ClosedWorld stays on caller-side facts: void,
+   `Unread`, an exhaustive width, an indirect target set, a floor's mapping, an assumed member.
 6. Stops are per row: a stopped row and its readers are never held, and finished rows stay.
 7. Isolation: each task runs under `isolation::isolated`, installed per pool thread, so a panic
    refuses that body (D587).
@@ -729,15 +734,11 @@ caught by a test beside the rule (rerun at those sites: 21 of 22 caught, the las
 - **`Resolved`** waits on result owners only. It prepares a body again where a result owner proves,
   the closed world decides, or its settled arity differs from its alone read's; that preparation's
   `settle` reads each reached callee's row, and where the arity moves those callees are stated by
-  their alone reads at the settled arity (ClosedWorld in the mapping, D592) with composed writes.
-  A body prepared again recovers against its own resolved result, so a slot it hands back only
-  while the result is unproven is no read there: the answer is restated to its row (`at_row`,
-  `arity_restated`, pumasim `QWidget::repaint`'s `xmm0`: prepared `AtLeast(6)`, row `AtLeast(7)`).
-  The witness `arity_unwitnessed` counts answers whose arity is not the row's, held at 0 in every
-  stats case by `census.py stats` whatever the baseline. One seam stays: the body's own `pdd`
-  recovers against its own resolved result too, so it states 6 where Resolved and its callers
-  state 7; closing it needs `Arity(f)` to read `f`'s resolved result, which cycles through
-  `Resolved(f)`.
+  their alone reads at the settled arity (mapped as the row, no ClosedWorld: invariant 5) with
+  composed writes. Its observation reads no result decision (D734), so it states its row's arity,
+  and a read stating its row's parameters is mapped as the row is: the restatement to the row
+  (`at_row`, `arity_restated`) is deleted. The witness `arity_unwitnessed` counts
+  answers whose arity is not the row's, held at 0 in every stats case by `census.py stats`.
 - **Reaching walks.** Since D693's one call model a slot a walked callee keeps crosses every earlier
   call, so a walk for it runs back to the entry, and the skeleton's and the boundary pass's
   `O(C × R)` walks each scanned every block on the way: `O(C × R × ops)` in one block, more across
@@ -831,7 +832,9 @@ arity. It has two halves: what the body's own operations read, and what its call
 
 - **The own witness** (`r2ssa::arity::RawReads`, stated at recovery on `AritySkeleton::raw` and
   `AreaSlotRead::raw`). The values the body's own operations read a byte of: one byte closure from
-  roots of its own, never recovery's observations, uses or return roots. The roots: every input of
+  roots of its own, never recovery's observations or uses. Since D734 its return roots are one rule
+  recovery observes too (`handed_back_roots`), so a defect there under-reads in both and `contain`
+  cannot see it: a table test pins that rule on its own. The roots: every input of
   an operation with an effect (`demand::has_effect`); the `CallUse` of each listed, non-ignored
   argument of a call no walked body's statement or unlisted read decides (a stated import); and in
   every result lane, whatever the result decision, what wrote a byte a return hands back. An entry
@@ -1666,6 +1669,63 @@ The census (39 binaries) is byte-identical to base at W = 1 and at W = 64, and b
 W = 64; `census.py stats --threads 1 --threads 64` moves no counter; `history_gate.py` moves 0
 answers of 15 functions.
 
+
+## D734 as built
+
+- **Slots.** Recovery's observation roots every result lane of the convention at the direct returns,
+  whatever the result decision, by A1's rule (`r2ssa::arity::handed_back_roots`, shared with
+  `RawReads`): back through merges, byte views and an insert's base, by the byte rule, to what
+  wrote the bytes a return hands back; an entry byte handed back through them is no read, a `Copy`
+  hand-back is (D358, OR22). The roots no longer read the decision: not the decided lane's live-out,
+  not D694's `if result == Unproven` gate, not `float_root`'s raw float live-out. So a body's alone
+  read, its `Arity` row and every later preparation of it observe one set of slots.
+- **Widths.** A slot is read at the width the decided result reads it: a second observation from the
+  decided result's roots alone (a closed float read at its bytes), taken only where it reaches the
+  slot, and run only where its roots differ from every lane's. Rooting the decided demand alone
+  would move slots: `q0 = (x2 + 1):(x1 + 1)` read at four bytes reaches no x2
+  (`a_narrower_decided_read_keeps_every_slot`). `pickf`/`twice` (`movaps`, `addss; movaps`) state
+  `float` again and `scal` (`mulps; cvttss2si`) its `float`, which reading every lane whole made
+  `double`.
+- **Returns.** The direct returns (`direct_returns`: a lane at a tail whose callee may write it is
+  the callee's); `RawReads` walks every return, as a witness may over-read.
+- **Witness.** `handed_back_roots` is the one return-root rule of both halves, so a defect there is
+  invisible to `contain`; `handed_back_roots_root_what_wrote_the_lane` and
+  `handed_back_roots_walk_views_and_merges` pin it (entry, `Copy`, a `Copy` back to the lane's own
+  entry, an op; `Piece`, `Subpiece`, an insert, a merge).
+- **Cost.** `O(lanes × (B + E))` for the live-outs and `O(V × 65)` for the byte walk back, per
+  preparation, and one more observation closure where the decided roots differ. `census.py time`
+  against fc0a0cb2 at W = 64, median of 3 on a shared host: every timed case within 0.97 to 1.03
+  but the pumasim 50-function session (73.3 to 77.5 s, 1.06) and bash `aa; pdd @ 0x2e630` (3.12
+  to 3.39 s, 1.09); peak RSS within 0.98 to 1.06. The session's RSS against one cold `pdd` (1.96x,
+  over 1.3x) fails at fc0a0cb2 too (2.01x). `census.py count --only bash` (guest instructions, W =
+  1): `aa; pdd @ 0x2e630` 0.9998, so its 1.09 is noise; `pdf @ 0x1e1d0` 1.0099.
+- **Corpus.** `tests/fixtures/result_lanes_gcc_x64_O2` puts the classes below in the census and
+  `contain`: `twice` and `scal` (width), `keep_rdx` (glibc's `push`/`pop` of rdx) and `dead_lane`
+  (ls's `sete dl; sete cl; or edx, ecx`). At fc0a0cb2 `contain` misses `keep_rdx`'s rdx.
+- **Moves.** The census's 39 earlier binaries are byte-identical; only the fixture moves, as above.
+  pumasim `QWidget::repaint` (`0x292420`) states 6 alone, in its row and in its own `pdd` (was 7, 7
+  and 6), and its callers pass 6; on the 50-function pumasim session the `double` an xmm0 merge
+  handed back leaves `QPainter::drawPixmap` (both), `QCommonStyle::drawControl`, both
+  `drawComplexControl`s, and `QWidget::resize`'s floor falls from 4 to 3. Against fc0a0cb2 by `afi`
+  over the 80 radare2 test ELFs, every arity move is a slot A1's raw witness reads or hands on (where
+  fc0a0cb2 stated a floor, a vacuous row), and `contain` on `ls` and `ifunc_rel64` falls from 9
+  misses to 1:
+  - fedora `ls`: the seven `rev_strcmp_df_*`/`rev_xstrcoll_df_version` take rdx (2 to 3): the
+    `or edx, ecx` after `sete dl` leaves the caller's upper rdx bytes in the rdx lane.
+  - `ifunc_rel64` (static glibc): 51 functions gain slots, 14 move a width. The root is
+    `__lll_lock_wait_private` and `__lll_unlock_wake_private`, which keep rdx by `push`/`pop`, a
+    `Copy` hand-back and so a read (OR22): their callers hand them rdx, so the callers' rdx is read
+    in turn up the lock users (`_IO_flush_all_lockp`, `abort`, `__fcloseall`, the malloc hooks);
+    `strip` is `dead_lane`'s shape (rdx, r8). The cost is plain: slots no C source names, and
+    callers passing `r2sleigh_residual`s or never-assigned locals for them
+    (`_nl_expand_alias(r13_1, rsi_7, rdx_7)` in `_nl_find_domain`). Narrowing it needs OR22 itself
+    moved (a `Copy` hand-back of the lane's own entry as no read), not this item.
+  - `ld-2.31.so` `dl_cet_check`: rdx `u64` to `u32`, the width `mov %edx, %esi` reads where D694's
+    written-width roots read the whole register.
+  - `ifunc_rel64` `0x40a370`'s handed-on miss is fc0a0cb2's too, and stands.
+  The engine fixture `a_released_wide_insert_base_is_rendered_where_it_is_read` keeps its v2 input:
+  the byte rule reads v3 at the inserted lane's bytes, so the vector result lane is no 16-byte read.
+  x86-64 equivalence holds 828 of 828.
 
 ## What it deletes
 

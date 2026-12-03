@@ -1595,3 +1595,37 @@ fn a1_every_slot_a_settled_body_reads_raw_or_hands_on_is_one_it_may_read() {
         &[("g", BASE, 0x0b), ("f", BASE + 0x10, 0x08)],
     );
 }
+
+/// `f`: `addsd xmm0, xmm1; mov eax, 1; ret`, both result lanes written, so alone its result is
+/// unproven; `caller`: `call f; add eax, 1; ret` decides it is eax.
+const FLOAT_LANE_BESIDE_EAX: &[u8] = &[
+    0xf2, 0x0f, 0x58, 0xc1, // 1000 addsd xmm0, xmm1
+    0xb8, 0x01, 0x00, 0x00, 0x00, // 1004 mov eax, 1
+    0xc3, // 1009 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 100a padding
+    0xe8, 0xeb, 0xff, 0xff, 0xff, // 1010 call 0x1000
+    0x83, 0xc0, 0x01, // 1015 add eax, 1
+    0xc3, // 1018 ret
+];
+
+/// `f`'s alone read, `Arity` row and own `pdd` (prepared against the decided `int`) state the two
+/// floats its xmm0 lane reads (D734; pumasim `QWidget::repaint` stated 7, 7 and 6).
+#[test]
+fn a_root_states_its_row_whatever_its_result_decides() {
+    let mut open = OpenProgram::of(Literal::of_code(
+        FLOAT_LANE_BESIDE_EAX,
+        &[("f", BASE, 0x0a), ("caller", BASE + 0x10, 0x09)],
+    ));
+    open.analyse_program().expect("it surveys");
+    let own = (open.rendered(BASE).expect("it renders").response.output).into_text();
+    let caller = (open
+        .rendered(BASE + 0x10)
+        .expect("it renders")
+        .response
+        .output)
+        .into_text();
+    assert!(own.contains("f(double arg0, double arg1)"), "{own}");
+    assert!(caller.contains("f(arg0, arg1)"), "{caller}");
+    let stats = open.analysis_stats();
+    assert_eq!(stats.arity_unwitnessed, 0, "{stats:?}");
+}

@@ -1363,33 +1363,17 @@ impl RawReads {
             let inputs = graph.inputs(inst.id).iter();
             roots.extend(inputs.filter(|input| Some(**input) != saved));
         }
-        // Every result lane, whatever is decided (D694): what wrote the bytes a merge, a byte view
-        // or an insert's base hands back is read, an entry byte never (ruling 4 open).
-        let mut handed = IdSet::new(graph.values.len());
+        // Every result lane, whatever is decided (D694, D734).
         let mut back = Vec::new();
         for lane in lanes {
             let returned = crate::liveout::FunctionLiveOut::over_every_return(func, graph, lane);
-            back.extend(returned.values.iter());
+            back.extend((returned.values.iter()).map(|value| (value, crate::bytes::ByteMask::All)));
         }
-        while let Some(value) = back.pop() {
-            if !handed.insert(value) {
-                continue;
-            }
-            let Some(inst) = graph.def_inst(value).and_then(|inst| graph.inst(inst)) else {
-                continue;
-            };
-            match &inst.payload {
-                InstPayload::Phi { .. }
-                | InstPayload::Op(SSAOp::Subpiece { .. } | SSAOp::Piece { .. }) => {
-                    back.extend(graph.inputs(inst.id).iter().copied());
-                }
-                InstPayload::Op(SSAOp::Insert(insert)) => {
-                    back.push(insert.src);
-                    roots.extend([insert.value, insert.position]);
-                }
-                InstPayload::Op(_) => roots.push(value),
-            }
-        }
+        roots.extend(
+            handed_back_roots(graph, back)
+                .into_iter()
+                .map(|(value, _)| value),
+        );
         Self {
             read: read_through_stores(graph, roots, &loaded, &stores),
         }
@@ -1399,6 +1383,58 @@ impl RawReads {
     pub(crate) fn reads(&self, value: crate::ValueId) -> bool {
         self.read.contains(value)
     }
+}
+
+/// What operations read of the bytes `returned` hands back, through merges, byte views and an
+/// insert's base; an entry byte never, a `Copy` hand-back is one (OR22, adr-cold-closure D734).
+pub(crate) fn handed_back_roots(
+    graph: &crate::graph::SsaGraph,
+    returned: impl IntoIterator<Item = (crate::ValueId, crate::bytes::ByteMask)>,
+) -> Vec<(crate::ValueId, crate::bytes::ByteMask)> {
+    use crate::SSAOp;
+    use crate::bytes::ByteMask;
+    use crate::graph::InstPayload;
+    let width = |value: crate::ValueId| ByteMask::whole(graph.var(value).size);
+    let mut handed = crate::dense::IdMap::<crate::ValueId, ByteMask>::new(graph.values.len());
+    let mut roots = crate::dense::IdMap::<crate::ValueId, ByteMask>::new(graph.values.len());
+    let mut back = returned.into_iter().collect::<Vec<_>>();
+    // A value is walked again only when it gains a byte: O(V × 65).
+    while let Some((value, mask)) = back.pop() {
+        let entry = handed.get_or_insert_with(value, || ByteMask::NONE);
+        let before = *entry;
+        *entry = before.union(mask.intersection(width(value)));
+        let mask = *entry;
+        if mask == before {
+            continue;
+        }
+        let Some(inst) = graph.def_inst(value).and_then(|inst| graph.inst(inst)) else {
+            continue;
+        };
+        let inputs = crate::bytes::observed_input_bytes(graph, inst, mask);
+        let mut root = |value, mask: ByteMask| {
+            let known = roots.get_or_insert_with(value, || ByteMask::NONE);
+            *known = known.union(mask);
+        };
+        match &inst.payload {
+            InstPayload::Phi { .. }
+            | InstPayload::Op(SSAOp::Subpiece { .. } | SSAOp::Piece { .. }) => {
+                back.extend(inputs.map(|(_, input, mask)| (input, mask)));
+            }
+            InstPayload::Op(SSAOp::Insert(_)) => {
+                for (index, input, mask) in inputs {
+                    match index {
+                        0 => back.push((input, mask)),
+                        _ => root(input, mask),
+                    }
+                }
+            }
+            InstPayload::Op(_) => root(value, mask),
+        }
+    }
+    (roots.iter())
+        .map(|(value, mask)| (value, mask.intersection(width(value))))
+        .filter(|(_, mask)| !mask.is_empty())
+        .collect()
 }
 
 /// The values the closure of `roots` reaches a byte of, a read value's framed object adding its
@@ -1615,6 +1651,139 @@ mod tests {
             offset,
             size,
         }
+    }
+
+    /// Asserts what `handed_back_roots` roots of x0 at the returns of `blocks`: each root's defining
+    /// op (`entry` where none) and bytes.
+    fn assert_handed_back(case: &str, blocks: &[r2il::R2ILBlock], expected: &[(&str, u64)]) {
+        let mut spec = r2il::ArchSpec::new("aarch64");
+        spec.addr_size = 8;
+        for (name, offset) in [("x0", 0), ("x1", 8), ("x2", 16)] {
+            spec.add_register(r2il::RegisterDef::new(name, offset, 8));
+        }
+        let arch = crate::Arch::new(spec);
+        let func = crate::SSAFunction::from_blocks_with_arch(blocks, Some(&arch)).expect("ssa");
+        let graph = crate::graph::SsaGraph::from_function(&func);
+        let lane =
+            crate::liveout::FunctionLiveOut::over_every_return(&func, &graph, register(0, 8));
+        let returned = (lane.values.iter()).map(|value| (value, crate::bytes::ByteMask::All));
+        let name = |value| match graph.def_inst(value).and_then(|inst| graph.op(inst)) {
+            Some(op) => format!("{op:?}")
+                .split([' ', '{'])
+                .next()
+                .unwrap_or("op")
+                .to_string(),
+            None => "entry".to_string(),
+        };
+        let found = (handed_back_roots(&graph, returned).into_iter())
+            .map(|(value, mask)| (name(value), mask))
+            .collect::<Vec<_>>();
+        let expected = (expected.iter())
+            .map(|(name, bytes)| (name.to_string(), crate::bytes::ByteMask::Bytes(*bytes)))
+            .collect::<Vec<_>>();
+        assert_eq!(found, expected, "{case}");
+    }
+
+    fn block(at: u64, ops: Vec<r2il::R2ILOp>) -> r2il::R2ILBlock {
+        let mut block = r2il::R2ILBlock::new(at, 8);
+        ops.into_iter().for_each(|op| block.push(op));
+        block.push(r2il::R2ILOp::Return {
+            target: r2il::Varnode::constant(0, 8),
+        });
+        block
+    }
+
+    fn add(dst: r2il::Varnode, a: r2il::Varnode) -> r2il::R2ILOp {
+        let b = r2il::Varnode::constant(1, a.size);
+        r2il::R2ILOp::IntAdd { dst, a, b }
+    }
+
+    /// A1's and recovery's one return-root rule (D730, D734): any op is a root, a `Copy` hand-back of
+    /// the lane's own entry too (OR22); an entry byte handed back untouched is not.
+    #[test]
+    fn handed_back_roots_root_what_wrote_the_lane() {
+        use r2il::{R2ILOp::Copy, Varnode};
+        let reg = Varnode::register;
+        assert_handed_back("entry", &[block(F, vec![])], &[]);
+        let copy = vec![Copy {
+            dst: reg(0, 8),
+            src: reg(8, 8),
+        }];
+        assert_handed_back("copy", &[block(F, copy)], &[("Copy", 0xff)]);
+        let back = vec![
+            Copy {
+                dst: reg(16, 8),
+                src: reg(0, 8),
+            },
+            Copy {
+                dst: reg(0, 8),
+                src: reg(16, 8),
+            },
+        ];
+        assert_handed_back(
+            "copies back to the lane's own entry",
+            &[block(F, back)],
+            &[("Copy", 0xff)],
+        );
+        let op = vec![add(reg(0, 8), reg(8, 8))];
+        assert_handed_back("an op", &[block(F, op)], &[("IntAdd", 0xff)]);
+    }
+
+    /// The rule walks merges, byte views and an insert's base by the byte rule: only the bytes that
+    /// reach the lane, never the arm or half that hands an entry back.
+    #[test]
+    fn handed_back_roots_walk_views_and_merges() {
+        use r2il::{R2ILOp, Varnode};
+        let (reg, unique) = (Varnode::register, Varnode::unique);
+        let piece = vec![
+            add(unique(0x10, 4), reg(8, 4)),
+            R2ILOp::Piece {
+                dst: reg(0, 8),
+                hi: unique(0x10, 4),
+                lo: reg(16, 4),
+            },
+        ];
+        assert_handed_back("piece", &[block(F, piece)], &[("IntAdd", 0xf)]);
+        let view = vec![
+            add(unique(0x10, 8), reg(8, 8)),
+            add(unique(0x20, 8), reg(16, 8)),
+            R2ILOp::Piece {
+                dst: unique(0x30, 16),
+                hi: unique(0x20, 8),
+                lo: unique(0x10, 8),
+            },
+            R2ILOp::Subpiece {
+                dst: reg(0, 8),
+                src: unique(0x30, 16),
+                offset: 8,
+            },
+        ];
+        assert_handed_back("subpiece", &[block(F, view)], &[("IntAdd", 0xff)]);
+        let insert = vec![
+            add(unique(0x10, 8), reg(8, 8)),
+            add(unique(0x20, 4), reg(16, 4)),
+            R2ILOp::Insert {
+                dst: reg(0, 8),
+                src: unique(0x10, 8),
+                value: unique(0x20, 4),
+                position: Varnode::constant(0, 8),
+            },
+        ];
+        let lanes = [("IntAdd", 0xf0), ("IntAdd", 0xf), ("entry", 0xff)];
+        assert_handed_back(
+            "insert: base past its lane, lane, position",
+            &[block(F, insert)],
+            &lanes,
+        );
+        let mut test = r2il::R2ILBlock::new(F, 8);
+        test.push(R2ILOp::CBranch {
+            target: Varnode::constant(F + 0x10, 8),
+            cond: reg(16, 1),
+        });
+        let mut wrote = r2il::R2ILBlock::new(F + 8, 8);
+        wrote.push(add(reg(0, 8), reg(8, 8)));
+        let merge = [test, wrote, block(F + 0x10, vec![])];
+        assert_handed_back("merge", &merge, &[("IntAdd", 0xff)]);
     }
 
     /// `rdi`, `rsi`, `rdx` and `rcx`'s offsets, then `xmm0` to `xmm3`'s.

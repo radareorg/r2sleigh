@@ -1078,10 +1078,7 @@ fn state_asked(
         let settled = callees.settled.get(&address).cloned().flatten();
         if let Some(interface) = settled.as_ref().or(read.interface.as_ref()) {
             let mapping = match &settled {
-                Some(settled) => mapping_premises(
-                    (read.interface.as_ref(), read.premises),
-                    (Some(settled), read.premises),
-                ),
+                Some(settled) => settled_mapping(settled, read.premises),
                 None => read.mapping,
             };
             callees.interfaces.insert(address, interface.clone());
@@ -1749,6 +1746,20 @@ pub(crate) fn mapping_premises(
     if !witnessed {
         premises.insert(r2source::Premise::ClosedWorld);
         premises.extend(used_premises.iter());
+    }
+    premises
+}
+
+/// A mapping onto the arity `Arity` settles over direct calls: the alone read's premises, never
+/// the closed world, since `settle` asks no caller (ruling 2026-12-02, D718, invariant 5).
+pub(crate) fn settled_mapping(
+    settled: &r2ssa::SourceFunctionInterface,
+    alone_premises: r2source::Premises,
+) -> r2source::Premises {
+    let mut premises = alone_premises;
+    // A floor's slots past it are mapped by what the caller writes, which the closed world bounds.
+    if !settled.arity().is_exact() {
+        premises.insert(r2source::Premise::ClosedWorld);
     }
     premises
 }

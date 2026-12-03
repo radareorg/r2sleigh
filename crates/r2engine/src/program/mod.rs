@@ -753,7 +753,6 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
             site_fates_never_joined: self.db.stats().site_fates_never_joined,
             site_fates_relifted: self.db.stats().site_fates_relifted,
             arity_unwitnessed: self.db.stats().arity_unwitnessed,
-            arity_restated: self.db.stats().arity_restated,
             arity_contained: (r2ssa::arity::WITNESS).then(|| self.db.stats().arity_contained),
             arity_uncontained: (r2ssa::arity::WITNESS).then(|| self.db.stats().arity_uncontained),
         }

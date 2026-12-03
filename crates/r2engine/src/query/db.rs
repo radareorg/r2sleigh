@@ -176,9 +176,6 @@ pub struct DbStats {
     pub site_fates_relifted: u64,
     /// Resolved answers whose arity is not the one `Arity` settles: the one rule's witness, 0 (D694).
     pub arity_unwitnessed: u64,
-    /// Bodies prepared again whose recovery read its own resolved result and so another arity than
-    /// its row's, answered restated to the row (D694).
-    pub arity_restated: u64,
     /// Settled bodies A1's containment was checked on (`r2ssa::arity::uncontained`, D730).
     pub arity_contained: u64,
     /// Of those, the bodies whose settled may-read set misses a slot they read raw: 0 (D730).
@@ -404,11 +401,6 @@ impl<I: Inputs + 'static> Db<I> {
     /// Count a resolved answer whose arity is not its settled row's (D694).
     pub fn note_arity_unwitnessed(&self) {
         self.stats.borrow_mut().arity_unwitnessed += 1;
-    }
-
-    /// Count a body prepared again whose recovered arity was restated to its row's (D694).
-    pub fn note_arity_restated(&self) {
-        self.stats.borrow_mut().arity_restated += 1;
     }
 
     /// Count a settled body A1's containment was checked on, and whether it holds (D730).

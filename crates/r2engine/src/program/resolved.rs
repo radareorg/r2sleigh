@@ -233,61 +233,33 @@ fn resolved_again<S: Source + Sync + 'static>(
         decided,
         resolver: None,
     };
-    let read = at_row(db, node, alone, callee_read(db, node, stated));
-    Shared(Arc::new(resealed(alone, read)))
+    let read = callee_read(db, node, stated);
+    let row = witness(db, (node, statement(db, node)), read.interface.as_ref());
+    Shared(Arc::new(resealed(alone, read, row.as_deref())))
 }
 
-/// A body prepared again at its row's arity (D694): where its recovery disagrees (a slot handed
-/// back only for an unproven result), the read is restated to the row, its result and facts kept.
-fn at_row<S: Source + Sync + 'static>(
+/// The one rule's witness (D694, D734): a body prepared again, a root's own included, states the
+/// arity its row settles, the row answered; `census.py stats` holds the misses at 0.
+pub(super) fn witness<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
-    node: Node,
-    alone: &Shared<CalleeRead>,
-    read: CalleeRead,
-) -> CalleeRead {
-    let (Some(recovered), Some(row)) = (read.interface.as_ref(), statement(db, node)) else {
-        return read;
+    (node, row): (Node, Option<Arc<SourceFunctionInterface>>),
+    recovered: Option<&SourceFunctionInterface>,
+) -> Option<Arc<SourceFunctionInterface>> {
+    let (Some(recovered), Some(row)) = (recovered, row) else {
+        return None;
     };
     if arity(recovered) == arity(&row) {
-        return read;
+        return Some(row);
     }
     r2il::refusal_evidence!(
         "arity-witness",
-        "{:#x}: prepared again {:?}, settled {:?}: restated to the row",
+        "{:#x}: prepared again {:?}, settled {:?}",
         node.0,
         recovered.arity(),
         row.arity()
     );
-    db.note_arity_restated();
-    let bits = |location: SourceParameterLocation| match location {
-        SourceParameterLocation::Register(storage) => storage.size * 8,
-        SourceParameterLocation::Stack { size_bytes, .. } => size_bytes * 8,
-    };
-    let parameters = (row.parameters().iter())
-        .map(|parameter| r2source::SourceSettledParameter {
-            location: parameter.location(),
-            slot: parameter.slot(),
-            bits: bits(parameter.location()),
-        })
-        .collect::<Vec<_>>();
-    // Where its own interface cannot be restated, the row itself: its alone read at that arity.
-    let restated = (recovered.with_settled_parameters(&parameters, row.arity_floor().cloned()))
-        .unwrap_or_else(|_| row.as_ref().clone());
-    // The witness: no answer's arity differs from its row's (held at 0 by `census.py stats`).
-    if arity(&restated) != arity(&row) {
-        db.note_arity_unwitnessed();
-    }
-    let facts = (read.facts).map(|facts| facts.stated_by(restated.clone()));
-    let mapping = crate::native::mapping_premises(
-        (alone.0.interface.as_ref(), alone.0.premises),
-        (Some(&restated), read.premises),
-    );
-    CalleeRead {
-        interface: Some(restated),
-        facts,
-        mapping,
-        ..read
-    }
+    db.note_arity_unwitnessed();
+    None
 }
 
 /// Each parameter's slot, class and argument-area offset, and whether and where the floor reads
@@ -336,32 +308,27 @@ fn arity_moves<S: Source + Sync + 'static>(
 }
 
 /// A body's alone read at its settled arity, its facts the alone read's: what a resolution reads of
-/// a callee its arity waits on (D694), resting on the closed world where the arity moves (D592).
+/// a callee its arity waits on (D694). `settle` reads callee facts only, so no ClosedWorld (D718).
 fn at_settled_arity<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     node: Node,
     alone: &Arc<CalleeRead>,
 ) -> Arc<CalleeRead> {
-    let (Some(interface), Some(settled)) = (alone.interface.as_ref(), statement(db, node)) else {
+    let Some(settled) = statement(db, node) else {
         return Arc::clone(alone);
     };
     if !arity_moves(db, node, alone) {
         return Arc::clone(alone);
     }
-    let mut premises = alone.premises;
-    premises.insert(r2source::Premise::ClosedWorld);
     let restated = settled.as_ref().clone();
     let facts = (alone.facts.as_ref())
         .map(|facts| facts.stated_by(restated.clone()))
         .map_err(Clone::clone);
     Arc::new(CalleeRead {
-        mapping: crate::native::mapping_premises(
-            (Some(interface), alone.premises),
-            (Some(&restated), premises),
-        ),
+        mapping: crate::native::settled_mapping(&restated, alone.premises),
         interface: Some(restated),
         facts,
-        premises,
+        premises: alone.premises,
         skeleton: alone.skeleton.clone(),
     })
 }
@@ -395,10 +362,24 @@ fn settled_callees<S: Source + Sync + 'static>(
     callees.into_iter().filter_map(read).collect()
 }
 
-/// A read made again against what is stated of it: its mapping is the alone read's witness (D592).
-fn resealed(alone: &Shared<CalleeRead>, mut read: CalleeRead) -> CalleeRead {
-    let alone = (alone.0.interface.as_ref(), alone.0.premises);
-    read.mapping = crate::native::mapping_premises(alone, (read.interface.as_ref(), read.premises));
+/// A read made again against what is stated of it: one stating its `row`'s parameters is mapped as
+/// the row is, with no ClosedWorld (ruling 2026-12-02); another by its alone read's witness (D592).
+fn resealed(
+    alone: &Shared<CalleeRead>,
+    mut read: CalleeRead,
+    row: Option<&SourceFunctionInterface>,
+) -> CalleeRead {
+    let stated = read
+        .interface
+        .as_ref()
+        .map(SourceFunctionInterface::parameters);
+    read.mapping = match row.filter(|row| Some(row.parameters()) == stated) {
+        Some(row) => crate::native::settled_mapping(row, alone.0.premises),
+        None => crate::native::mapping_premises(
+            (alone.0.interface.as_ref(), alone.0.premises),
+            (read.interface.as_ref(), read.premises),
+        ),
+    };
     read
 }
 
@@ -582,12 +563,8 @@ fn least_fixpoint<S: Source + Sync + 'static>(
     let mut deposited = Vec::new();
     for (at, read) in answers {
         let read = read.expect("every open member is answered");
-        let read = Shared(Arc::new(at_row(
-            db,
-            members[at],
-            &cycle.alone[at],
-            owned(&read.0),
-        )));
+        let row = statement(db, members[at]);
+        witness(db, (members[at], row), read.0.interface.as_ref());
         match members[at] == node {
             true => own = Some(read),
             false => deposited.push((members[at], read)),
@@ -720,17 +697,6 @@ impl<'m> Cycle<'m> {
             .expect("every open member is resolved");
         let state = Assumed::read_state(&read.0);
         (state == Assumed::state(&self.assumed[at])).then_some(read)
-    }
-}
-
-/// A read's own copy.
-fn owned(read: &CalleeRead) -> CalleeRead {
-    CalleeRead {
-        interface: read.interface.clone(),
-        facts: read.facts.clone(),
-        premises: read.premises,
-        mapping: read.mapping,
-        skeleton: read.skeleton.clone(),
     }
 }
 

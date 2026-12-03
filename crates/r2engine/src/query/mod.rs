@@ -76,8 +76,6 @@ pub struct AnalysisStats {
     pub site_fates_relifted: u64,
     /// Resolved answers whose arity is not the one `Arity` settles; 0 (D694).
     pub arity_unwitnessed: u64,
-    /// Bodies prepared again whose recovered arity was restated to their row's (D694).
-    pub arity_restated: u64,
     /// Settled bodies A1's containment was checked on (D730); `None` where the witness does not
     /// run, a release build (`r2ssa::arity::WITNESS`, D743).
     pub arity_contained: Option<u64>,
