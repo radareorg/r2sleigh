@@ -356,6 +356,13 @@ impl<R> Results<R> {
         self.places.borrow_mut().remove(&place).flatten()
     }
 
+    /// The result that arrived at `place`, taken; a task's panic unwinds here.
+    fn arrived_at(&self, place: usize) -> Option<R> {
+        self.arrived.borrow_mut().remove(&place);
+        self.take(place)
+            .map(|result| result.unwrap_or_else(|payload| std::panic::resume_unwind(payload)))
+    }
+
     /// File every result the workers have sent; where `wait`, wait for one first.
     fn receive(&self, wait: bool) {
         let mut next = match wait {
@@ -434,15 +441,7 @@ impl<K: Ord + Clone, R: Send> Window<K, R> {
             let here = self.done.first_key_value().map(|(at, _)| *at);
             if let Some(at) = here.into_iter().chain(arrived).min() {
                 let key = self.queue.keys[at].clone();
-                let result = match self.done.remove(&at) {
-                    Some(result) => Some(result),
-                    None => {
-                        results.arrived.borrow_mut().remove(&at);
-                        results.take(at).map(|result| {
-                            result.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
-                        })
-                    }
-                };
+                let result = self.done.remove(&at).or_else(|| results.arrived_at(at));
                 self.queue.extend(finish(&key, result));
                 finished += 1;
             } else if self.gathered < self.queue.keys.len() && results.running.get() < self.width {

@@ -85,17 +85,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Arity {
                 callers: callers(&reached, members),
             };
             for (member, (statement, uncontained)) in members.iter().zip(component.solve()) {
-                match uncontained {
-                    Some(uncontained) => {
-                        broken.extend(contained(db, keys[member.index()], uncontained))
-                    }
-                    // A declared interface (DWARF, a cited row) or no read: no recovery to check.
-                    None => r2il::refusal_evidence!(
-                        "arity-containment",
-                        "{:#x}: unchecked, no recovered skeleton",
-                        keys[member.index()].0
-                    ),
-                }
+                broken.extend(contained(db, keys[member.index()], uncontained));
                 let transient = cycled.get();
                 let row = Row {
                     statement,
@@ -183,36 +173,11 @@ fn prepare_alone<S: Source + Sync + 'static>(
     view: &View<'_, S>,
     root: Node,
 ) {
-    use super::analysis::AloneGather;
-    use crate::pool::{Results, Step};
     let inputs = db.inputs();
     let tables = super::snapshot::Tables::of(inputs, view);
-    let results = Rc::new(Results::<Prepared>::default());
+    let results = Rc::new(crate::pool::Results::<Prepared>::default());
     let suspended = Rc::new(Suspended::default());
-    let waker = {
-        let (results, suspended) = (Rc::clone(&results), Rc::clone(&suspended));
-        Rc::new(
-            move |db: &Db<ProgramInputs<S>>, query, key: &dyn std::any::Any| {
-                let node = key
-                    .downcast_ref::<Node>()
-                    .filter(|_| query == TypeId::of::<CalleeReads>());
-                let place = node.and_then(|node| suspended.places.borrow_mut().remove(node));
-                let (Some(&node), Some(place)) = (node, place) else {
-                    return false;
-                };
-                let read = match results.take(place) {
-                    Some(Ok(Prepared::Alone(outcome))) => finished(db, node, outcome, true),
-                    Some(Err(payload)) => {
-                        db.abandon::<CalleeReads>(&node);
-                        crate::isolation::Deferred::Payload(payload).throw()
-                    }
-                    _ => unreachable!("a suspended row's place holds its read"),
-                };
-                suspended.early.borrow_mut().insert(node, read);
-                true
-            },
-        )
-    };
+    let waker = batch_waker(&results, &suspended);
     let _abandon = Abandon {
         db,
         suspended: Rc::clone(&suspended),
@@ -222,54 +187,101 @@ fn prepare_alone<S: Source + Sync + 'static>(
             inputs.pool().breadth_first(
                 [root],
                 &results,
-                |place, &node| {
-                    if held(db, node, root).is_some() {
-                        return Step::Done(Prepared::Leaf);
-                    }
-                    // A held read gathers nothing, so the walk asked last stays (a root's, D730).
-                    if let Ok(Some(read)) = db.held::<CalleeReads>(&node) {
-                        return Step::Done(Prepared::Read(Some(Arc::clone(&read.0))));
-                    }
-                    // Gathers run in the workers' order: none reuses a walk for being asked last.
-                    db.drop_newest::<super::analysis::Walked>();
-                    let gathered = db.suspend::<CalleeReads, _>(&node, || {
-                        super::analysis::gather_alone(db, node)
-                    });
-                    match gathered {
-                        Some(AloneGather::Task(task)) => {
-                            suspended.places.borrow_mut().insert(node, place);
-                            Step::Run(task)
-                        }
-                        Some(AloneGather::Read(read)) => {
-                            let read = Shared(Arc::new(*read));
-                            let row = db.resume::<CalleeReads>(&node, read, Default::default());
-                            Step::Done(Prepared::Read(Some(Arc::clone(&row.0))))
-                        }
-                        // Only this thread decodes it: read here, before anything is gathered past it.
-                        Some(AloneGather::Here) => {
-                            db.abandon::<CalleeReads>(&node);
-                            Step::Done(Prepared::Read(alone(db, node).ok()))
-                        }
-                        // Held or running: asked as the condensation asks it.
-                        None => Step::Done(Prepared::Read(alone(db, node).ok())),
-                    }
-                },
+                |place, &node| gather(db, (&suspended, place), (node, root)),
                 |task| Prepared::Alone(super::analysis::run_alone(&tables, *task)),
-                |&node, prepared| {
-                    let read = match prepared {
-                        Some(Prepared::Leaf) => return Vec::new(),
-                        Some(Prepared::Read(read)) => read,
-                        Some(Prepared::Alone(outcome)) => {
-                            suspended.places.borrow_mut().remove(&node);
-                            finished(db, node, outcome, false)
-                        }
-                        None => suspended.early.borrow_mut().remove(&node).flatten(),
-                    };
-                    callees(view, node, read)
-                },
+                |&node, prepared| finish(db, view, &suspended, (node, prepared)),
             );
         });
     });
+}
+
+/// The batch's waker: a row a gather asks while its read runs is finished with its worker's read
+/// there, a worker's defect deferring to the batch (`Db::waking`, D695).
+fn batch_waker<S: Source + Sync + 'static>(
+    results: &Rc<crate::pool::Results<Prepared>>,
+    suspended: &Rc<Suspended>,
+) -> crate::query::db::Waker<ProgramInputs<S>> {
+    let (results, suspended) = (Rc::clone(results), Rc::clone(suspended));
+    Rc::new(
+        move |db: &Db<ProgramInputs<S>>, query, key: &dyn std::any::Any| {
+            let node = key
+                .downcast_ref::<Node>()
+                .filter(|_| query == TypeId::of::<CalleeReads>());
+            let place = node.and_then(|node| suspended.places.borrow_mut().remove(node));
+            let (Some(&node), Some(place)) = (node, place) else {
+                return false;
+            };
+            let read = match results.take(place) {
+                Some(Ok(Prepared::Alone(outcome))) => finished(db, node, outcome, true),
+                Some(Err(payload)) => {
+                    db.abandon::<CalleeReads>(&node);
+                    crate::isolation::Deferred::Payload(payload).throw()
+                }
+                _ => unreachable!("a suspended row's place holds its read"),
+            };
+            suspended.early.borrow_mut().insert(node, read);
+            true
+        },
+    )
+}
+
+/// `node`'s gather at `place` in the batch: a held row or read is done here, and a read a worker
+/// can take is suspended until its result is finished.
+fn gather<'a, S: Source + Sync + 'static>(
+    db: &'a Db<ProgramInputs<S>>,
+    (suspended, place): (&Suspended, usize),
+    (node, root): (Node, Node),
+) -> crate::pool::Step<Box<super::analysis::AloneTask<'a>>, Prepared> {
+    use super::analysis::AloneGather;
+    use crate::pool::Step;
+    if held(db, node, root).is_some() {
+        return Step::Done(Prepared::Leaf);
+    }
+    // A held read gathers nothing, so the walk asked last stays (a root's, D730).
+    if let Ok(Some(read)) = db.held::<CalleeReads>(&node) {
+        return Step::Done(Prepared::Read(Some(Arc::clone(&read.0))));
+    }
+    // Gathers run in the workers' order: none reuses a walk for being asked last.
+    db.drop_newest::<super::analysis::Walked>();
+    let gathered = db.suspend::<CalleeReads, _>(&node, || super::analysis::gather_alone(db, node));
+    match gathered {
+        Some(AloneGather::Task(task)) => {
+            suspended.places.borrow_mut().insert(node, place);
+            Step::Run(task)
+        }
+        Some(AloneGather::Read(read)) => {
+            let read = Shared(Arc::new(*read));
+            let row = db.resume::<CalleeReads>(&node, read, Default::default());
+            Step::Done(Prepared::Read(Some(Arc::clone(&row.0))))
+        }
+        // Only this thread decodes it: read here, before anything is gathered past it.
+        Some(AloneGather::Here) => {
+            db.abandon::<CalleeReads>(&node);
+            Step::Done(Prepared::Read(alone(db, node).ok()))
+        }
+        // Held or running: asked as the condensation asks it.
+        None => Step::Done(Prepared::Read(alone(db, node).ok())),
+    }
+}
+
+/// `node`'s finish in the batch: its read, a worker's resumed here unless a gather finished it
+/// early; the callees it hands on join the queue.
+fn finish<S: Source + Sync + 'static>(
+    db: &Db<ProgramInputs<S>>,
+    view: &View<'_, S>,
+    suspended: &Suspended,
+    (node, prepared): (Node, Option<Prepared>),
+) -> Vec<Node> {
+    let read = match prepared {
+        Some(Prepared::Leaf) => return Vec::new(),
+        Some(Prepared::Read(read)) => read,
+        Some(Prepared::Alone(outcome)) => {
+            suspended.places.borrow_mut().remove(&node);
+            finished(db, node, outcome, false)
+        }
+        None => suspended.early.borrow_mut().remove(&node).flatten(),
+    };
+    callees(view, node, read)
 }
 
 /// The suspended row at `node` finished with its worker's read; at its turn or, `early`, where a
@@ -451,12 +463,20 @@ impl<S: Source + Sync + 'static> Component<'_, '_, S> {
 }
 
 /// Counts A1's check on the body at `node` and names what its settled arity leaves out (D730):
-/// the body's entry and that, where A1 fails.
+/// the body's entry and that, where A1 fails; a declaration or no read has nothing to check.
 fn contained<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     node: Node,
-    uncontained: Uncontained,
+    uncontained: Option<Uncontained>,
 ) -> Option<(u64, Uncontained)> {
+    let Some(uncontained) = uncontained else {
+        r2il::refusal_evidence!(
+            "arity-containment",
+            "{:#x}: unchecked, no recovered skeleton",
+            node.0
+        );
+        return None;
+    };
     db.note_arity_contained(uncontained.is_empty());
     let (witnessed, may_read, slots) = uncontained.witnessed;
     r2il::refusal_evidence!(
@@ -657,16 +677,25 @@ mod tests {
             .collect::<Vec<_>>();
         least_fixpoint(&callers, &mut |at, iterates| {
             let skeleton = &members[at];
-            let statement_of = |entry: u64| {
-                let member = members.iter().position(|m| m.entry == entry)?;
-                let Some(settled) = iterates[member].as_ref() else {
-                    return Some(CalleeArity::nothing(3));
-                };
-                let placed = |storage| skeleton.slot_of(storage);
-                CalleeArity::stated(&interface, (&members[member], settled), 3, &placed)
-            };
+            let statement_of =
+                |entry| member_stated((members, iterates), &interface, skeleton, entry);
             Some(r2ssa::arity::settle(skeleton, &statement_of))
         })
+    }
+
+    /// What the member at `entry` states to `skeleton` at `iterates`: nothing before its first.
+    fn member_stated(
+        (members, iterates): (&[AritySkeleton], &[Iterate]),
+        interface: &r2source::SourceFunctionInterface,
+        skeleton: &AritySkeleton,
+        entry: u64,
+    ) -> Option<CalleeArity> {
+        let member = members.iter().position(|m| m.entry == entry)?;
+        let Some(settled) = iterates[member].as_ref() else {
+            return Some(CalleeArity::nothing(3));
+        };
+        let placed = |storage| skeleton.slot_of(storage);
+        CalleeArity::stated(interface, (&members[member], settled), 3, &placed)
     }
 
     #[test]
@@ -879,39 +908,43 @@ mod tests {
                 feeds: (0..3).map(|_| IdSet::new(3)).collect(),
                 ..template.clone()
             };
-            for (slot, held) in held.iter().enumerate() {
-                let id = SlotId::from_index(slot);
-                match *held {
-                    Held::Entry { found } => {
-                        column.may.insert(id);
-                        if found {
-                            column.found.insert(id);
-                            column.feeds[slot].insert(id);
-                        }
-                    }
-                    Held::Carried(j) => {
-                        column.found.insert(id);
-                        column.written.insert(id);
-                        column.feeds[slot].insert(SlotId::from_index(j));
-                        kept.insert(SlotId::from_index(j));
-                    }
-                    Held::Const => {
-                        column.found.insert(id);
-                        column.written.insert(id);
-                    }
-                    Held::Loaded => {
-                        column.found.insert(id);
-                        column.written.insert(id);
-                        column.loaded.insert(id);
-                    }
-                    Held::Hidden => _ = column.written.insert(id),
-                }
-            }
+            hold_slots(&mut column, &mut kept, held);
             column
         });
         skeleton.columns = columns.collect();
         skeleton.kept = kept;
         skeleton
+    }
+
+    /// `column` as the call finds what each slot holds (`held`), `kept` holding each carried slot.
+    fn hold_slots(column: &mut Column, kept: &mut IdSet<SlotId>, held: &[Held; 3]) {
+        for (slot, held) in held.iter().enumerate() {
+            let id = SlotId::from_index(slot);
+            match *held {
+                Held::Entry { found: true } => {
+                    column.may.insert(id);
+                    column.found.insert(id);
+                    column.feeds[slot].insert(id);
+                }
+                Held::Entry { found: false } => _ = column.may.insert(id),
+                Held::Carried(j) => {
+                    column.found.insert(id);
+                    column.written.insert(id);
+                    column.feeds[slot].insert(SlotId::from_index(j));
+                    kept.insert(SlotId::from_index(j));
+                }
+                Held::Const => {
+                    column.found.insert(id);
+                    column.written.insert(id);
+                }
+                Held::Loaded => {
+                    column.found.insert(id);
+                    column.written.insert(id);
+                    column.loaded.insert(id);
+                }
+                Held::Hidden => _ = column.written.insert(id),
+            }
+        }
     }
 
     /// The entry slots each member truly may read: its own, and each slot whose value sits where a
@@ -921,21 +954,7 @@ mod tests {
         loop {
             let mut changed = false;
             for (at, model) in models.iter().enumerate() {
-                let mut reads = may[at] | model.own;
-                for (callee, held) in &model.calls {
-                    let callee_may = callee.map_or(0b111, |c| may[c]);
-                    for (slot, held) in held.iter().enumerate() {
-                        if callee_may >> slot & 1 == 0 {
-                            continue;
-                        }
-                        reads |= match *held {
-                            Held::Entry { .. } => 1 << slot,
-                            Held::Carried(j) => 1 << j,
-                            Held::Loaded => model.opaque,
-                            Held::Const | Held::Hidden => 0,
-                        };
-                    }
-                }
+                let reads = may[at] | model.own | handed_reads(model, &may);
                 changed |= reads != may[at];
                 may[at] = reads;
             }
@@ -943,6 +962,24 @@ mod tests {
                 return may;
             }
         }
+    }
+
+    /// The entry slots `model` hands a callee in a slot it may read, as far as `may` states.
+    fn handed_reads(model: &Model, may: &[u8]) -> u8 {
+        let mut reads = 0;
+        for (callee, held) in &model.calls {
+            let callee_may = callee.map_or(0b111, |c| may[c]);
+            let read = (held.iter().enumerate()).filter(|(slot, _)| callee_may >> slot & 1 == 1);
+            for (slot, held) in read {
+                reads |= match *held {
+                    Held::Entry { .. } => 1 << slot,
+                    Held::Carried(j) => 1 << j,
+                    Held::Loaded => model.opaque,
+                    Held::Const | Held::Hidden => 0,
+                };
+            }
+        }
+        reads
     }
 
     /// The fixpoint with `next` choosing the pending member evaluated next.
@@ -967,14 +1004,8 @@ mod tests {
             let at = next(&pending);
             pending.remove(&at);
             let skeleton = &members[at];
-            let statement_of = |entry: u64| {
-                let member = members.iter().position(|m| m.entry == entry)?;
-                let Some(settled) = iterates[member].as_ref() else {
-                    return Some(CalleeArity::nothing(3));
-                };
-                let placed = |storage| skeleton.slot_of(storage);
-                CalleeArity::stated(&interface, (&members[member], settled), 3, &placed)
-            };
+            let statement_of =
+                |entry| member_stated((members, &iterates), &interface, skeleton, entry);
             let settled = r2ssa::arity::settle(skeleton, &statement_of);
             let moved = iterates[at].as_ref().is_none_or(|was| rises(was, &settled));
             iterates[at] = Some(settled);
@@ -1008,27 +1039,7 @@ mod tests {
         for _ in 0..20_000 {
             let k = 1 + usize::try_from(rng.below(3)).expect("small");
             let models = (0..k)
-                .map(|_| {
-                    let mut calls = Vec::new();
-                    for _ in 0..1 + rng.below(2) {
-                        let callee = usize::try_from(rng.below(k as u64 + 1)).expect("small");
-                        let held = std::array::from_fn(|_| match rng.below(8) {
-                            0 => Held::Entry { found: false },
-                            1 => Held::Entry { found: true },
-                            n @ 2..=4 => Held::Carried(usize::try_from(n - 2).expect("small")),
-                            5 => Held::Const,
-                            6 => Held::Loaded,
-                            _ => Held::Hidden,
-                        });
-                        calls.push(((callee < k).then_some(callee), held));
-                    }
-                    let own = u8::try_from(rng.below(8) & rng.below(8)).expect("three bits");
-                    let opaque = match rng.below(3) {
-                        0 => 1 << rng.below(3),
-                        _ => 0,
-                    };
-                    Model { own, opaque, calls }
-                })
+                .map(|_| random_model(&mut rng, k))
                 .collect::<Vec<_>>();
             let members = (0..k)
                 .map(|at| skeleton_of(at, &models[at]))
@@ -1043,14 +1054,8 @@ mod tests {
             // The engine's own worklist, then two other orders of the same system.
             let first = least_fixpoint(&callers, &mut |at, iterates| {
                 let skeleton = &members[at];
-                let statement_of = |entry: u64| {
-                    let member = members.iter().position(|m| m.entry == entry)?;
-                    let Some(settled) = iterates[member].as_ref() else {
-                        return Some(CalleeArity::nothing(3));
-                    };
-                    let placed = |storage| skeleton.slot_of(storage);
-                    CalleeArity::stated(&interface, (&members[member], settled), 3, &placed)
-                };
+                let statement_of =
+                    |entry| member_stated((&members, iterates), &interface, skeleton, entry);
                 Some(r2ssa::arity::settle(skeleton, &statement_of))
             });
             let last = solve_with(&members, &mut |p| *p.last().expect("pending"));
@@ -1059,48 +1064,85 @@ mod tests {
                 let at = usize::try_from(order.below(p.len() as u64)).expect("small");
                 *p.iter().nth(at).expect("pending")
             });
-            for at in 0..k {
-                let (counts, may, reads_past, _) = summary(&first[at]);
-                let below = u8::try_from((1u16 << counts[0]) - 1).expect("three bits");
-                let settled = first[at].as_ref().expect("settled");
-                let placed = |storage| members[at].slot_of(storage);
-                let seen = CalleeArity::stated(&interface, (&members[at], settled), 3, &placed)
-                    .and_then(|stated| stated.may_read)
-                    .map_or(0b111, |may| bits(&may));
-                // A1's check, the dual of `settle`'s reach, holds wherever the fixpoint is sound.
-                let statement_of = |entry: u64| {
-                    let member = members.iter().position(|m| m.entry == entry)?;
-                    let settled = first[member].as_ref()?;
-                    CalleeArity::stated(&interface, (&members[member], settled), 3, &placed)
-                };
-                let uncontained = r2ssa::arity::uncontained(&members[at], settled, &statement_of);
-                let problems = [
-                    (!uncontained.is_empty(), "A1's check fails on the fixpoint"),
-                    (want[at] & !may != 0, "may_read misses a slot truly read"),
-                    (
-                        !reads_past && want[at] & !below != 0,
-                        "exact, yet may read past",
-                    ),
-                    (
-                        want[at] & !seen != 0,
-                        "what callers see misses a slot truly read",
-                    ),
-                    (
-                        summary(&first[at]) != summary(&last[at]),
-                        "last order differs",
-                    ),
-                    (
-                        summary(&first[at]) != summary(&random[at]),
-                        "random order differs",
-                    ),
-                ];
-                for (failed, what) in problems {
-                    if failed && bad.len() < 8 {
-                        bad.push(format!("{what}: member {at} of {models:?}"));
-                    }
-                }
+            for (at, want) in want.iter().copied().enumerate() {
+                let orders = (&first[..], &last[..], &random[..]);
+                let problems = member_problems((&members, &interface), at, want, orders);
+                let room = 8usize.saturating_sub(bad.len());
+                let found = problems.into_iter().take(room);
+                bad.extend(found.map(|what| format!("{what}: member {at} of {models:?}")));
             }
         }
         assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    /// A member of a `k`-member system drawn from `rng`: one or two calls (a member, or past
+    /// them an indirect one) with what each slot holds there, its own reads and the slot it stores.
+    fn random_model(rng: &mut Rng, k: usize) -> Model {
+        let mut calls = Vec::new();
+        for _ in 0..1 + rng.below(2) {
+            let callee = usize::try_from(rng.below(k as u64 + 1)).expect("small");
+            let held = std::array::from_fn(|_| match rng.below(8) {
+                0 => Held::Entry { found: false },
+                1 => Held::Entry { found: true },
+                n @ 2..=4 => Held::Carried(usize::try_from(n - 2).expect("small")),
+                5 => Held::Const,
+                6 => Held::Loaded,
+                _ => Held::Hidden,
+            });
+            calls.push(((callee < k).then_some(callee), held));
+        }
+        let own = u8::try_from(rng.below(8) & rng.below(8)).expect("three bits");
+        let opaque = match rng.below(3) {
+            0 => 1 << rng.below(3),
+            _ => 0,
+        };
+        Model { own, opaque, calls }
+    }
+
+    /// Each way member `at`'s row in the `first` order's fixpoint fails: A1, soundness against
+    /// `want` (what it truly may read), and agreement with the `last` and `random` orders.
+    fn member_problems(
+        (members, interface): (&[AritySkeleton], &r2source::SourceFunctionInterface),
+        at: usize,
+        want: u8,
+        (first, last, random): (&[Iterate], &[Iterate], &[Iterate]),
+    ) -> Vec<&'static str> {
+        let (counts, may, reads_past, _) = summary(&first[at]);
+        let below = u8::try_from((1u16 << counts[0]) - 1).expect("three bits");
+        let settled = first[at].as_ref().expect("settled");
+        let placed = |storage| members[at].slot_of(storage);
+        let seen = CalleeArity::stated(interface, (&members[at], settled), 3, &placed)
+            .and_then(|stated| stated.may_read)
+            .map_or(0b111, |may| bits(&may));
+        // A1's check, the dual of `settle`'s reach, holds wherever the fixpoint is sound.
+        let statement_of = |entry: u64| {
+            let member = members.iter().position(|m| m.entry == entry)?;
+            let settled = first[member].as_ref()?;
+            CalleeArity::stated(interface, (&members[member], settled), 3, &placed)
+        };
+        let uncontained = r2ssa::arity::uncontained(&members[at], settled, &statement_of);
+        let problems = [
+            (!uncontained.is_empty(), "A1's check fails on the fixpoint"),
+            (want & !may != 0, "may_read misses a slot truly read"),
+            (
+                !reads_past && want & !below != 0,
+                "exact, yet may read past",
+            ),
+            (
+                want & !seen != 0,
+                "what callers see misses a slot truly read",
+            ),
+            (
+                summary(&first[at]) != summary(&last[at]),
+                "last order differs",
+            ),
+            (
+                summary(&first[at]) != summary(&random[at]),
+                "random order differs",
+            ),
+        ];
+        (problems.into_iter())
+            .filter_map(|(failed, what)| failed.then_some(what))
+            .collect()
     }
 }
