@@ -354,6 +354,9 @@ pub enum SourceFloorCause {
     Unplaced(SourceUnplacedClass),
     /// The convention assigns registers by each argument's type, which no profile reads (D744).
     AssignedByType,
+    /// A register slot past the parameters is restored and handed back unchanged, no read (OR22),
+    /// which no kept set states, so a caller may read it past the call (D758).
+    HandedBack,
 }
 
 /// Why a call may read argument locations past the parameters its contract lists (D411).

@@ -3,7 +3,7 @@
 (doc/adr-cold-closure.md, "D694 as built", "Return roots"), or a hand-on `settle` composes into a may-read
 set; the tests that should kill it run, and the file is restored. A1's containment check
 (`r2ssa::arity::uncontained`, asserted in debug builds) must catch each, whatever the rendering assertions
-beside it say.
+beside it say, but a mutant of the return-root rule both halves share (OR22), which only its own tests see.
 
   mutants_d730.py [--check] [NAME...]    run (or only --check that every edit applies once) the named mutants, else all
 
@@ -17,6 +17,11 @@ from mutants_d75 import baseline, shell  # noqa: E402
 from mutants_d213 import run  # noqa: E402
 
 ARITY = "cargo test -p r2engine --test engine arity::a1_"
+# The one return-root rule both halves share, which `contain` cannot see: its table test and the engine's.
+HANDED_BACK = ["cargo test -p r2ssa --lib arity::tests::handed_back_roots",
+               "cargo test -p r2engine --test engine arity::a_register_kept_by_push"]
+OWN_ENTRY = "            match home == Home::Mixed || register(storage) != home {"
+RESTORED = "                true => SlotUse::Unknown(SourceFloorCause::HandedBack),"
 
 RECOVER = "crates/r2ssa/src/recover_interface.rs"
 SETTLE = "crates/r2ssa/src/arity.rs"
@@ -40,6 +45,18 @@ MUTANTS = [
                "                || (kept && !found)",
        "            (kept && !found)")],
      [ARITY]),
+    # An entry handed back in any register is no read: `rdx` returned in `rax` is dropped (OR22).
+    ("an-entry-handed-back-anywhere-is-no-read",
+     [(SETTLE, OWN_ENTRY, OWN_ENTRY.replace("register(storage) != home", "false"))],
+     HANDED_BACK),
+    # The lane's own entry handed back is a read: `push rdx; pop rdx` takes rdx again (OR22).
+    ("an-identity-hand-back-is-a-read",
+     [(SETTLE, OWN_ENTRY, OWN_ENTRY.replace("home == Home::Mixed || register(storage) != home", "true"))],
+     HANDED_BACK),
+    # A restore no kept set states leaves no floor: `call keep` then `rdx + 1` claims no read (D758).
+    ("a-restore-floors-nothing",
+     [(RECOVER, RESTORED, RESTORED.replace("SlotUse::Unknown(SourceFloorCause::HandedBack)", "used"))],
+     HANDED_BACK[1:]),
 ]
 
 

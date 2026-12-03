@@ -414,6 +414,7 @@ fn floor_cause(cause: &r2source::SourceFloorCause) -> String {
         }
         C::Unplaced(_) => "a declared parameter has no location".into(),
         C::AssignedByType => "the convention assigns registers by each argument's type".into(),
+        C::HandedBack => "a register past them is handed back unchanged".into(),
     }
 }
 
