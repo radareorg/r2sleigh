@@ -2081,13 +2081,13 @@ reason = "class E, definitional: radare2 makes a var of a callee-saved register'
 
 [[judged]]
 command = "afv"
-binaries = ["bashbot.x86_64.O0.elf", "demangle-test-cpp", "dwarf2_many_comp_units.elf", "dwarf3_many_comp_units.elf", "dwarf_rust_bubble", "game_of_thrones", "libstdc++.so.6", "tcache", "tcache-2.27", "true"]
+binaries = ["bashbot.x86_64.O0.elf", "demangle-test-cpp", "dwarf2_many_comp_units.elf", "dwarf3_many_comp_units.elf", "dwarf_rust_bubble", "game_of_thrones", "libstdc++.so.6", "tcache", "tcache-2.27", "true", "vim"]
 corpus = "elf"
-function = '^(0x000011eb|0x00001bce|0x00002e17|0x00004960|0x00017ed0|0x000b49e0|0x0010f6d0|0x00400bb8|0x00401146) '
+function = '^(0x000011eb|0x00001bce|0x00002e17|0x00004960|0x00017ed0|0x000b49e0|0x0010f6d0|0x00119250|0x00400bb8|0x00401146) '
 lacking = "r2s"
 r2 = '^(var int64_t var_28h @ rsp\+0x28|var int64_t var_78h @ rsp\+0x78|var int64_t var_8h @ rbp\-0x8|var int64_t var_a8h @ rsp\+0xa8|var int64_t var_c8h @ rsp\+0xd8)$'
 verdict = "deliberate"
-reason = "class E, definitional: the stack-protector guard slot. tcache 0x401155 `mov rax, qword fs:[0x28]; mov qword [rbp-8], rax` and 0x401213 `mov rcx, qword [rbp-8]; sub rcx, qword fs:[0x28]` before __stack_chk_fail: radare2 var_8h @ rbp-0x8; r2s states the guard as frame management (no local), as tcache's pdd prints neither the guard nor __stack_chk_fail. dwarf_rust_bubble 0x17eeb and libstdc++.so.6 0xb49f9 store the same guard at [rsp+0xc8] and [rsp+0x28]"
+reason = "class E, definitional: the stack-protector guard slot. tcache 0x401155 `mov rax, qword fs:[0x28]; mov qword [rbp-8], rax` and 0x401213 `mov rcx, qword [rbp-8]; sub rcx, qword fs:[0x28]` before __stack_chk_fail: radare2 var_8h @ rbp-0x8; r2s states the guard as frame management (no local), as tcache's pdd prints neither the guard nor __stack_chk_fail. dwarf_rust_bubble 0x17eeb and libstdc++.so.6 0xb49f9 store the same guard at [rsp+0xc8] and [rsp+0x28]. vim 0x119250 update_topline stores it at [rsp+0x28] (0x119273, entry.sp-0x40) and checks it at 0x1192b7 before `call sym.imp.__stack_chk_fail` (0x119866): radare2 var_28h; since D694 (081bca9f) r2s's stack_m96 is 32 bytes and ends below the guard, where its 48 bytes had held it (`inside=`)"
 
 [[judged]]
 command = "afv"
@@ -2159,6 +2159,28 @@ lacking = "r2s"
 r2 = '^(arg int64_t arg2 @ rsi|arg int64_t arg3 @ rdx|arg int64_t arg4 @ rcx|arg int64_t arg5 @ r8)$'
 verdict = "r2-right"
 reason = "class F: libc-2.27.so 0x10f910 __fxstatat moves esi, rdx, rcx, r8d into the newfstatat syscall (0x106) and libc-2.21.so 0xf6ea0 __lxstat moves rsi, rdx into lstat (6), and 0xf6e00 __xstat `mov rdi, rax; mov rsi, rdx` into stat (4, sampled since D506); r2s states `uint32_t arg0` alone, as no syscall row states what the syscall reads. Owner ROADMAP D511"
+
+[[judged]]
+command = "afv"
+binaries = ["bash"]
+corpus = "elf"
+function = '^0x0007d230 '
+lacking = "r2s"
+r2 = '^arg int64_t arg1 @ rdi$'
+verdict = "r2-right"
+row = "D720"
+reason = "class F: bash 0x7d230 sh_invalidsig(char *s) hands rdi (`mov rbx, rdi` 0x7d238, `mov rsi, rbx` 0x7d248) to builtin_error's variadic tail (`jmp sym.builtin_error` 0x7d251) under the format dcgettext returns for msgid \"%s: invalid signal specification\" (one directive). Since D693's settle (f029e00f) a floor callee proves only the slots it lists and a tail a literal format fixes, so r2s states `args: 0 ; ~ at least 0` (a register past them reaches the call to 0x7cd50) where it stated arg0 @ rdi, and pdd reads RDI_0 as a residual. Owner ROADMAP D720 (a translated format takes msgid's directives)"
+
+[[judged]]
+command = "afv"
+binaries = ["libc-2.23.so"]
+corpus = "elf"
+function = '^0x000f6b80 '
+lacking = "r2s"
+r2 = '^arg int64_t arg1 @ rdi$'
+verdict = "r2-right"
+row = "D705"
+reason = "class F: libc-2.23.so 0xf6b80 __sched_cpualloc(size_t count) rounds rdi (`add rdi, 0x3f; shr rdi, 6; shl rdi, 3`) and tail-jumps to the .plt.got stub 0x1f8a0 `jmp qword [reloc.malloc]` (GOT 0x3c3e48, GLOB_DAT malloc), which r2s states as an unresolved transfer of arity at least 0. Since D693's settle (f029e00f) a floor callee proves only the slots it lists, so r2s states `args: 0 ; ~ at least 0` where it stated arg0 @ rdi (at least 1). Owner ROADMAP D705 (a jump through a GOT slot is a tail call to its symbol)"
 
 [[judged]]
 command = "afv"
