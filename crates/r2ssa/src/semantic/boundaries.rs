@@ -750,9 +750,8 @@ pub(crate) fn arrival_merges(graph: &SsaGraph) -> crate::dense::IdSet<ValueId> {
     merges_of_arrivals(graph)
 }
 
-/// Whether the convention's count with no statement reads what `reaching` (a slot's value at a
-/// call, merges unresolved) finds off the registers (`convention_call_boundary`): a value the body
-/// wrote, no merge with an arrival nor an earlier call's clobber.
+/// Whether a slot's value at a call (`reaching`, merges unresolved) counts toward the convention's
+/// count with no statement: a value the body wrote, merging no arrival nor earlier call's clobber.
 pub(crate) fn written_value(
     graph: &SsaGraph,
     reaching: Option<ReachingAbiState>,
@@ -772,10 +771,8 @@ pub(crate) fn stack_pointer_reaching<'a>(
     (function.stack_pointer_carrier()).map(|carrier| ReachingStorage::new(function, graph, carrier))
 }
 
-/// The convention's argument-area slots a call finds stored before it, from the first: each slot's
-/// offset at the call with the widths stored there and the values found, up to the first slot
-/// holding none, so the walk ends at the stores the run before the call makes; a transfer spends
-/// `spent` bytes of the stack before the callee reads it. `O(slots × widths)` stack walks.
+/// The argument-area slots stored before a call, from the first to one holding none (offset,
+/// widths, values), past the `spent` bytes a transfer spends. `O(slots × widths)` stack walks.
 pub(crate) fn stored_stack_homes(
     body: Body<'_>,
     (at, spent): (InstId, i64),
@@ -2909,9 +2906,8 @@ pub(crate) fn reaching_source_return_register_in_block(
     found
 }
 
-/// Whether the body sets the convention's vector count for the call at `(block_addr, op_index)` and
-/// for nothing else: a constant at most 8 only that call reads (psABI 3.2.3, ADR "Variadic tail").
-/// Evidence the call is variadic, not a bound: [`count_register_bound`] answers that (D715).
+/// Whether the body alone sets the vector count for the call at `(block_addr, op_index)`, to a
+/// constant ≤ 8 only it reads: variadic evidence; [`count_register_bound`] bounds it (D715).
 fn count_register_set(at: CallPosition<'_>, machine_context: &SourceMachineContext) -> bool {
     let CallPosition {
         prep,
@@ -2945,9 +2941,8 @@ fn count_register_set(at: CallPosition<'_>, machine_context: &SourceMachineConte
     set
 }
 
-/// The most vector registers the call whose reads are `reads` passes in the count register `count`
-/// (psABI 3.2.3): the ranges' upper bound on its value, or on the value its view says holds those
-/// low bytes (clang's `mov al, 1` into `rax`). The SSA owner of the count's bound (D715). O(reads).
+/// The bound on the count register at the call reading `reads` (psABI 3.2.3), from its value or
+/// the one its view says holds its low bytes (clang's `mov al, 1`): its SSA owner (D715). O(reads).
 pub(crate) fn count_register_bound(
     (graph, prep, values): (
         &SsaGraph,

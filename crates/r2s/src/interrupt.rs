@@ -1,9 +1,5 @@
-//! `^C`: it stops the line running and returns to the prompt, as radare2's does; anywhere else,
-//! waiting for input among them, it ends the shell as it did before (D689, doc/adr-cold-closure.md
-//! §6).
-//!
-//! The handler only touches atomics. A line editor reading a line has the terminal raw, so there
-//! `^C` is a key the prompt reads; SIGINT arrives only while a line runs or a pipe reads.
+//! `^C` stops the running line and returns to the prompt, as radare2's does; anywhere else it ends
+//! the shell (D689, doc/adr-cold-closure.md §6). The handler only touches atomics.
 
 use crate::session::Session;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -75,9 +71,8 @@ pub(crate) fn running<T>(session: &mut Session, run: impl FnOnce(&mut Session) -
     ran
 }
 
-/// Run one statement of a running line; `None` where it was stopped: a stop it saw, or one that
-/// landed before it began (a `^C` between statements ends the line). A statement that finished is
-/// its answer even if the stop landed after its work, which stands.
+/// One statement of a running line, `None` where stopped before or while it ran (a `^C` between
+/// statements ends the line); a finished statement stands even if the stop landed after its work.
 pub(crate) fn statement<T>(
     session: &mut Session,
     run: impl FnOnce(&mut Session) -> T,

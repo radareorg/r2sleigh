@@ -365,18 +365,7 @@ mod tests {
         let start = Arc::new(Barrier::new(2));
         let run = |reverse: bool| {
             let (texts, start) = (Arc::clone(&texts), Arc::clone(&start));
-            std::thread::spawn(move || {
-                let mut order: Vec<usize> = (0..texts.len()).collect();
-                if reverse {
-                    order.reverse();
-                }
-                start.wait();
-                let mut names = vec![None; texts.len()];
-                for at in order {
-                    names[at] = Some(intern(&texts[at]));
-                }
-                names.into_iter().map(Option::unwrap).collect::<Vec<_>>()
-            })
+            std::thread::spawn(move || intern_in_order(&texts, reverse, &start))
         };
         let (forward, backward) = (run(false), run(true));
         let (forward, backward) = (forward.join().unwrap(), backward.join().unwrap());
@@ -404,6 +393,24 @@ mod tests {
         assert_eq!(left, right);
     }
 
+    /// `texts` interned once `start` opens, in order or `reverse`d, each name at its text's index.
+    fn intern_in_order(
+        texts: &[String],
+        reverse: bool,
+        start: &Barrier,
+    ) -> Vec<&'static InternedName> {
+        let mut order: Vec<usize> = (0..texts.len()).collect();
+        if reverse {
+            order.reverse();
+        }
+        start.wait();
+        let mut names = vec![None; texts.len()];
+        for at in order {
+            names[at] = Some(intern(&texts[at]));
+        }
+        names.into_iter().map(Option::unwrap).collect::<Vec<_>>()
+    }
+
     /// Once a spelling is held, no thread takes a lock to find it through any entry point, even
     /// while another thread inserts and grows the tables.
     #[test]
@@ -421,34 +428,39 @@ mod tests {
         let readers: Vec<_> = (0..8)
             .map(|_| {
                 let (texts, start) = (Arc::clone(&texts), Arc::clone(&start));
-                std::thread::spawn(move || {
-                    let upper: Vec<String> =
-                        texts.iter().map(|text| text.to_ascii_uppercase()).collect();
-                    start.wait();
-                    let before = LOCKED_INTERNS.get();
-                    for _ in 0..16 {
-                        for (text, upper) in texts.iter().zip(&upper) {
-                            let name = intern(text);
-                            assert!(std::ptr::eq(name, intern_fmt(format_args!("{text}"))));
-                            assert!(std::ptr::eq(name, intern_ascii_lowercase(upper)));
-                        }
-                    }
-                    LOCKED_INTERNS.get() - before
-                })
+                std::thread::spawn(move || find_held(&texts, &start))
             })
             .collect();
         let writer = {
             let start = Arc::clone(&start);
-            std::thread::spawn(move || {
-                start.wait();
-                for text in fresh("interning-growing", 50_000) {
-                    intern(&text);
-                }
-            })
+            std::thread::spawn(move || grow_tables(&start))
         };
         writer.join().unwrap();
         for reader in readers {
             assert_eq!(reader.join().unwrap(), 0);
+        }
+    }
+
+    /// The locks taken finding each of `texts` 16 times by every entry point once `start` opens.
+    fn find_held(texts: &[String], start: &Barrier) -> usize {
+        let upper: Vec<String> = texts.iter().map(|text| text.to_ascii_uppercase()).collect();
+        start.wait();
+        let before = LOCKED_INTERNS.get();
+        for _ in 0..16 {
+            for (text, upper) in texts.iter().zip(&upper) {
+                let name = intern(text);
+                assert!(std::ptr::eq(name, intern_fmt(format_args!("{text}"))));
+                assert!(std::ptr::eq(name, intern_ascii_lowercase(upper)));
+            }
+        }
+        LOCKED_INTERNS.get() - before
+    }
+
+    /// Fresh spellings inserted once `start` opens, growing the tables while readers find theirs.
+    fn grow_tables(start: &Barrier) {
+        start.wait();
+        for text in fresh("interning-growing", 50_000) {
+            intern(&text);
         }
     }
 
@@ -519,6 +531,15 @@ mod tests {
         }
     }
 
+    /// Each of `texts` interned `rounds` times over.
+    fn intern_rounds(texts: &[String], rounds: usize) {
+        for _ in 0..rounds {
+            for text in texts {
+                std::hint::black_box(intern(text));
+            }
+        }
+    }
+
     /// The scaling measurement: held spellings on 1 and 8 threads. Run with
     /// `cargo test --release -p r2ssa name::tests::scaling -- --ignored --nocapture`.
     #[test]
@@ -534,13 +555,7 @@ mod tests {
             let workers: Vec<_> = (0..threads)
                 .map(|_| {
                     let texts = Arc::clone(&texts);
-                    std::thread::spawn(move || {
-                        for _ in 0..rounds {
-                            for text in texts.iter() {
-                                std::hint::black_box(intern(text));
-                            }
-                        }
-                    })
+                    std::thread::spawn(move || intern_rounds(&texts, rounds))
                 })
                 .collect();
             for worker in workers {

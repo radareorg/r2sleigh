@@ -182,14 +182,8 @@ impl Drop for Screen {
     }
 }
 
-/// Run the visual mode on the terminal until the user leaves it.
-///
-/// The host is served on the calling thread, where it lives; the terminal is
-/// read and drawn on a thread of its own that never touches the host. The
-/// host is back, at the seek the user left, when this returns. Leaving while
-/// the engine is in the middle of an answer (a fetch, a `:` command or a `g`
-/// seek; never a write) restores the terminal at once and stops that answer,
-/// returning once the engine polls.
+/// Run the visual mode until the user leaves, the host served here and the terminal on a thread
+/// of its own; leaving mid-answer (never a write) stops it, returning once the engine polls (D689).
 pub fn run(host: &mut dyn Host) -> io::Result<()> {
     let screen = Screen::enter()?;
     let (driver, engine) = connect();

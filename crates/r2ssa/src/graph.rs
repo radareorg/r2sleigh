@@ -350,10 +350,9 @@ impl EntryCandidates {
                 .flatten();
             let lane = graph.formal_projection_storage(value.id);
             let lane = lane.filter(|lane| Some(*lane) != entry);
-            for storage in [entry, lane].into_iter().flatten() {
-                if value.var.size == storage.size {
-                    candidates.push((storage, value.id));
-                }
+            let sized = [entry, lane].into_iter().flatten();
+            for storage in sized.filter(|storage| value.var.size == storage.size) {
+                candidates.push((storage, value.id));
             }
         }
         candidates.sort_unstable();

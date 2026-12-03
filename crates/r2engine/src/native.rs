@@ -2311,9 +2311,8 @@ impl Callees {
         }
     }
 
-    /// Each walked direct body callee among `targets`, with the kept set its held `Summary` states
-    /// whoever prepares the caller: the one call model (D320, D363, ruling OR5). `O(targets)` held
-    /// rows.
+    /// Each walked direct body callee among `targets` with the kept set its held `Summary` states,
+    /// whoever prepares the caller: the one call model (D320, D363, OR5); `O(targets)` rows.
     fn keep(&mut self, targets: &[u64], program: &dyn AloneProgram) -> Vec<u64> {
         let bodies = kept_bodies(targets, program);
         for address in &bodies {

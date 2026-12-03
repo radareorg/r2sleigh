@@ -468,11 +468,8 @@ impl<'p, S: Source + Sync + 'static> Walking<'p, S> {
         }
     }
 
-    /// Walk the landing pads of a body the survey walked, its callees' returns as `returns` says
-    /// (D570); a defect reading them refuses that body's walk (D587).
-    ///
-    /// A defect deciding a callee's return inside the step is charged to this walk too, as in every
-    /// step: refused, the walk states no call, which proves less and never more.
+    /// Walk the pads of a body the survey walked, its callees' returns as `returns` says (D570); a
+    /// defect here, a callee's return decided inside included, refuses that walk only (D587).
     pub(super) fn walk_pads(
         &self,
         walk: &mut BodyWalk,

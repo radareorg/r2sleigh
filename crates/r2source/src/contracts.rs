@@ -1214,6 +1214,13 @@ impl SourceTailCount {
     }
 }
 
+/// An interface's facts that index a parameter: its format parameter, tail count and `va_list`.
+struct IndexedFacts {
+    format_parameter: Option<crate::confidence::Fact<u32>>,
+    tail_count: Option<SourceTailCount>,
+    va_list_parameter: Option<u32>,
+}
+
 /// Coherent, revision-bound function interface injected by the source owner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SourceFunctionInterface {
@@ -1794,7 +1801,7 @@ impl SourceFunctionInterface {
         stack_slots: impl IntoIterator<Item = SourceStackSlotSpec>,
         revision_identity: impl Into<Vec<u8>>,
     ) -> Result<Self, SourceFunctionInterfaceError> {
-        let mut rebuilt = Self::new_exact_with_logical_types(
+        let rebuilt = Self::new_exact_with_logical_types(
             revision_identity,
             self.convention,
             self.parameters.iter().cloned(),
@@ -1805,42 +1812,13 @@ impl SourceFunctionInterface {
             self.type_graph.clone(),
         )?
         .with_role_register_names(self.role_register_names);
-        if let Some(storage) = self.return_address_storage {
-            rebuilt = rebuilt.with_return_address_storage(storage)?;
-        }
-        if let Some(storage) = self.stack_pointer_storage {
-            rebuilt = rebuilt.with_stack_pointer_storage(storage)?;
-        }
-        if let Some(storage) = self.frame_pointer_storage {
-            rebuilt = rebuilt.with_frame_pointer_storage(storage)?;
-        }
-        if let Some(mechanism) = self.return_mechanism {
-            rebuilt = rebuilt.with_exact_stacked_return(
-                mechanism.stack_offset(),
-                mechanism.slot_size_bytes(),
-                mechanism.stack_pointer_delta_bytes(),
-                mechanism.address_size_bytes(),
-            )?;
-        }
-        Ok(Self {
+        let rebuilt = self.with_machine_of(rebuilt)?;
+        let indexed = IndexedFacts {
             format_parameter: self.format_parameter.clone(),
-            variadic: self.variadic,
             tail_count: self.tail_count,
             va_list_parameter: self.va_list_parameter,
-            body_proven_return_address: self.body_proven_return_address,
-            result_above: self.result_above,
-            security_check: self.security_check,
-            arity_floor: self.arity_floor.clone(),
-            unbounded_reads: self.unbounded_reads,
-            unproven_result: self.unproven_result.clone(),
-            result_carriers: self.result_carriers,
-            closed_result: self.closed_result,
-            result_holds_input: self.result_holds_input,
-            no_return_reached: self.no_return_reached,
-            body_result: self.body_result,
-            types: self.types.clone(),
-            ..rebuilt
-        })
+        };
+        Ok(self.carrying(rebuilt, indexed, self.arity_floor.clone()))
     }
 
     /// This interface restated to `parameters` and `floor` (D694), O(parameters x slots): a kept
@@ -1886,6 +1864,25 @@ impl SourceFunctionInterface {
             ),
             _ => None,
         };
+        let rebuilt = Self::new_with_logical_types_internal(
+            self.revision_identity.to_vec(),
+            self.convention,
+            specs,
+            self.return_kind,
+            self.stack_slots_moved(moved),
+            logical,
+            self.return_logical_value,
+            type_graph,
+            self.stack_slot_roles_complete,
+        )?
+        .with_role_register_names(self.role_register_names);
+        let rebuilt = self.with_machine_of(rebuilt)?;
+        let indexed = self.indexed_facts_moved(|old| moved(old).ok_or_else(refused))?;
+        Ok(self.carrying(rebuilt, indexed, floor))
+    }
+
+    /// The stack slots with each parameter's index `moved`; one whose parameter is gone is dropped.
+    fn stack_slots_moved(&self, moved: impl Fn(u32) -> Option<u32>) -> Vec<SourceStackSlotSpec> {
         let slots = self.stack_slots.iter().filter_map(|slot| {
             let role = match slot.role {
                 SourceStackSlotRole::Parameter { parameter_index } => {
@@ -1904,18 +1901,12 @@ impl SourceFunctionInterface {
             };
             Some(SourceStackSlotSpec { role, ..*slot })
         });
-        let mut rebuilt = Self::new_with_logical_types_internal(
-            self.revision_identity.to_vec(),
-            self.convention,
-            specs,
-            self.return_kind,
-            slots.collect::<Vec<_>>(),
-            logical,
-            self.return_logical_value,
-            type_graph,
-            self.stack_slot_roles_complete,
-        )?
-        .with_role_register_names(self.role_register_names);
+        slots.collect::<Vec<_>>()
+    }
+
+    /// `rebuilt`, a reconstruction of this interface, with its return address, stack and frame
+    /// pointers bound again, then its return mechanism, as `restated` states their checks need.
+    fn with_machine_of(&self, mut rebuilt: Self) -> Result<Self, SourceFunctionInterfaceError> {
         if let Some(storage) = self.return_address_storage {
             rebuilt = rebuilt.with_return_address_storage(storage)?;
         }
@@ -1933,25 +1924,53 @@ impl SourceFunctionInterface {
                 mechanism.address_size_bytes(),
             )?;
         }
+        Ok(rebuilt)
+    }
+
+    /// The format parameter, tail count and `va_list` parameter, each at its index `moved`.
+    fn indexed_facts_moved(
+        &self,
+        moved: impl Fn(u32) -> Result<u32, SourceFunctionInterfaceError>,
+    ) -> Result<IndexedFacts, SourceFunctionInterfaceError> {
         let format_parameter = match &self.format_parameter {
             Some(fact) => Some(crate::confidence::Fact {
-                value: moved(fact.value).ok_or_else(refused)?,
+                value: moved(fact.value)?,
                 confidence: fact.confidence.clone(),
             }),
             None => None,
         };
         let tail_count = match self.tail_count {
             Some(count) => Some(SourceTailCount {
-                parameter_index: moved(count.parameter_index).ok_or_else(refused)?,
+                parameter_index: moved(count.parameter_index)?,
                 ..count
             }),
             None => None,
         };
         let va_list_parameter = match self.va_list_parameter {
-            Some(index) => Some(moved(index).ok_or_else(refused)?),
+            Some(index) => Some(moved(index)?),
             None => None,
         };
-        Ok(Self {
+        Ok(IndexedFacts {
+            format_parameter,
+            tail_count,
+            va_list_parameter,
+        })
+    }
+
+    /// `rebuilt` carrying every fact of this interface past its parameters and slots, those that
+    /// index a parameter and the floor as given.
+    fn carrying(
+        &self,
+        rebuilt: Self,
+        indexed: IndexedFacts,
+        arity_floor: Option<SourceArityFloor>,
+    ) -> Self {
+        let IndexedFacts {
+            format_parameter,
+            tail_count,
+            va_list_parameter,
+        } = indexed;
+        Self {
             format_parameter,
             variadic: self.variadic,
             tail_count,
@@ -1959,7 +1978,7 @@ impl SourceFunctionInterface {
             body_proven_return_address: self.body_proven_return_address,
             result_above: self.result_above,
             security_check: self.security_check,
-            arity_floor: floor,
+            arity_floor,
             unbounded_reads: self.unbounded_reads,
             unproven_result: self.unproven_result.clone(),
             result_carriers: self.result_carriers,
@@ -1969,7 +1988,7 @@ impl SourceFunctionInterface {
             body_result: self.body_result,
             types: self.types.clone(),
             ..rebuilt
-        })
+        }
     }
 
     pub const fn schema_version(&self) -> u32 {

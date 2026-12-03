@@ -1131,12 +1131,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
                     Some(table) => this.syscall_numbers(entry, table)?,
                     None => BTreeMap::new(),
                 };
-                for site in calls {
-                    let number = numbers.get(&site).copied().flatten();
-                    // Two bodies that disagree prove neither number.
-                    let held = found.entry(site).or_insert(number);
-                    *held = held.filter(|_| *held == number);
-                }
+                agreed(&mut found, calls, &numbers);
             }
             Ok(found
                 .into_iter()
@@ -1149,6 +1144,31 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
                 })
                 .collect())
         })
+    }
+
+    /// Each owner's lines of the addresses `asked` of it, walking each owner once, in address
+    /// order; none where nothing is asked.
+    fn asked_lines(
+        &self,
+        view: &View<'_, S>,
+        survey: &Survey,
+        asked: BTreeMap<u64, Vec<u64>>,
+    ) -> Result<Vec<Line>, String> {
+        let mut lines = Vec::new();
+        if asked.is_empty() {
+            return Ok(lines);
+        }
+        let walker = super::returns::Walking::new(view.clone(), true)?;
+        for (owner, addresses) in asked {
+            self.db.poll();
+            let thumb = match survey.walked_in(owner) {
+                Some(Ok(thumb)) => thumb,
+                _ => return Err(format!("{owner:#x} holds a reference and was not walked")),
+            };
+            lines.extend(claimed_lines(view, &walker, (owner, thumb), addresses)?);
+        }
+        lines.sort_by_key(|line| line.address);
+        Ok(lines)
     }
 
     /// The number each supervisor call in one body proves, by instruction; a
@@ -1208,21 +1228,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
                     .ok_or("a claimed instruction with no owner")?;
                 asked.entry(owner).or_default().push(claim.address);
             }
-            let mut lines = Vec::new();
-            if !asked.is_empty() {
-                let walker = super::returns::Walking::new(view.clone(), true)?;
-                for (owner, addresses) in asked {
-                    this.db.poll();
-                    let thumb = match survey.walked_in(owner) {
-                        Some(Ok(thumb)) => thumb,
-                        _ => {
-                            return Err(format!("{owner:#x} holds a reference and was not walked"));
-                        }
-                    };
-                    lines.extend(claimed_lines(&view, &walker, (owner, thumb), addresses)?);
-                }
-                lines.sort_by_key(|line| line.address);
-            }
+            let lines = this.asked_lines(&view, &survey, asked)?;
             let mut referring = Vec::new();
             for (fact, claim) in index.to(wanted) {
                 let line = match claim.word {
@@ -1397,6 +1403,19 @@ fn claimed_lines<S: Source + Sync + 'static>(
         }
     }
     Ok(lines)
+}
+
+/// Each of `calls`' numbers joined into `found`: two bodies that disagree prove neither number.
+fn agreed(
+    found: &mut BTreeMap<u64, Option<u64>>,
+    calls: std::collections::BTreeSet<u64>,
+    numbers: &BTreeMap<u64, Option<u64>>,
+) {
+    for site in calls {
+        let number = numbers.get(&site).copied().flatten();
+        let held = found.entry(site).or_insert(number);
+        *held = held.filter(|_| *held == number);
+    }
 }
 
 /// The line at `address` in `lines`, sorted by address: `O(log n)`.

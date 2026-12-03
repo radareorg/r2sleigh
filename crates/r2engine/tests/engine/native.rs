@@ -7286,10 +7286,8 @@ fn a_place_only_a_recursion_writes_stays_a_load() {
     stays_unfolded(&text);
 }
 
-/// The slot the root stored 5 in is never read back as 5 past a self-recursive callee's writes
-/// (D377). The root's result is a load of it, or, where the callee's exact arity lets its call
-/// leave the float lane too, a residual no reading call decides (D693: the self call reads what
-/// the body settles to, so the callee is exact).
+/// The root's slot holding 5 is never read back as 5 past a self-recursive callee's writes (D377):
+/// its result loads it, or is a residual where the exact callee leaves the float lane too (D693).
 fn stays_unfolded(text: &str) {
     assert!(text.contains("(uint32_t)5U)"), "{text}");
     assert!(!text.contains("r2sleigh_carrier_u32(5)"), "{text}");
@@ -10210,10 +10208,8 @@ fn a_result_cycle_and_a_write_cycle_state_one_answer() {
     assert!(b.contains("return r2sleigh_carrier_u32(7);"), "{b}");
 }
 
-/// D441 beside D694: `root` calls `a`, which calls `b`, and `b` writes `[rsp + disp]`, above `a`'s
-/// entry pointer. `a`'s alone read floors (`xmm0` reaches `b`, which states nothing alone), so `a`
-/// is prepared again against `b` with `b`'s writes composed: its own points place the write, and
-/// `root` reloads its slot only where the write may reach it.
+/// D441 beside D694: `root` calls `a`, `a` calls `b`, and `b` writes above `a`'s entry pointer:
+/// `a`, prepared again with `b`'s writes, places it, and `root` reloads only where it may land.
 #[test]
 fn a_write_past_the_entry_pointer_a_body_prepared_again_places_is_reloaded_only_where_it_lands() {
     let render = |disp: u8| {

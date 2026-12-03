@@ -1865,9 +1865,8 @@ fn recover_interface_inner(
     let tail = match tail_result_storage(func, &facts, lanes) {
         TailResult::NoTailBoundary => TailResult::NoTailBoundary,
         TailResult::Exact(result) => TailResult::Exact(result),
-        // A tail to a callee nothing describes leaves the result in a body not read; a direct
-        // return that writes the lane (`shape_mutual_even`'s `return accumulator ^ ...`) says
-        // where it is. An import thunk has no such arm and still refuses.
+        // A tail to an undescribed callee leaves the result unread, unless a direct return writes
+        // the lane (`shape_mutual_even`'s `return accumulator ^ ...`); an import thunk refuses.
         TailResult::Unproven => {
             let slot = lanes.integer;
             direct =
@@ -2107,9 +2106,8 @@ fn recover_interface_inner(
                         float_second: None,
                         float_unwritten: false,
                     });
-                    if let Some(root) = float_root(func, graph, &facts, (float_live_out, float)) {
-                        candidate_live_out = root;
-                    }
+                    let root = float_root(func, graph, &facts, (float_live_out, float));
+                    candidate_live_out = root.unwrap_or(candidate_live_out);
                 }
                 None => {}
             }
@@ -2670,10 +2668,8 @@ fn recover_interface_inner(
     let enters_supervisor = (graph.insts.iter()).any(|inst| {
         matches!(&inst.payload, crate::graph::InstPayload::Op(op) if func.enters_supervisor(op))
     });
-    // The one arity rule (doc/adr-cold-closure.md, §1): the body's skeleton, settled against what
-    // the walked bodies it calls state in this context.
-    // What a transfer spends of the stack before its callee reads its argument area: a body with
-    // no return of its own spends what the machine's call pushes.
+    // The one arity rule (doc/adr-cold-closure.md §1) settles the skeleton below; a body with no
+    // return of its own spends what the call pushes before its callee reads the argument area.
     let pushed = machine_context
         .filter(|context| context.call_moves_stack_pointer())
         .and_then(crate::SourceMachineContext::stack_pointer_carrier)
@@ -2846,9 +2842,8 @@ fn recover_interface_inner(
 /// Each register's entry values and the lanes minted for them, by the register's location.
 type EntryValues = BTreeMap<r2source::CanonicalLocation, Vec<crate::ValueId>>;
 
-/// The body's arity skeleton (doc/adr-cold-closure.md, §1) beside `stated`'s sections, area and
-/// pins: its own uses, the slots it keeps a read of, and each call that may read past what it lists,
-/// a walked body's with each slot's arrival. `O(calls × R)` reaching walks, `O(R × (V + E))` feeds.
+/// The body's arity skeleton (doc/adr-cold-closure.md §1): its uses, kept slots and each call that
+/// may read past its list, beside `stated`'s: `O(calls × R)` reaching walks, `O(R(V + E))` feeds.
 fn arity_skeleton(
     (func, prep, graph, facts, machine_context): (
         &SSAFunction,
@@ -2861,12 +2856,109 @@ fn arity_skeleton(
     entry_values: &EntryValues,
     (stated, (spent, area_fed)): (crate::arity::AritySkeleton, (i64, &[crate::ValueId])),
 ) -> crate::arity::AritySkeleton {
-    use crate::arity::{Callee, Column};
+    use crate::arity::Callee;
+    let kept = kept_past_merges(graph, registers);
+    let walked = |target: u64| machine_context.is_some_and(|context| context.walks(target));
+    let calls_a_body =
+        (facts.call_sites.by_id.values()).any(|site| site.direct_target.is_some_and(walked));
+    let dependents =
+        calls_a_body.then(|| dependents_of(graph, (registers, uses, entry_values), area_fed));
+    let opaque = written_to_memory(graph, dependents.as_ref(), registers.len());
+    let arrivals = calls_a_body.then(|| crate::semantic::arrival_merges(graph));
+    // One solve of where the stack pointer stands, shared by every walked call's argument area.
+    let mut stack_pointer = calls_a_body
+        .then(|| crate::semantic::stack_pointer_reaching(func, graph))
+        .flatten();
+    // Where the entry values the body reads nothing of are handed, A1's witness (D730).
+    let handing = (!facts.boundaries.calls.is_empty())
+        .then(|| crate::arity::Handing::of(graph, registers, &stated.raw));
+    let mut around = Around {
+        body: crate::semantic::Body {
+            function: func,
+            prep,
+            graph,
+            machine_context,
+        },
+        facts,
+        registers,
+        uses,
+        // The skeleton's walks share what no path changes (doc/adr-cold-closure.md, Reaching walks).
+        walks: crate::semantic::ReachingWalks::default(),
+        arrivals,
+        dependents,
+        area: (spent, area_fed),
+    };
+    let mut columns = Vec::new();
+    for boundary in facts.boundaries.calls.values() {
+        let call = facts.call_sites.by_id.get(&boundary.call_site);
+        let target = call.and_then(|call| call.direct_target);
+        let callee = match target.filter(|target| walked(*target)) {
+            Some(entry) => Callee::Body(entry),
+            None if boundary.may_read_unlisted() => {
+                Callee::Fixed(unproven_call(facts, machine_context, boundary.call_site))
+            }
+            None => continue,
+        };
+        let walk = machine_context.zip(graph.walk_start(boundary.at));
+        let mut column = column_at(&around, call, (boundary, walk), (callee, handing.as_ref()));
+        if let Some(walk) = walk {
+            arrive(&mut around, &mut column, walk);
+        }
+        // What a callee reading a slot finds there, whatever merges into it, and what that carries:
+        // asked only where its statement can move the body (`Column::reached_by`, D694).
+        let reached = column.reached_by((&kept, uses), !area_fed.is_empty());
+        if let (Callee::Body(_), true, Some(walk)) = (callee, reached, walk) {
+            feed_registers(&mut around, &mut column, walk);
+            feed_stack(&around, &mut column, boundary.at, stack_pointer.as_mut());
+        }
+        columns.push(column);
+    }
+    crate::arity::AritySkeleton {
+        uses: uses.into(),
+        kept,
+        opaque,
+        columns: columns.into_boxed_slice(),
+        ..stated
+    }
+}
+
+/// What each value carries: the entry slots and argument-area feeds that flow into it.
+type Dependents =
+    crate::dense::IdVec<crate::ValueId, crate::dense::IdSet<crate::body_boundary::SlotId>>;
+
+/// What each call's column reads of the body around it (doc/adr-cold-closure.md §1): its walks'
+/// batch `walks`, the `arrivals` merges, and for a walked body's call each value's `dependents`.
+struct Around<'a> {
+    body: crate::semantic::Body<'a>,
+    facts: &'a crate::semantic::PreparedFunctionFacts,
+    registers: &'a [(SlotClass, CanonicalStorageId)],
+    uses: &'a [SlotUse],
+    walks: crate::semantic::ReachingWalks,
+    arrivals: Option<crate::dense::IdSet<crate::ValueId>>,
+    dependents: Option<Dependents>,
+    /// What a transfer spends of the stack, and each argument-area read a value may carry.
+    area: (i64, &'a [crate::ValueId]),
+}
+
+/// Where a call's walk starts: its machine context, and its block and operation.
+type Walk<'a> = (&'a crate::SourceMachineContext, (u64, usize));
+
+impl Around<'_> {
+    /// The feed memory gives back: past the register slots and the argument-area reads (D694).
+    fn memory(&self) -> crate::body_boundary::SlotId {
+        use crate::dense::DenseId;
+        crate::body_boundary::SlotId::from_index(self.registers.len() + self.area.1.len())
+    }
+}
+
+/// The slots a caller-supplied value moved past merges overlaps: each stays reachable by any call.
+fn kept_past_merges(
+    graph: &SsaGraph,
+    registers: &[(SlotClass, CanonicalStorageId)],
+) -> crate::dense::IdSet<crate::body_boundary::SlotId> {
     use crate::body_boundary::SlotId;
     use crate::dense::{DenseId, IdSet};
-    let slots = registers.len();
-    // A caller-supplied value moved past merges keeps each slot it overlaps reachable by any call.
-    let mut kept = IdSet::new(slots);
+    let mut kept = IdSet::new(registers.len());
     for value in &graph.values {
         let Some(storage) = value
             .canonical_storage
@@ -2883,194 +2975,214 @@ fn arity_skeleton(
             }
         }
     }
-    let walked = |target: u64| machine_context.is_some_and(|context| context.walks(target));
-    let calls_a_body =
-        (facts.call_sites.by_id.values()).any(|site| site.direct_target.is_some_and(walked));
-    let dependents =
-        calls_a_body.then(|| dependents_of(graph, (registers, uses, entry_values), area_fed));
-    // The feed memory gives back, and the slots whose entry value the body may write to memory:
-    // each may come back in a value read from there (D694). O((V + E) x R / 64).
-    let memory = SlotId::from_index(slots + area_fed.len());
+    kept
+}
+
+/// The slots whose entry value the body may write to memory: each may come back in a value read
+/// from there (D694); none without `dependents`. O((V + E) x R / 64).
+fn written_to_memory(
+    graph: &SsaGraph,
+    dependents: Option<&Dependents>,
+    slots: usize,
+) -> crate::dense::IdSet<crate::body_boundary::SlotId> {
+    use crate::dense::{DenseId, IdSet};
     let mut opaque = IdSet::new(slots);
-    for inst in dependents
-        .as_ref()
-        .map_or(&[][..], |_| graph.insts.as_slice())
-    {
-        let (crate::graph::InstPayload::Op(op), Some(dependents)) = (&inst.payload, &dependents)
-        else {
+    let Some(dependents) = dependents else {
+        return opaque;
+    };
+    for inst in &graph.insts {
+        let crate::graph::InstPayload::Op(op) = &inst.payload else {
             continue;
         };
-        if to_memory(op) {
-            for value in graph.inputs(inst.id) {
-                let fed = dependents[*value].iter().filter(|fed| fed.index() < slots);
-                for fed in fed {
-                    opaque.insert(fed);
-                }
+        if !to_memory(op) {
+            continue;
+        }
+        for value in graph.inputs(inst.id) {
+            for fed in dependents[*value].iter().filter(|fed| fed.index() < slots) {
+                opaque.insert(fed);
             }
         }
     }
-    let arrivals = calls_a_body.then(|| crate::semantic::arrival_merges(graph));
-    // One solve of where the stack pointer stands, shared by every walked call's argument area.
-    let mut stack_pointer = calls_a_body
-        .then(|| crate::semantic::stack_pointer_reaching(func, graph))
-        .flatten();
-    // Where the entry values the body reads nothing of are handed, A1's witness (D730).
-    let handing = (!facts.boundaries.calls.is_empty())
-        .then(|| crate::arity::Handing::of(graph, registers, &stated.raw));
-    // The skeleton's walks share what no path changes (doc/adr-cold-closure.md, Reaching walks).
-    let mut walks = crate::semantic::ReachingWalks::default();
-    let mut columns = Vec::new();
-    for boundary in facts.boundaries.calls.values() {
-        let call = facts.call_sites.by_id.get(&boundary.call_site);
-        let target = call.and_then(|call| call.direct_target);
-        let callee = match target.filter(|target| walked(*target)) {
-            Some(entry) => Callee::Body(entry),
-            None if boundary.may_read_unlisted() => {
-                Callee::Fixed(unproven_call(facts, machine_context, boundary.call_site))
-            }
-            None => continue,
-        };
-        let tail =
-            call.is_some_and(|call| call.transfer == crate::semantic::CallSiteTransfer::TailCall);
-        let walk = machine_context.zip(graph.walk_start(boundary.at));
-        let body_call = matches!(callee, Callee::Body(_));
-        let mut column = Column {
-            call: boundary.call_site,
-            callee,
-            tail,
-            may: IdSet::new(slots),
-            found: IdSet::new(slots),
-            written: IdSet::new(slots),
-            feeds: Box::default(),
-            loaded: IdSet::new(slots),
-            stack: Box::default(),
-            stack_feeds: Box::default(),
-            stack_loaded: Box::default(),
-            formats: Box::default(),
-            constants: Box::default(),
-            vectors: walk
-                .filter(|(context, _)| !body_call && declared_variadic(context, call))
-                .and_then(|(context, at)| {
-                    passed_vectors((graph, prep, facts, context), registers, call, at)
-                }),
-            handed: (handing.as_ref()).map_or_else(Box::default, |handing| {
-                handing.at(graph, registers, &graph.call_boundary_reads(boundary.at))
+    opaque
+}
+
+/// The column of the call `boundary` bounds, to `callee`, before any slot is read: a fixed callee's
+/// vector count where its cited declaration is variadic (D715), and A1's handed witness (D730).
+fn column_at(
+    around: &Around<'_>,
+    call: Option<&crate::semantic::CallSiteFact>,
+    (boundary, walk): (&crate::semantic::SourceCallBoundaryFact, Option<Walk<'_>>),
+    (callee, handing): (crate::arity::Callee, Option<&crate::arity::Handing>),
+) -> crate::arity::Column {
+    use crate::dense::IdSet;
+    let crate::semantic::Body { prep, graph, .. } = around.body;
+    let facts = around.facts;
+    let slots = around.registers.len();
+    let tail =
+        call.is_some_and(|call| call.transfer == crate::semantic::CallSiteTransfer::TailCall);
+    let body_call = matches!(callee, crate::arity::Callee::Body(_));
+    crate::arity::Column {
+        call: boundary.call_site,
+        callee,
+        tail,
+        may: IdSet::new(slots),
+        found: IdSet::new(slots),
+        written: IdSet::new(slots),
+        feeds: Box::default(),
+        loaded: IdSet::new(slots),
+        stack: Box::default(),
+        stack_feeds: Box::default(),
+        stack_loaded: Box::default(),
+        formats: Box::default(),
+        constants: Box::default(),
+        vectors: walk
+            .filter(|(context, _)| !body_call && declared_variadic(context, call))
+            .and_then(|(context, at)| {
+                passed_vectors((graph, prep, facts, context), around.registers, call, at)
             }),
-        };
-        // Whether each slot's entry value may arrive (unseen, or no value the body wrote; a proven
-        // slot is no probe and no hole), and a walked call's slots written before it (W7).
-        if let Some((context, (block, op))) = walk {
-            for (at, (class, slot)) in registers.iter().enumerate() {
-                let integer = *class == SlotClass::Integer;
-                if !(body_call && integer || !uses[at].proves()) {
-                    continue;
-                }
-                let reached = crate::semantic::reaching_abi_value_from(
-                    (func, prep, graph, context),
-                    (block, op),
-                    *slot,
-                    (false, Some(&mut walks)),
-                );
-                if reached.is_none_or(|state| match state {
-                    crate::semantic::ReachingAbiState::PreservedEntry => true,
-                    crate::semantic::ReachingAbiState::Value(value) => {
-                        !graph.written_by_body(value)
-                    }
-                }) {
-                    column.may.insert(SlotId::from_index(at));
-                }
-                let arrivals = arrivals.as_ref().filter(|_| body_call && integer);
-                if arrivals.is_some_and(|arrivals| {
-                    crate::semantic::written_value(graph, reached, arrivals)
-                }) {
-                    column.written.insert(SlotId::from_index(at));
-                }
-            }
-        }
-        // What a callee reading a slot finds there, whatever merges into it, and what that carries:
-        // asked only where its statement can move the body (`Column::reached_by`, D694).
-        let reached = column.reached_by((&kept, uses), !area_fed.is_empty());
-        if let (true, true, Some((context, (block, op))), Some(dependents)) =
-            (body_call, reached, walk, &dependents)
-        {
-            let body = crate::semantic::Body {
-                function: func,
-                prep,
+        handed: handing.map_or_else(Box::default, |handing| {
+            handing.at(
                 graph,
-                machine_context: Some(context),
-            };
-            let mut feeds = Vec::with_capacity(slots);
-            let (mut formats, mut constants) = (Vec::new(), Vec::new());
-            for (at, (class, slot)) in registers.iter().enumerate() {
-                let reached = crate::semantic::reaching_abi_value_from(
-                    (func, prep, graph, context),
-                    (block, op),
-                    *slot,
-                    (true, Some(&mut walks)),
-                );
-                let mut fed = IdSet::new(slots);
-                match reached {
-                    None => {}
-                    Some(crate::semantic::ReachingAbiState::PreservedEntry) => {
-                        column.found.insert(SlotId::from_index(at));
-                        fed.insert(SlotId::from_index(at));
-                    }
-                    Some(crate::semantic::ReachingAbiState::Value(value)) => {
-                        column.found.insert(SlotId::from_index(at));
-                        let constant = (*class == SlotClass::Integer)
-                            .then(|| {
-                                crate::semantic::resolve_const_value(graph, prep, value).or_else(
-                                    || crate::constant::prepared_folded_value(graph, prep, value),
-                                )
-                            })
-                            .flatten();
-                        if let Some(constant) = constant {
-                            constants.push((SlotId::from_index(at), constant));
-                            if let Some(count) = literal_format(context, constant) {
-                                formats.push((SlotId::from_index(at), count));
-                            }
-                        }
-                        fed.union_with(&dependents[value]);
-                    }
-                }
-                if fed.remove(memory) {
-                    column.loaded.insert(SlotId::from_index(at));
-                }
-                feeds.push(fed);
-            }
-            column.feeds = feeds.into_boxed_slice();
-            column.formats = formats.into_boxed_slice();
-            column.constants = constants.into_boxed_slice();
-            let stored = crate::semantic::stored_stack_homes(
-                body,
-                (boundary.at, spent),
-                stack_pointer.as_mut(),
-            );
-            let mut stack_feeds = Vec::with_capacity(stored.len());
-            let mut stack_loaded = Vec::with_capacity(stored.len());
-            for (_, _, values) in &stored {
-                let mut fed = IdSet::new(slots + area_fed.len());
-                for value in values {
-                    fed.union_with(&dependents[*value]);
-                }
-                stack_loaded.push(fed.remove(memory));
-                stack_feeds.push(fed);
-            }
-            column.stack_feeds = stack_feeds.into_boxed_slice();
-            column.stack_loaded = stack_loaded.into_boxed_slice();
-            column.stack = (stored.into_iter())
-                .map(|(offset, widths, _)| (offset, widths.into()))
-                .collect();
+                around.registers,
+                &graph.call_boundary_reads(boundary.at),
+            )
+        }),
+    }
+}
+
+/// Whether each slot's entry value may arrive at the call `walk` starts (unseen, or no value the
+/// body wrote; a proven slot is no probe and no hole), and a walked call's slots written (W7).
+fn arrive(
+    around: &mut Around<'_>,
+    column: &mut crate::arity::Column,
+    (context, (block, op)): Walk<'_>,
+) {
+    use crate::body_boundary::SlotId;
+    use crate::dense::DenseId;
+    let crate::semantic::Body {
+        function,
+        prep,
+        graph,
+        ..
+    } = around.body;
+    let body_call = matches!(column.callee, crate::arity::Callee::Body(_));
+    for (at, (class, slot)) in around.registers.iter().enumerate() {
+        let integer = *class == SlotClass::Integer;
+        if !(body_call && integer || !around.uses[at].proves()) {
+            continue;
         }
-        columns.push(column);
+        let reached = crate::semantic::reaching_abi_value_from(
+            (function, prep, graph, context),
+            (block, op),
+            *slot,
+            (false, Some(&mut around.walks)),
+        );
+        let arrives = reached.is_none_or(|state| match state {
+            crate::semantic::ReachingAbiState::PreservedEntry => true,
+            crate::semantic::ReachingAbiState::Value(value) => !graph.written_by_body(value),
+        });
+        if arrives {
+            column.may.insert(SlotId::from_index(at));
+        }
+        let arrivals = around.arrivals.as_ref().filter(|_| body_call && integer);
+        if arrivals.is_some_and(|arrivals| crate::semantic::written_value(graph, reached, arrivals))
+        {
+            column.written.insert(SlotId::from_index(at));
+        }
     }
-    crate::arity::AritySkeleton {
-        uses: uses.into(),
-        kept,
-        opaque,
-        columns: columns.into_boxed_slice(),
-        ..stated
+}
+
+/// What a callee reading each register slot at the call `walk` starts finds there, whatever merges
+/// into it: the values found, what each carries, its integer constants and their printf literals.
+fn feed_registers(
+    around: &mut Around<'_>,
+    column: &mut crate::arity::Column,
+    (context, (block, op)): Walk<'_>,
+) {
+    use crate::body_boundary::SlotId;
+    use crate::dense::{DenseId, IdSet};
+    use crate::semantic::ReachingAbiState::{PreservedEntry, Value};
+    let Some(dependents) = &around.dependents else {
+        return;
+    };
+    let crate::semantic::Body {
+        function,
+        prep,
+        graph,
+        ..
+    } = around.body;
+    let slots = around.registers.len();
+    let mut feeds = Vec::with_capacity(slots);
+    let (mut formats, mut constants) = (Vec::new(), Vec::new());
+    for (at, (class, slot)) in around.registers.iter().enumerate() {
+        let reached = crate::semantic::reaching_abi_value_from(
+            (function, prep, graph, context),
+            (block, op),
+            *slot,
+            (true, Some(&mut around.walks)),
+        );
+        let mut fed = IdSet::new(slots);
+        match reached {
+            None => {}
+            Some(PreservedEntry) => {
+                column.found.insert(SlotId::from_index(at));
+                fed.insert(SlotId::from_index(at));
+            }
+            Some(Value(value)) => {
+                column.found.insert(SlotId::from_index(at));
+                let constant = (*class == SlotClass::Integer)
+                    .then(|| {
+                        crate::semantic::resolve_const_value(graph, prep, value)
+                            .or_else(|| crate::constant::prepared_folded_value(graph, prep, value))
+                    })
+                    .flatten();
+                if let Some(constant) = constant {
+                    constants.push((SlotId::from_index(at), constant));
+                    let format = literal_format(context, constant);
+                    formats.extend(format.map(|count| (SlotId::from_index(at), count)));
+                }
+                fed.union_with(&dependents[value]);
+            }
+        }
+        if fed.remove(around.memory()) {
+            column.loaded.insert(SlotId::from_index(at));
+        }
+        feeds.push(fed);
     }
+    column.feeds = feeds.into_boxed_slice();
+    column.formats = formats.into_boxed_slice();
+    column.constants = constants.into_boxed_slice();
+}
+
+/// The argument-area homes stored before the call at `at`, from the first, with what each stored
+/// value carries; `stack_pointer` is the solve every walked call shares.
+fn feed_stack(
+    around: &Around<'_>,
+    column: &mut crate::arity::Column,
+    at: crate::InstId,
+    stack_pointer: Option<&mut crate::semantic::ReachingStorage<'_>>,
+) {
+    use crate::dense::IdSet;
+    let Some(dependents) = &around.dependents else {
+        return;
+    };
+    let (spent, area_fed) = around.area;
+    let stored = crate::semantic::stored_stack_homes(around.body, (at, spent), stack_pointer);
+    let mut stack_feeds = Vec::with_capacity(stored.len());
+    let mut stack_loaded = Vec::with_capacity(stored.len());
+    for (_, _, values) in &stored {
+        let mut fed = IdSet::new(around.registers.len() + area_fed.len());
+        for value in values {
+            fed.union_with(&dependents[*value]);
+        }
+        stack_loaded.push(fed.remove(around.memory()));
+        stack_feeds.push(fed);
+    }
+    column.stack_feeds = stack_feeds.into_boxed_slice();
+    column.stack_loaded = stack_loaded.into_boxed_slice();
+    column.stack = (stored.into_iter())
+        .map(|(offset, widths, _)| (offset, widths.into()))
+        .collect();
 }
 
 /// The operands the printf literal at `address` consumes, none floating: a variadic callee's
@@ -3081,9 +3193,8 @@ fn literal_format(context: &crate::SourceMachineContext, address: u64) -> Option
     (!consumed.any_floating).then_some(consumed.count)
 }
 
-/// The vector registers the call at `at` passes at most, its count register's bound (psABI 3.2.3,
-/// `count_register_bound`), where its convention's floats are the body's float slots and the bound
-/// is at most their number; else `None`. O(reads + R).
+/// The most vector registers the call at `at` passes, its count's bound (psABI 3.2.3), where the
+/// convention's floats are the body's float slots and the bound fits them; else None. O(reads + R).
 fn passed_vectors(
     (graph, prep, facts, context): (
         &SsaGraph,
@@ -3131,10 +3242,8 @@ fn declared_variadic(
         })
 }
 
-/// Each value with the register slots whose entry values flow into it, and past them (feed `R + j`)
-/// the argument-area read `area_fed[j]`, through copies, merges and operations but none that folds
-/// to a constant; a slot the body proves feeds nothing a callee could add. One worklist, each
-/// value's set growing at most `R + A` times: `O((R + A) × (V + E))`.
+/// Each value's feeding entry slots, none from a proven one (feed `R + j`: area read `area_fed[j]`)
+/// past all but constant folds; one worklist, each set rising at most `R + A` times: O((R+A)(V+E)).
 fn dependents_of(
     graph: &SsaGraph,
     (registers, uses, entry_values): (&[(SlotClass, CanonicalStorageId)], &[SlotUse], &EntryValues),

@@ -586,12 +586,8 @@ struct GenuineLiftAuthorityState {
     profile: Option<TrustedSleighProfile>,
 }
 
-/// Opaque run-local authority for one exact Sleigh configuration.
-///
-/// Equality is session identity, not manifest equality. Independently loading
-/// identical specifications therefore cannot replay proof authority, while the
-/// stable manifest hash remains available for diagnostics and cache partitioning.
-/// A session is one load, whichever thread's decoder decoded with it (D719).
+/// Opaque run-local authority for one Sleigh load: equal only to itself, whichever thread decoded
+/// with it (D719), so identical loads replay no proof authority; the manifest hash is diagnostic.
 #[derive(Clone)]
 pub struct GenuineLiftAuthority(Arc<GenuineLiftAuthorityState>);
 
@@ -1192,32 +1188,10 @@ fn assembled(
         let mut lifted_block = lift(block)?;
         // The snapshot's switch-case successors are the table a dispatch read, which the bytes do
         // not state: without them `murmur3_32` lost its tail switch and every statement after it.
-        if let Some(switch_addr) = block.switch_instruction() {
-            let cases: Vec<r2il::SwitchCase> = block
-                .successors()
-                .iter()
-                .filter(|successor| successor.kind() == r2source::AdvisorySuccessorKind::SwitchCase)
-                .filter_map(|successor| {
-                    successor.case_value().map(|value| r2il::SwitchCase {
-                        value,
-                        target: successor.target(),
-                    })
-                })
-                .collect();
-            if !cases.is_empty() {
-                let default_target = block
-                    .successors()
-                    .iter()
-                    .find(|successor| {
-                        successor.kind() == r2source::AdvisorySuccessorKind::SwitchDefault
-                    })
-                    .map(|successor| successor.target());
-                lifted_block.block.switch_info = Some(r2il::SwitchInfo {
-                    switch_addr,
-                    default_target,
-                    cases,
-                });
-            }
+        if let Some(switch_addr) = block.switch_instruction()
+            && let Some(switch) = switch_of(block, switch_addr)
+        {
+            lifted_block.block.switch_info = Some(switch);
         }
         // `sub pc, r3, 0x3f` is a branch by its opcode and a call by the return address the block
         // leaves in the link register, which every derivation below reads off the operation.
@@ -1248,6 +1222,35 @@ fn assembled(
     )?;
     let lifted = GenuineLiftedFunction::try_from_layout(layout, blocks)?;
     Ok(TrustedLiftedFunction { source, lifted })
+}
+
+/// The switch at `switch_addr` a captured block's successors state: its cases and default; none
+/// where it states no case.
+fn switch_of(block: &r2source::OwnedFunctionBlock, switch_addr: u64) -> Option<r2il::SwitchInfo> {
+    let cases: Vec<r2il::SwitchCase> = block
+        .successors()
+        .iter()
+        .filter(|successor| successor.kind() == r2source::AdvisorySuccessorKind::SwitchCase)
+        .filter_map(|successor| {
+            successor.case_value().map(|value| r2il::SwitchCase {
+                value,
+                target: successor.target(),
+            })
+        })
+        .collect();
+    if cases.is_empty() {
+        return None;
+    }
+    let default_target = block
+        .successors()
+        .iter()
+        .find(|successor| successor.kind() == r2source::AdvisorySuccessorKind::SwitchDefault)
+        .map(|successor| successor.target());
+    Some(r2il::SwitchInfo {
+        switch_addr,
+        default_target,
+        cases,
+    })
 }
 
 impl GenuineLiftedFunction {
