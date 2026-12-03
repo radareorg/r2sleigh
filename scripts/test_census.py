@@ -581,7 +581,7 @@ class StatsRatchet(unittest.TestCase):
         self.assertEqual(census.stats_moves({}, {("c", "table_seals"): 3}), ["c: table_seals absent -> 3"])
 
     def test_the_arity_witness_is_held_at_zero_whatever_the_baseline(self) -> None:
-        counted = {("pumasim session", "arity_unwitnessed"): 1, ("pumasim session", "arity_restated"): 1,
+        counted = {("pumasim session", "arity_unwitnessed"): 1, ("pumasim session", "rebuilt"): 1,
                    ("bash pdf", "defects"): 0}
         self.assertEqual(census.stats_nonzero(counted), ["pumasim session: arity_unwitnessed 1, held at 0"])
         self.assertEqual(census.stats_nonzero({("c", "arity_unwitnessed"): 0}), [])

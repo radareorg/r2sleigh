@@ -730,14 +730,9 @@ caught by a test beside the rule (rerun at those sites: 21 of 22 caught, the las
   the closed world decides, or its settled arity differs from its alone read's; that preparation's
   `settle` reads each reached callee's row, and where the arity moves those callees are stated by
   their alone reads at the settled arity (ClosedWorld in the mapping, D592) with composed writes.
-  A body prepared again recovers against its own resolved result, so a slot it hands back only
-  while the result is unproven is no read there: the answer is restated to its row (`at_row`,
-  `arity_restated`, pumasim `QWidget::repaint`'s `xmm0`: prepared `AtLeast(6)`, row `AtLeast(7)`).
-  The witness `arity_unwitnessed` counts answers whose arity is not the row's, held at 0 in every
-  stats case by `census.py stats` whatever the baseline. One seam stays: the body's own `pdd`
-  recovers against its own resolved result too, so it states 6 where Resolved and its callers
-  state 7; closing it needs `Arity(f)` to read `f`'s resolved result, which cycles through
-  `Resolved(f)`.
+  Its observation reads no result decision (D734), so it states its row's arity: the restatement
+  to the row (`at_row`, `arity_restated`) is deleted. The witness `arity_unwitnessed` counts
+  answers whose arity is not the row's, held at 0 in every stats case by `census.py stats`.
 - **Reaching walks.** Since D693's one call model a slot a walked callee keeps crosses every earlier
   call, so a walk for it runs back to the entry, and the skeleton's and the boundary pass's
   `O(C × R)` walks each scanned every block on the way: `O(C × R × ops)` in one block, more across

@@ -64,6 +64,10 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Analysed {
             let analysed = crate::native::analysed_from(&target, &view, (entry, walk));
             // The body's own arity row, which no caller asks of a root, holds A1 too (D730).
             let _ = db.get::<super::arity::Arity>(&(entry, thumb));
+            if let Ok(prepared) = &analysed {
+                let context = prepared.artifact().artifact().machine_context();
+                super::resolved::witness(db, (entry, thumb), context.function_interface());
+            }
             analysed
         });
         Analysis(

@@ -233,60 +233,30 @@ fn resolved_again<S: Source + Sync + 'static>(
         decided,
         resolver: None,
     };
-    let read = at_row(db, node, alone, callee_read(db, node, stated));
+    let read = callee_read(db, node, stated);
+    witness(db, node, read.interface.as_ref());
     Shared(Arc::new(resealed(alone, read)))
 }
 
-/// A body prepared again at its row's arity (D694): where its recovery disagrees (a slot handed
-/// back only for an unproven result), the read is restated to the row, its result and facts kept.
-fn at_row<S: Source + Sync + 'static>(
+/// The one rule's witness (D694, D734): a body prepared again, a root's own included, states the
+/// arity its row settles; `census.py stats` holds the count at 0.
+pub(super) fn witness<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     node: Node,
-    alone: &Shared<CalleeRead>,
-    read: CalleeRead,
-) -> CalleeRead {
-    let (Some(recovered), Some(row)) = (read.interface.as_ref(), statement(db, node)) else {
-        return read;
+    recovered: Option<&SourceFunctionInterface>,
+) {
+    let (Some(recovered), Some(row)) = (recovered, statement(db, node)) else {
+        return;
     };
-    if arity(recovered) == arity(&row) {
-        return read;
-    }
-    r2il::refusal_evidence!(
-        "arity-witness",
-        "{:#x}: prepared again {:?}, settled {:?}: restated to the row",
-        node.0,
-        recovered.arity(),
-        row.arity()
-    );
-    db.note_arity_restated();
-    let bits = |location: SourceParameterLocation| match location {
-        SourceParameterLocation::Register(storage) => storage.size * 8,
-        SourceParameterLocation::Stack { size_bytes, .. } => size_bytes * 8,
-    };
-    let parameters = (row.parameters().iter())
-        .map(|parameter| r2source::SourceSettledParameter {
-            location: parameter.location(),
-            slot: parameter.slot(),
-            bits: bits(parameter.location()),
-        })
-        .collect::<Vec<_>>();
-    // Where its own interface cannot be restated, the row itself: its alone read at that arity.
-    let restated = (recovered.with_settled_parameters(&parameters, row.arity_floor().cloned()))
-        .unwrap_or_else(|_| row.as_ref().clone());
-    // The witness: no answer's arity differs from its row's (held at 0 by `census.py stats`).
-    if arity(&restated) != arity(&row) {
+    if arity(recovered) != arity(&row) {
+        r2il::refusal_evidence!(
+            "arity-witness",
+            "{:#x}: prepared again {:?}, settled {:?}",
+            node.0,
+            recovered.arity(),
+            row.arity()
+        );
         db.note_arity_unwitnessed();
-    }
-    let facts = (read.facts).map(|facts| facts.stated_by(restated.clone()));
-    let mapping = crate::native::mapping_premises(
-        (alone.0.interface.as_ref(), alone.0.premises),
-        (Some(&restated), read.premises),
-    );
-    CalleeRead {
-        interface: Some(restated),
-        facts,
-        mapping,
-        ..read
     }
 }
 
@@ -582,12 +552,7 @@ fn least_fixpoint<S: Source + Sync + 'static>(
     let mut deposited = Vec::new();
     for (at, read) in answers {
         let read = read.expect("every open member is answered");
-        let read = Shared(Arc::new(at_row(
-            db,
-            members[at],
-            &cycle.alone[at],
-            owned(&read.0),
-        )));
+        witness(db, members[at], read.0.interface.as_ref());
         match members[at] == node {
             true => own = Some(read),
             false => deposited.push((members[at], read)),
@@ -720,17 +685,6 @@ impl<'m> Cycle<'m> {
             .expect("every open member is resolved");
         let state = Assumed::read_state(&read.0);
         (state == Assumed::state(&self.assumed[at])).then_some(read)
-    }
-}
-
-/// A read's own copy.
-fn owned(read: &CalleeRead) -> CalleeRead {
-    CalleeRead {
-        interface: read.interface.clone(),
-        facts: read.facts.clone(),
-        premises: read.premises,
-        mapping: read.mapping,
-        skeleton: read.skeleton.clone(),
     }
 }
 
