@@ -1599,9 +1599,8 @@ const FLOAT_LANE_BESIDE_EAX: &[u8] = &[
     0xc3, // 1018 ret
 ];
 
-/// The float lane `f` writes reads xmm0 and xmm1 whatever the caller decides of the result: `f`'s
-/// alone read, its `Arity` row and its own `pdd`, prepared against the decided `int`, state the same
-/// two (D734; pumasim `QWidget::repaint` stated 7, 7 and 6).
+/// `f`'s alone read, `Arity` row and own `pdd` (prepared against the decided `int`) state the two
+/// floats its xmm0 lane reads (D734; pumasim `QWidget::repaint` stated 7, 7 and 6).
 #[test]
 fn a_root_states_its_row_whatever_its_result_decides() {
     let mut open = OpenProgram::of(Literal::of_code(

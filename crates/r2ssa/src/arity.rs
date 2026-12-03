@@ -1343,10 +1343,8 @@ impl RawReads {
     }
 }
 
-/// What an operation reads of the bytes `returned` hands back: through merges, byte views and an
-/// insert's base, by the byte rule, to the operations that wrote them; an entry byte handed back
-/// through them is no read, a `Copy` hand-back is (D358, OR22). In value order; a value is walked
-/// again only when it gains a byte: O(V × 65).
+/// What operations read of the bytes `returned` hands back, through merges, byte views and an
+/// insert's base; an entry byte never, a `Copy` hand-back is one (OR22, adr-cold-closure D734).
 pub(crate) fn handed_back_roots(
     graph: &crate::graph::SsaGraph,
     returned: impl IntoIterator<Item = (crate::ValueId, crate::bytes::ByteMask)>,
@@ -1358,6 +1356,7 @@ pub(crate) fn handed_back_roots(
     let mut handed = crate::dense::IdMap::<crate::ValueId, ByteMask>::new(graph.values.len());
     let mut roots = crate::dense::IdMap::<crate::ValueId, ByteMask>::new(graph.values.len());
     let mut back = returned.into_iter().collect::<Vec<_>>();
+    // A value is walked again only when it gains a byte: O(V × 65).
     while let Some((value, mask)) = back.pop() {
         let entry = handed.get_or_insert_with(value, || ByteMask::NONE);
         let before = *entry;
@@ -1612,9 +1611,9 @@ mod tests {
         }
     }
 
-    /// What `handed_back_roots` roots of x0 at the returns of `blocks`: each root's defining op and
-    /// bytes, `entry` for a value nothing defines.
-    fn handed_back(blocks: &[r2il::R2ILBlock]) -> Vec<(String, crate::bytes::ByteMask)> {
+    /// Asserts what `handed_back_roots` roots of x0 at the returns of `blocks`: each root's defining
+    /// op (`entry` where none) and bytes.
+    fn assert_handed_back(case: &str, blocks: &[r2il::R2ILBlock], expected: &[(&str, u64)]) {
         let mut spec = r2il::ArchSpec::new("aarch64");
         spec.addr_size = 8;
         for (name, offset) in [("x0", 0), ("x1", 8), ("x2", 16)] {
@@ -1623,150 +1622,126 @@ mod tests {
         let arch = crate::Arch::new(spec);
         let func = crate::SSAFunction::from_blocks_with_arch(blocks, Some(&arch)).expect("ssa");
         let graph = crate::graph::SsaGraph::from_function(&func);
-        let x0 = register(0, 8);
-        let lane = crate::liveout::FunctionLiveOut::over_every_return(&func, &graph, x0);
+        let lane =
+            crate::liveout::FunctionLiveOut::over_every_return(&func, &graph, register(0, 8));
         let returned = (lane.values.iter()).map(|value| (value, crate::bytes::ByteMask::All));
         let name = |value| match graph.def_inst(value).and_then(|inst| graph.op(inst)) {
             Some(op) => format!("{op:?}")
-                .split([' ', '(', '{'])
+                .split([' ', '{'])
                 .next()
                 .unwrap_or("op")
-                .into(),
+                .to_string(),
             None => "entry".to_string(),
         };
-        (handed_back_roots(&graph, returned).into_iter())
+        let found = (handed_back_roots(&graph, returned).into_iter())
             .map(|(value, mask)| (name(value), mask))
-            .collect()
+            .collect::<Vec<_>>();
+        let expected = (expected.iter())
+            .map(|(name, bytes)| (name.to_string(), crate::bytes::ByteMask::Bytes(*bytes)))
+            .collect::<Vec<_>>();
+        assert_eq!(found, expected, "{case}");
     }
 
-    /// The one return-root rule A1's witness and recovery share (D730, D734): through merges, byte
-    /// views and an insert's base by the byte rule to what wrote the bytes, an entry byte never; any
-    /// op, a `Copy` hand-back of the lane's own entry too (OR22), is a root.
+    fn block(at: u64, ops: Vec<r2il::R2ILOp>) -> r2il::R2ILBlock {
+        let mut block = r2il::R2ILBlock::new(at, 8);
+        ops.into_iter().for_each(|op| block.push(op));
+        block.push(r2il::R2ILOp::Return {
+            target: r2il::Varnode::constant(0, 8),
+        });
+        block
+    }
+
+    fn add(dst: r2il::Varnode, a: r2il::Varnode) -> r2il::R2ILOp {
+        let b = r2il::Varnode::constant(1, a.size);
+        r2il::R2ILOp::IntAdd { dst, a, b }
+    }
+
+    /// A1's and recovery's one return-root rule (D730, D734): any op is a root, a `Copy` hand-back of
+    /// the lane's own entry too (OR22); an entry byte handed back untouched is not.
     #[test]
-    fn handed_back_roots_reach_what_wrote_the_returned_bytes() {
-        use r2il::{R2ILBlock, R2ILOp, Varnode};
+    fn handed_back_roots_root_what_wrote_the_lane() {
+        use r2il::{R2ILOp::Copy, Varnode};
         let reg = Varnode::register;
-        let add = |dst: Varnode, a: Varnode| {
-            let b = Varnode::constant(1, a.size);
-            R2ILOp::IntAdd { dst, a, b }
-        };
-        let ret = || R2ILOp::Return {
-            target: Varnode::constant(0, 8),
-        };
-        let copy = |dst, src| R2ILOp::Copy { dst, src };
-        let block = |at: u64, ops: Vec<R2ILOp>| {
-            let mut block = R2ILBlock::new(at, 8);
-            ops.into_iter().for_each(|op| block.push(op));
-            block
-        };
-        let whole = crate::bytes::ByteMask::whole;
-        let cases: Vec<(&str, Vec<R2ILBlock>, Vec<(&str, crate::bytes::ByteMask)>)> = vec![
-            ("entry", vec![block(F, vec![ret()])], vec![]),
-            (
-                "copy: an operation, read",
-                vec![block(F, vec![copy(reg(0, 8), reg(8, 8)), ret()])],
-                vec![("Copy", whole(8))],
-            ),
-            (
-                "copies back to the lane's own entry: a read (OR22)",
-                vec![block(
-                    F,
-                    vec![
-                        copy(reg(16, 8), reg(0, 8)),
-                        copy(reg(0, 8), reg(16, 8)),
-                        ret(),
-                    ],
-                )],
-                vec![("Copy", whole(8))],
-            ),
-            (
-                "an op: what wrote the lane",
-                vec![block(F, vec![add(reg(0, 8), reg(8, 8)), ret()])],
-                vec![("IntAdd", whole(8))],
-            ),
-            (
-                "piece: the written half, not the entry half",
-                vec![block(
-                    F,
-                    vec![
-                        add(Varnode::unique(0x10, 4), reg(8, 4)),
-                        R2ILOp::Piece {
-                            dst: reg(0, 8),
-                            hi: Varnode::unique(0x10, 4),
-                            lo: reg(16, 4),
-                        },
-                        ret(),
-                    ],
-                )],
-                vec![("IntAdd", whole(4))],
-            ),
-            (
-                "subpiece: only the bytes it views",
-                vec![block(
-                    F,
-                    vec![
-                        add(Varnode::unique(0x10, 8), reg(8, 8)),
-                        add(Varnode::unique(0x20, 8), reg(16, 8)),
-                        R2ILOp::Piece {
-                            dst: Varnode::unique(0x30, 16),
-                            hi: Varnode::unique(0x20, 8),
-                            lo: Varnode::unique(0x10, 8),
-                        },
-                        R2ILOp::Subpiece {
-                            dst: reg(0, 8),
-                            src: Varnode::unique(0x30, 16),
-                            offset: 8,
-                        },
-                        ret(),
-                    ],
-                )],
-                vec![("IntAdd", whole(8))],
-            ),
-            (
-                "insert: the base walked past its lane, the lane and position read",
-                vec![block(
-                    F,
-                    vec![
-                        add(Varnode::unique(0x10, 8), reg(8, 8)),
-                        add(Varnode::unique(0x20, 4), reg(16, 4)),
-                        R2ILOp::Insert {
-                            dst: reg(0, 8),
-                            src: Varnode::unique(0x10, 8),
-                            value: Varnode::unique(0x20, 4),
-                            position: Varnode::constant(0, 8),
-                        },
-                        ret(),
-                    ],
-                )],
-                vec![
-                    ("IntAdd", crate::bytes::ByteMask::Bytes(0xf0)),
-                    ("IntAdd", whole(4)),
-                    ("entry", whole(8)),
-                ],
-            ),
-            (
-                "merge: the arm the body wrote, not the arm it handed back",
-                vec![
-                    block(
-                        F,
-                        vec![R2ILOp::CBranch {
-                            target: Varnode::constant(F + 0x10, 8),
-                            cond: reg(16, 1),
-                        }],
-                    ),
-                    block(F + 8, vec![add(reg(0, 8), reg(8, 8))]),
-                    block(F + 0x10, vec![ret()]),
-                ],
-                vec![("IntAdd", whole(8))],
-            ),
+        assert_handed_back("entry", &[block(F, vec![])], &[]);
+        let copy = vec![Copy {
+            dst: reg(0, 8),
+            src: reg(8, 8),
+        }];
+        assert_handed_back("copy", &[block(F, copy)], &[("Copy", 0xff)]);
+        let back = vec![
+            Copy {
+                dst: reg(16, 8),
+                src: reg(0, 8),
+            },
+            Copy {
+                dst: reg(0, 8),
+                src: reg(16, 8),
+            },
         ];
-        for (case, blocks, expected) in cases {
-            let found = handed_back(&blocks);
-            let expected = (expected.into_iter())
-                .map(|(name, mask)| (name.to_string(), mask))
-                .collect::<Vec<_>>();
-            assert_eq!(found, expected, "{case}");
-        }
+        assert_handed_back(
+            "copies back to the lane's own entry",
+            &[block(F, back)],
+            &[("Copy", 0xff)],
+        );
+        let op = vec![add(reg(0, 8), reg(8, 8))];
+        assert_handed_back("an op", &[block(F, op)], &[("IntAdd", 0xff)]);
+    }
+
+    /// The rule walks merges, byte views and an insert's base by the byte rule: only the bytes that
+    /// reach the lane, never the arm or half that hands an entry back.
+    #[test]
+    fn handed_back_roots_walk_views_and_merges() {
+        use r2il::{R2ILOp, Varnode};
+        let (reg, unique) = (Varnode::register, Varnode::unique);
+        let piece = vec![
+            add(unique(0x10, 4), reg(8, 4)),
+            R2ILOp::Piece {
+                dst: reg(0, 8),
+                hi: unique(0x10, 4),
+                lo: reg(16, 4),
+            },
+        ];
+        assert_handed_back("piece", &[block(F, piece)], &[("IntAdd", 0xf)]);
+        let view = vec![
+            add(unique(0x10, 8), reg(8, 8)),
+            add(unique(0x20, 8), reg(16, 8)),
+            R2ILOp::Piece {
+                dst: unique(0x30, 16),
+                hi: unique(0x20, 8),
+                lo: unique(0x10, 8),
+            },
+            R2ILOp::Subpiece {
+                dst: reg(0, 8),
+                src: unique(0x30, 16),
+                offset: 8,
+            },
+        ];
+        assert_handed_back("subpiece", &[block(F, view)], &[("IntAdd", 0xff)]);
+        let insert = vec![
+            add(unique(0x10, 8), reg(8, 8)),
+            add(unique(0x20, 4), reg(16, 4)),
+            R2ILOp::Insert {
+                dst: reg(0, 8),
+                src: unique(0x10, 8),
+                value: unique(0x20, 4),
+                position: Varnode::constant(0, 8),
+            },
+        ];
+        let lanes = [("IntAdd", 0xf0), ("IntAdd", 0xf), ("entry", 0xff)];
+        assert_handed_back(
+            "insert: base past its lane, lane, position",
+            &[block(F, insert)],
+            &lanes,
+        );
+        let mut test = r2il::R2ILBlock::new(F, 8);
+        test.push(R2ILOp::CBranch {
+            target: Varnode::constant(F + 0x10, 8),
+            cond: reg(16, 1),
+        });
+        let mut wrote = r2il::R2ILBlock::new(F + 8, 8);
+        wrote.push(add(reg(0, 8), reg(8, 8)));
+        let merge = [test, wrote, block(F + 0x10, vec![])];
+        assert_handed_back("merge", &merge, &[("IntAdd", 0xff)]);
     }
 
     /// `rdi`, `rsi`, `rdx` and `rcx`'s offsets, then `xmm0` to `xmm3`'s.
