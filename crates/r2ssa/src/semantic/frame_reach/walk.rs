@@ -1590,6 +1590,45 @@ fn fill(words: &mut [u64], from: usize, to: usize) {
     }
 }
 
+/// Each register's definition on the dominator-tree path a walk is at, with the log that restores
+/// what a subtree's definitions replaced.
+#[derive(Default)]
+struct Holding {
+    current: BTreeMap<crate::CanonicalStorageId, VarId>,
+    undo: Vec<(crate::CanonicalStorageId, Option<VarId>)>,
+}
+
+impl Holding {
+    fn define(&mut self, storage: Option<crate::CanonicalStorageId>, var: VarId) {
+        if let Some(storage) = storage {
+            self.undo.push((storage, self.current.insert(storage, var)));
+        }
+    }
+
+    /// The definitions held now that are `wanted` versions.
+    fn wanted<'a>(
+        &'a self,
+        wanted: &'a BTreeMap<crate::CanonicalStorageId, BTreeSet<VarId>>,
+    ) -> impl Iterator<Item = VarId> + 'a {
+        let held = move |(storage, var): (&_, &VarId)| {
+            (wanted.get(storage)).is_some_and(|vars| vars.contains(var))
+        };
+        (self.current.iter())
+            .filter(move |at| held(*at))
+            .map(|(_, var)| *var)
+    }
+
+    /// Back to the state the log had at `mark`.
+    fn rewind(&mut self, mark: usize) {
+        for (storage, previous) in self.undo.drain(mark..).rev() {
+            match previous {
+                Some(var) => self.current.insert(storage, var),
+                None => self.current.remove(&storage),
+            };
+        }
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// Blocks `reaching_rewrites` evaluated.
@@ -2014,12 +2053,17 @@ impl<'a> Walker<'a> {
     }
 
     fn set(&mut self, var: VarId, value: Value) {
-        let joined = self
+        let mut joined = self
             .values
             .get(var)
             .map_or_else(|| value.clone(), |known| known.join(&value));
+        // A stack pointer no offset places points below its last place by an unstated amount: at
+        // no place, so nothing derived from it opens a run over the fixed frame (D755).
+        if !joined.placed() && self.is_stack_pointer(var) {
+            joined = Value::Top;
+        }
         if self.values.get(var) != Some(&joined) {
-            if !joined.placed() && self.is_stack_pointer(var) {
+            if joined == Value::Top && self.is_stack_pointer(var) {
                 self.dynamic_at(var);
             }
             self.values.insert(var, joined);
@@ -2036,8 +2080,8 @@ impl<'a> Walker<'a> {
         pointer.is_some() && self.func.storage_of(var) == pointer
     }
 
-    /// The stack pointer `var` holds an address no offset places: the frame is dynamic (D355), and
-    /// what is reached through it is bounded by no place, so every place may be (D755).
+    /// The stack pointer `var` holds `Top`, no place: the frame is dynamic (D355), and what is
+    /// reached through it is bounded by no place, so every place may be (D755).
     fn dynamic_at(&mut self, var: VarId) {
         let instruction = match self.defs.op(var) {
             Some((id, _)) => self.func.instruction_of(*id),
@@ -2302,27 +2346,95 @@ impl<'a> Walker<'a> {
         partial
     }
 
-    /// A tail transfer hands its callee every register: an address one holds where the transfer
-    /// runs escapes (D381). `O((values + blocks) log blocks)` through one dominator index.
+    /// A tail transfer hands on what each register holds where it runs: the nearest definition up
+    /// its dominator chain (D381), where SSA keeps the merge (D757).
     fn hand_to_tails(&mut self) {
-        let tails = (self.site.calls.iter()).filter(|call| call.tail);
-        let reach = self.defs.reach_of(self.func, tails.map(|call| call.op));
-        if reach.is_empty() {
+        let mut wanted = BTreeMap::<crate::CanonicalStorageId, BTreeSet<VarId>>::new();
+        for (var, _) in self.values.iter().filter(|(var, _)| *var != self.entry_sp) {
+            let storage = self.func.storage_of(var).filter(|storage| {
+                storage.space == crate::CanonicalStorageSpace::Register
+                    && !self.sinks.bases.contains(&Some(*storage))
+            });
+            if let Some(storage) = storage {
+                wanted.entry(storage).or_default().insert(var);
+            }
+        }
+        let mut tails = BTreeMap::<u64, BTreeSet<usize>>::new();
+        let calls = (self.site.calls.iter()).filter(|call| call.tail);
+        for (block, at) in calls.filter_map(|call| self.defs.position(call.op)) {
+            tails.entry(block).or_default().insert(at);
+        }
+        if wanted.is_empty() || tails.is_empty() {
             return;
         }
-        let handed = (self.values.iter())
-            .filter(|(var, _)| *var != self.entry_sp)
-            .filter(|(var, _)| {
-                self.func.storage_of(*var).is_some_and(|storage| {
-                    storage.space == crate::CanonicalStorageSpace::Register
-                        && !self.sinks.bases.contains(&Some(storage))
-                })
-            })
-            .filter(|(var, _)| self.defs.defined_before_some(*var, &reach))
-            .map(|(_, value)| value.clone())
+        let handed = (self.held_at_tails(&tails, &wanted).iter())
+            .filter_map(|var| self.values.get(*var).cloned())
             .collect::<Vec<_>>();
         for value in &handed {
             self.escape(value);
+        }
+    }
+
+    /// The `wanted` values their registers hold before each tail operation (`tails`, by block):
+    /// SSA renaming's preorder walk of the dominator tree. `O(blocks + ops + tails x registers)`.
+    fn held_at_tails(
+        &self,
+        tails: &BTreeMap<u64, BTreeSet<usize>>,
+        wanted: &BTreeMap<crate::CanonicalStorageId, BTreeSet<VarId>>,
+    ) -> BTreeSet<VarId> {
+        let mut held = BTreeSet::new();
+        let mut holding = Holding::default();
+        let mut path = Vec::<(u64, usize)>::new();
+        let mut reached = BTreeSet::new();
+        let tree = self.func.domtree();
+        for addr in tree.preorder() {
+            while let Some(&(top, mark)) = path.last()
+                && Some(top) != tree.idom(addr)
+            {
+                path.pop();
+                holding.rewind(mark);
+            }
+            path.push((addr, holding.undo.len()));
+            let at = tails.get(&addr);
+            self.held_in_block(addr, (at, wanted), &mut holding, &mut held);
+            if at.is_some() {
+                reached.insert(addr);
+            }
+        }
+        // A block the tree does not reach has no dominator: only its own definitions are held.
+        for (addr, at) in tails.iter().filter(|(addr, _)| !reached.contains(*addr)) {
+            let mut alone = Holding::default();
+            self.held_in_block(*addr, (Some(at), wanted), &mut alone, &mut held);
+        }
+        held
+    }
+
+    /// One block of [`Self::held_at_tails`]: its merges, then its operations in order, each tail
+    /// reading what `holding` states before it runs.
+    fn held_in_block(
+        &self,
+        addr: u64,
+        (tails, wanted): (
+            Option<&BTreeSet<usize>>,
+            &BTreeMap<crate::CanonicalStorageId, BTreeSet<VarId>>,
+        ),
+        holding: &mut Holding,
+        held: &mut BTreeSet<VarId>,
+    ) {
+        let Some(block) = self.func.get_block(addr) else {
+            return;
+        };
+        let storage = |var: VarId| (self.func.storage_of(var)).filter(|at| wanted.contains_key(at));
+        for phi in block.phis() {
+            holding.define(storage(phi.dst), phi.dst);
+        }
+        for (at, op) in block.ops().iter().enumerate() {
+            if tails.is_some_and(|tails| tails.contains(&at)) {
+                held.extend(holding.wanted(wanted));
+            }
+            if let Some(var) = op.dst() {
+                holding.define(storage(*var), *var);
+            }
         }
     }
 
@@ -3074,5 +3186,45 @@ mod tests {
             })
         );
         assert!(points.whole);
+    }
+
+    /// D755: `x1 = sp - 0x20; sp = sp - x0` (alloca), then `x1` stored through the moved `sp`: the
+    /// store is at no place, and the one point is the frame pointer's, placed before the move.
+    #[test]
+    fn an_unplaced_stack_pointer_reaches_no_place_the_frame_pointer_states() {
+        use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
+        let (sp, fp) = (Varnode::register(16, 8), Varnode::register(8, 8));
+        let ops = [
+            R2ILOp::IntSub {
+                dst: fp.clone(),
+                a: sp.clone(),
+                b: Varnode::constant(0x20, 8),
+            },
+            R2ILOp::IntSub {
+                dst: sp.clone(),
+                a: sp.clone(),
+                b: Varnode::register(0, 8),
+            },
+            R2ILOp::Store {
+                space: SpaceId::Ram,
+                addr: sp,
+                val: fp,
+            },
+        ];
+        let mut block = R2ILBlock::new(0x1000, 12);
+        for (at, op) in (0x1000..).step_by(4).zip(ops) {
+            block.push_from(op, at);
+        }
+        let points = points_of(&[block.clone()]);
+        assert_eq!(
+            points.dynamic_frame(),
+            Some(DynamicFrame {
+                instruction: 0x1004
+            })
+        );
+        assert_eq!(
+            extents_of(&[block]),
+            BTreeMap::from([(-0x20, BTreeSet::from([Extent::Either]))])
+        );
     }
 }

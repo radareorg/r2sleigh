@@ -5,9 +5,9 @@ use super::*;
 
 mod walk;
 
-use walk::Origin;
 pub(crate) use walk::{Access, Accesses, Evidence, FrameWalk, PlaceBits, PlaceFacts, walk};
 pub use walk::{DynamicFrame, FramePoint, FramePoints};
+use walk::{Extent, Origin};
 
 /// What one call reaches of the frame besides what has escaped.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,10 +215,9 @@ pub(crate) fn escape_spans(
         return Vec::new();
     };
     // Without the convention's saves nothing bounds a run below the return address.
-    if points.whole
-        || machine_context
-            .and_then(SourceMachineContext::calls)
-            .is_none()
+    if machine_context
+        .and_then(SourceMachineContext::calls)
+        .is_none()
     {
         return Vec::new();
     }
@@ -267,9 +266,11 @@ pub(crate) fn escape_spans(
             Origin::Points(points) => points.as_slice(),
             Origin::Unplaced => &[],
         });
+    // A derived point is where its address was computed from, not where it lies; under `whole`
+    // nothing keeps it in that place's object, so it opens no run (D755).
     let opens = (points.escaped.iter())
         .chain(unplaced_accesses)
-        .filter(|point| point.at < 0)
+        .filter(|point| point.at < 0 && !(points.whole && point.extent == Extent::Derived))
         .map(|point| {
             // An interior address opens the run at the place it lies inside.
             let inside = (widths.range(..=point.at).next_back())

@@ -4,6 +4,7 @@
 use crate::common;
 
 use common::{BASE, GLIBC, Literal};
+use r2engine::program::info::Fate;
 use r2engine::program::{Libc, OpenProgram, PlatformEvidence};
 use r2ssa::body_boundary::SlotUse;
 use r2ssa::{SourceFloorCause, SourceUnprovenCall};
@@ -749,6 +750,144 @@ fn an_unfollowed_transfer_is_a_floor_of_that_cause() {
     const CODE: &[u8] = &[0x48, 0x89, 0xf8, 0xff, 0xe0];
     let cause = floor_cause(Literal::of_code(CODE, &[("f", BASE, 5)]));
     assert_eq!(cause, [SourceFloorCause::UnresolvedTransfer]);
+}
+
+/// `f`, glibc's `_IO_sgetn` shape: a vtable slot's `jmp rax`, on its slow path after `rdi`, `rsi`
+/// and `rdx` are spilled around `call check` and reloaded; `check: ret`.
+const SPILLED_INTO_AN_UNRESOLVED_TAIL: &[u8] = &[
+    0x53, // 1000 push rbx
+    0x48, 0x83, 0xec, 0x20, // 1001 sub rsp, 0x20
+    0x48, 0x8b, 0x9f, 0x98, 0x00, 0x00, 0x00, // 1005 mov rbx, [rdi + 0x98]
+    0x48, 0x81, 0xfb, 0x00, 0x01, 0x00, 0x00, // 100c cmp rbx, 0x100
+    0x76, 0x0b, // 1013 jbe 0x1020
+    0x48, 0x8b, 0x43, 0x20, // 1015 mov rax, [rbx + 0x20]
+    0x48, 0x83, 0xc4, 0x20, // 1019 add rsp, 0x20
+    0x5b, // 101d pop rbx
+    0xff, 0xe0, // 101e jmp rax
+    0x48, 0x89, 0x3c, 0x24, // 1020 mov [rsp], rdi
+    0x48, 0x89, 0x74, 0x24, 0x08, // 1024 mov [rsp + 8], rsi
+    0x48, 0x89, 0x54, 0x24, 0x10, // 1029 mov [rsp + 0x10], rdx
+    0xe8, 0x1d, 0x00, 0x00, 0x00, // 102e call 0x1050
+    0x48, 0x8b, 0x3c, 0x24, // 1033 mov rdi, [rsp]
+    0x48, 0x8b, 0x74, 0x24, 0x08, // 1037 mov rsi, [rsp + 8]
+    0x48, 0x8b, 0x54, 0x24, 0x10, // 103c mov rdx, [rsp + 0x10]
+    0x48, 0x8b, 0x43, 0x20, // 1041 mov rax, [rbx + 0x20]
+    0x48, 0x83, 0xc4, 0x20, // 1045 add rsp, 0x20
+    0x5b, // 1049 pop rbx
+    0xff, 0xe0, // 104a jmp rax
+    0xcc, 0xcc, 0xcc, 0xcc, // 104c padding
+    0xc3, // 1050 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1051 padding
+];
+
+/// Registers that reach only an unresolved tail may be its target's arguments, never proven ones:
+/// `f` reads `rdi`, so it takes at least one, a floor its transfer names (D37, D755).
+#[test]
+fn registers_only_an_unresolved_tail_may_read_leave_a_floor() {
+    let functions = [("f", BASE, 0x4c), ("check", BASE + 0x50, 1)];
+    let mut open = OpenProgram::of(Literal::of_code(
+        SPILLED_INTO_AN_UNRESOLVED_TAIL,
+        &functions,
+    ));
+    let info = open.function_info(BASE).expect("it is described");
+    let floor = info.floor.as_ref().expect("its arity is a floor");
+    assert!(
+        floor
+            .causes()
+            .contains(&SourceFloorCause::UnresolvedTransfer),
+        "{floor:?}"
+    );
+    assert_eq!(info.arguments.len(), 1, "{:?}", info.arguments);
+}
+
+/// `f` homes `rdi` and `rsi`, takes the first home's address into `rsi`, reloads both and leaves
+/// through `jmp rax`.
+const HOMES_RELOADED_FOR_AN_UNRESOLVED_TAIL: &[u8] = &[
+    0x48, 0x83, 0xec, 0x28, // 1000 sub rsp, 0x28
+    0x48, 0x89, 0x7c, 0x24, 0x08, // 1004 mov [rsp + 8], rdi
+    0x48, 0x89, 0x74, 0x24, 0x10, // 1009 mov [rsp + 0x10], rsi
+    0x48, 0x8d, 0x74, 0x24, 0x08, // 100e lea rsi, [rsp + 8]
+    0x48, 0x8b, 0x74, 0x24, 0x10, // 1013 mov rsi, [rsp + 0x10]
+    0x48, 0x8b, 0x7c, 0x24, 0x08, // 1018 mov rdi, [rsp + 8]
+    0x48, 0x83, 0xc4, 0x28, // 101d add rsp, 0x28
+    0xff, 0xe0, // 1021 jmp rax
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // padding
+];
+
+/// A dead frame address before an unresolved tail hands nothing on, so the homes reloaded for the
+/// tail are no observed reads: at least 0 (D37, D755; escaping the dead `lea` stated at least 2).
+#[test]
+fn a_dead_frame_address_before_an_unresolved_tail_observes_no_home() {
+    let functions = [("f", BASE, 0x23)];
+    let literal = Literal::of_code(HOMES_RELOADED_FOR_AN_UNRESOLVED_TAIL, &functions);
+    let info = OpenProgram::of(literal)
+        .function_info(BASE)
+        .expect("it is described");
+    let floor = info.floor.as_ref().expect("its arity is a floor");
+    assert_eq!(
+        floor.causes(),
+        [
+            SourceFloorCause::UnresolvedTransfer,
+            SourceFloorCause::Homed
+        ]
+    );
+    assert!(info.arguments.is_empty(), "{:?}", info.arguments);
+}
+
+/// i386 `f` hands `&info` (entry.sp-0x3c) to `g`, glibc's `__sysinfo`: `mov ebx, [esp + 4]` for
+/// `call gs:[0x10]`, the vDSO's system-call entry; `h` uses `int 0x80`. `f` reads what it wrote.
+const I386_SYSCALL_WRAPPERS: &[u8] = &[
+    0x83, 0xec, 0x4c, // 1000 sub esp, 0x4c
+    0x8d, 0x44, 0x24, 0x10, // 1003 lea eax, [esp + 0x10]
+    0x50, // 1007 push eax
+    0xe8, 0x13, 0x00, 0x00, 0x00, // 1008 call 0x1020
+    0x83, 0xc4, 0x04, // 100d add esp, 4
+    0x8b, 0x44, 0x24, 0x14, // 1010 mov eax, [esp + 0x14]
+    0x83, 0xc4, 0x4c, // 1014 add esp, 0x4c
+    0xc3, // 1017 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // padding
+    0x89, 0xda, // 1020 mov edx, ebx
+    0x8b, 0x5c, 0x24, 0x04, // 1022 mov ebx, [esp + 4]
+    0xb8, 0x74, 0x00, 0x00, 0x00, // 1026 mov eax, 0x74
+    0x65, 0xff, 0x15, 0x10, 0x00, 0x00, 0x00, // 102b call gs:[0x10]
+    0x89, 0xd3, // 1032 mov ebx, edx
+    0xc3, // 1034 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // padding
+    0x89, 0xda, // 1040 mov edx, ebx
+    0x8b, 0x5c, 0x24, 0x04, // 1042 mov ebx, [esp + 4]
+    0xb8, 0x74, 0x00, 0x00, 0x00, // 1046 mov eax, 0x74
+    0xcd, 0x80, // 104b int 0x80
+    0x89, 0xd3, // 104d mov ebx, edx
+    0xc3, // 104f ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // padding
+];
+
+/// A wrapper handing the kernel its stack argument in `ebx` reads it, so its arity is no exact 0,
+/// and the object `f` hands it escapes (level01 `__get_phys_pages` and its `struct sysinfo`).
+#[test]
+#[ignore = "red until D756: both wrappers state exactly 0 and f promotes its object's slots"]
+fn an_i386_system_call_wrapper_reads_its_stack_argument() {
+    let functions = [
+        ("f", BASE, 0x18),
+        ("g", BASE + 0x20, 0x15),
+        ("h", BASE + 0x40, 0x10),
+    ];
+    let literal = Literal::of_code(I386_SYSCALL_WRAPPERS, &functions).in_i386();
+    let mut open = OpenProgram::of(literal);
+    for wrapper in [BASE + 0x20, BASE + 0x40] {
+        let info = open.function_info(wrapper).expect("it is described");
+        let exact = info.floor.is_none().then_some(info.arguments.len());
+        assert_ne!(exact, Some(0), "{wrapper:#x}");
+    }
+    let info = open.function_info(BASE).expect("it is described");
+    let object = (info.locals.iter()).find(|local| local.offset == -0x3c);
+    assert!(
+        object.is_some_and(|local| !matches!(local.fate, Some(Fate::Promoted { .. }))),
+        "{:?}",
+        info.locals
+    );
 }
 
 /// `mov eax, esi; ret`, and a caller that hands it `5` in `esi`.
