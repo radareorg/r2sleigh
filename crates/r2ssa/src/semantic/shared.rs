@@ -849,10 +849,9 @@ impl EntryCandidates {
             if storages[0] == storages[1] {
                 storages[1] = None;
             }
-            for storage in storages.into_iter().flatten() {
-                if value.var.size == storage.size {
-                    candidates.entry(storage).or_default().push(value.id);
-                }
+            let sized = storages.into_iter().flatten();
+            for storage in sized.filter(|storage| value.var.size == storage.size) {
+                candidates.entry(storage).or_default().push(value.id);
             }
         }
         Self(candidates)
