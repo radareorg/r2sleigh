@@ -389,7 +389,7 @@ impl DeadPhis {
         obligations: &SemanticObligationInventory,
         observed: &crate::dense::IdSet<ValueId>,
     ) {
-        if !r2il::refusal_evidence::tracing() {
+        if !r2il::refusal_evidence::traces("observed-through-dead-merge") {
             return;
         }
         for value in &graph.values {

@@ -627,7 +627,7 @@ impl SSAFunction {
         // and the edge it disagreed about; discarding it left the reader with
         // "malformed SSA source input" and nothing to look at.
         validate_ssa_function(&function).map_err(|error| {
-            if r2il::refusal_evidence::tracing() {
+            if r2il::refusal_evidence::traces("ssa-integrity") {
                 let mut addrs = function.block_order.clone();
                 addrs.sort_unstable();
                 eprintln!("ssa block domain ({}): {addrs:x?}", addrs.len());

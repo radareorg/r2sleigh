@@ -1311,7 +1311,7 @@ fn last_stop(
             consider(stops.last_barrier(block, true, from, to));
         }
     }
-    if r2il::refusal_evidence::tracing() {
+    if r2il::refusal_evidence::traces("reaching-abi-value") {
         let read_from = last.map_or(from, |(at, ..)| at + 1);
         trace_walk(
             &search,

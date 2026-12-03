@@ -624,7 +624,7 @@ impl ObligationLedger {
             conflicts: self.conflicts.values().sum(),
             ..LedgerClosure::default()
         };
-        let trace = r2il::refusal_evidence::tracing();
+        let trace = r2il::refusal_evidence::traces("obligation-outcome");
         for (id, outcome) in self.entries() {
             match outcome {
                 Outcome::Rendered => closure.rendered += 1,

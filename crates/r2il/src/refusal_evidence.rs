@@ -27,7 +27,7 @@
 use std::sync::OnceLock;
 
 /// Which predicates `R2DEC_TRACE_REFUSAL` traces: unset none, `1` or empty every one, else the
-/// comma-separated predicate names it lists (`arity-containment` alone for `census.py contain`).
+/// comma-separated predicate names it lists, so `0` names none (doc/testing.md, "Diagnostics").
 fn traced() -> &'static Option<Option<Box<[String]>>> {
     static TRACED: OnceLock<Option<Option<Box<[String]>>>> = OnceLock::new();
     TRACED.get_or_init(|| {
@@ -37,15 +37,8 @@ fn traced() -> &'static Option<Option<Box<[String]>>> {
     })
 }
 
-/// Whether refusal tracing is on, for any predicate.
-///
-/// Read once. The predicates this guards sit in loops over every value in a
-/// function, and an environment lookup per refusal was measurable.
-pub fn tracing() -> bool {
-    traced().is_some()
-}
-
-/// Whether `predicate`'s operands are printed: tracing is on and names it, or names none.
+/// Whether `predicate`'s operands are printed: tracing is on and names it, or names none. Every
+/// trace, the macro's or a caller's own, asks this by its predicate's name; the variable is read once.
 pub fn traces(predicate: &str) -> bool {
     match traced() {
         None => false,
