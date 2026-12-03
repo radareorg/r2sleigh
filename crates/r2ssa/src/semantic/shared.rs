@@ -832,21 +832,21 @@ pub(crate) fn reaching_abi_value_in_block_with_policy(
     )
 }
 
-/// The value `storage` holds before operation `boundary_op_index` of a block: a walk back from it.
-pub(crate) fn reaching_abi_value_from(
-    (function, prep, graph, machine_context): (
-        &SSAFunction,
-        Option<&crate::DecompilePrepFacts>,
-        &SsaGraph,
-        &SourceMachineContext,
-    ),
-    (block_addr, boundary_op_index): (u64, usize),
+/// What a walk reads of the function and the graph.
+pub(crate) type WalkBody<'a> = (
+    &'a SSAFunction,
+    Option<&'a crate::DecompilePrepFacts>,
+    &'a SsaGraph,
+    &'a SourceMachineContext,
+);
+
+/// The walk back for `storage` under the one policy every reaching walk takes.
+fn reaching_abi<'a>(
+    (_, prep, graph, machine_context): WalkBody<'a>,
     storage: CanonicalStorageId,
     allow_distinct_phi_inputs: bool,
-) -> Option<ReachingAbiState> {
-    let visited = BTreeMap::new();
-    let search = ReachingAbi {
-        function,
+) -> ReachingAbi<'a> {
+    ReachingAbi {
         machine_context,
         prep,
         graph,
@@ -860,12 +860,22 @@ pub(crate) fn reaching_abi_value_from(
                 .then(|| machine_context.stack_pointer_carrier())
                 .flatten(),
         },
-    };
+    }
+}
+
+/// The value `storage` holds before operation `boundary_op_index` of a block: a walk back from it.
+pub(crate) fn reaching_abi_value_from(
+    body: WalkBody<'_>,
+    (block_addr, boundary_op_index): (u64, usize),
+    storage: CanonicalStorageId,
+    allow_distinct_phi_inputs: bool,
+) -> Option<ReachingAbiState> {
+    let search = reaching_abi(body, storage, allow_distinct_phi_inputs);
     match reaching_abi_value_before(
         search,
         block_addr,
         boundary_op_index,
-        &visited,
+        &mut BTreeMap::new(),
         &mut BTreeMap::new(),
     )? {
         ReachingAbiPath::Reaches(state) => Some(state),
@@ -882,7 +892,7 @@ pub(crate) fn trace_call_definitions() -> bool {
 pub(crate) fn reaching_abi_value_at_end(
     search: ReachingAbi<'_>,
     block_addr: u64,
-    visited: &BTreeMap<u64, usize>,
+    visited: &mut BTreeMap<u64, usize>,
     memo: &mut BTreeMap<u64, Option<ReachingAbiPath>>,
 ) -> Option<ReachingAbiPath> {
     let boundary = (search.graph)
@@ -1121,24 +1131,239 @@ pub(crate) fn narrowed_argument(
     }
 }
 
+/// What one operation, read back from a boundary, decides for the storage a walk wants.
+#[derive(Clone, Copy)]
+enum Step {
+    /// It writes nothing the walk wants: the walk reads on.
+    Read,
+    /// The walk's answer from here, `None` refusing, and why.
+    Stop(Option<ReachingAbiPath>, Why),
+}
+
+/// Why an operation decides a walk, for its refusal evidence.
+#[derive(Clone, Copy)]
+enum Why {
+    Barrier,
+    Defines,
+    Inserts,
+    LowLane,
+    Slice,
+}
+
+/// The walk's answer at `producer`'s output, or at its input `input`, refusing where it has none.
+fn reaches(graph: &SsaGraph, producer: InstId, input: Option<usize>, why: Why) -> Step {
+    let inst = graph.inst(producer);
+    let value = match input {
+        None => inst.and_then(|inst| inst.output),
+        Some(input) => inst.and_then(|inst| graph.inputs(inst.id).get(input).copied()),
+    };
+    let reached = value.map(|value| ReachingAbiPath::Reaches(ReachingAbiState::Value(value)));
+    Step::Stop(reached, why)
+}
+
+/// What `producer` decides for `search`'s storage, reading only what `WalkStops` keys it by: every
+/// operation of one key decides alike (doc/adr-cold-closure.md, Reaching walks).
+fn step(search: &ReachingAbi<'_>, producer: InstId) -> Step {
+    let ReachingAbi {
+        graph,
+        machine_context,
+        storage,
+        policy,
+        ..
+    } = *search;
+    let Some(op) = graph.op(producer) else {
+        return Step::Read;
+    };
+    // A call's clobbers are the `CallDefine`s after it, which the overlap check sees; the call
+    // bars only the carrier its transfer moves. A user operation writes only its named output.
+    if policy.calls_are_barriers
+        && (matches!(op, SSAOp::Return { .. })
+            || (op.is_call()
+                && (policy.transfer_carrier)
+                    .is_some_and(|carrier| register_storages_overlap(carrier, storage))))
+    {
+        return Step::Stop(None, Why::Barrier);
+    }
+    let written = (op.dst()).and_then(|_| graph.written_storage(graph.inst(producer)?));
+    let Some(dst_storage) = written.filter(|dst| register_storages_overlap(*dst, storage)) else {
+        return Step::Read;
+    };
+    if dst_storage == storage {
+        return reaches(graph, producer, None, Why::Defines);
+    }
+    // A call defines the program root, never an alias: the root's value answers its low lane
+    // (doc/adr-byte-relation.md, B3), and any other lane fails closed below.
+    if matches!(op, SSAOp::CallDefine { .. })
+        && machine_context.is_low_lane_of(storage, dst_storage)
+    {
+        return reaches(graph, producer, None, Why::LowLane);
+    }
+    // A lane write into the root: the inserted value where the lane is the storage wanted, an
+    // older definition where it is beside it.
+    if let SSAOp::Insert(insert) = op
+        && contained_register_storage_offset(dst_storage, storage).is_some()
+        && let Some(lsb_bits) = graph.var(insert.position).constant_bits()
+    {
+        let lane = CanonicalStorageId {
+            space: dst_storage.space,
+            offset: dst_storage.offset + lsb_bits / 8,
+            size: graph.var(insert.value).size,
+        };
+        if lane == storage {
+            return reaches(graph, producer, Some(1), Why::Inserts);
+        }
+        if lsb_bits % 8 == 0 && !register_storages_overlap(lane, storage) {
+            return Step::Read;
+        }
+    }
+    // Any other write of a root the storage is the low lane of: the root's value answers it (B3).
+    if machine_context.is_low_lane_of(storage, dst_storage) {
+        return reaches(graph, producer, None, Why::LowLane);
+    }
+    // A later overlapping slice hides an older exact-width definition, and boundary recovery has
+    // no implicit register-merge semantics: fail closed.
+    Step::Stop(None, Why::Slice)
+}
+
+/// The answer of the last operation of `block` in `from..to` that decides the walk: the last of
+/// each `WalkStops` key that decides it, the latest of those. O(K log ops) for K keys near it.
+fn last_stop(
+    search: ReachingAbi<'_>,
+    block: crate::graph::BlockId,
+    (from, to): (usize, usize),
+) -> Option<Option<ReachingAbiPath>> {
+    let ReachingAbi {
+        graph,
+        storage,
+        policy,
+        ..
+    } = search;
+    let insts = graph.op_insts(block);
+    let stops = &graph.walk_stops;
+    let mut last: Option<(usize, Option<ReachingAbiPath>, Why)> = None;
+    let mut consider = |index: Option<usize>| {
+        let index = index.filter(|index| last.is_none_or(|(at, ..)| *index > at))?;
+        if let Step::Stop(decided, why) = step(&search, *insts.get(index)?) {
+            last = Some((index, decided, why));
+        }
+        Some(())
+    };
+    for run in stops.writes_near(block, storage) {
+        let ends = run.partition_point(|(.., index)| (*index as usize) < to);
+        let index = ends.checked_sub(1).map(|at| run[at].3 as usize);
+        consider(index.filter(|index| *index >= from));
+    }
+    if policy.calls_are_barriers {
+        consider(stops.last_barrier(block, false, from, to));
+        let moved = (policy.transfer_carrier)
+            .is_some_and(|carrier| register_storages_overlap(carrier, storage));
+        if moved {
+            consider(stops.last_barrier(block, true, from, to));
+        }
+    }
+    if r2il::refusal_evidence::tracing() {
+        let read_from = last.map_or(from, |(at, ..)| at + 1);
+        trace_walk(
+            &search,
+            block,
+            (read_from, to),
+            last.map(|(at, _, why)| (at, why)),
+        );
+    }
+    last.map(|(_, decided, _)| decided)
+}
+
+/// A block's answer over `from..to` read from `WalkStops`, and by `step` over each operation from
+/// `to` back: the oracle the index answers as.
+#[cfg(test)]
+pub(crate) fn in_block_answers(
+    body: WalkBody<'_>,
+    storage: CanonicalStorageId,
+    block: crate::graph::BlockId,
+    (from, to): (usize, usize),
+) -> [Option<Option<ReachingAbiPath>>; 2] {
+    let search = reaching_abi(body, storage, false);
+    let insts = &search.graph.op_insts(block)[from..to];
+    let scanned = (insts.iter().rev()).find_map(|inst| match step(&search, *inst) {
+        Step::Stop(decided, _) => Some(decided),
+        Step::Read => None,
+    });
+    [last_stop(search, block, (from, to)), scanned]
+}
+
+/// The refusal evidence of a walk through `block`: the definitions it passed over with no
+/// storage, then the operation that decided it.
+fn trace_walk(
+    search: &ReachingAbi<'_>,
+    block: crate::graph::BlockId,
+    (from, to): (usize, usize),
+    decided: Option<(usize, Why)>,
+) {
+    let (graph, storage) = (search.graph, search.storage);
+    let block_addr = graph.block(block).map_or(0, |held| held.addr);
+    let insts = graph.op_insts(block);
+    let op = |index: usize| insts.get(index).and_then(|inst| graph.op(*inst));
+    let unstored = graph
+        .walk_stops
+        .unstored(block, from, to)
+        .collect::<Vec<_>>();
+    for op_index in unstored.into_iter().rev() {
+        r2il::refusal_evidence!(
+            "reaching-abi-value",
+            "({block_addr:#x}, {op_index}) defines {:?} with no canonical storage; skipped while looking for {storage:?}",
+            op(op_index)
+                .and_then(|op| op.dst())
+                .map(|dst| graph.var(*dst))
+        );
+    }
+    let Some((op_index, why)) = decided else {
+        return;
+    };
+    let producer = insts[op_index];
+    let (Some(op), Some(inst)) = (graph.op(producer), graph.inst(producer)) else {
+        return;
+    };
+    let dst_storage = graph.written_storage(inst);
+    match (why, dst_storage) {
+        (Why::Barrier, _) => r2il::refusal_evidence!(
+            "reaching-abi-value",
+            "({block_addr:#x}, {op_index}) is a barrier for {storage:?}: {:?}",
+            graph.named_op(op)
+        ),
+        (Why::Defines, _) => r2il::refusal_evidence!(
+            "reaching-abi-value",
+            "({block_addr:#x}, {op_index}) defines {storage:?}: {:?}",
+            inst.output
+        ),
+        (Why::Inserts, Some(dst_storage)) => r2il::refusal_evidence!(
+            "reaching-abi-value",
+            "({block_addr:#x}, {op_index}) inserts {storage:?} into {dst_storage:?}"
+        ),
+        (Why::Slice, Some(dst_storage)) => r2il::refusal_evidence!(
+            "reaching-abi-value",
+            "({block_addr:#x}, {op_index}) writes {dst_storage:?}, a slice of the {storage:?} wanted: {:?}",
+            graph.named_op(op)
+        ),
+        _ => {}
+    }
+}
+
 pub(crate) fn reaching_abi_value_before(
     search: ReachingAbi<'_>,
     block_addr: u64,
     boundary_op_index: usize,
-    visited: &BTreeMap<u64, usize>,
+    visited: &mut BTreeMap<u64, usize>,
     memo: &mut BTreeMap<u64, Option<ReachingAbiPath>>,
 ) -> Option<ReachingAbiPath> {
     let ReachingAbi {
-        function,
         machine_context,
-        prep: _,
         graph,
         storage,
         policy,
+        ..
     } = search;
     let block = graph.block_id_for_addr(block_addr)?;
     let insts = graph.op_insts(block);
-    let var = |id: ValueId| graph.var(id);
     // A block already on this path was scanned up to the boundary it was
     // entered at; a back edge asks about the rest of it. What that rest
     // defines reaches the boundary round the loop, and what it does not
@@ -1148,128 +1373,14 @@ pub(crate) fn reaching_abi_value_before(
     if scanned_from.is_some_and(|scanned| boundary_op_index <= scanned) {
         return Some(ReachingAbiPath::Cycle);
     }
-    let mut path_visited = visited.clone();
-    path_visited.insert(block_addr, boundary_op_index);
     r2il::refusal_evidence!(
         "reaching-abi-value",
         "walk ({block_addr:#x}, {scan_start}..{boundary_op_index}) of {} ops for {storage:?}",
         insts.len()
     );
-    for (op_index, &producer) in insts
-        .get(scan_start..boundary_op_index)?
-        .iter()
-        .enumerate()
-        .map(|(index, inst)| (scan_start + index, inst))
-        .rev()
-    {
-        let Some(op) = graph.op(producer) else {
-            continue;
-        };
-        // A call's clobbers are the `CallDefine`s that follow it, each a
-        // definition the overlap check below sees; the call itself is a
-        // barrier only for the carrier the transfer moves.
-        //
-        // A user operation writes only its named output, which the overlap check below sees.
-        if policy.calls_are_barriers
-            && (matches!(op, SSAOp::Return { .. })
-                || (op.is_call()
-                    && policy
-                        .transfer_carrier
-                        .is_some_and(|carrier| register_storages_overlap(carrier, storage))))
-        {
-            r2il::refusal_evidence!(
-                "reaching-abi-value",
-                "({block_addr:#x}, {op_index}) is a barrier for {storage:?}: {:?}",
-                graph.named_op(op)
-            );
-            return None;
-        }
-        if op.dst().is_none() {
-            continue;
-        }
-        let Some(dst_storage) = graph
-            .inst(producer)
-            .and_then(|inst| graph.written_storage(inst))
-        else {
-            // A definition with no canonical storage is invisible to this
-            // walk, and the walk then answers with an older definition or the
-            // entry carrier as if nothing had been written here. Say so.
-            r2il::refusal_evidence!(
-                "reaching-abi-value",
-                "({block_addr:#x}, {op_index}) defines {:?} with no canonical storage; skipped while looking for {storage:?}",
-                op.dst().map(|dst| var(*dst))
-            );
-            continue;
-        };
-        if !register_storages_overlap(dst_storage, storage) {
-            continue;
-        }
-        if dst_storage != storage {
-            // A call defines the program root, never an alias of it: the root's
-            // value answers its low lane (doc/adr-byte-relation.md, B3), and
-            // any other lane fails closed below.
-            if matches!(op, SSAOp::CallDefine { .. })
-                && machine_context.is_low_lane_of(storage, dst_storage)
-            {
-                return graph
-                    .inst(producer)
-                    .and_then(|inst| inst.output)
-                    .map(|value| ReachingAbiPath::Reaches(ReachingAbiState::Value(value)));
-            }
-            // A lane write into the root: the value at the boundary is the
-            // inserted value when the lane is the storage wanted, an older
-            // definition when the lane is beside it.
-            if let SSAOp::Insert(insert) = op
-                && contained_register_storage_offset(dst_storage, storage).is_some()
-                && let Some(lsb_bits) = var(insert.position).constant_bits()
-            {
-                let lane = CanonicalStorageId {
-                    space: dst_storage.space,
-                    offset: dst_storage.offset + lsb_bits / 8,
-                    size: var(insert.value).size,
-                };
-                if lane == storage {
-                    r2il::refusal_evidence!(
-                        "reaching-abi-value",
-                        "({block_addr:#x}, {op_index}) inserts {storage:?} into {dst_storage:?}"
-                    );
-                    return graph
-                        .inst(producer)
-                        .and_then(|inst| graph.inputs(inst.id).get(1).copied())
-                        .map(|value| ReachingAbiPath::Reaches(ReachingAbiState::Value(value)));
-                }
-                if lsb_bits % 8 == 0 && !register_storages_overlap(lane, storage) {
-                    continue;
-                }
-            }
-            // Any other write of the root the wanted storage is the low lane of: the root's value answers it (B3).
-            if machine_context.is_low_lane_of(storage, dst_storage) {
-                return graph
-                    .inst(producer)
-                    .and_then(|inst| inst.output)
-                    .map(|value| ReachingAbiPath::Reaches(ReachingAbiState::Value(value)));
-            }
-            // A later overlapping slice means an older exact-width definition
-            // is not the value at this boundary. Generic boundary recovery has
-            // no implicit register-merge semantics, so it must fail closed.
-            r2il::refusal_evidence!(
-                "reaching-abi-value",
-                "({block_addr:#x}, {op_index}) writes {:?}, a slice of the {:?} wanted: {:?}",
-                dst_storage,
-                storage,
-                graph.named_op(op)
-            );
-            return None;
-        }
-        r2il::refusal_evidence!(
-            "reaching-abi-value",
-            "({block_addr:#x}, {op_index}) defines {storage:?}: {:?}",
-            graph.inst(producer).and_then(|inst| inst.output)
-        );
-        return graph
-            .inst(producer)
-            .and_then(|inst| inst.output)
-            .map(|value| ReachingAbiPath::Reaches(ReachingAbiState::Value(value)));
+    insts.get(scan_start..boundary_op_index)?;
+    if let Some(decided) = last_stop(search, block, (scan_start, boundary_op_index)) {
+        return decided;
     }
     if scanned_from.is_some() {
         return Some(ReachingAbiPath::Cycle);
@@ -1317,7 +1428,12 @@ pub(crate) fn reaching_abi_value_before(
         );
         return None;
     }
-    let predecessors = function.predecessors(block_addr);
+    let predecessors = (graph
+        .block(block)
+        .map_or(&[][..], |held| &held.predecessors)
+        .iter())
+    .filter_map(|predecessor| Some(graph.block(*predecessor)?.addr))
+    .collect::<Vec<_>>();
     let mut values = Vec::new();
     // The root is the way in, and nothing comes back to it: a loop through
     // the function's first instruction comes back to the block after it
@@ -1341,12 +1457,17 @@ pub(crate) fn reaching_abi_value_before(
         );
         return None;
     }
-    for predecessor in &predecessors {
-        match reaching_abi_value_at_end(search, *predecessor, &path_visited, memo)? {
+    // The path holds this block while its predecessors are walked, and only then.
+    visited.insert(block_addr, boundary_op_index);
+    let joined = (predecessors.iter()).try_for_each(|predecessor| {
+        match reaching_abi_value_at_end(search, *predecessor, visited, memo)? {
             ReachingAbiPath::Reaches(state) => values.push(state),
             ReachingAbiPath::Cycle => {}
         }
-    }
+        Some(())
+    });
+    visited.remove(&block_addr);
+    joined?;
     let [first, rest @ ..] = values.as_slice() else {
         // Every way in came round a loop: this block is reachable only
         // through itself, and nothing outside it defined the storage.

@@ -733,9 +733,19 @@ caught by a test beside the rule (rerun at those sites: 21 of 22 caught, the las
   recovers against its own resolved result too, so it states 6 where Resolved and its callers
   state 7; closing it needs `Arity(f)` to read `f`'s resolved result, which cycles through
   `Resolved(f)`.
-- **Cost.** One pass over a body's values finds every register's entry candidates
-  (`EntryCandidates`, `O(V log R)`) for the skeleton's `O(calls × R)` reaching walks, which each
-  scanned the values at the entry (`debug_assert` equal to the scan).
+- **Reaching walks.** Since D693's one call model a slot a walked callee keeps crosses every
+  earlier call, so a walk for it runs back to the entry, and the skeleton's and the boundary
+  pass's `O(C × R)` walks each scanned every block on the way: `O(C × R × ops)` in one block,
+  more across blocks (D404's `calls_in_one_block`). Two indexes built with the graph answer
+  them now, each exact against the scan. `EntryCandidates`, extended by `ensure_entry_value`,
+  gives a storage's caller values at the entry in `O(log K)`. `WalkStops`, `O(ops log ops)`,
+  keys each block's register writes by storage and what `step` reads of them (call,
+  `CallDefine`, an insert's position and width, other), with its returns, calls and
+  storage-less definitions; every write of one key decides a storage alike, so a walk's
+  in-block answer is the last of each nearby key that decides it, `O(K log ops)` for the K keys
+  within the widest write of the storage. `walk_indexes_current` checks both against a rebuild
+  once per sealed graph. What stays: a walk still visits every block between its call and the
+  answer, `O(C × R × blocks)` across blocks.
 - **Deleted:** `arity_owners`, `arity_open`, `member_owned`'s arity half, `Assumed`'s count, floor
   and their raise, `proves()`'s exact clause; `Component` is Tarjan over result edges and the cycle
   fixpoint tracks results and writes only.

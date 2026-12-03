@@ -331,10 +331,12 @@ pub struct SsaGraph {
     pub(crate) entry_lanes: Vec<(SSAVar, SSAVar)>,
     /// The caller-supplied values a reaching walk finds at the entry, by storage.
     pub(crate) entry_candidates: EntryCandidates,
+    /// The operations of each block a reaching walk may stop at.
+    pub(crate) walk_stops: WalkStops,
 }
 
-/// The caller's values at the entry by storage, each as wide as its storage: a root's entry value
-/// or a formal lane's projection (B3). Built with the graph, so a walk reads them in O(log R) (D404).
+/// The caller's values at the entry by storage, each as wide as its storage: a root's entry
+/// value or a formal lane's projection (B3; doc/adr-cold-closure.md, Reaching walks).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct EntryCandidates(Vec<(CanonicalStorageId, ValueId)>);
 
@@ -370,6 +372,164 @@ impl EntryCandidates {
         let at = self.0.partition_point(|held| *held < (storage, value));
         self.0.insert(at, (storage, value));
     }
+}
+
+/// What a reaching walk's `step` reads of a register write besides its storage, so it decides
+/// every write of one key alike (doc/adr-cold-closure.md, Reaching walks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub(crate) enum WriteKind {
+    Call,
+    CallDefine,
+    /// The constant bit position, if any, and the inserted value's bytes.
+    Insert(Option<u64>, u32),
+    Other,
+}
+
+/// A register write: its block, storage, kind and operation index.
+pub(crate) type RegisterWrite = (BlockId, CanonicalStorageId, WriteKind, u32);
+
+/// Each block's operations a reaching walk may stop at, found before a boundary by search, not
+/// by a scan: O(ops log ops) to build (doc/adr-cold-closure.md, Reaching walks).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct WalkStops {
+    /// Register writes by block, storage, kind, then operation index.
+    writes: Vec<RegisterWrite>,
+    /// Returns (`false`) and calls (`true`) by block, then operation index.
+    barriers: Vec<(BlockId, bool, u32)>,
+    /// Definitions with no canonical storage, which a walk passes over, by block.
+    unstored: Vec<(BlockId, u32)>,
+    /// The widest register write's bytes: a write overlapping `s` starts this close before it.
+    widest: u32,
+}
+
+impl WalkStops {
+    pub(crate) fn of(graph: &SsaGraph) -> Self {
+        let mut stops = Self::default();
+        for block in graph.blocks.iter() {
+            for (index, inst) in graph.op_insts(block.id).iter().enumerate() {
+                let (Some(op), Ok(index)) = (graph.op(*inst), u32::try_from(index)) else {
+                    continue;
+                };
+                if matches!(op, SSAOp::Return { .. }) || op.is_call() {
+                    stops.barriers.push((block.id, op.is_call(), index));
+                }
+                if op.dst().is_none() {
+                    continue;
+                }
+                let written = graph
+                    .inst(*inst)
+                    .and_then(|inst| graph.written_storage(inst));
+                let Some(storage) = written else {
+                    stops.unstored.push((block.id, index));
+                    continue;
+                };
+                if storage.space != CanonicalStorageSpace::Register {
+                    continue;
+                }
+                let kind = match op {
+                    _ if op.is_call() => WriteKind::Call,
+                    SSAOp::CallDefine { .. } => WriteKind::CallDefine,
+                    SSAOp::Insert(insert) => WriteKind::Insert(
+                        graph.var(insert.position).constant_bits(),
+                        graph.var(insert.value).size,
+                    ),
+                    _ => WriteKind::Other,
+                };
+                stops.widest = stops.widest.max(storage.size);
+                stops.writes.push((block.id, storage, kind, index));
+            }
+        }
+        stops.writes.sort_unstable();
+        stops.barriers.sort_unstable();
+        stops.unstored.sort_unstable();
+        stops
+    }
+
+    /// The register writes of `block` that may overlap `storage`, in runs of one storage and kind,
+    /// each run's operation indices ascending: O(K log ops) for K keys near `storage`.
+    pub(crate) fn writes_near(
+        &self,
+        block: BlockId,
+        storage: CanonicalStorageId,
+    ) -> impl Iterator<Item = &[RegisterWrite]> {
+        let key = |offset: u64| CanonicalStorageId {
+            space: CanonicalStorageSpace::Register,
+            offset,
+            size: 0,
+        };
+        let low = key(storage.offset.saturating_sub(u64::from(self.widest)));
+        let high = key(storage.offset.saturating_add(u64::from(storage.size)));
+        let register = storage.space == CanonicalStorageSpace::Register;
+        let start = self
+            .writes
+            .partition_point(|(at, held, ..)| (*at, *held) < (block, low));
+        let end = self
+            .writes
+            .partition_point(|(at, held, ..)| (*at, *held) < (block, high));
+        let mut window = if register {
+            &self.writes[start..end.max(start)]
+        } else {
+            &[][..]
+        };
+        std::iter::from_fn(move || {
+            let (_, held, kind, _) = *window.first()?;
+            let run = window.partition_point(|(_, at, of, _)| (*at, *of) == (held, kind));
+            let (taken, rest) = window.split_at(run);
+            window = rest;
+            Some(taken)
+        })
+    }
+
+    /// The last return (`calls` false) or call of `block` among operations `from..to`.
+    pub(crate) fn last_barrier(
+        &self,
+        block: BlockId,
+        calls: bool,
+        from: usize,
+        to: usize,
+    ) -> Option<usize> {
+        last_in(
+            &self.barriers,
+            |(at, call, index)| ((*at, *call), *index),
+            (block, calls),
+            from,
+            to,
+        )
+    }
+
+    /// The definitions with no storage of `block` among operations `from..to`, ascending.
+    pub(crate) fn unstored(
+        &self,
+        block: BlockId,
+        from: usize,
+        to: usize,
+    ) -> impl Iterator<Item = usize> + '_ {
+        let start = self
+            .unstored
+            .partition_point(|(at, index)| (*at, (*index as usize)) < (block, from));
+        let end = self
+            .unstored
+            .partition_point(|(at, index)| (*at, (*index as usize)) < (block, to));
+        self.unstored[start..end.max(start)]
+            .iter()
+            .map(|(_, index)| *index as usize)
+    }
+}
+
+/// The last entry of a sorted run keyed `key` whose index is in `from..to`.
+pub(crate) fn last_in<T, K: Ord + Copy>(
+    entries: &[T],
+    split: impl Fn(&T) -> (K, u32),
+    key: K,
+    from: usize,
+    to: usize,
+) -> Option<usize> {
+    let before = entries.partition_point(|entry| {
+        let (at, index) = split(entry);
+        (at, index as usize) < (key, to)
+    });
+    let (at, index) = split(entries.get(before.checked_sub(1)?)?);
+    (at == key && index as usize >= from).then_some(index as usize)
 }
 
 /// Each instruction's runs, by address, so the insts one instruction became are found by search.
@@ -657,9 +817,22 @@ impl SsaGraph {
             formal_roots,
             entry_lanes,
             entry_candidates: EntryCandidates::default(),
+            walk_stops: WalkStops::default(),
         };
-        graph.entry_candidates = EntryCandidates::of(&graph);
+        graph.index_walks();
         graph
+    }
+
+    /// Build what a reaching walk reads of the graph instead of scanning it (`EntryCandidates`,
+    /// `WalkStops`).
+    pub(crate) fn index_walks(&mut self) {
+        self.entry_candidates = EntryCandidates::of(self);
+        self.walk_stops = WalkStops::of(self);
+    }
+
+    /// Whether the walk indexes still describe the graph: what a fixture that edits values breaks.
+    pub(crate) fn walk_indexes_current(&self) -> bool {
+        self.entry_candidates == EntryCandidates::of(self) && self.walk_stops == WalkStops::of(self)
     }
 
     /// The caller-supplied values of `storage` a walk reaching the entry finds, by value.

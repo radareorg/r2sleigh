@@ -2613,13 +2613,12 @@ pub(crate) struct ReachingAbiPolicy {
 /// enumerated every path through a diamond-shaped body and never finished.
 /// The backward search for the value an ABI storage holds at a point.
 ///
-/// The function, its graph, the storage being traced and the policy that says
+/// The graph, the storage being traced and the policy that says
 /// what may be crossed are fixed for the whole walk; only the point moves. The
 /// two walkers below are mutually recursive, so stating the fixed part once is
 /// also what keeps their signatures readable.
 #[derive(Clone, Copy)]
 pub(crate) struct ReachingAbi<'a> {
-    pub(crate) function: &'a SSAFunction,
     /// The register geometry, which says when the storage wanted is the low
     /// lane of a root a call defines.
     pub(crate) machine_context: &'a crate::SourceMachineContext,

@@ -1346,6 +1346,99 @@ fn reaching_abi_value_crosses_a_loop_that_defines_nothing_of_it() {
     ));
 }
 
+/// Calls among whole and lane writes of `rdi`, in a block a loop comes back into, then a return.
+fn calls_among_lane_writes() -> SsaArtifact {
+    let call = || R2ILOp::Call {
+        target: Varnode::ram(0xa000, 8),
+    };
+    let copy = |offset, size, value| R2ILOp::Copy {
+        dst: Varnode::register(offset, size),
+        src: Varnode::constant(value, size),
+    };
+    let mut entry = R2ILBlock::new(0x9000, 4);
+    for op in [copy(8, 8, 7), call(), copy(8, 4, 3)] {
+        entry.push(op);
+    }
+    entry.push(R2ILOp::Branch {
+        target: Varnode::ram(0x9010, 8),
+    });
+    let mut body = R2ILBlock::new(0x9010, 4);
+    body.push(call());
+    body.push(R2ILOp::IntAdd {
+        dst: Varnode::register(0, 8),
+        a: Varnode::register(0, 8),
+        b: Varnode::constant(1, 8),
+    });
+    for op in [copy(12, 4, 5), call(), copy(8, 8, 9), call()] {
+        body.push(op);
+    }
+    body.push(R2ILOp::CBranch {
+        target: Varnode::ram(0x9010, 8),
+        cond: Varnode::register(24, 1),
+    });
+    let mut exit = R2ILBlock::new(0x9014, 4);
+    exit.push(R2ILOp::Return {
+        target: Varnode::register(16, 8),
+    });
+    crate::testing::prepared_under(
+        &[entry, body, exit],
+        &return_boundary_arch(),
+        Some(preserved_stack_interface()),
+        Vec::new(),
+        crate::testing::conventions([register_storage(0, 8)], [register_storage(32, 8)]),
+    )
+    .expect("the calls prepare")
+}
+
+/// `WalkStops` answers a block as `step` over every operation read back does, from every range of
+/// every block, for whole, lane and unrelated storages (adr-cold-closure.md, Reaching walks).
+#[test]
+fn the_walk_index_answers_every_block_range_as_the_scan() {
+    let artifact = calls_among_lane_writes();
+    let graph = artifact.graph();
+    let body = (
+        artifact.function(),
+        Some(artifact.decompile_prep_facts()),
+        graph,
+        artifact.machine_context(),
+    );
+    let storages = [
+        (0, 8),
+        (8, 8),
+        (8, 4),
+        (12, 4),
+        (8, 1),
+        (16, 8),
+        (32, 8),
+        (32, 4),
+        (40, 8),
+    ]
+    .map(|(offset, size)| register_storage(offset, size));
+    let mut decided = BTreeSet::new();
+    for storage in storages {
+        for block in graph.blocks.iter() {
+            let ops = graph.op_insts(block.id).len();
+            for to in 0..=ops {
+                for from in 0..=to {
+                    let [indexed, scanned] =
+                        super::in_block_answers(body, storage, block.id, (from, to));
+                    decided.insert(match scanned {
+                        None => "reads on",
+                        Some(None) => "refused",
+                        Some(Some(_)) => "reached",
+                    });
+                    assert_eq!(
+                        indexed, scanned,
+                        "{storage:?} at {:#x}:{from}..{to}",
+                        block.addr
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(decided, BTreeSet::from(["reached", "reads on", "refused"]));
+    assert!(graph.walk_indexes_current());
+}
 #[test]
 fn reaching_abi_value_walks_a_diamond_chain_once() {
     // Twenty-four diamonds in a row have sixteen million paths; the walk
