@@ -476,3 +476,37 @@ fn a_frame_moved_by_a_returned_size_is_named_dynamic() {
         "{text}"
     );
 }
+
+/// `push rbp; mov rbp, rsp; sub rsp, 0x20; sub rsp, rcx`, then `[rbp - 0x10]`'s address and the
+/// moved `rsp` handed to `call rax`.
+const FRAME_POINTER_PAST_A_DYNAMIC_FRAME: &[u8] = &[
+    0x55, // 1000 push rbp
+    0x48, 0x89, 0xe5, // 1001 mov rbp, rsp
+    0x48, 0x83, 0xec, 0x20, // 1004 sub rsp, 0x20
+    0x48, 0x29, 0xcc, // 1008 sub rsp, rcx
+    0x48, 0x8d, 0x55, 0xf0, // 100b lea rdx, [rbp - 0x10]
+    0x48, 0x89, 0xe1, // 100f mov rcx, rsp
+    0xff, 0xd0, // 1012 call rax
+    0xc9, // 1014 leave
+    0xc3, // 1015 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+];
+
+/// The frame is dynamic past `sub rsp, rcx`, yet `rbp` was placed before it: the object whose
+/// address `rbp - 0x10` hands on stays at entry.sp - 0x18 (D755; ld-2.31.so `_dl_map_object_deps`).
+#[test]
+fn a_place_the_frame_pointer_states_outlives_a_dynamic_frame() {
+    let program = Literal::of_code(
+        FRAME_POINTER_PAST_A_DYNAMIC_FRAME,
+        &[("alloca", BASE, 0x16)],
+    )
+    .pe();
+    let mut open = OpenProgram::of(program);
+    let prepared = open.prepared(BASE).expect("it prepares");
+    let artifact = prepared.artifact().shared_artifact();
+    let dynamic = (artifact.function().frame_points()).and_then(|points| points.dynamic_frame());
+    assert_eq!(dynamic.map(|frame| frame.instruction), Some(BASE + 8));
+    let info = open.function_info(BASE).expect("it is described");
+    let at = (info.locals.iter()).any(|local| local.offset == -0x18);
+    assert!(at, "{:?}", info.locals);
+}

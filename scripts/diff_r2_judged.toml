@@ -1980,6 +1980,17 @@ verdict = "r2s-right"
 upstream = "afva states no stack slot accessed through a register copied from sp (r2pay-arm64.so 0x9288 `mov x8, sp`, 0x9784 `stur w11, [x8, -0x10]`)"
 reason = "class E: r2pay-arm64.so 0x9080 (16,774 instructions) reaches its frame through registers copied from sp (`e8030091 mov x8, sp` at 0x9288, then `0b011fb8 stur w11, [x8, -0x10]` at 0x9784) and names sp or x29 directly at 3 offsets; r2s states each slot from the entry stack pointer (1,474), radare2 lists the 2 sp-relative spills"
 
+[[judged]]
+command = "afv"
+binaries = "r2pay-arm64.so"
+corpus = "elf"
+function = '^0x00009080 '
+lacking = "r2"
+r2s = '^var struct r2sleigh_bits_1120 stack_m188 @ entry\.sp-0xbc$'
+verdict = "r2s-right"
+upstream = "afva states no stack slot accessed through a register copied from sp (r2pay-arm64.so 0x9098 `mov x19, sp`, 0xace0 `add x9, x9, 0xce4`)"
+reason = "class E, an escape run (D755): r2pay-arm64.so 0x9080 takes entry.sp-0xbc's address through x19, copied from sp at 0x9098 (`add x9, x19, 1, lsl 12; add x9, x9, 0xce4` at 0xacdc and 0xc284), and stores it at [x19, 0x1680] (0xace4) and [x19, 0x1638] (0xc28c); r2s states the run from there to the saves at entry.sp-0x30 as one 140-byte object, radare2 names no x19 slot. Only this run: any other struct here, such as the alloca'd pointer's 27520-bit run D755 removed, stays unjudged"
+
 # ── D490 judged in full (round 12): each class below names its mechanism and witness; `inside=`, `holds=`,
 # `above formals=` and `refused:` are the frame witnesses diff_r2.py prints on the lacking side ──
 
@@ -2384,10 +2395,10 @@ binaries = ["ld-2.31.so"]
 corpus = "elf"
 function = '^(0x0000ee90) '
 lacking = "r2s"
-r2 = '^(var int64_t var_fh_2 @ rsp\+0xf)$'
+r2 = '^(var int64_t var_fh_2 @ rsp\+0xf|var int64_t var_fh @ rsp\+0x2f)$'
 verdict = "r2s-right"
 upstream = "afva places vars after `sub rsp, reg` (alloca) at a static depth no instruction states"
-reason = "class E: ld-2.31.so 0xee90 _dl_map_object_deps moves rsp by `sub rsp, rax` (0xeec5, 0xf42d); radare2 places var_fh_2 (`lea rdx, [rsp+0xf]` at 0xf233) at entry.sp-0x529 as if the depth were 1336; r2s refuses the dynamic frame (`the stack pointer at 0xeec5 moves by an amount no constant states`)"
+reason = "class E: ld-2.31.so 0xee90 _dl_map_object_deps moves rsp by `sub rsp, rax` (0xeec5, 0xf42d); radare2 places var_fh_2 (`lea rdx, [rsp+0xf]` at 0xf233) at entry.sp-0x529 and var_fh (`lea r9, [rsp+0xf]` at 0xeed6, the alloca'd array) at entry.sp-0x509 as if the depth were 1336; r2s refuses the dynamic frame (`the stack pointer at 0xeec5 moves by an amount no constant states`)"
 
 [[judged]]
 command = "afv"

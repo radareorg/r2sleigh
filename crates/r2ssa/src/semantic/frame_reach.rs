@@ -214,11 +214,11 @@ pub(crate) fn escape_spans(
     let Some(points) = function.frame_points() else {
         return Vec::new();
     };
-    // Without the convention's saves nothing bounds a run below the return address.
-    if points.whole
-        || machine_context
-            .and_then(SourceMachineContext::calls)
-            .is_none()
+    // Without the convention's saves nothing bounds a run below the return address. `whole` ends
+    // no run: an address no offset places adds no point, and each placed one still opens (D755).
+    if machine_context
+        .and_then(SourceMachineContext::calls)
+        .is_none()
     {
         return Vec::new();
     }

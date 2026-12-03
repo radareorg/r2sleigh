@@ -2014,12 +2014,17 @@ impl<'a> Walker<'a> {
     }
 
     fn set(&mut self, var: VarId, value: Value) {
-        let joined = self
+        let mut joined = self
             .values
             .get(var)
             .map_or_else(|| value.clone(), |known| known.join(&value));
+        // A stack pointer no offset places points below its last place by an unstated amount: at
+        // no place, so nothing derived from it opens a run over the fixed frame (D755).
+        if !joined.placed() && self.is_stack_pointer(var) {
+            joined = Value::Top;
+        }
         if self.values.get(var) != Some(&joined) {
-            if !joined.placed() && self.is_stack_pointer(var) {
+            if joined == Value::Top && self.is_stack_pointer(var) {
                 self.dynamic_at(var);
             }
             self.values.insert(var, joined);
@@ -2036,8 +2041,8 @@ impl<'a> Walker<'a> {
         pointer.is_some() && self.func.storage_of(var) == pointer
     }
 
-    /// The stack pointer `var` holds an address no offset places: the frame is dynamic (D355), and
-    /// what is reached through it is bounded by no place, so every place may be (D755).
+    /// The stack pointer `var` holds `Top`, no place: the frame is dynamic (D355), and what is
+    /// reached through it is bounded by no place, so every place may be (D755).
     fn dynamic_at(&mut self, var: VarId) {
         let instruction = match self.defs.op(var) {
             Some((id, _)) => self.func.instruction_of(*id),
@@ -3074,5 +3079,45 @@ mod tests {
             })
         );
         assert!(points.whole);
+    }
+
+    /// D755: `x1 = sp - 0x20; sp = sp - x0` (alloca), then `x1` stored through the moved `sp`: the
+    /// store is at no place, and the one point is the frame pointer's, placed before the move.
+    #[test]
+    fn an_unplaced_stack_pointer_reaches_no_place_the_frame_pointer_states() {
+        use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
+        let (sp, fp) = (Varnode::register(16, 8), Varnode::register(8, 8));
+        let ops = [
+            R2ILOp::IntSub {
+                dst: fp.clone(),
+                a: sp.clone(),
+                b: Varnode::constant(0x20, 8),
+            },
+            R2ILOp::IntSub {
+                dst: sp.clone(),
+                a: sp.clone(),
+                b: Varnode::register(0, 8),
+            },
+            R2ILOp::Store {
+                space: SpaceId::Ram,
+                addr: sp,
+                val: fp,
+            },
+        ];
+        let mut block = R2ILBlock::new(0x1000, 12);
+        for (at, op) in (0x1000..).step_by(4).zip(ops) {
+            block.push_from(op, at);
+        }
+        let points = points_of(&[block.clone()]);
+        assert_eq!(
+            points.dynamic_frame(),
+            Some(DynamicFrame {
+                instruction: 0x1004
+            })
+        );
+        assert_eq!(
+            extents_of(&[block]),
+            BTreeMap::from([(-0x20, BTreeSet::from([Extent::Either]))])
+        );
     }
 }
