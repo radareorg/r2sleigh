@@ -1206,6 +1206,16 @@ pub fn unmetered<R>(work: impl FnOnce() -> R) -> R {
     work()
 }
 
+/// Counts `visits` elements a walk took, which no metered table hands out, at the caller's site.
+#[cfg_attr(feature = "work-meter", track_caller)]
+#[inline]
+pub fn count_visits(visits: u64) {
+    #[cfg(feature = "work-meter")]
+    meter::count_at(std::panic::Location::caller(), visits);
+    #[cfg(not(feature = "work-meter"))]
+    let _ = visits;
+}
+
 /// The element visits counted at each call site, most first, in a `work-meter` build.
 pub fn element_visits_by_site() -> Vec<(String, u64)> {
     #[cfg(feature = "work-meter")]
@@ -1259,6 +1269,22 @@ mod meter {
             .collect::<Vec<_>>();
         sites.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         sites
+    }
+
+    /// `visits` at `at`, unless this thread's meter is paused.
+    pub(super) fn count_at(at: &'static Location<'static>, visits: u64) {
+        if visits == 0 || PAUSED.with(|paused| paused.get() != 0) {
+            return;
+        }
+        VISITS.fetch_add(visits, Ordering::Relaxed);
+        THREAD_VISITS.with(|counted| counted.set(counted.get() + visits));
+        let mut sites = SITES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *sites
+            .get_or_insert_with(FxHashMap::default)
+            .entry(at)
+            .or_default() += visits;
     }
 
     /// Counts each element it hands out, against the site that asked for the iteration.

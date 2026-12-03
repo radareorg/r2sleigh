@@ -227,10 +227,12 @@ impl FunctionLiveOut {
         let mut seen = BTreeSet::new();
         let mut pending =
             (from.into_iter().map(|addr| (addr, false))).collect::<std::collections::VecDeque<_>>();
+        let mut walked = 0;
         while let Some((addr, mut written)) = pending.pop_front() {
             if !seen.insert((addr, written)) {
                 continue;
             }
+            walked += 1;
             let Some(block) = graph.block_id_for_addr(addr) else {
                 continue;
             };
@@ -257,6 +259,8 @@ impl FunctionLiveOut {
                 pending.push_back((predecessor, written));
             }
         }
+        // A walk per return is a rescan the meter sees (D417, D443).
+        crate::dense::count_visits(walked);
         (found && !reaches_entry, clobbered_any)
     }
 
@@ -267,9 +271,21 @@ impl FunctionLiveOut {
         graph: &SsaGraph,
         lane: CanonicalStorageId,
     ) -> LaneReach {
+        Self::over_returns_beside(func, graph, lane, &BTreeSet::new())
+    }
+
+    /// The same over the returns not `set_aside`: its values are `compute(&[lane])
+    /// .without(set_aside)`'s, a union of walks being the walk from their union. O(blocks + edges).
+    pub(crate) fn over_returns_beside(
+        func: &SSAFunction,
+        graph: &SsaGraph,
+        lane: CanonicalStorageId,
+        set_aside: &BTreeSet<u64>,
+    ) -> LaneReach {
         let from = (graph.blocks.iter())
             .filter(|block| returns(func, graph, block, &[lane]))
             .map(|block| block.addr)
+            .filter(|addr| !set_aside.contains(addr))
             .collect::<Vec<_>>();
         let returns = !from.is_empty();
         let mut live = Self::default();

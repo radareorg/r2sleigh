@@ -36,9 +36,10 @@ SITE_GROWTH = 3.0
 # rmw_round_trips: memory SSA asks every held location per access, Ir 2.435 at N = 128 (D457).
 OPEN = {"rmw_round_trips": "D457"}
 # A meter dimension that fails today, by the row that owns its cost; held exactly both ways.
-SCAN_OPEN = {}
+# unproven_returns: `FunctionLiveOut::compute` walks back once per return, scans 2.192 (D443).
+SCAN_OPEN = {"unproven_returns": "D443"}
 # The files whose superlinear sites each open row owns; a site elsewhere fails in any dimension.
-OPEN_SITES = {}
+OPEN_SITES = {"D443": ("crates/r2ssa/src/liveout.rs",)}
 START = "_start:\n    call f\n    mov $60, %eax\n    xor %edi, %edi\n    syscall\n"
 
 

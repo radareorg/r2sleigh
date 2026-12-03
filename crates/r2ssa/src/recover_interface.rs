@@ -2270,7 +2270,7 @@ fn recover_interface_inner(
     // Every result lane at the direct returns, whatever the decision, by A1's own rule: the
     // operations that wrote what a return hands back are read (D734, adr-cold-closure.md).
     let at_returns = (slots.results.iter()).flat_map(|lane| {
-        let at = direct_returns(func, graph, &facts, &[lane.storage]);
+        let at = direct_returned_values(func, graph, &facts, lane.storage);
         let all = |value| (value, crate::bytes::ByteMask::All);
         at.iter().map(all).collect::<Vec<_>>()
     });
@@ -3736,6 +3736,18 @@ fn direct_returns(
 ) -> crate::liveout::FunctionLiveOut {
     let tails = owned_tail_blocks(func, graph, facts, lanes);
     crate::liveout::FunctionLiveOut::compute(func, graph, lanes).without(&tails)
+}
+
+/// The values `direct_returns(&[lane])` holds, in one walk from every direct return where that
+/// walks once per return. O(blocks + edges + ops).
+fn direct_returned_values(
+    func: &SSAFunction,
+    graph: &SsaGraph,
+    facts: &crate::semantic::PreparedFunctionFacts,
+    lane: CanonicalStorageId,
+) -> crate::dense::IdSet<crate::ValueId> {
+    let tails = owned_tail_blocks(func, graph, facts, &[lane]);
+    crate::liveout::FunctionLiveOut::over_returns_beside(func, graph, lane, &tails).values
 }
 
 /// The tail callee's `narrow` width joined with every direct return's written width (an unknown
@@ -5584,6 +5596,93 @@ mod tests {
         assert_eq!(
             recovered.result().register().map(|result| result.slot()),
             Some(register(0, 8))
+        );
+    }
+
+    /// `n` compare-and-return arms, arm `i` writing x0 and, when `i` is even, x1: an odd arm's x1
+    /// is the caller's, its walk back reaching the entry through every compare before it.
+    fn compare_and_return_arms(n: u64) -> SSAFunction {
+        let mut blocks = Vec::new();
+        for i in 0..n {
+            let mut test = R2ILBlock::new(0x1000 + 0x10 * i, 0x10);
+            test.push(R2ILOp::IntEqual {
+                dst: Varnode::register(24, 1),
+                a: Varnode::register(16, 8),
+                b: Varnode::constant(i, 8),
+            });
+            test.push(R2ILOp::CBranch {
+                target: Varnode::ram(0x10_0000 + 0x10 * i, 8),
+                cond: Varnode::register(24, 1),
+            });
+            blocks.push(test);
+        }
+        let ret = || R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        };
+        let mut last = R2ILBlock::new(0x1000 + 0x10 * n, 0x10);
+        last.push(R2ILOp::Copy {
+            dst: Varnode::register(0, 8),
+            src: Varnode::constant(0, 8),
+        });
+        last.push(ret());
+        blocks.push(last);
+        for i in 0..n {
+            let mut arm = R2ILBlock::new(0x10_0000 + 0x10 * i, 0x10);
+            let lanes: &[u64] = if i % 2 == 0 { &[0, 8] } else { &[0] };
+            for lane in lanes {
+                arm.push(R2ILOp::IntAdd {
+                    dst: Varnode::register(*lane, 8),
+                    a: Varnode::register(16, 8),
+                    b: Varnode::constant(i, 8),
+                });
+            }
+            arm.push(ret());
+            blocks.push(arm);
+        }
+        SSAFunction::from_blocks_with_arch(&blocks, Some(&arch())).expect("ssa")
+    }
+
+    /// The direct returns' values of a lane in one walk are those of a walk per return (D734).
+    #[test]
+    fn direct_returned_values_are_the_direct_returns_values() {
+        let func = compare_and_return_arms(9);
+        let graph = SsaGraph::from_function(&func);
+        let facts = crate::semantic::PreparedFunctionFacts::collect(&func, &graph).expect("facts");
+        for lane in [register(0, 8), register(8, 8)] {
+            let one = direct_returned_values(&func, &graph, &facts, lane);
+            let each = direct_returns(&func, &graph, &facts, &[lane]);
+            let (one, each) = (
+                one.iter().collect::<Vec<_>>(),
+                each.iter().collect::<Vec<_>>(),
+            );
+            assert!(!one.is_empty(), "{lane:?}");
+            assert_eq!(one, each, "{lane:?}");
+        }
+    }
+
+    /// The values every result lane hands back cost one walk of the body, not one per return:
+    /// doubling the arms at most doubles the visits beyond the empty body's (D734, D443).
+    #[cfg(feature = "work-meter")]
+    #[test]
+    fn direct_returned_values_grow_linearly_with_the_returns() {
+        let visits = |n| {
+            let func = compare_and_return_arms(n);
+            let graph = SsaGraph::from_function(&func);
+            let facts =
+                crate::semantic::PreparedFunctionFacts::collect(&func, &graph).expect("facts");
+            let here =
+                || crate::dense::element_visits_on_this_thread().expect("a work-meter build");
+            let before = here();
+            for lane in [register(0, 8), register(8, 8)] {
+                direct_returned_values(&func, &graph, &facts, lane);
+            }
+            here() - before
+        };
+        let (fixed, once, twice) = (visits(0), visits(128), visits(256));
+        let growth = (twice - fixed) as f64 / (once - fixed) as f64;
+        assert!(
+            growth <= 2.05,
+            "{fixed} visits empty, {once} at 128 returns, {twice} at 256: {growth:.3}x"
         );
     }
 
