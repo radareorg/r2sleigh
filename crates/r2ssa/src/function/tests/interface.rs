@@ -888,6 +888,62 @@ fn a_narrow_formal_is_the_callers_lane_and_the_whole_register_keeps_the_callers_
     assert_eq!(rebuilt.value.version, 0);
 }
 
+/// `w2 = w0; ret` under a declared lane at x0's upper four bytes: the read below that lane is no
+/// read of it, and finding so computes no offset into it (thumb-movpcadd, a debug underflow).
+#[test]
+fn a_read_below_a_declared_lane_reads_the_root_not_the_lane() {
+    let mut arch = ArchSpec::new("aarch64");
+    arch.addr_size = 8;
+    arch.add_register(RegisterDef::new("x0", 0x4000, 8));
+    arch.add_register(RegisterDef::new("w0", 0x4000, 4));
+    arch.add_register(RegisterDef::new("x0_hi", 0x4004, 4));
+    arch.add_register(RegisterDef::new("w2", 0x4010, 4));
+    arch.add_register(RegisterDef::new("x30", 0x4100, 8));
+    arch.add_register(RegisterDef::new("sp", 0x4200, 8));
+    let register = |offset, size| CanonicalStorageId {
+        space: CanonicalStorageSpace::Register,
+        offset,
+        size,
+    };
+    let mut block = R2ILBlock::new(0x1600, 12);
+    block.push(R2ILOp::Copy {
+        dst: Varnode::register(0x4010, 4),
+        src: Varnode::register(0x4000, 4),
+    });
+    block.push(R2ILOp::Copy {
+        dst: Varnode::register(0x4000, 8),
+        src: Varnode::register(0x4000, 8),
+    });
+    block.push(R2ILOp::Return {
+        target: Varnode::register(0x4100, 8),
+    });
+    for op in 0..3 {
+        block.stamp_instruction(op, 0x1600 + 4 * op as u64);
+    }
+    let interface = SourceFunctionInterface::new_exact(
+        b"upper-lane".to_vec(),
+        r2source::ConventionId::Aapcs64,
+        [SourceAbiParameterSpec::new(
+            0,
+            register(0x4004, 4),
+            r2source::SourceSlot::integer(0),
+        )],
+        SourceFunctionReturn::Void,
+        [],
+    )
+    .and_then(|interface| interface.with_return_address_storage(register(0x4100, 8)))
+    .and_then(|interface| interface.with_stack_pointer_storage(register(0x4200, 8)))
+    .expect("exact function interface");
+    let prepared = crate::testing::prepared_under(
+        &[block],
+        &crate::Arch::from(arch.clone()),
+        Some(interface),
+        Vec::new(),
+        crate::testing::conventions_reading([], [register(0x4200, 8)], []),
+    );
+    assert!(prepared.is_some(), "the function prepares");
+}
+
 /// The graph's entry candidates are, for every storage, the values a walk reaching the entry may
 /// read: a root's entry value, a formal lane's projection, or an argument the seal materialised.
 #[test]

@@ -315,9 +315,10 @@ impl SSAFunction {
                 };
                 // A read inside a declared lane reads the formal, whether it
                 // is the whole lane or a byte of it.
+                // `then`, not `then_some`: the offset into the lane exists only inside it.
                 let Some((key, inside)) = lanes.keys().find_map(|key| {
                     (key.0 == root && key.1 <= *offset && *offset + dst.size <= key.1 + key.2)
-                        .then_some((*key, *offset - key.1))
+                        .then(|| (*key, *offset - key.1))
                 }) else {
                     r2il::refusal_evidence!(
                         "entry-lane",
