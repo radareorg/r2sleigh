@@ -10,7 +10,7 @@ rejected, merged and superseded rows leave this file when their round merges, ex
 rows the gap table names and the built rows whose gate is open (round 26); a row still cited here is marked "(history)".
 [doc/roadmap-history.md](doc/roadmap-history.md) indexes every removed row by number: rows removed on 2026-11-15 read
 in full with `git show f011873c0:ROADMAP.md`, rows and measurements removed on 2026-11-30 with
-`git show 10c75bd2:ROADMAP.md`. Row ids are never renumbered; the next free row is D745.
+`git show 10c75bd2:ROADMAP.md`. Row ids are never renumbered; the next free row is D755.
 
 Rows cite the [end-to-end audit](doc/reviews/2026-10-end-to-end-audit.md) as `audit W1` (correctness), `M`
 (missing), `D` (design), `P` (performance), `B` (build) and `T` (tests), always with the word `audit`, since the
@@ -125,6 +125,19 @@ added. Census: every moved line judged, toward a proven fact or into D694's name
 D729's ratchets green on round-19. Equivalence on x86-64 and aarch64; certification 0 panics, 0 invented, 0 dropped;
 source-gold green; `diff_r2` 0 unjudged; `quality-gate.sh` equals CI; release `pdd` timing on the large 0pack and
 pumasim functions not worse.
+
+### Round 19b: radare2 hosts `pd:s` for iaito (PR #431)
+
+Goal: iaito decompiles with r2s through trufae's core plugin (#431): `pd:s`/`pd:sj` print radare2's `{code,
+annotations, errors}` from the same engine `pdd` uses, reading bytes through radare2's I/O and nothing of its analysis.
+Runs after round 19 merges and before round 20 (ruling 2026-12-03); lands as a successor PR crediting #431's commits.
+
+Items: D745, D746, D747, D748, D749, D750, D751, D752, D753, D754.
+
+Exit gate: iaito's `test_decompileroptions` passes against radare2 master with the plugin; smoke.py green; ^C in iaito
+stops a large `pd:s` within a second and leaves no reused partial answer; a seek inside a function renders the engine's
+containing function; a patch (`wx`) is seen by the next `pd:s` without a full re-read (warm bash `pdc` under 0.3 s);
+`pd:sj` click navigation golden in `tests/db/`; memory inside radare2 measured and recorded; the full exit bar.
 
 ### Round 20: stated facts reach the C
 
@@ -276,6 +289,9 @@ Rulings in force
 
 | Date | Ruling | Rows |
 |------|--------|------|
+| 2026-12-03 | After round 19, PR #431 (radare2 plugin for iaito) comes before round 20: round 19b | D745 to D754 |
+| 2026-12-03 | radare2 may host r2s at the `r2s` boundary only; bytes through its I/O, none of its analysis; the engine owns the containing function | D745, D749 |
+| 2026-12-03 | #431 drops its r2pipe backend; radare2 master only until a release holds #27362; a successor PR credits trufae's commits | D746, D753 |
 | 2026-12-03 | Round 19 closes with instructions at W = 1 above master on bash `pdf` (~1.18×) and pumasim `pdd` (~1.08×): the price of sound arity (D693, D694), named in `cost_causes.txt`; D742 wins part back | D690, D742 |
 | 2026-12-03 | The A1 witness runs in the ci profile and gates only | D743, D730 |
 | 2026-12-03 | Go functions state no SysV arity until LP's Go profile | D744 |
@@ -559,6 +575,16 @@ r2engine
 | D742 | r2ssa `recover_interface.rs` skeleton | One linear pass per slot computes every call's reaching state, replacing the per-(call, slot) walks (measured 0.9% of pumasim `pdd`, 2.7% of bash `pdf`) | instructions at W = 1 fall on the D690 cases; outputs identical | open; round 20 |
 | D743 | r2ssa `arity.rs` `RawReads`; build profiles | The A1 containment witness runs in the `ci` profile and the gates (`census.py contain`, equivalence shards) only; release builds skip it (0.4–0.8% wall; ruling 2026-12-03) | release instructions drop by the witness's share; the ci-profile gates still run it | open; round 19 |
 | D744 | r2engine route / r2ssa interface | A function whose language is Go states no SysV arity (refused) until a Go register-ABI profile exists (**LP**); go-cdetect `internal/cpu.Initialize` was stated with 7 parameters (ruling 2026-12-03) | diff_r2 `afv` go-cdetect judged; no Go function prints a SysV prototype | open; round 19 |
+| D745 | `r2s/src/host`, AGENTS.md, engine-vision | radare2 hosts r2s at the `r2s` boundary only: `core.c` alone links libr, `r2s` stays the only `Source` implementor, bytes come through radare2's I/O (patches and `malloc://` work) and r2image parses the container; no names, types, variables, blocks or conventions from radare2, no write-back. #431 rebased onto master (`Rc` to `Arc` for `Source: Sync`, `GraphBlock.block`), its rows renumbered here | workspace fmt, clippy, tests with the plugin feature; AGENTS and engine-vision state the boundary | open; round 19b |
+| D746 | `crates/r2s/radare2` build | ABI guard (`R2_ABIVERSION`), `-z defs`, package name and version, `r2s.*` config registered in `.init` (fixes smoke.py's startup `-e`); radare2 master only until a release holds d6af0a7ff9 | builds against master, refuses an older ABI at build time; smoke.py green | open; round 19b |
+| D747 | `r2s/src/host` | A refusal prints `{\"code\":\"\",\"annotations\":[],\"errors\":[reason]}` and exits 0; a failed read restores radare2's I/O overlay | `crates/r2s/tests` refusal case | open; round 19b |
+| D748 | `core.c`, `r2s/src/host`, r2engine `stop_on` | radare2's break (`core->cons->context->breaked`, captured at entry) is polled into D689's `EngineCancellationToken`; engine threads never call libr; a stopped session drops its loaded answer; `r2s.threads` sets the pool (D695) | ^C mid-`pd:s` on a large function refuses within a second; iaito background mode works | open; round 19b |
+| D749 | r2engine | The engine owns the function containing an address; radare2's `af` start is a hint and a disagreement is reported in `errors[]` | `crates/r2engine/tests` seek-mid-function case | open; round 19b |
+| D750 | `r2s/src/host` `ByteView` | Incremental `Source`: `R_EVENT_IO_WRITE` bumps the revision and records ranges, pages read lazily; a warm request costs O(pages touched) | smoke patch and reload cases; warm bash `pdc` under 0.3 s | open; round 19b |
+| D751 | r2types facts, `r2s/src/host` JSON | `function_name` and `global_variable` annotations from `CalleeResolutionFacts` and typed globals, only where stated | golden `pd:sj` in `tests/db/` | open; round 19b |
+| D752 | `r2s/src/host` | The `t` mode prints D724's typed record, not a debug dump | golden file | open; round 19b; after D724 |
+| D753 | #431 `pipe.rs` | The r2pipe backend is dropped from #431 (ruling 2026-12-03); revisit as its own item if needed | no `/tmp` socket or detached worker remains | open; round 19b |
+| D754 | CI | A lane builds `core.c` against pinned radare2 master, runs smoke.py and iaito's decompiler test; records memory inside radare2 and one manual iaito session | required check | open; round 19b |
 
 r2dec
 -----
