@@ -28,10 +28,10 @@ MUTANTS = [
                 "        (_, false) => direct_returns(func, graph, &facts, &decided),",
        "        (_, false) => crate::liveout::FunctionLiveOut::default(),")],
      [ARITY]),
-    # A lane of an unproven result no decision roots roots nothing: what feeds xmm0 beside rax goes unread.
+    # Only the first result lane is rooted at the returns: what feeds xmm0 beside rax goes unread (D734).
     ("an-unproven-results-lanes-root-nothing",
-     [(RECOVER, "    if result == RecoveredFunctionResult::Unproven {\n        let rooted",
-       "    if false {\n        let rooted")],
+     [(RECOVER, "    let at_returns = (slots.results.iter()).flat_map(|lane| {",
+       "    let at_returns = (slots.results.iter().take(1)).flat_map(|lane| {")],
      [ARITY]),
     # A value a call finds in a slot carries nothing to it: `f` hands `rsi` to `g` in `rsi` and `rdx`, both of
     # which `g` may read past its parameters, and `settle` drops `rsi` from `f`'s may-read set.
