@@ -1215,11 +1215,11 @@ impl SourceTailCount {
 }
 
 /// An interface's facts that index a parameter: its format parameter, tail count and `va_list`.
-type IndexedFacts = (
-    Option<crate::confidence::Fact<u32>>,
-    Option<SourceTailCount>,
-    Option<u32>,
-);
+struct IndexedFacts {
+    format_parameter: Option<crate::confidence::Fact<u32>>,
+    tail_count: Option<SourceTailCount>,
+    va_list_parameter: Option<u32>,
+}
 
 /// Coherent, revision-bound function interface injected by the source owner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1813,12 +1813,12 @@ impl SourceFunctionInterface {
         )?
         .with_role_register_names(self.role_register_names);
         let rebuilt = self.with_machine_of(rebuilt)?;
-        let indexed = (
-            self.format_parameter.clone(),
-            self.tail_count,
-            self.va_list_parameter,
-        );
-        Ok(self.carrying(rebuilt, (indexed, self.arity_floor.clone())))
+        let indexed = IndexedFacts {
+            format_parameter: self.format_parameter.clone(),
+            tail_count: self.tail_count,
+            va_list_parameter: self.va_list_parameter,
+        };
+        Ok(self.carrying(rebuilt, indexed, self.arity_floor.clone()))
     }
 
     /// This interface restated to `parameters` and `floor` (D694), O(parameters x slots): a kept
@@ -1878,7 +1878,7 @@ impl SourceFunctionInterface {
         .with_role_register_names(self.role_register_names);
         let rebuilt = self.with_machine_of(rebuilt)?;
         let indexed = self.indexed_facts_moved(|old| moved(old).ok_or_else(refused))?;
-        Ok(self.carrying(rebuilt, (indexed, floor)))
+        Ok(self.carrying(rebuilt, indexed, floor))
     }
 
     /// The stack slots with each parameter's index `moved`; one whose parameter is gone is dropped.
@@ -1950,7 +1950,11 @@ impl SourceFunctionInterface {
             Some(index) => Some(moved(index)?),
             None => None,
         };
-        Ok((format_parameter, tail_count, va_list_parameter))
+        Ok(IndexedFacts {
+            format_parameter,
+            tail_count,
+            va_list_parameter,
+        })
     }
 
     /// `rebuilt` carrying every fact of this interface past its parameters and slots, those that
@@ -1958,11 +1962,14 @@ impl SourceFunctionInterface {
     fn carrying(
         &self,
         rebuilt: Self,
-        ((format_parameter, tail_count, va_list_parameter), arity_floor): (
-            IndexedFacts,
-            Option<SourceArityFloor>,
-        ),
+        indexed: IndexedFacts,
+        arity_floor: Option<SourceArityFloor>,
     ) -> Self {
+        let IndexedFacts {
+            format_parameter,
+            tail_count,
+            va_list_parameter,
+        } = indexed;
         Self {
             format_parameter,
             variadic: self.variadic,

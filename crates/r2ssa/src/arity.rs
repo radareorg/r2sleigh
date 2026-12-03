@@ -462,39 +462,48 @@ fn settle_against(
         .map(|(column, call)| call_may(column, stated, *call, (integer.clone(), float.clone())))
         .collect::<Vec<_>>();
     let handed = handed_area(skeleton, &mays);
-    let (reached, to_a_body) = reached_by_calls(skeleton, &unproven, &mays);
-    let mut causes = unreached_calls(skeleton, stated, &unproven);
-    // A pin may read registers no slot names, so the body may read every slot.
-    let pinned = !causes.is_empty() || !skeleton.pins.is_empty();
-    let mut may_read = IdSet::new(uses.len());
-    let mut counts = Vec::with_capacity(skeleton.sections.len());
+    let reached = reached_by_calls(skeleton, &unproven, &mays);
+    let causes = unreached_calls(skeleton, stated, &unproven);
+    let mut sections = Sections {
+        may_read: IdSet::new(uses.len()),
+        counts: Vec::with_capacity(skeleton.sections.len()),
+        pinned: !causes.is_empty() || !skeleton.pins.is_empty(),
+        uses,
+        causes,
+    };
     for section in &skeleton.sections {
-        counts.push(settle_section(
-            skeleton,
-            section,
-            (&mut uses, &mut causes, &mut may_read),
-            (&reached, &to_a_body),
-            pinned,
-        ));
+        settle_section(skeleton, section, &mut sections, &reached);
     }
-    let full = uses.is_empty()
-        || (skeleton.sections.iter().zip(&counts))
+    let full = sections.uses.is_empty()
+        || (skeleton.sections.iter().zip(&sections.counts))
             .any(|((_, range), count)| !range.is_empty() && *count == range.len());
     let area = (skeleton.area.as_ref()).map(|area| settled_area(area, (&credited, &handed)));
-    let floor = floor_of(
-        skeleton,
-        (causes, pinned),
-        (full, &area),
-        (&counts, &may_read),
-    );
+    let floor = floor_of(skeleton, &sections, full, area.as_ref());
     Settled {
-        counts: counts.into_boxed_slice(),
-        uses: uses.into_boxed_slice(),
+        counts: sections.counts.into_boxed_slice(),
+        uses: sections.uses.into_boxed_slice(),
         full,
         area,
         floor,
-        may_read,
+        may_read: sections.may_read,
     }
+}
+
+/// What `settle_section` builds over the sections in order: each slot's use, the floor's causes,
+/// the slots the body may read and each section's count.
+struct Sections {
+    uses: Vec<SlotUse>,
+    causes: Vec<SourceFloorCause>,
+    may_read: IdSet<SlotId>,
+    counts: Vec<usize>,
+    /// A pin may read registers no slot names, so the body may read every slot.
+    pinned: bool,
+}
+
+/// Each slot's calls that may read it, sorted, and whether one is a walked body's (D694).
+struct Reached {
+    calls: Vec<Vec<SourceUnprovenCall>>,
+    to_a_body: Vec<bool>,
 }
 
 /// Rule 1: a slot a callee surely reads carries each entry slot its value does, so each is read,
@@ -574,7 +583,7 @@ fn reached_by_calls(
     skeleton: &AritySkeleton,
     unproven: &[Option<SourceUnprovenCall>],
     mays: &[MayRead<'_>],
-) -> (Vec<Vec<SourceUnprovenCall>>, Vec<bool>) {
+) -> Reached {
     let mut reached = vec![Vec::new(); skeleton.uses.len()];
     let mut to_a_body = vec![false; skeleton.uses.len()];
     for ((column, call), may) in skeleton.columns.iter().zip(unproven).zip(mays) {
@@ -594,7 +603,10 @@ fn reached_by_calls(
         calls.sort_unstable();
         calls.dedup();
     }
-    (reached, to_a_body)
+    Reached {
+        calls: reached,
+        to_a_body,
+    }
 }
 
 /// A call that does not hand its callee a parameter outside the register slots (one it reads
@@ -629,14 +641,20 @@ fn unreached_calls<'s>(
 fn settle_section(
     skeleton: &AritySkeleton,
     (section, range): &(Section, Range<usize>),
-    (uses, causes, may_read): (
-        &mut [SlotUse],
-        &mut Vec<SourceFloorCause>,
-        &mut IdSet<SlotId>,
-    ),
-    (reached, to_a_body): (&[Vec<SourceUnprovenCall>], &[bool]),
-    pinned: bool,
-) -> usize {
+    sections: &mut Sections,
+    reached: &Reached,
+) {
+    let Sections {
+        uses,
+        causes,
+        may_read,
+        counts,
+        pinned,
+    } = sections;
+    let Reached {
+        calls: reached,
+        to_a_body,
+    } = reached;
     let (count, _) = crate::body_boundary::section_rule(&uses[range.clone()]);
     // Every section is probed, the float one with no parameter too (D694, no premise); a
     // variadic one's tail past its named slots is the save area's.
@@ -676,20 +694,20 @@ fn settle_section(
     // What the body, or a call it hands one to, may read of the section: each slot a use may
     // read or a call may be handed, probed or not (a save area's tail), D694.
     for at in range.clone() {
-        if pinned || readable(&uses[at]) || !reached[at].is_empty() {
+        if *pinned || readable(&uses[at]) || !reached[at].is_empty() {
             may_read.insert(SlotId::from_index(at));
         }
     }
-    count
+    counts.push(count);
 }
 
 /// The floor of `causes`, the pins and the argument area (read, or unplaced past full registers),
 /// listing the registers a call may read past the counts where nothing else may be read.
 fn floor_of(
     skeleton: &AritySkeleton,
-    (mut causes, pinned): (Vec<SourceFloorCause>, bool),
-    (full, area): (bool, &Option<SettledArea>),
-    (counts, may_read): (&[usize], &IdSet<SlotId>),
+    sections: &Sections,
+    full: bool,
+    area: Option<&SettledArea>,
 ) -> Option<SourceArityFloor> {
     let read = match (skeleton.save_area.is_none(), full, area) {
         (true, true, None) => Some(SourceFloorCause::ArgumentAreaUnplaced),
@@ -699,16 +717,18 @@ fn floor_of(
         (true, _, Some(area)) if area.unknown => Some(SourceFloorCause::ArgumentAreaRead),
         _ => None,
     };
-    let past_budget = (area.as_ref())
+    let past_budget = area
         .filter(|area| area.past_budget)
         .map(|_| SourceFloorCause::ArgumentAreaPastBudget);
     // Listed only with no pin and no argument-area read past the registers.
-    let listed = !pinned && read.is_none() && past_budget.is_none();
+    let listed = !sections.pinned && read.is_none() && past_budget.is_none();
     let listed = listed && skeleton.registers.len() == skeleton.uses.len();
-    causes.extend(skeleton.pins.iter().copied().chain(read).chain(past_budget));
-    let past = (skeleton.sections.iter().zip(counts))
+    let causes = (sections.causes.iter().chain(&skeleton.pins).copied())
+        .chain(read)
+        .chain(past_budget);
+    let past = (skeleton.sections.iter().zip(&sections.counts))
         .flat_map(|((_, range), count)| range.start + count..range.end)
-        .filter(|at| may_read.contains(SlotId::from_index(*at)))
+        .filter(|at| sections.may_read.contains(SlotId::from_index(*at)))
         .filter_map(|at| skeleton.registers.get(at).map(|(_, register)| *register));
     let past = past.collect::<Vec<_>>();
     SourceArityFloor::of(causes).map(|floor| match listed {
@@ -1266,7 +1286,6 @@ impl RawReads {
         read_by_call: impl Fn(crate::InstId) -> bool,
     ) -> Self {
         use crate::SSAOp;
-        use crate::bytes::ByteMask;
         use crate::graph::InstPayload;
         use crate::semantic::ObjectKind::{FrameObject, StackSlot};
         let framed = |object: crate::ObjectId| {
@@ -1329,27 +1348,48 @@ impl RawReads {
                 InstPayload::Op(_) => roots.push(value),
             }
         }
-        let mut read = IdSet::new(graph.values.len());
-        let mut drawn = BTreeSet::new();
-        while !roots.is_empty() {
-            let all = roots
-                .drain(..)
-                .map(|value| (value, ByteMask::All, crate::edge_fold::ALL));
-            let closure = crate::bytes::closure_under(graph, all.collect::<Vec<_>>());
-            let reached = (closure.bytes.iter()).filter(|(_, bytes)| !bytes.is_empty());
-            for value in reached.filter_map(|(value, _)| read.insert(value).then_some(value)) {
-                let object = loaded[value].filter(|object| drawn.insert(*object));
-                let its_stores = object.and_then(|object| stores.get(&object));
-                roots.extend(its_stores.into_iter().flatten());
-            }
+        Self {
+            read: read_through_stores(graph, roots, &loaded, &stores),
         }
-        Self { read }
     }
 
     /// Whether an operation of the body reads a byte of `value`.
     pub(crate) fn reads(&self, value: crate::ValueId) -> bool {
         self.read.contains(value)
     }
+}
+
+/// The values the closure of `roots` reaches a byte of, a read value's framed object adding its
+/// `stores` as roots once: a round adds the stores of objects first read, so K + 1 rounds at most.
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        scan_in_loop,
+        reason = "one closure per round, the rounds bounded by the framed objects first read"
+    )
+)]
+fn read_through_stores(
+    graph: &crate::graph::SsaGraph,
+    mut roots: Vec<crate::ValueId>,
+    loaded: &crate::dense::IdVec<crate::ValueId, Option<crate::ObjectId>>,
+    stores: &BTreeMap<crate::ObjectId, Vec<crate::ValueId>>,
+) -> IdSet<crate::ValueId> {
+    let mut read = IdSet::new(graph.values.len());
+    let mut drawn = BTreeSet::new();
+    while !roots.is_empty() {
+        let all = (roots.drain(..))
+            .map(|value| (value, crate::bytes::ByteMask::All, crate::edge_fold::ALL));
+        let closure = crate::bytes::closure_under(graph, all.collect::<Vec<_>>());
+        for (value, bytes) in closure.bytes.iter() {
+            if bytes.is_empty() || !read.insert(value) {
+                continue;
+            }
+            if let Some(object) = loaded[value].filter(|object| drawn.insert(*object)) {
+                roots.extend(stores.get(&object).into_iter().flatten());
+            }
+        }
+    }
+    read
 }
 
 /// The register slots an entry value, or an entry lane of one, overlaps; none for another value.
@@ -1389,6 +1429,30 @@ pub(crate) struct Handing {
     marks: crate::dense::IdMap<crate::ValueId, IdSet<SlotId>>,
 }
 
+/// Each `pending` value's mark carried forward to every output it feeds, to a fixpoint: a mark
+/// only grows, at most `slots` times per value, so this ends in O(slots × (V + E)).
+fn spread_marks(
+    graph: &crate::graph::SsaGraph,
+    marks: &mut crate::dense::IdMap<crate::ValueId, IdSet<SlotId>>,
+    mut pending: Vec<crate::ValueId>,
+    slots: usize,
+) {
+    while let Some(value) = pending.pop() {
+        let Some(mark) = marks.get(value).cloned() else {
+            continue;
+        };
+        for site in graph.use_sites(value) {
+            let Some(out) = graph.inst(site.inst).and_then(|inst| inst.output) else {
+                continue;
+            };
+            let held = marks.get_or_insert_with(out, || IdSet::new(slots));
+            if held.union_with(&mark) {
+                pending.push(out);
+            }
+        }
+    }
+}
+
 impl Handing {
     /// The marks of the slots outside `raw`. A value's mark only grows, at most R times, so the
     /// walk is O(R × (V + E)).
@@ -1411,17 +1475,7 @@ impl Handing {
             }
         }
         let mut marks = entries.clone();
-        while let Some(value) = pending.pop() {
-            let Some(mark) = marks.get(value).cloned() else {
-                continue;
-            };
-            let outs = (graph.use_sites(value).iter())
-                .filter_map(|site| graph.inst(site.inst).and_then(|inst| inst.output));
-            for out in outs {
-                let held = marks.get_or_insert_with(out, || IdSet::new(registers.len()));
-                pending.extend(held.union_with(&mark).then_some(out));
-            }
-        }
+        spread_marks(graph, &mut marks, pending, registers.len());
         Self { entries, marks }
     }
 
