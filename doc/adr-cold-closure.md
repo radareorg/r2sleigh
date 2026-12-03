@@ -970,8 +970,12 @@ every function over the 172 radare2 test ELFs this build decodes failed A1 on 21
 - **libarm.so `0x3a1b4` is an over-read.** Its r1 moves `unread` to `word` (fa282153's release
   moves) only because the frame's address escapes to a floor (`str r3, [sp, 4]` stores `r7 + 8`)
   and the opaque rule applies: r1 is pushed below the `va_list`, a sound but conservative read no
-  callee is known to make. armeb
-  `0x19684`'s r0 and r2 are real reads (its format consumes both).
+  callee is known to make. armeb `0x19684`'s r0 and r2 are real reads (its format consumes both).
+- **Standing, outside this item.** `a-direct-return-beside-a-tail-roots-nothing` survives
+  `arity::a1_` at e6af2f57 and here: since D734 the direct-return roots are the rule both halves
+  share, which containment cannot see (OR22 points that rule's mutants at its own tests).
+  `registers_little_endian` and OR22's `register_homes` each read the register file's byte order:
+  when both land, one builds on the other.
 - **The gate.** `contain` reads ELF files by magic (a `.so.6` or a missing exec bit no longer hides
   one), counts an architecture the build decodes no code for apart, fails on a panic or a failed
   session instead of stopping, and traces only `arity-containment` (`R2DEC_TRACE_REFUSAL` takes a
@@ -981,7 +985,10 @@ every function over the 172 radare2 test ELFs this build decodes failed A1 on 21
 - **Measured** (172 ELFs, 91,634 functions): 86,041 settled rows, 22 misses, 25 panics, 5,577 CPU
   seconds (10 min 40 s at 64 threads). CI keeps `contain` on the committed corpus and the
   equivalence builds: the whole corpus is about 93 runner CPU minutes, and it stays red on two
-  standing defects, each its own item:
+  standing defects in 11 binaries (8 and 5, the two thumb-movpcadd binaries in both), each its own
+  item. A `ci` `aa; afv` sweep with the argument-area dual (6f7ec09f) prints the same as fab32367 on
+  every binary: 40 A1 panics, all `registers:` rows on VFP lanes, no `handed:` row, 10 frame-extent
+  panics.
   - **ARM32 VFP slots (22 rows, 8 binaries; recovery under-reads).** `__gnu_Unwind_Save_VFP_D`
     (`vstmia r0, {d0-d15}`) reads every byte of s0..s15, but `observed_in_slot` credits a wide read
     to its low lane only, so the row states s1..s3 of each q register `unread` (in release C too).
