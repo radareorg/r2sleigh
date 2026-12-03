@@ -1,10 +1,7 @@
 //! Where a value points in the frame: an SSA value as a root plus a constant byte offset.
 //!
-//! One walker for the passes that read stack addresses before preparation (the stack-protector
-//! check, slot promotion): through copies, constant adds and subtracts, and merges whose every
-//! source points at the same place. `O(definitions + operands)` to build, `O(1)` per constant and
-//! per chain.
-
+//! One walker for the stack-protector check and slot promotion, through copies, constants and
+//! same-place merges; `O(definitions + operands)` to build, `O(1)` per question.
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::arena::OpId;
