@@ -612,7 +612,7 @@ fn mask_for_bits(bits: u32) -> u64 {
 }
 
 /// Whether the optimizer folds this operation over constants; a flag over literals is r2rewrite's `literal.flag` to fold.
-fn folds_over_constants<V>(op: &SSAOp<V>) -> bool {
+pub(crate) fn folds_over_constants<V>(op: &SSAOp<V>) -> bool {
     op.operation().is_some()
         && !matches!(
             op,
