@@ -751,6 +751,55 @@ fn an_unfollowed_transfer_is_a_floor_of_that_cause() {
     assert_eq!(cause, [SourceFloorCause::UnresolvedTransfer]);
 }
 
+/// `f`, glibc's `_IO_sgetn` shape: a vtable slot's `jmp rax`, on its slow path after `rdi`, `rsi`
+/// and `rdx` are spilled around `call check` and reloaded; `check: ret`.
+const SPILLED_INTO_AN_UNRESOLVED_TAIL: &[u8] = &[
+    0x53, // 1000 push rbx
+    0x48, 0x83, 0xec, 0x20, // 1001 sub rsp, 0x20
+    0x48, 0x8b, 0x9f, 0x98, 0x00, 0x00, 0x00, // 1005 mov rbx, [rdi + 0x98]
+    0x48, 0x81, 0xfb, 0x00, 0x01, 0x00, 0x00, // 100c cmp rbx, 0x100
+    0x76, 0x0b, // 1013 jbe 0x1020
+    0x48, 0x8b, 0x43, 0x20, // 1015 mov rax, [rbx + 0x20]
+    0x48, 0x83, 0xc4, 0x20, // 1019 add rsp, 0x20
+    0x5b, // 101d pop rbx
+    0xff, 0xe0, // 101e jmp rax
+    0x48, 0x89, 0x3c, 0x24, // 1020 mov [rsp], rdi
+    0x48, 0x89, 0x74, 0x24, 0x08, // 1024 mov [rsp + 8], rsi
+    0x48, 0x89, 0x54, 0x24, 0x10, // 1029 mov [rsp + 0x10], rdx
+    0xe8, 0x1d, 0x00, 0x00, 0x00, // 102e call 0x1050
+    0x48, 0x8b, 0x3c, 0x24, // 1033 mov rdi, [rsp]
+    0x48, 0x8b, 0x74, 0x24, 0x08, // 1037 mov rsi, [rsp + 8]
+    0x48, 0x8b, 0x54, 0x24, 0x10, // 103c mov rdx, [rsp + 0x10]
+    0x48, 0x8b, 0x43, 0x20, // 1041 mov rax, [rbx + 0x20]
+    0x48, 0x83, 0xc4, 0x20, // 1045 add rsp, 0x20
+    0x5b, // 1049 pop rbx
+    0xff, 0xe0, // 104a jmp rax
+    0xcc, 0xcc, 0xcc, 0xcc, // 104c padding
+    0xc3, // 1050 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1051 padding
+];
+
+/// Registers that reach only an unresolved tail may be its target's arguments, never proven ones:
+/// `f` reads `rdi`, so it takes at least one, a floor its transfer names (D37, D755).
+#[test]
+fn registers_only_an_unresolved_tail_may_read_leave_a_floor() {
+    let functions = [("f", BASE, 0x4c), ("check", BASE + 0x50, 1)];
+    let mut open = OpenProgram::of(Literal::of_code(
+        SPILLED_INTO_AN_UNRESOLVED_TAIL,
+        &functions,
+    ));
+    let info = open.function_info(BASE).expect("it is described");
+    let floor = info.floor.as_ref().expect("its arity is a floor");
+    assert!(
+        floor
+            .causes()
+            .contains(&SourceFloorCause::UnresolvedTransfer),
+        "{floor:?}"
+    );
+    assert_eq!(info.arguments.len(), 1, "{:?}", info.arguments);
+}
+
 /// `mov eax, esi; ret`, and a caller that hands it `5` in `esi`.
 const HOLE: &[u8] = &[
     0x89, 0xf0, 0xc3, // 1000 mov eax, esi; ret
