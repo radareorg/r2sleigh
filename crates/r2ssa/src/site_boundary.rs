@@ -3561,11 +3561,25 @@ mod tests {
             userop: 0,
             inputs: Vec::new(),
         };
-        let unstated = body(vec![vec![syscall]], 0x10, Some(&frame));
+        let unstated = body(vec![vec![syscall.clone()]], 0x10, Some(&frame));
         assert!(
             unstated.restored.is_empty() && !kept(&unstated).keeps(RDX),
             "{unstated:?}"
         );
+        // On one arm only: the other arm's path restores, but no return is sure to find the save.
+        let save = vec![
+            push(0x10).to_vec(),
+            vec![write(0x10, 8)],
+            vec![branch(0x1020)],
+        ];
+        let arms = [
+            instructions(0x1000, save),
+            instructions(0x1010, vec![vec![syscall]]),
+            instructions(0x1020, vec![pop(0x10).to_vec(), ret_popping().to_vec()]),
+        ];
+        let edges = [(0, 0x1010), (0, 0x1020), (1, 0x1020)];
+        let one_arm = effect_in(&arms, (&edges, &[]), &|_, _| false, Some(&frame));
+        assert!(!kept(&one_arm).keeps(RDX), "{one_arm:?}");
         let cpuid = R2ILOp::CpuId {
             dst: Varnode::unique(0x90, 8),
         };
