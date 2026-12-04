@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""D730's mutation target (ROADMAP D45): each mutant drops a return root the D694 fix added to recovery
-(doc/adr-cold-closure.md, "D694 as built", "Return roots"), or a hand-on `settle` composes into a may-read
-set, or widens or empties a root of the witness's own; the tests that should kill it run, and the file is restored. A1's containment check
+"""D730's mutation target (ROADMAP D45): each mutant empties a root of recovery's every-lane observation
+(doc/adr-cold-closure.md, "D734 as built"), or a hand-on `settle` composes into a may-read set, or widens
+or empties a root of the witness's own; the tests that should kill it run, and the file is restored. A1's containment check
 (`r2ssa::arity::uncontained`, asserted in debug builds) must catch each, whatever the rendering assertions
 beside it say, but a mutant of the return-root rule both halves share (OR22), which only its own tests see.
 
