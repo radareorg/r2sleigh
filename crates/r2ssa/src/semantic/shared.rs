@@ -1575,22 +1575,33 @@ pub(crate) fn value_is_entry_stack_pointer(
         .is_some_and(|root| root.base == StackAddressBase::StackPointer && root.offset == 0)
 }
 
+/// Two registers that share a byte (`CanonicalStorageId::overlaps`).
 pub(crate) fn register_storages_overlap(
     left: CanonicalStorageId,
     right: CanonicalStorageId,
 ) -> bool {
-    if left.space != CanonicalStorageSpace::Register
-        || right.space != CanonicalStorageSpace::Register
-    {
-        return false;
-    }
-    let Some(left_end) = left.offset.checked_add(u64::from(left.size)) else {
-        return true;
+    left.space == CanonicalStorageSpace::Register && left.overlaps(right)
+}
+
+/// The registers' overlap is the storage rule: an end past `u64::MAX` reaches no wrapped byte, an
+/// empty slice holds none, and a slice of another space shares none.
+#[cfg(test)]
+#[test]
+fn registers_overlap_by_the_storage_rule() {
+    let register = |offset, size| CanonicalStorageId {
+        space: CanonicalStorageSpace::Register,
+        offset,
+        size,
     };
-    let Some(right_end) = right.offset.checked_add(u64::from(right.size)) else {
-        return true;
+    let top = register(u64::MAX - 3, 8);
+    assert!(!register_storages_overlap(top, register(0, 8)));
+    assert!(register_storages_overlap(top, register(u64::MAX, 1)));
+    assert!(!register_storages_overlap(register(0, 8), register(4, 0)));
+    let ram = CanonicalStorageId {
+        space: CanonicalStorageSpace::Ram,
+        ..register(0, 8)
     };
-    left.offset < right_end && right.offset < left_end
+    assert!(!register_storages_overlap(register(0, 8), ram));
 }
 
 pub(crate) fn contained_register_storage_offset(

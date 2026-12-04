@@ -286,9 +286,7 @@ impl CallReadsAt for SiteReads<'_> {
     fn reads(&self, block: usize, op: usize, register: CanonicalStorageId) -> bool {
         match &self.callees[block][op] {
             Some((_, Callee::Import(Some(registers)))) => registers.iter().any(|read| {
-                read.space == CanonicalStorageSpace::Register
-                    && read.offset < register.offset + u64::from(register.size)
-                    && register.offset < read.offset + u64::from(read.size)
+                read.space == CanonicalStorageSpace::Register && read.overlaps(register)
             }),
             _ => true,
         }

@@ -652,15 +652,12 @@ fn spelled_over(answered: &Answered<'_>, lines: &[Line]) -> Vec<Option<Vec<Canon
 /// Whether a register the operands name shares a byte with a storage the instruction writes.
 fn holds(register: &CanonicalStorageId, output: &Varnode) -> bool {
     register.space == CanonicalStorageSpace::Register
-        && register.offset < output.offset + u64::from(output.size)
-        && output.offset < register.offset + u64::from(register.size)
+        && register.overlaps(CanonicalStorageId::from_varnode(output))
 }
 
-/// Whether two storages share a byte.
+/// Whether two storages share a byte (`CanonicalStorageId::overlaps`).
 fn overlaps(left: &Varnode, right: &Varnode) -> bool {
-    left.space == right.space
-        && left.offset < right.offset + u64::from(right.size)
-        && right.offset < left.offset + u64::from(left.size)
+    CanonicalStorageId::from_varnode(left).overlaps(CanonicalStorageId::from_varnode(right))
 }
 
 /// Whether a write to `outer` replaces every byte of `inner`.

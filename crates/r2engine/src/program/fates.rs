@@ -1099,13 +1099,8 @@ fn held_lanes<S: Source + Sync + 'static>(
     let slots = &*target.convention;
     let slots_of = lanes_of(&target, slots).slots();
     let arguments = argument_registers(slots);
-    let input = |lane: &CanonicalStorageId| {
-        arguments.iter().any(|argument| {
-            argument.space == lane.space
-                && argument.offset < lane.offset + u64::from(lane.size)
-                && lane.offset < argument.offset + u64::from(argument.size)
-        })
-    };
+    let input =
+        |lane: &CanonicalStorageId| arguments.iter().any(|argument| argument.overlaps(*lane));
     let lanes = lanes_of(&target, slots);
     let second = (lanes.after_float(&target.convention.results)).map(|(_, id)| id);
     let held = std::array::from_fn(|at| slots_of[at].is_some_and(|lane| at < 3 || input(&lane)));

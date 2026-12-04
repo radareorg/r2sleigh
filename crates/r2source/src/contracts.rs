@@ -55,8 +55,8 @@ impl CanonicalStorageId {
         }
     }
 
-    /// Whether the two slices share a byte: one space, and byte ranges that meet. The ends are
-    /// summed in `u128`, so a slice reaching past `u64::MAX` neither wraps nor saturates.
+    /// Whether the two slices share a byte: one space, and byte ranges that meet. The one overlap
+    /// rule: ends sum in `u128` (no wrap, no saturation), an empty slice overlaps nothing.
     pub fn overlaps(self, other: Self) -> bool {
         let end = |storage: Self| u128::from(storage.offset) + u128::from(storage.size);
         self.space == other.space
@@ -183,7 +183,7 @@ impl SourceParameterLocation {
 
     fn overlaps(self, other: Self) -> bool {
         match (self, other) {
-            (Self::Register(a), Self::Register(b)) => register_storages_overlap(a, b),
+            (Self::Register(a), Self::Register(b)) => a.overlaps(b),
             (
                 Self::Stack {
                     offset: a,
@@ -1620,7 +1620,7 @@ impl SourceFunctionInterface {
                 .storages()
                 .any(|storage| !valid_register_storage(storage))
             || matches!(return_kind, SourceFunctionReturn::Pair { low, high }
-                if register_storages_overlap(low, high))
+                if low.overlaps(high))
         {
             return Err(SourceFunctionInterfaceError::InvalidRegisterStorage);
         }
@@ -2573,7 +2573,7 @@ impl SourceFunctionInterface {
                     | SourceStackSlotRole::Local
                     | SourceStackSlotRole::Parameter { .. } => None,
                 }))
-                .any(|other| register_storages_overlap(storage, other))
+                .any(|other| storage.overlaps(other))
     }
 
     pub fn stack_pointer_storage_is_valid(&self, storage: CanonicalStorageId) -> bool {
@@ -2596,7 +2596,7 @@ impl SourceFunctionInterface {
                     .filter(|slot| slot.base == StackAddressBase::FramePointer)
                     .map(SourceStackSlotSpec::base_storage),
             )
-            .any(|other| register_storages_overlap(storage, other));
+            .any(|other| storage.overlaps(other));
         let mismatched_stack_base = self
             .stack_slots
             .iter()
@@ -2631,7 +2631,7 @@ impl SourceFunctionInterface {
                     .filter(|slot| slot.base == StackAddressBase::StackPointer)
                     .map(SourceStackSlotSpec::base_storage),
             )
-            .any(|other| register_storages_overlap(storage, other));
+            .any(|other| storage.overlaps(other));
         let mismatched_frame_base = self
             .stack_slots
             .iter()
@@ -2791,7 +2791,7 @@ impl SourceFunctionInterface {
             || stack_pointer.size != address_size_bytes
             || !self.return_address_storage_is_valid(return_address)
             || !self.stack_pointer_storage_is_valid(stack_pointer)
-            || register_storages_overlap(return_address, stack_pointer)
+            || return_address.overlaps(stack_pointer)
             || overlaps_stack_slot
         {
             return Err(SourceFunctionInterfaceError::InvalidReturnMechanism);
@@ -2860,7 +2860,7 @@ impl SourceFunctionInterface {
                 | SourceStackSlotRole::Local
                 | SourceStackSlotRole::Parameter { .. } => None,
             }))
-            .any(|other| register_storages_overlap(storage, other));
+            .any(|other| storage.overlaps(other));
         (!overlaps_source_carrier).then_some(storage)
     }
 
@@ -2932,19 +2932,6 @@ pub(crate) fn valid_register_storage(storage: CanonicalStorageId) -> bool {
             .offset
             .checked_add(u64::from(storage.size))
             .is_some()
-}
-
-pub(crate) fn register_storages_overlap(
-    left: CanonicalStorageId,
-    right: CanonicalStorageId,
-) -> bool {
-    let Some(left_end) = left.offset.checked_add(u64::from(left.size)) else {
-        return true;
-    };
-    let Some(right_end) = right.offset.checked_add(u64::from(right.size)) else {
-        return true;
-    };
-    left.offset < right_end && right.offset < left_end
 }
 
 /// Stable identity of one call in the lifted input: the native instruction
@@ -4477,11 +4464,8 @@ pub(crate) fn storage_sets_overlap(
     left: &[CanonicalStorageId],
     right: &[CanonicalStorageId],
 ) -> bool {
-    left.iter().any(|left| {
-        right
-            .iter()
-            .any(|right| register_storages_overlap(*left, *right))
-    })
+    left.iter()
+        .any(|left| right.iter().any(|right| left.overlaps(*right)))
 }
 
 /// Whether every byte of a register storage lies in `ranges`, sorted by offset.

@@ -7,8 +7,7 @@ use std::sync::Arc;
 pub use r2abi::{ConventionId, Extension, SlotClass};
 
 use crate::contracts::{
-    covers_every_byte, register_storages_overlap, sorted_storages, storage_sets_overlap,
-    valid_register_storage,
+    covers_every_byte, sorted_storages, storage_sets_overlap, valid_register_storage,
 };
 use crate::{
     CanonicalStorageId, SourceEntryStack, SourceLinkedGuard, SourceRegisterSaveArea,
@@ -344,7 +343,7 @@ impl Derived {
         }
         if let Some(second) = second {
             let first = integer.ok_or(ModelRefusal::UnpairedSecondResult)?;
-            if !register(&second) || register_storages_overlap(first, second) {
+            if !register(&second) || first.overlaps(second) {
                 return Err(ModelRefusal::UnpairedSecondResult);
             }
         }
