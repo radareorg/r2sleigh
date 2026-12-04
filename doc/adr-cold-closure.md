@@ -985,9 +985,10 @@ every function over the 172 radare2 test ELFs this build decodes failed A1 on 21
 - **The tail mutant, retargeted.** `a-direct-return-beside-a-tail-roots-nothing` emptied `live_out`,
   which since D734 roots nothing A1 grades. It now empties recovery's every-lane roots where a tail's
   callee may write the lane; the witness walks every return (`over_every_return`), so `arity::a1_` kills it.
-- **One byte-order owner.** `ArchSpec::register_endianness` states the register file's byte order
-  (the register space's, else the data's); the machine context carries it, and `Homes::of_registers`
-  (A1's listed bytes, OR22's homes) and `RegisterFamilyInfo` (liveness's families) both read it.
+- **One byte-order owner.** `ArchSpec::space_endianness` states a space's byte order (its declared
+  one, else the data's); the lifter and the machine context's space entries take it from there, and
+  `Homes::of_registers` (A1's listed bytes, OR22's homes) and `RegisterFamilyInfo` (liveness's
+  families) both read the register space's.
 - **The gate.** `contain` reads ELF files by magic (a `.so.6` or a missing exec bit no longer hides
   one), counts an architecture the build decodes no code for apart, fails on a panic or a failed
   session instead of stopping, and traces only `arity-containment` (`R2DEC_TRACE_REFUSAL` takes a

@@ -584,13 +584,18 @@ impl ArchSpec {
         self.memory_endianness = endianness;
     }
 
-    /// The register file's byte order, its one owner: the register space's declared order, else
-    /// the data's, as a Sleigh `endian` covers its register space (only code may differ, ARM BE8).
-    pub fn register_endianness(&self) -> Endianness {
+    /// A space's byte order, its one owner: the space's declared order, else the data's, as a
+    /// Sleigh `endian` covers every space that declares none (only code may differ, ARM BE8).
+    pub fn space_endianness(&self, id: crate::SpaceId) -> Endianness {
         let declared = (self.spaces.iter())
-            .find(|space| space.id == crate::SpaceId::Register)
+            .find(|space| space.id == id)
             .and_then(|space| space.endianness);
         declared.unwrap_or(self.memory_endianness)
+    }
+
+    /// The register file's byte order (`space_endianness` of the register space).
+    pub fn register_endianness(&self) -> Endianness {
+        self.space_endianness(crate::SpaceId::Register)
     }
 
     /// Add a register definition.

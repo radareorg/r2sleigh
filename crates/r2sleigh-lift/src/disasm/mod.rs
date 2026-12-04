@@ -2025,14 +2025,7 @@ impl LoadedSpecification {
         let mut extracted = crate::sleigh::extract_architecture(&sleigh, arch_name)?;
         crate::sleigh::apply_processor_spec(&mut extracted.arch, pspec);
         let arch = Arc::new(extracted.arch);
-        let big_endian = |id: SpaceId| {
-            arch.spaces
-                .iter()
-                .find(|space| space.id == id)
-                .and_then(|space| space.endianness)
-                .unwrap_or(arch.memory_endianness)
-                == r2il::Endianness::Big
-        };
+        let big_endian = |id: SpaceId| arch.space_endianness(id) == r2il::Endianness::Big;
         let (unique_big_endian, register_big_endian) =
             (big_endian(SpaceId::Unique), big_endian(SpaceId::Register));
         let modelled_user_ops = user_operation::resolve_modelled_user_operations(&arch.user_ops);

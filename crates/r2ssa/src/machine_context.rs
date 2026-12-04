@@ -170,8 +170,6 @@ pub struct MachineMemoryModel {
     default_address_bits: u32,
     alignment_bytes: u32,
     default_endianness: MachineMemoryEndianness,
-    /// `ArchSpec::register_endianness`, carried for the readers of register byte views.
-    register_endianness: MachineMemoryEndianness,
     spaces: Box<[MachineMemorySpace]>,
 }
 
@@ -184,7 +182,6 @@ impl MachineMemoryModel {
             default_address_bits: 0,
             alignment_bytes: 0,
             default_endianness: MachineMemoryEndianness::Unknown,
-            register_endianness: MachineMemoryEndianness::Unknown,
             spaces: Box::new([]),
         }
     }
@@ -220,10 +217,7 @@ impl MachineMemoryModel {
                 space: source.id,
                 address_bits,
                 word_size_bytes: source.word_size,
-                endianness: source
-                    .endianness
-                    .map(MachineMemoryEndianness::from)
-                    .unwrap_or(default_endianness),
+                endianness: MachineMemoryEndianness::from(arch.space_endianness(source.id)),
             });
         }
         if !spaces.iter().any(|space| space.space == SpaceId::Ram) {
@@ -243,7 +237,6 @@ impl MachineMemoryModel {
             default_address_bits,
             alignment_bytes: arch.alignment,
             default_endianness,
-            register_endianness: MachineMemoryEndianness::from(arch.register_endianness()),
             spaces: spaces.into_boxed_slice(),
         }
     }
@@ -268,9 +261,10 @@ impl MachineMemoryModel {
         self.default_endianness
     }
 
-    /// The register file's byte order (`ArchSpec::register_endianness`).
-    pub const fn register_endianness(&self) -> MachineMemoryEndianness {
-        self.register_endianness
+    /// The register file's byte order: the register space's entry (`ArchSpec::space_endianness`).
+    pub fn register_endianness(&self) -> MachineMemoryEndianness {
+        self.space(SpaceId::Register)
+            .map_or(self.default_endianness, |space| space.endianness)
     }
 
     pub const fn spaces(&self) -> &[MachineMemorySpace] {
