@@ -1096,7 +1096,7 @@ fn returned_result(
     graph: &SsaGraph,
     facts: &crate::semantic::PreparedFunctionFacts,
     live_out: &crate::liveout::FunctionLiveOut,
-    slots: &ConventionModel,
+    (slots, homes): (&ConventionModel, crate::arity::Homes),
 ) -> (RecoveredFunctionResult, Returned) {
     let Some(slot) = slots.result() else {
         return (RecoveredFunctionResult::Unproven, Returned::Value);
@@ -1106,7 +1106,7 @@ fn returned_result(
         .arguments(r2source::convention::SlotClass::Integer)
         .iter())
     .any(|argument| argument.location() == slot.location());
-    let merged_entry = returns_the_callers_value(graph, live_out, slot);
+    let merged_entry = returns_the_callers_value(graph, live_out, (slot, homes));
     // A path holding the caller's carrier is untouched, unless its byte defines nothing (case 1)
     // or a merge hands back the parameter in an argument register, a value the text spells.
     let untouched = !entry_undefined
@@ -1172,9 +1172,9 @@ enum Returned {
 fn returns_the_callers_value(
     graph: &SsaGraph,
     live_out: &crate::liveout::FunctionLiveOut,
-    slot: CanonicalStorageId,
+    (slot, homes): (CanonicalStorageId, crate::arity::Homes),
 ) -> bool {
-    crate::arity::hands_back_the_callers(graph, live_out.iter(), slot)
+    crate::arity::hands_back_the_callers(graph, live_out.iter(), (slot, homes))
 }
 
 /// Whether `slot`'s entry byte is no input and the body reads none of it, so it defines no result
@@ -1433,14 +1433,14 @@ fn written_on_every_return(
     func: &SSAFunction,
     graph: &SsaGraph,
     facts: &crate::semantic::PreparedFunctionFacts,
-    slot: Option<CanonicalStorageId>,
+    (slot, homes): (Option<CanonicalStorageId>, crate::arity::Homes),
 ) -> Option<CanonicalStorageId> {
     let slot = slot?;
     let live_out = crate::liveout::FunctionLiveOut::compute(func, graph, &[slot]);
     let whole = live_out.has_returns()
         && live_out.unresolved_blocks().next().is_none()
         && live_out.clobbered_blocks().next().is_none()
-        && !returns_the_callers_value(graph, &live_out, slot);
+        && !returns_the_callers_value(graph, &live_out, (slot, homes));
     // A half is the body's on every path: `sete dl` over the caller's other seven bytes is none.
     let written = func.written_or_captured();
     let whole_width = |value: crate::ValueId| {
@@ -1782,6 +1782,7 @@ fn recover_interface_inner(
     // seals the recovered interface into the final artifact. A cheaper raw-use
     // scan cannot distinguish program inputs from preserved machine state.
     // The graph the prep facts were read off, or one built here when none came with them.
+    let homes = crate::arity::Homes::of_registers(machine_context);
     let built;
     let (graph, prep, prefix) = match provisional {
         Some((provisional, prefix)) => (&provisional.graph, Some(&provisional.facts), Some(prefix)),
@@ -1901,7 +1902,8 @@ fn recover_interface_inner(
                 let (_, returned) =
                     direct.insert((slot, direct_returns(func, graph, &facts, &[slot])));
                 let returns = (func, graph, &facts, &*returned);
-                let (result, cause) = direct_returns_beside_void_tails(returns, slots, slot);
+                let (result, cause) =
+                    direct_returns_beside_void_tails(returns, slots, (slot, homes));
                 beside_void_tails = cause;
                 result
             }
@@ -1947,7 +1949,7 @@ fn recover_interface_inner(
         let mut candidate_live_out =
             crate::liveout::FunctionLiveOut::compute(func, graph, &[candidate]);
         let (recovered, returned) =
-            returned_result(func, graph, &facts, &candidate_live_out, slots);
+            returned_result(func, graph, &facts, &candidate_live_out, (slots, homes));
         result = recovered;
         unreached = !candidate_live_out.has_returns();
         let handed_back = returned == Returned::HandedBack;
@@ -2069,7 +2071,8 @@ fn recover_interface_inner(
         // item 1); unasked, it asks them.
         if let RecoveredFunctionResult::Register(low) = result
             && !low.float()
-            && let Some(high) = written_on_every_return(func, graph, &facts, slots.results().second)
+            && let Some(high) =
+                written_on_every_return(func, graph, &facts, (slots.results().second, homes))
         {
             let both =
                 || crate::liveout::FunctionLiveOut::compute(func, graph, &[low.slot(), high]);
@@ -2125,7 +2128,7 @@ fn recover_interface_inner(
         // A path that never writes the lane reaches the entry unresolved, or through a merge's arm.
         if float_live_out.has_returns()
             && (float_live_out.unresolved_blocks().next().is_some()
-                || returns_the_callers_value(graph, &float_live_out, float))
+                || returns_the_callers_value(graph, &float_live_out, (float, homes)))
         {
             result = RecoveredFunctionResult::Unproven;
             result_causes.insert(SourceResultCause::HandedBack);
@@ -2176,7 +2179,7 @@ fn recover_interface_inner(
             func,
             graph,
             &facts,
-            slots,
+            (slots, homes),
             (carrier, float),
         ));
     }
@@ -2251,7 +2254,6 @@ fn recover_interface_inner(
         let all = |value| (value, crate::bytes::ByteMask::All);
         at.iter().map(all).collect::<Vec<_>>()
     });
-    let homes = crate::arity::Homes::of_registers(machine_context);
     // A copy back is no read only into a register the body restores, which callers keep: one the
     // result names is the call's output to them (`CalleeBoundaries` drops it), so it is read.
     let named = match result {
@@ -2796,7 +2798,7 @@ fn recover_interface_inner(
                 .iter()
                 .all(|cause| matches!(cause, SourceResultCause::Returned(_)));
             let seed = (only_returned && no_tail_boundary)
-                .then(|| seed_result(func, graph, &facts, slots))
+                .then(|| seed_result(func, graph, &facts, (slots, homes)))
                 .flatten();
             SourceUnprovenResult::of(result_causes, seed)
         }
@@ -3656,13 +3658,13 @@ fn seed_result(
     func: &SSAFunction,
     graph: &SsaGraph,
     facts: &crate::semantic::PreparedFunctionFacts,
-    slots: &ConventionModel,
+    (slots, homes): (&ConventionModel, crate::arity::Homes),
 ) -> Option<SourceResultSeed> {
     let slot = slots.result()?;
     let live_out = crate::liveout::FunctionLiveOut::compute(func, graph, &[slot]);
     if !live_out.has_returns()
         || live_out.unresolved_blocks().next().is_some()
-        || returns_the_callers_value(graph, &live_out, slot)
+        || returns_the_callers_value(graph, &live_out, (slot, homes))
     {
         return None;
     }
@@ -3802,11 +3804,11 @@ fn direct_returns_beside_void_tails(
         &crate::liveout::FunctionLiveOut,
     ),
     slots: &ConventionModel,
-    slot: CanonicalStorageId,
+    (slot, homes): (CanonicalStorageId, crate::arity::Homes),
 ) -> (RecoveredFunctionResult, Option<SourceResultCause>) {
     let entry_undefined = entry_defines_nothing(graph, slots, slot);
     let untouched = live_out.unresolved_blocks().next().is_some()
-        || returns_the_callers_value(graph, live_out, slot);
+        || returns_the_callers_value(graph, live_out, (slot, homes));
     if live_out.clobbered_blocks().next().is_some() {
         let cause = SourceResultCause::Clobbered;
         return (RecoveredFunctionResult::Unproven, Some(cause));
@@ -4013,14 +4015,14 @@ fn forwarded_carriers(
     func: &SSAFunction,
     graph: &SsaGraph,
     facts: &crate::semantic::PreparedFunctionFacts,
-    slots: &ConventionModel,
+    (slots, homes): (&ConventionModel, crate::arity::Homes),
     (integer, float): (CanonicalStorageId, CanonicalStorageId),
 ) -> r2source::SourceResultCarriers {
     let direct = slots
         .result()
         .map_or((RecoveredFunctionResult::Void, None), |slot| {
             let returned = direct_returns(func, graph, facts, &[slot]);
-            direct_returns_beside_void_tails((func, graph, facts, &returned), slots, slot)
+            direct_returns_beside_void_tails((func, graph, facts, &returned), slots, (slot, homes))
         });
     if direct != (RecoveredFunctionResult::Void, None) {
         r2il::refusal_evidence!(

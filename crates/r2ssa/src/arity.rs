@@ -1494,28 +1494,30 @@ pub(crate) fn restored_registers(
     Ok(restored.copied().collect())
 }
 
-/// Whether some return hands back `slot`'s whole entry value, through copies and merges: the result
-/// side's "returns the caller's value" (D758), a whole value needing no byte view placed.
+/// Whether the returns hand back every byte of `slot`'s entry at its home, through copies, merges and
+/// views placed by `homes`: the result side's "returns the caller's value", OR22's walk (D758).
 pub(crate) fn hands_back_the_callers(
     graph: &crate::graph::SsaGraph,
     returned: impl IntoIterator<Item = crate::ValueId>,
-    slot: CanonicalStorageId,
+    (slot, homes): (CanonicalStorageId, Homes),
 ) -> bool {
-    let returned = (returned.into_iter()).map(|value| (value, crate::bytes::ByteMask::All));
+    use crate::bytes::ByteMask;
+    let returned = (returned.into_iter()).map(|value| (value, ByteMask::All));
+    // An entry's bytes reach home a view at a time, so each entry's are joined before judged whole.
+    let mut home = crate::dense::IdMap::<crate::ValueId, ByteMask>::new(graph.values.len());
     let mut found = false;
-    walk_back(
-        graph,
-        returned,
-        (Homes::Refused, &|_| true),
-        &mut |passed| {
-            if let Passed::Home(entry, mask) = passed {
-                let storage = graph.value(entry).and_then(|value| value.canonical_storage);
-                let whole = crate::bytes::ByteMask::whole(graph.var(entry).size);
-                found |= storage.is_some_and(|storage| storage.location() == slot.location())
-                    && mask.intersection(whole) == whole;
-            }
-        },
-    );
+    walk_back(graph, returned, (homes, &|_| true), &mut |passed| {
+        let Passed::Home(entry, mask) = passed else {
+            return;
+        };
+        let storage = graph.value(entry).and_then(|value| value.canonical_storage);
+        if storage.is_some_and(|storage| storage.location() == slot.location()) {
+            let whole = ByteMask::whole(graph.var(entry).size);
+            let known = home.get_or_insert_with(entry, || ByteMask::NONE);
+            *known = known.union(mask.intersection(whole));
+            found |= *known == whole;
+        }
+    });
     found
 }
 
@@ -2121,7 +2123,7 @@ mod tests {
         use r2il::{R2ILOp, Varnode};
         let reg = Varnode::register;
         let copy = |dst, src| R2ILOp::Copy { dst, src };
-        let back = |blocks: &[r2il::R2ILBlock]| {
+        let back_by = |blocks: &[r2il::R2ILBlock], homes| {
             let mut spec = r2il::ArchSpec::new("aarch64");
             spec.addr_size = 8;
             for (name, offset) in [("x0", 0), ("x1", 8), ("x2", 16)] {
@@ -2132,8 +2134,9 @@ mod tests {
             let graph = crate::graph::SsaGraph::from_function(&func);
             let live_out =
                 crate::liveout::FunctionLiveOut::compute(&func, &graph, &[register(0, 8)]);
-            hands_back_the_callers(&graph, live_out.iter(), register(0, 8))
+            hands_back_the_callers(&graph, live_out.iter(), (register(0, 8), homes))
         };
+        let back = |blocks: &[r2il::R2ILBlock]| back_by(blocks, Homes::ByOffset);
         let saved = vec![copy(reg(16, 8), reg(0, 8)), copy(reg(0, 8), reg(16, 8))];
         assert!(back(&[block(F, saved)]), "through a slot's copies");
         assert!(
@@ -2147,6 +2150,34 @@ mod tests {
             position: Varnode::constant(0, 8),
         }];
         assert!(!back(&[block(F, partial)]), "its low byte written");
+        // Reassembled from its own halves it comes back whole, as the parameter side reads it; a file
+        // whose byte order places no view, or halves swapped, hands back no entry.
+        let unique = Varnode::unique;
+        let halves = |hi, lo| {
+            vec![
+                R2ILOp::Subpiece {
+                    dst: unique(0x10, 4),
+                    src: reg(0, 8),
+                    offset: 4,
+                },
+                R2ILOp::Subpiece {
+                    dst: unique(0x20, 4),
+                    src: reg(0, 8),
+                    offset: 0,
+                },
+                R2ILOp::Piece {
+                    dst: reg(0, 8),
+                    hi: unique(hi, 4),
+                    lo: unique(lo, 4),
+                },
+            ]
+        };
+        assert!(back(&[block(F, halves(0x10, 0x20))]), "its own halves");
+        assert!(
+            !back_by(&[block(F, halves(0x10, 0x20))], Homes::Refused),
+            "views on a refused file"
+        );
+        assert!(!back(&[block(F, halves(0x20, 0x10))]), "its halves swapped");
     }
 
     /// The rule walks merges, byte views and an insert's base by the byte rule: only the bytes that
