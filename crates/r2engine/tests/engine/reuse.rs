@@ -31,7 +31,7 @@ fn afi_afv_and_pdd_read_one_type_analysis() {
 
 #[test]
 fn the_frames_one_request_builds_stay_counted_once_the_next_request_starts() {
-    // A request's control is its own (`start_request`), so the program adds an ended request's
+    // A request's control is its own (`OpenProgram::request`), so the program adds an ended request's
     // frame builds to its stats; a second, served request builds none (ROADMAP D403).
     let mut program = opened();
     program.rendered(ONE).expect("it renders");

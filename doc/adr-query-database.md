@@ -142,5 +142,7 @@ The reference index states an address where an instruction forms it, not where a
 - Every answer can say what it was computed from, which A's `explain` needs.
 - The visual mode's worker keeps no cache of its own. It asks the database,
   which answers a repeated request immediately.
-- Queries are pure, so they could be evaluated in parallel. That is not part
-  of Q, and the database is single-threaded (`Rc`/`RefCell`) today.
+- Queries are pure, so they could be evaluated in parallel. The database stays
+  the single-threaded owner (`Rc`/`RefCell`); alone preparations run on a pool
+  through `Db::batch` since D695 ([cold-closure](adr-cold-closure.md) §4,
+  "D587 and D695 as built").

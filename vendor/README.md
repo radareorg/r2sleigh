@@ -155,7 +155,7 @@ pull requests owed to 0verflowme/libsla-sys and 0verflowme/libsla; audit W2):
 Ghidra's `ParserContext::applyCommits` writes only a commit aimed at the
 instruction's fall-through into the context database. One aimed elsewhere
 (a Thumb or ARM `blx`'s `globalset` of `TMode` at its target, MIPS `jalx`'s
-`ISA_MODE`) goes to `Sleigh::contextTargets()` with the bits the database holds
+`ISA_MODE`) goes to `SleighDecoder::contextTargets()` with the bits the database holds
 there, so a continued run no longer decodes everything above a backward
 target in the target's set, and `contextCommitted` no longer counts it
 (`context.hh`, `context.cc`, `sleigh.hh`, `sleigh.cc`). Java's

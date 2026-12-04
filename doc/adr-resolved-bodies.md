@@ -186,64 +186,16 @@ not follow, a supervisor call, the argument area read past an incomplete
 register prefix, a register slot read past it, or an argument slot handed to a
 call of unproven arity.
 
-The last cause alone is one the callee's statement can lift: r2engine reads
-the callees of those calls as the floor's arity owners (none where any cause
-is another, or a call names no callee). Under `aa` (`Callers::Read`), `Resolved` waits on arity owners as
-on result owners: `Component` is Tarjan over both edges, bottom-up, and a
-function is resolved again where an owner outside its component states an
-exact arity. Without `aa`, a
-request demands results only, as above, and pays no closure (D23): measured on
-0pack `0x62ecf0`, demanding arity on a cold `pdd` took 20.0 to 36.5 G
-instructions, pumasim `0x23fdf0` 18.1 to 21.2 G.
+Since D694 (round 19) no arity is resolved through owners: each body's arity
+is `settle` over its alone skeleton, composed callee first over the hand-on
+graph, a cycle to its joint least fixpoint, and `Resolved` waits on result
+owners only ([cold-closure](adr-cold-closure.md) §1 to §3, "D694 as built").
+The owner rule, the arity worklist and their measurements that stood here read
+in `git show 10c75bd2:doc/adr-resolved-bodies.md`.
 
-**A cycle's arities.** Inside a component, an owner is a member, and a
-member resolved alone leaves the slot a recursive call may be handed a floor
-(review.c's `fact`, `AtLeast(1)`, made `main`'s `fact(5)` a counted residual).
-Arity is the set of slots whose incoming value may be read, and any read
-happens at a finite recursion depth, so the least fixpoint over the members is
-exact; the floor was a needless greatest-fixpoint answer. `Resolved`, under
-`aa`, answers a member whose floor a member owns (an open member) by a
-worklist over the component (`least_fixpoint`):
-
-1. each open member is assumed `Exact` at the count it reads alone; every
-   other member an open one calls is stated as `Resolved` answers it, exact or
-   a floor;
-2. an open member is resolved against its outside owners, as above, and the
-   members it calls as assumed;
-3. where its read rises above its assumption (a count, then a floor, then no
-   interface), the assumption rises and every open member calling it is
-   resolved again. An assumption only rises, its count bounded by the slots
-   its body can read, so the work is O(k + (s + 2)·E) preparations for k open
-   members, s slots and E calls between them.
-
-A member's assumption states its interface alone, its result stripped or
-seeded (`SourceFunctionInterface::assumed`), and nothing it preserves or
-reaches, so arity moves, and a result only where "A cycle's results" tracks it. A
-floor with a non-member cause (an indirect call of unstated arity, an unseen
-transfer, a supervisor call, the argument area) survives the member's own
-read, and its callers through it stay floors. A read that falls below its
-assumption would mean recovery is not monotone in its callees' arities; the
-whole component then keeps the floors it had, under refusal evidence
-`arity-fixpoint` (none seen over every function of review.c and shapes.c at
-six builds, nor on the 0pack, pumasim and gzdoom functions below). The
-other open members' answers are deposited, as `Component` deposits its
-components. Measured on release `aa; pdd`, with one more walk per open member
-at its first resolution (gone since D37: a floor's causes name the members an
-open one calls): 0pack `0x62ecf0` 61.89 to 62.44 G instructions,
-`0x58e3d0` 74.33 to 74.27 G, pumasim `0x23fdf0` 60.17 to 60.12 G, gzdoom
-`0x10070695c` 191.31 to 191.16 G, peak RSS within 4%; no budget is needed.
-
-A recursive root reads itself as its callers do: under `aa` its own entry is
-one of the callees it reads `Resolved`, so its recursive call takes the
-arity the fixpoint states rather than a count off the registers it wrote
-(gcc -O1's `fact` hoists `mov eax, 1` above its compare, and a call handed
-`al` is refused that count). It costs one `Resolved(entry)` per
-self-recursive root, which any caller's render pays anyway; without `aa` the
-root reads only its other callees, as before.
-
-**A cycle's results.** Inside a component a result is the same fixpoint, over
-return values instead of argument counts, and it runs in the same worklist
-(`least_fixpoint`) on every request's result demand, not only under `aa`.
+**A cycle's results.** Inside a component a result is a least fixpoint over
+return values, a worklist (`least_fixpoint`) run on every request's result
+demand, not only under `aa`.
 Recovery states why a result is unproven as typed causes
 (`SourceUnprovenResult`, doc/adr-verified-layers.md D37), and a member is
 result-open where every cause is a call to a named callee and one is a member.
@@ -590,13 +542,9 @@ component proves. Components: Tarjan, O(V + E) over the owner edges.
   construct 25.3 (recovery 15.7) and seal and facts 12.2. That is recovery's
   fact pass collected again by the seal (P4, LX4) and F2's single
   representation.
-- Arity on a cold `pdd`: demanded everywhere it cost 0pack `0x62ecf0`
-  16.5 G; under `aa`, where it is demanded, it closes 9 of pumasim
-  `0x23fdf0`'s 317 floor gaps and 3 `may-hand-on` gaps of 0pack `0x62ecf0`,
-  none on 0pack `0x58e3d0`, sort `0x3f50` or gzdoom `0x10070695c`. The rest
-  chain through local Qt constructors to a slot handed on (`may-hand-on`,
-  LP) or an indirect call (an indirect call's arity, SM). Conditional on
-  those.
+- Arity on a cold `pdd`: settled apart from preparation since D694, on every
+  request ([cold-closure](adr-cold-closure.md)); the measurement that stood
+  here is in `git show 10c75bd2:doc/adr-resolved-bodies.md`.
 - Alone, then with owners: of the bodies with owners on pumasim `0x23fdf0`,
   28 resolve again and 8 do not cold, 89 and 6 under `aa`. Sealing alone,
   and collecting only where no owner proves, saves a fact pass per body
