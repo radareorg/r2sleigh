@@ -398,9 +398,9 @@ struct Component<'c, 'v, S: Source + Sync + 'static> {
 /// A member's row: its statement, or nothing (D411).
 type Statement = Option<Arc<r2source::SourceFunctionInterface>>;
 
-/// One member's iterate: what its skeleton settles to so far and what that states to its callers,
-/// `None` before its first evaluation (the exact statement of nothing, the lattice's bottom).
-type Iterate = Option<(Settled, Option<SettledStatement>)>;
+/// One member's iterate: what its skeleton settles to so far and its interface restated to that,
+/// which every caller reads; `None` before its first evaluation (the lattice's bottom).
+type Iterate = Option<(Settled, Statement)>;
 
 /// A member's iterate at the fixpoint, with what A1 finds its settled arity leaves out.
 type Solved = (Iterate, Option<Uncontained>);
@@ -417,8 +417,10 @@ impl<S: Source + Sync + 'static> Component<'_, '_, S> {
         };
         (members.solve().into_iter().enumerate())
             .map(|(at, (iterate, uncontained))| {
-                let statement = iterate.as_ref().map(|(_, statement)| statement.as_ref());
-                (row(self.reads[at].as_deref(), statement), uncontained)
+                (
+                    row(self.reads[at].as_deref(), iterate.as_ref()),
+                    uncontained,
+                )
             })
             .collect()
     }
@@ -481,18 +483,14 @@ impl Members<'_> {
     }
 
     /// `settle` over member `at`'s skeleton against its callees as `statement_of` states them, with
-    /// what that states to its callers. `None` where the member states no skeleton.
-    fn evaluate(
-        &self,
-        at: usize,
-        iterates: &[Iterate],
-    ) -> Option<(Settled, Option<SettledStatement>)> {
+    /// its interface restated to that, once. `None` where the member states no skeleton.
+    fn evaluate(&self, at: usize, iterates: &[Iterate]) -> Iterate {
         let read = self.reads[at].as_ref()?;
         let skeleton = read.skeleton.as_ref()?;
         let statement_of = |entry| self.statement_of(skeleton, entry, iterates);
         let settled = r2ssa::arity::settle(skeleton, &statement_of);
-        let statement = SettledStatement::of(skeleton, &settled);
-        Some((settled, statement))
+        let restated = restate(read, &settled);
+        Some((settled, restated))
     }
 
     /// What the body at `entry` states to a caller whose slots `caller` lays out: a member as
@@ -552,12 +550,20 @@ fn contained<S: Source + Sync + 'static>(
     Some((node.0, uncontained))
 }
 
+/// `read`'s interface restated to what its skeleton settles to; `None` where it has no interface
+/// or skeleton, or cannot be restated (D411).
+fn restate(read: &CalleeRead, settled: &Settled) -> Statement {
+    let statement = SettledStatement::of(read.skeleton.as_ref()?, settled)?;
+    r2ssa::arity::restated(read.interface.as_ref()?, &statement).map(Arc::new)
+}
+
 /// What a member whose alone read is `read` states to a caller laid out as `caller`: the bottom,
-/// then its `iterate`'s statement; a declaration as stated; else nothing (D411).
+/// then its `iterate`'s restated interface, what its row states; a declaration as stated; else
+/// nothing (D411).
 fn member_statement(
     read: Option<&CalleeRead>,
     caller: &AritySkeleton,
-    iterate: Option<&(Settled, Option<SettledStatement>)>,
+    iterate: Option<&(Settled, Statement)>,
 ) -> Option<CalleeArity> {
     let slots = caller.registers.len();
     let interface = read?.interface.as_ref()?;
@@ -565,24 +571,20 @@ fn member_statement(
     if read?.skeleton.is_none() {
         return Some(CalleeArity::of(interface, slots, &placed));
     }
-    let Some((_, statement)) = iterate else {
+    let Some((_, restated)) = iterate else {
         return Some(CalleeArity::nothing(slots));
     };
-    let statement = statement.as_ref()?;
-    Some(CalleeArity::stated(interface, statement, slots, &placed))
+    Some(CalleeArity::of(restated.as_ref()?, slots, &placed))
 }
 
-/// A member's row: its alone interface restated to its settled `statement`, a declaration as
-/// stated; else nothing (D411), never the alone arity unsettled.
-fn row(
-    read: Option<&CalleeRead>,
-    statement: Option<Option<&SettledStatement>>,
-) -> Option<Arc<r2source::SourceFunctionInterface>> {
+/// A member's row: its alone interface restated to its settled arity (`iterate`'s), a declaration
+/// as stated; else nothing (D411), never the alone arity unsettled.
+fn row(read: Option<&CalleeRead>, iterate: Option<&(Settled, Statement)>) -> Statement {
     let interface = read?.interface.as_ref()?;
     let Some(skeleton) = read?.skeleton.as_ref() else {
         return Some(Arc::new(interface.clone()));
     };
-    let restated = statement?.and_then(|statement| r2ssa::arity::restated(interface, statement));
+    let restated = iterate?.1.clone();
     if restated.is_none() {
         r2il::refusal_evidence!(
             "arity",
@@ -590,7 +592,7 @@ fn row(
             skeleton.entry
         );
     }
-    restated.map(Arc::new)
+    restated
 }
 
 /// A component's joint least fixpoint by worklist, a caller rerun when what it reads of a member
@@ -616,11 +618,11 @@ fn least_fixpoint(
     iterates
 }
 
-/// Whether what a caller reads of an iterate (`CalleeArity::stated`) moved: its statement, apart
-/// (`SettledStatement::reads_apart`); a caller reads nothing else of it, so a rerun would repeat.
-fn rises(was: &Option<SettledStatement>, now: &Option<SettledStatement>) -> bool {
+/// Whether what a caller reads of an iterate's restated interface moved (`CalleeArity::reads_apart`);
+/// a caller reads nothing else of it, so a rerun would repeat.
+fn rises(was: &Statement, now: &Statement) -> bool {
     match (was, now) {
-        (Some(was), Some(now)) => was.reads_apart(now),
+        (Some(was), Some(now)) => CalleeArity::reads_apart(was, now),
         (was, now) => was.is_some() != now.is_some(),
     }
 }
@@ -887,16 +889,53 @@ mod tests {
         let mut unplaced = body(B, [read(), SlotUse::Unread, SlotUse::Unread], A, &[]);
         unplaced.registers = Box::default();
         let settled = r2ssa::arity::settle(&unplaced, &|_| None);
-        let statement = SettledStatement::of(&unplaced, &settled);
         let unrestated = alone_read(Some(unplaced));
-        assert!(row(Some(&unrestated), Some(statement.as_ref())).is_none());
+        let iterate = (settled.clone(), restate(&unrestated, &settled));
+        assert!(row(Some(&unrestated), Some(&iterate)).is_none());
         // Restated where it can be: the settled count, one register parameter.
         let placed = body(B, [read(), SlotUse::Unread, SlotUse::Unread], A, &[]);
         let settled = r2ssa::arity::settle(&placed, &|_| Some(CalleeArity::nothing(3)));
-        let statement = SettledStatement::of(&placed, &settled);
         let read = alone_read(Some(placed));
-        let row = row(Some(&read), Some(statement.as_ref())).expect("restated");
+        let iterate = (settled.clone(), restate(&read, &settled));
+        let row = row(Some(&read), Some(&iterate)).expect("restated");
         assert_eq!(row.parameters().len(), 1);
+    }
+
+    /// A settled arity its interface cannot be restated to states nothing to every caller: one in
+    /// its component reads the iterate, one outside reads the row, and both see nothing (D411).
+    #[test]
+    fn an_unrestated_member_states_nothing_inside_or_outside_its_component() {
+        let slot = |id: u32| r2source::SourceSlot {
+            id,
+            class: SlotClass::Integer,
+            basis: r2source::Basis::Decoded,
+        };
+        let parameters = (0..2).map(|at: u32| {
+            r2source::SourceAbiParameterSpec::new(at, register(SLOTS[at as usize]), slot(at))
+        });
+        // A tail counted by `rsi`, which the settled arity (`rdi` alone) drops: no restatement.
+        let counted = r2source::SourceFunctionInterface::new(
+            b"counted".to_vec(),
+            r2source::ConventionId::SysVAmd64,
+            parameters.collect::<Vec<_>>(),
+            r2source::SourceFunctionReturn::Void,
+            Vec::<r2source::SourceStackSlotSpec>::new(),
+        )
+        .expect("an interface")
+        .with_variadic_tail()
+        .with_tail_count(r2source::SourceTailCount::trips(1, 8, false))
+        .expect("a count parameter");
+        let member = body(B, [read(), SlotUse::Unread, SlotUse::Unread], A, &[]);
+        let caller = body(A, [read(), SlotUse::Unread, SlotUse::Unread], B, &[1]);
+        let counted = CalleeRead {
+            interface: Some(counted),
+            ..alone_read(Some(member.clone()))
+        };
+        let settled = r2ssa::arity::settle(&member, &|_| Some(CalleeArity::nothing(3)));
+        assert_eq!(settled.counts[0], 1, "rdi alone");
+        let iterate = (settled.clone(), restate(&counted, &settled));
+        assert!(member_statement(Some(&counted), &caller, Some(&iterate)).is_none());
+        assert!(row(Some(&counted), Some(&iterate)).is_none());
     }
 
     #[test]
@@ -904,7 +943,8 @@ mod tests {
         let skeleton = body(A, [read(), SlotUse::Unread, SlotUse::Unread], B, &[1]);
         let was = r2ssa::arity::settle(&skeleton, &|_| Some(CalleeArity::nothing(3)));
         assert_eq!(was.counts[0], 1, "one parameter, slot 0");
-        let stated = |settled: &Settled| SettledStatement::of(&skeleton, settled);
+        let alone = alone_read(Some(skeleton));
+        let stated = |settled: &Settled| restate(&alone, settled);
         assert!(!rises(&stated(&was), &stated(&was)));
         fn floor(cause: SourceFloorCause) -> Option<r2source::SourceArityFloor> {
             r2source::SourceArityFloor::of([cause])
@@ -919,7 +959,7 @@ mod tests {
                 |s| s.floor = floor(SourceFloorCause::UnresolvedTransfer),
                 true,
             ),
-            // `CalleeArity::stated` reads none of these: a caller's rerun would repeat itself.
+            // `CalleeArity::of` reads none of these: a caller's rerun would repeat itself.
             ("may-read", |s| _ = s.may_read.insert(SlotId(2)), false),
             ("an unread slot's basis", |s| s.uses[1] = read(), false),
             (

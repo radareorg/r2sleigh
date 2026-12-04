@@ -223,9 +223,7 @@ impl CalleeArity {
         slots: usize,
         placed: &dyn Fn(crate::CanonicalStorageId) -> Option<usize>,
     ) -> Self {
-        let parameters = (interface.parameters().iter())
-            .map(|parameter| (parameter.location(), !parameter.is_hole()))
-            .collect::<Vec<_>>();
+        let parameters = read_parameters(interface);
         Self::over(
             interface,
             (&parameters, interface.arity_floor()),
@@ -234,22 +232,15 @@ impl CalleeArity {
         )
     }
 
-    /// What `statement` states of a settled body to a call: `of` over [`restated`] of `interface`,
-    /// its alone statement, read from the same projection.
-    pub fn stated(
-        interface: &r2source::SourceFunctionInterface,
-        statement: &SettledStatement,
-        slots: usize,
-        placed: &dyn Fn(crate::CanonicalStorageId) -> Option<usize>,
-    ) -> Self {
-        let parameters = (statement.parameters.iter())
-            .map(|parameter| {
-                let read = parameter.slot.basis != r2source::Basis::Convention;
-                (parameter.location, read)
-            })
-            .collect::<Vec<_>>();
-        let floor = statement.floor.as_ref();
-        Self::over(interface, (&parameters, floor), slots, placed)
+    /// Whether a caller reads `now`, a restatement of the interface `was` restates, apart from
+    /// `was` (`of`): a parameter's place or read, or the floor's reach; never a cause's name.
+    pub fn reads_apart(
+        was: &r2source::SourceFunctionInterface,
+        now: &r2source::SourceFunctionInterface,
+    ) -> bool {
+        let reach = |interface| r2source::SourceFunctionInterface::arity_floor(interface);
+        read_parameters(was) != read_parameters(now)
+            || reach(was).map(SourceArityFloor::reach) != reach(now).map(SourceArityFloor::reach)
     }
 
     /// One statement: `parameters`, each where it is and whether it is read, with `floor`, and the
@@ -1009,40 +1000,43 @@ fn settled_parameters(
     Some(parameters)
 }
 
-/// What a settled body states to its callers (D694), the one projection of `Settled` they read:
-/// `CalleeArity::stated` and [`restated`] read it, and a fixpoint compares it (`reads_apart`).
+/// Each of `interface`'s parameters where it is and whether it is read: what `CalleeArity::of`
+/// reads of them.
+fn read_parameters(
+    interface: &r2source::SourceFunctionInterface,
+) -> Vec<(r2source::SourceParameterLocation, bool)> {
+    (interface.parameters().iter())
+        .map(|parameter| (parameter.location(), !parameter.is_hole()))
+        .collect()
+}
+
+/// What a settled body states to its callers (D694), borrowing `Settled`'s floor: [`restated`]
+/// turns it into the interface every caller reads (`CalleeArity::of`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettledStatement {
+pub struct SettledStatement<'s> {
     /// Its register parameters, then the argument area's behind a full section (rule 4).
     pub parameters: Vec<r2source::SourceSettledParameter>,
-    pub floor: Option<SourceArityFloor>,
+    pub floor: Option<&'s SourceArityFloor>,
 }
 
-impl SettledStatement {
+impl<'s> SettledStatement<'s> {
     /// What `settled` states of `skeleton`'s body; `None` where the skeleton places no register.
     /// O(R + A).
-    pub fn of(skeleton: &AritySkeleton, settled: &Settled) -> Option<Self> {
+    pub fn of(skeleton: &AritySkeleton, settled: &'s Settled) -> Option<Self> {
         Some(Self {
             parameters: settled_parameters(skeleton, settled)?,
-            floor: settled.floor.clone(),
+            floor: settled.floor.as_ref(),
         })
-    }
-
-    /// Whether a caller reads `other` apart from this: a parameter, or the floor's reach.
-    pub fn reads_apart(&self, other: &Self) -> bool {
-        let (floor, other_floor) = (self.floor.as_ref(), other.floor.as_ref());
-        self.parameters != other.parameters
-            || floor.map(SourceArityFloor::reach) != other_floor.map(SourceArityFloor::reach)
     }
 }
 
-/// `interface`, a body's alone statement, restated to `statement` (D694) so `CalleeArity::of`
-/// reads it as `CalleeArity::stated` does; `None` where it cannot restate.
+/// `interface`, a body's alone statement, restated to `statement` (D694): what every caller of
+/// the settled body reads; `None` where it cannot restate, and then a caller reads nothing (D411).
 pub fn restated(
     interface: &r2source::SourceFunctionInterface,
-    statement: &SettledStatement,
+    statement: &SettledStatement<'_>,
 ) -> Option<r2source::SourceFunctionInterface> {
-    let floor = statement.floor.clone();
+    let floor = statement.floor.cloned();
     (interface.with_settled_parameters(&statement.parameters, floor)).ok()
 }
 
@@ -3787,7 +3781,7 @@ mod tests {
     }
 
     #[test]
-    fn a_settled_statement_reads_as_the_interface_restated_to_it_does() {
+    fn an_interface_restates_to_its_settled_count_and_floor() {
         use r2source::convention::SlotClass;
         let slot = |id: u32| r2source::SourceSlot {
             id,
@@ -3810,7 +3804,6 @@ mod tests {
             [read(), SlotUse::Unread, SlotUse::Unread],
             (&[1, 2], &[0, 1, 2], &[]),
         );
-        let placed = |storage: CanonicalStorageId| body.slot_of(storage);
         for statement in [
             stated3(&[0, 1], &[], true),
             floor3(&[0], Some(&[2])),
@@ -3819,8 +3812,6 @@ mod tests {
             let settled = settle(&body, &|_| Some(statement.clone()));
             let statement = SettledStatement::of(&body, &settled).expect("it places");
             let restated = restated(&interface, &statement).expect("it restates");
-            let stated = CalleeArity::stated(&interface, &statement, 3, &placed);
-            assert_eq!(CalleeArity::of(&restated, 3, &placed), stated);
             let integers = restated.parameters().len();
             assert_eq!(integers, settled.counts[0]);
             assert_eq!(restated.arity_floor(), settled.floor.as_ref());
@@ -4200,7 +4191,8 @@ mod tests {
         let own_may = own_call.may_read.as_ref().map_or(0b1111, bits_of);
         let placed = |storage: CanonicalStorageId| body.slot_of(storage);
         let statement = SettledStatement::of(body, settled).expect("every slot is placed");
-        let stated = CalleeArity::stated(interface, &statement, 4, &placed);
+        let restated = restated(interface, &statement).expect("it restates");
+        let stated = CalleeArity::of(&restated, 4, &placed);
         let stated_may = stated.may_read.as_ref().map_or(0b1111, bits_of);
         let problems = [
             (truth & !may != 0, "may_read misses a slot truly read"),
