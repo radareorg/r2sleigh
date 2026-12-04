@@ -885,13 +885,13 @@ impl<I: Inputs + 'static, K: Ord + 'static> Running<'_, I, K> {
         if let Some(key) = self.key.take() {
             self.running.borrow_mut().remove(&key);
         }
-        self.db.frames.borrow_mut().pop().unwrap_or_default()
+        (self.db.frames.borrow_mut().pop()).expect("a running query pushed its frame")
     }
 
     /// The frame popped and set aside, its key still running until the row is finished (D695).
     fn set_aside(mut self) -> Frame {
         self.key.take();
-        self.db.frames.borrow_mut().pop().unwrap_or_default()
+        (self.db.frames.borrow_mut().pop()).expect("a running query pushed its frame")
     }
 }
 
