@@ -2249,15 +2249,10 @@ impl SourceFunctionInterface {
         result.seed().filter(|_| unstated).map(|seed| seed.slot)
     }
 
-    /// What a cycle's fixpoint assumes of a member: these parameters, exactly or as a floor, and
-    /// the result `seed` states or none (doc/adr-resolved-bodies.md, "Arity" and "A cycle's results").
+    /// What a cycle's fixpoint assumes of a member: its parameters as stated, and the result
+    /// `seed` states or none (doc/adr-resolved-bodies.md, "A cycle's results").
     #[must_use]
-    pub fn assumed(
-        mut self,
-        floor: Option<SourceArityFloor>,
-        seed: Option<SourceResultSeed>,
-    ) -> Self {
-        self.arity_floor = floor;
+    pub fn assumed(mut self, seed: Option<SourceResultSeed>) -> Self {
         self.unproven_result = None;
         self.return_kind = SourceFunctionReturn::Unproven;
         self.return_logical_value = None;
