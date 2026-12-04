@@ -574,35 +574,6 @@ pub(crate) fn processor_spec_tracked_values(pspec_data: &str) -> Vec<r2il::Track
         .collect()
 }
 
-/// Metadata about a parsed Sleigh specification.
-///
-/// This struct provides information about a loaded Sleigh specification
-/// that can be useful for debugging and diagnostics.
-pub struct SleighInfo {
-    /// The architecture specification
-    pub spec: ArchSpec,
-    /// Number of address spaces defined
-    pub space_count: usize,
-    /// Number of registers defined
-    pub register_count: usize,
-}
-
-/// Get detailed information about a loaded Sleigh specification.
-pub fn get_sleigh_info(
-    sleigh: &GhidraSpecification,
-    arch_name: &str,
-) -> Result<SleighInfo, LiftError> {
-    let spec = extract_arch_spec(sleigh, arch_name)?;
-    let register_count = spec.registers.len();
-    let space_count = spec.spaces.len();
-
-    Ok(SleighInfo {
-        spec,
-        space_count,
-        register_count,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

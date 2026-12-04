@@ -1743,8 +1743,8 @@ fn a_walked_run_is_the_block_lift_whatever_bytes_follow_it() {
     assert_eq!(sizes, [8, 6, 6, 6, 8]);
 }
 
-/// A walked block is genuine only as one certifying session's run with no gap: a missing
-/// instruction, another session's, an unattested lift or an analysis view's mint none (D716).
+/// A walked block lifts a capture only as one certifying session's run of that profile with no gap:
+/// a missing instruction, another session's or an unattested lift mint none (D716).
 #[cfg(feature = "x86")]
 #[test]
 fn a_walked_block_is_genuine_only_as_one_session_s_unbroken_run() {
@@ -1755,30 +1755,26 @@ fn a_walked_block_is_genuine_only_as_one_session_s_unbroken_run() {
     let one = Disassembler::from_trusted_profile(TrustedSleighProfile::X86_64).expect("one");
     let other = Disassembler::from_trusted_profile(TrustedSleighProfile::X86_64).expect("other");
     let parts = walked_run(&one, bytes, addr);
-    assert!(WalkedBlock::join(parts.clone()).is_genuine());
+    let lifts = |parts| WalkedBlock::join(parts).lifts_capture(TrustedSleighProfile::X86_64);
+    assert!(lifts(parts.clone()));
+    let joined = WalkedBlock::join(parts.clone());
+    assert!(
+        !joined.lifts_capture(TrustedSleighProfile::X86),
+        "another profile"
+    );
     let mut gapped = parts.clone();
     gapped.remove(1);
-    assert!(!WalkedBlock::join(gapped).is_genuine(), "a gap");
+    assert!(!lifts(gapped), "a gap");
     let mut mixed = parts.clone();
     let last = mixed.pop().expect("an instruction");
     let tail = walked_run(&other, last.bytes(), last.block().addr);
     mixed.extend(tail);
-    assert!(!WalkedBlock::join(mixed).is_genuine(), "two sessions");
+    assert!(!lifts(mixed), "two sessions");
     let mut unattested = parts;
     let last = unattested.pop().expect("an instruction");
     let bare = LiftedInstruction::unattested(last.block().clone(), last.bytes().to_vec());
     unattested.push(bare);
-    assert!(
-        !WalkedBlock::join(unattested).is_genuine(),
-        "an unattested lift"
-    );
-    let analysis = (Disassembler::shared_profile_for_analysis(TrustedSleighProfile::X86_64))
-        .expect("an analysis view");
-    let viewed = walked_run(&analysis, bytes, addr);
-    assert!(
-        !WalkedBlock::join(viewed).is_genuine(),
-        "a view that certifies nothing"
-    );
+    assert!(!lifts(unattested), "an unattested lift");
 }
 
 /// Thumb's `it eq` commits the next instruction's condition, a context a block lift of its bytes
@@ -1793,10 +1789,12 @@ fn an_instruction_after_committed_context_joins_no_genuine_block() {
     let parts = walked_run(&thumb, &IT_BLOCK, 0x1000);
     let attested = parts.iter().map(|part| part.authority.is_some());
     assert_eq!(attested.collect::<Vec<_>>(), [true, false, false, false]);
-    assert!(!WalkedBlock::join(parts).is_genuine());
+    let thumb_lifts =
+        |parts| WalkedBlock::join(parts).lifts_capture(TrustedSleighProfile::ArmThumbLe);
+    assert!(!thumb_lifts(parts));
     // Decoded from a fresh context, the instruction before the commit is genuine on its own.
     let first = walked_run(&thumb, &IT_BLOCK[..2], 0x1000);
-    assert!(WalkedBlock::join(first).is_genuine());
+    assert!(thumb_lifts(first));
 }
 
 /// One function's blocks walked on two threads, one whose decoder first committed an `it`, are the

@@ -1,5 +1,5 @@
 //! `^C` stops the line running and the session goes on; at an idle prompt it ends the shell
-//! (D689). The vim case needs `../radare2` checked out beside this tree, so it is run by name.
+//! (D689). The vim case reads radare2's test bins, so it is run by name.
 
 #![cfg(all(feature = "sleigh", unix))]
 
@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 const HASHES: &str = "tests/coverage/pinned/hashes_gcc_x64_O2";
 /// `fnv1a32`.
 const FNV1A32: u64 = 0x401330;
-const VIM: &str = "../radare2/test/bins/elf/vim";
 /// A cold `pdd` here takes minutes: a stop always lands inside it.
 const VIM_SLOW: u64 = 0x1d52a0;
 
@@ -19,6 +18,14 @@ fn fixture(path: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join(path)
+}
+
+/// radare2's vim: under `R2S_TESTBINS` (radare2-testbins, as CI fetches it), else under
+/// `../radare2/test/bins` beside this tree.
+fn vim() -> PathBuf {
+    let bins = std::env::var_os("R2S_TESTBINS")
+        .map_or_else(|| fixture("../radare2/test/bins"), PathBuf::from);
+    bins.join("elf/vim")
 }
 
 fn spawn(binary: &PathBuf, args: &[&str]) -> Child {
@@ -95,10 +102,10 @@ fn after_a_stop_the_session_answers_as_a_fresh_one() {
 
 /// A stop lands within a bound of `^C` and the session goes on; `-qc` ends there, with SIGINT's status.
 #[test]
-#[ignore = "needs ../radare2/test/bins/elf/vim; run by name (D689's gate)"]
+#[ignore = "reads radare2's vim (R2S_TESTBINS); run by name (D689's gate)"]
 fn a_stop_mid_request_returns_promptly_and_qc_exits_as_sigint() {
-    let binary = fixture(VIM);
-    assert!(binary.exists(), "{VIM} is absent");
+    let binary = vim();
+    assert!(binary.exists(), "{} is absent", binary.display());
     let asked = format!("pdd @ {VIM_SLOW:#x}");
     let mut shell = spawn(&binary, &["-q"]);
     let mut stdin = shell.stdin.take().expect("stdin");

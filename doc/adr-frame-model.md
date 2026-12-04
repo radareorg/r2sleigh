@@ -386,6 +386,72 @@ and stores do not move.
 Every kept place fails the lvalue licence of D655 for the reason promotion refused it: an escape run,
 a call's write area, two widths or an overlap. A place that clears all of them is promoted already.
 
+## D731 and D755 as built (round 19)
+
+The measurements behind ROADMAP's one-line statuses of D731 and D755 (the rows keep the verdict).
+
+- **D731 (96a874f8).** `non_negative` holds through `<<` and `*` only where the top bit is proven
+  clear ("Upward indices (D731)" above); spill slots die under guarded stores and overlapping writes
+  (`i128` intervals, adr-memory-places.md "Spill slots (D731)"); indexed frame points keep every
+  refusal; each rule has a red test. Equivalence is identical record for record. The census moves
+  three judged lines (d0913c5f): `manual_limits_O0` `_main` and `rv_O0g_stripped` `fcn_1549` lose
+  `r2sleigh_word_u64*` on argv (adr-memory-places.md says `char **`), and `rv_O0g` spells argv's
+  index as `+ 8U`, since a slot left in memory loses its spill at every call and user operation (the
+  pass reads no callee statement, D289); restoring them is D738's.
+- **D755, the fold (4b9b7f9a7).** `Definitions::constant` answers through
+  `crate::constant::computed` for the values the frame questions ask (add and subtract amounts and
+  stored values before the chains, each load address's root after the merges), gathered in the
+  constructor's one walk of the operations and folded on demand into a table that holds only them
+  (`O(ops)` to gather, `O(folded values + operands)` to fold, `O(1)` per question), a `debug_assert`
+  failing any other ask. The walk's `set` states `DynamicFrame` and `whole` wherever the stack
+  pointer holds a point no offset places (ebd4ec56e), and the old exact-to-index detector is
+  deleted. r2pay `0x9080` states the 1,475 vars of d0913c5f and its diff_r2 judgment is removed;
+  equivalence 828 held, census byte-identical.
+- **D755, reopened by CI.** ld-2.31.so `0xee90` lost the object `lea rsi, [rbp-0x490]` hands on
+  (entry.sp-0x498): `whole` ended every escape run, so a place only its address reaches had none.
+  The fix (r19-d755b): the unplaced stack pointer holds `Top` in `set`, anchoring nothing at its
+  last place; `escape_spans` opens runs under `whole` too, at each escaped point offsets place,
+  never at a derived one (its offset is where it was computed from: 754392adc `0x0806f2f0`'s aligned
+  `(esp + 0xf) & -16` had run through the saves to 67 args); and a tail transfer hands on only the
+  version each register holds where it runs (D381 had escaped every version defined before it:
+  ifunc_rel64 `0x43fea0`'s dead `lea rax, [rsp + 0xf]` had opened a run over 46 locals). ld `0xee90`
+  states `struct r2sleigh_bits_9024 stack_m1176` (rbp is placed before `sub rsp, rax`), r2pay
+  `0x9080` the run from entry.sp-0xbc (its address stored at 0xace4) to the saves across the
+  undecided canary (1,469 vars, no 27520-bit struct), bash `glob_vector` its 18 rbp locals.
+- **D755, the sweep.** `afv` over every function of 172 elf binaries (91,634) against d5a5028d: 738
+  move, 176 of them to what 07f2b3eb stated. The rest are of three kinds. Runs reopened in frames
+  `whole` for other reasons, by the rule of any frame (bash `printf_builtin` `lea rdx, [rsp + 0x50]`
+  handed on; bashbot `sendTCP` opens the same run with its VLA as without). Precision the held tail
+  adds (calc.file `uw_frame_state_for` -0x24 is `read_sleb128`'s 4-byte write, no dead `edx` escaped
+  at `jmp eax`; arm1 `_int_memalign` no longer states a save slot as a var). And a real object lost,
+  exposed rather than caused: level01 `__get_phys_pages` 0x08078a80 and `__get_avphys_pages`
+  0x08078ad0, 754392adc 0x0806fc80 and 0x0806fca0 hand `&info` to `__sysinfo`, an i386 system-call
+  wrapper stated at exactly 0 (D756), so d5a5028d stated their `struct sysinfo` (512 and 448 bits)
+  only through the dead `eax` the old tail rule escaped; the scalars and the promoted argument slot
+  now stated are not blessed. No arity rises; 7 fall, each a floor before and after (libflutter
+  `entry.init5..7` 4 to at least 0, truth 0; thumb-movpcadd `_IO_sgetn` 3 to at least 1 and
+  `__overflow` 2 to at least 1, whose `r1`, `r2` reach only `bx r3`, which D37 leaves a floor); no
+  wrapped size is new; `pdd` moves in 46 of 472 x86-64 and AArch64 movers, 20 only by rebasing the
+  same frame offsets.
+- **D755, known gaps, the floor kept.** libmagic.so's seven `_JNIEnv::Call*Method` forwarders
+  (0x6074, 0x60a4, 0x60c0, 0x60ea, 0x695e, 0x697c, 0x8794) lose `ArgumentAreaEscapes`, as their
+  va_list (entry.sp-4) walks into the incoming area by ABI contiguity and `escaped_incoming` counts
+  offsets at or above 0 only (D762); an address one arm alone takes before a tail is not handed on
+  (D757), as at d5a5028d.
+- **D755, cost and tests.** The held versions are one preorder walk of the dominator tree (`O(blocks
+  + ops + tails x registers)`; a walk up each tail's chain was quadratic in tails where a register
+  is never redefined). Red engine tests (an aligned buffer in a dynamic frame swallows no local; an
+  address overwritten before a tail is not handed on; a dead frame address before an unresolved tail
+  observes no home) and a red walk test; census byte-identical against d5a5028d; aarch64 equivalence
+  was not run where it was built (no cross toolchain). Measured over 01ad14898 (r19-d755cost):
+  4b9b7f9a7 had folded every value of the raw function into the table on each of up to four builds
+  per function, so CI counted pumasim pdd 1.1434 -> 1.1529 and pumasim session allocations 1.1615 ->
+  1.1965; folding only the asked values brings the 15 timed allocation cases to 0.9574-1.0000 of
+  e8c66085a and 0.9801-1.0004 of 07f2b3eb, and the 5 counted cases to 0.9999-1.0076 of 07f2b3eb,
+  output byte-identical. What stays above 07f2b3eb is the r19-struct2 merge (D734, D743, D744;
+  pumasim pdd 1.0024, bash pdf 1.0085) and D755's leftover (pumasim pdd 1.0004, its `debug_assert`
+  1.0001 of that), named in `scripts/cost_causes.txt`.
+
 ## Consequences
 
 - Equivalence and the census change at P4.3 and P4.4, and each change is read

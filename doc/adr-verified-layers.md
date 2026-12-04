@@ -159,9 +159,9 @@ r2engine reads it.
   arity the call's arguments do not reach. Cycle membership is r2engine's
   fact (`Component`), so r2ssa states the callee's statement and r2engine asks
   whether its owner is a member.
-- r2engine's `arity_owners` reads the causes: callees own a floor only where
-  every cause is a call to a callee that states nothing or a floor; any other
-  cause keeps the whole floor. The old `reads_past_parameters` boolean and the
+- Since D694 r2ssa's `settle` reads the causes and r2engine composes it over
+  the hand-on graph ([cold-closure](adr-cold-closure.md)); `arity_owners` and
+  the owner rule it applied are deleted. The old `reads_past_parameters` boolean and the
   `arity_owners` set `SourceMachineContext` carried are gone.
 - The cycle fixpoint (#279) needs no discovery round: an open member's callees
   are the ones its causes name, so `Cycle::index` walks nothing. As outside a

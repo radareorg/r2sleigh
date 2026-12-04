@@ -83,7 +83,6 @@ static DECODE_STATES: AtomicU64 = AtomicU64::new(1);
 impl ThreadDecoder {
     /// A decoder of `spec`, in its processor specification's context. `O(context fields)`.
     fn new(spec: Arc<LoadedSpecification>) -> Result<Self> {
-        DECODERS_MADE.with(|made| made.set(made.get() + 1));
         let sleigh = GhidraSleigh::new(Arc::clone(&spec.sleigh))
             .map_err(|e| LiftError::Parse(format!("Failed to make a decoder: {e}")))?;
         Ok(Self {
@@ -819,11 +818,6 @@ impl WalkedBlock {
 
     pub fn into_block(self) -> R2ILBlock {
         self.block
-    }
-
-    /// Whether the block is the genuine lift of its bytes, which a capture of them takes as is.
-    pub const fn is_genuine(&self) -> bool {
-        self.genuine.is_some()
     }
 
     /// Whether a capture lifted with `profile` takes this block as is: genuine, and decoded by that
@@ -1970,23 +1964,13 @@ static SPECIFICATIONS: [std::sync::Mutex<Option<Arc<LoadedSpecification>>>;
     TrustedSleighProfile::COUNT] =
     [const { std::sync::Mutex::new(None) }; TrustedSleighProfile::COUNT];
 
-/// Specifications this process has parsed, shared or not.
-static SPECIFICATION_LOADS: AtomicU64 = AtomicU64::new(0);
-
 thread_local! {
     /// Each lifting thread's decoder per trusted embedded profile, of the profile's one shared
     /// specification; see [`Disassembler::shared_trusted_profile`].
     static DECODERS: RefCell<FxHashMap<TrustedSleighProfile, Rc<ThreadDecoder>>> =
         RefCell::new(FxHashMap::default());
-    /// Decoders this thread has made, shared or not.
-    static DECODERS_MADE: Cell<u64> = const { Cell::new(0) };
     /// Instructions this thread has decoded, the debug oracle's excepted: a worker's read adds none.
     static DECODES: Cell<u64> = const { Cell::new(0) };
-}
-
-/// How many Sleigh decoders this thread has made: one per profile it decodes (D719).
-pub fn decoders_made_here() -> u64 {
-    DECODERS_MADE.with(Cell::get)
 }
 
 /// How many instructions this thread has decoded: a reader of walked lifts decodes none (D716, D719).
@@ -2001,12 +1985,6 @@ fn uncounted<T>(check: impl FnOnce() -> T) -> T {
     let checked = check();
     DECODES.with(|count| count.set(decodes));
     checked
-}
-
-/// How many Sleigh specifications this process has parsed: one per profile however many threads
-/// decode with it (D719).
-pub fn specification_loads() -> u64 {
-    SPECIFICATION_LOADS.load(Ordering::Relaxed)
 }
 
 /// The process's one load of `profile`, parsed on first use under its own lock. `O(1)`.
@@ -2032,7 +2010,6 @@ impl LoadedSpecification {
         arch_name: &str,
         (certifying, profile): (bool, Option<TrustedSleighProfile>),
     ) -> Result<Self> {
-        SPECIFICATION_LOADS.fetch_add(1, Ordering::Relaxed);
         let sleigh = GhidraSleigh::builder()
             .processor_spec(pspec)
             .map_err(|e| LiftError::Parse(format!("Invalid processor spec: {}", e)))?
@@ -2542,27 +2519,9 @@ impl Disassembler {
         ))
     }
 
-    /// A non-certifying view of the thread-owned embedded profile.
-    ///
-    /// This is for consumers such as the radare2 architecture context: their
-    /// input bytes are not the source-owned snapshot required for authority.
-    pub fn shared_profile_for_analysis(profile: TrustedSleighProfile) -> Result<Self> {
-        let (_, _, arch_name) = profile.specification();
-        Ok(Self::wrap(
-            Self::shared_loaded_profile(profile)?,
-            arch_name,
-            None,
-        ))
-    }
-
     /// Whether two views decode with the exact same parsed C++ Sleigh specification.
     pub fn shares_loaded_specification(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.decoder.spec, &other.decoder.spec)
-    }
-
-    /// Whether two views decode through the same decoder, so one's parses are cached for the other.
-    pub fn shares_decoder(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.decoder, &other.decoder)
     }
 
     /// Architecture metadata extracted from this loaded specification.
@@ -4533,11 +4492,10 @@ mod sleigh_specification_load_cost {
 
     #[test]
     fn one_specification_serves_both_consumers_without_sharing_a_decode_cache() {
-        // The architecture and analysis view still come from one load.
+        // The architecture and its disassembler come from one load.
         let (sla, pspec, name) = TrustedSleighProfile::X86_64.specification();
         let (arch, plugin_side) =
             embedded_arch_and_disassembler(sla, pspec, name).expect("arch and disassembler");
-        assert!(plugin_side.shares_decoder(&plugin_side));
         assert_eq!(plugin_side.spec().arch.name, arch.name);
         assert!(plugin_side.genuine_authority.is_none());
         assert!(arch.program_counter.is_some());
@@ -4546,16 +4504,11 @@ mod sleigh_specification_load_cost {
         // lift boundary discards decode entries left by the previous source.
         let lifter = Disassembler::shared_trusted_profile(TrustedSleighProfile::X86_64)
             .expect("trusted disassembler");
-        let shared_plugin_side =
-            Disassembler::shared_profile_for_analysis(TrustedSleighProfile::X86_64)
-                .expect("shared analysis view");
-        let shared_arch = Arc::clone(&shared_plugin_side.spec().arch);
-        assert!(lifter.shares_loaded_specification(&shared_plugin_side));
+        let shared_arch = Arc::clone(&lifter.spec().arch);
         assert_eq!(shared_arch.name, arch.name);
         assert_eq!(shared_arch.program_counter, arch.program_counter);
         assert_eq!(lifter.trusted_profile, Some(TrustedSleighProfile::X86_64));
         assert!(lifter.genuine_authority.is_some());
-        assert!(shared_plugin_side.genuine_authority.is_none());
     }
 
     #[test]
@@ -4635,7 +4588,7 @@ mod shared_instance_address_reuse {
             Disassembler::shared_trusted_profile(TrustedSleighProfile::X86_64).expect("shared");
         let second_view =
             Disassembler::shared_trusted_profile(TrustedSleighProfile::X86_64).expect("shared");
-        assert!(shared.shares_decoder(&second_view));
+        assert!(Rc::ptr_eq(&shared.decoder, &second_view.decoder));
 
         let al_first = lift_ops(&shared, &[0x88, 0xd8, 0x90, 0x90], 0x1000);
         let ah_second = lift_ops(&second_view, &[0x88, 0xdc, 0x90, 0x90], 0x1000);

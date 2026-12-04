@@ -48,11 +48,11 @@ pub use disasm::{
     GenuineInstructionSpan, GenuineLiftAuthority, GenuineLiftedBlock, GenuineLiftedFunction,
     GenuineLiftedFunctionAuthority, InstructionLift, Lifted, LiftedInstruction, PassRun,
     TargetContext, TrustedLiftedFunction, TrustedSleighProfile, Unwalked, WalkedBlock,
-    decoders_made_here, decodes_here, specification_loads,
+    decodes_here,
 };
 use r2il::ArchSpec;
 use r2il::Endianness;
-pub use sleigh::{SleighInfo, build_arch_spec, extract_arch_spec, get_sleigh_info};
+pub use sleigh::{build_arch_spec, extract_arch_spec};
 pub use text::format_op;
 
 /// Errors that can occur during lifting.

@@ -662,7 +662,12 @@ fn a_capture_of_a_walk_takes_the_walk_s_lift() {
     use r2source::native::{NativeBlock, NativeFunction};
     let embedded = r2sleigh_lift::embedded_machine("x86-64").expect("x86-64 is embedded");
     let body = lift_body(BASE, &embedded.disasm, &reader(DIAMOND), &BTreeMap::new()).expect("body");
-    assert!(body.blocks.iter().all(|block| block.lift.is_genuine()));
+    let profile = r2sleigh_lift::TrustedSleighProfile::X86_64;
+    assert!(
+        body.blocks
+            .iter()
+            .all(|block| block.lift.lifts_capture(profile))
+    );
     let capture = |tampered: bool| {
         let blocks = body.blocks.iter().map(|block| {
             let mut bytes = block.bytes().to_vec();

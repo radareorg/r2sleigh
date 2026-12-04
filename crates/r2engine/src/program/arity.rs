@@ -403,28 +403,88 @@ type Statement = Option<Arc<r2source::SourceFunctionInterface>>;
 /// (the exact statement of nothing, the lattice's bottom).
 type Iterate = Option<Settled>;
 
+/// A member's iterate at the fixpoint, with what A1 finds its settled arity leaves out.
+type Solved = (Iterate, Option<Uncontained>);
+
 impl<S: Source + Sync + 'static> Component<'_, '_, S> {
-    /// The members' statements at their joint least fixpoint, each with what A1 finds its settled
-    /// arity leaves out where it has one and the witness runs (D730, D743).
+    /// The members' rows at their joint least fixpoint, each with what A1 finds its settled arity
+    /// leaves out (`Members::solve`).
     fn solve(&self) -> Vec<(Statement, Option<Uncontained>)> {
-        let mut iterates = least_fixpoint(&self.callers, &mut |at, iterates| {
-            self.evaluate(at, iterates)
-        });
-        (0..self.members.len())
-            .map(|at| {
-                let skeleton = (self.reads[at].as_ref()).and_then(|read| read.skeleton.as_ref());
-                let uncontained =
-                    (skeleton.zip(iterates[at].as_ref())).and_then(|(skeleton, settled)| {
-                        let statement_of = |entry| self.statement_of(skeleton, entry, &iterates);
-                        r2ssa::arity::uncontained(skeleton, settled, &statement_of)
-                    });
-                (self.row(at, iterates[at].take()), uncontained)
+        let stating = |caller: &AritySkeleton, entry| self.stating(caller, entry);
+        let members = Members {
+            reads: self.reads,
+            callers: &self.callers,
+            stating: &stating,
+        };
+        (members.solve().into_iter().enumerate())
+            .map(|(at, (settled, uncontained))| {
+                (
+                    row(self.reads[at].as_deref(), settled.as_ref()),
+                    uncontained,
+                )
             })
             .collect()
     }
 
-    /// `settle` over member `at`'s skeleton against its callees: members as `iterates` state them,
-    /// every other body as its row does. `None` where the member states no skeleton.
+    /// Who states the body at `entry` to a caller whose slots `caller` lays out: a member, or any
+    /// other body's row, `None` (D411) where it has none.
+    fn stating(&self, caller: &AritySkeleton, entry: u64) -> Stating {
+        let node = (entry, self.view.thumb_at(entry));
+        let Ok(dense) = self.keys.binary_search(&node) else {
+            return Stating::Row(None);
+        };
+        let dense = Dense::from_index(dense);
+        if let Ok(member) = self.members.binary_search(&dense) {
+            return Stating::Member(member);
+        }
+        let row = self.rows[dense.index()].as_ref();
+        let interface = row.and_then(|row| row.0.statement.as_ref());
+        Stating::Row(interface.map(|interface| {
+            CalleeArity::of(interface, caller.registers.len(), &|storage| {
+                caller.slot_of(storage)
+            })
+        }))
+    }
+}
+
+/// Who states a callee to a member's call: a member as its iterate does, or a solved row.
+enum Stating {
+    Member(usize),
+    Row(Option<CalleeArity>),
+}
+
+/// One component's members as the fixpoint reads them: their alone reads, each one's callers by
+/// index, and who states each callee.
+struct Members<'m> {
+    reads: &'m [Option<Arc<CalleeRead>>],
+    callers: &'m [Vec<usize>],
+    stating: &'m dyn Fn(&AritySkeleton, u64) -> Stating,
+}
+
+impl Members<'_> {
+    /// Each member's iterate at the joint least fixpoint, with what A1 finds its settled arity
+    /// leaves out where it has one and the witness runs, against that fixpoint (D730, D743).
+    fn solve(&self) -> Vec<Solved> {
+        let iterates = least_fixpoint(self.callers, &mut |at, iterates| {
+            self.evaluate(at, iterates)
+        });
+        // Every check reads the whole fixpoint, so each runs before any iterate is moved out.
+        let uncontained = (0..iterates.len())
+            .map(|at| self.uncontained(at, &iterates))
+            .collect::<Vec<_>>();
+        iterates.into_iter().zip(uncontained).collect()
+    }
+
+    /// What A1 finds member `at`'s settled arity leaves out, its callees as `iterates` state them.
+    fn uncontained(&self, at: usize, iterates: &[Iterate]) -> Option<Uncontained> {
+        let skeleton = (self.reads[at].as_ref()).and_then(|read| read.skeleton.as_ref())?;
+        let settled = iterates[at].as_ref()?;
+        let statement_of = |entry| self.statement_of(skeleton, entry, iterates);
+        r2ssa::arity::uncontained(skeleton, settled, &statement_of)
+    }
+
+    /// `settle` over member `at`'s skeleton against its callees as `statement_of` states them.
+    /// `None` where the member states no skeleton.
     fn evaluate(&self, at: usize, iterates: &[Iterate]) -> Option<Settled> {
         let read = self.reads[at].as_ref()?;
         let skeleton = read.skeleton.as_ref()?;
@@ -432,43 +492,20 @@ impl<S: Source + Sync + 'static> Component<'_, '_, S> {
         Some(r2ssa::arity::settle(skeleton, &statement_of))
     }
 
-    /// What the body at `entry` states to a caller whose slots `skeleton` lays out: a member as
+    /// What the body at `entry` states to a caller whose slots `caller` lays out: a member as
     /// `iterates` state it, every other body as its row does.
     fn statement_of(
         &self,
-        skeleton: &AritySkeleton,
+        caller: &AritySkeleton,
         entry: u64,
         iterates: &[Iterate],
     ) -> Option<CalleeArity> {
-        let node = (entry, self.view.thumb_at(entry));
-        let dense = Dense::from_index(self.keys.binary_search(&node).ok()?);
-        match self.members.binary_search(&dense) {
-            Ok(member) => self.member_statement(member, skeleton, iterates),
-            Err(_) => {
-                let row = self.rows[dense.index()].as_ref()?;
-                let interface = row.0.statement.as_ref()?;
-                Some(CalleeArity::of(
-                    interface,
-                    skeleton.registers.len(),
-                    &|storage| skeleton.slot_of(storage),
-                ))
+        match (self.stating)(caller, entry) {
+            Stating::Member(at) => {
+                member_statement(self.reads[at].as_deref(), caller, iterates[at].as_ref())
             }
+            Stating::Row(statement) => statement,
         }
-    }
-
-    /// What member `at` states to a caller whose slots `caller` lays out (`member_statement`).
-    fn member_statement(
-        &self,
-        at: usize,
-        caller: &AritySkeleton,
-        iterates: &[Iterate],
-    ) -> Option<CalleeArity> {
-        member_statement(self.reads[at].as_deref(), caller, iterates[at].as_ref())
-    }
-
-    /// Member `at`'s row (`row`).
-    fn row(&self, at: usize, settled: Iterate) -> Option<Arc<r2source::SourceFunctionInterface>> {
-        row(self.reads[at].as_deref(), settled.as_ref())
     }
 }
 
@@ -679,38 +716,48 @@ mod tests {
         }
     }
 
-    /// The fixpoint of a component of `members`, each a member's skeleton calling the other.
-    fn solved(members: &[AritySkeleton]) -> Vec<Iterate> {
-        let interface = alone();
-        let callers = (0..members.len())
+    /// The alone reads of `members`, each its skeleton under the interface `alone` restates.
+    fn reads_of(members: &[AritySkeleton]) -> Vec<Option<Arc<CalleeRead>>> {
+        (members.iter())
+            .map(|skeleton| Some(Arc::new(alone_read(Some(skeleton.clone())))))
+            .collect()
+    }
+
+    /// Each member's callers among `members` by index.
+    fn callers_of(members: &[AritySkeleton]) -> Vec<Vec<usize>> {
+        (0..members.len())
             .map(|at| {
                 let calls = |caller: &AritySkeleton| {
                     (caller.columns.iter()).any(|c| c.callee == Callee::Body(members[at].entry))
                 };
                 (0..members.len()).filter(|c| calls(&members[*c])).collect()
             })
-            .collect::<Vec<_>>();
-        least_fixpoint(&callers, &mut |at, iterates| {
-            let skeleton = &members[at];
-            let statement_of =
-                |entry| member_stated((members, iterates), &interface, skeleton, entry);
-            Some(r2ssa::arity::settle(skeleton, &statement_of))
-        })
+            .collect()
     }
 
-    /// What the member at `entry` states to `skeleton` at `iterates`: nothing before its first.
-    fn member_stated(
-        (members, iterates): (&[AritySkeleton], &[Iterate]),
-        interface: &r2source::SourceFunctionInterface,
-        skeleton: &AritySkeleton,
-        entry: u64,
-    ) -> Option<CalleeArity> {
-        let member = members.iter().position(|m| m.entry == entry)?;
-        let Some(settled) = iterates[member].as_ref() else {
-            return Some(CalleeArity::nothing(3));
+    /// The member of `members` whose entry is `entry`; a call to any other states nothing.
+    fn by_entry(members: &[AritySkeleton], entry: u64) -> Stating {
+        (members.iter().position(|m| m.entry == entry)).map_or(Stating::Row(None), Stating::Member)
+    }
+
+    /// The component of `members` solved as the engine solves one.
+    fn solved(members: &[AritySkeleton]) -> Vec<Solved> {
+        let (reads, callers) = (reads_of(members), callers_of(members));
+        let stating = |_: &AritySkeleton, entry| by_entry(members, entry);
+        let members = Members {
+            reads: &reads,
+            callers: &callers,
+            stating: &stating,
         };
-        let placed = |storage| skeleton.slot_of(storage);
-        CalleeArity::stated(interface, (&members[member], settled), 3, &placed)
+        members.solve()
+    }
+
+    /// The fixpoint of `members` alone (`solved`).
+    fn iterates(members: &[AritySkeleton]) -> Vec<Iterate> {
+        solved(members)
+            .into_iter()
+            .map(|(settled, _)| settled)
+            .collect()
     }
 
     #[test]
@@ -719,7 +766,7 @@ mod tests {
         // rises to two only once `b` states its second slot read, and both are exact.
         let a = body(A, [read(), SlotUse::Unread, SlotUse::Unread], B, &[1]);
         let b = body(B, [read(), read(), SlotUse::Unread], A, &[]);
-        let solved = solved(&[a, b]);
+        let solved = iterates(&[a, b]);
         let counts = solved.iter().map(|s| s.as_ref().map(|s| s.counts[0]));
         assert_eq!(counts.collect::<Vec<_>>(), [Some(2), Some(2)]);
         assert!(
@@ -737,7 +784,7 @@ mod tests {
         let a = body(A, [read(), SlotUse::Unread, SlotUse::Unread], B, &[1, 2]);
         let b = body(B, [read(), SlotUse::Unread, SlotUse::Unread], C, &[1, 2]);
         let c = body(C, [read(), read(), read()], A, &[]);
-        let solved = solved(&[a, b, c]);
+        let solved = iterates(&[a, b, c]);
         let counts = solved.iter().map(|s| s.as_ref().map(|s| s.counts[0]));
         assert_eq!(counts.collect::<Vec<_>>(), [Some(3), Some(3), Some(3)]);
     }
@@ -757,7 +804,7 @@ mod tests {
                 .flat_map(|floor| floor.causes().to_vec())
                 .collect::<Vec<_>>()
         };
-        let both = solved(&[a.clone(), b.clone()]);
+        let both = iterates(&[a.clone(), b.clone()]);
         let [Some(sa), Some(sb)] = &both[..] else {
             panic!("both settle: {both:?}");
         };
@@ -766,7 +813,7 @@ mod tests {
         assert_eq!(causes(sb), handed(SourceUnprovenCall::Indirect));
         assert!(sa.may_read.contains(SlotId(1)) && sb.may_read.contains(SlotId(1)));
         b.columns[1].may = IdSet::new(3);
-        let solved = solved(&[a, b]);
+        let solved = iterates(&[a, b]);
         assert!(
             solved
                 .iter()
@@ -775,17 +822,39 @@ mod tests {
     }
 
     #[test]
+    fn a1_checks_every_member_against_the_fixpoint_never_the_bottom() {
+        // `b`, solved after `a`, hands `a` its untouched `rsi`, which `a` reads: A1 witnesses it.
+        let a = body(A, [read(), read(), SlotUse::Unread], B, &[]);
+        let b = body(B, [read(), SlotUse::Unread, SlotUse::Unread], A, &[1]);
+        let both = solved(&[a.clone(), b]);
+        let checked = (both.iter()).map(|(_, uncontained)| uncontained.clone().expect("checked"));
+        let witnessed = checked.map(|checked| (checked.is_empty(), checked.witnessed.0));
+        assert_eq!(witnessed.collect::<Vec<_>>(), [(true, 0), (true, 1)]);
+        // Where `settle` misses that hand-on and the witness sees it, A1 names the call.
+        let mut b = body(B, [read(), SlotUse::Unread, SlotUse::Unread], A, &[]);
+        b.columns[0].handed = Some(Box::new([(1, set(&[1]))]));
+        let both = solved(&[a, b]);
+        let uncontained = both[1].1.as_ref().expect("checked");
+        assert_eq!(uncontained.handed, [(r2ssa::CallSiteId(0), vec![1])]);
+    }
+
+    #[test]
     fn a_member_with_no_skeleton_states_nothing_and_its_caller_keeps_its_floor() {
         // Missing, refused or stopped, a skeleton is the top (D411): its call may read any slot.
         let a = body(A, [read(), SlotUse::Unread, SlotUse::Unread], B, &[1]);
-        let iterates = least_fixpoint(&[vec![], vec![0]], &mut |at, _| {
-            (at == 0).then(|| r2ssa::arity::settle(&a, &|_| None))
-        });
-        let a = iterates[0].as_ref().expect("a settles");
+        let reads = [Some(Arc::new(alone_read(Some(a)))), None];
+        let stating = |_: &AritySkeleton, entry| Stating::Member(usize::from(entry == B));
+        let members = Members {
+            reads: &reads,
+            callers: &[vec![], vec![0]],
+            stating: &stating,
+        };
+        let iterates = members.solve();
+        let a = iterates[0].0.as_ref().expect("a settles");
         let unstated = SourceFloorCause::HandedOn(SourceUnprovenCall::Unstated(B));
         let causes = (a.floor.iter()).flat_map(|floor| floor.causes().to_vec());
         assert_eq!(causes.collect::<Vec<_>>(), [unstated]);
-        assert!(iterates[1].is_none());
+        assert!(iterates[1].0.is_none());
     }
 
     fn alone_read(skeleton: Option<AritySkeleton>) -> CalleeRead {
@@ -1031,31 +1100,27 @@ mod tests {
         reads
     }
 
-    /// The fixpoint with `next` choosing the pending member evaluated next.
+    /// The fixpoint with `next` choosing the pending member evaluated next, each evaluated as
+    /// `Members` evaluates it.
     fn solve_with(
         members: &[AritySkeleton],
         next: &mut dyn FnMut(&std::collections::BTreeSet<usize>) -> usize,
     ) -> Vec<Iterate> {
-        let interface = alone();
-        let callers = (0..members.len())
-            .map(|at| {
-                let calls = |caller: &AritySkeleton| {
-                    (caller.columns.iter()).any(|c| c.callee == Callee::Body(members[at].entry))
-                };
-                (0..members.len())
-                    .filter(|c| calls(&members[*c]))
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
+        let (reads, callers) = (reads_of(members), callers_of(members));
+        let stating = |_: &AritySkeleton, entry| by_entry(members, entry);
+        let component = Members {
+            reads: &reads,
+            callers: &callers,
+            stating: &stating,
+        };
         let mut iterates: Vec<Iterate> = vec![None; members.len()];
         let mut pending = (0..members.len()).collect::<std::collections::BTreeSet<_>>();
         while !pending.is_empty() {
             let at = next(&pending);
             pending.remove(&at);
-            let skeleton = &members[at];
-            let statement_of =
-                |entry| member_stated((members, &iterates), &interface, skeleton, entry);
-            let settled = r2ssa::arity::settle(skeleton, &statement_of);
+            let settled = component
+                .evaluate(at, &iterates)
+                .expect("every member has a skeleton");
             let moved = iterates[at].as_ref().is_none_or(|was| rises(was, &settled));
             iterates[at] = Some(settled);
             if moved {
@@ -1083,7 +1148,6 @@ mod tests {
         // Random cyclic systems of up to three members (self calls, indirect calls, carried, loaded
         // and hidden values) against the true may-read fixpoint; first, last and random order agree.
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-        let interface = alone();
         let mut bad = Vec::new();
         for _ in 0..20_000 {
             let k = 1 + usize::try_from(rng.below(3)).expect("small");
@@ -1094,19 +1158,8 @@ mod tests {
                 .map(|at| skeleton_of(at, &models[at]))
                 .collect::<Vec<_>>();
             let want = truth(&models);
-            let callers = (0..k)
-                .map(|at| {
-                    let calls = |m: &Model| m.calls.iter().any(|(c, ..)| *c == Some(at));
-                    (0..k).filter(|c| calls(&models[*c])).collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>();
-            // The engine's own worklist, then two other orders of the same system.
-            let first = least_fixpoint(&callers, &mut |at, iterates| {
-                let skeleton = &members[at];
-                let statement_of =
-                    |entry| member_stated((&members, iterates), &interface, skeleton, entry);
-                Some(r2ssa::arity::settle(skeleton, &statement_of))
-            });
+            // The engine's own solve, then two other orders of the same system.
+            let first = solved(&members);
             let last = solve_with(&members, &mut |p| *p.last().expect("pending"));
             let mut order = Rng(rng.below(u64::MAX) | 1);
             let random = solve_with(&members, &mut |p| {
@@ -1115,7 +1168,7 @@ mod tests {
             });
             for (at, want) in want.iter().copied().enumerate() {
                 let orders = (&first[..], &last[..], &random[..]);
-                let problems = member_problems((&members, &interface), at, want, orders);
+                let problems = member_problems(&members, at, want, orders);
                 let room = 8usize.saturating_sub(bad.len());
                 let found = problems.into_iter().take(room);
                 bad.extend(found.map(|what| format!("{what}: member {at} of {models:?}")));
@@ -1157,26 +1210,20 @@ mod tests {
     /// Each way member `at`'s row in the `first` order's fixpoint fails: A1, soundness against
     /// `want` (what it truly may read), and agreement with the `last` and `random` orders.
     fn member_problems(
-        (members, interface): (&[AritySkeleton], &r2source::SourceFunctionInterface),
+        members: &[AritySkeleton],
         at: usize,
         want: u8,
-        (first, last, random): (&[Iterate], &[Iterate], &[Iterate]),
+        (first, last, random): (&[Solved], &[Iterate], &[Iterate]),
     ) -> Vec<&'static str> {
-        let (counts, may, reads_past, _) = summary(&first[at]);
+        let (iterate, uncontained) = &first[at];
+        let (counts, may, reads_past, _) = summary(iterate);
         let below = u8::try_from((1u16 << counts[0]) - 1).expect("three bits");
-        let settled = first[at].as_ref().expect("settled");
-        let placed = |storage| members[at].slot_of(storage);
-        let seen = CalleeArity::stated(interface, (&members[at], settled), 3, &placed)
+        let read = alone_read(Some(members[at].clone()));
+        let seen = member_statement(Some(&read), &members[at], iterate.as_ref())
             .and_then(|stated| stated.may_read)
             .map_or(0b111, |may| bits(&may));
         // A1's check, the dual of `settle`'s reach, holds wherever the fixpoint is sound.
-        let statement_of = |entry: u64| {
-            let member = members.iter().position(|m| m.entry == entry)?;
-            let settled = first[member].as_ref()?;
-            CalleeArity::stated(interface, (&members[member], settled), 3, &placed)
-        };
-        let uncontained = r2ssa::arity::uncontained(&members[at], settled, &statement_of)
-            .expect("the members hold A1's witness");
+        let uncontained = uncontained.as_ref().expect("the members hold A1's witness");
         let problems = [
             (!uncontained.is_empty(), "A1's check fails on the fixpoint"),
             (want & !may != 0, "may_read misses a slot truly read"),
@@ -1188,12 +1235,9 @@ mod tests {
                 want & !seen != 0,
                 "what callers see misses a slot truly read",
             ),
+            (summary(iterate) != summary(&last[at]), "last order differs"),
             (
-                summary(&first[at]) != summary(&last[at]),
-                "last order differs",
-            ),
-            (
-                summary(&first[at]) != summary(&random[at]),
+                summary(iterate) != summary(&random[at]),
                 "random order differs",
             ),
         ];

@@ -1708,15 +1708,16 @@ pub(crate) struct Stated<'a> {
 
 impl Stated<'_> {
     /// What a read built from this statement rests on before its body's own premises: the closed
-    /// world and its decision's wherever an owner, a member, a decision or the closed world is stated.
+    /// world where it is stated, its decision's and its owners'; a settled arity alone adds none (D718).
     pub(crate) fn premises(&self) -> r2source::Premises {
-        let stated = self.world == crate::program::World::Closed
-            || !self.owners.is_empty()
-            || !self.assumed.is_empty()
-            || !self.settled.is_empty()
-            || self.decided.is_some();
+        let closed = self.world == crate::program::World::Closed;
+        // Owners, members and decisions are read in the closed world only, so its premise covers them.
+        debug_assert!(
+            closed || (self.owners.is_empty() && self.assumed.is_empty() && self.decided.is_none()),
+            "an open statement states owners, members or a decision"
+        );
         let mut premises = r2source::Premises::new();
-        if stated {
+        if closed {
             premises.insert(r2source::Premise::ClosedWorld);
         }
         if let Some(Some(decision)) = self.decided {

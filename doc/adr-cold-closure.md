@@ -1,6 +1,7 @@
 # ADR: the cold closure — arity settles apart, preparation runs in parallel
 
-Status: proposed (ROADMAP round 19: D689 to D699; restates D23 by ruling; amends
+Status: accepted, built in round 19 through D734 and OR22 (each "as built" section below; D758 and
+D759 open); restates D23 by ruling; amends
 [resolved-bodies](adr-resolved-bodies.md) "Arity" and [query-database](adr-query-database.md)
 "Consequences")
 
@@ -55,8 +56,6 @@ Interface recovery states a body's arity skeleton and decides its arity with one
   and the slots each callee's statement reads, applied to those statements. Recovery calls it
   with its machine context's statements, so a preparation's arity and the composed arity are one
   function.
-- A pinned body settles to what it reads alone and names no callee, as `arity_owners`'
-  all-or-nothing rule does today.
 - **One call model, whoever prepares the body.** A call to a walked body kills its convention's
   clobbers less the kept set the callee's held `Summary` states (D320, D363), as the root's
   `read_callees` states it today. The columns then do not depend on which callees are owners.
@@ -65,8 +64,8 @@ Interface recovery states a body's arity skeleton and decides its arity with one
 - D693 is recovery's internal refactor, and the skeleton stays private to r2ssa; D694 exports it
   as its first reader outside recovery.
 - Rulings, decided 2026-12-01: **R1** a pinned body's count still rises through its callees'
-  statements, and a pin only floors it (this supersedes "a pinned body settles to what it reads
-  alone" above); **R2** a slot a floor callee's statement lists as read proves the caller's
+  statements, and a pin only floors it (superseding the all-or-nothing rule of `arity_owners`,
+  since deleted); **R2** a slot a floor callee's statement lists as read proves the caller's
   parameter, and an unlisted one stays unproven; **R3** a tail hand-off reads the tail callee's
   statement as a call does. A variadic callee is a floor that keeps its tail; a `Stated` callee
   whose arguments go unreached is a pin.
@@ -95,8 +94,8 @@ Interface recovery states a body's arity skeleton and decides its arity with one
   reached calls; the self call's fixpoint ends within `2(R + 1)` rounds. The skeleton costs one
   more `O(V + E)` observation closure, `O(calls × R)` reaching walks, one dependents worklist
   `O((R + A) × (V + E))` for A argument-area reads, and stack walks ending at the first slot holding
-  no store. Every preparation's arity is `settle`; the engine's cycle assumption
-  (`Assumed::of/raise`, `arity_owners`) stays until D694 deletes it.
+  no store. Every preparation's arity is `settle`; `Assumed` tracks a cycle member's results and
+  writes only (D694).
 - As built, one call model: `Callees::keep` states each walked direct body callee's held kept set
   in every preparation (alone, resolved, root) and in the convention seal; imports and sealed import
   slots are no walked body, whatever interface is held. The dispatch-table and supervisor-halt
@@ -137,12 +136,13 @@ only").
 
 ### 4. Alone preparations run in parallel
 
-- **Purity by type.** `native::Program` splits. `AloneProgram` holds what an alone read asks:
-  `body::Program`, `name_at`, `import_at`, `control`, `holds_static_data`, `holds_code`,
-  `places_function`, `extents`, `language_at`, `load_base`, `site_convention_at`, `target_at`,
-  `frame_saves` and `kept_at`. `Program` adds the resolution callbacks: `closed_result`,
-  `read_callee`, `callee_statement`, `callee_writes`, `reads_at` and `note_rebuilt`. The alone
-  path takes `&dyn AloneProgram`.
+- **Purity by type.** `native::Program` splits. `AloneProgram` holds what an alone read asks over
+  the bytes (`body::Bytes`): `name_at`, `import_at`, `control`, `holds_static_data`, `holds_code`,
+  `places_function`, `extents`, `language_at`, `load_base`, `kept_at`, `site_convention_at`,
+  `frame_saves` and `needs_decoder`. `Walkable` is `AloneProgram` with `body::Program`: the alone
+  path takes `&dyn Walkable` where it walks, `&dyn AloneProgram` elsewhere. `Program` adds the
+  resolution callbacks: `note_rebuilt`, `reads_at`, `target_at`, `closed_result`, `read_callee`,
+  `callee_statement` and `callee_writes`.
 - **Snapshot.** `View` implements both traits on the database thread. A `Sync` snapshot implements
   `AloneProgram` for a worker: the inputs at the request's revision, the held program tables
   shared by `Arc` (names, imports, conventions, returns), and the kept sets gathered for its
@@ -593,7 +593,7 @@ The census, the 138 functions and the 7 A/B functions need `settle` itself, so t
 
 **Not measured.** The monotone survey rounds need §5's scheduler. The full W = 64 run waits on D695.
 
-### Wall budget at W = 64, and recommendations (rulings needed)
+### Wall budget at W = 64, and recommendations (since ruled: OR3, R1 to R3)
 
 vim, from the self times above. Each row is wall time with the rows run one after another. The
 last column is the work divided by 64, or the longest single compute where that is larger:
@@ -904,13 +904,19 @@ equivalence builds 1,340 rows, 1,340 of 1,340 functions, 764 non-vacuous. No vio
 Before review: 237 and 716 rows, 153 and 585 non-vacuous, no root checked. The 20,000-system oracle
 in `program/arity.rs` asserts the check empty on every sound fixpoint.
 
-Mutation (`scripts/mutants_d730.py`, each killed by
-`a1_every_slot_a_settled_body_reads_raw_or_hands_on_is_one_it_may_read` through the debug
-assertion): dropping the D694 direct-return roots, dropping the unproven result's lane roots, and
-`a-found-value-carries-nothing-to-a-call` (settle's `reaches` ignores what a found value carries:
-`f` hands `rsi` to `g` in `rdx`, which `g` may read past its parameters). Skipping the `HandedOn`
-assignment is no A1 defect, since `reached` still puts the slot in may_read; it lowers counts, and
-nine engine arity tests and ten r2ssa settle tests kill it.
+Mutation (`scripts/mutants_d730.py`): seven mutants run against the engine's `arity::a1_` tests. Two
+empty recovery's every-lane roots (`a-direct-return-beside-a-tail-roots-nothing`,
+`an-unproven-results-lanes-root-nothing`, "D734 as built"); three drop what `settle`'s `reaches`
+composes (`a-found-value-carries-nothing-to-a-call`: `f` hands `rsi` to `g` in `rdx`, which `g` may
+read past its parameters; `an-unbounded-call-reads-no-carried-entry`;
+`an-unbounded-call-reads-no-stored-entry`), each killed by
+`a1_every_slot_a_settled_body_reads_raw_or_hands_on_is_one_it_may_read` through the debug assertion;
+two move the witness's own root (`a-stated-call-reads-its-whole-register`, which fails A1 on a sound
+row, and `a-stated-call-reads-none-of-its-register`, an under-read containment cannot see, killed by
+`a1_a_stated_import_reads_the_entry_bytes_its_listed_argument_covers`). The return-root rule both
+halves share is mutated against its own tests ("OR22 as built"). Skipping the `HandedOn` assignment
+is no A1 defect, since `reached` still puts the slot in may_read; it lowers counts, and nine engine
+arity tests and ten r2ssa settle tests kill it.
 
 Weaker witnesses, tried first, each failed on round 19 without a soundness defect, and set the four
 rules above: a value-level walk read `-O0` homes (`pure_zero_guard`, branchy -O0 `0x401322`: the
@@ -966,7 +972,7 @@ every function over the 172 radare2 test ELFs this build decodes failed A1 on 21
   no byte passes every check. An engine test pins it (`addss xmm0, xmm1; call ceilf` witnesses both
   entries) and `a-stated-call-reads-none-of-its-register` empties the root. An untouched entry
   handed to a stated import mints no `CallUse`, so `call ceilf` alone witnesses nothing.
-- **Narrow integer arguments (open, for a ruling).** An integer listed narrower than 4 bytes is
+- **Narrow integer arguments (open, OR27).** An integer listed narrower than 4 bytes is
   rooted at its listed width. psABI 3.2.3 leaves the bits above a `_Bool`, `char` or `short`
   argument unspecified, but clang's callees read `edi` as if the caller extended it; where a body
   writes only `dil` before such a call, the callee reads entry bytes the narrowed root does not
@@ -989,8 +995,8 @@ every function over the 172 radare2 test ELFs this build decodes failed A1 on 21
 - **Measured** (`contain`, `afi` of each of 91,634 functions over 172 ELFs): 86,041 settled rows,
   22 misses, 25 panics, 5,577 CPU seconds (10 min 40 s at 64 threads). CI keeps `contain` on the committed corpus and the
   equivalence builds: the whole corpus is about 93 runner CPU minutes, and it stays red on two
-  standing defects in 11 binaries (8 and 5, the two thumb-movpcadd binaries in both), each its own
-  item. A `ci` `aa; afv` sweep (a different session per binary, so 50 panics, not 25) with the
+  standing defects in 11 binaries (8 and 5, the two thumb-movpcadd binaries in both), D760 and
+  D761. A `ci` `aa; afv` sweep (a different session per binary, so 50 panics, not 25) with the
   argument-area dual (6f7ec09f) prints the same as fab32367 on every binary: 40 A1 panics, all
   `registers:` rows on VFP lanes, no `handed:` row, and 10 frame-extent panics. The dual's `Slots`
   arm (a stated callee's stack parameters) is graded by that sweep alone: where `credit` reads a
@@ -999,11 +1005,12 @@ every function over the 172 radare2 test ELFs this build decodes failed A1 on 21
     (`vstmia r0, {d0-d15}`) reads every byte of s0..s15, but `observed_in_slot` credits a wide read
     to its low lane only, so the row states s1..s3 of each q register `unread` (in release C too).
     Making each covered slot a read would render a double as two floats: it needs a ruling on one
-    parameter spanning overlapping slots. A debug underflow in `mint_entry_lane_projections`
-    (`then_some` evaluating an offset below the lane) refused these functions before any row.
+    parameter spanning overlapping slots (OR30, D760). A debug underflow in
+    `mint_entry_lane_projections` (`then_some` evaluating an offset below the lane) refused these
+    functions before any row.
   - **A 4 GiB frame object (5 binaries).** `accessed_object_extent` takes an index bounded only by
     its 32-bit type as proven, so lab1B `0x80489b7`'s `stack_m33` is `u32::MAX` bytes
-    (`struct r2sleigh_bits_4294967288`, release too) and `program/info.rs` overflows in debug.
+    (`struct r2sleigh_bits_4294967288`, release too) and `program/info.rs` overflows in debug (D761).
 
 ## D715 as built
 
@@ -1025,7 +1032,8 @@ every function over the 172 radare2 test ELFs this build decodes failed A1 on 21
   hands `hook` every untouched `xmm` and still rows exact, so trusting a count through it made
   `vlog`'s caller exact at `al = 0` where `hook` may read `xmm0`-`xmm7` (the first build did; review
   repro, now an engine test). Bounding one needs that fact on its row, a new interface field or a
-  floor over the float section past its homes: a change to D694's save-area rule, held for a ruling.
+  floor over the float section past its homes: a change to D694's save-area rule, held for a ruling
+  (OR28).
 - **The count.** `count_register_bound` (`semantic/boundaries.rs`) owns the bound at a call: the value
   ranges' upper bound on what the call's own `CallUse` of the count register reads
   (`count_register_value`), or on the root its view says holds those low bytes (clang's `mov al, 1`
@@ -1144,14 +1152,14 @@ reaches an indirect call or a pin.
   `DisassemblyCache`, the parser contexts). Sharing the compiled tables needs `SleighBase` split, in
   the vendored Ghidra, into an immutable language every thread reads and a per-thread decoder, with
   an audit that decoding mutates neither (pattern expressions' reference counts, the spaces); not
-  done here. A worker loads its own on its first task (`EmbeddedMachine::profile`,
-  `shared_profile_for_analysis`): on vim's closure 28 of 64 workers loaded, 0.145 s each (4.1 s of
-  CPU, 0.2 s the longest). Which workers take a task is the scheduler's, so peak RSS at W = 64 is
-  not a function of the input alone (D338 holds at W = 1 only): pumasim's cold case peaked at
-  1.49 GB in one run and 1.04 GB in the next. A batch of short tasks loses to the loads: the
-  survey's first round of tables read ahead on the pool (a walk's snapshot of the round's returns,
-  measured and not kept) took pumasim from 29.3 to 29.4 s and 0pack `0x58e3d0` from 11.4 to 12.6 s,
-  both at 3.3 GB, 856 of 1,365 reads on workers.
+  done here. A worker loaded its own on its first task (`EmbeddedMachine::profile`, until D716 and
+  D719): on vim's closure 28 of 64 workers loaded, 0.145 s each (4.1 s of CPU, 0.2 s the longest).
+  Which workers take a task is the scheduler's, so peak RSS at W = 64 is not a function of the input
+  alone (D338 holds at W = 1 only): pumasim's cold case peaked at 1.49 GB in one run and 1.04 GB in
+  the next. A batch of short tasks loses to the loads: the survey's first round of tables read ahead
+  on the pool (a walk's snapshot of the round's returns, measured and not kept) took pumasim from
+  29.3 to 29.4 s and 0pack `0x58e3d0` from 11.4 to 12.6 s, both at 3.3 GB, 856 of 1,365 reads on
+  workers.
 - **`anal.threads`** (r2s): `e anal.threads=W` and `R2S_THREADS`, every core by default (OR3). The
   engine's `OpenProgram` defaults to one worker, so a library user or a test asks for its pool.
 
@@ -1257,8 +1265,8 @@ survey and resolution work on the pool; no alone-read schedule reaches their gat
   so `construct` rebuilt the `r2ssa::Arch` tables for every worker preparation (`arch-tables`: 634
   on bash at W = 8, now 0). AArch64, decoded again with v8A, still rebuilds them on every
   preparation, as the base did.
-- **Vendor.** libsla-sys passes `Sleigh::contextCommitted` through and libsla reads it after each
-  p-code decode (vendor/README.md).
+- **Vendor.** libsla-sys passes `SleighDecoder::contextCommitted` through and libsla reads it after
+  each p-code decode (vendor/README.md).
 - **Cost.** A capture's lift is `O(bytes + ops)` copied off its walk, where it was a Sleigh decode
   of every instruction per capture, one to three captures per preparation. A walked block holds one
   authority and one span per instruction; at most W walks are live (D695), so the held lift is the
@@ -1340,7 +1348,7 @@ W = 1, the five cases run at once), and neither holds.
   against base 11.5 and 11.2 s); instructions 54.6 → 53.9 G. The resolved and rebuilt counts do not
   move: no work was removed, only the relift's share.
 
-Options, for a ruling; none is built:
+Options considered (OR21 chose 3, below):
 
 1. Re-scope D718 to the restatable class: a second preparation whose build key equals the alone
    read's keeps its build, about 0.5 s per case at most, and needs the alone construction held until
@@ -1924,18 +1932,18 @@ read of that slot; any other use is.
 - `Resolved` asked of an arity owner (618 computes on vim), and the callee reads the component
   did not ask (1,447 − 910 = 537 on vim, from `state_asked` and `IncomingWrites`); the A/B read
   1,393 fewer.
-- D716: every capture's Sleigh decode on the preparation path (`lift_owned_function` runs only
-  where a walk is not the capture's, AArch64 and Thumb runs after an `it`, counted), each
-  preparation worker's specification load (`run_alone`'s `shared_profile_for_analysis`,
-  `AloneTask::profile`; `TargetParts::with` stays as the decoding workers' target, D696), the
-  `r2ssa::Arch` tables a worker's or an AArch64 preparation built again, and
-  `shared_arch_and_disassembler`, the non-certifying machine view no caller reads once the machine
-  certifies.
-- D719: each decoding worker's Sleigh load (35 to 43 MB, 0.13 s; `Apart::load` now makes a
-  decoder of the one shared load), each thread's own parse and its counters (`LOADED`, `LOADS`,
-  `specification_loads_here`, `loaded_here`: now `SPECIFICATIONS`, `DECODERS`,
-  `decoders_made_here`, `decodes_here`, `holds_decoder_here`), and `Sleigh`'s `mutable` decode state, now
-  `SleighDecoder`'s.
+- D716: every capture's Sleigh decode on the preparation path (`lift_owned_function` runs only where
+  a walk is not the capture's, AArch64 and Thumb runs after an `it`, counted), each preparation
+  worker's specification load (`run_alone`'s `shared_profile_for_analysis`, the view itself deleted
+  once only tests called it, `AloneTask::profile`; `TargetParts::with` stays as the decoding
+  workers' target, D696), the `r2ssa::Arch` tables a worker's or an AArch64 preparation built again,
+  and `shared_arch_and_disassembler`, the non-certifying machine view no caller reads once the
+  machine certifies.
+- D719: each decoding worker's Sleigh load (35 to 43 MB, 0.13 s; `Apart::load` now makes a decoder
+  of the one shared load), each thread's own parse and its counters (`LOADED`, `LOADS`,
+  `specification_loads_here`, `loaded_here`: now `SPECIFICATIONS`, `DECODERS`, `decodes_here`,
+  `holds_decoder_here`; the meters `decoders_made_here` and `specification_loads` that only a test
+  read are deleted too), and `Sleigh`'s `mutable` decode state, now `SleighDecoder`'s.
 - Not deleted: `Walked`'s `Newest` re-walks of skeleton bodies inside the closure. A batch's gathers
   must commute (D695 as built), so each releases the newest walk, and a body walked for a caller's
   kept set is walked again for its own read.

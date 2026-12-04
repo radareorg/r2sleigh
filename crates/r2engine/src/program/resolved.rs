@@ -423,13 +423,12 @@ impl Assumed {
         let interface = settled.or(read.interface.as_ref())?;
         let result = track.then(|| interface.unproven_result().and_then(|r| r.seed()));
         let kept = interface.stated_result().filter(|_| !track);
-        let floor = interface.arity_floor().cloned();
         Some(Self {
             result,
             kept,
             writes: Some(StackWrites::cycle_seed()),
             writes_rose: false,
-            interface: interface.clone().assumed(floor, result.flatten().or(kept)),
+            interface: interface.clone().assumed(result.flatten().or(kept)),
         })
     }
 
@@ -484,8 +483,7 @@ impl Assumed {
             return false;
         }
         let seed = result.flatten().or(held.kept);
-        let floor = held.interface.arity_floor().cloned();
-        let interface = held.interface.clone().assumed(floor, seed);
+        let interface = held.interface.clone().assumed(seed);
         *held = Self {
             result,
             kept: held.kept,

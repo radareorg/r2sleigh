@@ -64,6 +64,35 @@ fn on(binary: PathBuf, script: &str) -> Run {
     }
 }
 
+/// `R2S_THREADS` states the session's worker count where set; a value outside 1 to 4096, or no text
+/// at all, refuses the session rather than run on every core (D695).
+#[test]
+fn r2s_threads_is_read_where_set_and_refused_where_unreadable() {
+    let opened = |threads: &std::ffi::OsStr| {
+        let done = started(
+            Command::new(env!("CARGO_BIN_EXE_r2s"))
+                .env("R2S_THREADS", threads)
+                .args(["-q", "-c", "e anal.threads"])
+                .arg(fixture()),
+        )
+        .wait_with_output()
+        .expect("the shell is waited for");
+        let out = String::from_utf8_lossy(&done.stdout).into_owned()
+            + &String::from_utf8_lossy(&done.stderr);
+        (done.status.success(), out)
+    };
+    let (ok, out) = opened("2".as_ref());
+    assert!(ok && out.trim() == "2", "{out}");
+    let (ok, out) = opened("abc".as_ref());
+    assert!(!ok && out.contains("takes 1 to 4096, not 'abc'"), "{out}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let (ok, out) = opened(std::ffi::OsStr::from_bytes(b"2\xff"));
+        assert!(!ok && out.contains("R2S_THREADS takes 1 to 4096"), "{out}");
+    }
+}
+
 /// An import stub is the import's declaration: its jump through the slot
 /// the loader fills reaches the import exactly as a call to the stub does,
 /// so it is declared by the same prototype. It used to refuse, saying
