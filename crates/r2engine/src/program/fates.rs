@@ -429,7 +429,7 @@ fn slot_reads<S: Source + Sync + 'static>(
     else {
         return false;
     };
-    let read = ByteMask((1u128 << bytes) - 1);
+    let read = ByteMask::low(u32::from(bytes));
     let lane = &mut lanes[usize::from(LaneId::INTEGER.0)];
     let fate = LaneFate::Read {
         bytes: read,
@@ -451,7 +451,7 @@ fn loader_reads(container: &super::Container, callee: u64, lanes: &mut [JoinedLa
         };
         calls = calls.saturating_add(1);
         if let r2abi::ResultRead::Integer { bytes } = call.reads_result {
-            let read = ByteMask((1u128 << bytes) - 1);
+            let read = ByteMask::low(u32::from(bytes));
             let fate = LaneFate::Read {
                 bytes: read,
                 returned: ByteMask(0),
@@ -2218,22 +2218,17 @@ impl<S: Source + Sync + 'static> Reading<'_, S> {
             return (self.unknown(), None, LaneBytes::default());
         };
         let floats = self.slots.arguments(r2source::convention::SlotClass::Float);
-        let overlaps = |a: &CanonicalStorageId, b: &CanonicalStorageId| {
-            a.space == b.space
-                && a.offset < b.offset + u64::from(b.size)
-                && b.offset < a.offset + u64::from(a.size)
-        };
         let Some(register) = reads.count_register() else {
             let fixed = reads.bound().is_some() && reads.format().is_none();
             let certain = (reads.registers().iter())
-                .filter(|read| fixed && floats.iter().any(|float| overlaps(read, float)))
+                .filter(|read| fixed && floats.iter().any(|float| read.overlaps(*float)))
                 .copied()
                 .collect::<Vec<_>>();
             let takes = LaneBytes::covered_by(self.lanes, reads.registers());
             return (takes, None, LaneBytes::covered_by(self.lanes, &certain));
         };
         let mut integers = (reads.registers().iter())
-            .filter(|read| !floats.iter().any(|float| overlaps(read, float)))
+            .filter(|read| !floats.iter().any(|float| read.overlaps(*float)))
             .copied()
             .collect::<Vec<_>>();
         // An effect's own calls set the count themselves, so only a caller's call takes it.

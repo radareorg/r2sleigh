@@ -4230,16 +4230,16 @@ fn results(
         .collect::<Vec<_>>();
     let storages = results.iter().map(|lane| lane.storage).collect::<Vec<_>>();
     for lane in &mut results {
-        lane.entry = if empty.iter().any(|held| overlap(*held, lane.storage)) {
+        lane.entry = if empty.iter().any(|held| held.overlaps(lane.storage)) {
             LaneEntry::Empty
-        } else if arguments.iter().any(|held| overlap(*held, lane.storage)) {
+        } else if arguments.iter().any(|held| held.overlaps(lane.storage)) {
             LaneEntry::Input
         } else {
             LaneEntry::Scratch
         };
         lane.follows = (pairs.iter())
-            .find(|(follower, _)| overlap(*follower, lane.storage))
-            .and_then(|(_, first)| storages.iter().position(|held| overlap(*held, *first)));
+            .find(|(follower, _)| follower.overlaps(lane.storage))
+            .and_then(|(_, first)| storages.iter().position(|held| held.overlaps(*first)));
     }
     Ok(results.into())
 }
@@ -4251,7 +4251,7 @@ fn complete(results: &[ResultLane], row: &r2abi::ConventionRow) -> Option<&'stat
         .filter(|at| {
             !results[..*at]
                 .iter()
-                .any(|earlier| overlap(earlier.storage, results[*at].storage))
+                .any(|earlier| earlier.storage.overlaps(results[*at].storage))
         })
         .count();
     if distinct > r2source::convention::RESULT_LANES {
@@ -4264,13 +4264,6 @@ fn complete(results: &[ResultLane], row: &r2abi::ConventionRow) -> Option<&'stat
         return None;
     }
     row.results.map(|set| set.citation)
-}
-
-/// Whether two storages share a byte.
-fn overlap(one: CanonicalStorageId, other: CanonicalStorageId) -> bool {
-    one.space == other.space
-        && one.offset < other.offset + u64::from(other.size)
-        && other.offset < one.offset + u64::from(one.size)
 }
 
 /// Who owns each entry-relative stack range the specification states. A `localrange` from the

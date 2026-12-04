@@ -55,6 +55,17 @@ impl CanonicalStorageId {
         }
     }
 
+    /// Whether the two slices share a byte: one space, and byte ranges that meet. The ends are
+    /// summed in `u128`, so a slice reaching past `u64::MAX` neither wraps nor saturates.
+    pub fn overlaps(self, other: Self) -> bool {
+        let end = |storage: Self| u128::from(storage.offset) + u128::from(storage.size);
+        self.space == other.space
+            && self.size > 0
+            && other.size > 0
+            && u128::from(self.offset) < end(other)
+            && u128::from(other.offset) < end(self)
+    }
+
     pub const fn from_varnode(varnode: &r2il::Varnode) -> Self {
         let space = match varnode.space {
             r2il::SpaceId::Ram => CanonicalStorageSpace::Ram,
@@ -3456,6 +3467,29 @@ mod tests {
             offset,
             size,
         }
+    }
+
+    #[test]
+    fn storages_overlap_where_they_share_a_byte_of_one_space() {
+        let rax = register_storage(0, 8);
+        assert!(rax.overlaps(register_storage(4, 4)) && register_storage(4, 4).overlaps(rax));
+        assert!(
+            !rax.overlaps(register_storage(8, 8)),
+            "adjacent slices share no byte"
+        );
+        assert!(
+            !rax.overlaps(register_storage(0, 0)),
+            "an empty slice holds no byte"
+        );
+        let ram = CanonicalStorageId {
+            space: CanonicalStorageSpace::Ram,
+            ..rax
+        };
+        assert!(!rax.overlaps(ram));
+        // An end past `u64::MAX` neither wraps to overlap the bottom nor saturates short of a byte.
+        let top = register_storage(u64::MAX - 3, 8);
+        assert!(!top.overlaps(rax));
+        assert!(top.overlaps(register_storage(u64::MAX, 1)));
     }
 
     fn exact_return_interface(

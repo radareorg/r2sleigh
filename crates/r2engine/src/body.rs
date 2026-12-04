@@ -487,11 +487,6 @@ struct Handles {
 
 impl Handles {
     fn step(&mut self, lifted: &R2ILBlock, program: &dyn Program) {
-        let overlaps = |a: r2source::CanonicalStorageId, b: r2source::CanonicalStorageId| {
-            a.space == b.space
-                && a.offset < b.offset + u64::from(b.size)
-                && b.offset < a.offset + u64::from(a.size)
-        };
         let mut conditional = false;
         for (index, op) in lifted.ops.iter().enumerate() {
             // An unstated operation stands for writes the lift dropped.
@@ -545,7 +540,7 @@ impl Handles {
                 }
                 _ => None,
             };
-            self.held.retain(|held| !overlaps(held.storage, written));
+            self.held.retain(|held| !held.storage.overlaps(written));
             self.held
                 .extend(copied.filter(|_| !conditional).map(|held| Held {
                     storage: written,

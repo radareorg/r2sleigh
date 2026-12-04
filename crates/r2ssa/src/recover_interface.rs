@@ -955,10 +955,10 @@ fn returned_by_call(
     // A register outside the stated result holds what the callee left there, which is no value either.
     let held = graph.value(value).and_then(|value| value.canonical_storage);
     let outside = |result: crate::SourceCallResult| {
-        held.is_some_and(|held| result.storages().all(|storage| !overlaps(storage, held)))
+        held.is_some_and(|held| result.storages().all(|storage| !storage.overlaps(held)))
     };
     let unstated =
-        held.is_some_and(|held| (boundary.unstated_lanes.iter()).any(|lane| overlaps(*lane, held)));
+        held.is_some_and(|held| (boundary.unstated_lanes.iter()).any(|lane| lane.overlaps(held)));
     let grouped = matches!(
         boundary.result_kind,
         Some(SourceCallResult::Unproven { .. })
@@ -972,13 +972,6 @@ fn returned_by_call(
         (true, Some(_)) => ReturnedByCall::Stated,
         _ => ReturnedByCall::Produced,
     }
-}
-
-/// Whether two storages share a byte.
-fn overlaps(one: CanonicalStorageId, other: CanonicalStorageId) -> bool {
-    one.space == other.space
-        && one.offset < other.offset + u64::from(other.size)
-        && other.offset < one.offset + u64::from(one.size)
 }
 
 /// The one carrier a body leaves defined at every exit, where the convention's
@@ -1174,7 +1167,7 @@ fn read_on_entry(graph: &SsaGraph, slot: CanonicalStorageId) -> bool {
         .filter(|value| {
             value
                 .canonical_storage
-                .is_some_and(|held| overlaps(held, slot))
+                .is_some_and(|held| held.overlaps(slot))
         });
     let mut pending = entry.map(|value| value.id).collect::<Vec<_>>();
     let mut seen = crate::dense::IdSet::default();
@@ -1300,7 +1293,7 @@ fn unheld_lane_written(
         .filter_map(|value| value.canonical_storage)
         .collect::<BTreeSet<_>>();
     let walk = |lane: CanonicalStorageId, unstated_only: bool| {
-        if !written.iter().any(|storage| overlaps(*storage, lane)) {
+        if !written.iter().any(|storage| storage.overlaps(lane)) {
             return None;
         }
         lane_supply(func, graph, facts, (machine_context, lane), unstated_only)
@@ -1317,7 +1310,7 @@ fn unheld_lane_written(
         if typed
             .iter()
             .flatten()
-            .any(|held| overlaps(*held, lane.storage))
+            .any(|held| held.overlaps(lane.storage))
             || lane.entry == r2source::convention::LaneEntry::Input
             || first_empty
         {
@@ -2453,7 +2446,7 @@ fn recover_interface_inner(
         }
         if let Some(read) = widest(&own_observed) {
             return SlotUse::Read {
-                bytes: low_bytes(read.size),
+                bytes: crate::site_boundary::ByteMask::low(read.size),
             };
         }
         if let Some(read) = widest(&own_handed_storages) {
@@ -2464,7 +2457,7 @@ fn recover_interface_inner(
             to.sort_unstable();
             to.dedup();
             return SlotUse::HandedOn {
-                bytes: low_bytes(read.size),
+                bytes: crate::site_boundary::ByteMask::low(read.size),
                 to: to.into_boxed_slice(),
             };
         }
@@ -2549,7 +2542,7 @@ fn recover_interface_inner(
         let listed = arguments.filter_map(|argument| match argument.slot {
             crate::semantic::CallBoundarySlot::Register {
                 storage: listed, ..
-            } => overlaps(listed, *storage).then_some(listed),
+            } => listed.overlaps(*storage).then_some(listed),
             crate::semantic::CallBoundarySlot::Stack(_) => None,
         });
         listed
@@ -2733,7 +2726,7 @@ fn recover_interface_inner(
                             SlotUse::Unknown(SourceFloorCause::ArgumentAreaRead)
                         }
                         StackSlotRead::Observed => SlotUse::Read {
-                            bytes: low_bytes(parameter.observed_bytes()),
+                            bytes: crate::site_boundary::ByteMask::low(parameter.observed_bytes()),
                         },
                     }
                 }
@@ -2916,7 +2909,7 @@ fn kept_past_merges(
         };
         let mut read = None;
         for (at, (_, slot)) in registers.iter().enumerate() {
-            if overlaps(storage, *slot)
+            if storage.overlaps(*slot)
                 && *read.get_or_insert_with(|| moved_beyond_merges(graph, value.id))
             {
                 kept.insert(SlotId::from_index(at));
@@ -3318,15 +3311,6 @@ fn unproven_call(
         None if declared => SourceUnprovenCall::Stated(target),
         None => SourceUnprovenCall::Unstated(target),
     }
-}
-
-/// Bytes `size` low bytes of a register cover.
-fn low_bytes(size: u32) -> crate::site_boundary::ByteMask {
-    crate::site_boundary::ByteMask(match size {
-        0 => 0,
-        128.. => u128::MAX,
-        size => (1u128 << size) - 1,
-    })
 }
 
 /// The shared position a register is a location of (Microsoft x64), integer or float.
@@ -3797,7 +3781,7 @@ pub(crate) fn body_result_lanes(
             return Lane::Open;
         }
         // The lane's entry byte at a return is the caller's, unless it defines nothing (case 1).
-        let input = inputs.iter().any(|input| overlaps(*input, slot));
+        let input = inputs.iter().any(|input| input.overlaps(slot));
         let entry_undefined = !input && !read_on_entry(graph, slot);
         if reach.unwritten && !entry_undefined {
             return Lane::Open;
@@ -3859,9 +3843,9 @@ fn lane_at_returns(
         let inst = graph.def_inst(value).and_then(|inst| graph.inst(inst));
         let Some(inst) = inst.filter(|_| graph.written_by_body(value)) else {
             // The caller's value: the lane's own entry byte, a parameter, or nothing stated.
-            let own = storage.is_some_and(|held| overlaps(held, walk.slot));
+            let own = storage.is_some_and(|held| held.overlaps(walk.slot));
             let parameter =
-                storage.is_some_and(|held| walk.inputs.iter().any(|input| overlaps(*input, held)));
+                storage.is_some_and(|held| walk.inputs.iter().any(|input| input.overlaps(held)));
             match (own, parameter) {
                 (true, _) if walk.entry_undefined => {}
                 (false, true) => defined = true,
@@ -4050,7 +4034,7 @@ fn stated_result(
     float: Option<CanonicalStorageId>,
 ) -> Option<SourceCallResult> {
     let open = (boundary.unstated_lanes.iter())
-        .any(|lane| float.is_some_and(|float| overlaps(*lane, float)));
+        .any(|lane| float.is_some_and(|float| lane.overlaps(float)));
     let result = boundary.result_kind?;
     let grouped = matches!(result, SourceCallResult::Unproven { .. });
     (boundary.results_complete && !open && !grouped).then_some(result)
@@ -4569,7 +4553,7 @@ pub(crate) fn call_lanes(
             && [Some(carriers.integer), carriers.second]
                 .into_iter()
                 .flatten()
-                .any(|held| overlaps(held, lane))
+                .any(|held| held.overlaps(lane))
     };
     // A float lane holding only entry bytes and calls' leftovers is no result lane (D458).
     let float = (carriers.float).filter(|float| !passed(*float) && !carriers.float_unwritten);
@@ -4578,7 +4562,7 @@ pub(crate) fn call_lanes(
         return None;
     }
     let unproven = |result: SourceCallResult| {
-        let stated = |lane: CanonicalStorageId| result.storages().any(|held| overlaps(held, lane));
+        let stated = |lane: CanonicalStorageId| result.storages().any(|held| held.overlaps(lane));
         let lanes = results.iter().copied().chain(carriers.float);
         (lanes.chain([carriers.integer]))
             .filter(|lane| !stated(*lane) && !passed(*lane) && !none(*lane))

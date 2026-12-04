@@ -384,7 +384,7 @@ impl Effect {
         let preserved = sorted_storages(parts.preserved.iter().map(LaneSet::narrowed));
         let reserved = sorted_storages(parts.reserved.iter().map(LaneSet::narrowed));
         let kept = |storage: &CanonicalStorageId| {
-            (preserved.iter().chain(&reserved)).any(|kept| overlap(*kept, *storage))
+            (preserved.iter().chain(&reserved)).any(|kept| kept.overlaps(*storage))
         };
         let clobbered = (inputs.into_iter().chain(result_reads.iter().copied()))
             .chain(parts.killed.iter().map(LaneSet::narrowed))
@@ -686,13 +686,6 @@ impl ConventionModel {
             ..self.parts.clone()
         })
     }
-}
-
-/// Whether two storages share a byte.
-fn overlap(left: CanonicalStorageId, right: CanonicalStorageId) -> bool {
-    left.space == right.space
-        && left.offset < right.offset + u64::from(right.size)
-        && right.offset < left.offset + u64::from(left.size)
 }
 
 /// A model built from registers alone, through `ConventionModel::new`, for tests downstream.

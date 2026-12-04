@@ -301,7 +301,7 @@ fn check_calls(
             }
             // A write of part of the register leaves no whole value handed.
             if let Some(written) = op.dst().and_then(|dst| func.storage_of(*dst))
-                && overlaps(written, argument)
+                && written.overlaps(argument)
             {
                 handed = (written == argument).then(|| op.dst().copied()).flatten();
             }
@@ -357,12 +357,6 @@ fn reads(op: &SSAOp<VarId>) -> Read {
         _ if inert(op) => Read::Into(op.dst().copied()),
         _ => Read::Kept,
     }
-}
-
-fn overlaps(a: r2source::CanonicalStorageId, b: r2source::CanonicalStorageId) -> bool {
-    a.space == b.space
-        && a.offset < b.offset + u64::from(b.size)
-        && b.offset < a.offset + u64::from(a.size)
 }
 
 /// Each variable's readers and each operation by id, written once. O(ops).
@@ -505,11 +499,7 @@ impl Context<'_> {
         let Some(storage) = (self.readers.op(op))
             .and_then(|op| op.dst())
             .and_then(|dst| func.storage_of(*dst))
-            .filter(|storage| {
-                self.results
-                    .iter()
-                    .any(|result| overlaps(*result, *storage))
-            })
+            .filter(|storage| self.results.iter().any(|result| result.overlaps(*storage)))
         else {
             return false;
         };
@@ -519,7 +509,7 @@ impl Context<'_> {
         let kills = |op: &SSAOp<VarId>| {
             !matches!(op, SSAOp::CallRestore { .. })
                 && (op.dst().and_then(|dst| func.storage_of(*dst)))
-                    .is_some_and(|written| overlaps(written, storage))
+                    .is_some_and(|written| written.overlaps(storage))
         };
         let (mut seen, mut work) = (BTreeSet::new(), vec![(block, index + 1)]);
         while let Some((addr, from)) = work.pop() {

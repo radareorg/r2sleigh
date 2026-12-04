@@ -2997,16 +2997,6 @@ fn tracked_call_carriers(prepared: &SsaArtifact, abi: &Formals<'_>) -> BTreeSet<
         .collect()
 }
 
-fn storages_overlap(left: crate::CanonicalStorageId, right: crate::CanonicalStorageId) -> bool {
-    if left.space != right.space || left.size == 0 || right.size == 0 {
-        return false;
-    }
-    left.offset
-        .checked_add(u64::from(left.size))
-        .zip(right.offset.checked_add(u64::from(right.size)))
-        .is_none_or(|(left_end, right_end)| left.offset < right_end && right.offset < left_end)
-}
-
 fn update_call_carrier_state(
     prepared: &SsaArtifact,
     _abi: &Formals<'_>,
@@ -3022,7 +3012,7 @@ fn update_call_carrier_state(
             CallCarrierKey::Storage(carrier) => {
                 if storage == Some(carrier) {
                     *value = CallCarrierState::Value(value_id);
-                } else if storage.is_some_and(|storage| storages_overlap(carrier, storage)) {
+                } else if storage.is_some_and(|storage| carrier.overlaps(storage)) {
                     *value = CallCarrierState::Unknown;
                 }
             }

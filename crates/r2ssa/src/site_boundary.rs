@@ -15,6 +15,15 @@ type Bytes = u128;
 pub struct ByteMask(pub u128);
 
 impl ByteMask {
+    /// The low `bytes` bytes of a register, every byte from 128 up.
+    pub const fn low(bytes: u32) -> Self {
+        Self(match bytes {
+            0 => 0,
+            128.. => u128::MAX,
+            bytes => (1u128 << bytes) - 1,
+        })
+    }
+
     /// One past the highest byte, where the bytes run from byte 0 without a gap.
     pub const fn low_run(self) -> Option<u32> {
         let run = self.0.trailing_ones();
@@ -79,7 +88,7 @@ impl ResultLanes {
             let taken = typed.iter().chain(&others).flatten();
             if !taken
                 .clone()
-                .any(|held: &CanonicalStorageId| overlap(*held, *storage))
+                .any(|held: &CanonicalStorageId| held.overlaps(*storage))
             {
                 others.push(Some(*storage));
             }
@@ -95,7 +104,7 @@ impl ResultLanes {
         model: &[r2source::convention::ResultLane],
     ) -> Option<(CanonicalStorageId, usize)> {
         let float = self.float?;
-        let first = model.iter().position(|lane| overlap(lane.storage, float))?;
+        let first = model.iter().position(|lane| lane.storage.overlaps(float))?;
         let second = model.iter().find(|lane| lane.follows == Some(first))?;
         let id = (self.slots().iter()).position(|slot| *slot == Some(second.storage))?;
         Some((second.storage, id))
@@ -2231,14 +2240,7 @@ enum Walked {
 /// Whether `varnode` names a byte of `register`.
 fn covers_any(varnode: &Varnode, register: CanonicalStorageId) -> bool {
     varnode.space == SpaceId::Register
-        && overlap(CanonicalStorageId::from_varnode(varnode), register)
-}
-
-/// Whether two storages share a byte.
-fn overlap(a: CanonicalStorageId, b: CanonicalStorageId) -> bool {
-    a.space == b.space
-        && a.offset < b.offset.saturating_add(u64::from(b.size))
-        && b.offset < a.offset.saturating_add(u64::from(a.size))
+        && CanonicalStorageId::from_varnode(varnode).overlaps(register)
 }
 
 #[cfg(test)]

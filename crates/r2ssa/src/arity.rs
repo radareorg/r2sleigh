@@ -584,7 +584,7 @@ fn credit<'s>(
             match uses.get(fed) {
                 Some(used) if !used.proves() => {
                     uses[fed] = SlotUse::HandedOn {
-                        bytes: low_bytes(skeleton.widths[fed]),
+                        bytes: ByteMask::low(skeleton.widths[fed]),
                         to: Box::new([column.call]),
                     };
                 }
@@ -1734,7 +1734,7 @@ fn entry_slots<'r>(
 ) -> impl Iterator<Item = usize> + 'r {
     let storage = graph.entry_storage(value.id);
     (registers.iter().enumerate())
-        .filter(move |(_, (_, slot))| storage.is_some_and(|storage| overlaps(storage, *slot)))
+        .filter(move |(_, (_, slot))| storage.is_some_and(|storage| storage.overlaps(*slot)))
         .map(|(at, _)| at)
 }
 
@@ -1832,7 +1832,7 @@ impl Handing {
                 Some(_) => self.reached_from(graph, registers.len(), *src),
             };
             // A convention argument register is one slot's.
-            let filled = (registers.iter()).position(|(_, slot)| overlaps(*storage, *slot));
+            let filled = (registers.iter()).position(|(_, slot)| storage.overlaps(*slot));
             handed.extend(filled.map(|at| (at, fed)));
         }
         handed.retain(|(_, fed)| !fed.is_empty());
@@ -1855,22 +1855,6 @@ impl Handing {
         }
         fed
     }
-}
-
-/// Whether two storages share a byte.
-fn overlaps(one: CanonicalStorageId, other: CanonicalStorageId) -> bool {
-    one.space == other.space
-        && one.offset < other.offset + u64::from(other.size)
-        && other.offset < one.offset + u64::from(one.size)
-}
-
-/// The low `bytes` bytes of a register, one bit each.
-fn low_bytes(bytes: u32) -> ByteMask {
-    ByteMask(match bytes {
-        0 => 0,
-        128.. => u128::MAX,
-        bytes => (1u128 << bytes) - 1,
-    })
 }
 
 #[cfg(test)]
@@ -2866,7 +2850,7 @@ mod tests {
         assert_eq!(settled.uses[1], handed);
         // A slot the body reads itself stays its own read, whatever a callee also reads of it.
         assert_eq!(settled.uses[0], read());
-        assert_eq!(low_bytes(16), ByteMask(0xffff));
+        assert_eq!(ByteMask::low(16), ByteMask(0xffff));
     }
 
     #[test]
