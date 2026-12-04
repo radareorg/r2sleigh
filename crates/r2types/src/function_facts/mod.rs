@@ -1267,19 +1267,12 @@ fn exact_source_param_slot_resolver(source: &r2ssa::SsaArtifact) -> Option<Param
             .parameters()
             .iter()
             .find(|candidate| candidate.index() == *index)?;
-        let graph_value = source.graph().value(parameter_value)?;
-        // The formal's value is the carrier's entry value, or the projection
-        // minted for a lane of it (doc/adr-register-identity.md §6).
-        let entry_value = graph_value.canonical_storage == Some(graph_storage)
-            && graph_value.var.size == graph_storage.size
-            && graph_value.var.version == 0
-            && source.graph().def_inst(parameter_value).is_none();
-        let projection = source.graph().formal_projection_storage(parameter_value)
-            == Some(graph_storage)
-            && graph_value.var.size == graph_storage.size;
+        // The formal's value is the carrier's entry value, or the projection minted for a lane of
+        // it (doc/adr-register-identity.md §6).
+        let entry = source.graph().entry_storage(parameter_value) == Some(graph_storage);
         if parameter.index != *index
             || Some(abi_storage) != source_parameter.register_storage()
-            || !(entry_value || projection)
+            || !entry
             || resolver
                 .slots_by_value
                 .insert(parameter_value, slot)

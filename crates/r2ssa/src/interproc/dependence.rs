@@ -519,25 +519,15 @@ fn is_frame_object(objects: &ObjectModel, object: ObjectId) -> bool {
 fn formal_values(prepared: &SsaArtifact, abi: &Formals<'_>) -> Vec<(ValueId, usize)> {
     let prep = prepared.decompile_prep_facts();
     let graph = prepared.graph();
-    // Only the values a formal arrives as: an entry register, or the lane
-    // projection minted from one. A copy or a reload of a formal is also a
-    // formal to the address facts, but it is computed from the entry value
-    // and inherits its bit; seeding it by its own storage would name the
-    // register it was copied into rather than the argument it holds.
+    // Only the values a formal arrives as (`SsaGraph::entry_storage`): a copy or a reload of a
+    // formal inherits its bit, and seeding it by its own storage would name the wrong register.
     prep.formal_parameter_bases
         .iter()
         .chain(prep.formal_parameters.iter())
         .filter_map(|(value, index)| {
-            let entry = graph.def_inst(value).is_none();
-            if !entry && graph.formal_projection_storage(value).is_none() {
-                return None;
-            }
-            let storage = graph.value(value)?.canonical_storage;
-            let argument = storage
-                .filter(|_| entry)
-                .and_then(|storage| abi.exact_argument_index_for_storage(storage))
-                .unwrap_or(*index);
-            Some((value, argument))
+            let storage = graph.entry_storage(value)?;
+            let argument = abi.exact_argument_index_for_storage(storage);
+            Some((value, argument.unwrap_or(*index)))
         })
         .collect()
 }

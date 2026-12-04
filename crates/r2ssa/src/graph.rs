@@ -943,6 +943,11 @@ impl SsaGraph {
         self.entry_candidates.at(storage)
     }
 
+    /// Every caller-supplied value with its storage, in storage order (`EntryCandidates`).
+    pub(crate) fn entry_values(&self) -> &[(CanonicalStorageId, ValueId)] {
+        &self.entry_candidates.0
+    }
+
     /// The caller's values at `location`, any width, by value (`EntryCandidates`). O(log C + k log k).
     pub fn entry_values_at(&self, location: r2source::CanonicalLocation) -> Vec<ValueId> {
         let held = self.entry_candidates.at_location(location).iter();
@@ -1265,9 +1270,7 @@ impl SsaGraph {
             return None;
         }
         if let Some(id) = self.value_id_for_var(&var) {
-            let value = self.value(id)?;
-            return (self.def_inst(id).is_none() && value.canonical_storage == Some(storage))
-                .then_some(id);
+            return (self.entry_storage(id) == Some(storage)).then_some(id);
         }
         let id = ValueId(u32::try_from(self.values.len()).ok()?);
         let hash = var.index_hash();

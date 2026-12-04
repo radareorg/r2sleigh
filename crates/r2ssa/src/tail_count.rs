@@ -1066,11 +1066,7 @@ impl Prover<'_> {
 
     /// The named argument register a caller-supplied `value` of `count`'s width holds.
     fn argument_slot(&self, value: ValueId, count: Cell) -> Result<usize, String> {
-        let storage = self
-            .graph
-            .formal_projection_storage(value)
-            .or_else(|| self.graph.value(value).and_then(|v| v.canonical_storage))
-            .ok_or("the count is no register")?;
+        let storage = (self.graph.entry_storage(value)).ok_or("the count is no register")?;
         let held = |slot: &CanonicalStorageId| {
             slot.space == storage.space && slot.offset == storage.offset
         };

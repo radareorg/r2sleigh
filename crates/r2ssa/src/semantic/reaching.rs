@@ -267,19 +267,8 @@ fn written(
 }
 
 fn entry_storage_state(graph: &SsaGraph, storage: CanonicalStorageId) -> ReachingStorageState {
-    let candidates = graph
-        .values
-        .iter()
-        .filter(|value| {
-            graph.def_inst(value.id).is_none()
-                && value.var.version == 0
-                && value.var.size == storage.size
-                && value.canonical_storage == Some(storage)
-        })
-        .map(|value| value.id)
-        .collect::<Vec<_>>();
-    match candidates.as_slice() {
-        [value] => ReachingStorageState::Value(*value),
+    match graph.entry_candidates(storage) {
+        [(_, value)] => ReachingStorageState::Value(*value),
         [] => ReachingStorageState::PreservedEntry,
         _ => ReachingStorageState::Conflict,
     }

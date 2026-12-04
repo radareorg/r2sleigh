@@ -517,12 +517,7 @@ impl<'a> AddressCollector<'a> {
             let Some(form) = self.scalar_for_value(address) else {
                 continue;
             };
-            let entry = |value: &ValueId| {
-                graph.def_inst(*value).is_none()
-                    && graph.value(*value).is_some_and(|held| {
-                        held.var.version == 0 && held.canonical_storage == Some(stack_pointer)
-                    })
-            };
+            let entry = |value: &ValueId| graph.entry_storage(*value) == Some(stack_pointer);
             let mut roots = form.terms.iter().filter(|(value, _)| entry(value));
             let (Some((root, &1)), None) = (roots.next(), roots.next()) else {
                 continue;

@@ -1131,17 +1131,7 @@ fn call_after<'a>(
 /// Whether `lane` is this function's own entry value of the low lane of `carrier`, its entry
 /// value of a wider register: the formal a callee holding only that lane is passed (ROADMAP D105).
 pub(crate) fn is_entry_lane_of(graph: &SsaGraph, lane: ValueId, carrier: ValueId) -> bool {
-    let entry = |value: ValueId| {
-        let held = graph.value(value)?;
-        (graph.def_inst(value).is_none() && held.var.version == 0).then_some(held)
-    };
-    let (Some(root), Some(held)) = (entry(carrier), entry(lane)) else {
-        return false;
-    };
-    let lane_storage = graph
-        .formal_projection_storage(lane)
-        .or(held.canonical_storage);
-    match (root.canonical_storage, lane_storage) {
+    match (graph.entry_storage(carrier), graph.entry_storage(lane)) {
         (Some(root), Some(lane)) => {
             root.space == CanonicalStorageSpace::Register
                 && lane.space == root.space
@@ -1578,13 +1568,7 @@ pub(crate) fn value_is_entry_stack_pointer(
     value: ValueId,
     storage: CanonicalStorageId,
 ) -> bool {
-    let Some(graph_value) = graph.value(value) else {
-        return false;
-    };
-    if graph.def_inst(value).is_none()
-        && graph_value.var.version == 0
-        && graph_value.canonical_storage == Some(storage)
-    {
+    if graph.entry_storage(value) == Some(storage) {
         return true;
     }
     prep.and_then(|facts| facts.entry_stack_address_root_of(value))

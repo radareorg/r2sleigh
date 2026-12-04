@@ -405,12 +405,6 @@ fn compiler_slot_stores(
         .collect::<crate::dense::IdSet<_>>();
     let preserved =
         |storage: CanonicalStorageId| effect.is_some_and(|effect| effect.preserves(storage));
-    let entry = |value: ValueId| {
-        graph
-            .value(value)
-            .filter(|value| value.var.version == 0)
-            .and_then(|value| value.canonical_storage)
-    };
     // The low lane of an entry register the convention preserves: AArch64's `d8` of `z8`.
     let preserved_low_lane = |root: CanonicalStorageId, size: u32| {
         effect.is_some_and(|effect| {
@@ -422,10 +416,7 @@ fn compiler_slot_stores(
     };
     // A register's entry value, or the low lane of one, stored whole.
     let saved = |value: ValueId| {
-        graph
-            .formal_projection_storage(value)
-            .is_some_and(preserved)
-            || entry(value).is_some_and(preserved)
+        graph.entry_storage(value).is_some_and(preserved)
             || graph
                 .def_inst(value)
                 .and_then(|inst| graph.inst(inst))
@@ -437,7 +428,7 @@ fn compiler_slot_stores(
                         .inputs(inst.id)
                         .first()
                         .copied()
-                        .and_then(entry)
+                        .and_then(|root| graph.entry_storage(root))
                         .is_some_and(|root| {
                             graph
                                 .value(value)
@@ -466,7 +457,7 @@ fn compiler_slot_stores(
                 _ => break,
             }
         }
-        (entry(value).or_else(|| graph.formal_projection_storage(value))) == Some(carrier)
+        graph.entry_storage(value) == Some(carrier)
     };
     (graph.insts.iter())
         .filter_map(|inst| match &inst.payload {

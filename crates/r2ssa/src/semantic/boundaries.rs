@@ -2691,7 +2691,7 @@ fn low_stack_lane(
         .then_some(bytes)
 }
 
-/// Index the exact entry values by source storage in one graph pass.
+/// The entry values by storage (`SsaGraph::entry_values`), one pass over the index.
 ///
 /// `None` records ambiguity and is deliberately sticky: materialization must
 /// never turn two existing answers into a third one that merely looks exact.
@@ -2699,26 +2699,11 @@ pub(crate) fn unique_entry_values_by_storage(
     graph: &SsaGraph,
 ) -> BTreeMap<CanonicalStorageId, Option<ValueId>> {
     let mut values = BTreeMap::new();
-    for value in &graph.values {
-        let Some(storage) = value.canonical_storage else {
-            continue;
-        };
-        if graph.def_inst(value.id).is_some() || value.var.version != 0 {
-            continue;
-        }
-        values
-            .entry(storage)
-            .and_modify(|existing| *existing = None)
-            .or_insert(Some(value.id));
-    }
-    // A lane of an entry register is the projection minted for it
-    // (doc/adr-register-identity.md §6), the one value every entry read of
-    // that lane is.
-    for (value, storage) in graph.formal_projections() {
+    for (storage, value) in graph.entry_values() {
         values
             .entry(*storage)
             .and_modify(|existing| *existing = None)
-            .or_insert(Some(value));
+            .or_insert(Some(*value));
     }
     values
 }

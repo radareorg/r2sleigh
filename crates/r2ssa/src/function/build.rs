@@ -708,15 +708,7 @@ impl DecompilePrepFacts {
             else {
                 continue;
             };
-            let Some(value) = graph.value(id) else {
-                continue;
-            };
-            let entry_value = graph.def_inst(id).is_none()
-                && value.var.version == 0
-                && value.var.size == graph_storage.size
-                && value.canonical_storage == Some(graph_storage);
-            let projection = graph.formal_projection_storage(id) == Some(graph_storage);
-            if parameter.index != *slot || !(entry_value || projection) {
+            if parameter.index != *slot || graph.entry_storage(id) != Some(graph_storage) {
                 continue;
             }
             prep.formal_parameters.insert(id, index);
