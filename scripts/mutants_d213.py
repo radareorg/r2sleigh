@@ -96,14 +96,13 @@ MUTANTS = [
     ("kept-past-a-derived-never", [(LIVENESS, "Some(op) if op.is_call() && never(at, block.ops.len() - 1) => {}",
                                     "Some(op) if op.is_call() => {}")], [SITES]),
     ("kept-with-no-return", [(LIVENESS, "if returning.is_empty() {\n            return None;\n        }", "")], [SITES]),
-    ("kept-past-a-call", [(LIVENESS, "                        None => opaque = true,\n", "                        None => {}\n")],
-     [SITES]),
+    ("kept-past-a-call", [(LIVENESS, "writes.opaque |= entered.is_none();", "")], [SITES]),
     ("kept-past-an-unstated-operation", [(LIVENESS, "opaque |= operation.reads_unstated();", "")], [SITES]),
     ("kept-past-a-register-space-store", [(LIVENESS, "operation.memory_accesses().any(through) ||",
                                            "operation.memory_accesses().any(|_| false) ||")], [SITES]),
     ("restored-past-an-unstated-write", [(LIVENESS, "any(through) || operation.writes_unstated() {",
                                           "any(through) {")], [SITES]),
-    ("kept-ignores-writes", [(LIVENESS, ".for_each(|at| written.insert(at));", ".for_each(|_| ());")], [SITES]),
+    ("kept-ignores-writes", [(LIVENESS, ".for_each(|at| writes.written.insert(at));", ".for_each(|_| ());")], [SITES]),
     # A deposit after the deep read (9003eacd7) stamps the row with other rows: the guard counts a defect.
     ("a-deposit-after-the-deep-read", [(FATES, "            let held = db.held::<RegisterEffects>(&(caller, thumb));",
                                         "            let _ = read.deep.effects(read.body);\n"
