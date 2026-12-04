@@ -1777,6 +1777,49 @@ fn a_caller_reads_past_a_call_the_registers_its_callee_restores() {
     }
 }
 
+/// `read_into_save`: rdx saved, then `read(0, rsp, 8)` reads into its slot before `pop rdx`;
+/// `use_read`: `call read_into_save; lea rax, [rdx + 1]`.
+const READ_INTO_THE_SAVE: &[u8] = &[
+    0x52, // 1000 push rdx
+    0x48, 0x89, 0xe6, // 1001 mov rsi, rsp
+    0x31, 0xc0, // 1004 xor eax, eax
+    0x31, 0xff, // 1006 xor edi, edi
+    0xba, 0x08, 0x00, 0x00, 0x00, // 1008 mov edx, 8
+    0x0f, 0x05, // 100d syscall
+    0x5a, // 100f pop rdx
+    0xc3, // 1010 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1011 padding
+    0xe8, 0xdb, 0xff, 0xff, 0xff, // 1020 call 0x1000
+    0x48, 0x8d, 0x42, 0x01, // 1025 lea rax, [rdx + 1]
+    0xc3, // 1029 ret
+];
+
+/// A `syscall` may write the slot a save went to, so the load back is no restore: past the call the
+/// caller reads what the callee left in rdx, never its own entry (D758, Non-Negotiable 8).
+#[test]
+fn a_save_an_unstated_write_may_reach_is_no_restore() {
+    let mut open = OpenProgram::of(Literal::of_code(
+        READ_INTO_THE_SAVE,
+        &[
+            ("read_into_save", BASE, 0x11),
+            ("use_read", BASE + 0x20, 0x0a),
+        ],
+    ));
+    open.analyse_program().expect("it surveys");
+    let text = (open
+        .rendered(BASE + 0x20)
+        .expect("it renders")
+        .response
+        .output)
+        .into_text();
+    let returned = text
+        .lines()
+        .find(|line| line.trim_start().starts_with("return"));
+    let returned = returned.expect("a return");
+    assert!(!returned.contains("arg"), "{text}");
+}
+
 /// AArch64 gcc -O0 `narrow64` (`branchy.c`): x0 saved and loaded back, argument and result both;
 /// `caller` hands it x1 and adds one to what comes back in w0.
 const NARROW64: &[u8] = &[

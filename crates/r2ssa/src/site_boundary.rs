@@ -384,6 +384,8 @@ pub struct KeptBy<'a> {
     pub bases: &'a [CanonicalStorageId],
     /// The frame a restore is read in, built only for a body the sieve passes.
     pub frame: &'a dyn Fn() -> Option<LiftFrame>,
+    /// The request's stop and meter, which the restore's construction polls; stopped, none is restored.
+    pub control: &'a dyn crate::SsaWorkControl,
 }
 
 /// The machine's roles and conventions, under which the lift grade reads a body's restores in its
@@ -1069,7 +1071,7 @@ impl<'a, B: Lifted> CallerFlow<'a, B> {
     }
 
     /// The registers no operation but a call writes where a return is reached, those it restores (D758)
-    /// and those calls' callees; none past an open or undeclared exit, an unnamed callee or unstated op.
+    /// and those calls' callees; none past an open or undeclared exit or an unstated write.
     fn unwritten(&self, entry: u64, by: &KeptBy<'_>) -> (UniverseSet, UniverseSet, Box<[u64]>) {
         let KeptBy {
             machine,
@@ -1078,6 +1080,7 @@ impl<'a, B: Lifted> CallerFlow<'a, B> {
             callee,
             bases,
             frame,
+            control,
         } = *by;
         let outermost = machine.outermost_registers();
         let empty = || UniverseSet::empty(outermost.len());
@@ -1088,7 +1091,7 @@ impl<'a, B: Lifted> CallerFlow<'a, B> {
         let mut written = empty();
         let mut touched = Touched::new(bases, outermost);
         let mut pending = Vec::new();
-        // A call naming no callee or an unstated read leaves nothing unwritten; a restore its SSA reads.
+        // A call naming no callee or `cpuid`'s unstated read leaves nothing unwritten; a restore its SSA reads.
         let mut opaque = false;
         let reached = (self.blocks.iter().enumerate()).filter(|(at, _)| reaching[*at]);
         for (at, block) in reached {
@@ -1103,7 +1106,8 @@ impl<'a, B: Lifted> CallerFlow<'a, B> {
                     continue;
                 }
                 let through = |access: r2il::MemoryAccess<'_>| access.space == SpaceId::Register;
-                if operation.memory_accesses().any(through) {
+                // An unstated write may land in a saved slot (`syscall` reading into the frame).
+                if operation.memory_accesses().any(through) || operation.writes_unstated() {
                     return none;
                 }
                 opaque |= operation.reads_unstated();
@@ -1135,7 +1139,7 @@ impl<'a, B: Lifted> CallerFlow<'a, B> {
         let restored = match candidates.is_empty() {
             true => empty(),
             false => (frame()).map_or_else(empty, |frame| {
-                self.restored(entry, (machine, &frame), &candidates)
+                self.restored(entry, (machine, &frame, control), &candidates)
             }),
         };
         match opaque {
@@ -1149,7 +1153,7 @@ impl<'a, B: Lifted> CallerFlow<'a, B> {
     fn restored(
         &self,
         entry: u64,
-        (machine, frame): (&Arch, &LiftFrame),
+        (machine, frame, control): (&Arch, &LiftFrame, &dyn crate::SsaWorkControl),
         candidates: &UniverseSet,
     ) -> UniverseSet {
         let outermost = machine.outermost_registers();
@@ -1165,7 +1169,13 @@ impl<'a, B: Lifted> CallerFlow<'a, B> {
             .filter(|(at, _)| candidates.contains(*at))
             .map(|(_, storage)| *storage)
             .collect::<Vec<_>>();
-        let found = crate::arity::restored_registers(&blocks, &declared, (machine, frame), &asked);
+        let found =
+            crate::arity::restored_registers(&blocks, &declared, (machine, frame, control), &asked);
+        // Stopped or refused, the body restores nothing, which keeps less (the engine polls its stop).
+        let found = found.unwrap_or_else(|error| {
+            r2il::refusal_evidence!("register-effect", "{entry:#x}: no restore read: {error}");
+            Vec::new()
+        });
         r2il::refusal_evidence!(
             "register-effect",
             "{entry:#x}: restores {} of {}",
@@ -1336,7 +1346,7 @@ impl<'a> FrameSlots<'a> {
         };
         let mut found = 0;
         for operation in &block.ops {
-            if operation.is_call() {
+            if operation.is_call() || operation.writes_unstated() {
                 *saves = Saves::NONE;
                 held.clear();
                 continue;
@@ -3157,6 +3167,7 @@ mod tests {
             callee: &callee,
             bases: &[],
             frame: &|| None,
+            control: &crate::control::UncheckedSsaWorkControl,
         };
         let kept = |unwinds: &[((usize, usize), u64)]| {
             let flow = CallerFlow::new(&blocks, [], [], Endianness::Little)
@@ -3406,6 +3417,7 @@ mod tests {
             callee: &callee,
             bases: &bases,
             frame: &built,
+            control: &crate::control::UncheckedSsaWorkControl,
         };
         flow.register_effect(0x1000, LANES, NOTHING, &by)
             .expect("a block starts there")
@@ -3543,6 +3555,22 @@ mod tests {
         assert!(!kept(&before).keeps(RDX), "{before:?}");
         let unframed = body(Vec::new(), 0x10, None);
         assert!(!kept(&unframed).keeps(RDX), "{unframed:?}");
+        // A `syscall` may read into the slot (read(0, rsp, 8)); `cpuid` writes its output alone.
+        let syscall = R2ILOp::CallOther {
+            output: None,
+            userop: 0,
+            inputs: Vec::new(),
+        };
+        let unstated = body(vec![vec![syscall]], 0x10, Some(&frame));
+        assert!(
+            unstated.restored.is_empty() && !kept(&unstated).keeps(RDX),
+            "{unstated:?}"
+        );
+        let cpuid = R2ILOp::CpuId {
+            dst: Varnode::unique(0x90, 8),
+        };
+        let cpuid = body(vec![vec![cpuid]], 0x10, Some(&frame));
+        assert!(kept(&cpuid).keeps(RDX), "{cpuid:?}");
     }
 
     fn effect(blocks: &[R2ILBlock], edges: &[(usize, u64)]) -> super::RegisterEffect {

@@ -1464,13 +1464,17 @@ pub(crate) fn restores_its_entry(
 }
 
 /// Which `candidates` every return hands back restored, in the lift's own SSA under no callee's
-/// statement (D758): one construction and promotion, then one walk each (adr-cold-closure).
+/// statement (D758): one construction and promotion under `control`, then one walk each.
 pub(crate) fn restored_registers(
     blocks: &[r2il::R2ILBlock],
     declared: &crate::cfg::DeclaredSuccessors,
-    (arch, frame): (&crate::Arch, &crate::site_boundary::LiftFrame),
+    (arch, frame, control): (
+        &crate::Arch,
+        &crate::site_boundary::LiftFrame,
+        &dyn crate::SsaWorkControl,
+    ),
     candidates: &[CanonicalStorageId],
-) -> Vec<CanonicalStorageId> {
+) -> Result<Vec<CanonicalStorageId>, crate::SsaPrepareError> {
     let context = crate::SourceMachineContext::from_blocks_with_interfaces(
         blocks,
         Some(arch),
@@ -1479,20 +1483,15 @@ pub(crate) fn restored_registers(
         Some(frame.conventions.clone()),
         Vec::new(),
     );
-    let control = crate::control::UncheckedSsaWorkControl;
-    let built = crate::SSAFunction::promoted_alone(blocks, arch, (&context, declared), &control);
-    let Some((func, graph)) = built.ok().and_then(|func| {
-        let graph = crate::graph::SsaGraph::try_from_function(&func).ok()?;
-        Some((func, graph))
-    }) else {
-        return Vec::new();
-    };
+    let func = crate::SSAFunction::promoted_alone(blocks, arch, (&context, declared), control)?;
+    let graph = crate::graph::SsaGraph::try_from_function(&func)
+        .map_err(|error| crate::SsaPrepareError::Integrity(error.rule()))?;
     let homes = Homes::of_registers(Some(&context));
     let restored = candidates.iter().filter(|register| {
         let lane = crate::liveout::FunctionLiveOut::over_every_return(&func, &graph, **register);
         lane.returns && !lane.clobbered && restores_its_entry(&graph, lane.values.iter(), homes)
     });
-    restored.copied().collect()
+    Ok(restored.copied().collect())
 }
 
 /// Whether some return hands back `slot`'s whole entry value, through copies and merges: the result

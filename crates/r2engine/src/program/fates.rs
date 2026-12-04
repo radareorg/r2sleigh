@@ -1876,6 +1876,8 @@ fn effect_on_flow<S: Source + Sync + 'static>(
             conventions: machine.conventions,
         })
     };
+    // The request's stop and meter: a restore's construction stopped is the request's, never a row.
+    let control = crate::native::AloneProgram::control(reading.view).ssa_execution_control();
     let by = r2ssa::site_boundary::KeptBy {
         machine: target.arch,
         clobbers: (clobbers.as_ref())
@@ -1884,8 +1886,10 @@ fn effect_on_flow<S: Source + Sync + 'static>(
         callee: &callee,
         bases: &bases,
         frame: &frame,
+        control: &control,
     };
     let effect = flow.register_effect(entry, reading.lanes, effects, &by);
+    reading.db.poll();
     r2il::refusal_evidence!(
         "register-effect",
         "{entry:#x}: {}",
