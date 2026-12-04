@@ -863,8 +863,8 @@ arity. It has two halves: what the body's own operations read, and what its call
   what a found value carries, a kept entry where none is found and an opaque one where one is loaded;
   per argument-area slot it may read (every stored one for an unbounded call, else each listed read
   parameter at its offset and width): what the store carries, and every opaque entry where it is
-  reloaded or nothing is stored; outside may_read (`handed_in`, the exact dual of settle's
-  per-entry-slot `reaches`: each entry it names is one `reaches` admits); each raw area slot no settled
+  reloaded or nothing is stored; outside may_read (`handed_in`: apart from the hand-on witness, the
+  exact dual of settle's per-entry-slot `reaches`, each entry one `reaches` admits); each raw area slot no settled
   area slot covers, where the area is not unknown or past its budget and no floor reads past its
   parameters with no list. `Arity` runs it on every member of every component it solves, and
   `Analysed` asks a root's own row, which no caller asks. It counts `arity_contained` and
@@ -951,8 +951,8 @@ every function over the 172 radare2 test ELFs this build decodes failed A1 on 21
 - **The check's argument-area dual (review).** `reaches`' new `stored` term had no counterpart in
   `uncontained`: `handed_in` read register slots alone, and the own witness drops a store into an
   unescaped frame object, so deleting `|| stored` left every gate green. `handed_in` now reads the
-  argument area as `reaches` does, both branches, and each entry it names is one `reaches` admits,
-  so it cannot fire on a sound settle. With `|| stored` deleted a `ci` build now fails A1 on armeb
+  argument area as `reaches` does, both branches: apart from the hand-on witness, each entry it
+  names is one `reaches` admits. With `|| stored` deleted a `ci` build now fails A1 on armeb
   `0x11094` (`str r2, [sp, 4]; mov r2, r3; bl`, slot r2), libarm.so `0x3a568` and `0x3a1e8`; the
   engine fixture is that Thumb shape, the oracle stores an entry or a reloaded value in a call's
   argument area, and `an-unbounded-call-reads-no-stored-entry` is its mutant. The x86 shape tried
@@ -982,13 +982,15 @@ every function over the 172 radare2 test ELFs this build decodes failed A1 on 21
   predicate list: every predicate's trace held 32 GB of a libc's stderr). Its commands go on stdin,
   a libc's `afi` of every function being past one argument's length, and a piped `r2s` session
   prints its `R2S_STATS` counts at its end as a `-c` one does.
-- **Measured** (172 ELFs, 91,634 functions): 86,041 settled rows, 22 misses, 25 panics, 5,577 CPU
-  seconds (10 min 40 s at 64 threads). CI keeps `contain` on the committed corpus and the
+- **Measured** (`contain`, `afi` of each of 91,634 functions over 172 ELFs): 86,041 settled rows,
+  22 misses, 25 panics, 5,577 CPU seconds (10 min 40 s at 64 threads). CI keeps `contain` on the committed corpus and the
   equivalence builds: the whole corpus is about 93 runner CPU minutes, and it stays red on two
   standing defects in 11 binaries (8 and 5, the two thumb-movpcadd binaries in both), each its own
-  item. A `ci` `aa; afv` sweep with the argument-area dual (6f7ec09f) prints the same as fab32367 on
-  every binary: 40 A1 panics, all `registers:` rows on VFP lanes, no `handed:` row, 10 frame-extent
-  panics.
+  item. A `ci` `aa; afv` sweep (a different session per binary, so 50 panics, not 25) with the
+  argument-area dual (6f7ec09f) prints the same as fab32367 on every binary: 40 A1 panics, all
+  `registers:` rows on VFP lanes, no `handed:` row, and 10 frame-extent panics. The dual's `Slots`
+  arm (a stated callee's stack parameters) is graded by that sweep alone: where `credit` reads a
+  stored parameter, the entry is already a read.
   - **ARM32 VFP slots (22 rows, 8 binaries; recovery under-reads).** `__gnu_Unwind_Save_VFP_D`
     (`vstmia r0, {d0-d15}`) reads every byte of s0..s15, but `observed_in_slot` credits a wide read
     to its low lane only, so the row states s1..s3 of each q register `unread` (in release C too).
