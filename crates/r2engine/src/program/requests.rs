@@ -12,7 +12,7 @@ use crate::discovery::{Basis, Confidence, Discovered};
 use crate::isolation::isolated;
 use crate::native::{NativeRefusal, Prepared};
 use crate::query::db::{Db, Query, Retention};
-use crate::query::references::Indexing;
+use crate::query::references::{Claims, Indexing};
 use crate::query::{
     Answer, Answered, Completion, Coverage, Decoders, Instruction, Line, Listing, Memory, Proved,
     References, ReferencesTo, Referring, Stop, Unread, WalkedBody, Work,
@@ -1320,17 +1320,17 @@ fn indexed<S: Source + Sync + 'static>(view: &View<'_, S>) -> Result<References,
                 continue;
             }
         };
-        let lines = match listed.remove(&entry) {
-            Some(lines) => lines,
-            None => listed_lines(view, &walker, entry, thumb)?,
+        let claimed = match listed.remove(&entry) {
+            Some(claimed) => claimed,
+            None => claimed(entry, listed_lines(view, &walker, entry, thumb)?),
         };
-        match lines {
-            Ok((lines, unresolved)) => {
+        match claimed {
+            Ok((claims, unresolved)) => {
                 if !unresolved.is_empty() {
                     coverage.unresolved.insert(entry, unresolved);
                 }
                 coverage.read.push(entry);
-                index.read(entry, lines);
+                index.read(claims);
             }
             Err((unread, unresolved)) => {
                 if !unresolved.is_empty() {
@@ -1343,9 +1343,20 @@ fn indexed<S: Source + Sync + 'static>(view: &View<'_, S>) -> Result<References,
     Ok(index.finish(coverage))
 }
 
-/// One body's lines, or why it is unread, each beside where its walk stopped.
-pub(super) type ListedLines =
-    Result<(Vec<Line>, Vec<crate::body::Unresolved>), (Unread, Vec<crate::body::Unresolved>)>;
+/// One body's listing, or why it is unread, each beside where its walk stopped.
+pub(super) type ListedAs<T> =
+    Result<(T, Vec<crate::body::Unresolved>), (Unread, Vec<crate::body::Unresolved>)>;
+
+/// One body's lines, or why it is unread.
+pub(super) type ListedLines = ListedAs<Vec<Line>>;
+
+/// One body's listing as the index keeps it: its claims, no line (D759).
+pub(super) type ListedClaims = ListedAs<Claims>;
+
+/// What `entry`'s listing leaves in the index, its lines dropped: `O(lines)`.
+pub(super) fn claimed(entry: u64, listed: ListedLines) -> ListedClaims {
+    listed.map(|(lines, unresolved)| (Claims::of(entry, &lines), unresolved))
+}
 
 /// One walked body listed as the index reads it, with where its walk stopped: `O(body)`.
 fn listed_lines<S: Source + Sync + 'static>(
