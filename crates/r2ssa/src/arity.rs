@@ -1469,6 +1469,22 @@ pub(crate) enum Homes {
     Refused,
 }
 
+impl Homes {
+    /// The one reader of the register file's byte order; an unknown order places nothing.
+    pub(crate) fn of_registers(machine_context: Option<&crate::SourceMachineContext>) -> Self {
+        let little = machine_context.is_some_and(|context| {
+            let model = context.memory_model();
+            let registers = model.space(r2il::SpaceId::Register);
+            let order = registers.map_or(model.default_endianness(), |space| space.endianness());
+            order == crate::MachineMemoryEndianness::Little
+        });
+        match little {
+            true => Self::ByOffset,
+            false => Self::Refused,
+        }
+    }
+}
+
 /// OR22's one walk: the roots of what `returned` hands back, each entry left unrooted at its home
 /// told to `at_home` with whether a copy carried it. O(V × 68) (adr-cold-closure "OR22 as built").
 fn walk_back(
@@ -1620,18 +1636,20 @@ fn read_through_stores(
 }
 
 /// The bytes of a `CallUse` of `storage` that a call listing `listed` there reads: placed by offset
-/// on a little-endian register file, else every byte, as a witness over-reads what it cannot place.
+/// where `homes` places lanes so, else every byte, as a witness over-reads what it cannot place.
 pub(crate) fn listed_bytes(
     storage: CanonicalStorageId,
     listed: CanonicalStorageId,
-    by_offset: bool,
+    homes: Homes,
 ) -> crate::bytes::ByteMask {
     use crate::bytes::ByteMask;
     let end = |storage: CanonicalStorageId| storage.offset.saturating_add(u64::from(storage.size));
     let start = listed.offset.saturating_sub(storage.offset);
     let stop = end(listed).min(end(storage)).saturating_sub(storage.offset);
-    match (by_offset, u32::try_from(start), u32::try_from(stop)) {
-        (true, Ok(start), Ok(stop)) => ByteMask::whole(stop).without(ByteMask::whole(start)),
+    match (homes, u32::try_from(start), u32::try_from(stop)) {
+        (Homes::ByOffset, Ok(start), Ok(stop)) => {
+            ByteMask::whole(stop).without(ByteMask::whole(start))
+        }
         _ => ByteMask::whole(storage.size),
     }
 }
@@ -2508,10 +2526,19 @@ mod tests {
         use crate::bytes::ByteMask;
         let xmm0 = register(FLOAT[0], 16);
         let float = register(FLOAT[0], 4);
-        assert_eq!(listed_bytes(xmm0, float, true), ByteMask::whole(4));
+        assert_eq!(
+            listed_bytes(xmm0, float, Homes::ByOffset),
+            ByteMask::whole(4)
+        );
         let second = register(FLOAT[0] + 4, 4);
-        assert_eq!(listed_bytes(xmm0, second, true), ByteMask::Bytes(0xf0));
-        assert_eq!(listed_bytes(xmm0, float, false), ByteMask::whole(16));
+        assert_eq!(
+            listed_bytes(xmm0, second, Homes::ByOffset),
+            ByteMask::Bytes(0xf0)
+        );
+        assert_eq!(
+            listed_bytes(xmm0, float, Homes::Refused),
+            ByteMask::whole(16)
+        );
     }
 
     #[test]

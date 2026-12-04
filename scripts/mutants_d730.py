@@ -62,13 +62,13 @@ MUTANTS = [
     # The witness roots no byte of a stated import's register: ceilf's float drops the entry xmm0 and xmm1 its
     # sum reads, an under-read containment cannot see; the witness's own pin from below must.
     ("a-stated-call-reads-none-of-its-register",
-     [(RECOVER, "            .map(|listed| crate::arity::listed_bytes(*storage, listed, by_offset))",
+     [(RECOVER, "            .map(|listed| crate::arity::listed_bytes(*storage, listed, homes))",
        "            .map(|_| crate::bytes::ByteMask::NONE)")],
      [ARITY]),
     # The witness roots a stated import's whole register: `ceilf(float)` handed a 16-byte xmm0 reads the
     # entry's upper bytes, which no execution reads (ts3server `0x5d1450`); A1 fails on a sound row.
     ("a-stated-call-reads-its-whole-register",
-     [(RECOVER, "            .map(|listed| crate::arity::listed_bytes(*storage, listed, by_offset))",
+     [(RECOVER, "            .map(|listed| crate::arity::listed_bytes(*storage, listed, homes))",
        "            .map(|_| crate::bytes::ByteMask::whole(storage.size))")],
      [ARITY]),
     # An entry handed back in any register is no read: `rdx` returned in `rax` is dropped (OR22).

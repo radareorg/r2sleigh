@@ -1006,16 +1006,6 @@ fn overlaps(one: CanonicalStorageId, other: CanonicalStorageId) -> bool {
         && other.offset < one.offset + u64::from(one.size)
 }
 
-/// Whether the register file is little-endian, so a lane's bytes sit at its storage offset.
-fn registers_little_endian(machine_context: Option<&crate::SourceMachineContext>) -> bool {
-    machine_context.is_some_and(|context| {
-        let model = context.memory_model();
-        let registers = model.space(SpaceId::Register);
-        let order = registers.map_or(model.default_endianness(), |space| space.endianness());
-        order == crate::MachineMemoryEndianness::Little
-    })
-}
-
 /// The one carrier a body leaves defined at every exit, where the convention's
 /// own result register is not one of them.
 ///
@@ -2284,7 +2274,7 @@ fn recover_interface_inner(
         let all = |value| (value, crate::bytes::ByteMask::All);
         at.iter().map(all).collect::<Vec<_>>()
     });
-    let homes = register_homes(machine_context);
+    let homes = crate::arity::Homes::of_registers(machine_context);
     let returned = crate::arity::handed_back_roots(graph, at_returns, homes);
     // What the decided result reads, by the same rule: the width a slot of `returned` is read at,
     // never whether it is one (D734). `None` where it roots what `returned` does.
@@ -2609,7 +2599,6 @@ fn recover_interface_inner(
     // The bytes the body's own operations read, A1's raw witness (D730, `WITNESS` builds only): a
     // call no walked body's statement or unlisted read decides reads its listed arguments' bytes.
     let results = slots.results.iter().map(|lane| lane.storage);
-    let by_offset = registers_little_endian(machine_context);
     let read_by_call = |read: crate::InstId| {
         let Some(crate::SSAOp::CallUse { storage, .. }) = graph.op(read) else {
             return None;
@@ -2629,7 +2618,7 @@ fn recover_interface_inner(
             crate::semantic::CallBoundarySlot::Stack(_) => None,
         });
         listed
-            .map(|listed| crate::arity::listed_bytes(*storage, listed, by_offset))
+            .map(|listed| crate::arity::listed_bytes(*storage, listed, homes))
             .reduce(crate::bytes::ByteMask::union)
     };
     let raw = crate::arity::WITNESS
@@ -3497,20 +3486,6 @@ fn argument_place_escapes(
         let home = homes.iter().find(|(_, home)| home.contains(offset));
         home.is_none_or(|(position, home)| homed(*position, home))
     })
-}
-
-/// How the register file places a lane: by its storage offset only where it is little-endian.
-fn register_homes(machine_context: Option<&crate::SourceMachineContext>) -> crate::arity::Homes {
-    let little = machine_context.is_some_and(|context| {
-        let model = context.memory_model();
-        let registers = model.space(SpaceId::Register);
-        let order = registers.map_or(model.default_endianness(), |space| space.endianness());
-        order == crate::machine_context::MachineMemoryEndianness::Little
-    });
-    match little {
-        true => crate::arity::Homes::ByOffset,
-        false => crate::arity::Homes::Refused,
-    }
 }
 
 /// Whether a direct return hands `slot`'s entry back restored into it (D758): moves forward, then

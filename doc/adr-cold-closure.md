@@ -975,8 +975,8 @@ every function over the 172 radare2 test ELFs this build decodes failed A1 on 21
 - **Standing, outside this item.** `a-direct-return-beside-a-tail-roots-nothing` survives
   `arity::a1_` at e6af2f57 and here: since D734 the direct-return roots are the rule both halves
   share, which containment cannot see (OR22 points that rule's mutants at its own tests).
-  `registers_little_endian` and OR22's `register_homes` each read the register file's byte order:
-  when both land, one builds on the other.
+- **One byte-order reader.** `Homes::of_registers` reads the register file's byte order for A1's
+  listed bytes and OR22's homes alike (it replaced `registers_little_endian` and `register_homes`).
 - **The gate.** `contain` reads ELF files by magic (a `.so.6` or a missing exec bit no longer hides
   one), counts an architecture the build decodes no code for apart, fails on a panic or a failed
   session instead of stopping, and traces only `arity-containment` (`R2DEC_TRACE_REFUSAL` takes a
