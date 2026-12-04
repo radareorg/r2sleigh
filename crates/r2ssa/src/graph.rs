@@ -98,9 +98,8 @@ mod tests {
         }
     }
 
-    /// An undefined value no storage places is no entry (D693): the caller supplied none of it, so
-    /// the body wrote it, and a reaching walk roots it rather than passing it as the caller's.
-    /// Construction refuses an undefined later version, so version 0 is the only one.
+    /// An undefined value no storage places is no entry (D693): the body wrote it, so a reaching
+    /// walk roots it; construction refuses an undefined later version, so version 0 is the only one.
     #[test]
     fn an_undefined_value_no_storage_places_is_no_entry() {
         let mut block = R2ILBlock::new(0x1000, 4);

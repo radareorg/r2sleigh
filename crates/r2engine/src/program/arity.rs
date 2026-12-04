@@ -557,9 +557,8 @@ fn restate(read: &CalleeRead, settled: &Settled) -> Statement {
     r2ssa::arity::restated(read.interface.as_ref()?, &statement).map(Arc::new)
 }
 
-/// What a member whose alone read is `read` states to a caller laid out as `caller`: the bottom,
-/// then its `iterate`'s restated interface, what its row states; a declaration as stated; else
-/// nothing (D411).
+/// What a member read alone as `read` states to `caller`: the bottom, then its `iterate`'s
+/// restated interface; a declaration as stated; else nothing (D411).
 fn member_statement(
     read: Option<&CalleeRead>,
     caller: &AritySkeleton,
