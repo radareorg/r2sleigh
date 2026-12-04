@@ -1530,12 +1530,10 @@ pub(crate) enum Homes {
 }
 
 impl Homes {
-    /// The one reader of the register file's byte order; an unknown order places nothing.
+    /// By the register file's byte order the machine context carries; an unknown order places nothing.
     pub(crate) fn of_registers(machine_context: Option<&crate::SourceMachineContext>) -> Self {
         let little = machine_context.is_some_and(|context| {
-            let model = context.memory_model();
-            let registers = model.space(r2il::SpaceId::Register);
-            let order = registers.map_or(model.default_endianness(), |space| space.endianness());
+            let order = context.memory_model().register_endianness();
             order == crate::MachineMemoryEndianness::Little
         });
         match little {

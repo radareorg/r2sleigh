@@ -170,6 +170,8 @@ pub struct MachineMemoryModel {
     default_address_bits: u32,
     alignment_bytes: u32,
     default_endianness: MachineMemoryEndianness,
+    /// `ArchSpec::register_endianness`, carried for the readers of register byte views.
+    register_endianness: MachineMemoryEndianness,
     spaces: Box<[MachineMemorySpace]>,
 }
 
@@ -182,6 +184,7 @@ impl MachineMemoryModel {
             default_address_bits: 0,
             alignment_bytes: 0,
             default_endianness: MachineMemoryEndianness::Unknown,
+            register_endianness: MachineMemoryEndianness::Unknown,
             spaces: Box::new([]),
         }
     }
@@ -240,6 +243,7 @@ impl MachineMemoryModel {
             default_address_bits,
             alignment_bytes: arch.alignment,
             default_endianness,
+            register_endianness: MachineMemoryEndianness::from(arch.register_endianness()),
             spaces: spaces.into_boxed_slice(),
         }
     }
@@ -262,6 +266,11 @@ impl MachineMemoryModel {
 
     pub const fn default_endianness(&self) -> MachineMemoryEndianness {
         self.default_endianness
+    }
+
+    /// The register file's byte order (`ArchSpec::register_endianness`).
+    pub const fn register_endianness(&self) -> MachineMemoryEndianness {
+        self.register_endianness
     }
 
     pub const fn spaces(&self) -> &[MachineMemorySpace] {
@@ -2169,6 +2178,32 @@ mod tests {
     /// The context of an empty body under `arch`.
     fn context_of(arch: &ArchSpec) -> SourceMachineContext {
         SourceMachineContext::from_blocks(&[], Some(&crate::Arch::from(arch.clone())))
+    }
+
+    /// Both readers of a register's byte order take `ArchSpec::register_endianness` through the
+    /// context: a BE8 spec (code little, data big, no register order declared) is big to both.
+    #[test]
+    fn register_byte_views_read_the_one_register_order() {
+        let mut arch = ArchSpec::new("be8");
+        arch.add_space(AddressSpace::register());
+        arch.set_instruction_endianness(Endianness::Little);
+        arch.set_memory_endianness(Endianness::Big);
+        let context = context_of(&arch);
+        let order = context.memory_model().register_endianness();
+        assert_eq!(order, MachineMemoryEndianness::Big);
+        let homes = crate::arity::Homes::of_registers(Some(&context));
+        assert_eq!(homes, crate::arity::Homes::Refused);
+        let families = crate::function::RegisterFamilyInfo::from_arch(&arch);
+        let root = crate::function::RegisterFamilySlot {
+            family_id: 0,
+            offset: 0,
+            width: 8,
+        };
+        assert_eq!(
+            families.lane_lsb_byte(root, 0, 4),
+            4,
+            "byte 0 is the most significant"
+        );
     }
 
     /// D521: each indirect call's slot is `loaded_target_slot`'s, though the fold restarts past calls.

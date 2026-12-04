@@ -5197,7 +5197,7 @@ impl RegisterFamilyInfo {
                 .iter()
                 .map(|reg| (reg.name.as_str(), reg.offset, reg.size)),
         )
-        .with_big_endian(arch.register_bytes_are_big_endian())
+        .with_big_endian(arch.register_endianness() == r2il::Endianness::Big)
     }
 
     /// The same families with the register file's byte order stated.

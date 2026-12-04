@@ -584,18 +584,13 @@ impl ArchSpec {
         self.memory_endianness = endianness;
     }
 
-    /// Whether the register file lays a register's bytes out most significant
-    /// first: the register space's declared order, else the processor's.
-    pub fn register_bytes_are_big_endian(&self) -> bool {
-        let declared = self
-            .spaces
-            .iter()
+    /// The register file's byte order, its one owner: the register space's declared order, else
+    /// the data's, as a Sleigh `endian` covers its register space (only code may differ, ARM BE8).
+    pub fn register_endianness(&self) -> Endianness {
+        let declared = (self.spaces.iter())
             .find(|space| space.id == crate::SpaceId::Register)
             .and_then(|space| space.endianness);
-        matches!(
-            declared.unwrap_or(self.instruction_endianness),
-            Endianness::Big
-        )
+        declared.unwrap_or(self.memory_endianness)
     }
 
     /// Add a register definition.
@@ -1102,6 +1097,22 @@ mod tests {
         let arch = ArchSpec::new("default");
         assert_eq!(arch.instruction_endianness, Endianness::Little);
         assert_eq!(arch.memory_endianness, Endianness::Little);
+    }
+
+    #[test]
+    fn the_register_file_takes_its_space_order_else_the_datas_never_the_codes() {
+        let mut arch = ArchSpec::new("be8");
+        arch.set_instruction_endianness(Endianness::Little);
+        arch.set_memory_endianness(Endianness::Big);
+        assert_eq!(arch.register_endianness(), Endianness::Big);
+        arch.add_space(AddressSpace::register());
+        assert_eq!(
+            arch.register_endianness(),
+            Endianness::Big,
+            "no declared order"
+        );
+        arch.spaces[0].endianness = Some(Endianness::Little);
+        assert_eq!(arch.register_endianness(), Endianness::Little);
     }
 
     #[test]
