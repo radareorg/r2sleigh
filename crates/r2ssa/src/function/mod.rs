@@ -4409,8 +4409,8 @@ pub struct CalleeEvidence {
     pub mapping_premises: BTreeMap<u64, r2source::Premises>,
     /// The registers each callee's body proves it leaves alone.
     pub preserved: CalleePreservedCarriers,
-    /// The registers this body writes and restores, which a call to it keeps: OR22's copy back is
-    /// no read only into one of these (D758). `None` where no register effect is stated.
+    /// The registers this body writes and restores, which a call to it keeps: OR22's copy back is no
+    /// read only into one of these (D758). Read by recovery alone, so a convention build asks none.
     pub own_restored: Option<BTreeSet<CanonicalStorageId>>,
     /// How far each callee reaches through each pointer it is handed.
     pub reach: BTreeMap<u64, BTreeMap<usize, crate::interproc::ArgumentReach>>,
