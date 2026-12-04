@@ -1590,25 +1590,23 @@ fn walk_back(
             *known = known.union(mask);
         };
         let inst = graph.def_inst(value).and_then(|inst| graph.inst(inst));
-        // An entry, or a projection of one, is no read where it lands where its register holds it.
-        let entry = (graph.formal_projection_storage(value).map(Some)).or_else(|| {
-            inst.is_none()
-                .then(|| graph.value(value).and_then(|value| value.canonical_storage))
-        });
         // A constant has no definition and no home: the walk passes it by below.
         if graph.var(value).is_const() {
             passed(Passed::Constant);
             continue;
         }
-        if let Some(storage) = entry {
-            let homed = home != Home::Mixed && Home::of(storage) == home;
-            match homed && (!written || storage.is_some_and(kept)) {
+        // An entry, or a projection of one, is no read where it lands where its register holds it.
+        if let Some(storage) = graph.entry_storage(value) {
+            let homed = home != Home::Mixed && Home::of(Some(storage)) == home;
+            match homed && (!written || kept(storage)) {
                 false => root(value, mask),
                 true => passed(Passed::Home(value, mask)),
             }
             continue;
         }
+        // A value no operation defines that is no entry is held as it is: a root.
         let Some(inst) = inst else {
+            root(value, mask);
             continue;
         };
         let inputs = crate::bytes::observed_input_bytes(graph, inst, mask);
@@ -1734,9 +1732,7 @@ fn entry_slots<'r>(
     value: &crate::graph::GraphValue,
     registers: &'r [(SlotClass, CanonicalStorageId)],
 ) -> impl Iterator<Item = usize> + 'r {
-    let entry = graph.def_inst(value.id).is_none() && value.var.version == 0;
-    let entry = entry || graph.formal_projection_storage(value.id).is_some();
-    let storage = value.canonical_storage.filter(|_| entry);
+    let storage = graph.entry_storage(value.id);
     (registers.iter().enumerate())
         .filter(move |(_, (_, slot))| storage.is_some_and(|storage| overlaps(storage, *slot)))
         .map(|(at, _)| at)

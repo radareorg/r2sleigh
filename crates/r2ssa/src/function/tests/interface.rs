@@ -1011,4 +1011,24 @@ fn the_entry_candidates_are_each_storages_caller_values_lanes_included() {
         graph.use_sites(*argument).is_empty(),
         "minted after the build, read by no operation"
     );
+    // One predicate: the location view holds the lane and its root, and the caller supplied
+    // exactly the values it places.
+    assert_eq!(graph.entry_storage(*projection), Some(lane));
+    let mut at_root = [lane, CanonicalStorageId { size: 8, ..lane }]
+        .iter()
+        .flat_map(|storage| graph.entry_candidates(*storage))
+        .map(|(_, value)| *value)
+        .collect::<Vec<_>>();
+    at_root.sort_unstable();
+    assert_eq!(graph.entry_values_at(lane.location()), at_root);
+    for value in &graph.values {
+        let placed = graph.entry_storage(value.id);
+        assert_eq!(
+            graph.caller_supplied(value.id),
+            placed.is_some(),
+            "{value:?}"
+        );
+        let held = placed.map_or(&[][..], |storage| graph.entry_candidates(storage));
+        assert_eq!(placed.is_some(), held.iter().any(|(_, at)| *at == value.id));
+    }
 }

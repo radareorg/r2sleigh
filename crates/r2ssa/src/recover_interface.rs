@@ -27,7 +27,6 @@ use r2source::convention::SlotClass;
 use crate::body_boundary::{Section, SlotUse};
 use crate::function::SSAFunction;
 use crate::graph::SsaGraph;
-use crate::var::SSAVar;
 
 /// One argument slot the machine code proves the function reads.
 ///
@@ -644,19 +643,6 @@ fn area_read(
     AreaRead::Unplaced { value: None }
 }
 
-/// True when this variable is a value the caller supplied.
-///
-/// Version 0 means SSA renaming found no prior definition in this function, so
-/// the read observes whatever entered. Constants and non-register storage are
-/// excluded: only a register can carry an argument under these conventions.
-fn is_entry_read(func: &SSAFunction, var: &SSAVar) -> Option<CanonicalStorageId> {
-    if var.version != 0 {
-        return None;
-    }
-    let storage = func.canonical_storage_for_var(var)?;
-    (storage.space == CanonicalStorageSpace::Register).then_some(storage)
-}
-
 /// Storages this function reads before writing and whose values reach a program
 /// observation.
 ///
@@ -667,7 +653,6 @@ fn is_entry_read(func: &SSAFunction, var: &SSAVar) -> Option<CanonicalStorageId>
 /// observation certificate is the authority for admitting an entry read; an
 /// unsupported/unknown obligation can cause refusal but cannot prove a parameter.
 fn observed_entry_read_storages(
-    func: &SSAFunction,
     graph: &SsaGraph,
     observations: &crate::deadphi::ProvenProgramObservations,
     saved: Option<&crate::dense::IdSet<crate::ValueId>>,
@@ -680,11 +665,11 @@ fn observed_entry_read_storages(
     };
     let mut lanes = ReadLanes::new(graph, observations);
     for value in &graph.values {
+        // Only a register carries an argument under these conventions: no constant is an entry read.
         if observations.contains(value.id)
-            && graph.def_inst(value.id).is_none()
             && saved.is_none_or(|saved| !saved.contains(value.id))
-            && let Some(root) = (is_entry_read(func, &value.var))
-                .or_else(|| graph.formal_projection_storage(value.id))
+            && let Some(root) = (graph.entry_storage(value.id))
+                .filter(|root| root.space == CanonicalStorageSpace::Register)
         {
             // Every register value is its root, so the width the program
             // read is the low lane holding every observed byte, not the
@@ -869,19 +854,9 @@ fn passed_through(
     let crate::semantic::CallBoundarySlot::Register { index, storage } = argument.slot else {
         return None;
     };
-    let entry = |value: crate::ValueId| {
-        let held = graph.value(value)?;
-        (graph.def_inst(value).is_none() && held.var.version == 0)
-            .then_some(held)?
-            .canonical_storage
-    };
     match argument.value {
-        Value(value) if argument.lane_of.is_some() => graph
-            .formal_projection_storage(value)
-            .or_else(|| entry(value)),
-        Value(value) if graph.var(value).size != storage.size || entry(value) != Some(storage) => {
-            None
-        }
+        Value(value) if argument.lane_of.is_some() => graph.entry_storage(value),
+        Value(value) if graph.entry_storage(value) != Some(storage) => None,
         Value(value) => Some(held(index, storage, Some(value)).unwrap_or(storage)),
         PreservedEntry => Some(held(index, storage, None).unwrap_or(storage)),
     }
@@ -2342,7 +2317,7 @@ fn recover_interface_inner(
     };
     let handed = passed_through_entry_storages(&facts.boundaries, graph, held);
     let observed_reads = |saved: Option<&crate::dense::IdSet<crate::ValueId>>| {
-        observed_entry_read_storages(func, graph, &observations, saved)
+        observed_entry_read_storages(graph, &observations, saved)
     };
     let mut observed = observed_reads(save_area.as_ref().map(|area| &area.saved));
     let read_at = |reads: &[CanonicalStorageId], slot: CanonicalStorageId| {
@@ -2376,23 +2351,10 @@ fn recover_interface_inner(
             &|_| false,
         );
         let found = found.expect("the inventory that observed the body is complete");
-        observed_entry_read_storages(func, graph, &found, save_area.as_ref().map(|a| &a.saved))
+        observed_entry_read_storages(graph, &found, save_area.as_ref().map(|a| &a.saved))
     });
     // A call's read of a register its certified boundary does not pass is no read (`liveness`).
     let ignored_reads = crate::function::unpassed_call_reads(graph, machine_context);
-    // Each register's entry values and the lanes minted for them, found in one pass. O(V log V).
-    let mut entry_values = EntryValues::new();
-    for value in &graph.values {
-        let entry = graph.def_inst(value.id).is_none() && value.var.version == 0;
-        if let Some(storage) = (value.canonical_storage)
-            .filter(|_| entry || graph.formal_projection_storage(value.id).is_some())
-        {
-            entry_values
-                .entry(storage.location())
-                .or_default()
-                .push(value.id);
-        }
-    }
     // The calls of walked bodies, whose statements `settle` reads: the body's own uses rest on none
     // of them, each read as reading nothing (doc/adr-cold-closure.md, §1).
     let walked = |target: u64| machine_context.is_some_and(|context| context.walks(target));
@@ -2415,12 +2377,8 @@ fn recover_interface_inner(
         &body_call,
     )
     .expect("the inventory that observed the body is complete");
-    let own_observed = observed_entry_read_storages(
-        func,
-        graph,
-        &own,
-        save_area.as_ref().map(|area| &area.saved),
-    );
+    let own_observed =
+        observed_entry_read_storages(graph, &own, save_area.as_ref().map(|area| &area.saved));
     let own_handed = (handed.iter().copied())
         .filter(|(_, call)| !walked_at(*call))
         .collect::<Vec<_>>();
@@ -2475,9 +2433,7 @@ fn recover_interface_inner(
                 .filter_map(|read| observed_in_slot(*read, slot, machine_context))
                 .max_by_key(|read| read.size)
         };
-        let entries = entry_values
-            .get(&slot.location())
-            .map_or(&[][..], Vec::as_slice);
+        let entries = graph.entry_values_at(slot.location());
         let saved = save_area.as_ref().is_some_and(|area| {
             (slots
                 .arguments(r2source::convention::SlotClass::Integer)
@@ -2488,7 +2444,7 @@ fn recover_interface_inner(
             .zip(shared_position(slots, slot))
             .and_then(|(model, position)| model.home(position));
         if let Some(home) = home.filter(|_| !saved)
-            && homed_in_its_home(graph, &facts, &own, home, (entries, &own_handed_to))
+            && homed_in_its_home(graph, &facts, &own, home, (&entries, &own_handed_to))
         {
             return SlotUse::Homed {
                 loaded: false,
@@ -2519,7 +2475,7 @@ fn recover_interface_inner(
             (graph, &facts),
             (&own_ignored, &own),
             &own_handed_to,
-            entries,
+            &entries,
         ) {
             SlotUse::Homed { loaded, .. } => SlotUse::Homed {
                 loaded,
@@ -2665,7 +2621,6 @@ fn recover_interface_inner(
     let skeleton = arity_skeleton(
         (func, prep, graph, &facts, machine_context),
         (&registers, &uses),
-        &entry_values,
         (
             crate::arity::AritySkeleton {
                 entry: func.entry,
@@ -2829,9 +2784,6 @@ fn recover_interface_inner(
     }))
 }
 
-/// Each register's entry values and the lanes minted for them, by the register's location.
-type EntryValues = BTreeMap<r2source::CanonicalLocation, Vec<crate::ValueId>>;
-
 /// The body's arity skeleton (doc/adr-cold-closure.md §1): its uses, kept slots and each call that
 /// may read past its list, beside `stated`'s: `O(calls × R)` reaching walks, `O(R(V + E))` feeds.
 fn arity_skeleton(
@@ -2843,7 +2795,6 @@ fn arity_skeleton(
         Option<&crate::SourceMachineContext>,
     ),
     (registers, uses): (&[(SlotClass, CanonicalStorageId)], &[SlotUse]),
-    entry_values: &EntryValues,
     (stated, (spent, area_fed)): (crate::arity::AritySkeleton, (i64, &[crate::ValueId])),
 ) -> crate::arity::AritySkeleton {
     use crate::arity::Callee;
@@ -2858,8 +2809,7 @@ fn arity_skeleton(
     let walked = |target: u64| machine_context.is_some_and(|context| context.walks(target));
     let calls_a_body =
         (facts.call_sites.by_id.values()).any(|site| site.direct_target.is_some_and(walked));
-    let dependents =
-        calls_a_body.then(|| dependents_of(graph, (registers, uses, entry_values), area_fed));
+    let dependents = calls_a_body.then(|| dependents_of(graph, (registers, uses), area_fed));
     let opaque = written_to_memory(graph, dependents.as_ref(), registers.len());
     let arrivals = calls_a_body.then(|| crate::semantic::arrival_merges(graph));
     // One solve of where the stack pointer stands, shared by every walked call's argument area.
@@ -3244,14 +3194,14 @@ fn declared_variadic(
 /// past all but constant folds; one worklist, each set rising at most `R + A` times: O((R+A)(V+E)).
 fn dependents_of(
     graph: &SsaGraph,
-    (registers, uses, entry_values): (&[(SlotClass, CanonicalStorageId)], &[SlotUse], &EntryValues),
+    (registers, uses): (&[(SlotClass, CanonicalStorageId)], &[SlotUse]),
     area_fed: &[crate::ValueId],
 ) -> crate::dense::IdVec<crate::ValueId, crate::dense::IdSet<crate::body_boundary::SlotId>> {
     use crate::dense::{DenseId, IdSet};
     let mut carried = crate::dense::IdVec::from_fn(graph.values.len(), |_| IdSet::new(0));
     let mut pending = Vec::new();
     for (at, ((_, slot), used)) in registers.iter().zip(uses).enumerate() {
-        let entries = (entry_values.get(&slot.location())).map_or(&[][..], Vec::as_slice);
+        let entries = graph.entry_values_at(slot.location());
         for value in entries.iter().filter(|_| !used.proves()) {
             if carried[*value].insert(crate::body_boundary::SlotId::from_index(at)) {
                 pending.push(*value);
@@ -3452,15 +3402,8 @@ fn argument_place_escapes(
         };
         (facts.structured.memory_accesses.values())
             .filter(|access| access.is_write && in_home(access.object))
-            .filter_map(|access| graph.value(prep.views.copy_root(access.value?)))
-            .any(|stored| {
-                stored.var.version == 0
-                    && graph.caller_supplied(stored.id)
-                    && registers.iter().flatten().any(|register| {
-                        (stored.canonical_storage)
-                            .is_some_and(|storage| storage.location() == register.location())
-                    })
-            })
+            .filter_map(|access| graph.entry_storage(prep.views.copy_root(access.value?)))
+            .any(|entry| (registers.iter().flatten()).any(|at| entry.location() == at.location()))
     };
     escaped.iter().any(|offset| {
         let home = homes.iter().find(|(_, home)| home.contains(offset));

@@ -341,20 +341,12 @@ pub struct SsaGraph {
 pub(crate) struct EntryCandidates(Vec<(CanonicalStorageId, ValueId)>);
 
 impl EntryCandidates {
-    /// O(V + C log C) for C candidates.
+    /// Each value `SsaGraph::entry_storage` places, by storage: O(V + C log C) for C candidates.
     pub(crate) fn of(graph: &SsaGraph) -> Self {
-        let mut candidates = Vec::new();
-        for value in &graph.values {
-            let entry = (graph.def_inst(value.id).is_none() && value.var.version == 0)
-                .then_some(value.canonical_storage)
-                .flatten();
-            let lane = graph.formal_projection_storage(value.id);
-            let lane = lane.filter(|lane| Some(*lane) != entry);
-            let sized = [entry, lane].into_iter().flatten();
-            for storage in sized.filter(|storage| value.var.size == storage.size) {
-                candidates.push((storage, value.id));
-            }
-        }
+        let values = graph.values.iter();
+        let mut candidates = (values
+            .filter_map(|value| Some((graph.entry_storage(value.id)?, value.id))))
+        .collect::<Vec<_>>();
         candidates.sort_unstable();
         Self(candidates)
     }
@@ -363,6 +355,18 @@ impl EntryCandidates {
     pub(crate) fn at(&self, storage: CanonicalStorageId) -> &[(CanonicalStorageId, ValueId)] {
         let start = self.0.partition_point(|(held, _)| *held < storage);
         let end = start + self.0[start..].partition_point(|(held, _)| *held == storage);
+        &self.0[start..end]
+    }
+
+    /// The candidates at `location`, any width: storage order keeps them one run. O(log C).
+    fn at_location(
+        &self,
+        location: r2source::CanonicalLocation,
+    ) -> &[(CanonicalStorageId, ValueId)] {
+        let start = self
+            .0
+            .partition_point(|(held, _)| held.location() < location);
+        let end = start + self.0[start..].partition_point(|(held, _)| held.location() == location);
         &self.0[start..end]
     }
 
@@ -939,10 +943,32 @@ impl SsaGraph {
         self.entry_candidates.at(storage)
     }
 
+    /// The caller's values at `location`, any width, by value (`EntryCandidates`). O(log C + k log k).
+    pub fn entry_values_at(&self, location: r2source::CanonicalLocation) -> Vec<ValueId> {
+        let held = self.entry_candidates.at_location(location).iter();
+        let mut values = held.map(|(_, value)| *value).collect::<Vec<_>>();
+        values.sort_unstable();
+        values
+    }
+
+    /// The storage the caller filled that `value` is at the entry, as wide as the value: a formal
+    /// lane's projection its lane, a root's entry value (version 0, no definition) its register.
+    /// The one entry predicate: `EntryCandidates` indexes it, `caller_supplied` asks it (D693).
+    pub fn entry_storage(&self, value: ValueId) -> Option<CanonicalStorageId> {
+        let held = self.value(value)?;
+        let entry = || {
+            (self.def_inst(value).is_none() && held.var.version == 0)
+                .then_some(held.canonical_storage)
+                .flatten()
+        };
+        let storage = self.formal_projection_storage(value).or_else(entry)?;
+        (storage.size == held.var.size).then_some(storage)
+    }
+
     /// Whether the caller supplied this value: an entry value with no
     /// defining instruction, or a lane the declaration mints from one.
     pub fn caller_supplied(&self, value: ValueId) -> bool {
-        self.def_inst(value).is_none() || self.formal_projections.contains(value)
+        self.entry_storage(value).is_some()
     }
 
     /// Whether this function's body wrote the value. It wrote no

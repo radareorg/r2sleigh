@@ -26,8 +26,8 @@ KEPT = ["cargo test -p r2ssa --lib arity::tests::a_restore_hands_back",
         "cargo test -p r2ssa --lib site_boundary::tests::a_register_saved",
         "cargo test -p r2engine --test engine arity::a_caller_reads_past",
         "cargo test -p r2engine --test engine arity::an_aarch64_slot_round"]
-OWN_ENTRY = "            let homed = home != Home::Mixed && Home::of(storage) == home;"
-GATED = "            match homed && (!written || storage.is_some_and(kept)) {"
+OWN_ENTRY = "            let homed = home != Home::Mixed && Home::of(Some(storage)) == home;"
+GATED = "            match homed && (!written || kept(storage)) {"
 CONSTANT = "            passed(Passed::Constant);"
 CLOSED = "            set: set.or(&self.restored),"
 ALONE = "            set: self.unwritten.or(&self.restored),"
@@ -86,11 +86,11 @@ MUTANTS = [
      [ARITY]),
     # An entry handed back in any register is no read: `rdx` returned in `rax` is dropped (OR22).
     ("an-entry-handed-back-anywhere-is-no-read",
-     [(SETTLE, OWN_ENTRY, OWN_ENTRY.replace("Home::of(storage) == home", "true"))],
+     [(SETTLE, OWN_ENTRY, OWN_ENTRY.replace("Home::of(Some(storage)) == home", "true"))],
      HANDED_BACK),
     # The lane's own entry handed back is a read: `push rdx; pop rdx` takes rdx again (OR22).
     ("an-identity-hand-back-is-a-read",
-     [(SETTLE, OWN_ENTRY, OWN_ENTRY.replace("home != Home::Mixed && Home::of(storage) == home", "false"))],
+     [(SETTLE, OWN_ENTRY, OWN_ENTRY.replace("home != Home::Mixed && Home::of(Some(storage)) == home", "false"))],
      HANDED_BACK),
     # A copy back into a register no kept set states is no read: AArch64 `narrow64` drops the x0 its
     # result hands back, and `caller` the x1 it passes (D758).
