@@ -1930,27 +1930,40 @@ D588's W = 64 miss had two causes, neither a preparation in flight.
   `Indexing::read` keeps only each claiming line's references and its address, length and owner.
 - **Claims, not lines.** A worker reduces its listing to `references::Claims` (`Claims::of`, the
   one reduction both paths take), so the batch's result type holds no line, and the database
-  thread folds claims in address order: the index is the same. Held `O(claims + W × body)`
-  against `O(Σ lines)`. Session heap peak 514 to 293 MB (cold 244, 1.20x); the batch 215 to 261,
+  thread folds claims in address order: the index is the same. Held `O(Σ (claims + read) + W ×
+  body)` against `O(Σ lines)`, a body's `Read` (its byte reads, control and checks) kept until
+  the fold absorbs it; `Pool::runs` holds every part's result until its last. Session heap peak 514 to 293 MB (cold 244, 1.20x); the batch 215 to 261,
   the index itself. `heap/main.rs` (its own binary, a counting allocator) grades what W = 4 adds
   over W = 1: 1.8 MB over 64 bodies and 12.7 over 1,024 before, 1.1 and 1.7 to 1.9 after.
 - **Retention.** RSS still read 1.33x (`census.py time` at 27c58740f): at the peak 483 MB
   was mimalloc's against 293 live. D338 collects a thread's heap once it frees 64 MiB, but a worker
   frees little itself; the database thread frees what a worker allocated (reads, walks, tables),
   and only the owning worker's collect returns those pages. Each worker now collects as its task
-  ends (`allocation::on_task_end`, set by r2s's allocator; W = 1 calls nothing): session 527 to
-  536 MB against cold 416 to 420, 1.25 to 1.29x over five interleaved pairs; `census.py time` 531
-  against 425 MB, 1.25x, every W = 64 RSS at or below base's. The price is the purge: vim's cold
-  `afi; pdd` at W = 64 spends 4.4 s of system time against 3.3 (wall 10.7 against 10.6 s, four
-  interleaved runs). Collecting every worker at each batch's end too moved nothing (533, 545 MB)
-  and cost 1 s cold: not kept. W = 1 calls no hook (bash `aa; pdd` counts the same instructions
-  within 11,785 with it set or unset); the free path's code moved, -0.07% to -0.12% on pumasim.
-  cc177415f's `MIMALLOC_PURGE_DELAY=0` check did not test retention: `allocator::install` sets the
-  delay first, overriding the variable.
-- **No byte budget.** The pool admits by count still: no measured excess lies in preparations in
-  flight, and a budget on admissions cannot bound `runs`' held results (ruling needed on D759's
-  mechanism). What remains above W = 1's 1.19x is the reference index the session holds and the
-  cold request never builds (46 MB), and the workers' partly used pages.
+  ends (`allocation::on_task_end`, set by r2s's allocator; W = 1 calls nothing).
+- **The collect is D338's purge too.** mimalloc v3's `mi_collect(true)` frees the thread's empty
+  pages and then purges every arena whatever its delay (`theap.c` `mi_theap_collect_ex`,
+  `arena.c` `mi_arenas_try_purge` with force and visit-all), so the slices any thread freed are
+  returned at each worker task end, not once per 64 MiB a thread frees. The two are not fully
+  apart: on the session at W = 64 no collect read 577 and 600 MB, a worker's `mi_collect(false)`
+  (its non-full pages, the purge left at D338's count) 556 and 577, the forced collect 535 and
+  535 (two runs each). The system time is the purge's.
+- **Measured.** Session 527 to 536 MB against cold 416 to 420, 1.25 to 1.29x over five
+  interleaved pairs, and 1.23 to 1.29x over three more on a host at load 2 (521 to 541 against
+  418 to 425, the gate's max over max 1.27x); `census.py time` at 47325def2 531 against 425 MB,
+  1.25x. vim's cold `afi; pdd` at W = 64 is the one RSS that moves either way against base: 538
+  against 502 MB (1.07x) in that `census.py time`, 0.79 to 0.99x in four interleaved runs and 0.84x
+  in two reruns, inside the 1.1 RSS budget. It spends 4.4 s of system time against 3.3 (wall 10.7
+  against 10.6 s, four interleaved runs). Collecting every worker at each batch's end too moved
+  nothing (533, 545 MB) and cost 1 s cold: not kept. W = 1 calls no hook (bash `aa; pdd` counts
+  the same instructions within 11,785 with it set or unset); the free path's code moved, -0.07% to
+  -0.12% on pumasim. cc177415f's `MIMALLOC_PURGE_DELAY=0` check did not test retention:
+  `allocator::install` sets the delay first, overriding the variable.
+- **Awaiting rulings.** The pool admits by count still: no measured excess lies in preparations
+  in flight, and a budget on admissions cannot bound `runs`' held results, so the 2026-12-04
+  ruling's mechanism is not built. What remains above W = 1's 1.19x is the reference index the
+  session holds and the cold request never builds (46 MB), and the workers' partly used pages; it
+  leaves D588 1 to 3% of margin. D759 stays open on three rulings: the heap budget, D338's purge
+  at each worker task end, and whether D588's bound states the index.
 
 ## What it deletes
 

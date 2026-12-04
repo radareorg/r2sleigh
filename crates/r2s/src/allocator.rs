@@ -40,8 +40,8 @@ fn freed(size: usize) {
     }
 }
 
-/// Collect this thread's heap, its freed count started again; also run as a pool worker's task
-/// ends, since other threads' frees of its blocks never count here (D759).
+/// Collect this thread's heap, its freed count started again, and purge every arena (a forced
+/// collect is process-wide); run too as a pool worker's task ends: others' frees count none (D759).
 #[cfg(not(feature = "dhat-heap"))]
 fn collect() {
     FREED.with(|freed| freed.set(0));
