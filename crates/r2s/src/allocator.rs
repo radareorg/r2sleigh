@@ -90,7 +90,8 @@ unsafe impl std::alloc::GlobalAlloc for Purging {
 /// mimalloc v3's `mi_option_purge_delay` (`include/mimalloc.h`); libmimalloc-sys names none.
 const PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
 
-/// Purge on the freed-bytes count alone, never on mimalloc's clock (D338). Before any phase runs.
+/// Purge on the freed-bytes count and a pool worker's task end, never on mimalloc's clock (D338,
+/// D759). Before any phase runs.
 pub fn install() {
     // About eleven days: no run reaches it, so only a forced collect purges.
     const NEVER: std::ffi::c_long = 1_000_000_000;

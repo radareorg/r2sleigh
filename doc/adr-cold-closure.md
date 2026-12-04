@@ -1949,10 +1949,12 @@ D588's W = 64 miss had two causes, neither a preparation in flight.
   535 (two runs each). The system time is the purge's.
 - **Measured.** Session 527 to 536 MB against cold 416 to 420, 1.25 to 1.29x over five
   interleaved pairs, and 1.23 to 1.29x over three more on a host at load 2 (521 to 541 against
-  418 to 425, the gate's max over max 1.27x); `census.py time` at 47325def2 531 against 425 MB,
-  1.25x. vim's cold `afi; pdd` at W = 64 is the one RSS that moves either way against base: 538
-  against 502 MB (1.07x) in that `census.py time`, 0.79 to 0.99x in four interleaved runs and 0.84x
-  in two reruns, inside the 1.1 RSS budget. It spends 4.4 s of system time against 3.3 (wall 10.7
+  418 to 425, the gate's max over max 1.27x); `census.py time` 531 against 425 MB (1.25x) at
+  47325def2 and 537 against 421 (1.28x; 1.21x at W = 1) at c240351a0. Two W = 64 RSS read above
+  base in one run each, inside the 1.1 RSS budget: vim's cold `afi; pdd` 538 against 502 MB
+  (1.07x) at 47325def2, 0.79 to 0.99x in four interleaved runs and 0.84 to 0.90x in three others;
+  pumasim's `aa; pdd` 324 against 316 (1.03x) at c240351a0, 0.97x in two earlier runs. Every
+  other W = 64 RSS read at or below base's in every run. vim's cold `afi; pdd` spends 4.4 s of system time against 3.3 (wall 10.7
   against 10.6 s, four interleaved runs). Collecting every worker at each batch's end too moved
   nothing (533, 545 MB) and cost 1 s cold: not kept. W = 1 calls no hook (bash `aa; pdd` counts
   the same instructions within 11,785 with it set or unset); the free path's code moved, -0.07% to
