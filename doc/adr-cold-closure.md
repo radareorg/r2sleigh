@@ -860,8 +860,11 @@ arity. It has two halves: what the body's own operations read, and what its call
 - **The check** (`r2ssa::arity::uncontained`): each raw register slot outside `Settled::may_read`;
   for each call, the callee read as `settle` reads it (`call_may`, the body's own row for a self
   call), per slot the call may read: the hand-on witness, an entry arriving where no value is found,
-  what a found value carries, a kept entry where none is found and an opaque one where one is loaded,
-  outside may_read (the dual of settle's per-entry-slot `reaches`); each raw area slot no settled
+  what a found value carries, a kept entry where none is found and an opaque one where one is loaded;
+  per argument-area slot it may read (every stored one for an unbounded call, else each listed read
+  parameter at its offset and width): what the store carries, and every opaque entry where it is
+  reloaded or nothing is stored; outside may_read (`handed_in`: apart from the hand-on witness, the
+  exact dual of settle's per-entry-slot `reaches`, each entry one `reaches` admits); each raw area slot no settled
   area slot covers, where the area is not unknown or past its budget and no floor reads past its
   parameters with no list. `Arity` runs it on every member of every component it solves, and
   `Analysed` asks a root's own row, which no caller asks. It counts `arity_contained` and
@@ -882,8 +885,10 @@ arity. It has two halves: what the body's own operations read, and what its call
   (`bytes::closure_under`), the edge folds, `frame_reach.escaped` and the frame objects, the entry
   values' definition, the column facts above, and `call_may` (the callee's statement as settle reads
   it). The roots, the hand-on marks and the per-slot dual are the check's own.
-- **Not witnessed**: the argument area a call is handed (`stack_feeds`), and a value a call finds
-  through memory the body did not frame (only `opaque` and `loaded` say so).
+- **Not witnessed**: a value a call finds through memory the body did not frame (only `opaque` and
+  `loaded` say so). What a call is handed in its argument area is checked only through the column
+  facts (`stack_feeds`, `stack_loaded`): the own witness drops a store into an unescaped frame object
+  (rule 4), so an under-read in `feed_stack` moves both.
 - **The gates.** `scripts/census.py contain` asks `afi` of every function of each binary in one
   traced session, prints the rows, the vacuous ones (nothing witnessed, or every slot readable) and
   the functions checked, with no skeleton or with no row (`--unchecked` names them), and fails on
@@ -915,7 +920,7 @@ home is loaded only for a callee that reads nothing), an `xor edx, edx` whose fo
 
 Cost: one `over_every_return` per result lane and one closure round per framed object first read,
 `O(K × (V + E) + lanes × (B + E))` per recovery; the hand-on marks `O(R × (V + E))` and one closure
-per marked written `CallUse`; the check `O(calls × R² / 64)` per row. A root's own row is one more
+per marked written `CallUse`; the check `O(calls × (R + stored) × R / 64)` per row. A root's own row is one more
 `Arity` per analysed root, its callees' rows held: `arity.computed` +1 per timed root (+2 for vim's
 `afi; pdd`, +37 over the pumasim session's 50), no other count moved by it. A held alone read no
 longer drops the newest walk in `prepare_alone`, since it gathers nothing: the root's walk stays
@@ -924,6 +929,77 @@ longer drops the newest walk in `prepare_alone`, since it gathers nothing: the r
 and 0x4baf30 1.01, the pumasim session 1.01, vim `afi; pdd` 1.01, bash `pdf` 1.01; peak RSS within
 1.07; every output the same. The session's RSS against one cold request (2.01x, D588's 1.3x) fails
 as round 19's does (1.93x).
+
+### A1 over radare2's ELF corpus
+
+`contain` graded only the committed corpus and the equivalence builds; a `ci` sweep of `aa; afv` of
+every function over the 172 radare2 test ELFs this build decodes failed A1 on 21, from D730's merge
+(3938ac24) on: no later merge introduced either class.
+
+- **`settle` under-read (a soundness defect).** For a call that may read any slot
+  (`MayRead::Any`: an unstated callee, a variadic or unlisted floor) `reaches` read only kept and
+  untouched entries, never what a found value carries, a reloaded opaque one, or a stored
+  argument-area slot; the `Slots` branch did. ld-2.31.so `print_missing_version` (`mov rcx, rsi;
+  mov r8, rdx; jmp _dl_dprintf`, whose literal tail is not fixed at the tail) left rsi and rdx out of
+  may_read, so a caller could drop them. Both branches now share one per-slot test, the `Any` one
+  over every passed slot: `O(R)` per slot, `settle` still `O(calls × R²)`. The oracle missed it
+  because each value it carried was also kept; `Moved` now carries one that is not.
+- **The witness over-read.** A stated import's `CallUse` was rooted whole: ts3server `0x5d1450`
+  hands `ceilf(float)` a 16-byte xmm0 whose upper bytes are the entry's, read in no execution. A
+  root is now the bytes its listed arguments cover (`listed_bytes`, by offset on a little-endian
+  register file, else whole).
+- **The check's argument-area dual (review).** `reaches`' new `stored` term had no counterpart in
+  `uncontained`: `handed_in` read register slots alone, and the own witness drops a store into an
+  unescaped frame object, so deleting `|| stored` left every gate green. `handed_in` now reads the
+  argument area as `reaches` does, both branches: apart from the hand-on witness, each entry it
+  names is one `reaches` admits. With `|| stored` deleted a `ci` build now fails A1 on armeb
+  `0x11094` (`str r2, [sp, 4]; mov r2, r3; bl`, slot r2), libarm.so `0x3a568` and `0x3a1e8`; the
+  engine fixture is that Thumb shape, the oracle stores an entry or a reloaded value in a call's
+  argument area, and `an-unbounded-call-reads-no-stored-entry` is its mutant. The x86 shape tried
+  (`mov [rsp], rdi`) makes the entry `kept`, which reaches every call anyway, so the fixture is Thumb.
+- **The witness from below.** A root narrowed to its listed bytes trusts the stated prototype's
+  widths, which recovery reads too, and containment cannot see an under-read: a witness that roots
+  no byte passes every check. An engine test pins it (`addss xmm0, xmm1; call ceilf` witnesses both
+  entries) and `a-stated-call-reads-none-of-its-register` empties the root. An untouched entry
+  handed to a stated import mints no `CallUse`, so `call ceilf` alone witnesses nothing.
+- **Narrow integer arguments (open, for a ruling).** An integer listed narrower than 4 bytes is
+  rooted at its listed width. psABI 3.2.3 leaves the bits above a `_Bool`, `char` or `short`
+  argument unspecified, but clang's callees read `edi` as if the caller extended it; where a body
+  writes only `dil` before such a call, the callee reads entry bytes the narrowed root does not
+  cover. No corpus row shows it. Rooting at the convention's extension width is the alternative.
+- **libarm.so `0x3a1b4` is an over-read.** Its r1 moves `unread` to `word` (fa282153's release
+  moves) only because the frame's address escapes to a floor (`str r3, [sp, 4]` stores `r7 + 8`)
+  and the opaque rule applies: r1 is pushed below the `va_list`, a sound but conservative read no
+  callee is known to make. armeb `0x19684`'s r0 and r2 are real reads (its format consumes both).
+- **Standing, outside this item.** `a-direct-return-beside-a-tail-roots-nothing` survives
+  `arity::a1_` at e6af2f57 and here: since D734 the direct-return roots are the rule both halves
+  share, which containment cannot see (OR22 points that rule's mutants at its own tests).
+  `registers_little_endian` and OR22's `register_homes` each read the register file's byte order:
+  when both land, one builds on the other.
+- **The gate.** `contain` reads ELF files by magic (a `.so.6` or a missing exec bit no longer hides
+  one), counts an architecture the build decodes no code for apart, fails on a panic or a failed
+  session instead of stopping, and traces only `arity-containment` (`R2DEC_TRACE_REFUSAL` takes a
+  predicate list: every predicate's trace held 32 GB of a libc's stderr). Its commands go on stdin,
+  a libc's `afi` of every function being past one argument's length, and a piped `r2s` session
+  prints its `R2S_STATS` counts at its end as a `-c` one does.
+- **Measured** (`contain`, `afi` of each of 91,634 functions over 172 ELFs): 86,041 settled rows,
+  22 misses, 25 panics, 5,577 CPU seconds (10 min 40 s at 64 threads). CI keeps `contain` on the committed corpus and the
+  equivalence builds: the whole corpus is about 93 runner CPU minutes, and it stays red on two
+  standing defects in 11 binaries (8 and 5, the two thumb-movpcadd binaries in both), each its own
+  item. A `ci` `aa; afv` sweep (a different session per binary, so 50 panics, not 25) with the
+  argument-area dual (6f7ec09f) prints the same as fab32367 on every binary: 40 A1 panics, all
+  `registers:` rows on VFP lanes, no `handed:` row, and 10 frame-extent panics. The dual's `Slots`
+  arm (a stated callee's stack parameters) is graded by that sweep alone: where `credit` reads a
+  stored parameter, the entry is already a read.
+  - **ARM32 VFP slots (22 rows, 8 binaries; recovery under-reads).** `__gnu_Unwind_Save_VFP_D`
+    (`vstmia r0, {d0-d15}`) reads every byte of s0..s15, but `observed_in_slot` credits a wide read
+    to its low lane only, so the row states s1..s3 of each q register `unread` (in release C too).
+    Making each covered slot a read would render a double as two floats: it needs a ruling on one
+    parameter spanning overlapping slots. A debug underflow in `mint_entry_lane_projections`
+    (`then_some` evaluating an offset below the lane) refused these functions before any row.
+  - **A 4 GiB frame object (5 binaries).** `accessed_object_extent` takes an index bounded only by
+    its 32-bit type as proven, so lab1B `0x80489b7`'s `stack_m33` is `u32::MAX` bytes
+    (`struct r2sleigh_bits_4294967288`, release too) and `program/info.rs` overflows in debug.
 
 ## D715 as built
 

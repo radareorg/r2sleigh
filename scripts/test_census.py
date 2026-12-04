@@ -20,6 +20,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import census  # noqa: E402
 
+# A file `contain` reads as a binary: ELF's magic, whatever its name or mode.
+ELF = b"\x7fELF"
+
 # RISC-V `shape_call_chain` before the frame-setup fact: two prologue adds counted, no site.
 HIDDEN = """
     /* r2dec proof: no individual construct is marked; 142 source obligations: 92 rendered, 33 elided, 0 refused, 15 assumed (frame extent unproven), 2 residual; 39 statements rendered */
@@ -653,8 +656,7 @@ class WitnessInCiOnly(unittest.TestCase):
         done = mock.Mock(returncode=0, stderr="r2s: stats: defects 0\n")
         with tempfile.TemporaryDirectory() as root:
             binary = Path(root) / "a"
-            binary.write_bytes(b"")
-            binary.chmod(0o755)
+            binary.write_bytes(ELF)
             with mock.patch.object(census, "r2s", return_value="0x1000 1 2 main\n"), \
                     mock.patch.object(census, "invocation", side_effect=lambda r2s, b, c, w: ([r2s, c, str(b)], 1)), \
                     mock.patch.object(census.subprocess, "run", return_value=done) as run, \
@@ -670,16 +672,24 @@ class Containment(unittest.TestCase):
     """D730: A1 on every settled row, read from one traced session's counts per binary."""
 
     def run_over(self, runs: dict[Path, tuple[int, int, str]], *paths: str) -> tuple[int | None, str]:
-        def run(argv, **_):
+        def run(argv, input=None, **_):
             if argv[-2] == "afl":
                 return mock.Mock(returncode=0, stderr="r2s: stats: arity_contained 0\n")
-            self.assertTrue(argv[-2].startswith("aa; afi @ 0x1000; afi @ 0x2000"), argv)
+            self.assertEqual(input, "aa\nafi @ 0x1000\nafi @ 0x2000\nq\n")
+            self.assertEqual(argv, ["r2s", str(argv[-1])])
             checked, failed, trace = runs[Path(argv[-1])]
+            if checked < 0:
+                return mock.Mock(returncode=101, stderr=trace)
             stats = f"r2s: stats: arity_contained {checked}\nr2s: stats: arity_uncontained {failed}\n"
             return mock.Mock(returncode=0, stderr=stats + trace)
 
+        def listing(binary, command, executable):
+            if runs.get(Path(binary), (0, 0, ""))[2] == "undecoded":
+                return "r2s: this build decodes no PowerPC code\n"
+            return "0x1000 1 2 main\n0x2000 1 2 f\n"
+
         out = io.StringIO()
-        with mock.patch.object(census, "r2s", return_value="0x1000 1 2 main\n0x2000 1 2 f\n"), \
+        with mock.patch.object(census, "r2s", side_effect=listing), \
                 mock.patch.object(census, "invocation", side_effect=lambda r2s, b, c, w: ([r2s, "-c", c, str(b)], 1)), \
                 mock.patch.object(census.subprocess, "run", side_effect=run), \
                 contextlib.redirect_stdout(out):
@@ -695,28 +705,28 @@ class Containment(unittest.TestCase):
 
     def test_every_row_contained_passes_and_counts_the_rows_and_functions(self) -> None:
         with tempfile.TemporaryDirectory() as root:
-            for name in ("a", "b"):
+            for name in ("a", "b.so.6"):
                 (Path(root) / "shown").mkdir(exist_ok=True)
-                (Path(root) / "shown" / name).write_bytes(b"")
-                (Path(root) / "shown" / name).chmod(0o755)
+                (Path(root) / "shown" / name).write_bytes(ELF)
             (Path(root) / "shown" / "notes.txt").write_text("")
+            (Path(root) / "shown" / "script").write_text("#!/bin/sh\n")
+            (Path(root) / "shown" / "script").chmod(0o755)
             checked = self.traced("0x1000: 2 witnessed, 3 may be read of 14: checked",
                                   "0x2000: 0 witnessed, 1 may be read of 14: checked")
             declared = self.traced("0x1000: 1 witnessed, 14 may be read of 14: checked",
                                    "0x2000: unchecked, no recovered skeleton")
-            runs = {Path(root) / "shown" / "a": (3, 0, checked), Path(root) / "shown" / "b": (4, 0, declared)}
+            runs = {Path(root) / "shown" / "a": (3, 0, checked), Path(root) / "shown" / "b.so.6": (4, 0, declared)}
             code, out = self.run_over(runs, root)
         self.assertIsNone(code)
         self.assertIn("contain: 7 settled rows (2 vacuous: nothing witnessed or every slot readable), 3 of 4 "
                       "functions checked (1 with no recovered skeleton, 0 with no row) over 2 binaries, 0 miss",
                       out)
-        self.assertIn("b: no skeleton: 0x2000", out)
+        self.assertIn("b.so.6: no skeleton: 0x2000", out)
 
     def test_a_row_missing_a_slot_fails_and_is_named(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             binary = Path(root) / "shapes"
-            binary.write_bytes(b"")
-            binary.chmod(0o755)
+            binary.write_bytes(ELF)
             trace = self.traced("0x1000: 1 witnessed, 1 may be read of 14: checked",
                                 "0x1000: read raw, not in may-read: slots [1], handed on [], argument-area slots []")
             code, out = self.run_over({binary: (27, 1, trace)}, str(binary))
@@ -725,6 +735,21 @@ class Containment(unittest.TestCase):
         self.assertIn("0x1000: read raw, not in may-read: slots [1]", out)
         self.assertIn("shapes: no row: 0x2000", out)
 
+
+    def test_a_panic_or_a_failed_session_fails_and_an_undecoded_binary_is_counted_apart(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            for name in ("panics", "dies", "ppc", "fine"):
+                (Path(root) / name).write_bytes(ELF)
+            checked = self.traced("0x1000: 1 witnessed, 2 may be read of 14: checked")
+            panicked = checked + "thread 'main' (7) panicked at crates/x.rs:1:2:\nattempt to add with overflow\n"
+            runs = {Path(root) / "panics": (1, 0, panicked), Path(root) / "dies": (-1, 0, "Killed\n"),
+                    Path(root) / "ppc": (0, 0, "undecoded"), Path(root) / "fine": (1, 0, checked)}
+            code, out = self.run_over(runs, root)
+        self.assertEqual(code, 1)
+        self.assertIn("panics: panicked at crates/x.rs:1:2", out)
+        self.assertIn("dies: `aa; afi` of every function exited 101 and printed no stats", out)
+        self.assertIn("over 3 binaries, 0 miss a slot read raw or handed on; 2 panics or failed sessions; "
+                      "1 binaries of an architecture this build decodes no code for", out)
 
 class CarrierLocals(unittest.TestCase):
     def test_only_locals_at_no_stack_offset_count(self):

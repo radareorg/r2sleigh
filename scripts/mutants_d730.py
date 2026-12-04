@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """D730's mutation target (ROADMAP D45): each mutant drops a return root the D694 fix added to recovery
 (doc/adr-cold-closure.md, "D694 as built", "Return roots"), or a hand-on `settle` composes into a may-read
-set; the tests that should kill it run, and the file is restored. A1's containment check
+set, or widens or empties a root of the witness's own; the tests that should kill it run, and the file is restored. A1's containment check
 (`r2ssa::arity::uncontained`, asserted in debug builds) must catch each, whatever the rendering assertions
 beside it say.
 
@@ -36,9 +36,35 @@ MUTANTS = [
     # A value a call finds in a slot carries nothing to it: `f` hands `rsi` to `g` in `rsi` and `rdx`, both of
     # which `g` may read past its parameters, and `settle` drops `rsi` from `f`'s may-read set.
     ("a-found-value-carries-nothing-to-a-call",
-     [(SETTLE, "            (found && carried(column.feeds.get(read.index())))\n"
-               "                || (kept && !found)",
-       "            (kept && !found)")],
+     [(SETTLE, "        (found && carried(column.feeds.get(read.index())))\n"
+               "            || (kept && !found)",
+       "        (kept && !found)")],
+     [ARITY]),
+    # A call that may read any slot reads only untouched and kept entries: `f`'s `mov rsi, rdi; jmp g` to a
+    # floor listing nothing drops `rdi` (ld-2.31.so `print_missing_version`).
+    ("an-unbounded-call-reads-no-carried-entry",
+     [(SETTLE, "                || stored\n"
+               "                || (0..skeleton.uses.len())\n"
+               "                    .filter(|read| passed(*read))\n"
+               "                    .any(|read| in_register(SlotId::from_index(read)));",
+       "                || stored;")],
+     [ARITY]),
+    # A call that may read any slot reads no stored argument-area slot: armeb `0x11094`'s `str r2, [sp, 4]; mov
+    # r2, r3; bl` to a floor listing nothing drops `r2`, which only the check's argument-area dual sees.
+    ("an-unbounded-call-reads-no-stored-entry",
+     [(SETTLE, "                || stored\n", "")],
+     [ARITY]),
+    # The witness roots no byte of a stated import's register: ceilf's float drops the entry xmm0 and xmm1 its
+    # sum reads, an under-read containment cannot see; the witness's own pin from below must.
+    ("a-stated-call-reads-none-of-its-register",
+     [(RECOVER, "            .map(|listed| crate::arity::listed_bytes(*storage, listed, by_offset))",
+       "            .map(|_| crate::bytes::ByteMask::NONE)")],
+     [ARITY]),
+    # The witness roots a stated import's whole register: `ceilf(float)` handed a 16-byte xmm0 reads the
+    # entry's upper bytes, which no execution reads (ts3server `0x5d1450`); A1 fails on a sound row.
+    ("a-stated-call-reads-its-whole-register",
+     [(RECOVER, "            .map(|listed| crate::arity::listed_bytes(*storage, listed, by_offset))",
+       "            .map(|_| crate::bytes::ByteMask::whole(storage.size))")],
      [ARITY]),
 ]
 

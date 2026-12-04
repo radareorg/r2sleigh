@@ -838,7 +838,8 @@ impl MayRead<'_> {
 }
 
 /// Whether feed `at`'s value (an entry slot's, or an area read's: kept and opaque) may be read by
-/// `column`'s call as `may` bounds it: carried, untouched, kept or reloaded (D694). O(reads).
+/// `column`'s call as `may` bounds it: carried, untouched, kept or reloaded (D694). O(reads), O(R)
+/// for a call that may read any slot.
 fn reaches(skeleton: &AritySkeleton, column: &Column, at: usize, may: &MayRead<'_>) -> bool {
     let slot = SlotId::from_index(at);
     let area = at >= skeleton.uses.len();
@@ -846,27 +847,32 @@ fn reaches(skeleton: &AritySkeleton, column: &Column, at: usize, may: &MayRead<'
     let opaque = area || skeleton.opaque.contains(slot);
     let untouched = column.may.contains(slot);
     let carried = |fed: Option<&IdSet<SlotId>>| fed.is_some_and(|fed| fed.contains(slot));
+    // Where a value is found in a slot the call may read, what it carries says whether the entry
+    // arrives there; `may` answers only for one no value is found in (a merge `found` reads through).
+    let in_register = |read: SlotId| {
+        let found = column.found.contains(read);
+        (found && carried(column.feeds.get(read.index())))
+            || (kept && !found)
+            || (opaque && column.loaded.contains(read))
+    };
     let (reads, stack) = match may {
         MayRead::Any(uncounted) => {
-            let found =
-                (column.feeds.iter().chain(&column.stack_feeds)).any(|fed| fed.contains(slot));
             // An untouched slot the call does not pass sits where no read reaches; a kept one may
-            // sit in any slot, an integer one among them.
-            let passed = area || uncounted.as_ref().is_none_or(|out| !out.contains(&at));
-            return kept || (untouched && passed) || (area && found);
+            // sit in any slot; any other where a passed or stored argument slot carries it (A1).
+            let passed = |at: usize| uncounted.as_ref().is_none_or(|out| !out.contains(&at));
+            let stored = (column.stack_feeds.iter().zip(&column.stack_loaded))
+                .any(|(fed, loaded)| fed.contains(slot) || (opaque && *loaded));
+            return kept
+                || (untouched && (area || passed(at)))
+                || stored
+                || (0..skeleton.uses.len())
+                    .filter(|read| passed(*read))
+                    .any(|read| in_register(SlotId::from_index(read)));
         }
         MayRead::Slots(reads, stack) => (reads, *stack),
     };
-    // Where a value is found in the slot itself, what it carries says whether the entry arrives
-    // there; `may` answers only for one no value is found in (a merge `found` reads through).
     let positional = untouched && !column.found.contains(slot) && reads.contains(slot);
-    let in_register = positional
-        || reads.iter().any(|read| {
-            let found = column.found.contains(read);
-            (found && carried(column.feeds.get(read.index())))
-                || (kept && !found)
-                || (opaque && column.loaded.contains(read))
-        });
+    let in_register = positional || reads.iter().any(in_register);
     let in_area = (stack.iter())
         .filter(|(_, _, read)| *read)
         .any(|(offset, width, _)| {
@@ -1197,8 +1203,8 @@ impl Uncontained {
     }
 }
 
-/// A1 apart from recovery (D730): each slot read raw, or a call may find where its callee may
-/// read, is one `settled` may read; `None` with no witness (D743). O(calls × R²/64 + area reads).
+/// A1 apart from recovery (D730): each slot read raw, or a call may find where its callee may read,
+/// is one `settled` may read; `None` unwitnessed (D743). O(calls × (R + stored) × R/64 + area).
 pub fn uncontained(
     skeleton: &AritySkeleton,
     settled: &Settled,
@@ -1229,9 +1235,7 @@ pub fn uncontained(
     for column in &skeleton.columns {
         let call = unproven(column, stated, integer.clone());
         let may = call_may(column, stated, call, (integer.clone(), float.clone()));
-        let found = handed_in(skeleton, (column, column.handed.as_deref()?), |at| {
-            may.reads(at)
-        });
+        let found = handed_in(skeleton, (column, column.handed.as_deref()?), &may);
         witnessed.union_with(&found);
         let fed = found.iter().map(DenseId::index).filter(lacks);
         let fed = fed.collect::<Vec<_>>();
@@ -1268,36 +1272,67 @@ pub fn uncontained(
     })
 }
 
-/// The entry slots `column`'s call may find in each slot it `reads`, the dual of `reaches` (D730):
-/// its `CallUse` witness, arrivals, what a found value carries, kept and opaque ones. O(R²/64).
+/// The entry slots `column`'s call may find where `may` lets it read, the exact dual of `reaches`
+/// (D730): its `CallUse` witness, arrivals, carried, kept, stored and opaque ones. O(R²/64 + stack).
 fn handed_in(
     skeleton: &AritySkeleton,
     (column, handed): (&Column, &[HandedEntries]),
-    reads: impl Fn(usize) -> bool,
+    may: &MayRead<'_>,
 ) -> IdSet<SlotId> {
     let slots = skeleton.uses.len();
     let mut fed = IdSet::new(slots);
-    for (at, witnessed) in handed.iter().filter(|(at, _)| reads(*at)) {
+    let carries = |fed: &mut IdSet<SlotId>, carried: Option<&IdSet<SlotId>>| {
+        let carried = carried.into_iter().flat_map(IdSet::iter);
+        for entry in carried.filter(|entry| entry.index() < slots) {
+            fed.insert(entry);
+        }
+    };
+    for (at, witnessed) in handed.iter().filter(|(at, _)| may.reads(*at)) {
         debug_assert!(*at < slots);
         fed.union_with(witnessed);
     }
-    for at in (0..slots).filter(|at| reads(*at)) {
+    // An unbounded call finds a kept entry anywhere and an untouched one in any slot it is passed.
+    let any = matches!(may, MayRead::Any(_));
+    if any {
+        fed.union_with(&skeleton.kept);
+    }
+    for at in (0..slots).filter(|at| may.reads(*at)) {
         let slot = SlotId::from_index(at);
-        match column.found.contains(slot) {
-            true => {
-                let carried = column.feeds.get(at).into_iter().flat_map(IdSet::iter);
-                for entry in carried.filter(|entry| entry.index() < slots) {
-                    fed.insert(entry);
-                }
-            }
-            false => {
-                if column.may.contains(slot) {
-                    fed.insert(slot);
-                }
-                fed.union_with(&skeleton.kept);
-            }
+        let found = column.found.contains(slot);
+        if found {
+            carries(&mut fed, column.feeds.get(at));
+        } else {
+            fed.union_with(&skeleton.kept);
+        }
+        if column.may.contains(slot) && (any || !found) {
+            fed.insert(slot);
         }
         if column.loaded.contains(slot) {
+            fed.union_with(&skeleton.opaque);
+        }
+    }
+    // The argument area: every stored slot for an unbounded call, else each listed read parameter
+    // where the call stores one at its offset and width, any opaque entry where it stores none.
+    let read = match may {
+        MayRead::Any(_) => (column.stack_feeds.iter().zip(&column.stack_loaded))
+            .map(|(carried, loaded)| (Some(carried), *loaded))
+            .collect::<Vec<_>>(),
+        MayRead::Slots(_, stack) => (stack.iter())
+            .filter(|(_, _, read)| *read)
+            .map(|(offset, width, _)| {
+                let at = (column.stack.iter())
+                    .position(|(held, widths)| held == offset && widths.contains(width));
+                let loaded = at.and_then(|at| column.stack_loaded.get(at).copied());
+                (
+                    at.and_then(|at| column.stack_feeds.get(at)),
+                    loaded.unwrap_or(true),
+                )
+            })
+            .collect(),
+    };
+    for (carried, loaded) in read {
+        carries(&mut fed, carried);
+        if loaded {
             fed.union_with(&skeleton.opaque);
         }
     }
@@ -1324,7 +1359,7 @@ impl RawReads {
         (func, graph): (&crate::SSAFunction, &crate::graph::SsaGraph),
         facts: &crate::semantic::PreparedFunctionFacts,
         lanes: impl IntoIterator<Item = CanonicalStorageId>,
-        read_by_call: impl Fn(crate::InstId) -> bool,
+        read_by_call: impl Fn(crate::InstId) -> Option<crate::bytes::ByteMask>,
     ) -> Self {
         use crate::SSAOp;
         use crate::graph::InstPayload;
@@ -1351,11 +1386,23 @@ impl RawReads {
             }
         }
         let mut roots = Vec::new();
+        let mut listed = Vec::new();
         let effects = (graph.insts.iter()).filter(|inst| crate::demand::has_effect(inst));
         for inst in effects {
-            // A call whose reads a callee's statement decides is read at `Arity` (`Column::handed`).
+            // A call whose reads a callee's statement decides is read at `Arity` (`Column::handed`);
+            // another reads the bytes its listed arguments cover, never the rest of the register.
             let saved = match &inst.payload {
-                InstPayload::Op(SSAOp::CallUse { .. }) if !read_by_call(inst.id) => continue,
+                InstPayload::Op(SSAOp::CallUse { .. }) => {
+                    let bytes = read_by_call(inst.id).into_iter();
+                    let read = bytes.flat_map(|bytes| {
+                        graph
+                            .inputs(inst.id)
+                            .iter()
+                            .map(move |input| (*input, bytes))
+                    });
+                    listed.extend(read);
+                    continue;
+                }
                 InstPayload::Op(SSAOp::Store { val, .. }) if stored.contains(inst.id) => Some(*val),
                 _ => None,
             };
@@ -1373,8 +1420,12 @@ impl RawReads {
                 .into_iter()
                 .map(|(value, _)| value),
         );
+        let roots = (roots
+            .into_iter()
+            .map(|root| (root, crate::bytes::ByteMask::All)))
+        .chain(listed);
         Self {
-            read: read_through_stores(graph, roots, &loaded, &stores),
+            read: read_through_stores(graph, roots.collect(), &loaded, &stores),
         }
     }
 
@@ -1447,26 +1498,43 @@ pub(crate) fn handed_back_roots(
 )]
 fn read_through_stores(
     graph: &crate::graph::SsaGraph,
-    mut roots: Vec<crate::ValueId>,
+    mut roots: Vec<(crate::ValueId, crate::bytes::ByteMask)>,
     loaded: &crate::dense::IdVec<crate::ValueId, Option<crate::ObjectId>>,
     stores: &BTreeMap<crate::ObjectId, Vec<crate::ValueId>>,
 ) -> IdSet<crate::ValueId> {
     let mut read = IdSet::new(graph.values.len());
     let mut drawn = BTreeSet::new();
     while !roots.is_empty() {
-        let all = (roots.drain(..))
-            .map(|value| (value, crate::bytes::ByteMask::All, crate::edge_fold::ALL));
-        let closure = crate::bytes::closure_under(graph, all.collect::<Vec<_>>());
+        let round = (roots.drain(..)).map(|(value, bytes)| (value, bytes, crate::edge_fold::ALL));
+        let closure = crate::bytes::closure_under(graph, round.collect::<Vec<_>>());
         for (value, bytes) in closure.bytes.iter() {
             if bytes.is_empty() || !read.insert(value) {
                 continue;
             }
             if let Some(object) = loaded[value].filter(|object| drawn.insert(*object)) {
-                roots.extend(stores.get(&object).into_iter().flatten());
+                let stored = stores.get(&object).into_iter().flatten();
+                roots.extend(stored.map(|value| (*value, crate::bytes::ByteMask::All)));
             }
         }
     }
     read
+}
+
+/// The bytes of a `CallUse` of `storage` that a call listing `listed` there reads: placed by offset
+/// on a little-endian register file, else every byte, as a witness over-reads what it cannot place.
+pub(crate) fn listed_bytes(
+    storage: CanonicalStorageId,
+    listed: CanonicalStorageId,
+    by_offset: bool,
+) -> crate::bytes::ByteMask {
+    use crate::bytes::ByteMask;
+    let end = |storage: CanonicalStorageId| storage.offset.saturating_add(u64::from(storage.size));
+    let start = listed.offset.saturating_sub(storage.offset);
+    let stop = end(listed).min(end(storage)).saturating_sub(storage.offset);
+    match (by_offset, u32::try_from(start), u32::try_from(stop)) {
+        (true, Ok(start), Ok(stop)) => ByteMask::whole(stop).without(ByteMask::whole(start)),
+        _ => ByteMask::whole(storage.size),
+    }
 }
 
 /// The register slots an entry value, or an entry lane of one, overlaps; none for another value.
@@ -2164,6 +2232,45 @@ mod tests {
         let settled = settle(&body, &|_| Some(stated(&[0], &[], true)));
         assert_eq!((&*settled.counts, settled.floor), (&[2, 0][..], None));
         assert_eq!(settled.uses[0].basis(), r2source::Basis::Convention);
+    }
+
+    /// ld-2.31.so `print_missing_version`: `mov rcx, rsi; lea rsi, ...; jmp _dl_dprintf`, a floor
+    /// that may read any slot, reads the entry rsi in rcx; so does a stored or reloaded one (A1).
+    #[test]
+    fn a_call_that_may_read_any_slot_reads_each_entry_a_slot_or_store_carries() {
+        let mut body = skeleton(unread());
+        let column = call(Callee::Body(G), &[]);
+        let unbounded = [None, Some(variadic(&[0])), Some(stated(&[0], &[], false))];
+        let mut carried = column.clone();
+        carried.feeds[1] = set(&[0]);
+        let mut stored = column.clone();
+        stored.stack_feeds[0] = set(&[0]);
+        let mut loaded = column;
+        loaded.loaded = set(&[1]);
+        body.opaque = set(&[0]);
+        for (case, column) in [("carried", carried), ("stored", stored), ("loaded", loaded)] {
+            body.columns = Box::new([column]);
+            for statement in &unbounded {
+                let statement_of = |_| statement.clone();
+                let settled = settle(&body, &statement_of);
+                assert!(settled.may_read.contains(SlotId::from_index(0)), "{case}");
+                let found = uncontained(&body, &settled, &statement_of);
+                assert!(found.is_some_and(|found| found.is_empty()), "{case}");
+            }
+        }
+    }
+
+    /// `ceilf(float)` listing xmm0's low four bytes reads those of a 16-byte `CallUse`, and every
+    /// byte where the register file's order does not place them (ts3server `0x5d1450`, A1).
+    #[test]
+    fn a_call_reads_the_bytes_its_listed_argument_covers() {
+        use crate::bytes::ByteMask;
+        let xmm0 = register(FLOAT[0], 16);
+        let float = register(FLOAT[0], 4);
+        assert_eq!(listed_bytes(xmm0, float, true), ByteMask::whole(4));
+        let second = register(FLOAT[0] + 4, 4);
+        assert_eq!(listed_bytes(xmm0, second, true), ByteMask::Bytes(0xf0));
+        assert_eq!(listed_bytes(xmm0, float, false), ByteMask::whole(16));
     }
 
     #[test]

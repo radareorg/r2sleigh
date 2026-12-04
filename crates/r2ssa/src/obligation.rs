@@ -945,14 +945,16 @@ impl SemanticObligationInventory {
         // The accesses ascend by id, so the covered ones are a merge (D452).
         let mut round_trips = seeding.memory_round_trips.cursor();
         for access in structured.memory_accesses.values() {
-            if r2il::refusal_evidence::tracing() && graph.inst(access.id.inst).is_none() {
+            if r2il::refusal_evidence::traces("access-instruction")
+                && graph.inst(access.id.inst).is_none()
+            {
                 r2il::refusal_evidence!(
                     "access-instruction",
                     "{:?} names no instruction of this graph",
                     access.id
                 );
             }
-            if r2il::refusal_evidence::tracing()
+            if r2il::refusal_evidence::traces("access-instruction")
                 && let Some(inst) = graph.inst(access.id.inst)
                 && !matches!(
                     inst.payload,

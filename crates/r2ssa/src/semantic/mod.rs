@@ -150,7 +150,7 @@ struct PhaseRecorder {
 
 impl PhaseRecorder {
     fn open(site: &'static str, function: &SSAFunction) -> Self {
-        let tracing = r2il::refusal_evidence::tracing();
+        let tracing = r2il::refusal_evidence::traces("collect-phase");
         Self {
             tracing,
             who: if tracing {

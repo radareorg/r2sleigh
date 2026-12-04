@@ -1006,6 +1006,16 @@ fn overlaps(one: CanonicalStorageId, other: CanonicalStorageId) -> bool {
         && other.offset < one.offset + u64::from(one.size)
 }
 
+/// Whether the register file is little-endian, so a lane's bytes sit at its storage offset.
+fn registers_little_endian(machine_context: Option<&crate::SourceMachineContext>) -> bool {
+    machine_context.is_some_and(|context| {
+        let model = context.memory_model();
+        let registers = model.space(SpaceId::Register);
+        let order = registers.map_or(model.default_endianness(), |space| space.endianness());
+        order == crate::MachineMemoryEndianness::Little
+    })
+}
+
 /// The one carrier a body leaves defined at every exit, where the convention's
 /// own result register is not one of them.
 ///
@@ -2584,27 +2594,30 @@ fn recover_interface_inner(
         }
     }
     // The bytes the body's own operations read, A1's raw witness (D730, `WITNESS` builds only): a
-    // call no walked body's statement or unlisted read decides reads its listed arguments.
+    // call no walked body's statement or unlisted read decides reads its listed arguments' bytes.
     let results = slots.results.iter().map(|lane| lane.storage);
+    let by_offset = registers_little_endian(machine_context);
     let read_by_call = |read: crate::InstId| {
         let Some(crate::SSAOp::CallUse { storage, .. }) = graph.op(read) else {
-            return false;
+            return None;
         };
         let call = graph.call_reading(read);
         let call = call.and_then(|at| facts.call_sites.by_inst.get(at));
         let boundary = (call.filter(|call| !walked_at(**call)))
             .and_then(|call| facts.boundaries.calls.get(call))
             .filter(|boundary| !boundary.may_read_unlisted());
-        boundary.is_some_and(|boundary| {
-            (boundary.arguments.iter())
-                .filter(|argument| !boundary.ignores(argument))
-                .any(|argument| match argument.slot {
-                    crate::semantic::CallBoundarySlot::Register {
-                        storage: listed, ..
-                    } => overlaps(listed, *storage),
-                    crate::semantic::CallBoundarySlot::Stack(_) => false,
-                })
-        })
+        let arguments = boundary.into_iter().flat_map(|boundary| {
+            (boundary.arguments.iter()).filter(|argument| !boundary.ignores(argument))
+        });
+        let listed = arguments.filter_map(|argument| match argument.slot {
+            crate::semantic::CallBoundarySlot::Register {
+                storage: listed, ..
+            } => overlaps(listed, *storage).then_some(listed),
+            crate::semantic::CallBoundarySlot::Stack(_) => None,
+        });
+        listed
+            .map(|listed| crate::arity::listed_bytes(*storage, listed, by_offset))
+            .reduce(crate::bytes::ByteMask::union)
     };
     let raw = crate::arity::WITNESS
         .then(|| crate::arity::RawReads::of((func, graph), &facts, results, read_by_call));

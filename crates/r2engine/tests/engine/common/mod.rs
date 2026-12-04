@@ -660,6 +660,21 @@ impl Literal {
         self
     }
 
+    /// The same bytes as little-endian Thumb: each function symbol Thumb, `$t` at `BASE`.
+    pub fn in_thumb(mut self) -> Self {
+        for symbol in &mut self.container.symbols {
+            symbol.thumb = true;
+        }
+        self.container.symbols.push(Symbol {
+            name: "$t".into(),
+            vaddr: BASE,
+            kind: SymbolKind::Mapping(Mapping::Thumb),
+            defined: true,
+            ..Symbol::default()
+        });
+        self.in_arm()
+    }
+
     /// A `.plt` holding PLT0, the zero pad after it, and one stub for `_Exit`, then a caller.
     pub fn plt() -> Self {
         Self::plt_importing("_Exit")

@@ -110,7 +110,10 @@ run (exit 0 for 141); no run count shows the fix, because the race did not repro
 Diagnostics
 -----------
 
-`R2DEC_TRACE_REFUSAL=1` prints every `refusal_evidence!` site with its
-predicate, file, line and operands. Use it to find where a refusal happens,
+`R2DEC_TRACE_REFUSAL=1` (or empty) prints every `refusal_evidence!` site with
+its predicate, file, line and operands, and every trace a site prints itself
+(`obligation-outcome`, `ssa-integrity`, `collect-phase`). Any other value is a
+comma-separated list of predicate names (`R2DEC_TRACE_REFUSAL=arity-containment`)
+and prints only those, so `0` prints nothing. Use it to find where a refusal happens,
 then a debugger to see why. `pdil` (the lift) and `pddo` (the obligations)
 narrow a defect to the lift or the rendering.
