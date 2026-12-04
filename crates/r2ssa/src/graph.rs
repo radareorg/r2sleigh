@@ -98,6 +98,29 @@ mod tests {
         }
     }
 
+    /// An undefined value no storage places is no entry (D693): the caller supplied none of it, so
+    /// the body wrote it, and a reaching walk roots it rather than passing it as the caller's.
+    /// Construction refuses an undefined later version, so version 0 is the only one.
+    #[test]
+    fn an_undefined_value_no_storage_places_is_no_entry() {
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.push(R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        });
+        let mut func = SSAFunction::from_blocks_raw_no_arch(&[block]).expect("ssa");
+        let unplaced = crate::SSAVar::new("x", 0, 8);
+        let copy = crate::op::SSAOp::Copy {
+            dst: crate::SSAVar::new("tmp:0", 1, 8),
+            src: unplaced.clone(),
+        };
+        (func.edit_block(0x1000).expect("block")).replace_ops(crate::Pass::Fixture, vec![copy]);
+        let graph = SsaGraph::from_function(&func);
+        let value = graph.value_id_for_var(&unplaced).expect("a value");
+        assert!(graph.def_inst(value).is_none() && graph.entry_storage(value).is_none());
+        assert!(!graph.caller_supplied(value) && graph.written_by_body(value));
+        assert!(!graph.entry_values().iter().any(|(_, held)| *held == value));
+    }
+
     /// The arena's live count is every phi and operation the blocks hold, a removed phi gone.
     #[test]
     fn the_arena_counts_what_the_blocks_hold() {
