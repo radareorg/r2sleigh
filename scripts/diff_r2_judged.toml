@@ -1936,6 +1936,16 @@ reason = "class D: ClassCpp.out 0x3d48 is the second .init_array slot (0x3d40, 1
 
 [[judged]]
 command = "afv"
+binaries = "libc.so.6"
+corpus = "elf"
+function = '^0x00110080 '
+lacking = "r2"
+r2s = '^arg r2sleigh_word_u64 arg[12] @ r(si|dx)$'
+verdict = "unfilled"
+reason = "class F: libc.so.6 0x110080 getprotobynumber (C: `int proto`) hands its entry rsi and rdx to __lll_lock_wait_private (0x109110 `push r10; push rdx; ...; syscall; pop rdx; pop r10`) and __lll_lock_wake_private (0x109140 `push rsi; push rdx; ...`), whose saves cross a futex `syscall` that may write what the lift does not state, so no restore is stated and r2s floors at least 3, as at e8c66085; radare2 lists rdi. Owner ROADMAP D771 (a supervisor call's stated memory effect)"
+
+[[judged]]
+command = "afv"
 binaries = "*"
 corpus = "elf"
 function = ' sym\.imp\.'
