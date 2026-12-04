@@ -36,9 +36,17 @@ fn freed(size: usize) {
         total
     });
     if freed >= PURGE_EVERY {
-        // SAFETY: mimalloc's collect takes no pointer and may run between any two calls.
-        unsafe { libmimalloc_sys::mi_collect(true) }
+        collect();
     }
+}
+
+/// Collect this thread's heap, its freed count started again; also run as a pool worker's task
+/// ends, since other threads' frees of its blocks never count here (D759).
+#[cfg(not(feature = "dhat-heap"))]
+fn collect() {
+    FREED.with(|freed| freed.set(0));
+    // SAFETY: mimalloc's collect takes no pointer and may run between any two calls.
+    unsafe { libmimalloc_sys::mi_collect(true) }
 }
 
 // SAFETY: each method hands the layout's size and alignment to mimalloc's aligned entry points.
@@ -88,6 +96,8 @@ pub fn install() {
     const NEVER: std::ffi::c_long = 1_000_000_000;
     // SAFETY: mimalloc reads its options on every purge decision; nothing else runs yet.
     unsafe { libmimalloc_sys::mi_option_set(PURGE_DELAY, NEVER) };
+    #[cfg(not(feature = "dhat-heap"))]
+    r2engine::allocation::on_task_end(collect);
 }
 
 /// Ready the allocator for a pool of `width` workers; a run at W = 1 keeps glibc's arenas as they

@@ -139,6 +139,22 @@ pub fn reset_peak() {
     PEAK.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
 }
 
+/// What the process allocator runs on a pool worker whose task just ended, where one is installed.
+static TASK_ENDED: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Have the process allocator run `collect` on each pool worker as its task ends: what a worker
+/// freed, and what other threads freed of its blocks, only its own collect returns (D759).
+pub fn on_task_end(collect: fn()) {
+    let _ = TASK_ENDED.set(collect);
+}
+
+/// A pool worker's task ended on this thread.
+pub fn task_ended() {
+    if let Some(collect) = TASK_ENDED.get() {
+        collect();
+    }
+}
+
 /// Whether a counting allocator is installed: set by the first allocation it sees.
 static COUNTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

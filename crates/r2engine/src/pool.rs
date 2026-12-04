@@ -256,6 +256,7 @@ fn pull<T, R>(
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| run(task)));
         // The receiver outlives the batch: the send cannot fail.
         let _ = sent.send((place, result));
+        crate::allocation::task_ended();
     }
 }
 
@@ -401,6 +402,7 @@ impl<R> Results<R> {
             let result = std::panic::catch_unwind(AssertUnwindSafe(|| run(task)));
             // The receiver is gone only where this thread unwinds: nothing reads it.
             let _ = sent.send((place, result));
+            crate::allocation::task_ended();
         });
     }
 }
@@ -736,6 +738,26 @@ mod tests {
         finished.sort_unstable();
         let order = (0..9).map(|key| (key, Some(key))).collect::<Vec<_>>();
         assert_eq!(finished, order);
+    }
+
+    #[test]
+    fn each_task_a_worker_ends_tells_the_allocator() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        static ENDED: AtomicUsize = AtomicUsize::new(0);
+        crate::allocation::on_task_end(|| _ = ENDED.fetch_add(1, SeqCst));
+        let pool = Pool::new(4).expect("a pool");
+        let before = ENDED.load(SeqCst);
+        let ran = |key| key;
+        pool.breadth_first(
+            0u32..32,
+            &Results::default(),
+            |_, key| Step::Run(*key),
+            ran,
+            |_, _| Vec::new(),
+        );
+        assert_eq!(pool.runs(3, |part| part, |part| part), [0, 1, 2]);
+        // Other tests' workers may end tasks too: at least these 35 ended.
+        assert!(ENDED.load(SeqCst) - before >= 35);
     }
 
     #[test]
