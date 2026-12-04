@@ -929,7 +929,10 @@ longer drops the newest walk in `prepare_alone`, since it gathers nothing: the r
 19 (afb80220), three runs: 0pack `pdd` 0x58e3d0 1.04 and 0x62ecf0 0.98, pumasim `pdd` 0x23fdf0 1.00
 and 0x4baf30 1.01, the pumasim session 1.01, vim `afi; pdd` 1.01, bash `pdf` 1.01; peak RSS within
 1.07; every output the same. The session's RSS against one cold request (2.01x, D588's 1.3x) fails
-as round 19's does (1.93x).
+as round 19's does (1.93x). It is live heap, not retention (`alloc-count` at 9777ba28f, W = 64:
+the session's heap peaks at 514 MB against the cold request's 244, 2.10x; at W = 1, 291 against
+244, 1.19x; `MIMALLOC_PURGE_DELAY=0` moves neither RSS): invariant 10 fails at the pinned W on
+every round-19 build, and CI grades it there once its base states `anal.threads` (e8c66085 does).
 
 ### A1 over radare2's ELF corpus
 
@@ -1903,6 +1906,15 @@ read of that slot; any other use is.
   (`_Unwind_GetGR` `int`, `read_encoded_value_with_base` `u8`). x86-64 equivalence holds 828 of 828;
   AArch64 equivalence is not run here (the baseline counts with a qemu plugin, perf here), so CI's
   shard grades it and `openAt` is the mover to judge.
+- **AArch64 movers (judged 2026-12-04, at 9777ba28f).** AArch64 equivalence holds 826 of 828. On
+  AArch64 the first argument and the result share x0, so a -O0 `return q` is this rule's restore:
+  `branchy.c` gcc-O0 `narrow64` (0x400940, `str x0, [sp, 8]; ldr x0, [sp, 8]`; `uint32_t(uint64_t)`)
+  goes from `fcn_400940(r2sleigh_word_u64 arg0)` returning `r2sleigh_carrier_u64(arg0)` to at
+  least 0 at a `HandedBack` floor, its unproven return spelling X0_0 as an `unadmitted-argument`
+  residual; `main`'s call to it is `CallNotRendered`, `keep_rdx`'s price. clang-O0 reloads into x8
+  and `mov w0, w8`, another register, so is unmoved. The two are D758's, and await CI's bless (D5).
+  Unchanged by the move: the result side still says `WidthBetween`, not `HandedBack`, since
+  `returns_the_callers_value` walks only `Phi`s while this walk passes the promoted slot's `Copy`.
 
 ## What it deletes
 
