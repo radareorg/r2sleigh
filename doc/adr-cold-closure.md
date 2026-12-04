@@ -1918,8 +1918,8 @@ read alone (D320, D363, D695), and the restore is a fact of the body's lift.
   its convention clobbers, and asks OR22's walk (`arity::restores_its_entry`) of each candidate over
   every return: restored iff no operation, no other entry, no entry off its home and no constant
   reaches it, and no call clobbers it on a path. It is computed only where `unwritten` is (every
-  exit a return or a declared `Never`; a call naming no callee or an unstated read leaves nothing
-  unwritten but its restores are still read) and only for registers a sieve passes (`FrameSlots`):
+  exit a return or a declared `Never`; a call naming no callee or `cpuid`'s unstated read leaves
+  nothing unwritten but its restores are still read) and only for registers a sieve passes (`FrameSlots`):
   some path stores the register's entry value through a frame address, loads it back through one
   with no call between, and reaches a return still holding it, a frame address being the stack or
   frame pointer plus or minus constants, followed through a block's temporaries. A call between
@@ -1946,10 +1946,25 @@ read alone (D320, D363, D695), and the restore is a fact of the body's lift.
   their kept set); anywhere else the copy back is rooted, D734's read, and needs no floor. An entry
   back at its home through merges and byte views alone is OR22's no-read as before. A1's witness
   (`RawReads`) reads the one rule.
-- **The result side** asks the same walk (`arity::hands_back_the_callers`): some return hands back
-  the carrier's whole entry value through copies and merges, so a promoted slot's `Copy` is a
-  hand-back, as a `Phi` was. On AArch64 gcc -O0 `narrow64` (`str x0, [sp, 8]; ldr x0, [sp, 8]`) x0
+- **The result side** asks the same walk (`arity::hands_back_the_callers`) under the machine's
+  `Homes`: the returns hand back every byte of the carrier's entry at its home through copies, merges
+  and byte views, so a promoted slot's `Copy` is a hand-back, as a `Phi` was. On AArch64 gcc -O0 `narrow64` (`str x0, [sp, 8]; ldr x0, [sp, 8]`) x0
   is the named result, so the copy back is read: `narrow64(arg0)` returns `arg0`, an entry input.
+- **An unstated write restores nothing.** An operation whose writes the lift does not state
+  (`R2ILOp::writes_unstated`: a `CallOther` such as `syscall` or `svc`, `Unimplemented`) on a path
+  to a return empties the whole row, as it did before D758: `read(0, rsp, 8)` between `push rdx` and
+  `pop rdx` hands back the bytes read, and promotion does not see the frame address in rsi reach the
+  `syscall`, so the walk alone would call it a restore (`a_save_an_unstated_write_may_reach_is_no_restore`).
+  The sieve resets on one as on a call. `cpuid` writes its output alone and stays read, but the x86
+  lift spells it `Unimplemented`. So the futex `syscall` in `__lll_lock_wait_private` and
+  `__lll_lock_wake_private` (`push rdx; ...; syscall; pop rdx`) restores nothing: they read rdx
+  (at least 3, a supervisor entry), and their callers floor as at e8c66085 (radare2's `libc.so.6`:
+  `openlog` 3, `getprotobynumber` 3 where C says 1, `_IO_seekpos` 3, `getutline_r` 3, `_mid_memalign`
+  3, `__fopen_internal` 2 at an indirect call and `_IO_new_file_fopen`). Reading that restore again
+  needs the kernel's memory effect stated (D771).
+- **Bounded.** The construction polls the request's control (`KeptBy::control`, the engine's
+  `ssa_execution_control`): stopped, the row restores nothing, and `effect_on_flow` polls the stop so
+  no stopped row is kept.
 - **Not stated.** A save live across a call: read under no callee's statement, a call may write its
   argument area, which holds every slot above the stack pointer at the call, so `_mcount`'s saves
   promote no slot and keep nothing (the `-pg` arguments stay a read). A restore through another
@@ -1958,9 +1973,11 @@ read alone (D320, D363, D695), and the restore is a fact of the body's lift.
 - **Cost.** The sieve is `O(ops × t)` over the blocks reaching a return, `t` the temporaries live in
   a block. A body it passes costs one construction and promotion, `O(ops)` plus promotion's walk,
   then per candidate one `FunctionLiveOut` and one `O(V × 68)` walk, once per held
-  `RegisterEffects` row. An alone read now asks its root's row too: the D403 work counts move by
-  those rows' walks and import boundaries (0pack `ax` 22 to 28 walks, 5 to 14 boundaries; the
-  pumasim session 11,440 to 11,445 walks), each output unchanged.
+  `RegisterEffects` row. An alone read now asks its root's row too, before it runs: a worker reads
+  only what `Gathered::of` asked (D695), so an ask at the copy back would miss and read the body
+  again on the database thread. The D403 work counts move by those rows' walks and import
+  boundaries (0pack `ax` 22 to 28 walks, 5 to 14 boundaries; the pumasim session 11,440 to 11,445
+  walks), each output unchanged.
 - **Tests.** `a_register_saved_and_loaded_back_is_kept` (popped elsewhere, saved where a call may
   write, after a call defined it, with no frame: not kept); `a_restore_hands_back_every_byte_on_every_path`;
   `the_callers_value_comes_back_through_copies_and_merges_whole`; `handed_back_roots_*` (a copy back
