@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use super::requests::{ListedLines, Survey};
+use super::requests::{ListedClaims, Survey};
 use super::snapshot::{Answers, Read, Snapshot, Supervisor, Tables, Walks};
 use super::{Source, View};
 
@@ -21,10 +21,10 @@ struct Task<'a> {
     supervisor: Supervisor,
 }
 
-/// What a worker's listing came to: the lines, or why the body is unread, with what the read
-/// took; or a question only this thread answers.
+/// What a worker's listing came to: what the index keeps of it, or why the body is unread, with
+/// what the read took; or a question only this thread answers.
 enum Listed {
-    Read(Box<(ListedLines, Read)>),
+    Read(Box<(ListedClaims, Read)>),
     Here,
     Stopped,
 }
@@ -35,7 +35,7 @@ pub(super) fn listed<S: Source + Sync + 'static>(
     view: &View<'_, S>,
     survey: &Survey,
     walked: &BTreeMap<u64, Result<bool, crate::native::NativeRefusal>>,
-) -> BTreeMap<u64, ListedLines> {
+) -> BTreeMap<u64, ListedClaims> {
     let db = view.db;
     let pool = db.inputs().pool();
     let bodies = (walked.iter())
@@ -175,7 +175,10 @@ fn list_apart<S: Source + Sync>(
             Ok(walk) => {
                 let reads = (&snapshot as _, &snapshot as _);
                 let at = (task.entry, endian);
-                super::requests::listed_from(reads, (walks.parts.call(), decoder), at, walk)
+                let listed =
+                    super::requests::listed_from(reads, (walks.parts.call(), decoder), at, walk);
+                // Reduced here: the batch holds every body's result until its last (D759).
+                super::requests::claimed(task.entry, listed)
             }
             Err(refusal) => Err((crate::query::Unread::Refused(refusal), Vec::new())),
         }

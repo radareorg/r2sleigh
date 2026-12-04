@@ -196,8 +196,8 @@ impl Pool {
         });
     }
 
-    /// `parts` tasks on the first `parts` workers, each gathered here, their results in part
-    /// order; a part's panic unwinds here (D696).
+    /// `parts` tasks on the first `parts` workers, each gathered here, their results in part order,
+    /// all held until the last ends (return what is kept, D759); a panic unwinds here (D696).
     pub fn runs<T: Send, R: Send>(
         &self,
         parts: usize,
@@ -256,6 +256,7 @@ fn pull<T, R>(
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| run(task)));
         // The receiver outlives the batch: the send cannot fail.
         let _ = sent.send((place, result));
+        crate::allocation::task_ended();
     }
 }
 
@@ -401,6 +402,7 @@ impl<R> Results<R> {
             let result = std::panic::catch_unwind(AssertUnwindSafe(|| run(task)));
             // The receiver is gone only where this thread unwinds: nothing reads it.
             let _ = sent.send((place, result));
+            crate::allocation::task_ended();
         });
     }
 }
@@ -736,6 +738,41 @@ mod tests {
         finished.sort_unstable();
         let order = (0..9).map(|key| (key, Some(key))).collect::<Vec<_>>();
         assert_eq!(finished, order);
+    }
+
+    #[test]
+    fn each_task_a_worker_ends_tells_the_allocator() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        static ON_WORKER: AtomicUsize = AtomicUsize::new(0);
+        static ELSEWHERE: AtomicUsize = AtomicUsize::new(0);
+        // Only the owning worker's collect returns its pages, so the hook runs on no other thread.
+        crate::allocation::on_task_end(|| {
+            let ended = match rayon::current_thread_index() {
+                Some(_) => &ON_WORKER,
+                None => &ELSEWHERE,
+            };
+            ended.fetch_add(1, SeqCst);
+        });
+        let batch = |pool: &Pool| {
+            let ran = |key| key;
+            let finish = |_: &u32, _| Vec::new();
+            pool.breadth_first(
+                0u32..32,
+                &Results::default(),
+                |_, key| Step::Run(*key),
+                ran,
+                finish,
+            );
+            assert_eq!(pool.runs(3, |part| part, |part| part), [0, 1, 2]);
+            assert_eq!(pool.runs(1, |part| part, |part| part), [0]);
+        };
+        let before = ON_WORKER.load(SeqCst);
+        batch(&Pool::new(4).expect("a pool"));
+        // Other tests' workers may end tasks too: at least these 35 ended.
+        assert!(ON_WORKER.load(SeqCst) - before >= 35);
+        // W = 1 and a one-part batch run here: no task ends on a worker of theirs.
+        batch(&Pool::new(1).expect("a pool"));
+        assert_eq!(ELSEWHERE.load(SeqCst), 0);
     }
 
     #[test]
