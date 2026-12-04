@@ -1097,40 +1097,17 @@ impl<'a, B: Lifted> CallerFlow<'a, B> {
         let Some(reaching) = self.reaching_a_return(never) else {
             return none;
         };
-        let mut written = empty();
         let mut touched = Touched::new(bases, outermost);
-        let mut pending = Vec::new();
-        // A call naming no callee or `cpuid`'s unstated read leaves nothing unwritten; a restore its SSA reads.
-        let mut opaque = false;
         let reached = (self.blocks.iter().enumerate()).filter(|(at, _)| reaching[*at]);
-        for (at, block) in reached {
-            touched.enter_block();
-            for (op, operation) in block.lifted().ops.iter().enumerate() {
-                touched.step(operation);
-                if operation.is_call() {
-                    match callee(at, op) {
-                        Some(entered) => pending.push(entered),
-                        None => opaque = true,
-                    }
-                    continue;
-                }
-                let through = |access: r2il::MemoryAccess<'_>| access.space == SpaceId::Register;
-                // An unstated write may land in a saved slot (`syscall` reading into the frame).
-                if operation.memory_accesses().any(through) || operation.writes_unstated() {
-                    return none;
-                }
-                opaque |= operation.reads_unstated();
-                let output = operation
-                    .output()
-                    .filter(|out| out.space == SpaceId::Register);
-                let storage = output.map(CanonicalStorageId::from_varnode);
-                let overlapped = storage.map(|storage| overlapping(outermost, storage));
-                overlapped
-                    .into_iter()
-                    .flatten()
-                    .for_each(|at| written.insert(at));
-            }
-        }
+        let reached = reached.map(|(at, block)| (at, block.lifted()));
+        let Some(Writes {
+            written,
+            mut pending,
+            opaque,
+        }) = writes(reached, &mut touched, callee, outermost)
+        else {
+            return none;
+        };
         pending.sort_unstable();
         pending.dedup();
         let Some(clobbers) = clobbers else {
@@ -1248,6 +1225,52 @@ impl<'a> Touched<'a> {
     fn round_trips(&self) -> UniverseSet {
         self.stored.and(&self.loaded)
     }
+}
+
+/// What the operations `unwritten` reads write: the registers, each call's callee, and whether a
+/// call naming none or `cpuid`'s unstated read leaves nothing unwritten (a restore its SSA reads).
+struct Writes {
+    written: UniverseSet,
+    pending: Vec<u64>,
+    opaque: bool,
+}
+
+/// `Writes` over the `reached` blocks, `touched` stepped through each operation; `None` where an
+/// unstated write may land in a saved slot (`syscall` reading into the frame). O(ops × t).
+fn writes<'b>(
+    reached: impl Iterator<Item = (usize, &'b R2ILBlock)>,
+    touched: &mut Touched<'_>,
+    callee: &dyn Fn(usize, usize) -> Option<u64>,
+    outermost: &[CanonicalStorageId],
+) -> Option<Writes> {
+    let through = |access: r2il::MemoryAccess<'_>| access.space == SpaceId::Register;
+    let mut writes = Writes {
+        written: UniverseSet::empty(outermost.len()),
+        pending: Vec::new(),
+        opaque: false,
+    };
+    for (at, block) in reached {
+        touched.enter_block();
+        for (op, operation) in block.ops.iter().enumerate() {
+            touched.step(operation);
+            if operation.is_call() {
+                let entered = callee(at, op);
+                writes.opaque |= entered.is_none();
+                writes.pending.extend(entered);
+                continue;
+            }
+            if operation.memory_accesses().any(through) || operation.writes_unstated() {
+                return None;
+            }
+            writes.opaque |= operation.reads_unstated();
+            let output = (operation.output()).filter(|out| out.space == SpaceId::Register);
+            let storage = output.map(CanonicalStorageId::from_varnode);
+            (storage.into_iter())
+                .flat_map(|storage| overlapping(outermost, storage))
+                .for_each(|at| writes.written.insert(at));
+        }
+    }
+    Some(writes)
 }
 
 /// What a temporary holds, as the sieve reads it.

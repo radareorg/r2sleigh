@@ -951,9 +951,8 @@ impl SsaGraph {
         values
     }
 
-    /// The storage the caller filled that `value` is at the entry, as wide as the value: a formal
-    /// lane's projection its lane, a root's entry value (version 0, no definition) its register.
-    /// The one entry predicate: `EntryCandidates` indexes it, `caller_supplied` asks it (D693).
+    /// The one entry predicate (D693): the storage the caller filled that `value` is at the entry,
+    /// as wide as it: a formal lane's projection its lane, an undefined version 0 its register.
     pub fn entry_storage(&self, value: ValueId) -> Option<CanonicalStorageId> {
         let held = self.value(value)?;
         let entry = || {

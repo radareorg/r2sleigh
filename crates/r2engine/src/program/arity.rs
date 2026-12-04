@@ -553,8 +553,7 @@ fn contained<S: Source + Sync + 'static>(
 }
 
 /// What a member whose alone read is `read` states to a caller laid out as `caller`: the bottom,
-/// then its `iterate`'s statement; a declaration (no recovery ran) as stated; nothing (D411) with
-/// no interface or where its skeleton places no register.
+/// then its `iterate`'s statement; a declaration as stated; else nothing (D411).
 fn member_statement(
     read: Option<&CalleeRead>,
     caller: &AritySkeleton,
@@ -573,9 +572,8 @@ fn member_statement(
     Some(CalleeArity::stated(interface, statement, slots, &placed))
 }
 
-/// A member's row: its alone interface restated to its settled `statement`; a declaration as
-/// stated; nothing (D411) where no interface stands, no iterate settled or restating fails, never
-/// the alone arity unsettled.
+/// A member's row: its alone interface restated to its settled `statement`, a declaration as
+/// stated; else nothing (D411), never the alone arity unsettled.
 fn row(
     read: Option<&CalleeRead>,
     statement: Option<Option<&SettledStatement>>,
