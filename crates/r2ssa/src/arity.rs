@@ -234,27 +234,22 @@ impl CalleeArity {
         )
     }
 
-    /// What `settled` states of `skeleton`'s body to a call: `of` over [`restated`] of `interface`,
-    /// its alone statement; `None` where the skeleton places no register.
+    /// What `statement` states of a settled body to a call: `of` over [`restated`] of `interface`,
+    /// its alone statement, read from the same projection.
     pub fn stated(
         interface: &r2source::SourceFunctionInterface,
-        (skeleton, settled): (&AritySkeleton, &Settled),
+        statement: &SettledStatement,
         slots: usize,
         placed: &dyn Fn(crate::CanonicalStorageId) -> Option<usize>,
-    ) -> Option<Self> {
-        let parameters = settled_parameters(skeleton, settled)?;
-        let parameters = (parameters.iter())
+    ) -> Self {
+        let parameters = (statement.parameters.iter())
             .map(|parameter| {
                 let read = parameter.slot.basis != r2source::Basis::Convention;
                 (parameter.location, read)
             })
             .collect::<Vec<_>>();
-        Some(Self::over(
-            interface,
-            (&parameters, settled.floor.as_ref()),
-            slots,
-            placed,
-        ))
+        let floor = statement.floor.as_ref();
+        Self::over(interface, (&parameters, floor), slots, placed)
     }
 
     /// One statement: `parameters`, each where it is and whether it is read, with `floor`, and the
@@ -269,9 +264,8 @@ impl CalleeArity {
         placed: &dyn Fn(crate::CanonicalStorageId) -> Option<usize>,
     ) -> Self {
         let variadic = interface.is_variadic();
-        // As `bounds_all_but_a_tail` and `bounds_call_reads` read the interface, over `floor`.
-        let bounded = interface.unbounded_reads().is_none()
-            && !floor.is_some_and(SourceArityFloor::reads_past);
+        // `bounds_call_reads` is `!variadic && bounds_all_but_a_tail`, here over `floor`.
+        let bounded = interface.bounds_all_but_a_tail_with(floor);
         let mut arity = Self {
             exact: !variadic && bounded,
             tail_bounds: variadic && bounded,
@@ -474,31 +468,14 @@ fn settle_against(
     skeleton: &AritySkeleton,
     statement_of: &dyn Fn(u64) -> Option<CalleeArity>,
 ) -> Settled {
-    let statements = (skeleton.columns.iter())
-        .filter_map(|column| match column.callee {
-            Callee::Body(entry) => Some(entry),
-            Callee::Fixed(_) => None,
-        })
-        .map(|entry| (entry, statement_of(entry)))
-        .collect::<BTreeMap<_, _>>();
-    let stated = |entry: u64| statements.get(&entry).and_then(Option::as_ref);
+    let calls = Calls::of(skeleton, statement_of);
+    let stated = |entry: u64| calls.stated(entry);
     let mut uses = skeleton.uses.to_vec();
-    let integer = section_of(skeleton, |section| {
-        matches!(section, Section::Integer | Section::Shared)
-    });
-    // Each call's reason to read past what it lists, once.
-    let unproven = (skeleton.columns.iter())
-        .map(|column| unproven(column, stated, integer.clone()))
-        .collect::<Vec<_>>();
-    let credited = credit(skeleton, stated, &integer, &mut uses);
-    // What each call may read, whatever its callee's exactness (D694).
-    let float = section_of(skeleton, |section| matches!(section, Section::Float));
-    let mays = (skeleton.columns.iter().zip(&unproven))
-        .map(|(column, call)| call_may(column, stated, *call, (integer.clone(), float.clone())))
-        .collect::<Vec<_>>();
+    let credited = credit(skeleton, stated, &calls.integer, &mut uses);
+    let mays = calls.mays(skeleton);
     let handed = handed_area(skeleton, &mays);
-    let reached = reached_by_calls(skeleton, &unproven, &mays);
-    let causes = unreached_calls(skeleton, stated, &unproven);
+    let reached = reached_by_calls(skeleton, &calls.unproven, &mays);
+    let causes = unreached_calls(skeleton, stated, &calls.unproven);
     let mut sections = Sections {
         may_read: IdSet::new(uses.len()),
         counts: Vec::with_capacity(skeleton.sections.len()),
@@ -521,6 +498,55 @@ fn settle_against(
         area,
         floor,
         may_read: sections.may_read,
+    }
+}
+
+/// Each call as `settle` reads it, which `settle_against` and `uncontained` share: its callee's
+/// statement, the integer and float sections, and its reason to read past what it lists.
+struct Calls {
+    statements: BTreeMap<u64, Option<CalleeArity>>,
+    integer: Range<usize>,
+    float: Range<usize>,
+    unproven: Vec<Option<SourceUnprovenCall>>,
+}
+
+impl Calls {
+    /// O(calls log callees) statements, each call's `unproven` reason once.
+    fn of(skeleton: &AritySkeleton, statement_of: &dyn Fn(u64) -> Option<CalleeArity>) -> Self {
+        let statements = (skeleton.columns.iter())
+            .filter_map(|column| match column.callee {
+                Callee::Body(entry) => Some(entry),
+                Callee::Fixed(_) => None,
+            })
+            .map(|entry| (entry, statement_of(entry)))
+            .collect::<BTreeMap<_, _>>();
+        let integer = section_of(skeleton, |section| {
+            matches!(section, Section::Integer | Section::Shared)
+        });
+        let float = section_of(skeleton, |section| matches!(section, Section::Float));
+        let stated = |entry: u64| statements.get(&entry).and_then(Option::as_ref);
+        let unproven = (skeleton.columns.iter())
+            .map(|column| unproven(column, stated, integer.clone()))
+            .collect();
+        Self {
+            statements,
+            integer,
+            float,
+            unproven,
+        }
+    }
+
+    fn stated(&self, entry: u64) -> Option<&CalleeArity> {
+        self.statements.get(&entry).and_then(Option::as_ref)
+    }
+
+    /// What each call may read, whatever its callee's exactness (D694).
+    fn mays(&self, skeleton: &AritySkeleton) -> Vec<MayRead<'_>> {
+        let sections = || (self.integer.clone(), self.float.clone());
+        let stated = |entry: u64| self.stated(entry);
+        (skeleton.columns.iter().zip(&self.unproven))
+            .map(|(column, call)| call_may(column, stated, *call, sections()))
+            .collect()
     }
 }
 
@@ -983,15 +1009,41 @@ fn settled_parameters(
     Some(parameters)
 }
 
-/// `interface`, `skeleton`'s alone statement, restated to `settled` (D694) so `CalleeArity::of`
-/// reads it as `CalleeArity::stated` does; `None` where it places no register or cannot restate.
+/// What a settled body states to its callers (D694), the one projection of `Settled` they read:
+/// `CalleeArity::stated` and [`restated`] read it, and a fixpoint compares it (`reads_apart`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettledStatement {
+    /// Its register parameters, then the argument area's behind a full section (rule 4).
+    pub parameters: Vec<r2source::SourceSettledParameter>,
+    pub floor: Option<SourceArityFloor>,
+}
+
+impl SettledStatement {
+    /// What `settled` states of `skeleton`'s body; `None` where the skeleton places no register.
+    /// O(R + A).
+    pub fn of(skeleton: &AritySkeleton, settled: &Settled) -> Option<Self> {
+        Some(Self {
+            parameters: settled_parameters(skeleton, settled)?,
+            floor: settled.floor.clone(),
+        })
+    }
+
+    /// Whether a caller reads `other` apart from this: a parameter, or the floor's reach.
+    pub fn reads_apart(&self, other: &Self) -> bool {
+        let (floor, other_floor) = (self.floor.as_ref(), other.floor.as_ref());
+        self.parameters != other.parameters
+            || floor.map(SourceArityFloor::reach) != other_floor.map(SourceArityFloor::reach)
+    }
+}
+
+/// `interface`, a body's alone statement, restated to `statement` (D694) so `CalleeArity::of`
+/// reads it as `CalleeArity::stated` does; `None` where it cannot restate.
 pub fn restated(
     interface: &r2source::SourceFunctionInterface,
-    skeleton: &AritySkeleton,
-    settled: &Settled,
+    statement: &SettledStatement,
 ) -> Option<r2source::SourceFunctionInterface> {
-    let parameters = settled_parameters(skeleton, settled)?;
-    (interface.with_settled_parameters(&parameters, settled.floor.clone())).ok()
+    let floor = statement.floor.clone();
+    (interface.with_settled_parameters(&statement.parameters, floor)).ok()
 }
 
 /// What a call `statement` bounds reads: its listed slots and the tail the call fixes.
@@ -1214,27 +1266,14 @@ pub fn uncontained(
     let registers = (raw.iter().map(DenseId::index)).filter(lacks).collect();
     // Each call's callee read as `settle` reads it: a self call reads the row itself.
     let own = CalleeArity::settled(skeleton, settled);
-    let statements = (skeleton.columns.iter())
-        .filter_map(|column| match column.callee {
-            Callee::Body(entry) if entry != skeleton.entry => Some(entry),
-            _ => None,
-        })
-        .map(|entry| (entry, statement_of(entry)))
-        .collect::<BTreeMap<_, _>>();
-    let stated = |entry: u64| match entry == skeleton.entry {
-        true => Some(&own),
-        false => statements.get(&entry).and_then(Option::as_ref),
-    };
-    let integer = section_of(skeleton, |section| {
-        matches!(section, Section::Integer | Section::Shared)
+    let calls = Calls::of(skeleton, &|entry| match entry == skeleton.entry {
+        true => Some(own.clone()),
+        false => statement_of(entry),
     });
-    let float = section_of(skeleton, |section| matches!(section, Section::Float));
     let mut witnessed = raw.clone();
     let mut handed = Vec::new();
-    for column in &skeleton.columns {
-        let call = unproven(column, stated, integer.clone());
-        let may = call_may(column, stated, call, (integer.clone(), float.clone()));
-        let found = handed_in(skeleton, (column, column.handed.as_deref()?), &may);
+    for (column, may) in skeleton.columns.iter().zip(&calls.mays(skeleton)) {
+        let found = handed_in(skeleton, (column, column.handed.as_deref()?), may);
         witnessed.union_with(&found);
         let fed = found.iter().map(DenseId::index).filter(lacks);
         let fed = fed.collect::<Vec<_>>();
@@ -3778,16 +3817,17 @@ mod tests {
             floor3(&[0, 1], None),
         ] {
             let settled = settle(&body, &|_| Some(statement.clone()));
-            let restated = restated(&interface, &body, &settled).expect("it restates");
-            let stated = CalleeArity::stated(&interface, (&body, &settled), 3, &placed);
-            assert_eq!(Some(CalleeArity::of(&restated, 3, &placed)), stated);
+            let statement = SettledStatement::of(&body, &settled).expect("it places");
+            let restated = restated(&interface, &statement).expect("it restates");
+            let stated = CalleeArity::stated(&interface, &statement, 3, &placed);
+            assert_eq!(CalleeArity::of(&restated, 3, &placed), stated);
             let integers = restated.parameters().len();
             assert_eq!(integers, settled.counts[0]);
             assert_eq!(restated.arity_floor(), settled.floor.as_ref());
         }
         body.registers = Box::default();
         let settled = settle(&body, &none);
-        assert_eq!(restated(&interface, &body, &settled), None);
+        assert_eq!(SettledStatement::of(&body, &settled), None);
     }
 
     #[test]
@@ -4159,8 +4199,8 @@ mod tests {
         let own_call = CalleeArity::settled(body, settled);
         let own_may = own_call.may_read.as_ref().map_or(0b1111, bits_of);
         let placed = |storage: CanonicalStorageId| body.slot_of(storage);
-        let stated = CalleeArity::stated(interface, (body, settled), 4, &placed);
-        let stated = stated.expect("every slot is placed");
+        let statement = SettledStatement::of(body, settled).expect("every slot is placed");
+        let stated = CalleeArity::stated(interface, &statement, 4, &placed);
         let stated_may = stated.may_read.as_ref().map_or(0b1111, bits_of);
         let problems = [
             (truth & !may != 0, "may_read misses a slot truly read"),

@@ -262,15 +262,15 @@ pub(super) fn witness<S: Source + Sync + 'static>(
     None
 }
 
-/// Each parameter's slot, class and argument-area offset, and whether and where the floor reads
-/// past them: what the witness compares of an arity, widths and bases free.
-type Places = (
+/// Each parameter's slot, class and argument-area offset, and the floor's reach as a caller reads
+/// it (`SourceArityFloor::reach`): what the witness compares of an arity, widths and bases free.
+type Places<'i> = (
     Vec<(u32, r2source::convention::SlotClass, Option<i64>)>,
-    Option<(bool, Option<Vec<r2ssa::CanonicalStorageId>>)>,
+    Option<(bool, Option<&'i [r2ssa::CanonicalStorageId]>)>,
 );
 
 /// An interface's arity as the witness compares it (`Places`).
-fn arity(interface: &SourceFunctionInterface) -> Places {
+fn arity(interface: &SourceFunctionInterface) -> Places<'_> {
     let places = interface.parameters().iter().map(|parameter| {
         let stacked = match parameter.location() {
             SourceParameterLocation::Stack { offset, .. } => Some(offset),
@@ -278,9 +278,10 @@ fn arity(interface: &SourceFunctionInterface) -> Places {
         };
         (parameter.slot().id, parameter.class(), stacked)
     });
-    let floor = interface.arity_floor();
-    let past = floor.map(|floor| (floor.reads_past(), floor.past().map(<[_]>::to_vec)));
-    (places.collect(), past)
+    let reach = interface
+        .arity_floor()
+        .map(r2source::SourceArityFloor::reach);
+    (places.collect(), reach)
 }
 
 /// A body's statement as `Arity` settles it; `None` where its read states none.

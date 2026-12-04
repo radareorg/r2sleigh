@@ -5,8 +5,7 @@ use std::any::TypeId;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use r2ssa::arity::{AritySkeleton, Callee, CalleeArity, Settled, Uncontained};
-use r2ssa::body_boundary::SlotUse;
+use r2ssa::arity::{AritySkeleton, Callee, CalleeArity, Settled, SettledStatement, Uncontained};
 use r2ssa::dense::{DenseId, Node as Dense, Reached};
 
 use super::analysis::{AloneInterface, CalleeReads, Shared};
@@ -399,9 +398,9 @@ struct Component<'c, 'v, S: Source + Sync + 'static> {
 /// A member's row: its statement, or nothing (D411).
 type Statement = Option<Arc<r2source::SourceFunctionInterface>>;
 
-/// One member's iterate: what its skeleton settles to so far, `None` before its first evaluation
-/// (the exact statement of nothing, the lattice's bottom).
-type Iterate = Option<Settled>;
+/// One member's iterate: what its skeleton settles to so far and what that states to its callers,
+/// `None` before its first evaluation (the exact statement of nothing, the lattice's bottom).
+type Iterate = Option<(Settled, Option<SettledStatement>)>;
 
 /// A member's iterate at the fixpoint, with what A1 finds its settled arity leaves out.
 type Solved = (Iterate, Option<Uncontained>);
@@ -417,11 +416,9 @@ impl<S: Source + Sync + 'static> Component<'_, '_, S> {
             stating: &stating,
         };
         (members.solve().into_iter().enumerate())
-            .map(|(at, (settled, uncontained))| {
-                (
-                    row(self.reads[at].as_deref(), settled.as_ref()),
-                    uncontained,
-                )
+            .map(|(at, (iterate, uncontained))| {
+                let statement = iterate.as_ref().map(|(_, statement)| statement.as_ref());
+                (row(self.reads[at].as_deref(), statement), uncontained)
             })
             .collect()
     }
@@ -478,18 +475,24 @@ impl Members<'_> {
     /// What A1 finds member `at`'s settled arity leaves out, its callees as `iterates` state them.
     fn uncontained(&self, at: usize, iterates: &[Iterate]) -> Option<Uncontained> {
         let skeleton = (self.reads[at].as_ref()).and_then(|read| read.skeleton.as_ref())?;
-        let settled = iterates[at].as_ref()?;
+        let (settled, _) = iterates[at].as_ref()?;
         let statement_of = |entry| self.statement_of(skeleton, entry, iterates);
         r2ssa::arity::uncontained(skeleton, settled, &statement_of)
     }
 
-    /// `settle` over member `at`'s skeleton against its callees as `statement_of` states them.
-    /// `None` where the member states no skeleton.
-    fn evaluate(&self, at: usize, iterates: &[Iterate]) -> Option<Settled> {
+    /// `settle` over member `at`'s skeleton against its callees as `statement_of` states them, with
+    /// what that states to its callers. `None` where the member states no skeleton.
+    fn evaluate(
+        &self,
+        at: usize,
+        iterates: &[Iterate],
+    ) -> Option<(Settled, Option<SettledStatement>)> {
         let read = self.reads[at].as_ref()?;
         let skeleton = read.skeleton.as_ref()?;
         let statement_of = |entry| self.statement_of(skeleton, entry, iterates);
-        Some(r2ssa::arity::settle(skeleton, &statement_of))
+        let settled = r2ssa::arity::settle(skeleton, &statement_of);
+        let statement = SettledStatement::of(skeleton, &settled);
+        Some((settled, statement))
     }
 
     /// What the body at `entry` states to a caller whose slots `caller` lays out: a member as
@@ -550,35 +553,38 @@ fn contained<S: Source + Sync + 'static>(
 }
 
 /// What a member whose alone read is `read` states to a caller laid out as `caller`: the bottom,
-/// then its `iterate`; a declaration (no recovery ran) as stated; nothing (D411) with no interface.
+/// then its `iterate`'s statement; a declaration (no recovery ran) as stated; nothing (D411) with
+/// no interface or where its skeleton places no register.
 fn member_statement(
     read: Option<&CalleeRead>,
     caller: &AritySkeleton,
-    iterate: Option<&Settled>,
+    iterate: Option<&(Settled, Option<SettledStatement>)>,
 ) -> Option<CalleeArity> {
     let slots = caller.registers.len();
     let interface = read?.interface.as_ref()?;
     let placed = |storage| caller.slot_of(storage);
-    let Some(skeleton) = read?.skeleton.as_ref() else {
+    if read?.skeleton.is_none() {
         return Some(CalleeArity::of(interface, slots, &placed));
-    };
-    let Some(settled) = iterate else {
+    }
+    let Some((_, statement)) = iterate else {
         return Some(CalleeArity::nothing(slots));
     };
-    CalleeArity::stated(interface, (skeleton, settled), slots, &placed)
+    let statement = statement.as_ref()?;
+    Some(CalleeArity::stated(interface, statement, slots, &placed))
 }
 
-/// A member's row: its alone interface restated to its `settled` arity; a declaration as stated;
-/// nothing (D411) where no interface stands or restating fails, never the alone arity unsettled.
+/// A member's row: its alone interface restated to its settled `statement`; a declaration as
+/// stated; nothing (D411) where no interface stands, no iterate settled or restating fails, never
+/// the alone arity unsettled.
 fn row(
     read: Option<&CalleeRead>,
-    settled: Option<&Settled>,
+    statement: Option<Option<&SettledStatement>>,
 ) -> Option<Arc<r2source::SourceFunctionInterface>> {
     let interface = read?.interface.as_ref()?;
     let Some(skeleton) = read?.skeleton.as_ref() else {
         return Some(Arc::new(interface.clone()));
     };
-    let restated = r2ssa::arity::restated(interface, skeleton, settled?);
+    let restated = statement?.and_then(|statement| r2ssa::arity::restated(interface, statement));
     if restated.is_none() {
         r2il::refusal_evidence!(
             "arity",
@@ -593,7 +599,7 @@ fn row(
 /// rises: each slot's `c` facts rise at most twice, A ≤ HOLE_BUDGET: `O(k + c·(R + A)·E)` (D694).
 fn least_fixpoint(
     callers: &[Vec<usize>],
-    evaluate: &mut dyn FnMut(usize, &[Iterate]) -> Option<Settled>,
+    evaluate: &mut dyn FnMut(usize, &[Iterate]) -> Iterate,
 ) -> Vec<Iterate> {
     let mut iterates: Vec<Iterate> = vec![None; callers.len()];
     let mut pending = (0..callers.len()).collect::<std::collections::BTreeSet<_>>();
@@ -601,7 +607,9 @@ fn least_fixpoint(
         let Some(settled) = evaluate(at, &iterates) else {
             continue;
         };
-        let moved = iterates[at].as_ref().is_none_or(|was| rises(was, &settled));
+        let moved = iterates[at]
+            .as_ref()
+            .is_none_or(|was| rises(&was.1, &settled.1));
         iterates[at] = Some(settled);
         if moved {
             pending.extend(callers[at].iter().copied());
@@ -610,19 +618,13 @@ fn least_fixpoint(
     iterates
 }
 
-/// Whether what a caller reads of an iterate (`CalleeArity::stated`) rose: counts, bases, the
-/// floor's reach and listed registers, the may-read set, the argument area; never causes' names.
-fn rises(was: &Settled, now: &Settled) -> bool {
-    let read = |settled: &Settled| {
-        let floor = settled.floor.as_ref();
-        let past = floor.map(|floor| (floor.reads_past(), floor.past().map(<[_]>::to_vec)));
-        let bases = settled.uses.iter().map(SlotUse::basis).collect::<Vec<_>>();
-        (past, settled.full, bases)
-    };
-    now.counts != was.counts
-        || now.area != was.area
-        || now.may_read != was.may_read
-        || read(now) != read(was)
+/// Whether what a caller reads of an iterate (`CalleeArity::stated`) moved: its statement, apart
+/// (`SettledStatement::reads_apart`); a caller reads nothing else of it, so a rerun would repeat.
+fn rises(was: &Option<SettledStatement>, now: &Option<SettledStatement>) -> bool {
+    match (was, now) {
+        (Some(was), Some(now)) => was.reads_apart(now),
+        (was, now) => was.is_some() != now.is_some(),
+    }
 }
 
 #[cfg(test)]
@@ -752,11 +754,11 @@ mod tests {
         members.solve()
     }
 
-    /// The fixpoint of `members` alone (`solved`).
-    fn iterates(members: &[AritySkeleton]) -> Vec<Iterate> {
+    /// The settled arities at the fixpoint of `members` alone (`solved`).
+    fn iterates(members: &[AritySkeleton]) -> Vec<Option<Settled>> {
         solved(members)
             .into_iter()
-            .map(|(settled, _)| settled)
+            .map(|(iterate, _)| iterate.map(|(settled, _)| settled))
             .collect()
     }
 
@@ -850,7 +852,7 @@ mod tests {
             stating: &stating,
         };
         let iterates = members.solve();
-        let a = iterates[0].0.as_ref().expect("a settles");
+        let (a, _) = iterates[0].0.as_ref().expect("a settles");
         let unstated = SourceFloorCause::HandedOn(SourceUnprovenCall::Unstated(B));
         let causes = (a.floor.iter()).flat_map(|floor| floor.causes().to_vec());
         assert_eq!(causes.collect::<Vec<_>>(), [unstated]);
@@ -887,39 +889,54 @@ mod tests {
         let mut unplaced = body(B, [read(), SlotUse::Unread, SlotUse::Unread], A, &[]);
         unplaced.registers = Box::default();
         let settled = r2ssa::arity::settle(&unplaced, &|_| None);
+        let statement = SettledStatement::of(&unplaced, &settled);
         let unrestated = alone_read(Some(unplaced));
-        assert!(row(Some(&unrestated), Some(&settled)).is_none());
+        assert!(row(Some(&unrestated), Some(statement.as_ref())).is_none());
         // Restated where it can be: the settled count, one register parameter.
         let placed = body(B, [read(), SlotUse::Unread, SlotUse::Unread], A, &[]);
         let settled = r2ssa::arity::settle(&placed, &|_| Some(CalleeArity::nothing(3)));
-        let row = row(Some(&alone_read(Some(placed))), Some(&settled)).expect("restated");
+        let statement = SettledStatement::of(&placed, &settled);
+        let read = alone_read(Some(placed));
+        let row = row(Some(&read), Some(statement.as_ref())).expect("restated");
         assert_eq!(row.parameters().len(), 1);
     }
 
     #[test]
-    fn an_iterate_rises_on_each_fact_a_caller_reads_alone() {
+    fn an_iterate_rises_on_each_fact_a_caller_reads_and_on_no_other() {
         let skeleton = body(A, [read(), SlotUse::Unread, SlotUse::Unread], B, &[1]);
         let was = r2ssa::arity::settle(&skeleton, &|_| Some(CalleeArity::nothing(3)));
-        assert!(!rises(&was, &was.clone()));
+        assert_eq!(was.counts[0], 1, "one parameter, slot 0");
+        let stated = |settled: &Settled| SettledStatement::of(&skeleton, settled);
+        assert!(!rises(&stated(&was), &stated(&was)));
+        fn floor(cause: SourceFloorCause) -> Option<r2source::SourceArityFloor> {
+            r2source::SourceArityFloor::of([cause])
+        }
         type Raise = fn(&mut Settled);
-        let moved: [(&str, Raise); 6] = [
-            ("count", |s| s.counts[0] += 1),
-            ("basis", |s| s.uses[1] = read()),
-            ("may-read", |s| _ = s.may_read.insert(SlotId(2))),
-            ("full", |s| s.full = !s.full),
-            ("area", |s| s.area = None),
-            // A pin alone: no count, basis or may-read set moves, the floor lists nothing.
-            ("pin", |s| {
-                s.floor = r2source::SourceArityFloor::of([SourceFloorCause::UnresolvedTransfer]);
-            }),
+        let cases: [(&str, Raise, bool); 6] = [
+            ("count", |s| s.counts[0] += 1, true),
+            ("a parameter's basis", |s| s.uses[0] = SlotUse::Unread, true),
+            // A pin alone: no count or basis moves, the floor lists nothing past.
+            (
+                "pin",
+                |s| s.floor = floor(SourceFloorCause::UnresolvedTransfer),
+                true,
+            ),
+            // `CalleeArity::stated` reads none of these: a caller's rerun would repeat itself.
+            ("may-read", |s| _ = s.may_read.insert(SlotId(2)), false),
+            ("an unread slot's basis", |s| s.uses[1] = read(), false),
+            (
+                "a cause's name",
+                |s| s.floor = floor(SourceFloorCause::SupervisorEntry),
+                false,
+            ),
         ];
-        for (fact, raise) in moved {
-            let mut now = was.clone();
-            now.area.get_or_insert_with(Default::default);
-            raise(&mut now);
+        for (fact, raise, moves) in cases {
             let mut base = was.clone();
-            base.area.get_or_insert_with(Default::default);
-            assert!(rises(&base, &now), "{fact}");
+            let renamed = fact == "a cause's name";
+            base.floor = (floor(SourceFloorCause::UnresolvedTransfer)).filter(|_| renamed);
+            let mut now = base.clone();
+            raise(&mut now);
+            assert_eq!(rises(&stated(&base), &stated(&now)), moves, "{fact}");
         }
     }
 
@@ -1121,7 +1138,9 @@ mod tests {
             let settled = component
                 .evaluate(at, &iterates)
                 .expect("every member has a skeleton");
-            let moved = iterates[at].as_ref().is_none_or(|was| rises(was, &settled));
+            let moved = iterates[at]
+                .as_ref()
+                .is_none_or(|was| rises(&was.1, &settled.1));
             iterates[at] = Some(settled);
             if moved {
                 pending.extend(callers[at].iter().copied());
@@ -1133,7 +1152,7 @@ mod tests {
     type Summary = (Vec<usize>, u8, bool, Option<Vec<r2ssa::CanonicalStorageId>>);
 
     fn summary(iterate: &Iterate) -> Summary {
-        let settled = iterate.as_ref().expect("settled");
+        let (settled, _) = iterate.as_ref().expect("settled");
         let floor = settled.floor.as_ref();
         (
             settled.counts.to_vec(),

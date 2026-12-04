@@ -433,6 +433,12 @@ impl SourceArityFloor {
             .iter()
             .all(|cause| *cause == SourceFloorCause::Homed)
     }
+
+    /// What a caller reads of the floor: whether it reads past the parameters, and the registers
+    /// it lists past them; never its causes' names.
+    pub fn reach(&self) -> (bool, Option<&[CanonicalStorageId]>) {
+        (self.reads_past(), self.past())
+    }
 }
 
 /// One parameter a settled arity states (D694): where it is, its slot, and the bits it is read at.
@@ -2228,8 +2234,12 @@ impl SourceFunctionInterface {
     /// Whether the parameters and a variadic tail, where a call fixes its count, bound what the call
     /// reads: no uncited row (D411) and no floor but homes nothing loads (D165).
     pub fn bounds_all_but_a_tail(&self) -> bool {
-        self.unbounded_reads.is_none()
-            && !(self.arity_floor.as_ref()).is_some_and(SourceArityFloor::reads_past)
+        self.bounds_all_but_a_tail_with(self.arity_floor())
+    }
+
+    /// `bounds_all_but_a_tail` of the interface restated to `floor` (`with_settled_parameters`).
+    pub fn bounds_all_but_a_tail_with(&self, floor: Option<&SourceArityFloor>) -> bool {
+        self.unbounded_reads.is_none() && !floor.is_some_and(SourceArityFloor::reads_past)
     }
 
     /// Why the parameters are a floor, where a slot past them may be read or handed on.
