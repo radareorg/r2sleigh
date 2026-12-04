@@ -27,11 +27,14 @@ RECOVER = "crates/r2ssa/src/recover_interface.rs"
 SETTLE = "crates/r2ssa/src/arity.rs"
 
 MUTANTS = [
-    # The direct returns beside a tail root nothing: the mutual recursion's accumulator is read only there.
+    # The direct returns beside a tail its callee may write root nothing (D734's every-lane roots): the mutual
+    # recursion's `ret`s hand back rax computed from rsi beside each `jmp`, so A1 finds rsi missing from both rows.
     ("a-direct-return-beside-a-tail-roots-nothing",
-     [(RECOVER, "        (Some((slot, returned)), false) if decided == [slot] => returned,\n"
-                "        (_, false) => direct_returns(func, graph, &facts, &decided),",
-       "        (_, false) => crate::liveout::FunctionLiveOut::default(),")],
+     [(RECOVER, "        let at = direct_returned_values(func, graph, &facts, lane.storage);\n",
+       "        let at = match owned_tail_blocks(func, graph, &facts, &[lane.storage]).is_empty() {\n"
+       "            true => direct_returned_values(func, graph, &facts, lane.storage),\n"
+       "            false => crate::dense::IdSet::default(),\n"
+       "        };\n")],
      [ARITY]),
     # Only the first result lane is rooted at the returns: what feeds xmm0 beside rax goes unread (D734).
     ("an-unproven-results-lanes-root-nothing",

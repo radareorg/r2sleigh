@@ -972,9 +972,9 @@ every function over the 172 radare2 test ELFs this build decodes failed A1 on 21
   moves) only because the frame's address escapes to a floor (`str r3, [sp, 4]` stores `r7 + 8`)
   and the opaque rule applies: r1 is pushed below the `va_list`, a sound but conservative read no
   callee is known to make. armeb `0x19684`'s r0 and r2 are real reads (its format consumes both).
-- **Standing, outside this item.** `a-direct-return-beside-a-tail-roots-nothing` survives
-  `arity::a1_` at e6af2f57 and here: since D734 the direct-return roots are the rule both halves
-  share, which containment cannot see (OR22 points that rule's mutants at its own tests).
+- **The tail mutant, retargeted.** `a-direct-return-beside-a-tail-roots-nothing` emptied `live_out`,
+  which since D734 roots nothing A1 grades. It now empties recovery's every-lane roots where a tail's
+  callee may write the lane; the witness walks every return (`over_every_return`), so `arity::a1_` kills it.
 - **One byte-order reader.** `Homes::of_registers` reads the register file's byte order for A1's
   listed bytes and OR22's homes alike (it replaced `registers_little_endian` and `register_homes`).
 - **The gate.** `contain` reads ELF files by magic (a `.so.6` or a missing exec bit no longer hides
