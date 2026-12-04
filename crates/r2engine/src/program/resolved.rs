@@ -266,7 +266,7 @@ pub(super) fn witness<S: Source + Sync + 'static>(
 /// it (`SourceArityFloor::reach`): what the witness compares of an arity, widths and bases free.
 type Places<'i> = (
     Vec<(u32, r2source::convention::SlotClass, Option<i64>)>,
-    Option<(bool, Option<&'i [r2ssa::CanonicalStorageId]>)>,
+    Option<r2source::FloorReach<'i>>,
 );
 
 /// An interface's arity as the witness compares it (`Places`).

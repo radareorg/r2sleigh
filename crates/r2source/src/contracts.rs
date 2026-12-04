@@ -434,11 +434,21 @@ impl SourceArityFloor {
             .all(|cause| *cause == SourceFloorCause::Homed)
     }
 
-    /// What a caller reads of the floor: whether it reads past the parameters, and the registers
-    /// it lists past them; never its causes' names.
-    pub fn reach(&self) -> (bool, Option<&[CanonicalStorageId]>) {
-        (self.reads_past(), self.past())
+    /// What a caller reads of the floor (`FloorReach`); never its causes' names.
+    pub fn reach(&self) -> FloorReach<'_> {
+        FloorReach {
+            reads_past: self.reads_past(),
+            past: self.past(),
+        }
     }
+}
+
+/// What a caller reads of an arity floor: whether it reads past the parameters, and the argument
+/// registers past them it lists (`None` where any may be read).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FloorReach<'f> {
+    pub reads_past: bool,
+    pub past: Option<&'f [CanonicalStorageId]>,
 }
 
 /// One parameter a settled arity states (D694): where it is, its slot, and the bits it is read at.
