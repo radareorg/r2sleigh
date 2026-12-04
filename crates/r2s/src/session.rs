@@ -139,11 +139,16 @@ impl Session {
 }
 
 /// The workers alone reads run on by default: `R2S_THREADS` where set, else every core the system
-/// reports (ruling OR3, D695).
+/// reports (ruling OR3, D695); a set value that is no text is refused, never read as unset.
 fn default_threads() -> Result<usize, String> {
     match std::env::var("R2S_THREADS") {
         Ok(value) => crate::config::threads(&value),
-        Err(_) => Ok(std::thread::available_parallelism().map_or(1, usize::from)),
+        Err(std::env::VarError::NotPresent) => {
+            Ok(std::thread::available_parallelism().map_or(1, usize::from))
+        }
+        Err(std::env::VarError::NotUnicode(value)) => {
+            Err(format!("R2S_THREADS takes 1 to 4096, not {value:?}"))
+        }
     }
 }
 
