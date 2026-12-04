@@ -848,10 +848,11 @@ arity. It has two halves: what the body's own operations read, and what its call
 - **What is not a read**, each a fact some other owner states:
   1. a `CallUse` of a call whose callee's statement decides what it reads, alone: it is read at
      `Arity`, where the callee's row is known (the hand-on half);
-  2. an entry byte a return hands back through merges, byte views (`Subpiece`, `Piece`) or an
-     insert's base: no operation reads it (an identity hand-back). A `Copy` hand-back is an operation
-     and is a read (the mutual recursion's accumulator); a `Phi` or byte view is not. Ruling 4 of the
-     rebuild plan is open on this boundary and on the argument-slot lanes, xmm0 and x0;
+  2. an entry byte a return hands back where its own register holds it, through copies, merges,
+     byte views (`Subpiece`, `Piece`) or an insert's base, the slot saved and restored included: no
+     operation reads it (an identity hand-back, OR22, "OR22 as built"), on a little-endian register
+     file. An entry handed back in another register or at another byte is a read (the mutual
+     recursion's accumulator, `rsi` in `rax`), and so is a byte restored as an insert's operand;
   3. a merge arm an edge fold proves unread (D214), as the observations read it;
   4. a store into a frame object whose address never escapes (`frame_reach`): a read of what an
      object's loads give back reads every value stored into it, in rounds until no object is new.
@@ -1751,10 +1752,11 @@ answers of 15 functions.
 - **Slots.** Recovery's observation roots every result lane of the convention at the direct returns,
   whatever the result decision, by A1's rule (`r2ssa::arity::handed_back_roots`, shared with
   `RawReads`): back through merges, byte views and an insert's base, by the byte rule, to what
-  wrote the bytes a return hands back; an entry byte handed back through them is no read, a `Copy`
-  hand-back is (D358, OR22). The roots no longer read the decision: not the decided lane's live-out,
-  not D694's `if result == Unproven` gate, not `float_root`'s raw float live-out. So a body's alone
-  read, its `Arity` row and every later preparation of it observe one set of slots.
+  wrote the bytes a return hands back; an entry byte handed back through them is no read (D358;
+  since OR22 only where its own register holds it, through copies too: "OR22 as built"). The roots
+  no longer read the decision: not the decided lane's live-out, not D694's `if result == Unproven`
+  gate, not `float_root`'s raw float live-out. So a body's alone read, its `Arity` row and every
+  later preparation of it observe one set of slots.
 - **Widths.** A slot is read at the width the decided result reads it: a second observation from the
   decided result's roots alone (a closed float read at its bytes), taken only where it reaches the
   slot, and run only where its roots differ from every lane's. Rooting the decided demand alone
@@ -1767,8 +1769,8 @@ answers of 15 functions.
   `FunctionLiveOut::over_returns_beside`); `RawReads` walks every return, as a witness may over-read.
 - **Witness.** `handed_back_roots` is the one return-root rule of both halves, so a defect there is
   invisible to `contain`; `handed_back_roots_root_what_wrote_the_lane` and
-  `handed_back_roots_walk_views_and_merges` pin it (entry, `Copy`, a `Copy` back to the lane's own
-  entry, an op; `Piece`, `Subpiece`, an insert, a merge).
+  `handed_back_roots_walk_views_and_merges` pin it (entry, another register's entry, the lane's own
+  entry through a save and used, an op; `Piece`, `Subpiece`, an insert, a merge).
 - **Cost.** `O(lanes × (B + E))` for the live-outs and `O(V × 65)` for the byte walk back, per
   preparation (as first built, `compute` walked once per return: `unproven_returns` Ir 2.432, 2.239
   once one walk; a walk is metered at the code that asked for it, so `scaling.py --meter` pins the
@@ -1793,13 +1795,13 @@ answers of 15 functions.
   - fedora `ls`: the seven `rev_strcmp_df_*`/`rev_xstrcoll_df_version` take rdx (2 to 3): the
     `or edx, ecx` after `sete dl` leaves the caller's upper rdx bytes in the rdx lane.
   - `ifunc_rel64` (static glibc): 51 functions gain slots, 14 move a width. The root is
-    `__lll_lock_wait_private` and `__lll_unlock_wake_private`, which keep rdx by `push`/`pop`, a
-    `Copy` hand-back and so a read (OR22): their callers hand them rdx, so the callers' rdx is read
+    `__lll_lock_wait_private` and `__lll_unlock_wake_private`, which keep rdx by `push`/`pop`, then a
+    `Copy` hand-back and so a read: their callers hand them rdx, so the callers' rdx is read
     in turn up the lock users (`_IO_flush_all_lockp`, `abort`, `__fcloseall`, the malloc hooks);
     `strip` is `dead_lane`'s shape (rdx, r8). The cost is plain: slots no C source names, and
     callers passing `r2sleigh_residual`s or never-assigned locals for them
-    (`_nl_expand_alias(r13_1, rsi_7, rdx_7)` in `_nl_find_domain`). Narrowing it needs OR22 itself
-    moved (a `Copy` hand-back of the lane's own entry as no read), not this item.
+    (`_nl_expand_alias(r13_1, rsi_7, rdx_7)` in `_nl_find_domain`). OR22, ruled since, removes the
+    cascade ("OR22 as built").
   - `ld-2.31.so` `dl_cet_check`: rdx `u64` to `u32`, the width `mov %edx, %esi` reads where D694's
     written-width roots read the whole register.
   - `ifunc_rel64` `0x40a370`'s handed-on miss is fc0a0cb2's too, and stands.
@@ -1811,6 +1813,96 @@ answers of 15 functions.
   through a `Phi`, no read by OR22 as ruled, so x0 is a four-byte parameter and the carried unproven
   return reads the rest as an `unadmitted-argument` residual. fc0a0cb2's `u64` parameter rested on
   rooting that entry `Phi` whole; the three are blessed in `baseline-aarch64.json` (P7).
+
+## OR22 as built
+
+The ruling (2026-12-03): a value that only flows back unchanged into the register it came from is no
+read of that slot; any other use is.
+
+- **The rule** (`r2ssa::arity::handed_back_roots`, the one return-root rule of `RawReads` and
+  recovery's observation). Walking back from each lane a return hands back, every value carries its
+  home: the register-space offset where its byte 0 lands. A `Copy`, `Phi` and an insert's base keep
+  it, `Subpiece { offset }` moves the source's down by `offset`, `Piece` puts `hi` at the home plus
+  `lo`'s width. An entry value (or an entry-lane projection) whose register offset equals its home is
+  handed back where its register holds it and is no root; any other entry, at another register, at
+  another byte, or reached at two homes, is rooted with its bytes, and any other operation is rooted
+  as before. A slot promoted out of the frame is `Copy`s, so `push rdx; pop rdx` and a save to a slot
+  and back are this case.
+- **The invariant.** An entry slot is read iff its entry value reaches a byte of some root: an input
+  of an operation with an effect, a decided `CallUse`, a framed store's value once its load is read,
+  or a return root. The walk passes only through operations that move bytes unchanged, so an entry
+  byte it does not root reached the return through moves alone and at its own position: the value
+  flowed back unchanged into its register. Any other use of the byte is one of the other roots, which
+  the walk does not touch, so it is still read. The walk changes no root but the return's, so it
+  removes reads only where every path from the entry ends at its own register at a return.
+- **Homes.** A home is a storage offset, which places a lane only where the register file is
+  little-endian (a big-endian file puts `w0` at `r0 + 4`, its high end at the offset; liveness's
+  `ValueContent` maps lanes by the lifter's projections). Elsewhere `Homes::Refused` gives every value
+  two homes, so every entry it reaches is rooted, D734's rule. A byte restored through an insert
+  (`push rdx; mov dl, 9; mov dl, [rsp]`) is the insert's operand and stays rooted: a read, and so a
+  floor where OR22 would call it none.
+- **Hand-on: the kept set lags (D758).** A callee that hands a slot back is not read there, so its
+  row lacks the slot, and a caller handing it the register untouched passes no argument. But the
+  caller's SSA defines at the call every register the callee's kept set lacks, and the kept set is
+  the lift grade's `RegisterEffect::unwritten`, which counts the restoring `pop` as a write. A caller
+  that reads the register past the call (`call keep3; lea rax, [rdi + rsi]; add rax, rdx`, openlog's
+  facility across `lll_lock`, every `-pg` function's arguments after `call _mcount`) then reads the
+  call's value, not its entry, and would state an exact arity short of what it reads. This gap stood
+  before D734 (1a6b56822 states `sum3` exactly 0 and openlog at least 2); D734's over-read of the
+  restore hid it. Until the kept set states a restore by this walk (D758), recovery floors the slot:
+  `restores_its_entry` follows the entry forward through moves, and only where a copy lands in its
+  own register walks back from the direct returns with the shared walk (`arity::hands_back_its_entry`);
+  a slot whose entry a return hands back so through a copy (the restoring `pop`, `mov` or `ldr` once
+  the slot is promoted) is `Unknown(HandedBack)` in place of `Unread` or `Homed`. Bytes only a merge,
+  a byte view or a partial write's insert base pass on are untouched, no restore: an arm that leaves
+  the register alone, `movsd xmm1, [m]` keeping ymm1's upper half. A save reassembled from its byte
+  views with no copy back is no read and no floor, the one restore that reaches callers unfloored;
+  no compiler is known to emit it. The body states at least its count with the slot past it, and a caller handing it the register
+  floors in turn (`HandedOn`), naming the call.
+- **No home.** `unobserved_use` calls an entry copied only into a slot nothing reads `Homed` (-O0's
+  dropped home store). The copy that restores the entry into its own register is no such store, so
+  only it is kept from counting as one; a dropped home store beside it is still `Homed`. D755's
+  `a_dead_frame_address_before_an_unresolved_tail_observes_no_home` (rdi and rsi homed, reloaded into
+  themselves for `jmp rax`, a tail and no return) keeps 0 arguments and its `UnresolvedTransfer`
+  floor, not `Homed`.
+- **Cost.** `O(V × 68)` per walk: a value is walked again only when its mask gains a byte (65 times
+  at most), its home moves (twice: unset, one offset, two) or a write first carries it. `restores_its_entry` is a forward walk
+  over the moves from each unread slot's entries, and where one lands back, one
+  `direct_returned_values` walk and one `O(V × 68)` walk; `unobserved_use` adds one storage compare
+  per copy it already walks.
+- **Tests.** `handed_back_roots_root_what_wrote_the_lane` and `_walk_views_and_merges` (the own entry
+  through a save and reassembled from its halves, no root; another register's entry, through a save,
+  as a `Piece` half and as swapped halves, rooted; a save on a refused file, rooted);
+  `a_byte_restored_by_an_insert_is_read`; `a_restore_is_a_copy_back_not_a_merge_or_an_insert` (a save
+  and restore, on one arm too, restores; an untouched register, an arm leaving it alone, a low byte
+  written, do not); the engine's
+  `a_register_kept_by_push_and_pop_is_no_parameter_of_the_body_or_its_callers` (`push rdx; pop rdx`
+  takes rdi alone, at a `HandedBack` floor, and so does its caller; popped into rax or used, rdx is
+  read; `reads`, reading rdx past `call keep`, floors naming the call); three mutants in
+  `mutants_d730.py`, since `contain` cannot see this shared rule.
+- **Moves.** The census moves only `result_lanes_gcc_x64_O2`: `keep_rdx` 3 to 1 at a `HandedBack`
+  floor, and `main`'s call to it becomes a residual (`CallNotRendered`: the floored callee may read
+  past rdi), the floor's price until D758. `afi` of every function of 65 radare2 test ELFs (9,201
+  functions) against round 19 (6b17c83d9; b6be09202 and c2b146afd move no output) and against
+  1a6b56822, before D734: 168 falls, 24 narrower widths, 1 new floor, no rise. 167 falls land exactly
+  on what 1a6b56822 stated, floor included: D734's cascade undone, not a new rule's reach. They are
+  floors on both sides of the change, so none is a claim the change makes: `__lll_lock_wait_private`
+  3 to at least 1, `getprotobynumber` at least 1 (its C arity), `_mcount` at least 0, `abort` at
+  least 0. Some lose a real parameter D734 had found by accident, each a loss of D758, not of
+  OR22: `openlog` 0xf63b0 keeps `logfac` in rdx across `call __lll_lock_wait_private`, which keeps
+  it, and hands it to `openlog_internal` (at least 3), so it states at least 2 where C says 3, and its
+  gap text "no value reaches its declared argument 2" is the kept set's (on the fast path rdx is
+  never written); `_IO_seekpos` 3 to at least 1 (its mode crosses the lock to
+  `_IO_seekpos_unlocked`), `getutline_r` 3 to at least 2 (rdx to the indirect `call [rax + 0x18]`),
+  `__fopen_internal` 3 to at least 2 (`is32` through r13d to `_IO_new_file_fopen`'s unproven fourth
+  parameter) and `_mid_memalign` 3 to at least 2 (the caller address to the hook tail). The one fall
+  away from 1a6b56822 is libtoolocore `openAt` (1 to at least 0): `mov x0, x0` hands x0 back over a
+  `svc` whose lift writes no x0, a restore, and its `SupervisorEntry` floor stands. The new floor is
+  demangle-test-cpp `allocator_traits::max_size` 0x1c57 (0 to at least 0): -O0 reloads rdi into rdi
+  for a callee that keeps it, so rdi comes back restored. The widths fall to what the body reads
+  (`_Unwind_GetGR` `int`, `read_encoded_value_with_base` `u8`). x86-64 equivalence holds 828 of 828;
+  AArch64 equivalence is not run here (the baseline counts with a qemu plugin, perf here), so CI's
+  shard grades it and `openAt` is the mover to judge.
 
 ## What it deletes
 

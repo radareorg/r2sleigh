@@ -26,8 +26,8 @@ NOINL __attribute__((noipa)) int load(const int *p) { return *p + 1; }
 /* Calls `load` twice, holding its work in rbx: the rdx its returns hand back is the caller's. */
 NOINL int twice_loaded(const int *p) { return load(p) * load(p + 1); }
 
-/* glibc's `__lll_lock_wait_private` keeps rdx by `push`/`pop`: a `Copy` hand-back of a lane's
- * own entry, a read (OR22). */
+/* glibc's `__lll_lock_wait_private` keeps rdx by `push`/`pop`: the lane's own entry handed back
+ * unchanged, no read (OR22). */
 int keep_rdx(const int *p);
 __asm__(".globl keep_rdx\n.type keep_rdx, @function\nkeep_rdx:\n"
         "\tpush %rdx\n\tmov $2, %edx\n\tmov (%rdi), %eax\n\tadd %edx, %eax\n\tpop %rdx\n\tret\n"

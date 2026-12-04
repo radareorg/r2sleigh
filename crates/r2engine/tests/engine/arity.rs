@@ -815,8 +815,8 @@ const HOMES_RELOADED_FOR_AN_UNRESOLVED_TAIL: &[u8] = &[
     0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // padding
 ];
 
-/// A dead frame address before an unresolved tail hands nothing on, so the homes reloaded for the
-/// tail are no observed reads: at least 0 (D37, D755; escaping the dead `lea` stated at least 2).
+/// A dead frame address before an unresolved tail hands nothing on (escaped, it stated 2), and each
+/// home reloaded into its register is a restore (OR22): at least 0, the tail's floor (D37, D755).
 #[test]
 fn a_dead_frame_address_before_an_unresolved_tail_observes_no_home() {
     let functions = [("f", BASE, 0x23)];
@@ -825,13 +825,7 @@ fn a_dead_frame_address_before_an_unresolved_tail_observes_no_home() {
         .function_info(BASE)
         .expect("it is described");
     let floor = info.floor.as_ref().expect("its arity is a floor");
-    assert_eq!(
-        floor.causes(),
-        [
-            SourceFloorCause::UnresolvedTransfer,
-            SourceFloorCause::Homed
-        ]
-    );
+    assert_eq!(floor.causes(), [SourceFloorCause::UnresolvedTransfer]);
     assert!(info.arguments.is_empty(), "{:?}", info.arguments);
 }
 
@@ -1639,6 +1633,93 @@ fn a_read_a_direct_return_hands_back_beside_a_tail_is_a_parameter_of_both_member
     let stats = open.analysis_stats();
     if let Some(contained) = witnessed(&stats) {
         assert!(contained >= 2, "{stats:?}");
+    }
+}
+
+/// `keep` is glibc's `__lll_lock_wait_private` (`push rdx`/`pop rdx`); `caller` hands it rdi, rdx;
+/// `moved` pops rdx into rax, `used` adds to it; `reads` reads rdx past `call keep` (openlog).
+const KEPT_BY_PUSH_AND_POP: &[u8] = &[
+    0x52, // 1000 push rdx
+    0xba, 0x02, 0x00, 0x00, 0x00, // 1001 mov edx, 2
+    0x8b, 0x07, // 1006 mov eax, [rdi]
+    0x01, 0xd0, // 1008 add eax, edx
+    0x5a, // 100a pop rdx
+    0xc3, // 100b ret
+    0xcc, 0xcc, 0xcc, 0xcc, // 100c padding
+    0x53, // 1010 push rbx
+    0xe8, 0xea, 0xff, 0xff, 0xff, // 1011 call 0x1000
+    0x5b, // 1016 pop rbx
+    0xc3, // 1017 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1018 padding
+    0x52, // 1020 push rdx
+    0x58, // 1021 pop rax
+    0xc3, // 1022 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1023 padding
+    0x52, // 1030 push rdx
+    0x8d, 0x42, 0x01, // 1031 lea eax, [rdx + 1]
+    0x5a, // 1034 pop rdx
+    0xc3, // 1035 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1036 padding
+    0xe8, 0xbb, 0xff, 0xff, 0xff, // 1040 call 0x1000
+    0x48, 0x8d, 0x42, 0x01, // 1045 lea rax, [rdx + 1]
+    0xc3, // 1049 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 104a padding
+];
+
+/// rdx back in rdx is no read (OR22), in rax or used it is; no kept set states the restore (D758),
+/// so `keep` floors rdx and `reads`, reading it past the call, floors naming the call.
+#[test]
+fn a_register_kept_by_push_and_pop_is_no_parameter_of_the_body_or_its_callers() {
+    let mut open = OpenProgram::of(Literal::of_code(
+        KEPT_BY_PUSH_AND_POP,
+        &[
+            ("keep", BASE, 0x0c),
+            ("caller", BASE + 0x10, 0x08),
+            ("moved", BASE + 0x20, 0x03),
+            ("used", BASE + 0x30, 0x06),
+            ("reads", BASE + 0x40, 0x0a),
+        ],
+    ));
+    open.analyse_program().expect("it surveys");
+    for (at, taken) in [
+        (BASE, 1),
+        (BASE + 0x10, 1),
+        (BASE + 0x20, 3),
+        (BASE + 0x30, 3),
+    ] {
+        let text = (open.rendered(at).expect("it renders").response.output).into_text();
+        assert_eq!(common::parameters(&text).len(), taken, "{text}");
+    }
+    let text = (open
+        .rendered(BASE + 0x10)
+        .expect("it renders")
+        .response
+        .output)
+        .into_text();
+    assert_eq!(
+        common::call_arguments(&text, "keep").map(|a| a.len()),
+        Some(1),
+        "{text}"
+    );
+    let info = open.function_info(BASE).expect("it is described");
+    let floor = info
+        .floor
+        .as_ref()
+        .expect("a restore no kept set states is a floor");
+    assert_eq!(floor.causes(), [SourceFloorCause::HandedBack], "{floor:?}");
+    let reads = open.function_info(BASE + 0x40).expect("it is described");
+    let taken = reads.arguments.len() == 3;
+    let floor = reads.floor.as_ref().map(|floor| floor.causes().to_vec());
+    let named = floor.is_some_and(|causes| {
+        causes.iter().any(|cause| {
+            use SourceUnprovenCall::{Floor, Stated, Unstated};
+            matches!(cause, SourceFloorCause::HandedOn(Floor(at) | Stated(at) | Unstated(at)) if *at == BASE)
+        })
+    });
+    assert!(taken || named, "{:?} {:?}", reads.arguments, reads.floor);
+    if let Some(contained) = witnessed(&open.analysis_stats()) {
+        assert!(contained >= 5, "{contained}");
     }
 }
 
