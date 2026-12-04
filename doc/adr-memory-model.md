@@ -77,7 +77,9 @@ stays alive until the response is built.
    whatever the session's length.
 3. **The allocator returns garbage on a byte count, not a clock** (D338,
    "Deterministic memory" below): r2s's allocator forces a collect after
-   every 64 MiB freed, and mimalloc's purge timer never fires. Collects at
+   every 64 MiB freed, and mimalloc's purge timer never fires. A pool worker
+   also collects as each task ends, since what other threads free of its
+   blocks counts on no thread of its own (D759). Collects at
    query and analysis-phase ends were measured first and left more garbage
    resident: the peak sits inside one long phase.
 4. **No structure grows with a product.** The audit (2026-10-12) found five:
