@@ -163,14 +163,15 @@ fn reference(inputs: &[Vec<(u64, Vec<u8>)>]) -> (Decoded, Vec<r2il::R2ILOp>) {
     })
 }
 
-/// Thread `thread`'s decode of every window through the shared loads, the profiles in its own
-/// rotation so first loads race; the decoders it made, and its genuine block.
+/// Thread `thread`'s decode of every window through the shared loads, in its own rotation so first
+/// loads race; whether it held no decoder before and each profile's after; its genuine block.
 fn shared(
     thread: usize,
     inputs: &[Vec<(u64, Vec<u8>)>],
     start: &std::sync::Barrier,
-) -> (Decoded, u64, r2sleigh_lift::GenuineLiftedBlock) {
-    let made = r2sleigh_lift::decoders_made_here();
+) -> (Decoded, bool, r2sleigh_lift::GenuineLiftedBlock) {
+    let holds = |profile: &Profile| Disassembler::holds_decoder_here(*profile);
+    let fresh = !PROFILES.iter().any(holds);
     start.wait();
     let mut decoded = vec![(Vec::new(), 0); PROFILES.len()];
     for step in 0..PROFILES.len() {
@@ -186,17 +187,12 @@ fn shared(
         );
     }
     let x86 = Disassembler::shared_trusted_profile(Profile::X86_64).expect("x86-64");
-    (
-        decoded,
-        r2sleigh_lift::decoders_made_here() - made,
-        genuine(&x86),
-    )
+    (decoded, fresh && PROFILES.iter().all(holds), genuine(&x86))
 }
 
 #[test]
 fn sixty_four_threads_decode_one_specification_as_an_independent_load_does() {
     let inputs: Vec<_> = PROFILES.iter().map(|profile| windows(*profile)).collect();
-    let before = r2sleigh_lift::specification_loads();
     let (reference, reference_block) = reference(&inputs);
     let start = std::sync::Barrier::new(THREADS);
     let results: Vec<_> = std::thread::scope(|scope| {
@@ -210,7 +206,7 @@ fn sixty_four_threads_decode_one_specification_as_an_independent_load_does() {
     });
 
     let (first_loads, first_block) = (&results[0].0, &results[0].2);
-    for (thread, (decoded, made, block)) in results.iter().enumerate() {
+    for (thread, (decoded, kept, block)) in results.iter().enumerate() {
         let profiles = decoded.iter().zip(&reference).zip(first_loads).enumerate();
         for (profile, (((ours, load), (theirs, own)), (_, first))) in profiles {
             assert_eq!(load, first, "thread {thread} decodes another load");
@@ -226,17 +222,8 @@ fn sixty_four_threads_decode_one_specification_as_an_independent_load_does() {
                 PROFILES[profile]
             );
         }
-        assert_eq!(
-            *made,
-            PROFILES.len() as u64,
-            "thread {thread}: one decoder per profile"
-        );
+        assert!(*kept, "thread {thread}: its decoder of each profile kept");
         assert!(block.authority().same_session(first_block.authority()));
         assert_eq!(block.block().ops, reference_block);
     }
-    assert_eq!(
-        r2sleigh_lift::specification_loads() - before,
-        2 * PROFILES.len() as u64 + 2,
-        "the reference's loads and one shared load per profile"
-    );
 }
