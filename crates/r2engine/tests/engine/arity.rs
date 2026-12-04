@@ -1767,8 +1767,9 @@ fn a1_a_stated_import_reads_the_entry_bytes_its_listed_argument_covers() {
     let artifact = prepared.artifact().shared_artifact();
     let boundary = artifact.facts().body_boundary.as_ref();
     let skeleton = (boundary.and_then(|boundary| boundary.skeleton.as_ref())).expect("a skeleton");
-    let Some(raw) = skeleton.raw.as_ref() else {
-        assert!(!r2ssa::arity::WITNESS, "{skeleton:?}");
+    let raw = skeleton.raw.as_ref();
+    assert_eq!(raw.is_some(), r2ssa::arity::WITNESS, "{skeleton:?}");
+    let Some(raw) = raw else {
         return;
     };
     let float = (skeleton.registers.iter())
