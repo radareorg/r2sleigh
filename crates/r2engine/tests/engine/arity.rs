@@ -1806,9 +1806,8 @@ const STORED_FOR_A_FLOOR: &[u8] = &[
     0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1024 padding
 ];
 
-/// `.plt`, then `caller`: `test rdi, rdi; je out; cvtsi2ss xmm0, rdi; call ceilf; ret; out: call g;
-/// ret` and `g`: `ret`. ceilf's 16-byte xmm0 holds the entry's upper bytes, which `ceilf(float)` never
-/// reads (ts3server `0x5d1450`).
+/// `.plt`, `caller`: `test rdi, rdi; je out; cvtsi2ss xmm0, rdi; call ceilf; ret; out: call g; ret`,
+/// `g`: `ret`. xmm0's upper bytes are the entry's, which `ceilf(float)` never reads (ts3server 0x5d1450).
 const CEILF_OF_AN_INTEGER: [u8; 0x58] = common::plt_then(&[
     0x48, 0x85, 0xff, // 1020 test rdi, rdi
     0x74, 0x13, // 1023 je 0x1038

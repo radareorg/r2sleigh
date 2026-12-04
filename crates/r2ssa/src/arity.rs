@@ -837,9 +837,8 @@ impl MayRead<'_> {
     }
 }
 
-/// Whether feed `at`'s value (an entry slot's, or an area read's: kept and opaque) may be read by
-/// `column`'s call as `may` bounds it: carried, untouched, kept or reloaded (D694). O(reads), O(R)
-/// for a call that may read any slot.
+/// Whether `column`'s call may read feed `at` (an entry slot's or an area read's: kept, opaque) as
+/// `may` bounds it: carried, untouched, kept or reloaded (D694). O(reads), O(R) if it may read any.
 fn reaches(skeleton: &AritySkeleton, column: &Column, at: usize, may: &MayRead<'_>) -> bool {
     let slot = SlotId::from_index(at);
     let area = at >= skeleton.uses.len();
