@@ -3,7 +3,8 @@
 (doc/adr-cold-closure.md, "D694 as built", "Return roots"), or a hand-on `settle` composes into a may-read
 set, or widens or empties a root of the witness's own; the tests that should kill it run, and the file is restored. A1's containment check
 (`r2ssa::arity::uncontained`, asserted in debug builds) must catch each, whatever the rendering assertions
-beside it say, but a mutant of the return-root rule both halves share (OR22), which only its own tests see.
+beside it say, but a mutant of the return-root rule both halves share (OR22) or of the kept set that gates its
+copy back (D758), which only their own tests see.
 
   mutants_d730.py [--check] [NAME...]    run (or only --check that every edit applies once) the named mutants, else all
 
@@ -17,14 +18,23 @@ from mutants_d75 import baseline, shell  # noqa: E402
 from mutants_d213 import run  # noqa: E402
 
 ARITY = "cargo test -p r2engine --test engine arity::a1_"
-# The one return-root rule both halves share, which `contain` cannot see: its table test and the engine's.
+# The one return-root rule both halves share, which `contain` cannot see: its table tests and the engine's.
 HANDED_BACK = ["cargo test -p r2ssa --lib arity::tests::handed_back_roots",
                "cargo test -p r2engine --test engine arity::a_register_kept_by_push"]
-OWN_ENTRY = "            match home == Home::Mixed || register(storage) != home {"
-RESTORED = "                true => SlotUse::Unknown(SourceFloorCause::HandedBack),"
+# D758's kept set and the copy back it lets go: the walk's own tests, the lift grade's, the engine's.
+KEPT = ["cargo test -p r2ssa --lib arity::tests::a_restore_hands_back",
+        "cargo test -p r2ssa --lib site_boundary::tests::a_register_saved",
+        "cargo test -p r2engine --test engine arity::a_caller_reads_past",
+        "cargo test -p r2engine --test engine arity::an_aarch64_slot_round"]
+OWN_ENTRY = "            let homed = home != Home::Mixed && Home::of(storage) == home;"
+GATED = "            match homed && (!written || storage.is_some_and(kept)) {"
+CONSTANT = "            passed(Passed::Constant);"
+CLOSED = "            set: set.or(&self.restored),"
+ALONE = "            set: self.unwritten.or(&self.restored),"
 
 RECOVER = "crates/r2ssa/src/recover_interface.rs"
 SETTLE = "crates/r2ssa/src/arity.rs"
+SITE = "crates/r2ssa/src/site_boundary.rs"
 
 MUTANTS = [
     # The direct returns beside a tail its callee may write root nothing (D734's every-lane roots): the mutual
@@ -76,16 +86,25 @@ MUTANTS = [
      [ARITY]),
     # An entry handed back in any register is no read: `rdx` returned in `rax` is dropped (OR22).
     ("an-entry-handed-back-anywhere-is-no-read",
-     [(SETTLE, OWN_ENTRY, OWN_ENTRY.replace("register(storage) != home", "false"))],
+     [(SETTLE, OWN_ENTRY, OWN_ENTRY.replace("Home::of(storage) == home", "true"))],
      HANDED_BACK),
     # The lane's own entry handed back is a read: `push rdx; pop rdx` takes rdx again (OR22).
     ("an-identity-hand-back-is-a-read",
-     [(SETTLE, OWN_ENTRY, OWN_ENTRY.replace("home == Home::Mixed || register(storage) != home", "true"))],
+     [(SETTLE, OWN_ENTRY, OWN_ENTRY.replace("home != Home::Mixed && Home::of(storage) == home", "false"))],
      HANDED_BACK),
-    # A restore no kept set states leaves no floor: `call keep` then `rdx + 1` claims no read (D758).
-    ("a-restore-floors-nothing",
-     [(RECOVER, RESTORED, RESTORED.replace("SlotUse::Unknown(SourceFloorCause::HandedBack)", "used"))],
-     HANDED_BACK[1:]),
+    # A copy back into a register no kept set states is no read: AArch64 `narrow64` drops the x0 its
+    # result hands back, and `caller` the x1 it passes (D758).
+    ("a-copy-back-callers-define-is-no-read",
+     [(SETTLE, GATED, "            match homed {")],
+     KEPT),
+    # A constant reached on one arm still restores: `x0 = 5` on an arm keeps x0 (D758).
+    ("a-constant-restores",
+     [(SETTLE, CONSTANT, "")],
+     KEPT[:1]),
+    # The kept set states no restore: `sum3` reads no entry past `call keep3` (D758).
+    ("the-kept-set-states-no-restore",
+     [(SITE, CLOSED, "            set,"), (SITE, ALONE, "            set: self.unwritten.clone(),")],
+     KEPT),
 ]
 
 

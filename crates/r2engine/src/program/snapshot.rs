@@ -106,6 +106,8 @@ pub(super) enum Supervisor {
 pub(super) struct Gathered {
     conventions: BTreeMap<u64, Option<Arc<ConventionModel>>>,
     kept: BTreeMap<u64, Option<BTreeSet<CanonicalStorageId>>>,
+    /// The root's own restores and its entry, which its recovery reads (D758).
+    restored: Option<(u64, Option<BTreeSet<CanonicalStorageId>>)>,
 }
 
 /// Whether a call comes back as a body's table read asks it (`View::returns`), from the survey's
@@ -129,6 +131,8 @@ impl Gathered {
         for body in crate::native::alone_kept(walk, view) {
             gathered.kept.insert(body, view.kept_at(body));
         }
+        let entry = walk.body().entry;
+        gathered.restored = Some((entry, view.restored_at(entry)));
         gathered
     }
 
@@ -396,6 +400,12 @@ impl<S: Source> crate::native::AloneProgram for Snapshot<'_, S> {
         let kept = self.gathered.kept.get(&entry).cloned();
         self.missed.set(self.missed.get() || kept.is_none());
         kept.flatten()
+    }
+
+    fn restored_at(&self, entry: u64) -> Option<BTreeSet<CanonicalStorageId>> {
+        let restored = (self.gathered.restored.as_ref()).filter(|(root, _)| *root == entry);
+        self.missed.set(self.missed.get() || restored.is_none());
+        restored.and_then(|(_, restored)| restored.clone())
     }
 
     fn site_convention_at(&self, callee: u64) -> Option<Arc<ConventionModel>> {

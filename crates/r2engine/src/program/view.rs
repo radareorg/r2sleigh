@@ -451,6 +451,17 @@ impl<S: Source + Sync + 'static> crate::native::AloneProgram for View<'_, S> {
             .map(|summary| summary.kept.kept_registers().collect())
     }
 
+    fn restored_at(
+        &self,
+        entry: u64,
+    ) -> Option<std::collections::BTreeSet<r2ssa::CanonicalStorageId>> {
+        let key = (entry, self.thumb_at(entry));
+        let row = self.db.get::<super::fates::RegisterEffects>(&key).ok()?;
+        (*row)
+            .as_ref()
+            .map(|row| row.registers(&row.restored).collect())
+    }
+
     fn site_convention_at(&self, callee: u64) -> Option<std::sync::Arc<r2ssa::ConventionModel>> {
         let machines = self.db.inputs().machines().ok()?;
         let ruled = || self.convention_at(callee).ok();

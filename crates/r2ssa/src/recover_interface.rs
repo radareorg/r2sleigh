@@ -1167,37 +1167,14 @@ enum Returned {
     Input,
 }
 
-/// Whether some return hands back the carrier's entry value, directly or as an
-/// arm of the merges that reach it.
-///
-/// One pass over the live-out values and the phis above them, each visited
-/// once.
+/// Whether some return hands back the carrier's whole entry value, directly or through the copies
+/// and merges that reach it: OR22's walk (`arity::hands_back_the_callers`, D758).
 fn returns_the_callers_value(
     graph: &SsaGraph,
     live_out: &crate::liveout::FunctionLiveOut,
     slot: CanonicalStorageId,
 ) -> bool {
-    let mut seen = crate::dense::IdSet::default();
-    let mut pending = live_out.iter().collect::<Vec<_>>();
-    while let Some(value) = pending.pop() {
-        if !seen.insert(value) {
-            continue;
-        }
-        let Some(inst) = graph.def_inst(value).and_then(|inst| graph.inst(inst)) else {
-            if graph
-                .value(value)
-                .and_then(|value| value.canonical_storage)
-                .is_some_and(|storage| storage.location() == slot.location())
-            {
-                return true;
-            }
-            continue;
-        };
-        if matches!(inst.payload, crate::graph::InstPayload::Phi { .. }) {
-            pending.extend(graph.inputs(inst.id).iter().copied());
-        }
-    }
-    false
+    crate::arity::hands_back_the_callers(graph, live_out.iter(), slot)
 }
 
 /// Whether `slot`'s entry byte is no input and the body reads none of it, so it defines no result
@@ -2275,7 +2252,19 @@ fn recover_interface_inner(
         at.iter().map(all).collect::<Vec<_>>()
     });
     let homes = crate::arity::Homes::of_registers(machine_context);
-    let returned = crate::arity::handed_back_roots(graph, at_returns, homes);
+    // A copy back is no read only into a register the body restores, which callers keep: one the
+    // result names is the call's output to them (`CalleeBoundaries` drops it), so it is read.
+    let named = match result {
+        RecoveredFunctionResult::Register(result) => vec![result.slot()],
+        RecoveredFunctionResult::Pair { low, high } => vec![low, high],
+        RecoveredFunctionResult::Void | RecoveredFunctionResult::Unproven => Vec::new(),
+    };
+    let kept = |storage| {
+        machine_context.is_some_and(|context| context.restores(storage))
+            && !(named.iter())
+                .any(|named| crate::semantic::register_storages_overlap(*named, storage))
+    };
+    let returned = crate::arity::handed_back_roots(graph, at_returns, homes, &kept);
     // What the decided result reads, by the same rule: the width a slot of `returned` is read at,
     // never whether it is one (D734). `None` where it roots what `returned` does.
     let decided = (result != RecoveredFunctionResult::Unproven)
@@ -2284,7 +2273,7 @@ fn recover_interface_inner(
                 crate::bytes::ByteMask::whole(bytes)
             });
             let roots = live_out.iter().map(|value| (value, demand));
-            crate::arity::handed_back_roots(graph, roots, homes)
+            crate::arity::handed_back_roots(graph, roots, homes, &kept)
         })
         .filter(|decided| *decided != returned);
     r2il::refusal_evidence!(
@@ -2469,7 +2458,7 @@ fn recover_interface_inner(
         argument_place_escapes((graph, prep), &facts, model)
     });
     // Each register slot's use on the body's own (doc/adr-call-boundary.md, rule 3).
-    let own_use_of = |slot: CanonicalStorageId| {
+    let use_of = |slot: CanonicalStorageId| {
         // The prologue saves every vector register under the count it is handed, and the area
         // records no float save apart from a named float's read: no float is named here.
         if save_area.is_some()
@@ -2536,18 +2525,6 @@ fn recover_interface_inner(
             },
             used => used,
         }
-    };
-    // An entry a direct return hands back restored is no read (OR22), but no kept set states the
-    // restore, so a caller may read it past the call: a floor (D758).
-    let use_of = |slot: CanonicalStorageId| match own_use_of(slot) {
-        used @ (SlotUse::Unread | SlotUse::Homed { .. }) => {
-            let entries = (entry_values.get(&slot.location())).map_or(&[][..], Vec::as_slice);
-            match restores_its_entry((func, graph, &facts), (slot, entries), homes) {
-                true => SlotUse::Unknown(SourceFloorCause::HandedBack),
-                false => used,
-            }
-        }
-        used => used,
     };
     // The register sections in convention order: each slot's class and register, and its use.
     let (mut registers, mut uses, mut spans) = (Vec::new(), Vec::new(), Vec::new());
@@ -2621,8 +2598,9 @@ fn recover_interface_inner(
             .map(|listed| crate::arity::listed_bytes(*storage, listed, homes))
             .reduce(crate::bytes::ByteMask::union)
     };
-    let raw = crate::arity::WITNESS
-        .then(|| crate::arity::RawReads::of((func, graph, homes), &facts, results, read_by_call));
+    let raw = crate::arity::WITNESS.then(|| {
+        crate::arity::RawReads::of((func, graph, homes), (&facts, &kept), results, read_by_call)
+    });
     // The argument area as the body reads it, or `None` where the exits do not agree on where it is.
     let return_mechanism = recovered_return_mechanism(&facts);
     let argument_area = {
@@ -3486,58 +3464,6 @@ fn argument_place_escapes(
         let home = homes.iter().find(|(_, home)| home.contains(offset));
         home.is_none_or(|(position, home)| homed(*position, home))
     })
-}
-
-/// Whether a direct return hands `slot`'s entry back restored into it (D758): moves forward, then
-/// only where a copy lands in `slot` one return walk and OR22's (adr-cold-closure "OR22 as built").
-fn restores_its_entry(
-    (func, graph, facts): (
-        &SSAFunction,
-        &SsaGraph,
-        &crate::semantic::PreparedFunctionFacts,
-    ),
-    (slot, entries): (CanonicalStorageId, &[crate::ValueId]),
-    homes: crate::arity::Homes,
-) -> bool {
-    use crate::graph::InstPayload;
-    let in_slot = |value: crate::ValueId| {
-        (graph.value(value).and_then(|value| value.canonical_storage))
-            .is_some_and(|storage| storage.location() == slot.location())
-    };
-    let (mut seen, mut pending, mut lands) =
-        (crate::dense::IdSet::default(), entries.to_vec(), false);
-    while let Some(value) = pending.pop() {
-        if lands || !seen.insert(value) {
-            continue;
-        }
-        for site in graph.use_sites(value) {
-            let inst = graph.inst(site.inst);
-            let payload = inst.map(|inst| &inst.payload);
-            let merges = matches!(payload, Some(InstPayload::Phi { .. }));
-            let writes = matches!(
-                payload,
-                Some(InstPayload::Op(
-                    crate::SSAOp::Copy { .. }
-                        | crate::SSAOp::Subpiece { .. }
-                        | crate::SSAOp::Piece { .. }
-                        | crate::SSAOp::Insert(_)
-                ))
-            );
-            // A merge carries a restore on, but an entry only merged back is no restore.
-            if let Some(output) = inst
-                .and_then(|inst| inst.output)
-                .filter(|_| merges || writes)
-            {
-                lands |= writes && in_slot(output);
-                pending.push(output);
-            }
-        }
-    }
-    if !lands {
-        return false;
-    }
-    let returned = direct_returned_values(func, graph, facts, slot);
-    crate::arity::hands_back_its_entry(graph, returned.iter(), homes, &in_slot)
 }
 
 /// `slot`'s use where no observation reads it (rule 3; doc/adr-result-side.md, "Parameter side"):

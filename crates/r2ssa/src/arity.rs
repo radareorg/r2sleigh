@@ -1356,7 +1356,10 @@ impl RawReads {
     )]
     pub(crate) fn of(
         (func, graph, homes): (&crate::SSAFunction, &crate::graph::SsaGraph, Homes),
-        facts: &crate::semantic::PreparedFunctionFacts,
+        (facts, kept): (
+            &crate::semantic::PreparedFunctionFacts,
+            &dyn Fn(CanonicalStorageId) -> bool,
+        ),
         lanes: impl IntoIterator<Item = CanonicalStorageId>,
         read_by_call: impl Fn(crate::InstId) -> Option<crate::bytes::ByteMask>,
     ) -> Self {
@@ -1415,7 +1418,7 @@ impl RawReads {
             back.extend((returned.values.iter()).map(|value| (value, crate::bytes::ByteMask::All)));
         }
         roots.extend(
-            handed_back_roots(graph, back, homes)
+            handed_back_roots(graph, back, homes, kept)
                 .into_iter()
                 .map(|(value, _)| value),
         );
@@ -1434,29 +1437,86 @@ impl RawReads {
     }
 }
 
-/// What operations read of the bytes `returned` hands back, through copies, merges, byte views and
-/// an insert's base; an entry byte back where its register holds it never (OR22, adr-cold-closure).
+/// What operations read of the bytes `returned` hands back: never an entry byte back at its home, a
+/// copied one only into a register `kept` (OR22, D758; adr-cold-closure "OR22 as built").
 pub(crate) fn handed_back_roots(
     graph: &crate::graph::SsaGraph,
     returned: impl IntoIterator<Item = (crate::ValueId, crate::bytes::ByteMask)>,
     homes: Homes,
+    kept: &dyn Fn(CanonicalStorageId) -> bool,
 ) -> Vec<(crate::ValueId, crate::bytes::ByteMask)> {
-    walk_back(graph, returned, homes, &mut |_, _| {})
+    walk_back(graph, returned, (homes, kept), &mut |_| {})
 }
 
-/// Whether `returned` hands an `own` entry back to its register through a copy: OR22's no-read
-/// restore, which a caller may read past the call (D758, adr-cold-closure "OR22 as built").
-pub(crate) fn hands_back_its_entry(
+/// Whether every byte `returned` hands back is its register's entry at its home, through moves
+/// alone: no operation, no other entry and no constant reaches it (D758's restore, OR22's walk).
+pub(crate) fn restores_its_entry(
     graph: &crate::graph::SsaGraph,
     returned: impl IntoIterator<Item = crate::ValueId>,
     homes: Homes,
-    own: &dyn Fn(crate::ValueId) -> bool,
+) -> bool {
+    let returned = (returned.into_iter()).map(|value| (value, crate::bytes::ByteMask::All));
+    let mut constant = false;
+    let roots = walk_back(graph, returned, (homes, &|_| true), &mut |passed| {
+        constant |= passed == Passed::Constant;
+    });
+    roots.is_empty() && !constant
+}
+
+/// Which `candidates` every return hands back restored, in the lift's own SSA under no callee's
+/// statement (D758): one construction and promotion, then one walk each (adr-cold-closure).
+pub(crate) fn restored_registers(
+    blocks: &[r2il::R2ILBlock],
+    declared: &crate::cfg::DeclaredSuccessors,
+    (arch, frame): (&crate::Arch, &crate::site_boundary::LiftFrame),
+    candidates: &[CanonicalStorageId],
+) -> Vec<CanonicalStorageId> {
+    let context = crate::SourceMachineContext::from_blocks_with_interfaces(
+        blocks,
+        Some(arch),
+        None,
+        frame.roles,
+        Some(frame.conventions.clone()),
+        Vec::new(),
+    );
+    let control = crate::control::UncheckedSsaWorkControl;
+    let built = crate::SSAFunction::promoted_alone(blocks, arch, (&context, declared), &control);
+    let Some((func, graph)) = built.ok().and_then(|func| {
+        let graph = crate::graph::SsaGraph::try_from_function(&func).ok()?;
+        Some((func, graph))
+    }) else {
+        return Vec::new();
+    };
+    let homes = Homes::of_registers(Some(&context));
+    let restored = candidates.iter().filter(|register| {
+        let lane = crate::liveout::FunctionLiveOut::over_every_return(&func, &graph, **register);
+        lane.returns && !lane.clobbered && restores_its_entry(&graph, lane.values.iter(), homes)
+    });
+    restored.copied().collect()
+}
+
+/// Whether some return hands back `slot`'s whole entry value, through copies and merges: the result
+/// side's "returns the caller's value" (D758), a whole value needing no byte view placed.
+pub(crate) fn hands_back_the_callers(
+    graph: &crate::graph::SsaGraph,
+    returned: impl IntoIterator<Item = crate::ValueId>,
+    slot: CanonicalStorageId,
 ) -> bool {
     let returned = (returned.into_iter()).map(|value| (value, crate::bytes::ByteMask::All));
     let mut found = false;
-    walk_back(graph, returned, homes, &mut |entry, written| {
-        found |= written && own(entry);
-    });
+    walk_back(
+        graph,
+        returned,
+        (Homes::Refused, &|_| true),
+        &mut |passed| {
+            if let Passed::Home(entry, mask) = passed {
+                let storage = graph.value(entry).and_then(|value| value.canonical_storage);
+                let whole = crate::bytes::ByteMask::whole(graph.var(entry).size);
+                found |= storage.is_some_and(|storage| storage.location() == slot.location())
+                    && mask.intersection(whole) == whole;
+            }
+        },
+    );
     found
 }
 
@@ -1484,26 +1544,34 @@ impl Homes {
     }
 }
 
+/// What OR22's walk passes without rooting it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Passed {
+    /// An entry, or an entry lane, back where its register holds it, with the bytes that reach.
+    Home(crate::ValueId, crate::bytes::ByteMask),
+    /// A constant, which has no home.
+    Constant,
+}
+
 /// OR22's one walk: the roots of what `returned` hands back, each entry left unrooted at its home
-/// told to `at_home` with whether a copy carried it. O(V × 68) (adr-cold-closure "OR22 as built").
+/// told to `passed`, a copy's only where `kept` keeps its register. O(V × 68) (adr-cold-closure).
 fn walk_back(
     graph: &crate::graph::SsaGraph,
     returned: impl IntoIterator<Item = (crate::ValueId, crate::bytes::ByteMask)>,
-    homes: Homes,
-    at_home: &mut dyn FnMut(crate::ValueId, bool),
+    (homes, kept): (Homes, &dyn Fn(CanonicalStorageId) -> bool),
+    passed: &mut dyn FnMut(Passed),
 ) -> Vec<(crate::ValueId, crate::bytes::ByteMask)> {
     use crate::SSAOp;
     use crate::bytes::ByteMask;
     use crate::graph::InstPayload;
     let width = |value: crate::ValueId| ByteMask::whole(graph.var(value).size);
-    let register = |storage: Option<CanonicalStorageId>| Home::of(storage, homes);
     let mut handed =
         crate::dense::IdMap::<crate::ValueId, (ByteMask, Home, bool)>::new(graph.values.len());
     let mut roots = crate::dense::IdMap::<crate::ValueId, ByteMask>::new(graph.values.len());
     let mut back = (returned.into_iter())
         .map(|(value, mask)| {
             let storage = graph.value(value).and_then(|value| value.canonical_storage);
-            (value, mask, register(storage), false)
+            (value, mask, Home::of(storage), false)
         })
         .collect::<Vec<_>>();
     while let Some((value, mask, home, written)) = back.pop() {
@@ -1527,10 +1595,15 @@ fn walk_back(
                 .then(|| graph.value(value).and_then(|value| value.canonical_storage))
         });
         // A constant has no definition and no home: the walk passes it by below.
-        if let Some(storage) = entry.filter(|_| !graph.var(value).is_const()) {
-            match home == Home::Mixed || register(storage) != home {
-                true => root(value, mask),
-                false => at_home(value, written),
+        if graph.var(value).is_const() {
+            passed(Passed::Constant);
+            continue;
+        }
+        if let Some(storage) = entry {
+            let homed = home != Home::Mixed && Home::of(storage) == home;
+            match homed && (!written || storage.is_some_and(kept)) {
+                false => root(value, mask),
+                true => passed(Passed::Home(value, mask)),
             }
             continue;
         }
@@ -1538,7 +1611,7 @@ fn walk_back(
             continue;
         };
         let inputs = crate::bytes::observed_input_bytes(graph, inst, mask);
-        let at = |offset: i128| home.moved(offset);
+        let at = |offset: i128| home.moved(offset, homes);
         match &inst.payload {
             InstPayload::Phi { .. } | InstPayload::Op(SSAOp::Copy { .. }) => {
                 let written = written || matches!(inst.payload, InstPayload::Op(_));
@@ -1579,10 +1652,10 @@ enum Home {
 }
 
 impl Home {
-    /// Where a register's byte 0 is, by its offset where `homes` places lanes so.
-    fn of(storage: Option<CanonicalStorageId>, homes: Homes) -> Self {
-        let storage = (storage.filter(|_| homes == Homes::ByOffset))
-            .filter(|storage| storage.space == crate::CanonicalStorageSpace::Register);
+    /// Where a register's byte 0 is, by its offset: a byte view alone needs the file's byte order.
+    fn of(storage: Option<CanonicalStorageId>) -> Self {
+        let storage =
+            storage.filter(|storage| storage.space == crate::CanonicalStorageSpace::Register);
         storage.map_or(Self::Mixed, |storage| Self::At(i128::from(storage.offset)))
     }
 
@@ -1593,10 +1666,11 @@ impl Home {
         }
     }
 
-    fn moved(self, by: i128) -> Self {
-        match self {
-            Self::At(at) => Self::At(at + by),
-            Self::Mixed => Self::Mixed,
+    /// Where a byte view `by` bytes up lands: placed by offset only on a little-endian file.
+    fn moved(self, by: i128, homes: Homes) -> Self {
+        match (self, homes) {
+            (Self::At(at), Homes::ByOffset) => Self::At(at + by),
+            _ => Self::Mixed,
         }
     }
 }
@@ -1836,17 +1910,17 @@ mod tests {
         }
     }
 
-    /// Asserts what `handed_back_roots` roots of x0 at the returns of `blocks`: each root's defining
-    /// op (`entry` where none) and bytes.
+    /// Asserts what `handed_back_roots` roots of x0 at the returns of `blocks`, x0 kept by the body:
+    /// each root's defining op (`entry` where none) and bytes.
     fn assert_handed_back(case: &str, blocks: &[r2il::R2ILBlock], expected: &[(&str, u64)]) {
-        assert_handed_back_by(case, blocks, Homes::ByOffset, expected);
+        assert_handed_back_by(case, blocks, (Homes::ByOffset, true), expected);
     }
 
-    /// `assert_handed_back` with the register file placing lanes as `homes` says.
+    /// `assert_handed_back` with the register file placing lanes as `homes` says, and x0 `kept`.
     fn assert_handed_back_by(
         case: &str,
         blocks: &[r2il::R2ILBlock],
-        homes: Homes,
+        (homes, kept): (Homes, bool),
         expected: &[(&str, u64)],
     ) {
         let mut spec = r2il::ArchSpec::new("aarch64");
@@ -1868,7 +1942,8 @@ mod tests {
                 .to_string(),
             None => "entry".to_string(),
         };
-        let found = (handed_back_roots(&graph, returned, homes).into_iter())
+        let kept = |storage: CanonicalStorageId| kept && storage.offset < 8;
+        let found = (handed_back_roots(&graph, returned, homes, &kept).into_iter())
             .map(|(value, mask)| (name(value), mask))
             .collect::<Vec<_>>();
         let expected = (expected.iter())
@@ -1918,10 +1993,33 @@ mod tests {
         assert_handed_back("an op", &[block(F, op)], &[("IntAdd", 0xff)]);
         let used = vec![copy(reg(16, 8), reg(0, 8)), add(reg(0, 8), reg(16, 8))];
         assert_handed_back("its own entry used", &[block(F, used)], &[("IntAdd", 0xff)]);
-        // A big-endian file's offsets do not place its lanes, so no home is known: every entry roots.
+        // A copy back into a register the body's kept set lacks is a read: callers define it (D758).
         let saved = vec![copy(reg(16, 8), reg(0, 8)), copy(reg(0, 8), reg(16, 8))];
-        let refused = [("entry", 0xff)];
-        assert_handed_back_by("no home", &[block(F, saved)], Homes::Refused, &refused);
+        let unkept = (Homes::ByOffset, false);
+        let read = [("entry", 0xff)];
+        assert_handed_back_by("not kept", &[block(F, saved.clone())], unkept, &read);
+        assert_handed_back_by("not kept, untouched", &[block(F, vec![])], unkept, &[]);
+        // A big-endian file's offsets place no lane, but a whole copy moves none: only views root.
+        let refused = (Homes::Refused, true);
+        assert_handed_back_by("no home, copied", &[block(F, saved)], refused, &[]);
+        let halves = vec![
+            r2il::R2ILOp::Subpiece {
+                dst: Varnode::unique(0x10, 4),
+                src: reg(0, 8),
+                offset: 4,
+            },
+            r2il::R2ILOp::Subpiece {
+                dst: Varnode::unique(0x20, 4),
+                src: reg(0, 8),
+                offset: 0,
+            },
+            r2il::R2ILOp::Piece {
+                dst: reg(0, 8),
+                hi: Varnode::unique(0x10, 4),
+                lo: Varnode::unique(0x20, 4),
+            },
+        ];
+        assert_handed_back_by("no home, viewed", &[block(F, halves)], refused, &read);
     }
 
     /// A byte restored through an insert is the insert's operand: a read, as the ADR states.
@@ -1956,8 +2054,10 @@ mod tests {
         assert_handed_back("a byte restored by insert", &[block(F, byte)], &lanes);
     }
 
-    /// Whether x0's entry comes back into x0 at the returns of `blocks` through a write (D758).
-    fn restores(blocks: &[r2il::R2ILBlock]) -> bool {
+    /// The SSA of `blocks` over x0, x1 and x2 and what x0 holds at its returns.
+    fn returned_x0(
+        blocks: &[r2il::R2ILBlock],
+    ) -> (crate::graph::SsaGraph, crate::dense::IdSet<crate::ValueId>) {
         let mut spec = r2il::ArchSpec::new("aarch64");
         spec.addr_size = 8;
         for (name, offset) in [("x0", 0), ("x1", 8), ("x2", 16)] {
@@ -1968,21 +2068,23 @@ mod tests {
         let graph = crate::graph::SsaGraph::from_function(&func);
         let lane =
             crate::liveout::FunctionLiveOut::over_every_return(&func, &graph, register(0, 8));
-        let own = |value| {
-            (graph.value(value).and_then(|value| value.canonical_storage))
-                .is_some_and(|storage| storage.location() == register(0, 8).location())
-        };
-        hands_back_its_entry(&graph, lane.values.iter(), Homes::ByOffset, &own)
+        (graph, lane.values)
     }
 
-    /// A save and restore, on one arm too, restores; an untouched register, an arm leaving it alone
-    /// or a partial write's untouched bytes do not.
+    /// Whether every return hands x0's entry back into x0 (D758's restore).
+    fn restores(blocks: &[r2il::R2ILBlock]) -> bool {
+        let (graph, returned) = returned_x0(blocks);
+        restores_its_entry(&graph, returned.iter(), Homes::ByOffset)
+    }
+
+    /// A restore hands every byte back on every path, on one arm too; an op, a constant on an arm,
+    /// another register's entry, or a low byte written is none.
     #[test]
-    fn a_restore_is_a_copy_back_not_a_merge_or_an_insert() {
+    fn a_restore_hands_back_every_byte_on_every_path() {
         use r2il::{R2ILOp, Varnode};
         let reg = Varnode::register;
         let copy = |dst, src| R2ILOp::Copy { dst, src };
-        assert!(!restores(&[block(F, vec![])]), "untouched");
+        assert!(restores(&[block(F, vec![])]), "untouched");
         let saved = vec![copy(reg(16, 8), reg(0, 8)), copy(reg(0, 8), reg(16, 8))];
         assert!(restores(&[block(F, saved.clone())]), "saved and restored");
         let arms = |wrote: Vec<R2ILOp>| {
@@ -1998,8 +2100,12 @@ mod tests {
         assert!(restores(&arms(saved)), "restored on one arm");
         assert!(
             !restores(&arms(vec![add(reg(0, 8), reg(8, 8))])),
-            "untouched on one arm"
+            "an op on one arm"
         );
+        let constant = vec![copy(reg(0, 8), Varnode::constant(5, 8))];
+        assert!(!restores(&arms(constant)), "a constant on one arm");
+        let moved = vec![copy(reg(16, 8), reg(8, 8)), copy(reg(0, 8), reg(16, 8))];
+        assert!(!restores(&[block(F, moved)]), "another register's entry");
         let partial = vec![R2ILOp::Insert {
             dst: reg(0, 8),
             src: reg(0, 8),
@@ -2007,6 +2113,41 @@ mod tests {
             position: Varnode::constant(0, 8),
         }];
         assert!(!restores(&[block(F, partial)]), "its low byte written");
+    }
+
+    /// The result side's "returns the caller's value" is the same walk: through a copy back and a
+    /// merge, whole, never a partial write's untouched bytes (D758).
+    #[test]
+    fn the_callers_value_comes_back_through_copies_and_merges_whole() {
+        use r2il::{R2ILOp, Varnode};
+        let reg = Varnode::register;
+        let copy = |dst, src| R2ILOp::Copy { dst, src };
+        let back = |blocks: &[r2il::R2ILBlock]| {
+            let mut spec = r2il::ArchSpec::new("aarch64");
+            spec.addr_size = 8;
+            for (name, offset) in [("x0", 0), ("x1", 8), ("x2", 16)] {
+                spec.add_register(r2il::RegisterDef::new(name, offset, 8));
+            }
+            let arch = crate::Arch::new(spec);
+            let func = crate::SSAFunction::from_blocks_with_arch(blocks, Some(&arch)).expect("ssa");
+            let graph = crate::graph::SsaGraph::from_function(&func);
+            let live_out =
+                crate::liveout::FunctionLiveOut::compute(&func, &graph, &[register(0, 8)]);
+            hands_back_the_callers(&graph, live_out.iter(), register(0, 8))
+        };
+        let saved = vec![copy(reg(16, 8), reg(0, 8)), copy(reg(0, 8), reg(16, 8))];
+        assert!(back(&[block(F, saved)]), "through a slot's copies");
+        assert!(
+            !back(&[block(F, vec![add(reg(0, 8), reg(8, 8))])]),
+            "written"
+        );
+        let partial = vec![R2ILOp::Insert {
+            dst: reg(0, 8),
+            src: reg(0, 8),
+            value: Varnode::constant(9, 1),
+            position: Varnode::constant(0, 8),
+        }];
+        assert!(!back(&[block(F, partial)]), "its low byte written");
     }
 
     /// The rule walks merges, byte views and an insert's base by the byte rule: only the bytes that

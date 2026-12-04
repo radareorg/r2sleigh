@@ -903,6 +903,13 @@ impl<S: Source + Sync + 'static> crate::native::AloneProgram for OpenProgram<S> 
     fn kept_at(&self, entry: u64) -> Option<std::collections::BTreeSet<r2ssa::CanonicalStorageId>> {
         crate::native::AloneProgram::kept_at(&self.view(), entry)
     }
+
+    fn restored_at(
+        &self,
+        entry: u64,
+    ) -> Option<std::collections::BTreeSet<r2ssa::CanonicalStorageId>> {
+        crate::native::AloneProgram::restored_at(&self.view(), entry)
+    }
 }
 
 impl<S: Source + Sync + 'static> crate::native::Program for OpenProgram<S> {

@@ -422,12 +422,12 @@ fn a_call_through_a_bound_import_s_slot_keeps_rsi_as_its_stub_does() {
     assert!(!text.contains("arg0"), "{text}");
 }
 
-/// `diff` stated at `BASE` with a body that saves, zeroes and restores rsi, then a SysV `keeps(a)`
-/// holding `a` in rsi across a direct call to it and adding it to the result.
+/// `diff` stated at `BASE` with a body that saves rsi, zeroes it and pops the save into rdx, then a
+/// SysV `keeps(a)` holding `a` in rsi across a direct call to it and adding it to the result.
 const RESTORES_RSI: &[u8] = &[
     0x56, // 1000 push rsi
     0x31, 0xf6, // 1001 xor esi, esi
-    0x5e, // 1003 pop rsi
+    0x5a, // 1003 pop rdx
     0x48, 0x89, 0xc8, // 1004 mov rax, rcx
     0xc3, // 1007 ret
     0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1008 padding
@@ -440,7 +440,7 @@ const RESTORES_RSI: &[u8] = &[
 ];
 
 /// A call to a callee stated `ms_abi` keeps rsi, which Microsoft x64 preserves, in a SysV caller
-/// that clobbers it; the body's pop writes rsi, so only the stated model keeps it (D252, allow).
+/// that clobbers it; the body zeroes rsi and restores none: only the stated model keeps it (D252, allow).
 #[test]
 fn a_sysv_caller_keeps_rsi_across_a_call_to_a_stated_ms_abi_callee() {
     let functions = [("diff", BASE, 8), ("keeps", TWICE, 0x14)];

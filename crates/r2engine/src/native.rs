@@ -101,6 +101,12 @@ pub trait AloneProgram: crate::body::Bytes {
         None
     }
 
+    /// The registers the body at `entry` writes and hands back restored on every path, from its
+    /// held register effect: kept whatever its callees keep (D758); `None` where it has no row.
+    fn restored_at(&self, _entry: u64) -> Option<BTreeSet<CanonicalStorageId>> {
+        None
+    }
+
     /// The model a call to `callee` runs under where the program states it: a bound import's
     /// program default, a declared body's own; `None` runs it under `AnyCall` (RULING 1.6, 2.6).
     fn site_convention_at(&self, _callee: u64) -> Option<Arc<ConventionModel>> {
@@ -1802,6 +1808,7 @@ fn first_alone(
     let targets = reached(&walked.root.body, native.program);
     declare_imports(native, target, &targets, ptr_bits, &mut imports);
     imports.keep(&targets, native.program);
+    imports.keep_own(walked.root.body.entry, native.program);
     // Each resolved owner of its result, read as any callee's statement.
     imports.state(stated.owners);
     // Each walked callee's settled arity, which recovery's `settle` reads (D694); where the body's
@@ -2094,6 +2101,7 @@ fn read_callees(
     let declared = declare_imports(native, target, &targets, ptr_bits, &mut callees);
     let mut facts = Vec::new();
     let bodies = callees.keep(&targets, native.program);
+    callees.keep_own(root.body.entry, native.program);
     let mut unread = Vec::new();
     for address in &bodies {
         let read = resolver.read_callee(*address, &mut || {
@@ -2260,6 +2268,8 @@ struct Callees {
     /// What each interface's parameter list rests on (`mapping_premises`, D592).
     mapped: BTreeMap<u64, r2source::Premises>,
     preserved: CalleePreservedCarriers,
+    /// What the body itself restores, which a call to it keeps (D758).
+    own_restored: Option<std::collections::BTreeSet<r2ssa::CanonicalStorageId>>,
     /// What each callee reaches through each pointer it is handed, which is
     /// what makes the bytes one callee covers one object in the caller.
     reach: BTreeMap<u64, BTreeMap<usize, ArgumentReach>>,
@@ -2290,6 +2300,7 @@ impl Callees {
             settled: self.settled.clone(),
             mapping_premises: self.mapped.clone(),
             preserved: self.preserved.clone(),
+            own_restored: self.own_restored.clone(),
             reach: self.reach.clone(),
             dereferenced: Arc::clone(&self.dereferenced),
             writes: self.writes.clone(),
@@ -2331,6 +2342,11 @@ impl Callees {
             self.preserved.insert(*address, kept);
         }
         bodies
+    }
+
+    /// What the body at `entry` itself restores, which its recovery's copy back reads (D758).
+    fn keep_own(&mut self, entry: u64, program: &dyn AloneProgram) {
+        self.own_restored = program.restored_at(entry);
     }
 
     /// One callee's statement but its writes, which an asked callee's `IncomingWrites` states.
@@ -3889,7 +3905,7 @@ fn stored(written: &[std::ops::Range<u64>], range: &std::ops::Range<u64>) -> boo
 }
 
 /// State the machine from the compiler specification and the function's convention model.
-fn machine(target: &NativeTarget<'_>) -> Result<NativeMachine, NativeRefusal> {
+pub(crate) fn machine(target: &NativeTarget<'_>) -> Result<NativeMachine, NativeRefusal> {
     let (family, bits, endianness) = profile(target.arch)?;
     // A machine that leaves the return address in a register says so; one that
     // pushes it names a stack location, and then the carrier the return reads

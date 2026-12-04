@@ -258,6 +258,44 @@ impl SSAFunction {
         Ok((prepared, walk))
     }
 
+    /// The lift's own SSA with its frame slots promoted, under its convention and no callee's
+    /// statement: what the lift grade's restores read (D758). Construction and promotion only.
+    pub(crate) fn promoted_alone<C: SsaWorkControl + ?Sized>(
+        blocks: &[R2ILBlock],
+        arch: &crate::Arch,
+        (machine_context, declared_successors): (
+            &SourceMachineContext,
+            &crate::cfg::DeclaredSuccessors,
+        ),
+        control: &C,
+    ) -> Result<Self, SsaPrepareError> {
+        let stack_pointer_carrier = machine_context.stack_pointer_carrier();
+        let call_preserved_carriers = machine_context.call_preserved_carriers();
+        let stack_pointer_restored_by_callee = stack_pointer_carrier
+            .filter(|_| call_preserved_carriers.is_some_and(|carriers| carriers.stack_pointer()));
+        let questions = InterfaceQuestions::before_recovery(machine_context.convention());
+        let mut func = Self::from_blocks_raw_for_decompile_with_carriers_and_control(
+            blocks,
+            lifted_cfg(blocks, Some(declared_successors))?,
+            Some(arch),
+            machine_context,
+            stack_pointer_restored_by_callee,
+            &CalleeBoundaries::default(),
+            &questions.construction_carriers(),
+            control,
+        )?;
+        func.call_preserved_carriers = call_preserved_carriers;
+        func.stack_pointer_carrier = stack_pointer_carrier;
+        let (ops, points, _) = crate::slot_promotion::promote(
+            &mut func,
+            machine_context,
+            stack_pointer_restored_by_callee.is_some(),
+            control,
+        );
+        func.record_promoted_slots((ops, points));
+        Ok(func)
+    }
+
     /// Build SSA prepared for pattern/type inference.
     ///
     /// This keeps memory reads and address arithmetic intact while still
