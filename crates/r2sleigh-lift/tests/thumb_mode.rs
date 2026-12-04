@@ -41,8 +41,8 @@ fn window(code: &[u8], at: u64) -> Vec<u8> {
 fn a_decode_keeps_only_the_context_its_own_run_left() {
     use r2sleigh_lift::{Disassembler, TrustedSleighProfile};
     let profile = TrustedSleighProfile::ArmThumbLe;
-    let ours = Disassembler::shared_profile_for_analysis(profile).expect("Thumb");
-    let theirs = Disassembler::shared_profile_for_analysis(profile).expect("Thumb");
+    let ours = Disassembler::shared_trusted_profile(profile).expect("Thumb");
+    let theirs = Disassembler::shared_trusted_profile(profile).expect("Thumb");
     assert!(ours.shares_loaded_specification(&theirs));
     let moved = BASE + 4;
     let spelled = |after| {
@@ -74,7 +74,7 @@ fn spelled_run(
     code: &[u8],
     base: u64,
 ) -> Vec<String> {
-    let disasm = r2sleigh_lift::Disassembler::shared_profile_for_analysis(profile).expect("ARM");
+    let disasm = r2sleigh_lift::Disassembler::shared_trusted_profile(profile).expect("ARM");
     let (mut at, mut after, mut spelled) = (base, None, Vec::new());
     while at < base + code.len() as u64 {
         let mut fetch = code[usize::try_from(at - base).expect("inside")..].to_vec();
