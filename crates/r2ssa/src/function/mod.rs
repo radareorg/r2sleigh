@@ -2960,6 +2960,7 @@ impl TrustedSsaArtifact {
             settled: settled_arities,
             mapping_premises,
             preserved: callee_preserved_carriers,
+            own_restored,
             reach: callee_argument_reach,
             dereferenced: callee_dereferenced,
             writes: callee_writes,
@@ -3139,6 +3140,7 @@ impl TrustedSsaArtifact {
                 provisional_machine_context.set_callee_writes(callee_writes.clone());
                 provisional_machine_context.set_callee_lane_reads(callee_lane_reads.clone());
                 provisional_machine_context.set_callee_imports(callee_imports.clone());
+                provisional_machine_context.set_own_restored(own_restored.clone());
                 provisional_machine_context.set_site_models(Arc::clone(&sites));
                 // The preliminary build may be the one sealed, so it decides under the same premises.
                 provisional_machine_context.set_accepted_premises(premises.clone());
@@ -3321,6 +3323,7 @@ impl TrustedSsaArtifact {
         machine_context.set_reentering_callees(reentering.clone());
         machine_context.set_unstated_imports(unstated_imports.clone());
         machine_context.set_callee_preserved(callees.preserved().clone());
+        machine_context.set_own_restored(own_restored.clone());
         // A call to this function itself is stated by the interface just settled, where it mints none.
         let mut callee_statements = callee_statements;
         let entry = source.image().entry_address();
@@ -4406,6 +4409,9 @@ pub struct CalleeEvidence {
     pub mapping_premises: BTreeMap<u64, r2source::Premises>,
     /// The registers each callee's body proves it leaves alone.
     pub preserved: CalleePreservedCarriers,
+    /// The registers this body writes and restores, which a call to it keeps: OR22's copy back is no
+    /// read only into one of these (D758). Read by recovery alone, so a convention build asks none.
+    pub own_restored: Option<BTreeSet<CanonicalStorageId>>,
     /// How far each callee reaches through each pointer it is handed.
     pub reach: BTreeMap<u64, BTreeMap<usize, crate::interproc::ArgumentReach>>,
     /// The widths each callee's own body loads or stores at through each argument it is handed (D610).

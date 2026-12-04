@@ -1961,8 +1961,8 @@ fn a_caller_that_calls_another_caller_is_read_after_it() {
     let stats = open.analysis_stats();
     assert_eq!(stats.defects, 0);
     let walked = stats.walked.computed - before;
-    // `x` for its own render and for its register effect, `p2` and `p1` once each.
-    assert_eq!(walked, 4, "walks during the request");
+    // `x` once, its own read asking its register effect (D758), `p2` and `p1` once each.
+    assert_eq!(walked, 3, "walks during the request");
 }
 
 /// `a` (0x1000), `b` (0x1010) return `r`'s (0x1040); `c1` (0x1020) calls `a`, `d` (0x1050) and `c2`
@@ -1992,9 +1992,9 @@ fn a_caller_of_another_callee_is_read_before_the_caller_calling_it() {
     open.rendered(BASE + 0x40).expect("it renders");
     let stats = open.analysis_stats();
     assert_eq!(stats.defects, 0);
-    // `r` for its render and its effect, then `a`, `b`, `c2`, `c1` and `d` once each.
+    // `r` once, its own read asking its effect (D758), then `a`, `b`, `c2`, `c1` and `d` once each.
     let walked = stats.walked.computed - before.walked.computed;
-    assert_eq!(walked, 7, "walks during the request");
+    assert_eq!(walked, 6, "walks during the request");
     assert_eq!(stats.site_fates_relifted, 0, "{stats:?}");
     // Every caller `DirectSites` joins was asked first, and every one asked is joined.
     assert_eq!(stats.site_fates_in_direct_sites, 0, "{stats:?}");

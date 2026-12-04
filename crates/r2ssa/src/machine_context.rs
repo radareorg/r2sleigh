@@ -490,6 +490,8 @@ pub struct SourceMachineContext {
     call_clobbered_carriers: Box<[CanonicalStorageId]>,
     /// What each direct callee's own body proves it leaves alone, by entry.
     callee_preserved: crate::function::CalleePreservedCarriers,
+    /// The registers this body restores, which a call to it keeps (D758).
+    own_restored: Option<BTreeSet<CanonicalStorageId>>,
     /// How many arguments each callee whose result is unproven reads at least.
     callee_statements: BTreeMap<u64, CalleeStatement>,
     /// Each walked direct body callee, whose kept set the program states (the one call model, OR5),
@@ -927,6 +929,7 @@ impl SourceMachineContext {
             conventions,
             abi_model,
             callee_preserved: BTreeMap::new(),
+            own_restored: None,
             callee_statements: BTreeMap::new(),
             walked_callees: BTreeMap::new(),
             observed_projections,
@@ -1089,6 +1092,16 @@ impl SourceMachineContext {
     /// body was read.
     pub(crate) fn callee_preserved(&self, target: u64) -> Option<&BTreeSet<CanonicalStorageId>> {
         self.callee_preserved.get(&target)
+    }
+
+    /// Whether this body restores `storage`, so a call to it keeps it: OR22's copy back is no read
+    /// only into such a register (D758). None stated restores nothing.
+    pub(crate) fn restores(&self, storage: CanonicalStorageId) -> bool {
+        (self.own_restored.as_ref()).is_some_and(|kept| crate::semantic::covers(kept, storage))
+    }
+
+    pub(crate) fn set_own_restored(&mut self, restored: Option<BTreeSet<CanonicalStorageId>>) {
+        self.own_restored = restored;
     }
 
     pub(crate) fn set_callee_preserved(

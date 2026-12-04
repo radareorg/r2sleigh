@@ -307,6 +307,14 @@ impl UniverseSet {
                 .collect(),
         )
     }
+
+    fn or(&self, other: &Self) -> Self {
+        Self(
+            (self.0.iter().zip(&other.0))
+                .map(|(one, also)| one | also)
+                .collect(),
+        )
+    }
 }
 
 /// The registers a call may change: each outermost register the convention clobbers, as bits over
@@ -364,14 +372,28 @@ fn overlapping(
     from..to.max(from)
 }
 
-/// What `unwritten` reads beside the flow: the machine, whether the convention clobbers a register (none
-/// without a call effect), which terminal call is declared `Never`, and each call's callee if named.
+/// What `unwritten` reads beside the flow: the machine, what the convention clobbers (none without a call
+/// effect), which terminal call is `Never`, each call's callee, the frame a restore is read in.
 #[derive(Clone, Copy)]
 pub struct KeptBy<'a> {
     pub machine: &'a Arch,
     pub clobbers: Option<&'a dyn Fn(CanonicalStorageId) -> bool>,
     pub never: &'a dyn Fn(usize, usize) -> bool,
     pub callee: &'a dyn Fn(usize, usize) -> Option<u64>,
+    /// The stack and frame pointers a frame slot's address is read off; none reads no restore.
+    pub bases: &'a [CanonicalStorageId],
+    /// The frame a restore is read in, built only for a body the sieve passes.
+    pub frame: &'a dyn Fn() -> Option<LiftFrame>,
+    /// The request's stop and meter, which the restore's construction polls; stopped, none is restored.
+    pub control: &'a dyn crate::SsaWorkControl,
+}
+
+/// The machine's roles and conventions, under which the lift grade reads a body's restores in its
+/// own SSA (D758): the stack pointer and frame pointer place its frame slots.
+#[derive(Debug, Clone)]
+pub struct LiftFrame {
+    pub roles: r2source::SourceMachineRoles,
+    pub conventions: r2source::Conventions,
 }
 
 /// What a body does to the registers it is entered with (doc/adr-result-side.md, section 5): one
@@ -381,6 +403,9 @@ pub struct RegisterEffect {
     /// The universe's registers no operation but a call writes on a path to a return; empty unless
     /// every exit is a return or a declared never-returning call and every call there names a callee.
     pub unwritten: UniverseSet,
+    /// The universe's written registers every return hands back as their entry values through a
+    /// save and a copy back (OR22's restore, D758): kept whatever a callee keeps.
+    pub restored: UniverseSet,
     /// The callees of the calls on a path to a return, ascending: `unwritten` is kept only where
     /// each keeps it (D363), which [`RegisterEffect::closed`] answers.
     pub pending: Box<[u64]>,
@@ -395,17 +420,21 @@ pub struct RegisterEffect {
 }
 
 impl RegisterEffect {
-    /// The registers `unwritten` holds, in the machine's order.
-    pub fn unwritten_registers(&self) -> impl Iterator<Item = CanonicalStorageId> + '_ {
+    /// The registers `set` holds, in the machine's order.
+    pub fn registers<'s>(
+        &'s self,
+        set: &'s UniverseSet,
+    ) -> impl Iterator<Item = CanonicalStorageId> + 's {
         (self.machine.outermost_registers().iter().enumerate())
-            .filter(|(at, _)| self.unwritten.contains(*at))
+            .filter(|(at, _)| set.contains(*at))
             .map(|(_, storage)| *storage)
     }
 
-    /// The greatest the body can keep: `unwritten`, before any pending callee is asked (D413).
+    /// The greatest the body can keep: `unwritten` and `restored`, before any pending callee is
+    /// asked (D413, D758).
     pub fn unwritten_kept(&self) -> Kept {
         Kept {
-            set: self.unwritten.clone(),
+            set: self.unwritten.or(&self.restored),
             machine: self.machine.clone(),
         }
     }
@@ -421,8 +450,8 @@ impl RegisterEffect {
         LaneReads(read.collect())
     }
 
-    /// What the body keeps once every pending callee keeps it, as `kept` answers each (none keeps
-    /// nothing); asked in order until nothing is left. `O(p × r / 64)` plus the asks.
+    /// What the body keeps once every pending callee keeps it (none keeps nothing), and what it
+    /// restores whatever they keep; asked until nothing unwritten is left. `O(p × r / 64)` plus asks.
     pub fn closed(&self, mut kept: impl FnMut(u64) -> Option<Kept>) -> Kept {
         let mut set = self.unwritten.clone();
         for callee in &self.pending {
@@ -435,7 +464,7 @@ impl RegisterEffect {
             };
         }
         Kept {
-            set,
+            set: set.or(&self.restored),
             machine: self.machine.clone(),
         }
     }
@@ -992,9 +1021,10 @@ impl<'a, B: Lifted> CallerFlow<'a, B> {
             takes.0[lane] = taken;
             overwrites.0[lane] = tracked.all(lane) & !(taken | live.returned[lane]);
         }
-        let (unwritten, pending) = self.unwritten(kept);
+        let (unwritten, restored, pending) = self.unwritten(entry, kept);
         Some(RegisterEffect {
             unwritten,
+            restored,
             pending,
             overwrites,
             takes,
@@ -1003,21 +1033,13 @@ impl<'a, B: Lifted> CallerFlow<'a, B> {
         })
     }
 
-    /// The universe's registers no operation but a call writes where a return is reached, and those
-    /// calls' callees; none past an open or undeclared exit, a call naming no callee or an unstated operation.
-    fn unwritten(&self, by: &KeptBy<'_>) -> (UniverseSet, Box<[u64]>) {
-        let KeptBy {
-            machine,
-            clobbers,
-            never,
-            callee,
-        } = *by;
-        let outermost = machine.outermost_registers();
-        let none = (UniverseSet::empty(outermost.len()), Box::default());
+    /// The blocks a return is reached from; none past an open or undeclared exit, with no return, or
+    /// where an unwind edge reaches one. `O(B + E)`.
+    fn reaching_a_return(&self, never: &dyn Fn(usize, usize) -> bool) -> Option<Vec<bool>> {
         let mut returning = Vec::new();
         for (at, block) in self.blocks.iter().map(Lifted::lifted).enumerate() {
             if self.graph.open[at] || self.graph.leaves[at] || self.graph.irregular[at] {
-                return none;
+                return None;
             }
             if (block.ops.iter()).any(|op| matches!(op, R2ILOp::Return { .. })) {
                 returning.push(at);
@@ -1028,12 +1050,12 @@ impl<'a, B: Lifted> CallerFlow<'a, B> {
             match block.ops.last() {
                 Some(R2ILOp::Return { .. }) => {}
                 Some(op) if op.is_call() && never(at, block.ops.len() - 1) => {}
-                _ => return none,
+                _ => return None,
             }
         }
-        // A body no return ends keeps nothing; else the blocks a return is reached from, `O(B + E)`.
+        // A body no return ends keeps nothing.
         if returning.is_empty() {
-            return none;
+            return None;
         }
         let mut reaching = vec![false; self.blocks.len()];
         while let Some(at) = returning.pop() {
@@ -1045,48 +1067,363 @@ impl<'a, B: Lifted> CallerFlow<'a, B> {
         // Across an unwind edge only callee-saved registers hold (Itanium C++ ABI 1.6.3): a pad that
         // reaches a return, or names no block, keeps nothing.
         let unwound = |(_, _, pad): &(u32, u32, u32)| *pad == NO_BLOCK || reaching[*pad as usize];
-        if self.graph.unwinds.iter().any(unwound) {
+        (!self.graph.unwinds.iter().any(unwound)).then_some(reaching)
+    }
+
+    /// The registers no operation but a call writes where a return is reached, those it restores (D758)
+    /// and those calls' callees; none past an open or undeclared exit or an unstated write.
+    fn unwritten(&self, entry: u64, by: &KeptBy<'_>) -> (UniverseSet, UniverseSet, Box<[u64]>) {
+        let KeptBy {
+            machine,
+            clobbers,
+            never,
+            callee,
+            bases,
+            frame,
+            control,
+        } = *by;
+        let outermost = machine.outermost_registers();
+        let empty = || UniverseSet::empty(outermost.len());
+        let none = (empty(), empty(), Box::default());
+        let Some(reaching) = self.reaching_a_return(never) else {
             return none;
-        }
-        let mut written = UniverseSet::empty(outermost.len());
+        };
+        let mut written = empty();
+        let mut touched = Touched::new(bases, outermost);
         let mut pending = Vec::new();
+        // A call naming no callee or `cpuid`'s unstated read leaves nothing unwritten; a restore its SSA reads.
+        let mut opaque = false;
         let reached = (self.blocks.iter().enumerate()).filter(|(at, _)| reaching[*at]);
-        let operations = reached.flat_map(|(at, block)| {
-            (block.lifted().ops.iter().enumerate()).map(move |(op, operation)| (at, op, operation))
-        });
-        for (at, op, operation) in operations {
-            if operation.is_call() {
-                match callee(at, op) {
-                    Some(entered) => pending.push(entered),
-                    None => return none,
+        for (at, block) in reached {
+            touched.enter_block();
+            for (op, operation) in block.lifted().ops.iter().enumerate() {
+                touched.step(operation);
+                if operation.is_call() {
+                    match callee(at, op) {
+                        Some(entered) => pending.push(entered),
+                        None => opaque = true,
+                    }
+                    continue;
                 }
-                continue;
+                let through = |access: r2il::MemoryAccess<'_>| access.space == SpaceId::Register;
+                // An unstated write may land in a saved slot (`syscall` reading into the frame).
+                if operation.memory_accesses().any(through) || operation.writes_unstated() {
+                    return none;
+                }
+                opaque |= operation.reads_unstated();
+                let output = operation
+                    .output()
+                    .filter(|out| out.space == SpaceId::Register);
+                let storage = output.map(CanonicalStorageId::from_varnode);
+                let overlapped = storage.map(|storage| overlapping(outermost, storage));
+                overlapped
+                    .into_iter()
+                    .flatten()
+                    .for_each(|at| written.insert(at));
             }
-            let through = |access: r2il::MemoryAccess<'_>| access.space == SpaceId::Register;
-            if operation.reads_unstated() || operation.memory_accesses().any(through) {
-                return none;
-            }
-            let output = operation
-                .output()
-                .filter(|out| out.space == SpaceId::Register);
-            let storage = output.map(CanonicalStorageId::from_varnode);
-            let overlapped = storage.map(|storage| overlapping(outermost, storage));
-            overlapped
-                .into_iter()
-                .flatten()
-                .for_each(|at| written.insert(at));
         }
         pending.sort_unstable();
         pending.dedup();
-        match clobbers {
-            Some(clobbers) => (
-                CallUniverse::of(clobbers, machine)
-                    .clobbered
-                    .without(&written),
-                pending.into(),
-            ),
-            None => none,
+        let Some(clobbers) = clobbers else {
+            return none;
+        };
+        let clobbered = CallUniverse::of(clobbers, machine).clobbered;
+        let touched = (clobbered.and(&written)).and(&touched.round_trips());
+        let candidates = match touched.is_empty() {
+            true => touched,
+            false => {
+                let slots = FrameSlots { bases, outermost };
+                slots.round_trips(self, entry, (&reaching, &touched))
+            }
+        };
+        let restored = match candidates.is_empty() {
+            true => empty(),
+            false => (frame()).map_or_else(empty, |frame| {
+                self.restored(entry, (machine, &frame, control), &candidates)
+            }),
+        };
+        match opaque {
+            true => (empty(), restored, Box::default()),
+            false => (clobbered.without(&written), restored, pending.into()),
         }
+    }
+
+    /// Which of `candidates` every return hands back restored, read by OR22's walk over the body's
+    /// own SSA (`arity::restored_registers`): one construction over the flow's edges, D758.
+    fn restored(
+        &self,
+        entry: u64,
+        (machine, frame, control): (&Arch, &LiftFrame, &dyn crate::SsaWorkControl),
+        candidates: &UniverseSet,
+    ) -> UniverseSet {
+        let outermost = machine.outermost_registers();
+        let blocks = (self.blocks.iter())
+            .map(|block| block.lifted().clone())
+            .collect::<Vec<_>>();
+        let mut declared = crate::cfg::DeclaredSuccessors::entered_at(entry);
+        for (at, block) in blocks.iter().enumerate() {
+            let to = self.graph.successors.of_block(at).iter();
+            declared.insert(block.addr, to.map(|to| blocks[*to as usize].addr));
+        }
+        let asked = (outermost.iter().enumerate())
+            .filter(|(at, _)| candidates.contains(*at))
+            .map(|(_, storage)| *storage)
+            .collect::<Vec<_>>();
+        let found =
+            crate::arity::restored_registers(&blocks, &declared, (machine, frame, control), &asked);
+        // Stopped or refused, the body restores nothing, which keeps less (the engine polls its stop).
+        let found = found.unwrap_or_else(|error| {
+            r2il::refusal_evidence!("register-effect", "{entry:#x}: no restore read: {error}");
+            Vec::new()
+        });
+        r2il::refusal_evidence!(
+            "register-effect",
+            "{entry:#x}: restores {} of {}",
+            spelled(found.iter().copied()),
+            spelled(asked.iter().copied())
+        );
+        let mut restored = UniverseSet::empty(outermost.len());
+        for storage in found {
+            overlapping(outermost, storage).for_each(|at| restored.insert(at));
+        }
+        restored
+    }
+}
+
+/// The registers whose entry value a body may store through a frame address and load back with no
+/// call between (D758's sieve before the SSA its restores are read in; adr "D758 as built").
+struct FrameSlots<'a> {
+    bases: &'a [CanonicalStorageId],
+    outermost: &'a [CanonicalStorageId],
+}
+
+/// The sieve's first pass, beside `unwritten`'s own: the registers stored through a frame address
+/// and loaded back through one, in any order. `O(t)` per operation.
+struct Touched<'a> {
+    slots: FrameSlots<'a>,
+    held: Vec<(u64, Held)>,
+    stored: UniverseSet,
+    loaded: UniverseSet,
+}
+
+impl<'a> Touched<'a> {
+    fn new(bases: &'a [CanonicalStorageId], outermost: &'a [CanonicalStorageId]) -> Self {
+        Self {
+            slots: FrameSlots { bases, outermost },
+            held: Vec::new(),
+            stored: UniverseSet::empty(outermost.len()),
+            loaded: UniverseSet::empty(outermost.len()),
+        }
+    }
+
+    fn enter_block(&mut self) {
+        self.held.clear();
+    }
+
+    fn step(&mut self, operation: &R2ILOp) {
+        if self.slots.bases.is_empty() {
+            return;
+        }
+        let (store, load) = self.slots.classify(operation, &mut self.held, &|_| true);
+        let outermost = self.slots.outermost;
+        let each = |storage| overlapping(outermost, storage);
+        store
+            .into_iter()
+            .flat_map(each)
+            .for_each(|at| self.stored.insert(at));
+        load.into_iter()
+            .flat_map(each)
+            .for_each(|at| self.loaded.insert(at));
+    }
+
+    fn round_trips(&self) -> UniverseSet {
+        self.stored.and(&self.loaded)
+    }
+}
+
+/// What a temporary holds, as the sieve reads it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Frame,
+    Register(CanonicalStorageId),
+    Loaded,
+}
+
+/// The sieve's may-facts at a point, one bit per candidate: registers unwritten and uncalled since
+/// entry on some path, entry values stored with no call since, and registers holding one reloaded.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Saves {
+    unwritten: u64,
+    saved: u64,
+    back: u64,
+}
+
+impl Saves {
+    const NONE: Self = Self {
+        unwritten: 0,
+        saved: 0,
+        back: 0,
+    };
+
+    fn join(self, other: Self) -> Self {
+        Self {
+            unwritten: self.unwritten | other.unwritten,
+            saved: self.saved | other.saved,
+            back: self.back | other.back,
+        }
+    }
+
+    /// Joins `saves` into a block's in-set, and whether it grew.
+    fn grow(into: &mut Option<Self>, saves: Self) -> bool {
+        let joined = into.map_or(saves, |known| known.join(saves));
+        let grew = *into != Some(joined);
+        *into = Some(joined);
+        grew
+    }
+}
+
+impl<'a> FrameSlots<'a> {
+    /// Which of `touched` some path saves, reloads with no call between and returns holding: a
+    /// worklist whose in-sets only grow, ending within `3 × 64 × B` growths. Past 64 candidates, all.
+    fn round_trips<B: Lifted>(
+        &self,
+        flow: &CallerFlow<'_, B>,
+        entry: u64,
+        (reaching, touched): (&[bool], &UniverseSet),
+    ) -> UniverseSet {
+        let candidates = (0..self.outermost.len())
+            .filter(|at| touched.contains(*at))
+            .collect::<Vec<_>>();
+        let start = (flow
+            .graph
+            .starts
+            .binary_search_by_key(&entry, |(start, _)| *start))
+        .ok()
+        .map(|at| flow.graph.starts[at].1)
+        .filter(|start| reaching[*start]);
+        let (Some(start), true) = (start, candidates.len() <= 64) else {
+            return touched.clone();
+        };
+        let mut into = vec![None::<Saves>; flow.blocks.len()];
+        into[start] = Some(Saves {
+            unwritten: u64::MAX,
+            ..Saves::NONE
+        });
+        let (mut found, mut held, mut pending) = (0u64, Vec::new(), vec![start]);
+        while let Some(at) = pending.pop() {
+            let Some(mut saves) = into[at] else {
+                continue;
+            };
+            held.clear();
+            let block = flow.blocks[at].lifted();
+            found |= self.through(block, &candidates, (&mut saves, &mut held));
+            let next = flow
+                .graph
+                .successors
+                .of_block(at)
+                .iter()
+                .map(|to| *to as usize);
+            pending.extend(next.filter(|to| reaching[*to] && Saves::grow(&mut into[*to], saves)));
+        }
+        let mut kept = UniverseSet::empty(self.outermost.len());
+        let bits = candidates.iter().enumerate();
+        bits.filter(|(bit, _)| found >> bit & 1 == 1)
+            .for_each(|(_, at)| kept.insert(*at));
+        kept
+    }
+
+    /// `block`'s operations over `saves`: the candidates a return finds holding a reloaded entry.
+    fn through(
+        &self,
+        block: &R2ILBlock,
+        candidates: &[usize],
+        (saves, held): (&mut Saves, &mut Vec<(u64, Held)>),
+    ) -> u64 {
+        let mask = |storage: CanonicalStorageId| {
+            let overlapped = overlapping(self.outermost, storage);
+            let bits = overlapped.filter_map(|at| candidates.binary_search(&at).ok());
+            bits.fold(0u64, |mask, bit| mask | 1 << bit)
+        };
+        let mut found = 0;
+        for operation in &block.ops {
+            if operation.is_call() || operation.writes_unstated() {
+                *saves = Saves::NONE;
+                held.clear();
+                continue;
+            }
+            if matches!(operation, R2ILOp::Return { .. }) {
+                found |= saves.back;
+            }
+            // A register's value is its entry where no path wrote it; a temporary's is judged at its copy.
+            let unwritten = saves.unwritten;
+            let entry = |storage| mask(storage) & !unwritten == 0;
+            let (stored, loaded) = self.classify(operation, held, &entry);
+            saves.saved |= stored.map_or(0, mask);
+            let output = operation.output();
+            let written = output.filter(|dst| dst.space == SpaceId::Register);
+            let written = written.map_or(0, |dst| mask(CanonicalStorageId::from_varnode(dst)));
+            saves.unwritten &= !written;
+            saves.back &= !written;
+            saves.back |= loaded.map_or(0, mask) & saves.saved;
+        }
+        found
+    }
+
+    /// The register `operation` stores through a frame address, the one it loads into from one,
+    /// and what a temporary it writes holds in `held`; `entry` says a register still holds its own.
+    fn classify(
+        &self,
+        operation: &R2ILOp,
+        held: &mut Vec<(u64, Held)>,
+        entry: &dyn Fn(CanonicalStorageId) -> bool,
+    ) -> (Option<CanonicalStorageId>, Option<CanonicalStorageId>) {
+        let holds = |value: &Varnode| match value.space {
+            SpaceId::Register => {
+                let storage = CanonicalStorageId::from_varnode(value);
+                Some(match self.bases.contains(&storage) {
+                    true => Held::Frame,
+                    false => Held::Register(storage),
+                })
+            }
+            SpaceId::Unique => (held.iter().rev())
+                .find(|(offset, _)| *offset == value.offset)
+                .map(|(_, held)| *held),
+            _ => None,
+        };
+        let framed = |address: &Varnode| holds(address) == Some(Held::Frame);
+        let register = |value: &Varnode| {
+            (value.space == SpaceId::Register).then(|| CanonicalStorageId::from_varnode(value))
+        };
+        let (stored, loaded, holding) = match operation {
+            R2ILOp::Store { addr, val, .. } if framed(addr) => match (holds(val), val.space) {
+                (Some(Held::Register(storage)), SpaceId::Unique) => (Some(storage), None, None),
+                (Some(Held::Register(storage)), _) if entry(storage) => (Some(storage), None, None),
+                _ => (None, None, None),
+            },
+            R2ILOp::Load { dst, addr, .. } if framed(addr) => {
+                (None, register(dst), Some(Held::Loaded))
+            }
+            R2ILOp::Copy { dst, src } => {
+                let held = holds(src).filter(|held| match held {
+                    Held::Register(storage) => entry(*storage),
+                    Held::Frame | Held::Loaded => true,
+                });
+                let loaded = register(dst).filter(|_| held == Some(Held::Loaded));
+                (None, loaded, held)
+            }
+            R2ILOp::IntAdd { a, .. } | R2ILOp::IntSub { a, .. } if framed(a) => {
+                (None, None, Some(Held::Frame))
+            }
+            _ => (None, None, None),
+        };
+        if let Some(dst) = operation
+            .output()
+            .filter(|dst| dst.space == SpaceId::Unique)
+        {
+            held.retain(|(offset, _)| *offset != dst.offset);
+            held.extend(holding.map(|held| (dst.offset, held)));
+        }
+        (stored, loaded)
     }
 }
 
@@ -2828,6 +3165,9 @@ mod tests {
             clobbers: Some(&clobbers),
             never: &|_, _| false,
             callee: &callee,
+            bases: &[],
+            frame: &|| None,
+            control: &crate::control::UncheckedSsaWorkControl,
         };
         let kept = |unwinds: &[((usize, usize), u64)]| {
             let flow = CallerFlow::new(&blocks, [], [], Endianness::Little)
@@ -2835,7 +3175,7 @@ mod tests {
             let effect = flow
                 .register_effect(0x1000, LANES, NOTHING, &by)
                 .expect("an entry");
-            effect.unwritten_registers().count()
+            effect.registers(&effect.unwritten).count()
         };
         assert!(kept(&[]) > 0);
         assert_eq!(kept(&[((0, 0), 0x1010)]), 0);
@@ -3036,6 +3376,15 @@ mod tests {
         open: &[usize],
         never: &dyn Fn(usize, usize) -> bool,
     ) -> super::RegisterEffect {
+        effect_in(blocks, (edges, open), never, None)
+    }
+
+    fn effect_in(
+        blocks: &[R2ILBlock],
+        (edges, open): (&[(usize, u64)], &[usize]),
+        never: &dyn Fn(usize, usize) -> bool,
+        frame: Option<&super::LiftFrame>,
+    ) -> super::RegisterEffect {
         let rsp = CanonicalStorageId {
             offset: 0x20,
             ..RAX
@@ -3053,14 +3402,189 @@ mod tests {
             R2ILOp::Call { target } => Some(target.offset),
             _ => None,
         };
+        let bases = frame.map_or_else(Vec::new, |frame| {
+            let pointer = frame.roles.stack_pointer_storage();
+            pointer
+                .into_iter()
+                .chain(frame.conventions.own.forms.frame_pointer)
+                .collect()
+        });
+        let built = || frame.cloned();
         let by = super::KeptBy {
             machine: &machine,
             clobbers: Some(&clobbers),
             never,
             callee: &callee,
+            bases: &bases,
+            frame: &built,
+            control: &crate::control::UncheckedSsaWorkControl,
         };
         flow.register_effect(0x1000, LANES, NOTHING, &by)
             .expect("a block starts there")
+    }
+
+    /// `push reg` and `pop reg` as the x86 lift spells them, through a temporary.
+    fn push(register: u64) -> [R2ILOp; 3] {
+        let rsp = Varnode::register(0x20, 8);
+        [
+            R2ILOp::Copy {
+                dst: Varnode::unique(0x50, 8),
+                src: Varnode::register(register, 8),
+            },
+            R2ILOp::IntSub {
+                dst: rsp.clone(),
+                a: rsp.clone(),
+                b: Varnode::constant(8, 8),
+            },
+            R2ILOp::Store {
+                space: SpaceId::Ram,
+                addr: rsp,
+                val: Varnode::unique(0x50, 8),
+            },
+        ]
+    }
+
+    fn pop(register: u64) -> [R2ILOp; 3] {
+        let rsp = Varnode::register(0x20, 8);
+        [
+            R2ILOp::Load {
+                dst: Varnode::unique(0x60, 8),
+                space: SpaceId::Ram,
+                addr: rsp.clone(),
+            },
+            R2ILOp::IntAdd {
+                dst: rsp.clone(),
+                a: rsp,
+                b: Varnode::constant(8, 8),
+            },
+            R2ILOp::Copy {
+                dst: Varnode::register(register, 8),
+                src: Varnode::unique(0x60, 8),
+            },
+        ]
+    }
+
+    /// `ret` as the x86 lift spells it: the return address loaded from the stack.
+    fn ret_popping() -> [R2ILOp; 3] {
+        let rsp = Varnode::register(0x20, 8);
+        [
+            R2ILOp::Load {
+                dst: Varnode::unique(0x70, 8),
+                space: SpaceId::Ram,
+                addr: rsp.clone(),
+            },
+            R2ILOp::IntAdd {
+                dst: rsp.clone(),
+                a: rsp,
+                b: Varnode::constant(8, 8),
+            },
+            R2ILOp::Return {
+                target: Varnode::unique(0x70, 8),
+            },
+        ]
+    }
+
+    /// The frame `machine()` reads restores in: RSP the stack pointer, RAX the result.
+    fn frame() -> super::LiftFrame {
+        let register = |offset| CanonicalStorageId { offset, ..RAX };
+        let roles =
+            r2source::SourceMachineRoles::new(None, Some(register(0x20))).expect("machine roles");
+        let conventions = r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
+            .result(r2source::convention::SlotClass::Integer, RAX)
+            .preserved([register(0x20)])
+            .conventions();
+        super::LiftFrame { roles, conventions }
+    }
+
+    /// One block of whole instructions, each instruction's operations at its own address.
+    fn instructions(addr: u64, instructions: Vec<Vec<R2ILOp>>) -> R2ILBlock {
+        let mut block = R2ILBlock::new(addr, 16);
+        for (at, ops) in instructions.into_iter().enumerate() {
+            ops.into_iter()
+                .for_each(|op| block.push_from(op, addr + at as u64));
+        }
+        block
+    }
+
+    /// A register saved and loaded back on every path is kept; one popped into another register,
+    /// saved where a call may write or after a call defined it, or read with no frame, is not (D758).
+    #[test]
+    fn a_register_saved_and_loaded_back_is_kept() {
+        let frame = frame();
+        let body = |between: Vec<Vec<R2ILOp>>, into: u64, frame: Option<&super::LiftFrame>| {
+            let mut ops = vec![push(0x10).to_vec(), vec![write(0x10, 8)]];
+            ops.extend(between);
+            ops.extend([pop(into).to_vec(), ret_popping().to_vec()]);
+            effect_in(
+                &[instructions(0x1000, ops)],
+                (&[], &[]),
+                &|_, _| false,
+                frame,
+            )
+        };
+        let rdx = body(Vec::new(), 0x10, Some(&frame));
+        assert!(kept(&rdx).keeps(RDX), "{rdx:?}");
+        assert!(
+            rdx.unwritten_kept().keeps(RDX) && !rdx.restored.is_empty(),
+            "{rdx:?}"
+        );
+        let moved = body(Vec::new(), 0, Some(&frame));
+        assert!(
+            !kept(&moved).keeps(RDX) && !kept(&moved).keeps(RAX),
+            "{moved:?}"
+        );
+        // Read under no callee's statement, a call may write the slot its argument area holds.
+        let across = body(vec![vec![call()]], 0x10, Some(&frame));
+        assert_eq!(&*across.pending, &[0x2000]);
+        assert!(!kept(&across).keeps(RDX), "{across:?}");
+        // Before the save, a call defines rdx: what comes back is the call's, not the entry.
+        let ops = vec![
+            vec![call()],
+            push(0x10).to_vec(),
+            vec![write(0x10, 8)],
+            pop(0x10).to_vec(),
+            ret_popping().to_vec(),
+        ];
+        let before = effect_in(
+            &[instructions(0x1000, ops)],
+            (&[], &[]),
+            &|_, _| false,
+            Some(&frame),
+        );
+        assert_eq!(&*before.pending, &[0x2000]);
+        assert!(!kept(&before).keeps(RDX), "{before:?}");
+        let unframed = body(Vec::new(), 0x10, None);
+        assert!(!kept(&unframed).keeps(RDX), "{unframed:?}");
+        // A `syscall` may read into the slot (read(0, rsp, 8)); `cpuid` writes its output alone.
+        let syscall = R2ILOp::CallOther {
+            output: None,
+            userop: 0,
+            inputs: Vec::new(),
+        };
+        let unstated = body(vec![vec![syscall.clone()]], 0x10, Some(&frame));
+        assert!(
+            unstated.restored.is_empty() && !kept(&unstated).keeps(RDX),
+            "{unstated:?}"
+        );
+        // On one arm only: the other arm's path restores, but no return is sure to find the save.
+        let save = vec![
+            push(0x10).to_vec(),
+            vec![write(0x10, 8)],
+            vec![branch(0x1020)],
+        ];
+        let arms = [
+            instructions(0x1000, save),
+            instructions(0x1010, vec![vec![syscall]]),
+            instructions(0x1020, vec![pop(0x10).to_vec(), ret_popping().to_vec()]),
+        ];
+        let edges = [(0, 0x1010), (0, 0x1020), (1, 0x1020)];
+        let one_arm = effect_in(&arms, (&edges, &[]), &|_, _| false, Some(&frame));
+        assert!(!kept(&one_arm).keeps(RDX), "{one_arm:?}");
+        let cpuid = R2ILOp::CpuId {
+            dst: Varnode::unique(0x90, 8),
+        };
+        let cpuid = body(vec![vec![cpuid]], 0x10, Some(&frame));
+        assert!(kept(&cpuid).keeps(RDX), "{cpuid:?}");
     }
 
     fn effect(blocks: &[R2ILBlock], edges: &[(usize, u64)]) -> super::RegisterEffect {

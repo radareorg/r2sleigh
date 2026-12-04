@@ -11,7 +11,7 @@ use r2source::{
 use r2ssa::dense::{Csr, DenseId, IdMap, IdSet, Node, Reached};
 use r2ssa::site_boundary::{
     ByteMask, CallEffect, CallEffects, CallerFlow, Counted, LANES, LaneBytes, LaneFate, LaneFlow,
-    LaneId, Overwrites, RegisterEffect, ResultLanes, SiteBoundary, argument_registers,
+    LaneId, LiftFrame, Overwrites, RegisterEffect, ResultLanes, SiteBoundary, argument_registers,
 };
 
 use super::analysis::Walked;
@@ -1867,25 +1867,58 @@ fn effect_on_flow<S: Source + Sync + 'static>(
             .is_none()
             .then_some(entered)
     };
+    // The stack and frame pointers a frame slot is read off; the frame itself only where they pass.
+    let bases = stack_bases(target);
+    let frame = || {
+        let machine = crate::native::machine(target).ok()?;
+        Some(LiftFrame {
+            roles: machine.roles,
+            conventions: machine.conventions,
+        })
+    };
+    // The request's stop and meter: a restore's construction stopped is the request's, never a row.
+    let control = crate::native::AloneProgram::control(reading.view).ssa_execution_control();
     let by = r2ssa::site_boundary::KeptBy {
         machine: target.arch,
         clobbers: (clobbers.as_ref())
             .map(|clobbers| clobbers as &dyn Fn(CanonicalStorageId) -> bool),
         never: &never,
         callee: &callee,
+        bases: &bases,
+        frame: &frame,
+        control: &control,
     };
     let effect = flow.register_effect(entry, reading.lanes, effects, &by);
+    reading.db.poll();
     r2il::refusal_evidence!(
         "register-effect",
         "{entry:#x}: {}",
         (effect.as_ref()).map_or("none".into(), |effect| {
             let pending = effect.pending.iter().map(|callee| format!("{callee:#x}"));
             let pending = pending.collect::<Vec<_>>().join(" ");
-            let unwritten = r2ssa::site_boundary::spelled(effect.unwritten_registers());
-            format!("{unwritten} pending [{pending}]")
+            let unwritten = r2ssa::site_boundary::spelled(effect.registers(&effect.unwritten));
+            let restored = r2ssa::site_boundary::spelled(effect.registers(&effect.restored));
+            format!("{unwritten} restored [{restored}] pending [{pending}]")
         })
     );
     effect
+}
+
+/// The stack pointer the compiler names and the convention's frame pointer, by the machine's
+/// name index: what the lift grade reads a frame slot's address off (D758). `O(log r)`.
+fn stack_bases(target: &NativeTarget<'_>) -> Vec<CanonicalStorageId> {
+    let named = |name: &str| {
+        target
+            .arch
+            .registers_by_name()
+            .get(&name.to_ascii_lowercase())
+            .copied()
+    };
+    let pointer = target.compiler.stack_pointer.as_deref().and_then(named);
+    pointer
+        .into_iter()
+        .chain(target.convention.forms.frame_pointer)
+        .collect()
 }
 
 /// The function's target under its own `CalleeConvention`; none under a row that refuses its

@@ -1667,8 +1667,8 @@ const KEPT_BY_PUSH_AND_POP: &[u8] = &[
     0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 104a padding
 ];
 
-/// rdx back in rdx is no read (OR22), in rax or used it is; no kept set states the restore (D758),
-/// so `keep` floors rdx and `reads`, reading it past the call, floors naming the call.
+/// rdx back in rdx is no read (OR22), in rax or used it is; the kept set states the restore (D758),
+/// so `keep` takes rdi exactly and `reads`, reading rdx past the call, takes it exactly.
 #[test]
 fn a_register_kept_by_push_and_pop_is_no_parameter_of_the_body_or_its_callers() {
     let mut open = OpenProgram::of(Literal::of_code(
@@ -1702,25 +1702,174 @@ fn a_register_kept_by_push_and_pop_is_no_parameter_of_the_body_or_its_callers() 
         Some(1),
         "{text}"
     );
-    let info = open.function_info(BASE).expect("it is described");
-    let floor = info
-        .floor
-        .as_ref()
-        .expect("a restore no kept set states is a floor");
-    assert_eq!(floor.causes(), [SourceFloorCause::HandedBack], "{floor:?}");
-    let reads = open.function_info(BASE + 0x40).expect("it is described");
-    let taken = reads.arguments.len() == 3;
-    let floor = reads.floor.as_ref().map(|floor| floor.causes().to_vec());
-    let named = floor.is_some_and(|causes| {
-        causes.iter().any(|cause| {
-            use SourceUnprovenCall::{Floor, Stated, Unstated};
-            matches!(cause, SourceFloorCause::HandedOn(Floor(at) | Stated(at) | Unstated(at)) if *at == BASE)
-        })
-    });
-    assert!(taken || named, "{:?} {:?}", reads.arguments, reads.floor);
+    for (at, taken) in [(BASE, 1), (BASE + 0x40, 3)] {
+        let info = open.function_info(at).expect("it is described");
+        assert_eq!(info.arguments.len(), taken, "{:?}", info.arguments);
+        assert_eq!(info.floor, None, "{at:#x}: {:?}", info.floor);
+    }
     if let Some(contained) = witnessed(&open.analysis_stats()) {
         assert!(contained >= 5, "{contained}");
     }
+}
+
+/// `keep3` saves and restores rdi, rsi and rdx around writing them; `wrap` only calls it; `sum3` and
+/// `sum3w` read all three past `call keep3` and `call wrap` (D758: the kept set states a restore).
+const KEPT_THROUGH_A_RESTORE: &[u8] = &[
+    0x57, // 1000 push rdi
+    0x56, // 1001 push rsi
+    0x52, // 1002 push rdx
+    0xbf, 0x01, 0x00, 0x00, 0x00, // 1003 mov edi, 1
+    0xbe, 0x02, 0x00, 0x00, 0x00, // 1008 mov esi, 2
+    0xba, 0x03, 0x00, 0x00, 0x00, // 100d mov edx, 3
+    0x31, 0xc0, // 1012 xor eax, eax
+    0x5a, // 1014 pop rdx
+    0x5e, // 1015 pop rsi
+    0x5f, // 1016 pop rdi
+    0xc3, // 1017 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1018 padding
+    0xe8, 0xdb, 0xff, 0xff, 0xff, // 1020 call 0x1000
+    0xc3, // 1025 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1026 padding
+    0xe8, 0xcb, 0xff, 0xff, 0xff, // 1030 call 0x1000
+    0x48, 0x8d, 0x04, 0x37, // 1035 lea rax, [rdi + rsi]
+    0x48, 0x01, 0xd0, // 1039 add rax, rdx
+    0xc3, // 103c ret
+    0xcc, 0xcc, 0xcc, // 103d padding
+    0xe8, 0xdb, 0xff, 0xff, 0xff, // 1040 call 0x1020
+    0x48, 0x8d, 0x04, 0x37, // 1045 lea rax, [rdi + rsi]
+    0x48, 0x01, 0xd0, // 1049 add rax, rdx
+    0xc3, // 104c ret
+];
+
+/// A caller reading registers its callee restores reads its own entry values, directly and through
+/// a body that only calls the restorer: `sum3` takes 3 exactly, `keep3` none (D758, OR22).
+#[test]
+fn a_caller_reads_past_a_call_the_registers_its_callee_restores() {
+    let mut open = OpenProgram::of(Literal::of_code(
+        KEPT_THROUGH_A_RESTORE,
+        &[
+            ("keep3", BASE, 0x18),
+            ("wrap", BASE + 0x20, 0x06),
+            ("sum3", BASE + 0x30, 0x0d),
+            ("sum3w", BASE + 0x40, 0x0d),
+        ],
+    ));
+    open.analyse_program().expect("it surveys");
+    for (at, taken) in [
+        (BASE, 0),
+        (BASE + 0x20, 0),
+        (BASE + 0x30, 3),
+        (BASE + 0x40, 3),
+    ] {
+        let info = open.function_info(at).expect("it is described");
+        assert_eq!(info.arguments.len(), taken, "{at:#x}: {:?}", info.arguments);
+        assert_eq!(info.floor, None, "{at:#x}: {:?}", info.floor);
+    }
+    for (at, callee) in [(BASE + 0x30, "keep3"), (BASE + 0x40, "wrap")] {
+        let text = (open.rendered(at).expect("it renders").response.output).into_text();
+        assert_eq!(common::parameters(&text).len(), 3, "{text}");
+        let arguments = common::call_arguments(&text, callee).map(|a| a.len());
+        assert_eq!(arguments, Some(0), "{text}");
+        assert!(!text.contains("r2sleigh_residual"), "{text}");
+    }
+    if let Some(contained) = witnessed(&open.analysis_stats()) {
+        assert!(contained >= 4, "{contained}");
+    }
+}
+
+/// `read_into_save`: rdx saved, then `read(0, rsp, 8)` reads into its slot before `pop rdx`;
+/// `use_read`: `call read_into_save; lea rax, [rdx + 1]`.
+const READ_INTO_THE_SAVE: &[u8] = &[
+    0x52, // 1000 push rdx
+    0x48, 0x89, 0xe6, // 1001 mov rsi, rsp
+    0x31, 0xc0, // 1004 xor eax, eax
+    0x31, 0xff, // 1006 xor edi, edi
+    0xba, 0x08, 0x00, 0x00, 0x00, // 1008 mov edx, 8
+    0x0f, 0x05, // 100d syscall
+    0x5a, // 100f pop rdx
+    0xc3, // 1010 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1011 padding
+    0xe8, 0xdb, 0xff, 0xff, 0xff, // 1020 call 0x1000
+    0x48, 0x8d, 0x42, 0x01, // 1025 lea rax, [rdx + 1]
+    0xc3, // 1029 ret
+];
+
+/// A `syscall` may write the slot a save went to, so the load back is no restore: past the call the
+/// caller reads what the callee left in rdx, never its own entry (D758, Non-Negotiable 8).
+#[test]
+fn a_save_an_unstated_write_may_reach_is_no_restore() {
+    let mut open = OpenProgram::of(Literal::of_code(
+        READ_INTO_THE_SAVE,
+        &[
+            ("read_into_save", BASE, 0x11),
+            ("use_read", BASE + 0x20, 0x0a),
+        ],
+    ));
+    open.analyse_program().expect("it surveys");
+    let text = (open
+        .rendered(BASE + 0x20)
+        .expect("it renders")
+        .response
+        .output)
+        .into_text();
+    let returned = text
+        .lines()
+        .find(|line| line.trim_start().starts_with("return"));
+    let returned = returned.expect("a return");
+    assert!(!returned.contains("arg"), "{text}");
+}
+
+/// AArch64 gcc -O0 `narrow64` (`branchy.c`): x0 saved and loaded back, argument and result both;
+/// `caller` hands it x1 and adds one to what comes back in w0.
+const NARROW64: &[u8] = &[
+    0xff, 0x43, 0x00, 0xd1, // 1000 sub sp, sp, 16
+    0xe0, 0x07, 0x00, 0xf9, // 1004 str x0, [sp, 8]
+    0xe0, 0x07, 0x40, 0xf9, // 1008 ldr x0, [sp, 8]
+    0xff, 0x43, 0x00, 0x91, // 100c add sp, sp, 16
+    0xc0, 0x03, 0x5f, 0xd6, // 1010 ret
+    0x1f, 0x20, 0x03, 0xd5, // 1014 nop
+    0x1f, 0x20, 0x03, 0xd5, // 1018 nop
+    0x1f, 0x20, 0x03, 0xd5, // 101c nop
+    0xfd, 0x7b, 0xbf, 0xa9, // 1020 stp x29, x30, [sp, -16]!
+    0xfd, 0x03, 0x00, 0x91, // 1024 mov x29, sp
+    0xe0, 0x03, 0x01, 0xaa, // 1028 mov x0, x1
+    0xf5, 0xff, 0xff, 0x97, // 102c bl 0x1000
+    0x00, 0x04, 0x00, 0x11, // 1030 add w0, w0, 1
+    0xfd, 0x7b, 0xc1, 0xa8, // 1034 ldp x29, x30, [sp], 16
+    0xc0, 0x03, 0x5f, 0xd6, // 1038 ret
+];
+
+/// x0 saved and loaded back is also the result `narrow64` names, so the copy back hands its parameter
+/// back as that result, and `caller`'s call renders with x1 (D758, OR22).
+#[test]
+fn an_aarch64_slot_round_trip_into_the_result_register_is_its_parameter_returned() {
+    let mut open = OpenProgram::of(
+        Literal::of_code(
+            NARROW64,
+            &[("narrow64", BASE, 0x14), ("caller", BASE + 0x20, 0x1c)],
+        )
+        .in_aarch64(),
+    );
+    open.analyse_program().expect("it surveys");
+    for (at, taken) in [(BASE, 1), (BASE + 0x20, 2)] {
+        let info = open.function_info(at).expect("it is described");
+        assert_eq!(info.arguments.len(), taken, "{at:#x}: {:?}", info.arguments);
+        assert_eq!(info.floor, None, "{at:#x}: {:?}", info.floor);
+    }
+    let prepared = open.prepared(BASE).expect("it prepares");
+    let shared = prepared.artifact().shared_artifact();
+    let interface = (shared.machine_context().function_interface()).expect("an interface");
+    assert!(interface.result_holds_input(), "{interface:?}");
+    let text = (open
+        .rendered(BASE + 0x20)
+        .expect("it renders")
+        .response
+        .output)
+        .into_text();
+    let arguments = common::call_arguments(&text, "narrow64").map(|a| a.len());
+    assert_eq!(arguments, Some(1), "{text}");
+    assert_eq!(common::parameters(&text).len(), 2, "{text}");
 }
 
 /// `f`: `lea rax, [rdi + 1]; movapd xmm0, xmm1; ret`, writing both result lanes, so alone its result
