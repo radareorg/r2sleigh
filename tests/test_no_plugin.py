@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""No harness drives radare2 with the deleted r2sleigh plugin.
+"""Standalone engine harnesses stay independent of the radare2 adapter.
 
 The plugin was deleted (ROADMAP: "The plugin and the snapshot bridge are
 deleted"), but the scripts that drove it were not, and nothing ran them, so
 they failed at their first command for months without anyone noticing: the
 corpus matrix, the DecBench harness, the kernel smoke, the reversing
 benchmark. Everything under ``tests/`` and ``scripts/`` now asks ``r2s``.
+The optional core plugin's host tests live under ``crates/r2s/radare2/``.
 
 This keeps it that way:
 
