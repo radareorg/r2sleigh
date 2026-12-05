@@ -12,8 +12,8 @@ use crate::session::Session;
 /// `afi`: what the function is.
 pub fn info(session: &mut Session, argument: &str) -> Result<String, String> {
     // An address inside a function describes that function, as radare2's `afi @` does (D576).
-    let entry = parse_number(session, argument)?;
-    let entry = session.program.function_at(entry)?;
+    let address = parse_number(session, argument)?;
+    let entry = session.containing(address)?;
     let info = session.program.function_info(entry)?;
     let names = session.program.names();
     let named = names.of(entry);
@@ -195,7 +195,8 @@ fn signature(info: &r2engine::program::info::FunctionInfo, name: Option<&str>) -
 
 /// `afv`: the function's arguments, then its locals.
 pub fn variables(session: &mut Session, argument: &str) -> Result<String, String> {
-    let entry = parse_number(session, argument)?;
+    let address = parse_number(session, argument)?;
+    let entry = session.containing(address)?;
     let info = session.program.function_info(entry)?;
     if let Some(refused) = &info.refused {
         return Ok(format!("refused: {refused}"));
@@ -284,6 +285,7 @@ fn spell_local(session: &Session, entry: u64, local: &Local) -> String {
 /// radare2's trace column has nothing behind it statically.
 pub fn blocks(session: &mut Session, argument: &str) -> Result<String, String> {
     use r2engine::program::EdgeKind;
+    // The walk alone answers (OR7), so the address is the entry; no survey says what holds it.
     let entry = parse_number(session, argument)?;
     let graph = match session.program.function_blocks(entry)? {
         Ok(graph) => graph,

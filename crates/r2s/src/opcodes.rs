@@ -100,7 +100,8 @@ pub(crate) fn json(session: &mut Session, argument: &str) -> Result<String, Stri
 
 /// `pdfj`: the function `pdf` lists, one object: each line's address, bytes, text and notes.
 pub(crate) fn function_json(session: &mut Session, argument: &str) -> Result<String, String> {
-    let addr = parse_number(session, argument)?;
+    let address = parse_number(session, argument)?;
+    let addr = session.containing(address)?;
     let listing = session.program.function_listing(addr)?;
     let lines = &listing.lines.value;
     if lines.is_empty() {
@@ -226,17 +227,13 @@ fn read(session: &mut Session, argument: &str, grade: Grade) -> Result<Vec<Spell
     Ok(spelled_all)
 }
 
-/// The lines `pdf` lists for the first function holding `address`, sorted: where `ao` reads its
-/// notes. None outside every function, or where its listing refuses.
+/// The lines `pdf` lists for the function holding `address`, sorted: where `ao` reads its notes.
+/// None outside every function, or where its listing refuses.
 fn holder_lines(session: &mut Session, address: u64) -> Vec<Line> {
-    let holders = session
-        .program
-        .functions_holding(address)
-        .unwrap_or_default();
-    let Some(entry) = holders.first() else {
+    let Ok(entry) = session.containing(address) else {
         return Vec::new();
     };
-    let listing = session.program.function_listing(*entry);
+    let listing = session.program.function_listing(entry);
     let mut lines = listing
         .map(|listing| listing.lines.value)
         .unwrap_or_default();

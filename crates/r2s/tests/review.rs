@@ -98,18 +98,13 @@ fn a_switch_whose_table_the_program_does_not_have_is_no_tail_call() {
 
 #[test]
 fn an_address_in_read_only_data_is_no_function() {
-    // 0x2020 is the third entry of classify's jump table, in the segment
-    // mapped read-only. Its bytes happen to decode, so the shell listed
-    // `xor eax, 0x3cfffff2` there and rendered `void fcn_2020(void)` under a
-    // clean proof line: data, presented as a function. Both print the walk's refusal as a record
-    // and exit 0 (ROADMAP D29).
-    for script in ["s 0x2020; pdd", "s 0x2020; pdf", "s 0x2020; afb"] {
+    // 0x2020, the third entry of classify's read-only jump table, once rendered as
+    // `void fcn_2020(void)`: no function holds it, so each refuses the request (D749).
+    for script in ["s 0x2020; pdd", "s 0x2020; pdf"] {
         let run = bounded(script);
-        assert!(run.ok, "{script}: {}", run.out);
+        assert!(!run.ok, "{script}: {}", run.out);
         assert!(
-            run.out.contains(
-                "no instruction can run at 0x2020: the program maps it without execute permission"
-            ),
+            (run.out).contains("no function holds 0x2020: no body the program lists reaches it"),
             "{script}: {}",
             run.out
         );

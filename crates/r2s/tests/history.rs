@@ -70,12 +70,13 @@ fn a_ret_note_states_the_result_afi_states() {
     assert!(!listing.contains("returns rax"), "{listing}");
 }
 
+const FP: &str = "tests/fixtures/float_params_clang_aarch64_O2";
+const PARTIAL: &str = "tests/fixtures/float_partial_clang_aarch64_O2";
+
 /// D358: clang 18 -O2 AArch64 float bodies name their parameters cold, as after `aa`: read by a
-/// caller, tailed to (`dcmp`), written on one path (`scale`) and read by no caller (`alone`).
+/// caller and written on one path (`scale`).
 #[test]
 fn a_cold_arm64_float_body_names_its_parameters_as_aa_does() {
-    const FP: &str = "tests/fixtures/float_params_clang_aarch64_O2";
-    const PARTIAL: &str = "tests/fixtures/float_partial_clang_aarch64_O2";
     for (fixture, at, prototype) in [
         (FP, 0x210158, "float fcn_210158(float arg0, float arg1)"),
         (
@@ -83,7 +84,6 @@ fn a_cold_arm64_float_body_names_its_parameters_as_aa_does() {
             0x210160,
             "double fcn_210160(uint32_t arg0, double arg1)",
         ),
-        (FP, 0x21016c, "fcn_21016c(double arg0, double arg1)"),
         (
             PARTIAL,
             0x210158,
@@ -93,11 +93,6 @@ fn a_cold_arm64_float_body_names_its_parameters_as_aa_does() {
             PARTIAL,
             0x210174,
             "float fcn_210174(r2sleigh_word_u32 arg0, float arg1, float arg2)",
-        ),
-        (
-            PARTIAL,
-            0x210188,
-            "fcn_210188(r2sleigh_word_u32 arg0, double arg1, double arg2)",
         ),
     ] {
         let asked = format!("pdd @ {at:#x}");
@@ -113,5 +108,31 @@ fn a_cold_arm64_float_body_names_its_parameters_as_aa_does() {
             format!("{surveyed}{cold}"),
             "{asked}"
         );
+    }
+}
+
+/// `dcmp`'s bytes are the tail of `entry0`'s body and `alone`'s no listed body's, so cold and
+/// after `aa` `pdd` reads `entry0` at the one and refuses the other, as `afi` answers (D749).
+#[test]
+fn a_body_discovery_lists_no_function_for_is_no_function_pdd_renders() {
+    let entry0 = shell(FP, "pdd @ entry0");
+    for script in ["pdd @ 0x21016c", "aa; pdd @ 0x21016c"] {
+        assert!(shell(FP, script).ends_with(&entry0), "{script}");
+    }
+    assert!(shell(FP, "afi @ 0x21016c").contains("addr: 0x00210178"));
+    let binary = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(PARTIAL);
+    for script in ["pdd @ 0x210188", "aa; pdd @ 0x210188", "afi @ 0x210188"] {
+        let done = Command::new(env!("CARGO_BIN_EXE_r2s"))
+            .args(["-q", "-c", script])
+            .arg(&binary)
+            .output()
+            .expect("the shell runs");
+        let said = String::from_utf8_lossy(&done.stderr);
+        assert!(!done.status.success(), "{script}: {done:?}");
+        let reason = "no function holds 0x210188: no body the program lists reaches it";
+        assert!(said.contains(reason), "{script}: {said}");
+        assert!(!String::from_utf8_lossy(&done.stdout).contains("fcn_210188"));
     }
 }

@@ -28,6 +28,7 @@ pub(crate) fn open(session: &mut Session) -> Result<String, String> {
 
 /// `agf`: the control-flow graph of the function at the address, drawn as text.
 pub(crate) fn agf(session: &mut Session, argument: &str) -> Result<String, String> {
+    // The walk alone answers (OR7), so the address is the entry; no survey says what holds it.
     let entry = crate::commands::parse_number(session, argument)?;
     let graph = graph_of(session, entry)?;
     Ok(r2s_tui::graph::text(&graph).trim_end().to_owned())
@@ -100,47 +101,6 @@ fn unfollowed(unfollowed: &r2engine::program::Unfollowed) -> Option<String> {
     });
     let notes = tables.into_iter().chain(branches).collect::<Vec<_>>();
     (!notes.is_empty()).then(|| notes.join("; "))
-}
-
-/// The entry of the function an address is in: an entry is its own; inside
-/// bodies discovery walked, the nearest of their entries at or below it, else
-/// the first; otherwise the address itself, which the engine then answers for
-/// as an entry.
-///
-/// Discovery's walk follows no dispatch table (ROADMAP P6), so a switch arm
-/// is in no walked body; for an address no body holds, the nearest entry
-/// below is asked whether its resolved graph holds it. That check goes when
-/// every consumer reads one resolved body.
-fn containing_entry(session: &mut Session, address: u64) -> Result<u64, String> {
-    let holding = session.program.functions_holding(address)?;
-    if holding.contains(&address) {
-        return Ok(address);
-    }
-    if let Some(entry) = holding
-        .iter()
-        .rev()
-        .find(|entry| **entry <= address)
-        .or(holding.first())
-    {
-        return Ok(*entry);
-    }
-    let below = session
-        .program
-        .functions()?
-        .into_iter()
-        .map(|function| function.address)
-        .filter(|entry| *entry < address)
-        .max();
-    let Some(below) = below else {
-        return Ok(address);
-    };
-    let holds = session.program.function_blocks(below).is_ok_and(|graph| {
-        graph.is_ok_and(|graph| {
-            (graph.blocks.iter())
-                .any(|block| (block.address..block.address + block.size).contains(&address))
-        })
-    });
-    Ok(if holds { below } else { address })
 }
 
 /// Each line of `answer.code`'s instructions, ascending.
@@ -241,7 +201,7 @@ impl Host for Visual<'_> {
     fn decompile(&mut self, address: u64) -> Result<Vec<DecompiledLine>, String> {
         // The function the address is in, so a cursor inside a body renders
         // that body rather than one starting where the cursor is.
-        let entry = containing_entry(self.session, address)?;
+        let entry = self.session.containing(address)?;
         let rendering = self.session.program.rendered(entry)?;
         // A function shows the definition `pdd` prints; the unit's prelude is for a compiler.
         let (code, roles, addresses) = match &rendering.response.output {
@@ -271,7 +231,7 @@ impl Host for Visual<'_> {
     }
 
     fn graph(&mut self, address: u64) -> Result<Graph, String> {
-        let entry = containing_entry(self.session, address)?;
+        let entry = self.session.containing(address)?;
         graph_of(self.session, entry)
     }
 
@@ -469,16 +429,22 @@ mod tests {
         );
     }
 
-    /// `classify` at 0x120a: its entry, an instruction its walked body
-    /// holds, and a switch arm only its resolved graph holds all name it;
-    /// an address in no function names itself.
+    /// `classify` at 0x120a: its entry, an instruction its body holds and a switch arm all name
+    /// it; an address in no function is refused, never rendered as one (D749).
     #[test]
     fn an_address_is_answered_for_by_the_function_holding_it() {
         let mut session = fixture();
-        assert_eq!(containing_entry(&mut session, 0x120a), Ok(0x120a));
-        assert_eq!(containing_entry(&mut session, 0x121b), Ok(0x120a));
-        assert_eq!(containing_entry(&mut session, 0x1246), Ok(0x120a));
-        assert_eq!(containing_entry(&mut session, 0x1), Ok(0x1));
+        let mut visual = Visual {
+            session: &mut session,
+        };
+        for address in [0x120a, 0x121b, 0x1246] {
+            assert_eq!(visual.session.containing(address), Ok(0x120a));
+            let pane = visual.decompile(address).expect("classify decompiles");
+            assert!(pane[0].text.contains("classify"), "{:?}", pane[0].text);
+        }
+        let unheld = "no function holds 0x1: no body the program lists reaches it";
+        assert_eq!(visual.session.containing(0x1), Err(unheld.into()));
+        assert!(visual.decompile(0x1).is_err());
     }
 
     /// The pane shows the definition `pdd` prints, with no prelude above it.

@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{OpenProgram, ProgramInputs, Source, View};
+use super::{Containing, OpenProgram, ProgramInputs, Source, Uncontained, View};
 use crate::discovery::{Basis, Confidence, Discovered};
 use crate::isolation::isolated;
 use crate::native::{NativeRefusal, Prepared};
@@ -1068,14 +1068,43 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
         self.request(|this| Ok(this.surveyed()?.holders.at(vaddr).to_vec()))
     }
 
-    /// The function `afi @ vaddr` describes, as radare2's does: one listed there, else the first
-    /// believed body holding `vaddr`, else `vaddr` itself (D576). O(log n) once surveyed.
-    pub fn function_at(&mut self, vaddr: u64) -> Result<u64, String> {
+    /// The function holding `vaddr`, every command's one answer (D576, D749); a `hint` breaks a tie
+    /// between bodies, or is walked where no listed body holds it. O(log n) surveyed, plus that walk.
+    pub fn function_at(&mut self, vaddr: u64, hint: Option<u64>) -> Result<Containing, String> {
         self.request(|this| {
             let survey = this.surveyed()?;
-            let listed = (survey.functions).binary_search_by_key(&vaddr, |found| found.address);
-            let holder = survey.holders.at(vaddr).first().copied();
-            Ok(listed.map_or(holder.unwrap_or(vaddr), |_| vaddr))
+            if (survey.functions)
+                .binary_search_by_key(&vaddr, |found| found.address)
+                .is_ok()
+            {
+                return Ok(Containing::Listed(vaddr));
+            }
+            let holders = survey.holders.at(vaddr);
+            let below = holders.iter().rev().find(|entry| **entry <= vaddr);
+            let hinted = hint.filter(|hint| holders.contains(hint));
+            if let Some(entry) = hinted.or(below.copied()).or(holders.first().copied()) {
+                return Ok(Containing::Held(entry));
+            }
+            if this.source().read(vaddr, 1).is_none() {
+                return Ok(Containing::None(Uncontained::Unmapped(vaddr)));
+            }
+            let Some(hint) = hint else {
+                return Ok(Containing::None(Uncontained::Unheld(vaddr)));
+            };
+            this.loaded()?;
+            this.assembled()?;
+            Ok(match this.body_of(hint) {
+                Ok(walk) if walk.holds(vaddr) => Containing::Hinted(hint),
+                Ok(_) => Containing::None(Uncontained::Unreached {
+                    address: vaddr,
+                    hint,
+                }),
+                Err(refusal) => Containing::None(Uncontained::Unwalked {
+                    address: vaddr,
+                    hint,
+                    refusal,
+                }),
+            })
         })
     }
 

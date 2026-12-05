@@ -1,5 +1,5 @@
-# D576: `afi` at an address inside a function describes that function, as radare2's `afi @` does;
-# an address no body holds is still analysed as a function there.
+# D576, D749: an address inside a function answers for that function in every function view, as
+# radare2's `afi @` and `pdf @` do; an address no listed body holds is no function, and is refused.
 
 NAME=afi inside main describes main
 FILE=tests/coverage/pinned/hashes_gcc_x64_O2
@@ -18,5 +18,37 @@ EXPECT=<<EOF
 addr: 0x00401050
 name: sym.main
 size: 493
+EOF
+RUN
+
+NAME=pdd and pdf inside main render main, never a function at the seek
+FILE=tests/coverage/pinned/hashes_gcc_x64_O2
+CMDS=pdd @ 0x40105d~fcn_4010; pddj @ 0x40105d~fcn_40105d; pdf @ 0x40105d~sym.main
+EXPECT=<<EOF
+r2sleigh_word_u32 fcn_401050(void)
+┌ 493: sym.main ();
+EOF
+RUN
+
+NAME=a switch arm and an instruction inside classify render classify
+FILE=tests/fixtures/rv_O0g
+CMDS=pdd @ 0x121b~classify(; pdd @ 0x1246~classify(; pdf @ 0x1246~sym.classify
+EXPECT=<<EOF
+int32_t classify(int32_t x)
+int32_t classify(int32_t x)
+┌ 109: sym.classify (x);
+EOF
+RUN
+
+NAME=a raw blob states no function, so no address in it renders one
+FILE=tests/fixtures/raw_x64_start.bin
+ARGS=-a x86 -b 64
+CMDS=pdd @ 0; pdd @ 5; afi @ 5
+EXPECT_ERR=<<EOF
+r2s: no function holds 0x0: no body the program lists reaches it
+r2s: no function holds 0x5: no body the program lists reaches it
+r2s: no function holds 0x5: no body the program lists reaches it
+EOF
+EXPECT=<<EOF
 EOF
 RUN

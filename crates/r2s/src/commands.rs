@@ -1636,8 +1636,9 @@ pub(crate) fn relocations(session: &Session) -> Table {
 
 /// The lift tier: the operations Sleigh produced, before any analysis.
 fn low_tier(session: &mut Session, argument: &str) -> Result<String, String> {
-    let addr = parse_number(session, argument)?;
-    session.program.lifted(addr)
+    let address = parse_number(session, argument)?;
+    let entry = session.containing(address)?;
+    session.program.lifted(entry)
 }
 
 /// `pdie <recording>`: the lift of a recorded function run by `r2il::eval` from the recording's
@@ -1771,7 +1772,8 @@ fn replay_stop(stop: r2engine::query::replay::ReplayStop) -> serde_json::Value {
 
 /// `pdd`: decompile the function at the cursor, with no radare2 anywhere.
 fn decompile(session: &mut Session, argument: &str) -> Result<String, String> {
-    let addr = parse_number(session, argument)?;
+    let address = parse_number(session, argument)?;
+    let addr = session.containing(address)?;
     let rendering = session.program.rendered(addr)?;
     let laid = match &rendering.response.output {
         r2engine::EngineRendering::Function(rendered) if session.railed() || session.pdd_addr => {
@@ -1823,7 +1825,8 @@ fn decompile(session: &mut Session, argument: &str) -> Result<String, String> {
 /// program, and what became of every obligation. It is the same rendering, so
 /// the two cannot disagree.
 fn decompile_json(session: &mut Session, argument: &str) -> Result<String, String> {
-    let addr = parse_number(session, argument)?;
+    let address = parse_number(session, argument)?;
+    let addr = session.containing(address)?;
     let rendering = session.program.rendered(addr)?;
     let name = session.program.names().function(addr, false);
     serde_json::to_string(&rendering.answer(&name, addr)).map_err(|error| error.to_string())
@@ -1835,7 +1838,8 @@ fn decompile_json(session: &mut Session, argument: &str) -> Result<String, Strin
 /// What the analysis could not read is part of what the rendering owes: a
 /// call to a callee nothing proved renders from the call site alone.
 fn obligations(session: &mut Session, argument: &str) -> Result<String, String> {
-    let addr = parse_number(session, argument)?;
+    let address = parse_number(session, argument)?;
+    let addr = session.containing(address)?;
     let rendering = session.program.rendered(addr)?;
     let Some(ledger) = rendering.response.obligation_ledger.as_ref() else {
         let why = rendering.refused.as_ref().map_or_else(

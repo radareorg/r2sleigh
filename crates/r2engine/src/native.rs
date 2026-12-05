@@ -709,6 +709,16 @@ impl Walk {
         &self.root.body
     }
 
+    /// Whether a block of the body, dispatches followed, holds `address`. `O(log B)`.
+    pub fn holds(&self, address: u64) -> bool {
+        let blocks = &self.root.body.blocks;
+        let after = blocks.partition_point(|block| block.lifted().addr <= address);
+        after.checked_sub(1).is_some_and(|at| {
+            let block = blocks[at].lifted();
+            address - block.addr < u64::from(block.size)
+        })
+    }
+
     /// The lift of each block of the body, dispatches followed: a dispatch's block carries the cases
     /// its table read, so the graph built over the blocks reaches every arm.
     pub fn lifted(&self) -> Vec<r2il::R2ILBlock> {

@@ -1,5 +1,5 @@
 # Every refusal is a record (ROADMAP D29): `pdd` prints it, `pddj` carries its kind and reason,
-# and the shell exits 0. An address nothing maps names no function, so it is the request's error.
+# and the shell exits 0. An address no function holds names none, so it is the request's error (D749).
 
 NAME=a function renders
 FILE=tests/fixtures/rv_O0g
@@ -17,13 +17,15 @@ int32_t add(int32_t a, int32_t b)
 EOF
 RUN
 
-NAME=data refuses at the walk
+NAME=data is no function the decompiler renders
 FILE=tests/fixtures/rv_O0g
 CMDS=pdd @ 0x2000; pddj @ 0x2000; pddo @ 0x2000
 EXPECT=<<EOF
-/* r2sleigh refused _IO_stdin_used: no instruction can run at 0x2000: the program maps it without execute permission */
-{"name":"obj._IO_stdin_used","addr":8192,"language":"c","definition":"_IO_stdin_used","signature":"","refused":{"kind":"walk","reason":"no instruction can run at 0x2000: the program maps it without execute permission"},"code":"/* r2sleigh refused _IO_stdin_used: no instruction can run at 0x2000: the program maps it without execute permission */","proof":{"total":0,"rendered":0,"elided":0,"refused":0,"residual":0,"split":0,"compiler_inserted":0,"assumed":0,"unaccounted":0},"variables":[],"lines":[],"links":[],"residuals":[],"calls":[]}
-no obligation ledger: no instruction can run at 0x2000: the program maps it without execute permission
+EOF
+EXPECT_ERR=<<EOF
+r2s: no function holds 0x2000: no body the program lists reaches it
+r2s: no function holds 0x2000: no body the program lists reaches it
+r2s: no function holds 0x2000: no body the program lists reaches it
 EOF
 RUN
 
@@ -37,17 +39,16 @@ EXPECT=<<EOF
 EOF
 RUN
 
-NAME=data refuses at the walk in every function view
+NAME=data is no function afi, afv and pdf describe, and afb's walk refuses it
 FILE=tests/fixtures/rv_O0g
 CMDS=afi @ 0x2000; afv @ 0x2000; afb @ 0x2000; pdf @ 0x2000
 EXPECT=<<EOF
-#
-addr: 0x00002000
-name: obj._IO_stdin_used
 refused: no instruction can run at 0x2000: the program maps it without execute permission
-refused: no instruction can run at 0x2000: the program maps it without execute permission
-refused: no instruction can run at 0x2000: the program maps it without execute permission
-            ; analysis refused: no instruction can run at 0x2000: the program maps it without execute permission
+EOF
+EXPECT_ERR=<<EOF
+r2s: no function holds 0x2000: no body the program lists reaches it
+r2s: no function holds 0x2000: no body the program lists reaches it
+r2s: no function holds 0x2000: no body the program lists reaches it
 EOF
 RUN
 

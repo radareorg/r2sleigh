@@ -345,7 +345,8 @@ pub(crate) fn disassemble_function(
     session: &mut Session,
     argument: &str,
 ) -> Result<String, String> {
-    let addr = parse_number(session, argument)?;
+    let address = parse_number(session, argument)?;
+    let addr = session.containing(address)?;
     let listing = session.program.function_listing(addr)?;
     let answer = &listing.lines;
     // A walk refused at the entry lists nothing: the record is the answer (ROADMAP D29).

@@ -9,6 +9,7 @@
 mod ahead;
 mod analysis;
 mod arity;
+mod containing;
 mod fates;
 pub mod info;
 mod lines;
@@ -28,6 +29,7 @@ mod writes;
 
 use view::View;
 
+pub use containing::{Containing, Uncontained};
 pub use fates::World;
 pub use requests::{
     AnalysisRefused, Block, EdgeKind, FunctionBlocks, FunctionGraph, FunctionListing, GraphBlock,

@@ -3,7 +3,7 @@
 mod ffi;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use r2engine::program::{Container, FunctionGraph, GraphBlock, OpenProgram, Source};
+use r2engine::program::{Container, Containing, FunctionGraph, GraphBlock, OpenProgram, Source};
 use r2engine::{CRole, EngineCancellationToken, EngineRendering, RenderRefusalJson, Stopped};
 use r2image::{Arch, Endian, Image, Permissions, Segment};
 use serde::Serialize;
@@ -180,6 +180,9 @@ struct Loaded {
 #[derive(Default)]
 struct Session {
     loaded: Option<Loaded>,
+    /// What this request's placement said beside its answer: radare2's start, where the engine's
+    /// differs or the engine lists none there (D749).
+    placed: Option<String>,
 }
 
 impl Session {
@@ -188,20 +191,29 @@ impl Session {
             return Ok(HELP.to_owned());
         }
         let mode = Mode::parse(&request.mode)?;
+        self.placed = None;
         self.load(request.target, host)?;
         let loaded = self.loaded.as_mut().expect("an accepted host view");
         loaded.program.set_threads(request.threads)?;
-        let entry = translate(request.entry.unwrap_or(request.seek), -loaded.slide)?;
+        let seek = translate(request.seek, -loaded.slide)?;
+        let hint = (request.entry)
+            .map(|entry| translate(entry, -loaded.slide))
+            .transpose()?;
         let count = request.count.unwrap_or(3);
         let stop = Arc::new(AtomicBool::new(false));
         loaded
             .program
             .stop_on(EngineCancellationToken::sharing(Arc::clone(&stop)));
+        let placed = &mut self.placed;
         let answer = watched(host.breaking(), &stop, || {
             // A reader outside any request (`functions`) unwinds where it was stopped too.
-            Stopped::caught(|| match mode {
-                Mode::Linear => loaded.linear(entry, count),
-                mode => loaded.render(entry, mode),
+            Stopped::caught(|| {
+                let entry = loaded.placed(seek, hint, placed)?;
+                let notes = placed.iter().cloned().chain(loaded.notes()).collect();
+                match mode {
+                    Mode::Linear => loaded.linear(entry, count),
+                    mode => loaded.render(entry, mode, notes),
+                }
             })
         });
         let stopped = loaded.program.stopped();
@@ -212,9 +224,11 @@ impl Session {
         }
     }
 
-    /// What every document of this session says beside its answer.
+    /// What every document of this session says beside its answer: the request's placement, then
+    /// the session's.
     fn notes(&self) -> Vec<String> {
-        self.loaded.as_ref().map(Loaded::notes).unwrap_or_default()
+        let session = self.loaded.as_ref().map(Loaded::notes).unwrap_or_default();
+        self.placed.iter().cloned().chain(session).collect()
     }
 
     fn load(&mut self, descriptor: Descriptor, host: &mut impl Host) -> Result<(), String> {
@@ -499,7 +513,42 @@ fn answered(
 }
 
 impl Loaded {
-    fn render(&mut self, entry: u64, mode: Mode) -> Result<String, String> {
+    /// The engine's function holding `seek`, radare2's start only a hint; where it is not the
+    /// engine's own, `placed` says so in radare2's addresses (D749).
+    fn placed(
+        &mut self,
+        seek: u64,
+        hint: Option<u64>,
+        placed: &mut Option<String>,
+    ) -> Result<u64, String> {
+        let at = |address| translate(address, self.slide);
+        let containing = self.program.function_at(seek, hint)?;
+        let said = match (&containing, hint) {
+            (Containing::Hinted(entry), _) => Some(format!(
+                "r2s lists no function holding {:#x}; it reads radare2's from {:#x}",
+                at(seek)?,
+                at(*entry)?
+            )),
+            (Containing::Listed(entry), Some(hint)) if *entry != hint => Some(format!(
+                "radare2's function at {:#x} is not r2s's: r2s reads the one beginning at {:#x}",
+                at(hint)?,
+                at(seek)?
+            )),
+            (Containing::Held(entry), Some(hint)) if *entry != hint => Some(format!(
+                "radare2's function at {:#x} is not r2s's: r2s reads the one at {:#x} holding {:#x}",
+                at(hint)?,
+                at(*entry)?,
+                at(seek)?
+            )),
+            _ => None,
+        };
+        *placed = said;
+        containing
+            .entry()
+            .map_err(|uncontained| uncontained.to_string())
+    }
+
+    fn render(&mut self, entry: u64, mode: Mode, notes: Vec<String>) -> Result<String, String> {
         if mode == Mode::Lift {
             return self.program.lifted(entry);
         }
@@ -521,15 +570,11 @@ impl Loaded {
         match mode {
             Mode::Plain => Ok(text.to_owned()),
             Mode::Helpers => Ok(emission.unit().to_owned()),
-            Mode::Json => document(
-                text,
-                definition.annotated(emission.roles(), None)?,
-                self.notes(),
-            ),
+            Mode::Json => document(text, definition.annotated(emission.roles(), None)?, notes),
             Mode::Blocks => {
                 let graph = self.program.function_graph(entry)?;
                 let annotations = definition.annotated(emission.roles(), Some(&graph))?;
-                document(text, annotations, self.notes())
+                document(text, annotations, notes)
             }
             Mode::Assembly => definition.assembly(&self.program.function_graph(entry)?),
             Mode::Offsets => definition.offsets(),
@@ -553,14 +598,14 @@ impl Loaded {
             return Err("linear decompilation requires a count from 1 through 32".into());
         }
         let functions = self.program.functions()?;
-        let mut out = self.render(entry, Mode::Plain)?;
+        let mut out = self.render(entry, Mode::Plain, Vec::new())?;
         for function in functions
             .iter()
             .filter(|f| f.address > entry)
             .take(count - 1)
         {
             out.push('\n');
-            out.push_str(&self.render(function.address, Mode::Plain)?);
+            out.push_str(&self.render(function.address, Mode::Plain, Vec::new())?);
         }
         Ok(out)
     }
@@ -899,7 +944,104 @@ mod tests {
         assert!(code.contains("return r2sleigh_carrier_u32(1);"), "{code}");
         let annotations = document["annotations"].as_array().expect("annotations");
         assert!(annotations.iter().any(|a| a["offset"] == 5), "{document}");
-        assert!(document.get("errors").is_none(), "{document}");
+        assert_eq!(
+            document["errors"],
+            serde_json::json!([HINTED_0]),
+            "{document}"
+        );
+    }
+
+    /// What a document says where the engine reads radare2's start at 0 for an address it lists
+    /// no function holding.
+    const HINTED_0: &str = "r2s lists no function holding 0x0; it reads radare2's from 0x0";
+
+    /// A seek inside radare2's `af` body reads that body, the engine's walk from the hint holding
+    /// it; with no hint the engine has no function there, and refuses rather than invent one (D749).
+    #[test]
+    fn a_seek_inside_a_hinted_body_reads_it_and_without_the_hint_is_refused() {
+        let at = |seek, entry, mode: &str| Request {
+            seek,
+            entry,
+            ..request("x86", mode)
+        };
+        let whole = asked_with(at(0, Some(0), ""), &mut memory()).expect("radare2's af body");
+        let inside = asked_with(at(5, Some(0), "j"), &mut memory()).expect("a document");
+        let inside: serde_json::Value = serde_json::from_str(&inside).expect("JSON");
+        assert_eq!(inside["code"], whole.as_str(), "{inside}");
+        let said = "r2s lists no function holding 0x5; it reads radare2's from 0x0";
+        assert_eq!(inside["errors"], serde_json::json!([said]));
+        let unheld = "no function holds 0x5: no body the program lists reaches it";
+        assert_refused(
+            at(5, None, "j"),
+            at(5, None, ""),
+            &mut memory(),
+            unheld,
+            Err(unheld.into()),
+        );
+    }
+
+    /// radare2's I/O over an ELF it loaded at the container's own base: the file and its maps.
+    struct Elf {
+        file: Vec<u8>,
+        image: Image,
+    }
+
+    impl Host for Elf {
+        fn read(&mut self, space: Space, address: u64, size: usize) -> Result<Vec<u8>, String> {
+            let bytes = match space {
+                Space::File => usize::try_from(address)
+                    .ok()
+                    .and_then(|start| self.file.get(start..start.checked_add(size)?))
+                    .map(<[u8]>::to_vec),
+                Space::Mapped | Space::LoaderInput => self
+                    .image
+                    .read(address, size)
+                    .map(|bytes| bytes.into_owned()),
+            };
+            bytes.ok_or_else(|| format!("unmapped {address:#x}"))
+        }
+
+        fn breaking(&self) -> impl Fn() -> bool + Send + Sync + use<> {
+            || false
+        }
+    }
+
+    /// `rv_O0g` as radare2 opens it, its `pd:sj` at `seek` with radare2's start `entry`.
+    fn fixture_asked(seek: u64, entry: Option<u64>) -> serde_json::Value {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/rv_O0g");
+        let file = std::fs::read(path).expect("the fixture");
+        let image = Image::parse(file.clone()).expect("an ELF");
+        let base = image.container().base_address;
+        let mut host = Elf { file, image };
+        let mut ask = request("x86", "j");
+        ask.target.size = host.file.len() as u64;
+        ask.target.raw_map = None;
+        ask.target.base = base;
+        ask.seek = seek;
+        ask.entry = entry;
+        let text = asked_with(ask, &mut host).expect("a document");
+        serde_json::from_str(&text).expect("JSON")
+    }
+
+    /// `classify` (0x120a) holds 0x121b: radare2's start agreeing says nothing, and one that
+    /// differs is reported in `errors` while the engine's function is the one read (D749).
+    #[test]
+    fn radare2s_start_is_a_hint_and_a_disagreement_is_reported_not_followed() {
+        let agreed = fixture_asked(0x121b, Some(0x120a));
+        let code = agreed["code"].as_str().expect("code");
+        assert!(code.contains("classify("), "{code}");
+        assert!(agreed.get("errors").is_none(), "{agreed}");
+        assert_eq!(fixture_asked(0x121b, None), agreed);
+        let differs = fixture_asked(0x121b, Some(0x1200));
+        assert_eq!(differs["code"], agreed["code"]);
+        let said =
+            "radare2's function at 0x1200 is not r2s's: r2s reads the one at 0x120a holding 0x121b";
+        assert_eq!(differs["errors"], serde_json::json!([said]));
+        let listed = fixture_asked(0x120a, Some(0x1200));
+        assert_eq!(listed["code"], agreed["code"]);
+        let said =
+            "radare2's function at 0x1200 is not r2s's: r2s reads the one beginning at 0x120a";
+        assert_eq!(listed["errors"], serde_json::json!([said]));
     }
 
     /// Each refusal class answers a JSON request with its reason alone in `errors`, and a text
@@ -933,13 +1075,14 @@ mod tests {
             });
             ask
         };
-        let text = asked_with(data(""), &mut memory()).expect("a listing in text");
-        assert!(
-            text.starts_with("/* r2sleigh refused") && text.contains(unread),
-            "{text}"
+        // radare2's start is walked only as a hint, and here no instruction can run there.
+        let unwalked = format!(
+            "no function holds 0x0: no body the program lists reaches it, and none is walked from 0x0: {unread}"
         );
-        assert_refused(data("j"), data(""), &mut memory(), unread, Ok(text));
+        let refused = Err(unwalked.clone());
+        assert_refused(data("j"), data(""), &mut memory(), &unwalked, refused);
         let outside = |mode: &str| Request {
+            seek: 0x1000,
             entry: Some(0x1000),
             ..request("x86", mode)
         };
@@ -985,16 +1128,17 @@ mod tests {
             reason.starts_with("native effect obligations refused"),
             "{document}"
         );
+        assert_eq!(document["errors"][1], HINTED_0, "{document}");
         assert_eq!(
             document["errors"].as_array().map(Vec::len),
-            Some(1),
+            Some(2),
             "{document}"
         );
         let comment = r2engine::artifact_guard_fallback_comment("fcn.00000000", reason);
         assert_eq!(text, comment);
     }
 
-    fn asked_with(ask: Request, host: &mut Memory) -> Result<String, String> {
+    fn asked_with(ask: Request, host: &mut impl Host) -> Result<String, String> {
         let mode = ask.mode.clone();
         let mut session = Session::default();
         let result = session.run(ask, host);

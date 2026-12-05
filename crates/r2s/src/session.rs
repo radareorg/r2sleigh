@@ -126,6 +126,14 @@ impl Session {
         }
     }
 
+    /// The entry of the function holding `address`, the engine's answer; none is the refusal (D749).
+    pub fn containing(&mut self, address: u64) -> Result<u64, String> {
+        let containing = self.program.function_at(address, None)?;
+        containing
+            .entry()
+            .map_err(|uncontained| uncontained.to_string())
+    }
+
     /// The binary as the container states it.
     pub fn image(&self) -> &Image {
         &self.program.source().image
