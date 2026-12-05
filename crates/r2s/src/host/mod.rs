@@ -190,6 +190,11 @@ impl Session {
         }
     }
 
+    /// What every document of this session says beside its answer.
+    fn notes(&self) -> Vec<String> {
+        self.loaded.as_ref().map(Loaded::notes).unwrap_or_default()
+    }
+
     fn load(&mut self, descriptor: Descriptor, host: &mut impl Host) -> Result<(), String> {
         if descriptor.relocation_cache && descriptor.raw_map.is_none() {
             return Err("radare2 bin.cache can mix relocation bytes with user writes. Reopen with bin.cache=false".into());
@@ -451,14 +456,18 @@ struct CodeMeta<'a> {
     errors: Vec<String>,
 }
 
-/// A refused JSON request still answers radare2's document, its reason in `errors` (iaito reads
-/// only stdout); other modes, and a break in any mode, report an error.
-fn answered(mode: &str, result: Result<String, Refusal>) -> Result<String, String> {
+/// A refused JSON request still answers radare2's document, its reason then the session's `notes`
+/// in `errors` (iaito reads only stdout); other modes, and a break in any mode, report an error.
+fn answered(
+    mode: &str,
+    result: Result<String, Refusal>,
+    notes: Vec<String>,
+) -> Result<String, String> {
     match result {
         Ok(answer) => Ok(answer),
         Err(Refusal::Stopped) => Err(STOPPED.to_owned()),
         Err(Refusal::Said(reason)) if Mode::parse(mode).is_ok_and(Mode::documented) => {
-            document("", Vec::new(), vec![reason])
+            document("", Vec::new(), [reason].into_iter().chain(notes).collect())
         }
         Err(Refusal::Said(reason)) => Err(reason),
     }
@@ -751,7 +760,8 @@ mod tests {
         arch: &str,
         mode: &str,
     ) -> Result<String, String> {
-        answered(mode, session.run(request(arch, mode), host))
+        let result = session.run(request(arch, mode), host);
+        answered(mode, result, session.notes())
     }
 
     /// The watcher alone sees a break raised after entry: `work` runs until `stop` is set.
@@ -773,16 +783,63 @@ mod tests {
         assert!(raised, "no poll after entry set the stop");
     }
 
-    #[test]
-    fn r2s_threads_sets_the_pool_and_moves_no_answer() {
+    /// `o malloc://256` holding a body that calls three leaves 0x40 apart, each `edi + esi`.
+    fn calls() -> Memory {
+        let mut bytes = vec![0xcc; 0x100];
+        for (at, leaf) in [0x40_usize, 0x80, 0xc0].into_iter().enumerate() {
+            let site = at * 5;
+            let rel = ((leaf - site - 5) as u32).to_le_bytes();
+            bytes[site..site + 5].copy_from_slice(&[0xe8, rel[0], rel[1], rel[2], rel[3]]);
+            bytes[leaf..leaf + 5].copy_from_slice(&[0x89, 0xf8, 0x01, 0xf0, 0xc3]);
+        }
+        bytes[15] = 0xc3;
+        Memory {
+            start: 0,
+            bytes,
+            breaked: Arc::default(),
+        }
+    }
+
+    /// A fresh session's JSON answer over [`calls`] at `threads` workers, and the work it counted.
+    fn read_on(threads: usize) -> (Result<String, String>, String) {
+        let mut ask = request("x86", "j");
+        ask.target.size = 0x100;
+        ask.target.raw_map = ask.target.raw_map.map(|map| RawMap { size: 0x100, ..map });
+        ask.threads = threads;
         let mut session = Session::default();
-        let one = asked(&mut session, &mut memory(), "x86", "j");
-        let mut wide = request("x86", "j");
-        wide.threads = 2;
-        let two = answered("j", session.run(wide, &mut memory()));
-        assert_eq!(one, two);
-        let loaded = session.loaded.as_ref().expect("a loaded view");
-        assert_eq!(loaded.program.threads(), 2);
+        let result = session.run(ask, &mut calls());
+        let answer = answered("j", result, session.notes());
+        let program = &session.loaded.as_ref().expect("a loaded view").program;
+        assert_eq!(program.threads(), threads);
+        let reads = program.analysis_stats().callee_reads;
+        assert!(reads.computed >= 3, "W = {threads}: {reads:?}");
+        (answer, format!("{:?}", program.analysis_stats()))
+    }
+
+    /// `r2s.threads` reaches the pool, whose workers read the three callees alone at W >= 2, and
+    /// the answer and work counts are W = 1's (D695).
+    #[test]
+    fn r2s_threads_reads_callees_on_its_workers_and_moves_no_answer() {
+        let one = read_on(1);
+        let code = one.0.as_deref().expect("an answer");
+        for callee in ["fcn_40", "fcn_80", "fcn_c0"] {
+            let call = format!("{callee}((uint32_t)arg0, (uint32_t)arg1);");
+            assert!(code.contains(&call), "{code}");
+        }
+        for threads in [2, 4] {
+            assert_eq!(read_on(threads), one, "W = {threads}");
+        }
+    }
+
+    /// A refused JSON request's `errors` hold its reason, then what the session notes.
+    #[test]
+    fn a_refused_document_carries_the_session_notes_after_its_reason() {
+        let refused = || Err(Refusal::from("why"));
+        let note = || vec!["r2s.threads=8: the workers did not start (no); one thread read".into()];
+        let text = answered("j", refused(), note()).expect("a document");
+        let document: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        assert_eq!(document["errors"], serde_json::json!(["why", note()[0]]));
+        assert_eq!(answered("", refused(), note()), Err("why".into()));
     }
 
     fn answer(arch: &str, mode: &str) -> Result<serde_json::Value, String> {

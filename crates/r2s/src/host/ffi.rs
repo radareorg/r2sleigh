@@ -185,7 +185,8 @@ unsafe extern "C" fn r2s_host_run(
         session.run(request, call)
     }))
     .unwrap_or_else(|_| Err(Refusal::from("r2s engine panicked while answering radare2")));
-    let result = super::answered(&requested, result);
+    let notes = unsafe { session.as_ref() }.map(Session::notes);
+    let result = super::answered(&requested, result, notes.unwrap_or_default());
     let (status, text) = match result {
         Ok(text) => (0, text),
         Err(error) => (1, error),
