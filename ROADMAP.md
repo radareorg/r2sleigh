@@ -132,7 +132,7 @@ Goal: iaito decompiles with r2s through trufae's core plugin (#431): `pd:s`/`pd:
 annotations, errors}` from the same engine `pdd` uses, reading bytes through radare2's I/O and nothing of its analysis.
 Runs after round 19 merges and before round 20 (ruling 2026-12-03); lands as a successor PR crediting #431's commits.
 
-Items: D745, D746, D747, D748, D749, D750, D751, D752, D753, D754.
+Items: D745, D746, D747, D748, D749, D750, D751, D753, D754 (D752 moved to round 20, after D724).
 
 Exit gate: iaito's `test_decompileroptions` passes against radare2 master with the plugin; smoke.py green; ^C in iaito
 stops a large `pd:s` within a second and leaves no reused partial answer; a seek inside a function renders the engine's
@@ -157,10 +157,10 @@ Goal: `pdd` spells what the container, DWARF, cited rows and settled interfaces 
 per function (D350), typed C without insurance casts, frame and data objects named, imports bound under stated premises,
 and the call gaps closed by the facts that state them (D666 to D669).
 
-Items, in the survey's measured order (rebuild plan section 6): D724, D721, D610, D705, D740, D242, D732, D667, D78,
-D551, D701, D727, D720, D350, gap G21, HACK-5, D713, **T**, D261, D263, D83, D70, D71, D700, D156, D703, D725, D728,
-D738, **P4**, D14, D260, D362, D507, D508, D510, D513, D647, **P8**, D653, D656, D657, D702, D735, D736, D666, D668,
-D669, D357, D737, D771, D772.
+Items, in the survey's measured order (rebuild plan section 6): D724, D752, D721, D610, D705, D740, D242, D732, D667,
+D78, D551, D701, D727, D720, D350, gap G21, HACK-5, D713, **T**, D261, D263, D83, D70, D71, D700, D156, D703, D725,
+D728, D738, **P4**, D14, D260, D362, D507, D508, D510, D513, D647, **P8**, D653, D656, D657, D702, D735, D736, D666,
+D668, D669, D357, D737, D771, D772.
 
 Exit gate: `pddj` and the proof line print one typed verdict and census.py parses no proof prose (D724); bash's 615
 `WidthUnbounded` results to at most 10 undecided widths with a width-unbounded equivalence fixture (D721); ls's 48 GOT
@@ -306,6 +306,7 @@ Rulings in force
 
 | Date | Ruling | Rows |
 |------|--------|------|
+| 2026-12-05 | D752 moves to round 20 after D724: the `t` mode has no typed record to print before it | D752, D724 |
 | 2026-12-04 | D759: no pool byte budget (nothing it bounds was measured); the worker's process-wide purge at task end is kept (+1.1 s system time on vim cold at W = 64); the session's reference index is a fair fact, compacted by D773 | D759, D773, D588 |
 | 2026-12-04 | D758 lands in round 19: the kept set learns a restore from the one owner, removing OR22's interim floor | D758 |
 | 2026-12-04 | D588 holds at every thread count: the pool bounds live preparations by heap, not by count | D759, D588, D695 |
@@ -608,7 +609,7 @@ r2engine
 | D749 | r2engine | The engine owns the function containing an address; radare2's `af` start is a hint and a disagreement is reported in `errors[]` | `crates/r2engine/tests` seek-mid-function case | open; round 19b |
 | D750 | `r2s/src/host` `ByteView` | Incremental `Source`: `R_EVENT_IO_WRITE` bumps the revision and records ranges, pages read lazily; a warm request costs O(pages touched) | smoke patch and reload cases; warm bash `pdc` under 0.3 s | open; round 19b |
 | D751 | r2types facts, `r2s/src/host` JSON | `function_name` and `global_variable` annotations from `CalleeResolutionFacts` and typed globals, only where stated | golden `pd:sj` in `tests/db/` | open; round 19b |
-| D752 | `r2s/src/host` | The `t` mode prints D724's typed record, not a debug dump | golden file | open; round 19b; after D724 |
+| D752 | `r2s/src/host` | The `t` mode prints D724's typed record, not a debug dump | golden file | open; round 20, after D724 |
 | D753 | #431 `pipe.rs` | The r2pipe backend is dropped from #431 (ruling 2026-12-03); revisit as its own item if needed | no `/tmp` socket or detached worker remains | open; round 19b |
 | D754 | CI | A lane builds `core.c` against pinned radare2 master, runs smoke.py and iaito's decompiler test; records memory inside radare2 and one manual iaito session | required check | open; round 19b |
 | D755 | r2ssa `frame_address.rs`, `frame_reach/walk.rs` | A shifted immediate is a constant and a stack pointer no offset places is a dynamic frame: AArch64 `sub sp, sp, 1, lsl 12` lifts as `sp - (0x1 << 0xc)`, which `Definitions::constant`'s own arithmetic did not fold, so the frame walk stated an index point whose start, since D731 (f65ae4ac), moved with the next constant, and r2pay-arm64.so `0x9080` stated `struct r2sleigh_bits_27520` over 593 slots from entry.sp-0xda0 to the saves; folded, its loop-stepped sp (alloca and stackrestore) degrades at the frame's bottom and the run swallowed the frame | a red walk test (`sp - (1 << 12)` is `Exact`); a red walk test (sp stepped in a loop states `DynamicFrame`); diff_r2 `afv` r2pay `0x9080` states `uint32_t stack_m3488` again and its judgment goes stale | built 4b9b7f9a7, fixed r19-d755b (round 19): a shifted immediate folds, a stack pointer no offset places states `DynamicFrame`, a tail hands on the version each register holds; r2pay `0x9080` and ld `0xee90` state their objects; equivalence 828 held, census byte-identical; known gaps D757 and D762 (adr-frame-model.md "D731 and D755 as built") |
