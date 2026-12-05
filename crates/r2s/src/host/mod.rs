@@ -176,27 +176,46 @@ impl Session {
             Some(loaded) => (Arc::clone(&loaded.program.source().container), loaded.slide),
             None => describe(&descriptor, &file)?,
         };
-        let mut mapped = Vec::new();
-        let mut remaining = BYTE_BUDGET;
+        let mut ranges: Vec<Range<u64>> = Vec::new();
         for segment in container
             .segments
             .iter()
             .filter(|seg| seg.permissions.mapped())
         {
-            let count = bounded(segment.vsize)?;
+            if segment.vsize == 0 {
+                continue;
+            }
+            let end = segment
+                .vaddr
+                .checked_add(segment.vsize)
+                .ok_or("mapped range wraps the address space")?;
+            ranges.push(segment.vaddr..end);
+        }
+        ranges.sort_unstable_by_key(|range| range.start);
+        let mut disjoint: Vec<Range<u64>> = Vec::new();
+        for range in ranges {
+            if let Some(last) = disjoint.last_mut()
+                && range.start < last.end
+            {
+                last.end = last.end.max(range.end);
+            } else {
+                disjoint.push(range);
+            }
+        }
+        let mut mapped = Vec::new();
+        let mut remaining = BYTE_BUDGET;
+        for range in disjoint {
+            let count = bounded(range.end - range.start)?;
             remaining = remaining
                 .checked_sub(count)
                 .ok_or("mapped byte budget exceeded")?;
-            if count == 0 {
-                continue;
-            }
-            let at = translate(segment.vaddr, slide)?;
+            let at = translate(range.start, slide)?;
             let bytes = host.read(space, at, count)?;
             if bytes.len() != count {
                 return Err(format!("short read of the mapped range at {at:#x}"));
             }
             mapped.push(Mapped {
-                start: segment.vaddr,
+                start: range.start,
                 bytes,
             });
         }
@@ -561,4 +580,74 @@ fn json(code: &str, annotations: Vec<Annotation>) -> Result<String, String> {
         serde_json::to_string(&CodeMeta { code, annotations }).map_err(|e| e.to_string())?;
     result.push('\n');
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Host {
+        file: Vec<u8>,
+        reads: Vec<(u64, usize)>,
+    }
+
+    impl ReadHost for Host {
+        fn read(&mut self, space: Space, address: u64, size: usize) -> Result<Vec<u8>, String> {
+            if matches!(space, Space::File) {
+                return Ok(self.file.clone());
+            }
+            self.reads.push((address, size));
+            Ok((0..size)
+                .map(|offset| (address as usize + offset) as u8)
+                .collect())
+        }
+    }
+
+    #[test]
+    fn overlapping_segments_are_captured_once_and_remain_readable() {
+        let mut file = vec![0; 0x300];
+        file[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        file[16..18].copy_from_slice(&2u16.to_le_bytes());
+        file[18..20].copy_from_slice(&62u16.to_le_bytes());
+        file[20..24].copy_from_slice(&1u32.to_le_bytes());
+        file[32..40].copy_from_slice(&64u64.to_le_bytes());
+        file[52..54].copy_from_slice(&64u16.to_le_bytes());
+        file[54..56].copy_from_slice(&56u16.to_le_bytes());
+        file[56..58].copy_from_slice(&2u16.to_le_bytes());
+        for (index, address, size) in [(0, 0x400000u64, 0x300u64), (1, 0x400100, 0x10)] {
+            let header = 64 + index * 56;
+            file[header..header + 4].copy_from_slice(&1u32.to_le_bytes());
+            file[header + 4..header + 8].copy_from_slice(&5u32.to_le_bytes());
+            file[header + 16..header + 24].copy_from_slice(&address.to_le_bytes());
+            file[header + 32..header + 40].copy_from_slice(&size.to_le_bytes());
+            file[header + 40..header + 48].copy_from_slice(&size.to_le_bytes());
+        }
+        let target = Descriptor {
+            id: "overlap".into(),
+            size: file.len() as u64,
+            arch: "x86".into(),
+            bits: 64,
+            big_endian: false,
+            base: 0x400000,
+            virtual_io: true,
+            raw_map: None,
+            relocation_cache: false,
+        };
+        let mut host = Host {
+            file,
+            reads: vec![],
+        };
+        let mut session = Session::default();
+        session.load(target, &mut host).unwrap();
+        assert_eq!(host.reads, [(0x400000, 0x300)]);
+        let source = session.loaded.unwrap().program;
+        assert_eq!(
+            source.source().read(0x4000f8, 0x20),
+            Some((0xf8u8..=0xff).chain(0..0x18).collect())
+        );
+        assert_eq!(
+            source.source().read(0x400120, 4),
+            Some(vec![0x20, 0x21, 0x22, 0x23])
+        );
+    }
 }
