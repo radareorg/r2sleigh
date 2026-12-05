@@ -5,6 +5,12 @@ use std::ptr;
 
 #[repr(C)]
 struct Call {
+    size: u64,
+    seek: u64,
+    entry: u64,
+    base: u64,
+    map_start: u64,
+    map_size: u64,
     opaque: *mut c_void,
     read: unsafe extern "C" fn(*mut c_void, u32, u64, *mut u8, usize) -> isize,
     breaking: *const c_void,
@@ -12,22 +18,16 @@ struct Call {
     identity: *const c_char,
     arch: *const c_char,
     mode: *const c_char,
-    size: u64,
-    seek: u64,
-    entry: u64,
-    base: u64,
-    map_start: u64,
-    map_size: u64,
     bits: u32,
     flags: u32,
     count: u32,
     threads: u32,
 }
 
-// core.c asserts the same layout: seven pointers, six u64 and four u32.
-const _: () = assert!(size_of::<Call>() == 7 * size_of::<usize>() + 6 * 8 + 4 * 4);
-const _: () =
-    assert!(std::mem::offset_of!(Call, threads) == 7 * size_of::<usize>() + 6 * 8 + 3 * 4);
+// core.c asserts the same layout: six u64, seven pointers and four u32, padded only at the end.
+const THREADS: usize = 6 * 8 + 7 * size_of::<usize>() + 3 * 4;
+const _: () = assert!(std::mem::offset_of!(Call, threads) == THREADS);
+const _: () = assert!(size_of::<Call>() == (THREADS + 4).next_multiple_of(align_of::<Call>()));
 
 impl Host for Call {
     fn read(&mut self, space: Space, address: u64, size: usize) -> Result<Vec<u8>, String> {

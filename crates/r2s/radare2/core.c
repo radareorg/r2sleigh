@@ -16,6 +16,12 @@ typedef struct {
 } HostSession;
 
 typedef struct {
+	uint64_t size;
+	uint64_t seek;
+	uint64_t entry;
+	uint64_t base;
+	uint64_t map_start;
+	uint64_t map_size;
 	void *opaque;
 	ptrdiff_t (*read)(void *opaque, uint32_t space, uint64_t address, uint8_t *bytes, size_t count);
 	const void *breaking;
@@ -23,21 +29,17 @@ typedef struct {
 	const char *identity;
 	const char *arch;
 	const char *mode;
-	uint64_t size;
-	uint64_t seek;
-	uint64_t entry;
-	uint64_t base;
-	uint64_t map_start;
-	uint64_t map_size;
 	uint32_t bits;
 	uint32_t flags;
 	uint32_t count;
 	uint32_t threads;
 } R2sCall;
 
-// ffi.rs asserts the same layout: seven pointers, six u64 and four u32.
-_Static_assert (sizeof (R2sCall) == 7 * sizeof (void *) + 6 * 8 + 4 * 4, "R2sCall layout");
-_Static_assert (offsetof (R2sCall, threads) == 7 * sizeof (void *) + 6 * 8 + 3 * 4, "R2sCall layout");
+// ffi.rs asserts the same layout: six u64, seven pointers and four u32, padded only at the end.
+#define R2S_CALL_THREADS (6 * 8 + 7 * sizeof (void *) + 3 * 4)
+#define R2S_CALL_ALIGN _Alignof (R2sCall)
+_Static_assert (offsetof (R2sCall, threads) == R2S_CALL_THREADS, "R2sCall layout");
+_Static_assert (sizeof (R2sCall) == (R2S_CALL_THREADS + 4 + R2S_CALL_ALIGN - 1) / R2S_CALL_ALIGN * R2S_CALL_ALIGN, "R2sCall layout");
 
 extern R2sSession *r2s_host_new(void);
 extern void r2s_host_free(R2sSession *session);
