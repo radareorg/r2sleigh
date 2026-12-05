@@ -134,9 +134,12 @@ def build(kind, source, out):
 def instructions(r2s, binary, address, work):
     """Instructions callgrind counts for one `aa; pdd @ address` process."""
     out = Path(work) / "callgrind.out"
-    subprocess.run(["valgrind", "--tool=callgrind", f"--callgrind-out-file={out}", r2s, "-q", "-c",
-                    f"aa; pdd @ {address}", str(binary)],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    done = subprocess.run(["valgrind", "--tool=callgrind", f"--callgrind-out-file={out}", r2s, "-q", "-c",
+                           f"aa; pdd @ {address}", str(binary)],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    if done.returncode:
+        sys.stderr.write(done.stderr)
+        done.check_returncode()
     totals = re.search(r"^(?:summary|totals): (\d+)", out.read_text(), re.MULTILINE)
     if not totals:
         sys.exit(f"{out}: no totals line")

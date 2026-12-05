@@ -1131,7 +1131,9 @@ jobs:
             echo "try $attempt from $host"
             sudo sed -i -E "s#(mirror\+file:/etc/apt/apt-mirrors\.txt|https?://(([a-z]+\.)?(archive|security)\.ubuntu\.com|mirrors\.edge\.kernel\.org)/ubuntu/?)#http://$host/ubuntu/#g" /etc/apt/sources.list.d/*.sources
             timeout -k 10 60 $apt update -qq &&
-              timeout -k 10 90 $apt install --download-only --no-install-recommends -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross &&
+              timeout -k 10 90 $apt install --download-only --reinstall --no-install-recommends -y \
+                gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils binutils-common \
+                binutils-x86-64-linux-gnu libbinutils libctf0 libctf-nobfd0 libgprofng0 &&
               break
             [ "$attempt" = 6 ] && exit 1
             echo "try $attempt did not finish; trying again"
