@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the actual radare2 router against the native core plugin."""
+"""Exercise the actual radare2 router against the native and r2pipe backends."""
 
 import argparse
 import json
@@ -105,13 +105,47 @@ def native(args):
             args.r2, ["-e", "cmd.pdc=pd:s", *flags], load + commands, target,
         ))
         print("native plugin: modes, startup settings, block view, reload, patch, target switch and relocations")
+        return first, patched, switched
+
+
+def pipe(args):
+    with tempfile.TemporaryDirectory(prefix="r2s-worker-") as workdir:
+        config = Path(workdir) / "setup.r2"
+        with config.open("w") as stream:
+            subprocess.run([args.r2s, "--r2-setup"], stdout=stream, timeout=10, check=True)
+        result = r2_run(args.r2, ["-i", str(config)],
+                        f"{SETUP}; {MODES}; pdcj~{{annotations[0].offset}}; {PATCH}; {SWITCH}; $r2sdcstop")
+        assert "query state reused, render queries computed 1" in result.stderr, result
+        assert result.stderr.count("r2s worker: query state new") == 3, result
+        assert "\n5\n" in result.stdout or "\n0\n" in result.stdout, result
+        first, patched, switched = documents(result.stdout)
+        check_modes(result.stdout)
+        check_document(first, 1)
+        check_document(patched, 2)
+        check_document(switched, 3, 0x1005)
+        def relocated_run(flags, commands, target):
+            with config.open("w") as stream:
+                subprocess.run([args.r2s, "--r2-setup"], stdout=stream, timeout=10, check=True)
+            return r2_run(args.r2, ["-i", str(config), *flags], commands + "; $r2sdcstop", target)
+
+        check_relocation_view(relocated_run)
+        print("r2pipe worker: modes, JSON capture, warm reuse, patch, target switch and relocations")
+        return first, patched, switched
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--r2", default="radare2")
-    parser.add_argument("--plugin", type=Path, required=True)
+    parser.add_argument("--plugin", type=Path)
+    parser.add_argument("--r2s", type=Path)
     parser.add_argument("--discover", action="store_true", help="check the updated radare2 picker")
-    native(parser.parse_args())
+    args = parser.parse_args()
+    if not (args.plugin or args.r2s):
+        parser.error("supply --plugin, --r2s, or both")
+    native_results = native(args) if args.plugin else None
+    pipe_results = pipe(args) if args.r2s else None
+    if native_results and pipe_results:
+        assert native_results == pipe_results
 
 
 if __name__ == "__main__":

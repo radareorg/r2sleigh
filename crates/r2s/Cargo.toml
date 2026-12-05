@@ -20,11 +20,14 @@ serde_json.workspace = true
 libmimalloc-sys = { version = "=0.1.49", default-features = false, features = ["extended"] }
 dhat = { version = "0.3", optional = true }
 serde = { workspace = true, optional = true }
+postcard = { workspace = true, optional = true }
+hex = { workspace = true, optional = true }
 base64 = { version = "0.22", optional = true }
 
 # SIGINT stops the statement running (D689); crossterm already links it.
 [target.'cfg(unix)'.dependencies]
 signal-hook = { version = "0.3", default-features = false }
+libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
 libtest-mimic.workspace = true
@@ -35,7 +38,7 @@ crossterm.workspace = true
 [features]
 default = []
 sleigh = ["r2engine/x86", "r2engine/arm", "r2engine/riscv"]
-radare2 = ["sleigh", "dep:serde", "dep:base64"]
+radare2 = ["sleigh", "dep:serde", "dep:postcard", "dep:hex", "dep:base64", "dep:libc"]
 # Count allocations and live bytes in the engine's counters; with R2S_ALLOCATIONS set, print the
 # count and the heap peak after a script (the timing gate).
 alloc-count = []

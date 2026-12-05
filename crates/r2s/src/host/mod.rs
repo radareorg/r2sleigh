@@ -1,6 +1,8 @@
-//! Decompiler adapter for the radare2 core plugin.
+//! Shared decompiler adapter for the native core plugin and the r2pipe worker.
 
 mod ffi;
+#[cfg(unix)]
+pub mod pipe;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use r2engine::program::{Container, FunctionGraph, GraphBlock, OpenProgram, Source};
@@ -27,7 +29,7 @@ const HELP: &str = "Usage: r2s pdc[?aojc*lt] @ address
  pdct   show the structuring tree
 ";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Descriptor {
     id: String,
     size: u64,
@@ -40,13 +42,14 @@ struct Descriptor {
     relocation_cache: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct RawMap {
     start: u64,
     size: u64,
     permissions: u32,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Request {
     target: Descriptor,
     seek: u64,
@@ -55,7 +58,7 @@ struct Request {
     count: Option<usize>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum Space {
     File,
     Mapped,
@@ -127,6 +130,7 @@ struct Loaded {
 #[derive(Default)]
 struct Session {
     loaded: Option<Loaded>,
+    reused: bool,
 }
 
 impl Session {
@@ -145,6 +149,7 @@ impl Session {
     }
 
     fn load(&mut self, descriptor: Descriptor, host: &mut impl ReadHost) -> Result<(), String> {
+        self.reused = false;
         if descriptor.relocation_cache && descriptor.raw_map.is_none() {
             return Err("radare2 bin.cache can mix relocation bytes with user writes. Reopen with bin.cache=false".into());
         }
@@ -199,6 +204,7 @@ impl Session {
             return Err("no readable program mapping".into());
         }
         if matching.is_some_and(|loaded| loaded.program.source().mapped == mapped) {
+            self.reused = true;
             return Ok(());
         }
         static NEXT: AtomicU64 = AtomicU64::new(1);

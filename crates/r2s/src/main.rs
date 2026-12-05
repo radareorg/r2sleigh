@@ -150,6 +150,10 @@ fn opened(cli: &Cli) -> session::Session {
 }
 
 fn main() {
+    #[cfg(all(feature = "radare2", unix))]
+    if r2s::host::pipe::dispatch() {
+        return;
+    }
     allocator::install();
     let profile = allocator::profile();
     let cli = Cli::parse();

@@ -72,9 +72,20 @@ In an existing session use `e r2s.mode=?` to list modes and
 `e r2s.mode=assembly` to change the default. Explicit suffixes such as
 `pdcj` and `pdco` keep their format.
 
-The plugin re-reads a bounded byte view per request and retains the engine's
+The Unix r2pipe backend uses a separate worker and needs no shared plugin.
+Generate a setup script for each radare2 session.
+
+```bash
+cargo build --release -p r2s --features radare2
+target/release/r2s --r2-setup > r2s-setup.r2
+radare2 -i r2s-setup.r2 /bin/ls
+```
+
+`$r2sdchelp` shows worker modes and `$r2sdcstop` stops the worker and removes
+its session directory. The worker exits after five minutes idle. Both
+backends re-read a bounded byte view per request and retain the engine's
 queries while the target and bytes agree. The current bound is 64 MiB each
-for descriptor and mapped bytes. The plugin supports ordinary file-backed
+for descriptor and mapped bytes. The adapters support ordinary file-backed
 images and a single raw map. For a container, the engine interprets loader
 records using bytes read beneath radare2's relocation overlay. Cached
 user writes remain visible. Use `bin.cache=false` when opening a binary so
@@ -143,5 +154,5 @@ Requirements
 ------------
 
 Rust 1.100 (edition 2024, pinned in `rust-toolchain.toml`). radare2 is required
-for the optional core plugin and differential harnesses. Z3 is optional.
+for the optional host adapters and differential harnesses. Z3 is optional.
 License: LGPL-3.0-only.

@@ -138,8 +138,8 @@ exit (see Validation Bar): when you touch a long comment, shorten it.
 ## radare2
 
 radare2 is the differential target for discovery, naming, decoding and
-cross-references. The engine links nothing from `libr`. The core plugin gives
-`r2s` the active byte view and cursor through its host adapter.
+cross-references. The engine links nothing from `libr`. The core plugin and
+r2pipe client give `r2s` the active byte view and cursor through its host adapter.
 
 - A disagreement may be radare2's defect: judge who is right.
 - A radare2 fix unrelated to Sleigh goes upstream as its own PR, one idea each,
