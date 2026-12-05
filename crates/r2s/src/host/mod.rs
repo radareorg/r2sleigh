@@ -10,7 +10,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::ops::Range;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const BYTE_BUDGET: usize = 64 * 1024 * 1024;
@@ -73,7 +73,7 @@ struct Mapped {
 }
 
 struct ByteView {
-    container: Rc<Container>,
+    container: Arc<Container>,
     mapped: Vec<Mapped>,
     id: u64,
 }
@@ -168,7 +168,7 @@ impl Session {
             .as_ref()
             .filter(|loaded| loaded.descriptor == descriptor && loaded.file == file);
         let (container, slide) = match matching {
-            Some(loaded) => (Rc::clone(&loaded.program.source().container), loaded.slide),
+            Some(loaded) => (Arc::clone(&loaded.program.source().container), loaded.slide),
             None => describe(&descriptor, &file)?,
         };
         let mut mapped = Vec::new();
@@ -249,7 +249,7 @@ fn machine(descriptor: &Descriptor) -> Result<&'static str, String> {
     }
 }
 
-fn describe(descriptor: &Descriptor, file: &[u8]) -> Result<(Rc<Container>, i128), String> {
+fn describe(descriptor: &Descriptor, file: &[u8]) -> Result<(Arc<Container>, i128), String> {
     let name = machine(descriptor)?;
     let endian = if descriptor.big_endian {
         Endian::Big
@@ -285,7 +285,7 @@ fn describe(descriptor: &Descriptor, file: &[u8]) -> Result<(Rc<Container>, i128
             }],
             ..Container::default()
         };
-        return Ok((Rc::new(container), 0));
+        return Ok((Arc::new(container), 0));
     }
     if !descriptor.virtual_io {
         return Err("container decompilation requires virtual addressing (io.va=true)".into());
@@ -299,7 +299,7 @@ fn describe(descriptor: &Descriptor, file: &[u8]) -> Result<(Rc<Container>, i128
         return Err("radare2 placement of relocatable objects is unsupported".into());
     }
     let slide = i128::from(descriptor.base) - i128::from(container.base_address);
-    Ok((Rc::new(container.clone()), slide))
+    Ok((Arc::new(container.clone()), slide))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -524,9 +524,11 @@ fn syntax_annotation((span, role): &(Range<usize>, CRole)) -> Option<Annotation>
 }
 
 fn block_at(graph: &FunctionGraph, addr: u64) -> Option<&GraphBlock> {
-    let before = graph.blocks.partition_point(|block| block.address <= addr);
+    let before = graph
+        .blocks
+        .partition_point(|block| block.block.address <= addr);
     let block = graph.blocks.get(before.checked_sub(1)?)?;
-    (addr - block.address < block.size).then_some(block)
+    (addr - block.block.address < block.block.size).then_some(block)
 }
 
 fn one_block(graph: &FunctionGraph, origins: &[u64]) -> bool {
@@ -535,7 +537,7 @@ fn one_block(graph: &FunctionGraph, origins: &[u64]) -> bool {
     };
     origins
         .iter()
-        .all(|&at| at.saturating_sub(block.address) < block.size)
+        .all(|&at| at.saturating_sub(block.block.address) < block.block.size)
 }
 
 fn instruction_at(graph: &FunctionGraph, origin: u64) -> Option<&r2engine::query::Line> {
