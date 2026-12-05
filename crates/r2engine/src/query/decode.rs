@@ -169,7 +169,7 @@ pub fn instructions(
 }
 
 /// What one lifted instruction reads, writes and is, named by the lift.
-fn stated(lift: &r2il::R2ILBlock, machine: &crate::machine::Machine) -> Semantics {
+fn stated(lift: &r2il::R2ILBlock, machine: crate::machine::Decoder<'_>) -> Semantics {
     let named = |ranges: Vec<r2il::Varnode>| {
         r2il::join_tiles(ranges, |whole| machine.disasm.declares_register(whole))
             .into_iter()
@@ -186,7 +186,7 @@ fn stated(lift: &r2il::R2ILBlock, machine: &crate::machine::Machine) -> Semantic
                 writes: named(accesses.writes),
             })
             .ok_or(Unexpressed::Unimplemented),
-        operations: crate::native::spelled_operations(&machine.arch, &lift.ops),
+        operations: crate::native::spelled_operations(machine.arch, &lift.ops),
     }
 }
 
@@ -408,7 +408,7 @@ mod tests {
         }
     }
 
-    impl Program for Mapped {
+    impl crate::body::Bytes for Mapped {
         fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
             let offset = usize::try_from(vaddr.checked_sub(self.base)?).ok()?;
             let rest = self.bytes.get(offset..).filter(|rest| !rest.is_empty())?;
@@ -428,14 +428,16 @@ mod tests {
                     write: false,
                 })
         }
+    }
 
+    impl Program for Mapped {
         fn is_entry(&self, _vaddr: u64) -> bool {
             false
         }
     }
 
     /// The one run of bytes is the one section the program loads.
-    impl crate::native::Program for Mapped {
+    impl crate::native::AloneProgram for Mapped {
         fn name_at(&self, _vaddr: u64) -> Option<r2abi::SymbolName> {
             None
         }
@@ -453,12 +455,14 @@ mod tests {
         }
     }
 
+    impl crate::native::Program for Mapped {}
+
     /// One decoder, whatever the address.
     struct Everywhere(Machine);
 
     impl Decoders for Everywhere {
-        fn at(&self, _vaddr: u64) -> Option<&Machine> {
-            Some(&self.0)
+        fn at(&self, _vaddr: u64) -> Option<crate::machine::Decoder<'_>> {
+            Some(self.0.decoder())
         }
     }
 
@@ -499,10 +503,10 @@ mod tests {
     }
 
     impl Decoders for Boundary {
-        fn at(&self, vaddr: u64) -> Option<&Machine> {
+        fn at(&self, vaddr: u64) -> Option<crate::machine::Decoder<'_>> {
             Some(match vaddr < self.at {
-                true => &self.arm,
-                false => &self.thumb,
+                true => self.arm.decoder(),
+                false => self.thumb.decoder(),
             })
         }
     }
@@ -556,7 +560,7 @@ mod tests {
         let body = crate::body::lift_body(BASE, &thumb.0.disasm, &program, &Default::default())
             .expect("the body walks");
         let mut walked = std::collections::BTreeMap::<u64, Vec<r2il::R2ILOp>>::new();
-        for lifted in body.blocks.iter().map(|block| &block.lifted) {
+        for lifted in body.blocks.iter().map(|block| block.lifted()) {
             for (index, op) in lifted.ops.iter().enumerate() {
                 let at = lifted.instruction_of(index);
                 walked
@@ -799,7 +803,7 @@ mod tests {
         let blocks = body
             .blocks
             .into_iter()
-            .map(|block| block.lifted)
+            .map(|block| block.lift.into_block())
             .collect::<Vec<_>>();
         let starts = blocks.iter().map(|block| block.addr).collect::<Vec<_>>();
         assert_eq!(starts, [0x1000, 0x1002, 0x1003]);
@@ -945,7 +949,9 @@ mod tests {
         let program = Mapped::new(BASE, image);
         let walked = crate::body::lift_body(BASE, &machine.0.disasm, &program, &Default::default());
         let blocks = walked.expect("it walks").blocks.into_iter();
-        let blocks = blocks.map(|block| block.lifted).collect::<Vec<_>>();
+        let blocks = blocks
+            .map(|block| block.lift.into_block())
+            .collect::<Vec<_>>();
         let body = WalkedBody::new(BASE, &blocks, machine.0.tables());
         let answered = Answered {
             decoders: &machine,

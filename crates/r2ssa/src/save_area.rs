@@ -328,11 +328,7 @@ fn offset_stored(
 
 /// The argument slot `value` is the whole entry value of.
 fn entry_slot(graph: &SsaGraph, value: ValueId, arguments: &[CanonicalStorageId]) -> Option<usize> {
-    let entry = graph.value(value)?;
-    if entry.var.version != 0 || !graph.caller_supplied(value) {
-        return None;
-    }
-    let storage = entry.canonical_storage?;
+    let storage = graph.entry_storage(value)?;
     arguments.iter().position(|slot| *slot == storage)
 }
 
@@ -522,12 +518,12 @@ mod tests {
         )
         .expect("prepared");
         let graph = artifact.graph();
-        let live_out = crate::liveout::FunctionLiveOut::default();
-        let observations = crate::deadphi::ProvenProgramObservations::find(
+        let observations = crate::deadphi::ProvenProgramObservations::find_beside(
             graph,
-            &live_out,
+            &[],
             artifact.facts(),
             None,
+            &|_| false,
         )
         .expect("observations");
         register_save_area(

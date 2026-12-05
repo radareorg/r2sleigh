@@ -10,13 +10,16 @@ use r2ssa::{EntryAffineForm, TripCount, TripRefusal, ValueId};
 const BASE: u64 = 0x1000;
 
 fn addrs(body: &Body) -> Vec<u64> {
-    body.blocks.iter().map(|block| block.lifted.addr).collect()
+    body.blocks
+        .iter()
+        .map(|block| block.lifted().addr)
+        .collect()
 }
 
 fn lifted(body: &Body) -> Vec<r2il::R2ILBlock> {
     body.blocks
         .iter()
-        .map(|block| block.lifted.clone())
+        .map(|block| block.lifted().clone())
         .collect()
 }
 
@@ -33,7 +36,7 @@ struct Fixture {
     entries: &'static [u64],
 }
 
-impl r2engine::body::Program for Fixture {
+impl r2engine::body::Bytes for Fixture {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let offset = usize::try_from(vaddr.checked_sub(BASE)?).ok()?;
         let slice = self.bytes.get(offset..)?;
@@ -53,7 +56,9 @@ impl r2engine::body::Program for Fixture {
                 write: false,
             })
     }
+}
 
+impl r2engine::body::Program for Fixture {
     fn is_entry(&self, vaddr: u64) -> bool {
         self.entries.contains(&vaddr)
     }
@@ -78,10 +83,14 @@ const DIAMOND: &[u8] = &[
 fn conditional_branch_splits_three_blocks() {
     let body = lift_body(BASE, &x86_64(), &reader(DIAMOND), &BTreeMap::new()).expect("body");
     assert_eq!(addrs(&body), vec![0x1000, 0x1006, 0x100b]);
-    let sizes: Vec<u32> = body.blocks.iter().map(|block| block.lifted.size).collect();
+    let sizes: Vec<u32> = body
+        .blocks
+        .iter()
+        .map(|block| block.lifted().size)
+        .collect();
     assert_eq!(sizes, vec![6, 5, 1]);
     // Every block keeps the bytes it is, for the capture to hand on.
-    assert_eq!(body.blocks[2].bytes, vec![0xc3]);
+    assert_eq!(body.blocks[2].bytes(), [0xc3]);
     assert!(body.unresolved.is_empty(), "{:?}", body.unresolved);
 }
 
@@ -123,8 +132,8 @@ fn a_call_is_recorded_and_the_block_runs_on() {
     let body = lift_body(BASE, &x86_64(), &reader(CALLING), &BTreeMap::new()).expect("body");
     assert_eq!(body.calls, vec![0x1010]);
     assert_eq!(body.blocks.len(), 1);
-    assert_eq!(body.blocks[0].lifted.addr, 0x1000);
-    assert_eq!(body.blocks[0].lifted.size, 6);
+    assert_eq!(body.blocks[0].lifted().addr, 0x1000);
+    assert_eq!(body.blocks[0].lifted().size, 6);
 }
 
 /// jmp rax
@@ -179,7 +188,7 @@ const OVERLAPPED: &[u8] = &[0xff, 0xe0, 0x48, 0x83, 0xc6, 0x20, 0xc3];
 fn an_arm_inside_a_decoded_instruction_is_refused_naming_both_starts() {
     let dispatched = BTreeMap::from([(BASE, vec![0x1005, 0x1002])]);
     let body = lift_body(BASE, &x86_64(), &reader(OVERLAPPED), &dispatched).expect("body");
-    let starts = body.blocks.iter().map(|block| block.lifted.addr);
+    let starts = body.blocks.iter().map(|block| block.lifted().addr);
     assert_eq!(starts.collect::<Vec<_>>(), vec![0x1000, 0x1002]);
     assert_eq!(
         body.unresolved
@@ -200,7 +209,11 @@ const OVERLAP_STATED: &[u8] = &[
 fn an_arm_overlap_a_later_arm_states_directly_is_no_stop() {
     let dispatched = BTreeMap::from([(BASE, vec![0x1002, 0x1005, 0x1010])]);
     let body = lift_body(BASE, &x86_64(), &reader(OVERLAP_STATED), &dispatched).expect("body");
-    let starts: Vec<_> = body.blocks.iter().map(|block| block.lifted.addr).collect();
+    let starts: Vec<_> = body
+        .blocks
+        .iter()
+        .map(|block| block.lifted().addr)
+        .collect();
     assert!(
         starts.contains(&0x1005) && starts.contains(&0x1002),
         "{starts:x?}"
@@ -214,7 +227,7 @@ const PAST_LOCK: &[u8] = &[0x74, 0x01, 0xf0, 0x48, 0x0f, 0xb1, 0x11, 0xc3];
 #[test]
 fn a_branch_past_a_prefix_keeps_both_decodes() {
     let body = lift_body(BASE, &x86_64(), &reader(PAST_LOCK), &BTreeMap::new()).expect("body");
-    let starts = body.blocks.iter().map(|block| block.lifted.addr);
+    let starts = body.blocks.iter().map(|block| block.lifted().addr);
     assert_eq!(starts.collect::<Vec<_>>(), vec![0x1000, 0x1002, 0x1003]);
     assert!(body.unresolved.is_empty());
 }
@@ -249,9 +262,9 @@ const INTO_DATA: &[u8] = &[
 /// `INTO_DATA` with its code ending at 0x1002 and the rest mapped where nothing runs.
 struct DataAfterCode;
 
-impl r2engine::body::Program for DataAfterCode {
+impl r2engine::body::Bytes for DataAfterCode {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
-        r2engine::body::Program::read(&reader(INTO_DATA), vaddr, max)
+        r2engine::body::Bytes::read(&reader(INTO_DATA), vaddr, max)
     }
 
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
@@ -266,7 +279,9 @@ impl r2engine::body::Program for DataAfterCode {
             .into_iter()
             .find(|region| region.holds(vaddr, vaddr + 1))
     }
+}
 
+impl r2engine::body::Program for DataAfterCode {
     fn is_entry(&self, _vaddr: u64) -> bool {
         false
     }
@@ -298,9 +313,9 @@ fn no_instruction_is_lifted_where_the_program_maps_data() {
 /// loader fills zeros, as a debug companion's `.text` or a packer's empty segment does.
 struct ZeroFilledTail;
 
-impl r2engine::body::Program for ZeroFilledTail {
+impl r2engine::body::Bytes for ZeroFilledTail {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
-        r2engine::body::Program::read(&reader(INTO_DATA), vaddr, max)
+        r2engine::body::Bytes::read(&reader(INTO_DATA), vaddr, max)
     }
 
     fn region(&self, vaddr: u64) -> Option<r2engine::body::Region> {
@@ -313,7 +328,9 @@ impl r2engine::body::Program for ZeroFilledTail {
         };
         region.holds(vaddr, vaddr + 1).then_some(region)
     }
+}
 
+impl r2engine::body::Program for ZeroFilledTail {
     fn is_entry(&self, _vaddr: u64) -> bool {
         false
     }
@@ -322,7 +339,7 @@ impl r2engine::body::Program for ZeroFilledTail {
 /// `ZeroFilledTail` with a patch holding 0x1002: `ret`, which a patch states as the file would.
 struct PatchedZeroFill;
 
-impl r2engine::body::Program for PatchedZeroFill {
+impl r2engine::body::Bytes for PatchedZeroFill {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         ZeroFilledTail.read(vaddr, max)
     }
@@ -334,7 +351,9 @@ impl r2engine::body::Program for PatchedZeroFill {
     fn patched(&self, vaddr: u64) -> bool {
         vaddr == 0x1002
     }
+}
 
+impl r2engine::body::Program for PatchedZeroFill {
     fn is_entry(&self, _vaddr: u64) -> bool {
         false
     }
@@ -419,7 +438,7 @@ fn a_run_keeps_the_decoder_context_that_predicates_it() {
     let ops = body
         .blocks
         .iter()
-        .flat_map(|block| block.lifted.ops.iter())
+        .flat_map(|block| block.lifted().ops.iter())
         .collect::<Vec<_>>();
     assert!(
         ops.iter()
@@ -434,7 +453,7 @@ struct Mapped {
     bytes: &'static [u8],
 }
 
-impl r2engine::body::Program for Mapped {
+impl r2engine::body::Bytes for Mapped {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let offset = usize::try_from(vaddr.checked_sub(self.base)?).ok()?;
         let slice = self.bytes.get(offset..).filter(|slice| !slice.is_empty())?;
@@ -453,7 +472,9 @@ impl r2engine::body::Program for Mapped {
                 write: false,
             })
     }
+}
 
+impl r2engine::body::Program for Mapped {
     fn is_entry(&self, _vaddr: u64) -> bool {
         false
     }
@@ -542,7 +563,7 @@ fn a_body_past_the_budget_stops_there_by_name() {
     let program = reader(Box::leak(bytes.into_boxed_slice()));
     let body = lift_body(BASE, &x86_64(), &program, &BTreeMap::new()).expect("body");
     let walked: usize = (body.blocks.iter())
-        .map(|block| block.lifted.size as usize)
+        .map(|block| block.lifted().size as usize)
         .sum();
     assert_eq!(walked, r2engine::body::BODY_INSTRUCTIONS);
     assert_eq!(
@@ -561,7 +582,7 @@ const RELOCATED_CALLS: &[u8] = &[
 /// [`RELOCATED_CALLS`] with what the loader writes into each field.
 struct Relocated(Vec<r2engine::program::LoaderWrite>);
 
-impl r2engine::body::Program for Relocated {
+impl r2engine::body::Bytes for Relocated {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         reader(RELOCATED_CALLS).read(vaddr, max)
     }
@@ -570,12 +591,14 @@ impl r2engine::body::Program for Relocated {
         reader(RELOCATED_CALLS).region(vaddr)
     }
 
-    fn is_entry(&self, _vaddr: u64) -> bool {
-        false
-    }
-
     fn loader_writes(&self) -> &[r2engine::program::LoaderWrite] {
         &self.0
+    }
+}
+
+impl r2engine::body::Program for Relocated {
+    fn is_entry(&self, _vaddr: u64) -> bool {
+        false
     }
 }
 
@@ -629,4 +652,81 @@ fn a_call_through_an_unstated_field_is_refused_not_read_from_the_file() {
     let entry = Relocated(vec![field(0x1001, WriteKind::Unknown, Encoding::Typed)]);
     let error = lift_body(BASE, &x86_64(), &entry, &BTreeMap::new()).expect_err("refused");
     assert_eq!(error, r2engine::body::BodyError::EntryRelocated(BASE));
+}
+
+/// A capture of a walked body takes the walk's lift whole, block for block what decoding the
+/// capture again gives; a capture of bytes no walked block holds is refused, never decoded (D716).
+#[test]
+fn a_capture_of_a_walk_takes_the_walk_s_lift() {
+    use r2sleigh_lift::TrustedLiftedFunction;
+    use r2source::native::{NativeBlock, NativeFunction};
+    let embedded = r2sleigh_lift::embedded_machine("x86-64").expect("x86-64 is embedded");
+    let body = lift_body(BASE, &embedded.disasm, &reader(DIAMOND), &BTreeMap::new()).expect("body");
+    let profile = r2sleigh_lift::TrustedSleighProfile::X86_64;
+    assert!(
+        body.blocks
+            .iter()
+            .all(|block| block.lift.lifts_capture(profile))
+    );
+    let capture = |tampered: bool| {
+        let blocks = body.blocks.iter().map(|block| {
+            let mut bytes = block.bytes().to_vec();
+            // `mov eax, 2` where the walk read `mov eax, 1`.
+            if tampered && block.lifted().addr == 0x1006 {
+                bytes[1] = 2;
+            }
+            NativeBlock {
+                address: block.lifted().addr,
+                bytes,
+                successors: block.successors.clone(),
+                switch: None,
+                unresolved: false,
+            }
+        });
+        let function = NativeFunction {
+            address: BASE,
+            name: "sym.diamond".to_owned(),
+            blocks: blocks.collect(),
+            calls: Vec::new(),
+            string_literals: Vec::new(),
+            immutable_literals: Vec::new(),
+            read_only: Vec::new(),
+            load: r2abi::statement::LoadBase::Unstated,
+            data_symbols: Vec::new(),
+            data_types: None,
+            code_pointer_tables: Vec::new(),
+            interface: None,
+            parameter_names: Vec::new(),
+            stack_slot_names: Vec::new(),
+            signature: None,
+            closed_result: None,
+            frame_saves: Vec::new(),
+            landing_pads: 0,
+            member_calls: Vec::new(),
+        };
+        let machine = crate::reuse::amd64(&embedded);
+        r2source::native::capture(&machine, function).expect("a capture")
+    };
+    let walked = body.blocks.iter().map(|block| &block.lift);
+    let walked = (TrustedLiftedFunction::from_walk(capture(false), walked))
+        .expect("the walk holds the capture")
+        .expect("the walk's lift");
+    let decoded = r2sleigh_lift::Disassembler::lift_owned_function(capture(false)).expect("a lift");
+    let blocks = |lift: &TrustedLiftedFunction| {
+        let blocks = lift.lifted().blocks().iter();
+        let block = |block: &r2sleigh_lift::GenuineLiftedBlock| {
+            let spans = block.instruction_spans().to_vec();
+            (block.block().addr, block.block().ops.clone(), spans)
+        };
+        blocks.map(block).collect::<Vec<_>>()
+    };
+    assert_eq!(blocks(&walked), blocks(&decoded));
+    let other = body.blocks.iter().map(|block| &block.lift);
+    let refused = TrustedLiftedFunction::from_walk(capture(true), other);
+    let handed = refused.expect_err("a capture of bytes the walk did not lift");
+    assert_eq!(
+        handed.source.image().entry_address(),
+        BASE,
+        "the capture handed back"
+    );
 }

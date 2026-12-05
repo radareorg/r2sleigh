@@ -1,21 +1,11 @@
+// aux-build:r2ssa.rs
+#![allow(lint_names_nothing)]
+
+extern crate r2ssa;
+
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct InstId(u32);
-
-struct GraphInst {
-    id: InstId,
-}
-
-struct GraphBlock {
-    addr: u64,
-    insts: Vec<InstId>,
-}
-
-struct SsaGraph {
-    blocks: Vec<GraphBlock>,
-    insts: Vec<GraphInst>,
-}
+use r2ssa::graph::{GraphBlock, GraphInst, InstId, SsaGraph};
 
 /// One whole pass over the graph per call: a caller in a loop pays `O(calls x insts)`.
 fn position_of(graph: &SsaGraph, at: InstId) -> usize {

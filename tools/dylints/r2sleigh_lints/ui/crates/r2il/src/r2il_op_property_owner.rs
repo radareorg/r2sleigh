@@ -1,14 +1,25 @@
-#![allow(dead_code)]
+#![crate_name = "r2il"]
+#![allow(dead_code, lint_names_nothing)]
+// A partial mirror of r2il: its operation, at r2il's own paths.
 
-struct Varnode(u64);
-
-enum R2ILOp {
-    Copy { dst: Varnode, src: Varnode },
-    Select { dst: Varnode, cond: Varnode },
-    Call { target: Varnode },
-    CallInd { target: Varnode },
-    Nop,
+mod varnode {
+    pub struct Varnode(pub u64);
 }
+
+mod opcode {
+    use varnode::Varnode;
+
+    pub enum R2ILOp {
+        Copy { dst: Varnode, src: Varnode },
+        Select { dst: Varnode, cond: Varnode },
+        Call { target: Varnode },
+        CallInd { target: Varnode },
+        Nop,
+    }
+}
+
+use opcode::R2ILOp;
+use varnode::Varnode;
 
 // r2il owns these properties; its own lists are not restatements.
 impl R2ILOp {

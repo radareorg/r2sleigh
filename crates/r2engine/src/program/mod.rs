@@ -6,9 +6,12 @@
 //! and keeps it current as the bytes move. It never opens anything, so the
 //! whole derivation runs just as well over a program built from byte literals.
 
+mod ahead;
 mod analysis;
+mod arity;
 mod fates;
 pub mod info;
+mod lines;
 pub mod naming;
 mod pointers;
 mod ranks;
@@ -17,6 +20,7 @@ mod requests;
 mod resolved;
 mod returns;
 mod slots;
+mod snapshot;
 pub mod source;
 mod starts;
 mod view;
@@ -26,8 +30,8 @@ use view::View;
 
 pub use fates::World;
 pub use requests::{
-    AnalysisRefused, EdgeKind, FunctionGraph, FunctionListing, GraphBlock, GraphEdge, Header,
-    RenderedResponse, Rendering, Syscall,
+    AnalysisRefused, Block, EdgeKind, FunctionBlocks, FunctionGraph, FunctionListing, GraphBlock,
+    GraphEdge, Header, RenderedResponse, Rendering, Syscall, Unfollowed,
 };
 
 pub use source::*;
@@ -35,8 +39,6 @@ pub use source::*;
 use std::collections::BTreeMap;
 
 use crate::machine::Machine;
-
-use std::rc::Rc;
 
 use crate::names::NameDb;
 use crate::native::{NativeRefusal, NativeTarget, Prepared, Unassembled};
@@ -60,6 +62,87 @@ pub(super) struct Ruled {
     pub(super) stated: bool,
 }
 
+/// Which convention each function runs under, by the ids of those the program assembled: what
+/// `CalleeConvention` reads, `Sync` so a worker's snapshot rules alike (D696).
+#[derive(Clone)]
+pub(super) struct Rulings {
+    assembled: Result<r2abi::ConventionId, Unassembled>,
+    go: Option<Result<r2abi::ConventionId, Unassembled>>,
+    go_abi0: Option<Result<r2abi::ConventionId, Unassembled>>,
+    go_unstated: Option<Result<r2abi::ConventionId, Unassembled>>,
+    stated: BTreeMap<r2abi::ConventionId, Result<r2abi::ConventionId, Unassembled>>,
+}
+
+impl Rulings {
+    /// The ids of the conventions the program assembled: its default, Go's three, each one stated.
+    fn of(
+        assembled: &Result<Assembled, Unassembled>,
+        [go, go_abi0, go_unstated]: [&Option<Result<Assembled, Unassembled>>; 3],
+        stated: &BTreeMap<r2abi::ConventionId, Result<Assembled, Unassembled>>,
+    ) -> Self {
+        let id = |held: &Result<Assembled, Unassembled>| {
+            held.as_ref()
+                .map(|held| held.convention)
+                .map_err(Clone::clone)
+        };
+        Self {
+            assembled: id(assembled),
+            go: go.as_ref().map(id),
+            go_abi0: go_abi0.as_ref().map(id),
+            go_unstated: go_unstated.as_ref().map(id),
+            stated: (stated.iter())
+                .map(|(key, held)| (*key, id(held)))
+                .collect(),
+        }
+    }
+
+    /// The convention the function at `entry` runs under: the one its declaration states, else its
+    /// language's (Go: ABIInternal, ABI0 where pclntab marks assembly, else refused). O(log functions).
+    pub(super) fn convention_at(
+        &self,
+        container: &Container,
+        entry: u64,
+    ) -> Result<Ruled, Unassembled> {
+        let declared = container.declarations.function_at(entry);
+        let (arch, bits) = (&container.arch.name, container.arch.bits);
+        let stated =
+            declared.map_or(Ok(None), |it| stated_convention(arch, bits, it.convention))?;
+        let ruled = |held: &Result<r2abi::ConventionId, Unassembled>, stated| match held {
+            Ok(id) => Ok(Ruled { id: *id, stated }),
+            Err(why) => Err(why.clone()),
+        };
+        if let Some(id) = stated
+            && let Some(held) = self.stated.get(&id)
+        {
+            return ruled(held, true);
+        }
+        let languages = &container.languages;
+        match (&self.go, &self.go_abi0, languages.at(entry)) {
+            (Some(go), None, SourceLanguage::Go) => ruled(go, true),
+            (Some(go), Some(abi0), SourceLanguage::Go) => match &languages.go_assembly {
+                Some(assembly) if assembly.contains(&entry) => ruled(abi0, true),
+                Some(_) => ruled(go, true),
+                None => ruled(self.go_unstated.as_ref().unwrap_or(abi0), false),
+            },
+            // A declaration stating the default is a statement of it; no declaration is none.
+            _ => ruled(&self.assembled, stated.is_some()),
+        }
+    }
+
+    /// Every convention id a function may run under.
+    pub(super) fn ids(&self) -> impl Iterator<Item = r2abi::ConventionId> + '_ {
+        let go = [&self.go, &self.go_abi0, &self.go_unstated];
+        (std::iter::once(&self.assembled).chain(go.into_iter().flatten()))
+            .chain(self.stated.values())
+            .filter_map(|held| held.as_ref().ok().copied())
+    }
+
+    /// The program's default convention, where it assembled one.
+    pub(super) fn default(&self) -> Option<r2abi::ConventionId> {
+        self.assembled.as_ref().ok().copied()
+    }
+}
+
 /// The decoders for a program's instruction sets and what a native request needs of them.
 struct Machines {
     machine: Machine,
@@ -76,6 +159,8 @@ struct Machines {
     go_unstated: Option<Result<Assembled, Unassembled>>,
     /// Each other convention a function's debug information states (`ms_abi`, `sysv_abi`).
     stated: BTreeMap<r2abi::ConventionId, Result<Assembled, Unassembled>>,
+    /// Which of those conventions each function runs under, by id.
+    rulings: Rulings,
     /// The rows the program's C library states, and how each import binds one: read once.
     imports: crate::imports::Imports,
     /// The C data model of the architecture under that C library.
@@ -156,6 +241,7 @@ impl Machines {
         let imports = container.symbols.iter().filter(|symbol| symbol.import);
         rows.read_mangled(imports.map(|symbol| symbol.name.as_ref()));
         let linkage = crate::imports::Linkage::of(container);
+        let rulings = Rulings::of(&assembled, [&go, &go_abi0, &go_unstated], &stated);
         Ok(Self {
             machine,
             thumb,
@@ -164,41 +250,15 @@ impl Machines {
             go_abi0,
             go_unstated,
             stated,
+            rulings,
             imports: crate::imports::Imports::new(rows, library, linkage).on(&arch, bits),
             data_model: r2abi::CDataModel::of(&arch, bits, library),
         })
     }
 
-    /// The convention the function at `entry` runs under: the one its declaration states, else its
-    /// language's (Go: ABIInternal, ABI0 where pclntab marks assembly, else refused). O(log functions).
+    /// The convention the function at `entry` runs under (`Rulings::convention_at`).
     fn convention_at(&self, container: &Container, entry: u64) -> Result<Ruled, Unassembled> {
-        let declared = container.declarations.function_at(entry);
-        let (arch, bits) = (&container.arch.name, container.arch.bits);
-        let stated =
-            declared.map_or(Ok(None), |it| stated_convention(arch, bits, it.convention))?;
-        let ruled = |held: &Result<Assembled, Unassembled>, stated| match held {
-            Ok(held) => Ok(Ruled {
-                id: held.convention,
-                stated,
-            }),
-            Err(why) => Err(why.clone()),
-        };
-        if let Some(id) = stated
-            && let Some(held) = self.stated.get(&id)
-        {
-            return ruled(held, true);
-        }
-        let languages = &container.languages;
-        match (&self.go, &self.go_abi0, languages.at(entry)) {
-            (Some(go), None, SourceLanguage::Go) => ruled(go, true),
-            (Some(go), Some(abi0), SourceLanguage::Go) => match &languages.go_assembly {
-                Some(assembly) if assembly.contains(&entry) => ruled(abi0, true),
-                Some(_) => ruled(go, true),
-                None => ruled(self.go_unstated.as_ref().unwrap_or(abi0), false),
-            },
-            // A declaration stating the default is a statement of it; no declaration is none.
-            _ => ruled(&self.assembled, stated.is_some()),
-        }
+        self.rulings.convention_at(container, entry)
     }
 
     /// Every convention the program assembled: its default, Go's three, then each one stated.
@@ -238,7 +298,7 @@ fn stated_convention(
 /// moves it (doc/adr-call-boundary.md, "The joined model").
 pub(super) struct Convention;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Convention {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Convention {
     type Key = r2abi::ConventionId;
     type Value = Result<std::sync::Arc<r2source::ConventionModel>, NativeRefusal>;
     const NAME: &'static str = "convention";
@@ -280,7 +340,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Convention {
 /// assembled, Go's among them, joined (D385). O(conventions x registers).
 pub(super) struct AnyCall;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for AnyCall {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for AnyCall {
     type Key = r2abi::ConventionId;
     type Value = Result<std::sync::Arc<r2source::ConventionModel>, NativeRefusal>;
     const NAME: &'static str = "any-call";
@@ -311,7 +371,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for AnyCall {
 /// effect and a call's site model read (D385). Held: the container decides it.
 pub(super) struct CalleeConvention;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for CalleeConvention {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for CalleeConvention {
     type Key = u64;
     type Value = Result<Ruled, Unassembled>;
     const NAME: &'static str = "callee-convention";
@@ -378,16 +438,18 @@ fn assemble(
 }
 
 /// One open program: its source, its decoders, and the tables read out of both.
-pub struct OpenProgram<S: Source + 'static> {
+pub struct OpenProgram<S: Source + Sync + 'static> {
     /// The source and the decoders, and every fact derived from them that has
     /// moved onto queries (doc/adr-query-database.md).
     db: Db<ProgramInputs<S>>,
-    /// The control a caller set for the next request, which that request
-    /// consumes; without one a request runs under a fresh control.
-    next: Option<crate::EngineExecutionControl>,
+    /// The stop every request runs under until the caller replaces it (D689): one r2s
+    /// statement's or one r2s-tui request's, never carried past the scope that set it.
+    stop: crate::EngineCancellationToken,
+    /// Whether a request under `stop` answered [`crate::Stopped`]: the engine saw it.
+    stopped: bool,
 }
 
-impl<S: Source + 'static> OpenProgram<S> {
+impl<S: Source + Sync + 'static> OpenProgram<S> {
     pub fn of(source: S) -> Self {
         let container = source.container();
         let slots = container
@@ -395,7 +457,8 @@ impl<S: Source + 'static> OpenProgram<S> {
             .map(|(slot, symbol)| (slot, symbol.to_owned()))
             .collect();
         Self {
-            next: None,
+            stop: crate::EngineCancellationToken::default(),
+            stopped: false,
             db: Db::new(ProgramInputs {
                 extents: r2types::ProgramExtents::new(
                     container
@@ -434,6 +497,7 @@ impl<S: Source + 'static> OpenProgram<S> {
                 source,
                 slots,
                 machines: std::cell::OnceCell::new(),
+                pool: crate::pool::Pool::new(1).expect("one worker is this thread"),
             }),
         }
     }
@@ -459,10 +523,9 @@ impl<S: Source + 'static> OpenProgram<S> {
     }
 
     /// What this binary calls each address it names.
-    pub fn names(&self) -> Rc<NameDb> {
-        self.db
-            .get::<Names>(&())
-            .expect("the names ask only for the imports")
+    pub fn names(&self) -> std::sync::Arc<NameDb> {
+        let names = self.db.get::<Names>(&());
+        std::sync::Arc::clone(&names.expect("the names ask only for the imports"))
     }
 
     /// Where a session starts: `entry0` (so `s entry0` agrees), the declared entry, any entry,
@@ -511,10 +574,9 @@ impl<S: Source + 'static> OpenProgram<S> {
     }
 
     /// Which stub stands for which import.
-    pub fn imports(&self) -> Rc<naming::Linkage> {
-        self.db
-            .get::<Imports>(&())
-            .expect("the imports ask for nothing")
+    pub fn imports(&self) -> std::sync::Arc<naming::Linkage> {
+        let imports = self.db.get::<Imports>(&());
+        std::sync::Arc::clone(&imports.expect("the imports ask for nothing"))
     }
 
     /// Whether what a native request needs of the machine was assembled when it loaded.
@@ -571,19 +633,75 @@ impl<S: Source + 'static> OpenProgram<S> {
         &self.db.inputs().control
     }
 
-    /// Set the control the next request runs under; that request consumes it.
+    /// Run every request, and every reader outside one (`names`), under `stop` until replaced.
     ///
-    /// A deadline, a cancellation and the work spent belong to one request,
-    /// so carrying one request's control into the next would let a stop meant
-    /// for one question refuse the next and add its work to the next one's.
-    pub fn begin_request(&mut self, control: crate::EngineExecutionControl) {
-        self.next = Some(control);
+    /// The caller scopes it: r2s sets it around one statement and r2s-tui around one request, then
+    /// sets a fresh token, so a stop meant for one question never refuses the next (D689).
+    pub fn stop_on(&mut self, stop: crate::EngineCancellationToken) {
+        self.stop = stop.clone();
+        self.stopped = false;
+        self.db.inputs_mut().control.replace_cancellation(stop);
     }
 
-    /// Start a request under the control a caller set, or a fresh one.
-    fn start_request(&mut self) {
+    /// Run alone reads on `width` workers, none where it is 1: a resource, never an analysis bound,
+    /// so no answer and no work count moves with it (D695).
+    pub fn set_threads(&mut self, width: usize) -> Result<(), String> {
+        if width != self.threads() {
+            let apart = self.db.inputs().pool.apart();
+            self.db.inputs_mut().pool = crate::pool::Pool::new(width)?;
+            self.db.inputs_mut().pool.set_apart(apart);
+        }
+        Ok(())
+    }
+
+    /// How decoding batches go to workers: a test of the workers' path on a small program (D696).
+    #[doc(hidden)]
+    pub fn set_apart(&mut self, apart: crate::pool::Apart) {
+        self.db.inputs_mut().pool.set_apart(apart);
+    }
+
+    /// How many workers alone reads run on.
+    pub fn threads(&self) -> usize {
+        self.db.inputs().pool.width()
+    }
+
+    /// Why the workers did not start, where the system refused them (a thread or address-space
+    /// limit): alone reads since ran on this thread, the same rows one at a time (D695).
+    pub fn threads_refused(&self) -> Option<&str> {
+        self.db.inputs().pool.refused()
+    }
+
+    /// The stop requests run under now, for a caller that sets its own and then restores it.
+    pub fn stopping(&self) -> &crate::EngineCancellationToken {
+        &self.stop
+    }
+
+    /// Whether a request since the last [`OpenProgram::stop_on`] answered [`crate::Stopped`]: the
+    /// stop reached the engine, rather than landing after the work was done.
+    pub fn stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// Answer one request under its own meters and the caller's stop, with no deadline; a request
+    /// stopped before it returned answers [`crate::Stopped`], never what it built after the stop.
+    fn request<T>(
+        &mut self,
+        ask: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
         self.db.note_request(&self.db.inputs().control);
-        self.db.inputs_mut().control = self.next.take().unwrap_or_default();
+        let control = crate::EngineExecutionControl::new(self.stop.clone(), None);
+        self.db.inputs_mut().control = control;
+        let answer = crate::Stopped::caught(|| ask(self));
+        match answer {
+            Ok(answer) if !self.control().stopped() => answer,
+            _ => {
+                // Its meters count work whose answers were dropped: none reaches the stats.
+                let control = crate::EngineExecutionControl::new(self.stop.clone(), None);
+                self.db.inputs_mut().control = control;
+                self.stopped = true;
+                Err(crate::Stopped.to_string())
+            }
+        }
     }
 
     /// The register a storage names, as this machine spells it.
@@ -608,10 +726,12 @@ impl<S: Source + 'static> OpenProgram<S> {
     /// What the analysis queries have computed and served.
     pub fn analysis_stats(&self) -> crate::query::AnalysisStats {
         crate::query::AnalysisStats {
+            survey: self.db.query_stats::<requests::SurveyQuery>(),
             analysed: self.db.query_stats::<analysis::Analysed>(),
             sealed: self.db.query_stats::<analysis::Sealed>(),
             callee_reads: self.db.query_stats::<analysis::CalleeReads>(),
             resolved: self.db.query_stats::<resolved::Resolved>(),
+            arity: self.db.query_stats::<arity::Arity>(),
             rendered: self.db.query_stats::<analysis::Rendered>(),
             references: self.db.query_stats::<requests::ReferenceIndex>(),
             call_boundaries: self.db.query_stats::<fates::CallBoundary>(),
@@ -626,17 +746,22 @@ impl<S: Source + 'static> OpenProgram<S> {
             frame_decision_steps: self.db.stats().frame_decision_steps
                 + self.control().frame_decision_steps(),
             table_seals: self.db.stats().table_seals + self.control().table_seals(),
+            relifted: self.db.stats().relifted + self.control().relifts(),
+            unwalked: self.db.stats().unwalked + self.control().unwalked(),
             condensed: self.db.stats().condensed,
             site_fates_in_direct_sites: self.db.stats().site_fates_in_direct_sites,
             site_fates_never_joined: self.db.stats().site_fates_never_joined,
             site_fates_relifted: self.db.stats().site_fates_relifted,
+            arity_unwitnessed: self.db.stats().arity_unwitnessed,
+            arity_contained: (r2ssa::arity::WITNESS).then(|| self.db.stats().arity_contained),
+            arity_uncontained: (r2ssa::arity::WITNESS).then(|| self.db.stats().arity_uncontained),
         }
     }
 
     /// The decoder the code at this address is written in: whichever is
     /// nearest below it of a mapping symbol and a function discovery placed,
     /// the container's statement winning a tie.
-    fn machine_at(&self, vaddr: u64) -> Option<&Machine> {
+    pub fn machine_at(&self, vaddr: u64) -> Option<&Machine> {
         self.view().machine_at(vaddr)
     }
 
@@ -651,13 +776,13 @@ impl<S: Source + 'static> OpenProgram<S> {
     }
 }
 
-impl<S: Source + 'static> Decoders for OpenProgram<S> {
-    fn at(&self, vaddr: u64) -> Option<&Machine> {
-        self.machine_at(vaddr)
+impl<S: Source + Sync + 'static> Decoders for OpenProgram<S> {
+    fn at(&self, vaddr: u64) -> Option<crate::machine::Decoder<'_>> {
+        self.machine_at(vaddr).map(Machine::decoder)
     }
 }
 
-impl<S: Source + 'static> crate::body::Program for OpenProgram<S> {
+impl<S: Source + Sync + 'static> crate::body::Bytes for OpenProgram<S> {
     fn loader_writes(&self) -> &[LoaderWrite] {
         &self.source().container().loader_writes
     }
@@ -674,6 +799,12 @@ impl<S: Source + 'static> crate::body::Program for OpenProgram<S> {
         self.view().region(vaddr)
     }
 
+    fn poll(&self) {
+        self.db.poll();
+    }
+}
+
+impl<S: Source + Sync + 'static> crate::body::Program for OpenProgram<S> {
     fn is_entry(&self, vaddr: u64) -> bool {
         self.view().is_entry(vaddr)
     }
@@ -727,7 +858,7 @@ impl<S: Source + 'static> crate::body::Program for OpenProgram<S> {
     }
 }
 
-impl<S: Source + 'static> crate::native::Program for OpenProgram<S> {
+impl<S: Source + Sync + 'static> crate::native::AloneProgram for OpenProgram<S> {
     fn control(&self) -> crate::EngineExecutionControl {
         // The token and the meter are shared: the request's own control, not a copy.
         self.db.inputs().control.clone()
@@ -765,16 +896,25 @@ impl<S: Source + 'static> crate::native::Program for OpenProgram<S> {
         self.view().import_at(vaddr)
     }
 
-    fn target_at(&self, vaddr: u64) -> Option<NativeTarget<'_>> {
-        self.target(vaddr).ok()
-    }
-
     fn site_convention_at(&self, callee: u64) -> Option<std::sync::Arc<r2ssa::ConventionModel>> {
-        crate::native::Program::site_convention_at(&self.view(), callee)
+        crate::native::AloneProgram::site_convention_at(&self.view(), callee)
     }
 
     fn kept_at(&self, entry: u64) -> Option<std::collections::BTreeSet<r2ssa::CanonicalStorageId>> {
-        crate::native::Program::kept_at(&self.view(), entry)
+        crate::native::AloneProgram::kept_at(&self.view(), entry)
+    }
+
+    fn restored_at(
+        &self,
+        entry: u64,
+    ) -> Option<std::collections::BTreeSet<r2ssa::CanonicalStorageId>> {
+        crate::native::AloneProgram::restored_at(&self.view(), entry)
+    }
+}
+
+impl<S: Source + Sync + 'static> crate::native::Program for OpenProgram<S> {
+    fn target_at(&self, vaddr: u64) -> Option<NativeTarget<'_>> {
+        self.target(vaddr).ok()
     }
 
     fn reads_at(&self, entry: u64) -> Option<r2ssa::site_boundary::LaneReads> {
@@ -882,9 +1022,17 @@ pub(crate) struct ProgramInputs<S> {
     /// The decoders and their assembly, loaded the first time a question needs them; the container decides them, so no write moves them.
     #[cfg_attr(dylint_lib = "r2sleigh_lints", allow(cache_outside_query_database))]
     machines: std::cell::OnceCell<Result<Machines, Unassembled>>,
+    /// The workers alone reads run on: a resource, never an analysis bound, so no answer reads its
+    /// width (`anal.threads`, D695).
+    pool: crate::pool::Pool,
 }
 
 impl<S: Source> ProgramInputs<S> {
+    /// The workers alone reads run on.
+    pub(super) const fn pool(&self) -> &crate::pool::Pool {
+        &self.pool
+    }
+
     fn machines(&self) -> Result<&Machines, Unassembled> {
         let loaded = self
             .machines
@@ -914,22 +1062,16 @@ impl<S: Source> ProgramInputs<S> {
     /// Whether the container states this address holds instructions: a section it says holds
     /// code, or, where it states no sections, a region it maps executable.
     fn holds_code(&self, vaddr: u64) -> bool {
-        let container = self.source.container();
-        match &self.code {
-            Some(code) => code.holds(vaddr),
-            None => {
-                (container.segment_at(vaddr)).is_some_and(|segment| segment.permissions.execute)
-            }
-        }
+        view::holds_code_in(self.code.as_ref(), self.source.container(), vaddr)
     }
 
     /// Whether a function can begin here: code the file holds bytes for (audit W29).
     fn places_function(&self, vaddr: u64) -> bool {
-        self.holds_code(vaddr) && self.source.container().file_backed(vaddr, 1) > 0
+        view::places_function_in(self.code.as_ref(), self.source.container(), vaddr)
     }
 }
 
-impl<S: Source + 'static> Inputs for ProgramInputs<S> {
+impl<S: Source + Sync + 'static> Inputs for ProgramInputs<S> {
     fn byte_revision(&self) -> u64 {
         self.source.byte_revision()
     }
@@ -937,15 +1079,19 @@ impl<S: Source + 'static> Inputs for ProgramInputs<S> {
     fn written_since(&self, revision: u64, range: &std::ops::Range<u64>) -> bool {
         self.source.written_since(revision, range)
     }
+
+    fn stopped(&self) -> bool {
+        self.control.stopped()
+    }
 }
 
 /// The source as a query reads it: every byte read is recorded against the
 /// query running, so no query can read the program without depending on it.
-struct Recorded<'a, S: Source + 'static> {
+struct Recorded<'a, S: Source + Sync + 'static> {
     db: &'a Db<ProgramInputs<S>>,
 }
 
-impl<S: Source + 'static> Source for Recorded<'_, S> {
+impl<S: Source + Sync + 'static> Source for Recorded<'_, S> {
     fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
         let read = self.db.inputs().source.read(vaddr, max)?;
         // Only what is mapped: no write can land in the unmapped rest.
@@ -977,19 +1123,21 @@ impl<S: Source + 'static> Source for Recorded<'_, S> {
 /// walk, so a stale table would be a body that ends in the wrong place.
 struct Imports;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Imports {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Imports {
     type Key = ();
-    type Value = naming::Linkage;
+    /// Shared with a worker's snapshot (D695).
+    type Value = std::sync::Arc<naming::Linkage>;
     const NAME: &'static str = "imports";
     const RETENTION: Retention = Retention::Held;
 
     fn compute(db: &Db<ProgramInputs<S>>, (): &()) -> Self::Value {
         // A stub is named by decoding it, so without a decoder there is none.
         let Ok(machines) = db.inputs().machines() else {
-            return naming::Linkage::default();
+            return std::sync::Arc::default();
         };
         let machine = &machines.machine;
-        naming::imports(&Recorded { db }, &machine.disasm, machine.arch.alignment)
+        let linkage = naming::imports(&Recorded { db }, &machine.disasm, machine.arch.alignment);
+        std::sync::Arc::new(linkage)
     }
 }
 
@@ -997,7 +1145,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Imports {
 /// register, the value and the row's citation (D211). One pass over the stubs, `O(stubs log rows)`.
 pub(super) struct HaltingStubs;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for HaltingStubs {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for HaltingStubs {
     type Key = ();
     type Value = BTreeMap<u64, crate::body::Halting>;
     const NAME: &'static str = "halting-stubs";
@@ -1027,9 +1175,10 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for HaltingStubs {
 /// What this binary calls each address it names.
 struct Names;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Names {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Names {
     type Key = ();
-    type Value = NameDb;
+    /// Shared with a worker's snapshot (D695).
+    type Value = std::sync::Arc<NameDb>;
     const NAME: &'static str = "names";
     const RETENTION: Retention = Retention::Held;
 
@@ -1045,6 +1194,6 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Names {
             &imports.stubs,
             &source.container().loader_writes,
         );
-        names
+        std::sync::Arc::new(names)
     }
 }

@@ -50,6 +50,21 @@ impl SsaWorkMeter {
     pub fn frame_decision_steps(&self) -> u64 {
         self.decision_steps.load(Ordering::Relaxed)
     }
+
+    /// Add what `other` counted: a run metered apart, on another thread, joins this one's count
+    /// once it is done, so no two threads count into one line (D695).
+    pub fn add(&self, other: &Self) {
+        let counts = [
+            (&self.polls, &other.polls),
+            (&self.frames, &other.frames),
+            (&self.prefixes, &other.prefixes),
+            (&self.walk_steps, &other.walk_steps),
+            (&self.decision_steps, &other.decision_steps),
+        ];
+        for (into, from) in counts {
+            into.fetch_add(from.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+    }
 }
 
 /// Cloneable cancellation token shared by SSA preparation callers.
@@ -59,6 +74,11 @@ pub struct SsaCancellationToken {
 }
 
 impl SsaCancellationToken {
+    /// A token set by whoever else holds `flag`: a signal handler or a newer request.
+    pub fn sharing(flag: Arc<AtomicBool>) -> Self {
+        Self { cancelled: flag }
+    }
+
     /// Request cooperative cancellation.
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);

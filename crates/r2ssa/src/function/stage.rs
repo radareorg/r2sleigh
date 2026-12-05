@@ -265,6 +265,8 @@ impl Prepared {
         }
         crate::semantic::ensure_source_formal_parameter_values(&mut graph, machine_context);
         graph.shrink_to_fit();
+        // Once per graph, not per walk (doc/adr-cold-closure.md, Reaching walks).
+        debug_assert!(graph.walk_indexes_current(), "a walk index is stale");
         let formal_parameters =
             crate::semantic::collect_source_formal_parameter_facts(&graph, machine_context, None);
         prep.install_exact_formal_parameters(&graph, &formal_parameters);

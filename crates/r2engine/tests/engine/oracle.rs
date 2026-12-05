@@ -11,7 +11,7 @@ use common::{
 };
 use r2engine::program::{OpenProgram, Source};
 use r2engine::query::{
-    AnnotationKind, ArgumentSlot, CallArgument, Decoders, Line, Listing, Operand, Stop, Trips,
+    AnnotationKind, ArgumentSlot, CallArgument, Line, Listing, Operand, Stop, Trips,
 };
 use r2il::eval::{Access, AccessKind, Flow, Mapped, State, TransferKind, step};
 use r2il::{Endianness, R2ILOp, SpaceId, Varnode};
@@ -307,7 +307,7 @@ fn judged(literal: Literal, entry: u64, injected: &[(u64, Injected)]) -> Vec<Fai
         .expect("it lists");
     // The body as the analysis walked it, through each table it read, so a run follows a dispatch into its arms.
     let walk = program.walk(entry).expect("it walks");
-    let machine = Decoders::at(&program, entry).expect("a decoder");
+    let machine = program.machine_at(entry).expect("a decoder");
     let lift = Lift::of(walk.body(), machine, program.endian(), program.source());
     let mut ledger = Ledger::default();
     ledger.claim("pdf", &pdf);
@@ -791,7 +791,7 @@ impl<'a> Lift<'a> {
             .into_iter()
             .chain(tracked)
             .collect::<Vec<_>>();
-        let ops = || body.blocks.iter().flat_map(|block| &block.lifted.ops);
+        let ops = || body.blocks.iter().flat_map(|block| &block.lifted().ops);
         let around = |constant: u64| {
             let constant = u128::from(constant);
             [constant.wrapping_sub(1), constant, constant.wrapping_add(1)]
@@ -932,7 +932,7 @@ fn read_as_boolean(op: &R2ILOp) -> Vec<&Varnode> {
 fn instructions(body: &r2engine::body::Body) -> BTreeMap<u64, Instruction> {
     let mut found = BTreeMap::new();
     for block in &body.blocks {
-        let lifted = &block.lifted;
+        let lifted = block.lifted();
         let at = |index: usize| lifted.instruction_of(index);
         let mut parts: Vec<(u64, Vec<R2ILOp>)> = vec![(lifted.addr, Vec::new())];
         for (index, op) in lifted.ops.iter().enumerate() {

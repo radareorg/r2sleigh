@@ -1175,6 +1175,12 @@ impl R2ILOp {
         )
     }
 
+    /// Whether it may write what its operands do not name: `syscall` writes memory through any address
+    /// a register holds. `cpuid` writes its output alone, so a value across it is still known.
+    pub fn writes_unstated(&self) -> bool {
+        matches!(self, R2ILOp::CallOther { .. } | R2ILOp::Unimplemented)
+    }
+
     /// Where this operation reads or writes IEEE 754 bits (P-code's FLOAT_* ops); `None` for an
     /// operation that handles no float.
     pub fn float_op(&self) -> Option<FloatOp> {

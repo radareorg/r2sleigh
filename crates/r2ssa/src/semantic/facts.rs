@@ -809,6 +809,9 @@ pub enum CallBoundaryRefusal {
     /// The callee is an import, which has no body here, and no placed declaration states its
     /// arguments; its stub's arity is the loader's, never the import's (ROADMAP P7).
     ImportUnstated(UnstatedImport),
+    /// The caller's convention assigns argument registers by each argument's type, so no run of
+    /// written registers counts a call's arguments (D744).
+    AssignedByType,
 }
 
 /// The one speller of a refusal's words: listings, `pdd` gaps and `afi` read it.
@@ -865,6 +868,9 @@ impl std::fmt::Display for CallBoundaryRefusal {
             }
             Self::ImportUnstated(UnstatedImport::Unplaced) => {
                 "the import's declaration has an argument this convention does not place"
+            }
+            Self::AssignedByType => {
+                "the convention assigns registers by each argument's type, so no register run counts them"
             }
         };
         f.write_str(fixed)
@@ -2613,13 +2619,12 @@ pub(crate) struct ReachingAbiPolicy {
 /// enumerated every path through a diamond-shaped body and never finished.
 /// The backward search for the value an ABI storage holds at a point.
 ///
-/// The function, its graph, the storage being traced and the policy that says
+/// The graph, the storage being traced and the policy that says
 /// what may be crossed are fixed for the whole walk; only the point moves. The
 /// two walkers below are mutually recursive, so stating the fixed part once is
 /// also what keeps their signatures readable.
 #[derive(Clone, Copy)]
 pub(crate) struct ReachingAbi<'a> {
-    pub(crate) function: &'a SSAFunction,
     /// The register geometry, which says when the storage wanted is the low
     /// lane of a root a call defines.
     pub(crate) machine_context: &'a crate::SourceMachineContext,

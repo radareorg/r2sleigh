@@ -8,25 +8,39 @@
                                                    empty for `R2S_BLESS=1` to fill (tests/db/README.md)
   census.py sites DIR                              each staged function whose proof line counts a
                                                    residual its text holds no site for; fails on any
-  census.py time --r2s BASE --r2s HEAD [--runs N] [--budget R] [--rss-budget R]
+  census.py contain --r2s R2S [--unchecked] [PATH...]
+                                                   A1's containment (D730): `aa` then `afi` of every
+                                                   function, one session per binary (a directory: its
+                                                   ELF files, recursively, those of an architecture the
+                                                   build decodes no code for counted apart); the
+                                                   settled rows and the functions checked (--unchecked
+                                                   names the rest), and fails on any row whose may-read
+                                                   set misses a slot its body reads raw or hands on, on
+                                                   any panic or failed session, and on a build that
+                                                   runs no witness (a release build, D743)
+  census.py time --r2s BASE --r2s HEAD [--runs N] [--budget R] [--rss-budget R] [--threads W]
                  [--count-r2s BASE --count-r2s HEAD] [--alloc-budget R] [--heap-budget R]
-                 [--causes FILE] [--base-commit SHA] --bins DIR
-                                                   median release time and peak RSS per case, and
-                                                   the allocation count and heap peak from
-                                                   alloc-count builds; fails when HEAD exceeds a
+                 [--causes FILE] [--base-commit SHA] [--only NAME]... --bins DIR
+                                                   median release time and peak RSS per case at the
+                                                   pinned W where both builds reach it (else W = 1,
+                                                   the W one side alone reaches shown ungraded), peak
+                                                   RSS at W = 1 too, and the allocation count and heap peak
+                                                   from alloc-count builds at W = 1; fails when HEAD exceeds a
                                                    budget x BASE, an allocation rise only without
                                                    a cause line for the base commit, or a case's
                                                    binary is missing; a `twin` line times and counts
                                                    its case against the base's `PREFIX; command`
   census.py count --r2s BASE --r2s HEAD --qemu QEMU [--runs N] [--budget R] [--causes FILE]
-                  [--base-commit SHA] --bins DIR   every guest instruction of an `r2s` process per
-                                                   counted case under a `--enable-plugins`
+                  [--base-commit SHA] [--only NAME]... [--skip NAME]... --bins DIR
+                                                   every guest instruction of an `r2s` process at
+                                                   W = 1 per counted case under a `--enable-plugins`
                                                    qemu-user, in a fixed environment, the base
                                                    counted twice; fails as `time` does for
                                                    allocations
-  census.py stats --r2s R2S [--baseline FILE] [--bless] --bins DIR
+  census.py stats --r2s R2S [--baseline FILE] [--bless] [--witness] [--threads W]... --bins DIR
                                                    the engine's work counts (`R2S_STATS=1`) per timed
-                                                   case; fails on any move from the baseline
+                                                   case at each W; fails on any move from the baseline,
+                                                   and with --witness on a build that prints no A1 count
   census.py exponent --r2s R2S [--min-instructions N] [--sample N] [--max-exponent X]
                     [--out FILE] BINARY...         how `pdd` instructions retired, CPU time and
                                                    peak RSS grow with a function's instructions
@@ -56,6 +70,7 @@ import argparse
 import collections
 import concurrent.futures
 import difflib
+import functools
 import hashlib
 import json
 import math
@@ -67,6 +82,10 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+# Each job reads on one thread: the jobs fan out over the cores, so r2s's every-core default
+# (ruling OR3) would oversubscribe them. Set R2S_THREADS to run each at another width.
+os.environ.setdefault("R2S_THREADS", "1")
 
 ROOT = Path(__file__).resolve().parent.parent
 # The functions where a quadratic pass shows first, and the two largest listings, in radare2's test binaries.
@@ -81,22 +100,34 @@ SESSION = (
     0x2d0fe0, 0x2f6e30, 0x4bff00, 0x3954c0, 0x42acd0, 0x2cfc20, 0x42af90, 0x1c4dc0,
     0x529df0, 0x4d7650,
 )
+# What a session's first request pays, the survey and the closure (D573, D690, doc/adr-cold-closure.md).
+COLD = [("vim", "afi; pdd @ 0x1d52a0"), ("pumasim", "pdd @ 0x0023fdf0"), ("0pack", "pdd @ 0x0062ecf0"),
+        ("bash", "pdf @ 0x1e1d0")]
 TIMED = [("0pack", "pdd @ 0x0058e3d0"), ("0pack", "pdd @ 0x0062ecf0"),
          ("pumasim", "pdd @ 0x0023fdf0"), ("pumasim", "pdd @ 0x004baf30"),
+         ("vim", "afi; pdd @ 0x1d52a0"), ("bash", "pdf @ 0x1e1d0"),
          ("pumasim", "afl"), ("0pack", "afl"),
          ("pumasim", "; ".join(f"pdd @ {address:#x}" for address in SESSION), "session: pdd of 50 functions"),
          # The chain's analysed cases (D402): `aa` walks every body, so a per-body cost shows here first.
-         ("pumasim", "aa; pdd @ 0x3b6b20"), ("bash", "aa; pdd @ 0x2e630")]
+         ("pumasim", "aa; pdd @ 0x3b6b20"), ("bash", "aa; pdd @ 0x2e630"),
+         # The walk alone (D55, OR7) and the reference index, each cold.
+         ("vim", "afb @ 0x1d52a0"), ("0pack", "ax"),
+         # Thumb runs an `it` commits context in: their captures are decoded again, counted (D716).
+         ("libarm.so", "aa"),
+         # A mid-size survey no decoding batch repays: W = 64 must cost no more than W = 1 (D696).
+         ("ls-focal", "aa; afl")]
 # A session holds what a later request reads again, not what one request built: its peak RSS against
 # one cold request's of the same build (D588, doc/adr-memory-model.md "Retention").
 SESSION_HELD = ("pumasim session: pdd of 50 functions", "pumasim pdd @ 0x0023fdf0", 1.3)
-# The four cases the stack's timing table grades, counted whole-process under qemu (D343).
-COUNTED = [("pumasim", "pdd @ 0x0023fdf0"), ("0pack", "pdd @ 0x0062ecf0"),
-           ("bash", "aa; pdd @ 0x2e630"), ("pumasim", "aa; pdd @ 0x3b6b20")]
+# The cold cases and the analysed ones, counted whole-process under qemu at W = 1 (D343, D690).
+COUNTED = [*COLD, ("bash", "aa; pdd @ 0x2e630"), ("pumasim", "aa; pdd @ 0x3b6b20")]
+# The preparation pool's width (D695): counts at W = 1, wall and RSS at the pinned W (ruling OR2).
+THREADS = "anal.threads"
+PINNED_W = 64
 # A counted rise past its budget stands only on a line naming its row and cause for that base
 # commit, with the head/base ratio as printed for a ceiling, so it excuses no later rise (D401, D439).
 CAUSES = ROOT / "scripts/cost_causes.txt"
-CAUSE = re.compile(r"^(allocations|instructions) \| (.+?) \| ([0-9a-f]{40}) \| (\d+\.\d{4}) \| (D\d+) \| (\S.*)$")
+CAUSE = re.compile(r"^(allocations|heap|instructions) \| (.+?) \| ([0-9a-f]{40}) \| (\d+\.\d{4}) \| (D\d+) \| (\S.*)$")
 # A case whose answer equals the base's `PREFIX; command` is timed and counted against that twin on
 # the base: `twin | case | base commit | prefix | Dnnn | cause`, budgets unchanged (D573).
 TWIN = re.compile(r"^twin \| (.+?) \| ([0-9a-f]{40}) \| (\S[^|]*?) \| (D\d+) \| (\S.*)$")
@@ -311,25 +342,50 @@ def counted_rise(metric, case, base, head, budget, entries, commit):
     ceiling, *_ = entries.get((metric, case, commit), ("0.0000",))
     if float(printed) <= float(ceiling):
         return None
-    return (f"{case}: {metric} {base:,} -> {head:,} ({printed}x, budget {budget}); a rise stands only "
+    shown = "{:,.1f} MB" if metric == "heap" else "{:,}"
+    return (f"{case}: {metric} {shown.format(base)} -> {shown.format(head)} ({printed}x, budget {budget}); "
+            f"a rise stands only "
             f"on a line in {CAUSES.relative_to(ROOT)}: "
             f"`{metric} | {case} | {commit or '<base commit>'} | {printed} | Dnnn | <cause>`")
 
 
-def measured(binary, command, executable):
+@functools.cache
+def states_threads(executable, binary):
+    """Whether this build has the preparation pool's width as a key (D695): `-e` of a key it lacks
+    exits 1 before any analysis."""
+    done = subprocess.run([executable, "-e", f"{THREADS}=1", "-q", "-c", "", str(binary)],
+                          capture_output=True, text=True, errors="replace")
+    if done.returncode == 0:
+        return True
+    if f"Invalid config key {THREADS}" in done.stderr:
+        return False
+    sys.exit(f"{executable}: `-e {THREADS}=1` on {binary} exited {done.returncode}: {done.stderr.strip()[:200]}")
+
+
+def invocation(executable, binary, command, threads):
+    """The argv of one `r2s -q -c COMMAND BINARY` at W = `threads` and the W it runs at: the key where
+    the build states it, since it defaults to every core (OR3), else no flag and W = 1."""
+    if not states_threads(executable, binary):
+        return [executable, "-q", "-c", command, str(binary)], 1
+    return [executable, "-e", f"{THREADS}={threads}", "-q", "-c", command, str(binary)], threads
+
+
+def measured(binary, command, executable, threads=1):
     """Wall seconds, this child's own peak RSS in MB, its output, and the allocations and heap peak
-    in MB it reported."""
+    in MB it reported, at W = `threads`; a run that fails is no measurement."""
+    argv, _ = invocation(executable, binary, command, threads)
     with tempfile.TemporaryFile() as out:
         start = time.perf_counter()
-        child = subprocess.Popen([executable, "-q", "-c", command, str(binary)],
-                                 stdout=out, stderr=subprocess.STDOUT,
+        child = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT,
                                  env={**os.environ, "R2S_ALLOCATIONS": "1"})
         # wait4 reaps this child alone, so its rusage is this run's and no other's.
-        _, _, usage = os.wait4(child.pid, 0)
+        _, status, usage = os.wait4(child.pid, 0)
         seconds = time.perf_counter() - start
-        child.returncode = 0
+        child.returncode = os.waitstatus_to_exitcode(status)
         out.seek(0)
         text = out.read().decode(errors="replace")
+    if child.returncode != 0:
+        sys.exit(f"{binary.name}: `{command}` exited {child.returncode}; no row: {text.strip()[-200:]}")
     # ru_maxrss is bytes on macOS and KiB on Linux.
     peak = usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024) / (1 << 20)
     found = ALLOCATIONS.search(text)
@@ -352,12 +408,23 @@ def session_held(peaks):
             f"a session holds at most {bound}x one cold request (D588)")
 
 
+def graded_width(widths, threads):
+    """The W both sides are graded at: the asked W where both builds reach it, else 1 (OR2); two W
+    would grade the pool against one thread (D695's own change)."""
+    return threads if all(width == threads for width in widths) else 1
+
+
+def selected(cases, only, skip=()):
+    """The cases of the binaries `only` names, or every case, less those of the binaries `skip` names."""
+    return [case for case in cases if (not only or case[0] in only) and case[0] not in (skip or ())]
+
+
 def time_cases(args):
     failed, entries, held = [], causes(args.causes), {}
     commit = base_commit(args)
-    print("| case | base s | head s | ratio | base MB | head MB | ratio | base heap MB | head heap MB "
-          "| ratio | allocations | output |\n|---|---|---|---|---|---|---|---|---|---|---|---|")
-    for name, command, *label in TIMED:
+    print("| case | W | base s | head s | ratio | base MB | head MB | ratio | base heap MB | head heap MB "
+          "| ratio | allocations | output |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+    for name, command, *label in selected(TIMED, args.only):
         case = f"{name} {label[0] if label else command}"
         binary = Path(args.bins) / name
         if not binary.exists():
@@ -365,8 +432,10 @@ def time_cases(args):
             continue
         seconds, peaks, digests, counts, heaps = {}, {}, {}, {}, {}
         commands = {"base": twinned(case, command, entries, commit), "head": command}
+        widths = [invocation(executable, binary, "", args.threads)[1] for executable in args.r2s]
+        w = graded_width(widths, args.threads)
         for side, executable in zip(("base", "head"), args.r2s):
-            runs = [measured(binary, commands[side], executable) for _ in range(args.runs)]
+            runs = [measured(binary, commands[side], executable, w) for _ in range(args.runs)]
             seconds[side] = statistics.median(run[0] for run in runs)
             peaks[side] = max(run[1] for run in runs)
             digests[side] = hashlib.sha256(runs[-1][2].encode()).hexdigest()[:12]
@@ -396,8 +465,8 @@ def time_cases(args):
         if heaps.get("base") and heaps.get("head"):
             grown = heaps["head"] / heaps["base"]
             heap = [f"{heaps['base']:.1f}", heap[1], f"{grown:.2f}"]
-            if grown > args.heap_budget:
-                failed.append(f"{case}: {grown:.2f}x the base's heap peak")
+            if rise := counted_rise("heap", case, heaps["base"], heaps["head"], args.heap_budget, entries, commit):
+                failed.append(rise)
         if ratio > args.budget:
             failed.append(f"{case}: {ratio:.2f}x the base's time")
         if rss > args.rss_budget:
@@ -405,9 +474,23 @@ def time_cases(args):
         same = digests["base"] == digests["head"]
         if commands["base"] != command:
             case = f"{case} (base: {commands['base'][:-len(command)]}…)"
-        print(f"| {case} | {seconds['base']:.2f} | {seconds['head']:.2f} | {ratio:.2f} | "
+        print(f"| {case} | {w} | {seconds['base']:.2f} | {seconds['head']:.2f} | {ratio:.2f} | "
               f"{peaks['base']:.0f} | {peaks['head']:.0f} | {rss:.2f} | {' | '.join(heap)} | "
               f"{allocations} | {'same' if same else 'moved'} |")
+        # Peak RSS at W = 1 is graded beside the pinned W's (OR2); at W = 1 the row above is it.
+        if w != 1:
+            single = {side: measured(binary, commands[side], executable, 1)[1]
+                      for side, executable in zip(("base", "head"), args.r2s)}
+            grown = single["head"] / single["base"]
+            if grown > args.rss_budget:
+                failed.append(f"{case}: {grown:.2f}x the base's peak RSS at W = 1")
+            print(f"| {case} | 1 | | | | {single['base']:.0f} | {single['head']:.0f} | {grown:.2f} | | | | | |")
+        # A side that alone reaches the asked W is shown there, ungraded: no base shares its W.
+        for side, executable, width in zip(("base", "head"), args.r2s, widths):
+            if width != w:
+                alone = measured(binary, commands[side], executable, width)
+                print(f"| {case}: {side} alone, ungraded | {width} | {alone[0]:.2f} s | | | {alone[1]:.0f} MB "
+                      f"| | | | | | | |")
     if over := session_held(held):
         failed.append(over)
     for line in failed:
@@ -428,12 +511,13 @@ def qemu_plugin(qemu, workdir):
 
 
 def guest_instructions(qemu, plugin, binary, command, executable, workdir):
-    """Every instruction one `r2s -q -c COMMAND BINARY` process retires under qemu-user, in COUNT_ENV."""
+    """Every instruction one `r2s -q -c COMMAND BINARY` process retires at W = 1 under qemu-user, in
+    COUNT_ENV."""
     out = Path(workdir) / "count"
     out.unlink(missing_ok=True)
-    done = subprocess.run([qemu, "-plugin", f"{plugin},out={out}", executable, "-q", "-c", command,
-                           str(binary)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                          env=dict(COUNT_ENV))
+    argv, _ = invocation(executable, binary, command, 1)
+    done = subprocess.run([qemu, "-plugin", f"{plugin},out={out}", *argv],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(COUNT_ENV))
     if done.returncode != 0 or not out.exists():
         sys.exit(f"{binary.name}: `{command}` under qemu exited {done.returncode}; no count")
     return int(out.read_text())
@@ -457,7 +541,7 @@ def count_cases(args):
     print("\n| case | base | head | ratio | base again | base difference |\n|---|---|---|---|---|---|")
     with tempfile.TemporaryDirectory() as workdir:
         plugin = qemu_plugin(args.qemu, workdir)
-        for name, command in COUNTED:
+        for name, command in selected(COUNTED, args.only, args.skip):
             case = f"{name} {command}"
             binary = Path(args.bins) / name
             if not binary.exists():
@@ -483,10 +567,12 @@ STATS = ROOT / "scripts/stats_baseline.txt"
 STAT = re.compile(r"^r2s: stats: (\S+) (\d+)$", re.MULTILINE)
 
 
-def stats_of(binary, command, executable):
-    """The engine's work counts one `R2S_STATS=1 r2s -q -c COMMAND BINARY` prints, by name."""
-    done = subprocess.run([executable, "-q", "-c", command, str(binary)], capture_output=True, text=True,
-                          errors="replace", env={**os.environ, "R2S_STATS": "1"})
+def stats_of(binary, command, executable, threads=1):
+    """The engine's work counts one `R2S_STATS=1 r2s -q -c COMMAND BINARY` at W = `threads` prints,
+    by name."""
+    argv, _ = invocation(executable, binary, command, threads)
+    done = subprocess.run(argv, capture_output=True, text=True, errors="replace",
+                          env={**os.environ, "R2S_STATS": "1"})
     found = dict((name, int(count)) for name, count in STAT.findall(done.stderr))
     if done.returncode != 0 or not found:
         sys.exit(f"{binary.name}: `{command}` exited {done.returncode} and printed {len(found)} stats")
@@ -503,6 +589,19 @@ def stats_lines(path=STATS):
     return held
 
 
+# Stats a sound engine holds at 0 in every case, whatever the baseline says: no bless moves them.
+ZERO = ("defects", "arity_unwitnessed", "unwalked", "arity_uncontained")
+# A1's witness, which only a `ci`-profile build runs and prints (D743).
+WITNESS = ("arity_contained", "arity_uncontained")
+NO_WITNESS = "this build runs no A1 witness (D743): build r2s with `--profile ci`"
+
+
+def stats_nonzero(measured):
+    """Every (case, stat) of ZERO that counted anything (D694: the one arity rule's witness)."""
+    return [f"{case}: {stat} {count}, held at 0" for (case, stat), count in sorted(measured.items())
+            if stat in ZERO and count != 0]
+
+
 def stats_moves(held, measured):
     """Every (case, stat) whose count differs from the baseline's, either way: a rise is a cost the
     change must name, a fall a baseline to lower with it (zero tolerance, D403)."""
@@ -512,36 +611,172 @@ def stats_moves(held, measured):
 
 
 def stats_cases(args):
-    """Each timed case's engine work counts against scripts/stats_baseline.txt, held exactly."""
-    measured = {}
+    """Each timed case's engine work counts against scripts/stats_baseline.txt, held exactly at every
+    W asked: W changes no count (doc/adr-cold-closure.md, invariant 3)."""
+    by_width = collections.defaultdict(dict)
     for name, command, *label in TIMED:
         case = f"{name} {label[0] if label else command}"
         binary = Path(args.bins) / name
         if not binary.exists():
             sys.exit(f"{case}: no {binary}; every case runs")
-        for stat, count in stats_of(binary, command, args.r2s).items():
-            measured[(case, stat)] = count
-        print(f"{case}: " + ", ".join(f"{stat} {count}" for (c, stat), count in measured.items() if c == case),
-              flush=True)
+        reached = {threads: invocation(args.r2s, binary, "", threads)[1] for threads in args.threads}
+        if collapsed := sorted(asked for asked, w in reached.items() if asked != w):
+            print(f"{case}: this build states no {THREADS}, so W = {collapsed} is counted at W = 1", flush=True)
+        for w in sorted(set(reached.values())):
+            counted = stats_of(binary, command, args.r2s, w)
+            if args.witness and not any(stat in WITNESS for stat in counted):
+                sys.exit(f"stats --witness: {NO_WITNESS}")
+            by_width[w].update(((case, stat), count) for stat, count in counted.items())
+            print(f"{case} (W = {w}): " + ", ".join(f"{stat} {count}" for stat, count in counted.items()),
+                  flush=True)
+    measured = by_width[min(by_width)]
+    witnessed = any(stat in WITNESS for _, stat in measured)
+    if not witnessed:
+        print(f"{NO_WITNESS}; its counts are not held", flush=True)
+    nonzero = [f"W = {w}: {line}" for w, counts in sorted(by_width.items()) for line in stats_nonzero(counts)]
+    for line in nonzero:
+        print(line, file=sys.stderr)
+    if nonzero:
+        sys.exit(1)
     if args.bless:
+        if not witnessed:
+            sys.exit(f"stats --bless: {NO_WITNESS}")
         header = ("# R2S_STATS=1 counts per census.py TIMED case, held exactly by `census.py stats` (ROADMAP D403).\n"
-                  "# A move either way fails; rewrite with `census.py stats --bless` and name the cause.\n")
+                  "# A move either way fails; rewrite with `census.py stats --bless` and name the cause.\n"
+                  "# Release work only: a release and a `ci`-profile build print the same counts, but for\n"
+                  "# A1's witness (arity_contained, arity_uncontained), which only a `ci` build prints (D743).\n")
         Path(args.baseline).write_text(header + "".join(
             f"{case} | {stat} | {count}\n" for (case, stat), count in sorted(measured.items())))
         return
-    moves = stats_moves(stats_lines(args.baseline), measured)
+    held = stats_lines(args.baseline)
+    held = {key: count for key, count in held.items() if witnessed or key[1] not in WITNESS}
+    moves = [f"W = {w}: {line}" for w, counts in sorted(by_width.items()) for line in stats_moves(held, counts)]
     for line in moves:
         print(line, file=sys.stderr)
     if moves:
         sys.exit(1)
 
 
+def is_elf(path):
+    """Whether `path` starts with ELF's magic: a shared object's `.so.6` suffix and a missing exec bit
+    decide nothing."""
+    try:
+        with open(path, "rb") as file:
+            return file.read(4) == b"\x7fELF"
+    except OSError:
+        return False
+
+
+def binaries_in(paths):
+    """Each path, a directory read as its ELF files recursively; the corpus where none."""
+    found = []
+    for path in map(Path, paths):
+        inside = sorted(path.rglob("*")) if path.is_dir() else [path]
+        found.extend(p for p in inside if p.is_file() and is_elf(p))
+    return found if paths else corpus()
+
+
+UNDECODED = re.compile(r"^r2s: this build decodes no .*$", re.MULTILINE)
+PANIC = re.compile(r"^thread .* panicked at (\S+?):?$", re.MULTILINE)
+
+
+def contained(binary, executable):
+    """A1's containment over `afi` of every function in one session: the settled rows checked and
+    failed, each function `afl` lists with whether a row was checked for it, the trace line naming
+    each failure, and each panic or failed session; `None` for an architecture the build decodes
+    no code for."""
+    listing = r2s(binary, "afl", executable)
+    if UNDECODED.search(listing):
+        return None
+    functions = [line.split()[0] for line in listing.splitlines() if line.startswith("0x")]
+    # One command a line on stdin: a libc's `afi` of every function is past one argument's limit.
+    argv, _ = invocation(executable, binary, "aa", 1)
+    argv = [arg for arg in argv if arg not in ("-c", "aa")]
+    script = "".join(f"{command}\n" for command in ["aa", *(f"afi @ {f}" for f in functions), "q"])
+    # Only the containment rows are traced: every predicate's trace runs to gigabytes on a libc.
+    done = subprocess.run(argv, input=script, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                          text=True, errors="replace", env={**os.environ, "R2S_STATS": "1",
+                                                            "R2DEC_TRACE_REFUSAL": "arity-containment"})
+    counted = dict((name, int(count)) for name, count in STAT.findall(done.stderr))
+    broken = [f"panicked at {at}" for at in PANIC.findall(done.stderr)]
+    if done.returncode != 0 or not counted:
+        broken.append(f"`aa; afi` of every function exited {done.returncode} and printed no stats")
+        return 0, 0, [(f, "no row") for f in functions], [], 0, broken
+    if "arity_contained" not in counted:
+        sys.exit(f"{binary.name}: {NO_WITNESS}")
+    traced = [line.split(": ", 1)[-1] for line in done.stderr.splitlines() if "arity-containment" in line]
+    def entries(suffix):
+        return {int(line.split(":")[0], 16) for line in traced if line.endswith(suffix)}
+    checked, declared = entries(": checked"), entries(": unchecked, no recovered skeleton")
+    # `N witnessed, M may be read of S`: a row with nothing witnessed, or every slot readable, is vacuous.
+    shapes = [tuple(map(int, re.findall(r"\d+", line.split(": ", 1)[1])[:3]))
+              for line in traced if line.endswith(": checked")]
+    vacuous = sum(witnessed == 0 or may == slots for witnessed, may, slots in shapes)
+    named = [line for line in traced if "not in may-read" in line]
+    rows, failed = counted.get("arity_contained", 0), counted.get("arity_uncontained", 0)
+    marked = {f: "checked" if int(f, 16) in checked else "no skeleton" if int(f, 16) in declared else "no row"
+              for f in functions}
+    return rows, failed, list(marked.items()), named, vacuous, broken
+
+
+def witness_runs(binaries, executable):
+    """Whether the build prints A1's witness counts, read off the first binary whose listing prints
+    any count: a release build prints none (D743)."""
+    for binary in binaries:
+        argv, _ = invocation(executable, binary, "afl", 1)
+        done = subprocess.run(argv, capture_output=True, text=True, errors="replace",
+                              env={**os.environ, "R2S_STATS": "1"})
+        counted = dict(STAT.findall(done.stderr))
+        if done.returncode == 0 and counted:
+            return WITNESS[0] in counted
+    sys.exit("contain: no binary this build decodes")
+
+
+def contain(args):
+    """A1 on every settled row of each binary (doc/adr-cold-closure.md, "D730 as built"); the functions
+    with no row are counted, and listed with --unchecked."""
+    binaries = binaries_in(args.binaries)
+    if not binaries:
+        sys.exit("contain: no binary")
+    # A listing prints the witness counts where the build runs it: refuse before any session (D743).
+    if not witness_runs(binaries, args.r2s):
+        sys.exit(f"contain: {NO_WITNESS}")
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+        results = list(pool.map(lambda binary: contained(binary, args.r2s), binaries))
+    checked = failed = vacuous = 0
+    marks = collections.Counter()
+    broken = []
+    undecoded = sum(result is None for result in results)
+    for binary, result in zip(binaries, results):
+        if result is None:
+            continue
+        rows, uncontained, listed, named, empty, panics = result
+        checked, failed, vacuous = checked + rows, failed + uncontained, vacuous + empty
+        marks.update(mark for _, mark in listed)
+        broken.extend(f"{binary}: {panic}" for panic in panics)
+        if uncontained:
+            print(f"{binary}: {uncontained} of {rows} settled rows miss a slot read raw")
+            print("".join(f"  {line}\n" for line in named), end="")
+        for mark in ("no skeleton", "no row"):
+            if args.unchecked and (missing := [f for f, had in listed if had == mark]):
+                print(f"{binary}: {mark}: {' '.join(missing)}")
+    print("".join(f"{line}\n" for line in broken), end="")
+    print(f"contain: {checked} settled rows ({vacuous} vacuous: nothing witnessed or every slot readable), "
+          f"{marks['checked']} of {sum(marks.values())} functions checked ({marks['no skeleton']} with no "
+          f"recovered skeleton, {marks['no row']} with no row) over {len(binaries) - undecoded} binaries, "
+          f"{failed} miss a slot read raw or handed on; {len(broken)} panics or failed sessions; "
+          f"{undecoded} binaries of an architecture this build decodes no code for")
+    if failed or broken:
+        sys.exit(1)
+
+
 def retired(binary, command, executable):
-    """User-space instructions retired, CPU milliseconds and peak RSS in MB of one run that
-    exited cleanly; `perf` is Linux's."""
+    """User-space instructions retired, CPU milliseconds and peak RSS in MB of one run at W = 1
+    that exited cleanly; `perf` is Linux's."""
+    argv, _ = invocation(executable, binary, command, 1)
     with tempfile.NamedTemporaryFile() as counts:
         child = subprocess.Popen(["perf", "stat", "-x,", "-e", "instructions:u,task-clock",
-                                  "-o", counts.name, executable, "-q", "-c", command, str(binary)],
+                                  "-o", counts.name, *argv],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         # wait4 reports the largest resident set among the child and what it reaped.
         _, status, usage = os.wait4(child.pid, 0)
@@ -828,17 +1063,24 @@ def main():
     p = sub.add_parser("sites")
     p.add_argument("dir")
     p.set_defaults(func=sites)
+    p = sub.add_parser("contain")
+    p.add_argument("--r2s", required=True)
+    p.add_argument("--unchecked", action="store_true")
+    p.add_argument("binaries", nargs="*")
+    p.set_defaults(func=contain)
     p = sub.add_parser("time")
     p.add_argument("--r2s", action="append", required=True)
     p.add_argument("--bins", required=True)
     p.add_argument("--runs", type=int, default=3)
     p.add_argument("--budget", type=float, default=1.25)
     p.add_argument("--rss-budget", type=float, default=1.3)
+    p.add_argument("--threads", type=int, default=PINNED_W, help="the W wall and peak RSS are read at")
     p.add_argument("--count-r2s", action="append")
     p.add_argument("--alloc-budget", type=float, default=1.02)
     p.add_argument("--heap-budget", type=float, default=1.05)
     p.add_argument("--causes", default=str(CAUSES))
     p.add_argument("--base-commit")
+    p.add_argument("--only", action="append", help="time only this binary's cases; repeatable")
     p.set_defaults(func=time_cases)
     p = sub.add_parser("count")
     p.add_argument("--r2s", action="append", required=True)
@@ -848,12 +1090,16 @@ def main():
     p.add_argument("--budget", type=float, default=1.01)
     p.add_argument("--causes", default=str(CAUSES))
     p.add_argument("--base-commit")
+    p.add_argument("--only", action="append", help="count only this binary's cases; repeatable")
+    p.add_argument("--skip", action="append", help="count no case of this binary; repeatable")
     p.set_defaults(func=count_cases)
     p = sub.add_parser("stats")
     p.add_argument("--r2s", required=True)
     p.add_argument("--bins", required=True)
     p.add_argument("--baseline", default=str(STATS))
     p.add_argument("--bless", action="store_true")
+    p.add_argument("--witness", action="store_true", help="refuse a build that prints no A1 count (D743)")
+    p.add_argument("--threads", type=int, action="append", help="each W the counts are held at; 1 by default")
     p.set_defaults(func=stats_cases)
     p = sub.add_parser("exponent")
     p.add_argument("--r2s", required=True)
@@ -879,6 +1125,8 @@ def main():
     p.add_argument("profiles", nargs="+")
     p.set_defaults(func=heap)
     args = parser.parse_args()
+    if args.command == "stats":
+        args.threads = args.threads or [1]
     if args.command in ("time", "count") and len(args.r2s) != 2:
         parser.error(f"{args.command} takes --r2s twice: base, then head")
     if args.command == "time" and args.count_r2s and len(args.count_r2s) != 2:

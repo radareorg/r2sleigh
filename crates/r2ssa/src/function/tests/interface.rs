@@ -796,12 +796,8 @@ fn a_convention_with_no_argument_registers_reads_the_area_it_passes_on() {
     );
 }
 
-/// A formal declared narrower than its register is the caller's value of the
-/// lane, live at entry with no definition, and a read of the whole register
-/// takes the formal in its lane and the caller's own register above it: no
-/// byte is made up, and the sealed function validates (P1.7).
-#[test]
-fn a_narrow_formal_is_the_callers_lane_and_the_whole_register_keeps_the_callers_bytes() {
+/// `w2 = w0; x1 = x0; ret` under a declared `w0`, the low lane of `x0`, sealed; calls read `reads`.
+fn narrow_formal(reads: &[(u64, u32)]) -> SsaArtifact {
     let mut arch = ArchSpec::new("aarch64");
     arch.addr_size = 8;
     arch.add_register(RegisterDef::new("x0", 0x4000, 8));
@@ -850,14 +846,22 @@ fn a_narrow_formal_is_the_callers_lane_and_the_whole_register_keeps_the_callers_
     .and_then(|interface| interface.with_return_address_storage(register(0x4100, 8)))
     .and_then(|interface| interface.with_stack_pointer_storage(register(0x4200, 8)))
     .expect("exact function interface");
-    let artifact = crate::testing::prepared(
+    let reads = reads.iter().map(|(offset, size)| register(*offset, *size));
+    crate::testing::prepared_under(
         &[block],
         &crate::Arch::from(arch.clone()),
         Some(interface),
         Vec::new(),
-        [register(0x4200, 8)],
+        crate::testing::conventions_reading([], [register(0x4200, 8)], reads),
     )
-    .expect("the sealed function validates");
+    .expect("the sealed function validates")
+}
+
+/// A narrow formal is the caller's lane, live at entry; a whole read takes it in its lane and the
+/// caller's register above it: no byte is made up, and the sealed function validates (P1.7).
+#[test]
+fn a_narrow_formal_is_the_callers_lane_and_the_whole_register_keeps_the_callers_bytes() {
+    let artifact = narrow_formal(&[]);
     let defined = artifact
         .named_blocks()
         .iter()
@@ -882,4 +886,146 @@ fn a_narrow_formal_is_the_callers_lane_and_the_whole_register_keeps_the_callers_
     assert!(rebuilt.src.constant_bits().is_none(), "{rebuilt:?}");
     assert_eq!(rebuilt.value.size, 4);
     assert_eq!(rebuilt.value.version, 0);
+}
+
+/// `w2 = w0; ret` under a declared lane at x0's upper four bytes: the read below that lane is no
+/// read of it, and finding so computes no offset into it (thumb-movpcadd, a debug underflow).
+#[test]
+fn a_read_below_a_declared_lane_reads_the_root_not_the_lane() {
+    let mut arch = ArchSpec::new("aarch64");
+    arch.addr_size = 8;
+    arch.add_register(RegisterDef::new("x0", 0x4000, 8));
+    arch.add_register(RegisterDef::new("w0", 0x4000, 4));
+    arch.add_register(RegisterDef::new("x0_hi", 0x4004, 4));
+    arch.add_register(RegisterDef::new("w2", 0x4010, 4));
+    arch.add_register(RegisterDef::new("x30", 0x4100, 8));
+    arch.add_register(RegisterDef::new("sp", 0x4200, 8));
+    let register = |offset, size| CanonicalStorageId {
+        space: CanonicalStorageSpace::Register,
+        offset,
+        size,
+    };
+    let mut block = R2ILBlock::new(0x1600, 12);
+    block.push(R2ILOp::Copy {
+        dst: Varnode::register(0x4010, 4),
+        src: Varnode::register(0x4000, 4),
+    });
+    block.push(R2ILOp::Copy {
+        dst: Varnode::register(0x4000, 8),
+        src: Varnode::register(0x4000, 8),
+    });
+    block.push(R2ILOp::Return {
+        target: Varnode::register(0x4100, 8),
+    });
+    for op in 0..3 {
+        block.stamp_instruction(op, 0x1600 + 4 * op as u64);
+    }
+    let interface = SourceFunctionInterface::new_exact(
+        b"upper-lane".to_vec(),
+        r2source::ConventionId::Aapcs64,
+        [SourceAbiParameterSpec::new(
+            0,
+            register(0x4004, 4),
+            r2source::SourceSlot::integer(0),
+        )],
+        SourceFunctionReturn::Void,
+        [],
+    )
+    .and_then(|interface| interface.with_return_address_storage(register(0x4100, 8)))
+    .and_then(|interface| interface.with_stack_pointer_storage(register(0x4200, 8)))
+    .expect("exact function interface");
+    let prepared = crate::testing::prepared_under(
+        &[block],
+        &crate::Arch::from(arch.clone()),
+        Some(interface),
+        Vec::new(),
+        crate::testing::conventions_reading([], [register(0x4200, 8)], []),
+    );
+    assert!(prepared.is_some(), "the function prepares");
+}
+
+/// The graph's entry candidates are, for every storage, the values a walk reaching the entry may
+/// read: a root's entry value, a formal lane's projection, or an argument the seal materialised.
+#[test]
+fn the_entry_candidates_are_each_storages_caller_values_lanes_included() {
+    // `x1` is written, never read: the convention's argument is materialised after the build.
+    let artifact = narrow_formal(&[(0x4000, 8), (0x4008, 8)]);
+    let graph = artifact.graph();
+    let wanted = |storage: CanonicalStorageId| {
+        (graph.values.iter())
+            .filter(|value| {
+                let entry = graph.def_inst(value.id).is_none()
+                    && value.var.version == 0
+                    && value.canonical_storage == Some(storage);
+                let lane = graph.formal_projection_storage(value.id) == Some(storage);
+                value.var.size == storage.size && (entry || lane)
+            })
+            .map(|value| (storage, value.id))
+            .collect::<Vec<_>>()
+    };
+    let storages = (graph.values.iter())
+        .flat_map(|value| {
+            [
+                value.canonical_storage,
+                graph.formal_projection_storage(value.id),
+            ]
+        })
+        .flatten()
+        .collect::<std::collections::BTreeSet<_>>();
+    for storage in &storages {
+        assert_eq!(
+            graph.entry_candidates(*storage),
+            wanted(*storage),
+            "{storage:?}"
+        );
+    }
+    let lane = CanonicalStorageId {
+        space: CanonicalStorageSpace::Register,
+        offset: 0x4000,
+        size: 4,
+    };
+    let [(_, projection)] = graph.entry_candidates(lane) else {
+        panic!(
+            "one candidate for the declared lane: {:?}",
+            graph.entry_candidates(lane)
+        );
+    };
+    assert_eq!(graph.formal_projection_storage(*projection), Some(lane));
+    assert!(
+        !graph
+            .entry_candidates(CanonicalStorageId { size: 8, ..lane })
+            .is_empty()
+    );
+    let materialised = CanonicalStorageId {
+        offset: 0x4008,
+        size: 8,
+        ..lane
+    };
+    let [(_, argument)] = graph.entry_candidates(materialised) else {
+        panic!(
+            "x1's entry value: {:?}",
+            graph.entry_candidates(materialised)
+        );
+    };
+    assert!(
+        graph.use_sites(*argument).is_empty(),
+        "minted after the build, read by no operation"
+    );
+    // One predicate: the location view holds the lane and its root, the index every value it
+    // places, and a lift leaves no undefined value outside it (`walk_back` roots one).
+    assert_eq!(graph.entry_storage(*projection), Some(lane));
+    let mut at_root = [lane, CanonicalStorageId { size: 8, ..lane }]
+        .iter()
+        .flat_map(|storage| graph.entry_candidates(*storage))
+        .map(|(_, value)| *value)
+        .collect::<Vec<_>>();
+    at_root.sort_unstable();
+    assert_eq!(graph.entry_values_at(lane.location()), at_root);
+    for value in &graph.values {
+        let placed = graph.entry_storage(value.id);
+        let defined = graph.def_inst(value.id).is_some() || value.var.is_const();
+        assert!(defined || placed.is_some(), "{value:?}");
+        let held = placed.map_or(&[][..], |storage| graph.entry_candidates(storage));
+        assert_eq!(placed.is_some(), held.iter().any(|(_, at)| *at == value.id));
+    }
 }

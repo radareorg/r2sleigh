@@ -26,6 +26,7 @@ pub(crate) mod address;
 pub(crate) mod aggregate_access;
 mod arch;
 pub mod arena;
+pub mod arity;
 pub(crate) mod assumption;
 pub mod block;
 pub mod body_boundary;
@@ -128,8 +129,8 @@ pub use function::{
     CalleePreservedCarriers, CalleeWidths, DecompileInputs, DecompilePrepFacts, DefRef, DefSite,
     ExitSite, GenuineNativeInstructionSpan, Lifted, NamedBlockMut, PhiNode, Prepared,
     RegisterFamilyInfo, RegisterFamilySlot, RegisterIdentityCensus, RewrittenFunction,
-    SSABlock as FunctionSSABlock, SSAFunction, Sealed, SiteConventions, SourceRef, SourceSite,
-    SsaArtifact, SsaArtifactAuthority, SsaArtifactProvenanceKind, StackAddressBase,
+    SSABlock as FunctionSSABlock, SSAFunction, Sealed, SealedBoundary, SiteConventions, SourceRef,
+    SourceSite, SsaArtifact, SsaArtifactAuthority, SsaArtifactProvenanceKind, StackAddressBase,
     StackAddressRoot, TrustedConstruction, TrustedSeal, TrustedSsaArtifact, def_use_graph,
 };
 pub use graph::{

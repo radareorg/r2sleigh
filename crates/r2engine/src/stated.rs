@@ -12,7 +12,7 @@
 
 use std::ops::Range;
 
-use crate::native::Program;
+use crate::body::Bytes;
 
 /// The value a word holds when the program starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +35,7 @@ impl StatedWord {
 /// The import a call through the word at `slot` reaches: the loader binds it there as a pointer
 /// word and seals it (RELRO, a read-only Mach-O segment), and its stated write is what stays.
 /// A lazily bound slot names none. O(log W) in the loader's writes (audit W8).
-pub fn sealed_import(program: &dyn crate::body::Program, slot: u64) -> Option<&str> {
+pub fn sealed_import(program: &dyn Bytes, slot: u64) -> Option<&str> {
     let write = r2abi::statement::write_at(program.loader_writes(), slot)?;
     let r2abi::statement::WriteKind::Import { symbol, .. } = &write.kind else {
         return None;
@@ -83,7 +83,7 @@ pub fn linked_guard(
 }
 
 /// Whether the loader writes any byte of `range`: one search.
-pub fn written(program: &dyn Program, range: &Range<u64>) -> bool {
+pub fn written(program: &dyn Bytes, range: &Range<u64>) -> bool {
     r2abi::statement::writes_any(program.loader_writes(), range)
 }
 
@@ -96,7 +96,7 @@ pub fn written(program: &dyn Program, range: &Range<u64>) -> bool {
 /// written, or written with a value chosen when the program runs, states
 /// nothing. `O(log W)` in the loader's writes.
 pub fn stated_word(
-    program: &dyn Program,
+    program: &dyn Bytes,
     place: u64,
     width: u32,
     endian: r2il::Endianness,

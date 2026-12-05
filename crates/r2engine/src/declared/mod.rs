@@ -381,16 +381,11 @@ impl<'a> Placement<'a> {
         {
             return r2ssa::call_reads::CallReads::cited(registers, citation);
         }
-        let overlaps = |a: &CanonicalStorageId, b: &CanonicalStorageId| {
-            a.space == b.space
-                && a.offset < b.offset + u64::from(b.size)
-                && b.offset < a.offset + u64::from(a.size)
-        };
         let fixed = registers.len();
         let sections = self.target.convention.sections.iter();
         for location in sections.flat_map(|section| section.locations.iter()) {
             if let r2source::convention::Location::Register { storage, .. } = location
-                && !registers.iter().any(|read| overlaps(read, storage))
+                && !registers.iter().any(|read| read.overlaps(*storage))
             {
                 registers.push(*storage);
             }
@@ -415,7 +410,7 @@ impl<'a> Placement<'a> {
                     r2ssa::call_reads::FormatTail {
                         format,
                         floats: (registers[fixed..].iter())
-                            .filter(|read| floats.iter().any(|float| overlaps(read, float)))
+                            .filter(|read| floats.iter().any(|float| read.overlaps(*float)))
                             .copied()
                             .collect(),
                     }

@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Tests for which tiers a CI run grades: the rule, and the `ci.yml` jobs that read it. Pure Python."""
+
+from __future__ import annotations
+
+import itertools
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import re
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import ci_plan  # noqa: E402
+
+CI_YML = HERE.parent / ".github" / "workflows" / "ci.yml"
+# Every job of the two equivalence ratchets, x86-64 and aarch64 (D729).
+EQUIVALENCE_JOBS = (
+    "equivalence-shard", "equivalence", "aarch64-toolchain", "equivalence-shard-aarch64", "equivalence-aarch64",
+)
+
+FULL = ci_plan.Tiers(full=True, equivalence=True)
+EQUIVALENCE = ci_plan.Tiers(full=False, equivalence=True)
+FIRST = ci_plan.Tiers(full=False, equivalence=False)
+
+
+def pr(base: str, labeled_full: bool = False, requested: bool = False) -> ci_plan.Tiers:
+    return ci_plan.tiers("pull_request", requested, base, labeled_full)
+
+
+class Tiers(unittest.TestCase):
+    def test_a_pr_on_master_runs_everything(self) -> None:
+        self.assertEqual(pr("master"), FULL)
+
+    def test_a_pr_on_an_integration_branch_runs_equivalence(self) -> None:
+        # D714: equivalence blocks every round-19 item that changes arity, results, types or rendering.
+        self.assertEqual(pr("round-19"), EQUIVALENCE)
+        self.assertEqual(pr("round-20"), EQUIVALENCE)
+
+    def test_a_pr_stacked_on_a_round_item_runs_equivalence(self) -> None:
+        self.assertEqual(pr("r19-d705"), EQUIVALENCE)
+        self.assertEqual(pr("r19-fix-mutual"), EQUIVALENCE)
+        self.assertEqual(pr("r20-d732"), EQUIVALENCE)
+        # Over-inclusive by the naming convention, which errs toward grading more.
+        self.assertEqual(pr("r2-fix"), EQUIVALENCE)
+
+    def test_a_pr_on_a_feature_branch_runs_the_first_tier(self) -> None:
+        for base in ("feature", "d43-labels", "round", "round-", "round-robin-sched", "round-19x", "r19", "r19-",
+                     "rx-d1", "release-19", "fix/r19-x", "roadmap-replan-2026-11"):
+            with self.subTest(base=base):
+                self.assertEqual(pr(base), FIRST)
+
+    def test_the_full_ci_label_or_a_request_runs_everything(self) -> None:
+        for base in ("feature", "round-19", "r19-d705"):
+            with self.subTest(base=base):
+                self.assertEqual(pr(base, labeled_full=True), FULL)
+                self.assertEqual(pr(base, requested=True), FULL)
+
+    def test_every_other_event_runs_everything(self) -> None:
+        for event in ("push", "merge_group", "schedule", "workflow_dispatch"):
+            with self.subTest(event=event):
+                self.assertEqual(ci_plan.tiers(event, False, "", False), FULL)
+
+    def test_the_script_reads_the_step_environment(self) -> None:
+        # As ci.yml's step runs it: `inputs.full` is empty on a plain pull request.
+        env = {**os.environ, "EVENT": "pull_request", "REQUESTED": "", "BASE": "round-19", "LABELED_FULL": "false"}
+        out = subprocess.run(
+            [sys.executable, str(HERE / "ci_plan.py")], env=env, check=True, capture_output=True, text=True
+        ).stdout
+        self.assertEqual(out, "full=false\nequivalence=true\n")
+
+
+def workflow_jobs(text: str) -> dict[str, dict]:
+    """Each job's `if`, `outputs` and body, read by indentation: the runner image need not ship PyYAML."""
+    jobs: dict[str, dict] = {}
+    body: list[str] = []
+    for line in text[text.index("\njobs:\n") + 7:].splitlines():
+        if match := re.fullmatch(r"  ([A-Za-z0-9_-]+):\s*", line):
+            body = []
+            jobs[match[1]] = {"body": body}
+        elif jobs:
+            body.append(line)
+    for job in jobs.values():
+        lines, outputs, condition = job["body"], {}, ""
+        for i, line in enumerate(lines):
+            if match := re.fullmatch(r"    if:\s*(.*)", line):
+                condition = match[1]
+                if condition in (">-", ">", "|", "|-"):
+                    block = itertools.takewhile(lambda rest: rest.startswith("      "), lines[i + 1:])
+                    condition = " ".join(rest.strip() for rest in block)
+            elif line == "    outputs:":
+                for rest in lines[i + 1:]:
+                    if not (match := re.fullmatch(r"      ([A-Za-z0-9_-]+):\s*(.*)", rest)):
+                        break
+                    outputs[match[1]] = match[2]
+        job.update({"if": condition, "outputs": outputs, "text": "\n".join(lines)})
+    return jobs
+
+
+def plan_wiring(path: pathlib.Path) -> list[str]:
+    """Every way `path`'s jobs stop reading the rule: the plan's outputs, its script, the gated jobs."""
+    jobs = workflow_jobs(path.read_text(encoding="utf-8"))
+    problems = []
+    outputs = jobs["plan"]["outputs"]
+    for name in ("full", "equivalence"):
+        if outputs.get(name) != f"${{{{ steps.plan.outputs.{name} }}}}":
+            problems.append(f"plan output {name} is {outputs.get(name)!r}, not steps.plan's")
+    if "python3 scripts/ci_plan.py" not in jobs["plan"]["text"]:
+        problems.append("plan's step does not run scripts/ci_plan.py")
+    for job in EQUIVALENCE_JOBS:
+        condition = jobs.get(job, {}).get("if", "")
+        if "needs.plan.outputs.equivalence == 'true'" not in condition or "outputs.full" in condition:
+            problems.append(f"{job} is gated on {condition!r}, not needs.plan.outputs.equivalence")
+    return problems
+
+
+class Workflow(unittest.TestCase):
+    def test_the_equivalence_jobs_read_the_plan(self) -> None:
+        self.assertEqual(plan_wiring(CI_YML), [])
+
+    def test_a_job_gated_on_full_is_caught(self) -> None:
+        # The rule before D729: plan emitted `full` alone, and every equivalence job read it.
+        text = CI_YML.read_text(encoding="utf-8").replace("needs.plan.outputs.equivalence", "needs.plan.outputs.full")
+        with tempfile.TemporaryDirectory() as scratch:
+            broken = pathlib.Path(scratch) / "ci.yml"
+            broken.write_text(text, encoding="utf-8")
+            self.assertEqual(len(plan_wiring(broken)), len(EQUIVALENCE_JOBS))
+
+
+if __name__ == "__main__":
+    unittest.main()

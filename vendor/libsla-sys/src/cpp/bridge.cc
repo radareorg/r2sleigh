@@ -78,6 +78,18 @@ unique_ptr<SleighProxy> construct_new_sleigh(unique_ptr<ContextDatabase> context
     return std::unique_ptr<SleighProxy>(new SleighProxy(move(loader), move(context)));
 }
 
+/// The decoder registers the specification's context fields in its own database, sizes its parse cache,
+/// then takes the processor specification's context defaults.
+DecoderProxy::DecoderProxy(const SleighProxy &sleigh, const DocumentStorage &processorSpec)
+    : sleigh(sleigh), processorSpec(processorSpec), loader(new RustLoadImageProxy()),
+      context(construct_new_context()), decoder(&sleigh, loader.get(), context.get()) {
+    applyProcessorSpec(sleigh, processorSpec, *context);
+}
+
+unique_ptr<DecoderProxy> construct_new_decoder(const SleighProxy &sleigh, const DocumentStorage &processorSpec) {
+    return std::unique_ptr<DecoderProxy>(new DecoderProxy(sleigh, processorSpec));
+}
+
 unique_ptr<ContextDatabase> construct_new_context() {
     return std::unique_ptr<ContextDatabase>(new ContextInternal());
 }
@@ -130,14 +142,16 @@ void parseDocumentAndRegisterRootElement(DocumentStorage &store, const std::stri
     store.registerTag(doc.getRoot());
 }
 
-void SleighProxy::parseProcessorConfig(const DocumentStorage &store) {
+/// The processor specification's context data into `context`: a const read of the document's elements
+/// and of `spaces`, so threads apply one document to their own databases at once.
+void applyProcessorSpec(const AddrSpaceManager &spaces, const DocumentStorage &store, ContextDatabase &context) {
     // This logic lives in architecture.cc which is not exposed in libsla.
     const Element *element = store.getTag("processor_spec");
     if (element == (const Element*)0) {
         throw LowlevelError("No processor_spec tag found");
     }
 
-    XmlDecode decoder(this, element);
+    XmlDecode decoder(&spaces, element);
     uint4 elementId = decoder.openElement(ELEM_PROCESSOR_SPEC);
     for (;;) {
         uint4 subId = decoder.peekElement();
@@ -150,9 +164,14 @@ void SleighProxy::parseProcessorConfig(const DocumentStorage &store) {
             decoder.openElement();
             decoder.closeElementSkipping(subId);
         } else {
-            context->decodeFromSpec(decoder);
+            context.decodeFromSpec(decoder);
         }
     }
+}
+
+/// The specification's own decoder takes the defaults too, so a malformed processor specification fails the build.
+void SleighProxy::parseProcessorConfig(const DocumentStorage &store) {
+    applyProcessorSpec(*this, store, *context);
 }
 
 std::unique_ptr<std::string> SleighProxy::getRegisterNameProxy(AddrSpace *base, uintb off, int4 size) const {
@@ -188,27 +207,33 @@ int32_t SleighProxy::getAlignmentProxy() const {
 }
 
 /// The commits the last p-code decode aimed at another address than its fall-through.
-std::unique_ptr<std::vector<ContextTargetProxy>> SleighProxy::getContextTargetsProxy() const {
+std::unique_ptr<std::vector<ContextTargetProxy>> DecoderProxy::getContextTargetsProxy() const {
     auto targets = std::unique_ptr<std::vector<ContextTargetProxy>>(new std::vector<ContextTargetProxy>());
-    for (const ContextTarget &target : contextTargets()) {
+    for (const ContextTarget &target : decoder.contextTargets()) {
         targets->push_back(ContextTargetProxy(target));
     }
     return targets;
 }
 
+/// Whether a decode committed context since the last reset: until one does, every decode reads the
+/// processor specification's own context.
+bool DecoderProxy::contextCommittedProxy() const {
+    return decoder.contextCommitted();
+}
+
 /// Discard every parser context cached by instruction address while retaining
 /// the decoded Sleigh specification. Context no decode committed is still the
 /// specification's, so only the parses go; otherwise the context is rebuilt too.
-void SleighProxy::clearCache(const DocumentStorage &processorSpec) {
-    if (!contextCommitted()) {
-        invalidateParseCache();
+void DecoderProxy::clearCache() {
+    if (!decoder.contextCommitted()) {
+        decoder.invalidateParseCache();
         return;
     }
-    context = construct_new_context();
-    reset(loader.get(), context.get());
-    DocumentStorage store;
-    initialize(store);
-    parseProcessorConfig(processorSpec);
+    unique_ptr<ContextDatabase> fresh = construct_new_context();
+    decoder.reset(loader.get(), fresh.get());
+    context = move(fresh);
+    decoder.initialize();
+    applyProcessorSpec(sleigh, processorSpec, *context);
 }
 
 void SleighProxy::initializeFromSla(const std::string &sla) {
@@ -251,20 +276,41 @@ void SleighProxy::initializeFromRawSla(const std::string &sla) {
     }
 }
 
-int4 SleighProxy::disassemblePcode(const RustLoadImage &loadImage, RustPcodeEmit &emit, const Address &baseaddr) const {
+/// Thrown by every Translate decode method of a SleighProxy, which threads share (D719).
+static LowlevelError sharedSpecificationDecodes() {
+    return LowlevelError("a shared Sleigh specification does not decode: decode through a DecoderProxy");
+}
+
+void SleighProxy::allowContextSet(bool val) const {
+    throw sharedSpecificationDecodes();
+}
+
+int4 SleighProxy::instructionLength(const Address &baseaddr) const {
+    throw sharedSpecificationDecodes();
+}
+
+int4 SleighProxy::oneInstruction(PcodeEmit &emit, const Address &baseaddr) const {
+    throw sharedSpecificationDecodes();
+}
+
+int4 SleighProxy::printAssembly(AssemblyEmit &emit, const Address &baseaddr) const {
+    throw sharedSpecificationDecodes();
+}
+
+int4 DecoderProxy::disassemblePcode(const RustLoadImage &loadImage, RustPcodeEmit &emit, const Address &baseaddr) {
     // The loader is stored in the loader proxy only for as long as this manager lives
     RustLoadImageManager manager { *loader.get(), loadImage };
 
     auto proxy = RustPcodeEmitProxy(emit);
-    return Sleigh::oneInstruction(proxy, baseaddr);
+    return decoder.oneInstruction(proxy, baseaddr);
 }
 
-int4 SleighProxy::disassembleNative(const RustLoadImage &loadImage, RustAssemblyEmit &emit, const Address &baseaddr) const {
+int4 DecoderProxy::disassembleNative(const RustLoadImage &loadImage, RustAssemblyEmit &emit, const Address &baseaddr) {
     // The loader is stored in the loader proxy only for as long as this manager lives
     RustLoadImageManager manager { *loader.get(), loadImage };
 
     auto proxy = RustAssemblyEmitProxy(emit);
-    return Sleigh::printAssembly(proxy, baseaddr);
+    return decoder.printAssembly(proxy, baseaddr);
 }
 
 RustLoadImageManager::RustLoadImageManager(RustLoadImageProxy &proxy, const RustLoadImage &loadImage)

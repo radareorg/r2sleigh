@@ -68,10 +68,11 @@ declarations.
 
 D290 as built (2026-11-13, `rd-frame`). One walk states frame escape: `semantic::frame_reach::walk`, run in `function/build.rs` before slot promotion, over the raw SSA from the entry stack pointer. Each value holds a set of entry-offset points (`Exact`, `Indexed` up or either way, `Derived`), at most 64, past which it is `Top`. The result, `FramePoints`, is held on `SSAFunction` through preparation; a function with none (raw and pattern builds) reads the whole frame.
 
-- **Sinks, default deny.** A `CallUse`, a `CallOther`, a stored value no carrying place takes, a register a call reads without a convention, and a place a call's argument area reads (`CallReads::stack`, `handed`) put the points in `escaped`. An access no exact load or store of one place states (an indexed or merged address, a linked, guarded, atomic or block access) goes to `opaque` with its operation. A target, a return or any other consumed use is `whole`.
+- **Sinks, default deny.** A `CallUse`, a `CallOther`, a stored value no carrying place takes, a register a call reads without a convention, and a place a call's argument area reads (`CallReads::stack`, `handed`) put the points in `escaped`. An access no exact load or store of one place states (an indexed or merged address, a linked, guarded, atomic or block access) goes to `opaque` with its operation. A target, a return or any other consumed use is `whole`. A tail transfer hands on the address each register holds where it runs: the version the nearest definition up the dominator chain states, not every version defined before it (D381, D755). That is the held version only where SSA keeps the merge: SSA's liveness (`phi::live_in_by_block`) reads a call's argument registers and a return's result, but nothing at a tail, so an address one arm alone takes before a tail has no merge there and is not handed on (D757).
 - **Derived.** A value computed from an address by more than offset arithmetic (a mask, an `xor`, a merge of an address with a non-address, a merge or held place that moves again) keeps its points as `Derived`. The seal keeps a derived address in its object (provenance under `UbFreeSource`). Promotion and the canary place it nowhere, as an unknown address. The re-move rule is the widening: a stepped pointer settles in two rounds.
+- **Upward indices (D731).** An `Indexed { from, up }` point is the address `sp + from + i`; `up` states `i >= 0`, so the access reaches only `[from, ∞)`. `up` holds only where the index's top bit is proven clear (`clear_top_bits`): a zero extension adds its fill, a mask keeps the larger count, a logical right shift by `k` adds `k`; a value below `2^(w - z)` shifted left by `k <= z` keeps `z - k`, and a product of factors below `2^(w - za)` and `2^(w - zb)` is below `2^(2w - za - zb)`, so it keeps `za + zb - w` where that is positive. Anything else, or past 32 visits, proves nothing. A second index added to an indexed point keeps `up` only where both are upward, and a constant added or subtracted moves `from` with it, so `from` stays the least address an upward point reaches.
 - **Readers.** Promotion asks `reaches(place, saves)`; the canary decision asks `names(lo, hi)`, where only a point inside the slot names it. The seal maps escaped points with `FrameIndex::containing`, adds the points of each opaque access the object model places in no frame object or in the unknown object (S27's rule), and closes the objects to the compiler slots (saves, a decided canary at its slot's base). `escaped_incoming` is the escaped offsets at or above 0.
-- **One build.** The spans are read from the points before the object model exists: a run opens at the lowest escaped place, or the start of the place an interior address lies in, and at the points of opaque accesses no stack root places; it closes at the next compiler slot's offset, else at its last place's widest access. `collect_object_and_memory_facts` builds the model once; `BuildInputs` and `CallAreas` are deleted.
+- **One build.** The spans are read from the points before the object model exists: a run opens at the lowest escaped place, or the start of the place an interior address lies in, and at the points of opaque accesses no stack root places; it closes at the next compiler slot's offset, else at its last place's widest access. Under `whole` runs still open (an escaped object keeps its extent), but a derived point opens none: its offset is where its address was computed from, and nothing keeps it in that place's object (D755). `collect_object_and_memory_facts` builds the model once; `BuildInputs` and `CallAreas` are deleted.
 - **One end per span (D368).** The object builder clips every callee write span and escape run to the frame boundaries once, before the evidenced roots read them, so an object's extent and its callee reach are one end. A reach that still passes every boundary refuses (`frame-callee-reach`) and the object keeps its accesses' extent. aarch64 clang-O1 `shape_pointer_to_pointer` had read an unclipped `2^35` end, overflowed `u32` and dropped the reach.
 - **A canary inside an object.** One rule, read in the object build before any escape run is seeded: a canary store inside a declared slot, a write span clipped to the frame boundaries, or above the root of a write no extent bounds (to its boundary) is no compiler slot. The escape runs and the seal both read `ObjectModel::interior_canaries`.
 - **One stack pointer per call (D351).** The walk places each call's area base once, in the boundary's coordinates (a `CallRestore`'s pointer, else the reaching one past what the transfer spends), on `FramePoints::call_bases`; the seal maps `CallReads::stack` from it to objects, and a call it does not place reaches the whole frame.
@@ -384,6 +385,72 @@ and stores do not move.
 
 Every kept place fails the lvalue licence of D655 for the reason promotion refused it: an escape run,
 a call's write area, two widths or an overlap. A place that clears all of them is promoted already.
+
+## D731 and D755 as built (round 19)
+
+The measurements behind ROADMAP's one-line statuses of D731 and D755 (the rows keep the verdict).
+
+- **D731 (96a874f8).** `non_negative` holds through `<<` and `*` only where the top bit is proven
+  clear ("Upward indices (D731)" above); spill slots die under guarded stores and overlapping writes
+  (`i128` intervals, adr-memory-places.md "Spill slots (D731)"); indexed frame points keep every
+  refusal; each rule has a red test. Equivalence is identical record for record. The census moves
+  three judged lines (d0913c5f): `manual_limits_O0` `_main` and `rv_O0g_stripped` `fcn_1549` lose
+  `r2sleigh_word_u64*` on argv (adr-memory-places.md says `char **`), and `rv_O0g` spells argv's
+  index as `+ 8U`, since a slot left in memory loses its spill at every call and user operation (the
+  pass reads no callee statement, D289); restoring them is D738's.
+- **D755, the fold (4b9b7f9a7).** `Definitions::constant` answers through
+  `crate::constant::computed` for the values the frame questions ask (add and subtract amounts and
+  stored values before the chains, each load address's root after the merges), gathered in the
+  constructor's one walk of the operations and folded on demand into a table that holds only them
+  (`O(ops)` to gather, `O(folded values + operands)` to fold, `O(1)` per question), a `debug_assert`
+  failing any other ask. The walk's `set` states `DynamicFrame` and `whole` wherever the stack
+  pointer holds a point no offset places (ebd4ec56e), and the old exact-to-index detector is
+  deleted. r2pay `0x9080` states the 1,475 vars of d0913c5f and its diff_r2 judgment is removed;
+  equivalence 828 held, census byte-identical.
+- **D755, reopened by CI.** ld-2.31.so `0xee90` lost the object `lea rsi, [rbp-0x490]` hands on
+  (entry.sp-0x498): `whole` ended every escape run, so a place only its address reaches had none.
+  The fix (r19-d755b): the unplaced stack pointer holds `Top` in `set`, anchoring nothing at its
+  last place; `escape_spans` opens runs under `whole` too, at each escaped point offsets place,
+  never at a derived one (its offset is where it was computed from: 754392adc `0x0806f2f0`'s aligned
+  `(esp + 0xf) & -16` had run through the saves to 67 args); and a tail transfer hands on only the
+  version each register holds where it runs (D381 had escaped every version defined before it:
+  ifunc_rel64 `0x43fea0`'s dead `lea rax, [rsp + 0xf]` had opened a run over 46 locals). ld `0xee90`
+  states `struct r2sleigh_bits_9024 stack_m1176` (rbp is placed before `sub rsp, rax`), r2pay
+  `0x9080` the run from entry.sp-0xbc (its address stored at 0xace4) to the saves across the
+  undecided canary (1,469 vars, no 27520-bit struct), bash `glob_vector` its 18 rbp locals.
+- **D755, the sweep.** `afv` over every function of 172 elf binaries (91,634) against d5a5028d: 738
+  move, 176 of them to what 07f2b3eb stated. The rest are of three kinds. Runs reopened in frames
+  `whole` for other reasons, by the rule of any frame (bash `printf_builtin` `lea rdx, [rsp + 0x50]`
+  handed on; bashbot `sendTCP` opens the same run with its VLA as without). Precision the held tail
+  adds (calc.file `uw_frame_state_for` -0x24 is `read_sleb128`'s 4-byte write, no dead `edx` escaped
+  at `jmp eax`; arm1 `_int_memalign` no longer states a save slot as a var). And a real object lost,
+  exposed rather than caused: level01 `__get_phys_pages` 0x08078a80 and `__get_avphys_pages`
+  0x08078ad0, 754392adc 0x0806fc80 and 0x0806fca0 hand `&info` to `__sysinfo`, an i386 system-call
+  wrapper stated at exactly 0 (D756), so d5a5028d stated their `struct sysinfo` (512 and 448 bits)
+  only through the dead `eax` the old tail rule escaped; the scalars and the promoted argument slot
+  now stated are not blessed. No arity rises; 7 fall, each a floor before and after (libflutter
+  `entry.init5..7` 4 to at least 0, truth 0; thumb-movpcadd `_IO_sgetn` 3 to at least 1 and
+  `__overflow` 2 to at least 1, whose `r1`, `r2` reach only `bx r3`, which D37 leaves a floor); no
+  wrapped size is new; `pdd` moves in 46 of 472 x86-64 and AArch64 movers, 20 only by rebasing the
+  same frame offsets.
+- **D755, known gaps, the floor kept.** libmagic.so's seven `_JNIEnv::Call*Method` forwarders
+  (0x6074, 0x60a4, 0x60c0, 0x60ea, 0x695e, 0x697c, 0x8794) lose `ArgumentAreaEscapes`, as their
+  va_list (entry.sp-4) walks into the incoming area by ABI contiguity and `escaped_incoming` counts
+  offsets at or above 0 only (D762); an address one arm alone takes before a tail is not handed on
+  (D757), as at d5a5028d.
+- **D755, cost and tests.** The held versions are one preorder walk of the dominator tree (`O(blocks
+  + ops + tails x registers)`; a walk up each tail's chain was quadratic in tails where a register
+  is never redefined). Red engine tests (an aligned buffer in a dynamic frame swallows no local; an
+  address overwritten before a tail is not handed on; a dead frame address before an unresolved tail
+  observes no home) and a red walk test; census byte-identical against d5a5028d; aarch64 equivalence
+  was not run where it was built (no cross toolchain). Measured over 01ad14898 (r19-d755cost):
+  4b9b7f9a7 had folded every value of the raw function into the table on each of up to four builds
+  per function, so CI counted pumasim pdd 1.1434 -> 1.1529 and pumasim session allocations 1.1615 ->
+  1.1965; folding only the asked values brings the 15 timed allocation cases to 0.9574-1.0000 of
+  e8c66085a and 0.9801-1.0004 of 07f2b3eb, and the 5 counted cases to 0.9999-1.0076 of 07f2b3eb,
+  output byte-identical. What stays above 07f2b3eb is the r19-struct2 merge (D734, D743, D744;
+  pumasim pdd 1.0024, bash pdf 1.0085) and D755's leftover (pumasim pdd 1.0004, its `debug_assert`
+  1.0001 of that), named in `scripts/cost_causes.txt`.
 
 ## Consequences
 

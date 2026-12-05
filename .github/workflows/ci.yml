@@ -9,7 +9,7 @@ on:
   schedule:
     - cron: "23 2 * * *"
   workflow_dispatch:
-  # `ci-on-request.yml` calls the whole pipeline for a base moved to master or a `full-ci` label.
+  # `ci-on-request.yml` calls the pipeline for a moved base (`plan` grades it) or a `full-ci` label.
   workflow_call:
     inputs:
       full:
@@ -51,21 +51,29 @@ jobs:
   # ── What this run grades ────────────────────────────────────────────
   #
   # Every push runs the first tier: format, Clippy, tests (the golden files,
-  # the census among them), Dylints, the build, certification, the radare2
-  # differential, hostile input, source-gold. The second tier, both
-  # equivalence ratchets, release timing against the base and the coverage
-  # sweep (31 of 43 jobs, most of the runner-minutes), runs on master, nightly,
+  # the census among them), Dylints, dependencies, the build, certification,
+  # the radare2 differential, hostile input, source-gold. The second tier, both
+  # equivalence ratchets, Kani, release timing against the base and the coverage
+  # sweep (38 of 52 jobs, most of the runner-minutes), runs on master, nightly,
   # by hand, in the merge queue, on a pull request whose base is master (the
   # next to merge) or that carries the `full-ci` label, and when
-  # `ci-on-request.yml` calls it. Every gate still runs before a merge; a
-  # restack of a 30-PR stack queues 30 first tiers, not 1,290 jobs.
+  # `ci-on-request.yml` calls it for that label. Every gate still runs before a merge; a
+  # restack of a 30-PR stack queues 30 first tiers, not 1,560 jobs. A pull
+  # request on a round's branch (`round-19`, or a stacked `r19-*` item) also
+  # runs both equivalence ratchets (ROADMAP D714, D729); they block only where
+  # branch protection requires them. scripts/ci_plan.py decides; test_ci_plan.py
+  # holds its cases and these jobs' wiring.
   plan:
     name: Plan
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     outputs:
       full: ${{ steps.plan.outputs.full }}
+      equivalence: ${{ steps.plan.outputs.equivalence }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts
       - id: plan
         env:
           EVENT: ${{ github.event_name }}
@@ -73,12 +81,9 @@ jobs:
           BASE: ${{ github.event.pull_request.base.ref }}
           LABELED_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
         run: |
-          full=true
-          if [ "$EVENT" = pull_request ] && [ "$REQUESTED" != true ]; then
-            [ "$BASE" = master ] || [ "$LABELED_FULL" = true ] || full=false
-          fi
-          echo "full=$full" >> "$GITHUB_OUTPUT"
-          echo "full=$full ($EVENT, base ${BASE:-none}, requested ${REQUESTED:-false})" >> "$GITHUB_STEP_SUMMARY"
+          plan="$(python3 scripts/ci_plan.py)"
+          echo "$plan" >> "$GITHUB_OUTPUT"
+          echo "${plan//$'\n'/ } ($EVENT, base ${BASE:-none}, requested ${REQUESTED:-false})" >> "$GITHUB_STEP_SUMMARY"
 
   # ── Quality checks (single compile pipeline) ───────────────────────
   quality:
@@ -107,10 +112,9 @@ jobs:
         run: |
           echo "rustc:      $(rustc --version)"
           echo "cargo:      $(cargo --version)"
-      - name: Rustfmt
-        run: cargo fmt --all -- --check
-      - name: Clippy (all features)
-        run: cargo clippy --workspace --all-features -- -D warnings
+      # scripts/quality-gate.sh's lint phase, the one spelling of fmt and Clippy (ROADMAP D698).
+      - name: Rustfmt + Clippy (all targets, all features)
+        run: bash scripts/quality-gate.sh --only lint
       - name: Structure (the debt may fall, never rise)
         run: bash scripts/structure-report.sh
       # --no-fail-fast, always: without it one crate's known failure hides
@@ -182,7 +186,9 @@ jobs:
   # A crate that has cleared a rule denies it at its root, so a new
   # violation fails here: every crate denies entity_keyed_map
   # (doc/adr-one-ir.md), today's sites allowed by item with their debt named.
-  # The other rules still warn while their debt is paid down.
+  # The other rules warn, and their count is held to warning-baseline.txt.
+  # The jobs below run phases of scripts/quality-gate.sh, so the local bar is
+  # CI's (ROADMAP D698; doc/rewrite_quality_gates.md names each phase's job).
   dylint:
     name: Dylint (workspace)
     runs-on: ubuntu-24.04
@@ -202,17 +208,59 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-dylint,dylint-link
-      # The warning count is a ratchet held exactly: a rise fails, and so does a fall until
-      # warning-baseline.txt is lowered with it. Colours are stripped before counting.
-      - name: Every crate
+      - name: Every crate, its warnings held to the baseline
+        run: bash scripts/quality-gate.sh --only dylint
+
+  # ── No manifest names a crate its code does not use ─────────────────
+  #
+  # Machete reads the sources; udeps compiles every target on the lints'
+  # nightly. An allow names its reason in the manifest's metadata.
+  deps:
+    name: Dependencies (machete, udeps)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the nightly the lints pin
         run: |
-          set -o pipefail
-          cargo dylint --path tools/dylints/r2sleigh_lints --workspace -- --all-features --lib --bins 2>&1 | tee dylint.log
-          count=$(sed -E 's/\x1b\[[0-9;]*m//g' dylint.log | awk '/^warning: `[^`]*` \((lib|bin "[^"]*")\) generated [0-9]+ warnings?/ { for (i = 1; i < NF; i++) if ($i == "generated") n += $(i + 1) } END { print n + 0 }')
-          baseline=$(cat tools/dylints/r2sleigh_lints/warning-baseline.txt)
-          echo "Dylint warnings: $count (baseline $baseline)" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$count" -gt "$baseline" ]; then echo "::error::Dylint warnings rose from $baseline to $count"; exit 1; fi
-          if [ "$count" -lt "$baseline" ]; then echo "::error::Dylint warnings fell to $count; lower warning-baseline.txt to it"; exit 1; fi
+          channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' tools/dylints/r2sleigh_lints/rust-toolchain)"
+          rustup toolchain install "$channel" --profile minimal
+          rustup toolchain install --profile minimal
+      # r2rewrite's rule proofs link Z3, and udeps builds every target.
+      - name: Install Z3
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libz3-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: udeps
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-machete,cargo-udeps
+      - name: Every manifest
+        run: bash scripts/quality-gate.sh --only deps
+
+  # ── Every Kani harness (doc/rewrite_quality_gates.md) ──────────────
+  #
+  # About 21 minutes on one core, most of it r2ssa's strided division proof, so
+  # it runs in the second tier, beside the jobs it does not lengthen.
+  kani:
+    name: Kani harnesses
+    runs-on: ubuntu-24.04
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the toolchain the repository pins
+        run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: kani
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier --version 0.67.0
+          cargo kani setup
+      - name: Every harness
+        run: bash scripts/quality-gate.sh --only kani
 
   # ── One build of the shell every gate grades ───────────────────────
   #
@@ -233,6 +281,9 @@ jobs:
           shared-key: ci-shell
       - name: Build
         run: cargo build --profile ci -p r2s --features sleigh
+      # A1 (D730): every settled row's may-read set holds each slot its body reads raw; seconds.
+      - name: A1 containment over the committed corpus
+        run: python3 scripts/census.py contain --r2s target/ci/r2s
       - uses: actions/upload-artifact@v7
         with:
           name: r2s
@@ -280,34 +331,9 @@ jobs:
           git -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$TESTBINS_REF"
           git -C "$dir" checkout -q FETCH_HEAD
           test -d "$dir/elf"
-      # No harness may drive the deleted plugin; the gate reads the proof line
-      # by name; the DecBench backend files every function it is asked for.
+      # Every gate's own tests, the contracts phase of the local gate; they run no shell binary.
       - name: Harness contracts
-        run: |
-          python3 scripts/test_certify_render.py
-          python3 scripts/test_check_shards.py
-          python3 scripts/test_stack_tip.py
-          python3 scripts/test_census.py
-          python3 scripts/test_scaling.py
-          python3 scripts/test_audit_abi_rows.py
-          python3 scripts/audit_abi_rows.py --cc gcc
-          python3 scripts/test_compile_check.py
-          python3 scripts/test_diff_r2.py
-          python3 scripts/test_run_refuter.py
-          python3 scripts/test_c_types.py
-          python3 scripts/test_differential_truth.py
-          python3 scripts/test_spec_evidence.py
-          python3 scripts/test_upstream_drift.py
-          python3 scripts/test_mutants_d75.py
-          python3 scripts/test_scratch_void.py
-          python3 scripts/test_roadmap_gaps.py
-          python3 scripts/test_s35_clauses.py
-          python3 scripts/test_arm64_canary.py
-          python3 scripts/test_void_soundness.py
-          python3 scripts/mutants_d213.py --check
-          python3 scripts/mutants_s31a.py --check
-          python3 -m unittest tests/test_no_plugin.py
-          python3 -m unittest discover -s tests/decbench -p 'test_*.py'
+        run: bash scripts/quality-gate.sh --only contracts
       - name: A rendering may not read what nothing wrote
         run: |
           python3 scripts/certify_render.py \
@@ -413,60 +439,73 @@ jobs:
   # runner, so a quadratic pass fails here rather than in someone's session.
   # What every function renders is a golden file (tests/db/census), held in the
   # first tier.
-  census:
-    name: Timing vs Base
+  census-base:
+    name: Base Build for Timing
     runs-on: ubuntu-24.04
-    needs: [plan, build, aarch64-toolchain]
+    needs: [plan]
     # A scheduled or manual run has no base to time against.
     if: needs.plan.outputs.full == 'true' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
-    # The cold cases pay the survey and caller closure on both sides (D573): 62 minutes on #417, 30 before.
-    timeout-minutes: 90
-    # A cause line names the base commit, so the timing and count steps read it too (D439).
+    timeout-minutes: 60
     env:
       BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v8
-        with:
-          name: r2s
-          path: ${{ runner.temp }}/head
-      - run: chmod +x "$RUNNER_TEMP/head/r2s"
       - name: Install the toolchain the repository pins
         run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci-shell
-      - name: Build the base
+      - name: Build the base and its counting shell
         run: |
           set -eu
           git worktree add -q "$RUNNER_TEMP/base-src" "$BASE"
           CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
             cargo build --profile ci -p r2s --features sleigh \
             --manifest-path "$RUNNER_TEMP/base-src/Cargo.toml"
-          mkdir -p "$RUNNER_TEMP/base"
-          cp target/ci/r2s "$RUNNER_TEMP/base/r2s"
-      - uses: actions/download-artifact@v8
-        with:
-          name: r2s-count
-          path: ${{ runner.temp }}/head-count
-      - name: Build the base's counting shell
-        run: |
-          set -eu
-          chmod +x "$RUNNER_TEMP/head-count/r2s"
-          mkdir -p "$RUNNER_TEMP/base-count"
+          mkdir -p "$RUNNER_TEMP/r2s-base/base" "$RUNNER_TEMP/r2s-base/base-count"
+          cp target/ci/r2s "$RUNNER_TEMP/r2s-base/base/r2s"
           # A base from before the count has none, and head's count stands alone.
           if grep -q '^alloc-count' "$RUNNER_TEMP/base-src/crates/r2s/Cargo.toml"; then
             CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
               cargo build --profile ci -p r2s --features sleigh,alloc-count \
               --manifest-path "$RUNNER_TEMP/base-src/Cargo.toml"
-            cp target/ci/r2s "$RUNNER_TEMP/base-count/r2s"
+            cp target/ci/r2s "$RUNNER_TEMP/r2s-base/base-count/r2s"
           fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: r2s-base
+          path: ${{ runner.temp }}/r2s-base
+          retention-days: 1
+          if-no-files-found: error
+
+  census:
+    name: Timing vs Base
+    runs-on: ubuntu-24.04
+    needs: [plan, build, census-base]
+    if: needs.plan.outputs.full == 'true' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+    # The cold cases pay the survey and caller closure on both sides (D573): 62 minutes on #417 with
+    # the base build and the count. D690 adds vim's cold case, about 100 s a run on one core.
+    timeout-minutes: 150
+    # A cause line names the base commit, so the timing step reads it too (D439).
+    env:
+      BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+    steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: x86-64-qemu
-          path: ${{ runner.temp }}/qemu
+          name: r2s
+          path: ${{ runner.temp }}/head
+      - uses: actions/download-artifact@v8
+        with:
+          name: r2s-count
+          path: ${{ runner.temp }}/head-count
+      - uses: actions/download-artifact@v8
+        with:
+          name: r2s-base
+          path: ${{ runner.temp }}
+      - run: chmod +x "$RUNNER_TEMP"/head/r2s "$RUNNER_TEMP"/head-count/r2s "$RUNNER_TEMP"/base*/r2s
       - name: Fetch radare2's test binaries
         run: |
           set -eu
@@ -483,23 +522,65 @@ jobs:
             --count-r2s "$RUNNER_TEMP/base-count/r2s" --count-r2s "$RUNNER_TEMP/head-count/r2s" \
             --bins "$RUNNER_TEMP/testbins/elf" --runs 5 --budget 1.3 --rss-budget 1.1 \
             --alloc-budget 1.02 --heap-budget 1.05 --base-commit "$BASE" | tee -a "$GITHUB_STEP_SUMMARY"
-      # Every instruction of each r2s process under qemu's counting plugin, in a fixed environment,
-      # the base counted twice and both binaries' sha256 printed (D343, D439).
-      - name: Counted instructions
-        if: always()
-        run: |
-          set -o pipefail
-          chmod +x "$RUNNER_TEMP/qemu/bin/qemu-x86_64"
-          python3 scripts/census.py count --r2s "$RUNNER_TEMP/base/r2s" --r2s "$RUNNER_TEMP/head/r2s" \
-            --qemu "$RUNNER_TEMP/qemu/bin/qemu-x86_64" --bins "$RUNNER_TEMP/testbins/elf" \
-            --budget 1.01 --base-commit "$BASE" | tee -a "$GITHUB_STEP_SUMMARY"
-      # The engine's work counts per timed case, held exactly against scripts/stats_baseline.txt (D403).
+      # The engine's work counts per timed case, held exactly against scripts/stats_baseline.txt at
+      # W = 1 and the pinned W alike (D403, doc/adr-cold-closure.md invariant 3).
       - name: Engine work counts
         if: always()
         run: |
           set -o pipefail
           python3 scripts/census.py stats --r2s "$RUNNER_TEMP/head/r2s" --bins "$RUNNER_TEMP/testbins/elf" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+            --witness --threads 1 --threads 64 | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Every instruction of each r2s process under qemu's counting plugin, in a fixed environment, the
+  # base counted twice and both binaries' sha256 printed (D343, D439); vim's cold case on its own.
+  census-count:
+    name: Counted Instructions (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    needs: [plan, build, census-base, aarch64-toolchain]
+    if: needs.plan.outputs.full == 'true' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: vim
+            only: --only vim
+            timeout: 240
+          - name: the rest
+            only: --skip vim
+            timeout: 120
+    timeout-minutes: ${{ matrix.timeout }}
+    env:
+      BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: r2s
+          path: ${{ runner.temp }}/head
+      - uses: actions/download-artifact@v8
+        with:
+          name: r2s-base
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: x86-64-qemu
+          path: ${{ runner.temp }}/qemu
+      - run: chmod +x "$RUNNER_TEMP"/head/r2s "$RUNNER_TEMP"/base/r2s "$RUNNER_TEMP"/qemu/bin/qemu-x86_64
+      - name: Fetch radare2's test binaries
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/testbins"
+          git init -q "$dir"
+          git -C "$dir" remote add origin "$TESTBINS_URL"
+          git -C "$dir" sparse-checkout set elf
+          git -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$TESTBINS_REF"
+          git -C "$dir" checkout -q FETCH_HEAD
+      - name: Counted instructions
+        run: |
+          set -o pipefail
+          python3 scripts/census.py count --r2s "$RUNNER_TEMP/base/r2s" --r2s "$RUNNER_TEMP/head/r2s" \
+            --qemu "$RUNNER_TEMP/qemu/bin/qemu-x86_64" --bins "$RUNNER_TEMP/testbins/elf" \
+            --budget 1.01 --base-commit "$BASE" ${{ matrix.only }} | tee -a "$GITHUB_STEP_SUMMARY"
 
   # ── Scaling: each dimension of one function at sizes 0, N and 2N ────
   #
@@ -759,7 +840,7 @@ jobs:
     name: Equivalence ${{ matrix.compiler }}-${{ matrix.opt }} ${{ matrix.part.name }}
     runs-on: ubuntu-24.04
     needs: [plan, build]
-    if: needs.plan.outputs.full == 'true'
+    if: needs.plan.outputs.equivalence == 'true'
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -797,6 +878,10 @@ jobs:
             --opts ${{ matrix.opt }} \
             --jobs 4 \
             --out "$RUNNER_TEMP/equiv"
+      # A shard whose grading fails (a judged ratchet) still checks A1 over what it built.
+      - name: A1 containment over the shard's builds (D730)
+        if: ${{ !cancelled() }}
+        run: python3 scripts/census.py contain --r2s target/ci/r2s "$RUNNER_TEMP"/equiv/build/*/*/shown/*
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -812,7 +897,7 @@ jobs:
     name: Equivalence Ratchet
     runs-on: ubuntu-24.04
     needs: [plan, equivalence-shard]
-    if: ${{ !cancelled() && needs.plan.outputs.full == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.equivalence == 'true' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
@@ -846,7 +931,7 @@ jobs:
     name: AArch64 toolchain packages
     runs-on: ubuntu-24.04
     needs: [plan]
-    if: needs.plan.outputs.full == 'true'
+    if: needs.plan.outputs.equivalence == 'true'
     timeout-minutes: 20
     steps:
       - name: Cache qemu-user 8.2.2 with plugins
@@ -924,7 +1009,7 @@ jobs:
     name: Equivalence aarch64 ${{ matrix.compiler }}-${{ matrix.opt }} ${{ matrix.part.name }}
     runs-on: ubuntu-24.04
     needs: [plan, build, aarch64-toolchain]
-    if: needs.plan.outputs.full == 'true'
+    if: needs.plan.outputs.equivalence == 'true'
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -955,7 +1040,15 @@ jobs:
           path: qemu
       - name: Install the AArch64 cross toolchain and qemu-user
         run: |
-          sudo dpkg -i debs/*.deb
+          # The debs come from one runner image; a shard on an older image may lack a
+          # dependency the downloader already had, so apt resolves what dpkg cannot.
+          if ! sudo dpkg -i debs/*.deb; then
+            apt="sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20"
+            for attempt in 1 2 3; do
+              timeout -k 10 60 $apt update -qq && timeout -k 10 180 $apt -f install --no-install-recommends -y && break
+              [ "$attempt" = 3 ] && exit 1
+            done
+          fi
           chmod +x qemu/bin/qemu-aarch64
           ldd qemu/bin/qemu-aarch64
       - name: Print the compilers
@@ -990,7 +1083,7 @@ jobs:
     name: Equivalence Ratchet aarch64
     runs-on: ubuntu-24.04
     needs: [plan, equivalence-shard-aarch64]
-    if: ${{ !cancelled() && needs.plan.outputs.full == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.equivalence == 'true' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
@@ -1035,7 +1128,15 @@ jobs:
           path: debs
       - name: Install the AArch64 cross toolchain
         run: |
-          sudo dpkg -i debs/*.deb
+          # The debs come from one runner image; a shard on an older image may lack a
+          # dependency the downloader already had, so apt resolves what dpkg cannot.
+          if ! sudo dpkg -i debs/*.deb; then
+            apt="sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20"
+            for attempt in 1 2 3; do
+              timeout -k 10 60 $apt update -qq && timeout -k 10 180 $apt -f install --no-install-recommends -y && break
+              [ "$attempt" = 3 ] && exit 1
+            done
+          fi
           aarch64-linux-gnu-gcc --version | head -n 1
       - name: Grade what each return leaves in the result register
         run: |
@@ -1098,7 +1199,8 @@ jobs:
     name: Release Build
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    needs: [quality, capture-gate, diff-r2, source-gold, source-gold-aarch64, equivalence-harness, equivalence, equivalence-aarch64, coverage]
+    # kani runs in the full tier only, which a push to master always is (`plan`).
+    needs: [quality, dylint, deps, kani, capture-gate, diff-r2, source-gold, source-gold-aarch64, equivalence-harness, equivalence, equivalence-aarch64, coverage]
     if: github.ref == 'refs/heads/master'
     steps:
       - uses: actions/checkout@v7

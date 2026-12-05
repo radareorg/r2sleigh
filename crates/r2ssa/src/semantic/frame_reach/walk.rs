@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::arena::OpId;
 use crate::call_reads::StackArea;
 use crate::control::SsaWorkControl;
-use crate::dense::{Csr, DenseId, IdMap, IdVec, Node};
+use crate::dense::{Csr, DenseId, IdMap, IdSet, IdVec, Node};
 use crate::frame_address::Definitions;
 use crate::function::SSAFunction;
 use crate::machine_context::SourceMachineContext;
@@ -503,6 +503,14 @@ const POINTS: usize = 64;
 impl Value {
     fn one(point: Point) -> Self {
         Self::Points(BTreeSet::from([point]))
+    }
+
+    /// Every point is an exact place.
+    fn placed(&self) -> bool {
+        match self {
+            Self::Points(points) => (points.iter()).all(|point| matches!(point, Point::Exact(_))),
+            Self::Top => false,
+        }
     }
 
     fn exact(&self) -> Option<i64> {
@@ -1582,6 +1590,45 @@ fn fill(words: &mut [u64], from: usize, to: usize) {
     }
 }
 
+/// The values a tail transfer may hand on, and the registers that hold them.
+struct Wanted {
+    registers: BTreeSet<crate::CanonicalStorageId>,
+    vars: IdSet<VarId>,
+}
+
+/// Each register's definition on the dominator-tree path a walk is at, with the log that restores
+/// what a subtree's definitions replaced.
+#[derive(Default)]
+struct Holding {
+    current: BTreeMap<crate::CanonicalStorageId, VarId>,
+    undo: Vec<(crate::CanonicalStorageId, Option<VarId>)>,
+}
+
+impl Holding {
+    fn define(&mut self, storage: Option<crate::CanonicalStorageId>, var: VarId) {
+        if let Some(storage) = storage {
+            self.undo.push((storage, self.current.insert(storage, var)));
+        }
+    }
+
+    /// The definitions held now that are `wanted` versions; each is held under its own storage.
+    fn wanted<'a>(&'a self, wanted: &'a IdSet<VarId>) -> impl Iterator<Item = VarId> + 'a {
+        (self.current.values())
+            .filter(|var| wanted.contains(**var))
+            .copied()
+    }
+
+    /// Back to the state the log had at `mark`.
+    fn rewind(&mut self, mark: usize) {
+        for (storage, previous) in self.undo.drain(mark..).rev() {
+            match previous {
+                Some(var) => self.current.insert(storage, var),
+                None => self.current.remove(&storage),
+            };
+        }
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// Blocks `reaching_rewrites` evaluated.
@@ -2006,11 +2053,19 @@ impl<'a> Walker<'a> {
     }
 
     fn set(&mut self, var: VarId, value: Value) {
-        let joined = self
+        let mut joined = self
             .values
             .get(var)
             .map_or_else(|| value.clone(), |known| known.join(&value));
+        // A stack pointer no offset places points below its last place by an unstated amount: at
+        // no place, so nothing derived from it opens a run over the fixed frame (D755).
+        if self.is_stack_pointer(var) && !joined.placed() {
+            joined = Value::Top;
+        }
         if self.values.get(var) != Some(&joined) {
+            if joined == Value::Top && self.is_stack_pointer(var) {
+                self.dynamic_at(var);
+            }
             self.values.insert(var, joined);
             self.pending.push(var);
         }
@@ -2018,6 +2073,23 @@ impl<'a> Walker<'a> {
 
     fn escape(&mut self, value: &Value) {
         self.points.escape(value);
+    }
+
+    fn is_stack_pointer(&self, var: VarId) -> bool {
+        let pointer = self.func.storage_of(self.entry_sp);
+        pointer.is_some() && self.func.storage_of(var) == pointer
+    }
+
+    /// The stack pointer `var` holds `Top`, no place: the frame is dynamic (D355), and what is
+    /// reached through it is bounded by no place, so every place may be (D755).
+    fn dynamic_at(&mut self, var: VarId) {
+        let instruction = match self.defs.op(var) {
+            Some((id, _)) => self.func.instruction_of(*id),
+            None => self.defs.phi_block(var),
+        };
+        let frame = instruction.map(|instruction| DynamicFrame { instruction });
+        self.points.dynamic = self.points.dynamic.into_iter().chain(frame).min();
+        self.points.set_whole();
     }
 
     /// An access at `op` no exact load or store states, joined with what `op` was found to do.
@@ -2138,15 +2210,6 @@ impl<'a> Walker<'a> {
             SSAOp::IntAdd { dst, a, b } | SSAOp::IntSub { dst, a, b } => {
                 let subtract = matches!(op, SSAOp::IntSub { .. });
                 let next = self.displaced(var, value, (*a, *b), subtract);
-                // The stack pointer moved by what no constant states: the frame is dynamic.
-                let pointer = self.func.storage_of(*dst) == self.func.storage_of(self.entry_sp);
-                if pointer && value.exact().is_some() && next.exact().is_none() {
-                    let instruction = self
-                        .func
-                        .instruction_of(id)
-                        .map(|at| DynamicFrame { instruction: at });
-                    self.points.dynamic = self.points.dynamic.into_iter().chain(instruction).min();
-                }
                 self.set(*dst, next);
             }
             // Handed to a callee's position, it leaves by the callee's reach, the decision's to read.
@@ -2247,16 +2310,28 @@ impl<'a> Walker<'a> {
         }
         let amount = self.defs.constant(self.func, other);
         let up = !subtract && non_negative(self.func, self.defs, other);
-        let moved = points.iter().map(|point| match (*point, amount) {
-            // Machine addresses are modular, as in the lifted arithmetic.
-            (Point::Exact(offset), Some(amount)) => Point::Exact(if subtract {
+        // Machine addresses are modular, as in the lifted arithmetic.
+        let shift = |offset: i64, amount: i64| {
+            if subtract {
                 offset.wrapping_sub(amount)
             } else {
                 offset.wrapping_add(amount)
-            }),
-            (kept @ (Point::Indexed { .. } | Point::Derived(_)), Some(_)) => kept,
-            (derived @ Point::Derived(_), None) => derived,
-            (Point::Exact(from) | Point::Indexed { from, .. }, None) => Point::Indexed { from, up },
+            }
+        };
+        // An index's start moves with every constant, and one index that may be negative keeps
+        // the sum `Either` (D731).
+        let moved = points.iter().map(|point| match (*point, amount) {
+            (Point::Exact(offset), Some(amount)) => Point::Exact(shift(offset, amount)),
+            (Point::Indexed { from, up }, Some(amount)) => Point::Indexed {
+                from: shift(from, amount),
+                up,
+            },
+            (derived @ Point::Derived(_), _) => derived,
+            (Point::Exact(from), None) => Point::Indexed { from, up },
+            (Point::Indexed { from, up: prior }, None) => Point::Indexed {
+                from,
+                up: prior && up,
+            },
         });
         Value::Points(moved.collect())
     }
@@ -2271,27 +2346,89 @@ impl<'a> Walker<'a> {
         partial
     }
 
-    /// A tail transfer hands its callee every register: an address one holds where the transfer
-    /// runs escapes (D381). `O((values + blocks) log blocks)` through one dominator index.
+    /// A tail transfer hands on what each register holds where it runs: the nearest definition up
+    /// its dominator chain (D381), where SSA keeps the merge (D757).
     fn hand_to_tails(&mut self) {
-        let tails = (self.site.calls.iter()).filter(|call| call.tail);
-        let reach = self.defs.reach_of(self.func, tails.map(|call| call.op));
-        if reach.is_empty() {
+        // A tail is an operation `defs` places in a lifted block.
+        let mut tails = IdSet::<OpId>::new(self.func.id_limit());
+        let calls = (self.site.calls.iter()).filter(|call| call.tail);
+        tails.extend(
+            calls
+                .filter(|call| self.defs.position(call.op).is_some())
+                .map(|call| call.op),
+        );
+        if tails.is_empty() {
             return;
         }
-        let handed = (self.values.iter())
-            .filter(|(var, _)| *var != self.entry_sp)
-            .filter(|(var, _)| {
-                self.func.storage_of(*var).is_some_and(|storage| {
-                    storage.space == crate::CanonicalStorageSpace::Register
-                        && !self.sinks.bases.contains(&Some(storage))
-                })
-            })
-            .filter(|(var, _)| self.defs.defined_before_some(*var, &reach))
-            .map(|(_, value)| value.clone())
+        let mut wanted = Wanted {
+            registers: BTreeSet::new(),
+            vars: IdSet::new(self.func.values().len()),
+        };
+        for (var, _) in self.values.iter().filter(|(var, _)| *var != self.entry_sp) {
+            let storage = self.func.storage_of(var).filter(|storage| {
+                storage.space == crate::CanonicalStorageSpace::Register
+                    && !self.sinks.bases.contains(&Some(*storage))
+            });
+            if let Some(storage) = storage {
+                wanted.registers.insert(storage);
+                wanted.vars.insert(var);
+            }
+        }
+        if wanted.vars.is_empty() {
+            return;
+        }
+        let handed = (self.held_at_tails(&tails, &wanted).iter())
+            .filter_map(|var| self.values.get(var).cloned())
             .collect::<Vec<_>>();
         for value in &handed {
             self.escape(value);
+        }
+    }
+
+    /// The `wanted` values their registers hold before each tail operation: SSA renaming's preorder
+    /// walk of the dominator tree. `O(blocks + ops + tails x registers + (values + ops) / 64)`.
+    fn held_at_tails(&self, tails: &IdSet<OpId>, wanted: &Wanted) -> IdSet<VarId> {
+        let mut held = IdSet::new(self.func.values().len());
+        let mut holding = Holding::default();
+        let mut path = Vec::<(u64, usize)>::new();
+        let tree = self.func.domtree();
+        for addr in tree.preorder() {
+            while let Some(&(top, mark)) = path.last()
+                && Some(top) != tree.idom(addr)
+            {
+                path.pop();
+                holding.rewind(mark);
+            }
+            path.push((addr, holding.undo.len()));
+            self.held_in_block(addr, (tails, wanted), &mut holding, &mut held);
+        }
+        held
+    }
+
+    /// One block of [`Self::held_at_tails`]: its merges, then its operations in order, each tail
+    /// reading what `holding` states before it runs.
+    fn held_in_block(
+        &self,
+        addr: u64,
+        (tails, wanted): (&IdSet<OpId>, &Wanted),
+        holding: &mut Holding,
+        held: &mut IdSet<VarId>,
+    ) {
+        let Some(block) = self.func.get_block(addr) else {
+            return;
+        };
+        let storage =
+            |var: VarId| (self.func.storage_of(var)).filter(|at| wanted.registers.contains(at));
+        for phi in block.phis() {
+            holding.define(storage(phi.dst), phi.dst);
+        }
+        for (id, op) in block.sited() {
+            if tails.contains(id) {
+                held.extend(holding.wanted(&wanted.vars));
+            }
+            if let Some(var) = op.dst() {
+                holding.define(storage(*var), *var);
+            }
         }
     }
 
@@ -2380,32 +2517,49 @@ fn call_push(func: &SSAFunction, block: u64, index: usize, val: VarId, refunds: 
         })
 }
 
-/// Whether a value is never negative: an extension from narrower, or a masked, shifted or
-/// scaled one.
+/// Whether a value is never negative: its top bit is proven clear (D731).
 fn non_negative(func: &SSAFunction, defs: &Definitions, var: VarId) -> bool {
+    let mut visits = CLEAR_TOP_VISITS;
+    clear_top_bits(func, defs, var, &mut visits) >= 1
+}
+
+/// Values [`clear_top_bits`] visits for one question before it refuses, proving nothing.
+const CLEAR_TOP_VISITS: u32 = 32;
+
+/// How many of a value's most significant bits are proven zero, `O(visits)`; the rules are in
+/// doc/adr-frame-model.md, "Upward indices".
+fn clear_top_bits(func: &SSAFunction, defs: &Definitions, var: VarId, visits: &mut u32) -> u32 {
     let width = func.var(var).size * 8;
-    match defs.op(defs.copied(var)).map(|(_, op)| op) {
-        Some(SSAOp::IntZExt { .. }) => true,
-        Some(SSAOp::IntAnd { a, b, .. }) => [*a, *b].iter().any(|mask| {
-            func.var(*mask)
-                .constant_bits()
-                .is_some_and(|bits| width >= 1 && bits >> (width - 1) & 1 == 0)
-        }),
-        Some(SSAOp::IntRight { b, .. }) => {
-            func.var(*b).constant_bits().is_some_and(|bits| bits > 0)
-        }
-        Some(SSAOp::IntLeft { a, b, .. } | SSAOp::IntMult { a, b, .. }) => {
-            non_negative(func, defs, *a)
-                && func
-                    .var(*b)
-                    .constant_bits()
-                    .is_some_and(|bits| bits < u64::from(width))
-        }
-        _ => func
-            .var(var)
-            .constant_bits()
-            .is_some_and(|bits| width >= 1 && bits >> (width - 1) & 1 == 0),
+    if let Some(bits) = func.var(var).constant_bits() {
+        return match width {
+            1..64 => (bits & ((1 << width) - 1)).leading_zeros() - (64 - width),
+            64 => bits.leading_zeros(),
+            _ => 0,
+        };
     }
+    let Some(left) = visits.checked_sub(1) else {
+        return 0;
+    };
+    *visits = left;
+    let mut of = |var: &VarId| clear_top_bits(func, defs, *var, visits);
+    let count = |var: &VarId| func.var(*var).constant_bits();
+    let zeros = match defs.op(defs.copied(var)).map(|(_, op)| op) {
+        Some(SSAOp::IntZExt { src, .. }) => width
+            .checked_sub(func.var(*src).size * 8)
+            .map_or(0, |fill| fill + of(src)),
+        Some(SSAOp::IntAnd { a, b, .. }) => of(a).max(of(b)),
+        Some(SSAOp::IntRight { a, b, .. }) => {
+            let shift = count(b).map_or(0, |bits| bits.min(u64::from(width)) as u32);
+            of(a) + shift
+        }
+        Some(SSAOp::IntLeft { a, b, .. }) => match count(b) {
+            Some(shift) if shift < u64::from(width) => of(a).saturating_sub(shift as u32),
+            _ => 0,
+        },
+        Some(SSAOp::IntMult { a, b, .. }) => (of(a) + of(b)).saturating_sub(width),
+        _ => 0,
+    };
+    zeros.min(width)
 }
 
 /// Spans sorted with overlapping and touching ones joined. O(n log n).
@@ -2756,5 +2910,315 @@ mod tests {
         };
         assert!(opaque.unplaced() && opaque.reaches(-8, &none));
         assert!(!FramePoints::default().reaches(-8, &none));
+    }
+
+    /// The extent each frame point an access or escape states has, by entry offset.
+    fn extents_of(blocks: &[r2il::R2ILBlock]) -> BTreeMap<i64, BTreeSet<Extent>> {
+        let points = points_of(blocks);
+        let mut extents = BTreeMap::<i64, BTreeSet<Extent>>::new();
+        for point in points.reaching() {
+            extents.entry(point.at).or_default().insert(point.extent);
+        }
+        extents
+    }
+
+    fn points_of(blocks: &[r2il::R2ILBlock]) -> FramePoints {
+        use r2il::{ArchSpec, RegisterDef};
+        let mut arch = ArchSpec::new("aarch64");
+        arch.addr_size = 8;
+        arch.add_register(RegisterDef::new("x0", 0, 8));
+        arch.add_register(RegisterDef::new("x1", 8, 8));
+        arch.add_register(RegisterDef::new("w1", 8, 4));
+        arch.add_register(RegisterDef::new("sp", 16, 8));
+        let register = |offset| crate::CanonicalStorageId {
+            space: crate::CanonicalStorageSpace::Register,
+            offset,
+            size: 8,
+        };
+        let parameters = [0, 1].map(|index: u32| {
+            crate::SourceAbiParameterSpec::new(
+                index,
+                register(u64::from(index) * 8),
+                r2source::SourceSlot::integer(index),
+            )
+        });
+        let interface = crate::SourceFunctionInterface::new_exact(
+            b"non-negative-index".to_vec(),
+            r2source::ConventionId::Aapcs64,
+            parameters,
+            crate::SourceFunctionReturn::Void,
+            [],
+        )
+        .and_then(|interface| interface.with_stack_pointer_storage(register(16)))
+        .expect("exact interface");
+        let artifact = crate::SsaArtifact::for_decompile_with_interface(
+            blocks,
+            Some(&crate::Arch::from(arch)),
+            interface,
+        )
+        .expect("artifact");
+        artifact
+            .function()
+            .frame_points()
+            .expect("walked frame")
+            .clone()
+    }
+
+    /// D731: `zext32(w1) << 32` and `(x1 & INT64_MAX) * 2` may set the top bit, so are no upward
+    /// index; `zext32(w1) << 3` and `zext32(w1) * 24` cannot, and stay upward.
+    #[test]
+    fn a_shift_or_multiple_that_may_set_the_top_bit_is_no_upward_index() {
+        use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.push(R2ILOp::IntZExt {
+            dst: Varnode::unique(0x08, 8),
+            src: Varnode::register(8, 4),
+        });
+        block.push(R2ILOp::IntAnd {
+            dst: Varnode::unique(0x10, 8),
+            a: Varnode::register(8, 8),
+            b: Varnode::constant(0x7fff_ffff_ffff_ffff, 8),
+        });
+        let indices = [
+            (0x40, 0x08, true, 32),
+            (0x80, 0x10, false, 2),
+            (0xc0, 0x08, true, 3),
+            (0x100, 0x08, false, 24),
+        ];
+        for (below, operand, shift, by) in indices {
+            let (a, b) = (Varnode::unique(operand, 8), Varnode::constant(by, 8));
+            let scaled = Varnode::unique(0x1000 + below, 8);
+            block.push(if shift {
+                R2ILOp::IntLeft {
+                    dst: scaled.clone(),
+                    a,
+                    b,
+                }
+            } else {
+                R2ILOp::IntMult {
+                    dst: scaled.clone(),
+                    a,
+                    b,
+                }
+            });
+            let base = Varnode::unique(0x2000 + below, 8);
+            block.push(R2ILOp::IntSub {
+                dst: base.clone(),
+                a: Varnode::register(16, 8),
+                b: Varnode::constant(below, 8),
+            });
+            let address = Varnode::unique(0x3000 + below, 8);
+            block.push(R2ILOp::IntAdd {
+                dst: address.clone(),
+                a: base,
+                b: scaled,
+            });
+            block.push(R2ILOp::Store {
+                space: SpaceId::Ram,
+                addr: address,
+                val: Varnode::constant(0, 8),
+            });
+        }
+        let extents = extents_of(&[block]);
+        let at = |below: i64| extents.get(&-below).cloned().unwrap_or_default();
+        assert_eq!(at(0x40), BTreeSet::from([Extent::Either]), "{extents:?}");
+        assert_eq!(at(0x80), BTreeSet::from([Extent::Either]), "{extents:?}");
+        assert_eq!(at(0xc0), BTreeSet::from([Extent::Upward]), "{extents:?}");
+        assert_eq!(at(0x100), BTreeSet::from([Extent::Upward]), "{extents:?}");
+    }
+
+    /// The extents of one store through `sp - 0x40` moved by each step; `unique[0x10]` is
+    /// `zext32(w1) << 3`.
+    fn stored_through(steps: &[(bool, r2il::Varnode)]) -> BTreeMap<i64, BTreeSet<Extent>> {
+        use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.push(R2ILOp::IntZExt {
+            dst: Varnode::unique(0x08, 8),
+            src: Varnode::register(8, 4),
+        });
+        block.push(R2ILOp::IntLeft {
+            dst: Varnode::unique(0x10, 8),
+            a: Varnode::unique(0x08, 8),
+            b: Varnode::constant(3, 8),
+        });
+        let mut address = Varnode::unique(0x100, 8);
+        block.push(R2ILOp::IntSub {
+            dst: address.clone(),
+            a: Varnode::register(16, 8),
+            b: Varnode::constant(0x40, 8),
+        });
+        for (at, (subtract, by)) in (0x108..).step_by(8).zip(steps) {
+            let (dst, a, b) = (Varnode::unique(at, 8), address, by.clone());
+            block.push(if *subtract {
+                R2ILOp::IntSub {
+                    dst: dst.clone(),
+                    a,
+                    b,
+                }
+            } else {
+                R2ILOp::IntAdd {
+                    dst: dst.clone(),
+                    a,
+                    b,
+                }
+            });
+            address = dst;
+        }
+        block.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: address,
+            val: Varnode::constant(0, 8),
+        });
+        extents_of(&[block])
+    }
+
+    /// D731: an index that may be negative stays `Either` when a non-negative one follows it.
+    #[test]
+    fn a_signed_index_is_not_made_upward_by_a_later_one() {
+        use r2il::Varnode;
+        let scaled = Varnode::unique(0x10, 8);
+        let signed = stored_through(&[(false, Varnode::register(0, 8)), (false, scaled.clone())]);
+        assert_eq!(
+            signed,
+            BTreeMap::from([(-0x40, BTreeSet::from([Extent::Either]))])
+        );
+        let upward = stored_through(&[(false, scaled.clone()), (false, scaled)]);
+        assert_eq!(
+            upward,
+            BTreeMap::from([(-0x40, BTreeSet::from([Extent::Upward]))])
+        );
+    }
+
+    /// D731: a constant after an upward index moves where the index starts, either way.
+    #[test]
+    fn a_constant_after_an_upward_index_moves_its_start() {
+        use r2il::Varnode;
+        let scaled = Varnode::unique(0x10, 8);
+        let eight = Varnode::constant(8, 8);
+        let below = stored_through(&[(false, scaled.clone()), (true, eight.clone())]);
+        assert_eq!(
+            below,
+            BTreeMap::from([(-0x48, BTreeSet::from([Extent::Upward]))])
+        );
+        let above = stored_through(&[(false, scaled), (false, eight)]);
+        assert_eq!(
+            above,
+            BTreeMap::from([(-0x38, BTreeSet::from([Extent::Upward]))])
+        );
+    }
+
+    /// D755: `sp - (1 << 12) - 0xd70` is the exact place -0x1d70, no index from -0xd70, so the
+    /// address stored away leaves there.
+    #[test]
+    fn a_shifted_immediate_is_no_index() {
+        use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.push(R2ILOp::IntLeft {
+            dst: Varnode::unique(0, 8),
+            a: Varnode::constant(1, 8),
+            b: Varnode::constant(0xc, 4),
+        });
+        block.push(R2ILOp::IntSub {
+            dst: Varnode::unique(0x100, 8),
+            a: Varnode::register(16, 8),
+            b: Varnode::unique(0, 8),
+        });
+        block.push(R2ILOp::IntSub {
+            dst: Varnode::unique(0x108, 8),
+            a: Varnode::unique(0x100, 8),
+            b: Varnode::constant(0xd70, 8),
+        });
+        block.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: Varnode::register(0, 8),
+            val: Varnode::unique(0x108, 8),
+        });
+        assert_eq!(
+            extents_of(&[block]),
+            BTreeMap::from([(-0x1d70, BTreeSet::from([Extent::Either]))])
+        );
+    }
+
+    /// D755: a stack pointer stepped down in a loop (`alloca` in a loop) holds no exact place: the
+    /// frame is dynamic at the loop's head and every place may be reached.
+    #[test]
+    fn a_stack_pointer_moved_in_a_loop_is_a_dynamic_frame() {
+        use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
+        let sp = Varnode::register(16, 8);
+        let step = R2ILOp::IntSub {
+            dst: sp.clone(),
+            a: sp.clone(),
+            b: Varnode::constant(0x10, 8),
+        };
+        let mut entry = R2ILBlock::new(0x1000, 4);
+        entry.push(step.clone());
+        let mut body = R2ILBlock::new(0x1004, 4);
+        body.push(step);
+        body.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: sp,
+            val: Varnode::constant(0, 8),
+        });
+        body.push(R2ILOp::IntNotEqual {
+            dst: Varnode::unique(0x200, 1),
+            a: Varnode::register(8, 8),
+            b: Varnode::constant(0, 8),
+        });
+        body.push(R2ILOp::CBranch {
+            target: Varnode::ram(0x1004, 8),
+            cond: Varnode::unique(0x200, 1),
+        });
+        let mut exit = R2ILBlock::new(0x1008, 4);
+        exit.push(R2ILOp::Return {
+            target: Varnode::register(8, 8),
+        });
+        let points = points_of(&[entry, body, exit]);
+        assert_eq!(
+            points.dynamic_frame(),
+            Some(DynamicFrame {
+                instruction: 0x1004
+            })
+        );
+        assert!(points.whole);
+    }
+
+    /// D755: `x1 = sp - 0x20; sp = sp - x0` (alloca), then `x1` stored through the moved `sp`: the
+    /// store is at no place, and the one point is the frame pointer's, placed before the move.
+    #[test]
+    fn an_unplaced_stack_pointer_reaches_no_place_the_frame_pointer_states() {
+        use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
+        let (sp, fp) = (Varnode::register(16, 8), Varnode::register(8, 8));
+        let ops = [
+            R2ILOp::IntSub {
+                dst: fp.clone(),
+                a: sp.clone(),
+                b: Varnode::constant(0x20, 8),
+            },
+            R2ILOp::IntSub {
+                dst: sp.clone(),
+                a: sp.clone(),
+                b: Varnode::register(0, 8),
+            },
+            R2ILOp::Store {
+                space: SpaceId::Ram,
+                addr: sp,
+                val: fp,
+            },
+        ];
+        let mut block = R2ILBlock::new(0x1000, 12);
+        for (at, op) in (0x1000..).step_by(4).zip(ops) {
+            block.push_from(op, at);
+        }
+        let points = points_of(&[block.clone()]);
+        assert_eq!(
+            points.dynamic_frame(),
+            Some(DynamicFrame {
+                instruction: 0x1004
+            })
+        );
+        assert_eq!(
+            extents_of(&[block]),
+            BTreeMap::from([(-0x20, BTreeSet::from([Extent::Either]))])
+        );
     }
 }

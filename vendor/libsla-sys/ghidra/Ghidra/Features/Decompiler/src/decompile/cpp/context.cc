@@ -15,7 +15,7 @@
  */
 #include "context.hh"
 #include "slghsymbol.hh"
-#include "translate.hh"
+#include "sleigh.hh"
 
 namespace ghidra {
 
@@ -51,13 +51,13 @@ ConstructState::~ConstructState(void)
 }
 
 /// \param ccache is the cache to use for formal context changes
-/// \param trans is the parent parser
-ParserContext::ParserContext(ContextCache *ccache,Translate *trans)
+/// \param dec is the parent parser
+ParserContext::ParserContext(ContextCache *ccache,SleighDecoder *dec)
 
 {
   parsestate = uninitialized;
   contcache = ccache;
-  translate = trans;
+  decoder = dec;
   if (ccache != (ContextCache *)0) {
     contextsize = ccache->getDatabase()->getContextSize();
     context = new uintm[ contextsize ];
@@ -93,9 +93,9 @@ const Address &ParserContext::getN2addr(void) const
 
 {
   if (n2addr.isInvalid()) {
-    if (translate == (Translate *)0 || parsestate == uninitialized)
+    if (decoder == (SleighDecoder *)0 || parsestate == uninitialized)
       throw LowlevelError("inst_next2 not available in this context");
-    int4 length = translate->instructionLength(naddr);
+    int4 length = decoder->instructionLength(naddr);
     n2addr = naddr + length;
   }
   return n2addr;

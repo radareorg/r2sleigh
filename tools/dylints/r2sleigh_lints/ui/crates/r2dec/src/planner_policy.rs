@@ -1,36 +1,67 @@
-enum SemanticRoutePlan {
-    Standard,
-    SummaryIslands { reason: String },
+// aux-build:r2types.rs
+
+extern crate r2types;
+
+use r2types::function_facts::{DecompileRouteFacts, DecompileRouteKind, FunctionFacts};
+
+fn chosen_here(blocks: usize) -> DecompileRouteFacts {
+    let kind = if blocks > 32 {
+        DecompileRouteKind::FallbackComment
+    } else {
+        DecompileRouteKind::Standard
+    };
+    DecompileRouteFacts { kind }
 }
 
-fn cfg_guard_reason_from_summary(block_count: usize) -> Option<String> {
-    (block_count > 32).then(|| "large cfg".to_string())
+fn overridden(route: &mut DecompileRouteFacts) {
+    route.kind = DecompileRouteKind::Standard;
 }
 
-fn preferred_semantic_summary_islands_reason(block_count: usize) -> Option<String> {
-    cfg_guard_reason_from_summary(block_count)
+trait Decode {
+    fn decode(bytes: &[u8]) -> Self;
 }
 
-fn semantic_route_plan(block_count: usize) -> SemanticRoutePlan {
-    if let Some(reason) = preferred_semantic_summary_islands_reason(block_count) {
-        return SemanticRoutePlan::SummaryIslands { reason };
+impl Decode for DecompileRouteKind {
+    fn decode(_: &[u8]) -> Self {
+        DecompileRouteKind::FallbackComment
     }
-    SemanticRoutePlan::Standard
 }
 
-#[cfg(test)]
-fn semantic_route_plan_fixture(block_count: usize) -> SemanticRoutePlan {
-    semantic_route_plan(block_count)
+// A route decoded from bytes is a route r2dec chose, as a serde round trip would be.
+fn decoded<T: Decode>(bytes: &[u8]) -> T {
+    T::decode(bytes)
 }
 
-fn render_only(route: &SemanticRoutePlan) -> &'static str {
-    match route {
-        SemanticRoutePlan::Standard => "standard",
-        SemanticRoutePlan::SummaryIslands { .. } => "summary",
+fn swapped(facts: &mut FunctionFacts, other: &mut Option<DecompileRouteFacts>) {
+    std::mem::swap(&mut facts.route, other);
+}
+
+fn read_only(facts: &FunctionFacts) -> &'static str {
+    let Some(route) = facts.decompile_route() else {
+        return "none";
+    };
+    let copied = facts.decompile_route().cloned();
+    let _ = copied.map(|route| route.kind);
+    if route.kind == DecompileRouteKind::Standard {
+        return "standard";
     }
+    match route.kind {
+        DecompileRouteKind::Standard => "standard",
+        DecompileRouteKind::FallbackComment => "refused",
+    }
+}
+
+fn is_kind(facts: &FunctionFacts, kind: DecompileRouteKind) -> bool {
+    facts.decompile_route().is_some_and(|route| route.kind == kind)
 }
 
 fn main() {
-    let route = semantic_route_plan(64);
-    let _ = render_only(&route);
+    let mut route = chosen_here(64);
+    overridden(&mut route);
+    let mut facts = FunctionFacts { route: None };
+    swapped(&mut facts, &mut None);
+    let _ = (read_only(&facts), decoded::<DecompileRouteKind>(b"0"));
+    let _ = Some(&b"0"[..]).map(<DecompileRouteKind as Decode>::decode);
+    // A kind handed to a function is one r2dec chose; a comparison is `==` or a `match`.
+    let _ = is_kind(&facts, DecompileRouteKind::Standard);
 }

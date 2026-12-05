@@ -38,7 +38,8 @@ object = { version = "0.40", default-features = false, features = ["read", "std"
 # bounded dictionary, unsafe denied.
 xz4rust = { version = "0.2.3", default-features = false, features = ["alloc", "crc64", "no_unsafe"] }
 z3 = "0.21.0"
-insta = "1"
+# The preparation pool (D695, ruling 2026-11-30): pure per-body work off the database's thread.
+rayon = "1.11"
 # The golden tests' harness (crates/r2s/tests/golden.rs) and its diffs.
 libtest-mimic = "0.8"
 similar = "3"

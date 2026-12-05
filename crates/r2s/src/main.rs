@@ -8,6 +8,7 @@ mod config;
 mod flow;
 mod function;
 mod grep;
+mod interrupt;
 mod line;
 mod listing;
 mod opcodes;
@@ -79,10 +80,12 @@ fn raw_arch(arch: &str, bits: u32) -> Result<r2image::Arch, String> {
 /// ratchet (ROADMAP D403).
 fn report_stats(stats: r2engine::query::AnalysisStats) {
     let queries = [
+        ("survey", stats.survey),
         ("analysed", stats.analysed),
         ("sealed", stats.sealed),
         ("callee_reads", stats.callee_reads),
         ("resolved", stats.resolved),
+        ("arity", stats.arity),
         ("rendered", stats.rendered),
         ("references", stats.references),
         ("call_boundaries", stats.call_boundaries),
@@ -98,6 +101,8 @@ fn report_stats(stats: r2engine::query::AnalysisStats) {
     eprintln!("r2s: stats: rebuilt {}", stats.rebuilt);
     eprintln!("r2s: stats: frames_built {}", stats.frames_built);
     eprintln!("r2s: stats: table_seals {}", stats.table_seals);
+    eprintln!("r2s: stats: relifted {}", stats.relifted);
+    eprintln!("r2s: stats: unwalked {}", stats.unwalked);
     eprintln!(
         "r2s: stats: site_fates_in_direct_sites {}",
         stats.site_fates_in_direct_sites
@@ -110,6 +115,12 @@ fn report_stats(stats: r2engine::query::AnalysisStats) {
         "r2s: stats: site_fates_relifted {}",
         stats.site_fates_relifted
     );
+    eprintln!("r2s: stats: arity_unwitnessed {}", stats.arity_unwitnessed);
+    // A build that runs no A1 witness prints neither count, so no gate reads a vacuous 0 (D743).
+    if let (Some(contained), Some(uncontained)) = (stats.arity_contained, stats.arity_uncontained) {
+        eprintln!("r2s: stats: arity_contained {contained}");
+        eprintln!("r2s: stats: arity_uncontained {uncontained}");
+    }
     if let Some(meter) = r2engine::query::call_reads_built() {
         eprintln!(
             "r2s: stats: call_reads_built {} of {} rows, {} reloaded of {}",
@@ -142,6 +153,7 @@ fn main() {
     allocator::install();
     let profile = allocator::profile();
     let cli = Cli::parse();
+    interrupt::install();
     let mut session = opened(&cli);
     // Colour is for a person: a terminal, and nobody who asked for none
     // (https://no-color.org). Anything a program reads gets plain text.
@@ -174,7 +186,11 @@ fn main() {
             report_stats(session.program.analysis_stats());
         }
         allocator::report(profile);
-        std::process::exit(if run.failed { 1 } else { 0 });
+        std::process::exit(match (run.stopped, run.failed) {
+            (true, _) => interrupt::INTERRUPTED,
+            (false, true) => 1,
+            (false, false) => 0,
+        });
     }
 
     if !cli.quiet {
@@ -222,6 +238,10 @@ fn main() {
             break;
         }
     }
+    // A session read from a pipe counts its work as a `-c` script does: one too long for an argument.
+    if std::env::var_os("R2S_STATS").is_some() {
+        report_stats(session.program.analysis_stats());
+    }
 }
 
 /// Run a script line by line, reporting whether any statement failed and
@@ -236,12 +256,29 @@ fn run_script(session: &mut session::Session, reader: &mut line::Reader, script:
     let lines = reader.script(script);
     let total = lines.len();
     let mut run = Run::default();
-    for (index, statements) in lines.into_iter().enumerate() {
-        if !run.line(session, statements, index + 1 == total) {
-            break;
+    interrupt::running(session, |session| {
+        for (index, statements) in lines.into_iter().enumerate() {
+            let goes_on = run.line(session, statements, index + 1 == total);
+            refused_threads(session);
+            if !goes_on {
+                break;
+            }
         }
-    }
+    });
     run
+}
+
+/// Say once that the system refused `anal.threads` its workers, so one thread read: W moves no
+/// answer, but a width asked and not run is no width to report silently (D695).
+fn refused_threads(session: &mut session::Session) {
+    if session.threads_refusal_said {
+        return;
+    }
+    if let Some(why) = session.program.threads_refused() {
+        let width = session.program.threads();
+        eprintln!("r2s: anal.threads={width}: the workers did not start ({why}); one thread read");
+        session.threads_refusal_said = true;
+    }
 }
 
 /// What running a script has come to so far.
@@ -252,6 +289,8 @@ struct Run {
     /// A line failed or quit, after which radare2 may run the rest of the
     /// script as one command.
     unsettled: bool,
+    /// `^C` stopped a statement or its printing: the rest of the script does not run.
+    stopped: bool,
 }
 
 impl Run {
@@ -260,12 +299,15 @@ impl Run {
         let unsettled = self.unsettled;
         let count = statements.len();
         for (at, statement) in statements.into_iter().enumerate() {
-            let message = match statement.and_then(|statement| commands::run(session, &statement)) {
-                Ok(output) => {
-                    emit(format_args!("{output}"));
-                    continue;
-                }
-                Err(message) => message,
+            let ran = interrupt::statement(session, |session| {
+                statement.and_then(|statement| commands::run(session, &statement))
+            });
+            // A stopped statement prints nothing, a stopped print stops, and either ends the
+            // script; the prompt goes on.
+            let message = match ran {
+                Some(Ok(output)) if print(&output) => continue,
+                Some(Ok(_)) | None => return self.interrupted(),
+                Some(Err(message)) => message,
             };
             self.unsettled = true;
             if message == "quit" {
@@ -281,6 +323,38 @@ impl Run {
         }
         true
     }
+
+    /// `^C` landed: the script ends here.
+    fn interrupted(&mut self) -> bool {
+        eprintln!("r2s: interrupted");
+        self.stopped = true;
+        self.failed = true;
+        false
+    }
+}
+
+/// Write a statement's output, stopping between chunks where `^C` has landed; whether all of it
+/// was written. Its first chunk is always written, so a short answer is never cut.
+fn print(output: &str) -> bool {
+    const CHUNK: usize = 1 << 16;
+    let mut out = std::io::stdout().lock();
+    let mut rest = output.as_bytes();
+    let mut first = true;
+    while !rest.is_empty() {
+        if !first && interrupt::pending() {
+            return false;
+        }
+        first = false;
+        let cut = match rest.len() <= CHUNK {
+            true => rest.len(),
+            false => {
+                (rest[..CHUNK].iter().rposition(|byte| *byte == b'\n')).map_or(CHUNK, |at| at + 1)
+            }
+        };
+        said(out.write_all(&rest[..cut]));
+        rest = &rest[cut..];
+    }
+    true
 }
 
 /// The status a shell reports for a process SIGPIPE ended: radare2's and coreutils' when the reader

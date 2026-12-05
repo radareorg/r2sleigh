@@ -1936,6 +1936,16 @@ reason = "class D: ClassCpp.out 0x3d48 is the second .init_array slot (0x3d40, 1
 
 [[judged]]
 command = "afv"
+binaries = "libc.so.6"
+corpus = "elf"
+function = '^0x00110080 '
+lacking = "r2"
+r2s = '^arg r2sleigh_word_u64 arg[12] @ r(si|dx)$'
+verdict = "unfilled"
+reason = "class F: libc.so.6 0x110080 getprotobynumber (C: `int proto`) hands its entry rsi and rdx to __lll_lock_wait_private (0x109110 `push r10; push rdx; ...; syscall; pop rdx; pop r10`) and __lll_lock_wake_private (0x109140 `push rsi; push rdx; ...`), whose saves cross a futex `syscall` that may write what the lift does not state, so no restore is stated and r2s floors at least 3, as at e8c66085; radare2 lists rdi. Owner ROADMAP D771 (a supervisor call's stated memory effect)"
+
+[[judged]]
+command = "afv"
 binaries = "*"
 corpus = "elf"
 function = ' sym\.imp\.'
@@ -1979,6 +1989,17 @@ r2s = '^var \S+ stack_m\d+ @ entry\.sp-0x[0-9a-f]+$'
 verdict = "r2s-right"
 upstream = "afva states no stack slot accessed through a register copied from sp (r2pay-arm64.so 0x9288 `mov x8, sp`, 0x9784 `stur w11, [x8, -0x10]`)"
 reason = "class E: r2pay-arm64.so 0x9080 (16,774 instructions) reaches its frame through registers copied from sp (`e8030091 mov x8, sp` at 0x9288, then `0b011fb8 stur w11, [x8, -0x10]` at 0x9784) and names sp or x29 directly at 3 offsets; r2s states each slot from the entry stack pointer (1,474), radare2 lists the 2 sp-relative spills"
+
+[[judged]]
+command = "afv"
+binaries = "r2pay-arm64.so"
+corpus = "elf"
+function = '^0x00009080 '
+lacking = "r2"
+r2s = '^var struct r2sleigh_bits_1120 stack_m188 @ entry\.sp-0xbc$'
+verdict = "r2s-right"
+upstream = "afva states no stack slot accessed through a register copied from sp (r2pay-arm64.so 0x9098 `mov x19, sp`, 0xace0 `add x9, x9, 0xce4`)"
+reason = "class E, an escape run (D755): r2pay-arm64.so 0x9080 takes entry.sp-0xbc's address through x19, copied from sp at 0x9098 (`add x9, x19, 1, lsl 12; add x9, x9, 0xce4` at 0xacdc and 0xc284), and stores it at [x19, 0x1680] (0xace4) and [x19, 0x1638] (0xc28c); r2s states the run from there to the saves at entry.sp-0x30 as one 140-byte object, radare2 names no x19 slot. The run crosses the stack-protector slot at entry.sp-0x38 (0x90a4) because the dynamic frame is whole, so the canary is undecided and ends nothing; in a frame that is not whole it would end the run there, at 132 bytes. Only this run: any other struct here, such as the alloca'd pointer's 27520-bit run D755 removed, stays unjudged"
 
 # ── D490 judged in full (round 12): each class below names its mechanism and witness; `inside=`, `holds=`,
 # `above formals=` and `refused:` are the frame witnesses diff_r2.py prints on the lacking side ──
@@ -2081,13 +2102,13 @@ reason = "class E, definitional: radare2 makes a var of a callee-saved register'
 
 [[judged]]
 command = "afv"
-binaries = ["bashbot.x86_64.O0.elf", "demangle-test-cpp", "dwarf2_many_comp_units.elf", "dwarf3_many_comp_units.elf", "dwarf_rust_bubble", "game_of_thrones", "libstdc++.so.6", "tcache", "tcache-2.27", "true"]
+binaries = ["bashbot.x86_64.O0.elf", "demangle-test-cpp", "dwarf2_many_comp_units.elf", "dwarf3_many_comp_units.elf", "dwarf_rust_bubble", "game_of_thrones", "libstdc++.so.6", "tcache", "tcache-2.27", "true", "vim"]
 corpus = "elf"
-function = '^(0x000011eb|0x00001bce|0x00002e17|0x00004960|0x00017ed0|0x000b49e0|0x0010f6d0|0x00400bb8|0x00401146) '
+function = '^(0x000011eb|0x00001bce|0x00002e17|0x00004960|0x00017ed0|0x000b49e0|0x0010f6d0|0x00119250|0x00400bb8|0x00401146) '
 lacking = "r2s"
 r2 = '^(var int64_t var_28h @ rsp\+0x28|var int64_t var_78h @ rsp\+0x78|var int64_t var_8h @ rbp\-0x8|var int64_t var_a8h @ rsp\+0xa8|var int64_t var_c8h @ rsp\+0xd8)$'
 verdict = "deliberate"
-reason = "class E, definitional: the stack-protector guard slot. tcache 0x401155 `mov rax, qword fs:[0x28]; mov qword [rbp-8], rax` and 0x401213 `mov rcx, qword [rbp-8]; sub rcx, qword fs:[0x28]` before __stack_chk_fail: radare2 var_8h @ rbp-0x8; r2s states the guard as frame management (no local), as tcache's pdd prints neither the guard nor __stack_chk_fail. dwarf_rust_bubble 0x17eeb and libstdc++.so.6 0xb49f9 store the same guard at [rsp+0xc8] and [rsp+0x28]"
+reason = "class E, definitional: the stack-protector guard slot. tcache 0x401155 `mov rax, qword fs:[0x28]; mov qword [rbp-8], rax` and 0x401213 `mov rcx, qword [rbp-8]; sub rcx, qword fs:[0x28]` before __stack_chk_fail: radare2 var_8h @ rbp-0x8; r2s states the guard as frame management (no local), as tcache's pdd prints neither the guard nor __stack_chk_fail. dwarf_rust_bubble 0x17eeb and libstdc++.so.6 0xb49f9 store the same guard at [rsp+0xc8] and [rsp+0x28]. vim 0x119250 update_topline stores it at [rsp+0x28] (0x119273, entry.sp-0x40) and checks it at 0x1192b7 before `call sym.imp.__stack_chk_fail` (0x119866): radare2 var_28h; since D694 (081bca9f) r2s's stack_m96 is 32 bytes and ends below the guard, where its 48 bytes had held it (`inside=`)"
 
 [[judged]]
 command = "afv"
@@ -2128,7 +2149,7 @@ function = '^(0x00401000|0x00458aa0|0x00458b40|0x0047a880) '
 lacking = "r2s"
 r2 = '^(arg int64_t arg_8h @ rsp\+0x18|arg int64_t arg_10h @ rsp\+0x28|arg int64_t arg_10h @ rsp\+0x30|arg int64_t arg_10h @ rsp\+0x68|arg int64_t arg_18h @ rsp\+0x38|arg int64_t arg_8h @ rsp\+0x20|arg int64_t arg_8h @ rsp\+0x28|arg int64_t arg_8h @ rsp\+0x60)$'
 verdict = "deliberate"
-reason = "class F, definitional: Go ABIInternal's register-argument spill slots are in the caller's frame (Go internal ABI: the caller reserves spill space above the return address). go-cdetect 0x47a8a4 `mov qword [rsp+0x68], rbx; mov qword [rsp+0x60], rax`: radare2 arg_8h, arg_10h; r2s states the arguments in rax and rbx and keeps the caller's frame out of the locals. go-cdetect 0x458ac3 `mov qword [rsp+8], rax` at entry.sp before morestack (sampled since D506): radare2 arg_8h @ rsp+0x18"
+reason = "class F, definitional: Go ABIInternal's register-argument spill slots are in the caller's frame (Go internal ABI: the caller reserves spill space above the return address). go-cdetect 0x47a8a4 `mov qword [rsp+0x68], rbx; mov qword [rsp+0x60], rax`: radare2 arg_8h, arg_10h; r2s states no Go parameter (D744) and keeps the caller's frame out of the locals. go-cdetect 0x458ac3 `mov qword [rsp+8], rax` at entry.sp before morestack (sampled since D506): radare2 arg_8h @ rsp+0x18"
 
 [[judged]]
 command = "afv"
@@ -2162,6 +2183,28 @@ reason = "class F: libc-2.27.so 0x10f910 __fxstatat moves esi, rdx, rcx, r8d int
 
 [[judged]]
 command = "afv"
+binaries = ["bash"]
+corpus = "elf"
+function = '^0x0007d230 '
+lacking = "r2s"
+r2 = '^arg int64_t arg1 @ rdi$'
+verdict = "r2-right"
+row = "D720"
+reason = "class F: bash 0x7d230 sh_invalidsig(char *s) hands rdi (`mov rbx, rdi` 0x7d238, `mov rsi, rbx` 0x7d248) to builtin_error's variadic tail (`jmp sym.builtin_error` 0x7d251) under the format dcgettext returns for msgid \"%s: invalid signal specification\" (one directive). Since D693's settle (f029e00f) a floor callee proves only the slots it lists and a tail a literal format fixes, so r2s states `args: 0 ; ~ at least 0` (a register past them reaches the call to 0x7cd50) where it stated arg0 @ rdi, and pdd reads RDI_0 as a residual. Owner ROADMAP D720 (a translated format takes msgid's directives)"
+
+[[judged]]
+command = "afv"
+binaries = ["libc-2.23.so"]
+corpus = "elf"
+function = '^0x000f6b80 '
+lacking = "r2s"
+r2 = '^arg int64_t arg1 @ rdi$'
+verdict = "r2-right"
+row = "D705"
+reason = "class F: libc-2.23.so 0xf6b80 __sched_cpualloc(size_t count) rounds rdi (`add rdi, 0x3f; shr rdi, 6; shl rdi, 3`) and tail-jumps to the .plt.got stub 0x1f8a0 `jmp qword [reloc.malloc]` (GOT 0x3c3e48, GLOB_DAT malloc), which r2s states as an unresolved transfer of arity at least 0. Since D693's settle (f029e00f) a floor callee proves only the slots it lists, so r2s states `args: 0 ; ~ at least 0` where it stated arg0 @ rdi (at least 1). Owner ROADMAP D705 (a jump through a GOT slot is a tail call to its symbol)"
+
+[[judged]]
+command = "afv"
 binaries = ["0pack", "ld-2.27.so", "true"]
 corpus = "elf"
 function = '^(0x00004960|0x00017940|0x005f8290) '
@@ -2182,13 +2225,13 @@ reason = "class F, definitional: a register stored to a slot nothing reads. dema
 
 [[judged]]
 command = "afv"
-binaries = ["go-cdetect", "ld-2.31.so", "ld-2.32.so", "upxtest"]
+binaries = ["ld-2.31.so", "ld-2.32.so", "upxtest"]
 corpus = "elf"
-function = '^(0x00002090|0x00002100|0x000058d0|0x00401000|0x0042d600|0x00458aa0|0x00458b40|0x0047a880|0x0047aae0) '
+function = '^(0x00002090|0x00002100|0x000058d0) '
 lacking = "r2s"
 r2 = '^(arg int64_t arg1 @ rdi|arg int64_t arg1 @ rsi|arg int64_t arg2 @ rdx|arg int64_t arg2 @ rsi)$'
 verdict = "deliberate"
-reason = "class F, definitional: radare2 counts a callee's argument registers as read at each call or tail jmp under the function's convention (var.c:1705 op_forwards_args, :1821), where no instruction of the function reads them; r2s states a forwarded formal only where the callee's interface reads it. go-cdetect 0x458b40 reflect.typedmemmove reads neither rdi nor rsi and calls runtime.typedmemmove at 0x458b54; ld-2.31.so 0x2100 entry0 calls _dl_start at 0x2103 and writes rsi at 0x2119 (`mov rsi, rdx`); upxtest 0x58d1 calls 0x5854; go-cdetect 0x42d600, 0x458aa0, 0x47aae0 (sampled since D506) read neither rdi nor rsi before their calls"
+reason = "class F, definitional: radare2 counts a callee's argument registers as read at each call or tail jmp under the function's convention (var.c:1705 op_forwards_args, :1821), where no instruction of the function reads them; r2s states a forwarded formal only where the callee's interface reads it. ld-2.31.so 0x2100 entry0 calls _dl_start at 0x2103 and writes rsi at 0x2119 (`mov rsi, rdx`); upxtest 0x58d1 calls 0x5854"
 
 [[judged]]
 command = "afv"
@@ -2225,23 +2268,12 @@ reason = "class F: upxtest 0x5854 `sub esi, esi` (0x5855), `sub r9, r9` (0x5887)
 command = "afv"
 binaries = ["go-cdetect"]
 corpus = "elf"
-function = '^(0x00401000|0x0042d700|0x00458aa0|0x00458b40|0x0047a880) '
-lacking = "r2"
-r2s = '^(arg r2sleigh_word_u64 arg0 @ rax|arg r2sleigh_word_u64 arg1 @ rbx|arg r2sleigh_word_u64\* arg0 @ rax|arg void\* arg1 @ rbx|arg r2sleigh_unproven_u64 arg0 @ rax)$'
+function = '^(0x00401000|0x0042d600|0x00458aa0|0x0047aae0) '
+lacking = "r2s"
+r2 = '^arg int64_t arg[12] @ (rdi|rsi)$'
 verdict = "r2s-right"
 upstream = "afv applies the amd64 SysV registers to Go ABIInternal functions (Go 1.17+: integer arguments in rax, rbx, rcx, rdi, rsi, r8..r11)"
-reason = "class F: go-cdetect 0x47a880 syscall.Getenv(key string) spills its string's pointer and length from rax and rbx (`mov qword [rsp+0x60], rax`, `mov [rsp+0x68], rbx`); r2s states rax, rbx under Go ABIInternal, radare2 lists neither; go-cdetect 0x458aa0 reflect.mapiternext saves rax across morestack (0x458ac3) and hands it to runtime.mapiternext (sampled since D506); since D610 its type is `r2sleigh_unproven_u64`, the callee accessing through it at widths that do not agree"
-
-[[judged]]
-command = "afv"
-binaries = ["go-cdetect"]
-corpus = "elf"
-function = '^0x0042d600 '
-lacking = "r2"
-r2s = '^arg r2sleigh_word_u64 arg0 @ rax$'
-verdict = "r2-right"
-row = "D503"
-reason = "class F: go-cdetect 0x42d600 runtime.netpollGenericInit reads no rax: 0x42d620 and 0x42d64a write it before each call. r2s states it because the stack-check path calls runtime.morestack_noctxt.abi0 (0x42d661), an unstated callee that may read every argument register, and does not come back to the `jmp` (0x42d666). Owner ROADMAP D503 (morestack continuation)"
+reason = "class F, D744 (ruling 2026-12-03): a Go function states no parameter until LP's Go profile, since ABIInternal assigns registers by each argument's type (a string takes two, a slice three), so no register run counts parameters; the proof line says `at least 0 (the convention assigns registers by each argument's type)`. go-cdetect 0x401000 internal/cpu.Initialize(env string) was stated with 7 (rax to r9, a floor through 0x4015c0). radare2 lists rdi and rsi under amd64 (`afi` callconv amd64) at 0x401000, 0x42d600, 0x458aa0 and 0x47aae0, which read neither before their calls"
 
 [[judged]]
 command = "afv"
@@ -2362,10 +2394,10 @@ binaries = ["ld-2.31.so"]
 corpus = "elf"
 function = '^(0x0000ee90) '
 lacking = "r2s"
-r2 = '^(var int64_t var_fh_2 @ rsp\+0xf)$'
+r2 = '^(var int64_t var_fh_2 @ rsp\+0xf|var int64_t var_fh @ rsp\+0x2f)$'
 verdict = "r2s-right"
 upstream = "afva places vars after `sub rsp, reg` (alloca) at a static depth no instruction states"
-reason = "class E: ld-2.31.so 0xee90 _dl_map_object_deps moves rsp by `sub rsp, rax` (0xeec5, 0xf42d); radare2 places var_fh_2 (`lea rdx, [rsp+0xf]` at 0xf233) at entry.sp-0x529 as if the depth were 1336; r2s refuses the dynamic frame (`the stack pointer at 0xeec5 moves by an amount no constant states`)"
+reason = "class E: ld-2.31.so 0xee90 _dl_map_object_deps moves rsp by `sub rsp, rax` (0xeec5, 0xf42d); radare2 places var_fh_2 (`lea rdx, [rsp+0xf]` at 0xf233) at entry.sp-0x529 and var_fh (`lea r9, [rsp+0xf]` at 0xeed6, the alloca'd array) at entry.sp-0x509 as if the depth were 1336; r2s refuses the dynamic frame (`the stack pointer at 0xeec5 moves by an amount no constant states`)"
 
 [[judged]]
 command = "afv"

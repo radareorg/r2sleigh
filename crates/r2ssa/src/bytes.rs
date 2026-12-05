@@ -299,7 +299,7 @@ impl Closure {
 /// What an observation of `observed` bytes of a value asks of each input, by
 /// the one byte relation (`crate::bytes`); the closure trims each mask to its
 /// input's width.
-fn observed_input_bytes(
+pub(crate) fn observed_input_bytes(
     graph: &SsaGraph,
     inst: &crate::graph::GraphInst,
     observed: ByteMask,

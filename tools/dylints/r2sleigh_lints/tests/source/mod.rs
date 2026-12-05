@@ -64,6 +64,18 @@ pub fn production(relative: &str) -> Source {
     Source::new(text)
 }
 
+/// Every Rust file under `relative`, tests included, joined in path order.
+pub fn whole(relative: &str) -> Source {
+    let mut text = String::new();
+    for path in rust_files(relative) {
+        let file = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+        text.push_str(&format!("\n// ---- {}\n", path.display()));
+        text.push_str(&file);
+    }
+    Source::new(text)
+}
+
 /// One file, read whole.
 pub fn file(relative: &str) -> Source {
     let path = workspace_root().join(relative);
@@ -84,6 +96,11 @@ impl<'a> View<'a> {
 
     pub fn text(self) -> &'a str {
         self.raw
+    }
+
+    /// The text with every comment, string and character literal blanked.
+    pub fn code(self) -> &'a str {
+        self.code
     }
 
     /// Where `needle` first occurs as code.
@@ -116,6 +133,32 @@ impl<'a> View<'a> {
                 literal.find('"').map(|end| &literal[..end])
             })
             .collect()
+    }
+
+    /// Every string literal outside comments, plain, raw or byte, without its quotes and with
+    /// escapes as written. The view must start outside a literal.
+    pub fn string_literals(self) -> Vec<&'a str> {
+        let mut found = Vec::new();
+        let mut index = 0usize;
+        while index < self.raw.len() {
+            let rest = &self.raw[index..];
+            match trivia_len(rest) {
+                Some((len, false)) if !rest.starts_with('\'') => {
+                    found.extend(quoted(&rest[..len]));
+                    index += len;
+                }
+                Some((len, _)) => index += len,
+                None => index += rest.chars().next().map_or(1, char::len_utf8),
+            }
+        }
+        found
+    }
+
+    /// Every identifier written as code: comments and literals are not read.
+    pub fn identifiers(self) -> impl Iterator<Item = &'a str> {
+        self.code
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|word| word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'))
     }
 
     fn lines_where(self, mask: &str, needle: &str) -> Vec<String> {
@@ -199,6 +242,13 @@ impl std::fmt::Display for View<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.raw)
     }
+}
+
+/// What a string literal holds, between its first and last quote.
+fn quoted(literal: &str) -> Option<&str> {
+    let open = literal.find('"')?;
+    let close = literal.rfind('"')?;
+    (open < close).then(|| &literal[open + 1..close])
 }
 
 /// Every `.rs` file under `relative`, in path order.
@@ -520,4 +570,16 @@ fn cfg_test_guards_are_cut_whole_and_nothing_else() {
     ] {
         assert!(stripped.contains(kept), "{kept:?} was cut:\n{stripped}");
     }
+}
+
+#[test]
+fn literals_and_identifiers_are_read_from_their_own_masks() {
+    let source = Source::new(
+        "let a = \"fn gone(\"; // \"commented\"\nlet b = r#\"raw\"#; let c = '\"'; call(\"x\\\"y\");"
+            .to_string(),
+    );
+    let view = source.view();
+    assert_eq!(view.string_literals(), ["fn gone(", "raw", "x\\\"y"]);
+    let words = view.identifiers().collect::<Vec<_>>();
+    assert_eq!(words, ["let", "a", "let", "b", "let", "c", "call"]);
 }

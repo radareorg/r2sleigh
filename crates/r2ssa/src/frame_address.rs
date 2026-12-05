@@ -1,10 +1,7 @@
 //! Where a value points in the frame: an SSA value as a root plus a constant byte offset.
 //!
-//! One walker for the passes that read stack addresses before preparation (the stack-protector
-//! check, slot promotion): through copies, constant adds and subtracts, and merges whose every
-//! source points at the same place. `O(definitions)` to build, `O(chain)` per question.
-
-use std::collections::{BTreeMap, BTreeSet};
+//! One walker for the stack-protector check and slot promotion, through copies, constants and
+//! same-place merges; `O(definitions + operands)` to build, `O(1)` per question.
 
 use crate::arena::OpId;
 use crate::dense::{Csr, DenseId, IdMap};
@@ -31,22 +28,10 @@ pub(crate) struct Definitions {
     merges: IdMap<VarId, Merge>,
     /// Each value as a root and offset up to the first merge or opaque definition.
     chains: IdMap<VarId, Affine>,
+    /// What each value computes to, as `r2il::eval` states it at its width, where it is constant.
+    constants: IdMap<VarId, Option<u64>>,
     /// The merge solve moved a state past its height; whoever built these refuses the function.
     exhausted: Option<crate::fixpoint::Exhausted>,
-}
-
-/// Where a set of operations sits, for [`Definitions::defined_before_some`].
-pub(crate) struct Reach {
-    /// Each block holding one of the operations, with the last one's index.
-    last: BTreeMap<u64, usize>,
-    /// Each block strictly dominating a block in `last`.
-    above: BTreeSet<u64>,
-}
-
-impl Reach {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.last.is_empty()
-    }
 }
 
 /// What a merge of addresses is, solved once over every merge of the function.
@@ -75,6 +60,8 @@ impl Definitions {
         let mut phis = IdMap::new(values);
         let mut positions = IdMap::new(func.id_limit());
         let mut phi_blocks = IdMap::new(values);
+        // What the frame questions ask `constant` of, gathered here so no build rescans the ops.
+        let (mut amounts, mut loads) = (Vec::new(), Vec::new());
         for addr in func.block_addrs() {
             let Some(block) = func.get_block(*addr) else {
                 continue;
@@ -88,6 +75,12 @@ impl Definitions {
             }
             for (index, (id, op)) in block.sited().enumerate() {
                 positions.insert(id, (*addr, index));
+                match op {
+                    SSAOp::IntAdd { a, b, .. } => amounts.extend([*a, *b]),
+                    SSAOp::IntSub { b, .. } | SSAOp::Store { val: b, .. } => amounts.push(*b),
+                    SSAOp::Load { addr, .. } => loads.push(*addr),
+                    _ => {}
+                }
                 if let Some(dst) = op.dst() {
                     defs.insert(*dst, (id, op.clone()));
                 }
@@ -101,10 +94,22 @@ impl Definitions {
             values,
             merges: IdMap::new(values),
             chains: IdMap::new(values),
+            // Only the values the frame questions reach are recorded.
+            constants: IdMap::default(),
             exhausted: None,
         };
+        let mut pending = Vec::new();
+        let Self {
+            defs, constants, ..
+        } = &mut definitions;
+        fold(func, defs, constants, &mut pending, amounts);
         definitions.index_chains(func);
         definitions.solve_merges(func);
+        // What `absolute` is asked, each load address's root, once the merges are solved.
+        let mut constants = std::mem::take(&mut definitions.constants);
+        let roots = (loads.into_iter()).map(|addr| definitions.affine(func, addr).0);
+        fold(func, &definitions.defs, &mut constants, &mut pending, roots);
+        definitions.constants = constants;
         definitions
     }
 
@@ -212,38 +217,32 @@ impl Definitions {
         self.exhausted
     }
 
-    /// The constant a value is, through copies, extensions and constant arithmetic.
+    /// The constant a value computes to at its width, its bits as an offset, for an add or subtract
+    /// amount, a stored value or a load address's root. `O(1)`.
     pub(crate) fn constant(&self, func: &SSAFunction, var: VarId) -> Option<i64> {
-        self.constant_within(func, var, 8)
+        let bits = func.var(var).constant_bits();
+        let folded = || self.constants.get(var).copied().flatten();
+        debug_assert!(
+            bits.is_some() || self.constants.contains(var) || !self.folds(var),
+            "{var:?}: a constant no build asked for"
+        );
+        bits.or_else(folded).map(|bits| bits as i64)
     }
 
-    fn constant_within(&self, func: &SSAFunction, var: VarId, depth: u32) -> Option<i64> {
-        if let Some(bits) = func.var(var).constant_bits() {
-            return Some(bits as i64);
-        }
-        let depth = depth.checked_sub(1)?;
-        let of = |var: VarId| self.constant_within(func, var, depth);
-        match &self.op(var)?.1 {
-            SSAOp::Copy { src, .. } | SSAOp::IntZExt { src, .. } => of(*src),
-            SSAOp::IntSExt { src, .. } => {
-                let bits = func.var(*src).size * 8;
-                let value = of(*src)?;
-                Some(match bits {
-                    1..=63 => (value << (64 - bits)) >> (64 - bits),
-                    _ => value,
-                })
-            }
-            SSAOp::IntAdd { a, b, .. } => Some(of(*a)?.wrapping_add(of(*b)?)),
-            SSAOp::IntSub { a, b, .. } => Some(of(*a)?.wrapping_sub(of(*b)?)),
-            SSAOp::IntMult { a, b, .. } => Some(of(*a)?.wrapping_mul(of(*b)?)),
-            _ => None,
-        }
+    /// Whether `var`'s definition folds over constants.
+    fn folds(&self, var: VarId) -> bool {
+        (self.defs.get(var)).is_some_and(|(_, op)| crate::optimize::folds_over_constants(op))
     }
 
     /// The absolute address a root and offset are, where the root is a constant.
     pub(crate) fn absolute(&self, func: &SSAFunction, (root, offset): Affine) -> Option<u64> {
         let base = self.constant(func, root)?;
         u64::try_from(base.wrapping_add(offset)).ok()
+    }
+
+    /// The block whose merge defines `var`.
+    pub(crate) fn phi_block(&self, var: VarId) -> Option<u64> {
+        self.phi_blocks.get(var).copied()
     }
 
     /// The sources of the merge defining `var`, empty where no merge does.
@@ -265,44 +264,6 @@ impl Definitions {
         match (self.position(a), self.position(b)) {
             (Some((block_a, at)), Some((block_b, bt))) if block_a == block_b => at < bt,
             (Some((block_a, _)), Some((block_b, _))) => func.dominates(block_a, block_b),
-            _ => false,
-        }
-    }
-
-    /// The blocks `ops` sit in, each with its last index, and every block strictly dominating one:
-    /// each idom chain is walked until it meets a marked block, so `O(ops + blocks)` inserts.
-    pub(crate) fn reach_of(
-        &self,
-        func: &SSAFunction,
-        ops: impl IntoIterator<Item = OpId>,
-    ) -> Reach {
-        let mut last = BTreeMap::new();
-        for (block, at) in ops.into_iter().filter_map(|op| self.position(op)) {
-            let held = last.entry(block).or_insert(at);
-            *held = (*held).max(at);
-        }
-        let mut above = BTreeSet::new();
-        for block in last.keys() {
-            let mut up = func.idom(*block);
-            while let Some(dominator) = up.filter(|dominator| above.insert(*dominator)) {
-                up = func.idom(dominator);
-            }
-        }
-        Reach { last, above }
-    }
-
-    /// Whether `var`'s definition, an operation or a merge, runs before some operation of `reach` on
-    /// every path to it. `O(log blocks)`.
-    pub(crate) fn defined_before_some(&self, var: VarId, reach: &Reach) -> bool {
-        let reaches = |block: u64, at: Option<usize>| {
-            reach.above.contains(&block)
-                || (reach.last.get(&block)).is_some_and(|last| at.is_none_or(|at| at < *last))
-        };
-        match (self.defs.get(var), self.phi_blocks.get(var)) {
-            (Some((def, _)), _) => {
-                (self.position(*def)).is_some_and(|(block, at)| reaches(block, Some(at)))
-            }
-            (None, Some(head)) => reaches(*head, None),
             _ => false,
         }
     }
@@ -340,5 +301,167 @@ impl Definitions {
             }
             _ => None,
         }
+    }
+}
+
+/// Each `asked` value's constant through the one evaluator (`crate::constant::computed`), each value
+/// expanded once into `known`, `O(values + operands)`; a merge is never read through.
+fn fold(
+    func: &SSAFunction,
+    defs: &IdMap<VarId, (OpId, Op)>,
+    known: &mut IdMap<VarId, Option<u64>>,
+    pending: &mut Vec<(VarId, bool)>,
+    asked: impl IntoIterator<Item = VarId>,
+) {
+    let literal = |var: VarId| func.var(var).constant_bits();
+    let folds = |var: VarId, known: &IdMap<VarId, _>| {
+        let op = (defs.get(var).map(|(_, op)| op)).filter(|_| literal(var).is_none());
+        op.filter(|op| !known.contains(var) && crate::optimize::folds_over_constants(op))
+    };
+    for var in asked {
+        if folds(var, known).is_none() {
+            continue;
+        }
+        pending.push((var, false));
+        while let Some((var, ready)) = pending.pop() {
+            let op = match ready {
+                true => defs.get(var).map(|(_, op)| op),
+                false => folds(var, known),
+            };
+            let Some(op) = op else {
+                continue;
+            };
+            if !ready {
+                // Unknown until it is folded, so a malformed cycle through it reads no constant.
+                known.insert(var, None);
+                pending.push((var, true));
+                op.for_each_source(|source| pending.push((*source, false)));
+                continue;
+            }
+            let (mut operands, mut count, mut all) = ([0; 3], 0, true);
+            op.for_each_source(|source| {
+                let value = literal(*source).or_else(|| known.get(*source).copied().flatten());
+                match (operands.get_mut(count), value) {
+                    (Some(slot), Some(value)) => *slot = value,
+                    _ => all = false,
+                }
+                count += 1;
+            });
+            let facts = |var: &VarId| crate::op::var_facts(func.var(*var));
+            let folded = all.then(|| crate::constant::computed(op, facts, &operands[..count]));
+            known.insert(var, folded.flatten());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use r2il::{ArchSpec, R2ILBlock, R2ILOp, RegisterDef, SpaceId, Varnode};
+
+    /// D755: AArch64 `sub sp, sp, 1, lsl 12; sub sp, sp, 0xd70` lifts its first amount as
+    /// `0x1 << 0xc`, a constant, so the address it gives is one exact place.
+    #[test]
+    fn a_shifted_immediate_moves_the_stack_pointer_by_a_constant() {
+        let mut arch = ArchSpec::new("aarch64");
+        arch.addr_size = 8;
+        arch.add_register(RegisterDef::new("x0", 0, 8));
+        arch.add_register(RegisterDef::new("sp", 16, 8));
+        let sp = Varnode::register(16, 8);
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.push(R2ILOp::IntLeft {
+            dst: Varnode::unique(0, 8),
+            a: Varnode::constant(1, 8),
+            b: Varnode::constant(0xc, 4),
+        });
+        block.push(R2ILOp::IntSub {
+            dst: sp.clone(),
+            a: sp.clone(),
+            b: Varnode::unique(0, 8),
+        });
+        block.push(R2ILOp::IntSub {
+            dst: sp.clone(),
+            a: sp.clone(),
+            b: Varnode::constant(0xd70, 8),
+        });
+        block.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: sp,
+            val: Varnode::register(0, 8),
+        });
+        let func =
+            SSAFunction::from_blocks_raw(&[block], Some(&crate::Arch::from(arch))).expect("ssa");
+        let defs = Definitions::of(&func);
+        let block = func.get_block(0x1000).expect("block");
+        let (shift, address) =
+            block
+                .sited()
+                .fold((None, None), |(shift, address), (_, op)| match op {
+                    SSAOp::IntLeft { dst, .. } => (Some(*dst), address),
+                    SSAOp::Store { addr, .. } => (shift, Some(*addr)),
+                    _ => (shift, address),
+                });
+        assert_eq!(defs.constant(&func, shift.expect("shift")), Some(0x1000));
+        let (root, offset) = defs.affine(&func, address.expect("store"));
+        assert_eq!(offset, -0x1d70);
+        assert!(defs.op(root).is_none(), "rooted at the entry stack pointer");
+    }
+
+    /// A load's address rooted at `0x1 << 0xc`, no amount and no stored value: the root `absolute`
+    /// reads is folded at build all the same.
+    #[test]
+    fn a_load_through_a_folded_root_is_at_its_absolute_address() {
+        let mut arch = ArchSpec::new("aarch64");
+        arch.addr_size = 8;
+        arch.add_register(RegisterDef::new("x0", 0, 8));
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.push(R2ILOp::IntLeft {
+            dst: Varnode::unique(0, 8),
+            a: Varnode::constant(1, 8),
+            b: Varnode::constant(0xc, 4),
+        });
+        block.push(R2ILOp::Load {
+            dst: Varnode::register(0, 8),
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0, 8),
+        });
+        let func =
+            SSAFunction::from_blocks_raw(&[block], Some(&crate::Arch::from(arch))).expect("ssa");
+        let defs = Definitions::of(&func);
+        let block = func.get_block(0x1000).expect("block");
+        let loaded = (block.ops().iter()).find_map(|op| match op {
+            SSAOp::Load { dst, .. } => Some(*dst),
+            _ => None,
+        });
+        let (_, address, _) = defs.load(&func, loaded.expect("load")).expect("a load");
+        assert_eq!(defs.absolute(&func, address), Some(0x1000));
+    }
+
+    /// A stored value is asked at build: `0x1 << 0xc` stored, read by nothing else, folds.
+    #[test]
+    fn a_stored_value_folds_at_build() {
+        let mut arch = ArchSpec::new("aarch64");
+        arch.addr_size = 8;
+        arch.add_register(RegisterDef::new("x0", 0, 8));
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.push(R2ILOp::IntLeft {
+            dst: Varnode::unique(0, 8),
+            a: Varnode::constant(1, 8),
+            b: Varnode::constant(0xc, 4),
+        });
+        block.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: Varnode::register(0, 8),
+            val: Varnode::unique(0, 8),
+        });
+        let func =
+            SSAFunction::from_blocks_raw(&[block], Some(&crate::Arch::from(arch))).expect("ssa");
+        let defs = Definitions::of(&func);
+        let block = func.get_block(0x1000).expect("block");
+        let stored = (block.ops().iter()).find_map(|op| match op {
+            SSAOp::Store { val, .. } => Some(*val),
+            _ => None,
+        });
+        assert_eq!(defs.constant(&func, stored.expect("store")), Some(0x1000));
     }
 }

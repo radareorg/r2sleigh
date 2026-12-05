@@ -4,8 +4,9 @@
 use crate::common;
 
 use common::{BASE, GLIBC, Literal};
+use r2engine::program::info::Fate;
 use r2engine::program::{Libc, OpenProgram, PlatformEvidence};
-use r2ssa::body_boundary::SlotUse;
+use r2ssa::body_boundary::{SlotId, SlotUse};
 use r2ssa::{SourceFloorCause, SourceUnprovenCall};
 
 /// `f` writes both result registers and reads no argument (`xor eax, eax; pxor xmm0, xmm0`): its
@@ -108,6 +109,39 @@ fn a_cold_call_reads_its_callee_resolved_against_its_owner() {
     );
     assert!(!text.contains(", 7)"), "{text}");
     assert!(!text.contains("UnsupportedInstruction"), "{text}");
+}
+
+/// `g`'s row reads `rdi` exactly, so `f`'s floor naming `g` settles to one, exact; `f` prepared
+/// against `g` at that arity (D610) recovers what `Arity` settles: the one rule's witness (D694).
+#[test]
+fn a_body_prepared_again_recovers_the_arity_its_row_settles() {
+    let mut open = OpenProgram::of(Literal::of_code(
+        HANDED_ON_ONE,
+        &[
+            ("f", BASE, 0x09),
+            ("g", BASE + 0x10, 0x03),
+            ("caller", BASE + 0x20, 0x10),
+        ],
+    ));
+    let text = (open
+        .rendered(BASE + 0x20)
+        .expect("it renders")
+        .response
+        .output)
+        .into_text();
+    assert!(
+        text.contains("f((r2sleigh_word_u32*)(uint64_t)5U)"),
+        "{text}"
+    );
+    let stats = open.analysis_stats();
+    assert_eq!(stats.arity_unwitnessed, 0, "{stats:?}");
+    // One `Arity` composes `f` and `g`, the root's own one more (A1, D730); `g` is stated by its
+    // alone read, never resolved.
+    assert_eq!(
+        (stats.arity.computed, stats.resolved.computed),
+        (2, 1),
+        "{stats:?}"
+    );
 }
 
 /// `HANDED_ON_ONE` with `tail`: `mov edi, 5; mov esi, 7; jmp f` in place of `caller`.
@@ -344,13 +378,16 @@ fn plt_caller(import: &str) -> String {
         .into_text()
 }
 
-/// An import's arity is its declaration's, never its stub's: `_Znwm` is operator new as the C++
-/// runtime declares it, so the call renders with its one argument (P7, C++ runtime).
+/// An import's arity is its declaration's, never its stub's: `_Znwm`'s call renders one argument
+/// (P7); its row cites no header (D411), so the caller's untouched `rsi` reaches it and floors it.
 #[test]
 fn an_import_takes_its_arity_from_its_declaration() {
     let text = plt_caller("_Znwm");
     assert!(text.contains("_Znwm(16"), "{text}");
-    assert!(!text.contains("a floor"), "{text}");
+    assert!(
+        text.contains("the parameters are a floor: at least 0 (a register past them reaches the call to 0x1010)"),
+        "{text}"
+    );
 }
 
 /// An import no declaration states is a gap that says so, never a floor of 0 read off the
@@ -713,6 +750,138 @@ fn an_unfollowed_transfer_is_a_floor_of_that_cause() {
     const CODE: &[u8] = &[0x48, 0x89, 0xf8, 0xff, 0xe0];
     let cause = floor_cause(Literal::of_code(CODE, &[("f", BASE, 5)]));
     assert_eq!(cause, [SourceFloorCause::UnresolvedTransfer]);
+}
+
+/// `f`, glibc's `_IO_sgetn` shape: a vtable slot's `jmp rax`, on its slow path after `rdi`, `rsi`
+/// and `rdx` are spilled around `call check` and reloaded; `check: ret`.
+const SPILLED_INTO_AN_UNRESOLVED_TAIL: &[u8] = &[
+    0x53, // 1000 push rbx
+    0x48, 0x83, 0xec, 0x20, // 1001 sub rsp, 0x20
+    0x48, 0x8b, 0x9f, 0x98, 0x00, 0x00, 0x00, // 1005 mov rbx, [rdi + 0x98]
+    0x48, 0x81, 0xfb, 0x00, 0x01, 0x00, 0x00, // 100c cmp rbx, 0x100
+    0x76, 0x0b, // 1013 jbe 0x1020
+    0x48, 0x8b, 0x43, 0x20, // 1015 mov rax, [rbx + 0x20]
+    0x48, 0x83, 0xc4, 0x20, // 1019 add rsp, 0x20
+    0x5b, // 101d pop rbx
+    0xff, 0xe0, // 101e jmp rax
+    0x48, 0x89, 0x3c, 0x24, // 1020 mov [rsp], rdi
+    0x48, 0x89, 0x74, 0x24, 0x08, // 1024 mov [rsp + 8], rsi
+    0x48, 0x89, 0x54, 0x24, 0x10, // 1029 mov [rsp + 0x10], rdx
+    0xe8, 0x1d, 0x00, 0x00, 0x00, // 102e call 0x1050
+    0x48, 0x8b, 0x3c, 0x24, // 1033 mov rdi, [rsp]
+    0x48, 0x8b, 0x74, 0x24, 0x08, // 1037 mov rsi, [rsp + 8]
+    0x48, 0x8b, 0x54, 0x24, 0x10, // 103c mov rdx, [rsp + 0x10]
+    0x48, 0x8b, 0x43, 0x20, // 1041 mov rax, [rbx + 0x20]
+    0x48, 0x83, 0xc4, 0x20, // 1045 add rsp, 0x20
+    0x5b, // 1049 pop rbx
+    0xff, 0xe0, // 104a jmp rax
+    0xcc, 0xcc, 0xcc, 0xcc, // 104c padding
+    0xc3, // 1050 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1051 padding
+];
+
+/// Registers that reach only an unresolved tail may be its target's arguments, never proven ones:
+/// `f` reads `rdi`, so it takes at least one, a floor its transfer names (D37, D755).
+#[test]
+fn registers_only_an_unresolved_tail_may_read_leave_a_floor() {
+    let functions = [("f", BASE, 0x4c), ("check", BASE + 0x50, 1)];
+    let mut open = OpenProgram::of(Literal::of_code(
+        SPILLED_INTO_AN_UNRESOLVED_TAIL,
+        &functions,
+    ));
+    let info = open.function_info(BASE).expect("it is described");
+    let floor = info.floor.as_ref().expect("its arity is a floor");
+    assert!(
+        floor
+            .causes()
+            .contains(&SourceFloorCause::UnresolvedTransfer),
+        "{floor:?}"
+    );
+    assert_eq!(info.arguments.len(), 1, "{:?}", info.arguments);
+}
+
+/// `f` homes `rdi` and `rsi`, takes the first home's address into `rsi`, reloads both and leaves
+/// through `jmp rax`.
+const HOMES_RELOADED_FOR_AN_UNRESOLVED_TAIL: &[u8] = &[
+    0x48, 0x83, 0xec, 0x28, // 1000 sub rsp, 0x28
+    0x48, 0x89, 0x7c, 0x24, 0x08, // 1004 mov [rsp + 8], rdi
+    0x48, 0x89, 0x74, 0x24, 0x10, // 1009 mov [rsp + 0x10], rsi
+    0x48, 0x8d, 0x74, 0x24, 0x08, // 100e lea rsi, [rsp + 8]
+    0x48, 0x8b, 0x74, 0x24, 0x10, // 1013 mov rsi, [rsp + 0x10]
+    0x48, 0x8b, 0x7c, 0x24, 0x08, // 1018 mov rdi, [rsp + 8]
+    0x48, 0x83, 0xc4, 0x28, // 101d add rsp, 0x28
+    0xff, 0xe0, // 1021 jmp rax
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // padding
+];
+
+/// A dead frame address before an unresolved tail hands nothing on (escaped, it stated 2), and each
+/// home reloaded into its register is a restore (OR22): at least 0, the tail's floor (D37, D755).
+#[test]
+fn a_dead_frame_address_before_an_unresolved_tail_observes_no_home() {
+    let functions = [("f", BASE, 0x23)];
+    let literal = Literal::of_code(HOMES_RELOADED_FOR_AN_UNRESOLVED_TAIL, &functions);
+    let info = OpenProgram::of(literal)
+        .function_info(BASE)
+        .expect("it is described");
+    let floor = info.floor.as_ref().expect("its arity is a floor");
+    assert_eq!(floor.causes(), [SourceFloorCause::UnresolvedTransfer]);
+    assert!(info.arguments.is_empty(), "{:?}", info.arguments);
+}
+
+/// i386 `f` hands `&info` (entry.sp-0x3c) to `g`, glibc's `__sysinfo`: `mov ebx, [esp + 4]` for
+/// `call gs:[0x10]`, the vDSO's system-call entry; `h` uses `int 0x80`. `f` reads what it wrote.
+const I386_SYSCALL_WRAPPERS: &[u8] = &[
+    0x83, 0xec, 0x4c, // 1000 sub esp, 0x4c
+    0x8d, 0x44, 0x24, 0x10, // 1003 lea eax, [esp + 0x10]
+    0x50, // 1007 push eax
+    0xe8, 0x13, 0x00, 0x00, 0x00, // 1008 call 0x1020
+    0x83, 0xc4, 0x04, // 100d add esp, 4
+    0x8b, 0x44, 0x24, 0x14, // 1010 mov eax, [esp + 0x14]
+    0x83, 0xc4, 0x4c, // 1014 add esp, 0x4c
+    0xc3, // 1017 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // padding
+    0x89, 0xda, // 1020 mov edx, ebx
+    0x8b, 0x5c, 0x24, 0x04, // 1022 mov ebx, [esp + 4]
+    0xb8, 0x74, 0x00, 0x00, 0x00, // 1026 mov eax, 0x74
+    0x65, 0xff, 0x15, 0x10, 0x00, 0x00, 0x00, // 102b call gs:[0x10]
+    0x89, 0xd3, // 1032 mov ebx, edx
+    0xc3, // 1034 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // padding
+    0x89, 0xda, // 1040 mov edx, ebx
+    0x8b, 0x5c, 0x24, 0x04, // 1042 mov ebx, [esp + 4]
+    0xb8, 0x74, 0x00, 0x00, 0x00, // 1046 mov eax, 0x74
+    0xcd, 0x80, // 104b int 0x80
+    0x89, 0xd3, // 104d mov ebx, edx
+    0xc3, // 104f ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // padding
+];
+
+/// A wrapper handing the kernel its stack argument in `ebx` reads it, so its arity is no exact 0,
+/// and the object `f` hands it escapes (level01 `__get_phys_pages` and its `struct sysinfo`).
+#[test]
+#[ignore = "red until D756: both wrappers state exactly 0 and f promotes its object's slots"]
+fn an_i386_system_call_wrapper_reads_its_stack_argument() {
+    let functions = [
+        ("f", BASE, 0x18),
+        ("g", BASE + 0x20, 0x15),
+        ("h", BASE + 0x40, 0x10),
+    ];
+    let literal = Literal::of_code(I386_SYSCALL_WRAPPERS, &functions).in_i386();
+    let mut open = OpenProgram::of(literal);
+    for wrapper in [BASE + 0x20, BASE + 0x40] {
+        let info = open.function_info(wrapper).expect("it is described");
+        let exact = info.floor.is_none().then_some(info.arguments.len());
+        assert_ne!(exact, Some(0), "{wrapper:#x}");
+    }
+    let info = open.function_info(BASE).expect("it is described");
+    let object = (info.locals.iter()).find(|local| local.offset == -0x3c);
+    assert!(
+        object.is_some_and(|local| !matches!(local.fate, Some(Fate::Promoted { .. }))),
+        "{:?}",
+        info.locals
+    );
 }
 
 /// `mov eax, esi; ret`, and a caller that hands it `5` in `esi`.
@@ -1145,4 +1314,794 @@ fn a_merge_arm_its_block_never_leaves_to_the_read_under_reads_no_parameter() {
 fn a_merge_arm_whose_flag_no_edge_decides_is_read() {
     let (f, _) = f_and_its_caller(&LIVE_BRANCH_ARM, 0x1d);
     assert_eq!(parameter_count(&f), 4, "{f}");
+}
+
+/// gcc -O2 `long k2(double x) { return fpi(0, 0, 0, 0, 0, 0, x) + 1; }` and `long h2(long a,
+/// double y) { sinkv = a; return k2(y) + 1; }`: `fpi`'s call finds each integer written, xmm0 not.
+const A_DOUBLE_HANDED_THROUGH: &[u8] = &[
+    0x48, 0x83, 0xec, 0x08, // 1000 sub rsp, 8
+    0x45, 0x31, 0xc9, // 1004 xor r9d, r9d
+    0x31, 0xc9, // 1007 xor ecx, ecx
+    0x45, 0x31, 0xc0, // 1009 xor r8d, r8d
+    0x31, 0xd2, // 100c xor edx, edx
+    0x31, 0xf6, // 100e xor esi, esi
+    0x31, 0xff, // 1010 xor edi, edi
+    0xff, 0x15, 0x48, 0x00, 0x00, 0x00, // 1012 call [rip + 0x48]: fpi
+    0x48, 0x83, 0xc4, 0x08, // 1018 add rsp, 8
+    0x48, 0x83, 0xc0, 0x01, // 101c add rax, 1
+    0xc3, // 1020 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1021 padding
+    0x48, 0x83, 0xec, 0x08, // 1030 sub rsp, 8
+    0x48, 0x89, 0x3d, 0x2d, 0x00, 0x00, 0x00, // 1034 mov [rip + 0x2d], rdi: sinkv
+    0xe8, 0xc0, 0xff, 0xff, 0xff, // 103b call 0x1000
+    0x48, 0x83, 0xc4, 0x08, // 1040 add rsp, 8
+    0x48, 0x83, 0xc0, 0x01, // 1044 add rax, 1
+    0xc3, // 1048 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1049 padding
+    0, 0, 0, 0, 0, 0, 0, 0, // 1060 fpi
+    0, 0, 0, 0, 0, 0, 0, 0, // 1068 sinkv
+];
+
+/// `k2` may read a float an indirect call may read, none its parameter: `k2` floors, so `h2`,
+/// handing it its `xmm0`, floors with a residual call, never `k2()` dropping the double (D694).
+#[test]
+fn a_float_register_an_indirect_call_may_read_floors_its_body_and_callers() {
+    let literal = Literal::of_code(
+        A_DOUBLE_HANDED_THROUGH,
+        &[("k2", BASE, 0x21), ("h2", BASE + 0x30, 0x19)],
+    )
+    .writable_data_after(BASE + 0x60);
+    let mut open = OpenProgram::of(literal);
+    let render = |open: &mut OpenProgram<_>, at| {
+        (open.rendered(at).expect("it renders").response.output).into_text()
+    };
+    let k2 = render(&mut open, BASE);
+    assert!(k2.contains("the parameters are a floor"), "{k2}");
+    let h2 = render(&mut open, BASE + 0x30);
+    assert!(!h2.contains("k2()"), "{h2}");
+    assert!(h2.contains("the parameters are a floor"), "{h2}");
+}
+
+/// After `.plt`: `printf(*fmt, 0, 0, 0, 0, 0)` behind `count`, `fmt` in writable data, so its tail
+/// is unbounded; every float reaches the call as the function entered with it.
+const fn printf_counting(count: [u8; 12]) -> [u8; 0x58] {
+    let head: [u8; 0x17] = [
+        0x48, 0x83, 0xec, 0x08, // 1020 sub rsp, 8
+        0x48, 0x8b, 0x3d, 0x25, 0x00, 0x00, 0x00, // 1024 mov rdi, [rip + 0x25]: fmt
+        0x31, 0xf6, // 102b xor esi, esi
+        0x31, 0xd2, // 102d xor edx, edx
+        0x31, 0xc9, // 102f xor ecx, ecx
+        0x45, 0x31, 0xc0, // 1031 xor r8d, r8d
+        0x45, 0x31, 0xc9, // 1034 xor r9d, r9d
+    ];
+    let tail: [u8; 0x0d] = [
+        0xe8, 0xc8, 0xff, 0xff, 0xff, // 1043 call stub
+        0x90, // 1048 nop
+        0x48, 0x83, 0xc4, 0x08, // 1049 add rsp, 8
+        0xc3, // 104d ret
+        0xcc, 0xcc, // 104e padding; 1050 fmt
+    ];
+    let mut text = [0u8; 0x38];
+    let parts: [&[u8]; 3] = [&head, &count, &tail];
+    let (mut at, mut part) = (0, 0);
+    while part < parts.len() {
+        let mut byte = 0;
+        while byte < parts[part].len() {
+            text[at] = parts[part][byte];
+            (at, byte) = (at + 1, byte + 1);
+        }
+        part += 1;
+    }
+    common::plt_then(&text)
+}
+
+/// Five bytes setting the count, then `nop`s.
+const fn counting(set: [u8; 5]) -> [u8; 12] {
+    let mut count = [0x90; 12];
+    let mut at = 0;
+    while at < set.len() {
+        count[at] = set[at];
+        at += 1;
+    }
+    count
+}
+
+/// gcc's `xor eax, eax` before a call passing no float.
+const NO_VECTOR: [u8; 0x58] = printf_counting(counting([0x31, 0xc0, 0x90, 0x90, 0x90]));
+/// gcc's `mov eax, 1` before a call passing one double.
+const ONE_VECTOR: [u8; 0x58] = printf_counting(counting([0xb8, 0x01, 0x00, 0x00, 0x00]));
+/// clang's `mov al, 1`, which leaves the rest of `rax` as it was.
+const ONE_VECTOR_IN_AL: [u8; 0x58] = printf_counting(counting([0xb0, 0x01, 0x90, 0x90, 0x90]));
+/// The count 1 or 0 as `fmt` is null or not: a merge of two constants.
+const ONE_OR_NO_VECTOR: [u8; 0x58] = printf_counting([
+    0x48, 0x85, 0xff, // 1037 test rdi, rdi
+    0xb8, 0x01, 0x00, 0x00, 0x00, // 103a mov eax, 1
+    0x74, 0x02, // 103f je 0x1043
+    0x31, 0xc0, // 1041 xor eax, eax
+]);
+/// `mov eax, 9`, past the 8 the psABI's range allows: no bound.
+const NINE_VECTORS: [u8; 0x58] = printf_counting(counting([0xb8, 0x09, 0x00, 0x00, 0x00]));
+/// gcc `-fno-plt`'s `printf(*fmt, 0, 0, 0, 0, 0)` at `xor eax, eax`, through the import's slot.
+const NO_VECTOR_THROUGH_THE_SLOT: &[u8] = &[
+    0x48, 0x83, 0xec, 0x08, // 1000 sub rsp, 8
+    0x48, 0x8b, 0x3d, 0x45, 0x00, 0x00, 0x00, // 1004 mov rdi, [rip + 0x45]: fmt
+    0x31, 0xf6, // 100b xor esi, esi
+    0x31, 0xd2, // 100d xor edx, edx
+    0x31, 0xc9, // 100f xor ecx, ecx
+    0x45, 0x31, 0xc0, // 1011 xor r8d, r8d
+    0x45, 0x31, 0xc9, // 1014 xor r9d, r9d
+    0x31, 0xc0, // 1017 xor eax, eax
+    0xff, 0x15, 0x29, 0x00, 0x00, 0x00, // 1019 call [rip + 0x29]: the slot
+    0x48, 0x83, 0xc4, 0x08, // 101f add rsp, 8
+    0xc3, // 1023 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1024 padding
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1032 padding
+    0xff, 0x25, 0x02, 0x00, 0x00, 0x00, // 1040 jmp [rip + 2]: the stub
+    0xcc, 0xcc, // 1046 padding
+    0, 0, 0, 0, 0, 0, 0, 0, // 1048 the slot
+    0, 0, 0, 0, 0, 0, 0, 0, // 1050 fmt
+];
+
+/// The registers past the count of the function at `at` that its calls may read, where its arity
+/// is a floor; `None` where it is exact.
+fn listed_past_at(literal: Literal, at: u64) -> Option<Vec<u64>> {
+    let mut open = OpenProgram::of(literal);
+    let prepared = open.prepared(at).expect("it prepares");
+    let shared = prepared.artifact().shared_artifact();
+    let interface = (shared.machine_context().function_interface()).expect("an interface");
+    let floor = interface.arity_floor()?;
+    let past = floor
+        .past()
+        .expect("a floor listing what it may read past its count");
+    Some(past.iter().map(|register| register.offset).collect())
+}
+
+/// [`listed_past_at`] of the function after `.plt` calling `import`, which takes no parameter.
+fn listed_past(code: &'static [u8], import: &str) -> Option<Vec<u64>> {
+    let literal = Literal::plt_wrapped(import, code).writable_data_after(BASE + 0x50);
+    listed_past_at(literal, common::PLT_CALLER)
+}
+
+/// x86-64 Sleigh's `xmm0` to `xmm7`, the System V float argument registers in order.
+const XMM: [u64; 8] = [
+    0x1200, 0x1240, 0x1280, 0x12c0, 0x1300, 0x1340, 0x1380, 0x13c0,
+];
+
+/// `al` bounds the vectors a call to a cited variadic import passes (psABI 3.2.3): 0 is exact, 1 a
+/// floor listing `xmm0`, a merge of constants its largest; through its slot as its stub (D715).
+#[test]
+fn a_variadic_calls_vector_count_bounds_the_float_registers_it_may_read() {
+    assert_eq!(listed_past(&NO_VECTOR, "printf"), None);
+    assert_eq!(listed_past(&ONE_VECTOR, "printf"), Some(vec![XMM[0]]));
+    assert_eq!(listed_past(&ONE_VECTOR_IN_AL, "printf"), Some(vec![XMM[0]]));
+    assert_eq!(listed_past(&ONE_OR_NO_VECTOR, "printf"), Some(vec![XMM[0]]));
+    let slot = Literal::of_code(NO_VECTOR_THROUGH_THE_SLOT, &[("f", BASE, 0x24)])
+        .importing_through(BASE + 0x40..BASE + 0x46, BASE + 0x48, "printf")
+        .running_on(GLIBC)
+        .writable_data_after(BASE + 0x50);
+    assert_eq!(listed_past_at(slot, BASE), None);
+}
+
+/// A count past the psABI's 8 bounds nothing, and a callee no declaration states variadic ignores
+/// `al`: every untouched float may be read.
+#[test]
+fn a_vector_count_bounds_no_callee_not_declared_variadic_and_none_past_eight() {
+    assert_eq!(listed_past(&NINE_VECTORS, "printf"), Some(XMM.to_vec()));
+    assert_eq!(listed_past(&NO_VECTOR, "_ZN3Foo3barEv"), Some(XMM.to_vec()));
+}
+
+/// gcc -O2 `int vlog(const char *fmt, ...) { hook(); va_start(ap, fmt); ... }`, saving under `test
+/// al, al`, and `caller0`/`caller1` passing `al` 0 and 1: `hook` is handed every untouched `xmm`.
+const VARIADIC_FORWARDING_ITS_FLOATS: &[u8] = &[
+    0x53, // 1000 push rbx
+    0x48, 0x89, 0xfb, // 1001 mov rbx, rdi
+    0x48, 0x81, 0xec, 0xd0, 0x00, 0x00, 0x00, // 1004 sub rsp, 0xd0
+    0x48, 0x89, 0x74, 0x24, 0x28, // 100b mov [rsp + 0x28], rsi
+    0x48, 0x89, 0x54, 0x24, 0x30, // 1010 mov [rsp + 0x30], rdx
+    0x48, 0x89, 0x4c, 0x24, 0x38, // 1015 mov [rsp + 0x38], rcx
+    0x4c, 0x89, 0x44, 0x24, 0x40, // 101a mov [rsp + 0x40], r8
+    0x4c, 0x89, 0x4c, 0x24, 0x48, // 101f mov [rsp + 0x48], r9
+    0x84, 0xc0, // 1024 test al, al
+    0x74, 0x37, // 1026 je 0x105f
+    0x0f, 0x29, 0x44, 0x24, 0x50, // 1028 movaps [rsp + 0x50], xmm0
+    0x0f, 0x29, 0x4c, 0x24, 0x60, // 102d movaps [rsp + 0x60], xmm1
+    0x0f, 0x29, 0x54, 0x24, 0x70, // 1032 movaps [rsp + 0x70], xmm2
+    0x0f, 0x29, 0x9c, 0x24, 0x80, 0x00, 0x00, 0x00, // 1037 movaps [rsp + 0x80], xmm3
+    0x0f, 0x29, 0xa4, 0x24, 0x90, 0x00, 0x00, 0x00, // 103f movaps [rsp + 0x90], xmm4
+    0x0f, 0x29, 0xac, 0x24, 0xa0, 0x00, 0x00, 0x00, // 1047 movaps [rsp + 0xa0], xmm5
+    0x0f, 0x29, 0xb4, 0x24, 0xb0, 0x00, 0x00, 0x00, // 104f movaps [rsp + 0xb0], xmm6
+    0x0f, 0x29, 0xbc, 0x24, 0xc0, 0x00, 0x00, 0x00, // 1057 movaps [rsp + 0xc0], xmm7
+    0xff, 0x15, 0x8b, 0x00, 0x00, 0x00, // 105f call [rip + 0x8b]: hook
+    0x48, 0x8d, 0x84, 0x24, 0xe0, 0x00, 0x00, 0x00, // 1065 lea rax, [rsp + 0xe0]
+    0x48, 0x8d, 0x4c, 0x24, 0x08, // 106d lea rcx, [rsp + 8]: ap
+    0x48, 0x89, 0xdf, // 1072 mov rdi, rbx
+    0x48, 0x89, 0x44, 0x24, 0x10, // 1075 mov [rsp + 0x10], rax
+    0x48, 0x8d, 0x44, 0x24, 0x20, // 107a lea rax, [rsp + 0x20]
+    0xc7, 0x44, 0x24, 0x08, 0x08, 0x00, 0x00, 0x00, // 107f mov dword [rsp + 8], 8
+    0xc7, 0x44, 0x24, 0x0c, 0x30, 0x00, 0x00, 0x00, // 1087 mov dword [rsp + 0xc], 0x30
+    0x48, 0x89, 0x44, 0x24, 0x18, // 108f mov [rsp + 0x18], rax
+    0x48, 0x89, 0xce, // 1094 mov rsi, rcx
+    0xff, 0x15, 0x5b, 0x00, 0x00, 0x00, // 1097 call [rip + 0x5b]: sink
+    0x48, 0x81, 0xc4, 0xd0, 0x00, 0x00, 0x00, // 109d add rsp, 0xd0
+    0x5b, // 10a4 pop rbx
+    0xc3, // 10a5 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 10a6 padding
+    0x48, 0x83, 0xec, 0x08, // 10b0 sub rsp, 8
+    0x31, 0xf6, // 10b4 xor esi, esi
+    0x31, 0xd2, // 10b6 xor edx, edx
+    0x31, 0xc9, // 10b8 xor ecx, ecx
+    0x45, 0x31, 0xc0, // 10ba xor r8d, r8d
+    0x45, 0x31, 0xc9, // 10bd xor r9d, r9d
+    0x31, 0xc0, // 10c0 xor eax, eax
+    0xe8, 0x39, 0xff, 0xff, 0xff, // 10c2 call 0x1000
+    0x48, 0x83, 0xc4, 0x08, // 10c7 add rsp, 8
+    0xc3, // 10cb ret
+    0xcc, 0xcc, 0xcc, 0xcc, // 10cc padding
+    0x48, 0x83, 0xec, 0x08, // 10d0 sub rsp, 8
+    0x31, 0xf6, // 10d4 xor esi, esi
+    0x31, 0xd2, // 10d6 xor edx, edx
+    0x31, 0xc9, // 10d8 xor ecx, ecx
+    0x45, 0x31, 0xc0, // 10da xor r8d, r8d
+    0x45, 0x31, 0xc9, // 10dd xor r9d, r9d
+    0xb8, 0x01, 0x00, 0x00, 0x00, // 10e0 mov eax, 1
+    0xe8, 0x16, 0xff, 0xff, 0xff, // 10e5 call 0x1000
+    0x48, 0x83, 0xc4, 0x08, // 10ea add rsp, 8
+    0xc3, // 10ee ret
+    0xcc, // 10ef padding
+    0, 0, 0, 0, 0, 0, 0, 0, // 10f0 hook
+    0, 0, 0, 0, 0, 0, 0, 0, // 10f8 sink
+];
+
+/// A walked variadic body's row states nothing of the floats past its homes that its own calls
+/// are handed, so its callers' counts bound nothing: `vlog` may hand `hook` any `xmm` (D715).
+#[test]
+fn a_vector_count_bounds_no_walked_variadic_body() {
+    let literal = || {
+        Literal::of_code(
+            VARIADIC_FORWARDING_ITS_FLOATS,
+            &[
+                ("vlog", BASE, 0xa6),
+                ("caller0", BASE + 0xb0, 0x1c),
+                ("caller1", BASE + 0xd0, 0x1f),
+            ],
+        )
+        .writable_data_after(BASE + 0xf0)
+    };
+    let mut open = OpenProgram::of(literal());
+    let prepared = open.prepared(BASE).expect("it prepares");
+    let shared = prepared.artifact().shared_artifact();
+    let vlog = (shared.machine_context().function_interface()).expect("an interface");
+    assert!(vlog.is_variadic(), "{vlog:?}");
+    for caller in [BASE + 0xb0, BASE + 0xd0] {
+        assert_eq!(listed_past_at(literal(), caller), Some(XMM.to_vec()));
+    }
+}
+
+/// gcc -O2 `shapes.c`'s `shape_mutual_odd` and `shape_mutual_even`, each a tail jump to the other
+/// carrying `accumulator` in `rsi`, each base case `xor rax, rsi; ret`.
+const MUTUAL_TAIL_JUMPS: &[u8] = &[
+    0xf3, 0x0f, 0x1e, 0xfa, // 1000 endbr64
+    0x48, 0x89, 0xf0, // 1004 mov rax, rsi
+    0x48, 0x85, 0xff, // 1007 test rdi, rdi
+    0x75, 0x0c, // 100a jne 0x1018
+    0x48, 0x35, 0x5a, 0x5a, 0x5a, 0x5a, // 100c xor rax, 0x5a5a5a5a
+    0xc3, // 1012 ret
+    0x0f, 0x1f, 0x44, 0x00, 0x00, // 1013 nop
+    0x48, 0xc1, 0xe0, 0x04, // 1018 shl rax, 4
+    0x48, 0x01, 0xf0, // 101c add rax, rsi
+    0x48, 0x8d, 0x34, 0xb8, // 101f lea rsi, [rax + rdi*4]
+    0x48, 0x83, 0xef, 0x01, // 1023 sub rdi, 1
+    0xeb, 0x07, // 1027 jmp 0x1030
+    0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00, // 1029 nop
+    0xf3, 0x0f, 0x1e, 0xfa, // 1030 endbr64
+    0x48, 0x85, 0xff, // 1034 test rdi, rdi
+    0x75, 0x0f, // 1037 jne 0x1048
+    0xb8, 0xa5, 0xa5, 0xa5, 0xa5, // 1039 mov eax, 0xa5a5a5a5
+    0x48, 0x31, 0xf0, // 103e xor rax, rsi
+    0xc3, // 1041 ret
+    0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00, // 1042 nop
+    0x48, 0x89, 0xf0, // 1048 mov rax, rsi
+    0x48, 0xc1, 0xe0, 0x05, // 104b shl rax, 5
+    0x48, 0x29, 0xf0, // 104f sub rax, rsi
+    0x48, 0x8d, 0x34, 0x38, // 1052 lea rsi, [rax + rdi]
+    0x48, 0x83, 0xef, 0x01, // 1056 sub rdi, 1
+    0xeb, 0xa4, // 105a jmp 0x1000
+    0x0f, 0x1f, 0x40, 0x00, // 105c nop
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1060 padding
+];
+
+/// A read only a direct return beside a tail hands back is a read: both take two parameters, each
+/// tail passes two, no accumulator residual (D694); both may-read sets hold `rsi` (A1, D730).
+#[test]
+fn a_read_a_direct_return_hands_back_beside_a_tail_is_a_parameter_of_both_members() {
+    let mut open = OpenProgram::of(Literal::of_code(
+        MUTUAL_TAIL_JUMPS,
+        &[("odd", BASE, 0x29), ("even", BASE + 0x30, 0x2c)],
+    ));
+    for (at, partner) in [(BASE, "even"), (BASE + 0x30, "odd")] {
+        let text = (open.rendered(at).expect("it renders").response.output).into_text();
+        assert_eq!(common::parameters(&text).len(), 2, "{text}");
+        let arguments = common::call_arguments(&text, partner).expect(&text);
+        assert_eq!(arguments.len(), 2, "{text}");
+        assert!(!text.contains("r2sleigh_residual"), "{text}");
+    }
+    let stats = open.analysis_stats();
+    if let Some(contained) = witnessed(&stats) {
+        assert!(contained >= 2, "{stats:?}");
+    }
+}
+
+/// `keep` is glibc's `__lll_lock_wait_private` (`push rdx`/`pop rdx`); `caller` hands it rdi, rdx;
+/// `moved` pops rdx into rax, `used` adds to it; `reads` reads rdx past `call keep` (openlog).
+const KEPT_BY_PUSH_AND_POP: &[u8] = &[
+    0x52, // 1000 push rdx
+    0xba, 0x02, 0x00, 0x00, 0x00, // 1001 mov edx, 2
+    0x8b, 0x07, // 1006 mov eax, [rdi]
+    0x01, 0xd0, // 1008 add eax, edx
+    0x5a, // 100a pop rdx
+    0xc3, // 100b ret
+    0xcc, 0xcc, 0xcc, 0xcc, // 100c padding
+    0x53, // 1010 push rbx
+    0xe8, 0xea, 0xff, 0xff, 0xff, // 1011 call 0x1000
+    0x5b, // 1016 pop rbx
+    0xc3, // 1017 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1018 padding
+    0x52, // 1020 push rdx
+    0x58, // 1021 pop rax
+    0xc3, // 1022 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1023 padding
+    0x52, // 1030 push rdx
+    0x8d, 0x42, 0x01, // 1031 lea eax, [rdx + 1]
+    0x5a, // 1034 pop rdx
+    0xc3, // 1035 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1036 padding
+    0xe8, 0xbb, 0xff, 0xff, 0xff, // 1040 call 0x1000
+    0x48, 0x8d, 0x42, 0x01, // 1045 lea rax, [rdx + 1]
+    0xc3, // 1049 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 104a padding
+];
+
+/// rdx back in rdx is no read (OR22), in rax or used it is; the kept set states the restore (D758),
+/// so `keep` takes rdi exactly and `reads`, reading rdx past the call, takes it exactly.
+#[test]
+fn a_register_kept_by_push_and_pop_is_no_parameter_of_the_body_or_its_callers() {
+    let mut open = OpenProgram::of(Literal::of_code(
+        KEPT_BY_PUSH_AND_POP,
+        &[
+            ("keep", BASE, 0x0c),
+            ("caller", BASE + 0x10, 0x08),
+            ("moved", BASE + 0x20, 0x03),
+            ("used", BASE + 0x30, 0x06),
+            ("reads", BASE + 0x40, 0x0a),
+        ],
+    ));
+    open.analyse_program().expect("it surveys");
+    for (at, taken) in [
+        (BASE, 1),
+        (BASE + 0x10, 1),
+        (BASE + 0x20, 3),
+        (BASE + 0x30, 3),
+    ] {
+        let text = (open.rendered(at).expect("it renders").response.output).into_text();
+        assert_eq!(common::parameters(&text).len(), taken, "{text}");
+    }
+    let text = (open
+        .rendered(BASE + 0x10)
+        .expect("it renders")
+        .response
+        .output)
+        .into_text();
+    assert_eq!(
+        common::call_arguments(&text, "keep").map(|a| a.len()),
+        Some(1),
+        "{text}"
+    );
+    for (at, taken) in [(BASE, 1), (BASE + 0x40, 3)] {
+        let info = open.function_info(at).expect("it is described");
+        assert_eq!(info.arguments.len(), taken, "{:?}", info.arguments);
+        assert_eq!(info.floor, None, "{at:#x}: {:?}", info.floor);
+    }
+    if let Some(contained) = witnessed(&open.analysis_stats()) {
+        assert!(contained >= 5, "{contained}");
+    }
+}
+
+/// `keep3` saves and restores rdi, rsi and rdx around writing them; `wrap` only calls it; `sum3` and
+/// `sum3w` read all three past `call keep3` and `call wrap` (D758: the kept set states a restore).
+const KEPT_THROUGH_A_RESTORE: &[u8] = &[
+    0x57, // 1000 push rdi
+    0x56, // 1001 push rsi
+    0x52, // 1002 push rdx
+    0xbf, 0x01, 0x00, 0x00, 0x00, // 1003 mov edi, 1
+    0xbe, 0x02, 0x00, 0x00, 0x00, // 1008 mov esi, 2
+    0xba, 0x03, 0x00, 0x00, 0x00, // 100d mov edx, 3
+    0x31, 0xc0, // 1012 xor eax, eax
+    0x5a, // 1014 pop rdx
+    0x5e, // 1015 pop rsi
+    0x5f, // 1016 pop rdi
+    0xc3, // 1017 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1018 padding
+    0xe8, 0xdb, 0xff, 0xff, 0xff, // 1020 call 0x1000
+    0xc3, // 1025 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1026 padding
+    0xe8, 0xcb, 0xff, 0xff, 0xff, // 1030 call 0x1000
+    0x48, 0x8d, 0x04, 0x37, // 1035 lea rax, [rdi + rsi]
+    0x48, 0x01, 0xd0, // 1039 add rax, rdx
+    0xc3, // 103c ret
+    0xcc, 0xcc, 0xcc, // 103d padding
+    0xe8, 0xdb, 0xff, 0xff, 0xff, // 1040 call 0x1020
+    0x48, 0x8d, 0x04, 0x37, // 1045 lea rax, [rdi + rsi]
+    0x48, 0x01, 0xd0, // 1049 add rax, rdx
+    0xc3, // 104c ret
+];
+
+/// A caller reading registers its callee restores reads its own entry values, directly and through
+/// a body that only calls the restorer: `sum3` takes 3 exactly, `keep3` none (D758, OR22).
+#[test]
+fn a_caller_reads_past_a_call_the_registers_its_callee_restores() {
+    let mut open = OpenProgram::of(Literal::of_code(
+        KEPT_THROUGH_A_RESTORE,
+        &[
+            ("keep3", BASE, 0x18),
+            ("wrap", BASE + 0x20, 0x06),
+            ("sum3", BASE + 0x30, 0x0d),
+            ("sum3w", BASE + 0x40, 0x0d),
+        ],
+    ));
+    open.analyse_program().expect("it surveys");
+    for (at, taken) in [
+        (BASE, 0),
+        (BASE + 0x20, 0),
+        (BASE + 0x30, 3),
+        (BASE + 0x40, 3),
+    ] {
+        let info = open.function_info(at).expect("it is described");
+        assert_eq!(info.arguments.len(), taken, "{at:#x}: {:?}", info.arguments);
+        assert_eq!(info.floor, None, "{at:#x}: {:?}", info.floor);
+    }
+    for (at, callee) in [(BASE + 0x30, "keep3"), (BASE + 0x40, "wrap")] {
+        let text = (open.rendered(at).expect("it renders").response.output).into_text();
+        assert_eq!(common::parameters(&text).len(), 3, "{text}");
+        let arguments = common::call_arguments(&text, callee).map(|a| a.len());
+        assert_eq!(arguments, Some(0), "{text}");
+        assert!(!text.contains("r2sleigh_residual"), "{text}");
+    }
+    if let Some(contained) = witnessed(&open.analysis_stats()) {
+        assert!(contained >= 4, "{contained}");
+    }
+}
+
+/// `read_into_save`: rdx saved, then `read(0, rsp, 8)` reads into its slot before `pop rdx`;
+/// `use_read`: `call read_into_save; lea rax, [rdx + 1]`.
+const READ_INTO_THE_SAVE: &[u8] = &[
+    0x52, // 1000 push rdx
+    0x48, 0x89, 0xe6, // 1001 mov rsi, rsp
+    0x31, 0xc0, // 1004 xor eax, eax
+    0x31, 0xff, // 1006 xor edi, edi
+    0xba, 0x08, 0x00, 0x00, 0x00, // 1008 mov edx, 8
+    0x0f, 0x05, // 100d syscall
+    0x5a, // 100f pop rdx
+    0xc3, // 1010 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1011 padding
+    0xe8, 0xdb, 0xff, 0xff, 0xff, // 1020 call 0x1000
+    0x48, 0x8d, 0x42, 0x01, // 1025 lea rax, [rdx + 1]
+    0xc3, // 1029 ret
+];
+
+/// A `syscall` may write the slot a save went to, so the load back is no restore: past the call the
+/// caller reads what the callee left in rdx, never its own entry (D758, Non-Negotiable 8).
+#[test]
+fn a_save_an_unstated_write_may_reach_is_no_restore() {
+    let mut open = OpenProgram::of(Literal::of_code(
+        READ_INTO_THE_SAVE,
+        &[
+            ("read_into_save", BASE, 0x11),
+            ("use_read", BASE + 0x20, 0x0a),
+        ],
+    ));
+    open.analyse_program().expect("it surveys");
+    let text = (open
+        .rendered(BASE + 0x20)
+        .expect("it renders")
+        .response
+        .output)
+        .into_text();
+    let returned = text
+        .lines()
+        .find(|line| line.trim_start().starts_with("return"));
+    let returned = returned.expect("a return");
+    assert!(!returned.contains("arg"), "{text}");
+}
+
+/// AArch64 gcc -O0 `narrow64` (`branchy.c`): x0 saved and loaded back, argument and result both;
+/// `caller` hands it x1 and adds one to what comes back in w0.
+const NARROW64: &[u8] = &[
+    0xff, 0x43, 0x00, 0xd1, // 1000 sub sp, sp, 16
+    0xe0, 0x07, 0x00, 0xf9, // 1004 str x0, [sp, 8]
+    0xe0, 0x07, 0x40, 0xf9, // 1008 ldr x0, [sp, 8]
+    0xff, 0x43, 0x00, 0x91, // 100c add sp, sp, 16
+    0xc0, 0x03, 0x5f, 0xd6, // 1010 ret
+    0x1f, 0x20, 0x03, 0xd5, // 1014 nop
+    0x1f, 0x20, 0x03, 0xd5, // 1018 nop
+    0x1f, 0x20, 0x03, 0xd5, // 101c nop
+    0xfd, 0x7b, 0xbf, 0xa9, // 1020 stp x29, x30, [sp, -16]!
+    0xfd, 0x03, 0x00, 0x91, // 1024 mov x29, sp
+    0xe0, 0x03, 0x01, 0xaa, // 1028 mov x0, x1
+    0xf5, 0xff, 0xff, 0x97, // 102c bl 0x1000
+    0x00, 0x04, 0x00, 0x11, // 1030 add w0, w0, 1
+    0xfd, 0x7b, 0xc1, 0xa8, // 1034 ldp x29, x30, [sp], 16
+    0xc0, 0x03, 0x5f, 0xd6, // 1038 ret
+];
+
+/// x0 saved and loaded back is also the result `narrow64` names, so the copy back hands its parameter
+/// back as that result, and `caller`'s call renders with x1 (D758, OR22).
+#[test]
+fn an_aarch64_slot_round_trip_into_the_result_register_is_its_parameter_returned() {
+    let mut open = OpenProgram::of(
+        Literal::of_code(
+            NARROW64,
+            &[("narrow64", BASE, 0x14), ("caller", BASE + 0x20, 0x1c)],
+        )
+        .in_aarch64(),
+    );
+    open.analyse_program().expect("it surveys");
+    for (at, taken) in [(BASE, 1), (BASE + 0x20, 2)] {
+        let info = open.function_info(at).expect("it is described");
+        assert_eq!(info.arguments.len(), taken, "{at:#x}: {:?}", info.arguments);
+        assert_eq!(info.floor, None, "{at:#x}: {:?}", info.floor);
+    }
+    let prepared = open.prepared(BASE).expect("it prepares");
+    let shared = prepared.artifact().shared_artifact();
+    let interface = (shared.machine_context().function_interface()).expect("an interface");
+    assert!(interface.result_holds_input(), "{interface:?}");
+    let text = (open
+        .rendered(BASE + 0x20)
+        .expect("it renders")
+        .response
+        .output)
+        .into_text();
+    let arguments = common::call_arguments(&text, "narrow64").map(|a| a.len());
+    assert_eq!(arguments, Some(1), "{text}");
+    assert_eq!(common::parameters(&text).len(), 2, "{text}");
+}
+
+/// `f`: `lea rax, [rdi + 1]; movapd xmm0, xmm1; ret`, writing both result lanes, so alone its result
+/// is unproven; `caller`: `movapd xmm1, xmm0; mov edi, 5; call f; addsd xmm0, xmm0`.
+const BOTH_LANES_WRITTEN: &[u8] = &[
+    0x48, 0x8d, 0x47, 0x01, // 1000 lea rax, [rdi + 1]
+    0x66, 0x0f, 0x28, 0xc1, // 1004 movapd xmm0, xmm1
+    0xc3, // 1008 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1009 padding
+    0x48, 0x83, 0xec, 0x08, // 1010 sub rsp, 8
+    0x66, 0x0f, 0x28, 0xc8, // 1014 movapd xmm1, xmm0
+    0xbf, 0x05, 0x00, 0x00, 0x00, // 1018 mov edi, 5
+    0xe8, 0xde, 0xff, 0xff, 0xff, // 101d call 0x1000
+    0xf2, 0x0f, 0x58, 0xc0, // 1022 addsd xmm0, xmm0
+    0x48, 0x83, 0xc4, 0x08, // 1026 add rsp, 8
+    0xc3, // 102a ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 102b padding
+];
+
+/// A caller may read either lane of an unproven result, so what feeds the float lane is read: `f`
+/// takes the `xmm1` `caller` hands it, never `f(5)` dropping the double (D694).
+#[test]
+fn a_read_feeding_a_lane_of_an_unproven_result_is_a_parameter() {
+    let text = OpenProgram::of(Literal::of_code(
+        BOTH_LANES_WRITTEN,
+        &[("f", BASE, 0x09), ("caller", BASE + 0x10, 0x1b)],
+    ))
+    .rendered(BASE + 0x10)
+    .expect("it renders")
+    .response
+    .output
+    .into_text();
+    let arguments = common::call_arguments(&text, "f").expect(&text);
+    assert_eq!(arguments.len(), 3, "{text}");
+    assert_eq!(common::bare(&arguments[2]), "arg0", "{text}");
+    assert_eq!(common::parameters(&text).len(), 1, "{text}");
+}
+
+/// `g`: `sub rsp, 8; call rdi; add rsp, 8; ret`, so every slot but `rdi` it may hand the indirect
+/// call is one it may read past its one parameter; `f`: `mov rdx, rsi; jmp g`.
+const HANDED_TO_A_FLOOR: &[u8] = &[
+    0x48, 0x83, 0xec, 0x08, // 1000 sub rsp, 8
+    0xff, 0xd7, // 1004 call rdi
+    0x48, 0x83, 0xc4, 0x08, // 1006 add rsp, 8
+    0xc3, // 100a ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 100b padding
+    0x48, 0x89, 0xf2, // 1010 mov rdx, rsi
+    0xe9, 0xe8, 0xff, 0xff, 0xff, // 1013 jmp 0x1000
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1018 padding
+];
+
+/// `g`: `syscall; ret`, a floor listing no register; `f`: `mov rsi, rdi; xor edi, edi; jmp g`, so
+/// `g` may read `rdi`'s entry in `rsi` (ld-2.31.so `print_missing_version`'s shape).
+const MOVED_TO_A_PINNED_TAIL: &[u8] = &[
+    0x0f, 0x05, // 1000 syscall
+    0xc3, // 1002 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1003 padding
+    0x48, 0x89, 0xfe, // 1010 mov rsi, rdi
+    0x31, 0xff, // 1013 xor edi, edi
+    0xe9, 0xe6, 0xff, 0xff, 0xff, // 1015 jmp 0x1000
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 101a padding
+];
+
+/// Thumb `g`: `svc 0; bx lr`, a floor listing nothing; `f`: armeb `0x11094`'s `push {lr}; movs r3,
+/// 0; sub sp, 0xc; str r2, [sp, 4]; mov r2, r3; str r3, [sp]; bl g`: `g` may read `r2`'s entry.
+const STORED_FOR_A_FLOOR: &[u8] = &[
+    0x00, 0xdf, // 1000 svc 0
+    0x70, 0x47, // 1002 bx lr
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1004 padding
+    0x00, 0xb5, // 1010 push {lr}
+    0x00, 0x23, // 1012 movs r3, 0
+    0x83, 0xb0, // 1014 sub sp, 0xc
+    0x01, 0x92, // 1016 str r2, [sp, 4]
+    0x1a, 0x46, // 1018 mov r2, r3
+    0x00, 0x93, // 101a str r3, [sp]
+    0xff, 0xf7, 0xf0, 0xff, // 101c bl 0x1000
+    0x03, 0xb0, // 1020 add sp, 0xc
+    0x00, 0xbd, // 1022 pop {pc}
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1024 padding
+];
+
+/// `.plt`, `caller`: `test rdi, rdi; je out; cvtsi2ss xmm0, rdi; call ceilf; ret; out: call g; ret`,
+/// `g`: `ret`. xmm0's upper bytes are the entry's, which `ceilf(float)` never reads (ts3server 0x5d1450).
+const CEILF_OF_AN_INTEGER: [u8; 0x58] = common::plt_then(&[
+    0x48, 0x85, 0xff, // 1020 test rdi, rdi
+    0x74, 0x13, // 1023 je 0x1038
+    0xf3, 0x48, 0x0f, 0x2a, 0xc7, // 1025 cvtsi2ss xmm0, rdi
+    0x48, 0x83, 0xec, 0x08, // 102a sub rsp, 8
+    0xe8, 0xdd, 0xff, 0xff, 0xff, // 102e call 0x1010
+    0x48, 0x83, 0xc4, 0x08, // 1033 add rsp, 8
+    0xc3, // 1037 ret
+    0x48, 0x83, 0xec, 0x08, // 1038 sub rsp, 8
+    0xe8, 0x07, 0x00, 0x00, 0x00, // 103c call 0x1048
+    0x48, 0x83, 0xc4, 0x08, // 1041 add rsp, 8
+    0xc3, // 1045 ret
+    0xcc, 0xcc, // 1046 padding
+    0xc3, // 1048 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1049
+]);
+
+/// `.plt`, then `caller`: `sub rsp, 8; addss xmm0, xmm1; call ceilf; add rsp, 8; ret`: ceilf's
+/// listed float reads the entry xmm0 and xmm1 through the sum alone.
+const CEILF_OF_A_SUM: [u8; 0x32] = common::plt_then(&[
+    0x48, 0x83, 0xec, 0x08, // 1020 sub rsp, 8
+    0xf3, 0x0f, 0x58, 0xc1, // 1024 addss xmm0, xmm1
+    0xe8, 0xe3, 0xff, 0xff, 0xff, // 1028 call 0x1010
+    0x48, 0x83, 0xc4, 0x08, // 102d add rsp, 8
+    0xc3, // 1031 ret
+]);
+
+/// A1's own witness from below: the entry bytes a stated import's listed argument reads are read
+/// raw, so narrowing its root to the listed bytes drops none of them (`mutants_d730.py`).
+#[test]
+fn a1_a_stated_import_reads_the_entry_bytes_its_listed_argument_covers() {
+    use r2ssa::dense::DenseId;
+    let literal = Literal::plt_wrapped("ceilf", &CEILF_OF_A_SUM);
+    let mut open = OpenProgram::of(literal);
+    let prepared = open.prepared(common::PLT_CALLER).expect("it prepares");
+    let artifact = prepared.artifact().shared_artifact();
+    let boundary = artifact.facts().body_boundary.as_ref();
+    let skeleton = (boundary.and_then(|boundary| boundary.skeleton.as_ref())).expect("a skeleton");
+    let raw = skeleton.raw.as_ref();
+    assert_eq!(raw.is_some(), r2ssa::arity::WITNESS, "{skeleton:?}");
+    let Some(raw) = raw else {
+        return;
+    };
+    let float = (skeleton.registers.iter())
+        .position(|(class, _)| *class == r2source::convention::SlotClass::Float)
+        .expect("a float slot");
+    let (xmm0, xmm1) = (SlotId::from_index(float), SlotId::from_index(float + 1));
+    assert!(raw.contains(xmm0) && raw.contains(xmm1), "{skeleton:?}");
+}
+
+/// The rows A1 checked, none failing, where the build runs the witness; none counted otherwise (D743).
+fn witnessed(stats: &r2engine::query::AnalysisStats) -> Option<u64> {
+    let counted = (stats.arity_contained).zip(stats.arity_uncontained);
+    assert_eq!(counted.is_some(), r2ssa::arity::WITNESS, "{stats:?}");
+    counted.map(|(contained, uncontained)| {
+        assert_eq!(uncontained, 0, "{stats:?}");
+        contained
+    })
+}
+
+/// A1, whatever renders: a slot a settled body reads raw or hands a callee where it may read is in
+/// its may-read set, on every body of the fixtures below (D730; `mutants_d730.py`).
+#[test]
+fn a1_every_slot_a_settled_body_reads_raw_or_hands_on_is_one_it_may_read() {
+    let contained = |literal: Literal, bodies: &[(&str, u64, u64)]| {
+        let mut open = OpenProgram::of(literal);
+        // `afi` asks the row where no C is graded (ARM 32-bit).
+        for (_, at, _) in bodies {
+            let _ = open.rendered(*at);
+            let _ = open.function_info(*at);
+        }
+        let stats = open.analysis_stats();
+        // Every body is a root here, so each has a row; a transient one may be solved again.
+        if let Some(contained) = witnessed(&stats) {
+            assert!(contained >= bodies.len() as u64, "{bodies:?}: {stats:?}");
+        }
+    };
+    let of_code = |code, bodies: &[(&str, u64, u64)]| {
+        contained(Literal::of_code(code, bodies), bodies);
+    };
+    // Both rows of the mutual recursion.
+    of_code(
+        MUTUAL_TAIL_JUMPS,
+        &[("odd", BASE, 0x29), ("even", BASE + 0x30, 0x2c)],
+    );
+    // The two-lane callee and its caller.
+    of_code(
+        BOTH_LANES_WRITTEN,
+        &[("f", BASE, 0x09), ("caller", BASE + 0x10, 0x1b)],
+    );
+    // `f` hands `rsi` to `g` in `rsi` and `rdx` and reads nothing itself.
+    of_code(
+        HANDED_TO_A_FLOOR,
+        &[("g", BASE, 0x0b), ("f", BASE + 0x10, 0x08)],
+    );
+    // `f` hands `rdi` to a floor listing nothing, in `rsi` alone.
+    of_code(
+        MOVED_TO_A_PINNED_TAIL,
+        &[("g", BASE, 0x03), ("f", BASE + 0x10, 0x0a)],
+    );
+    // `f` stores `r2` where a floor listing nothing may read its argument area.
+    let bodies = [("g", BASE, 0x04), ("f", BASE + 0x10, 0x14)];
+    contained(
+        Literal::of_code(STORED_FOR_A_FLOOR, &bodies).in_thumb(),
+        &bodies,
+    );
+    // A stated import reads its listed argument's bytes of the register it is handed.
+    let ceilf = Literal::plt_wrapped("ceilf", &CEILF_OF_AN_INTEGER);
+    contained(
+        ceilf,
+        &[("caller", common::PLT_CALLER, 0x26), ("g", BASE + 0x48, 1)],
+    );
+}
+
+/// `f`: `addsd xmm0, xmm1; mov eax, 1; ret`, both result lanes written, so alone its result is
+/// unproven; `caller`: `call f; add eax, 1; ret` decides it is eax.
+const FLOAT_LANE_BESIDE_EAX: &[u8] = &[
+    0xf2, 0x0f, 0x58, 0xc1, // 1000 addsd xmm0, xmm1
+    0xb8, 0x01, 0x00, 0x00, 0x00, // 1004 mov eax, 1
+    0xc3, // 1009 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 100a padding
+    0xe8, 0xeb, 0xff, 0xff, 0xff, // 1010 call 0x1000
+    0x83, 0xc0, 0x01, // 1015 add eax, 1
+    0xc3, // 1018 ret
+];
+
+/// `f`'s alone read, `Arity` row and own `pdd` (prepared against the decided `int`) state the two
+/// floats its xmm0 lane reads (D734; pumasim `QWidget::repaint` stated 7, 7 and 6).
+#[test]
+fn a_root_states_its_row_whatever_its_result_decides() {
+    let mut open = OpenProgram::of(Literal::of_code(
+        FLOAT_LANE_BESIDE_EAX,
+        &[("f", BASE, 0x0a), ("caller", BASE + 0x10, 0x09)],
+    ));
+    open.analyse_program().expect("it surveys");
+    let own = (open.rendered(BASE).expect("it renders").response.output).into_text();
+    let caller = (open
+        .rendered(BASE + 0x10)
+        .expect("it renders")
+        .response
+        .output)
+        .into_text();
+    assert!(own.contains("f(double arg0, double arg1)"), "{own}");
+    assert!(caller.contains("f(arg0, arg1)"), "{caller}");
+    let stats = open.analysis_stats();
+    assert_eq!(stats.arity_unwitnessed, 0, "{stats:?}");
 }

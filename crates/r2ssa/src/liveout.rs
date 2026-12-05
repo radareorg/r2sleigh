@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::CanonicalStorageId;
 use crate::function::SSAFunction;
-use crate::graph::{SsaGraph, ValueId};
+use crate::graph::{BlockId, SsaGraph, ValueId};
 
 /// The values a function hands back to its caller.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -59,6 +59,69 @@ fn passing_tail(
         && !storages.is_empty()
         && (storages.iter()).all(|storage| func.call_passes(target.offset, *storage))
 }
+/// Whether `block`, walked back until `return_storage` is covered, covers it, and whether a call
+/// ends the walk first; `record` takes each definition read (adr-call-boundary.md). O(ops + phis).
+fn reach_in_block(
+    func: &SSAFunction,
+    graph: &SsaGraph,
+    block: BlockId,
+    return_storage: CanonicalStorageId,
+    record: &mut dyn FnMut(ValueId),
+) -> (bool, bool) {
+    let storage_of = |id: &ValueId| graph.value(*id)?.canonical_storage;
+    let ops = || (graph.op_insts(block).iter()).filter_map(|inst| graph.op(*inst));
+    let mut defined_here = false;
+    // Whether a call on this path leaves the return register holding a
+    // value this function never defines.
+    let mut clobbered = false;
+    // The last write to the location wins, and one write need not be the whole value: walk back
+    // until the location is covered, naming every definition the caller reads.
+    for op in ops().rev() {
+        // The shared rule, so this walk and the return boundary's cannot drift.
+        if crate::reaching_rules::op_ends_reaching_walk(func, graph, op, return_storage) {
+            clobbered = true;
+            break;
+        }
+        let Some(dst) = op.dst() else {
+            continue;
+        };
+        let Some(storage) = storage_of(dst) else {
+            continue;
+        };
+        if !contributes_to(storage, return_storage) {
+            continue;
+        }
+        record(*dst);
+        if covers_fully(storage, return_storage) {
+            defined_here = true;
+            break;
+        }
+    }
+    // Only a write covering the whole return storage replaces the merge; a narrower one leaves the
+    // rest to the phi. Asked once, of the first phi that contributes: one scan of the ops per block.
+    let mut overwritten = None;
+    let phis = (graph.phi_insts(block).iter()).filter_map(|inst| graph.inst(*inst)?.output);
+    for phi in phis {
+        let Some(storage) = storage_of(&phi) else {
+            continue;
+        };
+        if !contributes_to(storage, return_storage) {
+            continue;
+        }
+        let overwritten = *overwritten.get_or_insert_with(|| {
+            ops().any(|op| {
+                (op.dst().and_then(storage_of))
+                    .is_some_and(|written| covers_fully(written, return_storage))
+            })
+        });
+        if overwritten {
+            continue;
+        }
+        defined_here |= covers_fully(storage, return_storage);
+        record(phi);
+    }
+    (defined_here, clobbered)
+}
 
 /// Whether a write puts some of the returned bytes in place.
 ///
@@ -86,6 +149,7 @@ impl FunctionLiveOut {
             reason = "the members of one entity (a certificate, carrier, return or component): a few ids each, where a dense index would cost O(values) per entity"
         )
     )]
+    #[cfg_attr(feature = "work-meter", track_caller)]
     pub fn compute(
         func: &SSAFunction,
         graph: &SsaGraph,
@@ -153,6 +217,7 @@ impl FunctionLiveOut {
             reason = "the members of one entity (a certificate, carrier, return or component): a few ids each, where a dense index would cost O(values) per entity"
         )
     )]
+    #[cfg_attr(feature = "work-meter", track_caller)]
     fn collect_reaching(
         &mut self,
         func: &SSAFunction,
@@ -168,81 +233,22 @@ impl FunctionLiveOut {
         let mut seen = BTreeSet::new();
         let mut pending =
             (from.into_iter().map(|addr| (addr, false))).collect::<std::collections::VecDeque<_>>();
+        let mut walked = 0;
         while let Some((addr, mut written)) = pending.pop_front() {
             if !seen.insert((addr, written)) {
                 continue;
             }
+            walked += 1;
             let Some(block) = graph.block_id_for_addr(addr) else {
                 continue;
             };
-            let storage_of = |id: &ValueId| graph.value(*id)?.canonical_storage;
-            let ops = || {
-                graph
-                    .op_insts(block)
-                    .iter()
-                    .filter_map(|inst| graph.op(*inst))
+            let mut record = |value: ValueId| {
+                written = true;
+                let new = self.values.insert(value);
+                found |= here.as_deref_mut().map_or(new, |here| here.insert(value));
             };
-            let mut defined_here = false;
-            // Whether a call on this path leaves the return register holding a
-            // value this function never defines.
-            let mut clobbered = false;
-            // The last write to the *location* wins, and one write need not be
-            // the whole value. `xor eax, eax` followed by `sete al` leaves the
-            // returned `RAX` composed of a full-width zero and a one-byte
-            // result, so matching the return storage by width alone saw only
-            // the zero and left everything the comparison computed observed by
-            // nothing. Walking back until the location is covered names every
-            // definition the caller actually reads.
-            for op in ops().rev() {
-                // The shared rule, so this walk and the return boundary's
-                // cannot drift. Walking past a call named the last thing put in
-                // the register before it -- for a function whose final act is
-                // `warnx(fmt, ...)`, the format string -- as the value
-                // returned.
-                if crate::reaching_rules::op_ends_reaching_walk(func, graph, op, return_storage) {
-                    clobbered = true;
-                    break;
-                }
-                let Some(dst) = op.dst() else {
-                    continue;
-                };
-                let Some(storage) = storage_of(dst) else {
-                    continue;
-                };
-                if !contributes_to(storage, return_storage) {
-                    continue;
-                }
-                written = true;
-                let new = self.values.insert(*dst);
-                found |= here.as_deref_mut().map_or(new, |here| here.insert(*dst));
-                if covers_fully(storage, return_storage) {
-                    defined_here = true;
-                    break;
-                }
-            }
-            let phis = (graph.phi_insts(block).iter()).filter_map(|inst| graph.inst(*inst)?.output);
-            for phi in phis {
-                let Some(storage) = storage_of(&phi) else {
-                    continue;
-                };
-                if !contributes_to(storage, return_storage) {
-                    continue;
-                }
-                // Only a write that covers the whole return storage replaces the
-                // merge. A narrower one leaves the remaining bytes to the phi.
-                let overwritten = ops().any(|op| {
-                    op.dst().is_some_and(|dst| {
-                        storage_of(dst).is_some_and(|written| covers_fully(written, return_storage))
-                    })
-                });
-                if overwritten {
-                    continue;
-                }
-                written = true;
-                defined_here |= covers_fully(storage, return_storage);
-                let new = self.values.insert(phi);
-                found |= here.as_deref_mut().map_or(new, |here| here.insert(phi));
-            }
+            let (defined_here, clobbered) =
+                reach_in_block(func, graph, block, return_storage, &mut record);
             if clobbered {
                 // The path answers with the callee's value, which is not one of
                 // this function's. Its predecessors cannot answer either: they
@@ -259,19 +265,35 @@ impl FunctionLiveOut {
                 pending.push_back((predecessor, written));
             }
         }
+        // Counted at the code that asked for the walk, each walker here being `track_caller` (D417, D443).
+        crate::dense::count_visits(walked);
         (found && !reaches_entry, clobbered_any)
     }
 
     /// What reaches any return in `lane`, in one backward walk from every returning block: each
-    /// block at most twice, O(blocks + edges), where `compute` walks once per return.
+    /// block at most twice, O((blocks + edges) log blocks + ops), where `compute` walks once per return.
+    #[cfg_attr(feature = "work-meter", track_caller)]
     pub(crate) fn over_every_return(
         func: &SSAFunction,
         graph: &SsaGraph,
         lane: CanonicalStorageId,
     ) -> LaneReach {
+        Self::over_returns_beside(func, graph, lane, &BTreeSet::new())
+    }
+
+    /// The same over the returns not `set_aside`: its values are `compute(&[lane])
+    /// .without(set_aside)`'s, a union of walks being the walk from their union. Cost as above.
+    #[cfg_attr(feature = "work-meter", track_caller)]
+    pub(crate) fn over_returns_beside(
+        func: &SSAFunction,
+        graph: &SsaGraph,
+        lane: CanonicalStorageId,
+        set_aside: &BTreeSet<u64>,
+    ) -> LaneReach {
         let from = (graph.blocks.iter())
             .filter(|block| returns(func, graph, block, &[lane]))
             .map(|block| block.addr)
+            .filter(|addr| !set_aside.contains(addr))
             .collect::<Vec<_>>();
         let returns = !from.is_empty();
         let mut live = Self::default();
@@ -299,6 +321,7 @@ impl FunctionLiveOut {
     }
 
     /// The values this body defines that reach the end of block `from` in `storage`.
+    #[cfg_attr(feature = "work-meter", track_caller)]
     pub(crate) fn reaching(
         func: &SSAFunction,
         graph: &SsaGraph,

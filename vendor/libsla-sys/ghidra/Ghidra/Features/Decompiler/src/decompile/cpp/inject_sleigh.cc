@@ -427,7 +427,7 @@ void PcodeInjectLibrarySleigh::parseInject(InjectPayload *payload)
       throw LowlevelError("Registering pcode snippet before language is instantiated");
   }
   if (contextCache.pos == (ParserContext *)0) {	// Make sure we have a context
-    contextCache.pos = new ParserContext((ContextCache *)0,(Translate *)0);
+    contextCache.pos = new ParserContext((ContextCache *)0,(SleighDecoder *)0);
     contextCache.pos->initialize(slgh->getConstantSpace(),8);
   }
   PcodeSnippet compiler(slgh);

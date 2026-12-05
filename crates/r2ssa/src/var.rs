@@ -140,6 +140,23 @@ struct SSAVarFields {
     lane: bool,
 }
 
+/// `SSAVar::index_hash` over raw fields. Each round is a bijection of the state, and the first
+/// packs the name above the version, so variables one field (or one name and version) apart differ.
+fn index_hash_of(name: u64, version: u32, rest: [u64; 4]) -> u64 {
+    let round = |state: u64, word: u64| {
+        let mixed = (state ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        mixed ^ (mixed >> 29)
+    };
+    rest.into_iter()
+        .fold(round(round(0, name), u64::from(version)), round)
+}
+
+/// The `flags` byte the written form's two flags spell.
+#[cfg_attr(test, mutants::skip)] // CONSTANT and LANE are disjoint bits, so `|` and `^` agree.
+const fn flag_bits(constant: bool, lane: bool) -> u8 {
+    (if constant { CONSTANT } else { 0 }) | (if lane { LANE } else { 0 })
+}
+
 impl From<SSAVarFields> for SSAVar {
     fn from(fields: SSAVarFields) -> Self {
         Self {
@@ -148,8 +165,7 @@ impl From<SSAVarFields> for SSAVar {
             version: fields.version,
             size: fields.size,
             rename_disambiguator: fields.rename_disambiguator,
-            flags: (u8::from(fields.constant_bits.is_some()) * CONSTANT)
-                | (u8::from(fields.lane) * LANE),
+            flags: flag_bits(fields.constant_bits.is_some(), fields.lane),
         }
     }
 }
@@ -224,7 +240,7 @@ impl PartialOrd for SSAVar {
 
 impl std::hash::Hash for SSAVar {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.name.id().hash(state);
+        self.name.text_hash().hash(state);
         self.version.hash(state);
         self.size.hash(state);
         self.flags.hash(state);
@@ -319,23 +335,19 @@ impl SSAVar {
 
     /// A hash of the whole identity, for indexing a variable's value.
     ///
-    /// Not a substitute for equality and not stable across processes: the
-    /// spelling contributes its interned identifier, which is assigned in the
-    /// order spellings are first seen.
+    /// Not a substitute for equality; a function of the fields and the
+    /// spelling's text, so the same in every thread and process.
     pub fn index_hash(&self) -> u64 {
-        const ODD: u64 = 0x9e37_79b9_7f4a_7c15;
-        let mut mixed = u64::from(self.name.id());
-        for word in [
-            u64::from(self.version),
-            u64::from(self.size),
-            u64::from(self.flags),
-            self.constant_bits,
-            u64::from(self.rename_disambiguator),
-        ] {
-            mixed = (mixed ^ word).wrapping_mul(ODD);
-            mixed ^= mixed >> 29;
-        }
-        mixed
+        index_hash_of(
+            self.name.text_hash(),
+            self.version,
+            [
+                u64::from(self.size),
+                u64::from(self.flags),
+                self.constant_bits,
+                u64::from(self.rename_disambiguator),
+            ],
+        )
     }
 
     /// The construction-time discriminator that separates two exact storages
@@ -531,6 +543,139 @@ mod tests {
         assert_eq!(max.next_version(), None);
     }
 
+    /// A register spelled without a prefix displays upper-cased; a prefixed spelling as written.
+    #[test]
+    fn an_unprefixed_spelling_displays_upper_cased() {
+        assert_eq!(SSAVar::new("rax", 2, 8).display_name(), "RAX_2");
+        assert_eq!(SSAVar::new("sym.main", 0, 8).display_name(), "SYM.MAIN_0");
+        assert_eq!(SSAVar::new("tmp:a", 1, 8).to_string(), "tmp:a_1");
+    }
+
+    /// The written form names the disambiguator only where it is set, and reads it back.
+    #[test]
+    fn the_written_form_keeps_every_identity_field() {
+        let plain = SSAVar::new("rax", 1, 8);
+        let written = serde_json::to_string(&plain).expect("serialize");
+        assert!(!written.contains("rename_disambiguator"), "{written}");
+        let kept = SSAVar::constant(7, 4).with_rename_disambiguator(3);
+        let written = serde_json::to_string(&kept).expect("serialize");
+        assert!(written.contains("\"rename_disambiguator\":3"), "{written}");
+        let read: SSAVar = serde_json::from_str(&written).expect("parse");
+        assert_eq!(read, kept);
+        assert_eq!(read.rename_disambiguator(), 3);
+        assert_eq!(read.constant_bits(), Some(7));
+    }
+
+    /// The derived spelling of the fields `flags` replaced (`pdil` and test failures read it).
+    #[test]
+    fn debug_spells_the_constant_and_lane_flags() {
+        let constant = format!("{:?}", SSAVar::constant(0x2a, 4));
+        assert!(constant.starts_with("SSAVar { name: "), "{constant}");
+        assert!(constant.contains("is_constant: true"), "{constant}");
+        let plain = format!("{:?}", SSAVar::new("rax", 0, 8));
+        assert!(
+            plain.contains("is_constant: false") && !plain.contains("lane"),
+            "{plain}"
+        );
+        let lane = format!("{:?}", SSAVar::lane_temp(1, 2, 3, 4));
+        assert!(lane.contains("is_constant: false, lane: true"), "{lane}");
+    }
+
+    /// Respelling changes the name alone; ordering and `PartialOrd` agree with `Ord`.
+    #[test]
+    fn renaming_keeps_the_identity_and_order_agrees() {
+        let var = SSAVar::constant(9, 4).with_rename_disambiguator(5);
+        let renamed = var.renamed("rbx");
+        assert_eq!(renamed.name(), "rbx");
+        assert_ne!(renamed, var);
+        assert_eq!(renamed.renamed(var.name()), var);
+        assert_eq!(renamed.rename_disambiguator(), 5);
+        let (low, high) = (SSAVar::new("a", 0, 4), SSAVar::new("b", 0, 4));
+        assert!(low < high);
+        assert_eq!(low.partial_cmp(&high), Some(std::cmp::Ordering::Less));
+    }
+
+    /// One variable per identity field changed, each spelling unchanged where it can be.
+    fn one_field_apart() -> Vec<SSAVar> {
+        let base = SSAVar::new("rax", 1, 8);
+        vec![
+            base.clone(),
+            base.renamed("rbx"),
+            SSAVar::new("rax", 2, 8),
+            SSAVar::new("rax", 1, 4),
+            base.clone().with_rename_disambiguator(1),
+            SSAVar::constant(0, 8).renamed("rax"),
+            SSAVar::constant(1 << 40, 8).renamed("rax"),
+            SSAVar::constant(2 << 40, 8).renamed("rax"),
+            SSAVar {
+                flags: LANE,
+                ..base
+            },
+        ]
+    }
+
+    /// `index_hash` reads every identity field: one field changed always moves it.
+    #[test]
+    fn index_hash_tells_every_field_apart() {
+        let vars = one_field_apart();
+        for var in &vars[1..] {
+            assert_ne!(var.index_hash(), vars[0].index_hash(), "{var:?}");
+        }
+    }
+
+    /// Names whose text hashes lie close together still spread apart over versions.
+    #[test]
+    fn index_hash_keeps_every_name_and_version_apart() {
+        let names = (0..64).map(|at| crate::name::text_hash(&format!("r{at}")));
+        let hashes: std::collections::BTreeSet<u64> = names
+            .flat_map(|name| {
+                (0..64u32).map(move |version| index_hash_of(name, version, [8, 0, 0, 0]))
+            })
+            .collect();
+        assert_eq!(hashes.len(), 64 * 64);
+    }
+
+    /// `dense::HashIndex` places by the low bits and tags by the high 32: 4096 variables apart in a
+    /// version, or in a constant's bits above 40, fill a 4096-slot table as a random function does.
+    #[test]
+    fn index_hash_fills_a_table_like_a_random_function() {
+        let fill = |vars: Vec<SSAVar>| {
+            let hashes: Vec<u64> = vars.iter().map(SSAVar::index_hash).collect();
+            let slots = hashes
+                .iter()
+                .map(|h| h & 0xfff)
+                .collect::<std::collections::BTreeSet<_>>();
+            let tags = hashes
+                .iter()
+                .map(|h| h >> 32)
+                .collect::<std::collections::BTreeSet<_>>();
+            (slots.len(), tags.len())
+        };
+        let (slots, tags) = fill((0..4096).map(|v| SSAVar::new("rax", v, 8)).collect());
+        assert!(
+            slots >= 2048 && tags >= 4090,
+            "versions: {slots} slots, {tags} tags"
+        );
+        let constants = (0..4096u64).map(|k| SSAVar::constant(k << 40, 8).renamed("rax"));
+        let (slots, tags) = fill(constants.collect());
+        assert!(
+            slots >= 1024 && tags >= 4090,
+            "constants: {slots} slots, {tags} tags"
+        );
+    }
+
+    /// `Hash` reads every identity field, as `Eq` does.
+    #[test]
+    fn hash_reads_every_identity_field() {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let build = BuildHasherDefault::<DefaultHasher>::default();
+        let vars = one_field_apart();
+        let hashes: std::collections::BTreeSet<u64> =
+            vars.iter().map(|var| build.hash_one(var)).collect();
+        assert_eq!(hashes.len(), vars.len());
+        assert_eq!(build.hash_one(&vars[0]), build.hash_one(vars[0].clone()));
+    }
+
     /// A spelling's prefix is a display kind; only the constant flag makes a constant (D459).
     #[test]
     fn test_var_classification() {
@@ -542,6 +687,7 @@ mod tests {
 }
 
 #[cfg(kani)]
+#[cfg_attr(test, mutants::skip)] // `cargo test` never compiles a harness, so mutating one proves nothing.
 mod kani_proofs {
     use super::*;
 

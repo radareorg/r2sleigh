@@ -428,7 +428,7 @@ void DisassemblyCache::initialize(int4 min,int4 hashsize)
   nextfree = 0;
   hashtable = new ParserContext *[hashsize];
   for(int4 i=0;i<minimumreuse;++i) {
-	ParserContext *pos = new ParserContext(contextcache,translate);
+	ParserContext *pos = new ParserContext(contextcache,decoder);
 	list[i] = pos;
 	pos->initialize(constspace);
   }
@@ -453,15 +453,15 @@ void DisassemblyCache::free(void)
   delete [] hashtable;
 }
 
-/// \param trans is the Translate object instantiating this cache (for inst_next2 callbacks)
+/// \param dec is the decoder instantiating this cache (for inst_next2 callbacks)
 /// \param ccache is the ContextCache front-end shared across all the parser contexts
 /// \param cspace is the constant address space used for minting constant Varnodes
 /// \param cachesize is the number of distinct ParserContext objects in this cache
 /// \param windowsize is the size of the ParserContext hash-table
-DisassemblyCache::DisassemblyCache(Translate *trans,ContextCache *ccache,AddrSpace *cspace,int4 cachesize,int4 windowsize)
+DisassemblyCache::DisassemblyCache(SleighDecoder *dec,ContextCache *ccache,AddrSpace *cspace,int4 cachesize,int4 windowsize)
 
 {
-  translate = trans;
+  decoder = dec;
   contextcache = ccache;
   constspace = cspace;
   initialize(cachesize,windowsize);		// Set default settings for the cache
@@ -492,20 +492,26 @@ ParserContext *DisassemblyCache::getParserContext(const Address &addr)
   return res;
 }
 
+/// A decoder of an initialized specification is ready at once: its context fields registered and its
+/// parse cache allocated.  The decoder a Sleigh owns is made before the specification is decoded, and
+/// Sleigh::initialize() readies it.
+/// \param s is the specification to decode with
 /// \param ld is the LoadImage to draw program bytes from
 /// \param c_db is the context database
-Sleigh::Sleigh(LoadImage *ld,ContextDatabase *c_db)
-  : SleighBase()
+SleighDecoder::SleighDecoder(const Sleigh *s,LoadImage *ld,ContextDatabase *c_db)
 
 {
+  sleigh = s;
   loader = ld;
   context_db = c_db;
   cache = new ContextCache(c_db);
   discache = (DisassemblyCache *)0;
   contextcommitted = false;
+  if (s->isInitialized())
+    initialize();
 }
 
-void Sleigh::clearForDelete(void)
+void SleighDecoder::clearForDelete(void)
 
 {
   delete cache;
@@ -513,17 +519,11 @@ void Sleigh::clearForDelete(void)
     delete discache;
 }
 
-Sleigh::~Sleigh(void)
-
-{
-  clearForDelete();
-}
-
-/// Completely clear everything except the base and reconstruct
-/// with a new LoadImage and ContextDatabase
+/// Completely clear the decoding state and reconstruct it with a new LoadImage and ContextDatabase.
+/// The context fields are registered again by initialize().
 /// \param ld is the new LoadImage
 /// \param c_db is the new ContextDatabase
-void Sleigh::reset(LoadImage *ld,ContextDatabase *c_db)
+void SleighDecoder::reset(LoadImage *ld,ContextDatabase *c_db)
 
 {
   clearForDelete();
@@ -536,42 +536,38 @@ void Sleigh::reset(LoadImage *ld,ContextDatabase *c_db)
   contexttargets.clear();
 }
 
+/// Each context field the specification declares is registered in the database, as SleighBase
+/// registers them with the decoder its Sleigh owns, before the parse cache sizes its contexts.
+void SleighDecoder::initialize(void)
+
+{
+  for(ContextSymbol *csym : sleigh->contextsymbols) {
+    ContextField *field = (ContextField *)csym->getPatternValue();
+    context_db->registerVariable(csym->getName(),field->getStartBit(),field->getEndBit());
+  }
+  allocateParseCache();
+}
+
+void SleighDecoder::allocateParseCache(void)
+
+{
+  uint4 parser_cachesize = 2;
+  uint4 parser_windowsize = 32;
+  if ((sleigh->maxdelayslotbytes > 1)||(sleigh->unique_allocatemask != 0)) {
+    parser_cachesize = 8;
+    parser_windowsize = 256;
+  }
+  discache = new DisassemblyCache(this,cache,sleigh->getConstantSpace(),parser_cachesize,parser_windowsize);
+}
+
 /// A parse whose state is \e uninitialized is parsed again from the bytes and context
 /// at its address, as a cache miss would be.
-void Sleigh::invalidateParseCache(void) const
+void SleighDecoder::invalidateParseCache(void)
 
 {
   if (discache != (DisassemblyCache *)0)
     discache->invalidate();
   pcode_cache.clear();
-}
-
-/// The .sla file from the document store is loaded and cache objects are prepared
-/// \param store is the document store containing the main \<sleigh> tag.
-void Sleigh::initialize(DocumentStorage &store)
-
-{
-  if (!isInitialized()) {	// Initialize the base if not already
-    const Element *el = store.getTag("sleigh");
-    if (el == (const Element *)0)
-      throw LowlevelError("Could not find sleigh tag");
-    sla::FormatDecode decoder(this);
-    ifstream s(el->getContent(), std::ios_base::binary);
-    if (!s)
-      throw LowlevelError("Could not open .sla file: " + el->getContent());
-    decoder.ingestStream(s);
-    s.close();
-    decode(decoder);
-  }
-  else
-    reregisterContext();
-  uint4 parser_cachesize = 2;
-  uint4 parser_windowsize = 32;
-  if ((maxdelayslotbytes > 1)||(unique_allocatemask != 0)) {
-    parser_cachesize = 8;
-    parser_windowsize = 256;
-  }
-  discache = new DisassemblyCache(this,cache,getConstantSpace(),parser_cachesize,parser_windowsize);
 }
 
 /// \brief Obtain a parse tree for the instruction at the given address
@@ -583,7 +579,7 @@ void Sleigh::initialize(DocumentStorage &store)
 /// \param addr is the given address of the instruction
 /// \param state is the desired parse state.
 /// \return the parse tree object (ParseContext)
-ParserContext *Sleigh::obtainContext(const Address &addr,ParserContext::parse_state state) const
+ParserContext *SleighDecoder::obtainContext(const Address &addr,ParserContext::parse_state state)
 
 {
   ParserContext *pos = discache->getParserContext(addr);
@@ -602,7 +598,7 @@ ParserContext *Sleigh::obtainContext(const Address &addr,ParserContext::parse_st
 
 /// Resolve \e all the constructors involved in the instruction at the indicated address
 /// \param pos is the parse object that will hold the resulting tree
-void Sleigh::resolve(ParserContext &pos) const
+void SleighDecoder::resolve(ParserContext &pos)
 
 {
   loader->loadFill(pos.getBuffer(),16,pos.getAddr());
@@ -616,7 +612,7 @@ void Sleigh::resolve(ParserContext &pos) const
   walker.setOffset(0);		// Initial offset
   pos.clearCommits();		// Clear any old context commits
   pos.loadContext();		// Get context for current address
-  ct = root->resolve(walker);	// Base constructor
+  ct = sleigh->root->resolve(walker);	// Base constructor
   walker.setConstructor(ct);
   ct->applyContext(walker);
   while(walker.isState()) {
@@ -657,7 +653,7 @@ void Sleigh::resolve(ParserContext &pos) const
 /// Resolve handle templates for the given parse tree, assuming Constructors
 /// are already resolved.
 /// \param pos is the given parse tree
-void Sleigh::resolveHandles(ParserContext &pos) const
+void SleighDecoder::resolveHandles(ParserContext &pos) const
 
 {
   TripleSymbol *triple;
@@ -708,14 +704,14 @@ void Sleigh::resolveHandles(ParserContext &pos) const
   pos.setParserState(ParserContext::pcode);
 }
 
-int4 Sleigh::instructionLength(const Address &baseaddr) const
+int4 SleighDecoder::instructionLength(const Address &baseaddr)
 
 {
   ParserContext *pos = obtainContext(baseaddr,ParserContext::disassembly);
   return pos->getLength();
 }
 
-int4 Sleigh::printAssembly(AssemblyEmit &emit,const Address &baseaddr) const
+int4 SleighDecoder::printAssembly(AssemblyEmit &emit,const Address &baseaddr)
 
 {
   int4 sz;
@@ -734,12 +730,12 @@ int4 Sleigh::printAssembly(AssemblyEmit &emit,const Address &baseaddr) const
   return sz;
 }
 
-int4 Sleigh::oneInstruction(PcodeEmit &emit,const Address &baseaddr) const
+int4 SleighDecoder::oneInstruction(PcodeEmit &emit,const Address &baseaddr)
 
 {
   int4 fallOffset;
-  if (alignment != 1) {
-    if ((baseaddr.getOffset() % alignment)!=0) {
+  if (sleigh->alignment != 1) {
+    if ((baseaddr.getOffset() % sleigh->alignment)!=0) {
       ostringstream s;
       s << "Instruction address not aligned: " << baseaddr;
       throw UnimplError(s.str(),0);
@@ -768,7 +764,8 @@ int4 Sleigh::oneInstruction(PcodeEmit &emit,const Address &baseaddr) const
   ParserWalker walker(pos);
   walker.baseState();
   pcode_cache.clear();
-  SleighBuilder builder(&walker,discache,&pcode_cache,getConstantSpace(),getUniqueSpace(),unique_allocatemask);
+  SleighBuilder builder(&walker,discache,&pcode_cache,sleigh->getConstantSpace(),sleigh->getUniqueSpace(),
+			sleigh->unique_allocatemask);
   try {
     builder.build(walker.getConstructor()->getTempl(),-1);
     pcode_cache.resolveRelatives();
@@ -791,22 +788,87 @@ int4 Sleigh::oneInstruction(PcodeEmit &emit,const Address &baseaddr) const
   return fallOffset;
 }
 
+/// \param ld is the LoadImage to draw program bytes from
+/// \param c_db is the context database
+Sleigh::Sleigh(LoadImage *ld,ContextDatabase *c_db)
+  : SleighBase()
+
+{
+  own_decoder = new SleighDecoder(this,ld,c_db);
+}
+
+Sleigh::~Sleigh(void)
+
+{
+  delete own_decoder;
+}
+
+/// Completely clear everything except the base and reconstruct
+/// with a new LoadImage and ContextDatabase
+/// \param ld is the new LoadImage
+/// \param c_db is the new ContextDatabase
+void Sleigh::reset(LoadImage *ld,ContextDatabase *c_db)
+
+{
+  own_decoder->reset(ld,c_db);
+}
+
+/// The .sla file from the document store is loaded and cache objects are prepared
+/// \param store is the document store containing the main \<sleigh> tag.
+void Sleigh::initialize(DocumentStorage &store)
+
+{
+  if (!isInitialized()) {	// Initialize the base if not already
+    const Element *el = store.getTag("sleigh");
+    if (el == (const Element *)0)
+      throw LowlevelError("Could not find sleigh tag");
+    sla::FormatDecode decoder(this);
+    ifstream s(el->getContent(), std::ios_base::binary);
+    if (!s)
+      throw LowlevelError("Could not open .sla file: " + el->getContent());
+    decoder.ingestStream(s);
+    s.close();
+    decode(decoder);
+  }
+  else
+    reregisterContext();
+  own_decoder->allocateParseCache();
+}
+
+int4 Sleigh::instructionLength(const Address &baseaddr) const
+
+{
+  return own_decoder->instructionLength(baseaddr);
+}
+
+int4 Sleigh::printAssembly(AssemblyEmit &emit,const Address &baseaddr) const
+
+{
+  return own_decoder->printAssembly(emit,baseaddr);
+}
+
+int4 Sleigh::oneInstruction(PcodeEmit &emit,const Address &baseaddr) const
+
+{
+  return own_decoder->oneInstruction(emit,baseaddr);
+}
+
 void Sleigh::registerContext(const string &name,int4 sbit,int4 ebit)
 
 {
-  context_db->registerVariable(name,sbit,ebit);
+  own_decoder->context_db->registerVariable(name,sbit,ebit);
 }
 
 void Sleigh::setContextDefault(const string &name,uintm val)
 
 {
-  context_db->setVariableDefault(name,val);
+  own_decoder->context_db->setVariableDefault(name,val);
 }
 
 void Sleigh::allowContextSet(bool val) const
 
 {
-  cache->allowSet(val);
+  own_decoder->cache->allowSet(val);
 }
 
 } // End namespace ghidra

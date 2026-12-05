@@ -1397,7 +1397,7 @@ fn trusted_space_map_matches_exported_architecture() {
         .expect("trusted profile authority");
     let spaces = disassembler.address_spaces();
 
-    assert_eq!(spaces.len(), disassembler.spec.space_map.len());
+    assert_eq!(spaces.len(), disassembler.spec().space_map.len());
     for space in spaces {
         let mapped = disassembler
             .translate_space(&space)
@@ -1660,4 +1660,198 @@ fn the_processor_spec_marks_hidden_registers() {
     assert!(
         !disassembler.hides_register(&register_varnode(declared_register_storage(arch, "RAX")))
     );
+}
+
+/// Each instruction of `bytes` at `addr` lifted one after another, as a walk lifts a run: the
+/// window past the run's bytes is the zero fill a block lift reads there too.
+fn walked_run(disassembler: &Disassembler, bytes: &[u8], addr: u64) -> Vec<LiftedInstruction> {
+    walked_run_before(disassembler, bytes, addr, &[])
+}
+
+/// [`walked_run`] in an image holding `tail` past the run, which the walk's window reads.
+fn walked_run_before(
+    disassembler: &Disassembler,
+    bytes: &[u8],
+    addr: u64,
+    tail: &[u8],
+) -> Vec<LiftedInstruction> {
+    let image = [bytes, tail].concat();
+    let (mut parts, mut at, mut after) = (Vec::new(), 0, None);
+    while at < bytes.len() {
+        let mut window = image[at..].to_vec();
+        window.resize(16, 0);
+        let one = (disassembler.lift_instruction(&window, addr + at as u64, after))
+            .expect("the run decodes");
+        at += one.instruction.block().size as usize;
+        after = Some(one.continuation);
+        parts.push(one.instruction);
+    }
+    parts
+}
+
+/// A run a walk lifts instruction by instruction joins into the block lift of its bytes, under that
+/// block lift's own session: a capture of the bytes takes it and decodes nothing (D716).
+#[cfg(feature = "x86")]
+#[test]
+fn a_walked_run_joins_into_the_block_lift_of_its_bytes() {
+    let (bytes, addr) = (
+        PINNED_X86_CONDITIONAL_RETURN_BYTES,
+        PINNED_X86_CONDITIONAL_RETURN_ADDR,
+    );
+    let machine = embedded_machine("x86-64").expect("x86-64");
+    let walked = WalkedBlock::join(walked_run(&machine.disasm, bytes, addr));
+    let walked = walked.genuine_block().expect("a genuine run");
+    let block =
+        (machine.disasm.lift_genuine_block(bytes, addr, bytes.len())).expect("a block lift");
+    assert!(walked.authority().same_session(block.authority()));
+    assert_eq!(walked.block().ops, block.block().ops);
+    assert_eq!(walked.block().instructions, block.block().instructions);
+    assert_eq!(walked.instruction_spans(), block.instruction_spans());
+    assert_eq!(walked.source_bytes(), block.source_bytes());
+}
+
+/// A walk decodes a block's end with the image's next bytes, a block lift with zeros: whatever
+/// follows, the walked run is the block lift of the bytes it decoded (D716).
+#[cfg(feature = "x86")]
+#[test]
+fn a_walked_run_is_the_block_lift_whatever_bytes_follow_it() {
+    // push rbp; mov rbp, rsp; nop; fwait
+    const RUN: [u8; 6] = [0x55, 0x48, 0x89, 0xe5, 0x90, 0x9b];
+    let tails: [&[u8]; 5] = [
+        &[0xd9, 0x38],
+        &[0xff; 16],
+        &[0x0f; 16],
+        &[0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00],
+        &[0xdb, 0xe3],
+    ];
+    let machine = embedded_machine("x86-64").expect("x86-64");
+    let mut sizes = Vec::new();
+    for tail in tails {
+        let walked = WalkedBlock::join(walked_run_before(&machine.disasm, &RUN, 0x1000, tail));
+        let bytes = walked.bytes().to_vec();
+        sizes.push(bytes.len());
+        let walked = walked.genuine_block().expect("a genuine run");
+        let block = (machine
+            .disasm
+            .lift_genuine_block(&bytes, 0x1000, bytes.len()))
+        .expect("a block lift");
+        assert_eq!(walked.block().ops, block.block().ops, "tail {tail:02x?}");
+        assert_eq!(walked.block().instructions, block.block().instructions);
+        assert_eq!(walked.instruction_spans(), block.instruction_spans());
+    }
+    // `9b d9 38` is `fstcw [rax]` and `9b db e3` is `finit`: those tails are decoded into the run.
+    assert_eq!(sizes, [8, 6, 6, 6, 8]);
+}
+
+/// A walked block lifts a capture only as one certifying session's run of that profile with no gap:
+/// a missing instruction, another session's or an unattested lift mint none (D716).
+#[cfg(feature = "x86")]
+#[test]
+fn a_walked_block_is_genuine_only_as_one_session_s_unbroken_run() {
+    let (bytes, addr) = (
+        PINNED_X86_CONDITIONAL_RETURN_BYTES,
+        PINNED_X86_CONDITIONAL_RETURN_ADDR,
+    );
+    let one = Disassembler::from_trusted_profile(TrustedSleighProfile::X86_64).expect("one");
+    let other = Disassembler::from_trusted_profile(TrustedSleighProfile::X86_64).expect("other");
+    let parts = walked_run(&one, bytes, addr);
+    let lifts = |parts| WalkedBlock::join(parts).lifts_capture(TrustedSleighProfile::X86_64);
+    assert!(lifts(parts.clone()));
+    let joined = WalkedBlock::join(parts.clone());
+    assert!(
+        !joined.lifts_capture(TrustedSleighProfile::X86),
+        "another profile"
+    );
+    let mut gapped = parts.clone();
+    gapped.remove(1);
+    assert!(!lifts(gapped), "a gap");
+    let mut mixed = parts.clone();
+    let last = mixed.pop().expect("an instruction");
+    let tail = walked_run(&other, last.bytes(), last.block().addr);
+    mixed.extend(tail);
+    assert!(!lifts(mixed), "two sessions");
+    let mut unattested = parts;
+    let last = unattested.pop().expect("an instruction");
+    let bare = LiftedInstruction::unattested(last.block().clone(), last.bytes().to_vec());
+    unattested.push(bare);
+    assert!(!lifts(unattested), "an unattested lift");
+}
+
+/// Thumb's `it eq` commits the next instruction's condition, a context a block lift of its bytes
+/// alone would not have: that run is no genuine block, and its capture is decoded again (D716).
+#[cfg(feature = "arm")]
+#[test]
+fn an_instruction_after_committed_context_joins_no_genuine_block() {
+    // cmp r0, #0; it eq; moveq r0, #1; bx lr
+    const IT_BLOCK: [u8; 8] = [0x00, 0x28, 0x08, 0xbf, 0x01, 0x20, 0x70, 0x47];
+    let thumb =
+        Disassembler::shared_trusted_profile(TrustedSleighProfile::ArmThumbLe).expect("Thumb");
+    let parts = walked_run(&thumb, &IT_BLOCK, 0x1000);
+    let attested = parts.iter().map(|part| part.authority.is_some());
+    assert_eq!(attested.collect::<Vec<_>>(), [true, false, false, false]);
+    let thumb_lifts =
+        |parts| WalkedBlock::join(parts).lifts_capture(TrustedSleighProfile::ArmThumbLe);
+    assert!(!thumb_lifts(parts));
+    // Decoded from a fresh context, the instruction before the commit is genuine on its own.
+    let first = walked_run(&thumb, &IT_BLOCK[..2], 0x1000);
+    assert!(thumb_lifts(first));
+}
+
+/// One function's blocks walked on two threads, one whose decoder first committed an `it`, are the
+/// blocks one thread walks: one session, the same lift, which `walked_lifts` joins (D716, D719).
+#[cfg(feature = "arm")]
+#[test]
+fn blocks_walked_on_two_threads_are_one_thread_s_walk() {
+    // cmp r0, #0; it eq; moveq r0, #1; bx lr
+    const IT_BLOCK: [u8; 8] = [0x00, 0x28, 0x08, 0xbf, 0x01, 0x20, 0x70, 0x47];
+    // push {r7, lr}; mov r7, sp | movs r0, #1; pop {r7, pc}
+    const BLOCKS: [(u64, [u8; 4]); 2] = [
+        (0x1000, [0x80, 0xb5, 0x6f, 0x46]),
+        (0x1004, [0x01, 0x20, 0x80, 0xbd]),
+    ];
+    let walk = |(addr, bytes): (u64, [u8; 4]), committed_first: bool| {
+        let thumb =
+            Disassembler::shared_trusted_profile(TrustedSleighProfile::ArmThumbLe).expect("Thumb");
+        if committed_first {
+            // The `it` at the block's own address commits context in this thread's decoder.
+            let committed = walked_run(&thumb, &IT_BLOCK, addr);
+            assert!(committed.iter().any(|part| part.authority.is_none()));
+        }
+        let walked = WalkedBlock::join(walked_run(&thumb, &bytes, addr));
+        let genuine = walked.genuine_block().expect("a genuine block");
+        let block = (thumb.lift_genuine_block(&bytes, addr, bytes.len())).expect("a block lift");
+        assert_eq!(genuine.block().ops, block.block().ops);
+        genuine
+    };
+    let one: Vec<_> = BLOCKS.iter().map(|block| walk(*block, false)).collect();
+    let two: Vec<_> = std::thread::scope(|scope| {
+        let threads = [
+            scope.spawn(|| walk(BLOCKS[0], false)),
+            scope.spawn(|| walk(BLOCKS[1], true)),
+        ];
+        threads
+            .map(|thread| thread.join().expect("a walking thread"))
+            .into()
+    });
+    assert!(
+        two[0].authority().same_session(two[1].authority()),
+        "one session"
+    );
+    for (ours, theirs) in two.iter().zip(&one) {
+        assert!(ours.authority().same_session(theirs.authority()));
+        assert_eq!(ours.block().ops, theirs.block().ops);
+        assert_eq!(ours.block().instructions, theirs.block().instructions);
+        assert_eq!(ours.instruction_spans(), theirs.instruction_spans());
+        assert_eq!(ours.source_bytes(), theirs.source_bytes());
+    }
+}
+
+/// `profile as usize` indexes the per-profile specification cells: each embedded profile, in order.
+#[test]
+fn each_embedded_profile_indexes_its_own_specification_cell() {
+    let embedded = TrustedSleighProfile::embedded();
+    assert_eq!(embedded.len(), TrustedSleighProfile::COUNT);
+    for (index, profile) in embedded.into_iter().enumerate() {
+        assert_eq!(profile as usize, index, "{profile:?}");
+    }
 }

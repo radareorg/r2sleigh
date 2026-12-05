@@ -1,28 +1,26 @@
-//! One resolved body per function, as queries (doc/adr-resolved-bodies.md, P6 and P7).
-//!
-//! A function whose result or arity a callee's statement could prove or make exact is resolved
-//! again against that callee resolved, bottom-up over the components of those owner edges; a
-//! cycle's arities and results are their least fixpoint.
+//! One resolved body per function, as queries (doc/adr-resolved-bodies.md, P6 and P7): resolved
+//! against its result owners, a cycle's results their least fixpoint; its arity `Arity`'s (D694).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use r2source::{
-    SourceArityFloor, SourceFloorCause, SourceFunctionInterface, SourceResultCause,
-    SourceResultSeed, SourceUnprovenCall, SourceUnprovenResult, SourceUnstatedCall,
+    SourceFunctionInterface, SourceParameterLocation, SourceResultCause, SourceResultSeed,
+    SourceUnprovenResult, SourceUnstatedCall,
 };
 
 use super::analysis::{CalleeReads, Shared, callee_read};
+use super::arity::Arity;
 use super::{ProgramInputs, Source, View};
-use crate::native::{CalleeRead, Stated, Unreadable};
-use crate::query::db::{Db, Hold, Query, Retention};
+use crate::native::{CalleeRead, Stated};
+use crate::query::db::{Db, Query, Retention};
 use r2ssa::call_reads::StackWrites;
 use r2ssa::dense::Reached;
 
 /// A function by its entry and whether it is Thumb.
 type Node = (u64, bool);
 
-/// The strongly connected component a function is in, over the edges to its owners. SM's
+/// The strongly connected component a function is in, over the edges to its result owners. SM's
 /// summaries reuse it (ROADMAP P7, SM).
 pub(super) struct Component;
 
@@ -32,7 +30,7 @@ pub(super) struct Members {
     pub(super) members: std::rc::Rc<[Node]>,
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Component {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Component {
     type Key = Node;
     type Value = Members;
     const NAME: &'static str = "component";
@@ -64,9 +62,9 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Component {
     }
 }
 
-/// The bodies whose statement could prove this function's result or arity, resolved alone; an
-/// import's is its declaration's.
-fn owners<S: Source + 'static>(
+/// The bodies whose statement could prove this function's result, resolved alone; an import's is
+/// its declaration's.
+fn owners<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     view: &View<'_, S>,
     node: Node,
@@ -77,45 +75,21 @@ fn owners<S: Source + 'static>(
     bodies(view, &read.0)
 }
 
-/// The bodies among a read's owners, in address order, each in the instruction set it is entered
-/// in.
-fn bodies<S: Source + 'static>(view: &View<'_, S>, read: &CalleeRead) -> Vec<Node> {
-    let owners = result_owners(read.interface.as_ref())
-        .into_iter()
-        .chain(arity_owners(read));
-    owned_bodies(view, owners.collect())
+/// The bodies among a read's result owners, in address order, each in the instruction set it is
+/// entered in.
+fn bodies<S: Source + Sync + 'static>(view: &View<'_, S>, read: &CalleeRead) -> Vec<Node> {
+    owned_bodies(view, result_owners(read.interface.as_ref()))
 }
 
 /// The bodies among `owners`, in address order, each in the instruction set it is entered in.
-fn owned_bodies<S: Source + 'static>(view: &View<'_, S>, owners: BTreeSet<u64>) -> Vec<Node> {
+fn owned_bodies<S: Source + Sync + 'static>(
+    view: &View<'_, S>,
+    owners: BTreeSet<u64>,
+) -> Vec<Node> {
     let owners = owners.into_iter();
-    let bodies = owners.filter(|owner| crate::native::Program::import_at(view, *owner).is_none());
+    let bodies =
+        owners.filter(|owner| crate::native::AloneProgram::import_at(view, *owner).is_none());
     bodies.map(|owner| (owner, view.thumb_at(owner))).collect()
-}
-
-/// The callees whose stated arity could make a read's floor exact: none where any cause is not a
-/// call to a callee stating nothing or a floor (D37). O(causes).
-fn arity_owners(read: &CalleeRead) -> BTreeSet<u64> {
-    let floor = (read.interface.as_ref()).and_then(SourceFunctionInterface::arity_floor);
-    let owners = floor.into_iter().flat_map(SourceArityFloor::causes);
-    let owners = owners.map(|cause| match cause {
-        SourceFloorCause::HandedOn(
-            SourceUnprovenCall::Unstated(callee) | SourceUnprovenCall::Floor(callee),
-        ) => Some(*callee),
-        SourceFloorCause::HandedOn(
-            SourceUnprovenCall::Indirect | SourceUnprovenCall::Stated(_),
-        )
-        | SourceFloorCause::UnresolvedTransfer
-        | SourceFloorCause::SupervisorEntry
-        | SourceFloorCause::ArgumentAreaUnplaced
-        | SourceFloorCause::ArgumentAreaRead
-        | SourceFloorCause::ArgumentAreaPastBudget
-        | SourceFloorCause::ArgumentAreaEscapes
-        | SourceFloorCause::RegisterRead
-        | SourceFloorCause::Homed
-        | SourceFloorCause::Unplaced(_) => None,
-    });
-    owners.collect::<Option<_>>().unwrap_or_default()
 }
 
 /// The callees whose stated result could prove an interface's: none where any cause is not a
@@ -143,17 +117,17 @@ fn result_owners(interface: Option<&SourceFunctionInterface>) -> BTreeSet<u64> {
     owners.collect::<Option<_>>().unwrap_or_default()
 }
 
-/// One function resolved against the resolved callees its result or arity waits on.
+/// One function resolved against the resolved callees its result waits on, at its settled arity.
 pub(super) struct Resolved;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Resolved {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Resolved {
     type Key = Node;
     type Value = Shared<CalleeRead>;
     const NAME: &'static str = "resolved";
     const RETENTION: Retention = Retention::Held;
 
-    /// Work: one preparation per function whose result or arity an owner outside its component
-    /// could prove, and a cycle's arity fixpoint (`least_fixpoint`).
+    /// Work: one preparation per function whose result an owner outside its component could prove
+    /// or the closed world decides, and a cycle's result fixpoint (`least_fixpoint`).
     fn compute(db: &Db<ProgramInputs<S>>, &node: &Node) -> Shared<CalleeRead> {
         // A closed seal may read a held decision; a decision never reads a closed seal.
         if db.running("call-boundary") > 0 {
@@ -180,33 +154,24 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Resolved {
         let cycle = db
             .get::<Component>(&node)
             .expect("a component asks for no resolution");
-        if member_owned(&alone.0, &cycle.members) {
+        if result_open(&alone.0, &cycle.members) {
             return least_fixpoint(db, &view, &cycle.members, node);
         }
         outside_resolved(db, node, &alone, &cycle.members)
     }
-
-    fn hold(value: &Shared<CalleeRead>) -> Hold {
-        match value.0.facts {
-            Err(Unreadable::Stopped) => Hold::Stopped,
-            _ => Hold::Held,
-        }
-    }
 }
 
-/// Whether an owner's read states its result or an exact arity: what resolving again against it
-/// could prove.
+/// Whether an owner's read states its result: what resolving again against it could prove.
 fn proves(read: &CalleeRead) -> bool {
     let Some(interface) = read.interface.as_ref() else {
         return false;
     };
-    let returns = interface.return_kind() != r2source::SourceFunctionReturn::Unproven;
-    read.facts.is_ok() && (returns || interface.arity().is_exact())
+    read.facts.is_ok() && interface.return_kind() != r2source::SourceFunctionReturn::Unproven
 }
 
 /// A function resolved against its owners outside its component, or alone where none of them
-/// states its result or an exact arity.
-fn outside_resolved<S: Source + 'static>(
+/// states its result.
+fn outside_resolved<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     node: Node,
     alone: &Shared<CalleeRead>,
@@ -221,29 +186,19 @@ fn outside_resolved<S: Source + 'static>(
             .expect("components below a cycle close");
         resolved.push((owner.0, Arc::clone(&read.0)));
     }
-    // An owner the request stopped decides nothing, and no answer standing on the stop is held.
-    if resolved.iter().any(|(_, read)| stopped(read)) {
-        return stopped_read();
-    }
-    // Resolving again pays only where some owner now states its result or an exact arity, or the
-    // closed world decides it.
+    // Resolving again pays only where some owner now states its result, the closed world decides
+    // it, or its settled arity moves it.
     if !resolved.iter().any(|(_, read)| proves(read)) {
         return closed_alone(db, &View::new(db, true), node, alone);
     }
     let decided = (alone.0.interface.is_some())
         .then(|| crate::native::Program::closed_result(&View::new(db, true), node.0));
-    let stated = Stated {
-        owners: &resolved,
-        assumed: &[],
-        world: super::World::Closed,
-        asks: true,
-        decided,
-    };
-    Shared(Arc::new(resealed(alone, callee_read(db, node, stated))))
+    resolved_again(db, node, alone, (&resolved, &[]), decided)
 }
 
-/// A function read alone, again in the closed world where its `CallBoundary` decides its result.
-fn closed_alone<S: Source + 'static>(
+/// A function read alone, again in the closed world where its `CallBoundary` decides its result or
+/// its settled arity moves it.
+fn closed_alone<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     view: &View<'_, S>,
     node: Node,
@@ -252,44 +207,181 @@ fn closed_alone<S: Source + 'static>(
     let decided = (alone.0.interface.is_some())
         .then(|| crate::native::Program::closed_result(view, node.0))
         .flatten();
-    if decided.is_none() {
+    if decided.is_none() && !arity_moves(db, node, &alone.0) {
         return alone.clone();
     }
+    resolved_again(db, node, alone, (&[], &[]), Some(decided))
+}
+
+/// A body prepared again against its result owners resolved and the members a cycle assumes, each
+/// walked callee its arity waits on at its settled arity (D694), and the closed decision asked.
+fn resolved_again<S: Source + Sync + 'static>(
+    db: &Db<ProgramInputs<S>>,
+    node: Node,
+    alone: &Shared<CalleeRead>,
+    (owners, assumed): (&[(u64, Arc<CalleeRead>)], &[crate::native::AssumedMember]),
+    decided: Option<Option<r2source::SourceClosedDecision>>,
+) -> Shared<CalleeRead> {
+    let settled = settled_callees(db, node, &alone.0);
     let stated = Stated {
-        owners: &[],
-        assumed: &[],
+        owners,
+        assumed,
+        settled: &settled,
+        waited: arity_moves(db, node, &alone.0),
         world: super::World::Closed,
         asks: true,
-        decided: Some(decided),
+        decided,
+        resolver: None,
     };
-    Shared(Arc::new(resealed(alone, callee_read(db, node, stated))))
+    let read = callee_read(db, node, stated);
+    let row = witness(db, (node, statement(db, node)), read.interface.as_ref());
+    Shared(Arc::new(resealed(alone, read, row.as_deref())))
 }
 
-/// A read made again against what is stated of it: its mapping is the alone read's witness (D592).
-fn resealed(alone: &Shared<CalleeRead>, mut read: CalleeRead) -> CalleeRead {
-    let alone = (alone.0.interface.as_ref(), alone.0.premises);
-    read.mapping = crate::native::mapping_premises(alone, (read.interface.as_ref(), read.premises));
+/// The one rule's witness (D694, D734): a body prepared again, a root's own included, states the
+/// arity its row settles, the row answered; `census.py stats` holds the misses at 0.
+pub(super) fn witness<S: Source + Sync + 'static>(
+    db: &Db<ProgramInputs<S>>,
+    (node, row): (Node, Option<Arc<SourceFunctionInterface>>),
+    recovered: Option<&SourceFunctionInterface>,
+) -> Option<Arc<SourceFunctionInterface>> {
+    let (Some(recovered), Some(row)) = (recovered, row) else {
+        return None;
+    };
+    if arity(recovered) == arity(&row) {
+        return Some(row);
+    }
+    r2il::refusal_evidence!(
+        "arity-witness",
+        "{:#x}: prepared again {:?}, settled {:?}",
+        node.0,
+        recovered.arity(),
+        row.arity()
+    );
+    db.note_arity_unwitnessed();
+    None
+}
+
+/// Each parameter's slot, class and argument-area offset, and the floor's reach as a caller reads
+/// it (`SourceArityFloor::reach`): what the witness compares of an arity, widths and bases free.
+type Places<'i> = (
+    Vec<(u32, r2source::convention::SlotClass, Option<i64>)>,
+    Option<r2source::FloorReach<'i>>,
+);
+
+/// An interface's arity as the witness compares it (`Places`).
+fn arity(interface: &SourceFunctionInterface) -> Places<'_> {
+    let places = interface.parameters().iter().map(|parameter| {
+        let stacked = match parameter.location() {
+            SourceParameterLocation::Stack { offset, .. } => Some(offset),
+            SourceParameterLocation::Register(_) => None,
+        };
+        (parameter.slot().id, parameter.class(), stacked)
+    });
+    let reach = interface
+        .arity_floor()
+        .map(r2source::SourceArityFloor::reach);
+    (places.collect(), reach)
+}
+
+/// A body's statement as `Arity` settles it; `None` where its read states none.
+fn statement<S: Source + Sync + 'static>(
+    db: &Db<ProgramInputs<S>>,
+    node: Node,
+) -> Option<Arc<SourceFunctionInterface>> {
+    let row = db
+        .get::<Arity>(&node)
+        .expect("an arity asks for no resolution");
+    row.0.statement.clone()
+}
+
+/// Whether the arity `Arity` settles is not the one a body's alone read states.
+fn arity_moves<S: Source + Sync + 'static>(
+    db: &Db<ProgramInputs<S>>,
+    node: Node,
+    alone: &CalleeRead,
+) -> bool {
+    let (Some(interface), Some(settled)) = (alone.interface.as_ref(), statement(db, node)) else {
+        return false;
+    };
+    interface.parameters() != settled.parameters()
+        || interface.arity_floor() != settled.arity_floor()
+}
+
+/// A body's alone read at its settled arity, its facts the alone read's: what a resolution reads of
+/// a callee its arity waits on (D694). `settle` reads callee facts only, so no ClosedWorld (D718).
+fn at_settled_arity<S: Source + Sync + 'static>(
+    db: &Db<ProgramInputs<S>>,
+    node: Node,
+    alone: &Arc<CalleeRead>,
+) -> Arc<CalleeRead> {
+    let Some(settled) = statement(db, node) else {
+        return Arc::clone(alone);
+    };
+    if !arity_moves(db, node, alone) {
+        return Arc::clone(alone);
+    }
+    let restated = settled.as_ref().clone();
+    let facts = (alone.facts.as_ref())
+        .map(|facts| facts.stated_by(restated.clone()))
+        .map_err(Clone::clone);
+    Arc::new(CalleeRead {
+        mapping: crate::native::settled_mapping(&restated, alone.premises),
+        interface: Some(restated),
+        facts,
+        premises: alone.premises,
+        skeleton: alone.skeleton.clone(),
+    })
+}
+
+/// Each walked callee but itself whose statement `settle` reads (`Column::reached`), by its alone
+/// read at its settled arity (D694). O(calls log calls) held rows.
+fn settled_callees<S: Source + Sync + 'static>(
+    db: &Db<ProgramInputs<S>>,
+    node: Node,
+    alone: &CalleeRead,
+) -> Vec<(u64, Arc<CalleeRead>)> {
+    let Some(skeleton) = alone.skeleton.as_ref() else {
+        return Vec::new();
+    };
+    // The body's own row composes every callee's below it, each then held.
+    let _ = statement(db, node);
+    let view = View::new(db, true);
+    let reached = (skeleton.columns.iter()).filter(|column| column.reached(skeleton));
+    let callees = reached.filter_map(|column| match column.callee {
+        r2ssa::arity::Callee::Body(entry) if entry != node.0 => Some(entry),
+        _ => None,
+    });
+    let callees = callees.collect::<BTreeSet<_>>();
+    let read = |entry: u64| {
+        let node = (entry, view.thumb_at(entry));
+        let alone = db
+            .get::<CalleeReads>(&node)
+            .expect("a read asks for no resolution");
+        Some((entry, at_settled_arity(db, node, &alone.0)))
+    };
+    callees.into_iter().filter_map(read).collect()
+}
+
+/// A read made again against what is stated of it: one stating its `row`'s parameters is mapped as
+/// the row is, with no ClosedWorld (ruling 2026-12-02); another by its alone read's witness (D592).
+fn resealed(
+    alone: &Shared<CalleeRead>,
+    mut read: CalleeRead,
+    row: Option<&SourceFunctionInterface>,
+) -> CalleeRead {
+    let stated = read
+        .interface
+        .as_ref()
+        .map(SourceFunctionInterface::parameters);
+    read.mapping = match row.filter(|row| Some(row.parameters()) == stated) {
+        Some(row) => crate::native::settled_mapping(row, alone.0.premises),
+        None => crate::native::mapping_premises(
+            (alone.0.interface.as_ref(), alone.0.premises),
+            (read.interface.as_ref(), read.premises),
+        ),
+    };
     read
-}
-
-fn stopped(read: &CalleeRead) -> bool {
-    matches!(read.facts, Err(Unreadable::Stopped))
-}
-
-fn stopped_read() -> Shared<CalleeRead> {
-    Shared(Arc::new(CalleeRead {
-        interface: None,
-        facts: Err(Unreadable::Stopped),
-        premises: r2source::Premises::from_iter([r2source::Premise::ClosedWorld]),
-        mapping: r2source::Premises::from_iter([r2source::Premise::ClosedWorld]),
-    }))
-}
-
-/// Whether a read's arity is a floor some member of its component owns.
-fn arity_open(read: &CalleeRead, members: &[Node]) -> bool {
-    arity_owners(read)
-        .iter()
-        .any(|owner| is_member(members, *owner))
 }
 
 /// Whether a read's result is unproven on calls some member of its component owns.
@@ -303,25 +395,13 @@ fn is_member(members: &[Node], owner: u64) -> bool {
     members.binary_search_by_key(&owner, |(at, _)| *at).is_ok()
 }
 
-/// Whether a read's arity or result is one a member of its component owns.
-fn member_owned(read: &CalleeRead, members: &[Node]) -> bool {
-    result_open(read, members) || arity_open(read, members)
-}
+/// What a read states that a cycle's fixpoint moves: where the member's result is open, the result
+/// it states, and what it writes of its caller's stack.
+type State = (Option<Option<SourceResultSeed>>, Option<Vec<(i64, i64)>>);
 
-/// What a read states that a cycle's fixpoint moves: its parameters' count and whether that is a
-/// floor, and, where the member's result is open, the result it states.
-type State = (
-    usize,
-    bool,
-    Option<Option<SourceResultSeed>>,
-    Option<Vec<(i64, i64)>>,
-);
-
-/// The arity and result a cycle's fixpoint assumes of a member, and the interface its callers are
-/// handed.
+/// The result and writes a cycle's fixpoint assumes of a member, and the interface its callers are
+/// handed: its statement at its settled arity, the assumed result its result (D694).
 struct Assumed {
-    count: usize,
-    floor: bool,
     /// Where the member's result is open: the result assumed, `None` inside being unstated, the top.
     result: Option<Option<SourceResultSeed>>,
     /// The result an untracked member states in its own right, which no member can move.
@@ -334,41 +414,35 @@ struct Assumed {
 }
 
 impl Assumed {
-    /// What a read states: exact arity where `exact`, the seed as the result where `track`, else
-    /// the result the read states of its own (nothing waits on it).
-    fn of(read: &CalleeRead, exact: bool, track: bool) -> Option<Self> {
-        let interface = read.interface.as_ref()?;
-        let cause = interface.arity_floor().filter(|_| !exact);
+    /// What a member states at its settled arity (`settled`, else its read's), the seed as the
+    /// result where `track`, else the result the read states of its own (nothing waits on it).
+    fn of(
+        read: &CalleeRead,
+        settled: Option<&SourceFunctionInterface>,
+        track: bool,
+    ) -> Option<Self> {
+        let interface = settled.or(read.interface.as_ref())?;
         let result = track.then(|| interface.unproven_result().and_then(|r| r.seed()));
         let kept = interface.stated_result().filter(|_| !track);
         Some(Self {
-            count: interface.arity().floor(),
-            floor: cause.is_some(),
             result,
             kept,
             writes: Some(StackWrites::cycle_seed()),
             writes_rose: false,
-            interface: interface
-                .clone()
-                .assumed(cause.cloned(), result.flatten().or(kept)),
+            interface: interface.clone().assumed(result.flatten().or(kept)),
         })
     }
 
     /// A member stated as resolved: what its read states, its writes included.
     fn resolved(read: &CalleeRead) -> Option<Self> {
-        let held = Self::of(read, false, false)?;
+        let held = Self::of(read, None, false)?;
         let writes = Self::writes_of(read);
         Some(Self { writes, ..held })
     }
 
     fn state(assumed: &Option<Self>) -> Option<State> {
         let held = assumed.as_ref()?;
-        Some((
-            held.count,
-            held.floor,
-            held.result,
-            spans(held.writes.as_ref()),
-        ))
+        Some((held.result, spans(held.writes.as_ref())))
     }
 
     /// What a read states its body writes of its caller's stack.
@@ -378,16 +452,10 @@ impl Assumed {
     }
 
     /// What a read of a member states, as far as the member's assumption tracks it.
-    fn read_state(read: &CalleeRead, tracked: bool) -> Option<State> {
+    fn read_state(read: &CalleeRead) -> Option<State> {
         let interface = read.interface.as_ref()?;
-        let arity = interface.arity();
-        let result = tracked.then(|| interface.stated_result());
-        Some((
-            arity.floor(),
-            !arity.is_exact(),
-            result,
-            spans(Self::writes_of(read).as_ref()),
-        ))
+        let writes = Self::writes_of(read);
+        Some((Some(interface.stated_result()), spans(writes.as_ref())))
     }
 
     /// Raise an assumption to what a read of its member states; whether it moved.
@@ -399,9 +467,6 @@ impl Assumed {
             *assumed = None;
             return true;
         };
-        let arity = interface.arity();
-        let count = arity.floor().max(held.count);
-        let floor = held.floor || !arity.is_exact();
         let result = held
             .result
             .map(|seed| join(seed, interface.stated_result()));
@@ -415,19 +480,12 @@ impl Assumed {
         };
         let moved = spans(writes.as_ref()) != held_spans;
         let writes_rose = held.writes_rose || moved;
-        if (count, floor, result, moved) == (held.count, held.floor, held.result, false) {
+        if (result, moved) == (held.result, false) {
             return false;
         }
-        let cause = (interface.arity_floor()).or_else(|| held.interface.arity_floor());
-        let from = match arity.floor() >= held.count {
-            true => interface.clone(),
-            false => held.interface.clone(),
-        };
         let seed = result.flatten().or(held.kept);
-        let interface = from.assumed(cause.filter(|_| floor).cloned(), seed);
+        let interface = held.interface.clone().assumed(seed);
         *held = Self {
-            count,
-            floor,
             result,
             kept: held.kept,
             interface,
@@ -462,9 +520,9 @@ fn join(
     })
 }
 
-/// A cycle's arities and results as their least fixpoint (doc/adr-resolved-bodies.md, "Arity" and
-/// "A cycle's results"); the answer for `node`, the other open members' deposited.
-fn least_fixpoint<S: Source + 'static>(
+/// A cycle's results as their least fixpoint (doc/adr-resolved-bodies.md, "A cycle's results"),
+/// each member at its settled arity; the answer for `node`, the other open members' deposited.
+fn least_fixpoint<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     view: &View<'_, S>,
     members: &[Node],
@@ -474,13 +532,10 @@ fn least_fixpoint<S: Source + 'static>(
     let mut pending = (0..members.len())
         .filter(|at| cycle.open[*at])
         .collect::<BTreeSet<_>>();
-    // Terminates: an assumption only rises (count, floor, none; result width, none; writes twice),
-    // and each rise queues its callers once: O(k + (s + 8)·E) preparations.
+    // Terminates: an assumption only rises (result width, none; writes twice), and each rise
+    // queues its callers once: O(k + 8·E) preparations.
     while let Some(at) = pending.pop_first() {
-        let Some(rose) = cycle.resolve(db, view, at) else {
-            return stopped_read();
-        };
-        if rose {
+        if cycle.resolve(db, view, at) {
             pending.extend(cycle.callers[at].iter().copied());
         }
     }
@@ -507,6 +562,8 @@ fn least_fixpoint<S: Source + 'static>(
     let mut deposited = Vec::new();
     for (at, read) in answers {
         let read = read.expect("every open member is answered");
+        let row = statement(db, members[at]);
+        witness(db, (members[at], row), read.0.interface.as_ref());
         match members[at] == node {
             true => own = Some(read),
             false => deposited.push((members[at], read)),
@@ -516,14 +573,12 @@ fn least_fixpoint<S: Source + 'static>(
     own.expect("the member asked for is open")
 }
 
-/// One component's least fixpoint in progress: a member whose floor or result a member owns is
-/// open, seeded at what it reads alone; every other member an open one calls is stated as resolved.
+/// One component's least fixpoint in progress: an open member (its result a member's) is seeded
+/// alone at its settled arity; any other member an open one calls is stated resolved.
 struct Cycle<'m> {
     members: &'m [Node],
     alone: Vec<Shared<CalleeRead>>,
     open: Vec<bool>,
-    /// Whether an open member's result is the one it owns.
-    tracked: Vec<bool>,
     assumed: Vec<Option<Assumed>>,
     /// Whether a member is stated yet: an open one from its seed, another once an open one calls it.
     stated: Vec<bool>,
@@ -534,7 +589,7 @@ struct Cycle<'m> {
 }
 
 impl<'m> Cycle<'m> {
-    fn new<S: Source + 'static>(db: &Db<ProgramInputs<S>>, members: &'m [Node]) -> Self {
+    fn new<S: Source + Sync + 'static>(db: &Db<ProgramInputs<S>>, members: &'m [Node]) -> Self {
         let alone = members.iter().map(|member| {
             db.get::<CalleeReads>(member)
                 .expect("a read asks for no resolution")
@@ -542,21 +597,19 @@ impl<'m> Cycle<'m> {
                 .clone()
         });
         let alone = alone.collect::<Vec<_>>();
-        let open = (alone.iter()).map(|read| member_owned(&read.0, members));
+        let open = (alone.iter()).map(|read| result_open(&read.0, members));
         let open = open.collect::<Vec<_>>();
-        let tracked = alone.iter().map(|read| result_open(&read.0, members));
-        let tracked = tracked.collect::<Vec<_>>();
-        let assumed = alone.iter().zip(&open).zip(&tracked);
-        let assumed = assumed.map(|((read, open), track)| {
-            let exact = arity_open(&read.0, members);
-            open.then(|| Assumed::of(&read.0, exact, *track)).flatten()
+        let assumed = members.iter().zip(&alone).zip(&open);
+        let assumed = assumed.map(|((member, read), open)| {
+            let settled = open.then(|| statement(db, *member)).flatten();
+            open.then(|| Assumed::of(&read.0, settled.as_deref(), true))
+                .flatten()
         });
         let k = members.len();
         Self {
             members,
             assumed: assumed.collect(),
             stated: open.clone(),
-            tracked,
             alone,
             open,
             outside: vec![Vec::new(); k],
@@ -567,16 +620,16 @@ impl<'m> Cycle<'m> {
     }
 
     /// Resolve an open member against what is assumed of the members it calls: whether its
-    /// assumption rose, or `None` where the request stopped.
-    fn resolve<S: Source + 'static>(
+    /// assumption rose.
+    fn resolve<S: Source + Sync + 'static>(
         &mut self,
         db: &Db<ProgramInputs<S>>,
         view: &View<'_, S>,
         at: usize,
-    ) -> Option<bool> {
+    ) -> bool {
         // A member's owners and callees are read at its first resolution: until then it is pending.
         if self.answers[at].is_none() {
-            self.index(db, view, at)?;
+            self.index(db, view, at);
         }
         let stated = self.callees[at].iter().filter_map(|callee| {
             let held = self.assumed[*callee].as_ref()?;
@@ -590,53 +643,50 @@ impl<'m> Cycle<'m> {
         // A member is read in the world of the seal that consumes it, as one read alone is.
         let decided = (self.alone[at].0.interface.is_some())
             .then(|| crate::native::Program::closed_result(view, self.members[at].0));
+        let member = self.members[at];
+        let settled = settled_callees(db, member, &self.alone[at].0);
         let stated = Stated {
             owners: &self.outside[at],
             assumed: &stated,
+            settled: &settled,
+            waited: arity_moves(db, member, &self.alone[at].0),
             world: super::World::Closed,
             asks: true,
             decided,
+            resolver: None,
         };
-        let read = callee_read(db, self.members[at], stated);
-        if stopped(&read) {
-            return None;
-        }
+        let read = callee_read(db, member, stated);
         let rose = Assumed::raise(&mut self.assumed[at], &read);
         self.answers[at] = Some(Shared(Arc::new(read)));
-        Some(rose)
+        rose
     }
 
     /// An open member's owners outside the component, and the members it calls, each stated.
-    fn index<S: Source + 'static>(
+    fn index<S: Source + Sync + 'static>(
         &mut self,
         db: &Db<ProgramInputs<S>>,
         view: &View<'_, S>,
         at: usize,
-    ) -> Option<()> {
+    ) {
         let owners = bodies(view, &self.alone[at].0).into_iter();
         for owner in owners.filter(|owner| self.members.binary_search(owner).is_err()) {
-            let read = resolved(db, owner)?;
+            let read = resolved(db, owner);
             self.outside[at].push((owner.0, read.0));
         }
         // The members it calls are the callees its causes name, so no walk finds them.
         let members = self.members;
-        let alone = &self.alone[at].0;
-        let named = result_owners(alone.interface.as_ref())
-            .into_iter()
-            .chain(arity_owners(alone));
-        let named = named.collect::<BTreeSet<_>>().into_iter();
+        let named = result_owners(self.alone[at].0.interface.as_ref()).into_iter();
         let calls =
             named.filter_map(|callee| members.binary_search_by_key(&callee, |(at, _)| *at).ok());
         for callee in calls {
             self.callees[at].push(callee);
             self.callers[callee].push(at);
             if !self.stated[callee] {
-                let read = resolved(db, members[callee])?;
+                let read = resolved(db, members[callee]);
                 self.assumed[callee] = Assumed::resolved(&read.0);
                 self.stated[callee] = true;
             }
         }
-        Some(())
     }
 
     /// An open member's last read where it states what was assumed of it, or `None`.
@@ -644,20 +694,20 @@ impl<'m> Cycle<'m> {
         let read = self.answers[at]
             .clone()
             .expect("every open member is resolved");
-        let state = Assumed::read_state(&read.0, self.tracked[at]);
+        let state = Assumed::read_state(&read.0);
         (state == Assumed::state(&self.assumed[at])).then_some(read)
     }
 }
 
-/// A function as `Resolved` answers it, or `None` where the request stopped.
-fn resolved<S: Source + 'static>(
+/// A function as `Resolved` answers it.
+fn resolved<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     node: Node,
-) -> Option<Shared<CalleeRead>> {
+) -> Shared<CalleeRead> {
     let read = db
         .get::<Resolved>(&node)
         .expect("components below a cycle close");
-    (!stopped(&read.0)).then(|| (*read).clone())
+    (*read).clone()
 }
 
 #[cfg(test)]
@@ -674,55 +724,6 @@ mod tests {
         (condensation.components())
             .map(|(_, members)| members.iter().map(|at| reached.key(*at).0).collect())
             .collect()
-    }
-
-    /// A read whose interface is a floor of exactly `causes`.
-    fn floor_of(causes: impl IntoIterator<Item = SourceFloorCause>) -> CalleeRead {
-        let interface = SourceFunctionInterface::new(
-            b"owners".to_vec(),
-            r2source::ConventionId::SysVAmd64,
-            Vec::<r2source::SourceAbiParameterSpec>::new(),
-            r2source::SourceFunctionReturn::Void,
-            Vec::<r2source::SourceStackSlotSpec>::new(),
-        )
-        .expect("an interface")
-        .with_arity_floor(SourceArityFloor::of(causes).expect("some cause"));
-        CalleeRead {
-            interface: Some(interface),
-            facts: Err(Unreadable::NotWalked),
-            premises: r2source::Premises::new(),
-            mapping: r2source::Premises::new(),
-        }
-    }
-
-    #[test]
-    fn a_floor_is_owned_only_where_every_cause_is_a_call_a_callee_can_lift() {
-        use SourceFloorCause::HandedOn;
-        let calls = [
-            HandedOn(SourceUnprovenCall::Unstated(0x10)),
-            HandedOn(SourceUnprovenCall::Floor(0x20)),
-        ];
-        assert_eq!(arity_owners(&floor_of(calls)), BTreeSet::from([0x10, 0x20]));
-        // Each cause no callee's statement lifts keeps the whole floor, whatever else is owned.
-        let unliftable = [
-            HandedOn(SourceUnprovenCall::Indirect),
-            HandedOn(SourceUnprovenCall::Stated(0x30)),
-            SourceFloorCause::UnresolvedTransfer,
-            SourceFloorCause::SupervisorEntry,
-            SourceFloorCause::ArgumentAreaUnplaced,
-            SourceFloorCause::ArgumentAreaRead,
-            SourceFloorCause::ArgumentAreaPastBudget,
-            SourceFloorCause::ArgumentAreaEscapes,
-            SourceFloorCause::RegisterRead,
-        ];
-        for cause in unliftable {
-            let causes = calls.into_iter().chain([cause]);
-            assert_eq!(
-                arity_owners(&floor_of(causes)),
-                BTreeSet::new(),
-                "{cause:?}"
-            );
-        }
     }
 
     #[test]

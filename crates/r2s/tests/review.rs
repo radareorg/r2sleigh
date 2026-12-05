@@ -8,8 +8,10 @@
 
 #![cfg(feature = "sleigh")]
 
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 fn fixture() -> PathBuf {
@@ -25,6 +27,7 @@ struct Run {
 /// so a regression fails this test rather than the machine running it.
 fn bounded(script: &str) -> Run {
     let mut child = Command::new("sh")
+        .env("R2S_THREADS", "1")
         .args([
             "-c",
             r#"ulimit -v 1000000; exec "$0" -q -c "$1" "$2""#,
@@ -36,6 +39,9 @@ fn bounded(script: &str) -> Run {
         .stderr(Stdio::piped())
         .spawn()
         .expect("the shell runs");
+    // Drained while the clock runs: a full pipe (one page past the user's pipe budget) blocks the shell.
+    let stdout = drain(child.stdout.take().expect("stdout is piped"));
+    let stderr = drain(child.stderr.take().expect("stderr is piped"));
     let started = Instant::now();
     while child.try_wait().expect("the shell is waited on").is_none() {
         if started.elapsed() > Duration::from_secs(10) {
@@ -44,12 +50,23 @@ fn bounded(script: &str) -> Run {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    let done = child.wait_with_output().expect("the shell's output");
+    let status = child.wait().expect("the shell is waited on");
+    let (stdout, stderr) = (
+        stdout.join().expect("stdout"),
+        stderr.join().expect("stderr"),
+    );
     Run {
-        out: String::from_utf8_lossy(&done.stdout).into_owned()
-            + &String::from_utf8_lossy(&done.stderr),
-        ok: done.status.success(),
+        out: String::from_utf8_lossy(&stdout).into_owned() + &String::from_utf8_lossy(&stderr),
+        ok: status.success(),
     }
+}
+
+fn drain(mut pipe: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes).expect("the pipe reads");
+        bytes
+    })
 }
 
 #[test]

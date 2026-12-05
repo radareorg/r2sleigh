@@ -1,0 +1,33 @@
+warning: r2dec must resolve call targets through CalleeResolutionFacts, not parse addresses from `ram:`/`const:` names
+  --> $DIR/raw_call_target.rs:21:13
+   |
+LL |     let _ = name.strip_prefix("ram:");
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(r2dec_raw_call_target_address_parser)]` on by default
+
+warning: r2dec must resolve call targets through CalleeResolutionFacts, not parse addresses from `ram:`/`const:` names
+  --> $DIR/raw_call_target.rs:22:13
+   |
+LL |     let _ = owned.trim_start_matches("const:");
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: r2dec must consume the typed callee target policy contract instead of recomputing imported/modeled policy
+  --> $DIR/raw_call_target.rs:24:13
+   |
+LL |       let _ = CalleeTargetIdentityRequest {
+   |  _____________^
+LL | |         direct_target_context: Some(&ctx),
+LL | |     };
+   | |_____^
+   |
+   = note: `#[warn(r2dec_call_target_policy_ownership)]` on by default
+
+warning: r2dec must consume the typed callee target policy contract instead of recomputing imported/modeled policy
+  --> $DIR/raw_call_target.rs:33:13
+   |
+LL |     let _ = request.callee_facts.contains_key(&0x401000);
+   |             ^^^^^^^^^^^^^^^^^^^^
+
+warning: 4 warnings emitted
+

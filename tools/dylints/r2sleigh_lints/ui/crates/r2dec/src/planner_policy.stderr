@@ -1,48 +1,82 @@
-warning: r2dec must not define route/refusal policy helpers; r2engine owns route selection
-  --> $DIR/planner_policy.rs:6:1
+warning: r2dec selects a route here; r2engine chooses the route and FunctionFacts carries it
+  --> $DIR/planner_policy.rs:9:9
    |
-LL | / fn cfg_guard_reason_from_summary(block_count: usize) -> Option<String> {
-LL | |     (block_count > 32).then(|| "large cfg".to_string())
-LL | | }
-   | |_^
+LL |         DecompileRouteKind::FallbackComment
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: `#[warn(r2dec_route_policy_ownership)]` on by default
 
-warning: r2dec must not define route/refusal policy helpers; r2engine owns route selection
-  --> $DIR/planner_policy.rs:10:1
+warning: r2dec selects a route here; r2engine chooses the route and FunctionFacts carries it
+  --> $DIR/planner_policy.rs:11:9
    |
-LL | / fn preferred_semantic_summary_islands_reason(block_count: usize) -> Option<String> {
-LL | |     cfg_guard_reason_from_summary(block_count)
-LL | | }
-   | |_^
+LL |         DecompileRouteKind::Standard
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-warning: r2dec must receive route/refusal decisions from r2engine instead of selecting them locally
-  --> $DIR/planner_policy.rs:11:5
+warning: r2dec selects a route here; r2engine chooses the route and FunctionFacts carries it
+  --> $DIR/planner_policy.rs:13:5
    |
-LL |     cfg_guard_reason_from_summary(block_count)
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL |     DecompileRouteFacts { kind }
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-warning: r2dec must not define route/refusal policy helpers; r2engine owns route selection
-  --> $DIR/planner_policy.rs:14:1
+warning: r2dec selects a route here; r2engine chooses the route and FunctionFacts carries it
+  --> $DIR/planner_policy.rs:17:5
    |
-LL | / fn semantic_route_plan(block_count: usize) -> SemanticRoutePlan {
-LL | |     if let Some(reason) = preferred_semantic_summary_islands_reason(block_count) {
-LL | |         return SemanticRoutePlan::SummaryIslands { reason };
-...  |
-LL | | }
-   | |_^
+LL |     route.kind = DecompileRouteKind::Standard;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-warning: r2dec must receive route/refusal decisions from r2engine instead of selecting them locally
-  --> $DIR/planner_policy.rs:15:27
+warning: r2dec selects a route here; r2engine chooses the route and FunctionFacts carries it
+  --> $DIR/planner_policy.rs:26:9
    |
-LL |     if let Some(reason) = preferred_semantic_summary_islands_reason(block_count) {
-   |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL |         DecompileRouteKind::FallbackComment
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-warning: r2dec must receive route/refusal decisions from r2engine instead of selecting them locally
-  --> $DIR/planner_policy.rs:34:17
+warning: r2dec selects a route here; r2engine chooses the route and FunctionFacts carries it
+  --> $DIR/planner_policy.rs:36:20
    |
-LL |     let route = semantic_route_plan(64);
-   |                 ^^^^^^^^^^^^^^^^^^^^^^^
+LL |     std::mem::swap(&mut facts.route, other);
+   |                    ^^^^^^^^^^^^^^^^
 
-warning: 6 warnings emitted
+warning: r2dec selects a route here; r2engine chooses the route and FunctionFacts carries it
+  --> $DIR/planner_policy.rs:36:38
+   |
+LL |     std::mem::swap(&mut facts.route, other);
+   |                                      ^^^^^
+
+warning: r2dec selects a route here; r2engine chooses the route and FunctionFacts carries it
+  --> $DIR/planner_policy.rs:59:21
+   |
+LL |     let mut route = chosen_here(64);
+   |                     ^^^^^^^^^^^^^^^
+
+warning: r2dec selects a route here; r2engine chooses the route and FunctionFacts carries it
+  --> $DIR/planner_policy.rs:60:16
+   |
+LL |     overridden(&mut route);
+   |                ^^^^^^^^^^
+
+warning: r2dec selects a route here; r2engine chooses the route and FunctionFacts carries it
+  --> $DIR/planner_policy.rs:62:25
+   |
+LL |     swapped(&mut facts, &mut None);
+   |                         ^^^^^^^^^
+
+warning: r2dec selects a route here; r2engine chooses the route and FunctionFacts carries it
+  --> $DIR/planner_policy.rs:63:33
+   |
+LL |     let _ = (read_only(&facts), decoded::<DecompileRouteKind>(b"0"));
+   |                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: r2dec selects a route here; r2engine chooses the route and FunctionFacts carries it
+  --> $DIR/planner_policy.rs:64:13
+   |
+LL |     let _ = Some(&b"0"[..]).map(<DecompileRouteKind as Decode>::decode);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: r2dec selects a route here; r2engine chooses the route and FunctionFacts carries it
+  --> $DIR/planner_policy.rs:66:29
+   |
+LL |     let _ = is_kind(&facts, DecompileRouteKind::Standard);
+   |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: 13 warnings emitted
 

@@ -21,6 +21,7 @@ pub mod isolation;
 pub mod machine;
 pub mod names;
 pub mod native;
+pub mod pool;
 pub mod program;
 pub mod query;
 pub mod stated;
@@ -420,12 +421,49 @@ pub enum EngineSemanticMode {
     Optional,
 }
 
+/// A request's answer where its stop was set before it returned: the caller's, never the program's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stopped;
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the request was stopped")
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+impl Stopped {
+    /// Leave every query running up to the request's boundary: a stop is no value a query
+    /// returns, so none is built after it (D689). `resume_unwind` runs no panic hook.
+    pub(crate) fn throw() -> ! {
+        std::panic::resume_unwind(Box::new(Stopped))
+    }
+
+    /// `work`'s value, or the stop that unwound out of it; any other panic goes on unwinding.
+    pub fn caught<T>(work: impl FnOnce() -> T) -> Result<T, Stopped> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(
+            |payload| match payload.is::<Stopped>() {
+                true => Stopped,
+                false => std::panic::resume_unwind(payload),
+            },
+        )
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct EngineCancellationToken {
     ssa: r2ssa::SsaCancellationToken,
 }
 
 impl EngineCancellationToken {
+    /// A token set by whoever else holds `flag`: r2s's SIGINT handler, r2s-tui's newer request.
+    pub fn sharing(flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self {
+            ssa: r2ssa::SsaCancellationToken::sharing(flag),
+        }
+    }
+
     pub fn cancel(&self) {
         self.ssa.cancel();
     }
@@ -446,6 +484,10 @@ pub struct EngineExecutionControl {
     table_seals: Arc<std::sync::atomic::AtomicU64>,
     /// Lifts a later dispatch round copied out of its walk to seal a region (D367).
     round_lifts: Arc<std::sync::atomic::AtomicU64>,
+    /// Captures decoded again because their walk's lift held no genuine block (D716).
+    relifts: Arc<std::sync::atomic::AtomicU64>,
+    /// Captures a walk said it held the lift of and did not: a defect, held at 0 (D716).
+    unwalked: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl EngineExecutionControl {
@@ -457,6 +499,8 @@ impl EngineExecutionControl {
             meter: Arc::new(r2ssa::SsaWorkMeter::default()),
             table_seals: Arc::default(),
             round_lifts: Arc::default(),
+            relifts: Arc::default(),
+            unwalked: Arc::default(),
         }
     }
 
@@ -504,6 +548,24 @@ impl EngineExecutionControl {
         (self.round_lifts).fetch_add(lifts, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Captures this request decoded again rather than read off their walk's lift (D716).
+    pub fn relifts(&self) -> u64 {
+        self.relifts.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn note_relift(&self) {
+        (self.relifts).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Captures whose walk said it held their lift and did not: a defect, held at 0 (D716).
+    pub fn unwalked(&self) -> u64 {
+        self.unwalked.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn note_unwalked(&self) {
+        (self.unwalked).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn with_cancellation_and_deadline(
         cancellation: EngineCancellationToken,
         deadline: Instant,
@@ -530,6 +592,22 @@ impl EngineExecutionControl {
 
     fn replace_deadline(&mut self, deadline: Instant) {
         self.deadline = Some(deadline);
+    }
+
+    /// The same stop and deadline, counting into meters of its own: a worker's, which
+    /// [`EngineExecutionControl::absorb`] adds back on the database thread (D695).
+    pub(crate) fn apart(&self) -> Self {
+        Self::new(self.cancellation.clone(), self.deadline)
+    }
+
+    /// Add what a control `apart` from this one counted.
+    pub(crate) fn absorb(&self, apart: &Self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.meter.add(&apart.meter);
+        (self.table_seals).fetch_add(apart.table_seals.load(Relaxed), Relaxed);
+        (self.round_lifts).fetch_add(apart.round_lifts.load(Relaxed), Relaxed);
+        (self.relifts).fetch_add(apart.relifts.load(Relaxed), Relaxed);
+        (self.unwalked).fetch_add(apart.unwalked.load(Relaxed), Relaxed);
     }
 
     /// Whether anything checking this control could have stopped by now: cancellation is sticky and the deadline only passes.
@@ -897,6 +975,16 @@ impl CalleeFacts {
 
     pub const fn interface(&self) -> &r2ssa::SourceFunctionInterface {
         &self.interface
+    }
+
+    /// The same facts, the callee stated by `interface`: its alone read's restated to the arity its
+    /// callees settle (D694).
+    #[must_use]
+    pub fn stated_by(&self, interface: r2ssa::SourceFunctionInterface) -> Self {
+        Self {
+            interface,
+            ..self.clone()
+        }
     }
 
     /// What the callee's own body does with each parameter, as the interprocedural fixpoint reads it.

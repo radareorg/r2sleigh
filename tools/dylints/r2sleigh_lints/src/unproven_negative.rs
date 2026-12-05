@@ -38,7 +38,8 @@ impl<'tcx> LateLintPass<'tcx> for UnprovenNegative {
             return;
         };
         let def_id = item.owner_id.to_def_id();
-        if !cx.tcx.visibility(def_id).is_public() || crate::item_is_test_only(cx, item) {
+        if !cx.tcx.visibility(def_id).is_public() || clippy_utils::is_in_test(cx.tcx, item.hir_id())
+        {
             return;
         }
         for field in data.fields() {

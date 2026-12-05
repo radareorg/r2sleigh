@@ -43,6 +43,11 @@ pub trait Inputs {
 
     /// Whether anything in `range` has been written since `revision`.
     fn written_since(&self, revision: u64, range: &Range<u64>) -> bool;
+
+    /// Whether the request running was stopped: sticky until the request ends, `O(1)` (D689).
+    fn stopped(&self) -> bool {
+        false
+    }
 }
 
 /// One kind of derived fact.
@@ -61,7 +66,7 @@ pub trait Query<I: Inputs>: 'static {
     /// The answer, reading the program only through `db`.
     fn compute(db: &Db<I>, key: &Self::Key) -> Self::Value;
 
-    /// Whether this answer is held; see [`Hold`].
+    /// Whether this answer is held; see [`Hold`]. A stop is the database's to see, never the value's.
     fn hold(_value: &Self::Value) -> Hold {
         Hold::Held
     }
@@ -88,8 +93,6 @@ pub enum Hold {
     Held,
     /// Depends on where a cycle was entered: not held, and its asker reads what it read instead.
     Transient,
-    /// The request's stop, not the program's: neither it nor what read it is held.
-    Stopped,
 }
 
 /// A query asked, through some chain, for itself.
@@ -157,6 +160,12 @@ pub struct DbStats {
     pub frame_decision_steps: u64,
     /// Dispatch-table convention seals made by requests that have ended (D403).
     pub table_seals: u64,
+    /// Captures decoded again by requests that have ended, their walk's lift holding no genuine
+    /// block (D716).
+    pub relifted: u64,
+    /// Captures a walk said it held the lift of and did not, by requests that have ended: a
+    /// defect, held at 0 (D716).
+    pub unwalked: u64,
     /// Nodes entered plus edges followed by program-graph condensations (D412).
     pub condensed: u64,
     /// Site fates `DirectSites` computed itself: 0 where the callers-first read held `N ⊆ N⁺` (D354).
@@ -165,6 +174,12 @@ pub struct DbStats {
     pub site_fates_never_joined: u64,
     /// Site fates the callers-first read asked of a body a deep read had lifted first (D354).
     pub site_fates_relifted: u64,
+    /// Resolved answers whose arity is not the one `Arity` settles: the one rule's witness, 0 (D694).
+    pub arity_unwitnessed: u64,
+    /// Settled bodies A1's containment was checked on (`r2ssa::arity::uncontained`, D730).
+    pub arity_contained: u64,
+    /// Of those, the bodies whose settled may-read set misses a slot they read raw: 0 (D730).
+    pub arity_uncontained: u64,
 }
 
 /// A held answer found good, with what it depends on.
@@ -193,6 +208,8 @@ struct Frame {
     /// Whether a row it deposited beside its answer differs from the row held, or none was held:
     /// its answer then counts as changed though equal (D589).
     deposit_moved: bool,
+    /// The rows it deposited beside an answer, which go if it stops (D689).
+    beside: Pending,
 }
 
 #[derive(Clone)]
@@ -252,6 +269,8 @@ struct Entry<V> {
 struct Table<Q: Query<I>, I: Inputs> {
     entries: RefCell<BTreeMap<Q::Key, Entry<Q::Value>>>,
     running: RefCell<BTreeSet<Q::Key>>,
+    /// The running keys whose frames are set aside while their pure part runs elsewhere (D695).
+    suspended: RefCell<BTreeMap<Q::Key, Frame>>,
     /// The key computed last, the one value a `Newest` query holds.
     newest: RefCell<Option<Q::Key>>,
     stats: std::cell::Cell<QueryStats>,
@@ -265,8 +284,14 @@ trait AnyTable<I: Inputs> {
     fn verify(&self, db: &Db<I>, key: &dyn Any) -> Result<Option<u64>, Cycle>;
     /// A held query that read `key` ended, its answer `held` or not.
     fn settle(&self, key: &dyn Any, held: bool);
+    /// Drop `key`'s entry: an answer, or a row beside one, that stopped.
+    fn forget(&self, key: &dyn Any);
     fn as_any(&self) -> &dyn Any;
 }
+
+/// Finishes the suspended row of a query (its type) at a key, where something asks it before its
+/// turn: the row is then held, or the waker says it could not finish it (D695).
+pub type Waker<I> = Rc<dyn Fn(&Db<I>, TypeId, &dyn Any) -> bool>;
 
 /// The program's derived facts.
 pub struct Db<I: Inputs> {
@@ -275,6 +300,8 @@ pub struct Db<I: Inputs> {
     /// The dependencies of each query running, innermost last.
     frames: RefCell<Vec<Frame>>,
     stats: RefCell<DbStats>,
+    /// Who finishes a suspended row asked before its turn, while a batch runs (D695).
+    waker: RefCell<Option<Waker<I>>>,
 }
 
 impl<I: Inputs + 'static> Db<I> {
@@ -284,6 +311,7 @@ impl<I: Inputs + 'static> Db<I> {
             tables: RefCell::new(FxHashMap::default()),
             frames: RefCell::new(Vec::new()),
             stats: RefCell::new(DbStats::default()),
+            waker: RefCell::new(None),
         }
     }
 
@@ -344,6 +372,14 @@ impl<I: Inputs + 'static> Db<I> {
         frame.deps.push(Dep::Bytes(range));
     }
 
+    /// Record that the query running reads every range `reads` holds: a pure part's reads, made
+    /// on another thread for this frame (D696).
+    pub fn reads_all(&self, reads: ByteReads) {
+        for range in reads.0.into_inner() {
+            self.reads(range);
+        }
+    }
+
     /// How many computations of the query named `query` are running, this one included.
     pub fn running(&self, query: &'static str) -> usize {
         (self.frames.borrow().iter())
@@ -360,6 +396,18 @@ impl<I: Inputs + 'static> Db<I> {
     /// Count a build its owners' statements moved, so it was built anew (D365).
     pub fn note_rebuilt(&self) {
         self.stats.borrow_mut().rebuilt += 1;
+    }
+
+    /// Count a resolved answer whose arity is not its settled row's (D694).
+    pub fn note_arity_unwitnessed(&self) {
+        self.stats.borrow_mut().arity_unwitnessed += 1;
+    }
+
+    /// Count a settled body A1's containment was checked on, and whether it holds (D730).
+    pub fn note_arity_contained(&self, holds: bool) {
+        let mut stats = self.stats.borrow_mut();
+        stats.arity_contained += 1;
+        stats.arity_uncontained += u64::from(!holds);
     }
 
     /// Count a program-graph condensation's nodes entered and edges followed (D412).
@@ -390,6 +438,16 @@ impl<I: Inputs + 'static> Db<I> {
         stats.frame_walk_steps += control.frame_walk_steps();
         stats.frame_decision_steps += control.frame_decision_steps();
         stats.table_seals += control.table_seals();
+        stats.relifted += control.relifts();
+        stats.unwalked += control.unwalked();
+    }
+
+    /// Leave the request where it was stopped; `O(1)`, one load (D689). Called at every compute
+    /// and inside the loops that read many bodies without one.
+    pub fn poll(&self) {
+        if self.inputs.stopped() {
+            crate::Stopped::throw();
+        }
     }
 
     /// The answer to `Q` at `key`, reused where nothing it read has moved.
@@ -399,6 +457,7 @@ impl<I: Inputs + 'static> Db<I> {
             .as_any()
             .downcast_ref::<Table<Q, I>>()
             .expect("a table is registered under its own query's type");
+        self.wake(typed, key);
         let held = typed.entries.borrow().contains_key(key);
         let (value, changed_at) = match held {
             true => typed.check(self, key)?,
@@ -419,6 +478,17 @@ impl<I: Inputs + 'static> Db<I> {
             frame.pending.push((TypeId::of::<Q>(), asked));
         }
         Ok(value)
+    }
+
+    /// Drop the entries a stopped computation left: its own answer's and the rows it deposited
+    /// beside one, so none is found unmoved and backdates its owner (D689).
+    fn forget(&self, entries: Pending) {
+        for (table, key) in entries {
+            let table = self.tables.borrow().get(&table).map(Rc::clone);
+            if let Some(table) = table {
+                table.forget(key.as_ref());
+            }
+        }
     }
 
     /// Settle the `Newest` entries a held query read, now that it ended `held` or not.
@@ -459,6 +529,7 @@ impl<I: Inputs + 'static> Db<I> {
             .as_any()
             .downcast_ref::<Table<Q, I>>()
             .expect("a table is registered under its own query's type");
+        self.wake(typed, key);
         typed.entries.borrow().contains_key(key)
     }
 
@@ -469,6 +540,7 @@ impl<I: Inputs + 'static> Db<I> {
             .as_any()
             .downcast_ref::<Table<Q, I>>()
             .expect("a table is registered under its own query's type");
+        self.wake(typed, key);
         let Some((value, deps)) = typed.green(self, key)? else {
             return Ok(None);
         };
@@ -526,8 +598,12 @@ impl<I: Inputs + 'static> Db<I> {
             let held = entry.value.as_ref()?;
             Some(**held == value)
         });
+        // A row derived once the request stopped may be partial: its owner is not held either.
         match self.frames.borrow_mut().last_mut() {
-            Some(frame) if !frame.stopped => frame.deposit_moved |= held != Some(true),
+            Some(frame) if !frame.stopped && !self.inputs.stopped() => {
+                frame.deposit_moved |= held != Some(true);
+                frame.beside.push((TypeId::of::<Q>(), Rc::new(key.clone())));
+            }
             _ => return,
         }
         let deps: Rc<[Dep]> = Rc::new([Dep::Query {
@@ -585,7 +661,9 @@ impl<I: Inputs + 'static> Db<I> {
     /// Hold answers a computation found besides its own, depending on what it has read; each must equal a direct computation.
     pub fn deposit<Q: Query<I>>(&self, answers: impl IntoIterator<Item = (Q::Key, Q::Value)>) {
         let deps: Rc<[Dep]> = match self.frames.borrow().last() {
-            Some(frame) if !frame.stopped => coalesced(frame.deps.clone()).into(),
+            Some(frame) if !frame.stopped && !self.inputs.stopped() => {
+                coalesced(frame.deps.clone()).into()
+            }
             _ => return,
         };
         let table = self.table::<Q>();
@@ -626,12 +704,164 @@ impl<I: Inputs + 'static> Db<I> {
         }
     }
 
+    /// Begin `Q` at `key` as asking would, run `gather` in its frame and set it aside (D695) until
+    /// [`Db::resume`] or [`Db::abandon`]; `None` where `key` is held or running: `get` answers it.
+    pub fn suspend<Q: Query<I>, T>(&self, key: &Q::Key, gather: impl FnOnce() -> T) -> Option<T> {
+        self.poll();
+        let table = self.table::<Q>();
+        let typed = table
+            .as_any()
+            .downcast_ref::<Table<Q, I>>()
+            .expect("a table is registered under its own query's type");
+        if typed.entries.borrow().contains_key(key)
+            || !typed.running.borrow_mut().insert(key.clone())
+        {
+            return None;
+        }
+        self.frames.borrow_mut().push(Frame {
+            held: Q::RETENTION != Retention::Newest,
+            query: Q::NAME,
+            ..Frame::default()
+        });
+        let running = Running {
+            db: self,
+            table: TypeId::of::<Q>(),
+            running: &typed.running,
+            key: Some(key.clone()),
+        };
+        let gathered = gather();
+        let frame = running.set_aside();
+        typed.suspended.borrow_mut().insert(key.clone(), frame);
+        Some(gathered)
+    }
+
+    /// Finish the suspended row at `key` with its pure part's value and byte ranges, held as
+    /// `execute` holds an answer, through the same policy; a row the request stopped is not held.
+    pub fn resume<Q: Query<I>>(
+        &self,
+        key: &Q::Key,
+        value: Q::Value,
+        reads: ByteReads,
+    ) -> Rc<Q::Value> {
+        let table = self.table::<Q>();
+        let typed = table
+            .as_any()
+            .downcast_ref::<Table<Q, I>>()
+            .expect("a table is registered under its own query's type");
+        let frame = typed.suspended.borrow_mut().remove(key);
+        let mut frame = frame.expect("a suspended row is finished once");
+        typed.running.borrow_mut().remove(key);
+        (frame.deps).extend(reads.0.into_inner().into_iter().map(Dep::Bytes));
+        typed.hold(self, key, value, frame).0
+    }
+
+    /// [`Db::resume`] where `asked`, run in the row's frame (its asks the row's dependencies), says
+    /// the pure part read what the database holds; else [`Db::abandon`]. Whether held (D696).
+    pub fn resume_asking<Q: Query<I>>(
+        &self,
+        key: &Q::Key,
+        value: Q::Value,
+        reads: ByteReads,
+        asked: impl FnOnce() -> bool,
+    ) -> bool {
+        let table = self.table::<Q>();
+        let typed = table
+            .as_any()
+            .downcast_ref::<Table<Q, I>>()
+            .expect("a table is registered under its own query's type");
+        let frame = typed.suspended.borrow_mut().remove(key);
+        self.frames
+            .borrow_mut()
+            .push(frame.expect("a suspended row is finished once"));
+        // Popped and its key released however `asked` ends; an unwound row is not held.
+        let running = Running {
+            db: self,
+            table: TypeId::of::<Q>(),
+            running: &typed.running,
+            key: Some(key.clone()),
+        };
+        let same = asked();
+        let mut frame = running.finish();
+        if !same {
+            self.forget(frame.beside);
+            self.settle(frame.pending, false);
+            return false;
+        }
+        (frame.deps).extend(reads.0.into_inner().into_iter().map(Dep::Bytes));
+        typed.hold(self, key, value, frame);
+        true
+    }
+
+    /// Release `Q`'s newest answer as computing another would (`Retention::Newest`), so no later
+    /// ask reuses it for having been asked last (D695).
+    pub fn drop_newest<Q: Query<I>>(&self) {
+        let table = self.table::<Q>();
+        let typed = table
+            .as_any()
+            .downcast_ref::<Table<Q, I>>()
+            .expect("a table is registered under its own query's type");
+        let Some(previous) = typed.newest.borrow_mut().take() else {
+            return;
+        };
+        let mut entries = typed.entries.borrow_mut();
+        match entries.get_mut(&previous) {
+            Some(entry) if entry.read_by_held || entry.pending > 0 => entry.value = None,
+            Some(_) => {
+                entries.remove(&previous);
+            }
+            None => {}
+        }
+    }
+
+    /// Drop the suspended row at `key` unfinished: nothing held, its key no longer running.
+    pub fn abandon<Q: Query<I>>(&self, key: &Q::Key) {
+        let table = self.table::<Q>();
+        let typed = table
+            .as_any()
+            .downcast_ref::<Table<Q, I>>()
+            .expect("a table is registered under its own query's type");
+        let Some(frame) = typed.suspended.borrow_mut().remove(key) else {
+            return;
+        };
+        typed.running.borrow_mut().remove(key);
+        self.forget(frame.beside);
+        self.settle(frame.pending, false);
+    }
+
+    /// Run `work` with `waker` finishing any suspended row asked before its turn, so a row reads
+    /// alike whether it was finished or is still running elsewhere (D695).
+    pub fn waking<T>(&self, waker: Waker<I>, work: impl FnOnce() -> T) -> T {
+        struct Restore<'a, I: Inputs>(&'a Db<I>, Option<Waker<I>>);
+        impl<I: Inputs> Drop for Restore<'_, I> {
+            fn drop(&mut self) {
+                *self.0.waker.borrow_mut() = self.1.take();
+            }
+        }
+        let previous = self.waker.borrow_mut().replace(waker);
+        let _restore = Restore(self, previous);
+        work()
+    }
+
+    /// Finish the suspended row at `key` before anything reads `Q` there; a row no waker finishes
+    /// is a defect, and asking it is then a cycle.
+    fn wake<Q: Query<I>>(&self, typed: &Table<Q, I>, key: &Q::Key) {
+        if !typed.suspended.borrow().contains_key(key) {
+            return;
+        }
+        let waker = self.waker.borrow().clone();
+        let woken = waker.is_some_and(|waker| waker(self, TypeId::of::<Q>(), key));
+        if !woken || typed.suspended.borrow().contains_key(key) {
+            self.defect(format_args!("{} {key:?} asked while suspended", Q::NAME));
+        }
+    }
+
     fn table<Q: Query<I>>(&self) -> Rc<dyn AnyTable<I>> {
         let mut tables = self.tables.borrow_mut();
         Rc::clone(tables.entry(TypeId::of::<Q>()).or_insert_with(|| {
             Rc::new(Table::<Q, I> {
                 entries: RefCell::new(BTreeMap::new()),
                 running: RefCell::new(BTreeSet::new()),
+                suspended: RefCell::new(BTreeMap::new()),
                 newest: RefCell::new(None),
                 stats: std::cell::Cell::default(),
                 query: PhantomData,
@@ -641,29 +871,82 @@ impl<I: Inputs + 'static> Db<I> {
 }
 
 /// The frame a running query records into, popped however `compute` ends.
-struct Running<'a, I: Inputs + 'static, K: Ord> {
+struct Running<'a, I: Inputs + 'static, K: Ord + 'static> {
     db: &'a Db<I>,
+    /// The query's table, whose entry at `key` an unwound answer leaves.
+    table: TypeId,
     running: &'a RefCell<BTreeSet<K>>,
     key: Option<K>,
 }
 
-impl<I: Inputs + 'static, K: Ord> Running<'_, I, K> {
-    /// What the query read, whether it read a stopped answer, and the `Newest` entries it holds.
-    fn finish(mut self) -> (Vec<Dep>, bool, Pending, bool) {
+impl<I: Inputs + 'static, K: Ord + 'static> Running<'_, I, K> {
+    /// The frame the query recorded into, popped.
+    fn finish(mut self) -> Frame {
         if let Some(key) = self.key.take() {
             self.running.borrow_mut().remove(&key);
         }
-        let frame = self.db.frames.borrow_mut().pop().unwrap_or_default();
-        let moved = frame.deposit_moved;
-        (coalesced(frame.deps), frame.stopped, frame.pending, moved)
+        (self.db.frames.borrow_mut().pop()).expect("a running query pushed its frame")
+    }
+
+    /// The frame popped and set aside, its key still running until the row is finished (D695).
+    fn set_aside(mut self) -> Frame {
+        self.key.take();
+        (self.db.frames.borrow_mut().pop()).expect("a running query pushed its frame")
     }
 }
 
-impl<I: Inputs + 'static, K: Ord> Drop for Running<'_, I, K> {
+/// The byte ranges a suspended row's pure part reads, recorded as it reads them: its dependencies
+/// at [`Db::resume`], as a frame records a row computed here (D695).
+#[derive(Default)]
+pub struct ByteReads(RefCell<Vec<Range<u64>>>);
+
+impl ByteReads {
+    /// Record `range`, widening the last one where they touch, as a frame does: a walk reads one
+    /// window per instruction, mostly adjacent.
+    pub fn record(&self, range: Range<u64>) {
+        let mut ranges = self.0.borrow_mut();
+        match ranges.last_mut() {
+            Some(last) if range.start <= last.end && last.start <= range.end => {
+                last.start = last.start.min(range.start);
+                last.end = last.end.max(range.end);
+            }
+            _ => ranges.push(range),
+        }
+    }
+}
+
+/// The rows a suspended row's pure part took from a snapshot, by key, in the order it took them:
+/// asked again in the row's frame at [`Db::resume_asking`], so they are its dependencies (D696).
+pub struct Asks<K>(RefCell<Vec<K>>);
+
+impl<K> Default for Asks<K> {
+    fn default() -> Self {
+        Self(RefCell::default())
+    }
+}
+
+impl<K> Asks<K> {
+    pub fn record(&self, key: K) {
+        self.0.borrow_mut().push(key);
+    }
+
+    pub fn into_inner(self) -> Vec<K> {
+        self.0.into_inner()
+    }
+}
+
+impl<I: Inputs + 'static, K: Ord + 'static> Drop for Running<'_, I, K> {
     fn drop(&mut self) {
-        if let Some(key) = self.key.take() {
-            self.running.borrow_mut().remove(&key);
-            self.db.frames.borrow_mut().pop();
+        let Some(key) = self.key.take() else {
+            return;
+        };
+        self.running.borrow_mut().remove(&key);
+        // An unwound answer is not held: neither its entry nor a row beside it stays, and the
+        // `Newest` entries it read wait on it no more.
+        if let Some(mut frame) = self.db.frames.borrow_mut().pop() {
+            frame.beside.push((self.table, Rc::new(key)));
+            self.db.forget(frame.beside);
+            self.db.settle(frame.pending, false);
         }
     }
 }
@@ -800,6 +1083,7 @@ impl<Q: Query<I>, I: Inputs + 'static> Table<Q, I> {
 
     /// Run the query at `key` and hold its answer unless it stopped; its value and `changed_at`.
     fn execute(&self, db: &Db<I>, key: &Q::Key) -> Result<(Rc<Q::Value>, Option<u64>), Cycle> {
+        db.poll();
         if !self.running.borrow_mut().insert(key.clone()) {
             return Err(Cycle {
                 query: Q::NAME,
@@ -813,31 +1097,53 @@ impl<Q: Query<I>, I: Inputs + 'static> Table<Q, I> {
         });
         let frame = Running {
             db,
+            table: TypeId::of::<Q>(),
             running: &self.running,
             key: Some(key.clone()),
         };
         let value = Q::compute(db, key);
-        let (deps, tainted, mut pending, deposit_moved) = frame.finish();
+        Ok(self.hold(db, key, value, frame.finish()))
+    }
+
+    /// Hold `value`, computed at `key` in `frame`, unless it stopped or is not held: one policy for
+    /// an answer computed here and a suspended row finished (D695); its value and `changed_at`.
+    fn hold(
+        &self,
+        db: &Db<I>,
+        key: &Q::Key,
+        value: Q::Value,
+        frame: Frame,
+    ) -> (Rc<Q::Value>, Option<u64>) {
+        let Frame {
+            deps,
+            stopped: tainted,
+            mut pending,
+            deposit_moved,
+            beside,
+            ..
+        } = frame;
+        let deps = coalesced(deps);
         self.count(|stats| stats.computed += 1);
         db.stats.borrow_mut().computed += 1;
         let mut entries = self.entries.borrow_mut();
-        let hold = match tainted {
-            true => Hold::Stopped,
-            false => Q::hold(&value),
-        };
-        if hold != Hold::Held {
+        // The stop is sticky, so an answer that saw it sees it here; one done before it is exact (D689).
+        let stopped = tainted || db.inputs.stopped();
+        if stopped || Q::hold(&value) != Hold::Held {
             entries.remove(key);
             drop(entries);
+            if stopped {
+                db.forget(beside);
+            }
             // A held asker reads what this read, so the entries wait on it; else none is held.
             if let Some(asker) = db.frames.borrow_mut().last_mut() {
-                asker.stopped |= hold == Hold::Stopped;
+                asker.stopped |= stopped;
                 asker.deps.extend(deps);
                 if asker.held {
                     asker.pending.append(&mut pending);
                 }
             }
             db.settle(pending, false);
-            return Ok((Rc::new(value), None));
+            return (Rc::new(value), None);
         }
         let now = db.inputs.byte_revision();
         let old = entries.remove(key);
@@ -868,7 +1174,7 @@ impl<Q: Query<I>, I: Inputs + 'static> Table<Q, I> {
         self.bound(&mut entries, key);
         drop(entries);
         db.settle(pending, true);
-        Ok((value, Some(changed_at)))
+        (value, Some(changed_at))
     }
 }
 
@@ -903,6 +1209,13 @@ impl<Q: Query<I>, I: Inputs + 'static> AnyTable<I> for Table<Q, I> {
         }
     }
 
+    fn forget(&self, key: &dyn Any) {
+        let key = key
+            .downcast_ref::<Q::Key>()
+            .expect("a forgotten key is its query's key type");
+        self.entries.borrow_mut().remove(key);
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -912,12 +1225,13 @@ impl<Q: Query<I>, I: Inputs + 'static> AnyTable<I> for Table<Q, I> {
 mod tests {
     use super::*;
 
-    /// Bytes with the revision each was last written at.
+    /// Bytes with the revision each was last written at, and the request's stop.
     #[derive(Clone)]
     struct Memory {
         bytes: Vec<u8>,
         written: Vec<u64>,
         revision: u64,
+        stop: std::cell::Cell<bool>,
     }
 
     impl Memory {
@@ -927,6 +1241,7 @@ mod tests {
                 bytes,
                 written,
                 revision: 0,
+                stop: std::cell::Cell::new(false),
             }
         }
 
@@ -946,6 +1261,10 @@ mod tests {
             self.written[range.start as usize..range.end as usize]
                 .iter()
                 .any(|at| *at > revision)
+        }
+
+        fn stopped(&self) -> bool {
+            self.stop.get()
         }
     }
 
@@ -1099,6 +1418,65 @@ mod tests {
         assert!(!db.holds::<Taken>(&3));
     }
 
+    /// `Sum` at (0, 2) suspended, then asked through `Even` before it resumes: with a waker the
+    /// asker reads the finished row, as if held before it asked; without one, `Sum` is asked.
+    fn asked_while_suspended(wakes: bool) -> (Result<bool, Cycle>, DbStats) {
+        let db = Db::new(Memory::new((1..=16).collect()));
+        let gathered = db.suspend::<Sum, _>(&(0, 2), || read(&db, 0..2).to_vec());
+        let sum = gathered
+            .expect("nothing held")
+            .iter()
+            .map(|b| u64::from(*b))
+            .sum::<u64>();
+        let waker: Waker<Memory> = Rc::new(move |db, query, key| {
+            let key = key
+                .downcast_ref::<(u64, u64)>()
+                .filter(|_| query == TypeId::of::<Sum>());
+            key.is_some_and(|key| *db.resume::<Sum>(key, sum, ByteReads::default()) == 3)
+        });
+        let even = match wakes {
+            true => db.waking(waker, || db.get::<Even>(&(0, 2)).map(|even| *even)),
+            false => db.get::<Sum>(&(0, 2)).map(|sum| sum.is_multiple_of(2)),
+        };
+        db.abandon::<Sum>(&(0, 2));
+        (even, db.stats())
+    }
+
+    /// A row whose pure part read apart is held only where what it read is what the database
+    /// holds, asked again in its frame, which makes the asks its dependencies (D696).
+    #[test]
+    fn a_row_resumed_asking_depends_on_its_asks_and_is_dropped_where_they_differ() {
+        let mut db = Db::new(Memory::new((1..=16).collect()));
+        db.suspend::<Even, _>(&(0, 2), || ()).expect("nothing held");
+        let asked = || *db.get::<Sum>(&(0, 2)).expect("acyclic") == 3;
+        assert!(db.resume_asking::<Even>(&(0, 2), false, ByteReads::default(), asked));
+        assert_eq!(
+            db.held::<Even>(&(0, 2)).unwrap().map(|even| *even),
+            Some(false)
+        );
+        // The ask is the row's dependency: a write under `Sum` moves `Even`.
+        db.inputs_mut().write(1, 3);
+        assert!(*db.get::<Even>(&(0, 2)).unwrap());
+        // A read that differs is dropped: nothing held, nothing running, and asking computes it.
+        db.suspend::<Even, _>(&(2, 4), || ()).expect("nothing held");
+        assert!(!db.resume_asking::<Even>(&(2, 4), true, ByteReads::default(), || false));
+        assert!(!db.holds::<Even>(&(2, 4)));
+        assert!(!*db.get::<Even>(&(2, 4)).unwrap());
+        assert_eq!(db.stats().defects, 0);
+    }
+
+    #[test]
+    fn a_row_asked_while_suspended_is_finished_first() {
+        let (even, stats) = asked_while_suspended(true);
+        assert_eq!(even, Ok(false));
+        // Computed once (finished, then `Even`), the asker's read a reuse; no defect.
+        assert_eq!((stats.computed, stats.reused, stats.defects), (2, 1, 0));
+        // With no waker it is a defect, and the ask a cycle.
+        let (sum, stats) = asked_while_suspended(false);
+        assert!(sum.is_err());
+        assert_eq!((stats.computed, stats.defects), (0, 1));
+    }
+
     #[test]
     fn a_held_or_deposited_answer_equals_a_computed_one() {
         let mut db = Db::new(Memory::new((1..=16).collect()));
@@ -1166,7 +1544,7 @@ mod tests {
         assert_eq!(db.stats().computed, computed);
     }
 
-    /// A byte, where 0xff stands for a request that stopped.
+    /// A byte, where reading 0xff is where the request is stopped, as a signal lands mid-answer.
     struct Halting;
     impl Query<Memory> for Halting {
         type Key = u64;
@@ -1174,11 +1552,14 @@ mod tests {
         const NAME: &'static str = "halting";
         const RETENTION: Retention = Retention::Held;
         fn compute(db: &Db<Memory>, &at: &u64) -> u8 {
-            read(db, at..at + 1)[0]
+            let byte = read(db, at..at + 1)[0];
+            if byte == 0xff {
+                db.inputs().stop.set(true);
+            }
+            byte
         }
         fn hold(value: &u8) -> Hold {
             match value {
-                0xff => Hold::Stopped,
                 0xfe => Hold::Transient,
                 _ => Hold::Held,
             }
@@ -1203,8 +1584,10 @@ mod tests {
         bytes[3] = 0xff;
         let db = Db::new(Memory::new(bytes));
         assert_eq!(*db.get::<Doubled>(&3).unwrap(), 0x1fe);
+        db.inputs().stop.set(false);
         let computed = db.stats().computed;
         assert_eq!(*db.get::<Doubled>(&3).unwrap(), 0x1fe);
+        db.inputs().stop.set(false);
         assert_eq!(db.stats().computed, computed + 2, "both are computed again");
         // Holding the newest, a second key drops the first.
         assert_eq!(*db.get::<Doubled>(&4).unwrap(), 2);
@@ -1215,6 +1598,168 @@ mod tests {
             db.stats().computed,
             computed + 1,
             "the dropped answer is computed again"
+        );
+    }
+
+    /// A sum read before a stop, a byte that stops the request, a sum read after it; depositing a
+    /// sum on each side of the stop, both as found rows and as rows beside its own answer.
+    struct Interrupted;
+    impl Query<Memory> for Interrupted {
+        type Key = u64;
+        type Value = u64;
+        const NAME: &'static str = "interrupted";
+        const RETENTION: Retention = Retention::Held;
+        fn compute(db: &Db<Memory>, &at: &u64) -> u64 {
+            let before = *db.get::<Sum>(&(0, 2)).expect("acyclic");
+            db.deposit::<Sum>([((8, 9), 1)]);
+            db.deposit_beside::<Sum, Interrupted>((9, 10), 1, &at);
+            let byte = *db.get::<Halting>(&at).expect("acyclic");
+            db.deposit::<Sum>([((10, 11), 1)]);
+            db.deposit_beside::<Sum, Interrupted>((11, 12), 1, &at);
+            before + u64::from(byte) + *db.get::<Sum>(&(4, 6)).expect("acyclic")
+        }
+    }
+
+    #[test]
+    fn a_stop_holds_nothing_finished_after_it_and_keeps_what_finished_before() {
+        let mut bytes = vec![1; 16];
+        bytes[3] = 0xff;
+        let db = Db::new(Memory::new(bytes.clone()));
+        let interrupted = |at| crate::Stopped::caught(|| db.get::<Interrupted>(&at).map(|v| *v));
+        assert!(
+            matches!(interrupted(3), Err(crate::Stopped)),
+            "the stop unwinds"
+        );
+        // What finished before the stop is exact and held; nothing after it is, nor what read it.
+        assert!(db.holds::<Sum>(&(0, 2)));
+        assert!(db.holds::<Sum>(&(8, 9)));
+        assert!(
+            !db.holds::<Sum>(&(9, 10)),
+            "a row beside the unwound answer goes with it"
+        );
+        assert!(!db.holds::<Sum>(&(4, 6)), "never computed");
+        assert!(!db.holds::<Sum>(&(10, 11)), "deposited after the stop");
+        assert!(
+            !db.holds::<Sum>(&(11, 12)),
+            "deposited beside after the stop"
+        );
+        assert!(!db.holds::<Halting>(&3));
+        assert!(!db.holds::<Interrupted>(&3));
+        // Asked again, it runs again rather than meeting itself as a cycle.
+        db.inputs().stop.set(false);
+        assert!(matches!(interrupted(3), Err(crate::Stopped)));
+        // The next request reuses what was held, and every answer equals a fresh database's.
+        db.inputs().stop.set(false);
+        let reused = db.query_stats::<Sum>().reused;
+        assert_eq!(interrupted(4).unwrap(), Ok(2 + 1 + 2));
+        assert_eq!(
+            db.query_stats::<Sum>().reused,
+            reused + 1,
+            "(0, 2) was reused"
+        );
+        assert!(db.holds::<Interrupted>(&4) && db.holds::<Sum>(&(10, 11)));
+        let fresh = Db::new(Memory::new(bytes));
+        assert_eq!(
+            *db.get::<Interrupted>(&4).unwrap(),
+            *fresh.get::<Interrupted>(&4).unwrap()
+        );
+        assert_eq!(
+            *db.get::<Sum>(&(4, 6)).unwrap(),
+            *fresh.get::<Sum>(&(4, 6)).unwrap()
+        );
+    }
+
+    /// A doubled byte, then a byte that may stop the request, then a sum: held.
+    struct Stalled;
+    impl Query<Memory> for Stalled {
+        type Key = u64;
+        type Value = u64;
+        const NAME: &'static str = "stalled";
+        const RETENTION: Retention = Retention::Held;
+        fn compute(db: &Db<Memory>, &at: &u64) -> u64 {
+            let doubled = u64::from(*db.get::<Doubled>(&at).expect("acyclic"));
+            let byte = u64::from(*db.get::<Halting>(&(at + 1)).expect("acyclic"));
+            doubled + byte + *db.get::<Sum>(&(0, 1)).expect("acyclic")
+        }
+    }
+
+    #[test]
+    fn a_newest_answer_an_unwound_answer_read_is_released() {
+        let mut bytes = vec![1; 16];
+        bytes[10] = 0xff;
+        let db = Db::new(Memory::new(bytes));
+        let stalled = crate::Stopped::caught(|| db.get::<Stalled>(&9).map(|v| *v));
+        assert!(matches!(stalled, Err(crate::Stopped)));
+        assert!(db.holds::<Doubled>(&9), "the newest is held");
+        db.inputs().stop.set(false);
+        // A newer answer drops it, and no reader waits on it: its entry goes too.
+        assert_eq!(*db.get::<Doubled>(&2).unwrap(), 2);
+        assert!(
+            !db.holds::<Doubled>(&9),
+            "the unwound reader left it pending"
+        );
+    }
+
+    /// A byte, with the next byte deposited beside it as a row; then a byte that may stop the
+    /// request, read after the deposit.
+    struct Haltable;
+    impl Query<Memory> for Haltable {
+        type Key = u64;
+        type Value = u8;
+        const NAME: &'static str = "haltable";
+        const RETENTION: Retention = Retention::Held;
+        fn compute(db: &Db<Memory>, &at: &u64) -> u8 {
+            let byte = read(db, at..at + 1)[0];
+            let row = read(db, at + 1..at + 2)[0];
+            db.deposit_beside::<Row, Haltable>(at, row, &at);
+            db.get::<Halting>(&(at + 2)).expect("acyclic");
+            db.poll();
+            byte
+        }
+    }
+
+    /// The row `Haltable` deposits beside its answer, taken once.
+    struct Row;
+    impl Query<Memory> for Row {
+        type Key = u64;
+        type Value = u8;
+        const NAME: &'static str = "row";
+        const RETENTION: Retention = Retention::Consumed;
+        fn compute(db: &Db<Memory>, &at: &u64) -> u8 {
+            read(db, at + 1..at + 2)[0]
+        }
+    }
+
+    /// The row `Haltable` deposited, read through its owner.
+    struct Taker;
+    impl Query<Memory> for Taker {
+        type Key = u64;
+        type Value = u8;
+        const NAME: &'static str = "taker";
+        const RETENTION: Retention = Retention::Held;
+        fn compute(db: &Db<Memory>, &at: &u64) -> u8 {
+            db.get::<Haltable>(&at).expect("acyclic");
+            db.take::<Row>(&at).expect("acyclic").map_or(0, |row| *row)
+        }
+    }
+
+    /// A row deposited beside an answer that then unwound goes with it: kept, it made the owner's
+    /// next computation find its row unmoved and backdate, so what took the old row stayed good.
+    #[test]
+    fn a_row_beside_an_unwound_answer_is_not_held() {
+        let mut db = Db::new(Memory::new(vec![1; 16]));
+        assert_eq!(*db.get::<Taker>(&0).unwrap(), 1);
+        db.inputs_mut().write(1, 5);
+        db.inputs_mut().write(2, 0xff);
+        let stopped = crate::Stopped::caught(|| db.get::<Taker>(&0).map(|v| *v));
+        assert!(matches!(stopped, Err(crate::Stopped)));
+        assert!(!db.holds::<Row>(&0) && !db.holds::<Haltable>(&0));
+        db.inputs_mut().write(2, 1);
+        db.inputs().stop.set(false);
+        let fresh = Db::new(db.inputs().clone());
+        assert_eq!(
+            *db.get::<Taker>(&0).unwrap(),
+            *fresh.get::<Taker>(&0).unwrap()
         );
     }
 

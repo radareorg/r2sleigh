@@ -499,8 +499,8 @@ fn a_tail_jump_to_signal_returns_the_previous_handler() {
     assert!(rendered.contains("return "), "{rendered}");
 }
 
-/// One condensation answers the whole pair (D412, D413): each member's component is deposited, so
-/// asking each after adds no visit, beside the forwarder graph's and `CallRanks`' (D354).
+/// One condensation answers the pair (D412, D413): asking each member after adds no visit beside
+/// the forwarder graph's, `CallRanks`' (D354), the pair's `Arity` and its `IncomingWrites` (D694).
 #[test]
 fn one_condensation_answers_every_member_of_a_cycle() {
     let mut open = OpenProgram::of(Literal::of_code(MUTUAL_U64, &U64));
@@ -518,9 +518,10 @@ fn one_condensation_answers_every_member_of_a_cycle() {
         open.rendered(at).expect("it renders");
     }
     let stats = open.analysis_stats();
+    // The last, `caller`'s own arity row (A1, D730): it and `even`, held, over one edge.
     assert_eq!(
         stats.condensed,
-        (2 + 2) + (2 + 2) + (3 + 3) + (3 + 3),
+        (2 + 2) + (2 + 2) + (3 + 3) + (3 + 3) + (2 + 2) + (2 + 2) + (2 + 1),
         "{stats:?}"
     );
     assert_eq!(stats.defects, 0, "{stats:?}");

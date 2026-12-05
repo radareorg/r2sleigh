@@ -29,6 +29,7 @@ struct Run {
 
 fn r2s(script: &str) -> Run {
     let done = Command::new(env!("CARGO_BIN_EXE_r2s"))
+        .env("R2S_THREADS", "1")
         .args(["-q", "-c", script])
         .arg(fixture())
         .output()
@@ -615,6 +616,7 @@ fn every_spelling_of_quit_ends_the_prompt() {
     use std::io::Write;
     for quit in ["q", "quit", "exit", "?e a;quit"] {
         let mut shell = Command::new(env!("CARGO_BIN_EXE_r2s"))
+            .env("R2S_THREADS", "1")
             .arg("-q")
             .arg(fixture())
             .stdin(std::process::Stdio::piped())
@@ -667,6 +669,7 @@ fn a_line_radare2_reads_whole_is_refused_whole() {
 fn a_comment_at_the_prompt_runs_to_its_close() {
     use std::io::Write;
     let mut shell = Command::new(env!("CARGO_BIN_EXE_r2s"))
+        .env("R2S_THREADS", "1")
         .arg("-q")
         .arg(fixture())
         .stdin(std::process::Stdio::piped())

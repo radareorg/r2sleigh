@@ -1,7 +1,7 @@
 //! Per-item passes over function-scale sets (ROADMAP D416): `SCAN_IN_LOOP`, and the block-address
 //! half of `ENTITY_KEYED_MAP`. Both read types and loop shape; neither sees a cross-crate callee.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use clippy_utils::diagnostics::{span_lint, span_lint_hir};
 use clippy_utils::higher::{ForLoop, Range};
@@ -12,6 +12,8 @@ use rustc_middle::ty::{self, Ty, TypeckResults};
 use rustc_span::Span;
 use rustc_span::def_id::LocalDefId;
 
+use crate::named::{Known, Named, diagnostic_name};
+
 rustc_lint::declare_lint!(
     /// A whole pass over a function-scale set inside a per-item loop or closure is `O(|X| x |Y|)`
     /// (doc/rewrite_quality_gates.md, "Round 5 lints"); a bounded scan states its bound in `allow`.
@@ -20,41 +22,67 @@ rustc_lint::declare_lint!(
     "a whole pass over a function-scale set inside a per-item loop"
 );
 
-/// Dense tables, each indexed by one function's ids.
-const DENSE: &[&str] = &["Metered", "IdVec", "IdMap", "IdSet", "SparseMap", "Csr"];
+/// Dense tables, each indexed by one function's ids (`r2ssa::dense`).
+fn is_dense(item: Option<Known>) -> bool {
+    matches!(
+        item,
+        Some(
+            Known::Metered
+                | Known::IdVec
+                | Known::IdMap
+                | Known::IdSet
+                | Known::SparseMap
+                | Known::Csr
+        )
+    )
+}
+
+/// The std collections, by diagnostic item: one of a function's rows is the function's size.
 const COLLECTIONS: &[&str] = &[
     "Vec", "VecDeque", "BTreeMap", "BTreeSet", "HashMap", "HashSet",
 ];
+
 /// A function's entities and registry rows: a collection of them is the function's size.
-const ROWS: &[&str] = &[
-    "SSAVar",
-    "VarId",
-    "ValueId",
-    "InstId",
-    "BlockId",
-    "OpId",
-    "VarKey",
-    "TermId",
-    "GraphInst",
-    "GraphBlock",
-    "GraphValue",
-    "StructuredAccessId",
-    "StructuredMemoryAccessFact",
-    "CallBase",
-    "OpaqueAccess",
-    "ObjectId",
-    "CallSiteId",
-    "UseSite",
-    "SSABlock",
-];
+fn is_row(item: Option<Known>) -> bool {
+    matches!(
+        item,
+        Some(
+            Known::SSAVar
+                | Known::VarId
+                | Known::ValueId
+                | Known::InstId
+                | Known::BlockId
+                | Known::OpId
+                | Known::TermId
+                | Known::GraphInst
+                | Known::GraphBlock
+                | Known::GraphValue
+                | Known::StructuredAccessId
+                | Known::StructuredMemoryAccessFact
+                | Known::CallBase
+                | Known::OpaqueAccess
+                | Known::ObjectId
+                | Known::CallSiteId
+                | Known::UseSite
+                | Known::SSABlock
+        )
+    )
+}
+
 /// Types that hold a whole function: a table reached through one is the function's size.
-const OWNERS: &[&str] = &[
-    "SsaGraph",
-    "SSAFunction",
-    "SsaArtifact",
-    "DecompilePrepFacts",
-    "PreparedFunctionFacts",
-];
+fn is_owner(named: &Named, ty: Ty<'_>) -> bool {
+    matches!(
+        named.adt(ty),
+        Some(
+            Known::SsaGraph
+                | Known::SSAFunction
+                | Known::SsaArtifact
+                | Known::DecompilePrepFacts
+                | Known::PreparedFunctionFacts
+        )
+    )
+}
+
 const SCANS: &[&str] = &[
     "iter",
     "iter_mut",
@@ -70,14 +98,12 @@ const SCANS: &[&str] = &[
 /// Linear only on a sequence; a tree or hash answers in `O(log n)` or `O(1)`.
 const SEQUENCE_SCANS: &[&str] = &["contains", "position", "rposition"];
 const ALLOCATORS: &[&str] = &["with_capacity", "filled", "from_fn", "from_elem", "new"];
-const BLOCK_TYPES: &[&str] = &["GraphBlock", "SSABlock", "BasicBlock"];
 const BLOCK_EDGES: &[&str] = &["successors", "predecessors", "block_addrs"];
 /// A `u64` binding of one of these names holds a block's address.
 const BLOCK_NAMES: &[&str] = &[
     "block",
     "successor",
     "predecessor",
-    "dominator",
     "succ",
     "pred",
 ];
@@ -179,11 +205,6 @@ const STANDING_SCANS: &[(&str, &str, usize)] = &[
         "r2ssa::recover_interface::passed_through_entry_storages",
         ".contains()",
         1,
-    ),
-    (
-        "r2ssa::recover_interface::recover_interface_inner",
-        "unproven_calls_reached",
-        2,
     ),
     (
         "r2ssa::recover_interface::recovered_result_over",
@@ -322,9 +343,6 @@ const STANDING_BLOCK_KEYS: &[(&str, usize)] = &[
     ("r2ssa::fixpoint::Solution::entry", 1),
     ("r2ssa::fixpoint::Solution::exit", 1),
     ("r2ssa::fixpoint::forward_on_edges", 3),
-    ("r2ssa::frame_address::Definitions::reach_of", 2),
-    ("r2ssa::frame_address::Reach::above", 1),
-    ("r2ssa::frame_address::Reach::last", 1),
     ("r2ssa::function::blocks::Blocks::<V>::reorder", 1),
     ("r2ssa::function::blocks::Blocks::apply", 1),
     ("r2ssa::function::edit::EditPlan::by_block", 1),
@@ -336,7 +354,6 @@ const STANDING_BLOCK_KEYS: &[(&str, usize)] = &[
     ("r2ssa::phi::LiveIn::position", 1),
     ("r2ssa::phi::PhiPlacement::phis", 1),
     ("r2ssa::phi::live_in_by_block", 1),
-    ("r2ssa::recover_interface::direct_return_result", 1),
     (
         "r2ssa::semantic::control_domains::collect_control_domain_facts",
         4,
@@ -368,10 +385,34 @@ const STANDING_BLOCK_KEYS: &[(&str, usize)] = &[
 /// One finding, held until the crate's end compares its count with the standing list.
 type Hit = (HirId, Span, String);
 
+/// Reports an entry's hits when they outnumber its standing count, or the count when they fall.
+fn report_against_standing(
+    cx: &LateContext<'_>,
+    lint: &'static rustc_lint::Lint,
+    entry: &str,
+    hits: &[Hit],
+    listed: usize,
+) {
+    if hits.len() > listed {
+        for (hir_id, at, message) in hits {
+            span_lint_hir(cx, lint, *hir_id, *at, message.clone());
+        }
+    } else if hits.len() < listed {
+        let fell = format!(
+            "{entry} fires {} times where {listed} stand; lower its entry",
+            hits.len()
+        );
+        let crate_span = cx.tcx.def_span(rustc_span::def_id::CRATE_DEF_ID);
+        span_lint(cx, lint, crate_span, fell);
+    }
+}
+
 #[derive(Default)]
 pub struct FunctionScale {
+    /// The workspace items the tables above name, resolved for this crate.
+    named: Named,
     /// Whether each function of the crate makes a whole pass over a function-owned table.
-    scanning: HashMap<LocalDefId, bool>,
+    scanning: BTreeMap<rustc_span::def_id::DefIndex, bool>,
     /// Each scan in a loop, by item and scan.
     scans: BTreeMap<(String, String), Vec<Hit>>,
     /// Each block-address map, by the item that declares it.
@@ -381,6 +422,11 @@ pub struct FunctionScale {
 rustc_lint::impl_lint_pass!(FunctionScale => [SCAN_IN_LOOP]);
 
 impl<'tcx> LateLintPass<'tcx> for FunctionScale {
+    fn check_crate(&mut self, cx: &LateContext<'tcx>) {
+        // `R2sleighLintPass` reports what fails to resolve; this pass only needs what did.
+        self.named = Named::resolve(cx).0;
+    }
+
     fn check_crate_post(&mut self, cx: &LateContext<'tcx>) {
         let krate = cx.tcx.crate_name(rustc_span::def_id::LOCAL_CRATE);
         let prefix = format!("{krate}::");
@@ -423,17 +469,7 @@ impl<'tcx> LateLintPass<'tcx> for FunctionScale {
             ),
         ] {
             for (entry, hits, listed) in counted {
-                if hits.len() > listed {
-                    for (hir_id, at, message) in hits {
-                        span_lint_hir(cx, lint, *hir_id, *at, message.clone());
-                    }
-                } else if hits.len() < listed {
-                    let fell = format!(
-                        "{entry} fires {} times where {listed} stand; lower its entry",
-                        hits.len()
-                    );
-                    span_lint(cx, lint, span, fell);
-                }
+                report_against_standing(cx, lint, &entry, hits, listed);
             }
             for (entry, listed) in stale {
                 span_lint(
@@ -461,7 +497,7 @@ impl<'tcx> LateLintPass<'tcx> for FunctionScale {
         }
         self.block_keyed(cx, expr);
         let typeck = cx.typeck_results();
-        let found = match scan_of(cx, typeck, expr) {
+        let found = match scan_of(cx, &self.named, typeck, expr) {
             Some((what, receiver)) => Some((what, Some(receiver))),
             None => self.scanning_call(cx, expr).map(|name| (name, None)),
         };
@@ -485,12 +521,13 @@ impl<'tcx> LateLintPass<'tcx> for FunctionScale {
 /// The whole pass `expr` makes and its receiver, when it makes one over a function-scale set.
 fn scan_of<'tcx>(
     cx: &LateContext<'tcx>,
+    named: &Named,
     typeck: &TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
 ) -> Option<(String, &'tcx Expr<'tcx>)> {
     if let Some(for_loop) = ForLoop::hir(expr)
         && !partial(cx, for_loop.arg)
-        && function_scale(cx, typeck.expr_ty(for_loop.arg))
+        && function_scale(cx, named, typeck.expr_ty(for_loop.arg))
     {
         return Some(("a `for` over a function-scale set".to_owned(), for_loop.arg));
     }
@@ -498,10 +535,12 @@ fn scan_of<'tcx>(
         ExprKind::MethodCall(segment, receiver, args, _) => {
             let name = segment.ident.name.as_str();
             let ty = typeck.expr_ty(receiver).peel_refs();
-            let scans = SCANS.contains(&name) && function_scale(cx, ty)
-                || SEQUENCE_SCANS.contains(&name) && sequence(cx, ty) && function_scale(cx, ty);
+            let scans = SCANS.contains(&name) && function_scale(cx, named, ty)
+                || SEQUENCE_SCANS.contains(&name)
+                    && sequence(cx, named, ty)
+                    && function_scale(cx, named, ty);
             let whole =
-                args.is_empty() && named(cx, ty, OWNERS) && iterator(cx, typeck.expr_ty(expr));
+                args.is_empty() && is_owner(named, ty) && iterator(cx, typeck.expr_ty(expr));
             ((scans || whole) && !partial(cx, receiver))
                 .then(|| (format!("`.{name}()` over a function-scale set"), receiver))
         }
@@ -513,7 +552,7 @@ fn scan_of<'tcx>(
             args.iter().find_map(|arg| match arg.kind {
                 ExprKind::MethodCall(segment, receiver, [], _)
                     if segment.ident.name.as_str() == "len"
-                        && function_scale(cx, typeck.expr_ty(receiver)) =>
+                        && function_scale(cx, named, typeck.expr_ty(receiver)) =>
                 {
                     Some((
                         format!("`{name}` sized by a function-scale `len()`"),
@@ -546,15 +585,10 @@ fn partial(cx: &LateContext<'_>, receiver: &Expr<'_>) -> bool {
     }
 }
 
-fn named(cx: &LateContext<'_>, ty: Ty<'_>, names: &[&str]) -> bool {
-    match ty.peel_refs().kind() {
-        ty::Adt(def, _) => names.contains(&cx.tcx.item_name(def.did()).as_str()),
-        _ => false,
-    }
-}
-
-fn sequence(cx: &LateContext<'_>, ty: Ty<'_>) -> bool {
-    matches!(ty.peel_refs().kind(), ty::Slice(_)) || named(cx, ty, &["Vec", "VecDeque", "Metered"])
+fn sequence(cx: &LateContext<'_>, named: &Named, ty: Ty<'_>) -> bool {
+    matches!(ty.peel_refs().kind(), ty::Slice(_))
+        || diagnostic_name(cx, ty).is_some_and(|name| matches!(name.as_str(), "Vec" | "VecDeque"))
+        || named.adt(ty) == Some(Known::Metered)
 }
 
 fn iterator<'tcx>(cx: &LateContext<'tcx>, ty: Ty<'tcx>) -> bool {
@@ -564,21 +598,21 @@ fn iterator<'tcx>(cx: &LateContext<'tcx>, ty: Ty<'tcx>) -> bool {
 }
 
 /// A row of a function: an entity, a registry row, or a tuple or reference holding one.
-fn row(cx: &LateContext<'_>, ty: Ty<'_>) -> bool {
+fn row(named: &Named, ty: Ty<'_>) -> bool {
     match ty.peel_refs().kind() {
-        ty::Adt(def, _) => ROWS.contains(&cx.tcx.item_name(def.did()).as_str()),
-        ty::Tuple(items) => items.iter().any(|item| row(cx, item)),
+        ty::Adt(def, _) => is_row(named.item(def.did())),
+        ty::Tuple(items) => items.iter().any(|item| row(named, item)),
         _ => false,
     }
 }
 
 /// A set the size of one function: a dense table, or a collection of the function's rows.
-fn function_scale(cx: &LateContext<'_>, ty: Ty<'_>) -> bool {
+fn function_scale(cx: &LateContext<'_>, named: &Named, ty: Ty<'_>) -> bool {
     match ty.peel_refs().kind() {
         ty::Adt(def, args) => {
-            let name = cx.tcx.item_name(def.did());
-            DENSE.contains(&name.as_str())
-                || COLLECTIONS.contains(&name.as_str()) && args.types().any(|item| row(cx, item))
+            is_dense(named.item(def.did()))
+                || diagnostic_name(cx, ty).is_some_and(|name| COLLECTIONS.contains(&name.as_str()))
+                    && args.types().any(|item| row(named, item))
         }
         _ => false,
     }
@@ -663,8 +697,8 @@ impl FunctionScale {
         let local = def_id.as_local()?;
         let scans = *self
             .scanning
-            .entry(local)
-            .or_insert_with(|| owned_scan(cx, local));
+            .entry(local.local_def_index)
+            .or_insert_with(|| owned_scan(cx, &self.named, local));
         scans.then(|| {
             format!(
                 "`{}` scans a function-owned table",
@@ -683,11 +717,16 @@ impl FunctionScale {
             return;
         };
         let keyed_by_u64 = args.types().next().is_some_and(|key| is_u64(key));
+        let keyed = (cx.tcx.get_diagnostic_name(collection.did())).is_some_and(|name| {
+            matches!(
+                name.as_str(),
+                "BTreeMap" | "BTreeSet" | "HashMap" | "HashSet"
+            )
+        });
         if !KEY_METHODS.contains(&segment.ident.name.as_str())
             || !keyed_by_u64
-            || !["BTreeMap", "BTreeSet", "HashMap", "HashSet"]
-                .contains(&cx.tcx.item_name(collection.did()).as_str())
-            || !block_address(cx, key, 4)
+            || !keyed
+            || !block_address(cx, &self.named, key, 4)
         {
             return;
         }
@@ -705,7 +744,7 @@ impl FunctionScale {
 }
 
 /// Whether `function`'s body makes a whole pass over a table reached through a function owner.
-fn owned_scan(cx: &LateContext<'_>, function: LocalDefId) -> bool {
+fn owned_scan(cx: &LateContext<'_>, named: &Named, function: LocalDefId) -> bool {
     if !matches!(
         cx.tcx.def_kind(function),
         rustc_hir::def::DefKind::Fn | rustc_hir::def::DefKind::AssocFn
@@ -717,8 +756,8 @@ fn owned_scan(cx: &LateContext<'_>, function: LocalDefId) -> bool {
     };
     let typeck = cx.tcx.typeck(function);
     clippy_utils::visitors::for_each_expr(cx.tcx, body.value, |expr| {
-        match scan_of(cx, typeck, expr) {
-            Some((_, receiver)) if owned(cx, typeck, receiver, 8) => {
+        match scan_of(cx, named, typeck, expr) {
+            Some((_, receiver)) if owned(cx, named, typeck, receiver, 8) => {
                 std::ops::ControlFlow::Break(())
             }
             _ => std::ops::ControlFlow::Continue(()),
@@ -730,6 +769,7 @@ fn owned_scan(cx: &LateContext<'_>, function: LocalDefId) -> bool {
 /// Whether `expr` is reached through a whole-function owner: a field, method or local chain.
 fn owned<'tcx>(
     cx: &LateContext<'tcx>,
+    named: &Named,
     typeck: &TypeckResults<'tcx>,
     expr: &'tcx Expr<'tcx>,
     depth: u8,
@@ -737,7 +777,7 @@ fn owned<'tcx>(
     if depth == 0 {
         return false;
     }
-    if named(cx, typeck.expr_ty(expr), OWNERS) {
+    if is_owner(named, typeck.expr_ty(expr)) {
         return true;
     }
     match expr.kind {
@@ -745,12 +785,12 @@ fn owned<'tcx>(
         | ExprKind::MethodCall(_, base, _, _)
         | ExprKind::AddrOf(_, _, base)
         | ExprKind::Unary(_, base)
-        | ExprKind::Index(base, _, _) => owned(cx, typeck, base, depth - 1),
+        | ExprKind::Index(base, _, _) => owned(cx, named, typeck, base, depth - 1),
         ExprKind::Path(QPath::Resolved(None, path)) => {
             let Res::Local(binding) = path.res else {
                 return false;
             };
-            let_init(cx, binding).is_some_and(|init| owned(cx, typeck, init, depth - 1))
+            let_init(cx, binding).is_some_and(|init| owned(cx, named, typeck, init, depth - 1))
         }
         _ => false,
     }
@@ -758,19 +798,22 @@ fn owned<'tcx>(
 
 /// Whether `expr` is a block's address: a block's `addr`, a `u64` field or binding named as a
 /// block, an edge of the CFG API, or a local bound to one. The names are the code's, not the binary's.
-fn block_address(cx: &LateContext<'_>, expr: &Expr<'_>, depth: u8) -> bool {
+fn block_address(cx: &LateContext<'_>, named: &Named, expr: &Expr<'_>, depth: u8) -> bool {
     if depth == 0 {
         return false;
     }
     let typeck = cx.typeck_results();
     match expr.kind {
         ExprKind::AddrOf(_, _, inner) | ExprKind::Unary(_, inner) => {
-            block_address(cx, inner, depth - 1)
+            block_address(cx, named, inner, depth - 1)
         }
         ExprKind::Field(base, field) => {
             let name = field.name.as_str();
-            name == "addr" && named(cx, typeck.expr_ty(base), BLOCK_TYPES)
-                || name == "block" && is_u64(typeck.expr_ty(expr))
+            let block = matches!(
+                named.adt(typeck.expr_ty(base)),
+                Some(Known::GraphBlock | Known::SSABlock | Known::BasicBlock)
+            );
+            name == "addr" && block || name == "block" && is_u64(typeck.expr_ty(expr))
         }
         ExprKind::Path(QPath::Resolved(None, path)) => {
             let Res::Local(binding) = path.res else {
@@ -783,7 +826,7 @@ fn block_address(cx: &LateContext<'_>, expr: &Expr<'_>, depth: u8) -> bool {
                 return true;
             }
             match let_init(cx, binding) {
-                Some(init) => block_address(cx, init, depth - 1),
+                Some(init) => block_address(cx, named, init, depth - 1),
                 None => edge_binding(cx, binding),
             }
         }

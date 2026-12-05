@@ -285,24 +285,23 @@ fn the_index_holds_what_every_arm_of_a_solved_dispatch_names() {
 }
 
 #[test]
-fn a_walk_stopped_before_it_read_its_tables_is_indexed_as_far_as_it_went() {
+fn a_stopped_index_is_the_request_s_error_and_the_next_one_is_whole() {
     let mut program = OpenProgram::of(arms());
     let cancellation = r2engine::EngineCancellationToken::default();
-    program.begin_request(r2engine::EngineExecutionControl::with_cancellation(
-        cancellation.clone(),
-    ));
+    program.stop_on(cancellation.clone());
     cancellation.cancel();
-    let index = program.references().expect("the index builds").value;
-    // The walk that follows no table: the guard's jump, and the dispatch left unresolved.
-    assert_eq!(
-        listed(index.facts()),
-        [(BASE + 3, BASE + 0x28, Role::Jump, Basis::Decoded)]
-    );
-    assert!(index.coverage.unread.is_empty(), "{:?}", index.coverage);
-    assert_eq!(index.coverage.indirect_count(), Some(1));
-    // The stop was the request's, not the program's: asked again, the arms are there.
+    let stopped = program
+        .references()
+        .map(|_| ())
+        .expect_err("a stop answers nothing");
+    assert_eq!(stopped, r2engine::Stopped.to_string());
+    // The stop was the request's, not the program's: asked again, it equals a fresh program's.
+    program.stop_on(r2engine::EngineCancellationToken::default());
     let again = program.references().expect("the index builds").value;
-    assert!(again.facts().len() > index.facts().len());
+    let fresh = OpenProgram::of(arms())
+        .references()
+        .expect("the index builds");
+    assert_eq!(listed(again.facts()), listed(fresh.value.facts()));
     assert!(again.coverage.is_closed(), "{:?}", again.coverage);
 }
 

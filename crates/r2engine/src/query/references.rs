@@ -174,16 +174,34 @@ pub(crate) struct Indexing {
     rows: Vec<(u64, u8, Option<u64>)>,
 }
 
-impl Indexing {
-    /// Take one walked body's listing, keeping only each claiming line's address and length.
-    pub(crate) fn read(&mut self, entry: u64, lines: Vec<Line>) {
+/// What one walked body's listing leaves in the index: no line, so a listing read apart hands
+/// back only what the index keeps (D759).
+#[derive(Debug, Default)]
+pub(crate) struct Claims {
+    facts: Vec<Reference>,
+    rows: Vec<(u64, u8, Option<u64>)>,
+}
+
+impl Claims {
+    /// Each claiming line of `entry`'s listing, its references and its address and length: `O(lines)`.
+    pub(crate) fn of(entry: u64, lines: &[Line]) -> Self {
+        let mut claims = Self::default();
         for line in lines {
-            let before = self.facts.len();
-            self.facts.extend(claims_of(&line));
-            if self.facts.len() > before {
-                self.rows.push((line.address, length(&line), Some(entry)));
+            let before = claims.facts.len();
+            claims.facts.extend(claims_of(line));
+            if claims.facts.len() > before {
+                (claims.rows).push((line.address, length(line), Some(entry)));
             }
         }
+        claims
+    }
+}
+
+impl Indexing {
+    /// Take one walked body's claims, in reading order.
+    pub(crate) fn read(&mut self, claims: Claims) {
+        self.facts.extend(claims.facts);
+        self.rows.extend(claims.rows);
     }
 
     /// Take every word the loader writes an address of this program into, as the container states it.

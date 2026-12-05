@@ -31,7 +31,7 @@ fn afi_afv_and_pdd_read_one_type_analysis() {
 
 #[test]
 fn the_frames_one_request_builds_stay_counted_once_the_next_request_starts() {
-    // A request's control is its own (`begin_request`), so the program adds an ended request's
+    // A request's control is its own (`OpenProgram::request`), so the program adds an ended request's
     // frame builds to its stats; a second, served request builds none (ROADMAP D403).
     let mut program = opened();
     program.rendered(ONE).expect("it renders");
@@ -111,9 +111,16 @@ fn a_listing_prepares_no_function_and_builds_no_binding_plan() {
         })
         .expect("it lists");
     assert_eq!(answer.value.len(), 6);
+    // A build that runs A1's witness counts its rows from 0 (D743).
+    let witness = r2ssa::arity::WITNESS.then_some(0);
+    let nothing = r2engine::query::AnalysisStats {
+        arity_contained: witness,
+        arity_uncontained: witness,
+        ..Default::default()
+    };
     assert_eq!(
         program.analysis_stats(),
-        r2engine::query::AnalysisStats::default(),
+        nothing,
         "a listing asked the engine to analyse a function"
     );
 }
@@ -186,7 +193,7 @@ fn a_patch_that_changes_a_callee_s_instruction_set_makes_its_analysis_stale() {
 const RETURNS_OBJECT: [u8; 7] = [0x8b, 0x05, 0xfa, 0x0f, 0x00, 0x00, 0xc3];
 
 /// The amd64 machine a capture of an x86-64 function states.
-fn amd64(embedded: &r2sleigh_lift::EmbeddedMachine) -> r2source::native::NativeMachine {
+pub(crate) fn amd64(embedded: &r2sleigh_lift::EmbeddedMachine) -> r2source::native::NativeMachine {
     let register = |name: &str| {
         let register = embedded
             .arch
@@ -224,8 +231,8 @@ fn amd64(embedded: &r2sleigh_lift::EmbeddedMachine) -> r2source::native::NativeM
     }
 }
 
-/// The C for that function in a program whose object at 0x2000 is, where `declared`, an `int32_t`.
-fn rendered_returning_object(declared: bool) -> String {
+/// That function lifted in a program whose object at 0x2000 is, where `declared`, an `int32_t`.
+fn lifted_returning_object(declared: bool) -> r2sleigh_lift::TrustedLiftedFunction {
     use r2source::native::{NativeBlock, NativeFunction};
     let embedded = r2sleigh_lift::embedded_machine("x86-64").expect("an x86-64 machine");
     let machine = amd64(&embedded);
@@ -264,7 +271,13 @@ fn rendered_returning_object(declared: bool) -> String {
         member_calls: Vec::new(),
     };
     let snapshot = r2source::native::capture(&machine, function).expect("a capture");
-    let lifted = r2sleigh_lift::Disassembler::lift_owned_function(snapshot).expect("a lift");
+    r2sleigh_lift::Disassembler::lift_owned_function(snapshot).expect("a lift")
+}
+
+/// The C for that function in a program whose object at 0x2000 is, where `declared`, an `int32_t`.
+fn rendered_returning_object(declared: bool) -> String {
+    let embedded = r2sleigh_lift::embedded_machine("x86-64").expect("an x86-64 machine");
+    let lifted = lifted_returning_object(declared);
     let artifact = r2ssa::TrustedSsaArtifact::prepare(lifted).expect("a prepared body");
     let input = r2engine::EngineFunctionDecompileRequestInput::single_function(
         r2engine::EngineFunctionInput {
@@ -414,17 +427,21 @@ fn a_rendering_is_held_only_while_it_is_the_newest() {
 fn a_rendering_the_request_stopped_is_not_held() {
     let mut program = opened();
     let cancellation = r2engine::EngineCancellationToken::default();
-    program.begin_request(r2engine::EngineExecutionControl::with_cancellation(
-        cancellation.clone(),
-    ));
+    program.stop_on(cancellation.clone());
     cancellation.cancel();
-    let _ = program.rendered(ONE);
+    let stopped = program.rendered(ONE).map(|_| ());
+    assert_eq!(stopped, Err(r2engine::Stopped.to_string()));
+    program.stop_on(r2engine::EngineCancellationToken::default());
     let rendering = program.rendered(ONE).expect("a fresh request renders");
-    assert!(!rendering.response.output.into_text().is_empty());
+    let fresh = opened().rendered(ONE).expect("it renders");
+    let text = rendering.response.output.into_text();
+    assert!(!text.is_empty());
+    assert_eq!(text, fresh.response.output.into_text());
+    // A stop set before the request leaves at its first query: only the next request analyses.
     assert_eq!(
         program.analysis_stats().analysed.computed,
-        2,
-        "the stopped analysis was served"
+        1,
+        "a stopped request computed an analysis"
     );
 }
 
@@ -541,4 +558,37 @@ fn a_return_one_arm_leaves_untouched_proves_no_result() {
         !text.contains("uint64_t RAX"),
         "a value only one arm produces is no result: {text}"
     );
+}
+
+/// A root read for its interface only takes it from its seal (OR21, D718): collecting the seal
+/// states the same interface, skeleton and premises.
+#[test]
+fn a_seal_states_the_boundary_its_collection_states() {
+    let control = r2ssa::SsaExecutionControl::default();
+    let seal = r2ssa::TrustedSsaArtifact::seal_with_callee_interfaces(
+        lifted_returning_object(false),
+        None,
+        &control,
+        &r2ssa::CalleeEvidence::default(),
+        &std::collections::BTreeSet::new(),
+    )
+    .expect("a seal");
+    let boundary = seal
+        .boundary_without_facts()
+        .expect("no declaration and no format call");
+    let (interface, skeleton) = (boundary.interface.cloned(), boundary.skeleton.cloned());
+    let premises = boundary.premises;
+    assert!(interface.is_some(), "the body's interface is recovered");
+    let artifact = seal.collect(&control).expect("collected facts");
+    let collected = artifact.artifact();
+    let boundary = collected.facts().body_boundary.as_ref();
+    assert_eq!(
+        collected.machine_context().function_interface(),
+        interface.as_ref()
+    );
+    assert_eq!(
+        boundary.and_then(|boundary| boundary.skeleton.as_ref()),
+        skeleton.as_ref()
+    );
+    assert_eq!(collected.function().premises_with_result(), premises);
 }

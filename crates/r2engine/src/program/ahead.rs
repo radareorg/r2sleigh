@@ -1,0 +1,305 @@
+//! The tables a survey's dispatch round asks, read ahead on the pool or left to the round
+//! (doc/adr-cold-closure.md, "D696 and D717 as built").
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use super::analysis::{DispatchTables, LaterTables, Shared};
+use super::returns::{Asks, BodyWalk};
+use super::snapshot::{Answers, Gathered, Read, Snapshot, Tables, Walks};
+use super::{HaltingStubs, ProgramInputs, Source, View};
+use crate::discovery::{Oracle, Return};
+use crate::query::db::Db;
+
+/// A body's key: its entry and whether it is walked in Thumb.
+type Node = (u64, bool);
+
+/// One row read ahead: a body's first round of tables, or its later rounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    First(Node),
+    Later(Node),
+}
+
+/// A cold worker's table reads per batch, sized against D696's 0.13 s specification load (one read
+/// costs 2 to 4 ms); a worker's decoder now costs about 60 us, the size kept until retuned (D719).
+const READS_PER_WORKER: usize = 52;
+
+/// One task of a batch: a run of first reads, by its place, or one later read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Batch {
+    Firsts(usize),
+    Later(Node),
+}
+
+/// What one dispatch round's reads ahead share: the batch's snapshot tables, the walk's facts, the
+/// survey's answers by `ComesBack`'s key and the returns the round begins from.
+pub(super) struct Ahead<'a, 'p, S> {
+    pub(super) tables: &'a Tables<'p, S>,
+    pub(super) walks: &'a Walks<'p>,
+    pub(super) answers: &'a BTreeMap<Node, Return>,
+    pub(super) returning: &'a BTreeSet<u64>,
+    pub(super) apart: crate::pool::Apart,
+}
+
+/// What the database thread gathered for one row's read, in its frame. `Send`.
+struct Task<'a> {
+    key: Key,
+    parts: crate::native::TargetParts<'a>,
+    profile: r2sleigh_lift::TrustedSleighProfile,
+    /// The body's first round, for a later read.
+    first: Option<Shared<crate::native::Tables>>,
+    /// The body's walk, where the round follows its first round's arms before it asks the later
+    /// rounds: the read is taken only where that walk reaches a dispatch the first did not see.
+    probe: Option<BodyWalk>,
+}
+
+/// What a worker's read came to.
+enum Taken {
+    Tables(Box<(crate::native::Tables, Read)>),
+    /// The probe's walk reaches no dispatch its first round did not see: the round asks no later read.
+    Unasked,
+    /// No decoder on the worker, or a question the snapshot does not answer: the round reads it.
+    Here,
+    Stopped,
+}
+
+/// Abandons, however the batch ends, every row it left suspended: nothing held, none running.
+struct Abandon<'a, S: Source + Sync + 'static> {
+    db: &'a Db<ProgramInputs<S>>,
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            cache_outside_query_database,
+            reason = "one batch's suspended rows, no program fact"
+        )
+    )]
+    suspended: RefCell<BTreeSet<Key>>,
+}
+
+impl<S: Source + Sync + 'static> Abandon<'_, S> {
+    fn abandon(&self, key: Key) {
+        match key {
+            Key::First(node) => self.db.abandon::<DispatchTables>(&node),
+            Key::Later(node) => self.db.abandon::<LaterTables>(&node),
+        }
+    }
+}
+
+impl<S: Source + Sync + 'static> Drop for Abandon<'_, S> {
+    fn drop(&mut self) {
+        for key in std::mem::take(&mut *self.suspended.borrow_mut()) {
+            self.abandon(key);
+        }
+    }
+}
+
+impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
+    /// The round's table reads on the first workers where they repay their loads (`Pool::spread`),
+    /// a later read where a probe of the walk reaches a new dispatch; `O(rows)` (D696).
+    pub(super) fn read(&self, db: &Db<ProgramInputs<S>>, asked: BTreeMap<Node, (Asks, &BodyWalk)>) {
+        use crate::pool::{Results, Step};
+        let abandon = Abandon {
+            db,
+            suspended: RefCell::default(),
+        };
+        let probed = |node: &Node| match asked.get(node) {
+            Some((Asks::First, walk)) => Some((*walk).clone()),
+            _ => None,
+        };
+        // Suspend the row at `key`, gathered as its query asks; `None` where the round reads it.
+        let suspended = |key: Key| {
+            let task = match key {
+                Key::First(node) => {
+                    db.suspend::<DispatchTables, _>(&node, || gather(db, key, None, None))
+                }
+                // A later read is gathered only over a first read the database holds.
+                Key::Later(node) if db.holds::<DispatchTables>(&node) => db
+                    .suspend::<LaterTables, _>(&node, || {
+                        let first = super::analysis::dispatch_tables(db, node);
+                        gather(db, key, Some(first), probed(&node))
+                    }),
+                Key::Later(_) => None,
+            };
+            match task? {
+                None => {
+                    abandon.abandon(key);
+                    None
+                }
+                Some(task) => {
+                    abandon.suspended.borrow_mut().insert(key);
+                    Some(task)
+                }
+            }
+        };
+        // The batch's workers: those its first rounds and known later rounds repay, or none.
+        let of = |asks| (asked.iter()).filter(move |(_, (wanted, _))| *wanted == asks);
+        let firsts = of(Asks::First).map(|(node, _)| *node).collect::<Vec<_>>();
+        let laters = of(Asks::Later).map(|(node, _)| Batch::Later(*node));
+        let pool = db.inputs().pool();
+        let spread = pool.spread(firsts.len() + laters.clone().count(), READS_PER_WORKER);
+        if spread < 2 {
+            return;
+        }
+        let mut runs = crate::pool::parts(firsts, spread);
+        let roots = (0..runs.len()).map(Batch::Firsts).chain(laters);
+        pool.breadth_first(
+            roots.collect::<Vec<_>>(),
+            &Results::on_first(spread),
+            |_, &batch| {
+                let keys = match batch {
+                    Batch::Firsts(run) => std::mem::take(&mut runs[run]),
+                    Batch::Later(node) => vec![node],
+                };
+                let key = |node| match batch {
+                    Batch::Firsts(_) => Key::First(node),
+                    Batch::Later(_) => Key::Later(node),
+                };
+                let keys = keys.into_iter().map(key);
+                Step::Run(keys.filter_map(&suspended).collect())
+            },
+            |tasks: Vec<Task<'_>>| {
+                let read = |task: Task<'_>| (task.key, self.read_apart(task));
+                tasks.into_iter().map(read).collect::<Vec<_>>()
+            },
+            |_, taken| {
+                let taken = taken.expect("no table read is taken early").into_iter();
+                (taken.filter_map(|(key, taken)| self.taken(db, &abandon, key, taken)))
+                    .map(Batch::Later)
+                    .collect()
+            },
+        );
+    }
+
+    /// One row a worker read: held where the database holds what it read, naming the later read a
+    /// held first read leaves open; else abandoned, for the round to read.
+    fn taken(
+        &self,
+        db: &Db<ProgramInputs<S>>,
+        abandon: &Abandon<'_, S>,
+        key: Key,
+        taken: Taken,
+    ) -> Option<Node> {
+        abandon.suspended.borrow_mut().remove(&key);
+        match taken {
+            Taken::Tables(read) => self.finish(db, key, *read),
+            Taken::Unasked | Taken::Here => {
+                abandon.abandon(key);
+                None
+            }
+            Taken::Stopped => {
+                abandon.abandon(key);
+                crate::Stopped::throw()
+            }
+        }
+    }
+
+    /// Hold `key`'s row with its worker's read where the database holds what it read, and name the
+    /// later read a held first read leaves open.
+    fn finish(
+        &self,
+        db: &Db<ProgramInputs<S>>,
+        key: Key,
+        (value, read): (crate::native::Tables, Read),
+    ) -> Option<Node> {
+        let Read {
+            reads,
+            control,
+            checks,
+            ..
+        } = read;
+        let same = || checks.same(db, self.answers);
+        let later = value.leaves_later();
+        let held = match key {
+            Key::First(node) => {
+                let value = Shared(Arc::new(value));
+                db.resume_asking::<DispatchTables>(&node, value, reads, same)
+            }
+            Key::Later(node) => {
+                let value = Shared(Arc::new(value));
+                db.resume_asking::<LaterTables>(&node, value, reads, same)
+            }
+        };
+        if !held {
+            return None;
+        }
+        db.inputs().control.absorb(&control);
+        match key {
+            Key::First(node) if later => Some(node),
+            _ => None,
+        }
+    }
+
+    /// One row's read on a worker, against the snapshot and the survey's answers, decoding with
+    /// this thread's own decoder of the specification: pure, it touches no database.
+    fn read_apart(&self, task: Task<'_>) -> Taken {
+        let Some(disasm) = self.apart.load(task.profile) else {
+            return Taken::Here;
+        };
+        let (Key::First((entry, thumb)) | Key::Later((entry, thumb))) = task.key;
+        if let (Some(walk), Some(first)) = (task.probe, &task.first) {
+            let snapshot = Snapshot::walking(self.tables, self.walks);
+            let rows = (self.walks.parts.declarations(), self.walks.parts.imports());
+            let declared = |at| crate::native::declared_return(rows, &snapshot, at);
+            let oracle = Oracle {
+                known: None,
+                returning: self.returning,
+            };
+            let returns = |callee, thumb| oracle.comes_back(declared, callee, thumb);
+            let reached = crate::Stopped::caught(|| {
+                walk.reaches_later(&first.0, &snapshot, &disasm, &returns)
+            });
+            match reached {
+                Err(crate::Stopped) => return Taken::Stopped,
+                Ok(Some(true)) => {}
+                Ok(_) => return Taken::Unasked,
+            }
+        }
+        let target = task.parts.with(&disasm);
+        let answers = Answers {
+            answers: self.answers,
+            thumb,
+            both: self.walks.thumb.is_some(),
+        };
+        let snapshot = Snapshot::reading(self.tables, self.walks, Gathered::default(), answers);
+        let read = crate::Stopped::caught(|| {
+            crate::isolation::isolated(|| match &task.first {
+                None => crate::native::dispatch_tables(&target, &snapshot, entry),
+                Some(first) => crate::native::later_tables(&target, &snapshot, entry, &first.0),
+            })
+        });
+        let taken = snapshot.into_read();
+        match read {
+            Err(crate::Stopped) => Taken::Stopped,
+            Ok(_) if self.apart.missed(taken.missed) => Taken::Here,
+            Ok(Ok(value)) => Taken::Tables(Box::new((value, taken))),
+            Ok(Err(panicked)) => {
+                let value = crate::native::Tables::refused(panicked.into());
+                Taken::Tables(Box::new((value, taken)))
+            }
+        }
+    }
+}
+
+/// What a body's table read asks before it walks, asked in its row's frame as its query asks it;
+/// `None` where only this thread reads it (no target, or no embedded profile a worker decodes).
+fn gather<'a, S: Source + Sync + 'static>(
+    db: &'a Db<ProgramInputs<S>>,
+    key: Key,
+    first: Option<Shared<crate::native::Tables>>,
+    probe: Option<BodyWalk>,
+) -> Option<Task<'a>> {
+    let (Key::First((entry, thumb)) | Key::Later((entry, thumb))) = key;
+    let view = View::new(db, false).walking(thumb);
+    let target = super::analysis::target(&view, entry, thumb).ok()?;
+    let profile = view.machine_in(thumb)?.profile?;
+    db.get::<HaltingStubs>(&()).ok()?;
+    Some(Task {
+        key,
+        parts: target.parts(),
+        profile,
+        first,
+        probe,
+    })
+}

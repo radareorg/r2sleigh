@@ -1400,7 +1400,7 @@ r2sleigh_result_u64 shape_function_pointer(r2sleigh_word_u64 arg0, r2sleigh_word
     uint32_t tmp_40217a_8_1;
     _Alignas(16) uint8_t frame[104];
 
-    /* r2dec proof: 3 constructs are marked below; 102 source obligations: 45 rendered, 32 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 22 residual; 25 statements rendered; 1 never assigned, read as residuals (RAX_13); an indirect call writes no frame slot this function did not expose (assuming frame-isolation); a call reads the result (assuming closed-world); the result is unproven (PointerWide): 1 unproven-return carried */
+    /* r2dec proof: 3 constructs are marked below; 102 source obligations: 45 rendered, 32 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 22 residual; 25 statements rendered; 1 never assigned, read as residuals (RAX_13); the parameters are a floor: at least 2 (a register past them reaches an indirect call); an indirect call writes no frame slot this function did not expose (assuming frame-isolation); a call reads the result (assuming closed-world); the result is unproven (PointerWide): 1 unproven-return carried */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)arg0);
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)arg1);
@@ -1502,7 +1502,6 @@ r2sleigh_word_u32 fcn_402206(void)
     int32_t printf(const char*, ...);
     r2sleigh_result_u64 shape_bool_caller(r2sleigh_word_u64, r2sleigh_word_u64);
     r2sleigh_result_u64 shape_call_chain(r2sleigh_word_u64, r2sleigh_word_u64);
-    r2sleigh_result_u64 shape_function_pointer(r2sleigh_word_u64, r2sleigh_word_u64);
     r2sleigh_result_u64 shape_multiword_return(r2sleigh_word_u64, r2sleigh_word_u64);
     r2sleigh_result_u64 shape_pointer_to_pointer(r2sleigh_word_u64, r2sleigh_word_u64);
     r2sleigh_result_u64 shape_recurse_direct(r2sleigh_word_u32, r2sleigh_word_u64);
@@ -1551,15 +1550,12 @@ r2sleigh_word_u32 fcn_402206(void)
     uint64_t tmp_4023c5_8_1;
     uint64_t tmp_4023c9_8_1;
     uint64_t rax_48;
-    uint64_t tmp_4023ea_8_1;
-    uint64_t tmp_4023ee_8_1;
-    uint64_t rax_52;
     uint64_t tmp_40240f_8_1;
     uint64_t tmp_402413_8_1;
     uint64_t rax_56;
     _Alignas(16) uint8_t frame[40];
 
-    /* r2dec proof: no individual construct is marked; 378 source obligations: 257 rendered, 121 elided, 0 refused; 59 statements rendered; 14 callee prototypes supplied by the source; a call reads the result (assuming closed-world, ub-free) */
+    /* r2dec proof: 3 constructs are marked below; 392 source obligations: 242 rendered, 132 elided, 0 refused, 18 residual; 56 statements rendered; 1 never assigned, read as residuals (RAX_52); 14 callee prototypes supplied by the source; a call reads the result (assuming closed-world, ub-free) */
     /* symbol `main`; C allows that name no other prototype */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)0x123456789abcdefU);
@@ -1612,10 +1608,9 @@ r2sleigh_word_u32 fcn_402206(void)
         tmp_4023c9_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 16U));
         rax_48 = shape_pointer_to_pointer(tmp_4023c9_8_1, tmp_4023c5_8_1);
         printf("%016llx\n", rax_48);
-        tmp_4023ea_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 24U));
-        tmp_4023ee_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 16U));
-        rax_52 = shape_function_pointer(tmp_4023ee_8_1, tmp_4023ea_8_1);
-        printf("%016llx\n", rax_52);
+        r2sleigh_residual_void(1); /* r2dec gap: CallNotRendered at 0x402206:1062 covering 1 op (render::values): call to shape_function_pointer: its arity is only at least 2 (a floor), and this call writes 3 */
+        r2sleigh_residual_void(2); /* r2dec gap: ValueNotComputed at 0x402206:1069 covering 1 op (render::values) */
+        printf("%016llx\n", r2sleigh_residual_u64(3));
         tmp_40240f_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 24U));
         tmp_402413_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 16U));
         rax_56 = shape_bool_caller(tmp_402413_8_1, tmp_40240f_8_1);

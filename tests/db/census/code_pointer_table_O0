@@ -119,7 +119,7 @@ r2sleigh_result_u64 _main(void)
 
     uint64_t x0_2;
 
-    /* r2dec proof: no individual construct is marked; 20 source obligations: 9 rendered, 11 elided, 0 refused; 2 statements rendered; a call reads the result (assuming closed-world); the result is unproven (WidthUnbounded): 1 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 20 source obligations: 9 rendered, 11 elided, 0 refused; 2 statements rendered; the parameters are a floor: at least 0 (a register past them reaches the call to 0x100000420); a call reads the result (assuming closed-world); the result is unproven (WidthUnbounded): 1 unproven-return carried */
     {
         x0_2 = _table_dispatch(3, 5);
         return r2sleigh_carrier_u64((uint64_t)x0_2);

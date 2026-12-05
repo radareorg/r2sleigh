@@ -441,9 +441,8 @@ tests whether a setter's call is the next call line.
   premise moves to the result fact with D592), the `.` unstated-sign width
   line, the `?` kind of gap (bytes no body holds needs a range query on
   `Holders`), and the floor's causes in the header (they stay on `pdd`'s proof
-  line, whose speller is r2dec's). Cost left open: `afb`, `agf` and `VV` go
-  through `listed_body` and pay for the header's `FunctionInfo` read and
-  survey lookup they discard.
+  line, whose speller is r2dec's). `afb`, `agf` and `VV` read the walk alone
+  (D55, [cold-closure](adr-cold-closure.md) section 8).
 - D568: r2dec's `Emission` states `depths` (one byte per definition line, the
   indentation `emit_indent` writes), `proof_line` (the line of
   `/* r2dec proof: ... */`), `indent` (the bytes one level takes) and

@@ -87,8 +87,9 @@ pub struct Transfers {
     pub entered_in: BTreeMap<u64, bool>,
 }
 
-/// How discovery reads bodies: walked once, and continued past a call once that call is known to come back.
-pub trait Walker {
+/// A body walked first, or continued past a call once known to come back: a step reads only its
+/// walk and the returns it is told (doc/adr-cold-closure.md, "D696 and D717 as built").
+pub trait Steps {
     type Walk;
     type Refusal;
 
@@ -101,17 +102,123 @@ pub trait Walker {
         returns: &dyn Fn(u64, bool) -> bool,
     ) -> Result<(Self::Walk, Transfers), Self::Refusal>;
 
-    /// Continue a walk past every call to `callee`, which is now known to come back.
+    /// Continue a walk past every call to `callee`, which is now known to come back. Each step on
+    /// from a walk answers a refusal where reading the body failed, which refuses that walk (D587).
     fn open(
         &self,
         walk: &mut Self::Walk,
         callee: u64,
         returns: &dyn Fn(u64, bool) -> bool,
-    ) -> Transfers;
+    ) -> Result<Transfers, Self::Refusal>;
+}
+
+/// One body's step in a discovery round (D696).
+pub enum Step<W> {
+    /// Its first walk, in Thumb where `thumb`.
+    Walk { thumb: bool },
+    /// Its walk resumed past each callee shown to come back since, ascending.
+    Open { walk: W, callees: Vec<u64> },
+}
+
+/// What one step came to.
+pub enum Stepped<W, E> {
+    /// The first walk and what it reached, or why the body could not be walked.
+    Walked(Result<(W, Transfers), E>),
+    /// What each resume reached, in order, and the walk, or the refusal that stopped it (D587).
+    Opened(Vec<Transfers>, Result<W, E>),
+}
+
+/// Whether a call comes back, as one round reads it: an earlier run's answer or a declaration, else
+/// whether the callee joined `returning` before the round began; no step moves it (D696).
+pub struct Oracle<'a> {
+    /// What an earlier run settled, where the fixpoint reads one: then it runs on the database's
+    /// thread, which holds those answers.
+    pub known: Option<&'a dyn Fn(u64, bool) -> Option<Return>>,
+    pub returning: &'a BTreeSet<u64>,
+}
+
+impl Oracle<'_> {
+    /// Whether a call to `address`, entered in Thumb where `thumb`, comes back; `declared` is the
+    /// walker's own declaration of it.
+    pub fn comes_back(
+        &self,
+        declared: impl FnOnce(u64) -> Option<Return>,
+        address: u64,
+        thumb: bool,
+    ) -> bool {
+        let known = self.known.and_then(|known| known(address, thumb));
+        known.or_else(|| declared(address)).map_or_else(
+            || self.returning.contains(&address),
+            |answer| answer.comes(),
+        )
+    }
+}
+
+/// One step taken against `returns`: the first walk, or each resume in order until one is refused.
+pub fn step<S: Steps + ?Sized>(
+    steps: &S,
+    address: u64,
+    step: Step<S::Walk>,
+    returns: &dyn Fn(u64, bool) -> bool,
+) -> Stepped<S::Walk, S::Refusal> {
+    match step {
+        Step::Walk { thumb } => Stepped::Walked(steps.walk(address, thumb, returns)),
+        Step::Open { mut walk, callees } => {
+            let mut reached = Vec::with_capacity(callees.len());
+            for callee in callees {
+                match steps.open(&mut walk, callee, returns) {
+                    Ok(transfers) => reached.push(transfers),
+                    Err(refusal) => return Stepped::Opened(reached, Err(refusal)),
+                }
+            }
+            Stepped::Opened(reached, Ok(walk))
+        }
+    }
+}
+
+/// Each step of one round taken on this thread, in address order, against `oracle`.
+pub fn round_here<W: Walker + ?Sized>(
+    walker: &W,
+    steps: BTreeMap<u64, Step<W::Walk>>,
+    oracle: &Oracle<'_>,
+) -> BTreeMap<u64, Stepped<W::Walk, W::Refusal>> {
+    let returns = |callee, thumb| oracle.comes_back(|at| walker.declared(at), callee, thumb);
+    let mut stepped = BTreeMap::new();
+    for (address, one) in steps {
+        walker.poll();
+        stepped.insert(address, step(walker, address, one, &returns));
+    }
+    stepped
+}
+
+/// How discovery reads bodies: walked once, and continued past a call once that call is known to come back.
+pub trait Walker: Steps {
+    /// Each step of one round against `oracle`, by address; steps may run in any order or at once,
+    /// and here run in address order on this thread (D696).
+    fn round(
+        &self,
+        steps: BTreeMap<u64, Step<Self::Walk>>,
+        oracle: &Oracle<'_>,
+    ) -> BTreeMap<u64, Stepped<Self::Walk, Self::Refusal>> {
+        round_here(self, steps, oracle)
+    }
+
+    /// Leave the walk where its request was stopped (D689): asked once per fixpoint step.
+    fn poll(&self) {}
 
     /// The answers the walks so far have settled, by address and instruction set, told before any
     /// dispatch is read, so that reading one finds its callees decided.
-    fn answered(&self, _returns: BTreeMap<(u64, bool), Return>) {}
+    fn answered(&self, _returns: &BTreeMap<(u64, bool), Return>) {}
+
+    /// Read ahead the tables the dispatch round over `walks` asks, against `answers` just told and
+    /// the round's `oracle`, each as the round would read it (D696); nothing by default.
+    fn read_ahead(
+        &self,
+        _walks: &BTreeMap<u64, Result<Self::Walk, Self::Refusal>>,
+        _answers: &BTreeMap<(u64, bool), Return>,
+        _oracle: &Oracle<'_>,
+    ) {
+    }
 
     /// Walk a finished body on through the arms of its dispatch tables; what the arms reach, or
     /// `None` where there is nothing new to follow, which a walker says after finitely many reads.
@@ -119,8 +226,8 @@ pub trait Walker {
         &self,
         _walk: &mut Self::Walk,
         _returns: &dyn Fn(u64, bool) -> bool,
-    ) -> Option<Transfers> {
-        None
+    ) -> Result<Option<Transfers>, Self::Refusal> {
+        Ok(None)
     }
 
     /// Whether a finished body may end at a supervisor call its seal proves halting: it holds one,
@@ -135,12 +242,16 @@ pub trait Walker {
         &self,
         _walk: &mut Self::Walk,
         _returns: &dyn Fn(u64, bool) -> bool,
-    ) -> Option<Transfers> {
-        None
+    ) -> Result<Option<Transfers>, Self::Refusal> {
+        Ok(None)
     }
 
     /// Where a finished body hands a function to a parameter declared to take one, and whether each is Thumb.
-    fn handed(&self, walk: &Self::Walk, returns: &dyn Fn(u64, bool) -> bool) -> Vec<(u64, bool)>;
+    fn handed(
+        &self,
+        walk: &Self::Walk,
+        returns: &dyn Fn(u64, bool) -> bool,
+    ) -> Result<Vec<(u64, bool)>, Self::Refusal>;
 
     /// Whether control comes back from the routine at this address as a declaration or a runtime
     /// model says; `None` for anything else.
@@ -251,9 +362,8 @@ pub fn functions<W: Walker>(
     seeds: impl IntoIterator<Item = (u64, Confidence, bool)>,
     walker: &W,
 ) -> Discovery<W::Walk, W::Refusal> {
-    let unknown = |_, _| None;
     let places = |address| program.places_function(address);
-    let mut fixpoint = Fixpoint::new(walker, &unknown, &places, None);
+    let mut fixpoint = Fixpoint::new(walker, None, &places, None);
     for (address, confidence, thumb) in seeds {
         fixpoint.offer(address, confidence, thumb);
     }
@@ -261,7 +371,9 @@ pub fn functions<W: Walker>(
     // Each body is read through its dispatch tables once its callees are decided; the arms may reach more functions.
     loop {
         let decided = fixpoint.believed.keys().chain(fixpoint.placeless.keys());
-        walker.answered(fixpoint.keyed(fixpoint.answers(decided.copied())));
+        let answers = fixpoint.keyed(fixpoint.answers(decided.copied()));
+        walker.answered(&answers);
+        walker.read_ahead(&fixpoint.walks, &answers, &fixpoint.oracle());
         if !fixpoint.dispatch_on() {
             break;
         }
@@ -301,7 +413,7 @@ pub fn returns<W: Walker>(
 ) -> BTreeMap<(u64, bool), Return> {
     // Asking whether one function returns lists no functions, so every address is placed.
     let anywhere = |_| true;
-    let mut fixpoint = Fixpoint::new(walker, known, &anywhere, Some(seed));
+    let mut fixpoint = Fixpoint::new(walker, Some(known), &anywhere, Some(seed));
     fixpoint.offer(seed, Confidence::of(Basis::Called), thumb);
     fixpoint.pending.push(seed);
     fixpoint.run();
@@ -317,11 +429,12 @@ enum Wait {
     TailCall,
 }
 
-/// The joint least fixpoint of the believed functions and those that can return, one whatever the order because walks are bounded by fixed stated entries.
+/// The joint least fixpoint of the believed functions and those that return, reached in rounds
+/// over one snapshot of the returns each (doc/adr-cold-closure.md, "D696 and D717 as built").
 struct Fixpoint<'w, W: Walker> {
     walker: &'w W,
     /// What an earlier run settled, by address and instruction set, which this one neither walks nor revises.
-    known: &'w dyn Fn(u64, bool) -> Option<Return>,
+    known: Option<&'w dyn Fn(u64, bool) -> Option<Return>>,
     /// Whether a function can begin at an address.
     places: &'w dyn Fn(u64) -> bool,
     /// The one function whose return is asked, where discovery is not walking every believed body.
@@ -335,6 +448,8 @@ struct Fixpoint<'w, W: Walker> {
     returning: BTreeSet<u64>,
     /// Functions that joined `returning` whose waiters have not been told.
     joined: Vec<u64>,
+    /// Each walk to resume next round, and the callees shown to come back that it waits on.
+    resumes: BTreeMap<u64, BTreeSet<u64>>,
     /// Who waits on each callee, and for what.
     waiting: BTreeMap<u64, BTreeSet<(u64, Wait)>>,
     /// Bodies already read for the functions they hand on.
@@ -346,7 +461,7 @@ struct Fixpoint<'w, W: Walker> {
 impl<'w, W: Walker> Fixpoint<'w, W> {
     fn new(
         walker: &'w W,
-        known: &'w dyn Fn(u64, bool) -> Option<Return>,
+        known: Option<&'w dyn Fn(u64, bool) -> Option<Return>>,
         places: &'w dyn Fn(u64) -> bool,
         seed: Option<u64>,
     ) -> Self {
@@ -361,20 +476,80 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
             walks: BTreeMap::new(),
             returning: BTreeSet::new(),
             joined: Vec::new(),
+            resumes: BTreeMap::new(),
             waiting: BTreeMap::new(),
             read: BTreeSet::new(),
             halted: BTreeSet::new(),
         }
     }
 
+    /// Rounds until no body is left to walk or resume, then the reads at a still fixpoint; the
+    /// returns and the believed only grow over finite sets, so it ends.
     fn run(&mut self) {
         loop {
-            if let Some(callee) = self.joined.pop() {
+            self.walker.poll();
+            while let Some(callee) = self.joined.pop() {
                 self.tell(callee);
-            } else if let Some(address) = self.pending.pop() {
-                self.walk(address);
+            }
+            let steps = self.steps();
+            if !steps.is_empty() {
+                self.take(steps);
             } else if !self.hand_on() && !self.halt_on() {
                 return;
+            }
+        }
+    }
+
+    /// One round's steps, by address: each pending body demanded and not yet walked, walked first;
+    /// each walk waiting on a callee that came back since, resumed past every such callee.
+    fn steps(&mut self) -> BTreeMap<u64, Step<W::Walk>> {
+        let mut steps = BTreeMap::new();
+        for address in std::mem::take(&mut self.pending) {
+            if !self.walks.contains_key(&address) && self.demanded(address) {
+                let thumb = self.thumb(address);
+                steps.insert(address, Step::Walk { thumb });
+            }
+        }
+        for (caller, callees) in std::mem::take(&mut self.resumes) {
+            match self.walks.remove(&caller) {
+                Some(Ok(walk)) => {
+                    let callees = callees.into_iter().collect();
+                    steps.insert(caller, Step::Open { walk, callees });
+                }
+                // A refused walk states no call, so it is resumed past none (D587).
+                Some(refused) => _ = self.walks.insert(caller, refused),
+                None => {}
+            }
+        }
+        steps
+    }
+
+    /// Take one round's steps against the returns as they stand, then merge what they reached in
+    /// address order: every walk is back before any transfer is absorbed.
+    fn take(&mut self, steps: BTreeMap<u64, Step<W::Walk>>) {
+        let oracle = Oracle {
+            known: self.known,
+            returning: &self.returning,
+        };
+        let stepped = self.walker.round(steps, &oracle);
+        let mut reached = Vec::with_capacity(stepped.len());
+        for (address, one) in stepped {
+            let (walk, transfers) = match one {
+                Stepped::Walked(Ok((walk, transfers))) => (Ok(walk), vec![transfers]),
+                Stepped::Walked(Err(refusal)) => (Err(refusal), Vec::new()),
+                Stepped::Opened(transfers, walk) => (walk, transfers),
+            };
+            reached.push((address, walk.is_err(), transfers));
+            self.walks.insert(address, walk);
+        }
+        for (address, refused, transfers) in reached {
+            let thumb = self.thumb(address);
+            for transfers in transfers {
+                self.absorb(address, thumb, transfers);
+            }
+            // Nothing proves a body that cannot be walked, or read on, never returns.
+            if refused {
+                self.join(address);
             }
         }
     }
@@ -390,6 +565,14 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
     /// A status no walk here decides: an earlier run's, or a declaration's.
     fn settled(&self, address: u64) -> Option<Return> {
         settled(self.walker, self.known, address, self.thumb(address))
+    }
+
+    /// The returns as they stand, which a read at a still fixpoint takes.
+    fn oracle(&self) -> Oracle<'_> {
+        Oracle {
+            known: self.known,
+            returning: &self.returning,
+        }
     }
 
     /// The instruction set a body is walked in: the one it is believed in, else the primary.
@@ -541,13 +724,9 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
     }
 
     fn comes_back(&self, address: u64) -> bool {
-        comes_back(
-            self.walker,
-            self.known,
-            &self.returning,
-            address,
-            self.thumb(address),
-        )
+        let declared = |at| self.walker.declared(at);
+        self.oracle()
+            .comes_back(declared, address, self.thumb(address))
     }
 
     /// Believe an address for a reason, keeping the stronger one; the first reason decides the instruction set.
@@ -573,26 +752,6 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
                 if self.seed.is_none() {
                     self.pending.push(address);
                 }
-            }
-        }
-    }
-
-    fn walk(&mut self, address: u64) {
-        if self.walks.contains_key(&address) || !self.demanded(address) {
-            return;
-        }
-        let thumb = self.thumb(address);
-        let (walker, known, returning) = (self.walker, self.known, &self.returning);
-        let returns = |callee, thumb| comes_back(walker, known, returning, callee, thumb);
-        match walker.walk(address, thumb, &returns) {
-            Ok((walk, transfers)) => {
-                self.walks.insert(address, Ok(walk));
-                self.absorb(address, thumb, transfers);
-            }
-            // Nothing proves a body that cannot be walked never returns.
-            Err(refusal) => {
-                self.walks.insert(address, Err(refusal));
-                self.join(address);
             }
         }
     }
@@ -638,25 +797,22 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
         }
     }
 
-    /// Tell everything waiting on `callee` that it returns.
+    /// A walk a defect stopped reading on: refused whole, so it states no call, and nothing proves
+    /// it never returns (D587). What it reached before stands as offered.
+    fn refuse(&mut self, address: u64, refusal: W::Refusal) {
+        self.walks.insert(address, Err(refusal));
+        self.join(address);
+    }
+
+    /// Tell everything waiting on `callee` that it returns: a tail caller joins now, a walk held at
+    /// a call to it is resumed next round.
     fn tell(&mut self, callee: u64) {
         for (caller, wait) in self.waiting.remove(&callee).unwrap_or_default() {
             match wait {
                 Wait::TailCall => self.join(caller),
-                Wait::Fallthrough => self.open(caller, callee),
+                Wait::Fallthrough => _ = self.resumes.entry(caller).or_default().insert(callee),
             }
         }
-    }
-
-    fn open(&mut self, caller: u64, callee: u64) {
-        let Some(Ok(walk)) = self.walks.get_mut(&caller) else {
-            return;
-        };
-        let (walker, known, returning) = (self.walker, self.known, &self.returning);
-        let returns = |callee, thumb| comes_back(walker, known, returning, callee, thumb);
-        let transfers = walker.open(walk, callee, &returns);
-        let thumb = self.believed.get(&caller).is_some_and(|(_, thumb)| *thumb);
-        self.absorb(caller, thumb, transfers);
     }
 
     /// Read the tables of each body, final once every callee is walked, and walk on through their arms; whether any body moved.
@@ -671,13 +827,22 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
             let Some(Ok(walk)) = self.walks.get_mut(&address) else {
                 continue;
             };
-            let (walker, known, returning) = (self.walker, self.known, &self.returning);
-            let returns = |callee, thumb| comes_back(walker, known, returning, callee, thumb);
-            if let Some(transfers) = walker.dispatch(walk, &returns) {
-                let thumb = self.believed.get(&address).is_some_and(|(_, thumb)| *thumb);
-                self.absorb(address, thumb, transfers);
-                moved = true;
+            let walker = self.walker;
+            let oracle = Oracle {
+                known: self.known,
+                returning: &self.returning,
+            };
+            let returns =
+                |callee, thumb| oracle.comes_back(|at| walker.declared(at), callee, thumb);
+            match walker.dispatch(walk, &returns) {
+                Ok(Some(transfers)) => {
+                    let thumb = self.believed.get(&address).is_some_and(|(_, thumb)| *thumb);
+                    self.absorb(address, thumb, transfers);
+                }
+                Ok(None) => continue,
+                Err(refusal) => self.refuse(address, refusal),
             }
+            moved = true;
         }
         moved
     }
@@ -687,8 +852,8 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
         if self.seed.is_some() {
             return false;
         }
-        let (walker, known, returning) = (self.walker, self.known, &self.returning);
-        let returns = |callee, thumb| comes_back(walker, known, returning, callee, thumb);
+        let (walker, oracle) = (self.walker, self.oracle());
+        let returns = |callee, thumb| oracle.comes_back(|at| walker.declared(at), callee, thumb);
         let unread = self
             .walks
             .iter()
@@ -697,12 +862,21 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
             .map(|(address, walk)| (address, walker.handed(walk, &returns)))
             .collect::<Vec<_>>();
         self.read.extend(self.walks.keys().copied());
-        for (_, handed) in unread {
+        let mut refused = false;
+        for (address, handed) in unread {
+            let handed = match handed {
+                Ok(handed) => handed,
+                Err(refusal) => {
+                    self.refuse(address, refusal);
+                    refused = true;
+                    continue;
+                }
+            };
             for (target, thumb) in handed {
                 self.offer(target, Confidence::of(Basis::Handed), thumb);
             }
         }
-        !self.pending.is_empty()
+        refused || !self.pending.is_empty()
     }
 }
 
@@ -729,16 +903,24 @@ impl<W: Walker> Fixpoint<'_, W> {
         self.halted.extend(&asked);
         let mut moved = false;
         for address in asked {
-            let (walker, known, returning) = (self.walker, self.known, &self.returning);
-            let returns = |callee, thumb| comes_back(walker, known, returning, callee, thumb);
+            let walker = self.walker;
+            let oracle = Oracle {
+                known: self.known,
+                returning: &self.returning,
+            };
+            let returns =
+                |callee, thumb| oracle.comes_back(|at| walker.declared(at), callee, thumb);
             let Some(Ok(walk)) = self.walks.get_mut(&address) else {
                 continue;
             };
-            let Some(transfers) = walker.halt(walk, &returns) else {
-                continue;
-            };
-            let thumb = self.thumb(address);
-            self.absorb(address, thumb, transfers);
+            match walker.halt(walk, &returns) {
+                Ok(Some(transfers)) => {
+                    let thumb = self.thumb(address);
+                    self.absorb(address, thumb, transfers);
+                }
+                Ok(None) => continue,
+                Err(refusal) => self.refuse(address, refusal),
+            }
             moved = true;
         }
         moved
@@ -747,22 +929,12 @@ impl<W: Walker> Fixpoint<'_, W> {
 
 fn settled<W: Walker>(
     walker: &W,
-    known: &dyn Fn(u64, bool) -> Option<Return>,
+    known: Option<&dyn Fn(u64, bool) -> Option<Return>>,
     address: u64,
     thumb: bool,
 ) -> Option<Return> {
-    known(address, thumb).or_else(|| walker.declared(address))
-}
-
-fn comes_back<W: Walker>(
-    walker: &W,
-    known: &dyn Fn(u64, bool) -> Option<Return>,
-    returning: &BTreeSet<u64>,
-    address: u64,
-    thumb: bool,
-) -> bool {
-    settled(walker, known, address, thumb)
-        .map_or_else(|| returning.contains(&address), |answer| answer.comes())
+    let known = known.and_then(|known| known(address, thumb));
+    known.or_else(|| walker.declared(address))
 }
 
 #[cfg(test)]
@@ -796,7 +968,7 @@ mod tests {
 
     struct Named;
 
-    impl crate::body::Program for Named {
+    impl crate::body::Bytes for Named {
         fn read(&self, _vaddr: u64, _max: usize) -> Option<Vec<u8>> {
             None
         }
@@ -804,13 +976,15 @@ mod tests {
         fn region(&self, _vaddr: u64) -> Option<crate::body::Region> {
             None
         }
+    }
 
+    impl crate::body::Program for Named {
         fn is_entry(&self, _vaddr: u64) -> bool {
             false
         }
     }
 
-    impl Program for Named {
+    impl crate::native::AloneProgram for Named {
         fn name_at(&self, vaddr: u64) -> Option<r2abi::SymbolName> {
             (vaddr == 0x1000).then(|| r2abi::SymbolName::new("entry"))
         }
@@ -834,6 +1008,8 @@ mod tests {
         }
     }
 
+    impl Program for Named {}
+
     /// One thing a straight-line body does.
     #[derive(Debug, Clone, Copy)]
     enum Step {
@@ -843,6 +1019,8 @@ mod tests {
         /// A dispatch whose table, once read, has an arm calling this.
         Table(u64),
         Return,
+        /// Bytes whose reading is a defect: a walk resumed onto them is refused (D587).
+        Defect,
     }
 
     /// Straight-line bodies by entry; an address with none cannot be walked.
@@ -896,10 +1074,11 @@ mod tests {
                 transfers.leaves = true;
                 false
             }
+            Step::Defect => false,
         }
     }
 
-    impl Walker for Bodies {
+    impl Steps for Bodies {
         type Walk = At;
         type Refusal = ();
 
@@ -924,41 +1103,155 @@ mod tests {
             walk: &mut At,
             _callee: u64,
             returns: &dyn Fn(u64, bool) -> bool,
-        ) -> Transfers {
+        ) -> Result<Transfers, ()> {
             walk.next += 1;
-            self.go(walk, returns)
+            // A defect reading on past the call refuses the walk (D587).
+            match self.0[&walk.address].get(walk.next) {
+                Some(Step::Defect) => Err(()),
+                _ => Ok(self.go(walk, returns)),
+            }
         }
+    }
 
+    impl Walker for Bodies {
         fn dispatch(
             &self,
             walk: &mut At,
             _returns: &dyn Fn(u64, bool) -> bool,
-        ) -> Option<Transfers> {
+        ) -> Result<Option<Transfers>, ()> {
             if std::mem::replace(&mut walk.tabled, true) {
-                return None;
+                return Ok(None);
             }
             let arms = self.0[&walk.address].iter().filter_map(|step| match step {
                 Step::Table(target) => Some(*target),
                 _ => None,
             });
             let calls = arms.collect::<Vec<_>>();
-            (!calls.is_empty()).then(|| Transfers {
+            Ok((!calls.is_empty()).then(|| Transfers {
                 calls,
                 ..Transfers::default()
-            })
+            }))
         }
 
-        fn handed(&self, walk: &At, _returns: &dyn Fn(u64, bool) -> bool) -> Vec<(u64, bool)> {
+        fn handed(
+            &self,
+            walk: &At,
+            _returns: &dyn Fn(u64, bool) -> bool,
+        ) -> Result<Vec<(u64, bool)>, ()> {
             let handed = self.0[&walk.address].iter().filter_map(|step| match step {
                 Step::Hand(target) => Some((*target, false)),
                 _ => None,
             });
-            handed.collect()
+            Ok(handed.collect())
         }
 
         fn declared(&self, address: u64) -> Option<Return> {
             (address == EXIT).then(model_exit)
         }
+    }
+
+    /// The same bodies, each round's steps taken in descending address order: the steps of one
+    /// round read only their own walks and the round's returns, so no order moves a result (D696).
+    struct Reversed(Bodies);
+
+    impl Steps for Reversed {
+        type Walk = At;
+        type Refusal = ();
+
+        fn walk(
+            &self,
+            address: u64,
+            thumb: bool,
+            returns: &dyn Fn(u64, bool) -> bool,
+        ) -> Result<(At, Transfers), ()> {
+            self.0.walk(address, thumb, returns)
+        }
+
+        fn open(
+            &self,
+            walk: &mut At,
+            callee: u64,
+            returns: &dyn Fn(u64, bool) -> bool,
+        ) -> Result<Transfers, ()> {
+            self.0.open(walk, callee, returns)
+        }
+    }
+
+    impl Walker for Reversed {
+        fn round(
+            &self,
+            steps: BTreeMap<u64, super::Step<At>>,
+            oracle: &Oracle<'_>,
+        ) -> BTreeMap<u64, Stepped<At, ()>> {
+            let returns = |callee, thumb| oracle.comes_back(|at| self.declared(at), callee, thumb);
+            let mut stepped = BTreeMap::new();
+            for (address, one) in steps.into_iter().rev() {
+                stepped.insert(address, step(self, address, one, &returns));
+            }
+            stepped
+        }
+
+        fn dispatch(
+            &self,
+            walk: &mut At,
+            returns: &dyn Fn(u64, bool) -> bool,
+        ) -> Result<Option<Transfers>, ()> {
+            self.0.dispatch(walk, returns)
+        }
+
+        fn handed(
+            &self,
+            walk: &At,
+            returns: &dyn Fn(u64, bool) -> bool,
+        ) -> Result<Vec<(u64, bool)>, ()> {
+            self.0.handed(walk, returns)
+        }
+
+        fn declared(&self, address: u64) -> Option<Return> {
+            self.0.declared(address)
+        }
+    }
+
+    /// What a discovery found, what it says returns, and where each walk stopped.
+    type Outcome = (Vec<(u64, Basis)>, String, Vec<(u64, Option<usize>)>);
+
+    /// Everything a round's order could move.
+    fn outcome(found: &Discovery<At, ()>) -> Outcome {
+        let walks = (found.walks.iter())
+            .map(|(address, walk)| (*address, walk.as_ref().ok().map(|at| at.next)))
+            .collect();
+        (seen(found), format!("{:?}", found.returns), walks)
+    }
+
+    /// Walks held at calls until their callees come back a round later reach the fixpoint, whatever
+    /// order a round's steps take (D696).
+    #[test]
+    fn rounds_resume_each_walk_to_the_fixpoint_whatever_order_their_steps_take() {
+        let bodies: [(u64, &[Step]); 6] = [
+            (
+                0x1000,
+                &[Step::Call(0x2000), Step::Call(0x5000), Step::Return],
+            ),
+            (0x2000, &[Step::Call(0x3000), Step::Return]),
+            (0x3000, &[Step::Call(0x4000), Step::Tail(0x6000)]),
+            (0x4000, &[Step::Table(0x5000), Step::Return]),
+            (0x5000, &[Step::Call(EXIT), Step::Return]),
+            (0x6000, &[Step::Hand(0x7000), Step::Return]),
+        ];
+        let seeds = [0x1000, 0x6000];
+        let forward = found(&bodies, &seeds);
+        let stated = seeds.map(|seed| (seed, Confidence::of(Basis::Stated), false));
+        let reversed = functions(&Named, stated, &Reversed(Bodies::of(&bodies)));
+        assert_eq!(outcome(&reversed), outcome(&forward));
+        // `0x2000` was resumed past `0x3000`, itself resumed past `0x4000`, to its return; `0x1000`
+        // past `0x2000` to its call to `0x5000`, which never returns, so neither does it.
+        let (_, _, walks) = outcome(&forward);
+        assert!(walks.contains(&(0x1000, Some(1))), "{walks:?}");
+        assert!(walks.contains(&(0x2000, Some(1))), "{walks:?}");
+        assert!(!forward.returns[&(0x5000, false)].comes());
+        assert!(!forward.returns[&(0x1000, false)].comes());
+        assert!(forward.returns[&(0x2000, false)].comes());
+        assert!(seen(&forward).contains(&(0x7000, Basis::Handed)));
     }
 
     /// A routine with no body here that a model says never returns, under the runtime's contract.
@@ -986,6 +1279,29 @@ mod tests {
         functions
             .map(|one| (one.address, one.confidence.basis))
             .collect()
+    }
+
+    /// A walk resumed past a call onto bytes it cannot read is refused whole: it states no call, its
+    /// caller's answer is that it comes back, and what it reached before stands (D587).
+    #[test]
+    fn a_walk_a_defect_stops_reading_on_is_refused_and_comes_back() {
+        let found = found(
+            &[
+                (
+                    0x1000,
+                    &[Step::Call(0x2000), Step::Defect, Step::Call(0x3000)],
+                ),
+                (0x2000, &[Step::Return]),
+                (0x3000, &[Step::Return]),
+            ],
+            &[0x1000],
+        );
+        assert!(matches!(found.walks.get(&0x1000), Some(Err(()))));
+        assert!(found.returns[&(0x1000, false)].comes());
+        assert_eq!(
+            seen(&found),
+            [(0x1000, Basis::Stated), (0x2000, Basis::Called)]
+        );
     }
 
     #[test]

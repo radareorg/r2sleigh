@@ -561,7 +561,7 @@ void ValueMapSymbol::checkTableFill(void)
   }
 }
 
-Constructor *ValueMapSymbol::resolve(ParserWalker &walker)
+Constructor *ValueMapSymbol::resolve(ParserWalker &walker) const
 
 {
   if (!tableisfilled) {
@@ -654,7 +654,7 @@ void NameSymbol::checkTableFill(void)
   }
 }
 
-Constructor *NameSymbol::resolve(ParserWalker &walker)
+Constructor *NameSymbol::resolve(ParserWalker &walker) const
 
 {
   if (!tableisfilled) {
@@ -873,7 +873,7 @@ void VarnodeListSymbol::checkTableFill(void)
   }
 }
 
-Constructor *VarnodeListSymbol::resolve(ParserWalker &walker)
+Constructor *VarnodeListSymbol::resolve(ParserWalker &walker) const
 
 {
   if (!tableisfilled) {

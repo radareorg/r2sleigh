@@ -3,7 +3,7 @@
 //! This module provides utilities for extracting architecture metadata from
 //! loaded Sleigh specifications using `libsla`.
 
-use libsla::{AddressSpace, AddressSpaceId, GhidraSleigh, Sleigh};
+use libsla::{AddressSpace, AddressSpaceId, GhidraSleigh, GhidraSpecification};
 use r2il::{
     ArchSpec, Endianness, RegisterBitSlice, RegisterProjection, RegisterProjectionDisposition,
     RegisterProjectionRefusal, RegisterStorage, SpaceId,
@@ -365,7 +365,7 @@ pub(crate) fn extract_address_space_map(
 }
 
 pub(crate) fn extract_architecture(
-    sleigh: &GhidraSleigh,
+    sleigh: &GhidraSpecification,
     arch_name: &str,
 ) -> Result<ExtractedSleighArchitecture, LiftError> {
     let mut ctx = LiftContext::new(arch_name);
@@ -418,7 +418,7 @@ pub(crate) fn extract_architecture(
     Ok(ExtractedSleighArchitecture { arch, space_map })
 }
 
-/// Extract architecture metadata from a loaded GhidraSleigh instance.
+/// Extract architecture metadata from a loaded Sleigh specification.
 ///
 /// This function extracts:
 /// - Endianness
@@ -427,7 +427,7 @@ pub(crate) fn extract_architecture(
 ///
 /// # Arguments
 ///
-/// * `sleigh` - A reference to a loaded `GhidraSleigh` instance
+/// * `sleigh` - A reference to a loaded `GhidraSpecification`
 /// * `arch_name` - Name to use for the architecture
 ///
 /// # Returns
@@ -443,12 +443,15 @@ pub(crate) fn extract_architecture(
 ///
 /// let sleigh = GhidraSleigh::builder()
 ///     .processor_spec(sleigh_config::processor_x86::PSPEC_X86_64)?
-///     .build(sleigh_config::processor_x86::SLA_X86_64)?;
+///     .specification(sleigh_config::processor_x86::SLA_X86_64)?;
 ///
 /// let spec = extract_arch_spec(&sleigh, "x86-64")?;
 /// println!("Registers: {}", spec.registers.len());
 /// ```
-pub fn extract_arch_spec(sleigh: &GhidraSleigh, arch_name: &str) -> Result<ArchSpec, LiftError> {
+pub fn extract_arch_spec(
+    sleigh: &GhidraSpecification,
+    arch_name: &str,
+) -> Result<ArchSpec, LiftError> {
     extract_architecture(sleigh, arch_name).map(|extracted| extracted.arch)
 }
 
@@ -486,7 +489,7 @@ pub fn build_arch_spec(
     let sleigh = GhidraSleigh::builder()
         .processor_spec(pspec_data)
         .map_err(|e| LiftError::Parse(format!("Failed to load processor spec: {}", e)))?
-        .build(sla_data)
+        .specification(sla_data)
         .map_err(|e| LiftError::Parse(format!("Failed to load SLA data: {}", e)))?;
 
     let mut arch = extract_arch_spec(&sleigh, arch_name)?;
@@ -569,32 +572,6 @@ pub(crate) fn processor_spec_tracked_values(pspec_data: &str) -> Vec<r2il::Track
             })
         })
         .collect()
-}
-
-/// Metadata about a parsed Sleigh specification.
-///
-/// This struct provides information about a loaded Sleigh specification
-/// that can be useful for debugging and diagnostics.
-pub struct SleighInfo {
-    /// The architecture specification
-    pub spec: ArchSpec,
-    /// Number of address spaces defined
-    pub space_count: usize,
-    /// Number of registers defined
-    pub register_count: usize,
-}
-
-/// Get detailed information about a loaded Sleigh specification.
-pub fn get_sleigh_info(sleigh: &GhidraSleigh, arch_name: &str) -> Result<SleighInfo, LiftError> {
-    let spec = extract_arch_spec(sleigh, arch_name)?;
-    let register_count = spec.registers.len();
-    let space_count = spec.spaces.len();
-
-    Ok(SleighInfo {
-        spec,
-        space_count,
-        register_count,
-    })
 }
 
 #[cfg(test)]

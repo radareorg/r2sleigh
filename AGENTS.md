@@ -214,8 +214,9 @@ line read and judged), certification, release `pdd` timing on the large
 0pack and pumasim functions, and `scripts/structure-report.sh`, whose counts
 are then blessed for the item. Equivalence, certification, tests, proofs and
 Dylints are never suspended, except on `rebuild` (ROADMAP D27) and the
-`round-19` integration branch (ROADMAP D714), where equivalence,
-certification and the census report until it merges.
+`round-19` integration branch (ROADMAP D714), where certification and the
+census report until it merges; there equivalence still blocks every item
+that changes arity, results, types or rendering.
 
 The exit bar, for any item touching `r2ssa`, `r2source`, `r2rewrite`,
 `r2types`, `r2engine`, `r2dec` or `r2s`:
@@ -237,7 +238,7 @@ make -C ../radare2 -j4
 cd ../radare2/test && r2r -L -o results.json db/cmd/cmd_af db/json/json1
 ```
 
-Quality gates (`scripts/quality-gate.sh [--dry-run|--strict-dylint]`,
+Quality gates (`scripts/quality-gate.sh [--dry-run] [--only PHASE,...]`, run by CI's jobs,
 [doc/rewrite_quality_gates.md](doc/rewrite_quality_gates.md)): dependency
 hygiene, fmt, Clippy, the `tools/dylints/r2sleigh_lints` Dylints, Kani
 harnesses for algebraic and policy invariants, targeted mutation testing.

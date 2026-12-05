@@ -3,11 +3,13 @@
 
   scaling.py [--r2s R2S] [--meter R2S] [--n N] [--budget R] [--only DIM] [--out DIR]
 
-Each dimension generates the same function at sizes 0, N and 2N, builds it with `cc`, and counts
+Each dimension generates the same function at sizes 0, N and 2N (N its own in `N_OF`, else 64, or
+`--n` for all), builds it with `cc`, and counts
 `r2s -q -c "aa; pdd @ f"` under callgrind. The size-0 count is the fixed cost (startup, the
 Sleigh load, the rest of the binary), so a linear pass reads (Ir(2N) - Ir(0)) / (Ir(N) - Ir(0)) = 2
 and a quadratic one 4; the budget is 2.3. A dimension another row owns that fails today is held
-in OPEN: it fails until that row lands, and then once it passes.
+in OPEN: it fails until that row lands, and then once it passes; a meter hold also fails above
+the growth it pins.
 
 `--meter` grades a `work-meter` build the same way by its element visits (`r2s: stats: scans`,
 D417) at `--meter-n`: P whole passes visit P*n elements and a rescan adds n^2, so the count is
@@ -23,24 +25,39 @@ import tempfile
 from pathlib import Path
 
 BUDGET = 2.3
+# A dimension graded past N = 64: a superlinear term with a small constant passes there (D693's
+# reaching walks read 2.07 at 64 and 2.42 at 512 in one block; D457's 2.26 at 64, 2.44 at 128).
+N_OF = {"calls_in_one_block": 256, "calls_across_blocks": 128, "rmw_round_trips": 128}
 # Element visits at METER_N: a linear pass reads 2 exactly but for its constant terms (D417).
 SCAN_BUDGET = 2.05
 METER_N = 512
 # A site whose own visits more than triple from N to 2N grows faster than n^1.58.
 SITE_GROWTH = 3.0
-# A dimension that fails today, by the row that owns its cost; held exactly both ways.
-# rmw_round_trips: memory SSA asks every held location per access, Ir 2.367 at N = 64 (D457).
-OPEN = {"rmw_round_trips": "D457"}
-# A meter dimension that fails today, by the row that owns its cost; held exactly both ways.
-SCAN_OPEN = {}
-# The files whose superlinear sites each open row owns; a site elsewhere fails in any dimension.
-OPEN_SITES = {}
+# A dimension that fails today: the row that owns its cost, and the growth it is held at or None.
+# It fails once within budget (delete the entry) and, where held, above HELD_SLACK over its growth.
+# rmw_round_trips: memory SSA asks every held location per access, Ir 2.435 at N = 128 (D457).
+OPEN = {"rmw_round_trips": ("D457", None)}
+# Element visits are exact, so a meter hold pins its growth: a new superlinear term fails even in
+# a file its row owns. unproven_returns: a `FunctionLiveOut::compute` walk per return (D443).
+SCAN_OPEN = {"unproven_returns": ("D443", 2.192)}
+HELD_SLACK = 0.01
+# The files whose superlinear sites each open row owns, each walk counted at the code that asked
+# for it; a site elsewhere fails in any dimension.
+OPEN_SITES = {"D443": ("crates/r2ssa/src/recover_interface.rs",)}
 START = "_start:\n    call f\n    mov $60, %eax\n    xor %edi, %edi\n    syscall\n"
 
 
 def calls_in_one_block(n):
     """n calls to one walked callee in one block: a per-call scan of the block is O(n^2) (1cd65fdcc)."""
     body = "".join(f"    mov ${i}, %edi\n    call g\n" for i in range(n))
+    return "s", f".text\n.globl _start\n{START}g:\n    ret\nf:\n    push %rbx\n{body}    pop %rbx\n    ret\n"
+
+
+def calls_across_blocks(n):
+    """n calls to one walked callee, each closing a block a branch joins after it: a walk per call
+    back through every earlier block is O(n^2) (D693)."""
+    body = "".join(f"    mov ${i}, %edi\n    call g\n    cmp ${i}, %esi\n    je .L{i}\n    nop\n.L{i}:\n"
+                   for i in range(n))
     return "s", f".text\n.globl _start\n{START}g:\n    ret\nf:\n    push %rbx\n{body}    pop %rbx\n    ret\n"
 
 
@@ -92,6 +109,7 @@ def rmw_round_trips(n):
 
 DIMENSIONS = {
     "calls_in_one_block": calls_in_one_block,
+    "calls_across_blocks": calls_across_blocks,
     "unproven_returns": unproven_returns,
     "struct_parameter_accesses": struct_parameter_accesses,
     "halting_calls": halting_calls,
@@ -151,7 +169,7 @@ def superlinear(n, fixed, one, two):
 
 def unowned(name, grown, open_rows=SCAN_OPEN, sites=OPEN_SITES):
     """Why each superlinear site of `name` fails: no open row of the dimension owns its file."""
-    owned = sites.get(open_rows.get(name), ())
+    owned = sites.get(open_rows.get(name, (None, None))[0], ())
     return [f"{name}: {shown}; no open row owns it" for site, shown in grown
             if site.rsplit(":", 1)[0] not in owned]
 
@@ -164,14 +182,17 @@ def growth(fixed, one, two):
 
 
 def verdict(name, ratio, budget, open_rows=OPEN):
-    """Why the dimension fails, or None: over budget and not open, or open and within it."""
-    owner = open_rows.get(name)
+    """Why the dimension fails, or None: over budget and not open, open and within it, or open and
+    above the growth it is held at."""
+    owner, held = open_rows.get(name, (None, None))
     if ratio is None:
         return f"{name}: size N cost no more than size 0; the generator does not reach the engine"
     if ratio > budget and owner is None:
         return f"{name}: grows {ratio:.2f}x from N to 2N, above {budget}"
     if ratio <= budget and owner is not None:
         return f"{name}: grows {ratio:.2f}x, within {budget}; delete its OPEN entry ({owner})"
+    if held is not None and ratio > held + HELD_SLACK:
+        return f"{name}: grows {ratio:.3f}x, above the {held} {owner} holds it at; a new superlinear term"
     return None
 
 
@@ -179,7 +200,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--r2s", help="a build to count under callgrind")
     parser.add_argument("--meter", help="a work-meter build to count by element visits")
-    parser.add_argument("--n", type=int, default=64)
+    parser.add_argument("--n", type=int)
     parser.add_argument("--meter-n", type=int, default=METER_N)
     parser.add_argument("--budget", type=float, default=BUDGET)
     parser.add_argument("--scan-budget", type=float, default=SCAN_BUDGET)
@@ -205,7 +226,8 @@ def main():
         for name in args.only or DIMENSIONS:
             rows = []
             if args.r2s:
-                counts = [instructions(args.r2s, binary, address, work) for binary, address in built(name, args.n)]
+                n = args.n or N_OF.get(name, 64)
+                counts = [instructions(args.r2s, binary, address, work) for binary, address in built(name, n)]
                 rows.append(("Ir", counts, args.budget, OPEN, []))
             if args.meter:
                 runs = [scans(args.meter, binary, address) for binary, address in built(name, args.meter_n)]

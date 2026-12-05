@@ -29,7 +29,7 @@ so the lift runs its decoder under v8A's compilers and offers Apple's as `apple`
 |---|---|---|---|---|
 | `libsla` 1.2.0 | 0verflowme/libsla `e97cd24d` | mnemonikr/libsla | user-operation names and the parser-cache reset (mnemonikr/libsla#18, #19); `GhidraSleigh` reads its address spaces once, a space's name is interned, and the p-code emit reads each varnode in place and its space from that list (ROADMAP PF1; #1); the specification's instruction alignment as `Sleigh::instruction_alignment` (audit W25; #3) | the fork's `[patch]` to the other forks; the workspace's `[patch.crates-io]` stands in |
 | `libsla-sys` 0.1.5 | 0verflowme/libsla-sys `0919334f` (Ghidra 0verflowme/ghidra `6763e1ec`, `r2sleigh-sleigh-context` on 11.4's `aed1cf1c`); this tree vendors Ghidra 0verflowme/ghidra `ec9a9312`, `r2sleigh-sleigh-context-12`: PF0 and W2 on master `918acd744d` | mnemonikr/libsla-sys | the same two passthroughs (mnemonikr/libsla-sys#8, #9); `getVarnodeSpace` and `getVarnodeOffset`, which read a varnode where `getAddress` allocated an `Address` (#1); Ghidra's include directory stated as `DEP_SLA_INCLUDE` (#2); Ghidra: `SleighBase` keeps the context fields `buildXrefs` found, `Sleigh` records whether a decode committed context and can mark its cached parses stale, and `clearCache` rebuilds the context only after a commit (ROADMAP PF0; #3); `cc`'s `parallel` feature (audit B1; #4); `getAlignment` passed through as `getAlignmentProxy` (audit W25; #5) | Ghidra's decompiler C++ only, copied in place of the submodule, with `metatype.cc` built since `918acd744d` (`marshal.hh` includes it); built at `opt-level = 3` in dev and release by the root `Cargo.toml`, as the spec compiler's build dependency too (audit B2) |
-| `sleigh-compiler` 2.0.2 | 0verflowme/sleigh-compiler `4e380af4` | mnemonikr/sleigh-compiler | compiles against `DEP_SLA_INCLUDE`, `libsla-sys`'s Ghidra headers, since it links that `libsla` and must see the same class layouts (#1); carried here, fork pull request owed: `slgh_compile.cc` re-ported onto `918acd744d`, the commit those headers are, and `largeTemporaryWarning` gone with GP-6316, which made a temporary over 256 bytes an error | no Ghidra copy of its own: `DEP_SLA_INCLUDE` is required; built at `opt-level = 3` as a build dependency (audit B2) |
+| `sleigh-compiler` 2.0.2 | 0verflowme/sleigh-compiler `4e380af4` | mnemonikr/sleigh-compiler | compiles against `DEP_SLA_INCLUDE`, `libsla-sys`'s Ghidra headers, since it links that `libsla` and must see the same class layouts (#1); carried here, fork pull request owed: `slgh_compile.cc` re-ported onto `918acd744d`, the commit those headers are, and `largeTemporaryWarning` gone with GP-6316, which made a temporary over 256 bytes an error | no Ghidra copy of its own: `DEP_SLA_INCLUDE` is required; built at `opt-level = 3` as a build dependency (audit B2); `[package.metadata.cargo-machete]` allows `libsla-sys`, which it links and no Rust path names (D698) |
 | `sleigh-config` 1.0.1 | 0verflowme/sleigh-config `cd2c2111` | mnemonikr/sleigh-config | each processor's files by name with its `.ldefs` and `.dwarf` (#1); Ghidra's Go compiler specifications corrected to Go's `abi-internal.md` (ROADMAP LP1; #2); AArch64 `addv` zeroes the vector above its byte result (#3); resynced from Ghidra master (918acd744d): `ldpsw`, `ldapr Xt`, `ldar Wt`, `stlrb`/`stlrh`, scalar `fmadd`/`fmsub` and the reductions' zero-fill (#4), `eor3`/`bcax`/`rax1`/`xar` (GP-7313; #10); W-form sign-extending loads (#5, the shape of Ghidra #6471 and #6447); W/H/B atomics, CAS, `ldapr`, `ldlar` and `swp` write the whole register and min/max compare at the access size (#6, Ghidra #9893); `mrs`/`msr nzcv` and `crc32`'s polynomial (#7, Ghidra #9895, #9896); `stlxp` at +8 (#8, Ghidra #9894); scalar FP rounding (#9, Ghidra #9897); specifications and tables `static` (audit B3; #11); one `sla-<stem>` feature per `.slaspec` beside the processor features (audit B4; #12); AArch64 `casp` X form compares and stores Xs and Xt at `[Xn]` in either byte order (#13, Ghidra #9900); every AArch64 load-exclusive marks the monitor with `SetExclusiveMonitors` (audit M2; #14); every acquire and release stated on the side it orders (`LoadAcquire`, `LoadAcquirePC`, `StoreRelease`), where Ghidra marked only the LSE forms, with LDLAR's LORegion names and on the wrong side (#15) | only the x86, ARM, AARCH64, MIPS and RISCV processors (RISCV without `languages/old`), and only their `sla-<stem>` features (no processor feature), so the engine's 8 languages are the ones compiled (`ARM8_be` added for BE32 ARM, audit W26) |
 
 Carried in this tree, not yet in the fork (sleigh-config #16 and #17): AArch64's unsigned scalar
@@ -155,7 +155,7 @@ pull requests owed to 0verflowme/libsla-sys and 0verflowme/libsla; audit W2):
 Ghidra's `ParserContext::applyCommits` writes only a commit aimed at the
 instruction's fall-through into the context database. One aimed elsewhere
 (a Thumb or ARM `blx`'s `globalset` of `TMode` at its target, MIPS `jalx`'s
-`ISA_MODE`) goes to `Sleigh::contextTargets()` with the bits the database holds
+`ISA_MODE`) goes to `SleighDecoder::contextTargets()` with the bits the database holds
 there, so a continued run no longer decodes everything above a backward
 target in the target's set, and `contextCommitted` no longer counts it
 (`context.hh`, `context.cc`, `sleigh.hh`, `sleigh.cc`). Java's
@@ -164,6 +164,39 @@ and the decompiler never commits, so this is a fork change, not a Ghidra one.
 libsla-sys passes the record through as `context_targets` (`bridge.hh`,
 `bridge.cc`, `sys.rs`), and libsla as `PcodeDisassembly::context_targets`
 (`ContextTarget`, with `differs`).
+
+Carried in this tree, fork pull requests owed to 0verflowme/libsla-sys and
+0verflowme/libsla (D716): `contextCommitted` (on `SleighDecoder` since D719) passed
+through as `context_committed` (`bridge.hh`, `bridge.cc`, `sys.rs`) and read after each
+p-code decode into `PcodeDisassembly::context_committed`. Where no decode has committed
+context since the last reset, an instruction decoded in the processor specification's
+own context, so a walk's lift of a run of them is the block lift of their bytes.
+
+Carried in this tree (D719), fork pull requests owed to 0verflowme/ghidra,
+0verflowme/libsla-sys and 0verflowme/libsla, and a Ghidra pull request to offer
+upstream: one `Sleigh` decodes on many threads. `SleighDecoder` (`sleigh.hh`,
+`sleigh.cc`) holds everything a decode writes (the loader, the context database and
+its `ContextCache`, the `DisassemblyCache` of parses, the `PcodeCacher`, the commit
+record) and decodes through a `const Sleigh *`; a `Sleigh` keeps one for its own
+`Translate` methods, so Ghidra's callers are unchanged. `ParserContext` and
+`DisassemblyCache` name their decoder, so `inst_next2` decodes with it (`context.hh`,
+`context.cc`; `inject_sleigh.cc`'s null pointer retyped); no vendored language uses
+`inst_next2`, so r2sleigh-lift's `tests/next_instruction_pair.rs` compiles one that does. `TripleSymbol::resolve` and
+its four overrides are `const` (`slghsymbol.hh`, `slghsymbol.cc`; their bodies only
+read), so every method a decode calls on the specification's tables is `const`; the
+tables' `mutable` fields are written only by the compiler (`Constructor::inerror`,
+`PatternEquation::resultpattern`) and the join records no Sleigh path asks for
+(doc/adr-cold-closure.md, "D719 as built", lists each field). libsla-sys splits
+`SleighProxy`, the shared specification, from `DecoderProxy`, one thread's decoder
+(`bridge.hh`, `bridge.cc`, `sys.rs`; `new_decoder` is `unsafe`, as the decoder borrows
+both). `SleighProxy` overrides the four `Translate` methods that would decode through
+the `Sleigh`'s own decoder (`instructionLength`, `oneInstruction`, `printAssembly`,
+`allowContextSet`) to throw, so no `const Translate *` to a shared one can write it;
+`sleigh.hh` states this beside `own_decoder`. libsla splits `GhidraSpecification` (`Send`,
+`Sync`) from `GhidraSleigh`, its decoder, whose decodes take `&mut self`. libsla-sys's
+`build.rs` passes the sanitizer the Rust is built with (`CARGO_CFG_SANITIZE`) to the C++,
+so ThreadSanitizer sees both sides of every read of the shared tables; the C++ compiler
+must then be clang (`CC`, `CXX`), whose instrumentation the Rust runtime links.
 
 Carried in this tree, fork pull requests owed to 0verflowme/libsla-sys and
 0verflowme/libsla: GP-2493 renamed `CPUI_EXTRACT` to `CPUI_ZPULL` and added

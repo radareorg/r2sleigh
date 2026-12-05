@@ -43,7 +43,7 @@ structural decisions that close each gap.
 | Rendered C | the function's behaviour | equivalence on x86-64 and aarch64; a loop runs on the single-threaded path only, so `tests/gold/loop_carried.c` forces a second pass where a conditional write carries the value | present |
 | Cost | time to render | retired instructions natively with a counter (D38); wall time elsewhere, which **depends on host load** | present natively on request; emulated open |
 | Upstream pins | Ghidra, testbins, radare2 releases | **none**: the drift was found by hand (D39) | missing |
-| Gates themselves (`ci.yml`) | that each gate grades every change | `plan` runs coverage, timing, equivalence and the ratchets only for a PR based on master or labelled `full-ci`, so a stacked PR never ran them: #264 turned the coverage job red on master's push and nobody saw it; `tests/gold/atomics.c` and `loop_carried.c` (72 baseline records) sat in no equivalence shard until #293 | shard coverage checked by `scripts/check_shards.py` (D43); stack tip labelled by `stack-tip.yml`, **unproven on GitHub** until the first merged stack |
+| Gates themselves (`ci.yml`) | that each gate grades every change | `plan` runs coverage, timing, equivalence and the ratchets only for a PR based on master or labelled `full-ci`, so a stacked PR never ran them: #264 turned the coverage job red on master's push and nobody saw it; `tests/gold/atomics.c` and `loop_carried.c` (72 baseline records) sat in no equivalence shard until #293. Round 19's items merge into `round-19` with no pull request, so only #430 (`round-19`, labelled `full-ci`) grades them: its ratchet named D694's dropped argument (run 46736751426) but had been red since D693 (run 46641288293, `shapes.c` gcc-O0 `main`), and `round-19` requires no check | shard coverage checked by `scripts/check_shards.py` (D43); stack tip labelled by `stack-tip.yml`, **unproven on GitHub** until the first merged stack; a PR on a round's branch (`round-<N>`, `r<N>-*`) runs both equivalence ratchets and a move onto master or `round-*` re-plans (D729, `scripts/ci_plan.py`), **unused** while items land without a PR; the ratchets **block nothing** on a round's branch |
 | Oracle breadth | how much of a spec the CPU oracle has seen | x86-64: 387 cases over 117 mnemonic stems of the 1,513 the spec defines (7.7%); AArch64: 489 recorded cases over 783 mnemonics; MIPS, RISC-V and ARM32 none. A resync (GP-6767) swapped the `SHR` arms and only the oracle's 385 cases saw it | **missing**: no ratchet on the fraction (D44) |
 | Provers (`tail_count`, `save_area`, the boundary scrub) | that an accepted proof is sound | adversarial tests written by hand; `quality-gate.sh` runs `cargo mutants` for `r2ssa/src/var.rs` alone. The variadic prover accepted a cursor read after its step (found by a hand-written test, not by any gate) | **missing**: no mutation target on a prover (D45) |
 
@@ -159,9 +159,9 @@ r2engine reads it.
   arity the call's arguments do not reach. Cycle membership is r2engine's
   fact (`Component`), so r2ssa states the callee's statement and r2engine asks
   whether its owner is a member.
-- r2engine's `arity_owners` reads the causes: callees own a floor only where
-  every cause is a call to a callee that states nothing or a floor; any other
-  cause keeps the whole floor. The old `reads_past_parameters` boolean and the
+- Since D694 r2ssa's `settle` reads the causes and r2engine composes it over
+  the hand-on graph ([cold-closure](adr-cold-closure.md)); `arity_owners` and
+  the owner rule it applied are deleted. The old `reads_past_parameters` boolean and the
   `arity_owners` set `SourceMachineContext` carried are gone.
 - The cycle fixpoint (#279) needs no discovery round: an open member's callees
   are the ones its causes name, so `Cycle::index` walks nothing. As outside a

@@ -1,21 +1,22 @@
 //! The program as a query reads it: every fact through the database, every byte recorded.
 
-use std::rc::Rc;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use super::LoaderWrite;
 use crate::machine::Machine;
 
 use super::starts::{Stated, StatedStarts};
-use super::{Imports, NameDb, Names, ProgramInputs, Source, naming};
+use super::{Container, Imports, NameDb, Names, ProgramInputs, Source, naming};
 use crate::native::{NativeRefusal, NativeTarget};
 use crate::query::db::Db;
 
 /// Which instruction set the code the survey found is in.
-pub(super) fn modes<S: Source + 'static>(
+pub(super) fn modes<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
-) -> Rc<super::requests::ModeMap> {
-    db.get::<super::requests::Modes>(&())
-        .expect("the survey reads no modes")
+) -> Arc<super::requests::ModeMap> {
+    let modes = db.get::<super::requests::Modes>(&());
+    Arc::clone(&modes.expect("the survey reads no modes"))
 }
 
 /// How this program spells a word in memory: the container states it, not the decoder (ARM BE8).
@@ -31,66 +32,58 @@ pub(super) fn endianness(endian: super::Endian) -> r2il::Endianness {
     }
 }
 
-/// One open program, read through its database.
-pub(crate) struct View<'a, S: Source + 'static> {
+/// One open program, read through its database. Its tables are the held ones, shared by `Arc` with
+/// a worker's snapshot (D695).
+pub(crate) struct View<'a, S: Source + Sync + 'static> {
     pub(super) db: &'a Db<ProgramInputs<S>>,
-    names: Rc<NameDb>,
-    imports: Rc<naming::Linkage>,
+    names: Arc<NameDb>,
+    imports: Arc<naming::Linkage>,
     /// Where the container states a function begins, which bounds every body walk.
-    starts: Rc<StatedStarts>,
+    starts: Arc<StatedStarts>,
     /// Which set the code discovery found is in; empty for discovery itself, which decides it.
-    modes: Rc<super::requests::ModeMap>,
+    modes: Arc<super::requests::ModeMap>,
     /// Whether the body walked through this view is Thumb, where the query's key states it.
     walking: Option<bool>,
     /// Whether a body's supervisor calls are sealed for the ones that halt; discovery decides its own.
     halts: bool,
 }
 
-impl<S: Source + 'static> Clone for View<'_, S> {
+impl<S: Source + Sync + 'static> Clone for View<'_, S> {
     fn clone(&self) -> Self {
         Self {
             db: self.db,
-            names: Rc::clone(&self.names),
-            imports: Rc::clone(&self.imports),
-            starts: Rc::clone(&self.starts),
-            modes: Rc::clone(&self.modes),
+            names: Arc::clone(&self.names),
+            imports: Arc::clone(&self.imports),
+            starts: Arc::clone(&self.starts),
+            modes: Arc::clone(&self.modes),
             walking: self.walking,
             halts: self.halts,
         }
     }
 }
 
-impl<'a, S: Source + 'static> View<'a, S> {
-    /// What the row of the import sealed at `slot` states through `pick`, and the convention it
-    /// is called under; `None` where no row binds it or the row states nothing there.
-    fn import_through<T>(
-        &self,
-        slot: u64,
-        pick: impl Fn(&r2abi::LibraryRow) -> Option<T>,
-    ) -> Option<(T, std::sync::Arc<r2source::ConventionModel>)> {
-        let name = crate::stated::sealed_import(self, slot)?;
+impl<'a, S: Source + Sync + 'static> View<'a, S> {
+    /// The program's default target less its decoder, which states what a slot's import row says.
+    fn slot_rows(&self) -> Option<crate::native::TargetParts<'a>> {
         let walker = super::returns::Walking::new(self.clone(), false).ok()?;
-        let target = walker.target(false);
-        let picked = target.imports.bind(name).ok().and_then(pick)?;
-        Some((picked, std::sync::Arc::clone(&target.convention)))
+        Some(walker.target(false).parts())
     }
 
     /// The view a query reads through; the names, the stubs, the stated starts and, where asked, the modes are asked once.
     pub(super) fn new(db: &'a Db<ProgramInputs<S>>, with_modes: bool) -> Self {
         let imports = db.get::<Imports>(&()).expect("the imports ask for nothing");
-        let names = db
-            .get::<Names>(&())
-            .expect("the names ask only for the imports");
+        let names = db.get::<Names>(&());
+        let names = names.expect("the names ask only for the imports");
         let starts = (db.get::<Stated>(&())).expect("the stated starts ask only for the imports");
         let modes = match with_modes {
             true => modes(db),
-            false => Rc::default(),
+            false => Arc::default(),
         };
         Self {
             db,
-            names,
-            imports,
-            starts,
+            names: Arc::clone(&names),
+            imports: Arc::clone(&imports),
+            starts: Arc::clone(&starts),
             modes,
             walking: None,
             halts: with_modes,
@@ -120,9 +113,37 @@ impl<'a, S: Source + 'static> View<'a, S> {
         &self.starts
     }
 
+    /// The same starts, shared with a worker's snapshot (D696).
+    pub(super) fn starts_shared(&self) -> Arc<StatedStarts> {
+        Arc::clone(&self.starts)
+    }
+
+    /// Which convention each function runs under, and each one's held model, for a worker's
+    /// snapshot (D696): `None` where the program assembled none.
+    pub(super) fn rulings(&self) -> Option<(super::Rulings, super::snapshot::Models)> {
+        let rulings = self.db.inputs().machines().ok()?.rulings.clone();
+        let models = (rulings.ids())
+            .map(|id| {
+                let model = self.db.get::<super::Convention>(&id).ok();
+                (id, model.and_then(|model| (*model).as_ref().ok().cloned()))
+            })
+            .collect();
+        Some((rulings, models))
+    }
+
     /// The program's linkage code: its stubs and the sections that hold only linkage code.
     pub(super) fn linkage(&self) -> &naming::Linkage {
         &self.imports
+    }
+
+    /// The same linkage, shared with a worker's snapshot (D695).
+    pub(super) fn linkage_shared(&self) -> Arc<naming::Linkage> {
+        Arc::clone(&self.imports)
+    }
+
+    /// What this binary calls each address it names, shared with a worker's snapshot (D695).
+    pub(super) fn names(&self) -> Arc<NameDb> {
+        Arc::clone(&self.names)
     }
 
     pub(super) fn source(&self) -> &'a S {
@@ -232,7 +253,8 @@ impl<'a, S: Source + 'static> View<'a, S> {
         let call = call.map_err(|cycle| NativeRefusal::Prepare(format!("{cycle:?}")))?;
         Ok(NativeTarget {
             arch: machine.tables(),
-            disasm: &machine.disasm,
+            decoder: Some(&machine.disasm),
+            program_counter: machine.disasm.program_counter(),
             cpu: machine.cpu,
             convention: assembly.convention,
             call: (*call).clone()?,
@@ -276,13 +298,13 @@ impl<'a, S: Source + 'static> View<'a, S> {
     }
 }
 
-impl<S: Source + 'static> crate::query::Decoders for View<'_, S> {
-    fn at(&self, vaddr: u64) -> Option<&Machine> {
-        self.machine_at(vaddr)
+impl<S: Source + Sync + 'static> crate::query::Decoders for View<'_, S> {
+    fn at(&self, vaddr: u64) -> Option<crate::machine::Decoder<'_>> {
+        self.machine_at(vaddr).map(Machine::decoder)
     }
 }
 
-impl<S: Source + 'static> crate::body::Program for View<'_, S> {
+impl<S: Source + Sync + 'static> crate::body::Bytes for View<'_, S> {
     fn loader_writes(&self) -> &[LoaderWrite] {
         &self.source().container().loader_writes
     }
@@ -301,21 +323,19 @@ impl<S: Source + 'static> crate::body::Program for View<'_, S> {
 
     /// The segment the container states holds this address; no write moves it.
     fn region(&self, vaddr: u64) -> Option<crate::body::Region> {
-        let segment = self.source().container().segment_at(vaddr)?;
-        let (start, end) = segment.range();
-        Some(crate::body::Region {
-            start,
-            end,
-            file_end: segment.file_end(),
-            execute: segment.permissions.execute,
-            write: segment.permissions.write,
-        })
+        region_in(self.source().container(), vaddr)
     }
 
     fn patched(&self, vaddr: u64) -> bool {
         self.source().patched(vaddr)
     }
 
+    fn poll(&self) {
+        self.db.poll();
+    }
+}
+
+impl<S: Source + Sync + 'static> crate::body::Program for View<'_, S> {
     fn is_entry(&self, vaddr: u64) -> bool {
         self.starts.holds(vaddr)
     }
@@ -331,18 +351,12 @@ impl<S: Source + 'static> crate::body::Program for View<'_, S> {
     /// A call through a slot that is not a kept loader binding is opaque, so it comes back.
     fn exit_through(&self, slot: u64) -> Option<crate::discovery::Never> {
         crate::stated::sealed_import(self, slot)?;
-        let walker = super::returns::Walking::new(self.clone(), false).ok()?;
-        match crate::discovery::Walker::declared(&walker, slot)? {
-            crate::discovery::Return::Never(never) => Some(never),
-            crate::discovery::Return::Comes => None,
-        }
+        exit_through_in(self, &self.slot_rows()?, slot)
     }
 
     fn halts_on_through(&self, slot: u64) -> Option<crate::body::Halting> {
-        let cited = |row: &r2abi::LibraryRow| Some((row.halts_on?, r2source::Citation::of(row)?));
-        let (((index, halt), citation), model) = self.import_through(slot, cited)?;
-        let register = model.argument(r2abi::SlotClass::Integer, index.into());
-        register.map(|register| (register, halt, citation))
+        crate::stated::sealed_import(self, slot)?;
+        halts_on_through_in(self, &self.slot_rows()?, slot)
     }
 
     fn halts_on(&self, callee: u64) -> Option<crate::body::Halting> {
@@ -373,9 +387,8 @@ impl<S: Source + 'static> crate::body::Program for View<'_, S> {
     }
 
     fn yields_through(&self, slot: u64) -> Option<(r2source::CanonicalStorageId, r2abi::Handle)> {
-        let (handle, model) = self.import_through(slot, |row| row.yields)?;
-        let register = model.result_registers(r2abi::SlotClass::Integer).next();
-        register.map(|register| (register, handle))
+        crate::stated::sealed_import(self, slot)?;
+        yields_through_in(self, &self.slot_rows()?, slot)
     }
 
     fn return_address_register(&self) -> Option<r2il::Varnode> {
@@ -388,12 +401,86 @@ impl<S: Source + 'static> crate::body::Program for View<'_, S> {
     }
 }
 
-impl<S: Source + 'static> crate::native::Program for View<'_, S> {
+impl<S: Source + Sync + 'static> crate::native::AloneProgram for View<'_, S> {
     /// The request's control, which can stop the work but never enters an answer.
     fn control(&self) -> crate::EngineExecutionControl {
         self.db.inputs().control.clone()
     }
 
+    fn name_at(&self, vaddr: u64) -> Option<r2abi::SymbolName> {
+        name_in(&self.names, &self.db.inputs().slots, vaddr)
+    }
+
+    fn holds_static_data(&self, vaddr: u64) -> bool {
+        self.db.inputs().static_data.holds(vaddr)
+    }
+
+    fn holds_code(&self, vaddr: u64) -> bool {
+        self.db.inputs().holds_code(vaddr)
+    }
+
+    fn places_function(&self, vaddr: u64) -> bool {
+        self.db.inputs().places_function(vaddr)
+    }
+
+    fn frame_saves(&self, entry: u64) -> Vec<r2source::SourceFrameSave> {
+        frame_saves_in(self.source().container(), entry)
+    }
+
+    fn extents(&self) -> &r2types::ProgramExtents {
+        &self.db.inputs().extents
+    }
+
+    fn language_at(&self, vaddr: u64) -> r2abi::statement::SourceLanguage {
+        self.source().container().languages.at(vaddr)
+    }
+
+    fn load_base(&self) -> r2abi::statement::LoadBase {
+        self.source().container().posture.load
+    }
+
+    fn import_at(&self, vaddr: u64) -> Option<r2abi::SymbolName> {
+        import_in(&self.imports, &self.db.inputs().slots, vaddr)
+    }
+
+    fn kept_at(&self, entry: u64) -> Option<std::collections::BTreeSet<r2ssa::CanonicalStorageId>> {
+        let key = (entry, self.thumb_at(entry));
+        let summary = self.db.get::<super::fates::Summary>(&key).ok()?;
+        (*summary)
+            .as_ref()
+            .map(|summary| summary.kept.kept_registers().collect())
+    }
+
+    fn restored_at(
+        &self,
+        entry: u64,
+    ) -> Option<std::collections::BTreeSet<r2ssa::CanonicalStorageId>> {
+        let key = (entry, self.thumb_at(entry));
+        let row = self.db.get::<super::fates::RegisterEffects>(&key).ok()?;
+        (*row)
+            .as_ref()
+            .map(|row| row.registers(&row.restored).collect())
+    }
+
+    fn site_convention_at(&self, callee: u64) -> Option<std::sync::Arc<r2ssa::ConventionModel>> {
+        let machines = self.db.inputs().machines().ok()?;
+        let ruled = || self.convention_at(callee).ok();
+        let model = |id| {
+            let model = self.db.get::<super::Convention>(&id).ok()?;
+            (*model).as_ref().ok().cloned()
+        };
+        let default = machines.rulings.default();
+        site_convention_in(
+            self.import_at(callee),
+            &machines.imports,
+            default,
+            ruled,
+            model,
+        )
+    }
+}
+
+impl<S: Source + Sync + 'static> crate::native::Program for View<'_, S> {
     fn note_rebuilt(&self) {
         self.db.note_rebuilt();
     }
@@ -426,24 +513,6 @@ impl<S: Source + 'static> crate::native::Program for View<'_, S> {
         composed.writes.clone()
     }
 
-    fn name_at(&self, vaddr: u64) -> Option<r2abi::SymbolName> {
-        // The plain name: it keys the prototype table; a slot the loader fills is asked separately.
-        let slot = || self.db.inputs().slots.get(&vaddr).map(String::as_str);
-        (self.names.text_at(vaddr).or_else(slot)).map(r2abi::SymbolName::new)
-    }
-
-    fn holds_static_data(&self, vaddr: u64) -> bool {
-        self.db.inputs().static_data.holds(vaddr)
-    }
-
-    fn holds_code(&self, vaddr: u64) -> bool {
-        self.db.inputs().holds_code(vaddr)
-    }
-
-    fn places_function(&self, vaddr: u64) -> bool {
-        self.db.inputs().places_function(vaddr)
-    }
-
     /// The result `CallBoundary` decided for the function at `entry` from its open read's supply
     /// (doc/adr-result-side.md, section 3; D317).
     fn closed_result(&self, entry: u64) -> Option<r2source::SourceClosedDecision> {
@@ -456,54 +525,8 @@ impl<S: Source + 'static> crate::native::Program for View<'_, S> {
         }
     }
 
-    fn frame_saves(&self, entry: u64) -> Vec<r2source::SourceFrameSave> {
-        let unwind = &self.source().container().unwind;
-        unwind
-            .at(entry)
-            .map(|frame| {
-                frame
-                    .saves
-                    .iter()
-                    .map(|(register, entry_offset)| r2source::SourceFrameSave {
-                        register: *register,
-                        entry_offset: *entry_offset,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    fn extents(&self) -> &r2types::ProgramExtents {
-        &self.db.inputs().extents
-    }
-
-    fn language_at(&self, vaddr: u64) -> r2abi::statement::SourceLanguage {
-        self.source().container().languages.at(vaddr)
-    }
-
-    fn load_base(&self) -> r2abi::statement::LoadBase {
-        self.source().container().posture.load
-    }
-
-    fn import_at(&self, vaddr: u64) -> Option<r2abi::SymbolName> {
-        self.imports
-            .stubs
-            .get(&vaddr)
-            .map(|stub| &stub.symbol)
-            .or_else(|| self.db.inputs().slots.get(&vaddr))
-            .map(|name| r2abi::SymbolName::new(name.as_str()))
-    }
-
     fn target_at(&self, vaddr: u64) -> Option<NativeTarget<'_>> {
         self.target(vaddr).ok()
-    }
-
-    fn kept_at(&self, entry: u64) -> Option<std::collections::BTreeSet<r2ssa::CanonicalStorageId>> {
-        let key = (entry, self.thumb_at(entry));
-        let summary = self.db.get::<super::fates::Summary>(&key).ok()?;
-        (*summary)
-            .as_ref()
-            .map(|summary| summary.kept.kept_registers().collect())
     }
 
     fn reads_at(&self, entry: u64) -> Option<r2ssa::site_boundary::LaneReads> {
@@ -511,31 +534,151 @@ impl<S: Source + 'static> crate::native::Program for View<'_, S> {
         let summary = self.db.get::<super::fates::Summary>(&key).ok()?;
         (*summary).as_ref().map(|summary| summary.reads.clone())
     }
+}
 
-    #[cfg_attr(
-        dylint_lib = "r2sleigh_lints",
-        allow(name_decides_fact, reason = "table lookup by C identifier")
-    )]
-    fn site_convention_at(&self, callee: u64) -> Option<std::sync::Arc<r2ssa::ConventionModel>> {
-        let inputs = self.db.inputs();
-        let id = match self.import_at(callee) {
-            Some(name) => {
-                let machines = inputs.machines().ok()?;
-                machines.imports.bound(name.text()).then_some(())?;
-                inputs.assembled()?.convention
-            }
-            // A body takes its own model where it is stated; one under a refused row runs under the join.
-            None => {
-                (self.convention_at(callee).ok())
-                    .filter(|ruled| ruled.stated)?
-                    .id
-            }
-        };
-        let model = self.db.get::<super::Convention>(&id).ok()?;
-        (*model)
-            .as_ref()
-            .ok()
-            .filter(|model| model.refused.is_none())
-            .cloned()
+/// The model a call to `callee` runs under where the program states it (`None`: `AnyCall`, RULING
+/// 1.6, 2.6); the view and a worker's snapshot both rule it here (D696).
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(name_decides_fact, reason = "table lookup by C identifier")
+)]
+pub(super) fn site_convention_in(
+    import: Option<r2abi::SymbolName>,
+    imports: &crate::imports::Imports,
+    default: Option<r2abi::ConventionId>,
+    ruled: impl FnOnce() -> Option<super::Ruled>,
+    model: impl FnOnce(r2abi::ConventionId) -> Option<Arc<r2ssa::ConventionModel>>,
+) -> Option<Arc<r2ssa::ConventionModel>> {
+    let id = match import {
+        Some(name) => {
+            imports.bound(name.text()).then_some(())?;
+            default?
+        }
+        // A body takes its own model where it is stated; one under a refused row runs under the join.
+        None => ruled().filter(|ruled| ruled.stated)?.id,
+    };
+    model(id).filter(|model| model.refused.is_none())
+}
+
+/// Why `call [slot]` never comes back: the import the loader seals in `slot` is declared never to;
+/// `None` where nothing says so, and the call comes back. Both readers ask it here (D696).
+pub(super) fn exit_through_in(
+    program: &dyn crate::native::AloneProgram,
+    rows: &crate::native::TargetParts<'_>,
+    slot: u64,
+) -> Option<crate::discovery::Never> {
+    crate::stated::sealed_import(program, slot)?;
+    let declared = (rows.declarations(), rows.imports());
+    match crate::native::declared_return(declared, program, slot)? {
+        crate::discovery::Return::Never(never) => Some(never),
+        crate::discovery::Return::Comes => None,
     }
+}
+
+/// What the row of the import sealed at `slot` states through `pick`, and the convention it is
+/// called under; `None` where no row binds it or the row states nothing there.
+fn import_through_in<T>(
+    program: &dyn crate::body::Bytes,
+    rows: &crate::native::TargetParts<'_>,
+    slot: u64,
+    pick: impl Fn(&r2abi::LibraryRow) -> Option<T>,
+) -> Option<(T, Arc<r2source::ConventionModel>)> {
+    let name = crate::stated::sealed_import(program, slot)?;
+    let picked = rows.imports().bind(name).ok().and_then(pick)?;
+    Some((picked, Arc::clone(rows.convention())))
+}
+
+/// The argument register whose value halts a transfer through `slot`, as its import's cited row
+/// states it.
+pub(super) fn halts_on_through_in(
+    program: &dyn crate::body::Bytes,
+    rows: &crate::native::TargetParts<'_>,
+    slot: u64,
+) -> Option<crate::body::Halting> {
+    let cited = |row: &r2abi::LibraryRow| Some((row.halts_on?, r2source::Citation::of(row)?));
+    let (((index, halt), citation), model) = import_through_in(program, rows, slot, cited)?;
+    let register = model.argument(r2abi::SlotClass::Integer, index.into());
+    register.map(|register| (register, halt, citation))
+}
+
+/// The register a call through `slot` leaves holding the handle its import's row yields.
+pub(super) fn yields_through_in(
+    program: &dyn crate::body::Bytes,
+    rows: &crate::native::TargetParts<'_>,
+    slot: u64,
+) -> Option<(r2source::CanonicalStorageId, r2abi::Handle)> {
+    let (handle, model) = import_through_in(program, rows, slot, |row| row.yields)?;
+    let register = model.result_registers(r2abi::SlotClass::Integer).next();
+    register.map(|register| (register, handle))
+}
+
+/// The segment the container states holds `vaddr`; no write moves it.
+pub(super) fn region_in(container: &Container, vaddr: u64) -> Option<crate::body::Region> {
+    let segment = container.segment_at(vaddr)?;
+    let (start, end) = segment.range();
+    Some(crate::body::Region {
+        start,
+        end,
+        file_end: segment.file_end(),
+        execute: segment.permissions.execute,
+        write: segment.permissions.write,
+    })
+}
+
+/// What the program calls `vaddr`: the plain name, which keys the prototype table, else the import
+/// the loader fills a slot there with.
+pub(super) fn name_in(
+    names: &NameDb,
+    slots: &BTreeMap<u64, String>,
+    vaddr: u64,
+) -> Option<r2abi::SymbolName> {
+    let slot = || slots.get(&vaddr).map(String::as_str);
+    (names.text_at(vaddr).or_else(slot)).map(r2abi::SymbolName::new)
+}
+
+/// The import `vaddr` stands for: a stub's, else a loader slot's.
+pub(super) fn import_in(
+    linkage: &naming::Linkage,
+    slots: &BTreeMap<u64, String>,
+    vaddr: u64,
+) -> Option<r2abi::SymbolName> {
+    (linkage.stubs.get(&vaddr).map(|stub| &stub.symbol))
+        .or_else(|| slots.get(&vaddr))
+        .map(|name| r2abi::SymbolName::new(name.as_str()))
+}
+
+/// Whether the container states `vaddr` holds instructions: a section it says holds code, or,
+/// where it states no sections, a region it maps executable.
+pub(super) fn holds_code_in(
+    code: Option<&r2types::ProgramExtents>,
+    container: &Container,
+    vaddr: u64,
+) -> bool {
+    match code {
+        Some(code) => code.holds(vaddr),
+        None => (container.segment_at(vaddr)).is_some_and(|segment| segment.permissions.execute),
+    }
+}
+
+/// Whether a function can begin at `vaddr`: code the file holds bytes for (audit W29).
+pub(super) fn places_function_in(
+    code: Option<&r2types::ProgramExtents>,
+    container: &Container,
+    vaddr: u64,
+) -> bool {
+    holds_code_in(code, container, vaddr) && container.file_backed(vaddr, 1) > 0
+}
+
+/// The register saves the container's call-frame information states for the function at `entry`.
+pub(super) fn frame_saves_in(container: &Container, entry: u64) -> Vec<r2source::SourceFrameSave> {
+    (container.unwind.at(entry))
+        .map(|frame| {
+            (frame.saves.iter())
+                .map(|(register, entry_offset)| r2source::SourceFrameSave {
+                    register: *register,
+                    entry_offset: *entry_offset,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }

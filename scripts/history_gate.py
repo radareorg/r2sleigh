@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Fail if an answer depends on the commands run before it (ROADMAP D573).
 
-Every request answers in the closed world, so `pdd`, `pdf` and `afi` at an address are a function
-of the bytes and the request. For each function of the list this runs each command alone, after
-`aa`, after `afl`, and inside one session that asks the binary's whole list, forward and reversed,
-and compares the bytes. The order runs cover what the database holds between requests.
+`pdd`, `pdf` and `afi` answer in the closed world and `afb` and `agf` from the walk alone (OR7), so
+each at an address is a function of the bytes and the request. For each function of the list this
+runs each command alone, after `aa`, after `afl`, and inside one session that asks the binary's
+whole list, forward and reversed, and compares the bytes. The order runs cover what the database
+holds between requests.
 
 The radare2 test binaries (`--bins`) and the repository's fixtures always run; DecBench's stripped
 builds run where `--decbench` names the directory holding `O2/<project>/stripped/<binary>`.
@@ -17,14 +18,19 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import os
 import pathlib
 import subprocess
 import sys
 import tomllib
 from dataclasses import dataclass
 
+# Each job reads on one thread: the jobs fan out over the cores, so r2s's every-core default
+# (ruling OR3) would oversubscribe them. Set R2S_THREADS to run each at another width.
+os.environ.setdefault("R2S_THREADS", "1")
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-COMMANDS = ("pdd", "pdf", "afi")
+COMMANDS = ("pdd", "pdf", "afi", "afb", "agf")
 PREFIXES = ("aa", "afl")
 FAILED = "<r2s exit "
 JUDGED = pathlib.Path(__file__).resolve().parent / "residual_shift_judged.toml"
@@ -40,10 +46,17 @@ TESTBINS = (
     ("bash", 0x1E1D0),
 )
 
-# (fixture under the repository root, address): two AArch64 functions that call, as `afl` lists them.
+# (fixture under the repository root, address): two AArch64 functions that call, as `afl` lists them,
+# and D358's float bodies: read by a caller, tailed to, written on one path, and read by none.
 FIXTURES = (
     ("tests/fixtures/member_call_gcc_aarch64_O2g", 0x400558),
     ("tests/fixtures/member_call_gcc_aarch64_O2g", 0x400600),
+    ("tests/fixtures/float_params_clang_aarch64_O2", 0x210158),
+    ("tests/fixtures/float_params_clang_aarch64_O2", 0x210160),
+    ("tests/fixtures/float_params_clang_aarch64_O2", 0x21016C),
+    ("tests/fixtures/float_partial_clang_aarch64_O2", 0x210158),
+    ("tests/fixtures/float_partial_clang_aarch64_O2", 0x210174),
+    ("tests/fixtures/float_partial_clang_aarch64_O2", 0x210188),
 )
 
 # gzip O2's 0x4990 beside the functions residual_shift_judged.toml lists.

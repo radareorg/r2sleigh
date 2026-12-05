@@ -147,16 +147,22 @@ pub(crate) fn computed<V>(
     operands: &[u64],
 ) -> Option<u64> {
     let operation = op.operation()?;
-    let sources = op.sources();
-    if sources.len() != operands.len() {
+    // No operation folds over more than three operands (`r2il::eval::apply`), so no allocation.
+    let mut words = [r2il::eval::Word::new(0, 1).ok()?; 3];
+    let (mut count, mut fits) = (0, true);
+    op.for_each_source(|source| {
+        let word = (operands.get(count))
+            .and_then(|value| r2il::eval::Word::new(u128::from(*value), facts(source).0).ok());
+        match (words.get_mut(count), word) {
+            (Some(slot), Some(word)) => *slot = word,
+            _ => fits = false,
+        }
+        count += 1;
+    });
+    if !fits || count != operands.len() {
         return None;
     }
-    let words = sources
-        .iter()
-        .zip(operands)
-        .map(|(source, value)| r2il::eval::Word::new(u128::from(*value), facts(source).0).ok())
-        .collect::<Option<Vec<_>>>()?;
-    let value = r2il::eval::apply(operation, &words, facts(op.dst()?).0).ok()?;
+    let value = r2il::eval::apply(operation, &words[..count], facts(op.dst()?).0).ok()?;
     u64::try_from(value).ok()
 }
 

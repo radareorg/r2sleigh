@@ -51,6 +51,7 @@ fn r2s(script: &str) -> Run {
 fn on(binary: PathBuf, script: &str) -> Run {
     let done = started(
         Command::new(env!("CARGO_BIN_EXE_r2s"))
+            .env("R2S_THREADS", "1")
             .args(["-q", "-c", script])
             .arg(binary),
     )
@@ -60,6 +61,35 @@ fn on(binary: PathBuf, script: &str) -> Run {
         out: String::from_utf8_lossy(&done.stdout).into_owned()
             + &String::from_utf8_lossy(&done.stderr),
         ok: done.status.success(),
+    }
+}
+
+/// `R2S_THREADS` states the session's worker count where set; a value outside 1 to 4096, or no text
+/// at all, refuses the session rather than run on every core (D695).
+#[test]
+fn r2s_threads_is_read_where_set_and_refused_where_unreadable() {
+    let opened = |threads: &std::ffi::OsStr| {
+        let done = started(
+            Command::new(env!("CARGO_BIN_EXE_r2s"))
+                .env("R2S_THREADS", threads)
+                .args(["-q", "-c", "e anal.threads"])
+                .arg(fixture()),
+        )
+        .wait_with_output()
+        .expect("the shell is waited for");
+        let out = String::from_utf8_lossy(&done.stdout).into_owned()
+            + &String::from_utf8_lossy(&done.stderr);
+        (done.status.success(), out)
+    };
+    let (ok, out) = opened("2".as_ref());
+    assert!(ok && out.trim() == "2", "{out}");
+    let (ok, out) = opened("abc".as_ref());
+    assert!(!ok && out.contains("takes 1 to 4096, not 'abc'"), "{out}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let (ok, out) = opened(std::ffi::OsStr::from_bytes(b"2\xff"));
+        assert!(!ok && out.contains("R2S_THREADS takes 1 to 4096"), "{out}");
     }
 }
 
@@ -886,10 +916,13 @@ fn pdd_writes_from_the_sealed_facts() {
 /// it lacks and a value it cannot read are refused, and the value stays.
 #[test]
 fn a_configuration_key_is_read_set_and_refused_by_radare2s_names() {
-    let run = r2s("e; e asm.bytes=false; pd 1 @ 0x401330; e asm.bytes=maybe; e asm.bytes");
+    let run = r2s(
+        "e anal.threads=2; e; e asm.bytes=false; pd 1 @ 0x401330; e asm.bytes=maybe; e asm.bytes",
+    );
     assert_eq!(
         run.out,
-        "asm.bytes = true\n\
+        "anal.threads = 2\n\
+         asm.bytes = true\n\
          asm.demangle = true\n\
          asm.proof = false\n\
          asm.lines = true\n\
@@ -921,6 +954,7 @@ fn a_configuration_key_is_read_set_and_refused_by_radare2s_names() {
     // `-e` sets a key before the script runs, and a bad one ends the shell.
     let flagged = started(
         Command::new(env!("CARGO_BIN_EXE_r2s"))
+            .env("R2S_THREADS", "1")
             .args(["-q", "-e", "scr.color=1", "-c", "pd 1 @ 0x401330"])
             .arg(fixture()),
     )
@@ -929,6 +963,7 @@ fn a_configuration_key_is_read_set_and_refused_by_radare2s_names() {
     assert!(String::from_utf8_lossy(&flagged.stdout).contains("\x1b["));
     let refused = started(
         Command::new(env!("CARGO_BIN_EXE_r2s"))
+            .env("R2S_THREADS", "1")
             .args(["-q", "-e", "asm.byte=1", "-c", "q"])
             .arg(fixture()),
     )
@@ -1483,6 +1518,80 @@ fn a_function_graph_is_drawn_with_its_branches_and_its_loop() {
     assert!(refused.out.contains("nothing mapped"), "{}", refused.out);
 }
 
+/// `afb` and `agf` answer from the walk alone (OR7, D55) on x86-64 and AArch64: R2S_STATS counts
+/// one walk and no survey, analysis, seal, callee read, resolution, reference index or boundary.
+#[test]
+fn the_blocks_and_the_graph_ask_the_walk_alone() {
+    let aarch64 = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/member_call_gcc_aarch64_O2g");
+    let asked = [(fixture(), FNV1A32), (aarch64, "0x400558")];
+    for ((binary, address), command) in asked.iter().flat_map(|case| [(case, "afb"), (case, "agf")])
+    {
+        let done = started(
+            Command::new(env!("CARGO_BIN_EXE_r2s"))
+                .env("R2S_THREADS", "1")
+                .env("R2S_STATS", "1")
+                .args(["-q", "-c", &format!("{command} @ {address}")])
+                .arg(binary),
+        )
+        .wait_with_output()
+        .expect("the shell is waited for");
+        let stats = String::from_utf8_lossy(&done.stderr);
+        assert!(done.status.success(), "{command}: {stats}");
+        let count = |stat: &str| {
+            let line = format!("r2s: stats: {stat} ");
+            (stats.lines())
+                .find_map(|row| row.strip_prefix(&line)?.parse::<u64>().ok())
+                .unwrap_or_else(|| panic!("{command}: no {stat} in {stats}"))
+        };
+        assert_eq!(count("walked.computed"), 1, "{command}: {stats}");
+        for stat in [
+            "survey",
+            "analysed",
+            "sealed",
+            "callee_reads",
+            "resolved",
+            "rendered",
+            "references",
+            "call_boundaries",
+            "direct_sites",
+        ] {
+            assert_eq!(
+                count(&format!("{stat}.computed")),
+                0,
+                "{command} @ {address} asked {stat}"
+            );
+        }
+    }
+}
+
+/// A session read from a pipe ends with its work counts, as a `-c` script does: `census.py contain`
+/// sends a libc's `afi` of every function on stdin, past one argument's length.
+#[test]
+fn a_piped_session_ends_with_its_work_counts() {
+    use std::io::Write;
+    let mut child = {
+        let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+        (Command::new(env!("CARGO_BIN_EXE_r2s"))
+            .env("R2S_THREADS", "1")
+            .env("R2S_STATS", "1")
+            .arg("-q")
+            .arg(fixture()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the shell runs")
+    };
+    let mut stdin = child.stdin.take().expect("piped");
+    writeln!(stdin, "afb @ {FNV1A32}\nq").expect("the shell reads");
+    drop(stdin);
+    let done = child.wait_with_output().expect("the shell is waited for");
+    let stats = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{stats}");
+    assert!(stats.contains("r2s: stats: walked.computed 1\n"), "{stats}");
+}
+
 /// `afb` lists gcc -O0's `classify` block by block as radare2 does: the guard
 /// jumps to the default and falls into the dispatch, and the dispatch -- whose
 /// index is reloaded from the parameter's home the guard compared -- reaches
@@ -1583,6 +1692,7 @@ fn a_closed_pipe_ends_the_shell_quietly() {
     use std::io::Read;
     let mut child = started(
         Command::new(env!("CARGO_BIN_EXE_r2s"))
+            .env("R2S_THREADS", "1")
             // Twenty listings, past any pipe's buffer, so a write meets the closed end.
             .args(["-q", "-c", &["pd 20000"; 20].join(";")])
             .arg(fixture()),
@@ -1604,12 +1714,14 @@ fn a_pipe_closed_between_prompts_ends_the_shell_at_the_prompt() {
     use std::io::{Read, Write};
     let mut child = {
         let _spawning = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
-        (Command::new(env!("CARGO_BIN_EXE_r2s")).arg(fixture()))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("the shell runs")
+        (Command::new(env!("CARGO_BIN_EXE_r2s"))
+            .env("R2S_THREADS", "1")
+            .arg(fixture()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the shell runs")
     };
     let mut stdout = child.stdout.take().expect("piped");
     let mut seen = Vec::new();

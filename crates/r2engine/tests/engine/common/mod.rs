@@ -444,6 +444,28 @@ pub const TABLE_SWITCH: &[u8] = &[
     0x26, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 1048 -> 0x1026
 ];
 
+/// A switch in an arm of a switch (gnulib `quotearg_buffer_restyled`): the inner dispatch is first
+/// reached through the outer's arm, so only a second round reads its table (D285).
+pub const NESTED_SWITCH: &[u8] = &[
+    0x83, 0xff, 0x01, // 1000 cmp edi, 1
+    0x77, 0x29, // 1003 ja 0x102e
+    0x89, 0xff, // 1005 mov edi, edi
+    0xff, 0x24, 0xfd, 0x40, 0x10, 0x00, 0x00, // 1007 jmp [rdi*8 + 0x1040]
+    0x83, 0xfe, 0x01, // 100e cmp esi, 1
+    0x77, 0x1b, // 1011 ja 0x102e
+    0x89, 0xf6, // 1013 mov esi, esi
+    0xff, 0x24, 0xf5, 0x50, 0x10, 0x00, 0x00, // 1015 jmp [rsi*8 + 0x1050]
+    0xb8, 0x0a, 0x00, 0x00, 0x00, 0xc3, // 101c inner case 0
+    0xb8, 0x14, 0x00, 0x00, 0x00, 0xc3, // 1022 inner case 1
+    0xb8, 0x1e, 0x00, 0x00, 0x00, 0xc3, // 1028 outer case 1
+    0xb8, 0xff, 0xff, 0xff, 0xff, 0xc3, // 102e default
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 1034 padding
+    0x0e, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 1040 -> 0x100e
+    0x28, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 1048 -> 0x1028
+    0x1c, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 1050 -> 0x101c
+    0x22, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 1058 -> 0x1022
+];
+
 /// `TABLE_SWITCH` opened as one function, `pick`.
 pub fn table_switch() -> Literal {
     Literal::of_code(TABLE_SWITCH, &[("pick", BASE, 0x2c)])
@@ -636,6 +658,21 @@ impl Literal {
             instructions: None,
         };
         self
+    }
+
+    /// The same bytes as little-endian Thumb: each function symbol Thumb, `$t` at `BASE`.
+    pub fn in_thumb(mut self) -> Self {
+        for symbol in &mut self.container.symbols {
+            symbol.thumb = true;
+        }
+        self.container.symbols.push(Symbol {
+            name: "$t".into(),
+            vaddr: BASE,
+            kind: SymbolKind::Mapping(Mapping::Thumb),
+            defined: true,
+            ..Symbol::default()
+        });
+        self.in_arm()
     }
 
     /// A `.plt` holding PLT0, the zero pad after it, and one stub for `_Exit`, then a caller.
@@ -1217,6 +1254,35 @@ impl Source for Literal {
 
     fn patched(&self, vaddr: u64) -> bool {
         self.patches.contains_key(&vaddr)
+    }
+}
+
+/// A literal program whose instruction at `at` cannot be read without a defect.
+pub struct Faulting {
+    pub literal: Literal,
+    pub at: u64,
+}
+
+impl Source for Faulting {
+    fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
+        assert_ne!(vaddr, self.at, "a defect reading {vaddr:#x}");
+        self.literal.read(vaddr, max)
+    }
+
+    fn container(&self) -> &Container {
+        self.literal.container()
+    }
+
+    fn identity(&self) -> u64 {
+        self.literal.identity()
+    }
+
+    fn byte_revision(&self) -> u64 {
+        self.literal.byte_revision()
+    }
+
+    fn written_since(&self, revision: u64, range: &Range<u64>) -> bool {
+        self.literal.written_since(revision, range)
     }
 }
 

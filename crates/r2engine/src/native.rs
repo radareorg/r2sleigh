@@ -34,11 +34,9 @@ use crate::{
     EngineFunctionInputQuality, EngineSession,
 };
 
-/// The program being analysed, as the engine needs to see it.
-///
-/// Two questions and no cursor: what byte lives at an address, and what the
-/// program calls one. Whoever opened the binary answers them.
-pub trait Program: crate::body::Program {
+/// What an alone read asks: the program's bytes, container and held tables, never another body's
+/// preparation; a worker answers it from a snapshot (doc/adr-cold-closure.md, section 4).
+pub trait AloneProgram: crate::body::Bytes {
     /// What the program calls this address, where it names it at all.
     fn name_at(&self, vaddr: u64) -> Option<r2abi::SymbolName>;
 
@@ -60,9 +58,6 @@ pub trait Program: crate::body::Program {
     fn control(&self) -> crate::EngineExecutionControl {
         crate::EngineExecutionControl::default()
     }
-
-    /// Count a build its callees' statements moved, so it was built anew (D365, D399).
-    fn note_rebuilt(&self) {}
 
     /// Whether static data can live here: a section the program declares
     /// holds this address and answers
@@ -106,9 +101,9 @@ pub trait Program: crate::body::Program {
         None
     }
 
-    /// Each result register with the low bytes the body at `entry` may read of it before writing
-    /// it, from its held register effect (D372); `None` where no row states them.
-    fn reads_at(&self, _entry: u64) -> Option<r2ssa::site_boundary::LaneReads> {
+    /// The registers the body at `entry` writes and hands back restored on every path, from its
+    /// held register effect: kept whatever its callees keep (D758); `None` where it has no row.
+    fn restored_at(&self, _entry: u64) -> Option<BTreeSet<CanonicalStorageId>> {
         None
     }
 
@@ -118,16 +113,39 @@ pub trait Program: crate::body::Program {
         None
     }
 
-    /// The machine the function at this address is written in, where the
-    /// program has more than one; `None` keeps the caller's.
-    fn target_at(&self, _vaddr: u64) -> Option<NativeTarget<'_>> {
-        None
-    }
-
     /// The register saves the container's call-frame information states for
     /// the function starting at `entry`. Empty where it states none.
     fn frame_saves(&self, _entry: u64) -> Vec<r2source::SourceFrameSave> {
         Vec::new()
+    }
+
+    /// A read here needed a decoder its thread does not hold (D716): a worker's snapshot hands the
+    /// read back to the database thread, which holds one.
+    fn needs_decoder(&self) {}
+}
+
+/// What a read that walks a body asks, an alone read's questions and the walk's, with none of the
+/// resolution's: a worker's snapshot answers it (D696).
+pub trait Walkable: AloneProgram + crate::body::Program {}
+
+impl<T: AloneProgram + crate::body::Program + ?Sized> Walkable for T {}
+
+/// The program being analysed, as the engine needs to see it: an alone read's questions, the
+/// walk's, and the resolution's, which read other bodies' answers through the database.
+pub trait Program: Walkable {
+    /// Count a build its callees' statements moved, so it was built anew (D365, D399).
+    fn note_rebuilt(&self) {}
+
+    /// Each result register with the low bytes the body at `entry` may read of it before writing
+    /// it, from its held register effect (D372); `None` where no row states them.
+    fn reads_at(&self, _entry: u64) -> Option<r2ssa::site_boundary::LaneReads> {
+        None
+    }
+
+    /// The machine the function at this address is written in, where the
+    /// program has more than one; `None` keeps the caller's.
+    fn target_at(&self, _vaddr: u64) -> Option<NativeTarget<'_>> {
+        None
     }
 
     /// What the closed world's `CallBoundary` decided of the result of the function at `entry`, from
@@ -176,12 +194,18 @@ pub struct CalleeRead {
     /// What a call's argument mapping onto `interface` rests on: empty only where the body's alone
     /// read states that same parameter list exactly with no premise (`mapping_premises`, D592).
     pub mapping: r2source::Premises,
+    /// The skeleton recovery settled the body's arity from (D694): `None` where no recovery ran.
+    pub skeleton: Option<Arc<r2ssa::arity::AritySkeleton>>,
 }
 
 /// Everything about the machine that does not change between functions.
 pub struct NativeTarget<'a> {
     pub arch: &'a r2ssa::Arch,
-    pub disasm: &'a Disassembler,
+    /// The decoder: the database thread's, or a decoding worker's own (D696, D719); none on a
+    /// preparation's worker, which reads its walk's lift and decodes nothing (D716).
+    pub decoder: Option<&'a Disassembler>,
+    /// The register the processor specification names as the program counter.
+    pub program_counter: &'a str,
     /// The processor context the decoder runs in, as the snapshot's machine
     /// tuple spells it. `arm` and `thumb` share an architecture, and this is
     /// the one fact the trusted lift has to tell them apart.
@@ -217,7 +241,104 @@ pub struct Assembly<'a> {
     pub compiler: &'a LanguageProfile,
 }
 
+/// A target less its decoder: what crosses to a worker, a preparation's decoding nothing (D716), a
+/// walk's, table read's or listing's with its own decoder (D719). Every field is shared, so `Send`.
+pub(crate) struct TargetParts<'a> {
+    arch: &'a r2ssa::Arch,
+    program_counter: &'a str,
+    cpu: &'a str,
+    convention: Arc<ConventionModel>,
+    compiler: &'a LanguageProfile,
+    call: Arc<ConventionModel>,
+    program: Option<Assembly<'a>>,
+    dwarf: &'a r2sleigh_lift::profile::DwarfRegisters,
+    imports: &'a crate::imports::Imports,
+    declarations: &'a r2abi::Declarations,
+    data_model: Option<&'static r2abi::CDataModel>,
+    premises: std::collections::BTreeSet<r2source::Premise>,
+}
+
+impl<'a> TargetParts<'a> {
+    /// The library rows this program's imports bind.
+    pub(crate) const fn imports(&self) -> &'a crate::imports::Imports {
+        self.imports
+    }
+
+    /// What the binary's own debug information declares.
+    pub(crate) const fn declarations(&self) -> &'a r2abi::Declarations {
+        self.declarations
+    }
+
+    /// The function's convention.
+    pub(crate) const fn convention(&self) -> &Arc<ConventionModel> {
+        &self.convention
+    }
+
+    /// What a call here may run under.
+    pub(crate) const fn call(&self) -> &Arc<ConventionModel> {
+        &self.call
+    }
+
+    /// The architecture's tables, shared by every thread.
+    pub(crate) const fn arch(&self) -> &'a r2ssa::Arch {
+        self.arch
+    }
+
+    /// The target again, with no decoder: a preparation's worker (D716).
+    pub(crate) fn target(&self) -> NativeTarget<'_> {
+        self.decoding(None)
+    }
+
+    /// The target again, decoding with `disasm`: the same specification, a decoding worker's load
+    /// (D696).
+    pub(crate) fn with<'b>(&'b self, disasm: &'b Disassembler) -> NativeTarget<'b> {
+        self.decoding(Some(disasm))
+    }
+
+    fn decoding<'b>(&'b self, decoder: Option<&'b Disassembler>) -> NativeTarget<'b> {
+        NativeTarget {
+            arch: self.arch,
+            decoder,
+            program_counter: self.program_counter,
+            cpu: self.cpu,
+            convention: Arc::clone(&self.convention),
+            compiler: self.compiler,
+            call: Arc::clone(&self.call),
+            program: self.program.clone(),
+            dwarf: self.dwarf,
+            imports: self.imports,
+            declarations: self.declarations,
+            data_model: self.data_model,
+            premises: self.premises.clone(),
+        }
+    }
+}
+
 impl<'a> NativeTarget<'a> {
+    /// The target less its decoder, the one part a thread holds alone (D695, D719).
+    pub(crate) fn parts(&self) -> TargetParts<'a> {
+        TargetParts {
+            arch: self.arch,
+            program_counter: self.program_counter,
+            cpu: self.cpu,
+            convention: Arc::clone(&self.convention),
+            compiler: self.compiler,
+            call: Arc::clone(&self.call),
+            program: self.program.clone(),
+            dwarf: self.dwarf,
+            imports: self.imports,
+            declarations: self.declarations,
+            data_model: self.data_model,
+            premises: self.premises.clone(),
+        }
+    }
+
+    /// The decoder a walk asks, never a preparation: a preparation's worker holds none (D716).
+    pub(crate) fn decoder(&self) -> Result<&'a Disassembler, NativeRefusal> {
+        self.decoder
+            .ok_or(NativeRefusal::Machine("this thread holds no decoder"))
+    }
+
     /// The target an import is placed in: the program's own convention, which its libraries run
     /// under; `None` where it is this function's too.
     pub fn importing(&self) -> Option<Self> {
@@ -262,8 +383,6 @@ pub enum NativeRefusal {
     Capture(r2source::SnapshotValidationError),
     Lift(String),
     Prepare(String),
-    /// The request's control stopped preparation: a fact about the request, never held as the program's.
-    Stopped(r2ssa::SsaPrepareError),
     /// The analysis panicked: a defect, kept to this function and reported
     /// with where it was raised rather than taking the session with it.
     Panicked {
@@ -273,19 +392,13 @@ pub enum NativeRefusal {
 }
 
 impl NativeRefusal {
-    /// Why preparation refused, a stop of the request's own kept apart.
+    /// Why preparation refused. The request's stop, which r2ssa's poll may see first, is no
+    /// refusal: it unwinds as the database's own poll does (D689).
     fn of_preparation(error: r2ssa::SsaPrepareError) -> Self {
         match error {
-            r2ssa::SsaPrepareError::Cancelled | r2ssa::SsaPrepareError::DeadlineExceeded => {
-                Self::Stopped(error)
-            }
+            r2ssa::SsaPrepareError::Cancelled => crate::Stopped::throw(),
             error => Self::Prepare(error.to_string()),
         }
-    }
-
-    /// Whether this refusal is the request's stop rather than the program's answer.
-    pub const fn stopped(&self) -> bool {
-        matches!(self, Self::Stopped(_))
     }
 
     /// Whether the request named an address nothing maps: no function, so the request's error,
@@ -308,7 +421,6 @@ impl NativeRefusal {
             Self::Capture(_) => "capture",
             Self::Lift(_) => "lift",
             Self::Prepare(_) => "preparation",
-            Self::Stopped(_) => "stopped",
             Self::Panicked { .. } => "panicked",
         }
     }
@@ -395,7 +507,6 @@ impl std::fmt::Display for NativeRefusal {
             Self::Convention { name, reason } => write!(f, "under the {name} convention: {reason}"),
             Self::Capture(error) => write!(f, "{error}"),
             Self::Lift(error) | Self::Prepare(error) => write!(f, "{error}"),
-            Self::Stopped(stop) => write!(f, "{stop}"),
             Self::Panicked { location, message } => {
                 let panicked = crate::isolation::Panicked {
                     location: location.clone(),
@@ -422,11 +533,11 @@ pub fn lifted(target: &NativeTarget<'_>, walk: &Walk) -> String {
     for block in &body.blocks {
         out.push_str(&format!(
             "\nBlock {:#x} ({} bytes, {} ops)\n",
-            block.lifted.addr,
-            block.lifted.size,
-            block.lifted.ops.len()
+            block.lifted().addr,
+            block.lifted().size,
+            block.lifted().ops.len()
         ));
-        for (index, op) in block.lifted.ops.iter().enumerate() {
+        for (index, op) in block.lifted().ops.iter().enumerate() {
             out.push_str(&format!(
                 "  {index:3}: {}\n",
                 spell_registers(&op.to_string(), &names)
@@ -547,8 +658,8 @@ impl Outline {
     fn of(walked: &Walked) -> Self {
         let blocks = (walked.body.blocks.iter())
             .map(|block| OutlineBlock {
-                addr: block.lifted.addr,
-                size: block.lifted.size,
+                addr: block.lifted().addr,
+                size: block.lifted().size,
                 successors: block.successors.clone(),
             })
             .collect();
@@ -588,6 +699,11 @@ impl Walk {
         self.refusal.as_ref()
     }
 
+    /// Every instruction whose dispatch the walk read a table for.
+    pub fn dispatches(&self) -> impl Iterator<Item = u64> + '_ {
+        self.tables.iter().map(|table| table.instruction)
+    }
+
     /// The walked body, dispatches followed.
     pub fn body(&self) -> &crate::body::Body {
         &self.root.body
@@ -597,9 +713,15 @@ impl Walk {
     /// its table read, so the graph built over the blocks reaches every arm.
     pub fn lifted(&self) -> Vec<r2il::R2ILBlock> {
         let blocks = (self.root.body.blocks.iter())
-            .map(|block| block.lifted.clone())
+            .map(|block| block.lifted().clone())
             .collect::<Vec<_>>();
         switched(blocks, &self.tables)
+    }
+
+    /// Whether a capture of the body against `target` reads its walk's lift whole, decoding
+    /// nothing (D716).
+    pub fn lifts_capture(&self, target: &NativeTarget<'_>) -> bool {
+        self.root.lifts_capture(target)
     }
 
     /// What the body's calls unwind to, walked beside its blocks for a listing (D570, D599).
@@ -669,7 +791,7 @@ pub(crate) fn walk_reading(
     read: &TableRounds<'_>,
 ) -> Result<Walk, NativeRefusal> {
     let native = Native::over(target, program)?;
-    let root = native.walk(entry)?;
+    let root = native.walk(program, entry)?;
     if !(root.body.unresolved.iter()).any(Tables::stops) {
         return Ok(Walk::of(root, Tables::default()));
     }
@@ -677,7 +799,7 @@ pub(crate) fn walk_reading(
     if tables.read.is_empty() {
         return Ok(Walk::of(root, tables));
     }
-    let through = native.walk_dispatched(entry, &tables.dispatched())?;
+    let through = native.walk_dispatched(program, entry, &tables.dispatched())?;
     if !tables.later_reached(through.indirect_stops()) {
         return Ok(Walk::of(through, tables));
     }
@@ -687,7 +809,7 @@ pub(crate) fn walk_reading(
     }
     let through = match all.read.len() == tables.read.len() {
         true => through,
-        false => native.walk_dispatched(entry, &all.dispatched())?,
+        false => native.walk_dispatched(program, entry, &all.dispatched())?,
     };
     Ok(Walk::of(through, all))
 }
@@ -704,15 +826,15 @@ pub(crate) struct ListedWalk {
 /// The walk `walk_reading` makes, keeping each instruction's own decode.
 pub(crate) fn listed_walk(
     target: &NativeTarget<'_>,
-    program: &dyn Program,
+    program: &dyn Walkable,
     entry: u64,
     held: Option<Tables>,
     read: &TableRounds<'_>,
 ) -> Result<ListedWalk, NativeRefusal> {
     Native::over(target, program)?;
+    let disasm = target.decoder()?;
     let walk = |dispatched: &BTreeMap<u64, Vec<u64>>| {
-        crate::body::listed_body(entry, target.disasm, program, dispatched)
-            .map_err(NativeRefusal::Body)
+        crate::body::listed_body(entry, disasm, program, dispatched).map_err(NativeRefusal::Body)
     };
     // Tables already read were read because the body stops at a dispatch: one walk through them.
     let (mut walked, mut tables) = match held {
@@ -742,9 +864,12 @@ pub(crate) fn listed_walk(
     let pads = std::mem::take(&mut body.pads.blocks);
     let mut blocks = std::mem::take(&mut body.blocks);
     blocks.extend(pads);
-    blocks.sort_by_key(|block| block.lifted.addr);
+    blocks.sort_by_key(|block| block.lifted().addr);
     let lifted = switched(
-        blocks.into_iter().map(|block| block.lifted).collect(),
+        blocks
+            .into_iter()
+            .map(|block| block.lift.into_block())
+            .collect(),
         &tables.read,
     );
     Ok(ListedWalk {
@@ -758,14 +883,17 @@ pub(crate) fn listed_walk(
 /// against the imports' declarations alone; no arm is lifted. A refused read leaves the walk no table and says why.
 pub(crate) fn dispatch_tables(
     target: &NativeTarget<'_>,
-    program: &dyn Program,
+    program: &dyn Walkable,
     entry: u64,
 ) -> Tables {
-    let native = match Native::over(target, program) {
-        Ok(native) => native,
+    let (native, disasm) = match Native::over(target, program).and_then(|native| {
+        let disasm = target.decoder()?;
+        Ok((native, disasm))
+    }) {
+        Ok(read) => read,
         Err(refusal) => return Tables::refused(refusal),
     };
-    let Ok(walk) = crate::body::Lifting::start(entry, target.disasm, program) else {
+    let Ok(walk) = crate::body::Lifting::start(entry, disasm, program) else {
         return Tables::default();
     };
     if walk.dispatches().next().is_none() {
@@ -777,24 +905,23 @@ pub(crate) fn dispatch_tables(
         root.indirect_stops().collect::<BTreeSet<_>>(),
     );
     drop(root);
-    let mut tables = native.read_tables(&cut, &[], native.restatement(entry));
+    let mut tables = native.read_tables(disasm, &cut, &[], native.restatement(entry));
     tables.stopped = stops;
     tables
 }
 
 /// Each region's tables, read against what earlier rounds and regions read; a region the
-/// convention cannot seal leaves its dispatches unresolved, and a stopped refusal ends the rounds.
+/// convention cannot seal leaves its dispatches unresolved.
 fn read_regions(
-    native: &Native<'_>,
+    (native, disasm): (&Native<'_>, &Disassembler),
     regions: impl Iterator<Item = Walked>,
     held: &[NativePointerTable],
-) -> Result<Vec<NativePointerTable>, Tables> {
+) -> Vec<NativePointerTable> {
     let mut fresh = Vec::new();
     for region in regions {
         let held = held.iter().chain(&fresh).cloned().collect::<Vec<_>>();
-        let read = native.read_tables(&region, &held, Restatement::default());
+        let read = native.read_tables(disasm, &region, &held, Restatement::default());
         match &read.refusal {
-            Some(refusal) if refusal.stopped() => return Err(read),
             Some(refusal) => r2il::refusal_evidence!(
                 "dispatch-table",
                 "{:#x}: a round's region: {refusal:?}",
@@ -803,25 +930,28 @@ fn read_regions(
             None => fresh.extend(read.read),
         }
     }
-    Ok(fresh)
+    fresh
 }
 
 /// Every round of the body's tables past `first` (D285): one lifting walk continued through each
 /// round's tables, so a round lifts only what its arms newly reach (D367).
 pub(crate) fn later_tables(
     target: &NativeTarget<'_>,
-    program: &dyn Program,
+    program: &dyn Walkable,
     entry: u64,
     first: &Tables,
 ) -> Tables {
     if first.read.is_empty() || first.whole {
         return first.clone();
     }
-    let native = match Native::over(target, program) {
-        Ok(native) => native,
+    let (native, disasm) = match Native::over(target, program).and_then(|native| {
+        let disasm = target.decoder()?;
+        Ok((native, disasm))
+    }) {
+        Ok(read) => read,
         Err(refusal) => return Tables::refused(refusal),
     };
-    let Ok(mut walk) = crate::body::Lifting::start(entry, target.disasm, program) else {
+    let Ok(mut walk) = crate::body::Lifting::start(entry, disasm, program) else {
         return first.clone();
     };
     let restatement = native.restatement(entry);
@@ -837,7 +967,7 @@ pub(crate) fn later_tables(
         .map(|table| table.instruction)
         .collect::<Vec<_>>();
     while !last.is_empty() {
-        walk.dispatch(&tables.dispatched(), target.disasm, program);
+        walk.dispatch(&tables.dispatched(), disasm, program);
         let new = (walk.dispatches()).filter(|stop| !stopped.contains(stop));
         let new = new.collect::<BTreeSet<_>>();
         if new.is_empty() {
@@ -861,10 +991,7 @@ pub(crate) fn later_tables(
                 body,
             })
         });
-        let fresh = match read_regions(&native, regions, &tables.read) {
-            Ok(fresh) => fresh,
-            Err(stopped) => return stopped,
-        };
+        let fresh = read_regions((&native, disasm), regions, &tables.read);
         last = fresh.iter().map(|table| table.instruction).collect();
         tables.read.extend(fresh);
     }
@@ -890,7 +1017,6 @@ pub(crate) fn later_tables(
             "dispatch-table",
             "{entry:#x}: the whole body reads a round's table otherwise; later rounds dropped"
         ),
-        Err(refusal) if refusal.stopped() => return Tables::refused(refusal),
         Err(refusal) => r2il::refusal_evidence!(
             "dispatch-table",
             "{entry:#x}: the whole body walked through every round's tables: {refusal:?}"
@@ -910,27 +1036,23 @@ pub(crate) fn convention_seal_of(
     let ptr_bits = crate::engine_effective_ptr_bits(target.arch);
     let mut imports = Callees::default();
     let body = &walked.root.body;
-    declare_imports(
-        &native,
-        target,
-        &reached(body, program),
-        ptr_bits,
-        &mut imports,
-    );
+    let targets = reached(body, program);
+    declare_imports(&native, target, &targets, ptr_bits, &mut imports);
+    imports.keep(&targets, program);
     let restatement = native.restatement(body.entry);
     // Built through the tables the walk followed, as Ge's whole-body seal reads them (D285).
     let construction =
         native.construct_convention(&walked.root, &imports, restatement, &walked.tables)?;
     let asked = construction.unstated_rewriting_callees();
     let stated = state_asked(
-        (&native, target, ptr_bits),
+        (&native, program, target, ptr_bits),
         (body.entry, asked),
         &mut imports,
     );
     let construction = match stated {
         true => {
             let premises = premises_reading(target, false);
-            native.restate_against(&walked.root, construction, (&imports, &premises))?
+            native.restate_against(program, &walked.root, construction, (&imports, &premises))?
         }
         false => construction,
     };
@@ -942,7 +1064,7 @@ pub(crate) fn convention_seal_of(
 /// States each unstated callee whose writes kept a loaded place: reads alone (D376), writes composed
 /// (D441). Whether any did. O(asked) reads.
 fn state_asked(
-    (native, target, ptr_bits): (&Native<'_>, &NativeTarget<'_>, u32),
+    (native, resolver, target, ptr_bits): (&Native<'_>, &dyn Program, &NativeTarget<'_>, u32),
     (entry, asked): (u64, BTreeSet<u64>),
     callees: &mut Callees,
 ) -> bool {
@@ -955,18 +1077,27 @@ fn state_asked(
         .collect::<Vec<_>>();
     let mut stated = false;
     for address in asked {
-        let read = program.callee_statement(address, &mut || {
-            read_callee(native, target, address, ptr_bits)
+        let read = resolver.callee_statement(address, &mut || {
+            read_callee((native, resolver), target, address, ptr_bits)
         });
-        if let Some(interface) = &read.interface {
+        // A callee whose arity `Arity` settles is its alone read at that arity (D694).
+        let settled = callees.settled.get(&address).cloned().flatten();
+        if let Some(interface) = settled.as_ref().or(read.interface.as_ref()) {
+            let mapping = match &settled {
+                Some(settled) => settled_mapping(settled, read.premises),
+                None => read.mapping,
+            };
             callees.interfaces.insert(address, interface.clone());
-            (callees.mapped).insert(address, read.mapping);
+            (callees.mapped).insert(address, mapping);
         }
         if let Ok(facts) = &read.facts {
-            callees.record_reads(address, facts, program);
+            match &settled {
+                Some(settled) => callees.record_reads(address, &facts.stated_by(settled.clone())),
+                None => callees.record_reads(address, facts),
+            }
             stated = true;
         }
-        if let Some(writes) = program.callee_writes(address) {
+        if let Some(writes) = resolver.callee_writes(address) {
             callees.writes.insert(address, writes);
             stated = true;
         }
@@ -1009,7 +1140,13 @@ impl Tables {
     /// Whether a walk through the first round's arms stopping at `stops` asks the later rounds:
     /// it stops at a dispatch the first round did not see. O(stops log stops).
     pub(crate) fn later_reached(&self, mut stops: impl Iterator<Item = u64>) -> bool {
-        !self.whole && !self.read.is_empty() && stops.any(|stop| !self.stopped.contains(&stop))
+        self.leaves_later() && stops.any(|stop| !self.stopped.contains(&stop))
+    }
+
+    /// Whether a walk through these arms may still ask a later round: some table was read, and not
+    /// every round. `O(1)`.
+    pub(crate) fn leaves_later(&self) -> bool {
+        !self.whole && !self.read.is_empty()
     }
 
     fn stops(stop: &crate::body::Unresolved) -> bool {
@@ -1019,11 +1156,6 @@ impl Tables {
     /// Where each dispatch goes, by the instruction making it.
     pub(crate) fn dispatched(&self) -> BTreeMap<u64, Vec<u64>> {
         dispatched(&self.read)
-    }
-
-    /// Why the read was refused, where it was.
-    pub(crate) const fn refusal(&self) -> Option<&NativeRefusal> {
-        self.refusal.as_ref()
     }
 }
 
@@ -1074,11 +1206,6 @@ impl Prepared {
         self.tables.get(&instruction)
     }
 
-    /// Every instruction whose dispatch the walk read a table for, in address order.
-    pub fn dispatches(&self) -> impl Iterator<Item = u64> + '_ {
-        self.tables.keys().copied()
-    }
-
     /// The walked body's blocks, dispatches followed, and where the walk could not follow.
     pub const fn outline(&self) -> &Outline {
         &self.outline
@@ -1123,13 +1250,13 @@ pub enum Unreadable {
     NotWalked,
     /// The body was walked and could not be prepared.
     NotPrepared,
-    /// The request's control stopped its preparation.
-    Stopped,
     /// It was prepared and proved nothing about its boundary that a caller
     /// could use.
     NothingProved,
     /// Reading it panicked: a defect in the analysis, kept to this callee.
     Panicked(crate::isolation::Panicked),
+    /// It was read for its interface only, which its facts' readers never ask (OR21, D718).
+    InterfaceOnly,
 }
 
 impl Unread {
@@ -1145,8 +1272,8 @@ impl std::fmt::Display for Unread {
         let reason = match &self.reason {
             Unreadable::NotWalked => "its body could not be walked",
             Unreadable::NotPrepared => "its body could not be prepared",
-            Unreadable::Stopped => "the request stopped before its body was prepared",
             Unreadable::NothingProved => "it proved nothing about its boundary",
+            Unreadable::InterfaceOnly => "it was read for its interface only",
             Unreadable::Panicked(panicked) => {
                 return write!(f, "{:#x}: its analysis {panicked}", self.address);
             }
@@ -1247,7 +1374,7 @@ pub(crate) fn handed(
             else {
                 continue;
             };
-            let instruction = block.lifted.instruction_of(transfer.op);
+            let instruction = block.lifted().instruction_of(transfer.op);
             for (index, storage) in code_registers(target, &native.machine, declared) {
                 seeds.push(r2ssa::reaching_constant::Seed {
                     block: at,
@@ -1264,7 +1391,7 @@ pub(crate) fn handed(
     let start = body
         .blocks
         .iter()
-        .position(|block| block.lifted.addr == entry);
+        .position(|block| block.lifted().addr == entry);
     let edges = (body.blocks.iter().enumerate())
         .flat_map(|(at, block)| (block.successors.iter()).map(move |(_, address)| (at, *address)));
     let flow =
@@ -1307,12 +1434,11 @@ pub(crate) fn handed(
     allow(name_decides_fact, reason = "table lookup by C identifier")
 )]
 pub(crate) fn declared_return(
-    target: &NativeTarget<'_>,
-    program: &dyn Program,
+    (declarations, imports): (&r2abi::Declarations, &crate::imports::Imports),
+    program: &dyn AloneProgram,
     address: u64,
 ) -> Option<crate::discovery::Return> {
     use crate::discovery::{Citation, Never, Return};
-    let declarations = target.declarations;
     // `DW_AT_noreturn` is a declaration with no premise (D255); folded bodies declared apart state none.
     let stated = (declarations.function_at(address)).is_some_and(|prototype| prototype.noreturn);
     if let Some(citation) = Citation::debug_info(declarations, address).filter(|_| stated) {
@@ -1329,7 +1455,7 @@ pub(crate) fn declared_return(
             .map(|citation| Return::Never(Never::cited(citation)));
     };
     // Only a cited row states a "never" (D485); every other call comes back.
-    let row = target.imports.row(name.text()).filter(|row| row.noreturn);
+    let row = imports.row(name.text()).filter(|row| row.noreturn);
     Some(match row.and_then(Citation::of) {
         Some(citation) => Return::Never(Never::cited(citation)),
         None => Return::Comes,
@@ -1477,6 +1603,38 @@ fn declare_imports(
     signatures
 }
 
+/// The direct body callees among `targets` whose kept set every preparation states (`Callees::keep`):
+/// an import has no body here, declared or not (P7), and a sealed import slot is a word of data.
+fn kept_bodies(targets: &[u64], program: &dyn AloneProgram) -> Vec<u64> {
+    (targets.iter().copied())
+        .filter(|address| program.import_at(*address).is_none())
+        .filter(|address| crate::stated::sealed_import(program, *address).is_none())
+        .collect()
+}
+
+/// The call targets whose model an alone read of `walk` asks (`site_convention_at`), in the order
+/// `declare_imports` asks them: what the database thread gathers before a worker reads the body.
+pub(crate) fn alone_targets(walk: &Walk, program: &dyn AloneProgram) -> Vec<u64> {
+    reached(&walk.root.body, program)
+}
+
+/// The bodies whose kept set an alone read of `walk` asks (`kept_at`), in the order `Callees::keep`
+/// asks them: gathered too (D695). `O(targets log targets)`.
+pub(crate) fn alone_kept(walk: &Walk, program: &dyn AloneProgram) -> Vec<u64> {
+    kept_bodies(&reached(&walk.root.body, program), program)
+}
+
+/// One body read alone, against its imports and its callees' kept sets: what `CalleeReads` holds,
+/// read wherever `program` answers it, a worker's snapshot or the database's view (D695).
+pub(crate) fn alone_read(
+    target: &NativeTarget<'_>,
+    program: &dyn AloneProgram,
+    address: u64,
+    walk: &Walk,
+) -> CalleeRead {
+    callee_read(target, program, address, walk, Stated::default())
+}
+
 /// One callee's body, prepared against what the binary declares about it and its imports, and against no callee body of its own.
 ///
 /// This is what a caller learns about a callee -- its interface, and what its
@@ -1485,32 +1643,29 @@ fn declare_imports(
 /// An isolation boundary: a panic preparing the callee is this callee's
 /// `Unreadable::Panicked`, and its caller goes on without it.
 fn prepared_callee(
-    native: &Native<'_>,
+    (native, program): (&Native<'_>, &dyn Program),
     target: &NativeTarget<'_>,
     address: u64,
     ptr_bits: u32,
 ) -> Result<Resolution, Unreadable> {
-    crate::isolation::isolated(|| prepare_callee(native, target, address, ptr_bits))
+    crate::isolation::isolated(|| prepare_callee((native, program), target, address, ptr_bits))
         .unwrap_or_else(|panicked| Err(Unreadable::Panicked(panicked)))
 }
 
 fn prepare_callee(
-    native: &Native<'_>,
+    (native, program): (&Native<'_>, &dyn Program),
     target: &NativeTarget<'_>,
     address: u64,
     ptr_bits: u32,
 ) -> Result<Resolution, Unreadable> {
     // A callee in the other instruction set is walked and captured in it.
-    let own = native
-        .program
-        .target_at(address)
-        .filter(|own| own.cpu != target.cpu);
+    let own = (program.target_at(address)).filter(|own| own.cpu != target.cpu);
     let switched = own.as_ref().and_then(|own| native.in_target(own));
     let (native, target) = match (&switched, &own) {
         (Some(switched), Some(own)) => (switched, own),
         _ => (native, target),
     };
-    let walked = walk(target, native.program, address).map_err(|_| Unreadable::NotWalked)?;
+    let walked = walk(target, program, address).map_err(|_| Unreadable::NotWalked)?;
     resolved_alone(
         native,
         target,
@@ -1531,12 +1686,18 @@ pub(crate) type AssumedMember = (
     Option<r2ssa::call_reads::StackWrites>,
 );
 
-/// What a body is resolved against beside its imports: its owners resolved, and the arities a
-/// cycle's least fixpoint assumes of its members (doc/adr-resolved-bodies.md, "Arity").
+/// What a body is resolved against beside its imports: its owners resolved, the results a cycle's
+/// least fixpoint assumes of its members, and each walked callee's settled arity (D694).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Stated<'a> {
     pub(crate) owners: &'a [(u64, Arc<CalleeRead>)],
     pub(crate) assumed: &'a [AssumedMember],
+    /// Each walked callee whose statement can move the body's arity, by its alone read at the arity
+    /// `Arity` settles (D694): `settle` reads its interface first.
+    pub(crate) settled: &'a [(u64, Arc<CalleeRead>)],
+    /// Whether those callees no owner or member states are stated by those reads in full: where the
+    /// body's own arity moves, as an owner's resolved read was (ruling OR4).
+    pub(crate) waited: bool,
     /// A resolved callee's result is its closed-world `CallBoundary`'s, as the root's is; an alone
     /// read is the open supply and reads none (D317).
     pub(crate) world: crate::program::World,
@@ -1546,18 +1707,23 @@ pub(crate) struct Stated<'a> {
     /// The closed decision the caller asked before the build, under the gate `finish` asks it:
     /// `None` where it was not asked (D442).
     pub(crate) decided: Option<Option<r2source::SourceClosedDecision>>,
+    /// What answers another body's statement, the closed world and a rebuild's count: the database
+    /// thread's program. An alone read has none, so it asks nothing of another body (D695).
+    pub(crate) resolver: Option<&'a dyn Program>,
 }
 
 impl Stated<'_> {
     /// What a read built from this statement rests on before its body's own premises: the closed
-    /// world and its decision's wherever an owner, a member, a decision or the closed world is stated.
+    /// world where it is stated, its decision's and its owners'; a settled arity alone adds none (D718).
     pub(crate) fn premises(&self) -> r2source::Premises {
-        let stated = self.world == crate::program::World::Closed
-            || !self.owners.is_empty()
-            || !self.assumed.is_empty()
-            || self.decided.is_some();
+        let closed = self.world == crate::program::World::Closed;
+        // Owners, members and decisions are read in the closed world only, so its premise covers them.
+        debug_assert!(
+            closed || (self.owners.is_empty() && self.assumed.is_empty() && self.decided.is_none()),
+            "an open statement states owners, members or a decision"
+        );
         let mut premises = r2source::Premises::new();
-        if stated {
+        if closed {
             premises.insert(r2source::Premise::ClosedWorld);
         }
         if let Some(Some(decision)) = self.decided {
@@ -1591,6 +1757,20 @@ pub(crate) fn mapping_premises(
     premises
 }
 
+/// A mapping onto the arity `Arity` settles over direct calls: the alone read's premises, never
+/// the closed world, since `settle` asks no caller (ruling 2026-12-02, D718, invariant 5).
+pub(crate) fn settled_mapping(
+    settled: &r2ssa::SourceFunctionInterface,
+    alone_premises: r2source::Premises,
+) -> r2source::Premises {
+    let mut premises = alone_premises;
+    // A floor's slots past it are mapped by what the caller writes, which the closed world bounds.
+    if !settled.arity().is_exact() {
+        premises.insert(r2source::Premise::ClosedWorld);
+    }
+    premises
+}
+
 /// A read's mapping onto its own interface: the read is its own alone read (D592).
 fn own_mapping(
     interface: Option<&r2ssa::SourceFunctionInterface>,
@@ -1609,11 +1789,50 @@ fn resolved_alone(
     walked: &Walk,
     stated: Stated<'_>,
 ) -> Result<Resolution, Unreadable> {
+    let (first, imports) = first_alone(native, target, (address, ptr_bits), walked, stated)?;
+    let closed = (stated.resolver).filter(|_| stated.world == crate::program::World::Closed);
+    let finished = native.finish(walked, &imports, closed, first);
+    finished
+        .map(|(resolution, _)| resolution)
+        .map_err(|_| Unreadable::NotPrepared)
+}
+
+/// A body's first seal against its imports and what `stated` states of its callees, with them.
+fn first_alone(
+    native: &Native<'_>,
+    target: &NativeTarget<'_>,
+    (address, ptr_bits): (u64, u32),
+    walked: &Walk,
+    stated: Stated<'_>,
+) -> Result<(First, Callees), Unreadable> {
     let mut imports = Callees::default();
     let targets = reached(&walked.root.body, native.program);
     declare_imports(native, target, &targets, ptr_bits, &mut imports);
-    // Each resolved owner of its result or arity, read as any callee's statement.
-    imports.state(stated.owners, native.program);
+    imports.keep(&targets, native.program);
+    imports.keep_own(walked.root.body.entry, native.program);
+    // Each resolved owner of its result, read as any callee's statement.
+    imports.state(stated.owners);
+    // Each walked callee's settled arity, which recovery's `settle` reads (D694); where the body's
+    // arity moves, one no owner or member states is stated by its alone read, its writes composed.
+    for (callee, read) in stated.settled {
+        imports.settled.insert(*callee, read.interface.clone());
+        let Some(interface) = &read.interface else {
+            continue;
+        };
+        if !stated.waited || imports.interfaces.contains_key(callee) {
+            continue;
+        }
+        imports.interfaces.insert(*callee, interface.clone());
+        imports.mapped.insert(*callee, read.mapping);
+        if let Ok(facts) = &read.facts {
+            imports.record(*callee, facts);
+            if !imports.writes.contains_key(callee)
+                && let Some(writes) = stated.resolver.and_then(|it| it.callee_writes(*callee))
+            {
+                imports.writes.insert(*callee, writes);
+            }
+        }
+    }
     // An assumed member states its interface and what it writes: nothing it preserves or reaches.
     for (member, interface, writes) in stated.assumed {
         if let Some(writes) = writes {
@@ -1624,22 +1843,20 @@ fn resolved_alone(
         let closed = [r2source::Premise::ClosedWorld].into_iter().collect();
         imports.mapped.insert(*member, closed);
     }
-    let unreadable = |refusal: NativeRefusal| match refusal.stopped() {
-        true => Unreadable::Stopped,
-        false => Unreadable::NotPrepared,
-    };
+    let unreadable = |_: NativeRefusal| Unreadable::NotPrepared;
     let declared_root = native.declaration(address);
     // The caller's closed decision, asked before the first build, so a decided body seals once (D442).
     let asked = stated.decided;
     let decided = asked.flatten();
     let mut construction =
         (native.construct_first(walked, &imports, &declared_root, decided)).map_err(unreadable)?;
-    if stated.asks {
+    if let Some(resolver) = stated.resolver.filter(|_| stated.asks) {
         let asked = construction.unstated_rewriting_callees();
-        if state_asked((native, target, ptr_bits), (address, asked), &mut imports) {
+        let state = (native, resolver, target, ptr_bits);
+        if state_asked(state, (address, asked), &mut imports) {
             let premises = premises_reading(target, decided.is_some());
             let restated =
-                native.restate_against(&walked.root, construction, (&imports, &premises));
+                native.restate_against(resolver, &walked.root, construction, (&imports, &premises));
             construction = restated.map_err(unreadable)?;
         }
     }
@@ -1650,16 +1867,13 @@ fn resolved_alone(
         seal: seal.map_err(|why| unreadable(NativeRefusal::of_preparation(why)))?,
         asked,
     };
-    let finished = native.finish(walked, &imports, stated.world, first);
-    finished
-        .map(|(resolution, _)| resolution)
-        .map_err(unreadable)
+    Ok((first, imports))
 }
 
 /// What a callee's own body proves about its parameters, prepared as every caller prepares it.
 pub(crate) fn callee_summary(
     target: &NativeTarget<'_>,
-    program: &dyn Program,
+    program: &dyn AloneProgram,
     address: u64,
     walked: &Walk,
 ) -> Result<r2ssa::PreparedCalleeSummary, Unreadable> {
@@ -1687,10 +1901,11 @@ pub(crate) fn callee_summary(
     summary.map_err(|_| Unreadable::NothingProved)
 }
 
-/// What one callee's body proves, read with this decoder; the query `CalleeReads` holds it.
+/// What one callee's body proves, read with this decoder; the query `CalleeReads` holds it. The
+/// program is an alone read's: what `stated` asks of other bodies, its resolver answers (D695).
 pub(crate) fn callee_read(
     target: &NativeTarget<'_>,
-    program: &dyn Program,
+    program: &dyn AloneProgram,
     address: u64,
     walked: &Walk,
     stated: Stated<'_>,
@@ -1708,6 +1923,7 @@ pub(crate) fn callee_read(
                 facts: Err(Unreadable::NotPrepared),
                 premises: stated.premises(),
                 mapping: own_mapping(None, stated.premises()),
+                skeleton: None,
             };
         }
     };
@@ -1721,6 +1937,63 @@ pub(crate) fn callee_read(
         resolved.unwrap_or_else(|panicked| Err(Unreadable::Panicked(panicked))),
         premises,
     )
+}
+
+/// A body's alone read for its interface only where its first seal is the answer and collecting
+/// moves nothing it states: no facts collected or derived (OR21, D718). Else `callee_read`'s.
+pub(crate) fn interface_read(
+    target: &NativeTarget<'_>,
+    program: &dyn AloneProgram,
+    address: u64,
+    walked: &Walk,
+    stated: Stated<'_>,
+) -> CalleeRead {
+    let Ok(machine) = machine(target) else {
+        return callee_read(target, program, address, walked, stated);
+    };
+    let native = Native {
+        target,
+        program,
+        machine,
+        control: program.control().ssa_execution_control(),
+    };
+    let ptr_bits = crate::engine_effective_ptr_bits(target.arch);
+    let premises = stated.premises();
+    let read = crate::isolation::isolated(|| {
+        let (first, imports) = first_alone(&native, target, (address, ptr_bits), walked, stated)?;
+        // `finish` takes this first seal as the answer: open, undeclared, no folded literal.
+        let open = stated.world == crate::program::World::Open;
+        let undeclared = first.declared_root.interface.is_none();
+        let boundary = (first.seal.boundary_without_facts()).filter(|_| open && undeclared);
+        let unfolded = |_: &r2ssa::SealedBoundary<'_>| {
+            native.folded_literals(&first.seal, &walked.root).is_empty()
+        };
+        if let Some(boundary) = boundary.filter(unfolded) {
+            let mut premises = premises;
+            premises.extend(boundary.premises);
+            let interface = boundary.interface.cloned();
+            return Ok(CalleeRead {
+                mapping: own_mapping(interface.as_ref(), premises),
+                interface,
+                facts: Err(Unreadable::InterfaceOnly),
+                premises,
+                skeleton: boundary.skeleton.cloned(),
+            });
+        }
+        let closed = (stated.resolver).filter(|_| !open);
+        let finished = native.finish(walked, &imports, closed, first);
+        let resolved = finished.map(|(resolution, _)| resolution);
+        Ok(read_of(
+            &native,
+            resolved.map_err(|_| Unreadable::NotPrepared),
+            premises,
+        ))
+    });
+    match read {
+        Ok(Ok(read)) => read,
+        Ok(Err(reason)) => read_of(&native, Err(reason), premises),
+        Err(panicked) => read_of(&native, Err(Unreadable::Panicked(panicked)), premises),
+    }
 }
 
 /// A body's first seal, by its entry, and the declaration and closed decision it was captured
@@ -1754,7 +2027,7 @@ fn declared_callees(
 
 /// What one callee's body proves, read under the same isolation boundary as its preparation.
 fn read_callee(
-    native: &Native<'_>,
+    (native, program): (&Native<'_>, &dyn Program),
     target: &NativeTarget<'_>,
     address: u64,
     ptr_bits: u32,
@@ -1763,7 +2036,7 @@ fn read_callee(
     let alone = r2source::Premises::new();
     read_of(
         native,
-        prepared_callee(native, target, address, ptr_bits),
+        prepared_callee((native, program), target, address, ptr_bits),
         alone,
     )
 }
@@ -1783,6 +2056,7 @@ fn read_of(
                 facts: Err(reason),
                 premises: stated,
                 mapping: own_mapping(None, stated),
+                skeleton: None,
             };
         }
     };
@@ -1794,6 +2068,8 @@ fn read_of(
         .machine_context()
         .function_interface()
         .cloned();
+    let boundary = artifact.shared_artifact().facts().body_boundary.clone();
+    let skeleton = boundary.and_then(|boundary| boundary.skeleton.clone());
     let declared = declared_callees(native, &artifact);
     let facts = match crate::isolation::isolated(|| CalleeFacts::derive(&artifact, declared)) {
         Ok(Some(derived)) => Ok(derived),
@@ -1807,11 +2083,12 @@ fn read_of(
         interface,
         facts,
         premises,
+        skeleton,
     }
 }
 
 fn read_callees(
-    native: &Native<'_>,
+    (native, resolver): (&Native<'_>, &dyn Program),
     target: &NativeTarget<'_>,
     root: &Walked,
     ptr_bits: u32,
@@ -1824,19 +2101,12 @@ fn read_callees(
     let targets = reached(&root.body, native.program);
     let declared = declare_imports(native, target, &targets, ptr_bits, &mut callees);
     let mut facts = Vec::new();
-    // An import has no body here, declared or not: its stub's arity is the loader's (P7). A
-    // sealed import slot is a word of data.
-    let bodies: Vec<u64> = targets
-        .iter()
-        .copied()
-        .filter(|address| !callees.interfaces.contains_key(address))
-        .filter(|address| native.program.import_at(*address).is_none())
-        .filter(|address| crate::stated::sealed_import(native.program, *address).is_none())
-        .collect();
+    let bodies = callees.keep(&targets, native.program);
+    callees.keep_own(root.body.entry, native.program);
     let mut unread = Vec::new();
     for address in &bodies {
-        let read = native.program.read_callee(*address, &mut || {
-            read_callee(native, target, *address, ptr_bits)
+        let read = resolver.read_callee(*address, &mut || {
+            read_callee((native, resolver), target, *address, ptr_bits)
         });
         // Taking the interface keeps the call rendered as a call.
         if let Some(interface) = &read.interface {
@@ -1845,15 +2115,15 @@ fn read_callees(
         }
         match &read.facts {
             Ok(derived) => {
-                callees.record(*address, derived, native.program);
+                callees.record(*address, derived);
                 // A callee whose read bounds no write states them composed (D441).
                 if !callees.writes.contains_key(address)
-                    && let Some(writes) = native.program.callee_writes(*address)
+                    && let Some(writes) = resolver.callee_writes(*address)
                 {
                     callees.writes.insert(*address, writes);
                 }
                 // The root reads every callee in one round, so the bound moves no kept build (D372).
-                if let Some(reads) = native.program.reads_at(*address) {
+                if let Some(reads) = resolver.reads_at(*address) {
                     callees.lane_reads.insert(*address, reads);
                 }
                 facts.push(derived.clone());
@@ -1897,10 +2167,10 @@ fn analyse(
         facts,
         declared,
         unread,
-    } = read_callees(&native, target, &walk.root, ptr_bits);
+    } = read_callees((&native, program), target, &walk.root, ptr_bits);
 
-    let artifact = native.resolve(entry, walk, &callees)?;
-    let artifact = native.with_call_tables(walk, &callees, artifact)?;
+    let artifact = native.resolve(program, entry, walk, &callees)?;
+    let artifact = native.with_call_tables(program, walk, &callees, artifact)?;
     let tables = walk.tables.iter().map(DispatchTable::of).collect();
     Ok(Prepared {
         artifact,
@@ -1993,9 +2263,14 @@ pub(crate) fn restate(
 #[derive(Default)]
 struct Callees {
     interfaces: BTreeMap<u64, r2source::SourceFunctionInterface>,
+    /// Each walked callee's settled arity, `None` where it states nothing, which `settle` reads in
+    /// place of `interfaces` (D694).
+    settled: BTreeMap<u64, Option<r2source::SourceFunctionInterface>>,
     /// What each interface's parameter list rests on (`mapping_premises`, D592).
     mapped: BTreeMap<u64, r2source::Premises>,
     preserved: CalleePreservedCarriers,
+    /// What the body itself restores, which a call to it keeps (D758).
+    own_restored: Option<std::collections::BTreeSet<r2ssa::CanonicalStorageId>>,
     /// What each callee reaches through each pointer it is handed, which is
     /// what makes the bytes one callee covers one object in the caller.
     reach: BTreeMap<u64, BTreeMap<usize, ArgumentReach>>,
@@ -2023,8 +2298,10 @@ impl Callees {
     ) -> r2ssa::CalleeEvidence {
         r2ssa::CalleeEvidence {
             interfaces: self.interfaces.clone(),
+            settled: self.settled.clone(),
             mapping_premises: self.mapped.clone(),
             preserved: self.preserved.clone(),
+            own_restored: self.own_restored.clone(),
             reach: self.reach.clone(),
             dereferenced: Arc::clone(&self.dereferenced),
             writes: self.writes.clone(),
@@ -2039,29 +2316,43 @@ impl Callees {
     }
 
     /// Each resolved owner that proved facts, read as any callee's statement.
-    fn state(&mut self, owners: &[(u64, Arc<CalleeRead>)], program: &dyn Program) {
+    fn state(&mut self, owners: &[(u64, Arc<CalleeRead>)]) {
         for (owner, read) in owners {
             if let Ok(facts) = &read.facts {
-                self.record(*owner, facts, program);
+                self.record(*owner, facts);
                 self.mapped.insert(*owner, read.mapping);
             }
         }
     }
 
-    /// One callee's statement; what it keeps is its register effect's, the one owner (D320).
-    fn record(&mut self, address: u64, facts: &CalleeFacts, program: &dyn Program) {
-        self.record_reads(address, facts, program);
+    /// One callee's statement; what it keeps `keep` states, its register effect's (D320).
+    fn record(&mut self, address: u64, facts: &CalleeFacts) {
+        self.record_reads(address, facts);
         match facts.summary().incoming_writes() {
             Some(writes) => _ = self.writes.insert(address, writes.clone()),
             None => _ = self.writes.remove(&address),
         }
     }
 
+    /// Each walked direct body callee among `targets` with the kept set its held `Summary` states,
+    /// whoever prepares the caller: the one call model (D320, D363, OR5); `O(targets)` rows.
+    fn keep(&mut self, targets: &[u64], program: &dyn AloneProgram) -> Vec<u64> {
+        let bodies = kept_bodies(targets, program);
+        for address in &bodies {
+            let kept = program.kept_at(*address).unwrap_or_default();
+            self.preserved.insert(*address, kept);
+        }
+        bodies
+    }
+
+    /// What the body at `entry` itself restores, which its recovery's copy back reads (D758).
+    fn keep_own(&mut self, entry: u64, program: &dyn AloneProgram) {
+        self.own_restored = program.restored_at(entry);
+    }
+
     /// One callee's statement but its writes, which an asked callee's `IncomingWrites` states.
-    fn record_reads(&mut self, address: u64, facts: &CalleeFacts, program: &dyn Program) {
+    fn record_reads(&mut self, address: u64, facts: &CalleeFacts) {
         self.interfaces.insert(address, facts.interface().clone());
-        self.preserved
-            .insert(address, program.kept_at(address).unwrap_or_default());
         // Recorded even when empty: a body that touches nothing through its
         // arguments is described, and a callee with no entry is one nothing
         // describes.
@@ -2091,7 +2382,7 @@ pub enum TableBytes {
 
 impl TableBytes {
     /// O(log n): one search in the loader's writes and one in what it seals.
-    fn of(program: &dyn Program, range: std::ops::Range<u64>) -> Self {
+    fn of(program: &dyn crate::body::Bytes, range: std::ops::Range<u64>) -> Self {
         use crate::program::Permanence;
         match program.permanence(&range) {
             Permanence::Writable => Self::Unsealed,
@@ -2143,6 +2434,15 @@ struct Walked {
 }
 
 impl Walked {
+    /// Whether every block's lift is genuine under the profile a capture against `target` is
+    /// lifted with, so the capture decodes nothing (D716). `O(blocks)`.
+    fn lifts_capture(&self, target: &NativeTarget<'_>) -> bool {
+        let Some(profile) = capture_profile(target) else {
+            return false;
+        };
+        (self.body.blocks.iter()).all(|block| block.lift.lifts_capture(profile))
+    }
+
     /// The same walk cut to the blocks an unresolved indirect branch is reachable from: a value there is built
     /// from the paths that arrive at it, and a kept block's edge to a cut one leaves the function. O(blocks + edges).
     fn reaching_unresolved(&self) -> Self {
@@ -2154,7 +2454,7 @@ impl Walked {
     fn reaching(&self, at: impl Iterator<Item = u64>) -> Self {
         let blocks = self.body.blocks.iter().map(|block| {
             let successors = block.successors.iter().map(|(_, to)| *to);
-            (block.lifted.addr, successors)
+            (block.lifted().addr, successors)
         });
         let index = Adjacency::of(blocks);
         let stops = at.filter_map(|stop| index.held(stop));
@@ -2315,7 +2615,8 @@ struct NativePointerTable {
 
 struct Native<'a> {
     target: &'a NativeTarget<'a>,
-    program: &'a dyn Program,
+    /// What every read of a body asks: nothing that reads another body's preparation (D695).
+    program: &'a dyn AloneProgram,
     machine: NativeMachine,
     /// Cancellation and the work meter, shared by the root and its callees.
     control: r2ssa::SsaExecutionControl,
@@ -2327,13 +2628,14 @@ impl<'a> Native<'a> {
     /// are collected only where something reads them.
     fn resolve(
         &self,
+        resolver: &dyn Program,
         entry: u64,
         walk: &Walk,
         callees: &Callees,
     ) -> Result<Resolution, NativeRefusal> {
         let declared_root = self.declaration(entry);
         // The decision is asked before the first seal, so a decided body seals once (D442).
-        let asked = Some(self.program.closed_result(entry));
+        let asked = Some(resolver.closed_result(entry));
         let seal = self.seal_first(walk, callees, &declared_root, asked.flatten())?;
         let first = First {
             entry,
@@ -2341,15 +2643,14 @@ impl<'a> Native<'a> {
             seal,
             asked,
         };
-        Ok(self
-            .finish(walk, callees, crate::program::World::Closed, first)?
-            .0)
+        Ok(self.finish(walk, callees, Some(resolver), first)?.0)
     }
 
     /// A construction against `callees`' statements: its build kept where they state what it read
     /// the same (`BuildKey`), else built anew from the same lift and counted (D365, D399).
     fn restate_against(
         &self,
+        resolver: &dyn Program,
         walked: &Walked,
         construction: r2ssa::TrustedConstruction,
         (callees, premises): (&Callees, &BTreeSet<r2source::Premise>),
@@ -2365,7 +2666,7 @@ impl<'a> Native<'a> {
             if kept { "kept" } else { "rebuilt" }
         );
         if !kept {
-            self.program.note_rebuilt();
+            resolver.note_rebuilt();
         }
         Ok(restated)
     }
@@ -2437,12 +2738,12 @@ impl<'a> Native<'a> {
     }
 
     /// A body resolved from its first seal, and whether another seal is the answer: one restating
-    /// its declared frame or folded text, or the closed world's.
+    /// its declared frame or folded text, or the closed world's, which `closed` decides where given.
     fn finish(
         &self,
         walk: &Walk,
         callees: &Callees,
-        world: crate::program::World,
+        closed: Option<&dyn Program>,
         first: First,
     ) -> Result<(Resolution, bool), NativeRefusal> {
         let First {
@@ -2458,9 +2759,8 @@ impl<'a> Native<'a> {
         // The closed world's held decision, from the open read's supply (doc/adr-result-side.md, D317).
         // A body with no open interface takes none; a seal under another decision is built again.
         let open = first.machine_context().function_interface().is_some();
-        let reads = (world == crate::program::World::Closed && open)
-            .then(|| asked.unwrap_or_else(|| self.program.closed_result(entry)))
-            .flatten();
+        let reads = (closed.filter(|_| open))
+            .and_then(|closed| asked.unwrap_or_else(|| closed.closed_result(entry)));
         if reads != asked.flatten() {
             drop(first);
             first = self.seal_first(walk, callees, &declared_root, reads)?;
@@ -2556,7 +2856,10 @@ impl<'a> Native<'a> {
             .collect()
     }
 
-    fn over(target: &'a NativeTarget<'a>, program: &'a dyn Program) -> Result<Self, NativeRefusal> {
+    fn over(
+        target: &'a NativeTarget<'a>,
+        program: &'a dyn AloneProgram,
+    ) -> Result<Self, NativeRefusal> {
         Ok(Self {
             target,
             program,
@@ -2569,6 +2872,7 @@ impl<'a> Native<'a> {
     /// refused read says why and reads none.
     fn read_tables(
         &self,
+        disasm: &Disassembler,
         region: &Walked,
         held: &[NativePointerTable],
         restatement: Restatement,
@@ -2578,7 +2882,7 @@ impl<'a> Native<'a> {
         };
         match self.table_reads(region, held, restatement) {
             Ok(reads) => Tables {
-                read: self.pointer_tables(reads.iter().filter(fresh)),
+                read: self.pointer_tables(disasm, reads.iter().filter(fresh)),
                 ..Tables::default()
             },
             Err(refusal) => Tables::refused(refusal),
@@ -2647,17 +2951,19 @@ impl<'a> Native<'a> {
         })
     }
 
-    fn walk(&self, entry: u64) -> Result<Walked, NativeRefusal> {
-        self.walk_dispatched(entry, &BTreeMap::new())
+    fn walk(&self, program: &dyn Program, entry: u64) -> Result<Walked, NativeRefusal> {
+        self.walk_dispatched(program, entry, &BTreeMap::new())
     }
 
     /// The same walk, told where the dispatches a previous pass read go.
     fn walk_dispatched(
         &self,
+        program: &dyn Program,
         entry: u64,
         dispatched: &BTreeMap<u64, Vec<u64>>,
     ) -> Result<Walked, NativeRefusal> {
-        let body = crate::body::lift_body(entry, self.target.disasm, self.program, dispatched)
+        let disasm = self.target.decoder()?;
+        let body = crate::body::lift_body(entry, disasm, program, dispatched)
             .map_err(NativeRefusal::Body)?;
         Ok(self.walked(body))
     }
@@ -2695,12 +3001,13 @@ impl<'a> Native<'a> {
     /// control flow, which is the one thing worse than an unresolved branch.
     fn pointer_tables<'r>(
         &self,
+        disasm: &Disassembler,
         reads: impl Iterator<Item = &'r r2ssa::indirect::DispatchTableRead>,
     ) -> Vec<NativePointerTable> {
         let (mut asked, mut tables) = (0, Vec::new());
         for read in reads {
             asked += 1;
-            tables.extend(self.pointer_table(read));
+            tables.extend(self.pointer_table(disasm, read));
         }
         r2il::refusal_evidence!(
             "dispatch-table",
@@ -2714,12 +3021,13 @@ impl<'a> Native<'a> {
     /// scan, and a second preparation only for a body with a fetched table.
     fn with_call_tables(
         &self,
+        resolver: &dyn Program,
         walk: &Walk,
         callees: &Callees,
         artifact: Resolution,
     ) -> Result<Resolution, NativeRefusal> {
         let reads = r2ssa::indirect::dispatch_table_reads(artifact.shared_artifact().as_ref());
-        let calls = self.pointer_tables(reads.iter().filter(|read| read.call));
+        let calls = self.pointer_tables(self.target.decoder()?, reads.iter().filter(|r| r.call));
         if calls.is_empty() {
             return Ok(artifact);
         }
@@ -2728,7 +3036,7 @@ impl<'a> Native<'a> {
             calls,
             ..walk.clone()
         };
-        self.resolve(walk.root.body.entry, &walk, callees)
+        self.resolve(resolver, walk.root.body.entry, &walk, callees)
     }
 
     /// Where each of a table's `count` entries sends the dispatch: the value
@@ -2778,6 +3086,7 @@ impl<'a> Native<'a> {
     /// since a table repeats its default arm for every hole in the case values.
     fn pointer_table(
         &self,
+        disasm: &Disassembler,
         read: &r2ssa::indirect::DispatchTableRead,
     ) -> Option<NativePointerTable> {
         let at = read.address;
@@ -2837,7 +3146,8 @@ impl<'a> Native<'a> {
         };
         let distinct = targets.iter().copied().collect::<BTreeSet<_>>();
         // An arm is code the container states is instructions, and decodes there.
-        let arm = |target: u64| self.program.holds_code(target) && self.decodes(target);
+        let arm =
+            |target: u64| self.program.holds_code(target) && decodes(disasm, self.program, target);
         if let Some(target) = distinct.iter().find(|target| !arm(**target)) {
             refused(format_args!(
                 "{} entries of {} bytes: entry target {target:#x} is not an instruction",
@@ -2876,12 +3186,6 @@ impl<'a> Native<'a> {
             targets,
             targets.iter().map(name).collect::<Vec<_>>(),
         ))
-    }
-
-    /// Whether an instruction lives at an address, which is what makes a table
-    /// entry a place control can go.
-    fn decodes(&self, target: u64) -> bool {
-        decodes(self.target.disasm, self.program, target)
     }
 
     /// The text a prepared body points at.
@@ -3064,10 +3368,44 @@ impl<'a> Native<'a> {
         let library = library_evidence(self.program, self.target.imports, &calls);
         let reentering = reentering_calls(self.program, &calls);
         let snapshot = self.snapshot(walked, calls, capture)?;
-        let lifted = Disassembler::lift_owned_function(snapshot)
-            .map_err(|error| NativeRefusal::Lift(error.to_string()))?;
+        let lifted = self.trusted_lift(walked, snapshot)?;
         let exits = walked.body.exits.clone();
         Ok((lifted, callees.evidence(library, reentering, exits)))
+    }
+
+    /// The trusted lift of a capture of `walked`: the walk's own where every block lifts the
+    /// capture, `O(bytes + ops)`; else decoded again on the database thread only, counted (D716).
+    fn trusted_lift(
+        &self,
+        walked: &Walked,
+        snapshot: r2source::OwnedFunctionSnapshot,
+    ) -> Result<r2sleigh_lift::TrustedLiftedFunction, NativeRefusal> {
+        let lift = |error: r2sleigh_lift::LiftError| NativeRefusal::Lift(error.to_string());
+        let snapshot = match walked.lifts_capture(self.target) {
+            false => snapshot,
+            true => {
+                let blocks = walked.body.blocks.iter().map(|block| &block.lift);
+                match r2sleigh_lift::TrustedLiftedFunction::from_walk(snapshot, blocks) {
+                    Ok(lifted) => return lifted.map_err(lift),
+                    // The walk said it holds the capture's lift and does not: a defect, held at 0.
+                    Err(r2sleigh_lift::Unwalked { source, reason }) => {
+                        r2il::refusal_evidence!(
+                            "walked-lift",
+                            "{:#x}: the walk's lift is not the capture's: {reason}",
+                            walked.body.entry
+                        );
+                        self.program.control().note_unwalked();
+                        source
+                    }
+                }
+            }
+        };
+        if self.target.decoder.is_none() {
+            self.program.needs_decoder();
+            return Err(NativeRefusal::Machine("this thread holds no decoder"));
+        }
+        self.program.control().note_relift();
+        Disassembler::lift_owned_function(snapshot).map_err(lift)
     }
 
     /// One walked body captured against what is stated about it: the function image r2source admits.
@@ -3104,13 +3442,13 @@ impl<'a> Native<'a> {
             .blocks
             .iter()
             .map(|block| NativeBlock {
-                address: block.lifted.addr,
-                bytes: block.bytes.clone(),
+                address: block.lifted().addr,
+                bytes: block.bytes().to_vec(),
                 successors: block.successors.clone(),
                 switch: tables
                     .iter()
                     .find(|table| {
-                        (block.lifted.addr..block.lifted.addr + u64::from(block.lifted.size))
+                        (block.lifted().addr..block.lifted().addr + u64::from(block.lifted().size))
                             .contains(&table.instruction)
                     })
                     .map(|table| r2source::native::NativeSwitch {
@@ -3119,7 +3457,8 @@ impl<'a> Native<'a> {
                     }),
                 unresolved: walked.body.unresolved.iter().any(|stop| {
                     stop.reason == crate::body::UnresolvedReason::IndirectBranch
-                        && (block.lifted.addr..block.lifted.addr + u64::from(block.lifted.size))
+                        && (block.lifted().addr
+                            ..block.lifted().addr + u64::from(block.lifted().size))
                             .contains(&stop.addr)
                 }),
             })
@@ -3198,7 +3537,7 @@ struct Capture<'t> {
 
 /// Every function this body reaches by a call, tail jump, loaded slot or folded target, each once
 /// in address order: one callee declared twice is a duplicate address the type analysis rejects.
-fn reached(body: &crate::body::Body, program: &dyn Program) -> Vec<u64> {
+fn reached(body: &crate::body::Body, program: &dyn AloneProgram) -> Vec<u64> {
     body.calls
         .iter()
         .chain(body.tail_calls.iter())
@@ -3218,11 +3557,11 @@ fn reached(body: &crate::body::Body, program: &dyn Program) -> Vec<u64> {
     dylint_lib = "r2sleigh_lints",
     allow(name_decides_fact, reason = "handed to an output contract")
 )]
-fn call_sites(body: &crate::body::Body, program: &dyn Program) -> Vec<NativeCall> {
+fn call_sites(body: &crate::body::Body, program: &dyn AloneProgram) -> Vec<NativeCall> {
     let mut sites = Vec::new();
     for block in &body.blocks {
         for transfer in &block.transfers {
-            let Some(instruction) = block.lifted.instruction_of(transfer.op) else {
+            let Some(instruction) = block.lifted().instruction_of(transfer.op) else {
                 continue;
             };
             sites.push(NativeCall {
@@ -3247,7 +3586,7 @@ fn call_sites(body: &crate::body::Body, program: &dyn Program) -> Vec<NativeCall
     allow(name_decides_fact, reason = "table lookup by C identifier")
 )]
 fn library_evidence(
-    program: &dyn Program,
+    program: &dyn AloneProgram,
     imports: &crate::imports::Imports,
     calls: &[NativeCall],
 ) -> BTreeMap<u64, r2ssa::interproc::FunctionSemanticSummary> {
@@ -3264,7 +3603,7 @@ fn library_evidence(
 
 /// The calls that re-enter their caller at its entry: a Go callee the container states, under the
 /// granted runtime premise, that r2abi's model names (`r2abi/src/runtime.rs`, obj6.go `stacksplit`).
-fn reentering_calls(program: &dyn Program, calls: &[NativeCall]) -> BTreeSet<u64> {
+fn reentering_calls(program: &dyn AloneProgram, calls: &[NativeCall]) -> BTreeSet<u64> {
     if !accepted_premises().contains(&r2source::Premise::GoRuntime) {
         return BTreeSet::new();
     }
@@ -3394,7 +3733,7 @@ pub(crate) fn supervisor_halts(
     body: crate::body::Body,
 ) -> BTreeMap<u64, r2source::Citation> {
     let entry = body.entry;
-    let spec = target.disasm.arch_spec();
+    let spec = target.arch.spec();
     let table = r2abi::Syscalls::for_kernel(kernel, arch, bits);
     let number = table
         .and_then(|table| r2sleigh_lift::lifted_register_storage(spec, table.number_register()));
@@ -3440,18 +3779,18 @@ pub(crate) fn supervisor_halts(
 
 /// The text a section of static data holds at an address, where the loader leaves every byte of
 /// it and its terminator alone (`names::text_in`): what a listing's notes read.
-pub(crate) fn text_at(program: &dyn Program, address: u64) -> Option<String> {
+pub(crate) fn text_at(program: &dyn AloneProgram, address: u64) -> Option<String> {
     stated_text(program, address, crate::names::text_in)
 }
 
 /// [`text_at`] where rendered C holds it as a literal (`names::literal_in`): the one reader a
 /// rendering reads, which D571's wider text does not reach.
-pub(crate) fn literal_at(program: &dyn Program, address: u64) -> Option<String> {
+pub(crate) fn literal_at(program: &dyn AloneProgram, address: u64) -> Option<String> {
     stated_text(program, address, crate::names::literal_in)
 }
 
 fn stated_text(
-    program: &dyn Program,
+    program: &dyn AloneProgram,
     address: u64,
     reader: fn(&[u8]) -> Option<&str>,
 ) -> Option<String> {
@@ -3466,7 +3805,7 @@ fn stated_text(
 
 /// [`literal_at`] where no write reaches its bytes for the whole run: mapped read-only and untouched
 /// by the loader (`TableBytes::ReadOnly`), so a call reads the text the file holds.
-pub(crate) fn immutable_text_at(program: &dyn Program, address: u64) -> Option<String> {
+pub(crate) fn immutable_text_at(program: &dyn AloneProgram, address: u64) -> Option<String> {
     let text = literal_at(program, address)?;
     let end = address.checked_add(text.len() as u64 + 1)?;
     (TableBytes::of(program, address..end) == TableBytes::ReadOnly).then_some(text)
@@ -3477,7 +3816,7 @@ pub(crate) fn immutable_text_at(program: &dyn Program, address: u64) -> Option<S
 /// Data decodes as well as code on most machines, so the bytes alone cannot
 /// say an address is a place control goes; the region the program maps it in
 /// can.
-pub(crate) fn decodes(disasm: &Disassembler, program: &dyn Program, at: u64) -> bool {
+pub(crate) fn decodes(disasm: &Disassembler, program: &dyn crate::body::Bytes, at: u64) -> bool {
     if !program.region(at).is_some_and(|region| region.execute) {
         return false;
     }
@@ -3501,7 +3840,7 @@ pub(crate) fn decodes(disasm: &Disassembler, program: &dyn Program, at: u64) -> 
 fn referenced(body: &crate::body::Body) -> BTreeSet<u64> {
     let mut addresses = BTreeSet::new();
     for block in &body.blocks {
-        for op in &block.lifted.ops {
+        for op in &block.lifted().ops {
             for varnode in op.data_inputs() {
                 // Whether a constant is an address is decided by what is
                 // there, not by how large it is: a binary linked low puts its
@@ -3525,7 +3864,7 @@ fn literal_accesses(body: &crate::body::Body) -> (BTreeMap<u64, usize>, Vec<std:
     let mut loads = BTreeMap::new();
     let mut stores = Vec::new();
     let accesses = (body.blocks.iter())
-        .flat_map(|block| &block.lifted.ops)
+        .flat_map(|block| &block.lifted().ops)
         .flat_map(r2il::R2ILOp::memory_accesses);
     for access in accesses {
         let (addr, size) = (access.addr, access.size);
@@ -3567,7 +3906,7 @@ fn stored(written: &[std::ops::Range<u64>], range: &std::ops::Range<u64>) -> boo
 }
 
 /// State the machine from the compiler specification and the function's convention model.
-fn machine(target: &NativeTarget<'_>) -> Result<NativeMachine, NativeRefusal> {
+pub(crate) fn machine(target: &NativeTarget<'_>) -> Result<NativeMachine, NativeRefusal> {
     let (family, bits, endianness) = profile(target.arch)?;
     // A machine that leaves the return address in a register says so; one that
     // pushes it names a stack location, and then the carrier the return reads
@@ -3576,7 +3915,7 @@ fn machine(target: &NativeTarget<'_>) -> Result<NativeMachine, NativeRefusal> {
         .compiler
         .return_address
         .as_deref()
-        .unwrap_or_else(|| target.disasm.program_counter());
+        .unwrap_or(target.program_counter);
     let return_address = storage(target.arch, return_address_name)?;
     let stack_pointer_name = target
         .compiler
@@ -3691,6 +4030,7 @@ pub fn convention_model(
         link,
         forms: forms(&at, prototype, row, bits, (library, guards)),
         refused: row.refused,
+        assigned_by_type: row.assigned_by_type,
     };
     ConventionModel::new(parts).map_err(|why| NativeRefusal::Machine(why.why()))
 }
@@ -3890,16 +4230,16 @@ fn results(
         .collect::<Vec<_>>();
     let storages = results.iter().map(|lane| lane.storage).collect::<Vec<_>>();
     for lane in &mut results {
-        lane.entry = if empty.iter().any(|held| overlap(*held, lane.storage)) {
+        lane.entry = if empty.iter().any(|held| held.overlaps(lane.storage)) {
             LaneEntry::Empty
-        } else if arguments.iter().any(|held| overlap(*held, lane.storage)) {
+        } else if arguments.iter().any(|held| held.overlaps(lane.storage)) {
             LaneEntry::Input
         } else {
             LaneEntry::Scratch
         };
         lane.follows = (pairs.iter())
-            .find(|(follower, _)| overlap(*follower, lane.storage))
-            .and_then(|(_, first)| storages.iter().position(|held| overlap(*held, *first)));
+            .find(|(follower, _)| follower.overlaps(lane.storage))
+            .and_then(|(_, first)| storages.iter().position(|held| held.overlaps(*first)));
     }
     Ok(results.into())
 }
@@ -3911,7 +4251,7 @@ fn complete(results: &[ResultLane], row: &r2abi::ConventionRow) -> Option<&'stat
         .filter(|at| {
             !results[..*at]
                 .iter()
-                .any(|earlier| overlap(earlier.storage, results[*at].storage))
+                .any(|earlier| earlier.storage.overlaps(results[*at].storage))
         })
         .count();
     if distinct > r2source::convention::RESULT_LANES {
@@ -3924,13 +4264,6 @@ fn complete(results: &[ResultLane], row: &r2abi::ConventionRow) -> Option<&'stat
         return None;
     }
     row.results.map(|set| set.citation)
-}
-
-/// Whether two storages share a byte.
-fn overlap(one: CanonicalStorageId, other: CanonicalStorageId) -> bool {
-    one.space == other.space
-        && one.offset < other.offset + u64::from(other.size)
-        && other.offset < one.offset + u64::from(one.size)
 }
 
 /// Who owns each entry-relative stack range the specification states. A `localrange` from the
@@ -4162,6 +4495,12 @@ fn profile(arch: &ArchSpec) -> Result<(&'static str, u32, SourceEndianness), Nat
     Ok((family, bits, endianness))
 }
 
+/// The trusted profile a capture against `target` is lifted with: the tuple `machine` states.
+fn capture_profile(target: &NativeTarget<'_>) -> Option<r2sleigh_lift::TrustedSleighProfile> {
+    let (family, bits, endianness) = profile(target.arch).ok()?;
+    r2sleigh_lift::TrustedSleighProfile::from_tuple(family, target.cpu, bits, endianness).ok()
+}
+
 /// The canonical storage one register name stands for.
 ///
 /// The convention data spells registers in lower case and Sleigh spells them
@@ -4205,6 +4544,17 @@ fn premises_reading(
 mod tests {
     use super::*;
 
+    /// A stop r2ssa's poll sees before the database's is the same stop: it unwinds, never a refusal.
+    #[test]
+    fn a_stop_preparation_sees_first_is_no_refusal() {
+        let stopped = crate::Stopped::caught(|| {
+            NativeRefusal::of_preparation(r2ssa::SsaPrepareError::Cancelled)
+        });
+        assert!(matches!(stopped, Err(crate::Stopped)));
+        let refused = NativeRefusal::of_preparation(r2ssa::SsaPrepareError::DeadlineExceeded);
+        assert_eq!(refused.kind(), "preparation");
+    }
+
     const BASE: u64 = 0x1000;
     /// `lea rdi, [0x1020]; xorps xmm0, xmm0; call on_double; ret`, the stub at 0x1018.
     const HANDS_AFTER_A_DOUBLE: &[u8] = &[
@@ -4221,7 +4571,7 @@ mod tests {
 
     struct HandsAfterADouble;
 
-    impl crate::body::Program for HandsAfterADouble {
+    impl crate::body::Bytes for HandsAfterADouble {
         fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
             let offset = usize::try_from(vaddr.checked_sub(BASE)?).ok()?;
             let slice = HANDS_AFTER_A_DOUBLE.get(offset..)?;
@@ -4238,13 +4588,15 @@ mod tests {
                 write: false,
             })
         }
+    }
 
+    impl crate::body::Program for HandsAfterADouble {
         fn is_entry(&self, vaddr: u64) -> bool {
             matches!(vaddr, BASE | 0x1018 | 0x1020)
         }
     }
 
-    impl Program for HandsAfterADouble {
+    impl AloneProgram for HandsAfterADouble {
         fn holds_static_data(&self, _vaddr: u64) -> bool {
             false
         }
@@ -4262,6 +4614,8 @@ mod tests {
             (vaddr == 0x1018).then(|| r2abi::SymbolName::new("on_double"))
         }
     }
+
+    impl Program for HandsAfterADouble {}
 
     /// A mapping no alone read witnesses rests on the closed world beside the read's own
     /// premises, whatever those are (D592).
@@ -4317,7 +4671,8 @@ mod tests {
         let declarations = r2abi::Declarations::default();
         let target = NativeTarget {
             arch: embedded.tables(),
-            disasm: &embedded.disasm,
+            decoder: Some(&embedded.disasm),
+            program_counter: embedded.disasm.program_counter(),
             cpu: embedded.cpu,
             call: Arc::new(convention.clone()),
             convention: Arc::new(convention),

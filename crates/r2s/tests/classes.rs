@@ -11,6 +11,7 @@ fn rendered(at: &str) -> String {
         .join("../..")
         .join("tests/coverage/pinned/hashes_gcc_x64_O2");
     let done = Command::new(env!("CARGO_BIN_EXE_r2s"))
+        .env("R2S_THREADS", "1")
         .args(["-q", "-c", &format!("aa; pdd @ {at}")])
         .arg(binary)
         .output()

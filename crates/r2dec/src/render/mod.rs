@@ -223,7 +223,11 @@ fn declare(c: &mut CFunction, input: &RenderInput<'_>, values: Option<&values::V
     match values {
         Some(values) => {
             c.params = values.params();
-            c.params_known = values.unclassed().is_none();
+            // A floor whose convention assigns by type counts nothing: `()`, never `(void)` (D744).
+            let by_type = (input.arity_floor()).is_some_and(|(_, floor)| {
+                (floor.causes()).contains(&r2source::SourceFloorCause::AssignedByType)
+            });
+            c.params_known = values.unclassed().is_none() && !by_type;
             c.variadic = input.variadic();
             c.locals = values.locals();
             c.externs = values.externs();

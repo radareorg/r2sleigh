@@ -13,6 +13,7 @@ fn root() -> PathBuf {
 /// `pdie RECORDING` on the hashes fixture: the exit status and what it printed.
 fn pdie(recording: &std::path::Path) -> (bool, String) {
     let done = Command::new(env!("CARGO_BIN_EXE_r2s"))
+        .env("R2S_THREADS", "1")
         .args(["-q", "-c", &format!("pdie {}", recording.display())])
         .arg(root().join("tests/coverage/pinned/hashes_gcc_x64_O2"))
         .output()

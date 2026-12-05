@@ -30,7 +30,7 @@ pub use host::{
     DecompiledLine, EdgeKind, Entry, Graph, GraphEdge, GraphNode, Host, ListKind, ListedLine,
 };
 pub use view::PENDING;
-pub use worker::{Answer, Engine, Fetched, Key, Request, Window};
+pub use worker::{Answer, Engine, Fetched, Key, Request, Stop, Window};
 
 use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
 use crossterm::execute;
@@ -148,6 +148,14 @@ impl Driver {
     }
 }
 
+/// However the thread that draws ends (`q`, an error, a panic), nothing is left to read what is in
+/// flight, so the engine stops it rather than finishing it (D689).
+impl Drop for Driver {
+    fn drop(&mut self) {
+        self.app.stop_all();
+    }
+}
+
 fn gone() -> io::Error {
     io::Error::other("the engine's thread stopped")
 }
@@ -174,13 +182,8 @@ impl Drop for Screen {
     }
 }
 
-/// Run the visual mode on the terminal until the user leaves it.
-///
-/// The host is served on the calling thread, where it lives; the terminal is
-/// read and drawn on a thread of its own that never touches the host. The
-/// host is back, at the seek the user left, when this returns. Leaving while
-/// the engine is in the middle of an answer restores the terminal at once and
-/// returns when that answer is done.
+/// Run the visual mode until the user leaves, the host served here and the terminal on a thread
+/// of its own; leaving mid-answer (never a write) stops it, returning once the engine polls (D689).
 pub fn run(host: &mut dyn Host) -> io::Result<()> {
     let screen = Screen::enter()?;
     let (driver, engine) = connect();

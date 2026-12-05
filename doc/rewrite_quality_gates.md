@@ -2,32 +2,40 @@ Quality gate
 ============
 
 `scripts/quality-gate.sh` is the local gate for rewrite and
-architecture-sensitive work. It changes no tracked source, and a missing tool
+architecture-sensitive work, and CI runs its phases (ROADMAP D698): the local
+bar is CI's, spelled once. It changes no tracked source, and a missing tool
 fails the gate with an install hint rather than skipping a check. It
 complements the validation bar in [AGENTS.md](../AGENTS.md); it does not
 replace it.
 
 ```bash
-scripts/quality-gate.sh                  # run it
-scripts/quality-gate.sh --dry-run        # print the commands only
-scripts/quality-gate.sh --strict-dylint  # deny Dylint warnings (or R2SLEIGH_STRICT_DYLINT=1)
+scripts/quality-gate.sh                      # every phase
+scripts/quality-gate.sh --only deps,dylint   # the phases named
+scripts/quality-gate.sh --dry-run            # print the commands only
 ```
 
 Phases
 ------
 
-| # | Phase | Runs |
-|---|-------|------|
-| 1 | Tools | checks every tool below is installed |
-| 2 | Dependencies | `cargo machete --with-metadata --skip-target-dir`; `cargo +nightly udeps --workspace --all-targets --all-features` |
-| 3 | Format and lint | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; `cargo test -p r2rewrite` |
-| 4 | Dylint | `tools/dylints/r2sleigh_lints` over the workspace |
-| 5 | Kani | every crate whose `src` contains a `kani::proof` harness; r2dec's proves D540's shift fold (`render/terms.rs`) |
-| 6 | Mutants | `cargo mutants` on `crates/r2ssa/src/var.rs`, output in `target/quality-gate/mutants-r2ssa-var` |
-| 7 | Harness contracts | the Python unit tests of `tests/equiv` and `tests/decbench`, and `tests/test_no_plugin.py` |
-| 8 | Certification contracts | `scripts/test_certify_render.py` |
-| 9 | Equivalence | builds `r2s`, then `tests/equiv/run_equiv.py` against `tests/equiv/baseline.json` |
+| Phase | Runs | In CI |
+|-------|------|-------|
+| `deps` | `cargo machete --skip-target-dir`; `cargo +<lints' nightly> udeps --workspace --all-targets --all-features` | `deps` job, every push |
+| `lint` | `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings` | `quality` job, every push (`--only lint`) |
+| `rewrite` | `cargo test -p r2rewrite`, its rule proofs among them | `quality` job's unit tests, which run every crate's |
+| `dylint` | `cargo dylint --path tools/dylints/r2sleigh_lints --workspace -- --all-features --lib --bins`, its warning count held to `warning-baseline.txt` by `scripts/dylint_ratchet.py` | `dylint` job, every push |
+| `kani` | every crate whose `src` holds a `kani::proof` harness; r2dec's proves D540's shift fold (`render/terms.rs`) | `kani` job, second tier (about 21 minutes, 18 of them r2ssa's strided division proof) |
+| `mutants` | `cargo mutants` on `crates/r2ssa/src/var.rs`, each mutant built in its own tree (`CARGO_TARGET_DIR` unset), what it must not mutate (the Kani harnesses, the disjoint flag bits' `|`) marked `#[cfg_attr(test, mutants::skip)]` in the source with its reason; output in `$CARGO_TARGET_DIR/quality-gate/mutants-r2ssa-var` (default `target/`); 82 mutants, 69 caught and 13 unviable, in about 14 minutes | local only |
+| `contracts` | every gate's own Python tests (`scripts/test_*.py`, `tests/decbench`, `tests/test_no_plugin.py`), the ABI-row audit, the committed mutant outcomes | `capture-gate` job, every push |
+| `frame` | builds `r2s`, then `scripts/frame_agree.py --committed` at D633's bounds | local only |
+| `equiv` | `tests/equiv`'s unit tests, builds `r2s`, then `tests/equiv/run_equiv.py` against `tests/equiv/baseline.json` | `equivalence-harness` and the sharded `equivalence` jobs |
 
+CI runs no phase twice: the `quality` job runs `lint` and then every crate's
+tests, `rewrite` among them, and the equivalence jobs shard what `equiv` runs
+serially. `lint`'s `--all-targets` costs CI about 10 s: cold Clippy on four
+jobs took 89.5 s without it and 99.7 s with it.
+`mutants` stays local: CI's `contracts` re-reads the committed mutant outcomes
+(`mutants_d213.py --check`, `mutants_s31a.py --check`, `mutants_d730.py --check`)
+instead of rerunning them. `frame` stays local until a job carries the committed census's binaries.
 Equivalence runs last because it exits 3 until a baseline is blessed
 ([testing.md](testing.md)). `R2SLEIGH_MUTANTS_JOBS` (default 2) and
 `R2SLEIGH_MUTANTS_TIMEOUT` (default 300 s) tune local resource use only.
@@ -39,25 +47,29 @@ Tools
 cargo install cargo-machete
 cargo install cargo-udeps --locked
 cargo install cargo-dylint dylint-link
-cargo install --locked kani-verifier
+cargo install --locked kani-verifier && cargo kani setup
 cargo install --locked cargo-mutants
-rustup toolchain install nightly
 rustup component add rustfmt clippy
 rustup toolchain install nightly-2026-10-01 --component rustc-dev --component llvm-tools-preview
 ```
 
-The Dylint toolchain is pinned in `tools/dylints/r2sleigh_lints/rust-toolchain`.
+One nightly serves Dylint and udeps: the channel pinned in
+`tools/dylints/r2sleigh_lints/rust-toolchain`.
 
 Reading failures
 ----------------
 
-- **machete / udeps**: check whether the dependency is really unused.
-- **Dylint**: warnings are reported by default because known debt remains;
-  CI fails when their count rises above
-  `tools/dylints/r2sleigh_lints/warning-baseline.txt` (lower it when it falls);
-  use `--strict-dylint` on a cleaned slice. A strict failure usually means
-  semantic storage or address facts are classified by string prefix instead of
-  a typed contract.
+- **machete / udeps**: check whether the dependency is really unused; remove
+  it, or allow it in the manifest's `[package.metadata.cargo-machete]` or
+  `[package.metadata.cargo-udeps.ignore]` with a comment saying why no Rust
+  path names it. `--with-metadata` is not used: it does not read a build
+  script's build-dependencies, and flags `cxx-build`, `heck` and
+  `sleigh-compiler` in `vendor/`.
+- **Dylint**: the warning count is held exactly to
+  `tools/dylints/r2sleigh_lints/warning-baseline.txt`: a rise fails, and so
+  does a fall until the baseline is lowered with it. A crate that has cleared a
+  rule denies it at its root. A new warning usually means semantic storage or
+  address facts are classified by string prefix instead of a typed contract.
 - **Kani**: fix the invariant or tighten the proof; never delete a harness.
 - **Mutants**: a survivor means the tests do not pin the behaviour.
 
@@ -97,3 +109,75 @@ Reading failures
   `SymbolName` has no `PartialEq<str>`, `Deref`, `AsRef<str>` or `Borrow<str>`,
   so a comparison with a literal does not compile. The lint's test reads every
   allow's reason and holds their count (`NAME_READS_ALLOWED`), which only falls.
+
+## Lints (D699)
+
+- A predicate reads what rustc resolved: a value's type, a variant, a method's
+  owning type, a field's base. None reads source text (`span_to_snippet`, a
+  file). A workspace or std item a lint names is one row of `ITEMS` in
+  `tools/dylints/r2sleigh_lints/src/named.rs`: a def path with its crate
+  (`r2ssa::semantic::facts::PredicateFacts::switches`). Each crate resolves the
+  table once, `O(paths)` lookups, and a predicate compares `DefId`s, so a
+  same-named type in another crate or a fixture is a different item. A std type
+  without a stable path is named by its diagnostic item (`DIAGNOSTIC_ITEMS`).
+- rustc owns liveness. In every crate that loads a path's crate, a path that
+  resolves to nothing is the deny lint `lint_names_nothing`; the run compiles
+  every library, so each path is proven where it is declared, and a predicate
+  pair (a type and its field or method) is proven as one path.
+  `every_lint_name_predicate_names_live_code`
+  (`tools/dylints/r2sleigh_lints/tests/source_invariants.rs`) checks what rustc
+  cannot: that each path's root is a crate the run compiles, and that each bare
+  name (a method a lint matches on a resolved receiver, a binding name) is one
+  some crate's production code declares, as an item, field, binding or variant.
+  `NOT_NAMES` and `STD_METHODS` hold the exceptions, each needed by a lint. A
+  name pattern (`"should_"`) shapes names to come and is not checked.
+- The ui fixtures mirror the items they exercise at their real paths: an
+  `auxiliary/` crate named for the owner (`r2types`, `r2ssa`, `r2il`, `r2abi`,
+  `r2source`), or a fixture declaring `#![crate_name]` for its own crate. A
+  partial mirror allows `lint_names_nothing`; `ui/lint_names_nothing.rs` is the
+  owner crate missing its item.
+- A retired seam stays deleted through `assert_retired` in the same file,
+  crate-wide and with its reason. A crate's surface (a struct's fields, a
+  signature, a `#[cfg(test)]` item) is checked there too; the lints check
+  expressions. A lint never keys on a function's name to find code: when the
+  function goes, the lint guards nothing.
+- D699 deleted 67 lints. 78 of their 84 `"fn X"` predicates named deleted
+  functions. Of the six live ones, three are `#[cfg(test)]`, which a
+  `--lib --bins` run never compiles; `semantic_route_plan` is r2engine's, which
+  r2dec cannot call (it does not depend on r2engine); and what was asked of
+  `decompile_route_decision` and `render_engine_decompile_request` is now held
+  by `r2engine_decompile_request_and_route_planning_read_function_facts_only`
+  and by `FunctionFacts`' private fields. `type_spelling_reparsed` became
+  `the_type_spelling_parser_stays_a_test_fixture`.
+- `R2DEC_SOURCE_SHAPED_DECOMPILE_ORACLE` keyed on a raw `decompile(&func)`
+  call that no longer exists. Its rule (AGENTS.md, "Tests must not train the
+  engine") is held by
+  `rendered_c_comes_from_sealed_facts_and_no_test_blesses_a_summary_local`:
+  `r2dec::render` takes a `RenderInput`, built only from
+  `SourceOwnedFunctionFacts`, so text a test reads back passed the native
+  proofs; and no test in any crate asserts that output contains a `summary_`
+  local. Whether a positive `if (`/`while (` oracle is justified by native
+  facts is a review judgment no check makes.
+- Ruling on the retired lists: an entry stays only where no structural check
+  (a lint over resolved items, or a field or signature invariant) covers its
+  seam, since a tombstone only catches its own spelling. D699 first moved 78 of
+  the deleted lints' names onto the lists; 60 stay. 18 went: r2dec's route plan
+  helpers (r2dec does not depend on r2engine, and `R2DEC_ROUTE_POLICY_OWNERSHIP`
+  catches a route built or written by type) and r2dec's callee identity and
+  policy helpers (the call-target lints catch the builders and the
+  `ram:`/`const:` parse they wrapped).
+- Seven were restated over resolved items. `DISPLAY_NAMES_OUTSIDE_RENDERING`:
+  a call or field read whose value is a `DisplayNames`. The r2dec rules:
+  stripping `ram:`/`const:` off a string; calling `CalleeIdentity::from_direct_target`,
+  `is_import_policy_authorized`, `InterprocSummaryView::helper_view_for_name`
+  or `CalleeResolutionFacts::from_direct_call_targets`; selecting a route
+  (below); reading `loops`/`switches` of
+  `PreparedFunctionCertificates` or `predicates`/`switches` of `PredicateFacts`;
+  defaulting a missing expression to `CExpr::IntLit(1)`.
+- r2dec selects a route when it builds one (a `DecompileRouteFacts` literal, a
+  `DecompileRouteKind` used as a value, a call yielding an owned route that no
+  operand value carried, as a deserializer or a local helper does) or writes one
+  (an assignment, a `&mut` borrow, so `mem::replace` and `swap`). Reading a
+  route, cloning one read and comparing with `==` or `match` are not selecting;
+  a kind handed to any other function is. The type cannot carry this rule:
+  r2types sits below r2engine, and any constructor r2engine can call, r2dec can.

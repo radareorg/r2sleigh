@@ -7,8 +7,7 @@ use std::sync::Arc;
 pub use r2abi::{ConventionId, Extension, SlotClass};
 
 use crate::contracts::{
-    covers_every_byte, register_storages_overlap, sorted_storages, storage_sets_overlap,
-    valid_register_storage,
+    covers_every_byte, sorted_storages, storage_sets_overlap, valid_register_storage,
 };
 use crate::{
     CanonicalStorageId, SourceEntryStack, SourceLinkedGuard, SourceRegisterSaveArea,
@@ -253,6 +252,8 @@ pub struct ConventionParts {
     pub forms: BoundaryForms,
     /// Why every function under the convention is refused, where it is.
     pub refused: Option<&'static str>,
+    /// Why no run of argument registers counts parameters, where the row assigns by type (D744).
+    pub assigned_by_type: Option<&'static str>,
 }
 
 /// A convention's parts, checked once, with the index every register question reads (S34).
@@ -342,7 +343,7 @@ impl Derived {
         }
         if let Some(second) = second {
             let first = integer.ok_or(ModelRefusal::UnpairedSecondResult)?;
-            if !register(&second) || register_storages_overlap(first, second) {
+            if !register(&second) || first.overlaps(second) {
                 return Err(ModelRefusal::UnpairedSecondResult);
             }
         }
@@ -382,7 +383,7 @@ impl Effect {
         let preserved = sorted_storages(parts.preserved.iter().map(LaneSet::narrowed));
         let reserved = sorted_storages(parts.reserved.iter().map(LaneSet::narrowed));
         let kept = |storage: &CanonicalStorageId| {
-            (preserved.iter().chain(&reserved)).any(|kept| overlap(*kept, *storage))
+            (preserved.iter().chain(&reserved)).any(|kept| kept.overlaps(*storage))
         };
         let clobbered = (inputs.into_iter().chain(result_reads.iter().copied()))
             .chain(parts.killed.iter().map(LaneSet::narrowed))
@@ -686,13 +687,6 @@ impl ConventionModel {
     }
 }
 
-/// Whether two storages share a byte.
-fn overlap(left: CanonicalStorageId, right: CanonicalStorageId) -> bool {
-    left.space == right.space
-        && left.offset < right.offset + u64::from(right.size)
-        && right.offset < left.offset + u64::from(left.size)
-}
-
 /// A model built from registers alone, through `ConventionModel::new`, for tests downstream.
 #[cfg(any(test, feature = "testing"))]
 pub mod testing {
@@ -727,6 +721,7 @@ pub mod testing {
                 linked_guard: None,
             },
             refused: None,
+            assigned_by_type: None,
         })
     }
 
@@ -909,6 +904,7 @@ mod tests {
                 linked_guard: None,
             },
             refused: None,
+            assigned_by_type: None,
         }
     }
 

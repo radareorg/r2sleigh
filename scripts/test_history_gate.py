@@ -42,11 +42,13 @@ class Plans(unittest.TestCase):
         case = gate.Case(pathlib.Path("b"), 0x10)
         self.assertIn(("aa; pdd @ 0x10", ["aa", "pdd @ 0x10"]), gate.scripts_of(case))
         self.assertIn(("afl; afi @ 0x10", ["afl", "afi @ 0x10"]), gate.scripts_of(case))
-        self.assertEqual(len(gate.scripts_of(case)), 6)
+        self.assertEqual(len(gate.scripts_of(case)), len(gate.COMMANDS) * len(gate.PREFIXES))
 
     def test_a_session_asks_every_command_of_every_case_in_order(self) -> None:
         cases = [gate.Case(pathlib.Path("b"), 1), gate.Case(pathlib.Path("b"), 2)]
-        self.assertEqual(gate.session_of(cases)[:4], ["pdd @ 0x1", "pdf @ 0x1", "afi @ 0x1", "pdd @ 0x2"])
+        asked = [f"{command} @ {case.address:#x}" for case in cases for command in gate.COMMANDS]
+        self.assertEqual(gate.session_of(cases), asked)
+        self.assertEqual(gate.COMMANDS, ("pdd", "pdf", "afi", "afb", "agf"))
 
     def test_decbench_cases_split_the_project_from_the_binary(self) -> None:
         cases = gate.decbench_cases(pathlib.Path("D"))
@@ -84,7 +86,8 @@ class Runs(unittest.TestCase):
 
     def test_an_answer_aa_moves_fails_naming_the_script(self) -> None:
         moved = gate.check(fake(self.directory, True), self.cases, 2, 60)
-        self.assertEqual(len(moved), 6, moved)
+        # Every command of both cases after `aa`; `afl` moves nothing.
+        self.assertEqual(len(moved), len(gate.COMMANDS) * len(self.cases), moved)
         self.assertTrue(all("aa; " in line for line in moved), moved)
 
     def test_a_listed_address_that_answers_nothing_is_no_pass(self) -> None:

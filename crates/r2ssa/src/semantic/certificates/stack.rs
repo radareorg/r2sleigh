@@ -1556,6 +1556,7 @@ pub(crate) fn collect_stack_call_argument_values(
             graph,
             block_addr,
             op_index: op_idx,
+            walks: None,
         },
         stack_pointer_states,
     ) else {

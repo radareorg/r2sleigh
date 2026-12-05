@@ -87,6 +87,7 @@ fn unmoved(root: &Path, binary: &str, functions: &[String]) -> Result<(), Failed
 
 fn run(root: &Path, binary: &str, script: &str, how: Option<&str>) -> Result<String, Failed> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_r2s"));
+    command.env("R2S_THREADS", "1");
     command.current_dir(root).args(["-q", "-c", script, binary]);
     if let Some(how) = how {
         command.env("R2S_MOVE_TEMPORARIES", how);
@@ -101,6 +102,7 @@ fn run(root: &Path, binary: &str, script: &str, how: Option<&str>) -> Result<Str
 /// The gate cannot pass by ignoring its knob: a move the lift does not know stops it.
 fn unknown_move_is_refused(root: &Path) -> Result<(), Failed> {
     let done = Command::new(env!("CARGO_BIN_EXE_r2s"))
+        .env("R2S_THREADS", "1")
         .current_dir(root)
         .args([
             "-q",

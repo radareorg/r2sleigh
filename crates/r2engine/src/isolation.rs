@@ -103,6 +103,11 @@ pub fn isolated<T>(work: impl FnOnce() -> T) -> Result<T, Panicked> {
     let result = std::panic::catch_unwind(AssertUnwindSafe(work));
     DEPTH.with(|depth| depth.set(depth.get() - 1));
     result.map_err(|payload| {
+        // A stop is the request's, not this function's defect: it unwinds to the request (D689);
+        // a worker's defect read before its turn unwinds to its batch (D695).
+        if payload.is::<crate::Stopped>() || payload.is::<Deferred>() {
+            std::panic::resume_unwind(payload);
+        }
         let message = payload
             .downcast_ref::<&str>()
             .map(|message| (*message).to_owned())
@@ -113,6 +118,41 @@ pub fn isolated<T>(work: impl FnOnce() -> T) -> Result<T, Panicked> {
             message,
         }
     })
+}
+
+/// A defect a worker's task raised, met where a gather read its row before its turn: it unwinds
+/// through every boundary to the batch that spawned the task, which raises it there (D695).
+pub(crate) enum Deferred {
+    Panicked(Panicked),
+    Payload(Box<dyn std::any::Any + Send>),
+}
+
+impl Deferred {
+    pub(crate) fn throw(self) -> ! {
+        std::panic::resume_unwind(Box::new(self))
+    }
+
+    /// `work`'s value, or the defect a deferral carried out of it, raised here; any other panic
+    /// goes on unwinding.
+    pub(crate) fn raised<T>(work: impl FnOnce() -> T) -> T {
+        let caught = std::panic::catch_unwind(AssertUnwindSafe(work));
+        caught.unwrap_or_else(|payload| match payload.downcast::<Self>() {
+            Ok(deferred) => match *deferred {
+                Self::Panicked(panicked) => raise(panicked),
+                Self::Payload(payload) => std::panic::resume_unwind(payload),
+            },
+            Err(payload) => std::panic::resume_unwind(payload),
+        })
+    }
+}
+
+/// Raise on this thread a panic a worker caught, at the boundary that would have caught it here:
+/// its location is recorded for that boundary, and its message unwinds (D695).
+pub fn raise(panicked: Panicked) -> ! {
+    if DEPTH.with(Cell::get) > 0 {
+        RAISED.with(|raised| *raised.borrow_mut() = panicked.location);
+    }
+    std::panic::resume_unwind(Box::new(panicked.message))
 }
 
 #[cfg(test)]
@@ -128,6 +168,23 @@ mod tests {
         let location = caught.location.expect("the hook saw it");
         assert!(location.file.ends_with("isolation.rs"), "{location}");
         assert_eq!(location.line, line);
+    }
+
+    #[test]
+    fn a_panic_a_worker_caught_is_raised_here_with_its_location() {
+        let line = line!() + 1;
+        let worker = std::thread::spawn(|| isolated(|| -> u32 { panic!("on a worker") }));
+        let caught = (worker.join().expect("the worker ends")).expect_err("it panicked");
+        let raised = isolated(|| -> u32 { raise(caught.clone()) }).expect_err("raised here");
+        assert_eq!(raised, caught);
+        assert_eq!(raised.location.expect("where it was raised").line, line);
+    }
+
+    #[test]
+    fn a_stop_unwinds_through_every_boundary_to_the_request() {
+        let caught = crate::Stopped::caught(|| isolated(|| -> u32 { crate::Stopped::throw() }));
+        assert_eq!(caught, Err(crate::Stopped));
+        assert_eq!(DEPTH.with(Cell::get), 0);
     }
 
     #[test]

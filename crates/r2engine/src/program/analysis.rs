@@ -4,8 +4,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::{ProgramInputs, Source, View};
-use crate::native::{CalleeRead, NativeRefusal, Prepared, Stated, Unreadable};
-use crate::query::db::{Db, Hold, Query, Retention};
+use crate::native::{CalleeRead, NativeRefusal, NativeTarget, Prepared, Stated, Unreadable, Walk};
+use crate::query::db::{Db, Query, Retention};
 use crate::{EngineDecompileResponse, EngineSession, SealedFunctionAnalysis};
 
 /// A shared answer compared by identity: a recomputed analysis is a new one, never backdated.
@@ -39,7 +39,7 @@ impl PartialEq for Analysis {
     }
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Analysed {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Analysed {
     type Key = Key;
     type Value = Analysis;
     const NAME: &'static str = "analysed";
@@ -61,7 +61,16 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Analysed {
             Err(refusal) => return Analysis(Err(refusal)),
         };
         let analysed = crate::isolation::isolated(|| {
-            crate::native::analysed_from(&target, &view, (entry, walk))
+            let analysed = crate::native::analysed_from(&target, &view, (entry, walk));
+            // The body's own arity row, which no caller asks of a root, holds A1 too (D730); asked in
+            // every build so release and `ci` work counts agree (D743).
+            let row = db.get::<super::arity::Arity>(&(entry, thumb));
+            if let (Ok(prepared), Ok(row)) = (&analysed, row) {
+                let interface = prepared.artifact().artifact().machine_context();
+                let node = ((entry, thumb), row.0.statement.clone());
+                super::resolved::witness(db, node, interface.function_interface());
+            }
+            analysed
         });
         Analysis(
             analysed
@@ -69,17 +78,10 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Analysed {
                 .map(Arc::new),
         )
     }
-
-    fn hold(value: &Analysis) -> Hold {
-        match value.0.as_ref().is_err_and(NativeRefusal::stopped) {
-            true => Hold::Stopped,
-            false => Hold::Held,
-        }
-    }
 }
 
 /// The machine the function at `entry` runs on, under its language's convention, or why there is none.
-pub(super) fn target<'a, S: Source + 'static>(
+pub(super) fn target<'a, S: Source + Sync + 'static>(
     view: &View<'a, S>,
     entry: u64,
     thumb: bool,
@@ -116,7 +118,7 @@ impl Walking {
     }
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Walked {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Walked {
     type Key = (u64, bool);
     type Value = Walking;
     const NAME: &'static str = "walked";
@@ -142,20 +144,13 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Walked {
                 .map(Arc::new),
         )
     }
-
-    fn hold(value: &Walking) -> Hold {
-        match value.resolved().is_err_and(|refusal| refusal.stopped()) {
-            true => Hold::Stopped,
-            false => Hold::Held,
-        }
-    }
 }
 
 /// The first round of the dispatch tables one function's body reads, by its entry and whether it
 /// is Thumb: read once for the survey, the walk and the listings.
 pub(super) struct DispatchTables;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for DispatchTables {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for DispatchTables {
     type Key = (u64, bool);
     type Value = Shared<crate::native::Tables>;
     const NAME: &'static str = "dispatch-tables";
@@ -173,20 +168,13 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for DispatchTables {
             Err(refusal) => crate::native::Tables::refused(refusal),
         }))
     }
-
-    fn hold(value: &Self::Value) -> Hold {
-        match value.0.refusal().is_some_and(NativeRefusal::stopped) {
-            true => Hold::Stopped,
-            false => Hold::Held,
-        }
-    }
 }
 
 /// Every round of one function's dispatch tables, by its entry and whether it is Thumb: asked only
 /// where a walk through the first round's arms stops at a dispatch that round did not see (D367).
 pub(super) struct LaterTables;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for LaterTables {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for LaterTables {
     type Key = (u64, bool);
     type Value = Shared<crate::native::Tables>;
     const NAME: &'static str = "later-tables";
@@ -207,13 +195,6 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for LaterTables {
             Err(refusal) => crate::native::Tables::refused(refusal),
         }))
     }
-
-    fn hold(value: &Self::Value) -> Hold {
-        match value.0.refusal().is_some_and(NativeRefusal::stopped) {
-            true => Hold::Stopped,
-            false => Hold::Held,
-        }
-    }
 }
 
 /// One function sealed against the convention and its imports alone, by its entry and whether it
@@ -230,7 +211,7 @@ impl PartialEq for ConventionSealing {
     }
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for ConventionSeal {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for ConventionSeal {
     type Key = (u64, bool);
     type Value = ConventionSealing;
     const NAME: &'static str = "convention-seal";
@@ -258,13 +239,6 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for ConventionSeal {
                 .map(Arc::new),
         )
     }
-
-    fn hold(value: &ConventionSealing) -> Hold {
-        match value.0.as_ref().is_err_and(NativeRefusal::stopped) {
-            true => Hold::Stopped,
-            false => Hold::Held,
-        }
-    }
 }
 
 /// The supervisor calls of one body that never come back, by instruction, and the kernel source for
@@ -281,7 +255,7 @@ impl PartialEq for Halting {
     }
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for SupervisorHalts {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for SupervisorHalts {
     type Key = (u64, bool);
     type Value = Halting;
     const NAME: &'static str = "supervisor-halts";
@@ -298,7 +272,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for SupervisorHalts {
         let arch = (container.arch.name.as_str(), container.arch.bits);
         let kernel = super::kernel(container);
         let read = crate::isolation::isolated(|| {
-            let walk = crate::body::Lifting::start(entry, target.disasm, &view).ok()?;
+            let walk = crate::body::Lifting::start(entry, target.decoder().ok()?, &view).ok()?;
             let none = walk.supervisor_calls().is_empty();
             let body = walk.into_body();
             (!none).then(|| crate::native::supervisor_halts(&target, &view, kernel, arch, body))
@@ -308,7 +282,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for SupervisorHalts {
 }
 
 /// The tables read for a body; a cycle reads as none, which is a walk following no table.
-pub(super) fn dispatch_tables<S: Source + 'static>(
+pub(super) fn dispatch_tables<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     key: (u64, bool),
 ) -> Shared<crate::native::Tables> {
@@ -323,7 +297,7 @@ pub(super) fn dispatch_tables<S: Source + 'static>(
 }
 
 /// Every round of a body's tables; a cycle reads as none, as `dispatch_tables`'.
-pub(super) fn later_tables<S: Source + 'static>(
+pub(super) fn later_tables<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     key: (u64, bool),
 ) -> Shared<crate::native::Tables> {
@@ -340,7 +314,7 @@ pub(super) fn later_tables<S: Source + 'static>(
 /// What one callee's body proves, resolved alone, by its entry and whether it is Thumb.
 pub(super) struct CalleeReads;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for CalleeReads {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for CalleeReads {
     type Key = (u64, bool);
     type Value = Shared<CalleeRead>;
     const NAME: &'static str = "callee-reads";
@@ -353,24 +327,95 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for CalleeReads {
             Stated::default(),
         )))
     }
+}
 
-    fn hold(value: &Shared<CalleeRead>) -> Hold {
-        match value.0.facts {
-            Err(Unreadable::Stopped) => Hold::Stopped,
-            _ => Hold::Held,
+/// A body's alone read as its closed decision and its arity read them: its held `CalleeReads` row,
+/// else the body read for its interface only, which states the same (OR21, D718).
+pub(super) struct AloneInterface;
+
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for AloneInterface {
+    type Key = (u64, bool);
+    type Value = Shared<CalleeRead>;
+    const NAME: &'static str = "alone-interface";
+    const RETENTION: Retention = Retention::Held;
+
+    /// Work: a held row's `Arc`, or one construction and seal where the seal is the answer.
+    fn compute(db: &Db<ProgramInputs<S>>, &(address, thumb): &(u64, bool)) -> Shared<CalleeRead> {
+        let held = db.held::<CalleeReads>(&(address, thumb));
+        if let Ok(Some(read)) = &held {
+            return (**read).clone();
         }
+        // No alone read asks a closed decision or an arity, so none runs below this one.
+        if held.is_err() {
+            db.defect(format_args!(
+                "alone-interface {address:#x} inside its own alone read"
+            ));
+            let premises = r2source::Premises::new();
+            return Shared(Arc::new(unread(Unreadable::NotPrepared, premises)));
+        }
+        let view = View::new(db, true);
+        let read = match alone_inputs(db, &view, (address, thumb)) {
+            Err(reason) => unread(reason, r2source::Premises::new()),
+            Ok((_, target, walk)) => {
+                let stated = Stated {
+                    resolver: Some(&view),
+                    ..Stated::default()
+                };
+                crate::native::interface_read(&target, &view, address, &walk, stated)
+            }
+        };
+        let read = Shared(Arc::new(read));
+        // A read that had to be collected is the `CalleeReads` row itself: held there for its readers.
+        if !matches!(read.0.facts, Err(crate::native::Unreadable::InterfaceOnly)) {
+            db.deposit::<CalleeReads>([((address, thumb), read.clone())]);
+        }
+        read
     }
 }
 
 /// One callee resolved on its walk against its imports and what else is `stated` of its callees.
-pub(super) fn callee_read<S: Source + 'static>(
+pub(super) fn callee_read<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     (address, thumb): (u64, bool),
     stated: Stated<'_>,
 ) -> CalleeRead {
-    let premises = stated.premises();
+    let view = View::new(db, true);
+    match alone_inputs(db, &view, (address, thumb)) {
+        Err(reason) => unread(reason, stated.premises()),
+        Ok((_, target, walk)) => {
+            // The database thread resolves what the statement asks of other bodies.
+            let stated = Stated {
+                resolver: Some(&view),
+                ..stated
+            };
+            crate::native::callee_read(&target, &view, address, &walk, stated)
+        }
+    }
+}
+
+/// What reading one body takes from the database, asked in its row's frame: its machine, its
+/// target and its walk, or why it has none to read.
+fn alone_inputs<'a, S: Source + Sync + 'static>(
+    db: &'a Db<ProgramInputs<S>>,
+    view: &View<'a, S>,
+    (address, thumb): (u64, bool),
+) -> Result<(&'a crate::machine::Machine, NativeTarget<'a>, Arc<Walk>), Unreadable> {
+    let target =
+        (view.machine_in(thumb)).map(|machine| (machine, view.target_of(machine, address)));
+    let walked = db
+        .get::<Walked>(&(address, thumb))
+        .expect("a walk asks for no callee");
+    match (target, walked.resolved()) {
+        (_, Err(_)) => Err(Unreadable::NotWalked),
+        (Some((machine, Ok(target))), Ok(walk)) => Ok((machine, target, Arc::clone(walk))),
+        _ => Err(Unreadable::NotPrepared),
+    }
+}
+
+/// A body that has no read, for `reason`, under what its statement rests on.
+fn unread(reason: Unreadable, premises: r2source::Premises) -> CalleeRead {
     let closed = r2source::Premises::from_iter([r2source::Premise::ClosedWorld]);
-    let unread = |reason| CalleeRead {
+    CalleeRead {
         interface: None,
         facts: Err(reason),
         premises,
@@ -379,35 +424,97 @@ pub(super) fn callee_read<S: Source + 'static>(
         } else {
             premises
         },
-    };
+        skeleton: None,
+    }
+}
+
+/// One body's alone read as the database thread gathered it for a worker, `Send`: the target less
+/// its decoder, the walk whose lift the read takes, and the rows asked (D695, D716).
+pub(super) struct AloneTask<'a> {
+    parts: crate::native::TargetParts<'a>,
+    walk: Arc<Walk>,
+    gathered: super::snapshot::Gathered,
+    address: u64,
+}
+
+/// What gathering one body's alone read gave: a task for a worker, the read itself where nothing
+/// is left to prepare, or neither where only this thread decodes its capture again (D716).
+pub(super) enum AloneGather<'a> {
+    Task(Box<AloneTask<'a>>),
+    Read(Box<CalleeRead>),
+    Here,
+}
+
+/// Gather the alone read of `key`, in its row's frame: everything it asks the database, asked in
+/// the order the read asks it (`CalleeReads`'s own `compute`), so the row records what it would.
+pub(super) fn gather_alone<'a, S: Source + Sync + 'static>(
+    db: &'a Db<ProgramInputs<S>>,
+    (address, thumb): (u64, bool),
+) -> AloneGather<'a> {
     let view = View::new(db, true);
-    let target = view
-        .machine_in(thumb)
-        .map(|machine| view.target_of(machine, address));
-    let walked = db
-        .get::<Walked>(&(address, thumb))
-        .expect("a walk asks for no callee");
-    match (target, walked.resolved()) {
-        (_, Err(refusal)) if refusal.stopped() => unread(Unreadable::Stopped),
-        (_, Err(_)) => unread(Unreadable::NotWalked),
-        (Some(Ok(target)), Ok(walked)) => {
-            crate::native::callee_read(&target, &view, address, walked, stated)
-        }
-        _ => unread(Unreadable::NotPrepared),
+    match alone_inputs(db, &view, (address, thumb)) {
+        Err(reason) => AloneGather::Read(Box::new(unread(reason, r2source::Premises::new()))),
+        Ok((_, target, walk)) if !walk.lifts_capture(&target) => AloneGather::Here,
+        Ok((_, target, walk)) => AloneGather::Task(Box::new(AloneTask {
+            parts: target.parts(),
+            gathered: super::snapshot::Gathered::of(&view, &walk),
+            walk,
+            address,
+        })),
+    }
+}
+
+/// What a worker's alone read came to.
+pub(super) enum AloneOutcome {
+    /// The read, the byte ranges it read beyond what was gathered and the work it counted, which
+    /// joins the request's where the row is held.
+    Read {
+        read: Box<CalleeRead>,
+        taken: super::snapshot::Read,
+    },
+    /// A question nothing gathered answers, or no decoder here: the database thread reads it.
+    Here,
+    Stopped,
+    /// A defect outside the read's own boundaries, raised again on the database thread at its turn.
+    Panicked(crate::isolation::Panicked),
+}
+
+/// One body read alone on a worker, against `tables` and what was gathered for it, its lift its
+/// walk's: pure, it touches no database and decodes nothing (D695, D716, D719).
+pub(super) fn run_alone<S: Source + Sync>(
+    tables: &super::snapshot::Tables<'_, S>,
+    task: AloneTask<'_>,
+) -> AloneOutcome {
+    let target = task.parts.target();
+    let decodes = r2sleigh_lift::decodes_here();
+    let snapshot = super::snapshot::Snapshot::new(tables, task.gathered);
+    let read = crate::Stopped::caught(|| {
+        crate::isolation::isolated(|| {
+            crate::native::alone_read(&target, &snapshot, task.address, &task.walk)
+        })
+    });
+    let taken = snapshot.into_read();
+    match read {
+        Err(crate::Stopped) => AloneOutcome::Stopped,
+        Ok(Err(panicked)) => AloneOutcome::Panicked(panicked),
+        // A read that decoded on this thread is the database thread's.
+        Ok(Ok(_)) if taken.missed || r2sleigh_lift::decodes_here() != decodes => AloneOutcome::Here,
+        Ok(Ok(read)) => AloneOutcome::Read {
+            read: Box::new(read),
+            taken,
+        },
     }
 }
 
 /// The type analysis sealed from one function's analysis.
 pub(super) struct Sealed;
 
-/// A sealing, a refusal and whether the request's control could have caused it, or why there is no
-/// analysis to seal.
+/// A sealing, a refusal, or why there is no analysis to seal.
 #[derive(Clone)]
 pub(super) enum Sealing {
     Sealed(Shared<SealedFunctionAnalysis>),
     Refused {
         response: Rc<EngineDecompileResponse>,
-        stopped: bool,
     },
     Unanalysed(NativeRefusal),
 }
@@ -418,7 +525,7 @@ impl PartialEq for Sealing {
     }
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Sealed {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Sealed {
     type Key = Key;
     type Value = Sealing;
     const NAME: &'static str = "sealed";
@@ -451,18 +558,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Sealed {
                 crate::EnginePhase::Types,
             )),
         };
-        Sealing::Refused {
-            response,
-            stopped: control.stopped(),
-        }
-    }
-
-    fn hold(value: &Sealing) -> Hold {
-        match value {
-            Sealing::Refused { stopped: true, .. } => Hold::Stopped,
-            Sealing::Unanalysed(refusal) if refusal.stopped() => Hold::Stopped,
-            _ => Hold::Held,
-        }
+        Sealing::Refused { response }
     }
 }
 
@@ -473,10 +569,9 @@ pub(super) struct Rendered;
 #[derive(Clone)]
 pub(super) struct Render(pub(super) Rc<Drawn>);
 
-/// A rendering and whether the request's control could have cut it short.
+/// A rendering.
 pub(super) struct Drawn {
     pub(super) rendering: super::Rendering,
-    stopped: bool,
 }
 
 impl PartialEq for Render {
@@ -485,7 +580,7 @@ impl PartialEq for Render {
     }
 }
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Rendered {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Rendered {
     type Key = Key;
     type Value = Render;
     const NAME: &'static str = "rendered";
@@ -502,11 +597,10 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Rendered {
         // A fact the container states, fixed for the program's life: no read to record.
         let language = db.inputs().source.container().languages.at(entry);
         let refused = |refusal: NativeRefusal| {
-            let stopped = control.stopped() || refusal.stopped();
-            let name = crate::native::Program::name_at(&View::new(db, true), entry);
+            let name = crate::native::AloneProgram::name_at(&View::new(db, true), entry);
             let name = name.as_ref().map(|name| name.text());
             let rendering = super::Rendering::refused(name, entry, language, refusal);
-            Render(Rc::new(Drawn { rendering, stopped }))
+            Render(Rc::new(Drawn { rendering }))
         };
         // D32's admission is the container's fact, asked before any analysis is paid for.
         if let Err(unadmitted) = crate::route::admitted(&db.inputs().source.container().arch) {
@@ -544,15 +638,7 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Rendered {
             refused: None,
             member_arities: member_arities(prepared.artifact().artifact()),
         };
-        let stopped = control.stopped();
-        Render(Rc::new(Drawn { rendering, stopped }))
-    }
-
-    fn hold(value: &Render) -> Hold {
-        match value.0.stopped {
-            true => Hold::Stopped,
-            false => Hold::Held,
-        }
+        Render(Rc::new(Drawn { rendering }))
     }
 }
 

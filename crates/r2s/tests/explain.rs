@@ -15,6 +15,7 @@ fn relocated() -> PathBuf {
 /// The shell's stdout for `script`, run with stdout a pipe.
 fn piped(script: &str) -> String {
     let done = Command::new(env!("CARGO_BIN_EXE_r2s"))
+        .env("R2S_THREADS", "1")
         .args(["-q", "-c", script])
         .arg(relocated())
         .output()
@@ -102,6 +103,7 @@ fn hashes() -> PathBuf {
 /// The shell's stdout for `script` over hashes.
 fn hashes_piped(script: &str) -> String {
     let done = Command::new(env!("CARGO_BIN_EXE_r2s"))
+        .env("R2S_THREADS", "1")
         .args(["-q", "-c", script])
         .arg(hashes())
         .output()

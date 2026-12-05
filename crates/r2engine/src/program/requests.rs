@@ -12,7 +12,7 @@ use crate::discovery::{Basis, Confidence, Discovered};
 use crate::isolation::isolated;
 use crate::native::{NativeRefusal, Prepared};
 use crate::query::db::{Db, Query, Retention};
-use crate::query::references::Indexing;
+use crate::query::references::{Claims, Indexing};
 use crate::query::{
     Answer, Answered, Completion, Coverage, Decoders, Instruction, Line, Listing, Memory, Proved,
     References, ReferencesTo, Referring, Stop, Unread, WalkedBody, Work,
@@ -69,25 +69,46 @@ pub struct FlowEdge {
     pub latch: bool,
 }
 
-/// One function as its control-flow graph: each block with its lines, and
-/// where control leaves it. `agf`, and the visual mode's graph, draw this.
+/// One function's blocks as its walk states them, `afb`'s answer: every walked block, each dispatch
+/// followed where its table was read, the pads beside. It asks no analysis (OR7, D55).
+pub struct FunctionBlocks {
+    pub entry: u64,
+    /// In address order; the entry block is the one starting at `entry`.
+    pub blocks: Vec<Block>,
+    pub unfollowed: Unfollowed,
+}
+
+/// One function as its control-flow graph: [`FunctionBlocks`] with each block's lines, which claim
+/// only what each line and the walked def-use show. `agf`, and the visual mode's graph, draw this.
 pub struct FunctionGraph {
     pub entry: u64,
     /// In address order; the entry block is the one starting at `entry`.
     pub blocks: Vec<GraphBlock>,
-    /// As for [`FunctionListing`]: present where the blocks are the walk's, which follows a
-    /// dispatch only where its table was read.
-    pub refused: Option<AnalysisRefused>,
+    pub unfollowed: Unfollowed,
 }
 
-/// One basic block of a [`FunctionGraph`].
-pub struct GraphBlock {
+/// One walked basic block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Block {
     pub address: u64,
     pub size: u64,
-    pub lines: Vec<Line>,
     /// In the order the walk found them. Only edges to a block of this body:
     /// a branch to another function's entry is that function's, not an edge.
     pub edges: Vec<GraphEdge>,
+}
+
+/// One basic block of a [`FunctionGraph`], with its lines.
+pub struct GraphBlock {
+    pub block: Block,
+    pub lines: Vec<Line>,
+}
+
+/// What a walk followed no further: why it read no dispatch table where a dispatch asked for one,
+/// and each indirect branch it stopped at, whose targets are in no block.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Unfollowed {
+    pub tables: Option<NativeRefusal>,
+    pub unresolved: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,12 +136,13 @@ pub enum EdgeKind {
     Unwind,
 }
 
-/// Each block's extent and successors, as the walk that the lines came from
-/// left them, and each instruction whose dispatch the analysis read a table for.
 /// A block's start, size, and where control goes from it.
 type ShapeBlock = (u64, u64, Vec<(r2source::AdvisorySuccessorKind, u64)>);
 
+/// A walk's blocks and pads, each dispatch whose table it read, and each call's pad: the one source
+/// of every block view's edges (`afb`, `agf`, `afi`, the listing's flow).
 struct Shape {
+    /// In address order.
     blocks: Vec<ShapeBlock>,
     dispatches: std::collections::BTreeSet<u64>,
     /// Each call and its landing pad, sorted.
@@ -137,22 +159,84 @@ fn shape_of(
         .flat_map(|pads| &pads.blocks)
         .map(|block| {
             let successors = block.successors.clone();
-            (block.lifted.addr, u64::from(block.lifted.size), successors)
+            (
+                block.lifted().addr,
+                u64::from(block.lifted().size),
+                successors,
+            )
         });
+    let mut blocks = blocks.chain(pad_blocks).collect::<Vec<_>>();
+    blocks.sort_by_key(|(start, _, _)| *start);
     Shape {
-        blocks: blocks.chain(pad_blocks).collect(),
+        blocks,
         dispatches: dispatches.collect(),
         unwinds: pads.map(|pads| pads.unwinds.clone()).unwrap_or_default(),
     }
 }
 
-/// The shape of a prepared function's walked blocks, its read dispatches and its pads.
-fn proved_shape(prepared: &Prepared, pads: Option<&crate::body::Pads>) -> Shape {
-    let blocks = (prepared.outline().blocks.iter()).map(|block| {
+/// The shape of a walk: its blocks, the dispatches whose tables it read and its pads. `O(B)`.
+fn walked_shape(walk: &crate::native::Walk, pads: Option<&crate::body::Pads>) -> Shape {
+    let blocks = (walk.body().blocks.iter()).map(|block| {
         let successors = block.successors.clone();
-        (block.addr, u64::from(block.size), successors)
+        (
+            block.lifted().addr,
+            u64::from(block.lifted().size),
+            successors,
+        )
     });
-    shape_of(blocks, prepared.dispatches(), pads)
+    shape_of(blocks, walk.dispatches(), pads)
+}
+
+/// One function's walk as the block views read it: its shape, its lift and its pads', in address
+/// order, the pads, and what it followed no further.
+struct WalkView {
+    shape: Shape,
+    lifted: Vec<r2il::R2ILBlock>,
+    pads: crate::body::Pads,
+    unfollowed: Unfollowed,
+}
+
+impl WalkView {
+    /// O(body): the pads are walked beside the body once.
+    fn of(
+        disasm: &r2sleigh_lift::Disassembler,
+        program: &dyn crate::body::Program,
+        walk: &crate::native::Walk,
+    ) -> Self {
+        let pads = walk.pads(disasm, program);
+        let shape = walked_shape(walk, Some(&pads));
+        let mut lifted = walk.lifted();
+        lifted.extend(pads.blocks.iter().map(|block| block.lifted().clone()));
+        lifted.sort_by_key(|block| block.addr);
+        let unresolved = (walk.body().unresolved.iter())
+            .filter(|stop| stop.reason == crate::body::UnresolvedReason::IndirectBranch)
+            .map(|stop| stop.addr)
+            .collect();
+        let tables = walk.refusal().cloned();
+        Self {
+            shape,
+            lifted,
+            pads,
+            unfollowed: Unfollowed { tables, unresolved },
+        }
+    }
+}
+
+/// Whether a walk's refusal is the body's own, which the block views state as their answer, rather
+/// than no function at all or a defect, which refuse the request.
+fn refuses_the_body(error: &NativeRefusal) -> bool {
+    !error.names_no_function() && !matches!(error, NativeRefusal::Panicked { .. })
+}
+
+/// Why nothing is listed at `entry`, where no function is named there or its walk panicked.
+fn unwalked(entry: u64, error: NativeRefusal) -> String {
+    match error {
+        NativeRefusal::Panicked { location, message } => {
+            let panicked = crate::isolation::Panicked { location, message };
+            format!("nothing is listed at {entry:#x}: the walk {panicked}")
+        }
+        error => error.to_string(),
+    }
 }
 
 /// The edges of one block. A direct successor beside a fall-through is a
@@ -196,46 +280,61 @@ fn add_new(edges: &mut Vec<GraphEdge>, more: impl Iterator<Item = GraphEdge>) {
     }
 }
 
-/// One walked block: its start, its size, the items placed in it and its typed edges.
-type WalkedBlock<T> = (u64, u64, Vec<T>, Vec<GraphEdge>);
-
 impl Shape {
-    /// Each walked block in address order with the items, sorted by `address`, whose address it
-    /// holds, each placed once, and its typed edges: what `afb`, `agf` and `afi` count. `O(B log B + I)`.
-    fn placed<T>(
-        &self,
-        items: impl IntoIterator<Item = T>,
-        address: impl Fn(&T) -> u64,
-    ) -> Vec<WalkedBlock<T>> {
-        let starts = (self.blocks.iter())
-            .map(|(start, _, _)| *start)
-            .collect::<std::collections::BTreeSet<_>>();
-        let mut walked = self.blocks.iter().collect::<Vec<_>>();
-        walked.sort_by_key(|(start, _, _)| *start);
-        let mut items = items.into_iter().peekable();
-        let mut placed = Vec::with_capacity(walked.len());
-        for &(start, size, ref successors) in walked {
-            while items.next_if(|item| address(item) < start).is_some() {}
-            let mut held = Vec::new();
-            while let Some(item) = items.next_if(|item| address(item) < start + size) {
-                held.push(item);
-            }
-            let dispatch =
-                (held.last()).is_some_and(|item| self.dispatches.contains(&address(item)));
-            let mut edges = edges_of(successors, dispatch, |target| starts.contains(&target));
+    /// Whether a block starts at `address`. `O(log B)`.
+    fn starts(&self, address: u64) -> bool {
+        (self.blocks)
+            .binary_search_by_key(&address, |(start, _, _)| *start)
+            .is_ok()
+    }
+
+    /// Whether the block over `start..end` holds a dispatch whose table was read. `O(log D)`.
+    fn dispatches_in(&self, start: u64, end: u64) -> bool {
+        self.dispatches.range(start..end).next().is_some()
+    }
+
+    /// Each block in address order with its typed edges, each edge to a block of the shape: what
+    /// `afb` lists. `O(B + S log B)` over S successors, with the pads' unwind edges.
+    fn blocks(&self) -> impl Iterator<Item = Block> + '_ {
+        self.blocks.iter().map(|&(start, size, ref successors)| {
+            let end = start.saturating_add(size);
+            let dispatch = self.dispatches_in(start, end);
+            let mut edges = edges_of(successors, dispatch, |target| self.starts(target));
             let calls = self.unwinds.partition_point(|(call, _)| *call < start)
-                ..self
-                    .unwinds
-                    .partition_point(|(call, _)| *call < start + size);
+                ..self.unwinds.partition_point(|(call, _)| *call < end);
             let pads = self.unwinds[calls].iter().map(|&(_, target)| GraphEdge {
                 target,
                 kind: EdgeKind::Unwind,
             });
-            add_new(
-                &mut edges,
-                pads.filter(|edge| starts.contains(&edge.target)),
-            );
-            placed.push((start, size, held, edges));
+            add_new(&mut edges, pads.filter(|edge| self.starts(edge.target)));
+            Block {
+                address: start,
+                size,
+                edges,
+            }
+        })
+    }
+
+    /// [`Self::blocks`], each with the items, sorted by `address`, whose address it holds, each
+    /// placed once: what `agf` draws and `afi` counts. `O(B + S log B + I)`.
+    fn placed<T>(
+        &self,
+        items: impl IntoIterator<Item = T>,
+        address: impl Fn(&T) -> u64,
+    ) -> Vec<(Block, Vec<T>)> {
+        let mut items = items.into_iter().peekable();
+        let mut placed = Vec::with_capacity(self.blocks.len());
+        for block in self.blocks() {
+            while items
+                .next_if(|item| address(item) < block.address)
+                .is_some()
+            {}
+            let end = block.address.saturating_add(block.size);
+            let mut held = Vec::new();
+            while let Some(item) = items.next_if(|item| address(item) < end) {
+                held.push(item);
+            }
+            placed.push((block, held));
         }
         placed
     }
@@ -250,14 +349,14 @@ impl Shape {
         let spans =
             (artifact.obligations().native_spans().values()).map(|span| span.instruction_addr());
         let pads = (pads.into_iter()).flat_map(|pads| &pads.blocks);
-        let runs = pads.flat_map(|block| block.lifted.instructions.iter().map(|run| run.addr));
+        let runs = pads.flat_map(|block| block.lifted().instructions.iter().map(|run| run.addr));
         let starts = spans.chain(runs).collect::<std::collections::BTreeSet<_>>();
         (self.placed(starts, |start| *start).into_iter())
-            .map(|(addr, size, held, edges)| super::info::Block {
-                addr,
-                size,
+            .map(|(block, held)| super::info::Block {
+                addr: block.address,
+                size: block.size,
                 instructions: held.len(),
-                successors: edges.len(),
+                successors: block.edges.len(),
             })
             .collect()
     }
@@ -281,7 +380,7 @@ fn flow_edges(lines: &[Line], shape: &Shape) -> Vec<FlowEdge> {
         else {
             continue;
         };
-        let dispatch = shape.dispatches.contains(&lines[last].address);
+        let dispatch = shape.dispatches_in(*address, address.saturating_add(*size));
         for edge in edges_of(successors, dispatch, |target| at(target).is_some()) {
             if !matches!(edge.kind, EdgeKind::Jump | EdgeKind::Taken) {
                 continue;
@@ -465,6 +564,11 @@ impl Survey {
         entries
     }
 
+    /// Whether the walk of the body at `entry` reached an instruction that enters the supervisor.
+    pub(super) fn enters_the_supervisor(&self, entry: u64) -> bool {
+        self.supervisor.contains_key(&entry)
+    }
+
     /// Whether the body at `entry` was walked as Thumb, or why it was not walked.
     pub(super) fn walked_in(&self, entry: u64) -> Option<Result<bool, &NativeRefusal>> {
         self.walked
@@ -486,10 +590,10 @@ pub struct Syscall {
 }
 
 /// The one decoder a body was walked with, whatever the address.
-struct Walked<'m>(&'m crate::machine::Machine);
+struct Walked<'m>(crate::machine::Decoder<'m>);
 
 impl Decoders for Walked<'_> {
-    fn at(&self, _vaddr: u64) -> Option<&crate::machine::Machine> {
+    fn at(&self, _vaddr: u64) -> Option<crate::machine::Decoder<'_>> {
         Some(self.0)
     }
 }
@@ -534,25 +638,25 @@ fn gaps(lines: &[Line], holders: Option<&crate::discovery::Holders>) -> Vec<crat
     gaps
 }
 
-impl<S: Source + 'static> OpenProgram<S> {
+impl<S: Source + Sync + 'static> OpenProgram<S> {
     /// One function's analysis, done once per state of this program.
     pub fn prepared(&mut self, entry: u64) -> Result<Arc<Prepared>, String> {
-        self.start_request();
-        self.prepare(entry)
+        self.request(|this| this.prepare(entry))
     }
 
     /// One function's walk, dispatches followed, walked again where it was dropped.
     pub fn walk(&mut self, entry: u64) -> Result<Arc<crate::native::Walk>, String> {
-        self.start_request();
-        self.loaded()?;
-        self.assembled()?;
-        let key = (entry, self.view().thumb_at(entry));
-        let walking =
-            (self.db.get::<super::analysis::Walked>(&key)).map_err(|cycle| format!("{cycle:?}"))?;
-        walking
-            .resolved()
-            .cloned()
-            .map_err(|refusal| refusal.to_string())
+        self.request(|this| {
+            this.loaded()?;
+            this.assembled()?;
+            let key = (entry, this.view().thumb_at(entry));
+            let walking = (this.db.get::<super::analysis::Walked>(&key))
+                .map_err(|cycle| format!("{cycle:?}"))?;
+            walking
+                .resolved()
+                .cloned()
+                .map_err(|refusal| refusal.to_string())
+        })
     }
 
     /// The body of the function at `entry` for a reader that lists it: dispatches followed where
@@ -598,89 +702,96 @@ impl<S: Source + 'static> OpenProgram<S> {
     /// One function rendered, or the record of why it was not; an address nothing maps names no
     /// function, so it is the request's error.
     pub fn rendered(&mut self, entry: u64) -> Result<Rendering, String> {
-        self.start_request();
-        let key = self.analysis_key(entry);
-        let render = self.db.get::<super::analysis::Rendered>(&key);
-        let render = render.map_err(|cycle| format!("{cycle:?}"))?;
-        let rendering = &render.0.rendering;
-        match &rendering.refused {
-            Some(refusal) if refusal.names_no_function() => Err(refusal.to_string()),
-            _ => Ok(Rendering::clone(rendering)),
-        }
+        self.request(|this| {
+            let key = this.analysis_key(entry);
+            let render = this.db.get::<super::analysis::Rendered>(&key);
+            let render = render.map_err(|cycle| format!("{cycle:?}"))?;
+            let rendering = &render.0.rendering;
+            match &rendering.refused {
+                Some(refusal) if refusal.names_no_function() => Err(refusal.to_string()),
+                _ => Ok(Rendering::clone(rendering)),
+            }
+        })
     }
 
     /// What one function is, read off the sealed analysis every rendering draws from; where the
     /// analysis refused, what the walk shows and the record (ROADMAP D29).
     pub fn function_info(&mut self, entry: u64) -> Result<super::info::FunctionInfo, String> {
-        self.start_request();
-        let view = self.view();
-        let noreturn = view.exit(entry, view.thumb_at(entry));
-        let prepared = match self.analysed(entry) {
-            Ok(prepared) => prepared,
-            // A stop is the request's, and an address nothing maps names no function.
-            Err(refusal) if refusal.stopped() || refusal.names_no_function() => {
-                return Err(refusal.to_string());
-            }
-            Err(refusal) => {
-                let graph = self.graph_of(entry).ok();
-                let blocks = graph.as_ref().map_or(&[][..], |graph| &graph.blocks);
-                let info = super::info::FunctionInfo::refused(entry, blocks, noreturn, refusal);
-                return Ok(info);
-            }
-        };
-        let artifact = prepared.artifact().artifact();
-        let pads = (self.body_of(entry).ok())
-            .zip(self.target(entry).ok())
-            // A pad walk that panics leaves the description without pads, as a listing's does.
-            .and_then(|(walk, target)| isolated(|| walk.pads(target.disasm, &view)).ok());
-        let shape = proved_shape(&prepared, pads.as_ref());
-        let blocks = shape.info_blocks(artifact, pads.as_ref());
-        let read = |sealed: &SealedFunctionAnalysis| {
-            let facts = sealed.facts();
-            super::info::FunctionInfo::read(entry, artifact, facts, noreturn, blocks.clone())
-        };
-        // The frame's locals are the frame model's, whichever pipeline renders (ADR frame-model).
-        self.read_sealed(entry, &prepared, read)?
-            .map_err(|refused| refused.diagnostics.route_reason.unwrap_or_default())
+        self.request(|this| {
+            let view = this.view();
+            let noreturn = view.exit(entry, view.thumb_at(entry));
+            let prepared = match this.analysed(entry) {
+                Ok(prepared) => prepared,
+                // An address nothing maps names no function.
+                Err(refusal) if refusal.names_no_function() => {
+                    return Err(refusal.to_string());
+                }
+                Err(refusal) => {
+                    let graph = this.graph_of(entry).ok();
+                    let blocks = graph.as_ref().map_or(&[][..], |graph| &graph.blocks);
+                    let info = super::info::FunctionInfo::refused(entry, blocks, noreturn, refusal);
+                    return Ok(info);
+                }
+            };
+            let artifact = prepared.artifact().artifact();
+            // The analysis read this walk, so it stands; its shape is the one `afb` lists.
+            let walk = this.body_of(entry).map_err(|refusal| refusal.to_string())?;
+            let pads = (this.target(entry).ok())
+                // A pad walk that panics leaves the description without pads, as a listing's does.
+                .and_then(|target| target.decoder().ok())
+                .and_then(|disasm| isolated(|| walk.pads(disasm, &view)).ok());
+            let shape = walked_shape(&walk, pads.as_ref());
+            let blocks = shape.info_blocks(artifact, pads.as_ref());
+            let read = |sealed: &SealedFunctionAnalysis| {
+                let facts = sealed.facts();
+                super::info::FunctionInfo::read(entry, artifact, facts, noreturn, blocks.clone())
+            };
+            // The frame's locals are the frame model's, whichever pipeline renders (ADR frame-model).
+            this.read_sealed(entry, &prepared, read)?
+                .map_err(|refused| refused.diagnostics.route_reason.unwrap_or_default())
+        })
     }
 
     /// The operations Sleigh produced for one function, before any analysis.
     pub fn lifted(&mut self, entry: u64) -> Result<String, String> {
-        self.start_request();
-        self.loaded()?;
-        self.assembled()?;
-        let walk = self.body_of(entry).map_err(|refusal| refusal.to_string())?;
-        Ok(crate::native::lifted(&self.target(entry)?, &walk))
+        self.request(|this| {
+            this.loaded()?;
+            this.assembled()?;
+            let walk = this.body_of(entry).map_err(|refusal| refusal.to_string())?;
+            Ok(crate::native::lifted(&this.target(entry)?, &walk))
+        })
     }
 
     /// A run of instructions, each carrying what its own run of neighbours
     /// shows. Nothing is walked or prepared.
     pub fn listing(&mut self, request: Listing) -> Result<Answer<Vec<Line>>, String> {
-        self.start_request();
-        self.loaded()?;
-        // A machine it cannot assemble still lists, with no callee parameters and nothing saying what a call clobbers.
-        if let Err(reason) = self.assembled() {
-            r2il::refusal_evidence!("call-effect", "{:#x}: {reason}", request.start);
-        }
-        Ok(crate::query::listing(
-            &self.answered(None),
-            request,
-            Work::BlockLocal,
-        ))
+        self.request(|this| {
+            this.loaded()?;
+            // A machine it cannot assemble still lists, with no callee parameters and nothing saying what a call clobbers.
+            if let Err(reason) = this.assembled() {
+                r2il::refusal_evidence!("call-effect", "{:#x}: {reason}", request.start);
+            }
+            Ok(crate::query::listing(
+                &this.answered(None),
+                request,
+                Work::BlockLocal,
+            ))
+        })
     }
 
     /// A run of instructions, each lifted alone with the registers it reads and writes and its operations.
     pub fn instructions(&mut self, request: Listing) -> Result<Answer<Vec<Instruction>>, String> {
-        self.start_request();
-        self.loaded()?;
-        if let Err(reason) = self.assembled() {
-            r2il::refusal_evidence!("call-effect", "{:#x}: {reason}", request.start);
-        }
-        Ok(crate::query::instructions(
-            &self.answered(None),
-            request,
-            Work::BlockLocal,
-        ))
+        self.request(|this| {
+            this.loaded()?;
+            if let Err(reason) = this.assembled() {
+                r2il::refusal_evidence!("call-effect", "{:#x}: {reason}", request.start);
+            }
+            Ok(crate::query::instructions(
+                &this.answered(None),
+                request,
+                Work::BlockLocal,
+            ))
+        })
     }
 
     /// One function listed block by block, each line carrying what the
@@ -699,43 +810,95 @@ impl<S: Source + 'static> OpenProgram<S> {
     /// an isolation boundary, so no defect in one function's listing unwinds
     /// through the caller.
     pub fn function_listing(&mut self, entry: u64) -> Result<FunctionListing, String> {
-        self.start_request();
-        Ok(self.listed_body(entry)?.0)
+        self.request(|this| this.listed_body(entry))
     }
 
-    /// One function's control-flow graph: the listing's blocks, each with its
-    /// lines and its typed edges. It stands where the analysis refuses, as the
-    /// listing does, and then follows a dispatch only where its table was read.
-    ///
-    /// O(body + lines): one walk, which the listing already makes.
+    /// [`FunctionBlocks`], `Ok(Err)` where the body cannot be walked; asking no analysis, it notes no
+    /// block dead (OR7). O(body + B log B).
+    pub fn function_blocks(
+        &mut self,
+        entry: u64,
+    ) -> Result<Result<FunctionBlocks, NativeRefusal>, String> {
+        self.request(|this| {
+            let (_, walked) = match this.walked_view(entry)? {
+                Ok(walked) => walked,
+                Err(refusal) => return Ok(Err(refusal)),
+            };
+            Ok(Ok(FunctionBlocks {
+                entry,
+                blocks: walked.shape.blocks().collect(),
+                unfollowed: walked.unfollowed,
+            }))
+        })
+    }
+
+    /// [`FunctionGraph`]; a body that cannot be walked is refused. O(body + lines): one walk, each
+    /// line placed once.
     pub fn function_graph(&mut self, entry: u64) -> Result<FunctionGraph, String> {
-        self.start_request();
-        self.graph_of(entry)
+        self.request(|this| this.graph_of(entry))
     }
 
     /// One function's graph, within a request already started.
     fn graph_of(&self, entry: u64) -> Result<FunctionGraph, String> {
-        let (listing, shape) = self.listed_body(entry)?;
+        let (target, walked) = self
+            .walked_view(entry)?
+            .map_err(|refusal| refusal.to_string())?;
+        let lines = isolated(|| self.walked_lines(&target, entry, &walked.lifted).value);
+        let lines =
+            lines.map_err(|panicked| format!("no graph at {entry:#x}: its lines {panicked}"))?;
         // Both are in address order, so each line is placed once.
-        let placed = shape.placed(listing.lines.value, |line| line.address);
+        let placed = walked.shape.placed(lines, |line| line.address);
         let blocks = (placed.into_iter())
-            .map(|(address, size, lines, edges)| GraphBlock {
-                address,
-                size,
-                lines,
-                edges,
-            })
+            .map(|(block, lines)| GraphBlock { block, lines })
             .collect();
         Ok(FunctionGraph {
             entry,
             blocks,
-            refused: listing.refused,
+            unfollowed: walked.unfollowed,
         })
     }
 
-    /// The listing and the shape of the body it lists, within a request already started; the
-    /// listing's edges are read off the shape once, `O(B log L)`.
-    fn listed_body(&self, entry: u64) -> Result<(FunctionListing, Shape), String> {
+    /// The function at `entry` and its walk's view, within a request already started: `Ok(Err)`
+    /// where its body cannot be walked. Asks `Walked` alone. O(body).
+    fn walked_view(
+        &self,
+        entry: u64,
+    ) -> Result<Result<(crate::native::NativeTarget<'_>, WalkView), NativeRefusal>, String> {
+        self.loaded()?;
+        self.assembled()?;
+        let target = self.target(entry)?;
+        let walk = match self.body_of(entry) {
+            Ok(walk) => walk,
+            Err(error) if refuses_the_body(&error) => return Ok(Err(error)),
+            Err(error) => return Err(unwalked(entry, error)),
+        };
+        let disasm = match target.decoder() {
+            Ok(disasm) => disasm,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let view = isolated(|| WalkView::of(disasm, &self.view(), &walk))
+            .map_err(|panicked| format!("nothing is listed at {entry:#x}: its pads {panicked}"))?;
+        Ok(Ok((target, view)))
+    }
+
+    /// A walked body's lines, claiming only what each line and the walked def-use show. O(lines).
+    fn walked_lines(
+        &self,
+        target: &crate::native::NativeTarget<'_>,
+        entry: u64,
+        lifted: &[r2il::R2ILBlock],
+    ) -> Answer<Vec<Line>> {
+        let body = WalkedBody::new(entry, lifted, target.arch);
+        let answered = Answered {
+            body: Some(&body),
+            ..self.answered(None)
+        };
+        listed_by_block(&answered, lifted)
+    }
+
+    /// The listing, within a request already started; its edges are read off the shape of the body
+    /// it lists once, `O(B log L)`.
+    fn listed_body(&self, entry: u64) -> Result<FunctionListing, String> {
         let (mut listing, shape) = self.listed_shape(entry)?;
         listing.edges = flow_edges(&listing.lines.value, &shape);
         // The survey every request reads: its caller sets, never the reference index (D566). A survey
@@ -748,7 +911,7 @@ impl<S: Source + 'static> OpenProgram<S> {
         // Default-deny: with no survey, no byte is known held.
         let holders = survey.as_ref().map(|survey| &survey.holders);
         listing.gaps = gaps(&listing.lines.value, holders);
-        Ok((listing, shape))
+        Ok(listing)
     }
 
     /// [`Self::listed_body`] before its edges are read.
@@ -786,10 +949,12 @@ impl<S: Source + 'static> OpenProgram<S> {
         let walking = (self.db.get::<super::analysis::Walked>(&key))
             .map_err(|cycle| NativeRefusal::Prepare(format!("{cycle:?}")))?;
         let walk = walking.0.as_ref().map_err(Clone::clone)?;
-        let mut lifted = walk.lifted();
-        let pads = walk.pads(target.disasm, &self.view());
-        lifted.extend(pads.blocks.iter().map(|block| block.lifted.clone()));
-        lifted.sort_by_key(|block| block.addr);
+        let WalkView {
+            shape,
+            lifted,
+            pads,
+            ..
+        } = WalkView::of(target.decoder()?, &self.view(), walk);
         let body = WalkedBody::new(entry, &lifted, target.arch);
         // The `ret` notes read the sealed fact `afi` reads; a refused seal states none (D584).
         let sealed = match self.sealing(entry) {
@@ -801,7 +966,6 @@ impl<S: Source + 'static> OpenProgram<S> {
             .and_then(|sealed| sealed.facts().return_type());
         // The header reads the frame answer `afi` reads, off the seal the `ret` notes read.
         let noreturn = self.view().exit(entry, key.1);
-        let shape = proved_shape(prepared, Some(&pads));
         // Isolated on its own: a defect reading the header drops the header, never the lines.
         let info = sealed.as_ref().and_then(|sealed| {
             let artifact = prepared.artifact().artifact();
@@ -841,16 +1005,14 @@ impl<S: Source + 'static> OpenProgram<S> {
     ) -> Result<(FunctionListing, Shape), String> {
         let walk = match self.body_of(entry) {
             Ok(walk) => walk,
-            Err(NativeRefusal::Panicked { location, message }) => {
-                let panicked = crate::isolation::Panicked { location, message };
+            Err(error @ NativeRefusal::Panicked { .. }) => {
+                let unwalked = unwalked(entry, error);
                 return Err(format!(
-                    "nothing is listed at {entry:#x}: the walk {panicked}, after the analysis was refused: {reason}"
+                    "{unwalked}, after the analysis was refused: {reason}"
                 ));
             }
+            Err(error) if error.names_no_function() => return Err(error.to_string()),
             Err(error) => {
-                if error.names_no_function() {
-                    return Err(error.to_string());
-                }
                 let listing = FunctionListing {
                     lines: Answer::complete(Vec::new()),
                     refused: Some(AnalysisRefused {
@@ -865,59 +1027,36 @@ impl<S: Source + 'static> OpenProgram<S> {
                 return Ok((listing, shape));
             }
         };
-        let body = walk.body();
-        let unresolved = body
-            .unresolved
-            .iter()
-            .filter(|stop| stop.reason == crate::body::UnresolvedReason::IndirectBranch)
-            .map(|stop| stop.addr)
-            .collect();
-        let mut lifted = walk.lifted();
-        let dispatches = lifted
-            .iter()
-            .filter_map(|block| Some(block.switch_info.as_ref()?.switch_addr))
-            .collect::<Vec<_>>();
-        let blocks = (body.blocks.iter()).map(|block| {
-            let successors = block.successors.clone();
-            (block.lifted.addr, u64::from(block.lifted.size), successors)
-        });
-        let pads = walk.pads(target.disasm, &self.view());
-        let shape = shape_of(blocks, dispatches.into_iter(), Some(&pads));
-        lifted.extend(pads.blocks.iter().map(|block| block.lifted.clone()));
-        lifted.sort_by_key(|block| block.addr);
-        let walked = WalkedBody::new(entry, &lifted, target.arch);
-        let answered = Answered {
-            body: Some(&walked),
-            ..self.answered(None)
-        };
+        let disasm = target.decoder().map_err(|refusal| refusal.to_string())?;
+        let walked = WalkView::of(disasm, &self.view(), &walk);
         let listing = FunctionListing {
-            lines: listed_by_block(&answered, &lifted),
-            refused: Some(AnalysisRefused { reason, unresolved }),
+            lines: self.walked_lines(target, entry, &walked.lifted),
+            refused: Some(AnalysisRefused {
+                reason,
+                unresolved: walked.unfollowed.unresolved,
+            }),
             edges: Vec::new(),
             header: Header::default(),
             gaps: Vec::new(),
         };
-        Ok((listing, shape))
+        Ok((listing, walked.shape))
     }
 
     /// Survey the program once, radare2's `aa`: later answers are faster, never different (D573).
     pub fn analyse_program(&mut self) -> Result<(), String> {
-        self.start_request();
-        self.surveyed().map(|_| ())
+        self.request(|this| this.surveyed().map(|_| ()))
     }
 
     /// Every function the program has, from what the container states and
     /// what the bodies reach.
     pub fn functions(&mut self) -> Result<Vec<Discovered>, String> {
-        self.start_request();
-        Ok(self.surveyed()?.functions.clone())
+        self.request(|this| Ok(this.surveyed()?.functions.clone()))
     }
 
     /// Every address the container states or a body reaches as a function that holds no code
     /// the file backs, with the strongest reason given, in address order; none is a function.
     pub fn placeless_starts(&mut self) -> Result<BTreeMap<u64, Confidence>, String> {
-        self.start_request();
-        Ok(self.surveyed()?.placeless.clone())
+        self.request(|this| Ok(this.surveyed()?.placeless.clone()))
     }
 
     /// The entries of every believed body whose walk decoded this address as
@@ -925,18 +1064,18 @@ impl<S: Source + 'static> OpenProgram<S> {
     /// share a tail, none outside every body. O(log n) once discovery has
     /// walked the program at this state of its bytes.
     pub fn functions_holding(&mut self, vaddr: u64) -> Result<Vec<u64>, String> {
-        self.start_request();
-        Ok(self.surveyed()?.holders.at(vaddr).to_vec())
+        self.request(|this| Ok(this.surveyed()?.holders.at(vaddr).to_vec()))
     }
 
     /// The function `afi @ vaddr` describes, as radare2's does: one listed there, else the first
     /// believed body holding `vaddr`, else `vaddr` itself (D576). O(log n) once surveyed.
     pub fn function_at(&mut self, vaddr: u64) -> Result<u64, String> {
-        self.start_request();
-        let survey = self.surveyed()?;
-        let listed = (survey.functions).binary_search_by_key(&vaddr, |found| found.address);
-        let holder = survey.holders.at(vaddr).first().copied();
-        Ok(listed.map_or(holder.unwrap_or(vaddr), |_| vaddr))
+        self.request(|this| {
+            let survey = this.surveyed()?;
+            let listed = (survey.functions).binary_search_by_key(&vaddr, |found| found.address);
+            let holder = survey.holders.at(vaddr).first().copied();
+            Ok(listed.map_or(holder.unwrap_or(vaddr), |_| vaddr))
+        })
     }
 
     /// The address a spelling a listing prints names: a name the table holds, else an unnamed
@@ -953,10 +1092,11 @@ impl<S: Source + 'static> OpenProgram<S> {
         if r2source::unnamed_function(entry) != spelling {
             return Ok(None);
         }
-        self.start_request();
-        let survey = self.surveyed()?;
-        let listed = (survey.functions).binary_search_by_key(&entry, |found| found.address);
-        Ok(listed.is_ok().then_some(entry))
+        self.request(|this| {
+            let survey = this.surveyed()?;
+            let listed = (survey.functions).binary_search_by_key(&entry, |found| found.address);
+            Ok(listed.is_ok().then_some(entry))
+        })
     }
 
     /// Every function's basic blocks and their bytes, from the walk discovery
@@ -965,8 +1105,7 @@ impl<S: Source + 'static> OpenProgram<S> {
     /// The walk follows no dispatch table, so a jump table's arms are not
     /// counted; one resolved body for every consumer is P6.
     pub fn function_extents(&mut self) -> Result<BTreeMap<u64, crate::body::TraceExtent>, String> {
-        self.start_request();
-        Ok(self.surveyed()?.extents.clone())
+        self.request(|this| Ok(this.surveyed()?.extents.clone()))
     }
 
     /// Every instruction in a believed body that enters the kernel, with the
@@ -978,37 +1117,58 @@ impl<S: Source + 'static> OpenProgram<S> {
     /// value the platform's number register holds there, proven or not given.
     /// A site two bodies share takes their number where they agree.
     pub fn syscalls(&mut self) -> Result<Vec<Syscall>, String> {
-        self.start_request();
-        let sites = self.surveyed()?.supervisor.clone();
-        let container = self.source().container();
-        let table = r2abi::Syscalls::for_kernel(
-            super::kernel(container),
-            &container.arch.name,
-            container.arch.bits,
-        );
-        let mut found = BTreeMap::<u64, Option<u64>>::new();
-        for (entry, calls) in sites {
-            let numbers = match &table {
-                Some(table) => self.syscall_numbers(entry, table)?,
-                None => BTreeMap::new(),
-            };
-            for site in calls {
-                let number = numbers.get(&site).copied().flatten();
-                // Two bodies that disagree prove neither number.
-                let held = found.entry(site).or_insert(number);
-                *held = held.filter(|_| *held == number);
+        self.request(|this| {
+            let sites = this.surveyed()?.supervisor.clone();
+            let container = this.source().container();
+            let table = r2abi::Syscalls::for_kernel(
+                super::kernel(container),
+                &container.arch.name,
+                container.arch.bits,
+            );
+            let mut found = BTreeMap::<u64, Option<u64>>::new();
+            for (entry, calls) in sites {
+                let numbers = match &table {
+                    Some(table) => this.syscall_numbers(entry, table)?,
+                    None => BTreeMap::new(),
+                };
+                agreed(&mut found, calls, &numbers);
             }
+            Ok(found
+                .into_iter()
+                .map(|(address, number)| Syscall {
+                    address,
+                    number,
+                    name: number
+                        .zip(table.as_ref())
+                        .and_then(|(number, table)| table.name(number).map(str::to_owned)),
+                })
+                .collect())
+        })
+    }
+
+    /// Each owner's lines of the addresses `asked` of it, walking each owner once, in address
+    /// order; none where nothing is asked.
+    fn asked_lines(
+        &self,
+        view: &View<'_, S>,
+        survey: &Survey,
+        asked: BTreeMap<u64, Vec<u64>>,
+    ) -> Result<Vec<Line>, String> {
+        let mut lines = Vec::new();
+        if asked.is_empty() {
+            return Ok(lines);
         }
-        Ok(found
-            .into_iter()
-            .map(|(address, number)| Syscall {
-                address,
-                number,
-                name: number
-                    .zip(table.as_ref())
-                    .and_then(|(number, table)| table.name(number).map(str::to_owned)),
-            })
-            .collect())
+        let walker = super::returns::Walking::new(view.clone(), true)?;
+        for (owner, addresses) in asked {
+            self.db.poll();
+            let thumb = match survey.walked_in(owner) {
+                Some(Ok(thumb)) => thumb,
+                _ => return Err(format!("{owner:#x} holds a reference and was not walked")),
+            };
+            lines.extend(claimed_lines(view, &walker, (owner, thumb), addresses)?);
+        }
+        lines.sort_by_key(|line| line.address);
+        Ok(lines)
     }
 
     /// The number each supervisor call in one body proves, by instruction; a
@@ -1041,55 +1201,48 @@ impl<S: Source + 'static> OpenProgram<S> {
     /// Each body's blocks are listed as `pdf` lists them and the index is what
     /// those lines claim, in the instruction set discovery walked the body in.
     pub fn references(&mut self) -> Result<Answer<Arc<References>>, String> {
-        self.start_request();
-        // A callee's body is read in the instruction set discovery settled, so that is settled first.
-        self.loaded()?;
-        let index = self.db.get::<ReferenceIndex>(&());
-        let index = index.map_err(|cycle| format!("{cycle:?}"))?;
-        let index = index.as_ref().clone()?;
-        Ok(Answer::complete(index.0))
+        self.request(|this| {
+            // A callee's body is read in the instruction set discovery settled, so that is settled first.
+            this.loaded()?;
+            let index = this.db.get::<ReferenceIndex>(&());
+            let index = index.map_err(|cycle| format!("{cycle:?}"))?;
+            let index = index.as_ref().clone()?;
+            Ok(Answer::complete(index.0))
+        })
     }
 
     /// Every reference to `wanted` with its line, each first owner listed again once (D612):
     /// `O(log R + k)` into the index, then `O(sum of the first owners' bodies)`.
     pub fn references_to(&mut self, wanted: u64) -> Result<ReferencesTo, String> {
         let index = self.references()?.value;
-        let survey = self.surveyed()?;
-        let view = self.view();
-        // Each owner's wanted addresses: the line of a claim is its first owner's (`Indexing::read`).
-        let mut asked = BTreeMap::<u64, Vec<u64>>::new();
-        for (_, claim) in index.to(wanted).filter(|(_, claim)| !claim.word) {
-            let owner = *claim
-                .owners
-                .first()
-                .ok_or("a claimed instruction with no owner")?;
-            asked.entry(owner).or_default().push(claim.address);
-        }
-        let mut lines = Vec::new();
-        if !asked.is_empty() {
-            let walker = super::returns::Walking::new(view.clone(), true)?;
-            for (owner, addresses) in asked {
-                let thumb = match survey.walked_in(owner) {
-                    Some(Ok(thumb)) => thumb,
-                    _ => return Err(format!("{owner:#x} holds a reference and was not walked")),
-                };
-                lines.extend(claimed_lines(&view, &walker, (owner, thumb), addresses)?);
+        // The lines are a request of their own, under the same stop.
+        self.request(|this| {
+            let survey = this.surveyed()?;
+            let view = this.view();
+            // Each owner's wanted addresses: the line of a claim is its first owner's (`Indexing::read`).
+            let mut asked = BTreeMap::<u64, Vec<u64>>::new();
+            for (_, claim) in index.to(wanted).filter(|(_, claim)| !claim.word) {
+                let owner = *claim
+                    .owners
+                    .first()
+                    .ok_or("a claimed instruction with no owner")?;
+                asked.entry(owner).or_default().push(claim.address);
             }
-            lines.sort_by_key(|line| line.address);
-        }
-        let mut referring = Vec::new();
-        for (fact, claim) in index.to(wanted) {
-            let line = match claim.word {
-                true => None,
-                false => Some(line_at(&lines, claim.address)?),
-            };
-            referring.push(Referring {
-                fact: *fact,
-                owners: claim.owners.to_vec(),
-                line,
-            });
-        }
-        Ok(ReferencesTo { referring, index })
+            let lines = this.asked_lines(&view, &survey, asked)?;
+            let mut referring = Vec::new();
+            for (fact, claim) in index.to(wanted) {
+                let line = match claim.word {
+                    true => None,
+                    false => Some(line_at(&lines, claim.address)?),
+                };
+                referring.push(Referring {
+                    fact: *fact,
+                    owners: claim.owners.to_vec(),
+                    line,
+                });
+            }
+            Ok(ReferencesTo { referring, index })
+        })
     }
 
     /// Discovery over the whole program, which settles each function's instruction set and whether it returns.
@@ -1121,7 +1274,7 @@ impl<S: Source + 'static> OpenProgram<S> {
 /// Every reference the program makes, from every function discovery believes, with the coverage it was read over.
 pub(super) struct ReferenceIndex;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for ReferenceIndex {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for ReferenceIndex {
     type Key = ();
     type Value = Result<super::analysis::Shared<References>, String>;
     const NAME: &'static str = "reference-index";
@@ -1130,21 +1283,10 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for ReferenceIndex {
     fn compute(db: &Db<ProgramInputs<S>>, (): &()) -> Self::Value {
         indexed(&View::new(db, true)).map(|index| super::analysis::Shared(Arc::new(index)))
     }
-
-    /// A body the request's control stopped is unread for now, as `Walked` held it.
-    fn hold(value: &Self::Value) -> crate::query::db::Hold {
-        let unread = value.as_ref().map(|index| index.0.coverage.unread.values());
-        let stopped =
-            |unread: &Unread| matches!(unread, Unread::Refused(refusal) if refusal.stopped());
-        match unread.is_ok_and(|mut unread| unread.any(stopped)) {
-            true => crate::query::db::Hold::Stopped,
-            false => crate::query::db::Hold::Held,
-        }
-    }
 }
 
 /// Read every believed body's references, each from the walk `pdf` and `afb` read.
-fn indexed<S: Source + 'static>(view: &View<'_, S>) -> Result<References, String> {
+fn indexed<S: Source + Sync + 'static>(view: &View<'_, S>) -> Result<References, String> {
     let survey = view.db.get::<SurveyQuery>(&());
     let survey = survey.map_err(|cycle| format!("{cycle:?}"))?;
     let survey = survey.as_ref().clone()?.0;
@@ -1157,7 +1299,7 @@ fn indexed<S: Source + 'static>(view: &View<'_, S>) -> Result<References, String
     let writes = &view.source().container().loader_writes;
     index.read_words(
         writes,
-        |at| crate::native::Program::holds_code(view, at),
+        |at| crate::native::AloneProgram::holds_code(view, at),
         &mut coverage,
     );
     // A program that states no function is never assembled, and has nothing to index.
@@ -1165,7 +1307,10 @@ fn indexed<S: Source + 'static>(view: &View<'_, S>) -> Result<References, String
         return Ok(index.finish(coverage));
     }
     let walker = super::returns::Walking::new(view.clone(), true)?;
+    // Each body listed on the pool where it reads apart; the rest here, in address order (D717).
+    let mut listed = super::lines::listed(view, &survey, walked);
     for (&entry, thumb) in walked {
+        view.db.poll();
         let thumb = match thumb {
             Ok(thumb) => *thumb,
             Err(refusal) => {
@@ -1175,13 +1320,17 @@ fn indexed<S: Source + 'static>(view: &View<'_, S>) -> Result<References, String
                 continue;
             }
         };
-        match listed_lines(view, &walker, entry, thumb)? {
-            Ok((lines, unresolved)) => {
+        let claimed = match listed.remove(&entry) {
+            Some(claimed) => claimed,
+            None => claimed(entry, listed_lines(view, &walker, entry, thumb)?),
+        };
+        match claimed {
+            Ok((claims, unresolved)) => {
                 if !unresolved.is_empty() {
                     coverage.unresolved.insert(entry, unresolved);
                 }
                 coverage.read.push(entry);
-                index.read(entry, lines);
+                index.read(claims);
             }
             Err((unread, unresolved)) => {
                 if !unresolved.is_empty() {
@@ -1194,12 +1343,23 @@ fn indexed<S: Source + 'static>(view: &View<'_, S>) -> Result<References, String
     Ok(index.finish(coverage))
 }
 
-/// One body's lines, or why it is unread, each beside where its walk stopped.
-type ListedLines =
-    Result<(Vec<Line>, Vec<crate::body::Unresolved>), (Unread, Vec<crate::body::Unresolved>)>;
+/// One body's listing, or why it is unread, each beside where its walk stopped.
+pub(super) type ListedAs<T> =
+    Result<(T, Vec<crate::body::Unresolved>), (Unread, Vec<crate::body::Unresolved>)>;
+
+/// One body's lines, or why it is unread.
+pub(super) type ListedLines = ListedAs<Vec<Line>>;
+
+/// One body's listing as the index keeps it: its claims, no line (D759).
+pub(super) type ListedClaims = ListedAs<Claims>;
+
+/// What `entry`'s listing leaves in the index, its lines dropped: `O(lines)`.
+pub(super) fn claimed(entry: u64, listed: ListedLines) -> ListedClaims {
+    listed.map(|(lines, unresolved)| (Claims::of(entry, &lines), unresolved))
+}
 
 /// One walked body listed as the index reads it, with where its walk stopped: `O(body)`.
-fn listed_lines<S: Source + 'static>(
+fn listed_lines<S: Source + Sync + 'static>(
     view: &View<'_, S>,
     walker: &super::returns::Walking<'_, S>,
     entry: u64,
@@ -1210,19 +1370,29 @@ fn listed_lines<S: Source + 'static>(
         Ok(walk) => walk,
         Err(refusal) => return Ok(Err((Unread::Refused(refusal), Vec::new()))),
     };
-    let unresolved = walk.body.unresolved.clone();
     let machine = walker.machine(thumb).ok_or("no machine")?;
-    Ok(
-        match claimed_by(view, (walker.target(thumb), machine), entry, walk) {
-            Ok(lines) => Ok((lines, unresolved)),
-            Err(unread) => Err((unread, unresolved)),
-        },
-    )
+    let decoder = (&walker.target(thumb).call, machine.decoder());
+    let endian = super::view::endian(view.source());
+    Ok(listed_from((view, view), decoder, (entry, endian), walk))
+}
+
+/// One body's lines from its listed walk, with where the walk stopped, or why it is unread.
+pub(super) fn listed_from(
+    reads: (&dyn crate::native::Walkable, &dyn crate::query::Parameters),
+    decoder: (&Arc<r2ssa::ConventionModel>, crate::machine::Decoder<'_>),
+    at: (u64, r2il::Endianness),
+    walk: crate::native::ListedWalk,
+) -> ListedLines {
+    let unresolved = walk.body.unresolved.clone();
+    match claimed_by(reads, decoder, at, walk) {
+        Ok(lines) => Ok((lines, unresolved)),
+        Err(unread) => Err((unread, unresolved)),
+    }
 }
 
 /// `owner`'s lines at `addresses`, each once: a body lists an instruction once per block holding
 /// it and the index read the first that claims. `O(body + k log k)`.
-fn claimed_lines<S: Source + 'static>(
+fn claimed_lines<S: Source + Sync + 'static>(
     view: &View<'_, S>,
     walker: &super::returns::Walking<'_, S>,
     (owner, thumb): (u64, bool),
@@ -1246,6 +1416,19 @@ fn claimed_lines<S: Source + 'static>(
     Ok(lines)
 }
 
+/// Each of `calls`' numbers joined into `found`: two bodies that disagree prove neither number.
+fn agreed(
+    found: &mut BTreeMap<u64, Option<u64>>,
+    calls: std::collections::BTreeSet<u64>,
+    numbers: &BTreeMap<u64, Option<u64>>,
+) {
+    for site in calls {
+        let number = numbers.get(&site).copied().flatten();
+        let held = found.entry(site).or_insert(number);
+        *held = held.filter(|_| *held == number);
+    }
+}
+
 /// The line at `address` in `lines`, sorted by address: `O(log n)`.
 fn line_at(lines: &[Line], address: u64) -> Result<Line, String> {
     let at = lines.binary_search_by_key(&address, |line| line.address);
@@ -1254,7 +1437,7 @@ fn line_at(lines: &[Line], address: u64) -> Result<Line, String> {
 }
 
 /// The body `Walked` holds for `entry`, its decodes kept: the same walk, refusals and tables.
-fn listed_walk<S: Source + 'static>(
+fn listed_walk<S: Source + Sync + 'static>(
     view: &View<'_, S>,
     entry: u64,
     thumb: bool,
@@ -1278,26 +1461,24 @@ fn listed_walk<S: Source + 'static>(
     walked.unwrap_or_else(|panicked| Err(panicked.into()))
 }
 
-/// One body listed as the reference index reads it, or why it is unread.
-fn claimed_by<S: Source + 'static>(
-    view: &View<'_, S>,
-    (target, machine): (&crate::native::NativeTarget<'_>, &crate::machine::Machine),
-    entry: u64,
+/// One body listed as the reference index reads it, through `program` and `parameters`, decoded
+/// with `decoder` under the program's call model `call`, or why it is unread.
+fn claimed_by(
+    (program, parameters): (&dyn crate::native::Walkable, &dyn crate::query::Parameters),
+    (call, decoder): (&Arc<r2ssa::ConventionModel>, crate::machine::Decoder<'_>),
+    (entry, endian): (u64, r2il::Endianness),
     walk: crate::native::ListedWalk,
 ) -> Result<Vec<Line>, Unread> {
     let lifted = &walk.lifted;
-    let body = WalkedBody::new(entry, lifted, target.arch);
+    let body = WalkedBody::new(entry, lifted, decoder.tables);
     let answered = Answered {
-        decoders: &Walked(machine),
-        memory: Memory {
-            program: view,
-            endian: super::view::endian(view.source()),
-        },
-        calls: Some(std::sync::Arc::clone(&target.call)),
+        decoders: &Walked(decoder),
+        memory: Memory { program, endian },
+        calls: Some(Arc::clone(call)),
         proved: None,
         body: Some(&body),
         holdings: false,
-        parameters: Some(view),
+        parameters: Some(parameters),
     };
     let lines = crate::query::decode::walked_by_block(&answered, lifted, walk.decodes);
     // A line that needed the def-use graph, and it did not build, leaves the body unread.
@@ -1320,7 +1501,29 @@ impl PartialEq for Surveyed {
 /// Discovery over the whole program from what it states; its returns are deposited for `ComesBack`.
 pub(super) struct SurveyQuery;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for SurveyQuery {
+/// Each body's pads, walked once every return is known, so a call only a pad makes is answered
+/// (D570); a defect reading one refuses that body's walk only (D587).
+fn pads_walked<S: Source + Sync + 'static>(
+    view: &View<'_, S>,
+    walker: &super::returns::Walking<'_, S>,
+    walks: &mut BTreeMap<u64, Result<super::returns::BodyWalk, NativeRefusal>>,
+) {
+    let db = view.db;
+    let returns = |callee: u64, thumb: bool| {
+        let answer = db.get::<super::returns::ComesBack>(&view.returns_key(callee, thumb));
+        answer.map_or(true, |answer| answer.comes())
+    };
+    for walk in walks.values_mut() {
+        db.poll();
+        if let Ok(body) = walk
+            && let Err(refusal) = walker.walk_pads(body, &returns)
+        {
+            *walk = Err(refusal);
+        }
+    }
+}
+
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for SurveyQuery {
     type Key = ();
     type Value = Result<Surveyed, String>;
     const NAME: &'static str = "survey";
@@ -1337,19 +1540,15 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for SurveyQuery {
         if seeds.is_empty() {
             return Ok(Surveyed(Arc::new(empty_survey(placeless))));
         }
-        let walker = super::returns::Walking::new(view.clone(), true)?.recording_unwinds();
+        let walker = super::returns::Walking::new(view.clone(), true)?;
+        let walker = walker.recording_unwinds().pooled();
         let mut found = crate::discovery::functions(&view, seeds, &walker);
-        let keyed = (std::mem::take(&mut found.returns).into_iter())
-            .map(|((address, thumb), answer)| (view.returns_key(address, thumb), answer));
+        let returns = (std::mem::take(&mut found.returns).into_iter())
+            .map(|((address, thumb), answer)| (view.returns_key(address, thumb), answer))
+            .collect::<BTreeMap<_, _>>();
+        let keyed = returns.iter().map(|(key, answer)| (*key, answer.clone()));
         db.deposit::<super::returns::ComesBack>(keyed);
-        // Pads are walked once every return is known, so a call only a pad makes is answered (D570).
-        let returns = |callee: u64, thumb: bool| {
-            let answer = db.get::<super::returns::ComesBack>(&view.returns_key(callee, thumb));
-            answer.map_or(true, |answer| answer.comes())
-        };
-        for walk in found.walks.values_mut().flatten() {
-            walker.walk_pads(walk, &returns);
-        }
+        pads_walked(&view, &walker, &mut found.walks);
         for (vaddr, confidence) in found.placeless {
             placeless.entry(vaddr).or_insert(confidence);
         }
@@ -1500,9 +1699,10 @@ fn inverted(
 /// Which instruction set the discovered code at each address is in; empty where the machine has one.
 pub(super) struct Modes;
 
-impl<S: Source + 'static> Query<ProgramInputs<S>> for Modes {
+impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Modes {
     type Key = ();
-    type Value = ModeMap;
+    /// Shared with a worker's snapshot (D695).
+    type Value = Arc<ModeMap>;
     const NAME: &'static str = "modes";
     const RETENTION: Retention = Retention::Held;
 
@@ -1512,15 +1712,15 @@ impl<S: Source + 'static> Query<ProgramInputs<S>> for Modes {
             .machines()
             .map_or(true, |machines| machines.thumb.is_none())
         {
-            return ModeMap::default();
+            return Arc::default();
         }
         match db
             .get::<SurveyQuery>(&())
             .expect("the survey reads no modes")
             .as_ref()
         {
-            Ok(surveyed) => ModeMap::of(&surveyed.0),
-            Err(_) => ModeMap::default(),
+            Ok(surveyed) => Arc::new(ModeMap::of(&surveyed.0)),
+            Err(_) => Arc::default(),
         }
     }
 }
@@ -1611,7 +1811,9 @@ impl ModeMap {
 }
 
 /// Where the program states a function begins, and whether it states the code there is Thumb.
-fn stated_functions<S: Source + 'static>(view: &View<'_, S>) -> Vec<(u64, Confidence, bool)> {
+fn stated_functions<S: Source + Sync + 'static>(
+    view: &View<'_, S>,
+) -> Vec<(u64, Confidence, bool)> {
     let stated = view.stated_starts().iter();
     stated
         .map(|(vaddr, thumb)| (vaddr, Confidence::of(Basis::Stated), thumb))

@@ -1435,11 +1435,7 @@ impl<'a> Values<'a> {
                 && (position.is_some_and(|slot| slot >= integers(interface))
                     || storage
                         .zip(slots.and_then(|model| model.forms.count_register))
-                        .is_some_and(|(storage, count)| {
-                            storage.space == count.space
-                                && storage.offset < count.offset + u64::from(count.size)
-                                && count.offset < storage.offset + u64::from(storage.size)
-                        }))
+                        .is_some_and(|(storage, count)| storage.overlaps(count)))
         });
         let residual = match position {
             Some(_) => crate::prelude::ResidualCause::UnadmittedArgument,

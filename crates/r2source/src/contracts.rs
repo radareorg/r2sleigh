@@ -55,6 +55,17 @@ impl CanonicalStorageId {
         }
     }
 
+    /// Whether the two slices share a byte: one space, and byte ranges that meet. The one overlap
+    /// rule: ends sum in `u128` (no wrap, no saturation), an empty slice overlaps nothing.
+    pub fn overlaps(self, other: Self) -> bool {
+        let end = |storage: Self| u128::from(storage.offset) + u128::from(storage.size);
+        self.space == other.space
+            && self.size > 0
+            && other.size > 0
+            && u128::from(self.offset) < end(other)
+            && u128::from(other.offset) < end(self)
+    }
+
     pub const fn from_varnode(varnode: &r2il::Varnode) -> Self {
         let space = match varnode.space {
             r2il::SpaceId::Ram => CanonicalStorageSpace::Ram,
@@ -172,7 +183,7 @@ impl SourceParameterLocation {
 
     fn overlaps(self, other: Self) -> bool {
         match (self, other) {
-            (Self::Register(a), Self::Register(b)) => register_storages_overlap(a, b),
+            (Self::Register(a), Self::Register(b)) => a.overlaps(b),
             (
                 Self::Stack {
                     offset: a,
@@ -352,6 +363,8 @@ pub enum SourceFloorCause {
     HandedOn(SourceUnprovenCall),
     /// A declared parameter of a class the convention places nowhere here; it and the rest drop.
     Unplaced(SourceUnplacedClass),
+    /// The convention assigns registers by each argument's type, which no profile reads (D744).
+    AssignedByType,
 }
 
 /// Why a call may read argument locations past the parameters its contract lists (D411).
@@ -380,6 +393,9 @@ pub enum SourceUnplacedClass {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct SourceArityFloor {
     causes: Box<[SourceFloorCause]>,
+    /// The argument registers past the parameters a call may read, sorted; `None` where any may be
+    /// (D411). Only a body's settled arity states them (D694).
+    past: Option<Box<[CanonicalStorageId]>>,
 }
 
 impl SourceArityFloor {
@@ -388,7 +404,21 @@ impl SourceArityFloor {
         let causes: BTreeSet<_> = causes.into_iter().collect();
         (!causes.is_empty()).then(|| Self {
             causes: causes.into_iter().collect(),
+            past: None,
         })
+    }
+
+    /// The same floor, a call reading no argument register past the parameters but those in `past`.
+    #[must_use]
+    pub fn reading_past(mut self, past: impl IntoIterator<Item = CanonicalStorageId>) -> Self {
+        let past: BTreeSet<_> = past.into_iter().collect();
+        self.past = Some(past.into_iter().collect());
+        self
+    }
+
+    /// The argument registers past the parameters a call may read; `None` where any may be.
+    pub fn past(&self) -> Option<&[CanonicalStorageId]> {
+        self.past.as_deref()
     }
 
     pub fn causes(&self) -> &[SourceFloorCause] {
@@ -403,6 +433,68 @@ impl SourceArityFloor {
             .iter()
             .all(|cause| *cause == SourceFloorCause::Homed)
     }
+
+    /// What a caller reads of the floor (`FloorReach`); never its causes' names.
+    pub fn reach(&self) -> FloorReach<'_> {
+        FloorReach {
+            reads_past: self.reads_past(),
+            past: self.past(),
+        }
+    }
+}
+
+/// What a caller reads of an arity floor: whether it reads past the parameters, and the argument
+/// registers past them it lists (`None` where any may be read).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FloorReach<'f> {
+    pub reads_past: bool,
+    pub past: Option<&'f [CanonicalStorageId]>,
+}
+
+/// One parameter a settled arity states (D694): where it is, its slot, and the bits it is read at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceSettledParameter {
+    pub location: SourceParameterLocation,
+    pub slot: SourceSlot,
+    pub bits: u32,
+}
+
+/// A settled parameter's logical value: an unsigned integer, or a float in a float slot, of its
+/// read bits, appended to `types` where none is that wide; `None` where no type or carrier fits.
+fn settled_logical(
+    types: &mut Vec<SourceType>,
+    parameter: &SourceSettledParameter,
+) -> Option<SourceLogicalValue> {
+    let kind = match parameter.slot.class {
+        crate::convention::SlotClass::Float if matches!(parameter.bits, 32 | 64) => {
+            SourceTypeKind::Float
+        }
+        crate::convention::SlotClass::Float => return None,
+        _ if matches!(parameter.bits, 8 | 16 | 32 | 64) => SourceTypeKind::UnsignedInteger,
+        _ => return None,
+    };
+    let bits = u64::from(parameter.bits);
+    let carrier = u64::from(parameter.location.size_bytes()).checked_mul(8)?;
+    if bits > carrier {
+        return None;
+    }
+    let id = match (types.iter()).position(|held| held.kind() == kind && held.size_bits() == bits) {
+        Some(at) => u32::try_from(at).ok()?,
+        None => {
+            let id = u32::try_from(types.len()).ok()?;
+            types.push(SourceType::new(id, kind, bits, bits));
+            id
+        }
+    };
+    // A float is its register's whole carrier, as the minted interface reads one.
+    let projection = match kind != SourceTypeKind::Float && bits < carrier {
+        true => SourceCarrierKind::LowBits,
+        false => SourceCarrierKind::Full,
+    };
+    Some(SourceLogicalValue::new(
+        id,
+        SourceCarrierProjection::new(projection, 0, bits),
+    ))
 }
 
 /// How a call a result waits on is named (doc/adr-verified-layers.md, D37).
@@ -1151,6 +1243,13 @@ impl SourceTailCount {
     }
 }
 
+/// An interface's facts that index a parameter: its format parameter, tail count and `va_list`.
+struct IndexedFacts {
+    format_parameter: Option<crate::confidence::Fact<u32>>,
+    tail_count: Option<SourceTailCount>,
+    va_list_parameter: Option<u32>,
+}
+
 /// Coherent, revision-bound function interface injected by the source owner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SourceFunctionInterface {
@@ -1531,7 +1630,7 @@ impl SourceFunctionInterface {
                 .storages()
                 .any(|storage| !valid_register_storage(storage))
             || matches!(return_kind, SourceFunctionReturn::Pair { low, high }
-                if register_storages_overlap(low, high))
+                if low.overlaps(high))
         {
             return Err(SourceFunctionInterfaceError::InvalidRegisterStorage);
         }
@@ -1731,7 +1830,7 @@ impl SourceFunctionInterface {
         stack_slots: impl IntoIterator<Item = SourceStackSlotSpec>,
         revision_identity: impl Into<Vec<u8>>,
     ) -> Result<Self, SourceFunctionInterfaceError> {
-        let mut rebuilt = Self::new_exact_with_logical_types(
+        let rebuilt = Self::new_exact_with_logical_types(
             revision_identity,
             self.convention,
             self.parameters.iter().cloned(),
@@ -1742,6 +1841,101 @@ impl SourceFunctionInterface {
             self.type_graph.clone(),
         )?
         .with_role_register_names(self.role_register_names);
+        let rebuilt = self.with_machine_of(rebuilt)?;
+        let indexed = IndexedFacts {
+            format_parameter: self.format_parameter.clone(),
+            tail_count: self.tail_count,
+            va_list_parameter: self.va_list_parameter,
+        };
+        Ok(self.carrying(rebuilt, indexed, self.arity_floor.clone()))
+    }
+
+    /// This interface restated to `parameters` and `floor` (D694), O(parameters x slots): a kept
+    /// location keeps its type, facts follow it; dropping a format, count or `va_list` is an error.
+    pub fn with_settled_parameters(
+        &self,
+        parameters: &[SourceSettledParameter],
+        floor: Option<SourceArityFloor>,
+    ) -> Result<Self, SourceFunctionInterfaceError> {
+        let index_of = |location: SourceParameterLocation| {
+            let at = parameters
+                .iter()
+                .position(|kept| kept.location == location)?;
+            u32::try_from(at).ok()
+        };
+        let moved = |old: u32| {
+            let old = self.parameters.get(usize::try_from(old).ok()?)?;
+            index_of(old.location)
+        };
+        let refused = || SourceFunctionInterfaceError::InvalidParameterOrder;
+        let mut types = (self.type_graph.as_ref()).map(|graph| graph.types().to_vec());
+        let mut logical = Vec::with_capacity(parameters.len());
+        let mut specs = Vec::with_capacity(parameters.len());
+        for (index, parameter) in parameters.iter().enumerate() {
+            let index = u32::try_from(index).map_err(|_| refused())?;
+            specs.push(SourceAbiParameterSpec::with_location(
+                index,
+                parameter.location,
+                parameter.slot,
+            ));
+            let held = (self.parameters.iter())
+                .position(|own| own.location == parameter.location)
+                .and_then(|at| self.parameter_logical_values.get(at).copied().flatten());
+            logical.push(match (held, types.as_mut()) {
+                (Some(value), _) => Some(value),
+                (None, Some(types)) => settled_logical(types, parameter),
+                (None, None) => None,
+            });
+        }
+        let type_graph = match (types, self.type_graph.as_ref()) {
+            (Some(types), Some(graph)) => Some(
+                SourceTypeGraph::new(types, graph.aggregates().to_vec()).map_err(|_| refused())?,
+            ),
+            _ => None,
+        };
+        let rebuilt = Self::new_with_logical_types_internal(
+            self.revision_identity.to_vec(),
+            self.convention,
+            specs,
+            self.return_kind,
+            self.stack_slots_moved(moved),
+            logical,
+            self.return_logical_value,
+            type_graph,
+            self.stack_slot_roles_complete,
+        )?
+        .with_role_register_names(self.role_register_names);
+        let rebuilt = self.with_machine_of(rebuilt)?;
+        let indexed = self.indexed_facts_moved(|old| moved(old).ok_or_else(refused))?;
+        Ok(self.carrying(rebuilt, indexed, floor))
+    }
+
+    /// The stack slots with each parameter's index `moved`; one whose parameter is gone is dropped.
+    fn stack_slots_moved(&self, moved: impl Fn(u32) -> Option<u32>) -> Vec<SourceStackSlotSpec> {
+        let slots = self.stack_slots.iter().filter_map(|slot| {
+            let role = match slot.role {
+                SourceStackSlotRole::Parameter { parameter_index } => {
+                    SourceStackSlotRole::Parameter {
+                        parameter_index: moved(parameter_index)?,
+                    }
+                }
+                SourceStackSlotRole::ParameterHome {
+                    parameter_index,
+                    home_storage,
+                } => SourceStackSlotRole::ParameterHome {
+                    parameter_index: moved(parameter_index)?,
+                    home_storage,
+                },
+                role => role,
+            };
+            Some(SourceStackSlotSpec { role, ..*slot })
+        });
+        slots.collect::<Vec<_>>()
+    }
+
+    /// `rebuilt`, a reconstruction of this interface, with its return address, stack and frame
+    /// pointers bound again, then its return mechanism, as `restated` states their checks need.
+    fn with_machine_of(&self, mut rebuilt: Self) -> Result<Self, SourceFunctionInterfaceError> {
         if let Some(storage) = self.return_address_storage {
             rebuilt = rebuilt.with_return_address_storage(storage)?;
         }
@@ -1759,15 +1953,61 @@ impl SourceFunctionInterface {
                 mechanism.address_size_bytes(),
             )?;
         }
-        Ok(Self {
-            format_parameter: self.format_parameter.clone(),
+        Ok(rebuilt)
+    }
+
+    /// The format parameter, tail count and `va_list` parameter, each at its index `moved`.
+    fn indexed_facts_moved(
+        &self,
+        moved: impl Fn(u32) -> Result<u32, SourceFunctionInterfaceError>,
+    ) -> Result<IndexedFacts, SourceFunctionInterfaceError> {
+        let format_parameter = match &self.format_parameter {
+            Some(fact) => Some(crate::confidence::Fact {
+                value: moved(fact.value)?,
+                confidence: fact.confidence.clone(),
+            }),
+            None => None,
+        };
+        let tail_count = match self.tail_count {
+            Some(count) => Some(SourceTailCount {
+                parameter_index: moved(count.parameter_index)?,
+                ..count
+            }),
+            None => None,
+        };
+        let va_list_parameter = match self.va_list_parameter {
+            Some(index) => Some(moved(index)?),
+            None => None,
+        };
+        Ok(IndexedFacts {
+            format_parameter,
+            tail_count,
+            va_list_parameter,
+        })
+    }
+
+    /// `rebuilt` carrying every fact of this interface past its parameters and slots, those that
+    /// index a parameter and the floor as given.
+    fn carrying(
+        &self,
+        rebuilt: Self,
+        indexed: IndexedFacts,
+        arity_floor: Option<SourceArityFloor>,
+    ) -> Self {
+        let IndexedFacts {
+            format_parameter,
+            tail_count,
+            va_list_parameter,
+        } = indexed;
+        Self {
+            format_parameter,
             variadic: self.variadic,
-            tail_count: self.tail_count,
-            va_list_parameter: self.va_list_parameter,
+            tail_count,
+            va_list_parameter,
             body_proven_return_address: self.body_proven_return_address,
             result_above: self.result_above,
             security_check: self.security_check,
-            arity_floor: self.arity_floor.clone(),
+            arity_floor,
             unbounded_reads: self.unbounded_reads,
             unproven_result: self.unproven_result.clone(),
             result_carriers: self.result_carriers,
@@ -1777,7 +2017,7 @@ impl SourceFunctionInterface {
             body_result: self.body_result,
             types: self.types.clone(),
             ..rebuilt
-        })
+        }
     }
 
     pub const fn schema_version(&self) -> u32 {
@@ -1995,6 +2235,23 @@ impl SourceFunctionInterface {
         self.unbounded_reads
     }
 
+    /// Whether the parameters bound what a call reads: no variadic tail, no uncited row (D411) and
+    /// no floor but homes nothing loads (D165).
+    pub fn bounds_call_reads(&self) -> bool {
+        !self.is_variadic() && self.bounds_all_but_a_tail()
+    }
+
+    /// Whether the parameters and a variadic tail, where a call fixes its count, bound what the call
+    /// reads: no uncited row (D411) and no floor but homes nothing loads (D165).
+    pub fn bounds_all_but_a_tail(&self) -> bool {
+        self.bounds_all_but_a_tail_with(self.arity_floor())
+    }
+
+    /// `bounds_all_but_a_tail` of the interface restated to `floor` (`with_settled_parameters`).
+    pub fn bounds_all_but_a_tail_with(&self, floor: Option<&SourceArityFloor>) -> bool {
+        self.unbounded_reads.is_none() && !floor.is_some_and(SourceArityFloor::reads_past)
+    }
+
     /// Why the parameters are a floor, where a slot past them may be read or handed on.
     pub const fn arity_floor(&self) -> Option<&SourceArityFloor> {
         self.arity_floor.as_ref()
@@ -2020,15 +2277,10 @@ impl SourceFunctionInterface {
         result.seed().filter(|_| unstated).map(|seed| seed.slot)
     }
 
-    /// What a cycle's fixpoint assumes of a member: these parameters, exactly or as a floor, and
-    /// the result `seed` states or none (doc/adr-resolved-bodies.md, "Arity" and "A cycle's results").
+    /// What a cycle's fixpoint assumes of a member: its parameters as stated, and the result
+    /// `seed` states or none (doc/adr-resolved-bodies.md, "A cycle's results").
     #[must_use]
-    pub fn assumed(
-        mut self,
-        floor: Option<SourceArityFloor>,
-        seed: Option<SourceResultSeed>,
-    ) -> Self {
-        self.arity_floor = floor;
+    pub fn assumed(mut self, seed: Option<SourceResultSeed>) -> Self {
         self.unproven_result = None;
         self.return_kind = SourceFunctionReturn::Unproven;
         self.return_logical_value = None;
@@ -2331,7 +2583,7 @@ impl SourceFunctionInterface {
                     | SourceStackSlotRole::Local
                     | SourceStackSlotRole::Parameter { .. } => None,
                 }))
-                .any(|other| register_storages_overlap(storage, other))
+                .any(|other| storage.overlaps(other))
     }
 
     pub fn stack_pointer_storage_is_valid(&self, storage: CanonicalStorageId) -> bool {
@@ -2354,7 +2606,7 @@ impl SourceFunctionInterface {
                     .filter(|slot| slot.base == StackAddressBase::FramePointer)
                     .map(SourceStackSlotSpec::base_storage),
             )
-            .any(|other| register_storages_overlap(storage, other));
+            .any(|other| storage.overlaps(other));
         let mismatched_stack_base = self
             .stack_slots
             .iter()
@@ -2389,7 +2641,7 @@ impl SourceFunctionInterface {
                     .filter(|slot| slot.base == StackAddressBase::StackPointer)
                     .map(SourceStackSlotSpec::base_storage),
             )
-            .any(|other| register_storages_overlap(storage, other));
+            .any(|other| storage.overlaps(other));
         let mismatched_frame_base = self
             .stack_slots
             .iter()
@@ -2549,7 +2801,7 @@ impl SourceFunctionInterface {
             || stack_pointer.size != address_size_bytes
             || !self.return_address_storage_is_valid(return_address)
             || !self.stack_pointer_storage_is_valid(stack_pointer)
-            || register_storages_overlap(return_address, stack_pointer)
+            || return_address.overlaps(stack_pointer)
             || overlaps_stack_slot
         {
             return Err(SourceFunctionInterfaceError::InvalidReturnMechanism);
@@ -2618,7 +2870,7 @@ impl SourceFunctionInterface {
                 | SourceStackSlotRole::Local
                 | SourceStackSlotRole::Parameter { .. } => None,
             }))
-            .any(|other| register_storages_overlap(storage, other));
+            .any(|other| storage.overlaps(other));
         (!overlaps_source_carrier).then_some(storage)
     }
 
@@ -2690,19 +2942,6 @@ pub(crate) fn valid_register_storage(storage: CanonicalStorageId) -> bool {
             .offset
             .checked_add(u64::from(storage.size))
             .is_some()
-}
-
-pub(crate) fn register_storages_overlap(
-    left: CanonicalStorageId,
-    right: CanonicalStorageId,
-) -> bool {
-    let Some(left_end) = left.offset.checked_add(u64::from(left.size)) else {
-        return true;
-    };
-    let Some(right_end) = right.offset.checked_add(u64::from(right.size)) else {
-        return true;
-    };
-    left.offset < right_end && right.offset < left_end
 }
 
 /// Stable identity of one call in the lifted input: the native instruction
@@ -3235,6 +3474,29 @@ mod tests {
             offset,
             size,
         }
+    }
+
+    #[test]
+    fn storages_overlap_where_they_share_a_byte_of_one_space() {
+        let rax = register_storage(0, 8);
+        assert!(rax.overlaps(register_storage(4, 4)) && register_storage(4, 4).overlaps(rax));
+        assert!(
+            !rax.overlaps(register_storage(8, 8)),
+            "adjacent slices share no byte"
+        );
+        assert!(
+            !rax.overlaps(register_storage(0, 0)),
+            "an empty slice holds no byte"
+        );
+        let ram = CanonicalStorageId {
+            space: CanonicalStorageSpace::Ram,
+            ..rax
+        };
+        assert!(!rax.overlaps(ram));
+        // An end past `u64::MAX` neither wraps to overlap the bottom nor saturates short of a byte.
+        let top = register_storage(u64::MAX - 3, 8);
+        assert!(!top.overlaps(rax));
+        assert!(top.overlaps(register_storage(u64::MAX, 1)));
     }
 
     fn exact_return_interface(
@@ -4212,11 +4474,8 @@ pub(crate) fn storage_sets_overlap(
     left: &[CanonicalStorageId],
     right: &[CanonicalStorageId],
 ) -> bool {
-    left.iter().any(|left| {
-        right
-            .iter()
-            .any(|right| register_storages_overlap(*left, *right))
-    })
+    left.iter()
+        .any(|left| right.iter().any(|right| left.overlaps(*right)))
 }
 
 /// Whether every byte of a register storage lies in `ranges`, sorted by offset.

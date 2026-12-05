@@ -1206,6 +1206,17 @@ pub fn unmetered<R>(work: impl FnOnce() -> R) -> R {
     work()
 }
 
+/// Counts `visits` elements a walk took, which no metered table hands out, at the caller's site:
+/// the first caller up the stack that is not itself `track_caller` in a `work-meter` build.
+#[cfg_attr(feature = "work-meter", track_caller)]
+#[inline]
+pub fn count_visits(visits: u64) {
+    #[cfg(feature = "work-meter")]
+    meter::count_at(std::panic::Location::caller(), visits);
+    #[cfg(not(feature = "work-meter"))]
+    let _ = visits;
+}
+
 /// The element visits counted at each call site, most first, in a `work-meter` build.
 pub fn element_visits_by_site() -> Vec<(String, u64)> {
     #[cfg(feature = "work-meter")]
@@ -1261,6 +1272,27 @@ mod meter {
         sites
     }
 
+    /// `visits` at `at`, unless this thread's meter is paused.
+    pub(super) fn count_at(at: &'static Location<'static>, visits: u64) {
+        if visits == 0 || PAUSED.with(|paused| paused.get() != 0) {
+            return;
+        }
+        VISITS.fetch_add(visits, Ordering::Relaxed);
+        THREAD_VISITS.with(|counted| counted.set(counted.get() + visits));
+        add_to_site(at, visits);
+    }
+
+    /// `visits` more against `at`'s site total.
+    fn add_to_site(at: &'static Location<'static>, visits: u64) {
+        let mut sites = SITES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *sites
+            .get_or_insert_with(FxHashMap::default)
+            .entry(at)
+            .or_default() += visits;
+    }
+
     /// Counts each element it hands out, against the site that asked for the iteration.
     #[derive(Debug)]
     pub struct Counted<I> {
@@ -1286,13 +1318,7 @@ mod meter {
     impl<I> Drop for Counted<I> {
         fn drop(&mut self) {
             if self.count > 0 {
-                let mut sites = SITES
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                *sites
-                    .get_or_insert_with(FxHashMap::default)
-                    .entry(self.at)
-                    .or_default() += self.count;
+                add_to_site(self.at, self.count);
             }
         }
     }

@@ -485,10 +485,34 @@ pub struct TrustedSeal {
     entry_bytes: Option<usize>,
 }
 
+/// What a seal states of its body's boundary before its facts are collected (OR21, D718).
+#[derive(Debug, PartialEq, Eq)]
+pub struct SealedBoundary<'a> {
+    pub interface: Option<&'a r2source::SourceFunctionInterface>,
+    pub skeleton: Option<&'a Arc<crate::arity::AritySkeleton>>,
+    pub premises: BTreeSet<r2source::Premise>,
+}
+
 impl TrustedSeal {
     /// The context the function is sealed in: its interface, recovered or stated, and its owners.
     pub const fn machine_context(&self) -> &SourceMachineContext {
         &self.machine_context
+    }
+
+    /// What the collected artifact states of the boundary, checked by `collect`; `None` where
+    /// `seal_body_proven_interface` may move it: a declared result, a call naming a format.
+    pub fn boundary_without_facts(&self) -> Option<SealedBoundary<'_>> {
+        let context = &self.machine_context;
+        let interface = context.function_interface();
+        let declared = interface.is_some_and(r2source::SourceFunctionInterface::types_are_declared);
+        let formats = (context.call_site_interfaces().values())
+            .any(|call| call.format_parameter_rule().is_some());
+        (!declared && !formats).then(|| SealedBoundary {
+            interface,
+            skeleton: (self.finish.body_boundary.as_ref())
+                .and_then(|boundary| boundary.skeleton.as_ref()),
+            premises: self.sealed.function().premises_with_result(),
+        })
     }
 
     /// Every constant a sealed value folds to with what preparation admitted, in value order.
@@ -555,6 +579,11 @@ impl TrustedSeal {
         self,
         control: &C,
     ) -> Result<TrustedSsaArtifact, SsaPrepareError> {
+        #[cfg(debug_assertions)]
+        let unmoved = self.boundary_without_facts().map(|boundary| {
+            let interface = boundary.interface.cloned();
+            (interface, boundary.skeleton.cloned(), boundary.premises)
+        });
         let Self {
             sealed,
             machine_context,
@@ -565,6 +594,24 @@ impl TrustedSeal {
         } = self;
         let artifact =
             SsaArtifact::collect_sealed(sealed, machine_context, finish, control, entry_bytes)?;
+        #[cfg(debug_assertions)]
+        if let Some((interface, skeleton, premises)) = unmoved {
+            let boundary = artifact.facts().body_boundary.as_ref();
+            let collected = SealedBoundary {
+                interface: artifact.machine_context().function_interface(),
+                skeleton: boundary.and_then(|boundary| boundary.skeleton.as_ref()),
+                premises: artifact.function().premises_with_result(),
+            };
+            let sealed = SealedBoundary {
+                interface: interface.as_ref(),
+                skeleton: skeleton.as_ref(),
+                premises,
+            };
+            assert_eq!(
+                sealed, collected,
+                "collecting moved a boundary it states unmoved"
+            );
+        }
         Ok(TrustedSsaArtifact {
             artifact: Arc::new(artifact),
             source_block_count,
@@ -2910,8 +2957,10 @@ impl TrustedSsaArtifact {
     ) -> Result<Constructed, SsaPrepareError> {
         let CalleeEvidence {
             interfaces: callee_interfaces,
+            settled: settled_arities,
             mapping_premises,
             preserved: callee_preserved_carriers,
+            own_restored,
             reach: callee_argument_reach,
             dereferenced: callee_dereferenced,
             writes: callee_writes,
@@ -3065,6 +3114,18 @@ impl TrustedSsaArtifact {
                 provisional_machine_context
                     .bind_format_tails(blocks.as_slice(), source.image().immutable_literals());
                 provisional_machine_context.set_callee_statements(&callee_statements);
+                // The walked bodies it calls, each with what it states here: `settle`'s callees.
+                provisional_machine_context.set_walked_callees(
+                    (callee_preserved_carriers.keys())
+                        .map(|entry| {
+                            let settled = settled_arities.get(entry).cloned();
+                            (
+                                *entry,
+                                settled.unwrap_or_else(|| callee_interfaces.get(entry).cloned()),
+                            )
+                        })
+                        .collect(),
+                );
                 provisional_machine_context
                     .set_slot_targets(correlated_call_sites.slot_targets.clone());
                 provisional_machine_context
@@ -3079,6 +3140,7 @@ impl TrustedSsaArtifact {
                 provisional_machine_context.set_callee_writes(callee_writes.clone());
                 provisional_machine_context.set_callee_lane_reads(callee_lane_reads.clone());
                 provisional_machine_context.set_callee_imports(callee_imports.clone());
+                provisional_machine_context.set_own_restored(own_restored.clone());
                 provisional_machine_context.set_site_models(Arc::clone(&sites));
                 // The preliminary build may be the one sealed, so it decides under the same premises.
                 provisional_machine_context.set_accepted_premises(premises.clone());
@@ -3261,6 +3323,7 @@ impl TrustedSsaArtifact {
         machine_context.set_reentering_callees(reentering.clone());
         machine_context.set_unstated_imports(unstated_imports.clone());
         machine_context.set_callee_preserved(callees.preserved().clone());
+        machine_context.set_own_restored(own_restored.clone());
         // A call to this function itself is stated by the interface just settled, where it mints none.
         let mut callee_statements = callee_statements;
         let entry = source.image().entry_address();
@@ -4338,11 +4401,17 @@ pub type CalleeImports = BTreeMap<u64, crate::call_reads::ImportCall>;
 pub struct CalleeEvidence {
     /// The interface each callee's own body proved.
     pub interfaces: BTreeMap<u64, SourceFunctionInterface>,
+    /// What each walked callee's settled arity states (D694), `None` where it states nothing:
+    /// `settle` reads it in place of `interfaces`.
+    pub settled: BTreeMap<u64, Option<SourceFunctionInterface>>,
     /// What each interface's parameter list rests on: empty only where the callee's alone read
     /// states that list exactly (D592); a callee absent rests on the closed world.
     pub mapping_premises: BTreeMap<u64, r2source::Premises>,
     /// The registers each callee's body proves it leaves alone.
     pub preserved: CalleePreservedCarriers,
+    /// The registers this body writes and restores, which a call to it keeps: OR22's copy back is no
+    /// read only into one of these (D758). Read by recovery alone, so a convention build asks none.
+    pub own_restored: Option<BTreeSet<CanonicalStorageId>>,
     /// How far each callee reaches through each pointer it is handed.
     pub reach: BTreeMap<u64, BTreeMap<usize, crate::interproc::ArgumentReach>>,
     /// The widths each callee's own body loads or stores at through each argument it is handed (D610).
@@ -5128,7 +5197,7 @@ impl RegisterFamilyInfo {
                 .iter()
                 .map(|reg| (reg.name.as_str(), reg.offset, reg.size)),
         )
-        .with_big_endian(arch.register_bytes_are_big_endian())
+        .with_big_endian(arch.register_endianness() == r2il::Endianness::Big)
     }
 
     /// The same families with the register file's byte order stated.

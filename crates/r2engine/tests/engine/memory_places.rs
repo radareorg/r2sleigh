@@ -178,3 +178,41 @@ fn two_records_first_accessed_by_one_instruction_keep_their_own_layouts() {
     assert!(text.contains("tmp_1007_8_1)->f_8"), "{text}");
     assert!(!text.contains("tmp_1003_8_1)->f_8"), "{text}");
 }
+
+/// `g` returns; `f` spills `p` to `[rsp + 8]`, calls `g`, reloads `p` and reads `p->f_8`
+/// (a byte) and `p->f_10` (a dword).
+const SPILLED_ACROSS_A_CALL: &[u8] = &[
+    0xc3, // 1000 g: ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0x48,
+    0x83, 0xec, 0x18, // 1010 f: sub rsp, 0x18
+    0x48, 0x89, 0x7c, 0x24, 0x08, // 1014 mov [rsp + 8], rdi
+    0xe8, 0xe2, 0xff, 0xff, 0xff, // 1019 call g
+    0x48, 0x8b, 0x44, 0x24, 0x08, // 101e mov rax, [rsp + 8]
+    0x0f, 0xb6, 0x48, 0x08, // 1023 movzx ecx, byte [rax + 8]
+    0x03, 0x48, 0x10, // 1027 add ecx, [rax + 0x10]
+    0x89, 0xc8, // 102a mov eax, ecx
+    0x48, 0x83, 0xc4, 0x18, // 102c add rsp, 0x18
+    0xc3, // 1030 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1031 padding
+];
+
+/// D731: the address pass reads no callee, so a spill survives a call only by promotion: `g`
+/// is handed no frame address, its slot is promoted and the reload stays the parameter.
+#[test]
+fn a_spill_a_call_leaves_alone_stays_the_parameter() {
+    let program = Literal::of_code(
+        SPILLED_ACROSS_A_CALL,
+        &[("g", BASE, 1), ("f", BASE + 0x10, 0x21)],
+    );
+    let mut open = OpenProgram::of(program);
+    open.analyse_program().expect("it surveys");
+    let text = open
+        .rendered(BASE + 0x10)
+        .expect("it renders")
+        .response
+        .output
+        .into_text();
+    assert!(text.contains("&arg0->f_8"), "{text}");
+    assert!(text.contains("&arg0->f_10"), "{text}");
+}

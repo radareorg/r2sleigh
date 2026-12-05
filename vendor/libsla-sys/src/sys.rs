@@ -388,24 +388,41 @@ mod default {
         #[rust_name = "alignment"]
         fn getAlignmentProxy(self: &SleighProxy) -> i32;
 
-        // The commits the last p-code decode aimed at another address than its fall-through,
-        // which Sleigh kept out of its context database.
-        #[rust_name = "context_targets"]
-        fn getContextTargetsProxy(self: &SleighProxy) -> UniquePtr<CxxVector<ContextTargetProxy>>;
-
-        /// Discard parser contexts cached by instruction address without
-        /// decoding the Sleigh specification again.
-        #[rust_name = "clear_cache"]
-        fn clearCache(self: Pin<&mut SleighProxy>, processor_spec: &DocumentStorage) -> Result<()>;
-
         #[rust_name = "parse_processor_config"]
         fn parseProcessorConfig(self: Pin<&mut SleighProxy>, store: &DocumentStorage)
         -> Result<()>;
 
+        // One thread's decoding with a built specification.
+        type DecoderProxy;
+        /// # Safety
+        ///
+        /// The decoder keeps references to `sleigh` and `processor_spec`: both must stay alive and
+        /// unmoved until it is dropped.
+        #[rust_name = "new_decoder"]
+        unsafe fn construct_new_decoder(
+            sleigh: &SleighProxy,
+            processor_spec: &DocumentStorage,
+        ) -> Result<UniquePtr<DecoderProxy>>;
+
+        // The commits the last p-code decode aimed at another address than its fall-through,
+        // which Sleigh kept out of its context database.
+        #[rust_name = "context_targets"]
+        fn getContextTargetsProxy(self: &DecoderProxy) -> UniquePtr<CxxVector<ContextTargetProxy>>;
+
+        // Whether a decode committed context since the last reset: until one does, every decode
+        // reads the processor specification's own context.
+        #[rust_name = "context_committed"]
+        fn contextCommittedProxy(self: &DecoderProxy) -> bool;
+
+        /// Discard parser contexts cached by instruction address without
+        /// decoding the Sleigh specification again.
+        #[rust_name = "clear_cache"]
+        fn clearCache(self: Pin<&mut DecoderProxy>) -> Result<()>;
+
         // TODO Can throw UnimplError from C++ which has lots of useful info that is lost here
         #[rust_name = "disassemble_pcode"]
         fn disassemblePcode(
-            self: &SleighProxy,
+            self: Pin<&mut DecoderProxy>,
             loadImage: &RustLoadImage,
             emit: &mut RustPcodeEmit,
             address: &Address,
@@ -413,7 +430,7 @@ mod default {
 
         #[rust_name = "disassemble_native"]
         fn disassembleNative(
-            self: &SleighProxy,
+            self: Pin<&mut DecoderProxy>,
             loadImage: &RustLoadImage,
             emit: &mut RustAssemblyEmit,
             address: &Address,

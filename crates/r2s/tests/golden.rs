@@ -211,6 +211,7 @@ fn check(
     blessed: Option<&Mutex<Vec<Blessing>>>,
 ) -> Result<(), Failed> {
     let done = Command::new(env!("CARGO_BIN_EXE_r2s"))
+        .env("R2S_THREADS", "1")
         .args(["-q", "-c", &golden.commands])
         .args(&golden.args)
         .arg(root.join(&golden.binary))

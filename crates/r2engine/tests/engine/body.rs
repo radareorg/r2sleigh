@@ -3,7 +3,7 @@
 use crate::common;
 
 use common::{BASE, CALLER, Literal, TWO, opened};
-use r2engine::program::{EdgeKind, OpenProgram, Symbol, SymbolKind};
+use r2engine::program::{EdgeKind, OpenProgram, Symbol, SymbolKind, Unfollowed};
 
 /// What `two` lists once it branches within itself, as offsets into it.
 fn listed_after_branch(mut program: OpenProgram<Literal>) -> Vec<u64> {
@@ -92,7 +92,7 @@ fn a_function_graph_is_its_blocks_and_where_each_one_leaves() {
         ],
     );
     let graph = program.function_graph(TWO).expect("it graphs");
-    assert!(graph.refused.is_none());
+    assert_eq!(graph.unfollowed, Unfollowed::default());
     let shape = graph
         .blocks
         .iter()
@@ -102,12 +102,10 @@ fn a_function_graph_is_its_blocks_and_where_each_one_leaves() {
                 .iter()
                 .map(|line| line.address - TWO)
                 .collect::<Vec<_>>();
-            let edges = block
-                .edges
-                .iter()
+            let edges = (block.block.edges.iter())
                 .map(|edge| (edge.target - TWO, edge.kind))
                 .collect::<Vec<_>>();
-            (block.address - TWO, block.size, lines, edges)
+            (block.block.address - TWO, block.block.size, lines, edges)
         })
         .collect::<Vec<_>>();
     assert_eq!(
@@ -123,10 +121,10 @@ fn a_function_graph_is_its_blocks_and_where_each_one_leaves() {
             (0xa, 6, vec![0xa, 0xf], vec![]),
         ]
     );
-    // Every line the listing has is in exactly one block.
+    // Every instruction the listing has is in exactly one block; the graph's lines are the walk's.
     let listed = program.function_listing(TWO).expect("it lists").lines.value;
     let graphed = graph.blocks.iter().flat_map(|block| &block.lines);
-    assert!(listed.iter().eq(graphed));
+    assert!((listed.iter().map(|line| line.address)).eq(graphed.map(|line| line.address)));
 
     // A jump to another function is that function's, not an edge.
     let mut program = opened();
@@ -135,7 +133,24 @@ fn a_function_graph_is_its_blocks_and_where_each_one_leaves() {
     program.source_mut().write(CALLER, &jump);
     let graph = program.function_graph(CALLER).expect("it graphs");
     assert_eq!(graph.blocks.len(), 1);
-    assert!(graph.blocks[0].edges.is_empty());
+    assert!(graph.blocks[0].block.edges.is_empty());
+}
+
+/// `afb`'s blocks are the graph's, asked of the walk alone: no analysis is computed (OR7, D55).
+#[test]
+fn the_blocks_are_the_graph_s_and_ask_no_analysis() {
+    let mut program = OpenProgram::of(Literal::of_code(
+        COUNT,
+        &[("count", BASE, COUNT.len() as u64)],
+    ));
+    let blocks = (program.function_blocks(BASE).expect("a function")).expect("walked");
+    let stats = program.analysis_stats();
+    let asked = (stats.survey.computed, stats.analysed.computed);
+    assert_eq!((asked, stats.walked.computed), ((0, 0), 1));
+    let graph = program.function_graph(BASE).expect("it graphs");
+    let graphed = graph.blocks.into_iter().map(|walked| walked.block);
+    assert!(blocks.blocks.into_iter().eq(graphed));
+    assert_eq!(program.analysis_stats().analysed.computed, 0);
 }
 
 /// `count` from wc at -O2: the `cmp cl, 0xd` / `cmp cl, 0x20` chain the analysis fuses into one
@@ -164,10 +179,10 @@ fn afi_counts_the_blocks_afb_lists_after_a_compare_chain_is_fused() {
     let graphed = (graph.blocks.iter())
         .map(|block| {
             (
-                block.address,
-                block.size,
+                block.block.address,
+                block.block.size,
                 block.lines.len(),
-                block.edges.len(),
+                block.block.edges.len(),
             )
         })
         .collect::<Vec<_>>();
