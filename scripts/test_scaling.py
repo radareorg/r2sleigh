@@ -3,12 +3,26 @@
 
 from __future__ import annotations
 
+import io
+import subprocess
 import sys
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import scaling  # noqa: E402
+
+
+class Instructions(unittest.TestCase):
+    def test_valgrind_failure_reports_its_diagnostic(self) -> None:
+        failed = subprocess.CompletedProcess(["valgrind"], 127, stderr="loader failed\n")
+        stderr = io.StringIO()
+        with patch.object(scaling.subprocess, "run", return_value=failed), redirect_stderr(stderr):
+            with self.assertRaises(subprocess.CalledProcessError):
+                scaling.instructions("r2s", "input", "0x10", "/tmp")
+        self.assertEqual(stderr.getvalue(), "loader failed\n")
 
 
 class Growth(unittest.TestCase):
