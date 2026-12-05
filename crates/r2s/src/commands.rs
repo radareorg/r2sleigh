@@ -1794,7 +1794,7 @@ fn decompile(session: &mut Session, argument: &str) -> Result<String, String> {
             let roles = crate::listing::c_roles(rendered.emission().roles());
             Some((rendered.emission().definition().to_owned(), roles))
         }
-        r2engine::EngineRendering::Listing(_) => None,
+        r2engine::EngineRendering::Listing { .. } => None,
     };
     let text = rendering.response.output.into_text();
     // Plain `pdd` is the definition's bytes; the layout is only where a key asks for it (D568).

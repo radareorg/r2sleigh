@@ -113,27 +113,18 @@ pub struct RenderRefusalJson {
 }
 
 impl RenderRefusalJson {
-    /// Why `rendering` is a listing, not a function: its analysis record, else the listing's
-    /// own reason; `None` for a rendered function.
+    /// Why `rendering` is a listing, not a function: the listing's reason, of its analysis
+    /// record's kind where it has one; `None` for a rendered function.
     pub fn of(rendering: &crate::program::Rendering) -> Option<Self> {
-        let EngineRendering::Listing(text) = &rendering.response.output else {
+        let EngineRendering::Listing { reason, .. } = &rendering.response.output else {
             return None;
         };
-        Some(rendering.refused.as_ref().map_or_else(
-            || {
-                Self::rendering(
-                    Some(comment_body(text))
-                        .filter(|reason| !reason.is_empty())
-                        .unwrap_or_else(|| {
-                            "the engine rendered nothing and stated no reason".to_owned()
-                        }),
-                )
-            },
-            |record| Self {
-                kind: record.kind(),
-                reason: record.to_string(),
-            },
-        ))
+        let kind =
+            (rendering.refused.as_ref()).map_or("rendering", crate::native::NativeRefusal::kind);
+        Some(Self {
+            kind,
+            reason: reason.clone(),
+        })
     }
 
     /// A refusal the renderer wrote, not an analysis record.
@@ -272,7 +263,7 @@ impl RenderedFunctionJson {
             EngineRendering::Function(rendered) => rendered,
             // A listing is what the engine answers with when nothing was
             // rendered: it is the reason, and the unit is only that.
-            EngineRendering::Listing(text) => {
+            EngineRendering::Listing { text, .. } => {
                 return Self {
                     name: name.to_owned(),
                     addr,
@@ -417,20 +408,6 @@ fn link_json(link: &r2dec::report::RenderedLink) -> RenderedLinkJson {
         addr: link.addr,
         size: link.size,
     }
-}
-
-/// The words of a comment-only answer, without the comment's delimiters.
-fn comment_body(text: &str) -> String {
-    text.lines()
-        .map(|line| {
-            line.trim()
-                .trim_start_matches("/*")
-                .trim_end_matches("*/")
-                .trim()
-        })
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// One note of a listing line, as `pdfj` carries it (D582, doc/adr-display.md): the text

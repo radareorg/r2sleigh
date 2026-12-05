@@ -252,7 +252,7 @@ impl Host for Visual<'_> {
                 let addresses = emission.definition_addresses();
                 (emission.definition().to_owned(), roles, addresses)
             }
-            r2engine::EngineRendering::Listing(_) => {
+            r2engine::EngineRendering::Listing { .. } => {
                 let name = self.session.program.names().function(entry, false);
                 let answer = rendering.answer(&name, entry);
                 let addresses = line_addresses(&answer);

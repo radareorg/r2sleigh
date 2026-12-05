@@ -463,10 +463,11 @@ impl Rendering {
         refusal: NativeRefusal,
     ) -> Self {
         let shown = name.map_or_else(|| r2source::unnamed_function(entry), str::to_owned);
-        let comment = crate::artifact_guard_fallback_comment(&shown, &refusal.to_string());
+        let reason = refusal.to_string();
+        let text = crate::artifact_guard_fallback_comment(&shown, &reason);
         Self {
             response: RenderedResponse {
-                output: crate::EngineRendering::Listing(comment),
+                output: crate::EngineRendering::Listing { text, reason },
                 obligation_ledger: None,
                 premises: std::collections::BTreeSet::new(),
                 undecided: Vec::new(),

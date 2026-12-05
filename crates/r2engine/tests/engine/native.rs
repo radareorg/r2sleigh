@@ -463,7 +463,7 @@ fn a_callee_whose_analysis_panics_is_unread_with_where_and_its_caller_renders() 
 fn emission(response: &r2engine::EngineDecompileResponse) -> &r2dec::Emission {
     match &response.output {
         r2engine::EngineRendering::Function(rendered) => rendered.emission(),
-        r2engine::EngineRendering::Listing(text) => panic!("nothing rendered: {text}"),
+        r2engine::EngineRendering::Listing { text, .. } => panic!("nothing rendered: {text}"),
     }
 }
 

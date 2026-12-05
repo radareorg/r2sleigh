@@ -1395,7 +1395,11 @@ impl EngineFunctionAnalysisArtifactRequest {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineRendering {
     Function(Box<r2dec::RenderedFunction>),
-    Listing(String),
+    /// Nothing rendered: the comment printed, and the reason it states, as the refusal gave it.
+    Listing {
+        text: String,
+        reason: String,
+    },
 }
 
 impl EngineRendering {
@@ -1403,14 +1407,14 @@ impl EngineRendering {
     pub fn text(&self) -> &str {
         match self {
             Self::Function(rendered) => rendered.text(),
-            Self::Listing(text) => text,
+            Self::Listing { text, .. } => text,
         }
     }
 
     pub fn into_text(self) -> String {
         match self {
             Self::Function(rendered) => rendered.into_text(),
-            Self::Listing(text) => text,
+            Self::Listing { text, .. } => text,
         }
     }
 
@@ -1418,7 +1422,7 @@ impl EngineRendering {
     pub fn proof_clauses(&self) -> Option<&r2dec::ProofClauses> {
         match self {
             Self::Function(rendered) => Some(rendered.emission().proof_clauses()),
-            Self::Listing(_) => None,
+            Self::Listing { .. } => None,
         }
     }
 
@@ -1426,7 +1430,7 @@ impl EngineRendering {
     pub fn function(&self) -> Option<&r2dec::CFunction> {
         match self {
             Self::Function(rendered) => Some(rendered.function()),
-            Self::Listing(_) => None,
+            Self::Listing { .. } => None,
         }
     }
 }
@@ -2307,10 +2311,11 @@ fn refused_decompile_response_with_metrics_and_audits(
         function_name,
         reason,
     ));
-    let output = EngineRendering::Listing(
-        decompile_route_output_from_function_facts(function_name, &function_facts)
+    let output = EngineRendering::Listing {
+        text: decompile_route_output_from_function_facts(function_name, &function_facts)
             .expect("refused decompile response must stamp a fallback route"),
-    );
+        reason: reason.to_owned(),
+    };
     let route_diagnostics = decompile_diagnostics_from_function_facts(&function_facts);
     diagnostics.plan = route_diagnostics.plan;
     diagnostics.route_reason = route_diagnostics.route_reason;

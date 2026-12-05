@@ -958,6 +958,42 @@ mod tests {
         );
     }
 
+    /// A listing with no analysis record (here the effect ledger refused) answers the reason the
+    /// engine gave it, never its comment read back.
+    #[test]
+    fn a_listing_without_a_record_answers_the_reason_it_was_given() {
+        // r2engine's UNBALANCED_RETURN: cbz w0; stp; cbz w1; mov x1, #5; ldp; nop; ret.
+        let words: [u32; 7] = [
+            0x3400_00c0,
+            0xa9bf_7bfd,
+            0x3400_0041,
+            0xd280_00a1,
+            0xa940_7bfd,
+            0xd503_201f,
+            0xd65f_03c0,
+        ];
+        let mut host = memory();
+        host.bytes.fill(0);
+        for (at, word) in words.iter().enumerate() {
+            host.bytes[at * 4..at * 4 + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        let text = asked(&mut Session::default(), &mut host, "arm", "").expect("a listing");
+        let document = asked(&mut Session::default(), &mut host, "arm", "j").expect("JSON");
+        let document: serde_json::Value = serde_json::from_str(&document).expect("JSON");
+        let reason = document["errors"][0].as_str().expect("a reason");
+        assert!(
+            reason.starts_with("native effect obligations refused"),
+            "{document}"
+        );
+        assert_eq!(
+            document["errors"].as_array().map(Vec::len),
+            Some(1),
+            "{document}"
+        );
+        let comment = r2engine::artifact_guard_fallback_comment("fcn.00000000", reason);
+        assert_eq!(text, comment);
+    }
+
     fn asked_with(ask: Request, host: &mut Memory) -> Result<String, String> {
         let mode = ask.mode.clone();
         let mut session = Session::default();

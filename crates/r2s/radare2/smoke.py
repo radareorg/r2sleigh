@@ -82,6 +82,13 @@ def check_refusals(run):
     error, = document["errors"]
     assert error.startswith("no instruction can run at ") and error.endswith(unread), data
     assert f"/* r2sleigh refused fcn.01000380: {error} */" in data.stdout, data
+    # aarch64 whose effect ledger refuses: a listing with no analysis record states its reason.
+    unbalanced = "c0000034fd7bbfa941000034a10080d2fd7b40a91f2003d5c0035fd6"
+    ledger = run([], f"e asm.arch=arm; e asm.bits=64; wx {unbalanced}; pd:sj; pd:s", None)
+    document, = documents(ledger.stdout)
+    error, = document["errors"]
+    assert document["code"] == "" and error.startswith("native effect obligations refused:"), ledger
+    assert f"/* r2sleigh refused fcn.00000000: {error} */" in ledger.stdout, ledger
 
 
 def native(args):
