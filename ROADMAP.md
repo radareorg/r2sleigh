@@ -10,7 +10,7 @@ rejected, merged and superseded rows leave this file when their round merges, ex
 rows the gap table names and the built rows whose gate is open (round 26); a row still cited here is marked "(history)".
 [doc/roadmap-history.md](doc/roadmap-history.md) indexes every removed row by number: rows removed on 2026-11-15 read
 in full with `git show f011873c0:ROADMAP.md`, rows and measurements removed on 2026-11-30 with
-`git show 10c75bd2:ROADMAP.md`. Row ids are never renumbered; the next free row is D775.
+`git show 10c75bd2:ROADMAP.md`. Row ids are never renumbered; the next free row is D776.
 
 Rows cite the [end-to-end audit](doc/reviews/2026-10-end-to-end-audit.md) as `audit W1` (correctness), `M`
 (missing), `D` (design), `P` (performance), `B` (build) and `T` (tests), always with the word `audit`, since the
@@ -624,6 +624,7 @@ r2engine
 | D772 | r2ssa `arity.rs` (`walk_back`), `site_boundary.rs` (`RegisterEffect`) | OR22's no-read of an entry handed back on one merge arm is not gated on a kept fact: `merge_f` (`test edi, edi; je L; mov edx, 5; L: ret`) hands rdx back on one arm, which is no read, but no kept set states "kept on some paths", so `use_merge` (`call merge_f; lea rax, [rdx + 1]`) states exactly 1 and renders a never-assigned `RDX_1` (byte-identical at 9777ba28f and D758) | as OR32 rules; `use_merge` states no exact arity it cannot back | open; awaits OR32; round 20 |
 | D773 | r2engine `query/references.rs` (`Claims`, the reference index) | The session's reference index (46 MB on pumasim's 50-function session, which a cold request never builds) is held as dense claims, winning back D588's margin (1 to 3% at W = 64) | session RSS at W = 64 falls by the index's saving; index byte-identical in output | open; round 19c |
 | D774 | r2ssa `graph.rs` (`SsaGraph::entry_storage`, D693's one entry predicate); its remaining copies: `saved_register`, dependence `entry_bits`, `edge_fold` (rcx), `HeldLaneWidths`, `function/mod.rs` entry-family count, certificates' entry lane and renderable leaf, `assumptions` | Every question "is this value what the caller supplied, and in which lane" asks `entry_storage`; the eight copies 96ffe4db7 left differ at a formal lane's projection or skip the definition check, so each is ruled (projection in or out) before it moves, and a Dylint refuses a new `version == 0` with `def_inst(..).is_none()` or `formal_projection_storage` spelling | no copy left outside `graph.rs`; census moves, if any, read and judged per ruling; the lint's ui test fails on a new copy | open; round 19c |
+| D775 | r2ssa `name.rs` (D692's sharded interner) | A grown interner frees what no reader can still hold: today every retired table generation stays alive so lock-free reads never see a freed slot, which costs 16.8 MB (23.6 to 40.4 MB) at the pumasim 50-function session's heap peak and 5.7 MB on `pdd @ 0x4baf30` (`census.py heap`, 770cae0c against round 19) | the session's interner bytes at most the live table plus its entries; reads stay lock-free; the heap lines in `cost_causes.txt` that cite D775 lowered | open; round 19c |
 
 r2dec
 -----

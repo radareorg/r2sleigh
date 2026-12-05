@@ -222,6 +222,22 @@ GE_TIP = {
 GE_BASE = "05da11feb" + "0" * 31
 
 
+class HeapBudget(unittest.TestCase):
+    """A heap peak past 1.05 x the base fails unless a cause line names it, as allocations do."""
+
+    def test_a_heap_rise_fails_without_a_line_and_stands_on_one(self) -> None:
+        case = "pumasim session: pdd of 50 functions"
+        rise = census.counted_rise("heap", case, 263.1, 291.7, 1.05, {}, GE_BASE)
+        self.assertIn("263.1 MB -> 291.7 MB (1.1087x", rise)
+        self.assertIn(f"`heap | {case} | {GE_BASE} | 1.1087 | Dnnn |", rise)
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as ledger:
+            ledger.write(f"heap | {case} | {GE_BASE} | 1.1087 | D773 | the reference index\n")
+        entries = census.causes(ledger.name)
+        Path(ledger.name).unlink()
+        self.assertIsNone(census.counted_rise("heap", case, 263.1, 291.7, 1.05, entries, GE_BASE))
+        self.assertTrue(census.counted_rise("heap", case, 263.1, 292.0, 1.05, entries, GE_BASE))
+
+
 class CountedBudget(unittest.TestCase):
     """D401: an allocation rise past 1.02 x the base fails unless a cause line names it."""
 

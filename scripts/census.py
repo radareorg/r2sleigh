@@ -127,7 +127,7 @@ PINNED_W = 64
 # A counted rise past its budget stands only on a line naming its row and cause for that base
 # commit, with the head/base ratio as printed for a ceiling, so it excuses no later rise (D401, D439).
 CAUSES = ROOT / "scripts/cost_causes.txt"
-CAUSE = re.compile(r"^(allocations|instructions) \| (.+?) \| ([0-9a-f]{40}) \| (\d+\.\d{4}) \| (D\d+) \| (\S.*)$")
+CAUSE = re.compile(r"^(allocations|heap|instructions) \| (.+?) \| ([0-9a-f]{40}) \| (\d+\.\d{4}) \| (D\d+) \| (\S.*)$")
 # A case whose answer equals the base's `PREFIX; command` is timed and counted against that twin on
 # the base: `twin | case | base commit | prefix | Dnnn | cause`, budgets unchanged (D573).
 TWIN = re.compile(r"^twin \| (.+?) \| ([0-9a-f]{40}) \| (\S[^|]*?) \| (D\d+) \| (\S.*)$")
@@ -342,7 +342,9 @@ def counted_rise(metric, case, base, head, budget, entries, commit):
     ceiling, *_ = entries.get((metric, case, commit), ("0.0000",))
     if float(printed) <= float(ceiling):
         return None
-    return (f"{case}: {metric} {base:,} -> {head:,} ({printed}x, budget {budget}); a rise stands only "
+    shown = "{:,.1f} MB" if metric == "heap" else "{:,}"
+    return (f"{case}: {metric} {shown.format(base)} -> {shown.format(head)} ({printed}x, budget {budget}); "
+            f"a rise stands only "
             f"on a line in {CAUSES.relative_to(ROOT)}: "
             f"`{metric} | {case} | {commit or '<base commit>'} | {printed} | Dnnn | <cause>`")
 
@@ -463,8 +465,8 @@ def time_cases(args):
         if heaps.get("base") and heaps.get("head"):
             grown = heaps["head"] / heaps["base"]
             heap = [f"{heaps['base']:.1f}", heap[1], f"{grown:.2f}"]
-            if grown > args.heap_budget:
-                failed.append(f"{case}: {grown:.2f}x the base's heap peak")
+            if rise := counted_rise("heap", case, heaps["base"], heaps["head"], args.heap_budget, entries, commit):
+                failed.append(rise)
         if ratio > args.budget:
             failed.append(f"{case}: {ratio:.2f}x the base's time")
         if rss > args.rss_budget:
