@@ -51,6 +51,15 @@ fn string(value: *const c_char) -> Result<String, String> {
         .map_err(|error| error.to_string())
 }
 
+const VERSION: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
+
+/// The plugin's version for radare2's listing, from Cargo, NUL-terminated.
+#[unsafe(no_mangle)]
+static R2S_HOST_VERSION: [u8; VERSION.len()] = match VERSION.first_chunk() {
+    Some(version) => *version,
+    None => unreachable!(),
+};
+
 #[unsafe(no_mangle)]
 extern "C" fn r2s_host_new() -> *mut Session {
     Box::into_raw(Box::new(Session::default()))

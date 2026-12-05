@@ -14,7 +14,7 @@ SHARED := -dynamiclib -Wl,-exported_symbol,_radare_plugin
 CXX_LIBS := -lc++
 else
 SOEXT := so
-SHARED := -shared -Wl,--exclude-libs,ALL
+SHARED := -shared -Wl,--exclude-libs,ALL -Wl,-z,defs
 CXX_LIBS := -lstdc++
 endif
 OUT := $(TARGET)/$(if $(filter dev,$(PROFILE)),debug,$(PROFILE))
@@ -42,4 +42,4 @@ rust:
 	cd $(ROOT) && $(CARGO) rustc --profile "$(PROFILE)" -p r2s --lib --features radare2 --target-dir "$(TARGET)" --crate-type staticlib
 
 $(PLUGIN): core.c rust
-	$(CC) $(CFLAGS) -fPIC $(SHARED) $(R2_CFLAGS) -o "$@" core.c "$(OUT)/libr2s.a" $(R2_LIBS) $(CXX_LIBS) -lm -lpthread
+	$(CC) $(CFLAGS) -Werror=implicit-function-declaration -fPIC $(SHARED) $(R2_CFLAGS) -o "$@" core.c "$(OUT)/libr2s.a" $(R2_LIBS) $(CXX_LIBS) -lm -lpthread

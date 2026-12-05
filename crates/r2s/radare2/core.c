@@ -3,6 +3,11 @@
 #include <r_version.h>
 #include <stddef.h>
 
+// pdc follows cmd.pdc from radare2 #27362 on, under ABI 176; no release holds it yet (ROADMAP D746).
+#if R2_ABIVERSION < 176
+#error "the r2sleigh plugin needs radare2 master (R2_ABIVERSION 176 or later)"
+#endif
+
 typedef struct r2s_host_session_t R2sSession;
 
 typedef struct {
@@ -31,6 +36,7 @@ extern R2sSession *r2s_host_new(void);
 extern void r2s_host_free(R2sSession *session);
 extern int32_t r2s_host_run(R2sSession *session, R2sCall *call, char **output);
 extern void r2s_host_str_free(char *output);
+extern const char R2S_HOST_VERSION[];
 
 typedef struct {
 	const char *name;
@@ -273,6 +279,7 @@ RCorePlugin r_core_plugin_r2s = {
 	.meta = {
 		.name = "r2sleigh",
 		.desc = "Sleigh-native decompiler (pd:s, r2s pdc)",
+		.version = (char *)R2S_HOST_VERSION,
 		.license = "LGPL-3.0-only",
 	},
 	.init = init,
@@ -286,6 +293,7 @@ R_API RLibStruct radare_plugin = {
 	.type = R_LIB_TYPE_CORE,
 	.data = &r_core_plugin_r2s,
 	.version = R2_VERSION,
+	.pkgname = "r2sleigh",
 	.abiversion = R2_ABIVERSION,
 };
 #endif
