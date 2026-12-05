@@ -43,9 +43,10 @@ Use from radare2
 ----------------
 
 The core plugin runs the same engine inside radare2 as `pd:s` and `r2s`. It
-needs radare2 master (`R2_ABIVERSION` 176 or later: no release holds
-radare2#27362's `cmd.pdc` yet), its headers through `pkg-config`, and a C
-compiler.
+needs radare2 master at or after radare2#27362 (d6af0a7ff9, whose `cmd.pdc`
+no release holds yet), its headers through `pkg-config`, and a C compiler. The
+build refuses `R2_ABIVERSION` below 176, but a 176 build from before #27362
+passes that check.
 
 ```bash
 make                        # target/release/core_r2sleigh.so (.dylib on macOS)
@@ -65,9 +66,10 @@ radare2 -I load.r2 -e cmd.pdc=pd:s -e r2s.mode=offsets /bin/ls
 
 `pd:s` (`r2s pdc`, `r2s pdd`) decompiles the function holding the seek, and
 `pd:s?` lists its suffixes: `j` for radare2's `{code, annotations, errors}`
-document (iaito's), `o` offsets, `a` assembly, `c` the C translation unit, `*`
-`CCu` commands, `l [n]` successive functions. With `cmd.pdc=pd:s`, `pdc` and
-its suffixes are the same commands.
+document (iaito's), `jb` the same document with origins confined to one block,
+`o` offsets, `a` assembly, `c` the C translation unit, `*` `CCu` commands,
+`l [n]` successive functions. `r2s pdil` prints the function's low IL. With
+`cmd.pdc=pd:s`, `pdc` and its suffixes are the same commands.
 
 | Setting | Default | What |
 |---------|---------|------|
@@ -89,12 +91,13 @@ request.
 The plugin reads the selected descriptor's file once, r2image parses it, and
 each request reads again through radare2's maps whatever radare2 wrote since
 (`wx`, `-w`, `io.cache`), so a patch is seen and every answer no write touched
-is kept. Nothing of radare2's analysis is read. `asm.arch` and `asm.bits` name
-the machine (x86, x86-64, ARM, AArch64, RISC-V 64), which a container must
-agree with. Refused with their reason: `bin.cache=true` over a container (open
-with `-e bin.cache=false`), `cfg.debug`, `io.mask`, word-addressed I/O,
-`io.va=false` over a container, relocatable objects, PE files, and more than
-1 GiB to copy. Design: [doc/adr-radare2-host.md](doc/adr-radare2-host.md).
+is kept. Of radare2's analysis only its function start, a hint, is read.
+`asm.arch` and `asm.bits` name the machine (x86, x86-64, ARM, AArch64, RISC-V
+64), which a container must agree with. Refused with their reason:
+`bin.cache=true` over a container (open with `-e bin.cache=false`),
+`cfg.debug`, `io.mask`, word-addressed I/O, `io.va=false` over a container,
+relocatable objects, PE files, and more than 1 GiB to copy. Design:
+[doc/adr-radare2-host.md](doc/adr-radare2-host.md).
 
 Architectures
 -------------

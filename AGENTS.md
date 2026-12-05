@@ -149,16 +149,18 @@ cross-references.
 radare2 may host `r2s` as a core plugin at the `r2s` boundary only (ruling
 2026-12-03, [doc/adr-radare2-host.md](doc/adr-radare2-host.md)):
 
-- Only `crates/r2s/radare2/core.c` links `libr`, called only on threads
-  radare2 calls in on; engine workers and the break watcher never call it.
+- Only `crates/r2s/radare2/core.c` links `libr`, and `libr` is called only on
+  threads radare2 calls in on; the break watcher reads radare2's break flag
+  through `core.c` and calls no `libr` function; engine workers call neither.
 - `r2s` stays the only `Source` implementor. radare2 gives the bytes through its
-  I/O (its writes and `io.cache` included), the seek, the machine and the load
-  address; r2image parses the container.
+  I/O (its writes and `io.cache` included), the seek, the machine, the load
+  address and a raw map's extent and permissions; r2image parses the container.
 - None of radare2's analysis: no names, types, variables, blocks or calling
   conventions, and nothing written back. Its function start is a hint; the
   engine owns the function containing the seek.
-- radare2 master only (`R2_ABIVERSION` 176 or later, for #27362's `cmd.pdc`)
-  until a release holds it.
+- radare2 master at or after #27362 (d6af0a7ff9, `cmd.pdc`) until a release
+  holds it; the build refuses an ABI below 176 but cannot tell a 176 build
+  from before #27362.
 
 ## Command Surface
 
