@@ -1,4 +1,4 @@
-use super::{Descriptor, HELP, RawMap, ReadHost, Request, Session, Space};
+use super::{Descriptor, HELP, Host, RawMap, Request, Session, Space};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -7,6 +7,8 @@ use std::ptr;
 struct Call {
     opaque: *mut c_void,
     read: unsafe extern "C" fn(*mut c_void, u32, u64, *mut u8, usize) -> isize,
+    breaking: *const c_void,
+    breaked: unsafe extern "C" fn(*const c_void) -> bool,
     identity: *const c_char,
     arch: *const c_char,
     mode: *const c_char,
@@ -21,7 +23,7 @@ struct Call {
     count: u32,
 }
 
-impl ReadHost for Call {
+impl Host for Call {
     fn read(&mut self, space: Space, address: u64, size: usize) -> Result<Vec<u8>, String> {
         let mut bytes = vec![0; size];
         let kind = match space {
@@ -37,6 +39,31 @@ impl ReadHost for Call {
             .ok_or_else(|| format!("radare2 could not read {address:#x}"))?;
         bytes.truncate(count);
         Ok(bytes)
+    }
+
+    fn breaking(&self) -> impl Fn() -> bool + Send + Sync + use<> {
+        let flag = Break {
+            context: self.breaking,
+            read: self.breaked,
+        };
+        move || flag.read()
+    }
+}
+
+/// The calling console's break flag and its reader, which calls nothing in radare2.
+struct Break {
+    context: *const c_void,
+    read: unsafe extern "C" fn(*const c_void) -> bool,
+}
+
+// radare2's ^C handler and iaito's cancel write the flag from other threads; the console
+// outlives the call, which joins every reader before it returns.
+unsafe impl Send for Break {}
+unsafe impl Sync for Break {}
+
+impl Break {
+    fn read(&self) -> bool {
+        unsafe { (self.read)(self.context) }
     }
 }
 

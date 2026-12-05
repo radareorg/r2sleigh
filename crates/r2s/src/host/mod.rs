@@ -4,16 +4,20 @@ mod ffi;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use r2engine::program::{Container, FunctionGraph, GraphBlock, OpenProgram, Source};
-use r2engine::{CRole, EngineRendering};
+use r2engine::{CRole, EngineCancellationToken, EngineRendering, Stopped};
 use r2image::{Arch, Endian, Image, Permissions, Segment};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread;
+use std::time::Duration;
 
 const BYTE_BUDGET: usize = 64 * 1024 * 1024;
+/// How often the watcher reads radare2's break while the engine works.
+const BREAK_POLL: Duration = Duration::from_millis(20);
 const HELP: &str = "Usage: r2s pdc[?aojc*lt] @ address
        pd:s[?aojc*lt] @ address
  pdc    decompile the selected function
@@ -62,8 +66,13 @@ enum Space {
     LoaderInput,
 }
 
-trait ReadHost {
+/// radare2, called only from the thread radare2 called r2s on, but for its break.
+trait Host {
     fn read(&mut self, space: Space, address: u64, size: usize) -> Result<Vec<u8>, String>;
+
+    /// Whether radare2's break (^C, iaito's cancel) is set on the calling console: a flag
+    /// radare2 itself writes from other threads, so any thread may read it.
+    fn breaking(&self) -> impl Fn() -> bool + Send + Sync + use<Self>;
 }
 
 #[derive(PartialEq, Eq)]
@@ -130,7 +139,7 @@ struct Session {
 }
 
 impl Session {
-    fn run(&mut self, request: Request, host: &mut impl ReadHost) -> Result<String, String> {
+    fn run(&mut self, request: Request, host: &mut impl Host) -> Result<String, String> {
         if request.mode.ends_with('?') {
             return Ok(HELP.to_owned());
         }
@@ -138,13 +147,27 @@ impl Session {
         self.load(request.target, host)?;
         let loaded = self.loaded.as_mut().expect("an accepted host view");
         let entry = translate(request.entry.unwrap_or(request.seek), -loaded.slide)?;
-        if mode == Mode::Linear {
-            return loaded.linear(entry, request.count.unwrap_or(3));
+        let count = request.count.unwrap_or(3);
+        let stop = Arc::new(AtomicBool::new(false));
+        loaded
+            .program
+            .stop_on(EngineCancellationToken::sharing(Arc::clone(&stop)));
+        let answer = watched(host.breaking(), &stop, || {
+            // A reader outside any request (`functions`) unwinds where it was stopped too.
+            Stopped::caught(|| match mode {
+                Mode::Linear => loaded.linear(entry, count),
+                mode => loaded.render(entry, mode),
+            })
+        });
+        let stopped = loaded.program.stopped();
+        loaded.program.stop_on(EngineCancellationToken::default());
+        match answer {
+            Ok(answer) if !stopped => answer,
+            _ => Err("stopped by radare2's break".into()),
         }
-        loaded.render(entry, mode)
     }
 
-    fn load(&mut self, descriptor: Descriptor, host: &mut impl ReadHost) -> Result<(), String> {
+    fn load(&mut self, descriptor: Descriptor, host: &mut impl Host) -> Result<(), String> {
         if descriptor.relocation_cache && descriptor.raw_map.is_none() {
             return Err("radare2 bin.cache can mix relocation bytes with user writes. Reopen with bin.cache=false".into());
         }
@@ -215,6 +238,55 @@ impl Session {
             program: OpenProgram::of(source),
         });
         Ok(())
+    }
+}
+
+/// Run `work` here, on radare2's thread, while a watcher polls radare2's break into `stop`:
+/// the engine is never called from, and never calls into radare2 on, another thread (D748).
+fn watched<T>(
+    breaked: impl Fn() -> bool + Send + Sync,
+    stop: &AtomicBool,
+    work: impl FnOnce() -> T,
+) -> T {
+    if breaked() {
+        stop.store(true, Ordering::SeqCst);
+    }
+    let done = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let watcher = thread::Builder::new()
+            .name("r2s-break".into())
+            .spawn_scoped(scope, || {
+                while !done.load(Ordering::SeqCst) {
+                    if breaked() {
+                        stop.store(true, Ordering::SeqCst);
+                    }
+                    thread::park_timeout(BREAK_POLL);
+                }
+            });
+        // Ends the watcher however `work` returns, unwinding included; with no thread to spare
+        // only the entry check above sees a break.
+        let _finish = Finish {
+            done: &done,
+            watcher: watcher
+                .as_ref()
+                .ok()
+                .map(|watcher| watcher.thread().clone()),
+        };
+        work()
+    })
+}
+
+struct Finish<'a> {
+    done: &'a AtomicBool,
+    watcher: Option<thread::Thread>,
+}
+
+impl Drop for Finish<'_> {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::SeqCst);
+        if let Some(watcher) = &self.watcher {
+            watcher.unpark();
+        }
     }
 }
 
@@ -589,12 +661,18 @@ mod tests {
     struct Memory {
         start: u64,
         bytes: Vec<u8>,
+        breaked: Arc<AtomicBool>,
     }
 
-    impl ReadHost for Memory {
+    impl Host for Memory {
         fn read(&mut self, _space: Space, address: u64, size: usize) -> Result<Vec<u8>, String> {
             let offset = usize::try_from(address - self.start).map_err(|e| e.to_string())?;
             Ok(self.bytes[offset..offset + size].to_vec())
+        }
+
+        fn breaking(&self) -> impl Fn() -> bool + Send + Sync + use<> {
+            let breaked = Arc::clone(&self.breaked);
+            move || breaked.load(Ordering::SeqCst)
         }
     }
 
@@ -622,13 +700,44 @@ mod tests {
         }
     }
 
-    fn answer(arch: &str, mode: &str) -> Result<serde_json::Value, String> {
+    fn memory() -> Memory {
         let mut bytes = vec![0; 64];
         bytes[..6].copy_from_slice(&[0xb8, 0x01, 0, 0, 0, 0xc3]);
-        let mut host = Memory { start: 0, bytes };
-        let result = Session::default().run(request(arch, mode), &mut host);
-        let text = answered(mode, result)?;
+        Memory {
+            start: 0,
+            bytes,
+            breaked: Arc::default(),
+        }
+    }
+
+    fn asked(
+        session: &mut Session,
+        host: &mut Memory,
+        arch: &str,
+        mode: &str,
+    ) -> Result<String, String> {
+        answered(mode, session.run(request(arch, mode), host))
+    }
+
+    fn answer(arch: &str, mode: &str) -> Result<serde_json::Value, String> {
+        let text = asked(&mut Session::default(), &mut memory(), arch, mode)?;
         Ok(serde_json::from_str(&text).expect("one JSON document"))
+    }
+
+    #[test]
+    fn a_break_stops_the_request_and_the_next_answers_whole() {
+        let mut session = Session::default();
+        let mut host = memory();
+        let whole = asked(&mut Session::default(), &mut memory(), "x86", "j");
+        host.breaked.store(true, Ordering::SeqCst);
+        let stopped = asked(&mut session, &mut host, "x86", "j").expect("a document");
+        let stopped: serde_json::Value = serde_json::from_str(&stopped).expect("JSON");
+        assert_eq!(
+            stopped["errors"],
+            serde_json::json!(["stopped by radare2's break"])
+        );
+        host.breaked.store(false, Ordering::SeqCst);
+        assert_eq!(asked(&mut session, &mut host, "x86", "j"), whole);
     }
 
     #[test]

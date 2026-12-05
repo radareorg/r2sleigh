@@ -18,6 +18,8 @@ typedef struct {
 typedef struct {
 	void *opaque;
 	ptrdiff_t (*read)(void *opaque, uint32_t space, uint64_t address, uint8_t *bytes, size_t count);
+	const void *breaking;
+	bool (*breaked)(const void *breaking);
 	const char *identity;
 	const char *arch;
 	const char *mode;
@@ -131,6 +133,11 @@ static ptrdiff_t host_read(void *opaque, uint32_t space, uint64_t address, uint8
 	return read;
 }
 
+// radare2's break channel: its ^C handler and iaito's cancel set it from other threads.
+static bool host_breaked(const void *context) {
+	return ((volatile const RConsContext *)context)->breaked;
+}
+
 static RCmdResult decompile(RCmdContext *ctx, RStrs suffix, size_t arg) {
 	RCorePluginSession *session = ctx->handler_user;
 	HostSession *host = session->data;
@@ -180,6 +187,8 @@ static RCmdResult decompile(RCmdContext *ctx, RStrs suffix, size_t arg) {
 	R2sCall call = {
 		.opaque = core,
 		.read = host_read,
+		.breaking = ctx->cons->context,
+		.breaked = host_breaked,
 		.identity = identity,
 		.arch = r_config_get (core->config, "asm.arch"),
 		.mode = requested,
@@ -198,7 +207,9 @@ static RCmdResult decompile(RCmdContext *ctx, RStrs suffix, size_t arg) {
 	};
 	char *output = NULL;
 	r_th_lock_enter (host->lock);
+	r_cons_break_push (ctx->cons, NULL, NULL);
 	int status = r2s_host_run (host->engine, &call, &output);
+	r_cons_break_pop (ctx->cons);
 	r_th_lock_leave (host->lock);
 	if (output) {
 		if (status) {
