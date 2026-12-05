@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import struct
 from pathlib import Path
 import subprocess
 import sys
@@ -111,6 +112,56 @@ def check_containing(run):
     assert "errors" not in read, raw
 
 
+def program_headers(data):
+    """Each ELF64 program header's offset in `data`."""
+    table, = struct.unpack_from("<Q", data, 0x20)
+    size, count = struct.unpack_from("<HH", data, 0x36)
+    return [table + index * size for index in range(count)]
+
+
+def check_views(run, workdir):
+    """radare2's writes reach the next answer; a large zero fill, a large file and a segment inside
+    another are read as radare2 maps them (D750)."""
+    fixture = Path(__file__).resolve().parents[3] / "tests/fixtures/rv_O0g"
+    add = "int32_t add(int32_t a, int32_t b)"
+    patch = "wx b807000000c3 @ sym.add+4"
+    # A cache write in a container's code, then the cache dropped; and a write to the file (-w).
+    cached = run(["-e", "io.cache=true"],
+                 f"pd:sj @ sym.add; {patch}; pd:sj @ sym.add; wc-*; pd:sj @ sym.add", fixture)
+    before, written, dropped = documents(cached.stdout)
+    assert add in before["code"] and "return (int32_t)7U;" in written["code"], cached
+    assert dropped == before, cached
+    writable = workdir / "writable"
+    writable.write_bytes(fixture.read_bytes())
+    wrote = run(["-w"], f"{patch}; pd:sj @ sym.add", writable)
+    document, = documents(wrote.stdout)
+    assert "return (int32_t)7U;" in document["code"], wrote
+    # A reopen (`oo`) of the file changed on disk keeps radare2's fd and maps: another view.
+    reopened = workdir / "reopened"
+    reopened.write_bytes(fixture.read_bytes())
+    again = run([], f"pd:sj @ sym.add; !cp {writable} {reopened}; oo; pd:sj @ sym.add", reopened)
+    first, second = documents(again.stdout)
+    assert first == before and "return (int32_t)7U;" in second["code"], again
+    whole = bytearray(fixture.read_bytes())
+    bss = bytearray(whole)
+    load, = [at for at in program_headers(bss)
+             if struct.unpack_from("<IIQQ", bss, at)[0::3] == (1, 0x3da0)]
+    memsz, = struct.unpack_from("<Q", bss, load + 40)
+    struct.pack_into("<Q", bss, load + 40, memsz + (100 << 20))
+    contained = bytearray(whole)
+    stack, = [at for at in program_headers(contained)
+              if struct.unpack_from("<I", contained, at)[0] == 0x6474E551]
+    struct.pack_into("<IIQQQQQQ", contained, stack, 1, 4, 0x1100, 0x1100, 0x1100, 0x10, 0x10, 0x1000)
+    views = {"bss": bss, "large": whole + bytes(70 << 20), "contained": contained}
+    for name, data in views.items():
+        path = workdir / name
+        path.write_bytes(data)
+        result = run([], "pd:sj @ main", path)
+        document, = documents(result.stdout)
+        assert "int32_t main(int32_t argc, char** argv)" in document["code"], (name, result)
+        assert "errors" not in document, (name, result)
+
+
 def native(args):
     with tempfile.TemporaryDirectory(prefix="r2s-plugin-") as workdir:
         plugin = Path(workdir) / args.plugin.name
@@ -165,8 +216,11 @@ def native(args):
         check_containing(lambda flags, commands, target: r2_run(
             args.r2, flags, load + commands, target,
         ))
+        check_views(lambda flags, commands, target: r2_run(
+            args.r2, flags, load + commands, target,
+        ), Path(workdir))
         print("native plugin: modes, startup settings, refusals, containing function, block view, "
-              "reload, patch, target switch and relocations")
+              "reload, patch, target switch, relocations and radare2's views")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

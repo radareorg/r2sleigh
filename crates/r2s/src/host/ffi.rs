@@ -1,4 +1,6 @@
-use super::{Descriptor, HELP, Host, RawMap, Refusal, Request, Session, Space, Unstatic};
+use super::{
+    Backing, Descriptor, HELP, Host, Piece, RawMap, Refusal, Request, Session, Space, Unstatic,
+};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -11,8 +13,16 @@ struct Call {
     base: u64,
     map_start: u64,
     map_size: u64,
+    written_count: u64,
+    cached_count: u64,
+    fd: i64,
+    /// `[offset, size]` pairs radare2's descriptors were written at since the last call.
+    written: *const u64,
+    /// `[address, size]` pairs radare2's I/O cache holds.
+    cached: *const u64,
     opaque: *mut c_void,
     read: unsafe extern "C" fn(*mut c_void, u32, u64, *mut u8, usize) -> isize,
+    pieces: unsafe extern "C" fn(*mut c_void, u64, u64, *mut RawPiece, usize) -> isize,
     breaking: *const c_void,
     breaked: unsafe extern "C" fn(*const c_void) -> bool,
     identity: *const c_char,
@@ -24,10 +34,24 @@ struct Call {
     threads: u32,
 }
 
-// core.c asserts the same layout: six u64, seven pointers and four u32, padded only at the end.
-const THREADS: usize = 6 * 8 + 7 * size_of::<usize>() + 3 * 4;
+// core.c asserts the same layout: nine 64-bit integers, ten pointers and four u32, padded only at
+// the end.
+const THREADS: usize = 9 * 8 + 10 * size_of::<usize>() + 3 * 4;
 const _: () = assert!(std::mem::offset_of!(Call, threads) == THREADS);
 const _: () = assert!(size_of::<Call>() == (THREADS + 4).next_multiple_of(align_of::<Call>()));
+
+/// One of radare2's maps over a range, as core.c's `R2sPiece` states it: `fd` -1 where none.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct RawPiece {
+    at: u64,
+    size: u64,
+    offset: u64,
+    fd: i64,
+    map: u64,
+}
+
+const _: () = assert!(size_of::<RawPiece>() == 40);
 
 /// `Call.flags`'s bits, owned here: core.c ORs these exports and reads no literal of its own.
 #[unsafe(no_mangle)]
@@ -56,7 +80,6 @@ impl Host for Call {
         let kind = match space {
             Space::File => 0,
             Space::Mapped => 1,
-            Space::LoaderInput => 2,
         };
         // The caller owns opaque for the duration of this synchronous call.
         let result = unsafe { (self.read)(self.opaque, kind, address, bytes.as_mut_ptr(), size) };
@@ -66,6 +89,34 @@ impl Host for Call {
             .ok_or_else(|| format!("radare2 could not read {address:#x}"))?;
         bytes.truncate(count);
         Ok(bytes)
+    }
+
+    fn pieces(&mut self, address: u64, size: u64) -> Result<Vec<Piece>, String> {
+        let mut raw = vec![RawPiece::default(); 8];
+        loop {
+            // As `read`: the caller owns opaque, and `raw` holds `raw.len()` pieces.
+            let count =
+                unsafe { (self.pieces)(self.opaque, address, size, raw.as_mut_ptr(), raw.len()) };
+            let count = usize::try_from(count)
+                .map_err(|_| format!("radare2 could not list its maps at {address:#x}"))?;
+            if count <= raw.len() {
+                raw.truncate(count);
+                break;
+            }
+            raw.resize(count, RawPiece::default());
+        }
+        Ok(raw
+            .into_iter()
+            .map(|piece| Piece {
+                at: piece.at,
+                size: piece.size,
+                backing: (piece.fd >= 0).then_some(Backing {
+                    fd: piece.fd,
+                    offset: piece.offset,
+                }),
+                map: piece.map,
+            })
+            .collect())
     }
 
     fn breaking(&self) -> impl Fn() -> bool + Send + Sync + use<> {
@@ -106,6 +157,7 @@ impl Call {
         Ok(Request {
             target: Descriptor {
                 id: string(self.identity)?,
+                fd: self.fd,
                 size: self.size,
                 arch: string(self.arch)?,
                 bits: self.bits,
@@ -126,8 +178,31 @@ impl Call {
             mode,
             count: (self.count != 0).then_some(self.count as usize),
             threads: self.threads as usize,
+            cached: ranges(self.cached, self.cached_count)?,
         })
     }
+
+    /// The descriptor offsets radare2 wrote at since the last call.
+    fn written(&self) -> Result<Vec<std::ops::Range<u64>>, String> {
+        ranges(self.written, self.written_count)
+    }
+}
+
+/// `count` `[start, size]` pairs lent by core.c, as ranges; a range past the address space ends there.
+fn ranges(pairs: *const u64, count: u64) -> Result<Vec<std::ops::Range<u64>>, String> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let count = usize::try_from(count)
+        .ok()
+        .and_then(|count| count.checked_mul(2))
+        .filter(|_| !pairs.is_null())
+        .ok_or("missing radare2 write ranges")?;
+    // core.c lends `count` pairs for the duration of this call.
+    let pairs = unsafe { std::slice::from_raw_parts(pairs, count) };
+    Ok((pairs.as_chunks::<2>().0.iter())
+        .map(|&[start, size]| start..start.saturating_add(size))
+        .collect())
 }
 
 fn string(value: *const c_char) -> Result<String, String> {
@@ -212,6 +287,8 @@ unsafe extern "C" fn r2s_host_run(
     let result = catch_unwind(AssertUnwindSafe(|| {
         let session = unsafe { session.as_mut() }.ok_or("missing engine session")?;
         let call = unsafe { input.as_mut() }.ok_or("missing radare2 request")?;
+        // Every call hands its writes over, whatever it answers.
+        session.wrote(call.written()?);
         let mode = string(call.mode)?;
         requested.clone_from(&mode);
         if mode.ends_with('?') {
@@ -220,7 +297,13 @@ unsafe extern "C" fn r2s_host_run(
         let request = call.request(mode)?;
         session.run(request, call)
     }))
-    .unwrap_or_else(|_| Err(Refusal::from("r2s engine panicked while answering radare2")));
+    .unwrap_or_else(|_| {
+        // A view a panic left partly refreshed is read whole again.
+        if let Some(session) = unsafe { session.as_mut() } {
+            session.loaded = None;
+        }
+        Err(Refusal::from("r2s engine panicked while answering radare2"))
+    });
     let notes = unsafe { session.as_ref() }.map(Session::notes);
     let result = super::answered(&requested, result, notes.unwrap_or_default());
     let (status, text) = match result {
@@ -243,6 +326,16 @@ mod tests {
         false
     }
 
+    unsafe extern "C" fn unlisted(
+        _: *mut c_void,
+        _: u64,
+        _: u64,
+        _: *mut RawPiece,
+        _: usize,
+    ) -> isize {
+        -1
+    }
+
     fn call(flags: u32) -> Call {
         Call {
             size: 64,
@@ -251,8 +344,14 @@ mod tests {
             base: 0,
             map_start: 0x1000,
             map_size: 64,
+            written_count: 0,
+            cached_count: 0,
+            fd: 3,
+            written: ptr::null(),
+            cached: ptr::null(),
             opaque: ptr::null_mut(),
             read: unread,
+            pieces: unlisted,
             breaking: ptr::null(),
             breaked: unbroken,
             identity: c"3:-1:0:malloc://64".as_ptr(),

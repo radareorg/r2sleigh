@@ -2,20 +2,26 @@
 
 mod ffi;
 
+use crate::opened::Opened;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use r2engine::program::{Container, Containing, FunctionGraph, GraphBlock, OpenProgram, Source};
+use r2engine::program::{Container, Containing, FunctionGraph, GraphBlock, OpenProgram};
 use r2engine::{CRole, EngineCancellationToken, EngineRendering, RenderRefusalJson, Stopped};
-use r2image::{Arch, Endian, Image, Permissions, Segment};
+use r2image::{Arch, Endian, Image, Permissions};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-const BYTE_BUDGET: usize = 64 * 1024 * 1024;
+/// The most bytes the host copies out of radare2: the file, or a raw map (doc/adr-radare2-host.md).
+const CAPTURE_BUDGET: u64 = 1 << 30;
+/// The most bytes radare2 may have written over them: the patch layer holds each as an entry.
+const WRITTEN_BUDGET: usize = 4 << 20;
+/// The most bytes one comparison with radare2's view reads at once.
+const CHUNK: u64 = 1 << 20;
 /// How often the watcher reads radare2's break while the engine works.
 const BREAK_POLL: Duration = Duration::from_millis(20);
 /// radare2's console drops what a broken command prints, so a break is said as an error.
@@ -35,6 +41,8 @@ const HELP: &str = "Usage: r2s pdc[?aojc*l] @ address
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Descriptor {
     id: String,
+    /// radare2's descriptor the file is read from.
+    fd: i64,
     size: u64,
     arch: String,
     bits: u32,
@@ -82,6 +90,8 @@ struct Request {
     count: Option<usize>,
     /// The workers alone reads run on: `r2s.threads` (D695).
     threads: usize,
+    /// The radare2 addresses its I/O cache holds written bytes at.
+    cached: Vec<Range<u64>>,
 }
 
 /// Why a request has no answer: radare2's break, or a reason the request states.
@@ -103,78 +113,58 @@ impl From<&str> for Refusal {
     }
 }
 
+/// What a host read reads: the descriptor's own bytes, or radare2's maps with its cache over them
+/// and its relocation overlay beneath none of them.
 #[derive(Clone, Copy)]
 enum Space {
     File,
     Mapped,
-    LoaderInput,
+}
+
+/// `size` bytes at radare2's address `at`, and the descriptor offset backing them; none where
+/// radare2 maps nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Piece {
+    at: u64,
+    size: u64,
+    backing: Option<Backing>,
+    /// Which map: radare2 stamps each it makes, so a reopen's are others.
+    map: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Backing {
+    fd: i64,
+    offset: u64,
+}
+
+impl Piece {
+    fn end(&self) -> u64 {
+        self.at + self.size
+    }
 }
 
 /// radare2, called only from the thread radare2 called r2s on, but for its break.
 trait Host {
     fn read(&mut self, space: Space, address: u64, size: usize) -> Result<Vec<u8>, String>;
 
+    /// radare2's maps over `size` bytes at `address`, in address order, gaps included.
+    fn pieces(&mut self, address: u64, size: u64) -> Result<Vec<Piece>, String>;
+
     /// Whether radare2's break (^C, iaito's cancel) is set on the calling console: a flag
     /// radare2 itself writes from other threads, so any thread may read it.
     fn breaking(&self) -> impl Fn() -> bool + Send + Sync + use<Self>;
 }
 
-#[derive(PartialEq, Eq)]
-struct Mapped {
-    start: u64,
-    bytes: Vec<u8>,
-}
-
-struct ByteView {
-    container: Arc<Container>,
-    mapped: Vec<Mapped>,
-    id: u64,
-}
-
-impl Source for ByteView {
-    fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
-        let before = self.mapped.partition_point(|region| region.start <= vaddr);
-        let index = before.checked_sub(1)?;
-        let offset = usize::try_from(vaddr - self.mapped[index].start).ok()?;
-        if offset >= self.mapped[index].bytes.len() {
-            return None;
-        }
-        let mut read = Vec::new();
-        let mut end = vaddr;
-        for region in &self.mapped[index..] {
-            if end < region.start || read.len() == max {
-                break;
-            }
-            let offset = (end - region.start) as usize;
-            let take = (region.bytes.len() - offset).min(max - read.len());
-            read.extend_from_slice(&region.bytes[offset..offset + take]);
-            end += take as u64;
-        }
-        Some(read)
-    }
-
-    fn container(&self) -> &Container {
-        &self.container
-    }
-
-    fn identity(&self) -> u64 {
-        self.id
-    }
-
-    fn byte_revision(&self) -> u64 {
-        0
-    }
-
-    fn written_since(&self, _revision: u64, _range: &Range<u64>) -> bool {
-        false
-    }
-}
-
+/// radare2's view as the engine reads it: one program across writes, which reach it as patches.
 struct Loaded {
     descriptor: Descriptor,
-    file: Vec<u8>,
     slide: i128,
-    program: OpenProgram<ByteView>,
+    /// radare2's maps under every mapped segment when the view was read: other maps are another view.
+    pieces: Vec<Piece>,
+    /// What radare2's cache held when the view last read it.
+    cached: Vec<Range<u64>>,
+    program: OpenProgram<Opened>,
 }
 
 #[derive(Default)]
@@ -183,16 +173,23 @@ struct Session {
     /// What this request's placement said beside its answer: radare2's start, where the engine's
     /// differs or the engine lists none there (D749).
     placed: Option<String>,
+    /// Descriptor offsets radare2 wrote at that the loaded view has not read again.
+    written: Vec<Range<u64>>,
 }
 
 impl Session {
+    /// radare2 wrote at these descriptor offsets: the next request reads them again.
+    fn wrote(&mut self, offsets: impl IntoIterator<Item = Range<u64>>) {
+        self.written.extend(offsets);
+    }
+
     fn run(&mut self, request: Request, host: &mut impl Host) -> Result<String, Refusal> {
         if request.mode.ends_with('?') {
             return Ok(HELP.to_owned());
         }
         let mode = Mode::parse(&request.mode)?;
         self.placed = None;
-        self.load(request.target, host)?;
+        self.load(request.target, request.cached, host)?;
         let loaded = self.loaded.as_mut().expect("an accepted host view");
         loaded.program.set_threads(request.threads)?;
         let seek = translate(request.seek, -loaded.slide)?;
@@ -231,81 +228,212 @@ impl Session {
         self.placed.iter().cloned().chain(session).collect()
     }
 
-    fn load(&mut self, descriptor: Descriptor, host: &mut impl Host) -> Result<(), String> {
+    /// The loaded view brought up to radare2's, or a new one where radare2 maps another.
+    fn load(
+        &mut self,
+        descriptor: Descriptor,
+        cached: Vec<Range<u64>>,
+        host: &mut impl Host,
+    ) -> Result<(), String> {
         if let Some(unstatic) = descriptor.unstatic {
             return Err(unstatic.reason().into());
         }
         if descriptor.relocation_cache && descriptor.raw_map.is_none() {
             return Err("radare2 bin.cache can mix relocation bytes with user writes. Reopen with bin.cache=false".into());
         }
-        let space = if descriptor.raw_map.is_some() {
-            Space::Mapped
-        } else {
-            Space::LoaderInput
-        };
-        let file = if descriptor.raw_map.is_some() {
-            Vec::new()
-        } else {
-            let size = bounded(descriptor.size)?;
-            let bytes = host.read(Space::File, 0, size)?;
-            if bytes.len() != size {
-                return Err("short read of the selected descriptor".into());
-            }
-            bytes
-        };
-        let matching = self
-            .loaded
-            .as_ref()
-            .filter(|loaded| loaded.descriptor == descriptor && loaded.file == file);
-        let (container, slide) = match matching {
-            Some(loaded) => (Arc::clone(&loaded.program.source().container), loaded.slide),
-            None => describe(&descriptor, &file)?,
-        };
-        let mut mapped = Vec::new();
-        let mut remaining = BYTE_BUDGET;
-        for segment in container
-            .segments
-            .iter()
-            .filter(|seg| seg.permissions.mapped())
+        if let Some(loaded) = self.loaded.as_mut()
+            && loaded.descriptor == descriptor
+            && pieces(
+                loaded.program.source().image.container(),
+                loaded.slide,
+                host,
+            )? == loaded.pieces
         {
-            let count = bounded(segment.vsize)?;
-            remaining = remaining
-                .checked_sub(count)
-                .ok_or("mapped byte budget exceeded")?;
-            if count == 0 {
-                continue;
+            let written = std::mem::take(&mut self.written);
+            let refreshed = loaded.refresh(&written, cached, host);
+            if refreshed.is_err() {
+                self.loaded = None;
             }
-            let at = translate(segment.vaddr, slide)?;
-            let bytes = host.read(space, at, count)?;
-            if bytes.len() != count {
-                return Err(format!("short read of the mapped range at {at:#x}"));
-            }
-            mapped.push(Mapped {
-                start: segment.vaddr,
-                bytes,
-            });
+            return refreshed;
         }
-        if mapped.is_empty() {
-            return Err("no readable program mapping".into());
-        }
-        if matching.is_some_and(|loaded| loaded.program.source().mapped == mapped) {
-            return Ok(());
-        }
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        // Every engine instance sees immutable bytes, including during its lazy queries.
-        let source = ByteView {
-            container,
-            mapped,
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
-        };
-        self.loaded = Some(Loaded {
-            descriptor,
-            file,
-            slide,
-            program: OpenProgram::of(source),
-        });
+        // The old view goes before the new one is read; what radare2 wrote is in the new one.
+        self.loaded = None;
+        self.written.clear();
+        self.loaded = Some(Loaded::read(descriptor, cached, host)?);
         Ok(())
     }
+}
+
+impl Loaded {
+    /// radare2's view read whole: the file's bytes as the container places them, and through radare2's
+    /// maps whatever they do not back (zero fill, other maps) and whatever its cache holds.
+    fn read(
+        descriptor: Descriptor,
+        cached: Vec<Range<u64>>,
+        host: &mut impl Host,
+    ) -> Result<Self, String> {
+        let (mut image, slide) = image_of(&descriptor, host)?;
+        let pieces = pieces(image.container(), slide, host)?;
+        // A raw map's bytes are radare2's own, read through its maps.
+        let unread: Vec<Range<u64>> = (pieces.iter())
+            .filter(|_| descriptor.raw_map.is_none())
+            .filter_map(|piece| unbacked(&image, slide, descriptor.fd, piece))
+            .collect();
+        for range in unread {
+            refreshed(&mut image, slide, range, host)?;
+        }
+        let mut loaded = Self {
+            descriptor,
+            slide,
+            pieces,
+            cached: Vec::new(),
+            program: OpenProgram::of(Opened::of(image)),
+        };
+        loaded.refresh(&[], cached, host)?;
+        Ok(loaded)
+    }
+
+    /// Read again what radare2's write events name, under every map of those offsets, and what its
+    /// cache holds or held (doc/adr-radare2-host.md); `O((W + C) * P)` plus the bytes read.
+    fn refresh(
+        &mut self,
+        written: &[Range<u64>],
+        cached: Vec<Range<u64>>,
+        host: &mut impl Host,
+    ) -> Result<(), String> {
+        let mut dirty: Vec<Range<u64>> = std::mem::take(&mut self.cached);
+        dirty.extend(cached.iter().cloned());
+        for (piece, backing) in
+            (self.pieces.iter()).filter_map(|piece| piece.backing.map(|backing| (piece, backing)))
+        {
+            let mapped = backing.offset..backing.offset.saturating_add(piece.size);
+            dirty.extend(written.iter().filter_map(|range| {
+                let (start, end) = (range.start.max(mapped.start), range.end.min(mapped.end));
+                (start < end)
+                    .then(|| piece.at + (start - mapped.start)..piece.at + (end - mapped.start))
+            }));
+        }
+        self.cached = cached;
+        let image = &mut self.program.source_mut().image;
+        for range in merged(dirty) {
+            let first = self
+                .pieces
+                .partition_point(|piece| piece.end() <= range.start);
+            for piece in self.pieces[first..]
+                .iter()
+                .take_while(|piece| piece.at < range.end)
+            {
+                let within = range.start.max(piece.at)..range.end.min(piece.end());
+                refreshed(image, self.slide, within, host)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// radare2's maps under each segment the container maps, in radare2's addresses; a segment radare2
+/// leaves unmapped anywhere is refused, as the engine would read bytes radare2 does not show.
+fn pieces(container: &Container, slide: i128, host: &mut impl Host) -> Result<Vec<Piece>, String> {
+    let mut pieces = Vec::new();
+    for segment in container
+        .segments
+        .iter()
+        .filter(|seg| seg.permissions.mapped())
+    {
+        let at = translate(segment.vaddr, slide)?;
+        if at.checked_add(segment.vsize).is_none() {
+            return Err(format!(
+                "radare2's mapping at {at:#x} wraps the address space"
+            ));
+        }
+        for piece in host.pieces(at, segment.vsize)? {
+            if piece.backing.is_none() {
+                let (start, end) = (piece.at, piece.end());
+                return Err(format!(
+                    "radare2 maps nothing at {start:#x}..{end:#x}, which the container maps"
+                ));
+            }
+            pieces.push(piece);
+        }
+    }
+    Ok(pieces)
+}
+
+/// What of `piece` the file does not back where the container places it: radare2 maps another
+/// descriptor or offset there, or the segment's zero fill.
+fn unbacked(image: &Image, slide: i128, fd: i64, piece: &Piece) -> Option<Range<u64>> {
+    let vaddr = translate(piece.at, -slide).ok()?;
+    let Some(segment) = image.segment_at(vaddr) else {
+        return Some(piece.at..piece.end());
+    };
+    let into = vaddr - segment.vaddr;
+    let offset = image.file_base() + segment.file_offset + into;
+    let backed = match piece.backing == Some(Backing { fd, offset }) {
+        true => segment.file_size.saturating_sub(into).min(piece.size),
+        false => 0,
+    };
+    (backed < piece.size).then(|| piece.at + backed..piece.end())
+}
+
+/// `range` of radare2's addresses brought to what radare2 shows, each differing byte a patch.
+fn refreshed(
+    image: &mut Image,
+    slide: i128,
+    range: Range<u64>,
+    host: &mut impl Host,
+) -> Result<(), String> {
+    let mut at = range.start;
+    while at < range.end {
+        let size = (range.end - at).min(CHUNK) as usize;
+        let theirs = host.read(Space::Mapped, at, size)?;
+        if theirs.len() != size {
+            return Err(format!("radare2 could not read {size} bytes at {at:#x}"));
+        }
+        let vaddr = translate(at, -slide)?;
+        let ours = image
+            .read(vaddr, size)
+            .ok_or_else(|| format!("nothing mapped at {vaddr:#x}"))?;
+        let runs = differing(&ours, &theirs);
+        for run in runs {
+            if image.patched_bytes() + run.len() > WRITTEN_BUDGET {
+                return Err(format!(
+                    "radare2 has written more than the {} MiB r2s holds as patches",
+                    WRITTEN_BUDGET >> 20
+                ));
+            }
+            image
+                .write(vaddr + run.start as u64, &theirs[run])
+                .map_err(|error| error.to_string())?;
+        }
+        at += size as u64;
+    }
+    Ok(())
+}
+
+/// The runs where `ours` and `theirs` differ, in order.
+fn differing(ours: &[u8], theirs: &[u8]) -> Vec<Range<usize>> {
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for at in (0..ours.len()).filter(|&at| ours[at] != theirs[at]) {
+        match runs.last_mut() {
+            Some(run) if run.end == at => run.end += 1,
+            _ => runs.push(at..at + 1),
+        }
+    }
+    runs
+}
+
+/// Sorted, with overlapping and touching ranges made one.
+fn merged(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
+    ranges.retain(|range| range.start < range.end);
+    ranges.sort_by_key(|range| range.start);
+    let mut out: Vec<Range<u64>> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        match out.last_mut() {
+            Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+            _ => out.push(range),
+        }
+    }
+    out
 }
 
 /// Run `work` here, on radare2's thread, while a watcher polls radare2's break into `stop`:
@@ -353,14 +481,15 @@ impl Drop for Finish<'_> {
     }
 }
 
-fn bounded(size: u64) -> Result<usize, String> {
+/// `size` bytes as a copy the host may hold.
+fn captured(size: u64) -> Result<usize, String> {
     usize::try_from(size)
         .ok()
-        .filter(|&size| size <= BYTE_BUDGET)
+        .filter(|_| size <= CAPTURE_BUDGET)
         .ok_or_else(|| {
             format!(
-                "target exceeds the {} MiB capture budget",
-                BYTE_BUDGET >> 20
+                "radare2's view holds {size} bytes, more than the {} MiB r2s copies",
+                CAPTURE_BUDGET >> 20
             )
         })
 }
@@ -384,7 +513,9 @@ fn machine(descriptor: &Descriptor) -> Result<&'static str, String> {
     }
 }
 
-fn describe(descriptor: &Descriptor, file: &[u8]) -> Result<(Arc<Container>, i128), String> {
+/// The image radare2's view starts from and the slide from its addresses to radare2's: a raw map's
+/// bytes, or the descriptor's file as its container places it.
+fn image_of(descriptor: &Descriptor, host: &mut impl Host) -> Result<(Image, i128), String> {
     let name = machine(descriptor)?;
     let endian = if descriptor.big_endian {
         Endian::Big
@@ -397,35 +528,36 @@ fn describe(descriptor: &Descriptor, file: &[u8]) -> Result<(Arc<Container>, i12
         permissions,
     }) = descriptor.raw_map
     {
-        if start.checked_add(size).is_none() {
+        let arch = Arch {
+            name: name.into(),
+            bits: descriptor.bits,
+            endian,
+            instructions: None,
+        };
+        let permissions = Permissions {
+            read: permissions & 4 != 0,
+            write: permissions & 2 != 0,
+            execute: permissions & 1 != 0,
+        };
+        if size > 0 && start.checked_add(size - 1).is_none() {
             return Err("raw mapping wraps the address space".into());
         }
-        let container = Container {
-            arch: Arch {
-                name: name.into(),
-                bits: descriptor.bits,
-                endian,
-                instructions: None,
-            },
-            segments: vec![Segment {
-                vaddr: start,
-                vsize: size,
-                file_size: size,
-                permissions: Permissions {
-                    read: permissions & 4 != 0,
-                    write: permissions & 2 != 0,
-                    execute: permissions & 1 != 0,
-                },
-                ..Segment::default()
-            }],
-            ..Container::default()
-        };
-        return Ok((Arc::new(container), 0));
+        let bytes = host.read(Space::Mapped, start, captured(size)?)?;
+        if bytes.len() as u64 != size {
+            return Err(format!("short read of the mapped range at {start:#x}"));
+        }
+        let image = Image::raw(bytes, arch, start, permissions).map_err(|e| e.to_string())?;
+        return Ok((image, 0));
     }
     if !descriptor.virtual_io {
         return Err("container decompilation requires virtual addressing (io.va=true)".into());
     }
-    let image = Image::parse(file.to_vec()).map_err(|error| error.to_string())?;
+    let size = captured(descriptor.size)?;
+    let file = host.read(Space::File, 0, size)?;
+    if file.len() != size {
+        return Err("short read of the selected descriptor".into());
+    }
+    let image = Image::parse(file).map_err(|error| error.to_string())?;
     let container = image.container();
     if container.arch.name != name || container.arch.endian != endian {
         return Err("radare2 and the container select different machine settings".into());
@@ -434,7 +566,7 @@ fn describe(descriptor: &Descriptor, file: &[u8]) -> Result<(Arc<Container>, i12
         return Err("radare2 placement of relocatable objects is unsupported".into());
     }
     let slide = i128::from(descriptor.base) - i128::from(container.base_address);
-    Ok((Arc::new(container.clone()), slide))
+    Ok((image, slide))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -765,17 +897,104 @@ fn document(
 mod tests {
     use super::*;
 
-    /// radare2's I/O over one mapped range at `start`, as `o malloc://` with `wx` leaves it.
+    /// The file's descriptor, as radare2 numbers its first.
+    const FILE: i64 = 3;
+
+    /// radare2's I/O as the plugin reads it: descriptors, maps over them (the last on top) and the
+    /// cache's writes over those, in order.
     struct Memory {
-        start: u64,
-        bytes: Vec<u8>,
+        fds: BTreeMap<i64, Vec<u8>>,
+        maps: Vec<(u64, u64, i64, u64)>,
+        cache: Vec<(u64, Vec<u8>)>,
+        /// How many times the maps were made anew, as a reopen makes them.
+        reopened: u64,
         breaked: Arc<AtomicBool>,
     }
 
+    impl Memory {
+        /// `bytes` as `o malloc://` maps them at `start`.
+        fn at(start: u64, bytes: Vec<u8>) -> Self {
+            let size = bytes.len() as u64;
+            Self {
+                fds: BTreeMap::from([(FILE, bytes)]),
+                maps: vec![(start, size, FILE, 0)],
+                cache: Vec::new(),
+                reopened: 0,
+                breaked: Arc::default(),
+            }
+        }
+
+        /// The topmost map's stamp, descriptor and offset at `address`.
+        fn backing(&self, address: u64) -> Option<(u64, i64, u64)> {
+            let (index, map) = (self.maps.iter().enumerate().rev())
+                .find(|(_, (at, size, _, _))| *at <= address && address - at < *size)?;
+            let stamp = self.reopened * self.maps.len() as u64 + index as u64 + 1;
+            Some((stamp, map.2, map.3 + (address - map.0)))
+        }
+
+        /// The descriptor bytes at `offset` of `fd`, as radare2's `wx` without the cache writes them.
+        fn write(&mut self, fd: i64, offset: u64, bytes: &[u8]) -> Range<u64> {
+            let at = offset as usize;
+            self.fds.get_mut(&fd).expect("a descriptor")[at..at + bytes.len()]
+                .copy_from_slice(bytes);
+            offset..offset + bytes.len() as u64
+        }
+
+        /// The byte at `at` as a piece of its own.
+        fn piece(&self, at: u64) -> Piece {
+            let (map, backing) = self.backing(at).map_or((0, None), |(map, fd, offset)| {
+                (map, Some(Backing { fd, offset }))
+            });
+            Piece {
+                at,
+                size: 1,
+                backing,
+                map,
+            }
+        }
+
+        fn byte(&self, address: u64) -> Option<u8> {
+            let (_, fd, offset) = self.backing(address)?;
+            let byte = *self.fds.get(&fd)?.get(usize::try_from(offset).ok()?)?;
+            let cached = (self.cache.iter().rev()).find_map(|(at, bytes)| {
+                bytes.get(usize::try_from(address.checked_sub(*at)?).ok()?)
+            });
+            Some(cached.copied().unwrap_or(byte))
+        }
+    }
+
+    /// Whether `next` carries on where `last` ends: the same map, on at the next offset.
+    fn continues(last: &Piece, next: &Piece) -> bool {
+        let then = last.backing.map(|b| (b.fd, b.offset + last.size));
+        last.map == next.map && then == next.backing.map(|b| (b.fd, b.offset))
+    }
+
     impl Host for Memory {
-        fn read(&mut self, _space: Space, address: u64, size: usize) -> Result<Vec<u8>, String> {
-            let offset = usize::try_from(address - self.start).map_err(|e| e.to_string())?;
-            Ok(self.bytes[offset..offset + size].to_vec())
+        fn read(&mut self, space: Space, address: u64, size: usize) -> Result<Vec<u8>, String> {
+            let unread = || format!("unmapped {address:#x}");
+            match space {
+                Space::File => {
+                    let file = self.fds.get(&FILE).ok_or_else(unread)?;
+                    let at = usize::try_from(address).map_err(|e| e.to_string())?;
+                    file.get(at..at + size)
+                        .map(<[u8]>::to_vec)
+                        .ok_or_else(unread)
+                }
+                Space::Mapped => (address..address + size as u64)
+                    .map(|at| self.byte(at).ok_or_else(unread))
+                    .collect(),
+            }
+        }
+
+        fn pieces(&mut self, address: u64, size: u64) -> Result<Vec<Piece>, String> {
+            let mut pieces: Vec<Piece> = Vec::new();
+            for piece in (address..address + size).map(|at| self.piece(at)) {
+                match pieces.last_mut() {
+                    Some(last) if continues(last, &piece) => last.size += 1,
+                    _ => pieces.push(piece),
+                }
+            }
+            Ok(pieces)
         }
 
         fn breaking(&self) -> impl Fn() -> bool + Send + Sync + use<> {
@@ -788,6 +1007,7 @@ mod tests {
         Request {
             target: Descriptor {
                 id: "3:-1:0:malloc://64".into(),
+                fd: FILE,
                 size: 64,
                 arch: arch.into(),
                 bits: 64,
@@ -807,17 +1027,14 @@ mod tests {
             mode: mode.into(),
             count: None,
             threads: 1,
+            cached: Vec::new(),
         }
     }
 
     fn memory() -> Memory {
         let mut bytes = vec![0; 64];
         bytes[..6].copy_from_slice(&[0xb8, 0x01, 0, 0, 0, 0xc3]);
-        Memory {
-            start: 0,
-            bytes,
-            breaked: Arc::default(),
-        }
+        Memory::at(0, bytes)
     }
 
     fn asked(
@@ -828,6 +1045,142 @@ mod tests {
     ) -> Result<String, String> {
         let result = session.run(request(arch, mode), host);
         answered(mode, result, session.notes())
+    }
+
+    /// The loaded program's identity and byte revision.
+    fn state(session: &Session) -> (u64, u64) {
+        let image = &session
+            .loaded
+            .as_ref()
+            .expect("a loaded view")
+            .program
+            .source()
+            .image;
+        (image.identity(), image.byte_revision())
+    }
+
+    /// A descriptor write radare2's event names reaches the next answer as a patch of the one
+    /// program; a cache write too, and its byte reads as the descriptor's again once the cache drops it.
+    #[test]
+    fn a_write_or_a_cache_write_reaches_the_next_answer_in_the_same_program() {
+        let (mut session, mut host) = (Session::default(), memory());
+        let code = |session: &mut Session, host: &mut Memory, cached: &[Range<u64>]| {
+            let ask = Request {
+                cached: cached.to_vec(),
+                ..request("x86", "j")
+            };
+            let result = session.run(ask, host);
+            let text = answered("j", result, session.notes()).expect("a document");
+            let document: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+            document["code"].as_str().expect("code").to_owned()
+        };
+        assert!(code(&mut session, &mut host, &[]).contains("carrier_u32(1);"));
+        let (identity, revision) = state(&session);
+        let written = host.write(FILE, 1, &[2]);
+        session.wrote([written]);
+        assert!(code(&mut session, &mut host, &[]).contains("carrier_u32(2);"));
+        assert_eq!(state(&session).0, identity);
+        assert!(state(&session).1 > revision);
+        // A write elsewhere and an unchanged cache move nothing the answer read.
+        host.cache.push((1, vec![3]));
+        let cached: Vec<Range<u64>> = std::iter::once(1..2).collect();
+        assert!(code(&mut session, &mut host, &cached).contains("carrier_u32(3);"));
+        let revision = state(&session).1;
+        assert!(code(&mut session, &mut host, &cached).contains("carrier_u32(3);"));
+        assert_eq!(
+            state(&session).1,
+            revision,
+            "an unchanged cache wrote nothing"
+        );
+        host.cache.clear();
+        assert!(code(&mut session, &mut host, &[]).contains("carrier_u32(2);"));
+        assert_eq!(state(&session).0, identity);
+    }
+
+    /// The zero fill is no copy and reads as zero until radare2 writes its descriptor; the file's
+    /// byte at the event's offset is read again too and, unchanged, stays unpatched.
+    #[test]
+    fn the_zero_fill_is_read_through_radare2_and_its_writes_are_patches() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/rv_O0g");
+        let file = std::fs::read(path).expect("the fixture");
+        let mut host = elf(file, 0);
+        let asked = Request {
+            seek: 0x1209,
+            entry: None,
+            ..file_request(&host, 0)
+        };
+        let ask = || Request {
+            target: asked.target.clone(),
+            cached: Vec::new(),
+            mode: asked.mode.clone(),
+            ..asked
+        };
+        let mut session = Session::default();
+        asked_with_session(&mut session, ask(), &mut host);
+        let image = |session: &Session| {
+            let loaded = session.loaded.as_ref().expect("a loaded view");
+            loaded.program.source().image.clone()
+        };
+        let (bss, fill) = (0x4020, FILE + 1 + 1);
+        assert_eq!(image(&session).patched_bytes(), 0);
+        assert_eq!(image(&session).read(bss, 2).as_deref(), Some(&[0, 0][..]));
+        let identity = state(&session).0;
+        let written = host.write(fill, 0, &[0x41]);
+        session.wrote([written]);
+        asked_with_session(&mut session, ask(), &mut host);
+        let patched = image(&session);
+        assert_eq!(state(&session).0, identity);
+        assert_eq!(patched.read(bss, 2).as_deref(), Some(&[0x41, 0][..]));
+        assert_eq!((patched.patched(bss), patched.patched(0)), (true, false));
+        assert_eq!(patched.patched_bytes(), 1);
+    }
+
+    /// A map radare2 adds over the program is another view: read again, its bytes the ones shown.
+    #[test]
+    fn a_map_over_the_program_is_another_view_read_through_it() {
+        let (mut session, mut host) = (Session::default(), memory());
+        asked_with_session(&mut session, request("x86", "j"), &mut host);
+        let identity = state(&session).0;
+        host.fds.insert(9, vec![0xb8, 0x07, 0, 0, 0, 0xc3]);
+        host.maps.push((0, 6, 9, 0));
+        let code = asked_with_session(&mut session, request("x86", "j"), &mut host);
+        assert!(code.contains("carrier_u32(7);"), "{code}");
+        assert_ne!(state(&session).0, identity);
+    }
+
+    /// A reopen makes radare2's maps anew, over the file as it now is: another view, read whole.
+    #[test]
+    fn a_reopen_is_another_view_even_of_the_same_layout() {
+        let (mut session, mut host) = (Session::default(), memory());
+        asked_with_session(&mut session, request("x86", "j"), &mut host);
+        let identity = state(&session).0;
+        host.fds.get_mut(&FILE).expect("the file")[1] = 9;
+        host.reopened += 1;
+        let code = asked_with_session(&mut session, request("x86", "j"), &mut host);
+        assert!(code.contains("carrier_u32(9);"), "{code}");
+        assert_ne!(state(&session).0, identity);
+    }
+
+    /// More than the capture budget is refused before anything is read.
+    #[test]
+    fn a_view_over_the_capture_budget_is_refused_unread() {
+        let mut host = memory();
+        (host.fds, host.maps) = (BTreeMap::new(), Vec::new());
+        let mut ask = file_request(&memory(), 0);
+        ask.target.size = CAPTURE_BUDGET + 1;
+        let refused = asked_with(ask, &mut host).expect("a document");
+        let reason = format!(
+            "radare2's view holds {} bytes, more than the 1024 MiB r2s copies",
+            CAPTURE_BUDGET + 1
+        );
+        assert!(refused.contains(&reason), "{refused}");
+    }
+
+    /// `ask`'s answer from `session`, an error said as its text.
+    fn asked_with_session(session: &mut Session, ask: Request, host: &mut Memory) -> String {
+        let mode = ask.mode.clone();
+        let result = session.run(ask, host);
+        answered(&mode, result, session.notes()).unwrap_or_else(|error| error)
     }
 
     /// The watcher alone sees a break raised after entry: `work` runs until `stop` is set.
@@ -859,11 +1212,7 @@ mod tests {
             bytes[leaf..leaf + 5].copy_from_slice(&[0x89, 0xf8, 0x01, 0xf0, 0xc3]);
         }
         bytes[15] = 0xc3;
-        Memory {
-            start: 0,
-            bytes,
-            breaked: Arc::default(),
-        }
+        Memory::at(0, bytes)
     }
 
     /// A fresh session's JSON answer over [`calls`] at `threads` workers, and the work it counted.
@@ -966,30 +1315,38 @@ mod tests {
         );
     }
 
-    /// radare2's I/O over an ELF it loaded at the container's own base: the file and its maps.
-    struct Elf {
-        file: Vec<u8>,
-        image: Image,
+    /// radare2's I/O over an ELF it loaded at `base`: the file under each segment's file bytes,
+    /// and a descriptor of zeros of its own under each zero fill, as radare2's `mmap.` maps.
+    fn elf(file: Vec<u8>, base: u64) -> Memory {
+        let image = Image::parse(file.clone()).expect("an ELF");
+        let slide = base.wrapping_sub(image.container().base_address);
+        let mut io = Memory::at(0, file);
+        io.maps.clear();
+        for segment in image
+            .segments()
+            .iter()
+            .filter(|seg| seg.permissions.mapped())
+        {
+            let at = segment.vaddr.wrapping_add(slide);
+            let backed = segment.file_size.min(segment.vsize);
+            io.maps.push((at, backed, FILE, segment.file_offset));
+            if backed < segment.vsize {
+                let fd = FILE + 1 + io.fds.len() as i64;
+                io.fds
+                    .insert(fd, vec![0; (segment.vsize - backed) as usize]);
+                io.maps.push((at + backed, segment.vsize - backed, fd, 0));
+            }
+        }
+        io
     }
 
-    impl Host for Elf {
-        fn read(&mut self, space: Space, address: u64, size: usize) -> Result<Vec<u8>, String> {
-            let bytes = match space {
-                Space::File => usize::try_from(address)
-                    .ok()
-                    .and_then(|start| self.file.get(start..start.checked_add(size)?))
-                    .map(<[u8]>::to_vec),
-                Space::Mapped | Space::LoaderInput => self
-                    .image
-                    .read(address, size)
-                    .map(|bytes| bytes.into_owned()),
-            };
-            bytes.ok_or_else(|| format!("unmapped {address:#x}"))
-        }
-
-        fn breaking(&self) -> impl Fn() -> bool + Send + Sync + use<> {
-            || false
-        }
+    /// A request for `pd:sj` over `host`'s file at radare2's `base`.
+    fn file_request(host: &Memory, base: u64) -> Request {
+        let mut ask = request("x86", "j");
+        ask.target.size = host.fds[&FILE].len() as u64;
+        ask.target.raw_map = None;
+        ask.target.base = base;
+        ask
     }
 
     /// `rv_O0g` as radare2 opens it, its `pd:sj` at `seek` with radare2's start `entry`.
@@ -1007,13 +1364,13 @@ mod tests {
     ) -> serde_json::Value {
         let path = format!("{}/../../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
         let file = std::fs::read(path).expect("the fixture");
-        let image = Image::parse(file.clone()).expect("an ELF");
-        let base = image.container().base_address;
-        let mut host = Elf { file, image };
-        let mut ask = request(arch, "j");
-        ask.target.size = host.file.len() as u64;
-        ask.target.raw_map = None;
-        ask.target.base = base;
+        let base = Image::parse(file.clone())
+            .expect("an ELF")
+            .container()
+            .base_address;
+        let mut host = elf(file, base);
+        let mut ask = file_request(&host, base);
+        ask.target.arch = arch.into();
         ask.seek = seek;
         ask.entry = entry;
         let text = asked_with(ask, &mut host).expect("a document");
@@ -1080,7 +1437,7 @@ mod tests {
                 ask
             };
             let mut host = memory();
-            host.bytes.clear();
+            (host.fds, host.maps) = (BTreeMap::new(), Vec::new());
             let reason = unstatic.reason().to_owned();
             assert_refused(ask("j"), ask(""), &mut host, &reason, Err(reason.clone()));
         }
@@ -1133,9 +1490,10 @@ mod tests {
             0xd65f_03c0,
         ];
         let mut host = memory();
-        host.bytes.fill(0);
+        let file = host.fds.get_mut(&FILE).expect("the file");
+        file.fill(0);
         for (at, word) in words.iter().enumerate() {
-            host.bytes[at * 4..at * 4 + 4].copy_from_slice(&word.to_le_bytes());
+            file[at * 4..at * 4 + 4].copy_from_slice(&word.to_le_bytes());
         }
         let text = asked(&mut Session::default(), &mut host, "arm", "").expect("a listing");
         let document = asked(&mut Session::default(), &mut host, "arm", "j").expect("JSON");

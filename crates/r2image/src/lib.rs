@@ -53,6 +53,8 @@ pub enum ImageError {
     WriteUnmapped { start: u64, end: u64 },
     #[error("an object's sections need more address space than there is")]
     Unplaceable,
+    #[error("{size} raw bytes at {vaddr:#x} run past the end of the address space")]
+    RawOverflows { vaddr: u64, size: u64 },
 }
 
 /// What an architecture the object reader names is called, where this build has no decoder for it.
@@ -622,15 +624,42 @@ impl Image {
             source,
         };
         let file = std::fs::File::open(path).map_err(io)?;
-        let data = held::Held::map(&file).map_err(io)?;
+        Self::raw_held(
+            held::Held::map(&file).map_err(io)?,
+            arch,
+            0,
+            Permissions::RX,
+        )
+    }
+
+    /// `data` as raw bytes of `arch`, mapped whole at `vaddr` with `permissions`: what a host maps
+    /// with no container, which states nothing else (D577, D750).
+    pub fn raw(
+        data: Vec<u8>,
+        arch: Arch,
+        vaddr: u64,
+        permissions: Permissions,
+    ) -> Result<Self, ImageError> {
+        Self::raw_held(held::Held::Owned(data), arch, vaddr, permissions)
+    }
+
+    fn raw_held(
+        data: held::Held,
+        arch: Arch,
+        vaddr: u64,
+        permissions: Permissions,
+    ) -> Result<Self, ImageError> {
         let size = data.len() as u64;
+        if size > 0 && vaddr.checked_add(size - 1).is_none() {
+            return Err(ImageError::RawOverflows { vaddr, size });
+        }
         let segments = (size > 0)
             .then_some(Segment {
-                vaddr: 0,
+                vaddr,
                 vsize: size,
                 file_offset: 0,
                 file_size: size,
-                permissions: Permissions::RX,
+                permissions,
                 name: None,
             })
             .into_iter()
@@ -729,7 +758,7 @@ impl Image {
         if let Some(pe) = &pe {
             segments.clone_from(&pe.segments);
         }
-        segments.sort_by_key(|segment| segment.vaddr);
+        segments = layered(segments);
 
         // A format whose segments do not map (an object file) still has sections.
         // Only those a load would occupy: `.symtab` in an object is file data, not memory.
@@ -750,7 +779,7 @@ impl Image {
                     }
                 })
                 .collect();
-            segments.sort_by_key(|segment| segment.vaddr);
+            segments = layered(segments);
         }
 
         let base_address = pe
@@ -813,7 +842,7 @@ impl Image {
                 })
                 .collect();
             held_sections.sort_by_key(|segment| segment.vaddr);
-            segments = disjoint(held_sections);
+            segments = layered(held_sections);
         }
 
         // Code lives in code sections, not merely in executable segments: Mach-O
@@ -1460,6 +1489,11 @@ impl Image {
         self.patches.contains_key(&vaddr)
     }
 
+    /// How many bytes a patch holds, each held as its own entry.
+    pub fn patched_bytes(&self) -> usize {
+        self.patches.len()
+    }
+
     /// Which open program this is.
     pub const fn identity(&self) -> u64 {
         self.identity
@@ -1594,20 +1628,41 @@ fn macho_filetype(file: &object::File<'_>) -> Option<object::macho::FileType> {
     }
 }
 
-/// Sorted segments with each one's end clipped to the next one's start, so an address has one segment.
-fn disjoint(sorted: Vec<Segment>) -> Vec<Segment> {
-    let mut out: Vec<Segment> = Vec::with_capacity(sorted.len());
-    for segment in sorted {
-        if let Some(last) = out.last_mut()
-            && last.vaddr.saturating_add(last.vsize) > segment.vaddr
-        {
-            last.vsize = segment.vaddr - last.vaddr;
-            last.file_size = last.file_size.min(last.vsize);
+/// The segments as a loader lays them out: in the order given a later one maps over an earlier,
+/// which keeps what lies outside it, so an address has one segment. Sorted; `O(n log n)`.
+fn layered(in_order: Vec<Segment>) -> Vec<Segment> {
+    let end = |segment: &Segment| segment.vaddr.saturating_add(segment.vsize);
+    let mut laid: BTreeMap<u64, Segment> = BTreeMap::new();
+    for segment in in_order.into_iter().filter(|segment| segment.vsize > 0) {
+        // Disjoint pieces end in the order they start, so the covered ones are the last before `end`.
+        let covered: Vec<u64> = (laid.range(..end(&segment)).rev())
+            .take_while(|(_, old)| end(old) > segment.vaddr)
+            .map(|(start, _)| *start)
+            .collect();
+        for start in covered {
+            let old = laid.remove(&start).expect("a piece just listed");
+            if old.vaddr < segment.vaddr {
+                laid.insert(old.vaddr, part(&old, old.vaddr, segment.vaddr));
+            }
+            if end(&segment) < end(&old) {
+                laid.insert(end(&segment), part(&old, end(&segment), end(&old)));
+            }
         }
-        out.push(segment);
+        laid.insert(segment.vaddr, segment);
     }
-    out.retain(|segment| segment.vsize > 0);
-    out
+    laid.into_values().collect()
+}
+
+/// `from..to` of `segment`, its file bytes those that still back that range.
+fn part(segment: &Segment, from: u64, to: u64) -> Segment {
+    let skip = from - segment.vaddr;
+    Segment {
+        vaddr: from,
+        vsize: to - from,
+        file_offset: segment.file_offset.saturating_add(skip),
+        file_size: segment.file_size.saturating_sub(skip).min(to - from),
+        ..segment.clone()
+    }
 }
 
 /// Virtual address a file offset maps to, for a format that states one.
@@ -2075,5 +2130,46 @@ mod dynamic_symbol_tests {
         assert_eq!(named.vaddr, 0x1000);
         assert_eq!(named.kind, SymbolKind::Function);
         assert!(named.defined);
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    fn segment(vaddr: u64, vsize: u64, file_offset: u64, file_size: u64) -> Segment {
+        Segment {
+            vaddr,
+            vsize,
+            file_offset,
+            file_size,
+            permissions: Permissions::RX,
+            name: None,
+        }
+    }
+
+    /// A later segment maps over what it covers; an earlier one keeps what lies on either side, its
+    /// file bytes moved with it, and a zero fill stays a zero fill.
+    #[test]
+    fn a_later_segment_maps_over_an_earlier_which_keeps_either_side() {
+        let laid = layered(vec![
+            segment(0x1000, 0x100, 0x10, 0x80),
+            segment(0x1040, 0x10, 0x400, 0x10),
+            segment(0x10f0, 0x20, 0x500, 0),
+        ]);
+        assert_eq!(
+            laid,
+            vec![
+                segment(0x1000, 0x40, 0x10, 0x40),
+                segment(0x1040, 0x10, 0x400, 0x10),
+                segment(0x1050, 0xa0, 0x60, 0x30),
+                segment(0x10f0, 0x20, 0x500, 0),
+            ]
+        );
+        let covered = layered(vec![
+            segment(0x1040, 0x10, 0, 0x10),
+            segment(0x1000, 0x100, 0, 0),
+        ]);
+        assert_eq!(covered, vec![segment(0x1000, 0x100, 0, 0)]);
     }
 }

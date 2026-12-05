@@ -145,23 +145,26 @@ impl Layout {
                 name: None,
             }];
         } else {
-            segments.push(Segment {
-                vaddr: base,
-                vsize: span(headers),
-                file_offset: 0,
-                file_size: held(0, headers),
-                permissions: Permissions {
-                    read: true,
-                    ..Permissions::default()
+            // The loader maps the headers first and each section over them, in table order.
+            segments.insert(
+                0,
+                Segment {
+                    vaddr: base,
+                    vsize: span(headers),
+                    file_offset: 0,
+                    file_size: held(0, headers),
+                    permissions: Permissions {
+                        read: true,
+                        ..Permissions::default()
+                    },
+                    name: None,
                 },
-                name: None,
-            });
+            );
         }
-        segments.sort_by_key(|segment| segment.vaddr);
         Self {
             base,
             mask,
-            segments: crate::disjoint(segments),
+            segments: crate::layered(segments),
             sections,
         }
     }

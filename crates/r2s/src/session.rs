@@ -5,8 +5,9 @@
 //! the cursor. Everything derived from those -- names, import stubs, what is
 //! defined where -- is the engine's.
 
-use r2engine::program::{Container, OpenProgram, Source};
+use r2engine::program::OpenProgram;
 use r2image::Image;
+use r2s::opened::Opened;
 
 pub struct Session {
     pub program: OpenProgram<Opened>,
@@ -142,46 +143,6 @@ impl Session {
     /// The binary, to be written to.
     pub fn image_mut(&mut self) -> &mut Image {
         &mut self.program.source_mut().image
-    }
-}
-
-/// An opened binary, as the engine reads it: the image is the source, and
-/// what its container states is handed over as the loader read it.
-pub struct Opened {
-    pub image: Image,
-}
-
-impl Opened {
-    const fn of(image: Image) -> Self {
-        Self { image }
-    }
-}
-
-impl Source for Opened {
-    fn read(&self, vaddr: u64, max: usize) -> Option<Vec<u8>> {
-        self.image
-            .read_upto(vaddr, max)
-            .map(std::borrow::Cow::into_owned)
-    }
-
-    fn container(&self) -> &Container {
-        self.image.container()
-    }
-
-    fn identity(&self) -> u64 {
-        self.image.identity()
-    }
-
-    fn byte_revision(&self) -> u64 {
-        self.image.byte_revision()
-    }
-
-    fn written_since(&self, revision: u64, range: &std::ops::Range<u64>) -> bool {
-        self.image.written_since(revision, range)
-    }
-
-    fn patched(&self, vaddr: u64) -> bool {
-        self.image.patched(vaddr)
     }
 }
 
