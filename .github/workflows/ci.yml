@@ -42,10 +42,11 @@ env:
   # a moving corpus would move the gate.
   TESTBINS_URL: https://github.com/radareorg/radare2-testbins
   TESTBINS_REF: 3bc992e70159372d999ef427b685091d9dc21fc1
-  # The radare2 the plugin is built and run against (ROADMAP D746, D754): radare2 master with the
-  # `-e` fix of radareorg/radare2#27708, the fork's commit until that PR merges; then a master one.
+  # The radare2 the plugin is built and run against (ROADMAP D746, D754): the head of
+  # radareorg/radare2#27708 (the `-e` fix), a fork commit that a force-push of its branch makes
+  # unfetchable; a radareorg master commit once that PR merges.
   RADARE2_URL: https://github.com/0verflowme/radare2
-  RADARE2_COMMIT: 1254edee7411103f5af318ab6730063cba397da7
+  RADARE2_COMMIT: 9f5412f8c44bf25c17cf3d5b52b32d719ec788ef
   # iaito master, the first commit with its r2sleigh decompiler and the test that drives it.
   IAITO_URL: https://github.com/radareorg/iaito
   IAITO_COMMIT: f34be846ebe44c2602d84882449431b6cdfc280a
@@ -59,9 +60,10 @@ jobs:
   #
   # Every push runs the first tier: format, Clippy, tests (the golden files,
   # the census among them), Dylints, dependencies, the build, certification,
-  # the radare2 differential, hostile input, source-gold. The second tier, both
-  # equivalence ratchets, Kani, release timing against the base and the coverage
-  # sweep (38 of 52 jobs, most of the runner-minutes), runs on master, nightly,
+  # the radare2 differential, hostile input, source-gold, the radare2 plugin and
+  # iaito's decompiler test. The second tier, both equivalence ratchets, Kani,
+  # release timing against the base and the coverage sweep (41 of 57 jobs, most
+  # of the runner-minutes), runs on master, nightly,
   # by hand, in the merge queue, on a pull request whose base is master (the
   # next to merge) or that carries the `full-ci` label, and when
   # `ci-on-request.yml` calls it for that label. Every gate still runs before a merge; a
