@@ -18,8 +18,10 @@ use std::time::Duration;
 const BYTE_BUDGET: usize = 64 * 1024 * 1024;
 /// How often the watcher reads radare2's break while the engine works.
 const BREAK_POLL: Duration = Duration::from_millis(20);
-const HELP: &str = "Usage: r2s pdc[?aojc*lt] @ address
-       pd:s[?aojc*lt] @ address
+/// radare2's console drops what a broken command prints, so a break is said as an error.
+const STOPPED: &str = "stopped by radare2's break";
+const HELP: &str = "Usage: r2s pdc[?aojc*l] @ address
+       pd:s[?aojc*l] @ address
  pdc    decompile the selected function
  pdcj   annotated JSON
  pdcjb  annotated JSON with origins confined to one block
@@ -28,7 +30,6 @@ const HELP: &str = "Usage: r2s pdc[?aojc*lt] @ address
  pdcc   show the standalone C translation unit
  pdc*   emit CCu comment commands
  pdcl   decompile successive functions (default 3, at most 32)
- pdct   show the structuring tree
 ";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,6 +58,27 @@ struct Request {
     entry: Option<u64>,
     mode: String,
     count: Option<usize>,
+    /// The workers alone reads run on: `r2s.threads` (D695).
+    threads: usize,
+}
+
+/// Why a request has no answer: radare2's break, or a reason the request states.
+#[derive(Debug)]
+enum Refusal {
+    Stopped,
+    Said(String),
+}
+
+impl From<String> for Refusal {
+    fn from(reason: String) -> Self {
+        Self::Said(reason)
+    }
+}
+
+impl From<&str> for Refusal {
+    fn from(reason: &str) -> Self {
+        Self::Said(reason.to_owned())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -139,13 +161,14 @@ struct Session {
 }
 
 impl Session {
-    fn run(&mut self, request: Request, host: &mut impl Host) -> Result<String, String> {
+    fn run(&mut self, request: Request, host: &mut impl Host) -> Result<String, Refusal> {
         if request.mode.ends_with('?') {
             return Ok(HELP.to_owned());
         }
         let mode = Mode::parse(&request.mode)?;
         self.load(request.target, host)?;
         let loaded = self.loaded.as_mut().expect("an accepted host view");
+        loaded.program.set_threads(request.threads)?;
         let entry = translate(request.entry.unwrap_or(request.seek), -loaded.slide)?;
         let count = request.count.unwrap_or(3);
         let stop = Arc::new(AtomicBool::new(false));
@@ -162,8 +185,8 @@ impl Session {
         let stopped = loaded.program.stopped();
         loaded.program.stop_on(EngineCancellationToken::default());
         match answer {
-            Ok(answer) if !stopped => answer,
-            _ => Err("stopped by radare2's break".into()),
+            Ok(answer) if !stopped => Ok(answer?),
+            _ => Err(Refusal::Stopped),
         }
     }
 
@@ -248,18 +271,14 @@ fn watched<T>(
     stop: &AtomicBool,
     work: impl FnOnce() -> T,
 ) -> T {
-    if breaked() {
-        stop.store(true, Ordering::SeqCst);
-    }
+    stop.fetch_or(breaked(), Ordering::SeqCst);
     let done = AtomicBool::new(false);
     thread::scope(|scope| {
         let watcher = thread::Builder::new()
             .name("r2s-break".into())
             .spawn_scoped(scope, || {
                 while !done.load(Ordering::SeqCst) {
-                    if breaked() {
-                        stop.store(true, Ordering::SeqCst);
-                    }
+                    stop.fetch_or(breaked(), Ordering::SeqCst);
                     thread::park_timeout(BREAK_POLL);
                 }
             });
@@ -384,7 +403,6 @@ enum Mode {
     Helpers,
     Comment,
     Linear,
-    Tree,
     Lift,
 }
 
@@ -399,10 +417,14 @@ impl Mode {
             "c" => Ok(Self::Helpers),
             "*" => Ok(Self::Comment),
             "l" => Ok(Self::Linear),
-            "t" => Ok(Self::Tree),
             "il" => Ok(Self::Lift),
             _ => Err(format!("unknown r2s decompiler mode {mode:?} (see r2s?)")),
         }
+    }
+
+    /// Whether the mode answers radare2's `{code, annotations, errors}` document.
+    const fn documented(self) -> bool {
+        matches!(self, Self::Json | Self::Blocks)
     }
 }
 
@@ -429,14 +451,16 @@ struct CodeMeta<'a> {
     errors: Vec<String>,
 }
 
-/// A refused JSON request still answers radare2's document, its reason in `errors`
-/// (iaito reads only stdout); other modes report the reason as an error.
-fn answered(mode: &str, result: Result<String, String>) -> Result<String, String> {
+/// A refused JSON request still answers radare2's document, its reason in `errors` (iaito reads
+/// only stdout); other modes, and a break in any mode, report an error.
+fn answered(mode: &str, result: Result<String, Refusal>) -> Result<String, String> {
     match result {
-        Err(reason) if matches!(Mode::parse(mode), Ok(Mode::Json | Mode::Blocks)) => {
+        Ok(answer) => Ok(answer),
+        Err(Refusal::Stopped) => Err(STOPPED.to_owned()),
+        Err(Refusal::Said(reason)) if Mode::parse(mode).is_ok_and(Mode::documented) => {
             document("", Vec::new(), vec![reason])
         }
-        result => result,
+        Err(Refusal::Said(reason)) => Err(reason),
     }
 }
 
@@ -448,8 +472,8 @@ impl Loaded {
         let rendering = self.program.rendered(entry)?;
         let text = rendering.response.output.text();
         let EngineRendering::Function(function) = &rendering.response.output else {
-            return if matches!(mode, Mode::Json | Mode::Blocks) {
-                json(text, Vec::new())
+            return if mode.documented() {
+                document(text, Vec::new(), self.notes())
             } else {
                 Ok(text.to_owned())
             };
@@ -463,17 +487,31 @@ impl Loaded {
         match mode {
             Mode::Plain => Ok(text.to_owned()),
             Mode::Helpers => Ok(emission.unit().to_owned()),
-            Mode::Tree => Ok(format!("{:#?}\n", function.function())),
-            Mode::Json => definition.annotated(emission.roles(), None),
+            Mode::Json => document(
+                text,
+                definition.annotated(emission.roles(), None)?,
+                self.notes(),
+            ),
             Mode::Blocks => {
                 let graph = self.program.function_graph(entry)?;
-                definition.annotated(emission.roles(), Some(&graph))
+                let annotations = definition.annotated(emission.roles(), Some(&graph))?;
+                document(text, annotations, self.notes())
             }
             Mode::Assembly => definition.assembly(&self.program.function_graph(entry)?),
             Mode::Offsets => definition.offsets(),
             Mode::Comment => definition.comments(),
             Mode::Linear | Mode::Lift => unreachable!(),
         }
+    }
+
+    /// What a document says beside its code: a width the system refused its workers (D695).
+    fn notes(&self) -> Vec<String> {
+        let refused = self.program.threads_refused();
+        let width = self.program.threads();
+        refused
+            .map(|why| crate::threads::refused("r2s.threads", width, why))
+            .into_iter()
+            .collect()
     }
 
     fn linear(&mut self, entry: u64, count: usize) -> Result<String, String> {
@@ -511,7 +549,7 @@ impl Definition<'_> {
         &self,
         roles: &[(Range<usize>, CRole)],
         graph: Option<&FunctionGraph>,
-    ) -> Result<String, String> {
+    ) -> Result<Vec<Annotation>, String> {
         let mut annotations = Vec::new();
         let mut start = 0;
         for (line, origins) in self.lines() {
@@ -532,7 +570,7 @@ impl Definition<'_> {
             }
         }
         annotations.extend(roles.iter().filter_map(syntax_annotation));
-        json(self.text, annotations)
+        Ok(annotations)
     }
 
     fn offsets(&self) -> Result<String, String> {
@@ -634,10 +672,6 @@ fn instruction_at(graph: &FunctionGraph, origin: u64) -> Option<&r2engine::query
     block.lines.get(index)
 }
 
-fn json(code: &str, annotations: Vec<Annotation>) -> Result<String, String> {
-    document(code, annotations, Vec::new())
-}
-
 fn document(
     code: &str,
     annotations: Vec<Annotation>,
@@ -697,6 +731,7 @@ mod tests {
             entry: Some(0),
             mode: mode.into(),
             count: None,
+            threads: 1,
         }
     }
 
@@ -719,6 +754,37 @@ mod tests {
         answered(mode, session.run(request(arch, mode), host))
     }
 
+    /// The watcher alone sees a break raised after entry: `work` runs until `stop` is set.
+    #[test]
+    fn the_watcher_raises_a_break_that_arrives_after_entry() {
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let stop = AtomicBool::new(false);
+        let raised = watched(
+            || reads.fetch_add(1, Ordering::SeqCst) > 0,
+            &stop,
+            || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while !stop.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                    thread::sleep(BREAK_POLL);
+                }
+                stop.load(Ordering::SeqCst)
+            },
+        );
+        assert!(raised, "no poll after entry set the stop");
+    }
+
+    #[test]
+    fn r2s_threads_sets_the_pool_and_moves_no_answer() {
+        let mut session = Session::default();
+        let one = asked(&mut session, &mut memory(), "x86", "j");
+        let mut wide = request("x86", "j");
+        wide.threads = 2;
+        let two = answered("j", session.run(wide, &mut memory()));
+        assert_eq!(one, two);
+        let loaded = session.loaded.as_ref().expect("a loaded view");
+        assert_eq!(loaded.program.threads(), 2);
+    }
+
     fn answer(arch: &str, mode: &str) -> Result<serde_json::Value, String> {
         let text = asked(&mut Session::default(), &mut memory(), arch, mode)?;
         Ok(serde_json::from_str(&text).expect("one JSON document"))
@@ -730,11 +796,14 @@ mod tests {
         let mut host = memory();
         let whole = asked(&mut Session::default(), &mut memory(), "x86", "j");
         host.breaked.store(true, Ordering::SeqCst);
-        let stopped = asked(&mut session, &mut host, "x86", "j").expect("a document");
-        let stopped: serde_json::Value = serde_json::from_str(&stopped).expect("JSON");
+        // radare2's console drops a broken command's output, so even JSON says it on stderr.
         assert_eq!(
-            stopped["errors"],
-            serde_json::json!(["stopped by radare2's break"])
+            asked(&mut session, &mut host, "x86", "j"),
+            Err(STOPPED.into())
+        );
+        assert_eq!(
+            asked(&mut session, &mut host, "x86", ""),
+            Err(STOPPED.into())
         );
         host.breaked.store(false, Ordering::SeqCst);
         assert_eq!(asked(&mut session, &mut host, "x86", "j"), whole);

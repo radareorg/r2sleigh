@@ -1,4 +1,4 @@
-use super::{Descriptor, HELP, Host, RawMap, Request, Session, Space};
+use super::{Descriptor, HELP, Host, RawMap, Refusal, Request, Session, Space};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -21,7 +21,13 @@ struct Call {
     bits: u32,
     flags: u32,
     count: u32,
+    threads: u32,
 }
+
+// core.c asserts the same layout: seven pointers, six u64 and four u32.
+const _: () = assert!(size_of::<Call>() == 7 * size_of::<usize>() + 6 * 8 + 4 * 4);
+const _: () =
+    assert!(std::mem::offset_of!(Call, threads) == 7 * size_of::<usize>() + 6 * 8 + 3 * 4);
 
 impl Host for Call {
     fn read(&mut self, space: Space, address: u64, size: usize) -> Result<Vec<u8>, String> {
@@ -87,6 +93,35 @@ static R2S_HOST_VERSION: [u8; VERSION.len()] = match VERSION.first_chunk() {
     None => unreachable!(),
 };
 
+/// The most workers `r2s.threads` takes, for core.c's validation.
+#[unsafe(no_mangle)]
+static R2S_HOST_THREADS_MOST: u32 = {
+    assert!(crate::threads::MOST <= u32::MAX as usize);
+    crate::threads::MOST as u32
+};
+
+/// `r2s.threads`'s default, r2s's own; null with `width` set, else why there is none.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn r2s_host_default_threads(width: *mut u32) -> *mut c_char {
+    let default = crate::threads::default().and_then(|default| {
+        u32::try_from(default).map_err(|_| format!("{default} workers exceed r2s.threads"))
+    });
+    match (default, unsafe { width.as_mut() }) {
+        (Ok(default), Some(width)) => {
+            *width = default;
+            ptr::null_mut()
+        }
+        (Err(error), _) => owned(error),
+        (Ok(_), None) => owned("missing r2s.threads width".into()),
+    }
+}
+
+fn owned(text: String) -> *mut c_char {
+    CString::new(text)
+        .unwrap_or_else(|_| c"r2s response contains NUL".to_owned())
+        .into_raw()
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn r2s_host_new() -> *mut Session {
     Box::into_raw(Box::new(Session::default()))
@@ -145,16 +180,16 @@ unsafe extern "C" fn r2s_host_run(
             entry: (call.entry != u64::MAX).then_some(call.entry),
             mode,
             count: (call.count != 0).then_some(call.count as usize),
+            threads: call.threads as usize,
         };
         session.run(request, call)
     }))
-    .unwrap_or_else(|_| Err("r2s engine panicked while answering radare2".into()));
+    .unwrap_or_else(|_| Err(Refusal::from("r2s engine panicked while answering radare2")));
     let result = super::answered(&requested, result);
     let (status, text) = match result {
         Ok(text) => (0, text),
         Err(error) => (1, error),
     };
-    let text = CString::new(text).unwrap_or_else(|_| c"r2s response contains NUL".to_owned());
-    unsafe { output.write(text.into_raw()) };
+    unsafe { output.write(owned(text)) };
     status
 }

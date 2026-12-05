@@ -63,8 +63,7 @@ impl Session {
 
     fn of(path: &str, image: Image) -> Result<Self, String> {
         let mut program = OpenProgram::of(Opened::of(image));
-        // `anal.threads` defaults to every core (ruling OR3); `R2S_THREADS` states another.
-        let width = default_threads()?;
+        let width = r2s::threads::default()?;
         crate::allocator::workers(width);
         program.set_threads(width)?;
         Ok(Self {
@@ -135,20 +134,6 @@ impl Session {
     /// The binary, to be written to.
     pub fn image_mut(&mut self) -> &mut Image {
         &mut self.program.source_mut().image
-    }
-}
-
-/// The workers alone reads run on by default: `R2S_THREADS` where set, else every core the system
-/// reports (ruling OR3, D695); a set value that is no text is refused, never read as unset.
-fn default_threads() -> Result<usize, String> {
-    match std::env::var("R2S_THREADS") {
-        Ok(value) => crate::config::threads(&value),
-        Err(std::env::VarError::NotPresent) => {
-            Ok(std::thread::available_parallelism().map_or(1, usize::from))
-        }
-        Err(std::env::VarError::NotUnicode(value)) => {
-            Err(format!("R2S_THREADS takes 1 to 4096, not {value:?}"))
-        }
     }
 }
 

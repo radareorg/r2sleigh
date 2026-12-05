@@ -24,7 +24,7 @@ pub(crate) const KEYS: &[Key] = &[
         summary: "workers that read callee bodies in parallel, every core by default (r2s only)",
         get: |session| session.program.threads().to_string(),
         set: |session, value| {
-            let width = threads(value)?;
+            let width = r2s::threads::parse("anal.threads", value)?;
             crate::allocator::workers(width);
             session.program.set_threads(width)
         },
@@ -164,14 +164,6 @@ pub(crate) fn run(session: &mut Session, argument: &str) -> Result<String, Strin
     match value {
         Some(value) => (key.set)(session, value).map(|()| String::new()),
         None => Ok((key.get)(session)),
-    }
-}
-
-/// A worker count: at least one, and no more than a pool starts (D695).
-pub(crate) fn threads(value: &str) -> Result<usize, String> {
-    match value.parse::<usize>() {
-        Ok(width @ 1..=4096) => Ok(width),
-        _ => Err(format!("anal.threads takes 1 to 4096, not '{value}'")),
     }
 }
 

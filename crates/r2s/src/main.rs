@@ -276,7 +276,7 @@ fn refused_threads(session: &mut session::Session) {
     }
     if let Some(why) = session.program.threads_refused() {
         let width = session.program.threads();
-        eprintln!("r2s: anal.threads={width}: the workers did not start ({why}); one thread read");
+        eprintln!("r2s: {}", r2s::threads::refused("anal.threads", width, why));
         session.threads_refusal_said = true;
     }
 }

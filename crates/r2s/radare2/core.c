@@ -32,13 +32,20 @@ typedef struct {
 	uint32_t bits;
 	uint32_t flags;
 	uint32_t count;
+	uint32_t threads;
 } R2sCall;
+
+// ffi.rs asserts the same layout: seven pointers, six u64 and four u32.
+_Static_assert (sizeof (R2sCall) == 7 * sizeof (void *) + 6 * 8 + 4 * 4, "R2sCall layout");
+_Static_assert (offsetof (R2sCall, threads) == 7 * sizeof (void *) + 6 * 8 + 3 * 4, "R2sCall layout");
 
 extern R2sSession *r2s_host_new(void);
 extern void r2s_host_free(R2sSession *session);
 extern int32_t r2s_host_run(R2sSession *session, R2sCall *call, char **output);
 extern void r2s_host_str_free(char *output);
+extern char *r2s_host_default_threads(uint32_t *width);
 extern const char R2S_HOST_VERSION[];
+extern const uint32_t R2S_HOST_THREADS_MOST;
 
 typedef struct {
 	const char *name;
@@ -89,25 +96,45 @@ static bool linear_config(void *user, void *data) {
 	return true;
 }
 
+static bool threads_config(void *user, void *data) {
+	(void)user;
+	RConfigNode *node = data;
+	if (!node->i_value || node->i_value > R2S_HOST_THREADS_MOST) {
+		R_LOG_ERROR ("r2s.threads must be between 1 and %u", R2S_HOST_THREADS_MOST);
+		return false;
+	}
+	return true;
+}
+
 static void unconfigure(RConfig *config) {
 	if (config) {
 		r_config_rm (config, "r2s.mode");
 		r_config_rm (config, "r2s.linear.count");
+		r_config_rm (config, "r2s.threads");
 	}
 }
 
 static bool configure(RConfig *config) {
+	uint32_t width = 0;
+	char *refused = r2s_host_default_threads (&width);
+	if (refused) {
+		R_LOG_ERROR ("%s", refused);
+		r2s_host_str_free (refused);
+		return false;
+	}
 	bool locked = config->lock;
 	r_config_lock (config, false);
 	RConfigNode *mode = r_config_set_cb (config, "r2s.mode", "plain", mode_config);
 	RConfigNode *linear = r_config_set_i_cb (config, "r2s.linear.count", 3, linear_config);
+	RConfigNode *threads = r_config_set_i_cb (config, "r2s.threads", width, threads_config);
 	r_config_lock (config, locked);
-	if (!mode || !linear) {
+	if (!mode || !linear || !threads) {
 		unconfigure (config);
 		return false;
 	}
 	r_config_node_desc (mode, "r2s default decompiler display mode");
 	r_config_node_desc (linear, "Number of functions shown by r2s linear decompilation");
+	r_config_node_desc (threads, "Workers r2s reads callee bodies on, every core by default (R2S_THREADS)");
 	size_t i;
 	for (i = 0; i < R_ARRAY_SIZE (display_modes); i++) {
 		r_config_node_add_option (mode, display_modes[i].name);
@@ -204,6 +231,7 @@ static RCmdResult decompile(RCmdContext *ctx, RStrs suffix, size_t arg) {
 			| (((map? map->perm: R_PERM_RX) & R_PERM_RWX) << 3)
 			| (r_config_get_b (core->config, "bin.cache")? 64: 0),
 		.count = count,
+		.threads = (uint32_t)r_config_get_i (core->config, "r2s.threads"),
 	};
 	char *output = NULL;
 	r_th_lock_enter (host->lock);
@@ -221,7 +249,7 @@ static RCmdResult decompile(RCmdContext *ctx, RStrs suffix, size_t arg) {
 				r_cons_newline (ctx->cons);
 			}
 			if (r_str_endswith (mode, "?")) {
-				r_cons_println (ctx->cons, "Settings: e r2s.mode=? and e r2s.linear.count");
+				r_cons_println (ctx->cons, "Settings: e r2s.mode=?, e r2s.linear.count and e r2s.threads");
 			}
 		}
 		r2s_host_str_free (output);

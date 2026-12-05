@@ -11,14 +11,14 @@ import tempfile
 
 
 SETUP = "wx b801000000c3; af"
-MODES = "pdcj; pdco; pdca; pdcc; pdc*; pdct"
+MODES = "pdcj; pdco; pdca; pdcc; pdc*"
 PATCH = "wx b802000000c3; pdcj"
 SWITCH = "o malloc://64 0x1000; s 0x1000; ompg +x; wx b803000000c3; af; pdcj"
 BRANCH = "wx b80100000085ff740483c002c331c0c3; af; pdcb @ 9"
 
 
-def r2_run(executable, args, commands, binary=None):
-    env = dict(os.environ, R2_NOPLUGINS="1", R2S_HOST_STATS="1")
+def r2_run(executable, args, commands, binary=None, **variables):
+    env = dict(os.environ, R2_NOPLUGINS="1", R2S_HOST_STATS="1", **variables)
     target = binary if binary else "malloc://64"
     arch = [] if binary else ["-a", "x86", "-b", "64"]
     return subprocess.run(
@@ -46,7 +46,6 @@ def check_modes(output):
     assert "0x0000000000000005  ret" in output, output
     assert "typedef " in output, output
     assert "CCu base64:" in output, output
-    assert "CFunction" in output, output
 
 
 def check_relocation_view(run):
@@ -90,15 +89,19 @@ def native(args):
         settings = r2_run(
             args.r2,
             ["-I", str(preload), "-e", "cmd.pdc=pd:s", "-e", "r2s.mode=offsets",
-             "-e", "r2s.linear.count=2"],
-            f"{SETUP}; pdc; pdcj; e r2s.mode; e r2s.linear.count; "
+             "-e", "r2s.linear.count=2", "-e", "r2s.threads=2"],
+            f"{SETUP}; pdc; pdcj; e r2s.mode; e r2s.linear.count; e r2s.threads; "
             "e r2s.mode=helpers; pdc; pdco",
         )
         assert not settings.stderr, settings.stderr
         assert settings.stdout.count("0x0000000000000005 |") == 2, settings.stdout
-        assert "\noffsets\n2\n" in settings.stdout, settings.stdout
+        assert "\noffsets\n2\n2\n" in settings.stdout, settings.stdout
         assert "typedef " in settings.stdout, settings.stdout
         assert documents(settings.stdout) == [first], settings.stdout
+        widths = r2_run(args.r2, [], load + "e r2s.threads; e r2s.threads=0; e r2s.threads",
+                        R2S_THREADS="3")
+        assert widths.stdout.split() == ["3", "3"], widths
+        assert "r2s.threads must be between 1 and 4096" in widths.stderr, widths
         refused = r2_run(args.r2, ["-a", "mips", "-b", "32"], load + "pd:sj")
         assert documents(refused.stdout) == [
             {"code": "", "annotations": [], "errors": ["unsupported target mips-32"]}
