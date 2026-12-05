@@ -13,11 +13,13 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import history_gate as gate  # noqa: E402
 
-# A stand-in r2s: each `X @ A` prints one line; `remembers` prints another once `aa` ran.
+# A stand-in r2s: each `X @ A` prints one line; `remembers` prints another once `aa` ran. At 0x40
+# `pdd`, `pdf` and `afi` refuse on stderr, and `remembers` answers them once `aa` ran.
 FAKE = """#!/usr/bin/env python3
 import sys
 script = sys.argv[sys.argv.index("-c") + 1]
 seen = False
+status = 0
 for command in (part.strip() for part in script.split(";")):
     if command in ("aa", "afl"):
         seen = seen or command == "aa"
@@ -26,7 +28,13 @@ for command in (part.strip() for part in script.split(";")):
         continue
     if command.endswith("0x30"):
         continue
-    print(command + (" closed" if seen and REMEMBERS else ""))
+    remembered = seen and REMEMBERS
+    if command.endswith("0x40") and command.split()[0] in ("pdd", "pdf", "afi") and not remembered:
+        print("r2s: no function holds 0x40", file=sys.stderr)
+        status = 1
+        continue
+    print(command + (" closed" if remembered else ""))
+sys.exit(status)
 """
 
 
@@ -94,6 +102,25 @@ class Runs(unittest.TestCase):
         cases = self.cases + [gate.Case(self.binary, 0x30)]
         with self.assertRaises(gate.Unanswered):
             gate.check(fake(self.directory, False), cases, 2, 60)
+
+    def test_a_refusal_alike_in_every_history_passes(self) -> None:
+        cases = self.cases + [gate.Case(self.binary, 0x40, refused=True)]
+        self.assertEqual(gate.check(fake(self.directory, False), cases, 2, 60), [])
+
+    def test_a_refusal_aa_turns_into_an_answer_fails_naming_the_stream(self) -> None:
+        cases = [gate.Case(self.binary, 0x40, refused=True)]
+        moved = gate.check(fake(self.directory, True), cases, 2, 60)
+        refused = [line for line in moved if "aa; pdd @ 0x40" in line]
+        self.assertEqual(len(refused), 1, moved)
+        self.assertIn("stdout line 1", refused[0])
+
+    def test_a_refused_case_that_answers_alone_is_no_pass(self) -> None:
+        with self.assertRaises(gate.Unanswered):
+            gate.check(fake(self.directory, False), [gate.Case(self.binary, 0x10, True)], 2, 60)
+
+    def test_a_function_case_that_refuses_alone_is_no_pass(self) -> None:
+        with self.assertRaises(gate.Unanswered):
+            gate.check(fake(self.directory, False), [gate.Case(self.binary, 0x40)], 2, 60)
 
 
 if __name__ == "__main__":

@@ -4,14 +4,16 @@
 `pdd`, `pdf` and `afi` answer in the closed world and `afb` and `agf` from the walk alone (OR7), so
 each at an address is a function of the bytes and the request. For each function of the list this
 runs each command alone, after `aa`, after `afl`, and inside one session that asks the binary's
-whole list, forward and reversed, and compares the bytes. The order runs cover what the database
-holds between requests.
+whole list, forward and reversed, and compares stdout, stderr and the exit status. The order runs
+cover what the database holds between requests. A refusal is an answer too: at an address no
+listed body holds (D749) `pdd`, `pdf` and `afi` must refuse alike in every history.
 
 The radare2 test binaries (`--bins`) and the repository's fixtures always run; DecBench's stripped
 builds run where `--decbench` names the directory holding `O2/<project>/stripped/<binary>`.
 
 Exit status: 0 every answer equal, 1 an answer that moved (the case and the first differing line
-are printed), 2 a binary of the list is missing or a command of the list answers nothing alone.
+are printed), 2 a binary of the list is missing, or a command alone fails or prints nothing where
+its case is a function, or answers where its case is a refusal.
 """
 
 from __future__ import annotations
@@ -31,8 +33,9 @@ os.environ.setdefault("R2S_THREADS", "1")
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 COMMANDS = ("pdd", "pdf", "afi", "afb", "agf")
+# The commands that refuse an address no listed body holds; `afb` and `agf` still walk it (OR7).
+REFUSING = ("pdd", "pdf", "afi")
 PREFIXES = ("aa", "afl")
-FAILED = "<r2s exit "
 JUDGED = pathlib.Path(__file__).resolve().parent / "residual_shift_judged.toml"
 
 # (radare2 test binary under --bins, address)
@@ -47,7 +50,8 @@ TESTBINS = (
 )
 
 # (fixture under the repository root, address): two AArch64 functions that call, as `afl` lists them,
-# and D358's float bodies: read by a caller, tailed to, written on one path, and read by none.
+# and D358's float bodies: read by a caller, written on one path, and `dcmp`, which entry0's walk
+# holds below its entry, so `pdd`, `pdf` and `afi` answer entry0 there and `afb` and `agf` the walk.
 FIXTURES = (
     ("tests/fixtures/member_call_gcc_aarch64_O2g", 0x400558),
     ("tests/fixtures/member_call_gcc_aarch64_O2g", 0x400600),
@@ -56,8 +60,10 @@ FIXTURES = (
     ("tests/fixtures/float_params_clang_aarch64_O2", 0x21016C),
     ("tests/fixtures/float_partial_clang_aarch64_O2", 0x210158),
     ("tests/fixtures/float_partial_clang_aarch64_O2", 0x210174),
-    ("tests/fixtures/float_partial_clang_aarch64_O2", 0x210188),
 )
+
+# Fixture addresses no listed body holds, so `REFUSING` refuses there: D358's `alone`, read by none.
+REFUSED_FIXTURES = (("tests/fixtures/float_partial_clang_aarch64_O2", 0x210188),)
 
 # gzip O2's 0x4990 beside the functions residual_shift_judged.toml lists.
 DECBENCH_EXTRA = (("O2", "gzip_gzip", 0x4990),)
@@ -69,9 +75,13 @@ class Case:
 
     binary: pathlib.Path
     address: int
+    refused: bool = False
 
     def ask(self, command: str) -> str:
         return f"{command} @ {self.address:#x}"
+
+    def refuses(self, command: str) -> bool:
+        return self.refused and command in REFUSING
 
 
 def decbench_cases(directory: pathlib.Path) -> list[Case]:
@@ -88,6 +98,7 @@ def decbench_cases(directory: pathlib.Path) -> list[Case]:
 def cases_of(bins: pathlib.Path, decbench: pathlib.Path | None) -> list[Case]:
     cases = [Case(bins / name, address) for name, address in TESTBINS]
     cases += [Case(ROOT / name, address) for name, address in FIXTURES]
+    cases += [Case(ROOT / name, address, refused=True) for name, address in REFUSED_FIXTURES]
     if decbench is not None:
         cases += decbench_cases(decbench)
     return cases
@@ -120,25 +131,62 @@ def first_difference(one: str, other: str) -> tuple[int, str, str] | None:
     return None
 
 
-def run(r2s: str, binary: pathlib.Path, script: str, timeout: int) -> str:
+@dataclass(frozen=True)
+class Ran:
+    """What one script printed on each stream, and whether r2s exited with a failure."""
+
+    out: str
+    err: str
+    failed: bool
+
+    @staticmethod
+    def joined(parts: list[Ran]) -> Ran:
+        """What running each part alone printed, stream by stream: a session must print the same."""
+        out, err = "".join(p.out for p in parts), "".join(p.err for p in parts)
+        return Ran(out, err, any(p.failed for p in parts))
+
+    def difference(self, other: Ran) -> tuple[str, int, str, str] | None:
+        """The first stream and line, 1-based, where two runs differ, and each side's text of it."""
+        for stream, one, two in (("stdout", self.out, other.out), ("stderr", self.err, other.err)):
+            found = first_difference(one, two)
+            if found is not None:
+                return (stream, *found)
+        if self.failed != other.failed:
+            return "exit", 1, f"failed={self.failed}", f"failed={other.failed}"
+        return None
+
+
+def run(r2s: str, binary: pathlib.Path, script: str, timeout: int) -> Ran:
     done = subprocess.run(
         [r2s, "-q", "-c", script, str(binary)],
         capture_output=True,
         timeout=timeout,
         check=False,
     )
-    status = "" if done.returncode == 0 else f"{FAILED}{done.returncode}>\n"
-    return done.stdout.decode("utf-8", "replace") + status
+    decoded = lambda raw: raw.decode("utf-8", "replace")  # noqa: E731
+    return Ran(decoded(done.stdout), decoded(done.stderr), done.returncode != 0)
 
 
 class Unanswered(Exception):
-    """A command of the list that fails or prints nothing alone: the list names no function there."""
+    """A command alone that is not what its case says: a function's fails or prints nothing, or a
+    refused address's answers."""
+
+
+def judge_alone(case: Case, command: str, ran: Ran) -> None:
+    """Raise where `command` alone at `case` does not answer, or refuse, as the case says."""
+    if case.refuses(command):
+        if not ran.failed or ran.out.strip() or not ran.err.strip():
+            raise Unanswered(f"{case.binary.name}: `{case.ask(command)}` alone answers: {ran!r:.200}")
+    elif not ran.out.strip() or ran.failed:
+        said = (ran.out + ran.err).strip()[:200]
+        raise Unanswered(f"{case.binary.name}: `{case.ask(command)}` alone: {said!r}")
 
 
 def check(r2s: str, cases: list[Case], jobs: int, timeout: int) -> list[str]:
     """Every difference, as one line naming the binary, the script and the first differing line."""
     asked = {(case.binary, case.ask(command)) for case in cases for command in COMMANDS}
     asked |= {(case.binary, prefix) for case in cases for prefix in PREFIXES}
+    judged = [(case, command) for case in cases for command in COMMANDS]
     by_binary: dict[pathlib.Path, list[Case]] = {}
     for case in cases:
         by_binary.setdefault(case.binary, []).append(case)
@@ -152,19 +200,17 @@ def check(r2s: str, cases: list[Case], jobs: int, timeout: int) -> list[str]:
         runs.append((binary, "; ".join(reverse), reverse))
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
         alone = {key: pool.submit(run, r2s, key[0], key[1], timeout) for key in sorted(asked)}
-        for (binary, script), future in sorted(alone.items()):
-            text = future.result()
-            if script not in PREFIXES and (not text.strip() or FAILED in text):
-                raise Unanswered(f"{binary.name}: `{script}` alone: {text.strip()[:200]!r}")
+        for case, command in judged:
+            judge_alone(case, command, alone[(case.binary, case.ask(command))].result())
         ran = [(b, s, parts, pool.submit(run, r2s, b, s, timeout)) for b, s, parts in runs]
         differences = []
         for binary, script, parts, future in ran:
-            expected = "".join(alone[(binary, part)].result() for part in parts)
-            found = first_difference(expected, future.result())
+            expected = Ran.joined([alone[(binary, part)].result() for part in parts])
+            found = expected.difference(future.result())
             if found is not None:
-                number, want, got = found
+                stream, number, want, got = found
                 differences.append(
-                    f"{binary.name}: `{script}` line {number}: alone {want!r}, here {got!r}"
+                    f"{binary.name}: `{script}` {stream} line {number}: alone {want!r}, here {got!r}"
                 )
     return differences
 

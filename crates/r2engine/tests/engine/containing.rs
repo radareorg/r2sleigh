@@ -79,6 +79,29 @@ fn a_shared_tail_is_the_nearest_entrys_unless_the_hint_names_another_holder() {
     assert_eq!(at(&mut program, Some(BASE + 2)), Containing::Held(B));
 }
 
+/// `b` at 0x1008 jumps back to a tail at 0x1000 that no function states, `dcmp`'s shape in
+/// `float_params`: the one body holding the tail begins above it.
+const TAIL_BELOW: &[u8] = &[
+    0xb8, 0x01, 0x00, 0x00, 0x00, // 0x1000 mov eax, 1
+    0xc3, // 0x1005 ret
+    0xcc, 0xcc, //
+    0xeb, 0xf6, // 0x1008 b: jmp 0x1000
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, //
+];
+
+/// A seek below every holder's entry is the nearest holder's; a hint at the seek names no holder,
+/// so the listed body's walk outranks radare2's start there (D749).
+#[test]
+fn a_seek_below_every_holders_entry_is_the_holders_even_with_a_hint_there() {
+    const B: u64 = BASE + 8;
+    let mut program = OpenProgram::of(Literal::of_code(TAIL_BELOW, &[("b", B, 2)]));
+    assert_eq!(program.functions_holding(BASE).expect("surveyed"), [B]);
+    for hint in [None, Some(BASE), Some(B)] {
+        let held = program.function_at(BASE, hint).expect("surveyed");
+        assert_eq!(held, Containing::Held(B), "{hint:?}");
+    }
+}
+
 /// `mov eax, 1; ret` at 0x1000, then `int3` padding, in a program that states no function.
 const UNSTATED: &[u8] = &[
     0xb8, 0x01, 0x00, 0x00, 0x00, // 0x1000 mov eax, 1

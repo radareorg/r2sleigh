@@ -8,8 +8,8 @@ use std::fmt;
 pub enum Containing {
     /// A function the survey lists begins at the address.
     Listed(u64),
-    /// A listed function's walked body holds it: the hinted entry where it is one of several, else
-    /// the nearest entry at or below the address, else the lowest.
+    /// A listed function's walked body holds it: the hinted entry where it is one of them, else the
+    /// nearest entry at or below the address, else the nearest above; a hint naming none is unused.
     Held(u64),
     /// No listed body holds it; the body walked from the caller's hinted start does.
     Hinted(u64),

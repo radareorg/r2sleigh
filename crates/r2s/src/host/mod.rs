@@ -1008,12 +1008,23 @@ mod tests {
 
     /// `rv_O0g` as radare2 opens it, its `pd:sj` at `seek` with radare2's start `entry`.
     fn fixture_asked(seek: u64, entry: Option<u64>) -> serde_json::Value {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/rv_O0g");
+        fixture_document("rv_O0g", "x86", seek, entry)
+    }
+
+    /// The fixture `name` as radare2 opens it for `arch`, its `pd:sj` at `seek` with radare2's
+    /// start `entry`.
+    fn fixture_document(
+        name: &str,
+        arch: &str,
+        seek: u64,
+        entry: Option<u64>,
+    ) -> serde_json::Value {
+        let path = format!("{}/../../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
         let file = std::fs::read(path).expect("the fixture");
         let image = Image::parse(file.clone()).expect("an ELF");
         let base = image.container().base_address;
         let mut host = Elf { file, image };
-        let mut ask = request("x86", "j");
+        let mut ask = request(arch, "j");
         ask.target.size = host.file.len() as u64;
         ask.target.raw_map = None;
         ask.target.base = base;
@@ -1021,6 +1032,26 @@ mod tests {
         ask.entry = entry;
         let text = asked_with(ask, &mut host).expect("a document");
         serde_json::from_str(&text).expect("JSON")
+    }
+
+    /// D358's `alone` is no listed body's: radare2's start there walks it, and its cold prototype
+    /// names the float lanes. `dcmp` is entry0's tail, so radare2's start at it is reported (D749).
+    #[test]
+    fn d358s_unlisted_float_bodies_read_as_the_engine_places_them() {
+        let asked = |name, seek, entry| fixture_document(name, "arm", seek, entry);
+        let partial = "float_partial_clang_aarch64_O2";
+        let alone = asked(partial, 0x210188, Some(0x210188));
+        let code = alone["code"].as_str().expect("code");
+        let prototype = "fcn_210188(r2sleigh_word_u32 arg0, double arg1, double arg2)";
+        assert!(code.contains(prototype), "{alone}");
+        let unheld = "no function holds 0x210188: no body the program lists reaches it";
+        let refused = asked(partial, 0x210188, None);
+        assert_eq!(refused["errors"], serde_json::json!([unheld]), "{refused}");
+        let dcmp = asked("float_params_clang_aarch64_O2", 0x21016c, Some(0x21016c));
+        let code = dcmp["code"].as_str().expect("code");
+        assert!(code.contains(" entry0("), "{code}");
+        let said = "radare2's function at 0x21016c is not r2s's: r2s reads the one at 0x210178 holding 0x21016c";
+        assert_eq!(dcmp["errors"], serde_json::json!([said]));
     }
 
     /// `classify` (0x120a) holds 0x121b: radare2's start agreeing says nothing, and one that
