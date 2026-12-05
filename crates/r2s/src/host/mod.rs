@@ -353,6 +353,19 @@ enum AnnotationKind {
 struct CodeMeta<'a> {
     code: &'a str,
     annotations: Vec<Annotation>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    errors: Vec<String>,
+}
+
+/// A refused JSON request still answers radare2's document, its reason in `errors`
+/// (iaito reads only stdout); other modes report the reason as an error.
+fn answered(mode: &str, result: Result<String, String>) -> Result<String, String> {
+    match result {
+        Err(reason) if matches!(Mode::parse(mode), Ok(Mode::Json | Mode::Blocks)) => {
+            document("", Vec::new(), vec![reason])
+        }
+        result => result,
+    }
 }
 
 impl Loaded {
@@ -550,8 +563,94 @@ fn instruction_at(graph: &FunctionGraph, origin: u64) -> Option<&r2engine::query
 }
 
 fn json(code: &str, annotations: Vec<Annotation>) -> Result<String, String> {
-    let mut result =
-        serde_json::to_string(&CodeMeta { code, annotations }).map_err(|e| e.to_string())?;
+    document(code, annotations, Vec::new())
+}
+
+fn document(
+    code: &str,
+    annotations: Vec<Annotation>,
+    errors: Vec<String>,
+) -> Result<String, String> {
+    let meta = CodeMeta {
+        code,
+        annotations,
+        errors,
+    };
+    let mut result = serde_json::to_string(&meta).map_err(|e| e.to_string())?;
     result.push('\n');
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// radare2's I/O over one mapped range at `start`, as `o malloc://` with `wx` leaves it.
+    struct Memory {
+        start: u64,
+        bytes: Vec<u8>,
+    }
+
+    impl ReadHost for Memory {
+        fn read(&mut self, _space: Space, address: u64, size: usize) -> Result<Vec<u8>, String> {
+            let offset = usize::try_from(address - self.start).map_err(|e| e.to_string())?;
+            Ok(self.bytes[offset..offset + size].to_vec())
+        }
+    }
+
+    fn request(arch: &str, mode: &str) -> Request {
+        Request {
+            target: Descriptor {
+                id: "3:-1:0:malloc://64".into(),
+                size: 64,
+                arch: arch.into(),
+                bits: 64,
+                big_endian: false,
+                base: 0,
+                virtual_io: true,
+                raw_map: Some(RawMap {
+                    start: 0,
+                    size: 64,
+                    permissions: 5,
+                }),
+                relocation_cache: false,
+            },
+            seek: 0,
+            entry: Some(0),
+            mode: mode.into(),
+            count: None,
+        }
+    }
+
+    fn answer(arch: &str, mode: &str) -> Result<serde_json::Value, String> {
+        let mut bytes = vec![0; 64];
+        bytes[..6].copy_from_slice(&[0xb8, 0x01, 0, 0, 0, 0xc3]);
+        let mut host = Memory { start: 0, bytes };
+        let result = Session::default().run(request(arch, mode), &mut host);
+        let text = answered(mode, result)?;
+        Ok(serde_json::from_str(&text).expect("one JSON document"))
+    }
+
+    #[test]
+    fn a_json_answer_carries_code_and_the_return_offset() {
+        let document = answer("x86", "j").expect("an answer");
+        let code = document["code"].as_str().expect("code");
+        assert!(code.contains("return r2sleigh_carrier_u32(1);"), "{code}");
+        let annotations = document["annotations"].as_array().expect("annotations");
+        assert!(annotations.iter().any(|a| a["offset"] == 5), "{document}");
+        assert!(document.get("errors").is_none(), "{document}");
+    }
+
+    #[test]
+    fn a_refused_json_request_answers_its_reason_in_errors() {
+        let document = answer("mips", "j").expect("a refusal is still an answer");
+        assert_eq!(document["code"], "");
+        assert_eq!(document["annotations"], serde_json::json!([]));
+        assert_eq!(
+            document["errors"],
+            serde_json::json!(["unsupported target mips-64"])
+        );
+        let plain = answer("mips", "");
+        assert_eq!(plain, Err("unsupported target mips-64".into()));
+    }
 }

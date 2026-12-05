@@ -99,12 +99,16 @@ def native(args):
         assert "\noffsets\n2\n" in settings.stdout, settings.stdout
         assert "typedef " in settings.stdout, settings.stdout
         assert documents(settings.stdout) == [first], settings.stdout
+        refused = r2_run(args.r2, ["-a", "mips", "-b", "32"], load + "pd:sj")
+        assert documents(refused.stdout) == [
+            {"code": "", "annotations": [], "errors": ["unsupported target mips-32"]}
+        ], refused
         relaunch = r2_run(args.r2, [], load + "L-r2sleigh; " + load + "r2s?")
         assert "Usage: r2s pdc" in relaunch.stdout, relaunch
         check_relocation_view(lambda flags, commands, target: r2_run(
             args.r2, ["-e", "cmd.pdc=pd:s", *flags], load + commands, target,
         ))
-        print("native plugin: modes, startup settings, block view, reload, patch, target switch and relocations")
+        print("native plugin: modes, startup settings, refusal, block view, reload, patch, target switch and relocations")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

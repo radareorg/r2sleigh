@@ -89,10 +89,12 @@ unsafe extern "C" fn r2s_host_run(
         return 1;
     }
     unsafe { output.write(ptr::null_mut()) };
+    let mut requested = String::new();
     let result = catch_unwind(AssertUnwindSafe(|| {
         let session = unsafe { session.as_mut() }.ok_or("missing engine session")?;
         let call = unsafe { input.as_mut() }.ok_or("missing radare2 request")?;
         let mode = string(call.mode)?;
+        requested.clone_from(&mode);
         if mode.ends_with('?') {
             return Ok(HELP.to_owned());
         }
@@ -120,6 +122,7 @@ unsafe extern "C" fn r2s_host_run(
         session.run(request, call)
     }))
     .unwrap_or_else(|_| Err("r2s engine panicked while answering radare2".into()));
+    let result = super::answered(&requested, result);
     let (status, text) = match result {
         Ok(text) => (0, text),
         Err(error) => (1, error),
