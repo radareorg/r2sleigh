@@ -29,6 +29,27 @@ const THREADS: usize = 6 * 8 + 7 * size_of::<usize>() + 3 * 4;
 const _: () = assert!(std::mem::offset_of!(Call, threads) == THREADS);
 const _: () = assert!(size_of::<Call>() == (THREADS + 4).next_multiple_of(align_of::<Call>()));
 
+/// `Call.flags`'s bits, owned here: core.c ORs these exports and reads no literal of its own.
+#[unsafe(no_mangle)]
+static R2S_CALL_BIG_ENDIAN: u32 = 1;
+#[unsafe(no_mangle)]
+static R2S_CALL_VIRTUAL_IO: u32 = 2;
+#[unsafe(no_mangle)]
+static R2S_CALL_RAW_MAP: u32 = 4;
+/// The raw map's `R_PERM_RWX` bits sit at this shift.
+#[unsafe(no_mangle)]
+static R2S_CALL_PERMISSIONS_SHIFT: u32 = 3;
+#[unsafe(no_mangle)]
+static R2S_CALL_BIN_CACHE: u32 = 64;
+#[unsafe(no_mangle)]
+static R2S_CALL_DEBUGGING: u32 = 128;
+#[unsafe(no_mangle)]
+static R2S_CALL_MASKED: u32 = 256;
+#[unsafe(no_mangle)]
+static R2S_CALL_WORD_ADDRESSED: u32 = 512;
+/// The permission field, three bits wide.
+const PERMISSIONS: u32 = 0b111;
+
 impl Host for Call {
     fn read(&mut self, space: Space, address: u64, size: usize) -> Result<Vec<u8>, String> {
         let mut bytes = vec![0; size];
@@ -70,6 +91,42 @@ unsafe impl Sync for Break {}
 impl Break {
     fn read(&self) -> bool {
         unsafe { (self.read)(self.context) }
+    }
+}
+
+impl Call {
+    /// The request radare2's call states, its flags decoded by the bits exported above.
+    fn request(&self, mode: String) -> Result<Request, String> {
+        let set = |bit: u32| self.flags & bit != 0;
+        let unstatic = [
+            (R2S_CALL_DEBUGGING, Unstatic::Debugging),
+            (R2S_CALL_MASKED, Unstatic::Masked),
+            (R2S_CALL_WORD_ADDRESSED, Unstatic::WordAddressed),
+        ];
+        Ok(Request {
+            target: Descriptor {
+                id: string(self.identity)?,
+                size: self.size,
+                arch: string(self.arch)?,
+                bits: self.bits,
+                big_endian: set(R2S_CALL_BIG_ENDIAN),
+                virtual_io: set(R2S_CALL_VIRTUAL_IO),
+                base: self.base,
+                raw_map: set(R2S_CALL_RAW_MAP).then_some(RawMap {
+                    start: self.map_start,
+                    size: self.map_size,
+                    permissions: (self.flags >> R2S_CALL_PERMISSIONS_SHIFT) & PERMISSIONS,
+                }),
+                relocation_cache: set(R2S_CALL_BIN_CACHE),
+                unstatic: (unstatic.into_iter())
+                    .find_map(|(bit, unstatic)| set(bit).then_some(unstatic)),
+            },
+            seek: self.seek,
+            entry: (self.entry != u64::MAX).then_some(self.entry),
+            mode,
+            count: (self.count != 0).then_some(self.count as usize),
+            threads: self.threads as usize,
+        })
     }
 }
 
@@ -160,35 +217,7 @@ unsafe extern "C" fn r2s_host_run(
         if mode.ends_with('?') {
             return Ok(HELP.to_owned());
         }
-        let request = Request {
-            target: Descriptor {
-                id: string(call.identity)?,
-                size: call.size,
-                arch: string(call.arch)?,
-                bits: call.bits,
-                big_endian: call.flags & 1 != 0,
-                virtual_io: call.flags & 2 != 0,
-                base: call.base,
-                raw_map: (call.flags & 4 != 0).then_some(RawMap {
-                    start: call.map_start,
-                    size: call.map_size,
-                    permissions: (call.flags >> 3) & 7,
-                }),
-                relocation_cache: call.flags & 64 != 0,
-                unstatic: [
-                    (128, Unstatic::Debugging),
-                    (256, Unstatic::Masked),
-                    (512, Unstatic::WordAddressed),
-                ]
-                .into_iter()
-                .find_map(|(bit, unstatic)| (call.flags & bit != 0).then_some(unstatic)),
-            },
-            seek: call.seek,
-            entry: (call.entry != u64::MAX).then_some(call.entry),
-            mode,
-            count: (call.count != 0).then_some(call.count as usize),
-            threads: call.threads as usize,
-        };
+        let request = call.request(mode)?;
         session.run(request, call)
     }))
     .unwrap_or_else(|_| Err(Refusal::from("r2s engine panicked while answering radare2")));
@@ -200,4 +229,119 @@ unsafe extern "C" fn r2s_host_run(
     };
     unsafe { output.write(owned(text)) };
     status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe extern "C" fn unread(_: *mut c_void, _: u32, _: u64, _: *mut u8, _: usize) -> isize {
+        -1
+    }
+
+    unsafe extern "C" fn unbroken(_: *const c_void) -> bool {
+        false
+    }
+
+    fn call(flags: u32) -> Call {
+        Call {
+            size: 64,
+            seek: 0,
+            entry: u64::MAX,
+            base: 0,
+            map_start: 0x1000,
+            map_size: 64,
+            opaque: ptr::null_mut(),
+            read: unread,
+            breaking: ptr::null(),
+            breaked: unbroken,
+            identity: c"3:-1:0:malloc://64".as_ptr(),
+            arch: c"x86".as_ptr(),
+            mode: c"j".as_ptr(),
+            bits: 64,
+            flags,
+            count: 0,
+            threads: 1,
+        }
+    }
+
+    /// Each exported bit decodes to its own field alone, and no two bits or the permission
+    /// field overlap.
+    #[test]
+    fn each_call_flag_decodes_to_its_own_field() {
+        let target = |flags| call(flags).request("j".into()).expect("a request").target;
+        let plain = target(0);
+        assert_eq!((plain.unstatic, plain.raw_map.as_ref()), (None, None));
+        for (bit, unstatic) in [
+            (R2S_CALL_DEBUGGING, Unstatic::Debugging),
+            (R2S_CALL_MASKED, Unstatic::Masked),
+            (R2S_CALL_WORD_ADDRESSED, Unstatic::WordAddressed),
+        ] {
+            let decoded = target(bit);
+            assert_eq!(decoded.unstatic, Some(unstatic), "{bit}");
+            assert_eq!(
+                Descriptor {
+                    unstatic: None,
+                    ..decoded
+                },
+                plain,
+                "{bit}"
+            );
+        }
+        let fields = [
+            (
+                R2S_CALL_BIG_ENDIAN,
+                Descriptor {
+                    big_endian: true,
+                    ..plain.clone()
+                },
+            ),
+            (
+                R2S_CALL_VIRTUAL_IO,
+                Descriptor {
+                    virtual_io: true,
+                    ..plain.clone()
+                },
+            ),
+            (
+                R2S_CALL_BIN_CACHE,
+                Descriptor {
+                    relocation_cache: true,
+                    ..plain.clone()
+                },
+            ),
+        ];
+        for (bit, expected) in fields {
+            assert_eq!(target(bit), expected, "{bit}");
+        }
+        let raw = target(R2S_CALL_RAW_MAP | 5 << R2S_CALL_PERMISSIONS_SHIFT);
+        let map = RawMap {
+            start: 0x1000,
+            size: 64,
+            permissions: 5,
+        };
+        assert_eq!(
+            raw,
+            Descriptor {
+                raw_map: Some(map),
+                ..plain
+            }
+        );
+        let field = PERMISSIONS << R2S_CALL_PERMISSIONS_SHIFT;
+        let bits = [
+            R2S_CALL_BIG_ENDIAN,
+            R2S_CALL_VIRTUAL_IO,
+            R2S_CALL_RAW_MAP,
+            field,
+            R2S_CALL_BIN_CACHE,
+            R2S_CALL_DEBUGGING,
+            R2S_CALL_MASKED,
+            R2S_CALL_WORD_ADDRESSED,
+        ];
+        let union = bits.iter().fold(0, |union, bit| union | bit);
+        assert_eq!(
+            union.count_ones(),
+            bits.iter().map(|bit| bit.count_ones()).sum::<u32>()
+        );
+    }
 }

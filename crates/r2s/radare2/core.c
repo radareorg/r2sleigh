@@ -48,6 +48,10 @@ extern void r2s_host_str_free(char *output);
 extern char *r2s_host_default_threads(uint32_t *width);
 extern const char R2S_HOST_VERSION[];
 extern const uint32_t R2S_HOST_THREADS_MOST;
+// R2sCall.flags: ffi.rs owns each bit and tests its decoding.
+extern const uint32_t R2S_CALL_BIG_ENDIAN, R2S_CALL_VIRTUAL_IO, R2S_CALL_RAW_MAP,
+	R2S_CALL_PERMISSIONS_SHIFT, R2S_CALL_BIN_CACHE, R2S_CALL_DEBUGGING, R2S_CALL_MASKED,
+	R2S_CALL_WORD_ADDRESSED;
 
 typedef struct {
 	const char *name;
@@ -222,13 +226,14 @@ static RCmdResult decompile(RCmdContext *ctx, RStrs suffix, size_t arg) {
 		.map_start = map? map->itv.addr: 0,
 		.map_size = core->io->va? (map? map->itv.size: 0): size,
 		.bits = r_config_get_i (core->config, "asm.bits"),
-		.flags = (R_ARCH_CONFIG_IS_BIG_ENDIAN (core->rasm->config)? 1: 0)
-			| (core->io->va? 2: 0) | (raw? 4: 0)
-			| (((map? map->perm: R_PERM_RX) & R_PERM_RWX) << 3)
-			| (r_config_get_b (core->config, "bin.cache")? 64: 0)
+		.flags = (R_ARCH_CONFIG_IS_BIG_ENDIAN (core->rasm->config)? R2S_CALL_BIG_ENDIAN: 0)
+			| (core->io->va? R2S_CALL_VIRTUAL_IO: 0) | (raw? R2S_CALL_RAW_MAP: 0)
+			| (((map? map->perm: R_PERM_RX) & R_PERM_RWX) << R2S_CALL_PERMISSIONS_SHIFT)
+			| (r_config_get_b (core->config, "bin.cache")? R2S_CALL_BIN_CACHE: 0)
 			// r2s refuses these views itself, so a JSON request still answers its document.
-			| (r_config_get_b (core->config, "cfg.debug")? 128: 0)
-			| (core->io->mask? 256: 0) | (core->io->addrbytes != 1? 512: 0),
+			| (r_config_get_b (core->config, "cfg.debug")? R2S_CALL_DEBUGGING: 0)
+			| (core->io->mask? R2S_CALL_MASKED: 0)
+			| (core->io->addrbytes != 1? R2S_CALL_WORD_ADDRESSED: 0),
 		.count = count,
 		.threads = (uint32_t)r_config_get_i (core->config, "r2s.threads"),
 	};
