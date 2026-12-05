@@ -1,4 +1,4 @@
-use super::{Descriptor, HELP, Host, RawMap, Refusal, Request, Session, Space};
+use super::{Descriptor, HELP, Host, RawMap, Refusal, Request, Session, Space, Unstatic};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -175,6 +175,13 @@ unsafe extern "C" fn r2s_host_run(
                     permissions: (call.flags >> 3) & 7,
                 }),
                 relocation_cache: call.flags & 64 != 0,
+                unstatic: [
+                    (128, Unstatic::Debugging),
+                    (256, Unstatic::Masked),
+                    (512, Unstatic::WordAddressed),
+                ]
+                .into_iter()
+                .find_map(|(bit, unstatic)| (call.flags & bit != 0).then_some(unstatic)),
             },
             seek: call.seek,
             entry: (call.entry != u64::MAX).then_some(call.entry),

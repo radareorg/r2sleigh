@@ -203,12 +203,6 @@ static RCmdResult decompile(RCmdContext *ctx, RStrs suffix, size_t arg) {
 	const char *format = bin && bin->bo && bin->bo->plugin? bin->bo->plugin->meta.name: NULL;
 	bool raw = !format || bin->fd != (desc? desc->fd: -1)
 		|| R_STR_CMP_ANY (format, "any", "null");
-	if (!r_str_endswith (mode, "?") && (r_config_get_b (core->config, "cfg.debug")
-			|| core->io->mask || core->io->addrbytes != 1)) {
-		R_LOG_ERROR ("r2s needs a static, byte-addressed I/O view");
-		free (mode);
-		return (RCmdResult) { .status = 1 };
-	}
 	ut64 size = desc? r_io_desc_size (desc): 0;
 	char *identity = r_str_newf ("%d:%d:%u:%s", desc? desc->fd: -1,
 		bin? bin->fd: -1, bin? bin->id: 0, desc? desc->uri: "");
@@ -231,7 +225,10 @@ static RCmdResult decompile(RCmdContext *ctx, RStrs suffix, size_t arg) {
 		.flags = (R_ARCH_CONFIG_IS_BIG_ENDIAN (core->rasm->config)? 1: 0)
 			| (core->io->va? 2: 0) | (raw? 4: 0)
 			| (((map? map->perm: R_PERM_RX) & R_PERM_RWX) << 3)
-			| (r_config_get_b (core->config, "bin.cache")? 64: 0),
+			| (r_config_get_b (core->config, "bin.cache")? 64: 0)
+			// r2s refuses these views itself, so a JSON request still answers its document.
+			| (r_config_get_b (core->config, "cfg.debug")? 128: 0)
+			| (core->io->mask? 256: 0) | (core->io->addrbytes != 1? 512: 0),
 		.count = count,
 		.threads = (uint32_t)r_config_get_i (core->config, "r2s.threads"),
 	};

@@ -63,6 +63,27 @@ def check_relocation_view(run):
     assert results[0] == results[1], "the relocation overlay changed the engine's loader input"
 
 
+def check_refusals(run):
+    """Every refusal answers a JSON request's document on stdout and a text request on stderr."""
+    views = run([], f"{SETUP}; e io.mask=0xffff; pd:sj; pd:s; e io.mask=0; "
+                "e cfg.debug=true; pd:sj; e cfg.debug=false; pd:sj", None)
+    masked = "r2s needs an unmasked I/O view, and radare2 masks addresses (io.mask)"
+    debugging = "r2s needs a static I/O view, and radare2 is debugging (cfg.debug)"
+    refused, debugged, answered = documents(views.stdout)
+    assert refused == {"code": "", "annotations": [], "errors": [masked]}, views
+    assert debugged == {"code": "", "annotations": [], "errors": [debugging]}, views
+    check_document(answered, 1)
+    assert f"ERROR: {masked}" in views.stderr, views
+    fixture = Path(__file__).resolve().parents[3] / "tests/fixtures/float_returns_zig_x86_64_O2g"
+    data = run([], "pd:sj @ section..rodata; pd:s @ section..rodata", fixture)
+    document, = documents(data.stdout)
+    unread = "the program maps it without execute permission"
+    assert document["code"] == "" and document["annotations"] == [], data
+    error, = document["errors"]
+    assert error.startswith("no instruction can run at ") and error.endswith(unread), data
+    assert f"/* r2sleigh refused fcn.01000380: {error} */" in data.stdout, data
+
+
 def native(args):
     with tempfile.TemporaryDirectory(prefix="r2s-plugin-") as workdir:
         plugin = Path(workdir) / args.plugin.name
@@ -111,7 +132,10 @@ def native(args):
         check_relocation_view(lambda flags, commands, target: r2_run(
             args.r2, ["-e", "cmd.pdc=pd:s", *flags], load + commands, target,
         ))
-        print("native plugin: modes, startup settings, refusal, block view, reload, patch, target switch and relocations")
+        check_refusals(lambda flags, commands, target: r2_run(
+            args.r2, flags, load + commands, target,
+        ))
+        print("native plugin: modes, startup settings, refusals, block view, reload, patch, target switch and relocations")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

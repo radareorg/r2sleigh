@@ -4,7 +4,7 @@ mod ffi;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use r2engine::program::{Container, FunctionGraph, GraphBlock, OpenProgram, Source};
-use r2engine::{CRole, EngineCancellationToken, EngineRendering, Stopped};
+use r2engine::{CRole, EngineCancellationToken, EngineRendering, RenderRefusalJson, Stopped};
 use r2image::{Arch, Endian, Image, Permissions, Segment};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -43,6 +43,28 @@ struct Descriptor {
     virtual_io: bool,
     raw_map: Option<RawMap>,
     relocation_cache: bool,
+    /// What makes radare2's I/O view more than static bytes at byte addresses.
+    unstatic: Option<Unstatic>,
+}
+
+/// A radare2 I/O view the engine refuses to read as a program's bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unstatic {
+    Debugging,
+    Masked,
+    WordAddressed,
+}
+
+impl Unstatic {
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::Debugging => "r2s needs a static I/O view, and radare2 is debugging (cfg.debug)",
+            Self::Masked => "r2s needs an unmasked I/O view, and radare2 masks addresses (io.mask)",
+            Self::WordAddressed => {
+                "r2s needs a byte-addressed I/O view, and radare2's addresses span several bytes"
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,6 +218,9 @@ impl Session {
     }
 
     fn load(&mut self, descriptor: Descriptor, host: &mut impl Host) -> Result<(), String> {
+        if let Some(unstatic) = descriptor.unstatic {
+            return Err(unstatic.reason().into());
+        }
         if descriptor.relocation_cache && descriptor.raw_map.is_none() {
             return Err("radare2 bin.cache can mix relocation bytes with user writes. Reopen with bin.cache=false".into());
         }
@@ -481,10 +506,10 @@ impl Loaded {
         let rendering = self.program.rendered(entry)?;
         let text = rendering.response.output.text();
         let EngineRendering::Function(function) = &rendering.response.output else {
-            return if mode.documented() {
-                document(text, Vec::new(), self.notes())
-            } else {
-                Ok(text.to_owned())
+            // A document says the typed reason in `errors`, never a refusal comment as `code`.
+            return match RenderRefusalJson::of(&rendering) {
+                Some(refused) if mode.documented() => Err(refused.reason),
+                _ => Ok(text.to_owned()),
             };
         };
         let emission = function.emission();
@@ -735,6 +760,7 @@ mod tests {
                     permissions: 5,
                 }),
                 relocation_cache: false,
+                unstatic: None,
             },
             seek: 0,
             entry: Some(0),
@@ -874,6 +900,84 @@ mod tests {
         let annotations = document["annotations"].as_array().expect("annotations");
         assert!(annotations.iter().any(|a| a["offset"] == 5), "{document}");
         assert!(document.get("errors").is_none(), "{document}");
+    }
+
+    /// Each refusal class answers a JSON request with its reason alone in `errors`, and a text
+    /// request with an error; a view radare2 cannot hand over is refused before any read.
+    #[test]
+    fn every_refusal_class_answers_the_document_in_json_and_an_error_in_text() {
+        let unread =
+            "no instruction can run at 0x0: the program maps it without execute permission";
+        let views = [
+            (Unstatic::Debugging, "cfg.debug"),
+            (Unstatic::Masked, "io.mask"),
+            (Unstatic::WordAddressed, "several bytes"),
+        ];
+        for (unstatic, names) in views {
+            assert!(unstatic.reason().contains(names), "{unstatic:?}");
+            let ask = |mode: &str| {
+                let mut ask = request("x86", mode);
+                ask.target.unstatic = Some(unstatic);
+                ask
+            };
+            let mut host = memory();
+            host.bytes.clear();
+            let reason = unstatic.reason().to_owned();
+            assert_refused(ask("j"), ask(""), &mut host, &reason, Err(reason.clone()));
+        }
+        let data = |mode: &str| {
+            let mut ask = request("x86", mode);
+            ask.target.raw_map = ask.target.raw_map.map(|map| RawMap {
+                permissions: 4,
+                ..map
+            });
+            ask
+        };
+        let text = asked_with(data(""), &mut memory()).expect("a listing in text");
+        assert!(
+            text.starts_with("/* r2sleigh refused") && text.contains(unread),
+            "{text}"
+        );
+        assert_refused(data("j"), data(""), &mut memory(), unread, Ok(text));
+        let outside = |mode: &str| Request {
+            entry: Some(0x1000),
+            ..request("x86", mode)
+        };
+        let unmapped = "nothing mapped at 0x1000";
+        assert_refused(
+            outside("jb"),
+            outside(""),
+            &mut memory(),
+            unmapped,
+            Err(unmapped.into()),
+        );
+        let usage = asked(&mut Session::default(), &mut memory(), "x86", "jx");
+        assert_eq!(
+            usage,
+            Err("unknown r2s decompiler mode \"jx\" (see r2s?)".into())
+        );
+    }
+
+    fn asked_with(ask: Request, host: &mut Memory) -> Result<String, String> {
+        let mode = ask.mode.clone();
+        let mut session = Session::default();
+        let result = session.run(ask, host);
+        answered(&mode, result, session.notes())
+    }
+
+    /// `json` answers `{code: "", annotations: [], errors: [reason]}`; `text` answers `plain`.
+    fn assert_refused(
+        json: Request,
+        text: Request,
+        host: &mut Memory,
+        reason: &str,
+        plain: Result<String, String>,
+    ) {
+        let document = asked_with(json, host).expect("a refusal is still a document");
+        let document: serde_json::Value = serde_json::from_str(&document).expect("JSON");
+        let refused = serde_json::json!({"code": "", "annotations": [], "errors": [reason]});
+        assert_eq!(document, refused);
+        assert_eq!(asked_with(text, host), plain);
     }
 
     #[test]
