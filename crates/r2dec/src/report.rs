@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::ast::{CExpr, CFunction, CStmt, CType};
+use crate::ast::{CExpr, CFunction, CStmt, CType, CalleeAddress};
 use crate::symbol::{ExternalKind, SymbolId, SymbolRole};
 
 /// Which kind of object a declared name is.
@@ -117,7 +117,7 @@ pub(crate) fn calls(func: &CFunction) -> Vec<RenderedCall> {
             |kind, callee: Option<&str>, declared: Option<&crate::ast::CExternDecl>| RenderedCall {
                 kind,
                 callee: callee.map(str::to_owned),
-                addr: declared.and_then(|declaration| declaration.address),
+                addr: declared.and_then(|declaration| declaration.address.map(CalleeAddress::get)),
                 arguments: args.len(),
                 ignored: args.iter().filter(|arg| is_ignored_slot(arg)).count(),
                 variadic: declared.is_some_and(|declaration| declaration.variadic),
@@ -280,7 +280,7 @@ pub(crate) fn links(func: &CFunction, pointer_bits: u32) -> Vec<RenderedLink> {
             RenderedLink {
                 ident: declaration.name.clone(),
                 kind,
-                addr: declaration.address,
+                addr: declaration.address.map(CalleeAddress::get),
                 size: None,
             },
         );

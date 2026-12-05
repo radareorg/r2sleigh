@@ -1857,7 +1857,7 @@ impl<'a> Values<'a> {
     }
 
     fn calls_itself(&self, plan: &CallPlan) -> bool {
-        matches!(&plan.callee, calls::Callee::Named { address, .. } if *address == Some(self.own.entry))
+        matches!(&plan.callee, calls::Callee::Named { address: Some(address), .. } if address.get() == self.own.entry)
     }
 
     /// The literals among `arguments`: a constant a fixed, prototyped parameter holds passes as
@@ -3273,7 +3273,7 @@ mod tests {
             params: Some(Vec::new()),
             variadic: false,
             noreturn: false,
-            address: Some(0x1000),
+            address: Some(crate::ast::CalleeAddress::Entry(0x1000)),
         };
         let (void, word) = (declared(CType::Void), declared(CType::uint(64)));
         for order in [[void.clone(), word.clone()], [word.clone(), void.clone()]] {

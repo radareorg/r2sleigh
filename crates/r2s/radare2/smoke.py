@@ -112,6 +112,44 @@ def check_containing(run):
     assert "errors" not in read, raw
 
 
+NAVIGATION = [
+    ("function_name", "add", 0x11a9), ("function_name", "sum_array", 0x11c1),
+    ("function_name", "classify", 0x120a), ("function_name", "list_len", 0x1277),
+    ("function_name", "mul_div", 0x12a8), ("function_name", "avg", 0x12ef),
+    ("function_name", "fact", 0x1362), ("function_name", "fill", 0x1391),
+    ("global_variable", "g_msg", 0x4018), ("function_name", "copy_name", 0x13e3),
+    ("function_name", "sext", 0x144c), ("function_name", "rotl", 0x146d),
+    ("function_name", "bit_count", 0x1489), ("function_name", "find", 0x14b5),
+    ("function_name", "dispatch", 0x1521), ("function_name", "printf", 0x10a0),
+]
+
+
+def targets(document):
+    """Each click target in `document`: its type, the name its span spells, and its offset."""
+    code = document["code"].encode()
+    found = []
+    for item in document["annotations"]:
+        if item["type"] in ("function_name", "global_variable"):
+            name = code[item["start"]:item["end"]].decode()
+            assert item.get("name", name) == name, item
+            found.append((item["type"], name, item["offset"]))
+    return found
+
+
+def check_navigation(run):
+    """`pd:sj` click targets are where radare2's own `is` places each name, rebased (D751)."""
+    fixture = Path(__file__).resolve().parents[3] / "tests/fixtures/rv_O0g"
+    base = 0x10000000
+    result = run(["-B", hex(base)], "pd:sj @ main; pd:sj @ sym.fact; isj", fixture)
+    main, fact = documents(result.stdout)
+    symbols = json.loads(result.stdout.splitlines()[-1])
+    placed = {(item["name"].removeprefix("imp."), item["vaddr"]) for item in symbols}
+    found = targets(main)
+    assert found == [(kind, name, base + at) for kind, name, at in NAVIGATION], found
+    assert all((name, at) in placed for _, name, at in found), (found, placed)
+    assert targets(fact) == [("function_name", "fact", base + 0x1362)], fact
+
+
 def program_headers(data):
     """Each ELF64 program header's offset in `data`."""
     table, = struct.unpack_from("<Q", data, 0x20)
@@ -225,11 +263,14 @@ def native(args):
         check_containing(lambda flags, commands, target: r2_run(
             args.r2, flags, load + commands, target,
         ))
+        check_navigation(lambda flags, commands, target: r2_run(
+            args.r2, flags, load + commands, target,
+        ))
         check_views(lambda flags, commands, target: r2_run(
             args.r2, flags, load + commands, target,
         ), Path(workdir))
         print("native plugin: modes, startup settings, refusals, containing function, block view, "
-              "reload, patch, target switch, relocations and radare2's views")
+              "reload, patch, target switch, relocations, click targets and radare2's views")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

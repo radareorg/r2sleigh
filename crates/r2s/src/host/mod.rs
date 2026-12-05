@@ -5,7 +5,9 @@ mod ffi;
 use crate::opened::Opened;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use r2engine::program::{Container, Containing, FunctionGraph, GraphBlock, OpenProgram};
-use r2engine::{CRole, EngineCancellationToken, EngineRendering, RenderRefusalJson, Stopped};
+use r2engine::{
+    CReference, CRole, EngineCancellationToken, EngineRendering, RenderRefusalJson, Stopped,
+};
 use r2image::{Arch, Endian, Image, Permissions};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -652,8 +654,21 @@ struct Annotation {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum AnnotationKind {
-    Offset { offset: u64 },
-    SyntaxHighlight { syntax_highlight: &'static str },
+    Offset {
+        offset: u64,
+    },
+    SyntaxHighlight {
+        syntax_highlight: &'static str,
+    },
+    /// A call's callee where the engine states its entry: a click goes there (D751).
+    FunctionName {
+        offset: u64,
+        name: String,
+    },
+    /// A program-scope object the engine states at its address.
+    GlobalVariable {
+        offset: u64,
+    },
 }
 
 #[derive(Serialize)]
@@ -730,15 +745,16 @@ impl Loaded {
             text,
             origins: emission.definition_addresses(),
             slide: self.slide,
+            entry,
         };
+        let spans = (emission.roles(), emission.references());
         match mode {
             Mode::Plain => Ok(text.to_owned()),
             Mode::Helpers => Ok(emission.unit().to_owned()),
-            Mode::Json => document(text, definition.annotated(emission.roles(), None)?, notes),
+            Mode::Json => document(text, definition.annotated(spans, None)?, notes),
             Mode::Blocks => {
                 let graph = self.program.function_graph(entry)?;
-                let annotations = definition.annotated(emission.roles(), Some(&graph))?;
-                document(text, annotations, notes)
+                document(text, definition.annotated(spans, Some(&graph))?, notes)
             }
             Mode::Assembly => definition.assembly(&self.program.function_graph(entry)?),
             Mode::Offsets => definition.offsets(),
@@ -775,10 +791,18 @@ impl Loaded {
     }
 }
 
+/// What each span of a definition is, and what each refers to.
+type Spans<'a> = (
+    &'a [(Range<usize>, CRole)],
+    &'a [(Range<usize>, CReference)],
+);
+
 struct Definition<'a> {
     text: &'a str,
     origins: Vec<Vec<u64>>,
     slide: i128,
+    /// The function rendered, in the engine's addresses.
+    entry: u64,
 }
 
 impl Definition<'_> {
@@ -790,7 +814,7 @@ impl Definition<'_> {
 
     fn annotated(
         &self,
-        roles: &[(Range<usize>, CRole)],
+        (roles, references): Spans<'_>,
         graph: Option<&FunctionGraph>,
     ) -> Result<Vec<Annotation>, String> {
         let mut annotations = Vec::new();
@@ -813,7 +837,36 @@ impl Definition<'_> {
             }
         }
         annotations.extend(roles.iter().filter_map(syntax_annotation));
+        for (span, reference) in references {
+            annotations.push(Annotation {
+                start: span.start,
+                end: span.end,
+                kind: self.reference(span, *reference)?,
+            });
+        }
         Ok(annotations)
+    }
+
+    /// What a click on `span` reaches, in radare2's addresses.
+    fn reference(
+        &self,
+        span: &Range<usize>,
+        reference: CReference,
+    ) -> Result<AnnotationKind, String> {
+        let at = |address| translate(address, self.slide);
+        Ok(match reference {
+            CReference::Function(address) => AnnotationKind::FunctionName {
+                offset: at(address)?,
+                name: self.text[span.clone()].to_owned(),
+            },
+            CReference::Itself => AnnotationKind::FunctionName {
+                offset: at(self.entry)?,
+                name: self.text[span.clone()].to_owned(),
+            },
+            CReference::Object(address) => AnnotationKind::GlobalVariable {
+                offset: at(address)?,
+            },
+        })
     }
 
     fn offsets(&self) -> Result<String, String> {
@@ -1426,6 +1479,63 @@ mod tests {
         let annotations = document["annotations"].as_array().expect("annotations");
         assert!(annotations.iter().any(|a| a["offset"] == 5), "{document}");
         assert!(document.get("errors").is_none(), "{document}");
+    }
+
+    /// `rv_O0g` rebased to 0x10000000: each callee's entry and `g_msg` as `afl`/`is` place them
+    /// there, `fact` calling itself at its own entry; each span is the name it targets (D751).
+    #[test]
+    fn click_targets_are_the_callee_entries_and_objects_in_radare2s_addresses() {
+        const BASE: u64 = 0x1000_0000;
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/rv_O0g");
+        let mut host = elf(std::fs::read(path).expect("the fixture"), BASE);
+        let targets = |seek: u64, host: &mut Memory| {
+            let ask = Request {
+                seek,
+                entry: Some(seek),
+                ..file_request(host, BASE)
+            };
+            let text = asked_with(ask, host).expect("a document");
+            let document: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+            let code = document["code"].as_str().expect("code").to_owned();
+            let annotations = document["annotations"].as_array().expect("annotations");
+            (annotations.iter())
+                .filter(|a| {
+                    ["function_name", "global_variable"].contains(&a["type"].as_str().unwrap())
+                })
+                .map(|a| {
+                    let span = &code[a["start"].as_u64().unwrap() as usize
+                        ..a["end"].as_u64().unwrap() as usize];
+                    assert!(a["name"].is_null() || a["name"] == span, "{a}");
+                    format!(
+                        "{} {span} {:#x}",
+                        a["type"].as_str().unwrap(),
+                        a["offset"].as_u64().unwrap()
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let main = targets(BASE + 0x1549, &mut host);
+        let golden = [
+            "function_name add 0x100011a9",
+            "function_name sum_array 0x100011c1",
+            "function_name classify 0x1000120a",
+            "function_name list_len 0x10001277",
+            "function_name mul_div 0x100012a8",
+            "function_name avg 0x100012ef",
+            "function_name fact 0x10001362",
+            "function_name fill 0x10001391",
+            "global_variable g_msg 0x10004018",
+            "function_name copy_name 0x100013e3",
+            "function_name sext 0x1000144c",
+            "function_name rotl 0x1000146d",
+            "function_name bit_count 0x10001489",
+            "function_name find 0x100014b5",
+            "function_name dispatch 0x10001521",
+            "function_name printf 0x100010a0",
+        ];
+        assert_eq!(main, golden);
+        let fact = targets(BASE + 0x1362, &mut host);
+        assert_eq!(fact, ["function_name fact 0x10001362"]);
     }
 
     /// A seek inside radare2's `af` body reads that body, the engine's walk from the hint holding

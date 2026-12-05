@@ -2087,7 +2087,7 @@ pub(crate) fn respell_nonconforming_main(func: &mut CFunction, entry: u64) {
     }
     for declaration in &mut func.externs {
         if declaration.name == "main"
-            && let Some(address) = declaration.address
+            && let Some(address) = declaration.address.map(CalleeAddress::get)
             && !main_may_have(&declaration.ret_type, declaration.params.as_deref())
         {
             declaration.name = format!("fcn_{address:x}");
@@ -2133,10 +2133,26 @@ pub struct CExternDecl {
     /// Whether the source says the callee never returns: the block that
     /// calls it has no successor, and the prototype has to say so too.
     pub noreturn: bool,
-    /// Where in the program the name resolves: the entry a direct call
-    /// reaches, which is the stub for an import. `None` for a machine
+    /// Where in the program the name resolves. `None` for a machine
     /// operation, which is no place in the program at all.
-    pub address: Option<u64>,
+    pub address: Option<CalleeAddress>,
+}
+
+/// Where a declared callee resolves: an entry only where a direct transfer reaches it (D751).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CalleeAddress {
+    /// The entry a direct call reaches: the function, or the stub for an import.
+    Entry(u64),
+    /// Where the callee's identity places an indirect call: the slot or value it goes through.
+    Indirect(u64),
+}
+
+impl CalleeAddress {
+    pub const fn get(self) -> u64 {
+        match self {
+            Self::Entry(address) | Self::Indirect(address) => address,
+        }
+    }
 }
 
 /// A function parameter.

@@ -18,7 +18,7 @@ pub(super) enum Callee {
     Named {
         name: String,
         kind: ExternalKind,
-        address: Option<u64>,
+        address: Option<crate::ast::CalleeAddress>,
     },
     Through(ValueId),
 }
@@ -644,16 +644,26 @@ fn callee(
     graph: &r2ssa::SsaGraph,
     inst: InstId,
 ) -> Option<Callee> {
+    let transfer = graph.op(inst).and_then(SSAOp::transfer);
+    // Only a direct transfer enters at its address; an indirect one's is what it goes through (D751).
+    let direct = transfer.as_ref().is_some_and(|transfer| transfer.direct);
+    let placed = |address| {
+        if direct {
+            crate::ast::CalleeAddress::Entry(address)
+        } else {
+            crate::ast::CalleeAddress::Indirect(address)
+        }
+    };
     match identity.and_then(|identity| named(identity, certificate.direct_target)) {
         Some((name, kind)) => Some(Callee::Named {
             name,
             kind,
-            address: certificate
-                .direct_target
-                .or(identity.and_then(|i| i.target_addr)),
+            address: (certificate.direct_target)
+                .or(identity.and_then(|i| i.target_addr))
+                .map(placed),
         }),
         // An indirect call no identity names goes where its target value points.
-        _ => (graph.op(inst).and_then(SSAOp::transfer))
+        _ => transfer
             .filter(|transfer| !transfer.direct)
             .map(|transfer| Callee::Through(*transfer.target)),
     }

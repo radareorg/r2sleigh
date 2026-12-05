@@ -640,7 +640,7 @@ pub(crate) fn import_stub_declaration(stub: &r2types::ImportStub) -> EmissionRea
         params: Some(signature.params.clone()),
         variadic: signature.variadic,
         noreturn: false,
-        address: Some(entry),
+        address: Some(crate::ast::CalleeAddress::Entry(entry)),
     }];
     prepare_function_for_emission(function)
 }

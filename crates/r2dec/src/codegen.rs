@@ -246,6 +246,8 @@ pub struct Emission {
     calls: Vec<crate::report::RenderedCall>,
     /// What each span of the definition is.
     roles: CRoles,
+    /// What each span of the definition refers to in the program (D751).
+    references: CReferences,
     /// Each line of the definition's nesting depth, as its indentation writes it (D568).
     depths: Vec<u8>,
     /// The definition's line, from 0, that holds the proof comment, where one is written.
@@ -321,6 +323,11 @@ impl Emission {
     /// What each span of [`Emission::definition`] is.
     pub fn roles(&self) -> &[(std::ops::Range<usize>, CRole)] {
         &self.roles
+    }
+
+    /// Where each span of [`Emission::definition`] refers to, as the tree states it.
+    pub fn references(&self) -> &[(std::ops::Range<usize>, CReference)] {
+        &self.references
     }
 
     /// What each span of [`Emission::unit`] is: the definition's roles, past
@@ -401,6 +408,20 @@ pub enum CRole {
 /// Spans of a text in a role, in the order they were written.
 pub type CRoles = Vec<(std::ops::Range<usize>, CRole)>;
 
+/// Where a name the body writes refers to in the program, as the tree states it (D751).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CReference {
+    /// A function's entry, as the declaration of the resolved callee states it: an import's stub.
+    Function(u64),
+    /// The function being written, whose entry is the caller's to say.
+    Itself,
+    /// A program-scope data object, whose address is its identity.
+    Object(u64),
+}
+
+/// Spans of a text and what each refers to, in the order they were written.
+pub type CReferences = Vec<(std::ops::Range<usize>, CReference)>;
+
 /// One line of a translation unit and the instructions it accounts for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceLine {
@@ -454,6 +475,13 @@ pub(crate) struct CodeGenerator<'c> {
     stopped: bool,
     /// What each span of `output` is, as it was written.
     roles: CRoles,
+    /// What each span of `output` refers to, as it was written.
+    references: CReferences,
+    /// The entry each function the definition declares is reached at, where a direct call reaches
+    /// one: C's scope for the names it calls.
+    declared: BTreeMap<String, Option<u64>>,
+    /// The name of the function being written.
+    own: String,
     /// Set while a call's callee is written, so its name is the function.
     callee: bool,
     /// Set while a literal is written under a cast wider than 64 bits, where a negative spelling
@@ -488,6 +516,9 @@ impl<'c> CodeGenerator<'c> {
             work: None,
             stopped: false,
             roles: Vec::new(),
+            references: Vec::new(),
+            declared: BTreeMap::new(),
+            own: String::new(),
             callee: false,
             wide_literal: false,
             depths: Vec::new(),
@@ -530,6 +561,24 @@ impl<'c> CodeGenerator<'c> {
         let start = self.output.len();
         self.output.push_str(text);
         self.roles.push((start..self.output.len(), role));
+    }
+
+    /// Write `name`, which refers to `reference` where the tree states one.
+    fn name(&mut self, name: &str, reference: Option<CReference>) {
+        let start = self.output.len();
+        self.output.push_str(name);
+        if let Some(reference) = reference {
+            self.references.push((start..self.output.len(), reference));
+        }
+    }
+
+    /// What a function name refers to: its declaration's entry, or the function being written
+    /// where nothing declares the name.
+    fn function_reference(&self, name: &str) -> Option<CReference> {
+        match self.declared.get(name) {
+            Some(entry) => entry.map(CReference::Function),
+            None => (name == self.own).then_some(CReference::Itself),
+        }
     }
 
     /// Say that what was written since `start` is in `role`.
@@ -650,6 +699,7 @@ impl<'c> CodeGenerator<'c> {
             links: crate::report::links(func, pointer_bits),
             calls: crate::report::calls(func),
             roles: std::mem::take(&mut self.roles),
+            references: std::mem::take(&mut self.references),
             clauses: crate::render::proof::ProofClauses::default(),
         }
     }
@@ -706,6 +756,17 @@ impl<'c> CodeGenerator<'c> {
         self.residuals.clear();
         self.signature = None;
         self.roles.clear();
+        self.references.clear();
+        self.declared = (func.externs.iter())
+            .map(|declaration| {
+                let entry = match declaration.address {
+                    Some(crate::ast::CalleeAddress::Entry(entry)) => Some(entry),
+                    _ => None,
+                };
+                (declaration.name.clone(), entry)
+            })
+            .collect();
+        self.own.clone_from(&func.name);
         self.depths.clear();
         self.proof_line = None;
         self.breaks.clear();
@@ -1304,10 +1365,11 @@ impl<'c> CodeGenerator<'c> {
             }
             // The kind is what makes the name allowed, not how it prints.
             CExpr::External { name, .. } => {
-                self.output.push_str(name);
+                let reference = self.function_reference(name);
+                self.name(name, reference);
             }
-            CExpr::DataObject { name, .. } => {
-                self.output.push_str(name);
+            CExpr::DataObject { name, address } => {
+                self.name(name, Some(CReference::Object(*address)));
             }
             CExpr::Unary { op, operand } => {
                 if op.is_postfix() {
@@ -1813,6 +1875,67 @@ mod tests {
     /// The names a fixture in this module declares.
     fn test_table() -> std::cell::RefCell<crate::symbol::SymbolTable> {
         std::cell::RefCell::new(crate::symbol::SymbolTable::new())
+    }
+
+    /// A name refers where the tree states it: a declared callee's entry, the function itself, an
+    /// object's address; a slot-bound callee, a callee no declaration places and a local, nowhere.
+    #[test]
+    fn each_reference_names_exactly_the_name_its_tree_states() {
+        use crate::symbol::ExternalKind;
+        let mut func = CFunction::new("walk", CType::Void);
+        let local = crate::symbol::declare(&func.symbols, "n");
+        let declared = |name: &str, address| crate::ast::CExternDecl {
+            name: name.to_owned(),
+            ret_type: CType::Void,
+            params: Some(Vec::new()),
+            variadic: false,
+            noreturn: false,
+            address,
+        };
+        let slot = Some(crate::ast::CalleeAddress::Indirect(0x3fd8));
+        func.externs = vec![
+            declared("puts", Some(crate::ast::CalleeAddress::Entry(0x1030))),
+            declared("nowhere", None),
+            declared("bound", slot),
+        ];
+        let external = |name: &str, kind| CExpr::External {
+            name: name.to_owned(),
+            kind,
+        };
+        let object = CExpr::DataObject {
+            address: 0x4018,
+            name: "g_msg".to_owned(),
+        };
+        func.body = vec![
+            CStmt::expr(CExpr::call(
+                external("puts", ExternalKind::Import),
+                vec![object],
+            )),
+            CStmt::expr(CExpr::call(
+                external("nowhere", ExternalKind::Function),
+                vec![CExpr::Var(local)],
+            )),
+            CStmt::expr(CExpr::call(external("bound", ExternalKind::Import), vec![])),
+            CStmt::expr(CExpr::call(
+                external("walk", ExternalKind::Function),
+                vec![],
+            )),
+        ];
+        let mut generator = CodeGenerator::new(CodeGenConfig::default());
+        let emission = generator.emit(&prepare_function_for_emission(func), 64);
+        let text = emission.definition();
+        let spans = (emission.references().iter())
+            .map(|(range, reference)| (&text[range.clone()], *reference))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            spans,
+            [
+                ("puts", CReference::Function(0x1030)),
+                ("g_msg", CReference::Object(0x4018)),
+                ("walk", CReference::Itself),
+            ],
+            "{text}"
+        );
     }
 
     /// The emitter says what each part of the C is where it writes it: the

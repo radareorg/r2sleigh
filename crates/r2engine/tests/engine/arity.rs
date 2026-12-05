@@ -203,16 +203,22 @@ fn slot_caller(import: &str, sealed: bool) -> String {
     )
 }
 
-fn slot_caller_in(literal: Literal, import: &str, sealed: bool) -> String {
+/// `literal` with its slot at 0x1020 bound to `import`, sealed after load or not.
+fn slot_bound(literal: Literal, import: &str, sealed: bool) -> Literal {
     let slot = BASE + 0x20;
-    let mut literal = literal
+    let literal = literal
         .writable_data_after(slot)
         .loader_written(common::import_write(slot, 8, import))
         .relocated(common::import_slot(slot, import));
     if sealed {
-        literal = literal.sealed(slot..slot + 8);
+        literal.sealed(slot..slot + 8)
+    } else {
+        literal
     }
-    OpenProgram::of(literal)
+}
+
+fn slot_caller_in(literal: Literal, import: &str, sealed: bool) -> String {
+    OpenProgram::of(slot_bound(literal, import, sealed))
         .rendered(BASE)
         .expect("it renders")
         .response
@@ -230,6 +236,25 @@ fn a_call_through_a_sealed_import_slot_calls_the_import() {
     assert!(!text.contains(", 7)"), "{text}");
     let text = slot_caller("puts", false);
     assert!(!text.contains("puts("), "{text}");
+}
+
+/// The import a sealed slot binds is called by name, but the slot is no entry: its name refers to
+/// nothing a click may reach (D751).
+#[test]
+fn a_call_through_a_sealed_slot_names_its_import_and_refers_to_no_entry() {
+    let literal = Literal::of_code(CALL_THROUGH_A_SLOT, &[("caller", BASE, 0x11)]);
+    let rendered =
+        (OpenProgram::of(slot_bound(literal, "puts", true)).rendered(BASE)).expect("it renders");
+    let r2engine::EngineRendering::Function(function) = &rendered.response.output else {
+        panic!("a function renders");
+    };
+    let emission = function.emission();
+    assert!(
+        emission.definition().contains("puts(("),
+        "{}",
+        emission.definition()
+    );
+    assert_eq!(emission.references(), []);
 }
 
 /// `caller`: `call [rip + 0x1a]; mov eax, 7; ret`, the slot at 0x1020 the loader binds to an import.
