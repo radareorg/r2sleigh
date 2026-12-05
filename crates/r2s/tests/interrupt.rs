@@ -145,6 +145,18 @@ fn sigint_at_an_idle_prompt_ends_the_shell() {
     let mut stdout = BufReader::new(shell.stdout.take().expect("stdout"));
     writeln!(stdin, "?e go").expect("the shell reads");
     until(&mut stdout, "go");
-    interrupt(&shell);
-    assert_eq!(shell.wait().expect("it ends").code(), Some(130));
+    // "go" prints while the line still runs; a SIGINT landing then stops only that line.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let ended = loop {
+        interrupt(&shell);
+        std::thread::sleep(Duration::from_millis(100));
+        if let Some(status) = shell.try_wait().expect("the shell is waited on") {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "SIGINT at the idle prompt never ended the shell"
+        );
+    };
+    assert_eq!(ended.code(), Some(130));
 }
