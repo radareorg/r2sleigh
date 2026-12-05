@@ -38,6 +38,60 @@ target/release/r2s /bin/ls                                # interactive; V for t
 defect is either in the lift or in the rendering. `R2DEC_TRACE_REFUSAL=1` names
 the predicate and site behind a refusal.
 
+Use from radare2
+----------------
+
+Build and install the core plugin using the installed radare2 headers and
+libraries.
+
+```bash
+make user-install
+radare2 -e 'cmd.pdc=pd:s' /bin/ls
+```
+
+The Makefile gets the install directory from `r2 -H R2_USER_PLUGINS`.
+Override it with `R2_USER_PLUGINS=/path/to/plugins` when needed. Run
+`make user-uninstall` to remove the plugin or `make` to build it locally.
+
+Inside radare2, run `af` at a function entry to
+select its body on subsequent interior seeks. `pd:s?` lists the plugin's
+decompiler modes. `pd:s`, `pd:sj`, `pd:so`, and `r2s pdd` select the plugin
+directly. With `cmd.pdc=pd:s`, the same modes are available through `pdc`.
+
+Set `r2s.mode` to `plain`, `offsets`, `assembly`, or `helpers` to change the
+display of an unsuffixed decompile command. Set `r2s.linear.count` to change
+the default number of functions shown by `pdcl`. The plugin must be loaded
+before radare2 applies its startup settings.
+
+```bash
+printf 'L %s\n' "$PWD/target/release/core_r2sleigh.dylib" > r2s-plugin.r2
+radare2 -I r2s-plugin.r2 -e 'cmd.pdc=pd:s' -e 'r2s.mode=offsets' /bin/ls
+```
+
+In an existing session use `e r2s.mode=?` to list modes and
+`e r2s.mode=assembly` to change the default. Explicit suffixes such as
+`pdcj` and `pdco` keep their format.
+
+The Unix r2pipe backend uses a separate worker and needs no shared plugin.
+Generate a setup script for each radare2 session.
+
+```bash
+cargo build --release -p r2s --features radare2
+target/release/r2s --r2-setup > r2s-setup.r2
+radare2 -i r2s-setup.r2 /bin/ls
+```
+
+`$r2sdchelp` shows worker modes and `$r2sdcstop` stops the worker and removes
+its session directory. The worker exits after five minutes idle. Both
+backends re-read a bounded byte view per request and retain the engine's
+queries while the target and bytes agree. The current bound is 64 MiB each
+for descriptor and mapped bytes. The adapters support ordinary file-backed
+images and a single raw map. For a container, the engine interprets loader
+records using bytes read beneath radare2's relocation overlay. Cached
+user writes remain visible. Use `bin.cache=false` when opening a binary so
+radare2 stores relocation writes in its separate overlay. Debugger views
+and relocatable objects require additional address and loader support.
+
 Architectures
 -------------
 
@@ -99,5 +153,6 @@ Documentation
 Requirements
 ------------
 
-Rust 1.100 (edition 2024, pinned in `rust-toolchain.toml`). radare2 only for the differential harnesses. Z3
-optional. License: LGPL-3.0-only.
+Rust 1.100 (edition 2024, pinned in `rust-toolchain.toml`). radare2 is required
+for the optional host adapters and differential harnesses. Z3 is optional.
+License: LGPL-3.0-only.

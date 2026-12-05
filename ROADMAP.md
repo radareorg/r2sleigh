@@ -668,6 +668,142 @@ r2s
 | D407 | r2s `tests/db` | `afi` on a body no walk finds returning has no `tests/db` golden for `noreturn: unproven (no return reached)` | a `ud2` fixture and its `afi` golden | open; round 21 |
 | D707 | r2s; r2s-tui `theme.rs` | The terminal grid holds at any width: a reported width of 0 keeps the mnemonics (`theme::columns`), and 80 columns lay out | `crates/r2s/tests` at widths 0, 80 and 160 | open; round 21 |
 
+radare2 integration
+-------------------
+
+**R2** Add an optional core plugin with two entry points over one engine session.
+Ship the decompiler first. Once the plugin registers `r2s pdc` inside radare2,
+users can select it at startup with `-e 'cmd.pdc=r2s pdc'` or in the shell with
+`e cmd.pdc=r2s pdc`. Provide the same modes under `pdd` when the user explicitly
+selects r2sleigh for that command. Then expose the broader standalone command
+surface as `r2s <command>` against radare2's active target.
+
+Today `cmd.pdc` dispatches a radare2 command and forwards its mode suffix.
+It can also dispatch a shell or r2pipe launcher. Reopening a pathname in a
+child misses the active descriptor, mappings and unsaved writes, and
+in-memory targets can have no backing file. The plugin gets these facts
+from the calling `RCore` for each request.
+
+The previous plugin was removed with its analysis and snapshot bridge
+(`9c212b37d`). [AGENTS.md](AGENTS.md) locates the new adapter at the command
+boundary. [The CI guard](tests/test_no_plugin.py) keeps the standalone harnesses
+independent of the plugin.
+The host adapter lives at the `r2s` boundary. `r2image` owns container statements,
+`r2engine::program::Source` is the input contract, and `r2engine` owns discovery,
+analysis and routing. radare2 supplies the active target, reads, seek and console.
+
+The first implementation builds through `crates/r2s/radare2/Makefile`.
+It registers `pd:s` and `r2s pdc` and shares their output projection with a
+Unix r2pipe worker. The adapters retain an `OpenProgram` while the descriptor,
+container bytes and mapped bytes agree with the captured view. A change drops
+the view and its derived facts together. This keeps validation linear in the
+bytes read per call. Host write notifications and incremental validation
+remain candidates where measurements justify replacing the capture.
+
+The core plugin exposes `r2s.mode` and `r2s.linear.count` through radare2's
+configuration. The default display applies only to unsuffixed commands.
+The host smoke test exercises startup `-e`, explicit modes, annotated JSON,
+a block view, plugin reload, writes and a descriptor switch. The updated
+radare2 picker advertises `pd:s` when the plugin is loaded.
+
+On the local macOS release build, plain native-plugin decompilation matched
+standalone `pdd` byte for byte on 0pack `0x62ecf0` and pumasim `0x23fdf0`.
+Two requests in one core produced identical text. One wall-clock sample
+for 0pack was 6.89 s standalone, 8.10 s for one plugin request and 9.01 s for
+two. The smaller worker smoke shows one computed render over repeated
+requests before a patch. These checks do not establish a timing budget.
+
+### Shared prerequisite issues
+
+| Row | Issue and owner | Acceptance |
+|-----|-----------------|------------|
+| D689 | Approve the host boundary. Update the integration decision in AGENTS.md and the engine vision, and scope the CI guard to allow the new adapter and its integration suite. Owner `r2s` and CI | Standalone binaries and engine crates build and run with zero `libr` dependencies. Standalone correctness and differential jobs still drive `r2s` directly. CI still rejects the deleted bridge and checks that radare2 imports stay at the adapter. |
+| D690 | Build and load a headless core plugin. Extract the embeddable pieces of `r2s` into a library target and compile a thin C shim against radare2's headers. Register `R_LIB_TYPE_CORE` and the `r2s` prefix with `RCorePlugin.command` and `call_ctx`. Use a small versioned C ABI with opaque handles, explicit buffer lengths and ownership, and request status. Owner `r2s` | `Lc` lists the plugin, `r2s?` works, and output and errors use the host console and command status. Load, unload, reload and independent `RCore` instances work. Check `R2_ABIVERSION`, catch Rust panics at the boundary, and keep CLI allocator, terminal and exit handling out of the embedding path. |
+| D691 | Implement a host-backed `Source`. Capture container facts once from the selected descriptor's bounded positional reads through the existing `r2image` parser. Read program bytes through the active RIO view, starting from the count-returning `r_io_nread_at` where available. Owner `r2s` with `r2image` for parsing | Match the standalone container facts for a normal file and read a raw mapped input without a pathname. Short reads, holes, overlaps, cached writes, file versus virtual offsets and a nonzero raw map base return the correct contiguous prefix or a refusal. Cover a rebased image or refuse its mapping explicitly. Document the effective bytes seen at relocations and loader-written slots so one fixup is applied once. |
+| D692 | Make the engine session follow the host target and byte view. Own one `OpenProgram` per active target generation in the plugin session. Key changes by descriptor and binfile identity, maps/bank, address mode and target settings. Audit which host mutations can reliably advance `Source::byte_revision` and answer `written_since`. Owner `r2s` | A write, cached write, cache discard, map change, binary switch or reopen cannot serve a stale render. Preserve warm queries only while the host view is known stable. Where notifications are incomplete, use a fresh engine session per request if a coherent view can be read, or refuse that view. Exercise cancellation, unload during work and seek restoration. |
+
+Use one address space for bytes, container facts, requests and render origins.
+`Container::base_address` is presentation metadata, so rebasing needs an explicit
+coordinate mapping or a new translated container. Loader relocation mode, map
+overlays, debugger memory and custom I/O can each change the effective bytes.
+Enable each view as its consistency and analysis premises are demonstrated.
+Audit cache and map operations separately from RIO write events.
+
+With `bin.relocs.apply=true` on macOS, the adapter reads below radare2's
+relocation overlay. Native and pipe `pdcj` produce the same `/bin/ls` output
+with relocation application enabled or disabled. At `0x100000960` the
+render reaches `getopt_long`. A cached patch on a temporary copy changes
+that function to `return r2sleigh_carrier_u64(42);` and preserves the file
+bytes. The overlay flag is restored after the read.
+
+### Decompiler issues
+
+On the inspected radare2 checkout `2d3f53214f`, the router in
+`libr/core/r/pdc.inc.c` appends the requested suffix to `cmd.pdc`, maps
+external `jb` to `j`, and maps `j` to `A` when the configured command is
+exactly `pdd`. `pdd` already belongs to r2dec in radare2's command conventions.
+An exact registered `pdd` prefix can shadow a legacy plugin callback. The
+standalone `r2s` uses `pddo` for obligations and `pddj` for the translation
+unit and its proof metadata. It lacks the rest of the radare2 mode family.
+The host command needs its own mode dispatch and output projection, even
+when it calls the same engine rendering request as standalone `pdd`.
+[Radare2 Book](https://book.rada.re/arch/decompile.html) · [r2dec command help](https://github.com/wargio/r2dec-js#arguments)
+
+| Row | Issue and owner | Acceptance |
+|-----|-----------------|------------|
+| D693 | Connect the decompiler backend and settle `pdd` ownership. Wire the plugin's `r2s pdc[mode]` handler to the typed `OpenProgram::rendered` request using the target and seek from the calling core. Advertise the loaded provider in `e cmd.pdc=?` and `LDj` for frontends and panels. Scope any upstream router fix to explicit provider selection and the legacy r2dec suffix mapping. Owners `r2s` and radare2 | Startup `-e cmd.pdc` and interactive `e cmd.pdc` select the loaded plugin with r2dec absent or present. `pdd` belongs to r2sleigh only by explicit selection or an opt-in alias with a defined collision policy. Help, unsupported modes and refusals have defined output and status, and config and seek are restored. Cold and warm rendering at an entry or an interior seek reach the intended function. Reuse the engine's containing-function query where applicable and measure the cold cost of invoking its survey. |
+| D694 | Project plain code, offsets and annotated JSON from one typed emission. Use [`Emission`](crates/r2dec/src/codegen.rs) for UTF-8 byte spans, line origins and syntax roles. Build `RCodeMeta` at the host boundary. Owners `r2s` and `r2dec` if a typed emission fact is missing | `pdc`, `pdc?`, `pdco` and `pdcj` work through the plugin, and under the selected `pdd` aliases. The JSON is `{code, annotations}`; offset items use numeric instruction addresses and valid byte ranges in that exact `code`. Test non-ASCII text, lines with several origins, lines without origins, and refusal and residual output. Standalone `pddj` retains its translation-unit schema and standalone `pddo` retains its obligation ledger. |
+| D695 | Complete presentation modes on that emission. Implement `a` (assembly alongside C), `c` (C with helpers), `*` (escaped `CCu` comment script) and `l` (bounded linear decompilation). Owner `r2s` surface with radare2 console and disassembly | Mode output is ordered, `*` only prints import commands and they round-trip comments containing shell delimiters, and `l` handles missing functions and restores seek. Keep the router's legacy `=` and `*` argument translations for external scripts. |
+| D696 | Support the graph and debug modes for real. `jb` needs block-oriented annotations for `pdcb` and `agf`; compare the engine and host block partitions before claiming a line belongs to a block. `t` should expose the engine's actual structuring tree. Owners `r2engine` and `r2dec` for the facts, radare2 for consumption | A mixed-origin line has a defined omission or refusal rule and cannot be placed in the wrong block. Where structured `j` is insufficient, carry a distinct `jb` capability through the router. Tests cover a branch, a partition disagreement, and preservation of user comments and metadata. Until implemented, debug and block modes report their limitation. |
+
+The host smoke tests used x86-64 bytes in `malloc://64` with the local
+radare2 executable built at `2623eb89c5`. Built-in `pdcj` and `pdcjb`
+returned annotated JSON, and `pdcb @ 9` selected the block that adds 2 and
+returns. `pddj` returned the r2dec installation hint with plugins disabled.
+An echo backend confirmed that the router accepts a multiword backend and
+passes the requested suffix, including the current `jb` to `j` mapping.
+
+### Plugin-free decompiler option
+
+On the inspected build, `!` and `!!` supply `R2_FILE`, `R2_ADDR` (decimal),
+`R2_XADDR` (hex), `R2_BADDR`, and settings such as `R2_ARCH` and `R2_BITS`.
+`libr/core/cfile.c` disables the older `R2_OFFSET` and `R2_XOFFSET` exports on
+this checkout. A temporary seek to `0x13` on `malloc://64` reached the child
+as `R2_ADDR=19`. `R2F_OFFSET` was absent. These variables are enough to
+bootstrap a cold prototype on an ordinary, unmodified file with compatible
+mapping. Its wrapper still has
+to handle mode suffixes and return annotated JSON through radare2's console
+capture. `!!` captured the probe's output for a JSON filter. [radare2 shell syntax](https://book.rada.re/first_steps/syntax.html)
+
+`#!pipe` and `!*` launch with access to the calling core over r2pipe.
+A probe used `R2PIPE_IN` and `R2PIPE_OUT` to read the seek and two successive
+patches on the in-memory target. The two calls ran in distinct child processes.
+Through `cmd.pdc`, a `#!pipe -e` probe received the appended `j` mode and the
+legacy `-r2` and `-a` translations for `*` and `=`. Its direct stdout was
+visible but bypassed radare2's JSON filter. A full backend must put the result
+into the capture path used by `pdcj`, `pdcb` and frontends. [r2pipe transports](https://book.rada.re/scripting/r2pipe.html)
+
+| Row | Issue and owner | Acceptance |
+|-----|-----------------|------------|
+| D700 | Prototype the external backend if plugin-free deployment is needed. Use a short-lived launcher for command dispatch and a worker that lives for the radare2 session. Keep `OpenProgram` and its query database in the worker. Use r2pipe for live reads while the launcher is active, with a typed internal adapter at the transport boundary. Reuse D694's output projection and apply D692's invalidation rules. Owner `r2s` | Two unchanged calls against one session reuse the same engine and avoid a second preparation. A patched `malloc://` target and a target switch reflect the new view. An unverified generation refreshes before analysis. Check console capture, worker cleanup and error status. Record cold and warm time, transferred bytes and round trips against the core plugin before adopting this path. |
+
+### Command passthrough and release issues
+
+| Row | Issue and owner | Acceptance |
+|-----|-----------------|------------|
+| D697 | Reuse the standalone verb dispatcher against the host. Split the reusable handlers from the concrete `OpenProgram<Opened>`, direct `Image` access, and CLI loop in `crates/r2s/src`. Start with read-only verbs such as `pd`, `pdf`, `pdil`, `afi` and `pdd`; review mutating verbs individually and send approved writes and seek changes through radare2's APIs. Owner `r2s` | `r2s pdil @ sym.main` uses the address resolved by r2 and `r2s pdd` uses the same engine session as the decompiler backend. Quoting, redirection, `~`, temporary `@`, errors and cancellation behave as host commands. Names or user function entries can select a request, while typed engine evidence proves the answer. One parser owns outer shell syntax. |
+| D698 | Ship the optional plugin. Add dynamic install and removal through r2pm, then XPS Make and Meson build inputs for a custom statically linked radare2. Define supported host ABIs and package embedded Sleigh data. Owners `r2s`, radare2 and radare2-pm | Load on the supported Linux and macOS matrix and test the static link with no runtime plugin file. Exercise ABI mismatch, unsupported target architecture and install/uninstall. A stock radare2 build requires no Rust toolchain. [XPS precedent](https://github.com/radareorg/r2ghidra/tree/master/r2plugin) · [r2pm](https://github.com/radareorg/radare2-pm) |
+| D699 | Add and run the cross-repo release gate. Owners `r2s` and radare2 | Through configured `pdc` and `pdcj`, render a function in a pathless `malloc://` map, patch its result, and check that the next render reflects the unsaved bytes. Switch active targets in the same core and check the new result and annotation addresses. Compare installed plugin and standalone x86-64 and AArch64 renders for the same byte view. Cover rebasing, panels and graph views, plugin coexistence and repeated requests. Keep the standalone gates and record cold and warm release time, peak RSS and work counts on the 0pack and pumasim functions. Run both repositories' validation bars for affected code. |
+
+D689 starts the work, followed by D690 and D691. D692 through D694 make the
+first decompiler release with D698's dynamic packaging and the matching D699 tests.
+D695 and D696 close mode parity. D697 builds on the same host adapter and can
+proceed once the decompiler contract is established. Static XPS can follow the
+dynamic plugin. Host reads should cost one indexed map lookup per contiguous
+chunk plus the requested bytes. Metadata is parsed once per target generation,
+and annotation projection is linear in rendered bytes and origins. Measure
+host callback counts and any full-program survey or rebuild on the cold path.
+
 r2s-tui
 -------
 
