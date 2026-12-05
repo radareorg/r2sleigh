@@ -4,10 +4,11 @@ Building r2sleigh
 | Dependency | Version | Notes |
 |------------|---------|-------|
 | Rust | 1.100 | edition 2024, via [rustup](https://rustup.rs/); `rust-toolchain.toml` pins it |
-| radare2 | 5.9+ | optional; only the differential harnesses run it |
+| radare2 | 5.9+, master for the plugin | optional; the differential harnesses run it, the core plugin builds against it |
 | Z3 | 4.8+ | optional |
 
-Nothing links against `libr`: no radare2 headers or C compiler are needed.
+Only the radare2 core plugin links `libr` (`make`, README "Use from radare2"):
+it needs radare2 master's headers and a C compiler; nothing else does.
 
 ```bash
 cargo build --release -p r2s --features sleigh       # the shell

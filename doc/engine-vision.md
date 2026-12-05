@@ -12,10 +12,13 @@ agent-first. Two consequences shape everything else.
 
 **The engine owns its facts.** Whoever discovers the work owns the program,
 and whoever owns the program decides what is analysed and what a changed byte
-invalidates. Every fact arrives through `r2engine::program::Source`. Standalone
-`r2s` opens the binary. The optional radare2 adapter supplies the selected
-descriptor's bytes and the effective I/O view. radare2 remains the differential
-target for discovery, naming, decoding and cross-references.
+invalidates. Every fact arrives through `r2engine::program::Source`, which
+`r2s` alone implements: standalone it opens the binary; hosted by radare2 as a
+core plugin it reads the bytes through radare2's I/O and takes none of its
+analysis, so the engine, not radare2, owns the function containing the seek
+(ruling 2026-12-03, [adr-radare2-host.md](adr-radare2-host.md)). radare2
+remains the differential target for discovery, naming, decoding and
+cross-references.
 
 **The primary consumer is an agent.** Agents fail on analysis tools for
 structural reasons (a hidden cursor, a turn per hop, text to parse, empty
@@ -43,9 +46,9 @@ Topology
   with no serialization boundary inside it.
 - **The debugger**, if built, is a separate process: it needs privileges and
   the debuggee can crash it ([drafts/debugger.md](drafts/debugger.md), not adopted).
-- **Frontends** (`r2s`, its visual mode, an agent surface) are clients of a
-  typed engine API; the engine never formats output for any of them, the
-  discipline radare2's `libr/core` lost.
+- **Frontends** (`r2s`, its visual mode, its radare2 plugin, an agent surface)
+  are clients of a typed engine API; the engine never formats output for any
+  of them, the discipline radare2's `libr/core` lost.
 
 Refusal and confidence
 ----------------------

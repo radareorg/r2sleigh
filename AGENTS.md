@@ -7,8 +7,8 @@ Working rules for contributors and coding agents. Order and status are in
 
 `r2image`, `r2abi`, `r2il`, `r2sleigh-lift`, `r2ssa`, `r2source`, `r2rewrite`,
 `r2types`, `r2engine`, `r2dec`, `r2s` and `r2s-tui` are one subsystem. `r2s` is
-the tool. `../radare2` is the differential target and a source of upstream
-fixes. The optional radare2 adapter lives at the `r2s` command boundary.
+the tool. `../radare2` is the differential target, a source of upstream fixes,
+and a host of `r2s` at the `r2s` boundary only (see radare2).
 
 The goal is an engine where one fact has one owner, facts flow through typed
 contracts, decompiler, types and analysis views agree, expensive work is
@@ -20,7 +20,8 @@ and the cheapest long-term design?"
 ## Non-Negotiables
 
 1. One fact, one owner. Never let one policy live in two crates "for now".
-2. `r2s` is a command surface only: it opens the binary and spells the answer.
+2. `r2s` is a command surface only: it opens the binary (or, hosted by
+   radare2, reads its bytes) and spells the answer.
 3. Every fact about a program arrives through `r2engine::program::Source`: the
    bytes and what the container states. Nothing below `r2s` knows what a file
    is; the engine derives names, stubs and definitions from `Source`.
@@ -52,7 +53,7 @@ or `r2engine` (where the request is built).
 | `r2rewrite` | The term arena and term rewriting with rule proofs |
 | `r2engine` | The query database, request orchestration, route selection, refusal/fallback policy, discovery, summaries |
 | `r2dec` | Lowering, structuring, rendering; no route or type ownership |
-| `r2s` | Command dispatch, the verb table, the only implementor of `Source` |
+| `r2s` | Command dispatch, the verb table, the only implementor of `Source`, the radare2 plugin's adapter (`src/host`, `radare2/core.c`) |
 | `r2s-tui` | The visual mode: layout, keys, drawing; no program facts |
 
 Canonical contracts — extend these rather than wrapping them:
@@ -138,13 +139,26 @@ exit (see Validation Bar): when you touch a long comment, shorten it.
 ## radare2
 
 radare2 is the differential target for discovery, naming, decoding and
-cross-references. The engine links nothing from `libr`. The core plugin gives
-`r2s` the active byte view and cursor through its host adapter.
+cross-references.
 
 - A disagreement may be radare2's defect: judge who is right.
 - A radare2 fix unrelated to Sleigh goes upstream as its own PR, one idea each,
   one-line commit messages, no assistant attribution.
 - Add nothing to the fork that radare2 itself does not need.
+
+radare2 may host `r2s` as a core plugin at the `r2s` boundary only (ruling
+2026-12-03, [doc/adr-radare2-host.md](doc/adr-radare2-host.md)):
+
+- Only `crates/r2s/radare2/core.c` links `libr`, called only on threads
+  radare2 calls in on; engine workers and the break watcher never call it.
+- `r2s` stays the only `Source` implementor. radare2 gives the bytes through its
+  I/O (its writes and `io.cache` included), the seek, the machine and the load
+  address; r2image parses the container.
+- None of radare2's analysis: no names, types, variables, blocks or calling
+  conventions, and nothing written back. Its function start is a hint; the
+  engine owns the function containing the seek.
+- radare2 master only (`R2_ABIVERSION` 176 or later, for #27362's `cmd.pdc`)
+  until a release holds it.
 
 ## Command Surface
 

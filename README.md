@@ -5,8 +5,9 @@ A binary analysis engine and certifying decompiler in Rust, with `r2s` as its
 shell. Semantics come from Ghidra's Sleigh specifications rather than
 hand-written per-architecture models, and the decompiler refuses rather than
 guesses when it cannot prove what it would print. `r2s` speaks radare2's
-command language with no radare2 in the process; radare2 is the differential
-target the engine is graded against.
+command language with no radare2 in the process, and radare2 can host it as a
+core plugin (`pd:s`); radare2 is also the differential target the engine is
+graded against.
 
 ![r2s on a word counter: afl, pdf flow lines, the Sleigh IL of one instruction, axt, pdd with its proof line and marks, the pd? legend, and the visual split and graph views](doc/demo/r2s-demo.gif)
 
@@ -41,45 +42,59 @@ the predicate and site behind a refusal.
 Use from radare2
 ----------------
 
-Build and install the core plugin using the installed radare2 headers and
-libraries.
+The core plugin runs the same engine inside radare2 as `pd:s` and `r2s`. It
+needs radare2 master (`R2_ABIVERSION` 176 or later: no release holds
+radare2#27362's `cmd.pdc` yet), its headers through `pkg-config`, and a C
+compiler.
 
 ```bash
-make user-install
-radare2 -e 'cmd.pdc=pd:s' /bin/ls
+make                        # target/release/core_r2sleigh.so (.dylib on macOS)
+make user-install           # into `r2 -H R2_USER_PLUGINS`; radare2 loads it
+radare2 -e cmd.pdc=pd:s /bin/ls
+make user-uninstall
 ```
 
-The Makefile gets the install directory from `r2 -H R2_USER_PLUGINS`.
-Override it with `R2_USER_PLUGINS=/path/to/plugins` when needed. Run
-`make user-uninstall` to remove the plugin or `make` to build it locally.
-
-Inside radare2, run `af` at a function entry to
-select its body on subsequent interior seeks. `pd:s?` lists the plugin's
-decompiler modes. `pd:s`, `pd:sj`, `pd:so`, and `r2s pdd` select the plugin
-directly. With `cmd.pdc=pd:s`, the same modes are available through `pdc`.
-
-Set `r2s.mode` to `plain`, `offsets`, `assembly`, or `helpers` to change the
-display of an unsuffixed decompile command. Set `r2s.linear.count` to change
-the default number of functions shown by `pdcl`. The plugin must be loaded
-before radare2 applies its startup settings.
+`R2=/path/to/r2` (with `PKG_CONFIG_PATH`) builds against another radare2, and
+`R2_USER_PLUGINS=/path` installs elsewhere. A plugin not installed loads from a
+script run before startup settings apply:
 
 ```bash
-printf 'L %s\n' "$PWD/target/release/core_r2sleigh.dylib" > r2s-plugin.r2
-radare2 -I r2s-plugin.r2 -e 'cmd.pdc=pd:s' -e 'r2s.mode=offsets' /bin/ls
+printf 'L %s\n' "$PWD/target/release/core_r2sleigh.so" > load.r2
+radare2 -I load.r2 -e cmd.pdc=pd:s -e r2s.mode=offsets /bin/ls
 ```
 
-In an existing session use `e r2s.mode=?` to list modes and
-`e r2s.mode=assembly` to change the default. Explicit suffixes such as
-`pdcj` and `pdco` keep their format.
+`pd:s` (`r2s pdc`, `r2s pdd`) decompiles the function holding the seek, and
+`pd:s?` lists its suffixes: `j` for radare2's `{code, annotations, errors}`
+document (iaito's), `o` offsets, `a` assembly, `c` the C translation unit, `*`
+`CCu` commands, `l [n]` successive functions. With `cmd.pdc=pd:s`, `pdc` and
+its suffixes are the same commands.
 
-The plugin re-reads a bounded byte view per request and retains the engine's
-queries while the target and bytes agree. The current bound is 64 MiB each
-for descriptor and mapped bytes. The plugin supports ordinary file-backed
-images and a single raw map. For a container, the engine interprets loader
-records using bytes read beneath radare2's relocation overlay. Cached
-user writes remain visible. Use `bin.cache=false` when opening a binary so
-radare2 stores relocation writes in its separate overlay. Debugger views
-and relocatable objects require additional address and loader support.
+| Setting | Default | What |
+|---------|---------|------|
+| `r2s.mode` | `plain` | what an unsuffixed `pd:s` or `pdc` shows: `plain`, `offsets`, `assembly` or `helpers` |
+| `r2s.linear.count` | 3 | the functions `pd:sl` shows, 1 to 32 |
+| `r2s.threads` | every core, or `R2S_THREADS` | the workers callee bodies are read on, 1 to 4096 |
+
+radare2 before radare2#27708 evaluates `-e` once before plugins load, so
+`-e r2s.mode=...` also prints `variable 'r2s.mode' not found`; a later pass
+sets it.
+
+The engine, not radare2, decides which function holds the seek. radare2's `af`
+start is a hint: it breaks a tie, and is walked where no function the engine
+lists holds the seek (a raw `malloc://` map, say); a start the engine disagrees
+with is reported in `errors[]`. A refusal prints its reason on stderr, or in
+JSON `{"code":"","annotations":[],"errors":["<reason>"]}`; ^C stops a running
+request.
+
+The plugin reads the selected descriptor's file once, r2image parses it, and
+each request reads again through radare2's maps whatever radare2 wrote since
+(`wx`, `-w`, `io.cache`), so a patch is seen and every answer no write touched
+is kept. Nothing of radare2's analysis is read. `asm.arch` and `asm.bits` name
+the machine (x86, x86-64, ARM, AArch64, RISC-V 64), which a container must
+agree with. Refused with their reason: `bin.cache=true` over a container (open
+with `-e bin.cache=false`), `cfg.debug`, `io.mask`, word-addressed I/O,
+`io.va=false` over a container, relocatable objects, PE files, and more than
+1 GiB to copy. Design: [doc/adr-radare2-host.md](doc/adr-radare2-host.md).
 
 Architectures
 -------------
@@ -142,6 +157,6 @@ Documentation
 Requirements
 ------------
 
-Rust 1.100 (edition 2024, pinned in `rust-toolchain.toml`). radare2 is required
-for the optional core plugin and differential harnesses. Z3 is optional.
-License: LGPL-3.0-only.
+Rust 1.100 (edition 2024, pinned in `rust-toolchain.toml`). radare2 only for
+the core plugin (master) and the differential harnesses. Z3 optional. License:
+LGPL-3.0-only.
