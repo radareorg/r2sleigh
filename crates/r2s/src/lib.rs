@@ -1,5 +1,6 @@
 //! Embedding surface for the r2s command layer.
 
+pub mod allocator;
 pub mod opened;
 pub mod threads;
 

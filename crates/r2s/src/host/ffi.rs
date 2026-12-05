@@ -259,6 +259,7 @@ fn owned(text: String) -> *mut c_char {
 
 #[unsafe(no_mangle)]
 extern "C" fn r2s_host_new() -> *mut Session {
+    crate::allocator::install();
     Box::into_raw(Box::new(Session::default()))
 }
 

@@ -65,7 +65,7 @@ impl Session {
     fn of(path: &str, image: Image) -> Result<Self, String> {
         let mut program = OpenProgram::of(Opened::of(image));
         let width = r2s::threads::default()?;
-        crate::allocator::workers(width);
+        r2s::allocator::workers(width);
         program.set_threads(width)?;
         Ok(Self {
             color: 0,

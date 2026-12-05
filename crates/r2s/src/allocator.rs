@@ -1,5 +1,5 @@
-//! The process allocator, an allocation count for the timing gate (ROADMAP PF4), and a heap
-//! profile (`dhat-heap`, which takes the allocator where both are asked for).
+//! The shell's and the radare2 plugin's allocator (D754), an allocation count for the timing gate
+//! (PF4), and a heap profile (`dhat-heap`, which takes the allocator where both are asked for).
 
 #[cfg(not(feature = "dhat-heap"))]
 #[global_allocator]
@@ -91,18 +91,21 @@ unsafe impl std::alloc::GlobalAlloc for Purging {
 const PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
 
 /// Purge on the freed-bytes count and a pool worker's task end, never on mimalloc's clock (D338,
-/// D759). Before any phase runs.
+/// D759). Before any phase runs; a second call, as a second radare2 core's, does nothing.
 pub fn install() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
     // About eleven days: no run reaches it, so only a forced collect purges.
     const NEVER: std::ffi::c_long = 1_000_000_000;
-    // SAFETY: mimalloc reads its options on every purge decision; nothing else runs yet.
-    unsafe { libmimalloc_sys::mi_option_set(PURGE_DELAY, NEVER) };
-    #[cfg(not(feature = "dhat-heap"))]
-    r2engine::allocation::on_task_end(collect);
+    INSTALLED.call_once(|| {
+        // SAFETY: mimalloc reads its options on every purge decision; no request runs yet.
+        unsafe { libmimalloc_sys::mi_option_set(PURGE_DELAY, NEVER) };
+        #[cfg(not(feature = "dhat-heap"))]
+        r2engine::allocation::on_task_end(collect);
+    });
 }
 
-/// Ready the allocator for a pool of `width` workers; a run at W = 1 keeps glibc's arenas as they
-/// are (D26, D696). No worker loads Sleigh since D719, so the pad below waits on D26's ruling.
+/// The shell's pool of `width` workers: W = 1 keeps glibc's arenas, and the plugin never calls it,
+/// as `mallopt` would set radare2's (D26, D696, D754); the pad waits on D26's ruling (D719).
 pub fn workers(width: usize) {
     if width > 1 {
         arenas_grow_in_large_steps();

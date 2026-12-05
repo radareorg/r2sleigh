@@ -42,6 +42,13 @@ env:
   # a moving corpus would move the gate.
   TESTBINS_URL: https://github.com/radareorg/radare2-testbins
   TESTBINS_REF: 3bc992e70159372d999ef427b685091d9dc21fc1
+  # The radare2 the plugin is built and run against (ROADMAP D746, D754): radare2 master with the
+  # `-e` fix of radareorg/radare2#27708, the fork's commit until that PR merges; then a master one.
+  RADARE2_URL: https://github.com/0verflowme/radare2
+  RADARE2_COMMIT: 1254edee7411103f5af318ab6730063cba397da7
+  # iaito master, the first commit with its r2sleigh decompiler and the test that drives it.
+  IAITO_URL: https://github.com/radareorg/iaito
+  IAITO_COMMIT: f34be846ebe44c2602d84882449431b6cdfc280a
   # A harness that stalls says where: the steps below that drive one run
   # under `timeout -s ABRT`, and the fault handler prints every thread's
   # stack when that signal lands.
@@ -432,6 +439,159 @@ jobs:
         run: |
           python3 scripts/hostile_sweep.py --r2s target/ci/r2s --command pdd \
             --seconds 120 --mb 3072 "$RUNNER_TEMP/testbins/fuzzed" "$RUNNER_TEMP/testbins/pe"
+
+  # ── The radare2 plugin (ROADMAP D754) ──────────────────────────────
+  #
+  # core.c built against the pinned radare2 with every warning an error, then smoke.py through
+  # radare2's own router: its cases, a break mid-request on bash's `main`, files opened again,
+  # and the memory `pd:sj` takes inside radare2 at W = 1 and at the default width (job outputs).
+  radare2-plugin:
+    name: radare2 Plugin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      default-width: ${{ steps.smoke.outputs.default_width }}
+      rss-floor-mb: ${{ steps.smoke.outputs.rss_floor_mb }}
+      rss-w1-mb: ${{ steps.smoke.outputs.rss_w1_mb }}
+      rss-default-mb: ${{ steps.smoke.outputs.rss_default_mb }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the toolchain the repository pins
+        run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: radare2-plugin
+      - name: Cache the pinned radare2
+        id: radare2
+        uses: actions/cache@v6
+        with:
+          path: ~/radare2
+          key: radare2-${{ env.RADARE2_COMMIT }}-ubuntu-24.04-v1
+      - name: Build the pinned radare2
+        if: steps.radare2.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          src="$RUNNER_TEMP/radare2"
+          git init -q "$src"
+          git -C "$src" remote add origin "$RADARE2_URL"
+          git -C "$src" fetch -q --depth 1 origin "$RADARE2_COMMIT"
+          git -C "$src" checkout -q FETCH_HEAD
+          cd "$src"
+          ./configure --prefix="$HOME/radare2" --with-rpath
+          make -j"$(nproc)"
+          make install
+      - name: Use the pinned radare2
+        run: |
+          echo "$HOME/radare2/bin" >> "$GITHUB_PATH"
+          echo "PKG_CONFIG_PATH=$HOME/radare2/lib/pkgconfig" >> "$GITHUB_ENV"
+          "$HOME/radare2/bin/radare2" -v
+          "$HOME/radare2/bin/radare2" -v | grep -qx "commit: $RADARE2_COMMIT"
+      - name: Build the plugin, every warning an error
+        env:
+          PLUGIN_WARNINGS: -Wall -Wextra -Werror
+        run: make -C crates/r2s/radare2 R2="$HOME/radare2/bin/r2"
+      - name: Fetch radare2's bash test binary
+        run: |
+          set -eu
+          dir="$RUNNER_TEMP/testbins"
+          git init -q "$dir"
+          git -C "$dir" remote add origin "$TESTBINS_URL"
+          git -C "$dir" sparse-checkout set --no-cone /elf/bash
+          git -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$TESTBINS_REF"
+          git -C "$dir" checkout -q FETCH_HEAD
+          test -f "$dir/elf/bash"
+      # bash's `main` at W = 1 runs for tens of seconds; a break stops it within one (D748).
+      - name: smoke.py, a break mid-request, files opened again, the memory recorded
+        id: smoke
+        run: |
+          python3 crates/r2s/radare2/smoke.py --r2 "$HOME/radare2/bin/radare2" \
+            --plugin target/release/core_r2sleigh.so --discover \
+            --large "$RUNNER_TEMP/testbins/elf/bash" --record "$GITHUB_OUTPUT"
+      - name: Summary
+        env:
+          WIDTH: ${{ steps.smoke.outputs.default_width }}
+          FLOOR: ${{ steps.smoke.outputs.rss_floor_mb }}
+          ONE: ${{ steps.smoke.outputs.rss_w1_mb }}
+          ONE_SECONDS: ${{ steps.smoke.outputs.seconds_w1 }}
+          EVERY: ${{ steps.smoke.outputs.rss_default_mb }}
+          EVERY_SECONDS: ${{ steps.smoke.outputs.seconds_default }}
+          BREAK: ${{ steps.smoke.outputs.break_seconds }}
+        run: |
+          {
+            echo "### \`pd:sj @ main\` of radare2's bash inside radare2"
+            echo "| r2s.threads | peak RSS (MB) | seconds |"
+            echo "|---|---|---|"
+            echo "| none run | $FLOOR | |"
+            echo "| 1 | $ONE | $ONE_SECONDS |"
+            echo "| $WIDTH (default) | $EVERY | $EVERY_SECONDS |"
+            echo
+            echo "A break stopped it $BREAK s after SIGINT."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: radare2-plugin
+          path: target/release/core_r2sleigh.so
+          retention-days: 1
+          if-no-files-found: error
+
+  # iaito's decompiler test with the plugin loaded: its r2sleigh case decompiles `pd:sj` into the
+  # widget's code and annotations. Qt 6, as iaito's own CI builds it; ccache keeps the build short.
+  iaito:
+    name: iaito Decompiler Test
+    runs-on: ubuntu-24.04
+    needs: radare2-plugin
+    timeout-minutes: 60
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+    steps:
+      - name: Restore the pinned radare2
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/radare2
+          key: radare2-${{ env.RADARE2_COMMIT }}-ubuntu-24.04-v1
+          fail-on-cache-miss: true
+      - name: Install Qt 6 and ccache
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qt6-base-dev qt6-svg-dev libgl-dev ccache
+          echo /usr/lib/ccache >> "$GITHUB_PATH"
+          echo /usr/lib/qt6/bin >> "$GITHUB_PATH"
+          echo "$HOME/radare2/bin" >> "$GITHUB_PATH"
+          echo "PKG_CONFIG_PATH=$HOME/radare2/lib/pkgconfig" >> "$GITHUB_ENV"
+      - name: Fetch iaito
+        run: |
+          set -eu
+          git init -q iaito
+          git -C iaito remote add origin "$IAITO_URL"
+          git -C iaito fetch -q --depth 1 origin "$IAITO_COMMIT"
+          git -C iaito checkout -q FETCH_HEAD
+      - name: Cache iaito's compiled objects
+        uses: actions/cache@v6
+        with:
+          path: .ccache
+          key: iaito-ccache-${{ env.IAITO_COMMIT }}-${{ env.RADARE2_COMMIT }}
+          restore-keys: iaito-ccache-
+      - name: Build iaito
+        working-directory: iaito
+        run: |
+          ./configure --with-qmake6
+          make -j"$(nproc)"
+          ccache -s
+      - uses: actions/download-artifact@v8
+        with:
+          name: radare2-plugin
+          path: plugin
+      # The suite skips its r2sleigh case without the plugin, so the case's own PASS line is read.
+      - name: test_decompileroptions with the plugin loaded
+        working-directory: iaito
+        env:
+          IAITO_TEST_R2SLEIGH_PLUGIN: ${{ github.workspace }}/plugin/core_r2sleigh.so
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$HOME/radare2/lib"
+          make -C tests/decompileroptions check 2>&1 | tee "$RUNNER_TEMP/iaito-test.log"
+          grep -q "^PASS   : DecompilerOptionTests::r2sleighDecompiler()" "$RUNNER_TEMP/iaito-test.log"
 
   # ── Release timing, against the base ───────────────────────────────
   #

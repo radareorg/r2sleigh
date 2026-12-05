@@ -25,7 +25,7 @@ pub(crate) const KEYS: &[Key] = &[
         get: |session| session.program.threads().to_string(),
         set: |session, value| {
             let width = r2s::threads::parse("anal.threads", value)?;
-            crate::allocator::workers(width);
+            r2s::allocator::workers(width);
             session.program.set_threads(width)
         },
     },

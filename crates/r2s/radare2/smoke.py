@@ -4,11 +4,14 @@
 import argparse
 import json
 import os
+import signal
 import struct
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 
 SETUP = "wx b801000000c3; af"
@@ -18,14 +21,14 @@ SWITCH = "o malloc://64 0x1000; s 0x1000; ompg +x; wx b803000000c3; af; pdcj"
 BRANCH = "wx b80100000085ff740483c002c331c0c3; af; pdcb @ 9"
 
 
-def r2_run(executable, args, commands, binary=None, **variables):
+def r2_run(executable, args, commands, binary=None, timeout=90, **variables):
     env = dict(os.environ, R2_NOPLUGINS="1", R2S_HOST_STATS="1", **variables)
     target = binary if binary else "malloc://64"
     arch = [] if binary else ["-a", "x86", "-b", "64"]
     return subprocess.run(
         [executable, "-N", "-q", *arch, "-e", "scr.color=0",
          *args, "-c", commands, target],
-        capture_output=True, text=True, timeout=90, check=True, env=env,
+        capture_output=True, text=True, timeout=timeout, check=True, env=env,
     )
 
 
@@ -209,6 +212,76 @@ def check_views(run, workdir):
         assert "errors" not in document, (name, result)
 
 
+def check_files(run):
+    """A long-lived radare2 that opens files again holds nothing new: only the first pass over them
+    may grow its resident set (Sleigh specifications, M11's interner entries)."""
+    fixtures = Path(__file__).resolve().parents[3] / "tests/fixtures"
+    names = ("rv_O0g", "member_call_gcc_x64_O2g", "member_call_gcc_aarch64_O2g",
+             "noreturn_guards_gcc_aarch64_O2", "frame_pointer_locals_clang_O0g",
+             "atomics_clang_aarch64_O2g", "c_cleanup_gcc_aarch64_O0")
+    step = "; ".join(f"o--; o {fixtures / name}; pd:sj @ main; cat /proc/self/status~VmRSS[1]"
+                     for name in names)
+    passes = 3
+    result = run([], "e r2s.threads=1; " + "; ".join([step] * passes), fixtures / names[0])
+    answers = documents(result.stdout)
+    resident = [int(line) for line in result.stdout.splitlines() if line.isdigit()]
+    assert len(answers) == len(resident) == passes * len(names), result
+    assert all(answer["code"] and "errors" not in answer for answer in answers), result
+    assert answers[len(names):] == answers[:len(names)] * (passes - 1), "a reopened file answered anew"
+    first = resident[len(names) - 1]
+    grown = max(resident[len(names):]) - first
+    assert grown < 4096, f"reopening {len(names)} files {passes - 1} times grew VmRSS by {grown} kB"
+    return {"files_first_pass_kb": first - resident[0], "files_reopened_kb": grown}
+
+
+def peak(r2, load, commands, binary):
+    """radare2's answer to `commands`, its peak resident set in MiB as its own /proc states it
+    (a child's rusage counts its parent's before exec), and the wall seconds taken."""
+    started = time.monotonic()
+    result = r2_run(r2, [], load + commands + "; cat /proc/self/status~VmHWM[1]", binary, timeout=600)
+    *answer, high = result.stdout.splitlines()
+    return "\n".join(answer), round(int(high) / 1024, 1), round(time.monotonic() - started, 2)
+
+
+def measure(r2, load, large):
+    """`pd:sj @ main` of a large binary inside radare2, at W = 1 and at the default width: one
+    answer at every width (D695), and the memory it takes recorded (D754)."""
+    width, floor, _ = peak(r2, load, "e r2s.threads", large)
+    one, rss_one, seconds_one = peak(r2, load, "e r2s.threads=1; pd:sj @ main", large)
+    every, rss_every, seconds_every = peak(r2, load, "pd:sj @ main", large)
+    answer, = documents(one)
+    assert answer["code"] and "errors" not in answer, one
+    assert documents(every) == [answer], "the default width answered other bytes than W = 1"
+    return {"default_width": int(width), "rss_floor_mb": floor, "rss_w1_mb": rss_one,
+            "seconds_w1": seconds_one, "rss_default_mb": rss_every, "seconds_default": seconds_every}
+
+
+def check_break(r2, load, large):
+    """radare2's break (SIGINT, as ^C) stops a long `pd:sj` within a second, and the next request
+    answers what a session that was never broken does (D748)."""
+    whole = r2_run(r2, [], load + "pd:sj @ entry0", large)
+    env = dict(os.environ, R2_NOPLUGINS="1")
+    broken = subprocess.Popen(
+        [r2, "-N", "-q", "-e", "scr.color=0", "-c",
+         load + "e r2s.threads=1; pd:sj @ main; pd:sj @ entry0", str(large)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    said = []
+    reader = threading.Thread(target=lambda: said.extend((time.monotonic(), line) for line in broken.stderr))
+    reader.start()
+    # Opening the binary takes well under this; its `main` at W = 1 runs for tens of seconds.
+    time.sleep(3)
+    sent = time.monotonic()
+    broken.send_signal(signal.SIGINT)
+    output = broken.stdout.read()
+    assert broken.wait(timeout=90) == 0, broken.returncode
+    reader.join()
+    stopped = [at for at, line in said if "stopped by radare2's break" in line]
+    assert stopped, ("no break was said: the request ignored it or ended first", said, output[:200])
+    assert stopped[0] - sent < 1.0, f"the break stopped pd:sj {stopped[0] - sent:.2f} s after SIGINT"
+    assert documents(output) == documents(whole.stdout), "the answer after the break differs"
+    return {"break_seconds": round(stopped[0] - sent, 3)}
+
+
 def native(args):
     with tempfile.TemporaryDirectory(prefix="r2s-plugin-") as workdir:
         plugin = Path(workdir) / args.plugin.name
@@ -271,12 +344,30 @@ def native(args):
         ), Path(workdir))
         print("native plugin: modes, startup settings, refusals, containing function, block view, "
               "reload, patch, target switch, relocations, click targets and radare2's views")
+        record = {}
+        if sys.platform == "linux":
+            record.update(check_files(lambda flags, commands, target: r2_run(
+                args.r2, flags, load + commands, target,
+            )))
+        if args.large:
+            assert sys.platform == "linux", "--large reads radare2's /proc"
+            record.update(check_break(args.r2, load, args.large))
+            record.update(measure(args.r2, load, args.large))
+        lines = "".join(f"{key}={value}\n" for key, value in record.items())
+        print(lines, end="")
+        if args.record:
+            with open(args.record, "a", encoding="utf-8") as out:
+                out.write(lines)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--r2", default="radare2")
     parser.add_argument("--plugin", type=Path, required=True)
     parser.add_argument("--discover", action="store_true", help="check the updated radare2 picker")
+    parser.add_argument("--large", type=Path,
+                        help="a binary whose main runs long (radare2's bash): the break and its memory")
+    parser.add_argument("--record", type=Path, help="append the measures as key=value lines here")
     native(parser.parse_args())
 
 
