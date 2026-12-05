@@ -5,9 +5,14 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
+import select
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 
 SETUP = "wx b801000000c3; af"
@@ -62,6 +67,60 @@ def check_relocation_view(run):
         assert result.stdout.splitlines()[-1] == "true", result
         results.append(document)
     assert results[0] == results[1], "the relocation overlay changed the engine's loader input"
+
+
+def check_worker_restart(args, config):
+    directory = re.search(r"--r2-pipe (/tmp/r2s-[^ ]+) ", config.read_text()).group(1)
+    process = subprocess.Popen(
+        [args.r2, "-N", "-q0", "-a", "x86", "-b", "64", "malloc://64"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+    )
+
+    def reply():
+        output = bytearray()
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if not select.select([process.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
+                break
+            byte = process.stdout.read(1)
+            if not byte:
+                raise AssertionError(f"radare2 closed before replying: {process.stderr.read().decode()}")
+            if byte == b"\0":
+                return output.decode()
+            output.extend(byte)
+        raise AssertionError("radare2 reply timed out")
+
+    def command(text):
+        process.stdin.write((text + "\n").encode())
+        return reply()
+
+    try:
+        reply()
+        command(f". {config}")
+        first = command(SETUP + "; pdcj")
+        check_document(documents(first)[0], 1)
+        rows = subprocess.check_output(["ps", "-eo", "pid=,args="], text=True).splitlines()
+        workers = [int(row.split(None, 1)[0]) for row in rows
+                   if row.split(None, 1)[1].endswith(f" --r2-worker {directory}")]
+        assert len(workers) == 1, workers
+        os.kill(workers[0], signal.SIGKILL)
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                with socket.socket(socket.AF_UNIX) as probe:
+                    probe.connect(f"{directory}/worker-v2")
+            except ConnectionRefusedError:
+                break
+            if time.monotonic() >= deadline:
+                raise AssertionError("worker did not stop")
+            time.sleep(0.01)
+        second = command("pdcj")
+        check_document(documents(second)[0], 1)
+        command("$r2sdcstop")
+        assert not Path(directory).exists(), directory
+    finally:
+        process.kill()
+        process.wait(timeout=5)
 
 
 def native(args):
@@ -129,6 +188,9 @@ def pipe(args):
             return r2_run(args.r2, ["-i", str(config), *flags], commands + "; $r2sdcstop", target)
 
         check_relocation_view(relocated_run)
+        with config.open("w") as stream:
+            subprocess.run([args.r2s, "--r2-setup"], stdout=stream, timeout=10, check=True)
+        check_worker_restart(args, config)
         print("r2pipe worker: modes, JSON capture, warm reuse, patch, target switch and relocations")
         return first, patched, switched
 

@@ -7,7 +7,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::ops::Range;
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -194,11 +194,39 @@ impl ReadHost for RemoteRead<'_> {
     }
 }
 
+fn lock_worker(dir: &Path) -> Answer<File> {
+    let directory = File::open(dir)?;
+    // The directory inode survives until every waiter has released its lock.
+    if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(directory)
+}
+
+fn remove_stale_socket(socket: &Path) -> Answer<()> {
+    match fs::symlink_metadata(socket) {
+        Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(socket)?,
+        Ok(_) => return Err("worker socket path is not a socket".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
 fn connect(dir: &Path) -> Answer<UnixStream> {
+    let _lock = lock_worker(dir)?;
     let socket = dir.join(WORKER_SOCKET);
     let stream = match UnixStream::connect(&socket) {
         Ok(stream) => stream,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            if error.kind() == std::io::ErrorKind::ConnectionRefused {
+                remove_stale_socket(&socket)?;
+            }
             let log = OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -243,9 +271,18 @@ fn publish(dir: &Path, mode: &str) -> Answer<()> {
     claim(dir, owner)?;
     let path = dir.join("result");
     if mode == "stop" {
-        if let Ok(mut stream) = UnixStream::connect(dir.join(WORKER_SOCKET)) {
-            write_frame(&mut stream, &CommandFrame::Stop)?;
-            let _: Reply = read_frame(&mut stream)?;
+        let _lock = lock_worker(dir)?;
+        let socket = dir.join(WORKER_SOCKET);
+        match UnixStream::connect(&socket) {
+            Ok(mut stream) => {
+                write_frame(&mut stream, &CommandFrame::Stop)?;
+                let _: Reply = read_frame(&mut stream)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+                remove_stale_socket(&socket)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(dir.join("worker.log"));
