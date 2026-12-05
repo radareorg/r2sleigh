@@ -513,8 +513,8 @@ fn answered(
 }
 
 impl Loaded {
-    /// The engine's function holding `seek`, radare2's start only a hint; where it is not the
-    /// engine's own, `placed` says so in radare2's addresses (D749).
+    /// The engine's function holding `seek`, radare2's start only a hint; where the engine's entry
+    /// differs from it, `placed` says so in radare2's addresses (D749). Agreement says nothing.
     fn placed(
         &mut self,
         seek: u64,
@@ -524,11 +524,6 @@ impl Loaded {
         let at = |address| translate(address, self.slide);
         let containing = self.program.function_at(seek, hint)?;
         let said = match (&containing, hint) {
-            (Containing::Hinted(entry), _) => Some(format!(
-                "r2s lists no function holding {:#x}; it reads radare2's from {:#x}",
-                at(seek)?,
-                at(*entry)?
-            )),
             (Containing::Listed(entry), Some(hint)) if *entry != hint => Some(format!(
                 "radare2's function at {:#x} is not r2s's: r2s reads the one beginning at {:#x}",
                 at(hint)?,
@@ -944,19 +939,11 @@ mod tests {
         assert!(code.contains("return r2sleigh_carrier_u32(1);"), "{code}");
         let annotations = document["annotations"].as_array().expect("annotations");
         assert!(annotations.iter().any(|a| a["offset"] == 5), "{document}");
-        assert_eq!(
-            document["errors"],
-            serde_json::json!([HINTED_0]),
-            "{document}"
-        );
+        assert!(document.get("errors").is_none(), "{document}");
     }
 
-    /// What a document says where the engine reads radare2's start at 0 for an address it lists
-    /// no function holding.
-    const HINTED_0: &str = "r2s lists no function holding 0x0; it reads radare2's from 0x0";
-
     /// A seek inside radare2's `af` body reads that body, the engine's walk from the hint holding
-    /// it; with no hint the engine has no function there, and refuses rather than invent one (D749).
+    /// it, and agreeing says nothing; with no hint the engine refuses rather than invent one (D749).
     #[test]
     fn a_seek_inside_a_hinted_body_reads_it_and_without_the_hint_is_refused() {
         let at = |seek, entry, mode: &str| Request {
@@ -968,8 +955,7 @@ mod tests {
         let inside = asked_with(at(5, Some(0), "j"), &mut memory()).expect("a document");
         let inside: serde_json::Value = serde_json::from_str(&inside).expect("JSON");
         assert_eq!(inside["code"], whole.as_str(), "{inside}");
-        let said = "r2s lists no function holding 0x5; it reads radare2's from 0x0";
-        assert_eq!(inside["errors"], serde_json::json!([said]));
+        assert!(inside.get("errors").is_none(), "{inside}");
         let unheld = "no function holds 0x5: no body the program lists reaches it";
         assert_refused(
             at(5, None, "j"),
@@ -1159,10 +1145,9 @@ mod tests {
             reason.starts_with("native effect obligations refused"),
             "{document}"
         );
-        assert_eq!(document["errors"][1], HINTED_0, "{document}");
         assert_eq!(
             document["errors"].as_array().map(Vec::len),
-            Some(2),
+            Some(1),
             "{document}"
         );
         let comment = r2engine::artifact_guard_fallback_comment("fcn.00000000", reason);

@@ -84,9 +84,8 @@ def check_refusals(run):
     unbalanced = "c0000034fd7bbfa941000034a10080d2fd7b40a91f2003d5c0035fd6"
     ledger = run([], f"e asm.arch=arm; e asm.bits=64; wx {unbalanced}; af; pd:sj; pd:s", None)
     document, = documents(ledger.stdout)
-    error, hinted = document["errors"]
+    error, = document["errors"]
     assert document["code"] == "" and error.startswith("native effect obligations refused:"), ledger
-    assert hinted == "r2s lists no function holding 0x0; it reads radare2's from 0x0", ledger
     assert f"/* r2sleigh refused fcn.00000000: {error} */" in ledger.stdout, ledger
 
 
@@ -102,13 +101,14 @@ def check_containing(run):
     differs = ("radare2's function at 0x1001578 is not r2s's: "
                "r2s reads the one at 0x1001570 holding 0x1001578")
     assert hinted["errors"] == [differs], seeks
-    # Raw bytes state no function: without radare2's `af` a seek in them is refused, with it read.
+    # Raw bytes state no function: without radare2's `af` a seek in them is refused; with it read,
+    # and the engine's walk agreeing with radare2's start says nothing.
     raw = run([], "wx b801000000c3; pd:sj @ 5; af; pd:sj @ 5", None)
     refused, read = documents(raw.stdout)
     unheld = "no function holds 0x5: no body the program lists reaches it"
     assert refused == {"code": "", "annotations": [], "errors": [unheld]}, raw
     check_document(read, 1)
-    assert read["errors"] == ["r2s lists no function holding 0x5; it reads radare2's from 0x0"], raw
+    assert "errors" not in read, raw
 
 
 def native(args):
