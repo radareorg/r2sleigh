@@ -257,6 +257,40 @@ fn a_call_through_a_sealed_slot_names_its_import_and_refers_to_no_entry() {
     assert_eq!(emission.references(), []);
 }
 
+/// `f`: `xor eax, eax; ret`; `caller`: `call f; movabs rax, f; call rax; ret`.
+const DIRECT_AND_THROUGH_A_CONSTANT: &[u8] = &[
+    0x31, 0xc0, // 1000 xor eax, eax
+    0xc3, // 1002 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1003 padding
+    0xe8, 0xeb, 0xff, 0xff, 0xff, // 1010 call 0x1000
+    0x48, 0xb8, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // 1015 movabs rax, 0x1000
+    0xff, 0xd0, // 101f call rax
+    0xc3, // 1021 ret
+];
+
+/// A register call whose target is the constant `f` enters `f` as the direct call does: one
+/// declaration, and both names refer to its entry (D751).
+#[test]
+fn a_call_through_a_constant_register_enters_its_callee_as_a_direct_call_does() {
+    let literal = Literal::of_code(
+        DIRECT_AND_THROUGH_A_CONSTANT,
+        &[("f", BASE, 0x03), ("caller", BASE + 0x10, 0x12)],
+    );
+    let rendered = (OpenProgram::of(literal).rendered(BASE + 0x10)).expect("it renders");
+    let r2engine::EngineRendering::Function(function) = &rendered.response.output else {
+        panic!("a function renders");
+    };
+    let emission = function.emission();
+    let text = emission.definition();
+    assert_eq!(text.matches("f();").count(), 2, "{text}");
+    let references = (emission.references().iter())
+        .map(|(range, reference)| (&text[range.clone()], *reference))
+        .collect::<Vec<_>>();
+    let f = ("f", r2dec::CReference::Function(BASE));
+    assert_eq!(references, [f, f], "{text}");
+}
+
 /// `caller`: `call [rip + 0x1a]; mov eax, 7; ret`, the slot at 0x1020 the loader binds to an import.
 const CALL_THROUGH_A_SLOT_THEN_RETURN_SEVEN: &[u8] = &[
     0xff, 0x15, 0x1a, 0x00, 0x00, 0x00, // 1000 call [rip + 0x1a]

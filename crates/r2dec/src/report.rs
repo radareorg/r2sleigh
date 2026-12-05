@@ -127,7 +127,7 @@ pub(crate) fn calls(func: &CFunction) -> Vec<RenderedCall> {
             CExpr::External { name, kind } => {
                 let declared = func.externs.iter().find(|decl| decl.name == *name);
                 let kind = match kind {
-                    _ if *name == func.name => CallKind::Itself,
+                    ExternalKind::Itself => CallKind::Itself,
                     ExternalKind::Import => CallKind::Import,
                     ExternalKind::Function => CallKind::Function,
                     _ => return,

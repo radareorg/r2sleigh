@@ -221,6 +221,11 @@ fn prepared_function_ssa_recovers_direct_call_target_from_ram_literal() {
         .next()
         .expect("call site fact");
     assert_eq!(call.direct_target, Some(0x401239));
+    assert_eq!(
+        call.entered,
+        Some(0x401239),
+        "a direct call enters its target"
+    );
     assert_eq!(call.fallthrough, Some(0x1304));
 }
 
@@ -263,6 +268,10 @@ fn symbolic_function_ssa_recovers_indirect_call_target_from_copied_ram_literal()
         .next()
         .expect("call site fact");
     assert_eq!(call.direct_target, Some(0x1400a6010));
+    assert_eq!(
+        call.entered, None,
+        "the call enters what the slot holds, not the slot"
+    );
     assert_eq!(call.fallthrough, Some(0x1314));
 }
 
@@ -295,6 +304,11 @@ fn resolved_call_target_uses_canonical_copied_const_root_when_fact_is_unresolved
         .next()
         .expect("call site fact");
     assert_eq!(call.direct_target, Some(0x401050));
+    assert_eq!(
+        call.entered,
+        Some(0x401050),
+        "a constant target is what the call enters"
+    );
     assert_eq!(prepared.resolved_call_target(call), Some(0x401050));
 
     let mut unresolved_fact = call.clone();

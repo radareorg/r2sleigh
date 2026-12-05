@@ -52,6 +52,12 @@ pub(crate) fn collect_call_sites(
             let direct_target = resolve_graph_literal_value(graph, prep_facts, target_id)
                 .or_else(|| raw_identity.and_then(direct_target_from_raw_identity))
                 .or_else(|| function.slot_target(raw_identity?));
+            // An indirect transfer enters only the constant its target is, never a slot it reads.
+            let entered = if flow.direct {
+                direct_target
+            } else {
+                resolve_const_value(graph, prep_facts, target_id)
+            };
             by_inst.insert(inst_id, id);
             by_id.insert(
                 id,
@@ -61,6 +67,7 @@ pub(crate) fn collect_call_sites(
                     raw_identity,
                     target: target_id,
                     direct_target,
+                    entered,
                     target_slot: (flow.instruction)
                         .and_then(|instruction| function.raw_call_slot_at(instruction)),
                     fallthrough: if transfer == CallSiteTransfer::TailCall {

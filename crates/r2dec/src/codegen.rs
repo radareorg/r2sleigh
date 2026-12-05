@@ -477,11 +477,9 @@ pub(crate) struct CodeGenerator<'c> {
     roles: CRoles,
     /// What each span of `output` refers to, as it was written.
     references: CReferences,
-    /// The entry each function the definition declares is reached at, where a direct call reaches
-    /// one: C's scope for the names it calls.
+    /// The entry each function the definition declares is reached at, where its calls enter one:
+    /// C's scope for the names it calls.
     declared: BTreeMap<String, Option<u64>>,
-    /// The name of the function being written.
-    own: String,
     /// Set while a call's callee is written, so its name is the function.
     callee: bool,
     /// Set while a literal is written under a cast wider than 64 bits, where a negative spelling
@@ -518,7 +516,6 @@ impl<'c> CodeGenerator<'c> {
             roles: Vec::new(),
             references: Vec::new(),
             declared: BTreeMap::new(),
-            own: String::new(),
             callee: false,
             wide_literal: false,
             depths: Vec::new(),
@@ -572,12 +569,21 @@ impl<'c> CodeGenerator<'c> {
         }
     }
 
-    /// What a function name refers to: its declaration's entry, or the function being written
-    /// where nothing declares the name.
-    fn function_reference(&self, name: &str) -> Option<CReference> {
-        match self.declared.get(name) {
-            Some(entry) => entry.map(CReference::Function),
-            None => (name == self.own).then_some(CReference::Itself),
+    /// What an external name refers to: the function itself where the tree says so, else its
+    /// declaration's entry.
+    fn function_reference(
+        &self,
+        name: &str,
+        kind: crate::symbol::ExternalKind,
+    ) -> Option<CReference> {
+        match kind {
+            crate::symbol::ExternalKind::Itself => Some(CReference::Itself),
+            _ => self
+                .declared
+                .get(name)
+                .copied()
+                .flatten()
+                .map(CReference::Function),
         }
     }
 
@@ -766,7 +772,6 @@ impl<'c> CodeGenerator<'c> {
                 (declaration.name.clone(), entry)
             })
             .collect();
-        self.own.clone_from(&func.name);
         self.depths.clear();
         self.proof_line = None;
         self.breaks.clear();
@@ -1364,8 +1369,8 @@ impl<'c> CodeGenerator<'c> {
                 self.output.push_str(self.symbols.name(*id));
             }
             // The kind is what makes the name allowed, not how it prints.
-            CExpr::External { name, .. } => {
-                let reference = self.function_reference(name);
+            CExpr::External { name, kind } => {
+                let reference = self.function_reference(name, *kind);
                 self.name(name, reference);
             }
             CExpr::DataObject { name, address } => {
@@ -1877,8 +1882,8 @@ mod tests {
         std::cell::RefCell::new(crate::symbol::SymbolTable::new())
     }
 
-    /// A name refers where the tree states it: a declared callee's entry, the function itself, an
-    /// object's address; a slot-bound callee, a callee no declaration places and a local, nowhere.
+    /// A name refers where the tree states it: a declared entry, the function itself, an object; a
+    /// slot-bound or unplaced callee, a local and a name only spelled like the function, nowhere.
     #[test]
     fn each_reference_names_exactly_the_name_its_tree_states() {
         use crate::symbol::ExternalKind;
@@ -1916,6 +1921,8 @@ mod tests {
                 vec![CExpr::Var(local)],
             )),
             CStmt::expr(CExpr::call(external("bound", ExternalKind::Import), vec![])),
+            CStmt::expr(CExpr::call(external("walk", ExternalKind::Itself), vec![])),
+            // Spelled like the function, but nothing says it is the function: no reference.
             CStmt::expr(CExpr::call(
                 external("walk", ExternalKind::Function),
                 vec![],

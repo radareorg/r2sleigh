@@ -97,6 +97,8 @@ pub struct Symbol {
 pub enum ExternalKind {
     /// Another function in the binary.
     Function,
+    /// The function being written, at a call proven to enter its own entry (D751).
+    Itself,
     /// A symbol resolved through the import table.
     Import,
     /// A named object outside any frame.
@@ -119,6 +121,7 @@ impl std::fmt::Display for ExternalKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Function => "function",
+            Self::Itself => "the function itself",
             Self::Import => "import",
             Self::Global => "global",
             Self::Intrinsic => "intrinsic",

@@ -2138,12 +2138,12 @@ pub struct CExternDecl {
     pub address: Option<CalleeAddress>,
 }
 
-/// Where a declared callee resolves: an entry only where a direct transfer reaches it (D751).
+/// Where a declared callee resolves: an entry only where the transfer enters it (D751).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CalleeAddress {
-    /// The entry a direct call reaches: the function, or the stub for an import.
+    /// The entry the call enters, directly or through a constant: the function, or an import's stub.
     Entry(u64),
-    /// Where the callee's identity places an indirect call: the slot or value it goes through.
+    /// Where the callee's identity places a call that enters elsewhere: the slot it goes through.
     Indirect(u64),
 }
 

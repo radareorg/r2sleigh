@@ -602,6 +602,9 @@ pub struct CallSiteFact {
     pub raw_identity: Option<SourceCallSiteIdentity>,
     pub target: ValueId,
     pub direct_target: Option<u64>,
+    /// The entry the transfer enters: a direct one's target, an indirect one's constant target;
+    /// never a slot it loads through, which `direct_target` may be (D751).
+    pub entered: Option<u64>,
     /// The RAM slot an indirect call loads its target from in its block, bound or not (D521).
     pub target_slot: Option<u64>,
     pub fallthrough: Option<u64>,

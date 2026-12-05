@@ -449,7 +449,9 @@ fn planned(
     }
     let graph = artifact.graph();
     let identity = resolution.and_then(|resolution| resolution.identity_for_callsite(inst));
-    let callee = callee(certificate, identity, graph, inst).ok_or(CallRefusal::NoCallee)?;
+    let entered = call_site(artifact, inst).and_then(|site| site.entered);
+    let callee =
+        callee((certificate, entered), identity, graph, inst).ok_or(CallRefusal::NoCallee)?;
     let result_kind =
         (artifact.facts().boundaries.calls.get(site)).and_then(|boundary| boundary.result_kind);
     let pair = match result_kind {
@@ -637,18 +639,17 @@ fn named(
 }
 
 /// Who the call at `inst` reaches: the callee r2types names, or the value an indirect call's
-/// target holds where no identity names it.
+/// target holds where no identity names it. `entered` is the entry r2ssa says the transfer enters.
 fn callee(
-    certificate: &r2ssa::CallsiteCertificate,
+    (certificate, entered): (&r2ssa::CallsiteCertificate, Option<u64>),
     identity: Option<&r2types::CalleeIdentity>,
     graph: &r2ssa::SsaGraph,
     inst: InstId,
 ) -> Option<Callee> {
     let transfer = graph.op(inst).and_then(SSAOp::transfer);
-    // Only a direct transfer enters at its address; an indirect one's is what it goes through (D751).
-    let direct = transfer.as_ref().is_some_and(|transfer| transfer.direct);
+    // An address is an entry only where the transfer enters it; else it is what it goes through.
     let placed = |address| {
-        if direct {
+        if entered == Some(address) {
             crate::ast::CalleeAddress::Entry(address)
         } else {
             crate::ast::CalleeAddress::Indirect(address)

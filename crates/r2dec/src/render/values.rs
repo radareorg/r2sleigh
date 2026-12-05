@@ -1857,7 +1857,8 @@ impl<'a> Values<'a> {
     }
 
     fn calls_itself(&self, plan: &CallPlan) -> bool {
-        matches!(&plan.callee, calls::Callee::Named { address: Some(address), .. } if address.get() == self.own.entry)
+        let own = Some(crate::ast::CalleeAddress::Entry(self.own.entry));
+        matches!(&plan.callee, calls::Callee::Named { address, .. } if *address == own)
     }
 
     /// The literals among `arguments`: a constant a fixed, prototyped parameter holds passes as
@@ -2266,7 +2267,7 @@ impl<'a> Values<'a> {
         }
         let callee = CExpr::External {
             name: self.own.name.clone(),
-            kind: crate::symbol::ExternalKind::Function,
+            kind: crate::symbol::ExternalKind::Itself,
         };
         let call = CExpr::call_at(inst, callee, arguments);
         // A pair calls itself through no one value: refused.
