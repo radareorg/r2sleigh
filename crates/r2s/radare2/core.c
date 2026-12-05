@@ -23,13 +23,14 @@ typedef struct {
 } HostSession;
 
 // One of radare2's maps over a range: fd -1 where it maps nothing. A map radare2 makes anew, as a
-// reopen does, has a timestamp of its own.
+// reopen does, has a timestamp of its own; zero is 1 over a null:// descriptor (radare2's zero fill).
 typedef struct {
 	uint64_t at;
 	uint64_t size;
 	uint64_t offset;
 	int64_t fd;
 	uint64_t map;
+	uint64_t zero;
 } R2sPiece;
 
 typedef struct {
@@ -63,7 +64,7 @@ typedef struct {
 #define R2S_CALL_ALIGN _Alignof (R2sCall)
 _Static_assert (offsetof (R2sCall, threads) == R2S_CALL_THREADS, "R2sCall layout");
 _Static_assert (sizeof (R2sCall) == (R2S_CALL_THREADS + 4 + R2S_CALL_ALIGN - 1) / R2S_CALL_ALIGN * R2S_CALL_ALIGN, "R2sCall layout");
-_Static_assert (sizeof (R2sPiece) == 40, "R2sPiece layout");
+_Static_assert (sizeof (R2sPiece) == 48, "R2sPiece layout");
 
 extern R2sSession *r2s_host_new(void);
 extern void r2s_host_free(R2sSession *session);
@@ -218,17 +219,24 @@ static bool visit_pieces(RIO *io, ut64 address, ut64 size, PieceVisit visit, voi
 }
 
 typedef struct {
+	RIO *io;
 	R2sPiece *out;
 	size_t cap;
 	size_t count;
 } Pieces;
 
+// Whether the map's descriptor is radare2's null plugin, which reads zeros and drops every write.
+static bool zero_filled(RIO *io, const RIOMap *map) {
+	RIODesc *desc = r_io_desc_get (io, map->fd);
+	return desc && desc->plugin && !strcmp (desc->plugin->meta.name, "null");
+}
+
 static bool listed(void *user, ut64 at, ut64 size, const RIOMap *map) {
 	Pieces *pieces = user;
 	if (pieces->count < pieces->cap) {
 		pieces->out[pieces->count] = map
-			? (R2sPiece){ at, size, at - r_io_map_from (map) + map->delta, map->fd, map->ts }
-			: (R2sPiece){ at, size, 0, -1, 0 };
+			? (R2sPiece){ at, size, at - r_io_map_from (map) + map->delta, map->fd, map->ts, zero_filled (pieces->io, map) }
+			: (R2sPiece){ at, size, 0, -1, 0, 0 };
 	}
 	pieces->count++;
 	return true;
@@ -237,7 +245,7 @@ static bool listed(void *user, ut64 at, ut64 size, const RIOMap *map) {
 // Every piece of the range; more than cap are counted, so the caller asks again with room.
 static ptrdiff_t host_pieces(void *opaque, uint64_t address, uint64_t size, R2sPiece *out, size_t cap) {
 	RCore *core = opaque;
-	Pieces pieces = { out, cap, 0 };
+	Pieces pieces = { core->io, out, cap, 0 };
 	return visit_pieces (core->io, address, size, listed, &pieces)? (ptrdiff_t)pieces.count: -1;
 }
 

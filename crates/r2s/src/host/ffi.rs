@@ -49,9 +49,11 @@ struct RawPiece {
     offset: u64,
     fd: i64,
     map: u64,
+    /// 1 over radare2's null:// zero fill.
+    zero: u64,
 }
 
-const _: () = assert!(size_of::<RawPiece>() == 40);
+const _: () = assert!(size_of::<RawPiece>() == 48);
 
 /// `Call.flags`'s bits, owned here: core.c ORs these exports and reads no literal of its own.
 #[unsafe(no_mangle)]
@@ -115,6 +117,7 @@ impl Host for Call {
                     offset: piece.offset,
                 }),
                 map: piece.map,
+                zero: piece.zero != 0,
             })
             .collect())
     }

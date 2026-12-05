@@ -120,7 +120,7 @@ def program_headers(data):
 
 
 def check_views(run, workdir):
-    """radare2's writes reach the next answer; a large zero fill, a large file and a segment inside
+    """radare2's writes reach the next answer; a 1 TiB zero fill, a large file and a segment inside
     another are read as radare2 maps them (D750)."""
     fixture = Path(__file__).resolve().parents[3] / "tests/fixtures/rv_O0g"
     add = "int32_t add(int32_t a, int32_t b)"
@@ -133,9 +133,10 @@ def check_views(run, workdir):
     assert dropped == before, cached
     writable = workdir / "writable"
     writable.write_bytes(fixture.read_bytes())
-    wrote = run(["-w"], f"{patch}; pd:sj @ sym.add", writable)
-    document, = documents(wrote.stdout)
-    assert "return (int32_t)7U;" in document["code"], wrote
+    # The write's event reaches a loaded program, through radare2's map from the file offset.
+    wrote = run(["-w"], f"pd:sj @ sym.add; {patch}; pd:sj @ sym.add", writable)
+    unwritten, document = documents(wrote.stdout)
+    assert unwritten == before and "return (int32_t)7U;" in document["code"], wrote
     # A reopen (`oo`) of the file changed on disk keeps radare2's fd and maps: another view.
     reopened = workdir / "reopened"
     reopened.write_bytes(fixture.read_bytes())
@@ -147,12 +148,20 @@ def check_views(run, workdir):
     load, = [at for at in program_headers(bss)
              if struct.unpack_from("<IIQQ", bss, at)[0::3] == (1, 0x3da0)]
     memsz, = struct.unpack_from("<Q", bss, load + 40)
-    struct.pack_into("<Q", bss, load + 40, memsz + (100 << 20))
+    struct.pack_into("<Q", bss, load + 40, memsz + (1 << 40))
     contained = bytearray(whole)
     stack, = [at for at in program_headers(contained)
               if struct.unpack_from("<I", contained, at)[0] == 0x6474E551]
     struct.pack_into("<IIQQQQQQ", contained, stack, 1, 4, 0x1100, 0x1100, 0x1100, 0x10, 0x10, 0x1000)
-    views = {"bss": bss, "large": whole + bytes(70 << 20), "contained": contained}
+    # radare2's zero fill is null://, never read: it drops a write, which raises its event.
+    zero = workdir / "bss"
+    zero.write_bytes(bss)
+    filled = run(["-w"], "pd:sj @ main; wx 41 @ 0x4030; p8 1 @ 0x4030; pd:sj @ main", zero)
+    first, second = documents(filled.stdout)
+    assert "int32_t main(int32_t argc, char** argv)" in first["code"], filled
+    assert "errors" not in first and second == first, filled
+    assert "\n00\n" in filled.stdout, filled
+    views = {"large": whole + bytes(70 << 20), "contained": contained}
     for name, data in views.items():
         path = workdir / name
         path.write_bytes(data)

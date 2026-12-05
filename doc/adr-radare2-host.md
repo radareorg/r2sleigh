@@ -17,7 +17,7 @@ from its owner:
 | Layer | radare2 | How the view reads it |
 |---|---|---|
 | the file | the selected descriptor | read once at load (space 0, `r_io_desc_read_at`) and parsed by r2image, which places it |
-| the maps | the bank's submaps: file maps, `mmap.*` zero fills, user maps | listed per call (`R2sPiece`); where a map is not the file at the offset the container places, its bytes are read through it (space 1) and differing bytes become patches |
+| the maps | the bank's submaps: file maps, `mmap.*` zero fills, user maps | listed per call (`R2sPiece`); where a map is neither the file at the offset the container places nor a zero fill under the segment's own, its bytes are read through it (space 1) and differing bytes become patches |
 | the cache | `io.cache` layers over the maps | its ranges listed per call and read again through space 1 |
 
 Space 1 reads each map's descriptor with `r_io_fd_read_at`, then lays `r_io_cache_read_at` over the
@@ -29,31 +29,41 @@ Invariants
 
 1. **Source is immutable during a request.** Every libr call runs in `core.c` on radare2's calling
    thread, before the request; `Source::read` (engine pool workers too) reads only the image.
-2. **The view is radare2's or refused.** A segment the container maps that radare2 maps nothing at
-   is refused; another map layout (`om`) or another descriptor object is another view, read anew.
-   A reopen (`oo`) keeps the fd, the maps and the bin's id, but opens its descriptor before
-   closing the old, so the object's address names it.
+2. **The bytes are radare2's or refused.** A segment the container maps that radare2 maps nothing
+   at is refused; another map layout (`om`) or another descriptor object is another view, read
+   anew. A reopen (`oo`) keeps the fd, the maps and the bin's id, but opens its descriptor before
+   closing the old, so the object's address names it. Segments and permissions are what the
+   container states, never radare2's maps (`-w` makes every map writable).
 3. **What radare2 may have written is read again.** `R_EVENT_IO_WRITE` names a descriptor offset
-   but no descriptor, so every map of that offset is read again: an over-approximation, and only
-   a byte that differs is patched. The cache has no event, so its ranges, now and at the last
-   call, are read again on every call. More than 4096 write ranges between calls become one range
-   covering them.
-4. **Zero fill is no copy.** The image reads a segment's tail past its file bytes as zero; at load
-   radare2's map there is scanned in 1 MiB chunks and only a non-zero byte becomes a patch.
-5. **One disjoint segment map.** r2image lays segments out in header order, a later one mapping
-   over an earlier, which keeps what lies on either side; a read stops where mapping stops.
+   but no descriptor, so every map of that offset but a zero fill is read again: an
+   over-approximation, and only a byte that differs is patched. The cache has no event, so its
+   ranges, now and at the last call, are read again on every call. More than 4096 write ranges
+   between calls become one range covering them.
+4. **Zero fill is never read.** The image reads a segment's tail past its file bytes as zero, and
+   radare2 maps it from a `null://` descriptor, which reads zeros and drops every write, so
+   neither is copied or read; only `io.cache`'s ranges over it are. Any other map is read in
+   1 MiB chunks, radare2's break checked between them.
+5. **One disjoint segment map, the loader's.** r2image lays segments out in header order, a later
+   one mapping over an earlier, as Linux does (an r-- `PT_LOAD` inside `.text` leaves that page
+   r-- in `/proc/PID/maps`); a read stops where mapping stops. radare2 adds its section maps in
+   reverse (`cbin.c`, `r_list_foreach_prev`), so the earlier stays on top: there the plugin reads
+   radare2's bytes under the container's permissions, as r2s reads the file's. Only a file out of
+   the ELF specification's ascending `p_vaddr` order shows the difference.
 
 Cost
 ----
 
-Load: `O(file)` copied and parsed, `O(zero fill)` scanned, not held. A warm request: `O(P)` map
-pieces listed, `O((W + C) * P)` ranges for `W` write ranges, `C` cache items and `P` pieces, plus
-the bytes they cover read and compared. A write costs what the engine's invalidation costs (D790 owns it):
+Load: `O(file)` copied and parsed; zero fill neither copied nor read (a 1 TiB `.bss` loads in
+0.5 s). A warm request: `O(P)` map pieces listed, `O((W + C) * P)` ranges for `W` write ranges,
+`C` cache items and `P` pieces, plus the bytes they cover read and compared. A write costs what
+the engine's invalidation costs (D790 owns it; the survey reads every body, so the rendering is
+computed again while the function's own arity is kept):
 pumasim `0x4c54f0` after an unrelated `wx`, at every core 3.6 to 4.4 s in the plugin against 2.9
 to 4.7 s for r2s's `pdd`, at one worker 9.5 to 10.1 s against 8.2 to 10.5 s; warm, 0.01 s.
 
-Budgets, each refused visibly: 1 GiB copied (the file or a raw map), and 4 MiB of patches, since
-the patch layer holds one entry per byte.
+Budgets, each refused visibly: 1 GiB copied (the file or a raw map); 1 GiB read through radare2's
+maps in one pass (a load or a refresh), refused before any read; and 4 MiB of patches, since the
+patch layer holds one entry per byte. radare2's break stops a pass between 1 MiB chunks.
 
 Not seen
 --------
@@ -64,3 +74,9 @@ Not seen
 - A file changed on disk under an open descriptor, or closed and opened again (`o-`, then `o`)
   where radare2 reuses the descriptor's address, fd and bin id.
 - A byte radare2 wrote and later restored stays patched, holding the restored value.
+
+Open
+----
+
+- Every PE is refused: r2image maps its headers at the image base, as the Windows loader does, and
+  radare2 maps nothing there (`radare2 maps nothing at 0x400000..0x401000`).
