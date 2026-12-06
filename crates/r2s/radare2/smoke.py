@@ -173,7 +173,7 @@ def program_headers(data):
 
 def check_views(run, workdir):
     """radare2's writes reach the next answer; a 1 TiB zero fill, a large file and a segment inside
-    another are read as radare2 maps them (D750)."""
+    another are read as radare2 maps them, and a PE's headers it leaves unmapped as the file's (D750)."""
     fixture = Path(__file__).resolve().parents[3] / "tests/fixtures/rv_O0g"
     add = "int32_t add(int32_t a, int32_t b)"
     patch = "wx b807000000c3 @ sym.add+4"
@@ -213,6 +213,18 @@ def check_views(run, workdir):
     assert "int32_t main(int32_t argc, char** argv)" in first["code"], filled
     assert "errors" not in first and second == first, filled
     assert "\n00\n" in filled.stdout, filled
+    # radare2 maps no PE headers: the view holds the file's bytes there, refuses a cache write
+    # there until it is dropped, and reads a map placed there later as another view.
+    pe = fixture.parent / "pe_imports_x64.dll"
+    headers = run(["-e", "io.cache=true"],
+                  "pd:sj @ 0x140001000; wx 90 @ 0x140000000; pd:sj @ 0x140001000; "
+                  "wc- 0x140000000 0x140000001; om 3 0x140000000 0x200 0; pd:sj @ 0x140001000", pe)
+    first, cached, mapped = documents(headers.stdout)
+    assert "start_here(void)" in first["code"] and "errors" not in first, headers
+    reason = ("radare2's cache holds a write at 0x140000000..0x140000001, where it maps nothing; "
+              "drop it (wc- 0x140000000 0x140000001) to decompile")
+    assert cached == {"code": "", "annotations": [], "errors": [reason]}, headers
+    assert mapped == first, headers
     views = {"large": whole + bytes(70 << 20), "contained": contained}
     for name, data in views.items():
         path = workdir / name

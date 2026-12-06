@@ -283,9 +283,10 @@ impl Loaded {
         let (mut image, slide) = image_of(&descriptor, host)?;
         let pieces = pieces(image.container(), slide, host)?;
         // A raw map's bytes are radare2's own, read through its maps.
-        let unread: Vec<Range<u64>> = (pieces.iter())
+        let unread: Vec<Reread> = (pieces.iter())
             .filter(|_| descriptor.raw_map.is_none())
             .filter_map(|piece| unbacked(&image, slide, descriptor.fd, piece))
+            .map(Reread::mapped)
             .collect();
         refreshed(&mut image, slide, unread, host)?;
         let mut loaded = Self {
@@ -321,29 +322,45 @@ impl Loaded {
                     .then(|| piece.at + (start - mapped.start)..piece.at + (end - mapped.start))
             }));
         }
+        // Where radare2 maps nothing the view holds the descriptor's bytes: read them there again.
+        let image = &mut self.program.source_mut().image;
+        let mut rereads = Vec::new();
+        for piece in self.pieces.iter().filter(|piece| piece.backing.is_none()) {
+            let Some((offset, filed)) = filed(image, self.slide, piece) else {
+                continue;
+            };
+            rereads.extend(written.iter().filter_map(|range| {
+                let (start, end) = (range.start.max(offset), range.end.min(offset + filed));
+                (start < end).then(|| Reread {
+                    space: Space::File,
+                    from: start,
+                    at: piece.at + (start - offset),
+                    len: end - start,
+                })
+            }));
+        }
         self.cached = cached;
-        let mut ranges = Vec::new();
         for range in merged(dirty) {
             let first = self
                 .pieces
                 .partition_point(|piece| piece.end() <= range.start);
-            ranges.extend(
-                (self.pieces[first..].iter())
-                    .take_while(|piece| piece.at < range.end)
-                    .map(|piece| range.start.max(piece.at)..range.end.min(piece.end())),
-            );
+            for piece in (self.pieces[first..].iter()).take_while(|piece| piece.at < range.end) {
+                let (start, end) = (range.start.max(piece.at), range.end.min(piece.end()));
+                // Only the cache writes where radare2 maps nothing, and no space reads it there.
+                if piece.backing.is_none() {
+                    return Err(Refusal::Said(format!(
+                        "radare2's cache holds a write at {start:#x}..{end:#x}, where it maps nothing; drop it (wc- {start:#x} {end:#x}) to decompile"
+                    )));
+                }
+                rereads.push(Reread::mapped(start..end));
+            }
         }
-        refreshed(
-            &mut self.program.source_mut().image,
-            self.slide,
-            ranges,
-            host,
-        )
+        refreshed(image, self.slide, rereads, host)
     }
 }
 
-/// radare2's maps under each segment the container maps, in radare2's addresses; a segment radare2
-/// leaves unmapped anywhere is refused, as the engine would read bytes radare2 does not show.
+/// radare2's maps under each segment the container maps, in radare2's addresses, gaps included:
+/// where it maps nothing it holds no byte, and the view holds the descriptor's (D750 invariant 2).
 fn pieces(container: &Container, slide: i128, host: &mut impl Host) -> Result<Vec<Piece>, String> {
     let mut pieces = Vec::new();
     for segment in container
@@ -357,29 +374,18 @@ fn pieces(container: &Container, slide: i128, host: &mut impl Host) -> Result<Ve
                 "radare2's mapping at {at:#x} wraps the address space"
             ));
         }
-        for piece in host.pieces(at, segment.vsize)? {
-            if piece.backing.is_none() {
-                let (start, end) = (piece.at, piece.end());
-                return Err(format!(
-                    "radare2 maps nothing at {start:#x}..{end:#x}, which the container maps"
-                ));
-            }
-            pieces.push(piece);
-        }
+        pieces.extend(host.pieces(at, segment.vsize)?);
     }
     Ok(pieces)
 }
 
 /// What of `piece` may differ from the image: all but the file where the container places it, or,
-/// under radare2's zero fill, all but the segment's own zero fill.
+/// under radare2's zero fill, all but the segment's own zero fill; nothing where radare2 maps nothing.
 fn unbacked(image: &Image, slide: i128, fd: i64, piece: &Piece) -> Option<Range<u64>> {
-    let vaddr = translate(piece.at, -slide).ok()?;
-    let Some(segment) = image.segment_at(vaddr) else {
+    piece.backing?;
+    let Some((offset, filed)) = filed(image, slide, piece) else {
         return Some(piece.at..piece.end());
     };
-    let into = vaddr - segment.vaddr;
-    let offset = image.file_base() + segment.file_offset + into;
-    let filed = segment.file_size.saturating_sub(into).min(piece.size);
     let (from, to) = match piece.backing == Some(Backing { fd, offset }) {
         true => (filed, piece.size),
         false if piece.zero => (0, filed),
@@ -388,17 +394,47 @@ fn unbacked(image: &Image, slide: i128, fd: i64, piece: &Piece) -> Option<Range<
     (from < to).then(|| piece.at + from..piece.at + to)
 }
 
-/// `ranges` of radare2's addresses brought to what radare2 shows, each differing byte a patch;
-/// past the scan budget refused unread, and stopped between chunks by radare2's break.
+/// The descriptor offset the container places at `piece.at` and how many of the piece's bytes the
+/// file fills from there; none where no segment holds it.
+fn filed(image: &Image, slide: i128, piece: &Piece) -> Option<(u64, u64)> {
+    let vaddr = translate(piece.at, -slide).ok()?;
+    let segment = image.segment_at(vaddr)?;
+    let into = vaddr - segment.vaddr;
+    let offset = image.file_base() + segment.file_offset + into;
+    Some((
+        offset,
+        segment.file_size.saturating_sub(into).min(piece.size),
+    ))
+}
+
+/// `len` bytes read again from `from` in `space` and patched at radare2's address `at`.
+struct Reread {
+    space: Space,
+    from: u64,
+    at: u64,
+    len: u64,
+}
+
+impl Reread {
+    fn mapped(range: Range<u64>) -> Self {
+        Self {
+            space: Space::Mapped,
+            from: range.start,
+            at: range.start,
+            len: range.end.saturating_sub(range.start),
+        }
+    }
+}
+
+/// `rereads` brought to what radare2 shows, each differing byte a patch; past the scan budget
+/// refused unread, and stopped between chunks by radare2's break.
 fn refreshed(
     image: &mut Image,
     slide: i128,
-    ranges: Vec<Range<u64>>,
+    rereads: Vec<Reread>,
     host: &mut impl Host,
 ) -> Result<(), Refusal> {
-    let total = (ranges.iter()).fold(0u64, |total, range| {
-        total.saturating_add(range.end.saturating_sub(range.start))
-    });
+    let total = (rereads.iter()).fold(0u64, |total, reread| total.saturating_add(reread.len));
     if total > SCAN_BUDGET {
         return Err(Refusal::Said(format!(
             "radare2's view needs {total} bytes read through its maps, more than the {} MiB r2s compares in a pass",
@@ -406,31 +442,32 @@ fn refreshed(
         )));
     }
     let breaking = host.breaking();
-    for range in ranges {
-        compared(image, slide, range, host, &breaking)?;
+    for reread in rereads {
+        compared(image, slide, reread, host, &breaking)?;
     }
     Ok(())
 }
 
-/// `range` read through radare2 a chunk at a time and its differing bytes patched.
+/// `reread` read through radare2 a chunk at a time and its differing bytes patched.
 fn compared(
     image: &mut Image,
     slide: i128,
-    range: Range<u64>,
+    reread: Reread,
     host: &mut impl Host,
     breaking: &impl Fn() -> bool,
 ) -> Result<(), Refusal> {
-    let mut at = range.start;
-    while at < range.end {
+    let mut done = 0;
+    while done < reread.len {
         if breaking() {
             return Err(Refusal::Stopped);
         }
-        let size = (range.end - at).min(CHUNK) as usize;
-        let theirs = host.read(Space::Mapped, at, size)?;
+        let size = (reread.len - done).min(CHUNK) as usize;
+        let from = reread.from + done;
+        let theirs = host.read(reread.space, from, size)?;
         if theirs.len() != size {
-            return Err(format!("radare2 could not read {size} bytes at {at:#x}").into());
+            return Err(format!("radare2 could not read {size} bytes at {from:#x}").into());
         }
-        let vaddr = translate(at, -slide)?;
+        let vaddr = translate(reread.at + done, -slide)?;
         let ours = image
             .read(vaddr, size)
             .ok_or_else(|| format!("nothing mapped at {vaddr:#x}"))?;
@@ -446,7 +483,7 @@ fn compared(
                 .write(vaddr + run.start as u64, &theirs[run])
                 .map_err(|error| error.to_string())?;
         }
-        at += size as u64;
+        done += size as u64;
     }
     Ok(())
 }
@@ -1311,7 +1348,7 @@ mod tests {
         let over = refreshed(
             &mut unread,
             0,
-            std::iter::once(0..SCAN_BUDGET + 1).collect(),
+            vec![Reread::mapped(0..SCAN_BUDGET + 1)],
             &mut host,
         );
         let said = format!(
@@ -1397,6 +1434,135 @@ mod tests {
             CAPTURE_BUDGET + 1
         );
         assert!(refused.contains(&reason), "{refused}");
+    }
+
+    /// `pe_imports_x64.dll` as radare2 maps it: `elf`'s maps but none under the headers, as
+    /// radare2 maps only the section table; and `pd:sj` at `start_here`.
+    fn pe() -> (Memory, Request) {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/pe_imports_x64.dll"
+        );
+        let file = std::fs::read(path).expect("the fixture");
+        let image = Image::parse(file.clone()).expect("a PE");
+        let base = image.container().base_address;
+        let headers = base..base + image.segment_at(base).expect("the headers").vsize;
+        let mut host = elf(file, base);
+        host.maps.retain(|(at, ..)| !headers.contains(at));
+        let ask = Request {
+            seek: base + 0x1000,
+            entry: None,
+            ..file_request(&host, base)
+        };
+        (host, ask)
+    }
+
+    /// `text`'s document, which must answer code.
+    fn code_of(text: &str) -> String {
+        let document: serde_json::Value = serde_json::from_str(text).expect("JSON");
+        assert_eq!(document.get("errors"), None, "{document}");
+        document["code"].as_str().expect("code").to_owned()
+    }
+
+    /// radare2 maps no PE headers: it holds no byte there, so the view holds the file's, unread
+    /// through any map.
+    #[test]
+    fn a_pe_answers_though_radare2_maps_no_headers() {
+        let (mut host, ask) = pe();
+        let mut session = Session::default();
+        let code = code_of(&asked_with_session(&mut session, ask, &mut host));
+        assert!(code.contains("start_here"), "{code}");
+        assert_eq!((host.mapped, image(&session).patched_bytes()), (0, 0));
+    }
+
+    /// The gap is part of radare2's layout: a map placed there later is another view.
+    #[test]
+    fn a_map_over_the_pe_headers_is_another_view() {
+        let (mut host, ask) = pe();
+        let mut session = Session::default();
+        code_of(&asked_with_session(&mut session, again(&ask), &mut host));
+        let identity = state(&session).0;
+        host.fds.insert(9, vec![0; 0x200]);
+        host.maps.push((0x1_4000_0000, 0x200, 9, 0));
+        code_of(&asked_with_session(&mut session, ask, &mut host));
+        assert_ne!(state(&session).0, identity);
+    }
+
+    /// A descriptor write inside the headers, where radare2 maps nothing, is read again from the
+    /// descriptor and patched where the container places it.
+    #[test]
+    fn a_descriptor_write_inside_the_pe_headers_is_read_again() {
+        let (mut host, ask) = pe();
+        let mut session = Session::default();
+        code_of(&asked_with_session(&mut session, again(&ask), &mut host));
+        let (identity, revision) = state(&session);
+        let header = 0x1_4000_0000 + 0x3c;
+        assert_ne!(
+            image(&session).read(header, 1).as_deref(),
+            Some(&[0x99][..])
+        );
+        let written = host.write(FILE, 0x3c, &[0x99]);
+        session.wrote([written]);
+        code_of(&asked_with_session(&mut session, ask, &mut host));
+        assert_eq!(state(&session).0, identity);
+        assert!(state(&session).1 > revision);
+        assert_eq!(
+            image(&session).read(header, 1).as_deref(),
+            Some(&[0x99][..])
+        );
+        assert_eq!(host.mapped, 0, "the descriptor, not a map, was read");
+    }
+
+    /// Only radare2's cache writes where it maps nothing, and no space reads it there: refused
+    /// with the way out, and the next request without it answers.
+    #[test]
+    fn a_cache_write_where_radare2_maps_nothing_is_refused() {
+        let (mut host, ask) = pe();
+        let at = 0x1_4000_0000;
+        host.cache.push((at, vec![0x90]));
+        let cached = |mode: &str| Request {
+            cached: std::iter::once(at..at + 1).collect(),
+            mode: mode.into(),
+            ..again(&ask)
+        };
+        let reason = "radare2's cache holds a write at 0x140000000..0x140000001, where it maps nothing; drop it (wc- 0x140000000 0x140000001) to decompile";
+        assert_refused(
+            cached("j"),
+            cached(""),
+            &mut host,
+            reason,
+            Err(reason.into()),
+        );
+        let mut session = Session::default();
+        let refused = asked_with_session(&mut session, cached("j"), &mut host);
+        assert!(refused.contains(reason), "{refused}");
+        host.cache.clear();
+        code_of(&asked_with_session(&mut session, ask, &mut host));
+    }
+
+    /// A segment's map radare2 drops (`om-`) leaves the container's layout: the file's bytes stand
+    /// where radare2 now holds none, and the function answers from them.
+    #[test]
+    fn a_code_map_radare2_drops_reads_the_file_as_the_container_places_it() {
+        let (mut host, ask) = rv_o0g();
+        let before = asked_with_session(&mut Session::default(), again(&ask), &mut host);
+        host.maps
+            .retain(|(at, size, ..)| !(*at..*at + *size).contains(&ask.seek));
+        let mut session = Session::default();
+        let after = asked_with_session(&mut session, ask, &mut host);
+        assert_eq!(code_of(&after), code_of(&before));
+        assert_eq!(host.mapped, 0);
+    }
+
+    /// A raw map's bytes are radare2's alone: where it maps nothing under one, it is refused.
+    #[test]
+    fn a_raw_map_with_a_gap_is_refused() {
+        let mut host = memory();
+        host.maps = vec![(0, 32, FILE, 0)];
+        let refused = asked_with(request("x86", "j"), &mut host).expect("a document");
+        let document: serde_json::Value = serde_json::from_str(&refused).expect("JSON");
+        assert_eq!(document["code"], "", "{document}");
+        assert_eq!(document["errors"], serde_json::json!(["unmapped 0x0"]));
     }
 
     /// `ask`'s answer from `session`, an error said as its text.

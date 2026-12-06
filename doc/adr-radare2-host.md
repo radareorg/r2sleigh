@@ -29,11 +29,14 @@ Invariants
 
 1. **Source is immutable during a request.** Every libr call runs in `core.c` on radare2's calling
    thread, before the request; `Source::read` (engine pool workers too) reads only the image.
-2. **The bytes are radare2's or refused.** A segment the container maps that radare2 maps nothing
-   at is refused; another map layout (`om`) or another descriptor object is another view, read
-   anew. A reopen (`oo`) keeps the fd, the maps and the bin's id, but opens its descriptor before
-   closing the old, so the object's address names it. Segments and permissions are what the
-   container states, never radare2's maps (`-w` makes every map writable).
+2. **The bytes are radare2's or the file's.** Where radare2 maps nothing under a segment the
+   container maps it holds no byte (its `0xff` is fill), so the view holds the descriptor's bytes
+   as the container places them, read again where a write event names them; a cache write there,
+   which no space can read, is refused until dropped (`wc- A B`). The gap is part of the layout:
+   another map layout (`om`) or another descriptor object is another view, read anew. A reopen
+   (`oo`) keeps the fd, the maps and the bin's id, but opens its descriptor before closing the
+   old, so the object's address names it. Segments and permissions are what the container
+   states, never radare2's maps (`-w` makes every map writable).
 3. **What radare2 may have written is read again.** `R_EVENT_IO_WRITE` names a descriptor offset
    but no descriptor, so every map of that offset but a zero fill is read again: an
    over-approximation, and only a byte that differs is patched. The cache has no event, so its
@@ -101,8 +104,11 @@ Not seen
   where radare2 reuses the descriptor's address, fd and bin id.
 - A byte radare2 wrote and later restored stays patched, holding the restored value.
 
-Open
-----
+Judged
+------
 
-- Every PE is refused: r2image maps its headers at the image base, as the Windows loader does, and
-  radare2 maps nothing there (`radare2 maps nothing at 0x400000..0x401000`).
+- radare2 maps no PE headers (`bin_pe`'s maps start at the first section; measured on radare2
+  fcbf271203), while r2image maps them at the image base as the Windows loader does: the header
+  page is a gap, and the plugin's C equals r2s's `pdd` on `seh_x64.exe`, `testapp-msvc64.exe`,
+  `cpp_sample.exe` and `pe_imports_x64.dll`. An `om-` of a section's map is the same gap: no note
+  is said, as no byte radare2 holds disagrees, and layout is the container's (invariant 2).
