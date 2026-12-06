@@ -50,6 +50,32 @@ Invariants
    radare2's bytes under the container's permissions, as r2s reads the file's. Only a file out of
    the ELF specification's ascending `p_vaddr` order shows the difference.
 
+Threads
+-------
+
+radare2 calls the plugin from whichever thread runs the command: the main thread for a sync
+command, a new thread per task for iaito's background `pd:s`. The engine's program is `!Send`
+(`Rc` in the query database, and its decoder shares an `Rc` with the building thread's
+thread-local cache), so it never follows those calls:
+
+- **The engine thread owns the program.** `host::engine::Engine`, the handle `r2s_host_new`
+  returns, starts one thread (`r2s-engine`, 8 MiB stack, as `r2engine::pool::WORKER_STACK`) at
+  the first request; every `Loaded`/`OpenProgram` is built, refreshed, rendered and dropped there,
+  and `r2s_host_free` joins it. The handle is `Send` by construction (a compile-time assertion);
+  the program is not, so it cannot leave that thread.
+- **radare2's calling thread owns libr.** It sends the request and blocks in `r2s_host_run`,
+  answering the engine's host calls until the answer arrives: `Read{space, address, size}` →
+  bytes or error, `Pieces{address, size}` → pieces or error, then `Done{answer, notes}`. Each
+  request has its own pair of channels, so a call that ends early (an unwind) fails the engine's
+  next host call, and the caller waits out that request before it returns.
+- **The break crosses as a reader.** The console flag's reader (`ffi::Break`, the one `unsafe impl
+  Send`) goes with the request; the engine's watcher polls it into D689's token as before, and the
+  engine drops it before answering.
+- **A panic on the engine thread** is caught there, refuses the request ("r2s engine panicked while
+  answering radare2"), and drops the loaded view; the same thread answers on and reads the view
+  whole again. A thread that ended anyway is started afresh, with a fresh session, at the next
+  request.
+
 Cost
 ----
 

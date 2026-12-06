@@ -1,6 +1,5 @@
-use super::{
-    Backing, Descriptor, HELP, Host, Piece, RawMap, Refusal, Request, Session, Space, Unstatic,
-};
+use super::engine::{Engine, PANICKED};
+use super::{Backing, Descriptor, HELP, Host, Piece, RawMap, Refusal, Request, Space, Unstatic};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -138,7 +137,7 @@ struct Break {
 }
 
 // radare2's ^C handler and iaito's cancel write the flag from other threads; the console
-// outlives the call, which joins every reader before it returns.
+// outlives the call, and the engine thread drops every reader before the call returns.
 unsafe impl Send for Break {}
 unsafe impl Sync for Break {}
 
@@ -258,13 +257,14 @@ fn owned(text: String) -> *mut c_char {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn r2s_host_new() -> *mut Session {
+extern "C" fn r2s_host_new() -> *mut Engine {
     crate::allocator::install();
-    Box::into_raw(Box::new(Session::default()))
+    Box::into_raw(Box::new(Engine::default()))
 }
 
+/// Joins the engine thread, which drops the program there.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn r2s_host_free(session: *mut Session) {
+unsafe extern "C" fn r2s_host_free(session: *mut Engine) {
     if !session.is_null() {
         drop(unsafe { Box::from_raw(session) });
     }
@@ -279,7 +279,7 @@ unsafe extern "C" fn r2s_host_str_free(text: *mut c_char) {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn r2s_host_run(
-    session: *mut Session,
+    session: *mut Engine,
     input: *mut Call,
     output: *mut *mut c_char,
 ) -> i32 {
@@ -288,28 +288,24 @@ unsafe extern "C" fn r2s_host_run(
     }
     unsafe { output.write(ptr::null_mut()) };
     let mut requested = String::new();
+    let mut notes = Vec::new();
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let session = unsafe { session.as_mut() }.ok_or("missing engine session")?;
+        let engine = unsafe { session.as_mut() }.ok_or("missing engine session")?;
         let call = unsafe { input.as_mut() }.ok_or("missing radare2 request")?;
         // Every call hands its writes over, whatever it answers.
-        session.wrote(call.written()?);
+        engine.wrote(call.written()?);
         let mode = string(call.mode)?;
         requested.clone_from(&mode);
         if mode.ends_with('?') {
             return Ok(HELP.to_owned());
         }
         let request = call.request(mode)?;
-        session.run(request, call)
+        let answered = engine.run(request, call);
+        notes = answered.notes;
+        answered.result
     }))
-    .unwrap_or_else(|_| {
-        // A view a panic left partly refreshed is read whole again.
-        if let Some(session) = unsafe { session.as_mut() } {
-            session.loaded = None;
-        }
-        Err(Refusal::from("r2s engine panicked while answering radare2"))
-    });
-    let notes = unsafe { session.as_ref() }.map(Session::notes);
-    let result = super::answered(&requested, result, notes.unwrap_or_default());
+    .unwrap_or_else(|_| Err(Refusal::from(PANICKED)));
+    let result = super::answered(&requested, result, notes);
     let (status, text) = match result {
         Ok(text) => (0, text),
         Err(error) => (1, error),

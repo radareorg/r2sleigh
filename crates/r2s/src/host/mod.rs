@@ -1,5 +1,6 @@
 //! Decompiler adapter for the radare2 core plugin.
 
+mod engine;
 mod ffi;
 
 use crate::opened::Opened;
@@ -150,7 +151,8 @@ impl Piece {
     }
 }
 
-/// radare2, called only from the thread radare2 called r2s on, but for its break.
+/// radare2, called only from the thread radare2 called r2s on, but for its break; the engine
+/// thread holds a proxy whose calls that thread answers (`engine::Remote`).
 trait Host {
     fn read(&mut self, space: Space, address: u64, size: usize) -> Result<Vec<u8>, String>;
 
@@ -484,8 +486,8 @@ fn merged(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
     out
 }
 
-/// Run `work` here, on radare2's thread, while a watcher polls radare2's break into `stop`:
-/// the engine is never called from, and never calls into radare2 on, another thread (D748).
+/// Run `work` here, on the engine's thread, while a watcher polls radare2's break into `stop`;
+/// the watcher calls nothing but the break's reader (D748, doc/adr-radare2-host.md "Threads").
 fn watched<T>(
     breaked: impl Fn() -> bool + Send + Sync,
     stop: &AtomicBool,
@@ -994,6 +996,7 @@ fn document(
 
 #[cfg(test)]
 mod tests {
+    use super::engine::Engine;
     use super::*;
 
     /// The file's descriptor, as radare2 numbers its first.
@@ -1477,23 +1480,90 @@ mod tests {
         Ok(serde_json::from_str(&text).expect("one JSON document"))
     }
 
+    /// `mode` asked of `engine`'s thread over `host`, as `r2s_host_run` asks it.
+    fn engine_asked(
+        engine: &mut Engine,
+        host: &mut (impl Host + 'static),
+        mode: &str,
+    ) -> Result<String, String> {
+        let answer = engine.run(request("x86", mode), host);
+        answered(mode, answer.result, answer.notes)
+    }
+
     #[test]
     fn a_break_stops_the_request_and_the_next_answers_whole() {
-        let mut session = Session::default();
+        let mut engine = Engine::default();
         let mut host = memory();
         let whole = asked(&mut Session::default(), &mut memory(), "x86", "j");
         host.breaked.store(true, Ordering::SeqCst);
         // radare2's console drops a broken command's output, so even JSON says it on stderr.
         assert_eq!(
-            asked(&mut session, &mut host, "x86", "j"),
+            engine_asked(&mut engine, &mut host, "j"),
             Err(STOPPED.into())
         );
         assert_eq!(
-            asked(&mut session, &mut host, "x86", ""),
+            engine_asked(&mut engine, &mut host, ""),
             Err(STOPPED.into())
         );
         host.breaked.store(false, Ordering::SeqCst);
-        assert_eq!(asked(&mut session, &mut host, "x86", "j"), whole);
+        assert_eq!(engine_asked(&mut engine, &mut host, "j"), whole);
+    }
+
+    /// radare2 calls from a new thread per task: each request, one thread's after another's has
+    /// exited, answers on the engine's own thread from the one program the first one loaded.
+    #[test]
+    fn requests_from_two_exited_radare2_threads_answer_from_one_program() {
+        let whole = asked(&mut Session::default(), &mut memory(), "x86", "j");
+        assert!(
+            whole
+                .as_deref()
+                .is_ok_and(|code| code.contains("carrier_u32(1);"))
+        );
+        let on_another_thread = |mut engine: Engine| {
+            thread::spawn(move || {
+                let mut host = memory();
+                let answer = engine_asked(&mut engine, &mut host, "j");
+                (engine, answer, host.mapped)
+            })
+            .join()
+            .expect("radare2's thread answered")
+        };
+        let (engine, first, loaded) = on_another_thread(Engine::default());
+        let (_, second, refreshed) = on_another_thread(engine);
+        assert_eq!((first, second), (whole.clone(), whole));
+        // The second request found the first's program: nothing changed, nothing read again.
+        assert_eq!((loaded, refreshed), (64, 0));
+    }
+
+    /// [`memory`], its break's reader panicking: a panic on the engine thread.
+    struct Panicking(Memory);
+
+    impl Host for Panicking {
+        fn read(&mut self, space: Space, address: u64, size: usize) -> Result<Vec<u8>, String> {
+            self.0.read(space, address, size)
+        }
+
+        fn pieces(&mut self, address: u64, size: u64) -> Result<Vec<Piece>, String> {
+            self.0.pieces(address, size)
+        }
+
+        fn breaking(&self) -> impl Fn() -> bool + Send + Sync + use<> {
+            || panic!("a break reader panicked")
+        }
+    }
+
+    /// A panic on the engine thread is a refusal; the thread answers on, its view read whole again.
+    #[test]
+    fn an_engine_panic_refuses_and_the_next_request_reads_the_view_whole() {
+        let mut engine = Engine::default();
+        let whole = engine_asked(&mut engine, &mut memory(), "j");
+        let panicked = engine_asked(&mut engine, &mut Panicking(memory()), "j");
+        let document: serde_json::Value =
+            serde_json::from_str(&panicked.expect("a document")).expect("JSON");
+        assert_eq!(document["errors"], serde_json::json!([engine::PANICKED]));
+        let mut host = memory();
+        assert_eq!(engine_asked(&mut engine, &mut host, "j"), whole);
+        assert_eq!(host.mapped, 64);
     }
 
     #[test]
