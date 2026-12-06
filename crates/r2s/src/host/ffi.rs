@@ -314,6 +314,11 @@ unsafe extern "C" fn r2s_host_run(
     let said = super::said(&requested, result, notes);
     unsafe { output.write(owned(said.output)) };
     if !said.aside.is_empty() {
+        debug_assert!(
+            !said.aside.iter().any(|note| note.contains('\n')),
+            "{:?}",
+            said.aside
+        );
         unsafe { aside.write(owned(said.aside.join("\n"))) };
     }
     said.status

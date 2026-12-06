@@ -459,8 +459,8 @@ static RCmdResult decompile(RCmdContext *ctx, RStrs suffix, size_t arg) {
 		}
 		r2s_host_str_free (output);
 	}
-	// What a document says in `errors`, every other answer says in radare2's log, after it.
-	// Read in place: Rust frees the string by its length.
+	// What a document says in `errors`, every other answer says in radare2's log, after it, one
+	// note per line (`r2s_host_run`). Read in place: Rust frees the string by its length.
 	for (const char *note = aside; note && *note;) {
 		const char *end = strchr (note, '\n');
 		int len = end? (int)(end - note): (int)strlen (note);

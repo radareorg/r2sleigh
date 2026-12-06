@@ -1636,11 +1636,16 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for SurveyQuery {
             .map(|(entry, walk)| (entry, walk.map(|walk| walk.thumb)))
             .collect();
         // `function_at` answers a stated start as listed unsurveyed; the seedless return has none.
-        debug_assert!((view.stated_starts().iter()).all(|(start, _)| {
+        let unlisted = (view.stated_starts().iter()).find(|(start, _)| {
             (found.functions)
-                .binary_search_by_key(&start, |found| found.address)
-                .is_ok()
-        }));
+                .binary_search_by_key(start, |found| found.address)
+                .is_err()
+        });
+        if let Some((start, _)) = unlisted {
+            return Err(format!(
+                "the survey does not list the stated start {start:#x}"
+            ));
+        }
         Ok(Surveyed(Arc::new(Survey {
             functions: found.functions,
             placeless,

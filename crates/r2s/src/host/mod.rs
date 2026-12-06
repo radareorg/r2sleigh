@@ -722,8 +722,8 @@ enum AnnotationKind {
 struct CodeMeta<'a> {
     code: &'a str,
     annotations: Vec<Annotation>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    errors: Vec<String>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    errors: &'a [String],
 }
 
 /// What a request answers before radare2's channels are chosen.
@@ -751,18 +751,20 @@ struct Said {
 fn said(mode: &str, result: Result<Body, Refusal>, notes: Vec<String>) -> Said {
     let mode = Mode::parse(mode).ok();
     let notes = if mode.is_some() { notes } else { Vec::new() };
-    let documented = |code: &str, annotations, errors| match document(code, annotations, errors) {
-        Ok(output) => Said {
-            status: 0,
-            output,
-            aside: Vec::new(),
-        },
-        Err(error) => Said {
-            status: 1,
-            output: error,
-            aside: Vec::new(),
-        },
-    };
+    let documented =
+        |code: &str, annotations, errors: Vec<String>| match document(code, annotations, &errors) {
+            Ok(output) => Said {
+                status: 0,
+                output,
+                aside: Vec::new(),
+            },
+            // No document holds them, so what it would have said is logged aside.
+            Err(error) => Said {
+                status: 1,
+                output: error,
+                aside: errors,
+            },
+        };
     let (status, output) = match result {
         Ok(Body::Document { code, annotations }) => return documented(&code, annotations, notes),
         Err(Refusal::Said(reason)) if mode.is_some_and(Mode::documented) => {
@@ -823,6 +825,9 @@ impl Loaded {
                 _ => Ok(Body::Text(text.to_owned())),
             };
         };
+        if mode == Mode::Plain {
+            return Ok(Body::Text(text.to_owned()));
+        }
         let emission = function.emission();
         let definition = Definition {
             text,
@@ -836,7 +841,6 @@ impl Loaded {
             annotations,
         };
         match mode {
-            Mode::Plain => Ok(Body::Text(text.to_owned())),
             Mode::Helpers => Ok(Body::Text(emission.unit().to_owned())),
             Mode::Json => Ok(documented(definition.annotated(spans, None)?)),
             Mode::Blocks => {
@@ -848,14 +852,16 @@ impl Loaded {
                 .map(Body::Text),
             Mode::Offsets => definition.offsets().map(Body::Text),
             Mode::Comment => definition.comments().map(Body::Text),
-            Mode::Linear | Mode::Lift => unreachable!(),
+            Mode::Plain | Mode::Linear | Mode::Lift => unreachable!(),
         }
     }
 
     /// The function's C as `pdc` prints it, or the engine's refusal comment.
     fn plain(&mut self, entry: u64) -> Result<String, String> {
-        let rendering = self.program.rendered(entry)?;
-        Ok(rendering.response.output.text().to_owned())
+        match self.render(entry, Mode::Plain)? {
+            Body::Text(text) => Ok(text),
+            Body::Document { .. } => unreachable!("`pdc` answers text"),
+        }
     }
 
     /// What a document says beside its code: a width the system refused its workers (D695).
@@ -1068,11 +1074,7 @@ fn instruction_at(graph: &FunctionGraph, origin: u64) -> Option<&r2engine::query
     block.lines.get(index)
 }
 
-fn document(
-    code: &str,
-    annotations: Vec<Annotation>,
-    errors: Vec<String>,
-) -> Result<String, String> {
+fn document(code: &str, annotations: Vec<Annotation>, errors: &[String]) -> Result<String, String> {
     let meta = CodeMeta {
         code,
         annotations,

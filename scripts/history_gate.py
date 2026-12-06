@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Fail if an answer depends on the commands run before it (ROADMAP D573).
 
-`pdd`, `pdf` and `afi` answer in the closed world and `afb` and `agf` the walk (OR7) of the function
-holding the address (D749), so each at an address is a function of the bytes and the request. For each function of the list this
-runs each command alone, after `aa`, after `afl`, and inside one session that asks the binary's
-whole list, forward and reversed, and compares stdout, stderr and the exit status. The order runs
-cover what the database holds between requests. A refusal is an answer too: at an address no
-listed body holds (D749) every command must refuse alike in every history.
+`pdd`, `pdf` and `afi` answer in the closed world and `afb` and `agf` the walk (OR7) of the
+function holding the address (D749), so each at an address is a function of the bytes and the
+request. For each function of the list this runs each command alone, after `aa`, after `afl`, and
+inside one session that asks the binary's whole list, forward and reversed, and compares stdout,
+stderr and the exit status. The order runs cover what the database holds between requests. A
+refusal is an answer too: at an address no listed body holds (D749) every command must refuse alike
+in every history.
 
 The radare2 test binaries (`--bins`) and the repository's fixtures always run; DecBench's stripped
 builds run where `--decbench` names the directory holding `O2/<project>/stripped/<binary>`.
