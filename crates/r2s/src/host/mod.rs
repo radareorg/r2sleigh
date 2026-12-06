@@ -191,12 +191,12 @@ impl Session {
         self.written.extend(offsets);
     }
 
-    fn run(&mut self, request: Request, host: &mut impl Host) -> Result<String, Refusal> {
+    fn run(&mut self, request: Request, host: &mut impl Host) -> Result<Body, Refusal> {
+        self.placed = None;
         if request.mode.ends_with('?') {
-            return Ok(HELP.to_owned());
+            return Ok(Body::Text(HELP.to_owned()));
         }
         let mode = Mode::parse(&request.mode)?;
-        self.placed = None;
         self.load(request.target, request.cached, host)?;
         let loaded = self.loaded.as_mut().expect("an accepted host view");
         loaded.program.set_threads(request.threads)?;
@@ -214,10 +214,9 @@ impl Session {
             // A reader outside any request (`functions`) unwinds where it was stopped too.
             Stopped::caught(|| {
                 let entry = loaded.placed(seek, hint, placed)?;
-                let notes = placed.iter().cloned().chain(loaded.notes()).collect();
                 match mode {
-                    Mode::Linear => loaded.linear(entry, count),
-                    mode => loaded.render(entry, mode, notes),
+                    Mode::Linear => loaded.linear(entry, count).map(Body::Text),
+                    mode => loaded.render(entry, mode),
                 }
             })
         });
@@ -229,8 +228,8 @@ impl Session {
         }
     }
 
-    /// What every document of this session says beside its answer: the request's placement, then
-    /// the session's.
+    /// What every answer of this session says beside it: the request's placement, then the
+    /// session's; [`said`] alone spells them.
     fn notes(&self) -> Vec<String> {
         let session = self.loaded.as_ref().map(Loaded::notes).unwrap_or_default();
         self.placed.iter().cloned().chain(session).collect()
@@ -691,7 +690,7 @@ impl Mode {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 struct Annotation {
     start: usize,
     end: usize,
@@ -699,7 +698,7 @@ struct Annotation {
     kind: AnnotationKind,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum AnnotationKind {
     Offset {
@@ -727,20 +726,56 @@ struct CodeMeta<'a> {
     errors: Vec<String>,
 }
 
-/// A refused JSON request still answers radare2's document, its reason then the session's `notes`
-/// in `errors` (iaito reads only stdout); other modes, and a break in any mode, report an error.
-fn answered(
-    mode: &str,
-    result: Result<String, Refusal>,
-    notes: Vec<String>,
-) -> Result<String, String> {
-    match result {
-        Ok(answer) => Ok(answer),
-        Err(Refusal::Stopped) => Err(STOPPED.to_owned()),
-        Err(Refusal::Said(reason)) if Mode::parse(mode).is_ok_and(Mode::documented) => {
-            document("", Vec::new(), [reason].into_iter().chain(notes).collect())
+/// What a request answers before radare2's channels are chosen.
+#[derive(Debug)]
+enum Body {
+    Text(String),
+    /// radare2's `{code, annotations, errors}` document, its `errors` still to be said.
+    Document {
+        code: String,
+        annotations: Vec<Annotation>,
+    },
+}
+
+/// A request's answer in radare2's channels: its status, what it prints (or logs as its error)
+/// and the notes radare2 logs beside it.
+#[derive(Debug, PartialEq, Eq)]
+struct Said {
+    status: i32,
+    output: String,
+    aside: Vec<String>,
+}
+
+/// The one place notes are spelled: a document's `errors` hold them, even refused (iaito reads
+/// only stdout); any other answer, refusal or break logs them aside. A mode no request ran says none.
+fn said(mode: &str, result: Result<Body, Refusal>, notes: Vec<String>) -> Said {
+    let mode = Mode::parse(mode).ok();
+    let notes = if mode.is_some() { notes } else { Vec::new() };
+    let documented = |code: &str, annotations, errors| match document(code, annotations, errors) {
+        Ok(output) => Said {
+            status: 0,
+            output,
+            aside: Vec::new(),
+        },
+        Err(error) => Said {
+            status: 1,
+            output: error,
+            aside: Vec::new(),
+        },
+    };
+    let (status, output) = match result {
+        Ok(Body::Document { code, annotations }) => return documented(&code, annotations, notes),
+        Err(Refusal::Said(reason)) if mode.is_some_and(Mode::documented) => {
+            return documented("", Vec::new(), [reason].into_iter().chain(notes).collect());
         }
-        Err(Refusal::Said(reason)) => Err(reason),
+        Ok(Body::Text(text)) => (0, text),
+        Err(Refusal::Said(reason)) => (1, reason),
+        Err(Refusal::Stopped) => (1, STOPPED.to_owned()),
+    };
+    Said {
+        status,
+        output,
+        aside: notes,
     }
 }
 
@@ -775,9 +810,9 @@ impl Loaded {
             .map_err(|uncontained| uncontained.to_string())
     }
 
-    fn render(&mut self, entry: u64, mode: Mode, notes: Vec<String>) -> Result<String, String> {
+    fn render(&mut self, entry: u64, mode: Mode) -> Result<Body, String> {
         if mode == Mode::Lift {
-            return self.program.lifted(entry);
+            return self.program.lifted(entry).map(Body::Text);
         }
         let rendering = self.program.rendered(entry)?;
         let text = rendering.response.output.text();
@@ -785,7 +820,7 @@ impl Loaded {
             // A document says the typed reason in `errors`, never a refusal comment as `code`.
             return match RenderRefusalJson::of(&rendering) {
                 Some(refused) if mode.documented() => Err(refused.reason),
-                _ => Ok(text.to_owned()),
+                _ => Ok(Body::Text(text.to_owned())),
             };
         };
         let emission = function.emission();
@@ -796,19 +831,31 @@ impl Loaded {
             entry,
         };
         let spans = (emission.roles(), emission.references());
+        let documented = |annotations| Body::Document {
+            code: text.to_owned(),
+            annotations,
+        };
         match mode {
-            Mode::Plain => Ok(text.to_owned()),
-            Mode::Helpers => Ok(emission.unit().to_owned()),
-            Mode::Json => document(text, definition.annotated(spans, None)?, notes),
+            Mode::Plain => Ok(Body::Text(text.to_owned())),
+            Mode::Helpers => Ok(Body::Text(emission.unit().to_owned())),
+            Mode::Json => Ok(documented(definition.annotated(spans, None)?)),
             Mode::Blocks => {
                 let graph = self.program.function_graph(entry)?;
-                document(text, definition.annotated(spans, Some(&graph))?, notes)
+                Ok(documented(definition.annotated(spans, Some(&graph))?))
             }
-            Mode::Assembly => definition.assembly(&self.program.function_graph(entry)?),
-            Mode::Offsets => definition.offsets(),
-            Mode::Comment => definition.comments(),
+            Mode::Assembly => definition
+                .assembly(&self.program.function_graph(entry)?)
+                .map(Body::Text),
+            Mode::Offsets => definition.offsets().map(Body::Text),
+            Mode::Comment => definition.comments().map(Body::Text),
             Mode::Linear | Mode::Lift => unreachable!(),
         }
+    }
+
+    /// The function's C as `pdc` prints it, or the engine's refusal comment.
+    fn plain(&mut self, entry: u64) -> Result<String, String> {
+        let rendering = self.program.rendered(entry)?;
+        Ok(rendering.response.output.text().to_owned())
     }
 
     /// What a document says beside its code: a width the system refused its workers (D695).
@@ -826,14 +873,14 @@ impl Loaded {
             return Err("linear decompilation requires a count from 1 through 32".into());
         }
         let functions = self.program.functions()?;
-        let mut out = self.render(entry, Mode::Plain, Vec::new())?;
+        let mut out = self.plain(entry)?;
         for function in functions
             .iter()
             .filter(|f| f.address > entry)
             .take(count - 1)
         {
             out.push('\n');
-            out.push_str(&self.render(function.address, Mode::Plain, Vec::new())?);
+            out.push_str(&self.plain(function.address)?);
         }
         Ok(out)
     }
@@ -1635,15 +1682,37 @@ mod tests {
         }
     }
 
-    /// A refused JSON request's `errors` hold its reason, then what the session notes.
+    /// A refused JSON request's `errors` hold its reason, then what the session notes; a refused
+    /// or stopped text request logs its reason and the notes aside.
     #[test]
-    fn a_refused_document_carries_the_session_notes_after_its_reason() {
+    fn a_refused_answer_carries_the_session_notes_after_its_reason() {
         let refused = || Err(Refusal::from("why"));
         let note = || vec!["r2s.threads=8: the workers did not start (no); one thread read".into()];
         let text = answered("j", refused(), note()).expect("a document");
         let document: serde_json::Value = serde_json::from_str(&text).expect("JSON");
         assert_eq!(document["errors"], serde_json::json!(["why", note()[0]]));
-        assert_eq!(answered("", refused(), note()), Err("why".into()));
+        let aside = |output: &str| Said {
+            status: 1,
+            output: output.into(),
+            aside: note(),
+        };
+        assert_eq!(said("", refused(), note()), aside("why"));
+        for mode in ["", "j"] {
+            assert_eq!(said(mode, Err(Refusal::Stopped), note()), aside(STOPPED));
+        }
+    }
+
+    /// `said`'s output as a test reads an answer: printed, or the error radare2 logs.
+    fn answered(
+        mode: &str,
+        result: Result<Body, Refusal>,
+        notes: Vec<String>,
+    ) -> Result<String, String> {
+        let said = said(mode, result, notes);
+        match said.status {
+            0 => Ok(said.output),
+            _ => Err(said.output),
+        }
     }
 
     fn answer(arch: &str, mode: &str) -> Result<serde_json::Value, String> {
@@ -1931,6 +2000,64 @@ mod tests {
         assert!(code.contains(" entry0("), "{code}");
         let said = "radare2's function at 0x21016c is not r2s's: r2s reads the one at 0x210178 holding 0x21016c";
         assert_eq!(dcmp["errors"], serde_json::json!([said]));
+    }
+
+    /// Every mode says radare2's differing start once: a document in `errors`, any other mode
+    /// aside, never in what it prints (D748, D749).
+    #[test]
+    fn every_mode_says_the_notes_once() {
+        let path = format!("{}/../../tests/fixtures/rv_O0g", env!("CARGO_MANIFEST_DIR"));
+        let file = std::fs::read(path).expect("the fixture");
+        let base = Image::parse(file.clone()).expect("an ELF");
+        let base = base.container().base_address;
+        let mut host = elf(file, base);
+        let note =
+            "radare2's function at 0x1200 is not r2s's: r2s reads the one at 0x120a holding 0x121b";
+        let mut session = Session::default();
+        // A mode left out of `asked` fails here: each has its own slot.
+        let slot = |mode| match mode {
+            Mode::Plain => 0,
+            Mode::Json => 1,
+            Mode::Blocks => 2,
+            Mode::Offsets => 3,
+            Mode::Assembly => 4,
+            Mode::Helpers => 5,
+            Mode::Comment => 6,
+            Mode::Linear => 7,
+            Mode::Lift => 8,
+        };
+        let asked = ["", "j", "jb", "o", "a", "c", "*", "l", "il"];
+        let mut seen = [false; 9];
+        for spelled in asked {
+            let mode = Mode::parse(spelled).expect("a mode");
+            seen[slot(mode)] = true;
+            let mut ask = file_request(&host, base);
+            (ask.seek, ask.entry, ask.mode) = (0x121b, Some(0x1200), spelled.into());
+            let result = session.run(ask, &mut host);
+            let said = said(spelled, result, session.notes());
+            assert_eq!(said.status, 0, "{spelled}: {said:?}");
+            assert_eq!(
+                said.output.matches(note).count(),
+                mode.documented() as usize,
+                "{spelled}"
+            );
+            if mode.documented() {
+                let document: serde_json::Value = serde_json::from_str(&said.output).expect("JSON");
+                assert_eq!(document["errors"], serde_json::json!([note]), "{spelled}");
+                assert!(said.aside.is_empty(), "{spelled}: {said:?}");
+            } else {
+                assert_eq!(said.aside, [note], "{spelled}");
+            }
+        }
+        assert_eq!(seen, [true; 9]);
+        // Help and an unknown mode ran no request, so they say none of the session's notes.
+        for (spelled, status) in [("?", 0), ("x", 1)] {
+            let mut ask = file_request(&host, base);
+            (ask.seek, ask.entry, ask.mode) = (0x121b, Some(0x1200), spelled.into());
+            let result = session.run(ask, &mut host);
+            let said = said(spelled, result, vec![note.into()]);
+            assert_eq!((said.status, said.aside), (status, Vec::<String>::new()));
+        }
     }
 
     /// `classify` (0x120a) holds 0x121b: radare2's start agreeing says nothing, and one that

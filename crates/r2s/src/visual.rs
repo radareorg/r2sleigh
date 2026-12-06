@@ -26,10 +26,10 @@ pub(crate) fn open(session: &mut Session) -> Result<String, String> {
     Ok(String::new())
 }
 
-/// `agf`: the control-flow graph of the function at the address, drawn as text.
+/// `agf`: the control-flow graph of the function holding the address (D749), drawn as text.
 pub(crate) fn agf(session: &mut Session, argument: &str) -> Result<String, String> {
-    // The walk alone answers (OR7), so the address is the entry; no survey says what holds it.
-    let entry = crate::commands::parse_number(session, argument)?;
+    let address = crate::commands::parse_number(session, argument)?;
+    let entry = session.containing(address)?;
     let graph = graph_of(session, entry)?;
     Ok(r2s_tui::graph::text(&graph).trim_end().to_owned())
 }

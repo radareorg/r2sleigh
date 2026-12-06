@@ -68,7 +68,7 @@ _Static_assert (sizeof (R2sPiece) == 48, "R2sPiece layout");
 
 extern R2sSession *r2s_host_new(void);
 extern void r2s_host_free(R2sSession *session);
-extern int32_t r2s_host_run(R2sSession *session, R2sCall *call, char **output);
+extern int32_t r2s_host_run(R2sSession *session, R2sCall *call, char **output, char **aside);
 extern void r2s_host_str_free(char *output);
 extern char *r2s_host_default_threads(uint32_t *width);
 extern const char R2S_HOST_VERSION[];
@@ -437,8 +437,9 @@ static RCmdResult decompile(RCmdContext *ctx, RStrs suffix, size_t arg) {
 		.threads = (uint32_t)r_config_get_i (core->config, "r2s.threads"),
 	};
 	char *output = NULL;
+	char *aside = NULL;
 	r_cons_break_push (ctx->cons, NULL, NULL);
-	int status = r2s_host_run (host->engine, &call, &output);
+	int status = r2s_host_run (host->engine, &call, &output, &aside);
 	r_cons_break_pop (ctx->cons);
 	r_th_lock_leave (host->lock);
 	free (written);
@@ -458,6 +459,15 @@ static RCmdResult decompile(RCmdContext *ctx, RStrs suffix, size_t arg) {
 		}
 		r2s_host_str_free (output);
 	}
+	// What a document says in `errors`, every other answer says in radare2's log, after it.
+	// Read in place: Rust frees the string by its length.
+	for (const char *note = aside; note && *note;) {
+		const char *end = strchr (note, '\n');
+		int len = end? (int)(end - note): (int)strlen (note);
+		R_LOG_WARN ("%.*s", len, note);
+		note += len + (end? 1: 0);
+	}
+	r2s_host_str_free (aside);
 	free (identity);
 	free (mode);
 	return (RCmdResult) { .status = status };

@@ -1518,8 +1518,27 @@ fn a_function_graph_is_drawn_with_its_branches_and_its_loop() {
     assert!(refused.out.contains("nothing mapped"), "{}", refused.out);
 }
 
-/// `afb` and `agf` answer from the walk alone (OR7, D55) on x86-64 and AArch64: R2S_STATS counts
-/// one walk and no survey, analysis, seal, callee read, resolution, reference index or boundary.
+/// `afb` and `agf` inside a function answer the function holding the address, not a walk begun
+/// there; padding no listed body holds is refused, as `afi` refuses it (D749).
+#[test]
+fn the_blocks_and_the_graph_inside_a_function_are_the_holders() {
+    // `fnv1a32`'s loop head, and the `nop` padding between its `ret` and its `je` target.
+    let (inside, padding) = ("0x401348", "0x40135d");
+    for command in ["afb", "agf"] {
+        let entry = r2s(&format!("{command} @ {FNV1A32}"));
+        let held = r2s(&format!("{command} @ {inside}"));
+        assert!(entry.ok && held.ok, "{command}: {}{}", entry.out, held.out);
+        assert_eq!(held.out, entry.out, "{command} @ {inside}");
+        let unheld = r2s(&format!("{command} @ {padding}"));
+        let said =
+            format!("r2s: no function holds {padding}: no body the program lists reaches it");
+        assert_eq!(unheld.out.trim(), said, "{command} @ {padding}");
+    }
+}
+
+/// `afb` and `agf` at a stated start answer from the walk alone (OR7, D55) on x86-64 and AArch64:
+/// R2S_STATS counts one walk and no survey, analysis, seal, callee read, resolution, reference
+/// index or boundary.
 #[test]
 fn the_blocks_and_the_graph_ask_the_walk_alone() {
     let aarch64 = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

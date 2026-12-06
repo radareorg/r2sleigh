@@ -1,5 +1,7 @@
 use super::engine::{Engine, PANICKED};
-use super::{Backing, Descriptor, HELP, Host, Piece, RawMap, Refusal, Request, Space, Unstatic};
+use super::{
+    Backing, Body, Descriptor, HELP, Host, Piece, RawMap, Refusal, Request, Space, Unstatic,
+};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -277,16 +279,20 @@ unsafe extern "C" fn r2s_host_str_free(text: *mut c_char) {
     }
 }
 
+/// Writes the answer, or the error radare2 logs, to `output`, and the notes radare2 logs beside it
+/// to `aside` (one per line, null where none); each is freed with `r2s_host_str_free`.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn r2s_host_run(
     session: *mut Engine,
     input: *mut Call,
     output: *mut *mut c_char,
+    aside: *mut *mut c_char,
 ) -> i32 {
-    if output.is_null() {
+    if output.is_null() || aside.is_null() {
         return 1;
     }
     unsafe { output.write(ptr::null_mut()) };
+    unsafe { aside.write(ptr::null_mut()) };
     let mut requested = String::new();
     let mut notes = Vec::new();
     let result = catch_unwind(AssertUnwindSafe(|| {
@@ -297,7 +303,7 @@ unsafe extern "C" fn r2s_host_run(
         let mode = string(call.mode)?;
         requested.clone_from(&mode);
         if mode.ends_with('?') {
-            return Ok(HELP.to_owned());
+            return Ok(Body::Text(HELP.to_owned()));
         }
         let request = call.request(mode)?;
         let answered = engine.run(request, call);
@@ -305,13 +311,12 @@ unsafe extern "C" fn r2s_host_run(
         answered.result
     }))
     .unwrap_or_else(|_| Err(Refusal::from(PANICKED)));
-    let result = super::answered(&requested, result, notes);
-    let (status, text) = match result {
-        Ok(text) => (0, text),
-        Err(error) => (1, error),
-    };
-    unsafe { output.write(owned(text)) };
-    status
+    let said = super::said(&requested, result, notes);
+    unsafe { output.write(owned(said.output)) };
+    if !said.aside.is_empty() {
+        unsafe { aside.write(owned(said.aside.join("\n"))) };
+    }
+    said.status
 }
 
 #[cfg(test)]

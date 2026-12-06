@@ -1,6 +1,6 @@
 //! The engine's own thread for one radare2 session (doc/adr-radare2-host.md, "Threads").
 
-use super::{Host, Piece, Refusal, Request, Session, Space};
+use super::{Body, Host, Piece, Refusal, Request, Session, Space};
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -24,7 +24,7 @@ pub(super) struct Engine {
 
 /// A request's answer and what its documents say beside it.
 pub(super) struct Answered {
-    pub(super) result: Result<String, Refusal>,
+    pub(super) result: Result<Body, Refusal>,
     pub(super) notes: Vec<String>,
 }
 

@@ -281,12 +281,12 @@ fn spell_local(session: &Session, entry: u64, local: &Local) -> String {
     }
 }
 
-/// `afb`: radare2's block listing from the walk alone (OR7): start, end, size and each tagged edge;
-/// radare2's trace column has nothing behind it statically.
+/// `afb`: radare2's block listing of the function holding the address (D749), from its walk alone
+/// (OR7): start, end, size and each tagged edge; radare2's trace column has nothing behind it.
 pub fn blocks(session: &mut Session, argument: &str) -> Result<String, String> {
     use r2engine::program::EdgeKind;
-    // The walk alone answers (OR7), so the address is the entry; no survey says what holds it.
-    let entry = parse_number(session, argument)?;
+    let address = parse_number(session, argument)?;
+    let entry = session.containing(address)?;
     let graph = match session.program.function_blocks(entry)? {
         Ok(graph) => graph,
         Err(refused) => return Ok(format!("refused: {refused}")),

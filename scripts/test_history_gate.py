@@ -14,7 +14,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import history_gate as gate  # noqa: E402
 
 # A stand-in r2s: each `X @ A` prints one line; `remembers` prints another once `aa` ran. At 0x40
-# `pdd`, `pdf` and `afi` refuse on stderr, and `remembers` answers them once `aa` ran.
+# every command refuses on stderr, and `remembers` answers them once `aa` ran.
 FAKE = """#!/usr/bin/env python3
 import sys
 script = sys.argv[sys.argv.index("-c") + 1]
@@ -29,7 +29,7 @@ for command in (part.strip() for part in script.split(";")):
     if command.endswith("0x30"):
         continue
     remembered = seen and REMEMBERS
-    if command.endswith("0x40") and command.split()[0] in ("pdd", "pdf", "afi") and not remembered:
+    if command.endswith("0x40") and not remembered:
         print("r2s: no function holds 0x40", file=sys.stderr)
         status = 1
         continue

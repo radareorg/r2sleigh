@@ -39,13 +39,13 @@ EXPECT=<<EOF
 EOF
 RUN
 
-NAME=data is no function afi, afv and pdf describe, and afb's walk refuses it
+NAME=data is no function afi, afv, afb and pdf describe
 FILE=tests/fixtures/rv_O0g
 CMDS=afi @ 0x2000; afv @ 0x2000; afb @ 0x2000; pdf @ 0x2000
 EXPECT=<<EOF
-refused: no instruction can run at 0x2000: the program maps it without execute permission
 EOF
 EXPECT_ERR=<<EOF
+r2s: no function holds 0x2000: no body the program lists reaches it
 r2s: no function holds 0x2000: no body the program lists reaches it
 r2s: no function holds 0x2000: no body the program lists reaches it
 r2s: no function holds 0x2000: no body the program lists reaches it

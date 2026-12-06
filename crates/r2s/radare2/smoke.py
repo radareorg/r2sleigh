@@ -105,6 +105,11 @@ def check_containing(run):
     differs = ("radare2's function at 0x1001578 is not r2s's: "
                "r2s reads the one at 0x1001570 holding 0x1001578")
     assert hinted["errors"] == [differs], seeks
+    # Every other mode prints its answer alone and says the disagreement once in radare2's log.
+    for mode in ("", "o"):
+        text = run([], f"s 0x1001578; af; pd:s{mode}", fixture)
+        assert "double loop_sum(const double* v, int32_t n)" in text.stdout, text
+        assert differs not in text.stdout and text.stderr.count(differs) == 1, text
     # Raw bytes state no function: without radare2's `af` a seek in them is refused; with it read,
     # and the engine's walk agreeing with radare2's start says nothing.
     raw = run([], "wx b801000000c3; pd:sj @ 5; af; pd:sj @ 5", None)

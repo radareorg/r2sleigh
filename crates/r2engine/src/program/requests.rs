@@ -1069,9 +1069,19 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     }
 
     /// The function holding `vaddr`, every command's one answer (D576, D749); a `hint` breaks a tie
-    /// between bodies, or is walked where no listed body holds it. O(log n) surveyed, plus that walk.
+    /// between bodies, or is walked where no listed body holds it. O(log S) at a stated start, which
+    /// asks no survey; elsewhere O(log n) surveyed, plus that walk.
     pub fn function_at(&mut self, vaddr: u64, hint: Option<u64>) -> Result<Containing, String> {
         self.request(|this| {
+            // The survey lists every stated start (asserted in `SurveyQuery`), so one asks none.
+            this.loaded()?;
+            let stated = this.db.get::<super::starts::Stated>(&());
+            if stated
+                .expect("the stated starts ask only for the imports")
+                .holds(vaddr)
+            {
+                return Ok(Containing::Listed(vaddr));
+            }
             // The first survey read of a view: a defect in it is the request's refusal, not an unwind.
             let survey = crate::isolation::isolated(|| this.surveyed())
                 .map_err(|panicked| format!("the survey {panicked}"))??;
@@ -1625,6 +1635,12 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for SurveyQuery {
             .into_iter()
             .map(|(entry, walk)| (entry, walk.map(|walk| walk.thumb)))
             .collect();
+        // `function_at` answers a stated start as listed unsurveyed; the seedless return has none.
+        debug_assert!((view.stated_starts().iter()).all(|(start, _)| {
+            (found.functions)
+                .binary_search_by_key(&start, |found| found.address)
+                .is_ok()
+        }));
         Ok(Surveyed(Arc::new(Survey {
             functions: found.functions,
             placeless,

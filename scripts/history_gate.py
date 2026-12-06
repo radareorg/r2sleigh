@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Fail if an answer depends on the commands run before it (ROADMAP D573).
 
-`pdd`, `pdf` and `afi` answer in the closed world and `afb` and `agf` from the walk alone (OR7), so
-each at an address is a function of the bytes and the request. For each function of the list this
+`pdd`, `pdf` and `afi` answer in the closed world and `afb` and `agf` the walk (OR7) of the function
+holding the address (D749), so each at an address is a function of the bytes and the request. For each function of the list this
 runs each command alone, after `aa`, after `afl`, and inside one session that asks the binary's
 whole list, forward and reversed, and compares stdout, stderr and the exit status. The order runs
 cover what the database holds between requests. A refusal is an answer too: at an address no
-listed body holds (D749) `pdd`, `pdf` and `afi` must refuse alike in every history.
+listed body holds (D749) every command must refuse alike in every history.
 
 The radare2 test binaries (`--bins`) and the repository's fixtures always run; DecBench's stripped
 builds run where `--decbench` names the directory holding `O2/<project>/stripped/<binary>`.
@@ -33,8 +33,6 @@ os.environ.setdefault("R2S_THREADS", "1")
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 COMMANDS = ("pdd", "pdf", "afi", "afb", "agf")
-# The commands that refuse an address no listed body holds; `afb` and `agf` still walk it (OR7).
-REFUSING = ("pdd", "pdf", "afi")
 PREFIXES = ("aa", "afl")
 JUDGED = pathlib.Path(__file__).resolve().parent / "residual_shift_judged.toml"
 
@@ -51,7 +49,7 @@ TESTBINS = (
 
 # (fixture under the repository root, address): two AArch64 functions that call, as `afl` lists them,
 # and D358's float bodies: read by a caller, written on one path, and `dcmp`, which entry0's walk
-# holds below its entry, so `pdd`, `pdf` and `afi` answer entry0 there and `afb` and `agf` the walk.
+# holds below its entry, so every command answers entry0 there.
 FIXTURES = (
     ("tests/fixtures/member_call_gcc_aarch64_O2g", 0x400558),
     ("tests/fixtures/member_call_gcc_aarch64_O2g", 0x400600),
@@ -62,7 +60,7 @@ FIXTURES = (
     ("tests/fixtures/float_partial_clang_aarch64_O2", 0x210174),
 )
 
-# Fixture addresses no listed body holds, so `REFUSING` refuses there: D358's `alone`, read by none.
+# Fixture addresses no listed body holds, so every command refuses there: D358's `alone`, read by none.
 REFUSED_FIXTURES = (("tests/fixtures/float_partial_clang_aarch64_O2", 0x210188),)
 
 # gzip O2's 0x4990 beside the functions residual_shift_judged.toml lists.
@@ -81,7 +79,7 @@ class Case:
         return f"{command} @ {self.address:#x}"
 
     def refuses(self, command: str) -> bool:
-        return self.refused and command in REFUSING
+        return self.refused
 
 
 def decbench_cases(directory: pathlib.Path) -> list[Case]:

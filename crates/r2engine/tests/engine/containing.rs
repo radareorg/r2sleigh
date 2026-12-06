@@ -142,19 +142,21 @@ fn a_hinted_start_answers_only_where_its_walk_holds_the_seek() {
     assert!(matches!(refusal, NativeRefusal::Body(_)), "{refusal:?}");
 }
 
-/// Containment reads the held survey and walks nothing: each answer, at an entry or inside a body,
-/// is one survey reuse and no compute (D749).
+/// Containment walks nothing: a stated start asks no survey, cold or held; an address inside a
+/// body reads the held survey once (D749).
 #[test]
-fn a_containment_answer_is_one_survey_reuse_and_no_walk() {
+fn a_containment_answer_asks_no_survey_at_a_stated_start_and_walks_nothing() {
     let mut program = OpenProgram::of(Literal::new());
+    assert_eq!(program.function_at(ONE, None), Ok(Containing::Listed(ONE)));
+    assert_eq!(program.analysis_stats().survey.computed, 0);
     program.functions().expect("it surveys");
-    for address in [ONE, INSIDE_FORKED] {
+    for (address, reads) in [(ONE, 0), (INSIDE_FORKED, 1)] {
         let before = program.analysis_stats();
         program.function_at(address, None).expect("surveyed");
         let after = program.analysis_stats();
         assert_eq!(
             after.survey.reused,
-            before.survey.reused + 1,
+            before.survey.reused + reads,
             "{address:#x}"
         );
         assert_eq!(

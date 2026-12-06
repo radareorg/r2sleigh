@@ -79,6 +79,15 @@ thread-local cache), so it never follows those calls:
   whole again. A thread that ended anyway is started afresh, with a fresh session, at the next
   request.
 
+Notes
+-----
+
+What an answer says beside it (radare2's start where the engine's differs, a gap, a width the
+system refused) has one producer, the session, and one speller, `host::said`: `pd:sj` and
+`pd:sjb` hold the notes in `errors`, refused or not (iaito reads only stdout); every other mode,
+its refusal and a break log them after the answer (`r2s_host_run`'s `aside`, `R_LOG_WARN`), so
+stdout stays the answer alone. Help and an unknown mode ran no request and say none.
+
 Cost
 ----
 
