@@ -1072,7 +1072,9 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     /// between bodies, or is walked where no listed body holds it. O(log n) surveyed, plus that walk.
     pub fn function_at(&mut self, vaddr: u64, hint: Option<u64>) -> Result<Containing, String> {
         self.request(|this| {
-            let survey = this.surveyed()?;
+            // The first survey read of a view: a defect in it is the request's refusal, not an unwind.
+            let survey = crate::isolation::isolated(|| this.surveyed())
+                .map_err(|panicked| format!("the survey {panicked}"))??;
             if (survey.functions)
                 .binary_search_by_key(&vaddr, |found| found.address)
                 .is_ok()
