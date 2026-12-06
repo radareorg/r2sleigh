@@ -177,11 +177,14 @@ def check_rebased(run):
     linked, = documents(run([], "pd:sj @ 0x1549", fixture).stdout)
     assert "fcn_11a9(" in linked["code"] and "0x4018" in linked["code"], linked
     base = 0x10000000
-    result = run(["-B", hex(base)], f"aa; pd:sj @ {base + 0x1549:#x}; "
+    # `aaa`, not `aa`: only its call analysis (`aac`) lists a stripped main's callees.
+    result = run(["-B", hex(base)], f"aaa; pd:sj @ {base + 0x1549:#x}; "
                  f"pd:sj @ {base + 0x2004:#x}; aflj", fixture)
     main, rodata = documents(result.stdout)
     starts = {item["addr"] for item in json.loads(result.stdout.splitlines()[-1])}
     named = [(name, at) for kind, name, at in targets(main) if name.startswith("fcn_")]
+    unplaced = [(name, at) for kind, name, at in targets(linked) if name.startswith("fcn_")]
+    assert named == [(f"fcn_{at + base:x}", at + base) for _, at in unplaced], (named, unplaced)
     assert named and all(int(name[4:], 16) == at and at in starts for name, at in named), named
     assert f"{base + 0x4018:#x}" in main["code"] and "0x4018U" not in main["code"], main
     unheld = f"no function holds {base + 0x2004:#x}: no body the program lists reaches it"
