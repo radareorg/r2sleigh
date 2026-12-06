@@ -100,7 +100,7 @@ pumasim `0x4c54f0` after an unrelated `wx`, at every core 3.6 to 4.4 s in the pl
 to 4.7 s for r2s's `pdd`, at one worker 9.5 to 10.1 s against 8.2 to 10.5 s; warm, 0.01 s.
 
 Budgets, each refused visibly: 1 GiB copied (the file or a raw map); 1 GiB read through radare2's
-maps in one pass (a load or a refresh), refused before any read; and 4 MiB of patches, since the
+maps or from its descriptor in one pass (a load or a refresh), refused before any read; and 4 MiB of patches, since the
 patch layer holds one entry per byte. radare2's break stops a pass between 1 MiB chunks.
 
 Not seen
@@ -119,5 +119,7 @@ Judged
 - radare2 maps no PE headers (`bin_pe`'s maps start at the first section; measured on radare2
   fcbf271203), while r2image maps them at the image base as the Windows loader does: the header
   page is a gap, and the plugin's C equals r2s's `pdd` on `seh_x64.exe`, `testapp-msvc64.exe`,
-  `cpp_sample.exe` and `pe_imports_x64.dll`. An `om-` of a section's map is the same gap: no note
-  is said, as no byte radare2 holds disagrees, and layout is the container's (invariant 2).
+  `cpp_sample.exe` and `pe_imports_x64.dll`. A gap under an executable segment (an `om-` of a code
+  map; a flat PE's RWX headers) is the same layout, but radare2's `pd` shows fill there, so every
+  document says `radare2 maps nothing at A..B; the file's bytes stand there as the container
+  places them`; the r-- headers of a sectioned PE stay unsaid.

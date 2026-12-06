@@ -170,6 +170,9 @@ struct Loaded {
     slide: i128,
     /// radare2's maps under every mapped segment when the view was read: other maps are another view.
     pieces: Vec<Piece>,
+    /// Where radare2 maps nothing under an executable segment, in address order: its `pd` shows
+    /// fill there while the view holds the file's bytes, so every document says so.
+    gaps: Vec<Range<u64>>,
     /// What radare2's cache held when the view last read it.
     cached: Vec<Range<u64>>,
     program: OpenProgram<Opened>,
@@ -288,10 +291,22 @@ impl Loaded {
             .map(Reread::mapped)
             .collect();
         refreshed(&mut image, slide, unread, host)?;
+        let gaps = merged(
+            (pieces.iter())
+                .filter(|piece| piece.backing.is_none())
+                .filter(|piece| {
+                    let vaddr = translate(piece.at, -slide).ok();
+                    let segment = vaddr.and_then(|vaddr| image.segment_at(vaddr));
+                    segment.is_some_and(|segment| segment.permissions.execute)
+                })
+                .map(|piece| piece.at..piece.end())
+                .collect(),
+        );
         let mut loaded = Self {
             descriptor,
             slide,
             pieces,
+            gaps,
             cached: Vec::new(),
             program: OpenProgram::of(Opened::of(image)),
         };
@@ -307,6 +322,7 @@ impl Loaded {
         cached: Vec<Range<u64>>,
         host: &mut impl Host,
     ) -> Result<(), Refusal> {
+        let written = merged(written.to_vec());
         let mut dirty: Vec<Range<u64>> = std::mem::take(&mut self.cached);
         dirty.extend(cached.iter().cloned());
         // radare2 drops what is written to its zero fill.
@@ -436,7 +452,7 @@ fn refreshed(
     let total = (rereads.iter()).fold(0u64, |total, reread| total.saturating_add(reread.len));
     if total > SCAN_BUDGET {
         return Err(Refusal::Said(format!(
-            "radare2's view needs {total} bytes read through its maps, more than the {} MiB r2s compares in a pass",
+            "radare2's view needs {total} bytes read through its maps or from its descriptor, more than the {} MiB r2s compares in a pass",
             SCAN_BUDGET >> 20
         )));
     }
@@ -864,13 +880,18 @@ impl Loaded {
         }
     }
 
-    /// What a document says beside its code: a width the system refused its workers (D695).
+    /// What a document says beside its code: where radare2 maps no code the view holds, then a
+    /// width the system refused its workers (D695).
     fn notes(&self) -> Vec<String> {
         let refused = self.program.threads_refused();
         let width = self.program.threads();
-        refused
-            .map(|why| crate::threads::refused("r2s.threads", width, why))
-            .into_iter()
+        let gaps = self.gaps.iter().map(|gap| {
+            format!(
+                "radare2 maps nothing at {:#x}..{:#x}; the file's bytes stand there as the container places them",
+                gap.start, gap.end
+            )
+        });
+        gaps.chain(refused.map(|why| crate::threads::refused("r2s.threads", width, why)))
             .collect()
     }
 
@@ -1103,8 +1124,9 @@ mod tests {
         cache: Vec<(u64, Vec<u8>)>,
         /// How many times the maps were made anew, as a reopen makes them.
         reopened: u64,
-        /// The bytes read through the maps.
+        /// The bytes read through the maps, and from the descriptor.
         mapped: u64,
+        filed: u64,
         breaked: Arc<AtomicBool>,
     }
 
@@ -1119,6 +1141,7 @@ mod tests {
                 cache: Vec::new(),
                 reopened: 0,
                 mapped: 0,
+                filed: 0,
                 breaked: Arc::default(),
             }
         }
@@ -1179,6 +1202,7 @@ mod tests {
             let unread = || format!("unmapped {address:#x}");
             match space {
                 Space::File => {
+                    self.filed += size as u64;
                     let file = self.fds.get(&FILE).ok_or_else(unread)?;
                     let at = usize::try_from(address).map_err(|e| e.to_string())?;
                     file.get(at..at + size)
@@ -1401,7 +1425,7 @@ mod tests {
             &mut host,
         );
         let said = format!(
-            "radare2's view needs {} bytes read through its maps, more than the 1024 MiB r2s compares in a pass",
+            "radare2's view needs {} bytes read through its maps or from its descriptor, more than the 1024 MiB r2s compares in a pass",
             SCAN_BUDGET + 1
         );
         assert!(matches!(over, Err(Refusal::Said(reason)) if reason == said));
@@ -1513,15 +1537,20 @@ mod tests {
         document["code"].as_str().expect("code").to_owned()
     }
 
-    /// radare2 maps no PE headers: it holds no byte there, so the view holds the file's, unread
-    /// through any map.
+    /// radare2 maps no PE headers (read-only, so unsaid): the view holds the file's bytes there,
+    /// unread through any map, and answers the C `r2s` renders from the file alone.
     #[test]
     fn a_pe_answers_though_radare2_maps_no_headers() {
         let (mut host, ask) = pe();
+        let entry = ask.seek;
         let mut session = Session::default();
         let code = code_of(&asked_with_session(&mut session, ask, &mut host));
         assert!(code.contains("start_here"), "{code}");
         assert_eq!((host.mapped, image(&session).patched_bytes()), (0, 0));
+        let file = Image::parse(host.fds[&FILE].clone()).expect("a PE");
+        let mut alone = OpenProgram::of(Opened::of(file));
+        let rendering = alone.rendered(entry).expect("a rendering");
+        assert_eq!(code, rendering.response.output.text());
     }
 
     /// The gap is part of radare2's layout: a map placed there later is another view.
@@ -1537,8 +1566,8 @@ mod tests {
         assert_ne!(state(&session).0, identity);
     }
 
-    /// A descriptor write inside the headers, where radare2 maps nothing, is read again from the
-    /// descriptor and patched where the container places it.
+    /// Descriptor writes inside the headers, where radare2 maps nothing, are read again from the
+    /// descriptor once, merged, and patched where the container places them.
     #[test]
     fn a_descriptor_write_inside_the_pe_headers_is_read_again() {
         let (mut host, ask) = pe();
@@ -1550,9 +1579,10 @@ mod tests {
             image(&session).read(header, 1).as_deref(),
             Some(&[0x99][..])
         );
-        let written = host.write(FILE, 0x3c, &[0x99]);
-        session.wrote([written]);
+        let (written, filed) = (host.write(FILE, 0x3c, &[0x99]), host.filed);
+        session.wrote([written.clone(), written, 0x3c..0x3e]);
         code_of(&asked_with_session(&mut session, ask, &mut host));
+        assert_eq!(host.filed - filed, 2, "each written byte read once");
         assert_eq!(state(&session).0, identity);
         assert!(state(&session).1 > revision);
         assert_eq!(
@@ -1589,17 +1619,25 @@ mod tests {
         code_of(&asked_with_session(&mut session, ask, &mut host));
     }
 
-    /// A segment's map radare2 drops (`om-`) leaves the container's layout: the file's bytes stand
-    /// where radare2 now holds none, and the function answers from them.
+    /// A code map radare2 drops (`om-`) leaves the container's layout: the function answers from
+    /// the file's bytes, and every document says radare2 shows none there.
     #[test]
-    fn a_code_map_radare2_drops_reads_the_file_as_the_container_places_it() {
+    fn a_code_map_radare2_drops_is_read_from_the_file_and_said() {
         let (mut host, ask) = rv_o0g();
         let before = asked_with_session(&mut Session::default(), again(&ask), &mut host);
-        host.maps
-            .retain(|(at, size, ..)| !(*at..*at + *size).contains(&ask.seek));
+        let dropped = *(host.maps.iter())
+            .find(|(at, size, ..)| (*at..*at + *size).contains(&ask.seek))
+            .expect("the code map");
+        host.maps.retain(|map| *map != dropped);
         let mut session = Session::default();
         let after = asked_with_session(&mut session, ask, &mut host);
-        assert_eq!(code_of(&after), code_of(&before));
+        let document: serde_json::Value = serde_json::from_str(&after).expect("JSON");
+        let (start, end) = (dropped.0, dropped.0 + dropped.1);
+        let note = format!(
+            "radare2 maps nothing at {start:#x}..{end:#x}; the file's bytes stand there as the container places them"
+        );
+        assert_eq!(document["errors"], serde_json::json!([note]), "{document}");
+        assert_eq!(document["code"].as_str(), Some(code_of(&before).as_str()));
         assert_eq!(host.mapped, 0);
     }
 

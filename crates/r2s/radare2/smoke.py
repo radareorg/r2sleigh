@@ -219,17 +219,26 @@ def check_views(run, workdir):
     assert "errors" not in first and second == first, filled
     assert "\n00\n" in filled.stdout, filled
     # radare2 maps no PE headers: the view holds the file's bytes there, refuses a cache write
-    # there until it is dropped, and reads a map placed there later as another view.
+    # there until it is dropped, and reads a map placed there later as another view. A code map
+    # radare2 drops (`om-`) is read from the file too, and every document says so.
     pe = fixture.parent / "pe_imports_x64.dll"
+    layout = run([], "oj; omj", pe).stdout.splitlines()
+    fd, = [item["fd"] for item in json.loads(layout[-2]) if item["raised"]]
+    code, = [item["map"] for item in json.loads(layout[-1])
+             if item["fd"] == fd and item["from"] == 0x140001000]
     headers = run(["-e", "io.cache=true"],
                   "pd:sj @ 0x140001000; wx 90 @ 0x140000000; pd:sj @ 0x140001000; "
-                  "wc- 0x140000000 0x140000001; om 3 0x140000000 0x200 0; pd:sj @ 0x140001000", pe)
-    first, cached, mapped = documents(headers.stdout)
+                  f"wc- 0x140000000 0x140000001; om {fd} 0x140000000 0x200 0; "
+                  f"pd:sj @ 0x140001000; om- {code}; pd:sj @ 0x140001000", pe)
+    first, cached, mapped, dropped = documents(headers.stdout)
     assert "start_here(void)" in first["code"] and "errors" not in first, headers
     reason = ("radare2's cache holds a write at 0x140000000..0x140000001, where it maps nothing; "
               "drop it (wc- 0x140000000 0x140000001) to decompile")
     assert cached == {"code": "", "annotations": [], "errors": [reason]}, headers
     assert mapped == first, headers
+    said = ("radare2 maps nothing at 0x140001000..0x140001200; "
+            "the file's bytes stand there as the container places them")
+    assert dropped == dict(first, errors=[said]), headers
     views = {"large": whole + bytes(70 << 20), "contained": contained}
     for name, data in views.items():
         path = workdir / name
