@@ -238,23 +238,58 @@ fn a_call_through_a_sealed_import_slot_calls_the_import() {
     assert!(!text.contains("puts("), "{text}");
 }
 
-/// The import a sealed slot binds is called by name, but the slot is no entry: its name refers to
-/// nothing a click may reach (D751).
+/// The import a sealed slot binds is called by name and refers to that slot, its only place in the
+/// program, as radare2's `reloc.` flag and CALL xrefs place it; a slot it may rebind, nowhere (D751).
 #[test]
-fn a_call_through_a_sealed_slot_names_its_import_and_refers_to_no_entry() {
-    let literal = Literal::of_code(CALL_THROUGH_A_SLOT, &[("caller", BASE, 0x11)]);
+fn a_call_through_a_sealed_slot_names_its_import_and_refers_to_the_slot() {
+    let references = |sealed| {
+        let literal = Literal::of_code(CALL_THROUGH_A_SLOT, &[("caller", BASE, 0x11)]);
+        let rendered = (OpenProgram::of(slot_bound(literal, "puts", sealed)).rendered(BASE))
+            .expect("it renders");
+        let r2engine::EngineRendering::Function(function) = &rendered.response.output else {
+            panic!("a function renders");
+        };
+        let emission = function.emission();
+        let text = emission.definition();
+        (emission.references().iter())
+            .map(|(range, reference)| (text[range.clone()].to_owned(), *reference))
+            .collect::<Vec<_>>()
+    };
+    let slot = r2dec::CReference::Import { slot: BASE + 0x20 };
+    assert_eq!(references(true), [("puts".to_owned(), slot)]);
+    assert_eq!(references(false), []);
+}
+
+/// `caller`: `call [rip + 0x1a]; jmp [rip + 0x14]`, both through the slot at 0x1020.
+const CALL_THEN_TAIL_THROUGH_A_SLOT: &[u8] = &[
+    0xff, 0x15, 0x1a, 0x00, 0x00, 0x00, // 1000 call [rip + 0x1a]
+    0xff, 0x25, 0x14, 0x00, 0x00, 0x00, // 1006 jmp [rip + 0x14]
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, 0xcc, 0xcc, 0xcc, // 100c padding
+    0, 0, 0, 0, 0, 0, 0, 0, // 1020 the slot
+];
+
+/// A call and a tail jump through one sealed slot both go through the import's slot: one
+/// declaration, so the call is still written (bash's `array_dispose_element`, D751).
+#[test]
+fn a_call_and_a_tail_jump_through_one_sealed_slot_declare_one_import() {
+    let literal = Literal::of_code(CALL_THEN_TAIL_THROUGH_A_SLOT, &[("caller", BASE, 0x0c)]);
     let rendered =
-        (OpenProgram::of(slot_bound(literal, "puts", true)).rendered(BASE)).expect("it renders");
+        (OpenProgram::of(slot_bound(literal, "free", true)).rendered(BASE)).expect("it renders");
     let r2engine::EngineRendering::Function(function) = &rendered.response.output else {
         panic!("a function renders");
     };
     let emission = function.emission();
+    let text = emission.definition();
+    assert!(!text.contains("disagrees"), "{text}");
+    let references = (emission.references().iter())
+        .map(|(range, reference)| (&text[range.clone()], *reference))
+        .collect::<Vec<_>>();
+    let free = ("free", r2dec::CReference::Import { slot: BASE + 0x20 });
     assert!(
-        emission.definition().contains("puts(("),
-        "{}",
-        emission.definition()
+        !references.is_empty() && references.iter().all(|r| *r == free),
+        "{text}"
     );
-    assert_eq!(emission.references(), []);
 }
 
 /// `f`: `xor eax, eax; ret`; `caller`: `call f; movabs rax, f; call rax; ret`.

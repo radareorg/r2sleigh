@@ -508,7 +508,7 @@ pub struct SourceMachineContext {
     tail_call_sites: BTreeSet<SourceCallSiteIdentity>,
     /// Who each raw call site calls, where the source knew.
     callee_linkages: BTreeMap<SourceCallSiteIdentity, r2source::AdvisoryCalleeLinkage>,
-    /// The sealed import slot each `CallSlot` site calls through (audit W8).
+    /// The sealed import slot each `CallSlot` or `TailSealedSlot` site goes through (W8, D751).
     slot_targets: BTreeMap<SourceCallSiteIdentity, u64>,
     /// The sites whose contract an earlier seal minted from a member's type (S32).
     member_call_sites: BTreeSet<SourceCallSiteIdentity>,
@@ -1478,7 +1478,7 @@ impl SourceMachineContext {
         self.member_call_sites.contains(&identity)
     }
 
-    /// The sealed import slot a call through memory reaches, where the source states one.
+    /// The sealed import slot a call or tail jump through memory reaches, where the source states one.
     pub(crate) fn slot_target(&self, identity: SourceCallSiteIdentity) -> Option<u64> {
         self.slot_targets.get(&identity).copied()
     }

@@ -935,6 +935,8 @@ struct Walk {
     tail_sites: Vec<(u64, u64)>,
     /// Each call through a slot the loader binds to an import and seals, by instruction: the slot.
     slot_calls: BTreeMap<u64, u64>,
+    /// Each indirect branch through such a slot, by instruction: the slot.
+    slot_tails: BTreeMap<u64, u64>,
     /// The calls through a slot the program states never returns, by instruction.
     halting: BTreeSet<u64>,
     /// The registers holding a handle an import yielded, valid at the run's next address.
@@ -1006,6 +1008,7 @@ impl Walk {
             call_sites: Vec::new(),
             tail_sites: Vec::new(),
             slot_calls: BTreeMap::new(),
+            slot_tails: BTreeMap::new(),
             halting: BTreeSet::new(),
             handles: Handles::default(),
             proven: Vec::new(),
@@ -1126,6 +1129,7 @@ impl Walk {
             call_sites: Vec::new(),
             tail_sites: Vec::new(),
             slot_calls: BTreeMap::new(),
+            slot_tails: BTreeMap::new(),
             halting: BTreeSet::new(),
             handles: Handles::default(),
             proven: Vec::new(),
@@ -1601,6 +1605,16 @@ impl Walk {
             // case rather than two: both go wherever a previous pass proved
             // the dispatch reads, and both stop where nothing did.
             BlockTerminator::IndirectBranch | BlockTerminator::Switch { .. } => {
+                let ops = &instruction.lifted().ops;
+                let at = ops
+                    .iter()
+                    .rposition(|op| matches!(op, r2il::R2ILOp::BranchInd { .. }));
+                let through = at.and_then(|at| r2ssa::loaded_target_slot(instruction.lifted(), at));
+                if let Some(slot) = through.map(|slot| slot.offset)
+                    && crate::stated::sealed_import(program, slot).is_some()
+                {
+                    self.slot_tails.insert(addr, slot);
+                }
                 match self.halts_through(&instruction, &handles_before, program) {
                     Some((from, never)) => {
                         self.halting.insert(addr);
@@ -1824,6 +1838,7 @@ impl Walk {
             dispatched: &self.dispatched,
             tail_calls: &self.tail_calls,
             slot_calls: &self.slot_calls,
+            slot_tails: &self.slot_tails,
         }
     }
 
@@ -2004,6 +2019,7 @@ struct Ending<'a> {
     dispatched: &'a BTreeMap<u64, Vec<u64>>,
     tail_calls: &'a BTreeSet<u64>,
     slot_calls: &'a BTreeMap<u64, u64>,
+    slot_tails: &'a BTreeMap<u64, u64>,
 }
 
 /// The transfer to another function an instruction ends in, at `base`, its first operation's
@@ -2089,6 +2105,9 @@ fn finish(parts: &mut Vec<Instruction>, ending: &Ending<'_>, closed: bool) -> Bo
         transfers.extend(slot_call(part, base, ending.slot_calls));
         base += part.lifted().ops.len();
     }
+    // The last instruction's own branch through a sealed import slot, as `slot_call` reads a call.
+    let sealed =
+        (parts.last()).and_then(|part| ending.slot_tails.get(&part.lifted().addr).copied());
     let lift = r2sleigh_lift::WalkedBlock::join(parts.drain(..).map(|part| part.lift).collect());
     let lifted = lift.block();
     // A tail transfer through a loaded slot leaves by what the slot holds: the slot is its target.
@@ -2098,7 +2117,11 @@ fn finish(parts: &mut Vec<Instruction>, ending: &Ending<'_>, closed: bool) -> Bo
         transfers.push(Transfer {
             op: last,
             target: slot.offset,
-            kind: r2source::AdvisoryCallTransfer::TailSlot,
+            kind: if sealed == Some(slot.offset) {
+                r2source::AdvisoryCallTransfer::TailSealedSlot
+            } else {
+                r2source::AdvisoryCallTransfer::TailSlot
+            },
         });
     }
     BodyBlock {

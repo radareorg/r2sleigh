@@ -140,7 +140,8 @@ def targets(document):
 
 
 def check_navigation(run):
-    """`pd:sj` click targets are where radare2's own `is` places each name, rebased (D751)."""
+    """`pd:sj` click targets are where radare2's own `is` (`ir` for a GOT slot) places each name,
+    rebased (D751)."""
     fixture = Path(__file__).resolve().parents[3] / "tests/fixtures/rv_O0g"
     base = 0x10000000
     result = run(["-B", hex(base)], "pd:sj @ main; pd:sj @ sym.fact; isj", fixture)
@@ -151,6 +152,16 @@ def check_navigation(run):
     assert found == [(kind, name, base + at) for kind, name, at in NAVIGATION], found
     assert all((name, at) in placed for _, name, at in found), (found, placed)
     assert targets(fact) == [("function_name", "fact", base + 0x1362)], fact
+    # A `-fno-plt` main calls each import through its sealed GOT slot: radare2's `reloc.<name>`.
+    fixture = fixture.with_name("got_calls_gcc_x64_O0")
+    result = run(["-B", hex(base)], "pd:sj @ main; irj", fixture)
+    main, = documents(result.stdout)
+    relocations = json.loads(result.stdout.splitlines()[-1])
+    slots = {(item["name"], item["vaddr"]) for item in relocations if "name" in item}
+    found = targets(main)
+    assert [name for _, name, _ in found] == ["strdup", "puts", "strlen", "free"], found
+    assert all(kind == "function_name" and (name, at) in slots for kind, name, at in found), (
+        found, slots)
 
 
 def program_headers(data):

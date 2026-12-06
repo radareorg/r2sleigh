@@ -2143,6 +2143,8 @@ pub struct CExternDecl {
 pub enum CalleeAddress {
     /// The entry the call enters, directly or through a constant: the function, or an import's stub.
     Entry(u64),
+    /// The sealed slot binding an import the call goes through, its only place in the program.
+    Slot(u64),
     /// Where the callee's identity places a call that enters elsewhere: the slot it goes through.
     Indirect(u64),
 }
@@ -2150,7 +2152,7 @@ pub enum CalleeAddress {
 impl CalleeAddress {
     pub const fn get(self) -> u64 {
         match self {
-            Self::Entry(address) | Self::Indirect(address) => address,
+            Self::Entry(address) | Self::Slot(address) | Self::Indirect(address) => address,
         }
     }
 }

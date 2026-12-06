@@ -449,9 +449,9 @@ fn planned(
     }
     let graph = artifact.graph();
     let identity = resolution.and_then(|resolution| resolution.identity_for_callsite(inst));
-    let entered = call_site(artifact, inst).and_then(|site| site.entered);
+    let reaches = call_site(artifact, inst).and_then(|site| site.reaches);
     let callee =
-        callee((certificate, entered), identity, graph, inst).ok_or(CallRefusal::NoCallee)?;
+        callee((certificate, reaches), identity, graph, inst).ok_or(CallRefusal::NoCallee)?;
     let result_kind =
         (artifact.facts().boundaries.calls.get(site)).and_then(|boundary| boundary.result_kind);
     let pair = match result_kind {
@@ -639,29 +639,30 @@ fn named(
 }
 
 /// Who the call at `inst` reaches: the callee r2types names, or the value an indirect call's
-/// target holds where no identity names it. `entered` is the entry r2ssa says the transfer enters.
+/// target holds where no identity names it. `reaches` is where r2ssa proves the transfer goes.
 fn callee(
-    (certificate, entered): (&r2ssa::CallsiteCertificate, Option<u64>),
+    (certificate, reaches): (&r2ssa::CallsiteCertificate, Option<r2ssa::CallReach>),
     identity: Option<&r2types::CalleeIdentity>,
     graph: &r2ssa::SsaGraph,
     inst: InstId,
 ) -> Option<Callee> {
+    use crate::ast::CalleeAddress;
     let transfer = graph.op(inst).and_then(SSAOp::transfer);
-    // An address is an entry only where the transfer enters it; else it is what it goes through.
-    let placed = |address| {
-        if entered == Some(address) {
-            crate::ast::CalleeAddress::Entry(address)
-        } else {
-            crate::ast::CalleeAddress::Indirect(address)
+    // An entry where the transfer enters the callee's address, a sealed import slot where the
+    // source states the call goes through one; else only what the call goes through (D751).
+    let through = (certificate.direct_target).or(identity.and_then(|i| i.target_addr));
+    let address = match reaches {
+        Some(r2ssa::CallReach::Entry(entry)) if through == Some(entry) => {
+            Some(CalleeAddress::Entry(entry))
         }
+        Some(r2ssa::CallReach::SealedImportSlot(slot)) => Some(CalleeAddress::Slot(slot)),
+        _ => through.map(CalleeAddress::Indirect),
     };
     match identity.and_then(|identity| named(identity, certificate.direct_target)) {
         Some((name, kind)) => Some(Callee::Named {
             name,
             kind,
-            address: (certificate.direct_target)
-                .or(identity.and_then(|i| i.target_addr))
-                .map(placed),
+            address,
         }),
         // An indirect call no identity names goes where its target value points.
         _ => transfer

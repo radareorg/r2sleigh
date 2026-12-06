@@ -753,6 +753,8 @@ pub enum AdvisoryCallTransfer {
     /// A call through a slot the loader binds to an import and seals: the site's target address is
     /// the slot, and the machine still has to show that the call reads it (audit W8).
     CallSlot,
+    /// A `TailSlot` whose slot the loader binds to an import and seals, as `CallSlot` is (D751).
+    TailSealedSlot,
 }
 
 /// Who the callee is, from the symbol or relocation that named it: a function

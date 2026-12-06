@@ -593,6 +593,15 @@ pub enum CallSiteTransfer {
     TailCall,
 }
 
+/// Where a call's transfer goes in the program: an entry, or the sealed slot binding an import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallReach {
+    /// The entry it enters: a direct target, or the constant an indirect target holds.
+    Entry(u64),
+    /// The slot the source states (`CallSlot`, `TailSealedSlot`) binds a sealed import; no entry.
+    SealedImportSlot(u64),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallSiteFact {
     pub id: CallSiteId,
@@ -602,9 +611,8 @@ pub struct CallSiteFact {
     pub raw_identity: Option<SourceCallSiteIdentity>,
     pub target: ValueId,
     pub direct_target: Option<u64>,
-    /// The entry the transfer enters: a direct one's target, an indirect one's constant target;
-    /// never a slot it loads through, which `direct_target` may be (D751).
-    pub entered: Option<u64>,
+    /// Where the transfer goes in the program, as proven; `None` where nothing proves it (D751).
+    pub reaches: Option<CallReach>,
     /// The RAM slot an indirect call loads its target from in its block, bound or not (D521).
     pub target_slot: Option<u64>,
     pub fallthrough: Option<u64>,

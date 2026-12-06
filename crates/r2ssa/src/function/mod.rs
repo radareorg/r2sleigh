@@ -2469,9 +2469,11 @@ fn unique_call_site_identity(
                         let target = CanonicalStorageId::from_varnode(target);
                         (target, target.offset)
                     }
-                    (r2source::AdvisoryCallTransfer::TailSlot, R2ILOp::BranchInd { .. })
-                        if last =>
-                    {
+                    (
+                        r2source::AdvisoryCallTransfer::TailSlot
+                        | r2source::AdvisoryCallTransfer::TailSealedSlot,
+                        R2ILOp::BranchInd { .. },
+                    ) if last => {
                         let slot =
                             crate::machine_context::terminal_indirect_loaded_slot(block, op_index)?;
                         (slot, slot.offset)
@@ -2532,6 +2534,8 @@ struct CorrelatedCallSites {
     callee_names: BTreeMap<SourceCallSiteIdentity, String>,
     /// The sealed import slot each correlated `CallSlot` site calls through.
     slot_targets: BTreeMap<SourceCallSiteIdentity, u64>,
+    /// The sealed import slot each `CallSlot` or `TailSealedSlot` site goes through (D751).
+    sealed_slots: BTreeMap<SourceCallSiteIdentity, u64>,
     /// The sites whose contract is one the snapshot states for a typed member (S32).
     member_sites: BTreeSet<SourceCallSiteIdentity>,
 }
@@ -2546,6 +2550,7 @@ fn correlate_call_site_interfaces(
     let mut interfaces = Vec::new();
     let mut callee_linkages = BTreeMap::new();
     let mut slot_targets = BTreeMap::new();
+    let mut sealed_slots = BTreeMap::new();
     let mut callee_names = BTreeMap::new();
     for call in source.advisory_calls() {
         let Some(identity) = unique_call_site_identity(blocks, calls, call) else {
@@ -2562,7 +2567,9 @@ fn correlate_call_site_interfaces(
         };
         if matches!(
             call.transfer(),
-            r2source::AdvisoryCallTransfer::TailJump | r2source::AdvisoryCallTransfer::TailSlot
+            r2source::AdvisoryCallTransfer::TailJump
+                | r2source::AdvisoryCallTransfer::TailSlot
+                | r2source::AdvisoryCallTransfer::TailSealedSlot
         ) {
             tail_calls.push(identity);
         }
@@ -2571,6 +2578,13 @@ fn correlate_call_site_interfaces(
         }
         if call.transfer() == r2source::AdvisoryCallTransfer::CallSlot {
             slot_targets.insert(identity, call.target_address());
+        }
+        if matches!(
+            call.transfer(),
+            r2source::AdvisoryCallTransfer::CallSlot
+                | r2source::AdvisoryCallTransfer::TailSealedSlot
+        ) {
+            sealed_slots.insert(identity, call.target_address());
         }
         if let Some(name) = call.target_name() {
             callee_names.insert(identity, name.to_string());
@@ -2617,6 +2631,7 @@ fn correlate_call_site_interfaces(
         callee_linkages,
         callee_names,
         slot_targets,
+        sealed_slots,
         member_sites,
     }
 }
@@ -3127,7 +3142,7 @@ impl TrustedSsaArtifact {
                         .collect(),
                 );
                 provisional_machine_context
-                    .set_slot_targets(correlated_call_sites.slot_targets.clone());
+                    .set_slot_targets(correlated_call_sites.sealed_slots.clone());
                 provisional_machine_context
                     .set_member_call_sites(correlated_call_sites.member_sites.clone());
                 provisional_machine_context.set_reentering_callees(reentering.clone());
@@ -3334,7 +3349,7 @@ impl TrustedSsaArtifact {
             callee_statements.extend(crate::machine_context::CalleeStatement::of(&own));
         }
         machine_context.set_callee_statements(&callee_statements);
-        machine_context.set_slot_targets(correlated_call_sites.slot_targets);
+        machine_context.set_slot_targets(correlated_call_sites.sealed_slots);
         machine_context.set_member_call_sites(correlated_call_sites.member_sites);
         machine_context.set_frame_saves(source.image().frame_saves());
         machine_context.set_accepted_premises(premises.clone());

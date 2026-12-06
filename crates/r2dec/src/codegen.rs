@@ -417,6 +417,8 @@ pub enum CReference {
     Itself,
     /// A program-scope data object, whose address is its identity.
     Object(u64),
+    /// An import the program reaches only through the sealed slot binding it.
+    Import { slot: u64 },
 }
 
 /// Spans of a text and what each refers to, in the order they were written.
@@ -479,7 +481,7 @@ pub(crate) struct CodeGenerator<'c> {
     references: CReferences,
     /// The entry each function the definition declares is reached at, where its calls enter one:
     /// C's scope for the names it calls.
-    declared: BTreeMap<String, Option<u64>>,
+    declared: BTreeMap<String, Option<CReference>>,
     /// Set while a call's callee is written, so its name is the function.
     callee: bool,
     /// Set while a literal is written under a cast wider than 64 bits, where a negative spelling
@@ -570,7 +572,7 @@ impl<'c> CodeGenerator<'c> {
     }
 
     /// What an external name refers to: the function itself where the tree says so, else its
-    /// declaration's entry.
+    /// declaration's entry or sealed import slot.
     fn function_reference(
         &self,
         name: &str,
@@ -578,12 +580,7 @@ impl<'c> CodeGenerator<'c> {
     ) -> Option<CReference> {
         match kind {
             crate::symbol::ExternalKind::Itself => Some(CReference::Itself),
-            _ => self
-                .declared
-                .get(name)
-                .copied()
-                .flatten()
-                .map(CReference::Function),
+            _ => self.declared.get(name).copied().flatten(),
         }
     }
 
@@ -765,11 +762,16 @@ impl<'c> CodeGenerator<'c> {
         self.references.clear();
         self.declared = (func.externs.iter())
             .map(|declaration| {
-                let entry = match declaration.address {
-                    Some(crate::ast::CalleeAddress::Entry(entry)) => Some(entry),
-                    _ => None,
+                let reference = match declaration.address {
+                    Some(crate::ast::CalleeAddress::Entry(entry)) => {
+                        Some(CReference::Function(entry))
+                    }
+                    Some(crate::ast::CalleeAddress::Slot(slot)) => {
+                        Some(CReference::Import { slot })
+                    }
+                    Some(crate::ast::CalleeAddress::Indirect(_)) | None => None,
                 };
-                (declaration.name.clone(), entry)
+                (declaration.name.clone(), reference)
             })
             .collect();
         self.depths.clear();
@@ -1882,8 +1884,8 @@ mod tests {
         std::cell::RefCell::new(crate::symbol::SymbolTable::new())
     }
 
-    /// A name refers where the tree states it: a declared entry, the function itself, an object; a
-    /// slot-bound or unplaced callee, a local and a name only spelled like the function, nowhere.
+    /// A name refers where the tree states it: a declared entry or sealed import slot, the function
+    /// itself, an object; an unproven slot, an unplaced callee, a local or a look-alike, nowhere.
     #[test]
     fn each_reference_names_exactly_the_name_its_tree_states() {
         use crate::symbol::ExternalKind;
@@ -1897,11 +1899,11 @@ mod tests {
             noreturn: false,
             address,
         };
-        let slot = Some(crate::ast::CalleeAddress::Indirect(0x3fd8));
         func.externs = vec![
             declared("puts", Some(crate::ast::CalleeAddress::Entry(0x1030))),
             declared("nowhere", None),
-            declared("bound", slot),
+            declared("bound", Some(crate::ast::CalleeAddress::Slot(0x3fd8))),
+            declared("through", Some(crate::ast::CalleeAddress::Indirect(0x3fe0))),
         ];
         let external = |name: &str, kind| CExpr::External {
             name: name.to_owned(),
@@ -1921,6 +1923,10 @@ mod tests {
                 vec![CExpr::Var(local)],
             )),
             CStmt::expr(CExpr::call(external("bound", ExternalKind::Import), vec![])),
+            CStmt::expr(CExpr::call(
+                external("through", ExternalKind::Import),
+                vec![],
+            )),
             CStmt::expr(CExpr::call(external("walk", ExternalKind::Itself), vec![])),
             // Spelled like the function, but nothing says it is the function: no reference.
             CStmt::expr(CExpr::call(
@@ -1939,6 +1945,7 @@ mod tests {
             [
                 ("puts", CReference::Function(0x1030)),
                 ("g_msg", CReference::Object(0x4018)),
+                ("bound", CReference::Import { slot: 0x3fd8 }),
                 ("walk", CReference::Itself),
             ],
             "{text}"

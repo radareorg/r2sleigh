@@ -877,6 +877,11 @@ impl Definition<'_> {
             CReference::Object(address) => AnnotationKind::GlobalVariable {
                 offset: at(address)?,
             },
+            // Where radare2 flags `reloc.<name>` and points the call's CALL xref (D751).
+            CReference::Import { slot } => AnnotationKind::FunctionName {
+                offset: at(slot)?,
+                name: self.text[span.clone()].to_owned(),
+            },
         })
     }
 
@@ -1576,6 +1581,33 @@ mod tests {
         assert!(document.get("errors").is_none(), "{document}");
     }
 
+    /// Each `function_name` and `global_variable` annotation of the function at `seek`: its type,
+    /// the span it covers and its offset.
+    fn click_targets(seek: u64, base: u64, host: &mut Memory) -> Vec<String> {
+        let ask = Request {
+            seek,
+            entry: Some(seek),
+            ..file_request(host, base)
+        };
+        let text = asked_with(ask, host).expect("a document");
+        let document: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        let code = document["code"].as_str().expect("code").to_owned();
+        let annotations = document["annotations"].as_array().expect("annotations");
+        (annotations.iter())
+            .filter(|a| ["function_name", "global_variable"].contains(&a["type"].as_str().unwrap()))
+            .map(|a| {
+                let span = &code
+                    [a["start"].as_u64().unwrap() as usize..a["end"].as_u64().unwrap() as usize];
+                assert!(a["name"].is_null() || a["name"] == span, "{a}");
+                format!(
+                    "{} {span} {:#x}",
+                    a["type"].as_str().unwrap(),
+                    a["offset"].as_u64().unwrap()
+                )
+            })
+            .collect()
+    }
+
     /// `rv_O0g` rebased to 0x10000000: each callee's entry and `g_msg` as `afl`/`is` place them
     /// there, `fact` calling itself at its own entry; each span is the name it targets (D751).
     #[test]
@@ -1583,32 +1615,7 @@ mod tests {
         const BASE: u64 = 0x1000_0000;
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/rv_O0g");
         let mut host = elf(std::fs::read(path).expect("the fixture"), BASE);
-        let targets = |seek: u64, host: &mut Memory| {
-            let ask = Request {
-                seek,
-                entry: Some(seek),
-                ..file_request(host, BASE)
-            };
-            let text = asked_with(ask, host).expect("a document");
-            let document: serde_json::Value = serde_json::from_str(&text).expect("JSON");
-            let code = document["code"].as_str().expect("code").to_owned();
-            let annotations = document["annotations"].as_array().expect("annotations");
-            (annotations.iter())
-                .filter(|a| {
-                    ["function_name", "global_variable"].contains(&a["type"].as_str().unwrap())
-                })
-                .map(|a| {
-                    let span = &code[a["start"].as_u64().unwrap() as usize
-                        ..a["end"].as_u64().unwrap() as usize];
-                    assert!(a["name"].is_null() || a["name"] == span, "{a}");
-                    format!(
-                        "{} {span} {:#x}",
-                        a["type"].as_str().unwrap(),
-                        a["offset"].as_u64().unwrap()
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
+        let targets = |seek, host: &mut Memory| click_targets(seek, BASE, host);
         let main = targets(BASE + 0x1549, &mut host);
         let golden = [
             "function_name add 0x100011a9",
@@ -1631,6 +1638,26 @@ mod tests {
         assert_eq!(main, golden);
         let fact = targets(BASE + 0x1362, &mut host);
         assert_eq!(fact, ["function_name fact 0x10001362"]);
+    }
+
+    /// `got_calls_gcc_x64_O0` rebased: a `-fno-plt` main calls each import through its sealed GOT
+    /// slot, and each name targets that slot, where radare2 flags `reloc.<name>` (D751).
+    #[test]
+    fn an_import_called_through_its_sealed_slot_targets_the_slot() {
+        const BASE: u64 = 0x1000_0000;
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/got_calls_gcc_x64_O0"
+        );
+        let mut host = elf(std::fs::read(path).expect("the fixture"), BASE);
+        let main = click_targets(BASE + 0x1129, BASE, &mut host);
+        let golden = [
+            "function_name strdup 0x10003ff0",
+            "function_name puts 0x10003fd0",
+            "function_name strlen 0x10003fd8",
+            "function_name free 0x10003fb8",
+        ];
+        assert_eq!(main, golden);
     }
 
     /// A seek inside radare2's `af` body reads that body, the engine's walk from the hint holding

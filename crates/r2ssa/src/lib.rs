@@ -203,8 +203,8 @@ pub use r2source::{
 pub use semantic::{
     BlockAssumption, ByDirection, CallArgumentCertificate, CallArgumentLocation,
     CallBoundaryRefusal, CallBoundarySlot, CallBoundaryValueFact, CallFrameReach, CallMemoryEffect,
-    CallResultCertificate, CallResultValueRelation, CallSiteFact, CallSiteFacts, CallSiteId,
-    CallSiteTransfer, CalleeStackAllocationCertificate, CallerSlotSupply,
+    CallReach, CallResultCertificate, CallResultValueRelation, CallSiteFact, CallSiteFacts,
+    CallSiteId, CallSiteTransfer, CalleeStackAllocationCertificate, CallerSlotSupply,
     CallerStackSlotCertificate, CallsiteCertificate, CompareKind, CompareProvenance, ControlDomain,
     ControlDomainFacts, ControlDomainId, ControlGuard, DynamicFrame, EntryAffineForm,
     ExtentAssumption, ForLoopCertificate, FormalHome, FrameReach, GlobalObjectKey, InductionFact,
