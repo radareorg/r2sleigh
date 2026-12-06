@@ -1480,28 +1480,30 @@ fn a_pie_fini_entry_named_by_a_relative_addend_is_unread() {
         ..Relocation::default()
     };
     let slot = BASE + 0x20;
-    let addended = |record: Relocation| {
+    let addended = |record: Relocation, written: u64| {
         let mut program = (entered(EntryKind::Fini).relocated(record)).loader_written(
             r2engine::program::LoaderWrite {
                 place: slot,
                 width: 8,
-                kind: r2engine::program::WriteKind::Relative(BASE),
+                kind: r2engine::program::WriteKind::Relative(written),
                 encoding: r2abi::statement::Encoding::Word,
             },
         );
         program.write(BASE + 0x28, &BASE.to_le_bytes());
         program
     };
-    let text = analysed(addended(relative(slot)));
+    let text = analysed(addended(relative(slot), BASE));
     assert!(text.starts_with("void f(void)"), "{text}");
-    // The addend word of a record writing elsewhere, or not stating `f`, names `f` once more.
-    let elsewhere = relative(BASE + 0x30);
-    let other = Relocation {
-        addend: Some(BASE as i64 + 1),
+    // Placed, the addend is the link address and its word's link value may be `f`'s placed one.
+    let placed = Relocation {
+        addend: Some(BASE as i64 - 0x1000_0000),
         ..relative(slot)
     };
-    for record in [elsewhere, other] {
-        let text = analysed(addended(record));
+    let text = analysed(addended(placed, BASE));
+    assert!(text.starts_with("void f(void)"), "{text}");
+    // The addend word of a record writing elsewhere, or not writing `f`, names `f` once more.
+    for (record, written) in [(relative(BASE + 0x30), BASE), (relative(slot), BASE + 1)] {
+        let text = analysed(addended(record, written));
         assert!(text.contains("return r2sleigh_residual_"), "{text}");
     }
 }

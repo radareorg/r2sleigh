@@ -221,15 +221,18 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Escapes {
             }
         }
         let mut stated = slots.iter().map(|(at, _)| *at).collect::<Vec<_>>();
-        // A relative `RELA` record writing such a slot states the entry in its own addend word (D239).
+        // A relative `RELA` record whose write at such a slot is the entry states it in its own
+        // addend word (D239); the write, not the addend, is in the placed image's addresses.
         let addends = (container.relocations.iter())
             .filter(|record| {
                 let entry = (slots
                     .binary_search_by_key(&record.vaddr, |(at, _)| *at)
                     .ok())
                 .map(|at| slots[at].1);
-                record.applies == Applies::Relative
-                    && entry.is_some_and(|entry| record.addend == i64::try_from(entry).ok())
+                let written = r2abi::statement::write_at(&container.loader_writes, record.vaddr)
+                    .filter(|write| write.place == record.vaddr)
+                    .and_then(r2abi::statement::LoaderWrite::stated_address);
+                record.applies == Applies::Relative && entry.is_some_and(|e| written == Some(e))
             })
             .filter_map(|record| record.addend_at.and_then(|at| at.vaddr));
         stated.extend(addends);

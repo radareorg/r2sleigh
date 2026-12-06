@@ -66,8 +66,11 @@ reasons, notes, offsets) is radare2's by construction; the host translates nothi
   frames and pads, declarations, language ranges and a symbol in a loaded section move; a relative
   or resolver word moves; an absolute word, a preemptible default and a symbol with no section
   move only where the value is a nonzero address inside the mapped span. 0, constants, a
-  thread-local offset, an import and an unloaded section stay. Every record is destructured whole,
-  so a new address field does not compile until its rule is written.
+  thread-local offset, an import and an unloaded section stay; a symbol whose section index names
+  no stated section (an unsectioned dynamic table) moves as one with no section. A relocation's
+  `addend` is the file's, in link addresses: compare its loader write, not it, with a placed
+  address (D239's slot). Every record is destructured whole, so a new address field does not
+  compile until its rule is written.
 - **Only a slid image moves** (`LoadBase::Slid`, ELF `ET_DYN`), by whole pages, inside the
   machine's address space, and with no code word the loader writes with an unstated value (whose
   file bytes hold the link value). Anything else under a base other than its own is refused with

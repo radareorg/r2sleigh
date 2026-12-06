@@ -92,3 +92,35 @@ fn a_linked_or_patched_image_is_not_placed() {
     let refused = patched.placed(BIAS).map(|_| ());
     assert!(matches!(refused, Err(ImageError::PlacedPatched)));
 }
+
+/// With no section header a dynamic symbol's section index names no section the image states, so
+/// whether it moves is whether its value lies in a mapped segment, as its code does.
+#[test]
+fn an_unsectioned_library_moves_its_exported_definitions_with_its_code() {
+    let mut bytes = include_bytes!("data/loader_values.so").to_vec();
+    // `e_shoff`, `e_shnum` and `e_shstrndx` zeroed: an ELF64 with no section header.
+    for (at, width) in [(0x28, 8), (0x3c, 2), (0x3e, 2)] {
+        bytes[at..at + width].fill(0);
+    }
+    let link = Image::parse(bytes.clone()).expect("parses");
+    assert!(link.container().sections.is_empty());
+    let placed = Image::parse(bytes).expect("parses");
+    let placed = placed
+        .placed(link.base_address() + BIAS)
+        .expect("an ET_DYN");
+    let defined = |image: &Image| {
+        let defined = image.symbols().iter().filter(|s| s.defined && s.size > 0);
+        defined
+            .map(|s| (s.name.to_string(), s.vaddr))
+            .collect::<Vec<_>>()
+    };
+    let moved: Vec<_> = (defined(&link).into_iter())
+        .map(|(name, vaddr)| (name, vaddr + BIAS))
+        .collect();
+    let names: Vec<_> = moved.iter().map(|(name, _)| name.as_str()).collect();
+    assert!(
+        names.contains(&"main") && names.contains(&"get"),
+        "{names:?}"
+    );
+    assert_eq!(defined(&placed), moved);
+}

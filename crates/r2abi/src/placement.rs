@@ -1,7 +1,7 @@
 //! A container's statements placed at another load address, as a loader slides an image: an
 //! address moves iff it names a place in the image (doc/adr-radare2-host.md, "Placement").
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::declarations::Declarations;
@@ -20,8 +20,10 @@ pub enum Unplaceable {
     Unstated,
     /// A loader moves an image by whole pages, which an `adrp` reads its own address in.
     Unaligned,
-    /// A segment would run outside the machine's address space.
+    /// A segment would run outside the machine's address space, or end past 2^64.
     Overflows { bits: u32 },
+    /// The machine states no address width between 1 and 64 bits.
+    Unsized { bits: u32 },
     /// The loader writes the code at `place` with a value the container does not state, so its
     /// file bytes hold only the link address's.
     UnstatedCode { place: u64 },
@@ -42,6 +44,7 @@ impl fmt::Display for Unplaceable {
                     "a segment would run outside the {bits}-bit address space"
                 )
             }
+            Self::Unsized { bits } => write!(f, "its machine states a {bits}-bit address space"),
             Self::UnstatedCode { place } => write!(
                 f,
                 "the loader writes the code at {place:#x} with a value the container does not state"
@@ -86,17 +89,23 @@ impl Container {
         let top = (1..=64)
             .contains(&bits)
             .then(|| 1i128 << bits)
-            .ok_or(Unplaceable::Overflows { bits })?;
+            .ok_or(Unplaceable::Unsized { bits })?;
+        // A segment may end at 2^bits, but its end must stay a `u64`.
+        let end = top.min(i128::from(u64::MAX));
         let fits = |segment: &Segment| {
             let start = i128::from(segment.vaddr) + delta;
-            start >= 0 && start + i128::from(segment.vsize) < top
+            start >= 0 && start + i128::from(segment.vsize) <= end
         };
         if !self.segments.iter().all(fits) {
             return Err(Unplaceable::Overflows { bits });
         }
+        // The words whose file bytes the code view keeps (`r2engine::stated::code`).
         let unstated_code = self.loader_writes.iter().find(|write| {
             write.encoding == Encoding::Word
-                && write.kind == WriteKind::Unknown
+                && matches!(
+                    write.kind,
+                    WriteKind::Unknown | WriteKind::Reserved | WriteKind::Copy { .. }
+                )
                 && (self.segment_at(write.place)).is_some_and(|segment| segment.permissions.execute)
         });
         if let Some(write) = unstated_code {
@@ -164,9 +173,8 @@ impl Placement {
             unwind,
             languages,
         } = container;
-        let loaded: BTreeSet<usize> = (sections.iter())
-            .filter(|section| section.loaded)
-            .map(|section| section.index)
+        let loaded: BTreeMap<usize, bool> = (sections.iter())
+            .map(|section| (section.index, section.loaded))
             .collect();
         let mut loader_writes: Vec<_> = (loader_writes.into_iter())
             .map(|write| self.write(write))
@@ -255,9 +263,9 @@ impl Placement {
         }
     }
 
-    /// In a loaded section by its index, or with none where it is the image's (an import's
-    /// canonical stub, an absolute code symbol); a thread-local value is an offset.
-    fn symbol(&self, symbol: Symbol, loaded: &BTreeSet<usize>) -> Symbol {
+    /// In a stated section where that section is loaded; with no section, or an index the image
+    /// states no section for (an unsectioned dynamic table), where the value is the image's.
+    fn symbol(&self, symbol: Symbol, loaded: &BTreeMap<usize, bool>) -> Symbol {
         let Symbol {
             name,
             vaddr,
@@ -275,8 +283,12 @@ impl Placement {
         } = symbol;
         let vaddr = match (kind, section) {
             (SymbolKind::Tls | SymbolKind::File, _) => vaddr,
-            (_, Some(index)) if loaded.contains(&index) => self.at(vaddr),
-            (_, Some(_)) => vaddr,
+            (_, Some(index)) => match loaded.get(&index) {
+                Some(true) => self.at(vaddr),
+                Some(false) => vaddr,
+                None if defined => self.value(vaddr),
+                None => vaddr,
+            },
             (_, None) if defined || import => self.value(vaddr),
             (_, None) => vaddr,
         };
@@ -297,7 +309,7 @@ impl Placement {
         }
     }
 
-    /// The record's place and its symbol's definition move; the addend it states stays as written.
+    /// The record's place and its symbol's definition move; its addend stays the file's (link).
     fn relocation(&self, relocation: Relocation) -> Relocation {
         let Relocation {
             vaddr,
@@ -360,8 +372,8 @@ impl Placement {
         }
     }
 
-    /// A relative or resolver word is the base plus its addend; a definition's address moves where
-    /// it is the image's (an absolute symbol's is not); an import, a copy or no address stays.
+    /// A relative or resolver word is the base plus its addend; an absolute or preemptible value
+    /// moves where it lies in the mapped span, as nothing states it a constant; the rest stay.
     fn write(&self, write: LoaderWrite) -> LoaderWrite {
         let LoaderWrite {
             place,
@@ -391,6 +403,7 @@ impl Placement {
         }
     }
 
+    /// An entry the header states, moved with its stated place.
     pub fn entry(&self, entry: Entry) -> Entry {
         let Entry {
             vaddr,
@@ -490,6 +503,8 @@ mod tests {
                 symbol(0, SymbolKind::Function, None, false, true),
                 symbol(0x180, SymbolKind::Function, None, false, true),
                 symbol(0x1800, SymbolKind::Other, None, false, false),
+                symbol(0x110, SymbolKind::Function, Some(7), true, false),
+                symbol(0x9000, SymbolKind::Data, Some(7), true, false),
             ],
             loader_writes: vec![
                 write(0x1000, WriteKind::Relative(0x5000)),
@@ -519,7 +534,15 @@ mod tests {
         let sections: Vec<_> = placed.sections.iter().map(|s| s.vaddr).collect();
         assert_eq!(sections, [BIAS + 0x100, 0]);
         let symbols: Vec<_> = placed.symbols.iter().map(|s| s.vaddr).collect();
-        assert_eq!(symbols, [BIAS + 0x100, 0, 0x10, 0, BIAS + 0x180, 0x1800]);
+        let unlisted = [BIAS + 0x110, 0x9000];
+        assert_eq!(
+            symbols,
+            [
+                [BIAS + 0x100, 0, 0x10, 0, BIAS + 0x180, 0x1800].as_slice(),
+                &unlisted
+            ]
+            .concat()
+        );
         let writes: Vec<_> = (placed.loader_writes.iter())
             .map(|w| (w.place, w.kind.clone()))
             .collect();
@@ -565,23 +588,33 @@ mod tests {
             slid(64).placed(0x800).map(|_| ()),
             Err(Unplaceable::Unaligned)
         );
-        // A 32-bit image whose last segment would end at 4 GiB.
-        let top = slid(32).placed(0xffff_e000).map(|_| ());
+        // A 32-bit image whose last segment ends at 4 GiB fits; one page more does not.
+        assert!(slid(32).placed(0xffff_e000).is_ok());
+        let top = slid(32).placed(0xffff_f000).map(|_| ());
         assert_eq!(top, Err(Unplaceable::Overflows { bits: 32 }));
-        assert!(slid(32).placed(0xffff_d000).is_ok());
-        let mut code = slid(64);
-        code.loader_writes.insert(
-            0,
-            LoaderWrite {
-                place: 0x10,
-                width: 8,
-                kind: WriteKind::Unknown,
-                encoding: Encoding::Word,
-            },
-        );
-        assert_eq!(
-            code.placed(BIAS).map(|_| ()),
-            Err(Unplaceable::UnstatedCode { place: 0x10 })
-        );
+        let top = slid(64).placed(0u64.wrapping_sub(0x2000)).map(|_| ());
+        assert_eq!(top, Err(Unplaceable::Overflows { bits: 64 }));
+        let width = slid(0).placed(BIAS).map(|_| ());
+        assert_eq!(width, Err(Unplaceable::Unsized { bits: 0 }));
+        for kind in [
+            WriteKind::Unknown,
+            WriteKind::Reserved,
+            WriteKind::Copy { symbol: None },
+        ] {
+            let mut code = slid(64);
+            code.loader_writes.insert(
+                0,
+                LoaderWrite {
+                    place: 0x10,
+                    width: 8,
+                    kind,
+                    encoding: Encoding::Word,
+                },
+            );
+            assert_eq!(
+                code.placed(BIAS).map(|_| ()),
+                Err(Unplaceable::UnstatedCode { place: 0x10 })
+            );
+        }
     }
 }
