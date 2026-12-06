@@ -169,6 +169,32 @@ def check_navigation(run):
         found, slots)
 
 
+def check_rebased(run):
+    """Under `-B` the engine runs where radare2 places a PIE: its `fcn_` names, literals and
+    reasons spell radare2's addresses; without `-B` the placement is the link's; an `ET_EXEC`
+    elsewhere is refused."""
+    fixture = Path(__file__).resolve().parents[3] / "tests/fixtures/rv_O0g_stripped"
+    linked, = documents(run([], "pd:sj @ 0x1549", fixture).stdout)
+    assert "fcn_11a9(" in linked["code"] and "0x4018" in linked["code"], linked
+    base = 0x10000000
+    result = run(["-B", hex(base)], f"aa; pd:sj @ {base + 0x1549:#x}; "
+                 f"pd:sj @ {base + 0x2004:#x}; aflj", fixture)
+    main, rodata = documents(result.stdout)
+    starts = {item["addr"] for item in json.loads(result.stdout.splitlines()[-1])}
+    named = [(name, at) for kind, name, at in targets(main) if name.startswith("fcn_")]
+    assert named and all(int(name[4:], 16) == at and at in starts for name, at in named), named
+    assert f"{base + 0x4018:#x}" in main["code"] and "0x4018U" not in main["code"], main
+    unheld = f"no function holds {base + 0x2004:#x}: no body the program lists reaches it"
+    assert rodata == {"code": "", "annotations": [], "errors": [unheld]}, rodata
+    fixed = fixture.with_name("float_partial_clang_aarch64_O2")
+    moved = 0x200000 + base
+    result = run(["-B", hex(moved)], f"pd:sj @ {moved + 0x10188:#x}", fixed)
+    refused, = documents(result.stdout)
+    reason = (f"radare2 places the program at {moved:#x} (bin.baddr), but its header states it "
+              "runs only where it is linked, at 0x200000")
+    assert refused == {"code": "", "annotations": [], "errors": [reason]}, result
+
+
 def program_headers(data):
     """Each ELF64 program header's offset in `data`."""
     table, = struct.unpack_from("<Q", data, 0x20)
@@ -389,11 +415,14 @@ def native(args):
         check_navigation(lambda flags, commands, target: r2_run(
             args.r2, flags, load + commands, target,
         ))
+        check_rebased(lambda flags, commands, target: r2_run(
+            args.r2, flags, load + commands, target,
+        ))
         check_views(lambda flags, commands, target: r2_run(
             args.r2, flags, load + commands, target,
         ), Path(workdir))
         print("native plugin: modes, startup settings, refusals, containing function, block view, "
-              "reload, patch, target switch, relocations, click targets and radare2's views")
+              "reload, patch, target switch, relocations, click targets, rebases and radare2's views")
         record = {}
         if sys.platform == "linux":
             record.update(check_files(lambda flags, commands, target: r2_run(

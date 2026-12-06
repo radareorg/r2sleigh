@@ -117,6 +117,71 @@ impl Declarations {
             .map(|(address, object)| (*address, object))
     }
 
+    /// Every declaration at the address `at` moves its own to, as a loader places the image
+    /// (`placement`), its locals' scopes with it. `O(D log D)`.
+    pub fn moved(self, at: impl Fn(u64) -> u64) -> Self {
+        let Self {
+            graph,
+            functions,
+            contested,
+            objects,
+        } = self;
+        let prototype = |prototype: Prototype| {
+            let Prototype {
+                name,
+                parameters,
+                returns,
+                return_type,
+                variadic,
+                noreturn,
+                convention,
+                frame_base,
+                locals,
+            } = prototype;
+            let local = |local: crate::Local| {
+                let crate::Local {
+                    name,
+                    spelling,
+                    frame_offset,
+                    size_bytes,
+                    ty,
+                    scopes,
+                } = local;
+                crate::Local {
+                    name,
+                    spelling,
+                    frame_offset,
+                    size_bytes,
+                    ty,
+                    scopes: (scopes.into_iter())
+                        .map(|scope| at(scope.start)..at(scope.end))
+                        .collect(),
+                }
+            };
+            Prototype {
+                name,
+                parameters,
+                returns,
+                return_type,
+                variadic,
+                noreturn,
+                convention,
+                frame_base,
+                locals: locals.into_iter().map(local).collect(),
+            }
+        };
+        Self {
+            graph,
+            functions: (functions.into_iter())
+                .map(|(entry, declared)| (at(entry), prototype(declared)))
+                .collect(),
+            contested: contested.into_iter().map(&at).collect(),
+            objects: (objects.into_iter())
+                .map(|(address, object)| (at(address), object))
+                .collect(),
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.functions.is_empty() && self.objects.is_empty() && self.contested.is_empty()
     }

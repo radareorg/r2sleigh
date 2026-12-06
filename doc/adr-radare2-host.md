@@ -53,6 +53,29 @@ Invariants
    radare2's bytes under the container's permissions, as r2s reads the file's. Only a file out of
    the ELF specification's ascending `p_vaddr` order shows the difference.
 
+Placement
+---------
+
+radare2's base (`bin.baddr`, `-B`) is a fact about the program, so its Source owner applies it:
+`image_of` parses the descriptor's file and calls `Image::placed(descriptor.base)`, and the engine
+runs in radare2's addresses. Every address it spells (C names such as `fcn_X`, literals, refusal
+reasons, notes, offsets) is radare2's by construction; the host translates nothing.
+
+- **The rule** (`r2abi::placement`): an address moves iff it names a place in the image. Segments,
+  loaded sections, entries, stubs, loader-write places, relocation places, sealed ranges, unwind
+  frames and pads, declarations, language ranges and a symbol in a loaded section move; a relative
+  or resolver word moves; an absolute word, a preemptible default and a symbol with no section
+  move only where the value is a nonzero address inside the mapped span. 0, constants, a
+  thread-local offset, an import and an unloaded section stay. Every record is destructured whole,
+  so a new address field does not compile until its rule is written.
+- **Only a slid image moves** (`LoadBase::Slid`, ELF `ET_DYN`), by whole pages, inside the
+  machine's address space, and with no code word the loader writes with an unstated value (whose
+  file bytes hold the link value). Anything else under a base other than its own is refused with
+  the reason: an `ET_EXEC` "runs only where it is linked"; PE, Mach-O and a relocatable object
+  state no other address yet (their base relocations and slide are not read as placement).
+- At its own base `placed` is the identity, so radare2 without `-B` and standalone r2s (which
+  never places) read the parse unchanged. A placement precedes every write.
+
 Threads
 -------
 

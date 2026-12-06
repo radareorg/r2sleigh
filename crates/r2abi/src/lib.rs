@@ -12,6 +12,7 @@ pub mod frames;
 pub mod library;
 pub mod loader;
 pub mod mangled;
+pub mod placement;
 pub mod platform;
 pub mod prototypes;
 pub mod runtime;

@@ -21,9 +21,8 @@ use std::ops::Range;
 pub struct Container {
     pub format: Format,
     pub arch: Arch,
-    /// The address the image's first file byte is mapped at, which is how
-    /// radare2 presents `baddr`. Presentation only: no value the engine
-    /// computes is relative to it.
+    /// The address the image's first file byte is mapped at, radare2's `baddr`: the link
+    /// address, unless its Source placed it elsewhere (`Container::placed`).
     pub base_address: u64,
     /// An object which states no addresses (ELF, COFF): each section is where this reader placed it.
     pub relocatable: bool,
@@ -660,7 +659,7 @@ pub struct SymbolOrigin {
 /// record it is, is `record`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Relocation {
-    /// Where it writes, in the coordinates the image is linked at.
+    /// Where it writes, in the coordinates the image is placed at.
     pub vaddr: u64,
     /// Which record this is.
     pub record: Record,
@@ -769,10 +768,8 @@ pub enum Visibility {
 
 /// Bytes the loader writes before the program runs, and what the container states it writes there.
 ///
-/// Values are in the coordinates the image is linked at. The load bias moves
-/// every address the image states by one amount, so an address of this image
-/// is its link-time value here: a relative relocation's value is its addend,
-/// never the addend plus wherever `baddr` puts the first file byte.
+/// Values are in the coordinates the image is placed at: its link address unless its Source placed
+/// it (`Container::placed`), which moves a relative value with every other address of the image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoaderWrite {
     pub place: u64,

@@ -9,7 +9,7 @@ use r2engine::program::{Container, Containing, FunctionGraph, GraphBlock, OpenPr
 use r2engine::{
     CReference, CRole, EngineCancellationToken, EngineRendering, RenderRefusalJson, Stopped,
 };
-use r2image::{Arch, Endian, Image, Permissions};
+use r2image::{Arch, Endian, Image, ImageError, Permissions};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -167,7 +167,6 @@ trait Host {
 /// radare2's view as the engine reads it: one program across writes, which reach it as patches.
 struct Loaded {
     descriptor: Descriptor,
-    slide: i128,
     /// radare2's maps under every mapped segment when the view was read: other maps are another view.
     pieces: Vec<Piece>,
     /// Where radare2 maps nothing under an executable segment, in address order: its `pd` shows
@@ -203,10 +202,7 @@ impl Session {
         self.load(request.target, request.cached, host)?;
         let loaded = self.loaded.as_mut().expect("an accepted host view");
         loaded.program.set_threads(request.threads)?;
-        let seek = translate(request.seek, -loaded.slide)?;
-        let hint = (request.entry)
-            .map(|entry| translate(entry, -loaded.slide))
-            .transpose()?;
+        let (seek, hint) = (request.seek, request.entry);
         let count = request.count.unwrap_or(3);
         let stop = Arc::new(AtomicBool::new(false));
         loaded
@@ -253,11 +249,7 @@ impl Session {
         }
         if let Some(loaded) = self.loaded.as_mut()
             && loaded.descriptor == descriptor
-            && pieces(
-                loaded.program.source().image.container(),
-                loaded.slide,
-                host,
-            )? == loaded.pieces
+            && pieces(loaded.program.source().image.container(), host)? == loaded.pieces
         {
             let written = std::mem::take(&mut self.written);
             let refreshed = loaded.refresh(&written, cached, host);
@@ -282,21 +274,20 @@ impl Loaded {
         cached: Vec<Range<u64>>,
         host: &mut impl Host,
     ) -> Result<Self, Refusal> {
-        let (mut image, slide) = image_of(&descriptor, host)?;
-        let pieces = pieces(image.container(), slide, host)?;
+        let mut image = image_of(&descriptor, host)?;
+        let pieces = pieces(image.container(), host)?;
         // A raw map's bytes are radare2's own, read through its maps.
         let unread: Vec<Reread> = (pieces.iter())
             .filter(|_| descriptor.raw_map.is_none())
-            .filter_map(|piece| unbacked(&image, slide, descriptor.fd, piece))
+            .filter_map(|piece| unbacked(&image, descriptor.fd, piece))
             .map(Reread::mapped)
             .collect();
-        refreshed(&mut image, slide, unread, host)?;
+        refreshed(&mut image, unread, host)?;
         let gaps = merged(
             (pieces.iter())
                 .filter(|piece| piece.backing.is_none())
                 .filter(|piece| {
-                    let vaddr = translate(piece.at, -slide).ok();
-                    let segment = vaddr.and_then(|vaddr| image.segment_at(vaddr));
+                    let segment = image.segment_at(piece.at);
                     segment.is_some_and(|segment| segment.permissions.execute)
                 })
                 .map(|piece| piece.at..piece.end())
@@ -304,7 +295,6 @@ impl Loaded {
         );
         let mut loaded = Self {
             descriptor,
-            slide,
             pieces,
             gaps,
             cached: Vec::new(),
@@ -341,7 +331,7 @@ impl Loaded {
         let image = &mut self.program.source_mut().image;
         let mut rereads = Vec::new();
         for piece in self.pieces.iter().filter(|piece| piece.backing.is_none()) {
-            let Some((offset, filed)) = filed(image, self.slide, piece) else {
+            let Some((offset, filed)) = filed(image, piece) else {
                 continue;
             };
             rereads.extend(written.iter().filter_map(|range| {
@@ -370,20 +360,20 @@ impl Loaded {
                 rereads.push(Reread::mapped(start..end));
             }
         }
-        refreshed(image, self.slide, rereads, host)
+        refreshed(image, rereads, host)
     }
 }
 
 /// radare2's maps under each segment the container maps, in radare2's addresses, gaps included:
 /// where it maps nothing it holds no byte, and the view holds the descriptor's (D750 invariant 2).
-fn pieces(container: &Container, slide: i128, host: &mut impl Host) -> Result<Vec<Piece>, String> {
+fn pieces(container: &Container, host: &mut impl Host) -> Result<Vec<Piece>, String> {
     let mut pieces = Vec::new();
     for segment in container
         .segments
         .iter()
         .filter(|seg| seg.permissions.mapped())
     {
-        let at = translate(segment.vaddr, slide)?;
+        let at = segment.vaddr;
         if at.checked_add(segment.vsize).is_none() {
             return Err(format!(
                 "radare2's mapping at {at:#x} wraps the address space"
@@ -396,9 +386,9 @@ fn pieces(container: &Container, slide: i128, host: &mut impl Host) -> Result<Ve
 
 /// What of `piece` may differ from the image: all but the file where the container places it, or,
 /// under radare2's zero fill, all but the segment's own zero fill; nothing where radare2 maps nothing.
-fn unbacked(image: &Image, slide: i128, fd: i64, piece: &Piece) -> Option<Range<u64>> {
+fn unbacked(image: &Image, fd: i64, piece: &Piece) -> Option<Range<u64>> {
     piece.backing?;
-    let Some((offset, filed)) = filed(image, slide, piece) else {
+    let Some((offset, filed)) = filed(image, piece) else {
         return Some(piece.at..piece.end());
     };
     let (from, to) = match piece.backing == Some(Backing { fd, offset }) {
@@ -411,8 +401,8 @@ fn unbacked(image: &Image, slide: i128, fd: i64, piece: &Piece) -> Option<Range<
 
 /// The descriptor offset the container places at `piece.at` and how many of the piece's bytes the
 /// file fills from there; none where no segment holds it.
-fn filed(image: &Image, slide: i128, piece: &Piece) -> Option<(u64, u64)> {
-    let vaddr = translate(piece.at, -slide).ok()?;
+fn filed(image: &Image, piece: &Piece) -> Option<(u64, u64)> {
+    let vaddr = piece.at;
     let segment = image.segment_at(vaddr)?;
     let into = vaddr - segment.vaddr;
     let offset = image.file_base() + segment.file_offset + into;
@@ -443,12 +433,7 @@ impl Reread {
 
 /// `rereads` brought to what radare2 shows, each differing byte a patch; past the scan budget
 /// refused unread, and stopped between chunks by radare2's break.
-fn refreshed(
-    image: &mut Image,
-    slide: i128,
-    rereads: Vec<Reread>,
-    host: &mut impl Host,
-) -> Result<(), Refusal> {
+fn refreshed(image: &mut Image, rereads: Vec<Reread>, host: &mut impl Host) -> Result<(), Refusal> {
     let total = (rereads.iter()).fold(0u64, |total, reread| total.saturating_add(reread.len));
     if total > SCAN_BUDGET {
         return Err(Refusal::Said(format!(
@@ -458,7 +443,7 @@ fn refreshed(
     }
     let breaking = host.breaking();
     for reread in rereads {
-        compared(image, slide, reread, host, &breaking)?;
+        compared(image, reread, host, &breaking)?;
     }
     Ok(())
 }
@@ -466,7 +451,6 @@ fn refreshed(
 /// `reread` read through radare2 a chunk at a time and its differing bytes patched.
 fn compared(
     image: &mut Image,
-    slide: i128,
     reread: Reread,
     host: &mut impl Host,
     breaking: &impl Fn() -> bool,
@@ -482,7 +466,7 @@ fn compared(
         if theirs.len() != size {
             return Err(format!("radare2 could not read {size} bytes at {from:#x}").into());
         }
-        let vaddr = translate(reread.at + done, -slide)?;
+        let vaddr = reread.at + done;
         let ours = image
             .read(vaddr, size)
             .ok_or_else(|| format!("nothing mapped at {vaddr:#x}"))?;
@@ -596,11 +580,6 @@ fn captured(size: u64) -> Result<usize, String> {
         })
 }
 
-fn translate(address: u64, slide: i128) -> Result<u64, String> {
-    u64::try_from(i128::from(address) + slide)
-        .map_err(|_| format!("address {address:#x} falls outside the translated mapping"))
-}
-
 fn machine(descriptor: &Descriptor) -> Result<&'static str, String> {
     match (descriptor.arch.as_str(), descriptor.bits) {
         ("x86", 64) => Ok("x86-64"),
@@ -615,9 +594,9 @@ fn machine(descriptor: &Descriptor) -> Result<&'static str, String> {
     }
 }
 
-/// The image radare2's view starts from and the slide from its addresses to radare2's: a raw map's
-/// bytes, or the descriptor's file as its container places it.
-fn image_of(descriptor: &Descriptor, host: &mut impl Host) -> Result<(Image, i128), String> {
+/// The image radare2's view starts from, in radare2's addresses: a raw map's bytes, or the
+/// descriptor's file as its loader places it at radare2's base (doc/adr-radare2-host.md, "Placement").
+fn image_of(descriptor: &Descriptor, host: &mut impl Host) -> Result<Image, String> {
     let name = machine(descriptor)?;
     let endian = if descriptor.big_endian {
         Endian::Big
@@ -648,8 +627,7 @@ fn image_of(descriptor: &Descriptor, host: &mut impl Host) -> Result<(Image, i12
         if bytes.len() as u64 != size {
             return Err(format!("short read of the mapped range at {start:#x}"));
         }
-        let image = Image::raw(bytes, arch, start, permissions).map_err(|e| e.to_string())?;
-        return Ok((image, 0));
+        return Image::raw(bytes, arch, start, permissions).map_err(|e| e.to_string());
     }
     if !descriptor.virtual_io {
         return Err("container decompilation requires virtual addressing (io.va=true)".into());
@@ -667,8 +645,13 @@ fn image_of(descriptor: &Descriptor, host: &mut impl Host) -> Result<(Image, i12
     if container.relocatable {
         return Err("radare2 placement of relocatable objects is unsupported".into());
     }
-    let slide = i128::from(descriptor.base) - i128::from(container.base_address);
-    Ok((image, slide))
+    let base = descriptor.base;
+    image.placed(base).map_err(|error| match error {
+        ImageError::Unplaced { why, .. } => {
+            format!("radare2 places the program at {base:#x} (bin.baddr), but {why}")
+        }
+        error => error.to_string(),
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -806,19 +789,13 @@ impl Loaded {
         hint: Option<u64>,
         placed: &mut Option<String>,
     ) -> Result<u64, String> {
-        let at = |address| translate(address, self.slide);
         let containing = self.program.function_at(seek, hint)?;
         let said = match (&containing, hint) {
             (Containing::Listed(entry), Some(hint)) if *entry != hint => Some(format!(
-                "radare2's function at {:#x} is not r2s's: r2s reads the one beginning at {:#x}",
-                at(hint)?,
-                at(seek)?
+                "radare2's function at {hint:#x} is not r2s's: r2s reads the one beginning at {seek:#x}"
             )),
             (Containing::Held(entry), Some(hint)) if *entry != hint => Some(format!(
-                "radare2's function at {:#x} is not r2s's: r2s reads the one at {:#x} holding {:#x}",
-                at(hint)?,
-                at(*entry)?,
-                at(seek)?
+                "radare2's function at {hint:#x} is not r2s's: r2s reads the one at {entry:#x} holding {seek:#x}"
             )),
             _ => None,
         };
@@ -848,7 +825,6 @@ impl Loaded {
         let definition = Definition {
             text,
             origins: emission.definition_addresses(),
-            slide: self.slide,
             entry,
         };
         let spans = (emission.roles(), emission.references());
@@ -858,16 +834,17 @@ impl Loaded {
         };
         match mode {
             Mode::Helpers => Ok(Body::Text(emission.unit().to_owned())),
-            Mode::Json => Ok(documented(definition.annotated(spans, None)?)),
+            Mode::Json => Ok(documented(definition.annotated(spans, None))),
             Mode::Blocks => {
                 let graph = self.program.function_graph(entry)?;
-                Ok(documented(definition.annotated(spans, Some(&graph))?))
+                Ok(documented(definition.annotated(spans, Some(&graph))))
             }
-            Mode::Assembly => definition
-                .assembly(&self.program.function_graph(entry)?)
-                .map(Body::Text),
-            Mode::Offsets => definition.offsets().map(Body::Text),
-            Mode::Comment => definition.comments().map(Body::Text),
+            Mode::Assembly => {
+                let graph = self.program.function_graph(entry)?;
+                Ok(Body::Text(definition.assembly(&graph)))
+            }
+            Mode::Offsets => Ok(Body::Text(definition.offsets())),
+            Mode::Comment => Ok(Body::Text(definition.comments())),
             Mode::Plain | Mode::Linear | Mode::Lift => unreachable!(),
         }
     }
@@ -922,8 +899,7 @@ type Spans<'a> = (
 struct Definition<'a> {
     text: &'a str,
     origins: Vec<Vec<u64>>,
-    slide: i128,
-    /// The function rendered, in the engine's addresses.
+    /// The function rendered.
     entry: u64,
 }
 
@@ -938,7 +914,7 @@ impl Definition<'_> {
         &self,
         (roles, references): Spans<'_>,
         graph: Option<&FunctionGraph>,
-    ) -> Result<Vec<Annotation>, String> {
+    ) -> Vec<Annotation> {
         let mut annotations = Vec::new();
         let mut start = 0;
         for (line, origins) in self.lines() {
@@ -952,9 +928,7 @@ impl Definition<'_> {
                 annotations.push(Annotation {
                     start: begin,
                     end,
-                    kind: AnnotationKind::Offset {
-                        offset: translate(origin, self.slide)?,
-                    },
+                    kind: AnnotationKind::Offset { offset: origin },
                 });
             }
         }
@@ -963,60 +937,51 @@ impl Definition<'_> {
             annotations.push(Annotation {
                 start: span.start,
                 end: span.end,
-                kind: self.reference(span, *reference)?,
+                kind: self.reference(span, *reference),
             });
         }
-        Ok(annotations)
+        annotations
     }
 
     /// What a click on `span` reaches, in radare2's addresses.
-    fn reference(
-        &self,
-        span: &Range<usize>,
-        reference: CReference,
-    ) -> Result<AnnotationKind, String> {
-        let at = |address| translate(address, self.slide);
-        Ok(match reference {
-            CReference::Function(address) => AnnotationKind::FunctionName {
-                offset: at(address)?,
-                name: self.text[span.clone()].to_owned(),
+    fn reference(&self, span: &Range<usize>, reference: CReference) -> AnnotationKind {
+        let name = || self.text[span.clone()].to_owned();
+        match reference {
+            CReference::Function(offset) => AnnotationKind::FunctionName {
+                offset,
+                name: name(),
             },
             CReference::Itself => AnnotationKind::FunctionName {
-                offset: at(self.entry)?,
-                name: self.text[span.clone()].to_owned(),
+                offset: self.entry,
+                name: name(),
             },
-            CReference::Object(address) => AnnotationKind::GlobalVariable {
-                offset: at(address)?,
-            },
+            CReference::Object(offset) => AnnotationKind::GlobalVariable { offset },
             // Where radare2 flags `reloc.<name>` and points the call's CALL xref (D751).
             CReference::Import { slot } => AnnotationKind::FunctionName {
-                offset: at(slot)?,
-                name: self.text[span.clone()].to_owned(),
+                offset: slot,
+                name: name(),
             },
-        })
+        }
     }
 
-    fn offsets(&self) -> Result<String, String> {
+    fn offsets(&self) -> String {
         let mut out = String::new();
         for (line, origins) in self.lines() {
             if let Some(&at) = origins.first() {
-                let at = translate(at, self.slide)?;
                 let _ = write!(out, "{at:#018x} | ");
             } else {
                 out.push_str("                   | ");
             }
             out.push_str(line);
         }
-        Ok(out)
+        out
     }
 
-    fn comments(&self) -> Result<String, String> {
+    fn comments(&self) -> String {
         let mut comments = BTreeMap::new();
         for (line, origins) in self.lines() {
             if let Some(&origin) = origins.first().filter(|_| !line.trim().is_empty()) {
-                comments
-                    .entry(translate(origin, self.slide)?)
-                    .or_insert(line.trim());
+                comments.entry(origin).or_insert(line.trim());
             }
         }
         let mut out = String::new();
@@ -1024,10 +989,10 @@ impl Definition<'_> {
             let encoded = STANDARD.encode(line);
             let _ = writeln!(out, "'@{address:#x}'CCu base64:{encoded}");
         }
-        Ok(out)
+        out
     }
 
-    fn assembly(&self, graph: &FunctionGraph) -> Result<String, String> {
+    fn assembly(&self, graph: &FunctionGraph) -> String {
         let mut out = String::new();
         for (line, origins) in self.lines() {
             let mut source = line;
@@ -1038,10 +1003,9 @@ impl Definition<'_> {
                     .syntax
                     .as_ref()
                     .map_or_else(|| "?".into(), |syntax| syntax.text());
-                let at = translate(origin, self.slide)?;
                 let _ = writeln!(
                     out,
-                    "{at:#018x}  {asm:<36} | {}",
+                    "{origin:#018x}  {asm:<36} | {}",
                     source.trim_end_matches('\n')
                 );
                 source = "";
@@ -1050,7 +1014,7 @@ impl Definition<'_> {
                 let _ = write!(out, "{:56} | {source}", "");
             }
         }
-        Ok(out)
+        out
     }
 }
 
@@ -1420,7 +1384,6 @@ mod tests {
         let mut unread = image(&session);
         let over = refreshed(
             &mut unread,
-            0,
             vec![Reread::mapped(0..SCAN_BUDGET + 1)],
             &mut host,
         );
@@ -1915,6 +1878,89 @@ mod tests {
         assert_eq!(fact, ["function_name fact 0x10001362"]);
     }
 
+    /// `name`'s `pd:sj` at `seek` with radare2's start `entry`, as radare2 opens it at `base`.
+    fn rebased(
+        name: &str,
+        arch: &str,
+        base: u64,
+        seek: u64,
+        entry: Option<u64>,
+    ) -> serde_json::Value {
+        let path = format!("{}/../../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+        let mut host = elf(std::fs::read(path).expect("the fixture"), base);
+        let mut ask = file_request(&host, base);
+        (ask.target.arch, ask.seek, ask.entry) = (arch.into(), seek, entry);
+        let text = asked_with(ask, &mut host).expect("a document");
+        serde_json::from_str(&text).expect("JSON")
+    }
+
+    /// A stripped PIE rebased: the engine runs where radare2 places it, so each `fcn_` name and a
+    /// PC-relative literal (`g_msg`, 0x4018 linked) spell radare2's addresses, as offsets do.
+    #[test]
+    fn a_rebased_view_spells_every_address_where_radare2_places_it() {
+        const BASE: u64 = 0x1000_0000;
+        let main = rebased("rv_O0g_stripped", "x86", BASE, BASE + 0x1549, None);
+        let code = main["code"].as_str().expect("code");
+        let named = (main["annotations"].as_array().expect("annotations").iter())
+            .filter(|a| a["type"] == "function_name")
+            .filter_map(|a| {
+                Some((
+                    a["name"].as_str()?.strip_prefix("fcn_")?,
+                    a["offset"].as_u64()?,
+                ))
+            })
+            .map(|(hex, offset)| (u64::from_str_radix(hex, 16).expect("hex"), offset))
+            .collect::<Vec<_>>();
+        assert!(named.len() > 3, "{main}");
+        assert!(
+            named.iter().all(|(named, offset)| named == offset),
+            "{named:x?}"
+        );
+        assert!(
+            code.contains("0x10004018") && !code.contains("0x4018"),
+            "{code}"
+        );
+    }
+
+    /// A refusal the engine words spells radare2's address under a rebase, as its start note does.
+    #[test]
+    fn a_rebased_refusal_and_start_note_spell_radare2s_addresses() {
+        const BASE: u64 = 0x1000_0000;
+        let rodata = rebased("rv_O0g_stripped", "x86", BASE, BASE + 0x2004, None);
+        let unheld = "no function holds 0x10002004: no body the program lists reaches it";
+        assert_eq!(rodata["errors"], serde_json::json!([unheld]), "{rodata}");
+        let partial = "float_partial_clang_aarch64_O2";
+        let link = Image::parse(
+            std::fs::read(format!(
+                "{}/../../tests/fixtures/{partial}",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .expect("the fixture"),
+        )
+        .expect("an ELF")
+        .container()
+        .base_address;
+        let dcmp = rebased("rv_O0g", "x86", BASE, BASE + 0x154d, Some(BASE + 0x154d));
+        let said = "radare2's function at 0x1000154d is not r2s's: r2s reads the one at 0x10001549 holding 0x1000154d";
+        assert_eq!(dcmp["errors"], serde_json::json!([said]), "{dcmp}");
+        // An image whose header states it runs only where it is linked is refused elsewhere.
+        let moved = link + BASE;
+        let fixed = rebased(
+            partial,
+            "arm",
+            moved,
+            moved + 0x10188,
+            Some(moved + 0x10188),
+        );
+        let refused = format!(
+            "radare2 places the program at {moved:#x} (bin.baddr), but its header states it runs only where it is linked, at {link:#x}"
+        );
+        assert_eq!(
+            fixed,
+            serde_json::json!({"code": "", "annotations": [], "errors": [refused]})
+        );
+    }
+
     /// `got_calls_gcc_x64_O0` rebased: a `-fno-plt` main calls each import through its sealed GOT
     /// slot, and each name targets that slot, where radare2 flags `reloc.<name>` (D751).
     #[test]
@@ -1963,7 +2009,7 @@ mod tests {
     /// and a null descriptor of its own under each zero fill, as radare2's `mmap.` maps.
     fn elf(file: Vec<u8>, base: u64) -> Memory {
         let image = Image::parse(file.clone()).expect("an ELF");
-        let slide = base.wrapping_sub(image.container().base_address);
+        let bias = base.wrapping_sub(image.container().base_address);
         let mut io = Memory::at(0, file);
         io.maps.clear();
         for segment in image
@@ -1971,7 +2017,7 @@ mod tests {
             .iter()
             .filter(|seg| seg.permissions.mapped())
         {
-            let at = segment.vaddr.wrapping_add(slide);
+            let at = segment.vaddr.wrapping_add(bias);
             let backed = segment.file_size.min(segment.vsize);
             io.maps.push((at, backed, FILE, segment.file_offset));
             if backed < segment.vsize {

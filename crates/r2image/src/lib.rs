@@ -55,6 +55,13 @@ pub enum ImageError {
     Unplaceable,
     #[error("{size} raw bytes at {vaddr:#x} run past the end of the address space")]
     RawOverflows { vaddr: u64, size: u64 },
+    #[error("the image cannot be placed at {base:#x}: {why}")]
+    Unplaced {
+        base: u64,
+        why: r2abi::placement::Unplaceable,
+    },
+    #[error("a patched image cannot be placed: its patches are at the old addresses")]
+    PlacedPatched,
 }
 
 /// What an architecture the object reader names is called, where this build has no decoder for it.
@@ -1239,6 +1246,24 @@ impl Image {
         })
     }
 
+    /// The image as its loader maps it with the first file byte at `base`, the host's placement
+    /// (doc/adr-radare2-host.md, "Placement"); itself at its own base. Before any write.
+    pub fn placed(self, base: u64) -> Result<Self, ImageError> {
+        let placement =
+            (self.container.placement(base)).map_err(|why| ImageError::Unplaced { base, why })?;
+        let Some(placement) = placement else {
+            return Ok(self);
+        };
+        if !self.patches.is_empty() || !self.written.is_empty() {
+            return Err(ImageError::PlacedPatched);
+        }
+        Ok(Self {
+            container: placement.container(self.container),
+            unbacked_entry: self.unbacked_entry.map(|entry| placement.entry(entry)),
+            ..self
+        })
+    }
+
     /// The entry the header states where no code backs it, which seeds no walk (D577).
     pub const fn unbacked_entry(&self) -> Option<&Entry> {
         self.unbacked_entry.as_ref()
@@ -1710,8 +1735,7 @@ fn map_format(format: object::BinaryFormat) -> Format {
 /// The lowest segment the file backs maps its file offset at its address, so
 /// the first byte is that address less that offset: the `PT_LOAD` at offset
 /// zero where there is one, Mach-O's `__TEXT`, and an object file's base above
-/// which its sections are placed. PE states its own image base. Presentation
-/// only: no value the loader writes is relative to it.
+/// which its sections are placed. PE states its own image base. `Image::placed` moves it.
 fn base_address(file: &object::File<'_>, segments: &[Segment]) -> u64 {
     if matches!(
         file.format(),

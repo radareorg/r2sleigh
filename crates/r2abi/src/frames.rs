@@ -139,6 +139,45 @@ impl UnwindFrames {
         self.landing.sort_unstable_by_key(|range| range.start);
     }
 
+    /// Every frame with each address `at` moves it to, as a loader places the image (`placement`);
+    /// `at` must keep their order. `O(F log F + R)`.
+    pub fn moved(self, at: impl Fn(u64) -> u64) -> Self {
+        let Self { by_start, landing } = self;
+        let range = |range: CallSiteRange| {
+            let CallSiteRange { start, end, pad } = range;
+            CallSiteRange {
+                start: at(start),
+                end: at(end),
+                pad: pad.map(&at),
+            }
+        };
+        let frame = |frame: UnwindFrame| {
+            let UnwindFrame {
+                start,
+                end,
+                saves,
+                entry,
+                pads,
+                lsda,
+            } = frame;
+            UnwindFrame {
+                start: at(start),
+                end: at(end),
+                saves,
+                entry,
+                pads: pads.iter().copied().map(range).collect(),
+                lsda,
+            }
+        };
+        Self {
+            by_start: (by_start.into_values())
+                .map(frame)
+                .map(|frame| (frame.start, frame))
+                .collect(),
+            landing: landing.into_iter().map(range).collect(),
+        }
+    }
+
     /// Record a frame, keeping the first one stated at its start.
     pub fn insert(&mut self, frame: UnwindFrame) {
         // `.eh_frame` and `.debug_frame` may both describe a function. They
