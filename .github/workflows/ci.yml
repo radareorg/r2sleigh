@@ -46,7 +46,7 @@ env:
   # radareorg/radare2#27708 (the `-e` fix), a fork commit that a force-push of its branch makes
   # unfetchable; a radareorg master commit once that PR merges.
   RADARE2_URL: https://github.com/0verflowme/radare2
-  RADARE2_COMMIT: 9f5412f8c44bf25c17cf3d5b52b32d719ec788ef
+  RADARE2_COMMIT: fcbf271203b05d060b96827638c2bf2c0935c5e0
   # iaito master, the first commit with its r2sleigh decompiler and the test that drives it.
   IAITO_URL: https://github.com/radareorg/iaito
   IAITO_COMMIT: f34be846ebe44c2602d84882449431b6cdfc280a
