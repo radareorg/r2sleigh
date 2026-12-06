@@ -349,16 +349,16 @@ impl Loaded {
             let first = self
                 .pieces
                 .partition_point(|piece| piece.end() <= range.start);
-            for piece in (self.pieces[first..].iter()).take_while(|piece| piece.at < range.end) {
-                let (start, end) = (range.start.max(piece.at), range.end.min(piece.end()));
-                // Only the cache writes where radare2 maps nothing, and no space reads it there.
-                if piece.backing.is_none() {
-                    return Err(Refusal::Said(format!(
-                        "radare2's cache holds a write at {start:#x}..{end:#x}, where it maps nothing; drop it (wc- {start:#x} {end:#x}) to decompile"
-                    )));
-                }
-                rereads.push(Reread::mapped(start..end));
+            let held = (self.pieces[first..].iter()).take_while(|piece| piece.at < range.end);
+            let clipped = |piece: &Piece| range.start.max(piece.at)..range.end.min(piece.end());
+            // Only the cache writes where radare2 maps nothing, and no space reads it there.
+            if let Some(unmapped) = held.clone().find(|piece| piece.backing.is_none()) {
+                let (start, end) = (clipped(unmapped).start, clipped(unmapped).end);
+                return Err(Refusal::Said(format!(
+                    "radare2's cache holds a write at {start:#x}..{end:#x}, where it maps nothing; drop it (wc- {start:#x} {end:#x}) to decompile"
+                )));
             }
+            rereads.extend(held.map(|piece| Reread::mapped(clipped(piece))));
         }
         refreshed(image, rereads, host)
     }

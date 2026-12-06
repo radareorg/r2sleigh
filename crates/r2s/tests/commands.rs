@@ -1537,8 +1537,7 @@ fn the_blocks_and_the_graph_inside_a_function_are_the_holders() {
 }
 
 /// `afb` and `agf` at a stated start answer from the walk alone (OR7, D55) on x86-64 and AArch64:
-/// R2S_STATS counts one walk and no survey, analysis, seal, callee read, resolution, reference
-/// index or boundary.
+/// one walk, and no survey, analysis, seal, callee read, resolution, reference or boundary.
 #[test]
 fn the_blocks_and_the_graph_ask_the_walk_alone() {
     let aarch64 = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

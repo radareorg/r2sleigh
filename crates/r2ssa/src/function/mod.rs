@@ -2524,7 +2524,7 @@ impl CallOperations {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct CorrelatedCallSites {
     tail_calls: Vec<SourceCallSiteIdentity>,
     interfaces: Vec<SourceCallSiteInterface>,
@@ -2540,18 +2540,40 @@ struct CorrelatedCallSites {
     member_sites: BTreeSet<SourceCallSiteIdentity>,
 }
 
+impl CorrelatedCallSites {
+    /// What the source states of a correlated site: tail transfer, linkage, slot and name.
+    fn note(&mut self, identity: SourceCallSiteIdentity, call: &r2source::AdvisoryCallSite) {
+        use r2source::AdvisoryCallTransfer as Transfer;
+        let transfer = call.transfer();
+        if matches!(
+            transfer,
+            Transfer::TailJump | Transfer::TailSlot | Transfer::TailSealedSlot
+        ) {
+            self.tail_calls.push(identity);
+        }
+        if call.linkage() != r2source::AdvisoryCalleeLinkage::Unknown {
+            self.callee_linkages.insert(identity, call.linkage());
+        }
+        if transfer == Transfer::CallSlot {
+            self.slot_targets.insert(identity, call.target_address());
+        }
+        if matches!(transfer, Transfer::CallSlot | Transfer::TailSealedSlot) {
+            self.sealed_slots.insert(identity, call.target_address());
+        }
+        if let Some(name) = call.target_name() {
+            self.callee_names.insert(identity, name.to_string());
+        }
+    }
+}
+
 fn correlate_call_site_interfaces(
     source: &OwnedFunctionSnapshot,
     (blocks, calls): (&[R2ILBlock], &CallOperations),
     callee_interfaces: &BTreeMap<u64, SourceFunctionInterface>,
     callees: &CalleeBoundaries,
 ) -> CorrelatedCallSites {
-    let mut tail_calls = Vec::new();
+    let mut sites = CorrelatedCallSites::default();
     let mut interfaces = Vec::new();
-    let mut callee_linkages = BTreeMap::new();
-    let mut slot_targets = BTreeMap::new();
-    let mut sealed_slots = BTreeMap::new();
-    let mut callee_names = BTreeMap::new();
     for call in source.advisory_calls() {
         let Some(identity) = unique_call_site_identity(blocks, calls, call) else {
             // The source named a call the lift does not have exactly one
@@ -2565,30 +2587,7 @@ fn correlate_call_site_interfaces(
             );
             continue;
         };
-        if matches!(
-            call.transfer(),
-            r2source::AdvisoryCallTransfer::TailJump
-                | r2source::AdvisoryCallTransfer::TailSlot
-                | r2source::AdvisoryCallTransfer::TailSealedSlot
-        ) {
-            tail_calls.push(identity);
-        }
-        if call.linkage() != r2source::AdvisoryCalleeLinkage::Unknown {
-            callee_linkages.insert(identity, call.linkage());
-        }
-        if call.transfer() == r2source::AdvisoryCallTransfer::CallSlot {
-            slot_targets.insert(identity, call.target_address());
-        }
-        if matches!(
-            call.transfer(),
-            r2source::AdvisoryCallTransfer::CallSlot
-                | r2source::AdvisoryCallTransfer::TailSealedSlot
-        ) {
-            sealed_slots.insert(identity, call.target_address());
-        }
-        if let Some(name) = call.target_name() {
-            callee_names.insert(identity, name.to_string());
-        }
+        sites.note(identity, call);
         // The callee body captured with the caller states the site's interface.
         let Some(callee) = callee_interfaces.get(&call.target_address()) else {
             continue;
@@ -2617,22 +2616,16 @@ fn correlate_call_site_interfaces(
         .filter(|_| !members.is_empty())
         .map(SourceCallSiteInterface::identity)
         .collect::<BTreeSet<_>>();
-    let mut member_sites = BTreeSet::new();
     for member in members {
         let identity = member.identity();
         if !stated.contains(&identity) {
-            member_sites.insert(identity);
+            sites.member_sites.insert(identity);
             interfaces.push(member.clone());
         }
     }
     CorrelatedCallSites {
-        tail_calls,
         interfaces,
-        callee_linkages,
-        callee_names,
-        slot_targets,
-        sealed_slots,
-        member_sites,
+        ..sites
     }
 }
 

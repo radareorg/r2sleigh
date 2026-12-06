@@ -668,9 +668,8 @@ pub struct Relocation {
     pub ntype: u32,
     /// How many bytes it writes.
     pub width: u64,
-    /// The addend the record states, where it states one, as the file holds it (link addresses,
-    /// whatever the placement). `None` where the word the file holds at `vaddr` is the addend:
-    /// ELF `REL` and `RELR`, and a Mach-O rebase.
+    /// The stated addend as the file holds it, in link addresses whatever the placement; `None`
+    /// where the word at `vaddr` is the addend (ELF `REL`, `RELR`, a Mach-O rebase).
     pub addend: Option<i64>,
     /// Where the record's addend is one word of its own: an ELF `RELA` entry's
     /// `r_addend`. `None` where the place holds it or a stream encodes it.

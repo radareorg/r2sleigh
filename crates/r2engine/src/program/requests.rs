@@ -1068,9 +1068,8 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
         self.request(|this| Ok(this.surveyed()?.holders.at(vaddr).to_vec()))
     }
 
-    /// The function holding `vaddr`, every command's one answer (D576, D749); a `hint` breaks a tie
-    /// between bodies, or is walked where no listed body holds it. O(log S) at a stated start, which
-    /// asks no survey; elsewhere O(log n) surveyed, plus that walk.
+    /// The function holding `vaddr` (D576, D749); a `hint` breaks a tie or is walked where no body
+    /// holds it. O(log S) at a stated start, unsurveyed; else O(log n) surveyed, plus that walk.
     pub fn function_at(&mut self, vaddr: u64, hint: Option<u64>) -> Result<Containing, String> {
         self.request(|this| {
             // The survey lists every stated start (asserted in `SurveyQuery`), so one asks none.
@@ -1635,17 +1634,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for SurveyQuery {
             .into_iter()
             .map(|(entry, walk)| (entry, walk.map(|walk| walk.thumb)))
             .collect();
-        // `function_at` answers a stated start as listed unsurveyed; the seedless return has none.
-        let unlisted = (view.stated_starts().iter()).find(|(start, _)| {
-            (found.functions)
-                .binary_search_by_key(start, |found| found.address)
-                .is_err()
-        });
-        if let Some((start, _)) = unlisted {
-            return Err(format!(
-                "the survey does not list the stated start {start:#x}"
-            ));
-        }
+        unlisted_stated_start(view.stated_starts(), &found.functions)?;
         Ok(Surveyed(Arc::new(Survey {
             functions: found.functions,
             placeless,
@@ -1659,6 +1648,23 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for SurveyQuery {
             unwinding,
             unresolved,
         })))
+    }
+}
+
+/// `function_at` answers a stated start as listed unsurveyed, so the survey must list each one;
+/// the seedless return has none. O(S log n).
+fn unlisted_stated_start(
+    stated: &super::starts::StatedStarts,
+    functions: &[Discovered],
+) -> Result<(), String> {
+    let unlisted = stated
+        .iter()
+        .find(|(start, _)| (functions.binary_search_by_key(start, |found| found.address)).is_err());
+    match unlisted {
+        Some((start, _)) => Err(format!(
+            "the survey does not list the stated start {start:#x}"
+        )),
+        None => Ok(()),
     }
 }
 
