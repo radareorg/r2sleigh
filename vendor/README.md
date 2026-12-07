@@ -203,6 +203,11 @@ Carried in this tree, fork pull requests owed to 0verflowme/libsla-sys and
 `CPUI_SPULL` (74); `sys.rs` states both, and libsla maps them to
 `AnalysisOp::Extract` and `AnalysisOp::SignedExtract`.
 
+Carried in this tree, fork pull request owed to 0verflowme/libsla (ROADMAP D791):
+`GhidraSpecification` keeps its default code space from its space list, and a decode's
+`load_fill` and context targets read their spaces from that list, so no decode interns
+a space's name.
+
 A parse deeper than Ghidra's parser holds is Ghidra's own refusal since GP-6554
 (`5328fa2c6d`, in `918acd744d`): `ParserContext` grows its constructor states,
 and `allocateOperand` and `pushOperand` throw `LowlevelError` past a 32-entry
