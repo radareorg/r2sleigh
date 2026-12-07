@@ -38,6 +38,8 @@ class Tiers(unittest.TestCase):
     def test_a_pr_on_an_integration_branch_runs_equivalence(self) -> None:
         # D714: equivalence blocks every round-19 item that changes arity, results, types or rendering.
         self.assertEqual(pr("round-19"), EQUIVALENCE)
+        # A split round's branch is one too: #433 on round-19b ran no equivalence.
+        self.assertEqual(pr("round-19b"), EQUIVALENCE)
         self.assertEqual(pr("round-20"), EQUIVALENCE)
 
     def test_a_pr_stacked_on_a_round_item_runs_equivalence(self) -> None:
@@ -48,7 +50,7 @@ class Tiers(unittest.TestCase):
         self.assertEqual(pr("r2-fix"), EQUIVALENCE)
 
     def test_a_pr_on_a_feature_branch_runs_the_first_tier(self) -> None:
-        for base in ("feature", "d43-labels", "round", "round-", "round-robin-sched", "round-19x", "r19", "r19-",
+        for base in ("feature", "d43-labels", "round", "round-", "round-robin-sched", "round-19bx", "round-19B", "r19", "r19-",
                      "rx-d1", "release-19", "fix/r19-x", "roadmap-replan-2026-11"):
             with self.subTest(base=base):
                 self.assertEqual(pr(base), FIRST)
