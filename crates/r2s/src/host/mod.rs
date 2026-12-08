@@ -434,7 +434,7 @@ fn compared(
             .ok_or_else(|| format!("nothing mapped at {vaddr:#x}"))?;
         let runs = differing(&ours, &theirs);
         for run in runs {
-            if image.patched_bytes() + run.len() > WRITTEN_BUDGET {
+            if !within_budget(image, vaddr + run.start as u64, run.len(), WRITTEN_BUDGET) {
                 return Err(Refusal::Said(format!(
                     "radare2 has written more than the {} MiB r2s holds as patches",
                     WRITTEN_BUDGET >> 20
@@ -447,6 +447,15 @@ fn compared(
         at += size as u64;
     }
     Ok(())
+}
+
+/// Whether `len` bytes written at `vaddr` keep the patch layer within `budget` entries: a byte
+/// already patched is replaced in place and adds none. `O(len log patches)`.
+fn within_budget(image: &Image, vaddr: u64, len: usize, budget: usize) -> bool {
+    let added = (vaddr..vaddr + len as u64)
+        .filter(|&at| !image.patched(at))
+        .count();
+    image.patched_bytes() + added <= budget
 }
 
 /// The runs where `ours` and `theirs` differ, in order.
@@ -1255,6 +1264,22 @@ mod tests {
         assert_eq!(patched.read(bss, 2).as_deref(), Some(&[0x41, 0][..]));
         assert_eq!((patched.patched(bss), patched.patched(0)), (true, false));
         assert_eq!(patched.patched_bytes(), 1);
+    }
+
+    /// A byte already patched is rewritten in place, so it counts nothing against the budget;
+    /// a new byte past it is refused.
+    #[test]
+    fn rewriting_a_patched_byte_stays_within_the_patch_budget() {
+        let (mut host, ask) = rv_o0g();
+        let mut session = Session::default();
+        asked_with_session(&mut session, again(&ask), &mut host);
+        let mut patched = image(&session);
+        let bss = 0x4010;
+        patched.write(bss, &[0x41]).expect("bss is mapped");
+        assert_eq!(patched.patched_bytes(), 1);
+        assert!(within_budget(&patched, bss, 1, 1));
+        assert!(!within_budget(&patched, bss, 2, 1));
+        assert!(!within_budget(&patched, bss + 1, 1, 1));
     }
 
     /// A map that is not the zero fill is read through at load, and radare2's break stops that
