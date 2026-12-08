@@ -266,15 +266,28 @@ def check_break(r2, load, large):
          load + "e r2s.threads=1; pd:sj @ main; pd:sj @ entry0", str(large)],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     said = []
-    reader = threading.Thread(target=lambda: said.extend((time.monotonic(), line) for line in broken.stderr))
+    reader = threading.Thread(
+        target=lambda: said.extend((time.monotonic(), line) for line in broken.stderr), daemon=True)
     reader.start()
     # Opening the binary takes well under this; its `main` at W = 1 runs for tens of seconds.
     time.sleep(3)
     sent = time.monotonic()
     broken.send_signal(signal.SIGINT)
-    output = broken.stdout.read()
-    assert broken.wait(timeout=90) == 0, broken.returncode
+    # Read on daemon threads so a plugin that never finishes fails here in 90 s, not at the
+    # job's timeout, even if something it started still holds the pipes.
+    out = []
+    collector = threading.Thread(target=lambda: out.append(broken.stdout.read()), daemon=True)
+    collector.start()
+    try:
+        code = broken.wait(timeout=90)
+    except subprocess.TimeoutExpired:
+        broken.kill()
+        broken.wait()
+        raise AssertionError("pd:sj did not finish within 90 s of radare2's break") from None
+    collector.join()
     reader.join()
+    assert code == 0, code
+    output = out[0]
     stopped = [at for at, line in said if "stopped by radare2's break" in line]
     assert stopped, ("no break was said: the request ignored it or ended first", said, output[:200])
     assert stopped[0] - sent < 1.0, f"the break stopped pd:sj {stopped[0] - sent:.2f} s after SIGINT"
