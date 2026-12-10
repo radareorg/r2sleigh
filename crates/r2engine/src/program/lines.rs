@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::requests::{ListedClaims, Survey};
-use super::snapshot::{Answers, Read, Snapshot, Supervisor, Tables, Walks};
+use super::snapshot::{Answers, Ran, Read, Snapshot, Supervisor, Tables, Walks};
 use super::{Source, View};
 
 /// The bodies a cold worker lists per batch, sized against D696's 0.13 s specification load (160
@@ -112,9 +112,6 @@ fn gather<'a, S: Source + Sync + 'static>(
     let target = super::analysis::target(view, entry, false).ok()?;
     let profile = view.machine_in(false)?.profile?;
     let key = (entry, false);
-    let later = view.db.held::<super::analysis::LaterTables>(&key).ok();
-    let held = (later.flatten())
-        .or_else(|| (view.db.held::<super::analysis::DispatchTables>(&key).ok()).flatten());
     let supervisor = match survey.enters_the_supervisor(entry) {
         true => {
             let halts = view.db.get::<super::analysis::SupervisorHalts>(&key).ok()?;
@@ -126,7 +123,7 @@ fn gather<'a, S: Source + Sync + 'static>(
         entry,
         parts: target.parts(),
         profile,
-        held: held.map(|tables| (*tables.0).clone()),
+        held: super::analysis::held_tables(view.db, key),
         supervisor,
     })
 }
@@ -149,31 +146,31 @@ fn list_apart<S: Source + Sync>(
         both: false,
     };
     let snapshot = Snapshot::listing(tables, walks, answers, task.supervisor);
-    // Tables no walk held are read on the database thread.
-    let first = || {
-        snapshot.miss();
-        crate::native::Tables::default()
-    };
-    let later = |first: &crate::native::Tables| {
-        snapshot.miss();
-        first.clone()
-    };
-    let rounds = crate::native::TableRounds {
-        first: &first,
-        later: &later,
-    };
     let decoder = crate::machine::Decoder {
         disasm: &disasm,
         arch: disasm.arch_spec(),
         tables: walks.parts.arch(),
     };
-    let listed = crate::Stopped::caught(|| {
+    let list = |snapshot: &Snapshot<'_, S>| {
+        // Tables no walk held are read on the database thread.
+        let first = || {
+            snapshot.miss();
+            crate::native::Tables::default()
+        };
+        let later = |first: &crate::native::Tables| {
+            snapshot.miss();
+            first.clone()
+        };
+        let rounds = crate::native::TableRounds {
+            first: &first,
+            later: &later,
+        };
         let walked = crate::isolation::isolated(|| {
-            crate::native::listed_walk(&target, &snapshot, task.entry, task.held, &rounds)
+            crate::native::listed_walk(&target, snapshot, task.entry, task.held, &rounds)
         });
         match walked.unwrap_or_else(|panicked| Err(panicked.into())) {
             Ok(walk) => {
-                let reads = (&snapshot as _, &snapshot as _);
+                let reads = (snapshot as _, snapshot as _);
                 let at = (task.entry, endian);
                 let listed =
                     super::requests::listed_from(reads, (walks.parts.call(), decoder), at, walk);
@@ -182,11 +179,10 @@ fn list_apart<S: Source + Sync>(
             }
             Err(refusal) => Err((crate::query::Unread::Refused(refusal), Vec::new())),
         }
-    });
-    let read = snapshot.into_read();
-    match listed {
-        Err(crate::Stopped) => Listed::Stopped,
-        Ok(_) if apart.missed(read.missed) => Listed::Here,
-        Ok(listed) => Listed::Read(Box::new((listed, read))),
+    };
+    match apart.run(snapshot, list) {
+        Ran::Stopped => Listed::Stopped,
+        Ran::Here { .. } => Listed::Here,
+        Ran::Read(listed, read) => Listed::Read(Box::new((listed, read))),
     }
 }

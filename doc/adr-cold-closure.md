@@ -1110,12 +1110,16 @@ reaches an indirect call or a pin.
   body only the database thread decodes (no trusted profile) is read there at its gather, before any
   key past it is gathered. The lookups both readers
   make (`region_in`, `name_in`, `import_in`, code, frame saves) have one owner, `view.rs`.
-- **`Db::suspend`, `Db::resume`, `Db::abandon`.** `suspend` begins a row as asking would (its frame
-  pushed, its key running), runs the gathering in the frame and sets the frame aside in the table,
-  apart from the frames on the stack; `resume` holds the pure part's value through the one policy
-  `execute` holds an answer by (`Table::hold`), its dependencies the gathering's and the worker's
-  byte ranges; `abandon` drops it unfinished, nothing held. A row finished after the stop is not
-  held (D689), and the batch abandons every row it left suspended however it ends.
+- **`Db::suspend`, `Db::resume`, a dropped row.** `suspend` begins a row as asking would (its frame
+  pushed, its key running), runs the gathering in the frame, sets the frame aside in the table,
+  apart from the frames on the stack, and hands back a `Suspended` guard; `resume` consumes it and
+  holds the pure part's value through the one policy `execute` holds an answer by (`Table::hold`),
+  its dependencies the gathering's and the worker's byte ranges; a guard dropped unfinished abandons
+  its row, nothing held. A row finished after the stop is not held (D689), and every row a batch
+  left suspended is abandoned however it ends, its guard dropped (D763).
+- **One worker protocol (D763).** Every worker read, a survey step, a table read and its probe, a
+  listing and an alone read, ends in `Apart::run`: its stop caught, what it took kept, and a missed
+  question (or the `Missed` test mode's refusal) handed back to the database thread.
 - **A suspended row read early.** A gather can ask the row of a key whose read still runs (a
   printf-family callee's convention seal states its unstated callees by `callee_statement`; the
   pointer summary reads a held `CalleeReads`). At W = 1 that row is held by then, so `get`, `held`

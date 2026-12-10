@@ -84,6 +84,57 @@ impl<'a> Walks<'a> {
     }
 }
 
+impl Walks<'_> {
+    /// Whether a call to `callee`, entered in Thumb where `thumb`, comes back as a worker's round
+    /// reads it: a declaration `snapshot` states, else whether it joined `returning` (D696).
+    pub(super) fn comes_back<S: Source>(
+        &self,
+        snapshot: &Snapshot<'_, S>,
+        returning: &BTreeSet<u64>,
+        (callee, thumb): (u64, bool),
+    ) -> bool {
+        let rows = (self.parts.declarations(), self.parts.imports());
+        let declared = |at| crate::native::declared_return(rows, snapshot, at);
+        let oracle = crate::discovery::Oracle {
+            known: None,
+            returning,
+        };
+        oracle.comes_back(declared, callee, thumb)
+    }
+}
+
+/// What a worker's read came to under [`Apart::run`](crate::pool::Apart).
+pub(super) enum Ran<T> {
+    /// Its value and what it took beyond what was gathered.
+    Read(T, Read),
+    /// The database thread's to read: a question the snapshot did not answer (`missed`), or the
+    /// `Missed` test mode's refusal.
+    Here {
+        missed: bool,
+    },
+    Stopped,
+}
+
+impl crate::pool::Apart {
+    /// Every worker read's one protocol: `read` against `snapshot`, its stop caught, what it took
+    /// kept, and a missed question handed back to the database thread (D763).
+    pub(super) fn run<'a, S: Source, T>(
+        self,
+        snapshot: Snapshot<'a, S>,
+        read: impl FnOnce(&Snapshot<'a, S>) -> T,
+    ) -> Ran<T> {
+        let ran = crate::Stopped::caught(|| read(&snapshot));
+        let taken = snapshot.into_read();
+        match ran {
+            Err(crate::Stopped) => Ran::Stopped,
+            Ok(_) if taken.missed || self == Self::Missed => Ran::Here {
+                missed: taken.missed,
+            },
+            Ok(value) => Ran::Read(value, taken),
+        }
+    }
+}
+
 /// Each convention's held model, by id: what a worker's call runs under.
 pub(super) type Models = BTreeMap<r2abi::ConventionId, Option<Arc<ConventionModel>>>;
 
@@ -519,5 +570,57 @@ impl<S: Source> crate::query::Parameters for Snapshot<'_, S> {
             self.miss();
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pool::Apart;
+
+    /// What `apart` makes of a read on an empty image that misses a question where `missed`, or
+    /// stops where `stops`.
+    fn ran(apart: Apart, missed: bool, stops: bool) -> Ran<u8> {
+        let image = super::super::reads::tests::Image {
+            vaddr: 0,
+            bytes: Vec::new(),
+            container: Container::default(),
+        };
+        let extents = r2types::ProgramExtents::default();
+        let tables = Tables {
+            source: &image,
+            extents: &extents,
+            static_data: &extents,
+            code: None,
+            slots: &BTreeMap::new(),
+            names: Arc::default(),
+            linkage: Arc::default(),
+            control: crate::EngineExecutionControl::default(),
+        };
+        let snapshot = Snapshot::new(&tables, Gathered::default());
+        apart.run(snapshot, |snapshot| {
+            if missed {
+                snapshot.miss();
+            }
+            if stops {
+                crate::Stopped::throw();
+            }
+            7
+        })
+    }
+
+    /// Every worker path's one protocol (D763): a read whole, a missed question or the `Missed`
+    /// mode handed back, a forced miss told apart from a real one, a stop as the request's.
+    #[test]
+    fn a_worker_read_is_kept_unless_it_missed_or_stopped() {
+        assert!(matches!(ran(Apart::ByWork, false, false), Ran::Read(7, _)));
+        let here = |ran| match ran {
+            Ran::Here { missed } => Some(missed),
+            _ => None,
+        };
+        assert_eq!(here(ran(Apart::ByWork, true, false)), Some(true));
+        assert_eq!(here(ran(Apart::Missed, false, false)), Some(false));
+        assert_eq!(here(ran(Apart::Missed, true, false)), Some(true));
+        assert!(matches!(ran(Apart::Missed, false, true), Ran::Stopped));
     }
 }

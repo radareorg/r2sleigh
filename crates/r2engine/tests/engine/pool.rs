@@ -197,6 +197,26 @@ fn every_row_a_worker_refuses_is_taken_here_as_one_thread_takes_it() {
     }
 }
 
+/// A tree's alone reads failed on the workers under `Missed` are read here: the C, the reads and
+/// the arities one thread's, and no defect (D763); only the walks a later gather dropped repeat.
+#[test]
+fn an_alone_read_a_worker_misses_is_read_here_as_one_thread_reads_it() {
+    let read = |(width, apart)| {
+        let mut program = OpenProgram::of(tree(3, 2));
+        program.set_threads(width).expect("the pool starts");
+        program.set_apart(apart);
+        let said = program.rendered(BASE).expect("it renders").response.output;
+        let stats = program.analysis_stats();
+        (
+            said.into_text(),
+            stats.callee_reads,
+            stats.arity,
+            stats.defects,
+        )
+    };
+    assert_eq!(read((4, Apart::Missed)), read((1, Apart::ByWork)));
+}
+
 /// A survey and an index too small to repay a spread over cold workers read on one thread at any
 /// width: the same as W = 1 (D696).
 #[test]

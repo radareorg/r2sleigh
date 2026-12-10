@@ -311,6 +311,17 @@ pub(super) fn later_tables<S: Source + Sync + 'static>(
     )
 }
 
+/// A body's tables as the database holds them, its later rounds before its first; never computed,
+/// so a listing reads what its walk read.
+pub(super) fn held_tables<S: Source + Sync + 'static>(
+    db: &Db<ProgramInputs<S>>,
+    key: (u64, bool),
+) -> Option<crate::native::Tables> {
+    let later = db.held::<LaterTables>(&key).ok().flatten();
+    let held = later.or_else(|| db.held::<DispatchTables>(&key).ok().flatten());
+    held.map(|tables| (*tables.0).clone())
+}
+
 /// What one callee's body proves, resolved alone, by its entry and whether it is Thumb.
 pub(super) struct CalleeReads;
 
@@ -464,46 +475,32 @@ pub(super) fn gather_alone<'a, S: Source + Sync + 'static>(
     }
 }
 
-/// What a worker's alone read came to.
-pub(super) enum AloneOutcome {
-    /// The read, the byte ranges it read beyond what was gathered and the work it counted, which
-    /// joins the request's where the row is held.
-    Read {
-        read: Box<CalleeRead>,
-        taken: super::snapshot::Read,
-    },
-    /// A question nothing gathered answers, or no decoder here: the database thread reads it.
-    Here,
-    Stopped,
-    /// A defect outside the read's own boundaries, raised again on the database thread at its turn.
-    Panicked(crate::isolation::Panicked),
-}
+/// What a worker's alone read came to: its read, or a defect outside the read's own boundaries,
+/// raised again on the database thread at its turn.
+pub(super) type AloneOutcome =
+    super::snapshot::Ran<Result<Box<CalleeRead>, crate::isolation::Panicked>>;
 
 /// One body read alone on a worker, against `tables` and what was gathered for it, its lift its
 /// walk's: pure, it touches no database and decodes nothing (D695, D716, D719).
 pub(super) fn run_alone<S: Source + Sync>(
     tables: &super::snapshot::Tables<'_, S>,
+    apart: crate::pool::Apart,
     task: AloneTask<'_>,
 ) -> AloneOutcome {
     let target = task.parts.target();
-    let decodes = r2sleigh_lift::decodes_here();
     let snapshot = super::snapshot::Snapshot::new(tables, task.gathered);
-    let read = crate::Stopped::caught(|| {
-        crate::isolation::isolated(|| {
-            crate::native::alone_read(&target, &snapshot, task.address, &task.walk)
-        })
-    });
-    let taken = snapshot.into_read();
-    match read {
-        Err(crate::Stopped) => AloneOutcome::Stopped,
-        Ok(Err(panicked)) => AloneOutcome::Panicked(panicked),
+    let read = |snapshot: &super::snapshot::Snapshot<'_, S>| {
+        let decodes = r2sleigh_lift::decodes_here();
+        let read = crate::isolation::isolated(|| {
+            crate::native::alone_read(&target, snapshot, task.address, &task.walk)
+        });
         // A read that decoded on this thread is the database thread's.
-        Ok(Ok(_)) if taken.missed || r2sleigh_lift::decodes_here() != decodes => AloneOutcome::Here,
-        Ok(Ok(read)) => AloneOutcome::Read {
-            read: Box::new(read),
-            taken,
-        },
-    }
+        if r2sleigh_lift::decodes_here() != decodes {
+            crate::native::AloneProgram::needs_decoder(snapshot);
+        }
+        read.map(Box::new)
+    };
+    apart.run(snapshot, read)
 }
 
 /// The type analysis sealed from one function's analysis.

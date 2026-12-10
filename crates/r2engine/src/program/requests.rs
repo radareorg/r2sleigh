@@ -1485,13 +1485,7 @@ fn listed_walk<S: Source + Sync + 'static>(
 ) -> Result<crate::native::ListedWalk, NativeRefusal> {
     let target = super::analysis::target(view, entry, thumb)?;
     let key = (entry, thumb);
-    let held = (view
-        .db
-        .held::<super::analysis::LaterTables>(&key)
-        .ok()
-        .flatten())
-    .or_else(|| (view.db.held::<super::analysis::DispatchTables>(&key).ok()).flatten());
-    let held = held.map(|tables| (*tables.0).clone());
+    let held = super::analysis::held_tables(view.db, key);
     let rounds = crate::native::TableRounds {
         first: &|| (*super::analysis::dispatch_tables(view.db, key).0).clone(),
         later: &|_| (*super::analysis::later_tables(view.db, key).0).clone(),

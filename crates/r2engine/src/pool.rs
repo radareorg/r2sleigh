@@ -70,11 +70,6 @@ impl Apart {
             .then(|| load(profile).ok())
             .flatten()
     }
-
-    /// Whether a worker's read missed a question the snapshot does not answer.
-    pub fn missed(self, missed: bool) -> bool {
-        missed || self == Self::Missed
-    }
 }
 
 /// The fewest cold workers a decoding batch spreads over, each taking a D696 load's work (0.13 s)

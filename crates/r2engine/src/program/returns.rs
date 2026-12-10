@@ -6,6 +6,7 @@ use crate::body::{Body, BodyError, Trace};
 use crate::machine::Machine;
 use r2sleigh_lift::Disassembler;
 
+use super::snapshot::Ran;
 use super::{ProgramInputs, Source, View};
 use crate::discovery::{Oracle, Return, Step, Stepped, Steps, Transfers, Walker};
 use crate::native::{NativeRefusal, NativeTarget};
@@ -277,21 +278,6 @@ fn step_apart<S: Source + Sync>(
         Some(None) => return Taken::Here(address, step),
     };
     let snapshot = super::snapshot::Snapshot::walking(&pooled.tables, &pooled.walks);
-    let reader = Reader {
-        program: &snapshot,
-        decoders: (&primary, thumb.as_ref()),
-        unwinds,
-    };
-    let rows = (
-        pooled.walks.parts.declarations(),
-        pooled.walks.parts.imports(),
-    );
-    let declared = |at| crate::native::declared_return(rows, &snapshot, at);
-    let oracle = Oracle {
-        known: None,
-        returning,
-    };
-    let returns = |callee, thumb| oracle.comes_back(declared, callee, thumb);
     // Kept for a question the snapshot cannot answer, which this thread then takes through the view.
     let kept = match &step {
         Step::Walk { thumb } => Step::Walk { thumb: *thumb },
@@ -300,13 +286,20 @@ fn step_apart<S: Source + Sync>(
             callees: callees.clone(),
         },
     };
-    let stepped =
-        crate::Stopped::caught(|| crate::discovery::step(&reader, address, step, &returns));
-    let taken = snapshot.into_read();
-    match stepped {
-        Err(crate::Stopped) => Taken::Stopped,
-        Ok(_) if apart.missed(taken.missed) => Taken::Here(address, kept),
-        Ok(stepped) => Taken::Stepped(address, stepped, taken.reads, taken.control),
+    let walk = |snapshot: &super::snapshot::Snapshot<'_, S>| {
+        let reader = Reader {
+            program: snapshot,
+            decoders: (&primary, thumb.as_ref()),
+            unwinds,
+        };
+        let returns =
+            |callee, thumb| (pooled.walks).comes_back(snapshot, returning, (callee, thumb));
+        crate::discovery::step(&reader, address, step, &returns)
+    };
+    match apart.run(snapshot, walk) {
+        Ran::Stopped => Taken::Stopped,
+        Ran::Here { .. } => Taken::Here(address, kept),
+        Ran::Read(stepped, taken) => Taken::Stepped(address, stepped, taken.reads, taken.control),
     }
 }
 

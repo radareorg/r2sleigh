@@ -9,9 +9,10 @@ use r2ssa::arity::{AritySkeleton, Callee, CalleeArity, Settled, SettledStatement
 use r2ssa::dense::{DenseId, Node as Dense, Reached};
 
 use super::analysis::{AloneInterface, CalleeReads, Shared};
+use super::snapshot::Ran;
 use super::{ProgramInputs, Source, View};
 use crate::native::CalleeRead;
-use crate::query::db::{Db, Hold, Query, Retention};
+use crate::query::db::{Db, Hold, Query, Retention, Suspended};
 
 /// A function by its entry and whether it is Thumb.
 type Node = (u64, bool);
@@ -126,13 +127,15 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Arity {
 enum Prepared {
     Leaf,
     Read(Option<Arc<CalleeRead>>),
-    Alone(super::analysis::AloneOutcome),
+    Alone(Box<super::analysis::AloneOutcome>),
 }
 
-/// The batch's rows suspended while their reads run, by key: their places in the queue, and the
-/// rows a gather finished before their turn (D695).
-#[derive(Default)]
-struct Suspended {
+/// A row suspended while its read runs, abandoned where its batch ends without its finish.
+type Pending<S> = Suspended<CalleeReads, ProgramInputs<S>>;
+
+/// The batch's rows suspended while their reads run, by key, with their places in the queue, and
+/// the rows a gather finished before their turn (D695).
+struct Waiting<S: Source + Sync + 'static> {
     #[cfg_attr(
         dylint_lib = "r2sleigh_lints",
         allow(
@@ -140,7 +143,7 @@ struct Suspended {
             reason = "one batch's schedule, no program fact"
         )
     )]
-    places: std::cell::RefCell<std::collections::BTreeMap<Node, usize>>,
+    places: std::cell::RefCell<std::collections::BTreeMap<Node, (usize, Pending<S>)>>,
     #[cfg_attr(
         dylint_lib = "r2sleigh_lints",
         allow(
@@ -151,16 +154,11 @@ struct Suspended {
     early: std::cell::RefCell<std::collections::BTreeMap<Node, Option<Arc<CalleeRead>>>>,
 }
 
-/// Abandons, however the batch ends, every row it left suspended: nothing held, none running.
-struct Abandon<'a, S: Source + Sync + 'static> {
-    db: &'a Db<ProgramInputs<S>>,
-    suspended: Rc<Suspended>,
-}
-
-impl<S: Source + Sync + 'static> Drop for Abandon<'_, S> {
-    fn drop(&mut self) {
-        for node in std::mem::take(&mut *self.suspended.places.borrow_mut()).into_keys() {
-            self.db.abandon::<CalleeReads>(&node);
+impl<S: Source + Sync + 'static> Default for Waiting<S> {
+    fn default() -> Self {
+        Self {
+            places: Default::default(),
+            early: Default::default(),
         }
     }
 }
@@ -175,20 +173,17 @@ fn prepare_alone<S: Source + Sync + 'static>(
     let inputs = db.inputs();
     let tables = super::snapshot::Tables::of(inputs, view);
     let results = Rc::new(crate::pool::Results::<Prepared>::default());
-    let suspended = Rc::new(Suspended::default());
-    let waker = batch_waker(&results, &suspended);
-    let _abandon = Abandon {
-        db,
-        suspended: Rc::clone(&suspended),
-    };
+    let waiting = Rc::new(Waiting::default());
+    let waker = batch_waker(&results, &waiting);
+    let apart = inputs.pool().apart();
     crate::isolation::Deferred::raised(|| {
         db.waking(waker, || {
             inputs.pool().breadth_first(
                 [root],
                 &results,
-                |place, &node| gather(db, (&suspended, place), (node, root)),
-                |task| Prepared::Alone(super::analysis::run_alone(&tables, *task)),
-                |&node, prepared| finish(db, view, &suspended, (node, prepared)),
+                |place, &node| gather(db, &waiting, place, (node, root)),
+                |task| Prepared::Alone(Box::new(super::analysis::run_alone(&tables, apart, *task))),
+                |&node, prepared| finish(db, view, &waiting, (node, prepared)),
             );
         });
     });
@@ -198,27 +193,25 @@ fn prepare_alone<S: Source + Sync + 'static>(
 /// there, a worker's defect deferring to the batch (`Db::waking`, D695).
 fn batch_waker<S: Source + Sync + 'static>(
     results: &Rc<crate::pool::Results<Prepared>>,
-    suspended: &Rc<Suspended>,
+    waiting: &Rc<Waiting<S>>,
 ) -> crate::query::db::Waker<ProgramInputs<S>> {
-    let (results, suspended) = (Rc::clone(results), Rc::clone(suspended));
+    let (results, waiting) = (Rc::clone(results), Rc::clone(waiting));
     Rc::new(
         move |db: &Db<ProgramInputs<S>>, query, key: &dyn std::any::Any| {
             let node = key
                 .downcast_ref::<Node>()
                 .filter(|_| query == TypeId::of::<CalleeReads>());
-            let place = node.and_then(|node| suspended.places.borrow_mut().remove(node));
-            let (Some(&node), Some(place)) = (node, place) else {
+            let place = node.and_then(|node| waiting.places.borrow_mut().remove(node));
+            let (Some(&node), Some((place, row))) = (node, place) else {
                 return false;
             };
             let read = match results.take(place) {
-                Some(Ok(Prepared::Alone(outcome))) => finished(db, node, outcome, true),
-                Some(Err(payload)) => {
-                    db.abandon::<CalleeReads>(&node);
-                    crate::isolation::Deferred::Payload(payload).throw()
-                }
+                Some(Ok(Prepared::Alone(outcome))) => finished(db, row, *outcome, true),
+                // The row is dropped, abandoned, as the defect unwinds.
+                Some(Err(payload)) => crate::isolation::Deferred::Payload(payload).throw(),
                 _ => unreachable!("a suspended row's place holds its read"),
             };
-            suspended.early.borrow_mut().insert(node, read);
+            waiting.early.borrow_mut().insert(node, read);
             true
         },
     )
@@ -228,7 +221,8 @@ fn batch_waker<S: Source + Sync + 'static>(
 /// can take is suspended until its result is finished.
 fn gather<'a, S: Source + Sync + 'static>(
     db: &'a Db<ProgramInputs<S>>,
-    (suspended, place): (&Suspended, usize),
+    waiting: &Waiting<S>,
+    place: usize,
     (node, root): (Node, Node),
 ) -> crate::pool::Step<Box<super::analysis::AloneTask<'a>>, Prepared> {
     use super::analysis::AloneGather;
@@ -247,18 +241,18 @@ fn gather<'a, S: Source + Sync + 'static>(
     db.drop_newest::<super::analysis::Walked>();
     let gathered = db.suspend::<CalleeReads, _>(&node, || super::analysis::gather_alone(db, node));
     match gathered {
-        Some(AloneGather::Task(task)) => {
-            suspended.places.borrow_mut().insert(node, place);
+        Some((row, AloneGather::Task(task))) => {
+            waiting.places.borrow_mut().insert(node, (place, row));
             Step::Run(task)
         }
-        Some(AloneGather::Read(read)) => {
+        Some((row, AloneGather::Read(read))) => {
             let read = Shared(Arc::new(*read));
-            let row = db.resume::<CalleeReads>(&node, read, Default::default());
+            let row = db.resume(row, read, Default::default());
             Step::Done(Prepared::Read(Some(Arc::clone(&row.0))))
         }
-        // Only this thread decodes it: read here, before anything is gathered past it.
-        Some(AloneGather::Here) => {
-            db.abandon::<CalleeReads>(&node);
+        // Only this thread decodes it: abandoned and read here, before anything is gathered past it.
+        Some((row, AloneGather::Here)) => {
+            drop(row);
             Step::Done(Prepared::Read(alone(db, node).ok()))
         }
         // Held or running: asked as the condensation asks it.
@@ -271,17 +265,18 @@ fn gather<'a, S: Source + Sync + 'static>(
 fn finish<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     view: &View<'_, S>,
-    suspended: &Suspended,
+    waiting: &Waiting<S>,
     (node, prepared): (Node, Option<Prepared>),
 ) -> Vec<Node> {
     let read = match prepared {
         Some(Prepared::Leaf) => return Vec::new(),
         Some(Prepared::Read(read)) => read,
         Some(Prepared::Alone(outcome)) => {
-            suspended.places.borrow_mut().remove(&node);
-            finished(db, node, outcome, false)
+            let row = waiting.places.borrow_mut().remove(&node);
+            let (_, row) = row.expect("a row read on a worker waits for its finish");
+            finished(db, row, *outcome, false)
         }
-        None => suspended.early.borrow_mut().remove(&node).flatten(),
+        None => waiting.early.borrow_mut().remove(&node).flatten(),
     };
     callees(view, node, read)
 }
@@ -290,29 +285,31 @@ fn finish<S: Source + Sync + 'static>(
 /// gather asks it, when a defect defers to the batch rather than to the gather's boundary.
 fn finished<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
-    node: Node,
+    row: Pending<S>,
     outcome: super::analysis::AloneOutcome,
     early: bool,
 ) -> Option<Arc<CalleeRead>> {
-    use super::analysis::AloneOutcome;
-    if let AloneOutcome::Read { read, taken } = outcome {
+    let node = *row.key();
+    if let Ran::Read(Ok(read), taken) = outcome {
         db.inputs().control.absorb(&taken.control);
-        let row = db.resume::<CalleeReads>(&node, Shared(Arc::new(*read)), taken.reads);
+        let row = db.resume(row, Shared(Arc::new(*read)), taken.reads);
         return Some(Arc::clone(&row.0));
     }
-    db.abandon::<CalleeReads>(&node);
+    drop(row);
     match outcome {
-        AloneOutcome::Read { .. } | AloneOutcome::Stopped => crate::Stopped::throw(),
-        AloneOutcome::Panicked(panicked) if early => {
+        Ran::Read(Ok(_), _) | Ran::Stopped => crate::Stopped::throw(),
+        Ran::Read(Err(panicked), _) if early => {
             crate::isolation::Deferred::Panicked(panicked).throw()
         }
-        AloneOutcome::Panicked(panicked) => crate::isolation::raise(panicked),
+        Ran::Read(Err(panicked), _) => crate::isolation::raise(panicked),
         // What was gathered answers every question a read asks: a miss is a defect.
-        AloneOutcome::Here => {
-            db.defect(format_args!(
-                "alone read {:#x} not finished on a worker",
-                node.0
-            ));
+        Ran::Here { missed } => {
+            if missed {
+                db.defect(format_args!(
+                    "alone read {:#x} not finished on a worker",
+                    node.0
+                ));
+            }
             alone(db, node).ok()
         }
     }

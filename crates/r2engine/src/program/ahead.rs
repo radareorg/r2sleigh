@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use super::analysis::{DispatchTables, LaterTables, Shared};
 use super::returns::{Asks, BodyWalk};
-use super::snapshot::{Answers, Gathered, Read, Snapshot, Tables, Walks};
+use super::snapshot::{Answers, Gathered, Ran, Read, Snapshot, Tables, Walks};
 use super::{HaltingStubs, ProgramInputs, Source, View};
-use crate::discovery::{Oracle, Return};
-use crate::query::db::Db;
+use crate::discovery::Return;
+use crate::query::db::{Db, Suspended};
 
 /// A body's key: its entry and whether it is walked in Thumb.
 type Node = (u64, bool);
@@ -65,73 +65,40 @@ enum Taken {
     Stopped,
 }
 
-/// Abandons, however the batch ends, every row it left suspended: nothing held, none running.
-struct Abandon<'a, S: Source + Sync + 'static> {
-    db: &'a Db<ProgramInputs<S>>,
-    #[cfg_attr(
-        dylint_lib = "r2sleigh_lints",
-        allow(
-            cache_outside_query_database,
-            reason = "one batch's suspended rows, no program fact"
-        )
-    )]
-    suspended: RefCell<BTreeSet<Key>>,
+/// One row a batch holds suspended while its read runs; dropped unfinished, it is abandoned.
+enum Row<S: Source + Sync + 'static> {
+    First(Suspended<DispatchTables, ProgramInputs<S>>),
+    Later(Suspended<LaterTables, ProgramInputs<S>>),
 }
 
-impl<S: Source + Sync + 'static> Abandon<'_, S> {
-    fn abandon(&self, key: Key) {
-        match key {
-            Key::First(node) => self.db.abandon::<DispatchTables>(&node),
-            Key::Later(node) => self.db.abandon::<LaterTables>(&node),
-        }
-    }
-}
-
-impl<S: Source + Sync + 'static> Drop for Abandon<'_, S> {
-    fn drop(&mut self) {
-        for key in std::mem::take(&mut *self.suspended.borrow_mut()) {
-            self.abandon(key);
-        }
-    }
-}
+/// The batch's suspended rows by key, each abandoned where the batch ends without its finish.
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        cache_outside_query_database,
+        reason = "one batch's suspended rows, no program fact"
+    )
+)]
+type Rows<S> = RefCell<BTreeMap<Key, Row<S>>>;
 
 impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
     /// The round's table reads on the first workers where they repay their loads (`Pool::spread`),
     /// a later read where a probe of the walk reaches a new dispatch; `O(rows)` (D696).
     pub(super) fn read(&self, db: &Db<ProgramInputs<S>>, asked: BTreeMap<Node, (Asks, &BodyWalk)>) {
         use crate::pool::{Results, Step};
-        let abandon = Abandon {
-            db,
-            suspended: RefCell::default(),
-        };
+        let rows: Rows<S> = RefCell::default();
         let probed = |node: &Node| match asked.get(node) {
             Some((Asks::First, walk)) => Some((*walk).clone()),
             _ => None,
         };
-        // Suspend the row at `key`, gathered as its query asks; `None` where the round reads it.
+        // Suspend the row at `key`; `None` where the round reads it, a row with nothing for a
+        // worker dropped here, abandoned.
         let suspended = |key: Key| {
-            let task = match key {
-                Key::First(node) => {
-                    db.suspend::<DispatchTables, _>(&node, || gather(db, key, None, None))
-                }
-                // A later read is gathered only over a first read the database holds.
-                Key::Later(node) if db.holds::<DispatchTables>(&node) => db
-                    .suspend::<LaterTables, _>(&node, || {
-                        let first = super::analysis::dispatch_tables(db, node);
-                        gather(db, key, Some(first), probed(&node))
-                    }),
-                Key::Later(_) => None,
-            };
-            match task? {
-                None => {
-                    abandon.abandon(key);
-                    None
-                }
-                Some(task) => {
-                    abandon.suspended.borrow_mut().insert(key);
-                    Some(task)
-                }
-            }
+            let (Key::First(node) | Key::Later(node)) = key;
+            let (row, task) = suspend(db, key, || probed(&node))?;
+            let task = task?;
+            rows.borrow_mut().insert(key, row);
+            Some(task)
         };
         // The batch's workers: those its first rounds and known later rounds repay, or none.
         let of = |asks| (asked.iter()).filter(move |(_, (wanted, _))| *wanted == asks);
@@ -165,7 +132,7 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
             },
             |_, taken| {
                 let taken = taken.expect("no table read is taken early").into_iter();
-                (taken.filter_map(|(key, taken)| self.taken(db, &abandon, key, taken)))
+                (taken.filter_map(|(key, taken)| self.taken(db, &rows, key, taken)))
                     .map(Batch::Later)
                     .collect()
             },
@@ -177,21 +144,16 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
     fn taken(
         &self,
         db: &Db<ProgramInputs<S>>,
-        abandon: &Abandon<'_, S>,
+        rows: &Rows<S>,
         key: Key,
         taken: Taken,
     ) -> Option<Node> {
-        abandon.suspended.borrow_mut().remove(&key);
+        let row = rows.borrow_mut().remove(&key);
+        let row = row.expect("a row read on a worker is suspended until its finish");
         match taken {
-            Taken::Tables(read) => self.finish(db, key, *read),
-            Taken::Unasked | Taken::Here => {
-                abandon.abandon(key);
-                None
-            }
-            Taken::Stopped => {
-                abandon.abandon(key);
-                crate::Stopped::throw()
-            }
+            Taken::Tables(read) => self.finish(db, row, *read),
+            Taken::Unasked | Taken::Here => None,
+            Taken::Stopped => crate::Stopped::throw(),
         }
     }
 
@@ -200,7 +162,7 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
     fn finish(
         &self,
         db: &Db<ProgramInputs<S>>,
-        key: Key,
+        row: Row<S>,
         (value, read): (crate::native::Tables, Read),
     ) -> Option<Node> {
         let Read {
@@ -210,25 +172,36 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
             ..
         } = read;
         let same = || checks.same(db, self.answers);
-        let later = value.leaves_later();
-        let held = match key {
-            Key::First(node) => {
-                let value = Shared(Arc::new(value));
-                db.resume_asking::<DispatchTables>(&node, value, reads, same)
-            }
-            Key::Later(node) => {
-                let value = Shared(Arc::new(value));
-                db.resume_asking::<LaterTables>(&node, value, reads, same)
-            }
+        let value = Shared(Arc::new(value));
+        let later = (value.0.leaves_later()).then_some(&row);
+        let later = later.and_then(|row| match row {
+            Row::First(row) => Some(*row.key()),
+            Row::Later(_) => None,
+        });
+        let held = match row {
+            Row::First(row) => db.resume_asking(row, value, reads, same),
+            Row::Later(row) => db.resume_asking(row, value, reads, same),
         };
         if !held {
             return None;
         }
         db.inputs().control.absorb(&control);
-        match key {
-            Key::First(node) if later => Some(node),
-            _ => None,
-        }
+        later
+    }
+
+    /// Whether following `first`'s arms on a worker reaches a dispatch it did not see (D717).
+    fn probe(
+        &self,
+        walk: BodyWalk,
+        first: &crate::native::Tables,
+        disasm: &r2sleigh_lift::Disassembler,
+    ) -> Ran<Option<bool>> {
+        let snapshot = Snapshot::walking(self.tables, self.walks);
+        self.apart.run(snapshot, |snapshot| {
+            let returns =
+                |callee, thumb| (self.walks).comes_back(snapshot, self.returning, (callee, thumb));
+            walk.reaches_later(first, snapshot, disasm, &returns)
+        })
     }
 
     /// One row's read on a worker, against the snapshot and the survey's answers, decoding with
@@ -239,21 +212,11 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
         };
         let (Key::First((entry, thumb)) | Key::Later((entry, thumb))) = task.key;
         if let (Some(walk), Some(first)) = (task.probe, &task.first) {
-            let snapshot = Snapshot::walking(self.tables, self.walks);
-            let rows = (self.walks.parts.declarations(), self.walks.parts.imports());
-            let declared = |at| crate::native::declared_return(rows, &snapshot, at);
-            let oracle = Oracle {
-                known: None,
-                returning: self.returning,
-            };
-            let returns = |callee, thumb| oracle.comes_back(declared, callee, thumb);
-            let reached = crate::Stopped::caught(|| {
-                walk.reaches_later(&first.0, &snapshot, &disasm, &returns)
-            });
-            match reached {
-                Err(crate::Stopped) => return Taken::Stopped,
-                Ok(Some(true)) => {}
-                Ok(_) => return Taken::Unasked,
+            match self.probe(walk, &first.0, &disasm) {
+                Ran::Stopped => return Taken::Stopped,
+                Ran::Here { .. } => return Taken::Here,
+                Ran::Read(Some(true), _) => {}
+                Ran::Read(..) => return Taken::Unasked,
             }
         }
         let target = task.parts.with(&disasm);
@@ -263,22 +226,44 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
             both: self.walks.thumb.is_some(),
         };
         let snapshot = Snapshot::reading(self.tables, self.walks, Gathered::default(), answers);
-        let read = crate::Stopped::caught(|| {
+        let read = |snapshot: &Snapshot<'_, S>| {
             crate::isolation::isolated(|| match &task.first {
-                None => crate::native::dispatch_tables(&target, &snapshot, entry),
-                Some(first) => crate::native::later_tables(&target, &snapshot, entry, &first.0),
+                None => crate::native::dispatch_tables(&target, snapshot, entry),
+                Some(first) => crate::native::later_tables(&target, snapshot, entry, &first.0),
             })
-        });
-        let taken = snapshot.into_read();
-        match read {
-            Err(crate::Stopped) => Taken::Stopped,
-            Ok(_) if self.apart.missed(taken.missed) => Taken::Here,
-            Ok(Ok(value)) => Taken::Tables(Box::new((value, taken))),
-            Ok(Err(panicked)) => {
+        };
+        match self.apart.run(snapshot, read) {
+            Ran::Stopped => Taken::Stopped,
+            Ran::Here { .. } => Taken::Here,
+            Ran::Read(Ok(value), taken) => Taken::Tables(Box::new((value, taken))),
+            Ran::Read(Err(panicked), taken) => {
                 let value = crate::native::Tables::refused(panicked.into());
                 Taken::Tables(Box::new((value, taken)))
             }
         }
+    }
+}
+
+/// The row at `key` suspended, gathered as its query asks, with its task, `None` where only this
+/// thread reads it; `None` where held or running, or a later read over no held first read.
+fn suspend<'a, S: Source + Sync + 'static>(
+    db: &'a Db<ProgramInputs<S>>,
+    key: Key,
+    probe: impl FnOnce() -> Option<BodyWalk>,
+) -> Option<(Row<S>, Option<Task<'a>>)> {
+    match key {
+        Key::First(node) => {
+            let gathered = || gather(db, key, None, None);
+            let (row, task) = db.suspend::<DispatchTables, _>(&node, gathered)?;
+            Some((Row::First(row), task))
+        }
+        Key::Later(node) if db.holds::<DispatchTables>(&node) => {
+            let first = || super::analysis::dispatch_tables(db, node);
+            let gathered = || gather(db, key, Some(first()), probe());
+            let (row, task) = db.suspend::<LaterTables, _>(&node, gathered)?;
+            Some((Row::Later(row), task))
+        }
+        Key::Later(_) => None,
     }
 }
 
