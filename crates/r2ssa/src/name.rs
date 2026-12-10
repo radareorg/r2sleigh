@@ -1,9 +1,10 @@
-//! Interned variable names, stored once and never freed: `Hash` is a function of the text alone
-//! and `Ord` the text, whatever the thread or order (D692, doc/adr-cold-closure.md §4).
+//! Interned names, stored once and never freed; `Hash` and `Ord` read the text alone (D692). A
+//! grown shard frees its old probe table once no reader can hold it (D775, adr-cold-closure.md).
 
 use once_cell::race::OnceRef;
 use std::mem::MaybeUninit;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering, fence};
 use std::sync::{Mutex, OnceLock};
 
 use crate::var::SSAVarNameKind;
@@ -98,49 +99,30 @@ pub const fn text_hash(text: &str) -> u64 {
 /// Shards are chosen by the hash's high bits, a slot by its low bits.
 const SHARD_BITS: u32 = 6;
 /// A shard's first probe table; each later one is twice the last.
-const FIRST_TABLE_BITS: u32 = 6;
+const FIRST_TABLE_LEN: usize = 1 << 6;
 /// Entries a shard allocates at once; at most one chunk per shard is partly filled.
 const CHUNK: usize = 256;
-/// A table per doubling up to `usize`'s width; allocation fails long before the last.
-const GENERATIONS: usize = (usize::BITS - FIRST_TABLE_BITS) as usize;
 
 /// An open-addressed probe table of entries, each slot one atomic pointer set once.
-type Table = Box<[OnceRef<'static, InternedName>]>;
-
-/// What only the shard's lock holder touches: the entry count and the unfilled rest of a chunk.
-struct Inserts {
-    len: usize,
-    spare: &'static mut [MaybeUninit<InternedName>],
+struct Table {
+    slots: Box<[OnceRef<'static, InternedName>]>,
 }
 
-/// Invariant: `tables[current]` holds every entry, at most half full, so a probe ends; a miss in
-/// an older table is retried under `insert`. Aligned so the lock shares no line with a reader's.
-#[repr(C, align(128))]
-struct Shard {
-    current: AtomicUsize,
-    tables: [OnceLock<Table>; GENERATIONS],
-    insert: Mutex<Inserts>,
-}
-
-impl Shard {
-    const fn new() -> Self {
-        Self {
-            current: AtomicUsize::new(0),
-            tables: [const { OnceLock::new() }; GENERATIONS],
-            insert: Mutex::new(Inserts {
-                len: 0,
-                spare: &mut [],
-            }),
-        }
+impl Table {
+    fn empty(len: usize) -> Box<Self> {
+        #[cfg(test)]
+        TABLE_BYTES.fetch_add(Self::bytes(len), Ordering::Relaxed);
+        Box::new(Self {
+            slots: (0..len).map(|_| OnceRef::new()).collect(),
+        })
     }
 
-    /// The entry for `text` in the newest table this thread sees, without a lock.
+    /// The entry for `text`, if this table holds it.
     fn find(&self, hash: u64, text: &str) -> Option<&'static InternedName> {
-        let table = self.tables[self.current.load(Ordering::Acquire)].get()?;
-        let mask = table.len() - 1;
+        let mask = self.slots.len() - 1;
         let mut at = hash as usize & mask;
         loop {
-            let entry = table[at].get()?;
+            let entry = self.slots[at].get()?;
             if entry.hash == hash && entry.text == text {
                 return Some(entry);
             }
@@ -148,22 +130,109 @@ impl Shard {
         }
     }
 
+    /// Set `entry` in the first empty slot of its probe sequence; a set slot refuses, so this is
+    /// exact even without the shard's lock, which every caller holds.
+    fn place(&self, entry: &'static InternedName) {
+        let mask = self.slots.len() - 1;
+        let mut at = entry.hash as usize & mask;
+        while self.slots[at].set(entry).is_err() {
+            at = (at + 1) & mask;
+        }
+    }
+
+    #[cfg(test)]
+    const fn bytes(len: usize) -> usize {
+        len * size_of::<OnceRef<'static, InternedName>>()
+    }
+}
+
+#[cfg(test)]
+impl Drop for Table {
+    fn drop(&mut self) {
+        TABLE_BYTES.fetch_sub(Self::bytes(self.slots.len()), Ordering::Relaxed);
+        FREED_TABLES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(std::ptr::from_ref(self) as usize);
+    }
+}
+
+/// What only the shard's lock holder touches: the entry count and the unfilled rest of a chunk.
+struct Inserts {
+    len: usize,
+    spare: &'static mut [MaybeUninit<InternedName>],
+}
+
+/// Invariant: `table` holds every entry, at most half full, so a probe ends; a miss is retried
+/// under `insert`. Aligned so the lock shares no line with a reader's.
+#[repr(C, align(128))]
+struct Shard {
+    /// The live table, from `Box::into_raw`, null until the first insert; only `insert` swaps it.
+    table: AtomicPtr<Table>,
+    insert: Mutex<Inserts>,
+}
+
+/// What keeps a loaded table alive: this thread's read section, or the shard's lock.
+trait Holds {}
+impl Holds for Section {}
+impl Holds for std::sync::MutexGuard<'_, Inserts> {}
+
+impl Shard {
+    const fn new() -> Self {
+        Self {
+            table: AtomicPtr::new(std::ptr::null_mut()),
+            insert: Mutex::new(Inserts {
+                len: 0,
+                spare: &mut [],
+            }),
+        }
+    }
+
+    /// The live table as seen under `held`, borrowed no longer than `held` lasts.
+    fn table<'h>(&self, _held: &'h impl Holds) -> Option<&'h Table> {
+        // SeqCst pairs with `Retired::free`'s fence, so a section that loads the old table is seen.
+        let table = self.table.load(Ordering::SeqCst);
+        // SAFETY: a table is freed only by `Retired::free`, after `insert` unlinked it under the
+        // lock and every section open at that moment closed; `held` is the lock or a later section.
+        unsafe { table.as_ref() }
+    }
+
+    /// The entry for `text` in the live table, without a lock.
+    fn find(&self, section: &Section, hash: u64, text: &str) -> Option<&'static InternedName> {
+        self.table(section)?.find(hash, text)
+    }
+
     /// The single entry for `text`: found again under the lock, or created.
     fn insert(&self, hash: u64, text: &str) -> &'static InternedName {
+        let (name, retired) = self.insert_locked(hash, text);
+        if let Some(retired) = retired {
+            retired.free();
+        }
+        name
+    }
+
+    /// The entry, and the table a growth unlinked, freed once the lock is released.
+    fn insert_locked(&self, hash: u64, text: &str) -> (&'static InternedName, Option<Retired>) {
         let mut inserts = self
             .insert
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         #[cfg(test)]
         LOCKED_INTERNS.set(LOCKED_INTERNS.get() + 1);
-        // Every insert holds this lock, so the current table is complete here.
-        if let Some(found) = self.find(hash, text) {
-            return found;
+        // Every insert holds this lock, so the live table is complete here.
+        let live = self.table(&inserts);
+        if let Some(found) = live.and_then(|table| table.find(hash, text)) {
+            return (found, None);
         }
-        let generation = self.current.load(Ordering::Relaxed);
-        let mut table = self.tables[generation].get_or_init(|| empty_table(generation));
-        if (inserts.len + 1) * 2 > table.len() {
-            table = self.grow(generation, table);
+        let len = live.map_or(0, |table| table.slots.len());
+        let mut retired = None;
+        if (inserts.len + 1) * 2 > len {
+            let grown = Table::empty((len * 2).max(FIRST_TABLE_LEN));
+            live.into_iter()
+                .flat_map(|table| table.slots.iter().filter_map(OnceRef::get))
+                .for_each(|entry| grown.place(entry));
+            let old = self.table.swap(Box::into_raw(grown), Ordering::SeqCst);
+            retired = NonNull::new(old).map(Retired);
         }
         if inserts.spare.is_empty() {
             inserts.spare = Box::leak(Box::new_uninit_slice(CHUNK));
@@ -178,40 +247,125 @@ impl Shard {
             text,
             kind: SSAVarNameKind::classify(text),
         });
-        place(table, name);
+        self.table(&inserts)
+            .expect("the shard has a table once it grew")
+            .place(name);
         inserts.len += 1;
-        name
-    }
-
-    /// Copy every entry into a table twice the size and make it current.
-    fn grow(&self, generation: usize, old: &Table) -> &Table {
-        let next = generation + 1;
-        let table = self.tables[next].get_or_init(|| {
-            let table = empty_table(next);
-            old.iter()
-                .filter_map(OnceRef::get)
-                .for_each(|entry| place(&table, entry));
-            table
-        });
-        self.current.store(next, Ordering::Release);
-        table
+        (name, retired)
     }
 }
 
-fn empty_table(generation: usize) -> Table {
-    (0..1usize << (FIRST_TABLE_BITS as usize + generation))
-        .map(|_| OnceRef::new())
-        .collect()
+/// A table `insert` unlinked: no section opened after the unlinking can load it.
+struct Retired(NonNull<Table>);
+
+impl Retired {
+    /// Free the table once every section open when it was unlinked has closed.
+    fn free(self) {
+        // Pairs with `Section::enter` and `Shard::table`: a section that loaded the old table
+        // reads odd here (doc/adr-cold-closure.md §4, D775).
+        fence(Ordering::SeqCst);
+        for reader in READERS
+            .iter()
+            .map_while(OnceLock::get)
+            .flat_map(|chunk| chunk.iter())
+        {
+            reader.wait_out();
+        }
+        // SAFETY: `self.0` came from `Box::into_raw` and was unlinked once, by the `insert` that
+        // made this `Retired`; every section that could have loaded it has closed.
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+    }
 }
 
-/// Set `entry` in the first empty slot of its probe sequence; a set slot refuses, so this is
-/// exact even without the shard's lock, which every caller holds.
-fn place(table: &Table, entry: &'static InternedName) {
-    let mask = table.len() - 1;
-    let mut at = entry.hash as usize & mask;
-    while table[at].set(entry).is_err() {
-        at = (at + 1) & mask;
+/// One thread's read state: `seq` is odd while the thread is inside a section.
+#[repr(align(128))]
+struct Reader {
+    seq: AtomicU64,
+    leased: AtomicBool,
+}
+
+impl Reader {
+    const fn new() -> Self {
+        Self {
+            seq: AtomicU64::new(0),
+            leased: AtomicBool::new(false),
+        }
     }
+
+    /// Return once the section this reader is in, if any, has closed. It ends: a section is one
+    /// probe of a half-full table and waits on nothing.
+    fn wait_out(&self) {
+        let seq = self.seq.load(Ordering::Acquire);
+        if seq.is_multiple_of(2) {
+            return;
+        }
+        let mut spins = 0u32;
+        while self.seq.load(Ordering::Acquire) == seq {
+            spins = spins.saturating_add(1);
+            if spins < 64 {
+                std::hint::spin_loop();
+            } else {
+                std::thread::yield_now();
+            }
+        }
+    }
+}
+
+/// Chunk `i` holds `2^i` readers, so the chunks never run out; a reader is never freed.
+static READERS: [OnceLock<Box<[Reader]>>; 32] = [const { OnceLock::new() }; 32];
+
+/// This thread's reader, returned for reuse when the thread exits.
+struct Lease(&'static Reader);
+
+impl Lease {
+    fn take() -> Self {
+        let reader = (0..READERS.len())
+            .flat_map(|chunk| {
+                READERS[chunk]
+                    .get_or_init(|| (0..1usize << chunk).map(|_| Reader::new()).collect())
+                    .iter()
+            })
+            .find(|reader| {
+                reader
+                    .leased
+                    .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                    .is_ok()
+            })
+            .expect("2^32 - 1 readers outnumber threads");
+        // Orders a grower that missed this reader's chunk before the reader's first section.
+        fence(Ordering::SeqCst);
+        Self(reader)
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.0.leased.store(false, Ordering::Release);
+    }
+}
+
+/// A read section: while it lasts, no table this thread loads is freed.
+struct Section {
+    reader: &'static Reader,
+    entered: u64,
+}
+
+impl Section {
+    fn enter(reader: &'static Reader) -> Self {
+        let entered = reader.seq.fetch_add(1, Ordering::SeqCst);
+        debug_assert!(entered.is_multiple_of(2), "sections do not nest");
+        Self { reader, entered }
+    }
+}
+
+impl Drop for Section {
+    fn drop(&mut self) {
+        self.reader.seq.store(self.entered + 2, Ordering::Release);
+    }
+}
+
+thread_local! {
+    static LEASE: Lease = Lease::take();
 }
 
 static SHARDS: [Shard; 1 << SHARD_BITS] = [const { Shard::new() }; 1 << SHARD_BITS];
@@ -222,12 +376,23 @@ thread_local! {
     static LOCKED_INTERNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Bytes of every probe table not yet freed, live or retired.
+#[cfg(test)]
+static TABLE_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The address of every probe table freed so far.
+#[cfg(test)]
+static FREED_TABLES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
 /// The single entry for a spelling, creating it the first time it is seen.
 pub fn intern(text: &str) -> &'static InternedName {
     let hash = text_hash(text);
     let shard = &SHARDS[(hash >> (u64::BITS - SHARD_BITS)) as usize];
-    shard
-        .find(hash, text)
+    // A thread whose lease is gone, during its exit, reads under the lock.
+    LEASE
+        .try_with(|lease| shard.find(&Section::enter(lease.0), hash, text))
+        .ok()
+        .flatten()
         .unwrap_or_else(|| shard.insert(hash, text))
 }
 
@@ -462,6 +627,158 @@ mod tests {
         for text in fresh("interning-growing", 50_000) {
             intern(&text);
         }
+    }
+
+    fn shard_of(text: &str) -> usize {
+        (text_hash(text) >> (u64::BITS - SHARD_BITS)) as usize
+    }
+
+    fn freed_tables() -> Vec<usize> {
+        FREED_TABLES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// A table a growth unlinks stays allocated while a section that loaded it is open, and is
+    /// freed by that growth once the section closes (D775).
+    #[test]
+    fn a_retired_table_outlives_every_section_that_holds_it() {
+        let shard = shard_of("interning-grace");
+        intern("interning-grace");
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (close_tx, close_rx) = std::sync::mpsc::channel::<()>();
+        let reader = std::thread::spawn(move || {
+            LEASE.with(|lease| {
+                let section = Section::enter(lease.0);
+                let table = SHARDS[shard].table(&section).unwrap();
+                let entries = table.slots.iter().filter_map(OnceRef::get).count();
+                held_tx
+                    .send((std::ptr::from_ref(table) as usize, freed_tables().len()))
+                    .unwrap();
+                close_rx.recv().unwrap();
+                // Still allocated: every entry it held is still read through it.
+                let again = table.slots.iter().filter_map(OnceRef::get).count();
+                assert!(again >= entries);
+            })
+        });
+        let (held, freed_before) = held_rx.recv().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let grower = {
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || grow_shard(shard, &stop))
+        };
+        let begin = std::time::Instant::now();
+        while SHARDS[shard].table.load(Ordering::SeqCst) as usize == held {
+            assert!(begin.elapsed().as_secs() < 120, "the shard never grew");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!freed_tables()[freed_before..].contains(&held));
+        stop.store(true, Ordering::Relaxed);
+        close_tx.send(()).unwrap();
+        reader.join().unwrap();
+        grower.join().unwrap();
+        assert!(freed_tables()[freed_before..].contains(&held));
+    }
+
+    /// Fresh spellings of `shard` interned until `stop` is set.
+    fn grow_shard(shard: usize, stop: &AtomicBool) {
+        let texts = (0..).map(|at| format!("interning-grace-{at:x}"));
+        for text in texts.filter(|text| shard_of(text) == shard) {
+            intern(&text);
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+        }
+    }
+
+    /// Readers racing two growing writers, small enough for Miri, which reports any read of a
+    /// freed table (`cargo +nightly miri test -p r2ssa --lib name::tests::readers_racing`).
+    #[test]
+    fn readers_racing_growth_read_no_freed_table() {
+        let held = Arc::new(fresh("interning-racing-held", 32));
+        held.iter().for_each(|text| _ = intern(text));
+        let start = Arc::new(Barrier::new(4));
+        let threads: Vec<_> = (0..4)
+            .map(|thread| {
+                let (held, start) = (Arc::clone(&held), Arc::clone(&start));
+                std::thread::spawn(move || race(thread, &held, &start))
+            })
+            .collect();
+        for thread in threads {
+            assert_eq!(thread.join().unwrap(), 0);
+        }
+    }
+
+    /// One thread of the race: the first two write fresh spellings, the rest find `held`.
+    fn race(thread: usize, held: &[String], start: &Barrier) -> usize {
+        if thread >= 2 {
+            return find_held(held, start);
+        }
+        let texts = fresh(&format!("interning-racing-{thread}"), 3_000);
+        intern_in_order(&texts, false, start);
+        0
+    }
+
+    const STRESS_CHILD: &str = "R2SSA_NAME_STRESS_CHILD";
+
+    /// Writers racing in pairs while readers find held spellings without a lock: one entry each,
+    /// then only the live tables' bytes. Its own process, so no other test is growing a table.
+    #[test]
+    fn retired_tables_are_freed_under_concurrent_growth() {
+        if std::env::var(STRESS_CHILD).is_err() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "name::tests::retired_tables_are_freed_under_concurrent_growth",
+                ])
+                .args(["--nocapture", "--test-threads=1"])
+                .env(STRESS_CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+        let held = Arc::new(fresh("interning-stress-held", 2_048));
+        held.iter().for_each(|text| _ = intern(text));
+        let start = Arc::new(Barrier::new(12));
+        let writers: Vec<_> = (0..8)
+            .map(|writer| {
+                let texts = Arc::new(fresh(&format!("interning-stress-{}", writer / 2), 40_000));
+                let start = Arc::clone(&start);
+                std::thread::spawn(move || intern_in_order(&texts, writer % 2 == 1, &start))
+            })
+            .collect();
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                let (held, start) = (Arc::clone(&held), Arc::clone(&start));
+                std::thread::spawn(move || find_held(&held, &start))
+            })
+            .collect();
+        let written: Vec<_> = writers.into_iter().map(|w| w.join().unwrap()).collect();
+        for pair in written.chunks(2) {
+            assert!(
+                pair[0]
+                    .iter()
+                    .zip(&pair[1])
+                    .all(|(a, b)| std::ptr::eq(*a, *b))
+            );
+        }
+        for reader in readers {
+            assert_eq!(reader.join().unwrap(), 0);
+        }
+        let live: usize = SHARDS
+            .iter()
+            .map(|shard| {
+                let inserts = shard.insert.lock().unwrap();
+                shard
+                    .table(&inserts)
+                    .map_or(0, |table| Table::bytes(table.slots.len()))
+            })
+            .sum();
+        assert_eq!(TABLE_BYTES.load(Ordering::Relaxed), live);
     }
 
     /// `rax`'s variable hashes to values computed apart (Python transcriptions of `text_hash`,

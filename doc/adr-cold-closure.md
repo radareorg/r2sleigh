@@ -169,10 +169,10 @@ only").
   table is 64 shards by the hash's high bits. A shard's probe table holds `&'static` entries in
   `once_cell::race::OnceRef` slots (one atomic pointer, set once), at most half full, doubled by
   copy under the shard's lock; entries are written into 256-entry chunks that never move. A hit
-  is one slot load, one deref and one comparison, no lock and no `unsafe` of ours; a miss retries
-  under the lock, which keeps one entry per spelling. A superseded table is kept, since a reader
-  may hold it, so slots cost at most twice the live table, 8 bytes each. There is no count cap:
-  only allocation failure ends growth.
+  is one slot load, one deref and one comparison, no lock (D775 adds a read section); a miss retries
+  under the lock, which keeps one entry per spelling. There is no count cap: only allocation
+  failure ends growth. A superseded table was kept, since a reader may hold it, so slots cost up
+  to twice the live table; D775 frees it once no reader can (below, "D775 as built").
 - The hash is unkeyed and absorbs a word at a time, so a chosen next word cancels any state
   difference: crafted collisions are cheap, and a key would make `Hash` differ per process. They
   cost probe length only, and names are lifter spellings in which a binary chooses hex digits.
@@ -2050,6 +2050,72 @@ D588's W = 64 miss had two causes, neither a preparation in flight.
   session holds and the cold request never builds (46 MB), and the workers' partly used pages; it
   leaves D588 1 to 3% of margin. D759 stays open on three rulings: the heap budget, D338's purge
   at each worker task end, and whether D588's bound states the index.
+
+## D775 as built
+
+D692's lock-free reads kept every superseded probe table, since a reader may hold one. A grown
+shard now frees its old table once no reader can hold it (`name.rs`).
+
+- **The invariant.** A shard owns one live table (`Shard::table`, from `Box::into_raw`). Only an
+  insert, under the shard's lock, replaces it, and the table it unlinks (`Retired`) is freed by
+  that same `intern` after the lock is released, once every read section open at the unlinking
+  has closed. A read section (`Section`) is one thread's lock-free `find`: its reader's `seq` is
+  odd from entry to exit, and it is one probe of a half-full table that takes no lock and waits
+  on nothing, so the wait ends. A section that began after the unlinking loads the new table;
+  one that began before it shows odd to the grower, which waits for its exit. No other thread
+  is waited for, and no table is freed later than the `intern` that retired it.
+- **Why the grower sees it.** Entry is `seq.fetch_add(1, SeqCst)`, then `table.load(SeqCst)`;
+  the grower runs `table.swap(SeqCst)`, `fence(SeqCst)`, then loads every `seq`. If the reader's
+  load returned the old table it is coherence-ordered before the swap, so it and the entry before
+  it precede the grower's fence in the single total order (C++20 [atomics.order], an SC operation
+  coherence-ordered before an operation that happens before an SC fence), and the grower's later
+  load of `seq` cannot read a value older than the entry (an SC fence that happens before a load
+  coherence-ordered before an SC operation). The exit is a Release store the grower's Acquire
+  load reads, so the section's reads happen before the free. A thread's reader comes from
+  `READERS`, chunks of `2^i` 128-byte records reused when their thread exits; `Lease::take` ends
+  with an SC fence, so a grower whose scan misses a new chunk orders its fence before that one
+  (two SC fences, each preceded by what the other's side reads), and the new reader's first load
+  sees the new table.
+- **Under the lock.** The insert path reads the live table holding the lock, which no other
+  thread can unlink; a thread whose lease is already destroyed at its exit reads that way too.
+  `Shard::table` takes the lock or a section as its witness (`Holds`) and lends the table for no
+  longer.
+- **Cost.** A lookup adds a thread-local read, one locked add on the thread's own 128-byte line
+  and a plain store: no shared line is written or scanned. A growth scans every reader record
+  (`O(threads)`) and waits for those inside a section; a shard grows `O(log n)` times. Between
+  interns the tables are the live ones; during a growth, the two it copies between, as in D692.
+- **Not taken.** crossbeam-epoch: its pin reads the global epoch, every 128th pin walks every
+  participant (`O(W)` cross-core reads at W = 64), and a retired table waits on other threads'
+  pins rather than on the sections that could hold it. A split-ordered list (Shalev and Shavit)
+  never retires a table, but a lookup walks a linked chain and an entry costs more bytes than a
+  half-full open table's slots.
+- **Tests.** `a_retired_table_outlives_every_section_that_holds_it` parks a section on a shard's
+  table while another thread grows that shard: the table is not freed while the section is open,
+  and the growth frees it once it closes. `retired_tables_are_freed_under_concurrent_growth` runs
+  eight writers in racing pairs and four lock-free readers in a process of its own, then states
+  the tables' bytes equal the live tables'. `readers_racing_growth_read_no_freed_table` is sized
+  for Miri (`cargo +nightly miri test -p r2ssa --lib name::tests::readers_racing`): it passes,
+  and with the grower's wait removed Miri reports the race between a reader's slot load and the
+  free. The first two fail on that mutant too, and the second on one that never frees.
+
+- **Measured** (release `alloc-count`, base ea260feff, two runs each, outputs byte-identical; a
+  shared host at load 74, so wall is noise):
+
+  | Case | W | Heap peak MB | Peak RSS MB | Wall s |
+  |---|---|---|---|---|
+  | pumasim session, 50 `pdd` | 1 | 288.18 to 282.93 | 444.7, 444.8 to 431.5, 433.3 | 121.9, 119.6 to 126.3, 108.4 |
+  | pumasim session, 50 `pdd` | 64 | 297.44 to 289.10 | 527.4, 533.4 to 504.6, 521.6 | 130.3, 136.5 to 122.9, 206.7 |
+  | pumasim `pdd @ 0x4baf30` | 1 | 202.49 to 198.33 | 323.1, 320.2 to 319.5, 319.1 | 37.8, 52.8 to 44.8, 46.5 |
+  | pumasim `pdd @ 0x4baf30` | 64 | 202.96 to 198.81 | 366.0, 370.9 to 364.8, 357.4 | 44.9, 45.8 to 48.7, 47.4 |
+  | 0pack `pdd @ 0x58e3d0` | 1 | 188.38 to 187.37 | 289.3 to 292.6 against 296.1 to 296.8 (5 runs) | 12.9 to 14.5 against 12.7 to 15.1 |
+  | 0pack `pdd @ 0x58e3d0` | 64 | 188.85 to 187.84 | 315.7, 320.0 to 316.6, 322.0 | 15.2, 14.4 to 14.3, 15.9 |
+  | libarm.so `aa` | 1 | 5.617 to 5.558 | 67.4 to 67.3 | 0.6 to 0.5 |
+
+  0pack at W = 1 counts 53,856,516,352 to 53,862,415,571 instructions under callgrind (+0.011%;
+  `intern` inclusive 94.4 to 97.1 M over 0.6 M calls). Its peak RSS reads 3.5 to 4.7 MB higher in
+  every run while its heap peak falls 1.0 MB: resident pages, not live bytes; not bisected.
+  The `scaling` measurement reads 55 to 67 ns per held lookup on one thread before, 63 to 99 after
+  (three runs each), and 8 threads stay within that range: the locked add, on no shared line.
 
 ## What it deletes
 
