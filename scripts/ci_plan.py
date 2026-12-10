@@ -13,9 +13,9 @@ import sys
 from typing import NamedTuple
 
 TRUNK = "master"
-# A round's integration branch (`round-19`, a split round's `round-19b`) and its stacked items (`r19-d705`);
+# A round's integration branch (`round-19`, a split round's `round-19b`) and its stacked items (`r19-d705`, `r19c-d773`);
 # a stray match (`r2-fix`) only runs equivalence where it was not asked for.
-ROUND_BASE = re.compile(r"round-[0-9]+[a-z]?|r[0-9]+-.+")
+ROUND_BASE = re.compile(r"round-[0-9]+[a-z]?|r[0-9]+[a-z]?-.+")
 
 
 class Tiers(NamedTuple):

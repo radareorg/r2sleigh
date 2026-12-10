@@ -46,12 +46,15 @@ class Tiers(unittest.TestCase):
         self.assertEqual(pr("r19-d705"), EQUIVALENCE)
         self.assertEqual(pr("r19-fix-mutual"), EQUIVALENCE)
         self.assertEqual(pr("r20-d732"), EQUIVALENCE)
+        # A split round's items: #439 on r19c-pin ran no equivalence.
+        self.assertEqual(pr("r19c-pin"), EQUIVALENCE)
+        self.assertEqual(pr("r19c-d773"), EQUIVALENCE)
         # Over-inclusive by the naming convention, which errs toward grading more.
         self.assertEqual(pr("r2-fix"), EQUIVALENCE)
 
     def test_a_pr_on_a_feature_branch_runs_the_first_tier(self) -> None:
         for base in ("feature", "d43-labels", "round", "round-", "round-robin-sched", "round-19bx", "round-19B", "r19", "r19-",
-                     "rx-d1", "release-19", "fix/r19-x", "roadmap-replan-2026-11"):
+                     "rx-d1", "r19c", "r19c-", "r19cd-x", "release-19", "fix/r19-x", "roadmap-replan-2026-11"):
             with self.subTest(base=base):
                 self.assertEqual(pr(base), FIRST)
 
