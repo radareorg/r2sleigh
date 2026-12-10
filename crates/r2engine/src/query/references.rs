@@ -16,9 +16,7 @@ use crate::native::NativeRefusal;
 use r2source::confidence::Basis;
 
 /// Every reference the resolved bodies make (`Walked`, as `pdf` lists them), and what the walks covered.
-///
-/// A session holds it, so each fact is a column entry (22 bytes) and its source address is its
-/// instruction's, never stored twice (D773).
+/// A session holds it: facts are columns, a fact's `from` its source's address (D773).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct References {
     /// Facts by source, then target and role, each with the smallest support any listing of it gave.
