@@ -7,9 +7,9 @@ use super::requests::{ListedClaims, Survey};
 use super::snapshot::{Answers, Ran, Read, Snapshot, Supervisor, Tables, Walks};
 use super::{Source, View};
 
-/// The bodies a cold worker lists per batch, sized against D696's 0.13 s specification load (160
-/// listings of 0.8 ms); a decoder now costs about 60 us, the size kept until retuned (D719).
-const BODIES_PER_WORKER: usize = 160;
+/// A body's listing's estimated cost on a worker, µs: 0.25 ms median, 5 to 10 µs more gathered
+/// and checked here (D765).
+const LIST_US: u64 = 250;
 
 /// What the database thread gathered for one body's listing, asked as `listed_walk` asks it.
 struct Task<'a> {
@@ -41,7 +41,7 @@ pub(super) fn listed<S: Source + Sync + 'static>(
     let bodies = (walked.iter())
         .filter_map(|(entry, thumb)| (thumb.as_ref().ok() == Some(&false)).then_some(*entry))
         .collect::<Vec<_>>();
-    let spread = pool.spread(bodies.len(), BODIES_PER_WORKER);
+    let spread = pool.spread(bodies.len(), LIST_US);
     // A program with a second instruction set enters a call through its mode map: read here.
     if spread < 2 || view.machine_in(true).is_some() {
         return BTreeMap::new();

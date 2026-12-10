@@ -22,9 +22,9 @@ enum Key {
     Later(Node),
 }
 
-/// A cold worker's table reads per batch, sized against D696's 0.13 s specification load (one read
-/// costs 2 to 4 ms); a worker's decoder now costs about 60 us, the size kept until retuned (D719).
-const READS_PER_WORKER: usize = 52;
+/// A table read's estimated cost on a worker, µs: 0.6 to 1.4 ms median, 20 to 35 µs more
+/// gathered and finished here (D765).
+const READ_US: u64 = 1_000;
 
 /// One task of a batch: a run of first reads, by its place, or one later read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -105,7 +105,7 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
         let firsts = of(Asks::First).map(|(node, _)| *node).collect::<Vec<_>>();
         let laters = of(Asks::Later).map(|(node, _)| Batch::Later(*node));
         let pool = db.inputs().pool();
-        let spread = pool.spread(firsts.len() + laters.clone().count(), READS_PER_WORKER);
+        let spread = pool.spread(firsts.len() + laters.clone().count(), READ_US);
         if spread < 2 {
             return;
         }

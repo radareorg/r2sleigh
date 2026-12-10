@@ -2121,6 +2121,36 @@ shard now frees its old table once no reader can hold it (`name.rs`).
   The `scaling` measurement reads 55 to 67 ns per held lookup on one thread before, 63 to 99 after
   (three runs each), and 8 threads stay within that range: the locked add, on no shared line.
 
+## D765 as built: the decoding batches sized for D719's decoder
+
+- **Measured.** Release builds on the shared 64-core host (load 40 to 90 for these), W = 64,
+  with temporary per-item timers on the workers and the database thread (not committed). A
+  worker's decoder (`Apart::load`) costs 0.3 to 1.5 µs median, not D719's 60 µs. Per item,
+  worker side: a survey step 0.14 to 0.18 ms median (0.4 to 1.3 ms mean), a table read 0.6 to
+  1.4 ms (2.5 to 14 ms mean), a listing 0.25 ms (1.2 ms mean); database side, gathered and
+  finished: a step 0.5 µs, a table read 12 to 23 µs plus 6 to 14 µs, a listing 2 plus 3 to 8 µs.
+  A pinned batch of empty tasks takes 0.07 to 0.25 ms on two to four workers and 0.35 to 0.8 ms
+  on sixteen (`runs`, 41 batches each, three passes): the handoff, a warm worker's fixed cost.
+- **A cold worker's memory.** The same survey at a forced width (`bash aa; pdd`, `ls-focal aa;
+  afl`, pumasim `afl`, W = 64, medians of three, load 10 to 40): the first workers woken add 27
+  to 31 MB (bash 105 → 136 MB at two, ls 95 → 122), each further one 1 to 5 MB (bash 206 MB at
+  sixteen, ls 134, pumasim 239 → 300); libarm's table reads add about 2 MB a worker (66 → 126 MB
+  at sixteen). Wall gained: bash 2.99 → 1.95 s, ls 0.47 → 0.41 s. A warm worker, one an earlier
+  batch ran, has paid its heap: waking it again costs its handoff.
+- **Derived.** A batch's work is its items times the call site's median item cost (`STEP_US` 160,
+  `READ_US` 1,000, `LIST_US` 250). A warm worker takes one `WARM_US` = 1 ms share: four handoffs,
+  so its handoff is at most a quarter of its work. A cold worker takes one `COLD_US` = 80 ms
+  share, and a batch wakes cold workers only where `MARGIN` = 4 of them fill: its first workers'
+  27 to 31 MB is more than the 10% budget of every session whose largest batch is below 320 ms
+  (bash's survey rounds at most 250 ms and its table reads 181, ls 62 and 116, libarm 99: all
+  at or below 110 MB at W = 1), so those stay on one thread; above it (vim 752 ms, 0pack 1,391,
+  pumasim 2,448) the pool runs. Width is then min(W, `DECODERS`, work / share), by share kind.
+  Measured against it: per-item sizes alone (a worker per handoff, no start) raised bash `aa;
+  pdd` to 1.91x base RSS and ls to 1.43x; a 20 ms cold share took libarm to 126 MB (1.31x); a
+  start of 350 or 500 ms with no warm share left 0pack `afl` and `ax` 20 to 60% slower.
+- **Glibc pad (OR31).** `allocator::workers` keeps the 64 MiB `M_TOP_PAD` on D719's measure
+  (vim and bash 0.3 s slower without it at W = 64); its comment states that reason, not the load.
+
 ## What it deletes
 
 - In `resolved.rs`: `arity_owners`, `arity_open`, the arity half of `member_owned`, the count and

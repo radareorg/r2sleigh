@@ -23,7 +23,7 @@ pub struct Pool {
     /// batch runs on this thread, and the refusal is the caller's to state.
     #[cfg_attr(dylint_lib = "r2sleigh_lints", allow(cache_outside_query_database))]
     workers: std::cell::OnceCell<Result<rayon::ThreadPool, String>>,
-    /// How many of the first workers a pinned batch ran on, each holding the decoders it made.
+    /// How many of the first workers a pinned batch ran on: warm, their heaps already paid.
     #[cfg_attr(
         dylint_lib = "r2sleigh_lints",
         allow(
@@ -72,16 +72,24 @@ impl Apart {
     }
 }
 
-/// The fewest cold workers a decoding batch spreads over, each taking a D696 load's work (0.13 s)
-/// or more; a decoder now costs about 60 us, the rule kept as a schedule until retuned (D719).
+/// The fewest cold workers a decoding batch wakes, each a [`COLD_US`] share: at four, a cold start
+/// beside a share is at most half the serial work (D696, D765).
 pub const MARGIN: usize = 4;
+
+/// A cold worker's share, in µs of a batch's estimated work: what repays its first heap pages
+/// (2 to 31 MB measured) as well as its handoff (D765).
+pub const COLD_US: u64 = 80_000;
+
+/// A warm worker's share: four handoffs (0.25 ms each on two to four workers), so its handoff is
+/// at most a quarter of its work; it holds no new heap (D765).
+pub const WARM_US: u64 = 1_000;
+
+// Item costs and these shares are medians measured on one shared 64-core host (D765, its ADR
+// section): retune them where a host's handoff, heap or item cost moves.
 
 /// The most workers a decoding batch is pinned to: survey walls stop falling past 8 to 16, each
 /// holding a decoder of the one shared specification (D719). A schedule, never a bound (D696).
 pub const DECODERS: usize = 16;
-
-/// A warm worker's run is this fraction of a cold one's: what keeps its handoff below its work.
-const WARM: usize = 8;
 
 impl Pool {
     /// A pool of `width` workers, which is a resource and never an analysis bound (D695).
@@ -112,14 +120,18 @@ impl Pool {
         self.width
     }
 
-    /// A decoding batch's parts, `per` items a load's work: one per load where [`MARGIN`] fill, else
-    /// the warm workers at `per / WARM` each; at most W and [`DECODERS`], 1 (here) below two (D696).
-    pub fn spread(&self, items: usize, per: usize) -> usize {
+    /// A decoding batch's parts, `items` of `item_us` each: one per [`COLD_US`] where [`MARGIN`]
+    /// fill, else the warm workers at [`WARM_US`] each; at most W and [`DECODERS`] (D696, D765).
+    pub fn spread(&self, items: usize, item_us: u64) -> usize {
         if self.apart != Apart::ByWork {
             return items.clamp(1, self.width.min(DECODERS));
         }
-        let cold = Some(items / per.max(1)).filter(|cold| *cold >= MARGIN);
-        let warm = (self.warm.get()).min(items / (per / WARM).max(1));
+        let work = u64::try_from(items)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(item_us);
+        let share = |each: u64| usize::try_from(work / each).unwrap_or(usize::MAX);
+        let cold = Some(share(COLD_US)).filter(|cold| *cold >= MARGIN);
+        let warm = self.warm.get().min(share(WARM_US));
         (cold.unwrap_or(1).max(warm)).clamp(1, self.width.min(DECODERS))
     }
 
@@ -618,18 +630,18 @@ mod tests {
     #[test]
     fn a_batch_spreads_only_as_far_as_its_work_repays_and_parts_keep_its_order() {
         let pool = Pool::new(8).expect("a pool");
-        assert_eq!(pool.spread(0, 512), 1);
-        // Two or three loads' work repays no cold worker: the database thread reads it.
-        assert_eq!(pool.spread(4 * 512 - 1, 512), 1);
-        assert_eq!(pool.spread(4 * 512, 512), 4);
-        assert_eq!(pool.spread(1 << 20, 512), 8);
+        assert_eq!(pool.spread(0, 160), 1);
+        // Less than four cold shares wakes no worker: the database thread reads it.
+        assert_eq!(pool.spread(4 * 500 - 1, 160), 1);
+        assert_eq!(pool.spread(4 * 500, 160), 4);
+        assert_eq!(pool.spread(1 << 20, 160), 8);
         let wide = Pool::new(64).expect("a pool");
-        assert_eq!(wide.spread(1 << 20, 512), DECODERS);
-        // Once four workers ran a pinned batch, a smaller one takes them at a warm run's share.
+        assert_eq!(wide.spread(1 << 20, 160), DECODERS);
+        // Once four workers ran a pinned batch, a smaller one takes them at a warm share each.
         assert_eq!(wide.runs(4, |part| part, |part| part), [0, 1, 2, 3]);
-        assert_eq!(wide.spread(512, 512), 4);
-        assert_eq!(wide.spread(2 * 64, 512), 2);
-        assert_eq!(wide.spread(64, 512), 1);
+        assert_eq!(wide.spread(500, 160), 4);
+        assert_eq!(wide.spread(13, 160), 2);
+        assert_eq!(wide.spread(6, 160), 1);
         assert_eq!(parts(0..7, 3), [vec![0, 1, 2], vec![3, 4], vec![5, 6]]);
         assert_eq!(parts(0..2, 5), [vec![0], vec![1]]);
         assert_eq!(parts(std::iter::empty::<u8>(), 3), [Vec::<u8>::new()]);

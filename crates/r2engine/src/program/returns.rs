@@ -258,9 +258,9 @@ enum Taken {
     Stopped,
 }
 
-/// A cold worker's steps per batch, sized to repay D696's 0.13 s specification load (walks of 0.2
-/// to 0.3 ms); a worker's decoder now costs about 60 us, the size kept until retuned (D719).
-const STEPS_PER_WORKER: usize = 512;
+/// A walk's or resume's estimated cost on a worker, µs: 0.14 to 0.18 ms median, 1 µs more
+/// finished here (D765).
+const STEP_US: u64 = 160;
 
 /// One step taken on this thread against `pooled` and the round's returns, decoding with this
 /// thread's own decoders of the program's specifications: pure, it touches no database (D696).
@@ -551,7 +551,7 @@ impl<S: Source + Sync + 'static> Walker for Walking<'_, S> {
         oracle: &Oracle<'_>,
     ) -> BTreeMap<u64, Stepped<BodyWalk, NativeRefusal>> {
         let pool = self.program.db.inputs().pool();
-        let spread = pool.spread(steps.len(), STEPS_PER_WORKER);
+        let spread = pool.spread(steps.len(), STEP_US);
         let (Some(pooled), None, 2..) = (&self.pooled, oracle.known, spread) else {
             return crate::discovery::round_here(self, steps, oracle);
         };

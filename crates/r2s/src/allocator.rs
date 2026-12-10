@@ -105,7 +105,7 @@ pub fn install() {
 }
 
 /// The shell's pool of `width` workers: W = 1 keeps glibc's arenas, and the plugin never calls it,
-/// as `mallopt` would set radare2's (D26, D696, D754); the pad waits on D26's ruling (D719).
+/// as `mallopt` would set radare2's (D26, D696, D754); the pad stays on its measure (OR31).
 pub fn workers(width: usize) {
     if width > 1 {
         arenas_grow_in_large_steps();
@@ -116,8 +116,8 @@ pub fn workers(width: usize) {
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 const M_TOP_PAD: std::ffi::c_int = -2;
 
-/// A thread arena grows by `M_TOP_PAD` per `mprotect` under the address-space lock: 64 workers'
-/// Sleigh loads took 1.7 s each at 128 KiB, 0.34 s at 64 MiB (D696; D719 measures it without).
+/// A thread arena grows by `M_TOP_PAD` per `mprotect` under the address-space lock; no worker
+/// loads Sleigh since D719, yet without 64 MiB vim and bash run 0.3 s slower at W = 64 (OR31).
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn arenas_grow_in_large_steps() {
     unsafe extern "C" {
