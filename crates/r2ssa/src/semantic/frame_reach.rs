@@ -40,7 +40,7 @@ pub struct FrameReach {
     direct: BTreeSet<ObjectId>,
     /// A frame address escaped that names no object, so every frame object is reachable.
     whole: bool,
-    /// The entry offsets at or above the entry stack pointer that escaped addresses point at.
+    /// The entry offsets at or above the entry stack pointer that escaped addresses reach (D762).
     incoming: BTreeSet<i64>,
     by_call: crate::dense::IdMap<InstId, CallFrameReach>,
 }
@@ -76,7 +76,7 @@ impl FrameReach {
     }
 
     /// The entry offsets at or above the entry stack pointer (the homes and the argument area)
-    /// that escaped addresses point at; none where one may point there at no offset known.
+    /// that escaped addresses reach (D762); none where one may point there at no offset known.
     pub const fn escaped_incoming(&self) -> Option<&BTreeSet<i64>> {
         match self.whole {
             true => None,
@@ -134,15 +134,20 @@ impl FrameReach {
                 }
             }
         }
-        let incoming = (leaving.iter().map(|point| point.at))
+        let mut incoming = (leaving.iter().map(|point| point.at))
             .filter(|at| *at >= 0)
-            .collect();
+            .collect::<BTreeSet<_>>();
         let mut escaped = direct.clone();
         let barriers = compiler_slots(model);
-        close_upward(&mut escaped, &frame, &barriers);
+        // A run up through a variadic spill the row says ends at the stack arguments walks on.
+        if close_upward(&mut escaped, &frame, &barriers)
+            && spills_against_stack(graph, model, machine_context)
+        {
+            incoming.insert(0);
+        }
         r2il::refusal_evidence!(
             "frame-reach",
-            "{:#x}: {} of {} frame objects escape (whole frame: {whole}), escaped starts {:?}, {} calls bounded",
+            "{:#x}: {} of {} frame objects escape (whole frame: {whole}), escaped starts {:?}, incoming {incoming:?}, {} calls bounded",
             function.entry,
             escaped.len(),
             frame.len(),
@@ -343,10 +348,8 @@ pub(crate) fn compiler_slot_addresses(
         .collect()
 }
 
-/// Nothing proves where the object an escaped address points into ends: `rows[4]` is four
-/// objects to the partition and one to the callee that indexes it. So an escaped address reaches
-/// every object of this frame around it, out to a slot the compiler owns, which no C object spans.
-/// One pass over the frame's starts below the entry pointer: `O(objects + escaped log escaped)`.
+/// An escaped address reaches its frame neighbours out to a compiler slot (adr-frame-model.md,
+/// "Escape spans"), and whether a run reaches the entry pointer. `O(objects + escaped log escaped)`.
 #[cfg_attr(
     dylint_lib = "r2sleigh_lints",
     allow(
@@ -358,7 +361,7 @@ fn close_upward(
     escaped: &mut BTreeSet<ObjectId>,
     frame: &FrameIndex,
     barriers: &BTreeSet<ObjectId>,
-) {
+) -> bool {
     let starts = escaped
         .iter()
         .filter_map(|object| frame.start_of(*object))
@@ -402,6 +405,44 @@ fn close_upward(
         covered = covered.max(high);
     }
     escaped.extend(reached);
+    !below.is_empty() && covered == below.len()
+}
+
+/// Whether the body spills the last integer argument register's entry value just below the
+/// entry stack pointer, where the row says a variadic spill adjoins the stack arguments. O(ops).
+fn spills_against_stack(
+    graph: &SsaGraph,
+    model: &ObjectModel,
+    machine_context: Option<&SourceMachineContext>,
+) -> bool {
+    let Some(convention) = (machine_context.and_then(SourceMachineContext::convention))
+        .filter(|convention| convention.forms.spill_adjoins_stack.is_some())
+    else {
+        return false;
+    };
+    let Some(last) = (convention
+        .arguments(r2source::convention::SlotClass::Integer)
+        .last())
+    .copied() else {
+        return false;
+    };
+    let at = |address: ValueId, space: SpaceId| {
+        let object = model.value_objects.get(&MemoryObjectKey {
+            value: address,
+            space,
+        })?;
+        let root = (model.entry_stack_roots.get(object))
+            .filter(|root| root.base == StackAddressBase::StackPointer)?;
+        let inside = model.interior_offsets.get(address).copied().unwrap_or(0);
+        (model.indexed_addresses.get(address).is_none()).then_some(root.offset + inside)
+    };
+    graph.insts.iter().any(|inst| match &inst.payload {
+        crate::graph::InstPayload::Op(SSAOp::Store { addr, val, space }) => {
+            graph.entry_storage(*val) == Some(last)
+                && at(*addr, *space) == Some(-i64::from(last.size))
+        }
+        _ => false,
+    })
 }
 
 /// The frame slots the compiler owns: a save of a register the convention preserves (its entry

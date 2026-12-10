@@ -222,6 +222,9 @@ pub struct ConventionRow {
     pub count_register: Option<CountRegister>,
     /// Where a variadic prologue saves argument register `i`, and what its `va_list` holds of it.
     pub save_area: Option<RegisterSaveArea>,
+    /// The passage stating a variadic callee spills its argument registers directly below its
+    /// stack arguments, so a pointer `va_list` walks from the spill into them (D762).
+    pub spill_adjoins_stack: Option<&'static str>,
     /// The caller-allocated area a callee may store its register arguments in (Microsoft x64).
     pub home: Option<HomeArea>,
     /// The entry stack pointer's residue modulo an alignment.
@@ -490,6 +493,7 @@ const SYSTEM_V_AMD64: ConventionRow = ConventionRow {
         offset_width: 4,
         stack_field: -8,
     }),
+    spill_adjoins_stack: None,
     home: None,
     refused: None,
     assigned_by_type: None,
@@ -531,6 +535,7 @@ const MICROSOFT_X64: ConventionRow = ConventionRow {
     frame_pointer: Some(RegName("rbp")),
     count_register: None,
     save_area: None,
+    spill_adjoins_stack: None,
     home: Some(HomeArea { step: 8 }),
     refused: None,
     assigned_by_type: None,
@@ -576,6 +581,7 @@ const I386_CDECL: ConventionRow = ConventionRow {
     frame_pointer: Some(RegName("ebp")),
     count_register: None,
     save_area: None,
+    spill_adjoins_stack: None,
     home: None,
     refused: None,
     assigned_by_type: None,
@@ -653,6 +659,7 @@ const AAPCS64: ConventionRow = ConventionRow {
         offset_width: 4,
         stack_field: -8,
     }),
+    spill_adjoins_stack: None,
     home: None,
     refused: None,
     assigned_by_type: None,
@@ -708,6 +715,15 @@ const AAPCS64_DARWIN: ConventionRow = ConventionRow {
     ..AAPCS64
 };
 
+const AAPCS32_SPILL_ADJOINS: &str = "AAPCS32 (ARM-software/abi-aa 2024Q3), 8.1.4 \"Additional \
+    Types\": va_list is \"struct __va_list { void *__ap; }\", and \"A va_list may address any \
+    object in a parameter list\"; 6.5 \"Parameter Passing\", Rule A.3: \"The next stacked \
+    argument address (NSAA) is set to the current stack-pointer value (SP)\"; Rule C.5: \"the \
+    argument is split between core registers and the stack. The first part of the argument is \
+    copied into the core registers starting at the NCRN up to and including r3. The remainder of \
+    the argument is copied onto the stack, starting at the NSAA\": one pointer walks r0-r3 and \
+    then the stack, so the callee's spill of r3 ends at the entry stack pointer";
+
 const AAPCS32: ConventionRow = ConventionRow {
     id: ConventionId::Aapcs32,
     cspec: USUAL,
@@ -715,6 +731,7 @@ const AAPCS32: ConventionRow = ConventionRow {
     frame_pointer: Some(RegName("r11")),
     count_register: None,
     save_area: None,
+    spill_adjoins_stack: Some(AAPCS32_SPILL_ADJOINS),
     home: None,
     refused: None,
     assigned_by_type: None,
@@ -752,6 +769,13 @@ const AAPCS32: ConventionRow = ConventionRow {
                by [SP, stack-base - 1]\"; AAPCS32 leaves the frame pointer to the platform, and GCC in ARM state keeps it in r11, the APCS fp; \"Public interfaces\": \"SP mod 8 = 0\"",
 };
 
+const RISCV_SPILL_ADJOINS: &str = "RISC-V psABI 1.0 (riscv-non-isa/riscv-elf-psabi-doc v1.0, \
+    riscv-cc.adoc), \"va_list, va_start, and va_arg\": \"The `va_list` type is `void*`. A callee \
+    with variadic arguments is responsible for copying the contents of registers used to pass \
+    variadic arguments to the vararg save area, which must be contiguous with arguments passed on \
+    the stack\"; \"Integer Calling Convention\": \"The first argument passed on the stack is \
+    located at offset zero of the stack pointer on function entry\"";
+
 const RISCV_LP64: ConventionRow = ConventionRow {
     id: ConventionId::RiscVLp64,
     cspec: USUAL,
@@ -759,6 +783,7 @@ const RISCV_LP64: ConventionRow = ConventionRow {
     frame_pointer: Some(RegName("s0")),
     count_register: None,
     save_area: None,
+    spill_adjoins_stack: Some(RISCV_SPILL_ADJOINS),
     home: None,
     refused: None,
     assigned_by_type: None,
@@ -798,6 +823,7 @@ const GO_AMD64: ConventionRow = ConventionRow {
     red_zone: 0,
     count_register: None,
     save_area: None,
+    spill_adjoins_stack: None,
     frame_pointer: Some(RegName("rbp")),
     home: None,
     refused: None,
@@ -1005,6 +1031,17 @@ mod tests {
         assert_eq!(x64(Kernel::Windows).row().save_area, None);
         assert_eq!(arm64(Kernel::Darwin).radare2_name(), "arm64");
         assert!(ConventionId::default_for("mips", 32, Kernel::Linux).is_none());
+    }
+
+    /// A pointer `va_list` walks from the spill below entry into the stack; AAPCS64's and System
+    /// V's are structs holding the two apart, and Win64's homes and i386's arguments lie above.
+    #[test]
+    fn only_a_pointer_va_list_walks_from_the_spill_into_the_stack() {
+        for id in ConventionId::ALL {
+            let cited = id.row().spill_adjoins_stack.filter(|it| !it.is_empty());
+            let pointer = matches!(id, ConventionId::Aapcs32 | ConventionId::RiscVLp64);
+            assert_eq!(cited.is_some(), pointer, "{id:?}");
+        }
     }
 
     /// The cspec's AArch64 `extension="zero"` is overridden by the ABI, cited; Apple's caller

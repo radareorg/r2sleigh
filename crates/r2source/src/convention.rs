@@ -218,6 +218,8 @@ pub struct BoundaryForms {
     pub entry_stack: Option<SourceEntryStack>,
     /// Every variadic argument on the stack, whatever registers are free (Apple arm64).
     pub variadic_on_stack: bool,
+    /// The row's passage stating a variadic spill ends where the stack arguments start (D762).
+    pub spill_adjoins_stack: Option<&'static str>,
     /// The platform's stack protector word, addressed from a reserved register.
     pub guard: Option<SourceStackGuard>,
     /// The runtime's lowest stack pointer (Go's `g.stackguard0`).
@@ -715,6 +717,7 @@ pub mod testing {
                 count_register: None,
                 entry_stack: None,
                 variadic_on_stack: false,
+                spill_adjoins_stack: None,
                 guard: None,
                 stack_bound: None,
                 security_cookie: None,
@@ -898,6 +901,7 @@ mod tests {
                 count_register: None,
                 entry_stack: None,
                 variadic_on_stack: false,
+                spill_adjoins_stack: None,
                 guard: None,
                 stack_bound: None,
                 security_cookie: None,

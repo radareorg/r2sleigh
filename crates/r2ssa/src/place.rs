@@ -275,6 +275,7 @@ mod tests {
                 count_register: None,
                 entry_stack: None,
                 variadic_on_stack: false,
+                spill_adjoins_stack: None,
                 guard: None,
                 stack_bound: None,
                 security_cookie: None,

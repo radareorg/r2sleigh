@@ -923,6 +923,72 @@ fn a_dead_frame_address_before_an_unresolved_tail_observes_no_home() {
     assert!(info.arguments.is_empty(), "{:?}", info.arguments);
 }
 
+/// libmagic.so `_JNIEnv::NewObject(_jclass*, _jmethodID*, ...)` at 0x6074 (Thumb): `r2` and `r3`
+/// pushed just below entry.sp, and `va_list` (entry.sp-4) handed to `NewObjectV`.
+const VA_LIST_FORWARDER: &[u8] = &[
+    0x0c, 0xb4, // 1000 push {r2, r3}
+    0x13, 0xb5, // 1002 push {r0, r1, r4, lr}
+    0x04, 0xab, // 1004 add r3, sp, 0x10
+    0x04, 0xcb, // 1006 ldm r3!, {r2}
+    0x02, 0x68, // 1008 ldr r2, [r0]
+    0x01, 0x93, // 100a str r3, [sp, 4]
+    0x54, 0x6f, // 100c ldr r4, [r2, 0x74]
+    0x04, 0x9a, // 100e ldr r2, [sp, 0x10]
+    0xa0, 0x47, // 1010 blx r4
+    0x16, 0xbc, // 1012 pop {r1, r2, r4}
+    0x08, 0xbc, // 1014 pop {r3}
+    0x02, 0xb0, // 1016 add sp, 8
+    0x18, 0x47, // 1018 bx r3
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // padding
+];
+
+/// The `va_list` at entry.sp-4 walks through the spill of `r3` into the stack arguments, which
+/// AAPCS32's row says the spill adjoins: an escape into the incoming area, so a floor (D762).
+#[test]
+fn a_va_list_below_the_entry_pointer_escapes_into_the_argument_area() {
+    let functions = [("f", BASE, 0x1a)];
+    let literal = Literal::of_code(VA_LIST_FORWARDER, &functions).in_thumb();
+    let info = OpenProgram::of(literal)
+        .function_info(BASE)
+        .expect("it is described");
+    let floor = info.floor.as_ref().expect("its arity is a floor");
+    assert!(
+        floor
+            .causes()
+            .contains(&SourceFloorCause::ArgumentAreaEscapes),
+        "{:?}",
+        floor.causes()
+    );
+}
+
+/// Thumb `f` stores `&local` (entry.sp-8) through its second argument and spills no argument
+/// register: a run up to the entry stack pointer with no spill walks into no argument.
+const ESCAPE_WITHOUT_SPILL: &[u8] = &[
+    0x82, 0xb0, // 1000 sub sp, 8
+    0x68, 0x46, // 1002 mov r0, sp
+    0x08, 0x60, // 1004 str r0, [r1]
+    0x02, 0xb0, // 1006 add sp, 8
+    0x70, 0x47, // 1008 bx lr
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+];
+
+/// The row's contiguity reaches the argument area only through a spill of the last argument
+/// register just below the entry stack pointer (D762).
+#[test]
+fn an_escape_up_to_the_entry_pointer_without_a_spill_reaches_no_argument() {
+    let functions = [("f", BASE, 0xa)];
+    let literal = Literal::of_code(ESCAPE_WITHOUT_SPILL, &functions).in_thumb();
+    let info = OpenProgram::of(literal)
+        .function_info(BASE)
+        .expect("it is described");
+    let causes = info.floor.as_ref().map(|floor| floor.causes().to_vec());
+    assert!(
+        !(causes.iter().flatten()).any(|cause| *cause == SourceFloorCause::ArgumentAreaEscapes),
+        "{causes:?}"
+    );
+}
+
 /// i386 `f` hands `&info` (entry.sp-0x3c) to `g`, glibc's `__sysinfo`: `mov ebx, [esp + 4]` for
 /// `call gs:[0x10]`, the vDSO's system-call entry; `h` uses `int 0x80`. `f` reads what it wrote.
 const I386_SYSCALL_WRAPPERS: &[u8] = &[
