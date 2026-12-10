@@ -373,13 +373,7 @@ fn operand(artifact: &SsaArtifact, value: ValueId) -> Option<(Operand, Basis)> {
 
 /// The register a value was entered with, where the caller supplied it.
 fn entry(graph: &SsaGraph, value: ValueId) -> Option<CanonicalStorageId> {
-    if !graph.caller_supplied(value) {
-        return None;
-    }
-    let storage = graph
-        .formal_projection_storage(value)
-        .or_else(|| graph.value(value)?.canonical_storage)?;
-    (storage.space == CanonicalStorageSpace::Register).then_some(storage)
+    (graph.entry_storage(value)).filter(|storage| storage.space == CanonicalStorageSpace::Register)
 }
 
 /// The register a value lives in.

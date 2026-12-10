@@ -1404,11 +1404,8 @@ impl<'a> Values<'a> {
     /// An entry register no parameter admits, which C cannot read: an unadmitted argument slot
     /// (the convention's), else a value held from entry.
     fn entry_read(&self, value: ValueId, ty: &MachineType) -> Option<CExpr> {
-        let storage = (self.graph.formal_projection_storage(value)).or(self
-            .graph
-            .values
-            .get(value.0 as usize)?
-            .canonical_storage);
+        // None leaves a held residual: a def-less value with no caller's storage.
+        let storage = self.graph.entry_storage(value);
         let context = self.artifact.machine_context();
         let slots = context.convention();
         let position = storage.zip(slots).and_then(|(storage, slots)| {

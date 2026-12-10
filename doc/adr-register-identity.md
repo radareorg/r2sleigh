@@ -64,22 +64,22 @@ identity.
   machine write projections, and the return-register composition facts.
 - Stays: `RegisterFamilyInfo` as the geometry; `CanonicalStorageId` as the
   storage identity, with every register value's storage its root's.
-- Entry-lane projections: a lane of an entry register is one projection
-  minted at entry as a `Subpiece` of the root's entry value, and every
-  entry-lane read becomes a copy of it. It has no register storage of its
-  own; the boundary facts know it by `formal_projections` (lane storage by
-  projection variable).
+- Entry-lane projections: a lane of an entry register is one projection, a
+  version-zero value with no defining instruction, and every entry-lane read
+  becomes a copy or `Subpiece` of it. It has no register storage of its own;
+  the graph knows its lane by `formal_projections` (lane storage by
+  projection value), and `SsaGraph::entry_storage` gives that lane (D774).
 
 ### §8 Gates
 
-- S0: `R2DEC_CONTROL_CERTIFICATE` prints `register-identity {function}:
-  split_entries=…` per function (`structure/certify.rs`); it must stay zero.
+- S0: the `split_entries` print left `structure/certify.rs`, and D774 deleted
+  `register_identity_census`, which nothing called: no instrument holds S0 now.
 - The landing gate was that every function that rendered before renders after;
   it held at `719878ca`.
 
 ## Done
 
-- S0: the `split_entries` instrument; zero on every census binary.
+- S0: the `split_entries` instrument; zero on every census binary while it ran (deleted unread, D774).
 - S1: identity is the family root in `phi.rs` and `rename.rs`; reads emit `Subpiece`, writes `Insert` or the lift's zext.
 - S2 (`719878ca`): the family pass and the reconciliations of §6 deleted; program-relative roots, zero-started scratch inserts and lane folds added.
 

@@ -428,12 +428,9 @@ mod tests {
             .and_then(|inst| graph.inst(inst)?.output)
             .expect("an operation with a value");
         let entry = |value: ValueId| {
-            let held = graph.value(value).expect("a value");
-            graph.def_inst(value).is_none()
-                && held.var.version == 0
-                && held.canonical_storage.is_some_and(|storage| {
-                    storage.space == crate::CanonicalStorageSpace::Register && storage.offset == RCX
-                })
+            graph.entry_storage(value).is_some_and(|storage| {
+                storage.space == crate::CanonicalStorageSpace::Register && storage.offset == RCX
+            })
         };
         let roots = [(written, crate::bytes::ByteMask::All, super::ALL)];
         let closure = crate::bytes::closure_under(graph, roots);

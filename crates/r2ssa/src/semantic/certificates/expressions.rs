@@ -18,7 +18,7 @@ pub(crate) fn collect_renderable_expression_values(
     let mut ready = VecDeque::new();
 
     for value in &graph.values {
-        if expression_leaf_is_renderable(value) && renderable.insert(value.id) {
+        if expression_leaf_is_renderable(graph, value) && renderable.insert(value.id) {
             ready.push_back(value.id);
         }
     }
@@ -151,17 +151,16 @@ pub(crate) fn collect_renderable_expression_values(
     renderable
 }
 
-pub(crate) fn expression_leaf_is_renderable(value: &crate::graph::GraphValue) -> bool {
+/// A constant, or the caller's register at entry (`SsaGraph::entry_storage`, a declared lane's
+/// projection included): no other undefined value has a name C can spell.
+pub(crate) fn expression_leaf_is_renderable(
+    graph: &SsaGraph,
+    value: &crate::graph::GraphValue,
+) -> bool {
     value.var.size > 0
         && (value.var.constant_bits().is_some()
-            || (value.var.version == 0
-                && matches!(
-                    value.canonical_storage,
-                    Some(CanonicalStorageId {
-                        space: CanonicalStorageSpace::Register,
-                        ..
-                    })
-                )))
+            || (graph.entry_storage(value.id))
+                .is_some_and(|storage| storage.space == CanonicalStorageSpace::Register))
 }
 
 pub(crate) fn expression_inst_is_renderable(

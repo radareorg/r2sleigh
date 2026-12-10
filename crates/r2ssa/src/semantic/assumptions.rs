@@ -135,9 +135,9 @@ pub(crate) fn collect_prepared_assumption_usage(
                     usage.mark_ignored(assumption);
                     continue;
                 };
-                let mut candidates = graph.values.iter().filter(|value| {
-                    value.var.version == 0 && value.canonical_storage == Some(storage)
-                });
+                // The caller's values of exactly this storage, a declared lane's projection too.
+                let mut candidates = (graph.entry_candidates(storage).iter())
+                    .filter_map(|(_, value)| graph.value(*value));
                 let Some(value) = candidates.next() else {
                     usage.mark_ignored(assumption);
                     continue;

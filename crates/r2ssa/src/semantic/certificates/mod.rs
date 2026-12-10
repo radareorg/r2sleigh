@@ -1439,7 +1439,7 @@ fn holds(
         return own == storage
             || machine_context.is_some_and(|context| context.is_low_lane_of(storage, own));
     }
-    if graph.formal_projection_storage(value.id) == Some(storage) {
+    if graph.entry_storage(value.id) == Some(storage) {
         return true;
     }
     // A temporary names no register: it holds the slot where an insert puts it there.

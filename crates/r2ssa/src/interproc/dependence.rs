@@ -224,20 +224,11 @@ impl FormalDependence {
         self.bits_of(value) | if names_frame { self.exposed } else { 0 }
     }
 
-    /// The formal an entry register holds, as a bit.
+    /// The formals an entry register holds, as bits: each caller-supplied value over a byte of it,
+    /// a declared lane's projection included (D774). O(C).
     fn entry_bits(&self, prepared: &SsaArtifact, storage: CanonicalStorageId) -> u64 {
-        let graph = prepared.graph();
-        graph
-            .values
-            .iter()
-            .filter(|value| {
-                value.var.version == 0
-                    && graph.def_inst(value.id).is_none()
-                    && value.canonical_storage.is_some_and(|held| {
-                        crate::semantic::register_storages_overlap(held, storage)
-                    })
-            })
-            .map(|value| self.bits_of(value.id))
+        (prepared.graph().entry_values_over(storage).into_iter())
+            .map(|value| self.bits_of(value))
             .fold(0, |left, right| left | right)
     }
 

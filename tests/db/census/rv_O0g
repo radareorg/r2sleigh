@@ -685,12 +685,9 @@ CMDS=aa; pdd @ 0x0000146d
 EXPECT=<<EOF
 uint32_t rotl(uint32_t x, int32_t r)
 {
-    uint8_t tmp_1483_0_1;
-
-    /* r2dec proof: no individual construct is marked; 15 source obligations: 8 rendered, 7 elided, 0 refused; 2 statements rendered */
+    /* r2dec proof: no individual construct is marked; 15 source obligations: 8 rendered, 7 elided, 0 refused; 1 statements rendered */
     {
-        tmp_1483_0_1 = (uint8_t)((uint32_t)(uint8_t)r & (uint32_t)(uint8_t)31U);
-        return (uint32_t)((uint32_t)((uint32_t)tmp_1483_0_1 >= (uint32_t)32U ? (uint32_t)0U : (uint32_t)((uint32_t)x << (uint32_t)tmp_1483_0_1)) | (uint32_t)((uint32_t)(uint8_t)((uint32_t)(uint8_t)32U - (uint32_t)tmp_1483_0_1) >= (uint32_t)32U ? (uint32_t)0U : (uint32_t)((uint32_t)x >> (uint32_t)(uint8_t)((uint32_t)(uint8_t)32U - (uint32_t)tmp_1483_0_1))));
+        return (uint32_t)((uint32_t)((uint32_t)x << (uint32_t)(uint8_t)((uint32_t)(uint8_t)r & (uint32_t)(uint8_t)31U)) | (uint32_t)((uint32_t)(uint8_t)((uint32_t)(uint8_t)32U - (uint32_t)(uint8_t)((uint32_t)(uint8_t)r & (uint32_t)(uint8_t)31U)) >= (uint32_t)32U ? (uint32_t)0U : (uint32_t)((uint32_t)x >> (uint32_t)(uint8_t)((uint32_t)(uint8_t)32U - (uint32_t)(uint8_t)((uint32_t)(uint8_t)r & (uint32_t)(uint8_t)31U)))));
     }
 }
 

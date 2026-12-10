@@ -1732,7 +1732,6 @@ pub(crate) fn collect_source_boundary_facts(
                                                 )
                                             })
                                             .admits(
-                                                graph,
                                                 prep.map(|prep| &prep.views),
                                                 carrier,
                                                 lane.size,
@@ -2554,12 +2553,11 @@ fn carries_input(machine_context: &SourceMachineContext, storage: CanonicalStora
     })
 }
 
-/// Whether `value` is `storage`'s own entry value.
+/// Whether `value` is `storage`'s own entry value, any width; a declared lane is a passed argument,
+/// so it is not one (D774).
 fn entry_of(graph: &SsaGraph, value: ValueId, storage: CanonicalStorageId) -> bool {
-    graph.def_inst(value).is_none()
-        && graph.var(value).constant_bits().is_none()
-        && (graph.value(value).and_then(|held| held.canonical_storage))
-            .is_some_and(|held| held.location() == storage.location())
+    (graph.entry_storage_unprojected(value))
+        .is_some_and(|held| held.location() == storage.location())
 }
 
 /// Where a projected formal arrives: a register lane, or an argument-area slot.

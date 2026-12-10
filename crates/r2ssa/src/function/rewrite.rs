@@ -4,26 +4,8 @@ use super::*;
 use crate::dense::{IdMap, IdSet, IdVec};
 
 impl SSAFunction {
-    /// Give every lane of a register read as the function was entered with it
-    /// one value: a `Subpiece` of the root's entry value, defined at entry.
-    ///
-    /// A formal declared narrower than its carrier is such a lane whether or
-    /// not the body reads it, so it is minted from the interface; every other
-    /// entry-lane read the renamer produced -- one `Subpiece` per reading
-    /// instruction -- becomes a copy of the one projection. The projection has
-    /// no register storage of its own: it is a temporary the boundary facts
-    /// know by this table (doc/adr-register-identity.md §6).
-    /// Start a scratch register's lane writes from zero rather than from what
-    /// the caller left in it.
-    ///
-    /// A lane written into a register the function never read is not
-    /// preserving anything: `pinsrd xmm3, eax, 0` into a register no earlier
-    /// instruction defined reads bits the caller happened to leave, and no
-    /// compiled program depends on them. The insert still needs a value to
-    /// build on, and C has to spell it, so where the root's entry value is
-    /// read by nothing but the inserts themselves -- and the convention names
-    /// no carrier there, so nobody passed anything in it -- the chain starts
-    /// at zero and the rendering has no uninitialised read.
+    /// Start a scratch register's insert chain at zero where only the inserts read its entry value
+    /// and no convention carrier is there (doc/adr-register-identity.md §5).
     #[cfg_attr(
         dylint_lib = "r2sleigh_lints",
         allow(
@@ -210,6 +192,8 @@ impl SSAFunction {
         }
     }
 
+    /// Give each entry-register lane one version-zero projection the caller's lane defines, and
+    /// make every entry-lane read a copy of it (doc/adr-register-identity.md §6).
     #[cfg_attr(
         dylint_lib = "r2sleigh_lints",
         allow(

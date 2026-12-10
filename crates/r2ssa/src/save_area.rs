@@ -234,11 +234,9 @@ fn homed_tail(
             stores.insert(*store);
         }
     }
-    for value in &graph.values {
-        if graph.def_inst(value.id).is_none()
-            && entry_slot(graph, value.id, arguments).is_some_and(|slot| slot >= named)
-        {
-            saved.insert(value.id);
+    for &(_, value) in graph.entry_values() {
+        if entry_slot(graph, value, arguments).is_some_and(|slot| slot >= named) {
+            saved.insert(value);
         }
     }
     if let Some(value) = saved

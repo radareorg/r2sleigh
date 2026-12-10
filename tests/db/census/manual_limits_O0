@@ -221,13 +221,12 @@ CMDS=aa; pdd @ 0x100000824
 EXPECT=<<EOF
 r2sleigh_result_u32 _sparse_switch(r2sleigh_word_u32 arg0, int32_t arg1, r2sleigh_word_u32 arg2)
 {
-    uint8_t tmp_100000900_4_1;
     uint32_t tmp_100000900_5_1;
     uint32_t tmp_100000900_9_1;
     uint32_t stack_m24_1;
     uint32_t stack_m4_1;
 
-    /* r2dec proof: 1 construct is marked below; 64 source obligations: 59 rendered, 3 elided, 0 refused, 2 residual; 23 statements rendered; a call reads the result (assuming closed-world); the result is unproven (WidthUnbounded): 6 unproven-return carried */
+    /* r2dec proof: 1 construct is marked below; 64 source obligations: 59 rendered, 3 elided, 0 refused, 2 residual; 22 statements rendered; a call reads the result (assuming closed-world); the result is unproven (WidthUnbounded): 6 unproven-return carried */
     {
         if ((uint8_t)((uint32_t)((uint32_t)arg0 + (uint32_t)7U) == (uint32_t)0U)) {
             stack_m4_1 = (uint32_t)((uint32_t)arg1 - (uint32_t)arg2);
@@ -251,10 +250,9 @@ r2sleigh_result_u32 _sparse_switch(r2sleigh_word_u32 arg0, int32_t arg1, r2sleig
                                     {
                                         if ((uint8_t)((uint32_t)arg0 == (uint32_t)0x3e8U)) {
                                             if ((uint8_t)((uint32_t)arg2 != (uint32_t)0U)) {
-                                                tmp_100000900_4_1 = (uint8_t)((uint32_t)arg2 == (uint32_t)0U);
-                                                tmp_100000900_5_1 = tmp_100000900_4_1 ? (uint32_t)1U : (uint32_t)arg2;
+                                                tmp_100000900_5_1 = (uint8_t)((uint32_t)arg2 == (uint32_t)0U) ? (uint32_t)1U : (uint32_t)arg2;
                                                 tmp_100000900_9_1 = (uint32_t)arg1 == (uint32_t)0x80000000U && (uint32_t)tmp_100000900_5_1 == (uint32_t)0xffffffffU ? r2sleigh_residual_u32(1) : (uint32_t)((int32_t)arg1 / (int32_t)tmp_100000900_5_1);
-                                                stack_m24_1 = tmp_100000900_4_1 ? (uint32_t)0U : (uint32_t)tmp_100000900_9_1;
+                                                stack_m24_1 = (uint8_t)((uint32_t)arg2 == (uint32_t)0U) ? (uint32_t)0U : (uint32_t)tmp_100000900_9_1;
                                             } else {
                                                 {
                                                     stack_m24_1 = (uint32_t)0xffffffffU;

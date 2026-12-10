@@ -503,15 +503,11 @@ fn entry_read(reads: Vec<R2ILOp>) -> SsaArtifact {
 /// Whether the index admits a held lane `bytes` wide of the entry `v` in `artifact`.
 fn admits(artifact: &SsaArtifact, bytes: u32) -> bool {
     let graph = artifact.graph();
-    let entry = (graph.values.iter())
-        .find(|value| {
-            value.canonical_storage == Some(storage(VECTOR, 16))
-                && value.var.version == 0
-                && graph.def_inst(value.id).is_none()
-        })
-        .expect("the entry v");
+    let [(_, entry)] = graph.entry_candidates(storage(VECTOR, 16)) else {
+        panic!("one entry v");
+    };
     let widths = crate::semantic::HeldLaneWidths::of(graph, artifact.machine_context());
-    widths.admits(graph, None, entry.id, bytes)
+    widths.admits(None, *entry, bytes)
 }
 
 /// One index per function answers every held lane (ROADMAP D105): a subpiece reads its end, and

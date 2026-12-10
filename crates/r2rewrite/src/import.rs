@@ -558,27 +558,7 @@ pub fn interior_stack_object_address(
     )
 )]
 fn entry_values_never_redefined(graph: &r2ssa::SsaGraph) -> BTreeSet<ValueId> {
-    let mut rewritten_locations = BTreeSet::new();
-    for inst in &graph.insts {
-        if let Some(storage) = inst
-            .output
-            .and_then(|output| graph.value(output))
-            .and_then(|value| value.canonical_storage)
-        {
-            rewritten_locations.insert(storage.location());
-        }
-    }
-    graph
-        .values
-        .iter()
-        .filter(|value| graph.def_inst(value.id).is_none())
-        .filter(|value| {
-            value
-                .canonical_storage
-                .is_some_and(|storage| !rewritten_locations.contains(&storage.location()))
-        })
-        .map(|value| value.id)
-        .collect()
+    graph.entry_values_unwritten().into_iter().collect()
 }
 
 #[derive(Debug, Clone)]

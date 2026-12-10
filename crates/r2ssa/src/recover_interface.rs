@@ -1250,14 +1250,8 @@ fn entry_defines_nothing(
 /// Whether the body reads a byte of `slot` as it was entered (SysV's `al` vector count): a use
 /// past copies and merges, other than a call's or a return's boundary read. O(uses reached).
 fn read_on_entry(graph: &SsaGraph, slot: CanonicalStorageId) -> bool {
-    let entry = (graph.values.iter())
-        .filter(|value| graph.def_inst(value.id).is_none())
-        .filter(|value| {
-            value
-                .canonical_storage
-                .is_some_and(|held| held.overlaps(slot))
-        });
-    let mut pending = entry.map(|value| value.id).collect::<Vec<_>>();
+    // Every caller-supplied value over a byte of it, a declared lane's projection too (D774).
+    let mut pending = graph.entry_values_over(slot);
     let mut seen = crate::dense::IdSet::default();
     while let Some(value) = pending.pop() {
         if !seen.insert(value) {
@@ -2773,7 +2767,7 @@ impl<'a> Recovery<'a> {
         let views = prep.map(|prep| &prep.views);
         let widths =
             (self.held_widths).get_or_init(|| crate::semantic::HeldLaneWidths::of(graph, context));
-        let admitted = |carrier| widths.admits(graph, views, carrier, lane.size);
+        let admitted = |carrier| widths.admits(views, carrier, lane.size);
         Option::<crate::ValueId>::is_none_or(carrier, admitted).then_some(lane)
     }
 

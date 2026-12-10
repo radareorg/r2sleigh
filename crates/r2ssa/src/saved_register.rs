@@ -37,9 +37,7 @@ pub(crate) fn entry_lane_of_var(
     var: VarId,
 ) -> Option<CanonicalStorageId> {
     let entry = |var: VarId| {
-        (func.var(var).version == 0)
-            .then(|| func.storage_of(var))
-            .flatten()
+        (func.entry_storage_of_var(var))
             .filter(|storage| storage.space == CanonicalStorageSpace::Register)
     };
     let var = defs.copied(var);
@@ -70,8 +68,8 @@ pub(crate) struct EntryLane {
     pub(crate) values: BTreeSet<ValueId>,
 }
 
-/// The entry lane `start` holds at `width` bytes: copies back to an entry register, or to a
-/// `Subpiece` of an entry root. `O(chain)`.
+/// The entry lane `start` holds at `width` bytes: copies back to a caller-supplied value (a
+/// declared lane's projection too: `SsaGraph::entry_storage`), or to a `Subpiece` of one. `O(chain)`.
 #[cfg_attr(
     dylint_lib = "r2sleigh_lints",
     allow(
@@ -85,12 +83,8 @@ pub(crate) fn entry_lane(graph: &SsaGraph, start: ValueId, width: u32) -> Option
     let mut current = start;
     loop {
         let Some(inst) = graph.def_inst(current) else {
-            let value = graph.value(current)?;
-            let storage = value.canonical_storage?;
-            let whole = value.var.version == 0
-                && value.var.size == width
-                && storage.space == CanonicalStorageSpace::Register
-                && storage.size == width;
+            let storage = graph.entry_storage(current)?;
+            let whole = storage.space == CanonicalStorageSpace::Register && storage.size == width;
             return whole.then_some(EntryLane {
                 lane: storage,
                 entry: current,
@@ -102,10 +96,7 @@ pub(crate) fn entry_lane(graph: &SsaGraph, start: ValueId, width: u32) -> Option
         let source = match definition.payload {
             InstPayload::Op(SSAOp::Copy { src, .. }) => src,
             InstPayload::Op(SSAOp::Subpiece { src, offset, .. }) => {
-                let root = graph.value(src)?;
-                let storage = root.canonical_storage?;
-                let entry = graph.def_inst(src).is_none() && root.var.version == 0;
-                let lane = lane(storage, offset, width).filter(|_| entry)?;
+                let lane = lane(graph.entry_storage(src)?, offset, width)?;
                 insts.insert(inst).then_some(())?;
                 return Some(EntryLane {
                     lane,

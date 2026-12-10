@@ -128,10 +128,10 @@ pub use function::{
     AssumedExits, CFGRiskSummary, CalleeEvidence, CalleeImports, CalleeLaneReads,
     CalleePreservedCarriers, CalleeWidths, DecompileInputs, DecompilePrepFacts, DefRef, DefSite,
     ExitSite, GenuineNativeInstructionSpan, Lifted, NamedBlockMut, PhiNode, Prepared,
-    RegisterFamilyInfo, RegisterFamilySlot, RegisterIdentityCensus, RewrittenFunction,
-    SSABlock as FunctionSSABlock, SSAFunction, Sealed, SealedBoundary, SiteConventions, SourceRef,
-    SourceSite, SsaArtifact, SsaArtifactAuthority, SsaArtifactProvenanceKind, StackAddressBase,
-    StackAddressRoot, TrustedConstruction, TrustedSeal, TrustedSsaArtifact, def_use_graph,
+    RegisterFamilyInfo, RegisterFamilySlot, RewrittenFunction, SSABlock as FunctionSSABlock,
+    SSAFunction, Sealed, SealedBoundary, SiteConventions, SourceRef, SourceSite, SsaArtifact,
+    SsaArtifactAuthority, SsaArtifactProvenanceKind, StackAddressBase, StackAddressRoot,
+    TrustedConstruction, TrustedSeal, TrustedSsaArtifact, def_use_graph,
 };
 pub use graph::{
     BlockId, GraphBlock, GraphInst, GraphValue, InstId, InstPayload, SsaGraph, UseSite, ValueId,

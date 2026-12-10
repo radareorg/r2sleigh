@@ -270,6 +270,13 @@ impl Elisions {
     }
 
     /// Why a certificate says `inst` renders no statement, or `None`.
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            entry_predicate_outside_graph,
+            reason = "asks whether an output is a projection at all, not which lane the caller filled (D774)"
+        )
+    )]
     pub(crate) fn reason(
         &self,
         prepared: &r2ssa::SsaArtifact,

@@ -58,6 +58,37 @@ mod tests {
         }
     }
 
+    /// The sweep answers exactly what a scan of `overlaps` answers, over every small storage set.
+    #[test]
+    fn the_written_sweep_agrees_with_overlaps() {
+        use crate::{CanonicalStorageId, CanonicalStorageSpace};
+        let spaces = [CanonicalStorageSpace::Register, CanonicalStorageSpace::Ram];
+        let storages = (spaces.into_iter())
+            .flat_map(|space| (0..6u64).map(move |offset| (space, offset)))
+            .flat_map(|(space, offset)| (0..4u32).map(move |size| (space, offset, size)))
+            .map(|(space, offset, size)| CanonicalStorageId {
+                space,
+                offset,
+                size,
+            })
+            .collect::<Vec<_>>();
+        for mask in 0u32..512 {
+            let picked = (0..9usize).filter(|bit| mask & (1 << bit) != 0);
+            let written = picked
+                .map(|bit| storages[bit * 5 % storages.len()])
+                .collect::<Vec<_>>();
+            let swept = super::Written::of(written.iter().copied());
+            for held in &storages {
+                let scanned = written.iter().any(|storage| storage.overlaps(*held));
+                assert_eq!(
+                    swept.overlaps(*held),
+                    scanned,
+                    "{written:?} against {held:?}"
+                );
+            }
+        }
+    }
+
     /// Two registers written on both arms of a branch, merged.
     fn two_phi_merge() -> SSAFunction {
         let mut arch = ArchSpec::new("two-phi-merge");
@@ -379,6 +410,44 @@ pub struct SsaGraph {
     pub(crate) entry_candidates: EntryCandidates,
     /// The operations of each block a reaching walk may stop at.
     pub(crate) walk_stops: WalkStops,
+}
+
+/// Written storages by start, each with the furthest end so far in its space: whether any
+/// overlaps a storage (`CanonicalStorageId::overlaps`) in O(log W), built in O(W log W).
+struct Written {
+    storages: Vec<CanonicalStorageId>,
+    reach: Vec<u128>,
+}
+
+impl Written {
+    fn end(storage: CanonicalStorageId) -> u128 {
+        u128::from(storage.offset) + u128::from(storage.size)
+    }
+
+    fn of(storages: impl Iterator<Item = CanonicalStorageId>) -> Self {
+        let mut storages = storages
+            .filter(|storage| storage.size > 0)
+            .collect::<Vec<_>>();
+        storages.sort_unstable();
+        let mut reach = Vec::<u128>::with_capacity(storages.len());
+        for (at, storage) in storages.iter().enumerate() {
+            let before = (at.checked_sub(1)).filter(|&left| storages[left].space == storage.space);
+            let end = Self::end(*storage);
+            reach.push(before.map_or(end, |left| reach[left].max(end)));
+        }
+        Self { storages, reach }
+    }
+
+    fn overlaps(&self, held: CanonicalStorageId) -> bool {
+        let starts_before = |storage: &CanonicalStorageId| {
+            (storage.space, u128::from(storage.offset)) < (held.space, Self::end(held))
+        };
+        let last = self.storages.partition_point(starts_before).checked_sub(1);
+        held.size > 0
+            && last.is_some_and(|at| {
+                self.storages[at].space == held.space && self.reach[at] > u128::from(held.offset)
+            })
+    }
 }
 
 /// The caller's values at the entry by storage, each as wide as its storage: a root's entry
@@ -1025,6 +1094,19 @@ impl SsaGraph {
         values
     }
 
+    /// The caller's values no instruction's output overlaps a byte of, by value: what the body never
+    /// writes (D774). A declared root's rebuild writes it whole, so its lanes stay out. O((I + C) log I).
+    pub fn entry_values_unwritten(&self) -> Vec<ValueId> {
+        let outputs = self.insts.iter().filter_map(|inst| inst.output);
+        let written =
+            Written::of(outputs.filter_map(|output| self.value(output)?.canonical_storage));
+        let held = self.entry_candidates.0.iter();
+        let unwritten = held.filter(|(storage, _)| !written.overlaps(*storage));
+        let mut values = unwritten.map(|(_, value)| *value).collect::<Vec<_>>();
+        values.sort_unstable();
+        values
+    }
+
     /// The one entry predicate (D693): the storage the caller filled that `value` is at the entry,
     /// as wide as it: a formal lane's projection its lane, an undefined version 0 its register.
     pub fn entry_storage(&self, value: ValueId) -> Option<CanonicalStorageId> {
@@ -1036,6 +1118,14 @@ impl SsaGraph {
         };
         let storage = self.formal_projection_storage(value).or_else(entry)?;
         (storage.size == held.var.size).then_some(storage)
+    }
+
+    /// `entry_storage` with no formal lane's projection: a register the caller left, not a lane a
+    /// declaration states it passed (D774's projection-out ruling, for "hands back nothing").
+    pub fn entry_storage_unprojected(&self, value: ValueId) -> Option<CanonicalStorageId> {
+        (self.formal_projection_storage(value).is_none())
+            .then(|| self.entry_storage(value))
+            .flatten()
     }
 
     /// Whether the caller supplied this value: an entry value with no

@@ -182,11 +182,10 @@ CMDS=aa; pdd @ 0x1000005dc
 EXPECT=<<EOF
 r2sleigh_result_u64 _sparse_switch(int32_t arg0, int32_t arg1, r2sleigh_word_u32 arg2)
 {
-    uint8_t tmp_100000600_4_1;
     uint32_t tmp_100000600_5_1;
     uint32_t tmp_100000600_9_1;
 
-    /* r2dec proof: 1 construct is marked below; 58 source obligations: 56 rendered, 0 elided, 0 refused, 2 residual; 15 statements rendered; a call reads the result (assuming closed-world); the result is unproven (WidthUnbounded): 7 unproven-return carried */
+    /* r2dec proof: 1 construct is marked below; 58 source obligations: 56 rendered, 0 elided, 0 refused, 2 residual; 14 statements rendered; a call reads the result (assuming closed-world); the result is unproven (WidthUnbounded): 7 unproven-return carried */
     {
         if ((uint8_t)((int32_t)arg0 <= (int32_t)2U)) {
             if ((uint8_t)((uint32_t)((uint32_t)arg0 + (uint32_t)7U) == (uint32_t)0U)) {
@@ -207,10 +206,9 @@ r2sleigh_result_u64 _sparse_switch(int32_t arg0, int32_t arg1, r2sleigh_word_u32
                 if ((uint8_t)((uint32_t)arg2 == (uint32_t)0U)) {
                     return r2sleigh_carrier_u64((uint64_t)0xffffffffU);
                 } else {
-                    tmp_100000600_4_1 = (uint8_t)((uint32_t)arg2 == (uint32_t)0U);
-                    tmp_100000600_5_1 = tmp_100000600_4_1 ? (uint32_t)1U : (uint32_t)arg2;
+                    tmp_100000600_5_1 = (uint8_t)((uint32_t)arg2 == (uint32_t)0U) ? (uint32_t)1U : (uint32_t)arg2;
                     tmp_100000600_9_1 = (uint32_t)arg1 == (uint32_t)0x80000000U && (uint32_t)tmp_100000600_5_1 == (uint32_t)0xffffffffU ? r2sleigh_residual_u32(1) : (uint32_t)((int32_t)arg1 / (int32_t)tmp_100000600_5_1);
-                    return r2sleigh_carrier_u64((uint64_t)(uint32_t)(tmp_100000600_4_1 ? (uint32_t)0U : (uint32_t)tmp_100000600_9_1));
+                    return r2sleigh_carrier_u64((uint64_t)(uint32_t)((uint8_t)((uint32_t)arg2 == (uint32_t)0U) ? (uint32_t)0U : (uint32_t)tmp_100000600_9_1));
                 }
             }
         }
@@ -1464,8 +1462,6 @@ r2sleigh_result_u64 _mem_scan2(r2sleigh_word_u64 arg0, uint64_t arg1, r2sleigh_w
     struct r2sleigh_bits_256 z1_54;
     struct r2sleigh_bits_256 z1_55;
     struct r2sleigh_bits_256 z1_56;
-    uint8_t tmp_lane_100000a6c_0_0_1;
-    uint8_t tmp_lane_100000a70_0_0_1;
     struct r2sleigh_bits_256 z5_14;
     struct r2sleigh_bits_256 z5_15;
     struct r2sleigh_bits_256 z5_16;
@@ -1638,7 +1634,7 @@ r2sleigh_result_u64 _mem_scan2(r2sleigh_word_u64 arg0, uint64_t arg1, r2sleigh_w
     uint64_t x11_2;
     uint64_t tmp_100000b28_8_1;
 
-    /* r2dec proof: no individual construct is marked; 1466 source obligations: 1463 rendered, 3 elided, 0 refused; 1083 statements rendered; a call reads the result (assuming closed-world); the result is unproven (WidthUnbounded): 4 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 1466 source obligations: 1463 rendered, 3 elided, 0 refused; 1081 statements rendered; a call reads the result (assuming closed-world); the result is unproven (WidthUnbounded): 4 unproven-return carried */
     {
         if ((uint8_t)((uint64_t)arg1 == (uint64_t)0U)) {
             return r2sleigh_carrier_u64(0);
@@ -2540,8 +2536,6 @@ r2sleigh_result_u64 _mem_scan2(r2sleigh_word_u64 arg0, uint64_t arg1, r2sleigh_w
                     z1_54 = r2sleigh_bits_insert_256_64(r2sleigh_bits_zero_extend_64_256((uint64_t)0U), (uint64_t)0U, 0U);
                     z1_55 = r2sleigh_bits_insert_256_64(z1_54, (uint64_t)0U, 64U);
                     z1_56 = r2sleigh_bits_insert_256_64(z1_55, (uint64_t)0U, 128U);
-                    tmp_lane_100000a6c_0_0_1 = (uint8_t)arg2;
-                    tmp_lane_100000a70_0_0_1 = (uint8_t)arg3;
                     z5_14 = r2sleigh_bits_insert_256_64(r2sleigh_bits_zero_extend_64_256((uint64_t)0U), (uint64_t)0U, 0U);
                     z5_15 = r2sleigh_bits_insert_256_64(z5_14, (uint64_t)0U, 64U);
                     z5_16 = r2sleigh_bits_insert_256_64(z5_15, (uint64_t)0U, 128U);
@@ -2556,14 +2550,14 @@ r2sleigh_result_u64 _mem_scan2(r2sleigh_word_u64 arg0, uint64_t arg1, r2sleigh_w
                     z6_22 = r2sleigh_bits_insert_256_64(z6_20, (uint64_t)0U, 192U);
                     do {
                         tmp_lane_100000a8c_2_0_1 = r2sleigh_load_u64((void*)x10_6);
-                        tmp_lane_100000a98_0_2_1 = (uint8_t)((uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)tmp_lane_100000a8c_2_0_1 == (uint8_t)tmp_lane_100000a6c_0_0_1) * (uint32_t)(uint8_t)255U) | (uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)tmp_lane_100000a8c_2_0_1 == (uint8_t)tmp_lane_100000a70_0_0_1) * (uint32_t)(uint8_t)255U));
-                        tmp_lane_100000a98_1_2_1 = (uint8_t)((uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 8U) == (uint8_t)tmp_lane_100000a6c_0_0_1) * (uint32_t)(uint8_t)255U) | (uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 8U) == (uint8_t)tmp_lane_100000a70_0_0_1) * (uint32_t)(uint8_t)255U));
-                        tmp_lane_100000a98_2_2_1 = (uint8_t)((uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 16U) == (uint8_t)tmp_lane_100000a6c_0_0_1) * (uint32_t)(uint8_t)255U) | (uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 16U) == (uint8_t)tmp_lane_100000a70_0_0_1) * (uint32_t)(uint8_t)255U));
-                        tmp_lane_100000a98_3_2_1 = (uint8_t)((uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 24U) == (uint8_t)tmp_lane_100000a6c_0_0_1) * (uint32_t)(uint8_t)255U) | (uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 24U) == (uint8_t)tmp_lane_100000a70_0_0_1) * (uint32_t)(uint8_t)255U));
-                        tmp_lane_100000a98_4_2_1 = (uint8_t)((uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 32U) == (uint8_t)tmp_lane_100000a6c_0_0_1) * (uint32_t)(uint8_t)255U) | (uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 32U) == (uint8_t)tmp_lane_100000a70_0_0_1) * (uint32_t)(uint8_t)255U));
-                        tmp_lane_100000a98_5_2_1 = (uint8_t)((uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 40U) == (uint8_t)tmp_lane_100000a6c_0_0_1) * (uint32_t)(uint8_t)255U) | (uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 40U) == (uint8_t)tmp_lane_100000a70_0_0_1) * (uint32_t)(uint8_t)255U));
-                        tmp_lane_100000a98_6_2_1 = (uint8_t)((uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 48U) == (uint8_t)tmp_lane_100000a6c_0_0_1) * (uint32_t)(uint8_t)255U) | (uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 48U) == (uint8_t)tmp_lane_100000a70_0_0_1) * (uint32_t)(uint8_t)255U));
-                        tmp_lane_100000a98_7_2_1 = (uint8_t)((uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 56U) == (uint8_t)tmp_lane_100000a6c_0_0_1) * (uint32_t)(uint8_t)255U) | (uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 56U) == (uint8_t)tmp_lane_100000a70_0_0_1) * (uint32_t)(uint8_t)255U));
+                        tmp_lane_100000a98_0_2_1 = (uint8_t)((uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)arg2 == (uint8_t)tmp_lane_100000a8c_2_0_1) * (uint32_t)(uint8_t)255U) | (uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)arg3 == (uint8_t)tmp_lane_100000a8c_2_0_1) * (uint32_t)(uint8_t)255U));
+                        tmp_lane_100000a98_1_2_1 = (uint8_t)((uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)arg2 == (uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 8U)) * (uint32_t)(uint8_t)255U) | (uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)arg3 == (uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 8U)) * (uint32_t)(uint8_t)255U));
+                        tmp_lane_100000a98_2_2_1 = (uint8_t)((uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)arg2 == (uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 16U)) * (uint32_t)(uint8_t)255U) | (uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)arg3 == (uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 16U)) * (uint32_t)(uint8_t)255U));
+                        tmp_lane_100000a98_3_2_1 = (uint8_t)((uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)arg2 == (uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 24U)) * (uint32_t)(uint8_t)255U) | (uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)arg3 == (uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 24U)) * (uint32_t)(uint8_t)255U));
+                        tmp_lane_100000a98_4_2_1 = (uint8_t)((uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)arg2 == (uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 32U)) * (uint32_t)(uint8_t)255U) | (uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)arg3 == (uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 32U)) * (uint32_t)(uint8_t)255U));
+                        tmp_lane_100000a98_5_2_1 = (uint8_t)((uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)arg2 == (uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 40U)) * (uint32_t)(uint8_t)255U) | (uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)arg3 == (uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 40U)) * (uint32_t)(uint8_t)255U));
+                        tmp_lane_100000a98_6_2_1 = (uint8_t)((uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)arg2 == (uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 48U)) * (uint32_t)(uint8_t)255U) | (uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)arg3 == (uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 48U)) * (uint32_t)(uint8_t)255U));
+                        tmp_lane_100000a98_7_2_1 = (uint8_t)((uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)arg2 == (uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 56U)) * (uint32_t)(uint8_t)255U) | (uint32_t)(uint8_t)((uint32_t)(uint8_t)((uint8_t)arg3 == (uint8_t)((uint64_t)tmp_lane_100000a8c_2_0_1 >> 56U)) * (uint32_t)(uint8_t)255U));
                         z16_21 = r2sleigh_bits_insert_256_8(r2sleigh_bits_zero_extend_64_256((uint64_t)0U), (uint8_t)tmp_lane_100000a98_0_2_1, 0U);
                         z16_22 = r2sleigh_bits_insert_256_8(z16_21, (uint8_t)0U, 8U);
                         z16_23 = r2sleigh_bits_insert_256_16(z16_22, (uint16_t)0U, 16U);

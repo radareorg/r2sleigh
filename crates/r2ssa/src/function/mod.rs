@@ -1051,12 +1051,6 @@ impl TrustedConstruction {
     }
 }
 
-/// See [`SsaArtifact::register_identity_census`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct RegisterIdentityCensus {
-    pub split_entry_families: usize,
-}
-
 /// What a decompilation preparation is given besides the blocks.
 ///
 /// Rust has no default arguments, and the gap had been filled by a chain of
@@ -2309,39 +2303,6 @@ impl SsaArtifact {
     /// This is deliberately separate from [`Self::stack_address_root_for_value`]:
     /// a frame-pointer-relative value can have a current-frame coordinate while
     /// lacking the stronger entry-stack proof after an unknown machine effect.
-    /// How far this graph is from one identity per register family: the
-    /// alias temporaries normalization had to mint, and the families that
-    /// entered the function under more than one version-zero value. Both are
-    /// zero once a register family has one SSA identity
-    /// (`doc/adr-register-identity.md`).
-    pub fn register_identity_census(&self) -> RegisterIdentityCensus {
-        let families = RegisterFamilyInfo::from_register_storages(
-            self.machine_context
-                .register_storages_by_name()
-                .iter()
-                .filter(|(_, storage)| storage.space == CanonicalStorageSpace::Register)
-                .map(|(name, storage)| (name.as_str(), storage.offset, storage.size)),
-        );
-        let mut entries_by_family = FxHashMap::<usize, usize>::default();
-        for value in &self.graph().values {
-            if value.var.version != 0 || self.graph().def_inst(value.id).is_some() {
-                continue;
-            }
-            let Some(storage) = value
-                .canonical_storage
-                .filter(|storage| storage.space == CanonicalStorageSpace::Register)
-            else {
-                continue;
-            };
-            if let Some(member) = families.member_at_offset(storage.offset, storage.size) {
-                *entries_by_family.entry(member.family_id).or_default() += 1;
-            }
-        }
-        RegisterIdentityCensus {
-            split_entry_families: entries_by_family.values().filter(|n| **n > 1).count(),
-        }
-    }
-
     pub fn entry_stack_address_root_for_value(
         &self,
         value_id: crate::graph::ValueId,
@@ -5138,6 +5099,15 @@ impl SSAFunction {
     /// The storage an entry-lane projection stands for.
     pub fn formal_projection_storage(&self, id: VarId) -> Option<CanonicalStorageId> {
         self.formal_projections.get(id).copied()
+    }
+
+    /// `SsaGraph::entry_storage` before the seal, by id: here version 0 has no definition
+    /// (integrity's `DefinitionAtVersionZero`), so it asks no `def_inst` (D774).
+    pub(crate) fn entry_storage_of_var(&self, id: VarId) -> Option<CanonicalStorageId> {
+        let var = self.var(id);
+        let entry = || (var.version == 0).then(|| self.storage_of(id)).flatten();
+        let storage = self.formal_projection_storage(id).or_else(entry)?;
+        (storage.size == var.size).then_some(storage)
     }
 
     pub(crate) fn formal_projection_ids(

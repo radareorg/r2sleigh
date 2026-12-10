@@ -958,6 +958,82 @@ fn a_read_below_a_declared_lane_reads_the_root_not_the_lane() {
     assert!(prepared.is_some(), "the function prepares");
 }
 
+/// An assumption naming a declared lane binds the lane's projection, the caller's value there
+/// (D774); the projection has no storage of its own, so a scan of storages ignored it.
+#[test]
+fn an_assumption_on_a_declared_lane_binds_its_projection() {
+    use crate::{AnalysisAssumption, AssumptionProvenance, AssumptionScope, AssumptionSet};
+    let artifact = narrow_formal(&[]);
+    let assumption = AnalysisAssumption {
+        id: Some("lane".to_string()),
+        subject: crate::AssumptionSubject::Register {
+            name: "w0".to_string(),
+        },
+        value: crate::AssumptionValue::Constant { value: 7 },
+        scope: AssumptionScope::Query,
+        provenance: AssumptionProvenance::User,
+    };
+    let conditioned = artifact.with_assumptions(&AssumptionSet::new(vec![assumption.clone()]));
+    assert_eq!(conditioned.facts().assumption_usage.applied, [assumption]);
+    let [binding] = conditioned.facts().applied_assumption_bindings.as_slice() else {
+        panic!("one lane binding");
+    };
+    let crate::semantic::PreparedAssumptionBindingKind::Register {
+        storage,
+        value,
+        bits,
+        ..
+    } = &binding.binding
+    else {
+        panic!("a register binding");
+    };
+    let lane = CanonicalStorageId {
+        space: CanonicalStorageSpace::Register,
+        offset: 0x4000,
+        size: 4,
+    };
+    assert_eq!((*storage, *bits), (lane, 32));
+    let graph = conditioned.graph();
+    assert_eq!(graph.formal_projection_storage(*value), Some(lane));
+    assert_eq!(graph.entry_storage(*value), Some(lane));
+}
+
+/// What the body never writes is what no output overlaps a byte of (D774): the rebuilt `x0`
+/// overlaps the declared `w0`, so neither is spelled again at a second reader.
+#[test]
+fn the_unwritten_entry_values_are_those_no_output_overlaps() {
+    let artifact = narrow_formal(&[(0x4000, 8), (0x4008, 8)]);
+    let graph = artifact.graph();
+    let written = (graph.insts.iter())
+        .filter_map(|inst| graph.value(inst.output?)?.canonical_storage)
+        .collect::<Vec<_>>();
+    let unwritten = (graph.entry_values().iter())
+        .filter(|(storage, _)| !written.iter().any(|output| output.overlaps(*storage)))
+        .map(|(_, value)| *value)
+        .collect::<std::collections::BTreeSet<_>>();
+    let swept = graph.entry_values_unwritten();
+    assert_eq!(
+        swept
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>(),
+        unwritten
+    );
+    assert!(swept.is_sorted());
+    let lane = CanonicalStorageId {
+        space: CanonicalStorageSpace::Register,
+        offset: 0x4000,
+        size: 4,
+    };
+    let [(_, projection)] = graph.entry_candidates(lane) else {
+        panic!("one declared lane");
+    };
+    assert!(
+        !swept.contains(projection),
+        "the rebuilt root writes the lane"
+    );
+}
+
 /// The graph's entry candidates are, for every storage, the values a walk reaching the entry may
 /// read: a root's entry value, a formal lane's projection, or an argument the seal materialised.
 #[test]

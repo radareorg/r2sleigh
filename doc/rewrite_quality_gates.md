@@ -110,6 +110,28 @@ Reading failures
   so a comparison with a literal does not compile. The lint's test reads every
   allow's reason and holds their count (`NAME_READS_ALLOWED`), which only falls.
 
+## Round 19c lints (D774)
+
+- `ENTRY_PREDICATE_OUTSIDE_GRAPH` (deny, `entry_predicate.rs`): outside
+  r2ssa's `graph.rs`, a call of `SsaGraph::formal_projection_storage`, or an
+  `SSAVar::version` compared with 0 in a function (its closures included)
+  that calls `SsaGraph::def_inst`. Whether the caller supplied a value, and in
+  which lane, is `SsaGraph::entry_storage` (D693): a formal lane's projection
+  its lane, else an undefined version 0 its storage, as wide as the value.
+  D774 found fifteen copies, most differing from it at the projection, the
+  definition check or the width, and moved each onto it, ruled (ROADMAP,
+  "Rulings in force"). A consumer narrows the answer (a register space, a
+  width, an overlap through `entry_values_over`) without restating it; the
+  one question that must leave the projection out asks
+  `entry_storage_unprojected`. Out of scope: the unsealed `SSAFunction`'s
+  `version == 0 && storage_of(..)` family (`stack_protector`, `stack_bound`,
+  `security_cookie`, the frame walk). Before the seal no projection exists and
+  integrity's `DefinitionAtVersionZero` makes version 0 the entry name, so no
+  `def_inst` is asked there; its owner by `VarId` is
+  `SSAFunction::entry_storage_of_var`. A question that is not the entry
+  predicate (r2dec's "is this output a projection") allows the lint with its
+  reason.
+
 ## Lints (D699)
 
 - A predicate reads what rustc resolved: a value's type, a variant, a method's

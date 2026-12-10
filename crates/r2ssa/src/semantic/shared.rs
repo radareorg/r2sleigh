@@ -1003,27 +1003,22 @@ pub(crate) fn callee_held_lane(
         })
 }
 
-/// The widest low run each entry register value's uses read (ROADMAP D105): a subpiece's end, or
-/// the narrowest lane a call's callee holds of it; `None` where a use reads past every lane.
-pub(crate) struct HeldLaneWidths(crate::dense::IdMap<ValueId, Option<u32>>);
+/// Each entry register value's `entry_storage` width and the widest low run its uses read (D105,
+/// D774): a subpiece's end, or a callee's held lane; `None` where a use reads past every lane.
+pub(crate) struct HeldLaneWidths(crate::dense::IdMap<ValueId, (u32, Option<u32>)>);
 
 impl HeldLaneWidths {
     /// Work: one pass over the entry values' uses, each call's interface found in `O(arguments)`.
     pub(crate) fn of(graph: &SsaGraph, machine_context: &SourceMachineContext) -> Self {
         let mut widths = crate::dense::IdMap::new(graph.values.len());
-        for value in &graph.values {
-            let entry = value.canonical_storage.is_some_and(|storage| {
-                storage.space == CanonicalStorageSpace::Register
-                    && value.var.version == 0
-                    && graph.def_inst(value.id).is_none()
-            });
-            if !entry {
-                continue;
-            }
-            let widest = (graph.use_sites(value.id).iter()).try_fold(0, |widest, site| {
+        let entries = graph.entry_values().iter();
+        for &(storage, value) in
+            entries.filter(|(storage, _)| storage.space == CanonicalStorageSpace::Register)
+        {
+            let widest = (graph.use_sites(value).iter()).try_fold(0, |widest, site| {
                 read_width(graph, machine_context, site.inst).map(|read| widest.max(read))
             });
-            widths.insert(value.id, widest);
+            widths.insert(value, (storage.size, widest));
         }
         Self(widths)
     }
@@ -1032,17 +1027,13 @@ impl HeldLaneWidths {
     /// carrier is this function's entry value of a wider register, every use reads within `bytes`.
     pub(crate) fn admits(
         &self,
-        graph: &SsaGraph,
         views: Option<&crate::view::ValueViews<ValueId>>,
         carrier: ValueId,
         bytes: u32,
     ) -> bool {
         let root = views.map_or(carrier, |views| views.view(carrier).root);
-        let wider = graph.value(root).and_then(|value| value.canonical_storage);
         match self.0.get(root) {
-            Some(widest) if wider.is_some_and(|storage| storage.size > bytes) => {
-                widest.is_some_and(|widest| widest <= bytes)
-            }
+            Some((size, widest)) if *size > bytes => widest.is_some_and(|widest| widest <= bytes),
             _ => true,
         }
     }

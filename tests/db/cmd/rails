@@ -48,21 +48,19 @@ CMDS=pdd @ sym.bool_relay
 EXPECT=<<EOF
            r2sleigh_word_u32 bool_relay(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1)
            {
-           │   uint32_t tmp_lane_401724_0_1_1;
-           │   uint32_t tmp_lane_401731_0_1_1;
            │   uint64_t rax_8;
 
            │   /* * if closed-world */
            │   {
-0x00401724 │   │   tmp_lane_401724_0_1_1 = (uint32_t)(uint8_t)((int32_t)0U < (int32_t)arg0);
-0x00401731 │   │   tmp_lane_401731_0_1_1 = (uint32_t)(uint8_t)((int32_t)0U < (int32_t)arg1);
-0x0040170f │   │   if ((uint8_t)((uint32_t)tmp_lane_401724_0_1_1 != (uint32_t)0U) && (uint8_t)((uint32_t)tmp_lane_401731_0_1_1 != (uint32_t)0U)) {
+0x0040170f │   │   if ((uint8_t)((uint32_t)(uint8_t)((int32_t)0U < (int32_t)arg0) != (uint32_t)0U) && 
+           │   │       (uint8_t)((uint32_t)(uint8_t)((int32_t)0U < (int32_t)arg1) != (uint32_t)0U)) {
            │   │   │   rax_8 = 2;
 0x00401763 │   │   │   return (uint32_t)rax_8;
            │   │   } else {
            │   │   }
            │   │   {
-0x0040174a │   │   │   if ((uint8_t)((uint32_t)tmp_lane_401724_0_1_1 == (uint32_t)0U) && (uint8_t)((uint32_t)tmp_lane_401731_0_1_1 == (uint32_t)0U)) {
+0x0040174a │   │   │   if ((uint8_t)((uint32_t)(uint8_t)((int32_t)0U < (int32_t)arg0) == (uint32_t)0U) && 
+           │   │   │       (uint8_t)((uint32_t)(uint8_t)((int32_t)0U < (int32_t)arg1) == (uint32_t)0U)) {
            │   │   │   │   rax_8 = 0;
 0x00401763 │   │   │   │   return (uint32_t)rax_8;
            │   │   │   } else {

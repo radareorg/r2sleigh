@@ -237,7 +237,7 @@ const STANDING_SCANS: &[(&str, &str, usize)] = &[
     (
         "r2ssa::semantic::assumptions::collect_prepared_assumption_usage",
         ".iter()",
-        2,
+        1,
     ),
     (
         "r2ssa::semantic::boundaries::collect_source_boundary_facts",

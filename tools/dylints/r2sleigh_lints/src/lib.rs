@@ -17,6 +17,7 @@ use rustc_lint::{LateContext, LateLintPass, LintContext};
 
 dylint_linting::dylint_library!();
 
+mod entry_predicate;
 mod function_scale;
 mod named;
 mod unproven_negative;
@@ -309,6 +310,7 @@ pub const NAME_READ_REASONS: [&str; 3] = [
 #[derive(Default)]
 pub struct R2sleighLintPass {
     named: Named,
+    entry_predicate: entry_predicate::EntryPredicate,
 }
 
 rustc_lint::impl_lint_pass!(R2sleighLintPass => [
@@ -329,7 +331,8 @@ rustc_lint::impl_lint_pass!(R2sleighLintPass => [
     SSA_CALL_CLASS_OUTSIDE_OP,
     EXHAUSTED_READ_THROUGH_SEALED_STAGE,
     BUILD_FACTS_READS_A_CALLEE_FACT,
-    NAME_DECIDES_FACT
+    NAME_DECIDES_FACT,
+    entry_predicate::ENTRY_PREDICATE_OUTSIDE_GRAPH
 ]);
 
 #[unsafe(no_mangle)]
@@ -357,6 +360,7 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
         unproven_negative::UNPROVEN_NEGATIVE,
         BUILD_FACTS_READS_A_CALLEE_FACT,
         NAME_DECIDES_FACT,
+        entry_predicate::ENTRY_PREDICATE_OUTSIDE_GRAPH,
     ]);
     lint_store.register_late_lint_pass(Box::new(|_| Box::<R2sleighLintPass>::default()));
     lint_store.register_late_lint_pass(Box::new(|_| {
@@ -457,6 +461,7 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
     }
 
     fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
+        self.entry_predicate.check_expr(cx, &self.named, expr);
         let named = &self.named;
         if reads_a_symbol_name(cx, named, expr) {
             span_lint(

@@ -108,16 +108,10 @@ pub(crate) fn exact_copy_chain_to_entry_storage(
     let mut current = start;
     loop {
         let Some(inst) = graph.def_inst(current) else {
-            let value = graph.value(current)?;
-            let storage = value.canonical_storage?;
-            if value.var.version != 0
-                || value.var.size != width
-                || storage.space != CanonicalStorageSpace::Register
-                || storage.size != width
-            {
-                return None;
-            }
-            return Some((storage, current, insts, values));
+            // `entry_storage` holds the storage as wide as the value, a declared lane's too (D774).
+            let storage = graph.entry_storage(current)?;
+            let whole = storage.space == CanonicalStorageSpace::Register && storage.size == width;
+            return whole.then_some((storage, current, insts, values));
         };
         let definition = graph.inst(inst)?;
         let InstPayload::Op(SSAOp::Copy { dst, src }) = &definition.payload else {

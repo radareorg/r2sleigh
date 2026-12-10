@@ -1,0 +1,34 @@
+error: version 0 with no definition restates the entry predicate; ask `SsaGraph::entry_storage`
+  --> $DIR/entry_predicate_outside_graph.rs:49:43
+   |
+LL |     graph.def_inst(value.id).is_none() && value.var.version == 0
+   |                                           ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[deny(entry_predicate_outside_graph)]` on by default
+
+error: version 0 with no definition restates the entry predicate; ask `SsaGraph::entry_storage`
+  --> $DIR/entry_predicate_outside_graph.rs:53:39
+   |
+LL |     let entry = |value: &&GraphValue| 0 == value.var.version && graph.def_inst(value.id).is_none();
+   |                                       ^^^^^^^^^^^^^^^^^^^^^^
+
+error: version 0 with no definition restates the entry predicate; ask `SsaGraph::entry_storage`
+  --> $DIR/entry_predicate_outside_graph.rs:59:16
+   |
+LL |         return (value.var.version != 0).then_some(value.canonical_storage).flatten();
+   |                ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this spells a formal lane's projection; ask `SsaGraph::entry_storage`, the one entry predicate
+  --> $DIR/entry_predicate_outside_graph.rs:65:5
+   |
+LL |     graph.formal_projection_storage(value).or(graph.entry_storage(value))
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this spells a formal lane's projection; ask `SsaGraph::entry_storage`, the one entry predicate
+  --> $DIR/entry_predicate_outside_graph.rs:69:5
+   |
+LL |     SsaGraph::formal_projection_storage(graph, value).is_some()
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 5 previous errors
+
