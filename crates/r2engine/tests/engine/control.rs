@@ -105,7 +105,10 @@ fn answers<S: r2engine::program::Source + Sync>(
 ) -> Result<String, String> {
     let functions = program.functions()?;
     let references = program.references()?.value;
-    let mut said = format!("{functions:?}\n{:?}\n", references.facts());
+    let mut said = format!(
+        "{functions:?}\n{:?}\n",
+        references.facts().collect::<Vec<_>>()
+    );
     for function in &functions {
         let rendering = program.rendered(function.address)?;
         said.push_str(&rendering.response.output.into_text());

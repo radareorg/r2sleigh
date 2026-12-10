@@ -193,7 +193,7 @@ fn every_reference_every_believed_body_makes_is_indexed_once_in_order() {
         .source_mut()
         .write(TWO, &[0x8b, 0x04, 0x25, 0x80, 0x10, 0x00, 0x00, 0xc3]);
     let index = program.references().expect("the index builds").value;
-    let facts = index.facts();
+    let facts = index.facts().collect::<Vec<_>>();
     assert!(facts.is_sorted());
     assert!(
         facts

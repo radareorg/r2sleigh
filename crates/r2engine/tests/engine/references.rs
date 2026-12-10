@@ -16,9 +16,8 @@ use r2engine::program::OpenProgram;
 use r2engine::query::{AnnotationKind, Listing, Reference, References, Role, Stop, Unread};
 
 /// Every fact as `(from, to, role, support)`.
-fn listed(facts: &[Reference]) -> Vec<(u64, u64, Role, Basis)> {
+fn listed(facts: impl Iterator<Item = Reference>) -> Vec<(u64, u64, Role, Basis)> {
     facts
-        .iter()
         .map(|fact| (fact.from, fact.to, fact.role, fact.support))
         .collect()
 }
@@ -59,7 +58,7 @@ fn the_index_carries_the_scope_it_was_read_over() {
 fn a_program_that_states_no_function_has_an_empty_index() {
     let mut program = OpenProgram::of(Literal::of_code(&[0xc3], &[]));
     let index = program.references().expect("the index builds").value;
-    assert!(index.facts().is_empty(), "{:?}", index.facts());
+    assert!(index.is_empty(), "{:?}", index);
     assert!(index.coverage.read.is_empty(), "{:?}", index.coverage);
 }
 
@@ -441,7 +440,6 @@ fn the_index_is_read_once_per_state_of_the_program() {
     let from_caller = |index: &r2engine::query::References| {
         index
             .facts()
-            .iter()
             .filter(|fact| fact.from == CALLER)
             .map(|fact| (fact.to, fact.role))
             .collect::<Vec<_>>()
@@ -476,7 +474,7 @@ fn the_index_is_what_each_function_listing_claims() {
         }
         claimed.sort_unstable();
         claimed.dedup_by_key(|fact| (fact.from, fact.to, fact.role));
-        assert_eq!(claimed, index.facts());
+        assert_eq!(claimed, index.facts().collect::<Vec<_>>());
         assert!(!claimed.is_empty());
     }
 }

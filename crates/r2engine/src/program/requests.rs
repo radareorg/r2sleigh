@@ -1277,7 +1277,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
                     false => Some(line_at(&lines, claim.address)?),
                 };
                 referring.push(Referring {
-                    fact: *fact,
+                    fact,
                     owners: claim.owners.to_vec(),
                     line,
                 });

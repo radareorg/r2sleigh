@@ -16,17 +16,58 @@ use crate::native::NativeRefusal;
 use r2source::confidence::Basis;
 
 /// Every reference the resolved bodies make (`Walked`, as `pdf` lists them), and what the walks covered.
+///
+/// A session holds it, so each fact is a column entry (22 bytes) and its source address is its
+/// instruction's, never stored twice (D773).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct References {
-    /// By source, then target and role, each with the smallest support any listing of it gave.
-    facts: Vec<Reference>,
+    /// Facts by source, then target and role, each with the smallest support any listing of it gave.
+    facts: Facts,
     /// Positions in `facts` ordered by target, so the references to one address are one run.
-    by_target: Vec<usize>,
+    by_target: Vec<u32>,
     /// Each instruction a fact is from, as columns by address: no decoded line is held (D612).
     sources: Sources,
-    /// Where in `sources` each fact's instruction is.
-    source_of: Vec<usize>,
     pub coverage: Coverage,
+}
+
+/// The facts as columns: a fact's `from` is the address of its source.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Facts {
+    targets: Vec<u64>,
+    /// A role's kind; its width, for a read or a write, is in `widths`.
+    kinds: Vec<u8>,
+    widths: Vec<u32>,
+    support: Vec<Basis>,
+    /// Where in `sources` each fact's instruction is.
+    source_of: Vec<u32>,
+}
+
+impl Facts {
+    fn push(&mut self, fact: Reference, source: usize) {
+        let (kind, width) = match fact.role {
+            Role::Call => (0, 0),
+            Role::Jump => (1, 0),
+            Role::Read { width } => (2, width),
+            Role::Write { width } => (3, width),
+            Role::Value => (4, 0),
+        };
+        self.targets.push(fact.to);
+        self.kinds.push(kind);
+        self.widths.push(width);
+        self.support.push(fact.support);
+        self.source_of.push(position(source));
+    }
+
+    fn role(&self, at: usize) -> Role {
+        let width = self.widths[at];
+        match self.kinds[at] {
+            0 => Role::Call,
+            1 => Role::Jump,
+            2 => Role::Read { width },
+            3 => Role::Write { width },
+            _ => Role::Value,
+        }
+    }
 }
 
 /// The claiming instructions as columns, ascending by address; owners are one compressed row set.
@@ -142,27 +183,49 @@ fn claims_of(line: &Line) -> impl Iterator<Item = Reference> + '_ {
 }
 
 impl References {
+    /// How many references the index holds.
+    pub fn len(&self) -> usize {
+        self.facts.targets.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// Every reference, by source.
-    pub fn facts(&self) -> &[Reference] {
-        &self.facts
+    pub fn facts(&self) -> impl ExactSizeIterator<Item = Reference> + '_ {
+        (0..self.len()).map(|at| self.fact(at))
     }
 
     /// Every reference, by source, with the instruction that claims it.
-    pub fn claimed(&self) -> impl Iterator<Item = (&Reference, Claim<'_>)> {
-        (self.facts.iter())
-            .zip(&self.source_of)
-            .map(|(fact, at)| (fact, self.sources.claim(*at)))
+    pub fn claimed(&self) -> impl Iterator<Item = (Reference, Claim<'_>)> {
+        (0..self.len()).map(|at| (self.fact(at), self.source(at)))
     }
 
     /// Every reference to one address, by source, with the instruction it is from: a binary search, then the run.
-    pub fn to(&self, target: u64) -> impl Iterator<Item = (&Reference, Claim<'_>)> {
-        let start = self
-            .by_target
-            .partition_point(|at| self.facts[*at].to < target);
+    pub fn to(&self, target: u64) -> impl Iterator<Item = (Reference, Claim<'_>)> {
+        let targets = &self.facts.targets;
+        let start = (self.by_target).partition_point(|at| targets[*at as usize] < target);
         self.by_target[start..]
             .iter()
-            .map(|at| (&self.facts[*at], self.sources.claim(self.source_of[*at])))
-            .take_while(move |(fact, _)| fact.to == target)
+            .map(|at| *at as usize)
+            .take_while(move |at| targets[*at] == target)
+            .map(|at| (self.fact(at), self.source(at)))
+    }
+
+    /// Fact `at`: `O(1)`.
+    fn fact(&self, at: usize) -> Reference {
+        Reference {
+            from: self.sources.addresses[self.facts.source_of[at] as usize],
+            to: self.facts.targets[at],
+            role: self.facts.role(at),
+            support: self.facts.support[at],
+        }
+    }
+
+    /// The instruction fact `at` is from: `O(1)`.
+    fn source(&self, at: usize) -> Claim<'_> {
+        self.sources.claim(self.facts.source_of[at] as usize)
     }
 }
 
@@ -259,25 +322,23 @@ impl Indexing {
         facts.sort_unstable();
         // Sorted with the support last, so the first of a run is the smallest.
         facts.dedup_by_key(|fact| (fact.from, fact.to, fact.role));
-        let mut by_target = (0..facts.len()).collect::<Vec<_>>();
-        by_target.sort_unstable_by_key(|at| (facts[*at].to, *at));
         let sources = sources(self.rows);
         // Both are by address and every fact's instruction is a source, so one merge pairs them.
+        let mut columns = Facts::default();
         let mut next = 0;
-        let source_of = facts
-            .iter()
-            .map(|fact| {
-                while sources.addresses[next] < fact.from {
-                    next += 1;
-                }
-                next
-            })
-            .collect();
+        for fact in facts {
+            while sources.addresses[next] < fact.from {
+                next += 1;
+            }
+            columns.push(fact, next);
+        }
+        let targets = &columns.targets;
+        let mut by_target = (0..targets.len()).map(position).collect::<Vec<_>>();
+        by_target.sort_unstable_by_key(|at| (targets[*at as usize], *at));
         References {
-            facts,
+            facts: columns,
             by_target,
             sources,
-            source_of,
             coverage,
         }
     }
@@ -318,6 +379,11 @@ fn sources(mut rows: Vec<(u64, u8, Option<u64>)>) -> Sources {
 /// A position in the owner column.
 fn start(at: usize) -> u32 {
     u32::try_from(at).expect("more than 2^32 owner rows")
+}
+
+/// A position among the facts or the sources.
+fn position(at: usize) -> u32 {
+    u32::try_from(at).expect("more than 2^32 references")
 }
 
 /// Bytes a function's listing leaves between two of its lines (D622).

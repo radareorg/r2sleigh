@@ -956,7 +956,7 @@ fn cross_references(session: &mut Session, argument: &str) -> Result<String, Str
             crate::listing::rung(fact.support)
         ));
     }
-    out.push_str(&format!("\n\n{} references", index.facts().len()));
+    out.push_str(&format!("\n\n{} references", index.len()));
     for (entry, why) in &index.coverage.unread {
         let why = match why {
             r2engine::query::Unread::Refused(refusal) => refusal.to_string(),
