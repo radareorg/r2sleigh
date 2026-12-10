@@ -41,12 +41,12 @@ SITE_GROWTH = 3.0
 # rmw_round_trips: memory SSA asks every held location per access, Ir 2.435 at N = 128 (D457).
 OPEN = {"rmw_round_trips": ("D457", None)}
 # Element visits are exact, so a meter hold pins its growth: a new superlinear term fails even in
-# a file its row owns. unproven_returns: a `FunctionLiveOut::compute` walk per return (D443).
-SCAN_OPEN = {"unproven_returns": ("D443", 2.192)}
+# a file its row owns. None is open (D443 closed its walk per return).
+SCAN_OPEN = {}
 HELD_SLACK = 0.01
 # The files whose superlinear sites each open row owns, each walk counted at the code that asked
 # for it; a site elsewhere fails in any dimension.
-OPEN_SITES = {"D443": ("crates/r2ssa/src/recover_interface.rs",)}
+OPEN_SITES = {}
 START = "_start:\n    call f\n    mov $60, %eax\n    xor %edi, %edi\n    syscall\n"
 
 

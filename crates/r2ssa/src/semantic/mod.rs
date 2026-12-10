@@ -569,11 +569,11 @@ fn demanded(
         }),
     };
     let (tails, reads) = tail_reads(body, calls, ours.as_deref());
-    crate::demand::exits_are_named_beside(body.function, live_out, &tails).then(|| {
+    crate::demand::exits_are_named_beside(body.function, live_out.reach(), &tails).then(|| {
         let reads = (result, reads.as_slice());
         crate::demand::DemandedBytes::of_returning(
             body.graph,
-            live_out,
+            live_out.reach(),
             reads,
             (ignored, body.machine_context),
         )
@@ -582,8 +582,6 @@ fn demanded(
 
 /// Blocks that leave by a tail transfer, and the bytes of each value their callees read.
 type TailReads = (BTreeSet<u64>, Vec<(ValueId, crate::bytes::ByteMask)>);
-
-use crate::liveout::FunctionLiveOut;
 
 /// The low `bytes` of `storage` where `value` holds it from its first byte; else every byte.
 fn lane_of(graph: &SsaGraph, value: ValueId, storage: CanonicalStorageId, bytes: u32) -> ByteMask {
@@ -595,7 +593,7 @@ fn lane_of(graph: &SsaGraph, value: ValueId, storage: CanonicalStorageId, bytes:
 }
 
 /// Tail exits and what their callees read: fixed arguments, else each register a call reads unnamed;
-/// a narrower lane, else ours (adr-call-boundary.md "S2 as built", D373). O(tails x regs x blocks).
+/// a narrower lane, else ours (adr-call-boundary.md "S2 as built", D373). O(B + region per tail read).
 #[cfg_attr(
     dylint_lib = "r2sleigh_lints",
     allow(
@@ -610,6 +608,7 @@ fn tail_reads(
 ) -> TailReads {
     let mut tails = BTreeSet::new();
     let mut reads = Vec::new();
+    let mut walker = crate::liveout::Reaching::new(body.function, body.graph);
     let tail_calls =
         (call_sites.by_id.values()).filter(|call| call.transfer == CallSiteTransfer::TailCall);
     for call in tail_calls {
@@ -626,8 +625,7 @@ fn tail_reads(
             refused("is in no block");
             continue;
         };
-        let (function, graph) = (body.function, body.graph);
-        let reaching = |storage| FunctionLiveOut::reaching(function, graph, storage, block.addr);
+        let mut reaching = |storage| walker.from(storage, block.addr);
         let lane = |value, storage, bytes| lane_of(body.graph, value, storage, bytes);
         let boundary = boundaries.calls.get(&call.id);
         let narrow = match boundary.and_then(|boundary| boundary.result_kind) {
@@ -663,7 +661,7 @@ fn tail_reads(
         for storage in unfixed.into_iter().flatten() {
             let read = reaching(storage);
             reads.extend(
-                read.iter()
+                read.into_iter()
                     .map(|value| (value, lane(value, storage, storage.size))),
             );
         }
@@ -672,14 +670,14 @@ fn tail_reads(
                 let bytes = u32::from(width.logical);
                 let read = reaching(storage);
                 reads.extend(
-                    read.iter()
+                    read.into_iter()
                         .map(|value| (value, lane(value, storage, bytes))),
                 );
             }
             None => {
                 for (storage, bytes) in ours.into_iter().flatten() {
                     let mask = ByteMask::whole(*bytes);
-                    reads.extend(reaching(*storage).iter().map(|value| (value, mask)));
+                    reads.extend(reaching(*storage).into_iter().map(|value| (value, mask)));
                 }
             }
         }

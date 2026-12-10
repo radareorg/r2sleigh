@@ -175,7 +175,6 @@ const STANDING_SCANS: &[(&str, &str, usize)] = &[
         1,
     ),
     ("r2ssa::obligation::ValueReaders::of", ".iter()", 1),
-    ("r2ssa::recover_interface::body_proven_result", "compute", 1),
     (
         "r2ssa::recover_interface::body_proven_result",
         "restored_from_its_save",
@@ -216,7 +215,6 @@ const STANDING_SCANS: &[(&str, &str, usize)] = &[
         ".values()",
         2,
     ),
-    ("r2ssa::recover_interface::result_calls", "compute", 1),
     (
         "r2ssa::recover_interface::result_calls",
         "returned_by_call",

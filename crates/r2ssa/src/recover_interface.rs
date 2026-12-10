@@ -343,7 +343,7 @@ fn return_address_object(
 fn result_is_the_return_address(
     graph: &SsaGraph,
     facts: &crate::semantic::PreparedFunctionFacts,
-    live_out: &crate::liveout::FunctionLiveOut,
+    live_out: &crate::liveout::ReturnReach,
     mechanism: Option<RecoveredReturnMechanism>,
 ) -> bool {
     let Some(RecoveredReturnMechanism::Stacked { slot_bytes }) = mechanism else {
@@ -1075,7 +1075,7 @@ fn body_proven_result(
     facts: &crate::semantic::PreparedFunctionFacts,
     machine_context: Option<&crate::SourceMachineContext>,
     slots: &ConventionModel,
-) -> Option<(CanonicalStorageId, crate::liveout::FunctionLiveOut)> {
+) -> Option<(CanonicalStorageId, crate::liveout::ReturnReach)> {
     let machine_context = machine_context?;
     let excluded = [
         machine_context.stack_pointer_carrier(),
@@ -1092,7 +1092,7 @@ fn body_proven_result(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .filter_map(|candidate| {
-            let live_out = crate::liveout::FunctionLiveOut::compute(func, graph, &[candidate]);
+            let live_out = crate::liveout::ReturnReach::over(func, graph, &[candidate]);
             (!live_out.is_empty()
                 && live_out.unresolved_blocks().next().is_none()
                 && !restored_from_its_save(graph, facts, &live_out, candidate))
@@ -1115,7 +1115,7 @@ fn body_proven_result(
 fn restored_from_its_save(
     graph: &SsaGraph,
     facts: &crate::semantic::PreparedFunctionFacts,
-    live_out: &crate::liveout::FunctionLiveOut,
+    live_out: &crate::liveout::ReturnReach,
     storage: CanonicalStorageId,
 ) -> bool {
     let accesses = &facts.structured.memory_accesses;
@@ -1151,7 +1151,7 @@ fn returned_result(
     func: &SSAFunction,
     graph: &SsaGraph,
     facts: &crate::semantic::PreparedFunctionFacts,
-    live_out: &crate::liveout::FunctionLiveOut,
+    live_out: &crate::liveout::ReturnReach,
     (slots, homes): (&ConventionModel, crate::arity::Homes),
 ) -> (RecoveredFunctionResult, Returned) {
     let Some(slot) = slots.result() else {
@@ -1227,7 +1227,7 @@ enum Returned {
 /// and merges that reach it: OR22's walk (`arity::hands_back_the_callers`, D758).
 fn returns_the_callers_value(
     graph: &SsaGraph,
-    live_out: &crate::liveout::FunctionLiveOut,
+    live_out: &crate::liveout::ReturnReach,
     (slot, homes): (CanonicalStorageId, crate::arity::Homes),
 ) -> bool {
     crate::arity::hands_back_the_callers(graph, live_out.iter(), (slot, homes))
@@ -1308,7 +1308,7 @@ fn float_result_written(
     graph: &SsaGraph,
     facts: &crate::semantic::PreparedFunctionFacts,
     slots: &ConventionModel,
-) -> Option<(CanonicalStorageId, crate::liveout::FunctionLiveOut)> {
+) -> Option<(CanonicalStorageId, crate::liveout::ReturnReach)> {
     // A lane a callee's unproven result may be in is a carrier, as a body's own write is (D212).
     let float = slots.results().float?;
     result_register_written(func, graph, float, Some(facts), (false, false))
@@ -1322,8 +1322,8 @@ fn result_register_written(
     float: CanonicalStorageId,
     facts: Option<&crate::semantic::PreparedFunctionFacts>,
     (stated, unstated): (bool, bool),
-) -> Option<(CanonicalStorageId, crate::liveout::FunctionLiveOut)> {
-    let live_out = crate::liveout::FunctionLiveOut::compute(func, graph, &[float]);
+) -> Option<(CanonicalStorageId, crate::liveout::ReturnReach)> {
+    let live_out = crate::liveout::ReturnReach::over(func, graph, &[float]);
     written_at_returns(graph, facts, &live_out, (stated, unstated)).then_some((float, live_out))
 }
 
@@ -1332,7 +1332,7 @@ fn result_register_written(
 fn written_at_returns(
     graph: &SsaGraph,
     facts: Option<&crate::semantic::PreparedFunctionFacts>,
-    live_out: &crate::liveout::FunctionLiveOut,
+    live_out: &crate::liveout::ReturnReach,
     (stated, unstated): (bool, bool),
 ) -> bool {
     let mut seen = crate::dense::IdSet::default();
@@ -1421,7 +1421,7 @@ fn lane_supply(
     (machine_context, lane): (&crate::SourceMachineContext, CanonicalStorageId),
     unstated_only: bool,
 ) -> Option<SourceResultCause> {
-    let live_out = crate::liveout::FunctionLiveOut::compute(func, graph, &[lane]);
+    let live_out = crate::liveout::ReturnReach::over(func, graph, &[lane]);
     let mut seen = crate::dense::IdSet::default();
     let mut pending = live_out.iter().collect::<Vec<_>>();
     // Each value is taken once, so the walk ends after every value reaching a return.
@@ -1492,7 +1492,7 @@ fn written_on_every_return(
     (slot, homes): (Option<CanonicalStorageId>, crate::arity::Homes),
 ) -> Option<CanonicalStorageId> {
     let slot = slot?;
-    let live_out = crate::liveout::FunctionLiveOut::compute(func, graph, &[slot]);
+    let live_out = crate::liveout::ReturnReach::over(func, graph, &[slot]);
     let whole = live_out.has_returns()
         && live_out.unresolved_blocks().next().is_none()
         && live_out.clobbered_blocks().next().is_none()
@@ -1523,7 +1523,7 @@ fn left_by_calls(
     facts: &crate::semantic::PreparedFunctionFacts,
     lane: CanonicalStorageId,
 ) -> (bool, bool) {
-    let live_out = crate::liveout::FunctionLiveOut::compute(func, graph, &[lane]);
+    let live_out = crate::liveout::ReturnReach::over(func, graph, &[lane]);
     let (mut some, mut every) = (false, true);
     for value in live_out.iter() {
         let called = matches!(
@@ -1561,7 +1561,7 @@ fn recovered_result(
     func: &SSAFunction,
     graph: &SsaGraph,
     facts: &crate::semantic::PreparedFunctionFacts,
-    live_out: &crate::liveout::FunctionLiveOut,
+    live_out: &crate::liveout::ReturnReach,
     slot: CanonicalStorageId,
 ) -> RecoveredFunctionResult {
     let returns = Returns::over(func, graph, facts, live_out);
@@ -1574,7 +1574,7 @@ struct Returns<'a> {
     func: &'a SSAFunction,
     graph: &'a SsaGraph,
     facts: &'a crate::semantic::PreparedFunctionFacts,
-    live_out: &'a crate::liveout::FunctionLiveOut,
+    live_out: &'a crate::liveout::ReturnReach,
     /// The carrier's entry bytes define nothing (doc/adr-scratch-result.md, case 1).
     entry_undefined: bool,
 }
@@ -1585,7 +1585,7 @@ impl<'a> Returns<'a> {
         func: &'a SSAFunction,
         graph: &'a SsaGraph,
         facts: &'a crate::semantic::PreparedFunctionFacts,
-        live_out: &'a crate::liveout::FunctionLiveOut,
+        live_out: &'a crate::liveout::ReturnReach,
     ) -> Self {
         Self {
             func,
@@ -1894,7 +1894,7 @@ struct Recovery<'a> {
 struct Decision {
     result: RecoveredFunctionResult,
     /// The values the decided result's returns hand back.
-    live_out: crate::liveout::FunctionLiveOut,
+    live_out: crate::liveout::ReturnReach,
     carriers: Option<r2source::SourceResultCarriers>,
     causes: BTreeSet<SourceResultCause>,
     /// The closed world's decision, applied as stated (doc/adr-result-side.md).
@@ -2081,7 +2081,7 @@ impl<'a> Recovery<'a> {
         &self,
     ) -> (
         TailResult,
-        Option<(CanonicalStorageId, crate::liveout::FunctionLiveOut)>,
+        Option<(CanonicalStorageId, crate::liveout::ReturnReach)>,
     ) {
         let crate::semantic::Body {
             function: func,
@@ -2204,7 +2204,7 @@ impl<'a> Recovery<'a> {
             _ => Vec::new(),
         };
         let live_out = match (direct, no_tail_boundary || decided.is_empty()) {
-            (_, true) => crate::liveout::FunctionLiveOut::default(),
+            (_, true) => crate::liveout::ReturnReach::default(),
             (Some((slot, returned)), false) if decided == [slot] => returned,
             (_, false) => direct_returns(func, graph, facts, &decided),
         };
@@ -2247,7 +2247,7 @@ impl<'a> Recovery<'a> {
             graph,
             ..
         } = self.body;
-        let mut live_out = crate::liveout::FunctionLiveOut::compute(func, graph, &[candidate]);
+        let mut live_out = crate::liveout::ReturnReach::over(func, graph, &[candidate]);
         let (recovered, returned) =
             returned_result(func, graph, self.facts, &live_out, (self.slots, self.homes));
         decision.result = recovered;
@@ -2292,7 +2292,7 @@ impl<'a> Recovery<'a> {
         &self,
         decision: &mut Decision,
         candidate: CanonicalStorageId,
-        live_out: &mut crate::liveout::FunctionLiveOut,
+        live_out: &mut crate::liveout::ReturnReach,
     ) {
         let crate::semantic::Body {
             function: func,
@@ -2351,7 +2351,7 @@ impl<'a> Recovery<'a> {
         decision: &mut Decision,
         candidate: CanonicalStorageId,
         handed_back: bool,
-        live_out: &mut crate::liveout::FunctionLiveOut,
+        live_out: &mut crate::liveout::ReturnReach,
     ) {
         let crate::semantic::Body {
             function: func,
@@ -2404,11 +2404,7 @@ impl<'a> Recovery<'a> {
 
     /// An integer result whose second register the body also writes on every return is one value
     /// in both where every reading call reads the second (doc/adr-language-profile.md, item 1).
-    fn second_written(
-        &self,
-        decision: &mut Decision,
-        live_out: &mut crate::liveout::FunctionLiveOut,
-    ) {
+    fn second_written(&self, decision: &mut Decision, live_out: &mut crate::liveout::ReturnReach) {
         let crate::semantic::Body {
             function: func,
             graph,
@@ -2425,7 +2421,7 @@ impl<'a> Recovery<'a> {
         else {
             return;
         };
-        let both = || crate::liveout::FunctionLiveOut::compute(func, graph, &[low.slot(), high]);
+        let both = || crate::liveout::ReturnReach::over(func, graph, &[low.slot(), high]);
         let pair_read = closed
             == Some(r2source::SourceClosedResult::Read(
                 r2source::SourceReadLanes::Pair,
@@ -2491,8 +2487,7 @@ impl<'a> Recovery<'a> {
             return;
         };
         let tails = owned_tail_blocks(func, graph, self.facts, &[float]);
-        let float_live_out =
-            crate::liveout::FunctionLiveOut::compute(func, graph, &[float]).without(&tails);
+        let float_live_out = crate::liveout::ReturnReach::beside(func, graph, &[float], &tails);
         // A path that never writes the lane reaches the entry unresolved, or through a merge's arm.
         if float_live_out.has_returns()
             && (float_live_out.unresolved_blocks().next().is_some()
@@ -2623,7 +2618,7 @@ impl<'a> Recovery<'a> {
                 r2source::SourceClosedResult::Void | r2source::SourceClosedResult::DeclaredVoid(_),
             ) => {
                 decision.result = RecoveredFunctionResult::Void;
-                decision.live_out = crate::liveout::FunctionLiveOut::default();
+                decision.live_out = crate::liveout::ReturnReach::default();
                 decision.carriers = None;
                 decision.causes.clear();
                 decision.applied = closed;
@@ -4168,7 +4163,7 @@ fn result_calls(
         causes.insert(SourceResultCause::TailsDisagree);
     }
     for slot in [lanes.integer, lanes.float].into_iter().flatten() {
-        let live_out = crate::liveout::FunctionLiveOut::compute(func, graph, &[slot]);
+        let live_out = crate::liveout::ReturnReach::over(func, graph, &[slot]);
         for value in live_out.iter() {
             if let ReturnedByCall::Unstated(id) | ReturnedByCall::Undecided(id) =
                 returned_by_call(graph, facts, value)
@@ -4190,7 +4185,7 @@ fn seed_result(
     (slots, homes): (&ConventionModel, crate::arity::Homes),
 ) -> Option<SourceResultSeed> {
     let slot = slots.result()?;
-    let live_out = crate::liveout::FunctionLiveOut::compute(func, graph, &[slot]);
+    let live_out = crate::liveout::ReturnReach::over(func, graph, &[slot]);
     if !live_out.has_returns()
         || live_out.unresolved_blocks().next().is_some()
         || returns_the_callers_value(graph, &live_out, (slot, homes))
@@ -4226,16 +4221,15 @@ fn direct_return_result(
     graph: &SsaGraph,
     facts: &crate::semantic::PreparedFunctionFacts,
     candidate: CanonicalStorageId,
-) -> Option<crate::liveout::FunctionLiveOut> {
+) -> Option<crate::liveout::ReturnReach> {
     let tails = owned_tail_blocks(func, graph, facts, &[candidate]);
     if tails.is_empty() {
         return None;
     }
-    let direct =
-        crate::liveout::FunctionLiveOut::compute(func, graph, &[candidate]).without(&tails);
+    let direct = crate::liveout::ReturnReach::beside(func, graph, &[candidate], &tails);
     // Every path the walk could not answer has to be one a tail transfer owns,
     // and at least one path has to have answered.
-    if direct.unresolved_blocks().next().is_some() || direct.by_return().next().is_none() {
+    if direct.unresolved_blocks().next().is_some() || direct.is_empty() {
         return None;
     }
     // A direct return answers only where it defines a byte: a canary's residue defines none (D200).
@@ -4247,20 +4241,19 @@ fn direct_return_result(
 }
 
 /// What `lanes` hold at the body's direct returns: a tail whose callee may write one is set aside,
-/// one that passes them returns them (`owned_tail_blocks`). A walk per return (D443).
+/// one that passes them returns them (`owned_tail_blocks`). Linear passes (D443).
 #[cfg_attr(feature = "work-meter", track_caller)]
 fn direct_returns(
     func: &SSAFunction,
     graph: &SsaGraph,
     facts: &crate::semantic::PreparedFunctionFacts,
     lanes: &[CanonicalStorageId],
-) -> crate::liveout::FunctionLiveOut {
+) -> crate::liveout::ReturnReach {
     let tails = owned_tail_blocks(func, graph, facts, lanes);
-    crate::liveout::FunctionLiveOut::compute(func, graph, lanes).without(&tails)
+    crate::liveout::ReturnReach::beside(func, graph, lanes, &tails)
 }
 
-/// The values `direct_returns(&[lane])` holds, in one walk from every direct return where that
-/// walks once per return. O((blocks + edges) log blocks + ops + phis).
+/// The values `direct_returns(&[lane])` holds.
 #[cfg_attr(feature = "work-meter", track_caller)]
 fn direct_returned_values(
     func: &SSAFunction,
@@ -4268,8 +4261,7 @@ fn direct_returned_values(
     facts: &crate::semantic::PreparedFunctionFacts,
     lane: CanonicalStorageId,
 ) -> crate::dense::IdSet<crate::ValueId> {
-    let tails = owned_tail_blocks(func, graph, facts, &[lane]);
-    crate::liveout::FunctionLiveOut::over_returns_beside(func, graph, lane, &tails).values
+    direct_returns(func, graph, facts, &[lane]).into_values()
 }
 
 /// The tail callee's `narrow` width joined with every direct return's written width (an unknown
@@ -4351,14 +4343,14 @@ pub(crate) fn body_result_lanes(
         if !owned_tail_blocks(func, graph, facts, &[slot]).is_empty() {
             return Lane::Open;
         }
-        let reach = crate::liveout::FunctionLiveOut::over_every_return(func, graph, slot);
-        if !reach.returns || reach.clobbered {
+        let reach = crate::liveout::ReturnReach::over(func, graph, &[slot]);
+        if !reach.has_returns() || reach.clobbered_blocks().next().is_some() {
             return Lane::Open;
         }
         // The lane's entry byte at a return is the caller's, unless it defines nothing (case 1).
         let input = inputs.iter().any(|input| input.overlaps(slot));
         let entry_undefined = !input && !read_on_entry(graph, slot);
-        if reach.unwritten && !entry_undefined {
+        if reach.unwritten() && !entry_undefined {
             return Lane::Open;
         }
         let walk = LaneWalk {
@@ -4392,7 +4384,7 @@ fn lane_at_returns(
     func: &SSAFunction,
     graph: &SsaGraph,
     facts: &crate::semantic::PreparedFunctionFacts,
-    reach: &crate::liveout::LaneReach,
+    reach: &crate::liveout::ReturnReach,
     walk: &LaneWalk<'_>,
 ) -> r2source::SourceBodyLane {
     use crate::bytes::Rule;
@@ -4405,7 +4397,7 @@ fn lane_at_returns(
     // `defined`: some byte is a C value. `moved`: a slice, concat or insert may hide which.
     let (mut defined, mut moved) = (false, false);
     let mut seen = crate::dense::IdSet::default();
-    let mut pending = reach.values.iter().collect::<Vec<_>>();
+    let mut pending = reach.iter().collect::<Vec<_>>();
     while let Some(value) = pending.pop() {
         if !seen.insert(value) {
             continue;
@@ -4535,7 +4527,7 @@ fn forwarded_carriers(
             func.entry
         );
     }
-    let float_live_out = crate::liveout::FunctionLiveOut::compute(func, graph, &[float]);
+    let float_live_out = crate::liveout::ReturnReach::over(func, graph, &[float]);
     r2source::SourceResultCarriers {
         integer,
         float: Some(float),

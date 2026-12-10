@@ -1482,8 +1482,8 @@ impl RawReads {
         // Every result lane, whatever is decided (D694, D734).
         let mut back = Vec::new();
         for lane in lanes {
-            let returned = crate::liveout::FunctionLiveOut::over_every_return(func, graph, lane);
-            back.extend((returned.values.iter()).map(|value| (value, crate::bytes::ByteMask::All)));
+            let returned = crate::liveout::ReturnReach::over(func, graph, &[lane]);
+            back.extend((returned.iter()).map(|value| (value, crate::bytes::ByteMask::All)));
         }
         roots.extend(
             handed_back_roots(graph, back, homes, kept)
@@ -1556,8 +1556,10 @@ pub(crate) fn restored_registers(
         .map_err(|error| crate::SsaPrepareError::Integrity(error.rule()))?;
     let homes = Homes::of_registers(Some(&context));
     let restored = candidates.iter().filter(|register| {
-        let lane = crate::liveout::FunctionLiveOut::over_every_return(&func, &graph, **register);
-        lane.returns && !lane.clobbered && restores_its_entry(&graph, lane.values.iter(), homes)
+        let lane = crate::liveout::ReturnReach::over(&func, &graph, &[**register]);
+        lane.has_returns()
+            && lane.clobbered_blocks().next().is_none()
+            && restores_its_entry(&graph, lane.iter(), homes)
     });
     Ok(restored.copied().collect())
 }
@@ -2006,9 +2008,8 @@ mod tests {
         let arch = crate::Arch::new(spec);
         let func = crate::SSAFunction::from_blocks_with_arch(blocks, Some(&arch)).expect("ssa");
         let graph = crate::graph::SsaGraph::from_function(&func);
-        let lane =
-            crate::liveout::FunctionLiveOut::over_every_return(&func, &graph, register(0, 8));
-        let returned = (lane.values.iter()).map(|value| (value, crate::bytes::ByteMask::All));
+        let lane = crate::liveout::ReturnReach::over(&func, &graph, &[register(0, 8)]);
+        let returned = (lane.iter()).map(|value| (value, crate::bytes::ByteMask::All));
         let name = |value| match graph.def_inst(value).and_then(|inst| graph.op(inst)) {
             Some(op) => format!("{op:?}")
                 .split([' ', '{'])
@@ -2141,9 +2142,8 @@ mod tests {
         let arch = crate::Arch::new(spec);
         let func = crate::SSAFunction::from_blocks_with_arch(blocks, Some(&arch)).expect("ssa");
         let graph = crate::graph::SsaGraph::from_function(&func);
-        let lane =
-            crate::liveout::FunctionLiveOut::over_every_return(&func, &graph, register(0, 8));
-        (graph, lane.values)
+        let lane = crate::liveout::ReturnReach::over(&func, &graph, &[register(0, 8)]);
+        (graph, lane.into_values())
     }
 
     /// Whether every return hands x0's entry back into x0 (D758's restore).

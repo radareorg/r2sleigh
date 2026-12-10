@@ -8,7 +8,7 @@ use crate::bytes::ByteMask;
 use crate::cfg::BlockTerminator;
 use crate::function::EditPlan;
 use crate::graph::{GraphInst, InstPayload, SsaGraph, UseSite, ValueId};
-use crate::liveout::FunctionLiveOut;
+use crate::liveout::ReturnReach;
 use crate::op::SSAOp;
 use crate::var::{CanonicalStorageId, SSAVar};
 
@@ -108,14 +108,14 @@ pub(crate) fn has_effect(inst: &GraphInst) -> bool {
 /// A conditional exit, an indirect branch, a jump out of the body, or a block
 /// the walk could not end hands the registers to code whose reads are not in
 /// the graph, so none of their bytes may be called free.
-pub(crate) fn exits_are_named(function: &SSAFunction, live_out: &FunctionLiveOut) -> bool {
+pub(crate) fn exits_are_named(function: &SSAFunction, live_out: &ReturnReach) -> bool {
     exits_are_named_beside(function, live_out, &BTreeSet::new())
 }
 
 /// The same, where a block in `tails` leaves by a tail transfer whose reads are named.
 pub(crate) fn exits_are_named_beside(
     function: &SSAFunction,
-    live_out: &FunctionLiveOut,
+    live_out: &ReturnReach,
     tails: &BTreeSet<u64>,
 ) -> bool {
     // Every unnamed exit is reported, so the evidence lists each cause (O(blocks)).
@@ -172,7 +172,7 @@ pub struct DemandedBytes {
 impl DemandedBytes {
     pub(crate) fn of(
         graph: &SsaGraph,
-        live_out: &FunctionLiveOut,
+        live_out: &ReturnReach,
         context: Option<&crate::SourceMachineContext>,
     ) -> Self {
         Self::of_returning(graph, live_out, (None, &[]), (&BTreeSet::new(), context))
@@ -182,7 +182,7 @@ impl DemandedBytes {
     /// no `ignored` read counts, and a call an argument at its callee's held lane (D366).
     pub(crate) fn of_returning(
         graph: &SsaGraph,
-        live_out: &FunctionLiveOut,
+        live_out: &ReturnReach,
         (result, tails): (Option<CanonicalStorageId>, &[(ValueId, ByteMask)]),
         (ignored, context): (&BTreeSet<UseSite>, Option<&crate::SourceMachineContext>),
     ) -> Self {
@@ -361,7 +361,7 @@ mod tests {
             offset: 0,
             size: 8,
         };
-        let live_out = FunctionLiveOut::compute(&function, &graph, &[rax]);
+        let live_out = ReturnReach::over(&function, &graph, &[rax]);
         if !exits_are_named(&function, &live_out) {
             return false;
         }
@@ -403,7 +403,7 @@ mod tests {
         );
         let mut function = built.expect("ssa");
         let graph = SsaGraph::from_function(&function);
-        let live_out = FunctionLiveOut::compute(&function, &graph, &[]);
+        let live_out = ReturnReach::stated(&function, &graph, &[]);
         assert!(!exits_are_named(&function, &live_out));
         let closed = |never: &r2source::Never| crate::AssumedExits {
             sites: vec![crate::ExitSite {

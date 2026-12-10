@@ -1090,7 +1090,7 @@ pub struct DecompileInputs<'a> {
 /// is computed over the graph of the function as prepared. Only a function
 /// with an INSERT into a value that is not a constant can release anything,
 /// and only one pays for the pass.
-fn release_undemanded_bytes(
+pub(crate) fn release_undemanded_bytes(
     function: &SSAFunction,
     machine_context: &SourceMachineContext,
     graph: &SsaGraph,
@@ -1115,8 +1115,8 @@ fn release_undemanded_bytes(
     let unproven = interface.map(r2source::SourceFunctionInterface::return_kind)
         == Some(r2source::SourceFunctionReturn::Unproven);
     let live_out = match unproven {
-        true => crate::liveout::FunctionLiveOut::default(),
-        false => crate::liveout::FunctionLiveOut::compute(function, graph, &return_storages),
+        true => crate::liveout::ReturnReach::default(),
+        false => crate::liveout::ReturnReach::stated(function, graph, &return_storages),
     };
     if !crate::demand::exits_are_named(function, &live_out) {
         r2il::refusal_evidence!(

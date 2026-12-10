@@ -1206,7 +1206,7 @@ mod tests {
     }
 
     fn demanded_liveness(graph: &SsaGraph, live_out: &FunctionLiveOut) -> ValueLiveness {
-        let demand = crate::demand::DemandedBytes::of(graph, live_out, None);
+        let demand = crate::demand::DemandedBytes::of(graph, live_out.reach(), None);
         ValueLiveness::compute_with_relocations(
             graph,
             live_out,

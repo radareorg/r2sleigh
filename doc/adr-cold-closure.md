@@ -1783,7 +1783,7 @@ answers of 15 functions.
   `double`.
 - **Returns.** The direct returns (`direct_returns`: a lane at a tail whose callee may write it is
   the callee's), their values in one walk from all of them (`direct_returned_values`, through
-  `FunctionLiveOut::over_returns_beside`); `RawReads` walks every return, as a witness may over-read.
+  `ReturnReach::beside`); `RawReads` walks every return, as a witness may over-read.
 - **Witness.** `handed_back_roots` is the one return-root rule of both halves, so a defect there is
   invisible to `contain`; `handed_back_roots_root_what_wrote_the_lane` and
   `handed_back_roots_walk_views_and_merges` pin it (entry, another register's entry, the lane's own
