@@ -891,8 +891,8 @@ arity. It has two halves: what the body's own operations read, and what its call
   it). The roots, the hand-on marks and the per-slot dual are the check's own.
 - **Not witnessed**: a value a call finds through memory the body did not frame (only `opaque` and
   `loaded` say so). What a call is handed in its argument area is checked only through the column
-  facts (`stack_feeds`, `stack_loaded`): the own witness drops a store into an unescaped frame object
-  (rule 4), so an under-read in `feed_stack` moves both.
+  facts (each `StackHome`'s `feeds` and `loaded`): the own witness drops a store into an unescaped
+  frame object (rule 4), so an under-read in `feed_stack` moves both.
 - **The gates.** `scripts/census.py contain` asks `afi` of every function of each binary in one
   traced session, prints the rows, the vacuous ones (nothing witnessed, or every slot readable) and
   the functions checked, with no skeleton or with no row (`--unchecked` names them), and fails on

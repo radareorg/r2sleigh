@@ -167,6 +167,7 @@ fn spread() -> [Spread; 3] {
 /// A survey and an index spread over workers (every batch on as many as it has items, D696, D717)
 /// answer and count as one thread does.
 #[test]
+#[cfg(feature = "pool_faults")]
 fn a_survey_and_an_index_spread_over_workers_answer_as_one_thread_does() {
     for (literal, rendered, wanted) in spread() {
         let one = surveyed(literal(), (1, Apart::ByWork), &[rendered]);
@@ -185,6 +186,7 @@ fn a_survey_and_an_index_spread_over_workers_answer_as_one_thread_does() {
 /// Every row a worker cannot take (its specification refused, or a question its snapshot does not
 /// answer) is taken on the database thread: the bytes and counts are one thread's (D696, D717).
 #[test]
+#[cfg(feature = "pool_faults")]
 fn every_row_a_worker_refuses_is_taken_here_as_one_thread_takes_it() {
     for (literal, rendered, wanted) in spread() {
         let one = surveyed(literal(), (1, Apart::ByWork), &[rendered]);
@@ -200,6 +202,7 @@ fn every_row_a_worker_refuses_is_taken_here_as_one_thread_takes_it() {
 /// A tree's alone reads failed on the workers under `Missed` are read here: the C, the reads and
 /// the arities one thread's, and no defect (D763); only the walks a later gather dropped repeat.
 #[test]
+#[cfg(feature = "pool_faults")]
 fn an_alone_read_a_worker_misses_is_read_here_as_one_thread_reads_it() {
     let read = |(width, apart)| {
         let mut program = OpenProgram::of(tree(3, 2));

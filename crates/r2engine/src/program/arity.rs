@@ -6,16 +6,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use r2ssa::arity::{AritySkeleton, Callee, CalleeArity, Settled, SettledStatement, Uncontained};
-use r2ssa::dense::{DenseId, Node as Dense, Reached};
+use r2ssa::dense::{DenseId, Node, Reached};
 
 use super::analysis::{AloneInterface, CalleeReads, Shared};
 use super::snapshot::Ran;
-use super::{ProgramInputs, Source, View};
+use super::{FunctionKey, ProgramInputs, Source, View};
 use crate::native::CalleeRead;
 use crate::query::db::{Db, Hold, Query, Retention, Suspended};
-
-/// A function by its entry and whether it is Thumb.
-type Node = (u64, bool);
 
 /// One body's arity, as its alone skeleton settles against its callees' rows.
 pub(super) struct Arity;
@@ -30,29 +27,32 @@ pub(super) struct Row {
 }
 
 impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Arity {
-    type Key = Node;
+    type Key = FunctionKey;
     type Value = Shared<Row>;
     const NAME: &'static str = "arity";
     const RETENTION: Retention = Retention::Held;
 
     /// One condensation of the hand-on graph below `root`, O(V + E), held rows its leaves; each
     /// component solved once, callee first, each member deposited unless an alone read met a cycle.
-    fn compute(db: &Db<ProgramInputs<S>>, &root: &Node) -> Shared<Row> {
+    fn compute(db: &Db<ProgramInputs<S>>, &root: &FunctionKey) -> Shared<Row> {
         // An arity reads alone reads only: no seal and no register effect waits on one.
-        for running in ["call-boundary", "register-effects"] {
-            if db.running(running) > 0 {
-                db.defect(format_args!("{running} reached arity {:#x}", root.0));
-            }
+        use super::fates::{CallBoundary, RegisterEffects};
+        let running = [
+            (db.running::<CallBoundary>(), "call-boundary"),
+            (db.running::<RegisterEffects>(), "register-effects"),
+        ];
+        for (_, query) in running.iter().filter(|(running, _)| *running > 0) {
+            db.defect(format_args!("{query} reached arity {:#x}", root.0));
         }
         let view = View::new(db, true);
         prepare_alone(db, &view, root);
         let cycled = std::cell::Cell::new(false);
-        let alone = |node: Node| {
+        let alone = |node: FunctionKey| {
             let read = alone(db, node);
             cycled.set(cycled.get() || read.is_err());
             read.ok()
         };
-        let edges = |node: Node| match held(db, node, root) {
+        let edges = |node: FunctionKey| match held(db, node, root) {
             Some(_) => Vec::new(),
             None => callees(&view, node, alone(node)),
         };
@@ -61,7 +61,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Arity {
         db.note_condensed(condensation.visits());
         let count = reached.successors().len();
         let keys = (0..count)
-            .map(|at| reached.key(Dense::from_index(at)))
+            .map(|at| reached.key(Node::from_index(at)))
             .collect::<Vec<_>>();
         let mut rows = vec![None::<Shared<Row>>; count];
         let mut solved = Vec::new();
@@ -98,7 +98,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Arity {
         // Every row is counted before a broken one fails a debug build.
         debug_assert!(broken.is_empty(), "A1 fails: {broken:x?}");
         let own = reached.root();
-        let row = |node: &Dense| rows[node.index()].clone().expect("every component solved");
+        let row = |node: &Node| rows[node.index()].clone().expect("every component solved");
         if !cycled.get() {
             let others = (solved.iter()).filter(|node| **node != own);
             let others = others.map(|node| (keys[node.index()], row(node)));
@@ -143,7 +143,7 @@ struct Waiting<S: Source + Sync + 'static> {
             reason = "one batch's schedule, no program fact"
         )
     )]
-    places: std::cell::RefCell<std::collections::BTreeMap<Node, (usize, Pending<S>)>>,
+    places: std::cell::RefCell<std::collections::BTreeMap<FunctionKey, (usize, Pending<S>)>>,
     #[cfg_attr(
         dylint_lib = "r2sleigh_lints",
         allow(
@@ -151,7 +151,7 @@ struct Waiting<S: Source + Sync + 'static> {
             reason = "rows already held in the database, handed to their finish"
         )
     )]
-    early: std::cell::RefCell<std::collections::BTreeMap<Node, Option<Arc<CalleeRead>>>>,
+    early: std::cell::RefCell<std::collections::BTreeMap<FunctionKey, Option<Arc<CalleeRead>>>>,
 }
 
 impl<S: Source + Sync + 'static> Default for Waiting<S> {
@@ -168,7 +168,7 @@ impl<S: Source + Sync + 'static> Default for Waiting<S> {
 fn prepare_alone<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     view: &View<'_, S>,
-    root: Node,
+    root: FunctionKey,
 ) {
     let inputs = db.inputs();
     let tables = super::snapshot::Tables::of(inputs, view);
@@ -199,7 +199,7 @@ fn batch_waker<S: Source + Sync + 'static>(
     Rc::new(
         move |db: &Db<ProgramInputs<S>>, query, key: &dyn std::any::Any| {
             let node = key
-                .downcast_ref::<Node>()
+                .downcast_ref::<FunctionKey>()
                 .filter(|_| query == TypeId::of::<CalleeReads>());
             let place = node.and_then(|node| waiting.places.borrow_mut().remove(node));
             let (Some(&node), Some((place, row))) = (node, place) else {
@@ -223,7 +223,7 @@ fn gather<'a, S: Source + Sync + 'static>(
     db: &'a Db<ProgramInputs<S>>,
     waiting: &Waiting<S>,
     place: usize,
-    (node, root): (Node, Node),
+    (node, root): (FunctionKey, FunctionKey),
 ) -> crate::pool::Step<Box<super::analysis::AloneTask<'a>>, Prepared> {
     use super::analysis::AloneGather;
     use crate::pool::Step;
@@ -266,8 +266,8 @@ fn finish<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     view: &View<'_, S>,
     waiting: &Waiting<S>,
-    (node, prepared): (Node, Option<Prepared>),
-) -> Vec<Node> {
+    (node, prepared): (FunctionKey, Option<Prepared>),
+) -> Vec<FunctionKey> {
     let read = match prepared {
         Some(Prepared::Leaf) => return Vec::new(),
         Some(Prepared::Read(read)) => read,
@@ -318,8 +318,8 @@ fn finished<S: Source + Sync + 'static>(
 /// A body's row where held, never the root's own.
 fn held<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
-    node: Node,
-    root: Node,
+    node: FunctionKey,
+    root: FunctionKey,
 ) -> Option<Shared<Row>> {
     (node != root)
         .then(|| db.held::<Arity>(&node).ok().flatten())
@@ -331,7 +331,7 @@ fn held<S: Source + Sync + 'static>(
 /// holds nothing.
 fn alone<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
-    node: Node,
+    node: FunctionKey,
 ) -> Result<Arc<CalleeRead>, crate::query::db::Cycle> {
     if interface_only(db, node) {
         return Ok(Arc::clone(&db.get::<AloneInterface>(&node)?.0));
@@ -341,7 +341,10 @@ fn alone<S: Source + Sync + 'static>(
 }
 
 /// Whether only a body's interface was read, which is all an arity reads (OR21, D718).
-fn interface_only<S: Source + Sync + 'static>(db: &Db<ProgramInputs<S>>, node: Node) -> bool {
+fn interface_only<S: Source + Sync + 'static>(
+    db: &Db<ProgramInputs<S>>,
+    node: FunctionKey,
+) -> bool {
     !db.holds::<CalleeReads>(&node) && db.holds::<AloneInterface>(&node)
 }
 
@@ -349,9 +352,9 @@ fn interface_only<S: Source + Sync + 'static>(db: &Db<ProgramInputs<S>>, node: N
 /// (`Column::reached`), in its entry's instruction set. O(calls x R + calls log calls).
 fn callees<S: Source + Sync + 'static>(
     view: &View<'_, S>,
-    node: Node,
+    node: FunctionKey,
     read: Option<Arc<CalleeRead>>,
-) -> Vec<Node> {
+) -> Vec<FunctionKey> {
     let Some(read) = read else {
         return Vec::new();
     };
@@ -370,7 +373,7 @@ fn callees<S: Source + Sync + 'static>(
 }
 
 /// Each member's callers within its component, by member index. O(E) over the members' rows.
-fn callers(reached: &Reached<Node>, members: &[Dense]) -> Vec<Vec<usize>> {
+fn callers(reached: &Reached<FunctionKey>, members: &[Node]) -> Vec<Vec<usize>> {
     let mut callers = vec![Vec::new(); members.len()];
     for (at, member) in members.iter().enumerate() {
         for callee in reached.successors().get(*member).iter() {
@@ -385,9 +388,9 @@ fn callers(reached: &Reached<Node>, members: &[Dense]) -> Vec<Vec<usize>> {
 /// One component of the hand-on graph, every component it reaches solved.
 struct Component<'c, 'v, S: Source + Sync + 'static> {
     view: &'c View<'v, S>,
-    keys: &'c [Node],
+    keys: &'c [FunctionKey],
     rows: &'c [Option<Shared<Row>>],
-    members: &'c [Dense],
+    members: &'c [Node],
     reads: &'c [Option<Arc<CalleeRead>>],
     callers: Vec<Vec<usize>>,
 }
@@ -429,7 +432,7 @@ impl<S: Source + Sync + 'static> Component<'_, '_, S> {
         let Ok(dense) = self.keys.binary_search(&node) else {
             return Stating::Row(None);
         };
-        let dense = Dense::from_index(dense);
+        let dense = Node::from_index(dense);
         if let Ok(member) = self.members.binary_search(&dense) {
             return Stating::Member(member);
         }
@@ -511,7 +514,7 @@ impl Members<'_> {
 /// the body's entry and that, where A1 fails; a declaration or no read has nothing to check.
 fn contained<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
-    node: Node,
+    node: FunctionKey,
     uncontained: Option<Uncontained>,
 ) -> Option<(u64, Uncontained)> {
     // A build without the witness computes no check, so it counts and traces none (D743).
@@ -683,8 +686,6 @@ mod tests {
                     .collect(),
                 loaded: IdSet::new(3),
                 stack: Box::default(),
-                stack_feeds: Box::default(),
-                stack_loaded: Box::default(),
                 formats: Box::default(),
                 constants: Box::default(),
                 vectors: None,
@@ -831,7 +832,11 @@ mod tests {
         assert_eq!(witnessed.collect::<Vec<_>>(), [(true, 0), (true, 1)]);
         // Where `settle` misses that hand-on and the witness sees it, A1 names the call.
         let mut b = body(B, [read(), SlotUse::Unread, SlotUse::Unread], A, &[]);
-        b.columns[0].handed = Some(Box::new([(1, set(&[1]))]));
+        let handed = r2ssa::arity::HandedEntry {
+            slot: 1,
+            entries: set(&[1]),
+        };
+        b.columns[0].handed = Some(Box::new([handed]));
         let both = solved(&[a, b]);
         let uncontained = both[1].1.as_ref().expect("checked");
         assert_eq!(uncontained.handed, [(r2ssa::CallSiteId(0), vec![1])]);
@@ -1106,9 +1111,12 @@ mod tests {
             Stored::Entry(j) => set(&[j]),
             Stored::Loaded => IdSet::new(3),
         };
-        column.stack = Box::new([(0, Box::new([8]))]);
-        column.stack_feeds = Box::new([fed]);
-        column.stack_loaded = Box::new([stored == Stored::Loaded]);
+        column.stack = Box::new([r2ssa::arity::StackHome {
+            offset: 0,
+            widths: Box::new([8]),
+            feeds: fed,
+            loaded: stored == Stored::Loaded,
+        }]);
     }
 
     /// The entry slots each member truly may read: its own, and each slot whose value sits where a

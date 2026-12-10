@@ -28,6 +28,8 @@ work-meter = ["r2ssa/work-meter"]
 # Whole-function debug oracles (D716's walked lift, the kept construction): gates run them, the
 # counted and timed builds do not (ruling OR29, ROADMAP D770).
 oracles = ["r2ssa/oracles", "r2sleigh-lift/oracles"]
+# `Apart`'s test modes: every batch spread, each worker's decoder or read refused (D696, D767).
+pool_faults = []
 
 [dev-dependencies]
 r2source = { path = "../r2source", features = ["testing"] }
@@ -42,3 +44,9 @@ r2sleigh-lift = { path = "../r2sleigh-lift", default-features = false, features 
 
 [lints]
 workspace = true
+
+# A worker's held bytes, measured over batches spread by `Apart::Everywhere` (D759).
+[[test]]
+name = "heap"
+path = "tests/heap/main.rs"
+required-features = ["pool_faults"]

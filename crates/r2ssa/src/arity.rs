@@ -18,9 +18,26 @@ use crate::{CallSiteId, CanonicalStorageId};
 pub const WITNESS: bool = cfg!(debug_assertions);
 
 /// A call's slot and the entry slots no operation of the body reads whose value reaches it (D730).
-pub type HandedEntries = (usize, IdSet<SlotId>);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandedEntry {
+    pub slot: usize,
+    pub entries: IdSet<SlotId>,
+}
+
 /// The hand-on marks of one call, each slot a `CallUse` of it fills.
-pub type HandedOn = Box<[HandedEntries]>;
+pub type HandedOn = Box<[HandedEntry]>;
+
+/// One argument-area slot a body call stores before it: found only at its offset and a width
+/// stored, with the entry slots its value carries and whether it may be read back from memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackHome {
+    pub offset: i64,
+    pub widths: Box<[u32]>,
+    /// As `Column::feeds`.
+    pub feeds: IdSet<SlotId>,
+    /// As `Column::loaded`.
+    pub loaded: bool,
+}
 
 /// Who one call reaches: a walked body, whose statement decides what the call reads (the one call
 /// model, ruling OR5), or a callee whose reads are fixed here.
@@ -50,13 +67,8 @@ pub struct Column {
     /// A body call's found slots whose value may be read back from memory, so may carry any opaque
     /// slot's entry value (D694).
     pub loaded: IdSet<SlotId>,
-    /// A body call's argument-area slots stored before it, by offset at the call, with the widths
-    /// stored: a stack home is found only at its offset and width.
-    pub stack: Box<[(i64, Box<[u32]>)]>,
-    /// Each stored slot's feeds, as `feeds` (parallel to `stack`).
-    pub stack_feeds: Box<[IdSet<SlotId>]>,
-    /// Each stored slot whose value may be read back from memory, as `loaded` (beside `stack`).
-    pub stack_loaded: Box<[bool]>,
+    /// A body call's argument-area slots stored before it, by offset at the call.
+    pub stack: Box<[StackHome]>,
     /// A body call's integer slots holding a printf literal with no floating operand, each with the
     /// operands it consumes: a variadic callee's tail where its format parameter sits there.
     pub formats: Box<[(SlotId, usize)]>,
@@ -152,10 +164,18 @@ pub struct AritySkeleton {
 }
 
 impl Column {
+    /// The home the call stores at `offset` in `width` bytes, if any. `O(stack)`.
+    pub fn home(&self, offset: i64, width: u32) -> Option<&StackHome> {
+        (self.stack.iter()).find(|home| home.offset == offset && home.widths.contains(&width))
+    }
+
     /// Whether the callee's statement can move what `skeleton` settles to (D694): an unread entry
     /// slot or an area read may reach the call, or it is a tail transfer. O(R + feeds).
     pub fn reached(&self, skeleton: &AritySkeleton) -> bool {
-        let fed = self.feeds.iter().chain(&self.stack_feeds);
+        let fed = self
+            .feeds
+            .iter()
+            .chain(self.stack.iter().map(|home| &home.feeds));
         let area = fed
             .flat_map(IdSet::iter)
             .any(|fed| fed.index() >= skeleton.uses.len());
@@ -603,11 +623,7 @@ fn credit<'s>(
         let stacked = (stated(entry).into_iter())
             .flat_map(|statement| statement.stack.iter())
             .filter(|(_, _, read)| *read)
-            .filter_map(|(offset, width, _)| {
-                let at = (column.stack.iter())
-                    .position(|(at, widths)| at == offset && widths.contains(width))?;
-                column.stack_feeds.get(at)
-            });
+            .filter_map(|(offset, width, _)| Some(&column.home(*offset, *width)?.feeds));
         let registers = reads
             .iter()
             .filter_map(|read| column.feeds.get(read.index()));
@@ -633,7 +649,10 @@ fn handed_area(skeleton: &AritySkeleton, mays: &[MayRead<'_>]) -> BTreeSet<usize
     let slots = skeleton.uses.len();
     let mut handed = BTreeSet::new();
     for (column, may) in skeleton.columns.iter().zip(mays) {
-        let fed = column.feeds.iter().chain(&column.stack_feeds);
+        let fed = column
+            .feeds
+            .iter()
+            .chain(column.stack.iter().map(|home| &home.feeds));
         let fed = fed.flat_map(IdSet::iter).map(DenseId::index);
         for area in fed.filter(|fed| *fed >= slots) {
             if reaches(skeleton, column, area, may) {
@@ -691,9 +710,7 @@ fn unreached_calls<'s>(
             };
             let statement = stated(entry)?;
             let unstored = |(offset, width, read): &(i64, u32, bool)| {
-                *read
-                    && !(column.stack.iter())
-                        .any(|(at, widths)| at == offset && widths.contains(width))
+                *read && column.home(*offset, *width).is_none()
             };
             let unreached = statement.unplaced || statement.stack.iter().any(unstored);
             unreached
@@ -891,8 +908,8 @@ fn reaches(skeleton: &AritySkeleton, column: &Column, at: usize, may: &MayRead<'
             // An untouched slot the call does not pass sits where no read reaches; a kept one may
             // sit in any slot; any other where a passed or stored argument slot carries it (A1).
             let passed = |at: usize| uncounted.as_ref().is_none_or(|out| !out.contains(&at));
-            let stored = (column.stack_feeds.iter().zip(&column.stack_loaded))
-                .any(|(fed, loaded)| fed.contains(slot) || (opaque && *loaded));
+            let stored = (column.stack.iter())
+                .any(|home| home.feeds.contains(slot) || (opaque && home.loaded));
             return kept
                 || (untouched && (area || passed(at)))
                 || stored
@@ -904,19 +921,13 @@ fn reaches(skeleton: &AritySkeleton, column: &Column, at: usize, may: &MayRead<'
     };
     let positional = untouched && !column.found.contains(slot) && reads.contains(slot);
     let in_register = positional || reads.iter().any(in_register);
-    let in_area = (stack.iter())
-        .filter(|(_, _, read)| *read)
-        .any(|(offset, width, _)| {
-            let held = (column.stack.iter())
-                .position(|(held, widths)| held == offset && widths.contains(width));
-            match held {
-                Some(held) => {
-                    carried(column.stack_feeds.get(held))
-                        || (opaque && column.stack_loaded.get(held).copied().unwrap_or(true))
-                }
+    let in_area =
+        (stack.iter())
+            .filter(|(_, _, read)| *read)
+            .any(|(offset, width, _)| match column.home(*offset, *width) {
+                Some(home) => carried(Some(&home.feeds)) || (opaque && home.loaded),
                 None => opaque,
-            }
-        });
+            });
     in_register || in_area
 }
 
@@ -1213,9 +1224,7 @@ fn unproven<'s>(
     if !statement.exact && !fixed {
         return Some(SourceUnprovenCall::Floor(entry));
     }
-    let stored = |(offset, width, _): &(i64, u32, bool)| {
-        (column.stack.iter()).any(|(at, widths)| at == offset && widths.contains(width))
-    };
+    let stored = |(offset, width, _): &(i64, u32, bool)| column.home(*offset, *width).is_some();
     let found = !statement.unplaced
         && (statement.homes.iter()).all(|home| column.found.contains(home))
         && statement.stack.iter().all(stored);
@@ -1343,7 +1352,7 @@ pub fn uncontained(
 /// (D730): its `CallUse` witness, arrivals, carried, kept, stored and opaque ones. O(R²/64 + stack).
 fn handed_in(
     skeleton: &AritySkeleton,
-    (column, handed): (&Column, &[HandedEntries]),
+    (column, handed): (&Column, &[HandedEntry]),
     may: &MayRead<'_>,
 ) -> IdSet<SlotId> {
     let slots = skeleton.uses.len();
@@ -1354,9 +1363,9 @@ fn handed_in(
             fed.insert(entry);
         }
     };
-    for (at, witnessed) in handed.iter().filter(|(at, _)| may.reads(*at)) {
-        debug_assert!(*at < slots);
-        fed.union_with(witnessed);
+    for handed in handed.iter().filter(|handed| may.reads(handed.slot)) {
+        debug_assert!(handed.slot < slots);
+        fed.union_with(&handed.entries);
     }
     // An unbounded call finds a kept entry anywhere and an untouched one in any slot it is passed.
     let any = matches!(may, MayRead::Any(_));
@@ -1381,18 +1390,16 @@ fn handed_in(
     // The argument area: every stored slot for an unbounded call, else each listed read parameter
     // where the call stores one at its offset and width, any opaque entry where it stores none.
     let read = match may {
-        MayRead::Any(_) => (column.stack_feeds.iter().zip(&column.stack_loaded))
-            .map(|(carried, loaded)| (Some(carried), *loaded))
+        MayRead::Any(_) => (column.stack.iter())
+            .map(|home| (Some(&home.feeds), home.loaded))
             .collect::<Vec<_>>(),
         MayRead::Slots(_, stack) => (stack.iter())
             .filter(|(_, _, read)| *read)
             .map(|(offset, width, _)| {
-                let at = (column.stack.iter())
-                    .position(|(held, widths)| held == offset && widths.contains(width));
-                let loaded = at.and_then(|at| column.stack_loaded.get(at).copied());
+                let home = column.home(*offset, *width);
                 (
-                    at.and_then(|at| column.stack_feeds.get(at)),
-                    loaded.unwrap_or(true),
+                    home.map(|home| &home.feeds),
+                    home.is_none_or(|home| home.loaded),
                 )
             })
             .collect(),
@@ -1921,17 +1928,20 @@ impl Handing {
                 let mut fed = IdSet::new(registers.len());
                 let slot = SlotId::from_index(at);
                 _ = mark.contains(slot).then(|| fed.insert(slot));
-                (at, fed)
+                HandedEntry {
+                    slot: at,
+                    entries: fed,
+                }
             };
             match graph.def_inst(*src) {
                 None => handed.extend(filled.map(own)),
                 Some(_) => {
-                    let fed = self.reached_from(graph, registers.len(), *src);
-                    handed.extend(filled.next().map(|at| (at, fed)));
+                    let entries = self.reached_from(graph, registers.len(), *src);
+                    handed.extend(filled.next().map(|slot| HandedEntry { slot, entries }));
                 }
             }
         }
-        handed.retain(|(_, fed)| !fed.is_empty());
+        handed.retain(|handed| !handed.entries.is_empty());
         handed.into_boxed_slice()
     }
 
@@ -2410,9 +2420,12 @@ mod tests {
                 .map(|at| set(&[at][..usize::from(untouched.contains(&at))]))
                 .collect(),
             loaded: IdSet::new(4),
-            stack: Box::new([(0, Box::new([8]))]),
-            stack_feeds: Box::new([IdSet::new(4)]),
-            stack_loaded: Box::new([false]),
+            stack: Box::new([StackHome {
+                offset: 0,
+                widths: Box::new([8]),
+                feeds: IdSet::new(4),
+                loaded: false,
+            }]),
             formats: Box::default(),
             constants: Box::default(),
             vectors: None,
@@ -2759,7 +2772,7 @@ mod tests {
         let mut carried = column.clone();
         carried.feeds[1] = set(&[0]);
         let mut stored = column.clone();
-        stored.stack_feeds[0] = set(&[0]);
+        stored.stack[0].feeds = set(&[0]);
         let mut loaded = column;
         loaded.loaded = set(&[1]);
         body.opaque = set(&[0]);
@@ -3211,8 +3224,6 @@ mod tests {
                     .collect(),
                 loaded: IdSet::new(3),
                 stack: Box::default(),
-                stack_feeds: Box::default(),
-                stack_loaded: Box::default(),
                 formats: Box::default(),
                 constants: Box::default(),
                 vectors: None,
@@ -3332,7 +3343,7 @@ mod tests {
         let mut fed = IdSet::new(5);
         fed.insert(SlotId(4));
         match in_stack {
-            true => column.stack_feeds[0] = fed,
+            true => column.stack[0].feeds = fed,
             false => column.feeds[1] = fed,
         }
         body.columns = Box::new([column]);
@@ -4125,8 +4136,6 @@ mod tests {
             hold(&mut column, &mut body.kept, (&held, stacked));
             if stacked == Held::Unstored {
                 column.stack = Box::default();
-                column.stack_feeds = Box::default();
-                column.stack_loaded = Box::default();
             }
             body.columns = Box::new([column]);
             let read = truly_read(statement.as_ref(), callee, vectors);
@@ -4182,7 +4191,7 @@ mod tests {
     fn hold(column: &mut Column, kept: &mut IdSet<SlotId>, (held, stacked): (&[Held; 4], Held)) {
         for (at, held) in held.iter().chain([&stacked]).enumerate() {
             let feeds = match at {
-                4 => &mut column.stack_feeds[0],
+                4 => &mut column.stack[0].feeds,
                 _ => &mut column.feeds[at],
             };
             let slot = SlotId::from_index(at);
@@ -4197,7 +4206,7 @@ mod tests {
                     feeds.insert(SlotId::from_index(j));
                     kept.insert(SlotId::from_index(j));
                 }
-                Held::Loaded if at == 4 => column.stack_loaded[0] = true,
+                Held::Loaded if at == 4 => column.stack[0].loaded = true,
                 Held::Loaded => _ = column.loaded.insert(slot),
                 Held::Const | Held::Hidden | Held::Unstored => {}
             }

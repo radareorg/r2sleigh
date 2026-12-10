@@ -44,21 +44,40 @@ pub struct Pool {
     apart: Apart,
 }
 
-/// How decoding batches go to workers: by their work, or, for a test of the workers' path on a
-/// small program, over every worker a batch has items for, where wanted refusing each row (D696).
+/// How decoding batches go to workers: by their work, or, under `pool_faults`, for a test of the
+/// workers' path on a small program, over every worker a batch has items for (D696, D767).
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Apart {
     #[default]
     ByWork,
+    #[cfg(feature = "pool_faults")]
     Everywhere,
     /// As `Everywhere`, every worker's decoder refused: each row is taken here.
+    #[cfg(feature = "pool_faults")]
     Unloaded,
     /// As `Everywhere`, every worker's read missing a question: each row is taken here.
+    #[cfg(feature = "pool_faults")]
     Missed,
 }
 
 impl Apart {
+    /// Whether the `Missed` test mode refuses every worker's read; never without `pool_faults`.
+    pub(crate) const fn misses(self) -> bool {
+        #[cfg(feature = "pool_faults")]
+        return matches!(self, Self::Missed);
+        #[cfg(not(feature = "pool_faults"))]
+        false
+    }
+
+    /// Whether the `Unloaded` test mode refuses every worker's decoder; never without `pool_faults`.
+    const fn unloads(self) -> bool {
+        #[cfg(feature = "pool_faults")]
+        return matches!(self, Self::Unloaded);
+        #[cfg(not(feature = "pool_faults"))]
+        false
+    }
+
     /// A worker's own decoder of `profile`'s shared specification, certifying as the database
     /// thread's is, so its walk's lift is the capture's and no seal decodes again (D716, D719).
     pub fn load(
@@ -66,9 +85,7 @@ impl Apart {
         profile: r2sleigh_lift::TrustedSleighProfile,
     ) -> Option<r2sleigh_lift::Disassembler> {
         let load = r2sleigh_lift::Disassembler::shared_trusted_profile;
-        (self != Self::Unloaded)
-            .then(|| load(profile).ok())
-            .flatten()
+        (!self.unloads()).then(|| load(profile).ok()).flatten()
     }
 }
 

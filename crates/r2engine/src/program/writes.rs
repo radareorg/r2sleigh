@@ -2,14 +2,11 @@
 //! its alone read leaves unstated (doc/adr-callee-builds.md, "D441 as built").
 
 use r2ssa::call_reads::{StackWrites, WritesBound};
-use r2ssa::dense::{DenseId, Node as Dense, Reached};
+use r2ssa::dense::{DenseId, Node, Reached};
 
 use super::analysis::CalleeReads;
-use super::{ProgramInputs, Source, View};
+use super::{FunctionKey, ProgramInputs, Source, View};
 use crate::query::db::{Db, Hold, Query, Retention};
-
-/// A function by its entry and whether it is Thumb.
-type Node = (u64, bool);
 
 /// One body's incoming writes over its write-blocking calls, each component of the write-dependence
 /// graph solved once against `cycle_seed` (D441). Asked by D376's asks and the `aa` root only.
@@ -38,16 +35,16 @@ enum Alone {
 }
 
 impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for IncomingWrites {
-    type Key = Node;
+    type Key = FunctionKey;
     type Value = Composed;
     const NAME: &'static str = "incoming-writes";
     const RETENTION: Retention = Retention::Held;
 
     /// One condensation of what `root`'s blocking calls reach, O(V + E), held answers its leaves;
     /// each component solved once, callee first, O(calls x spans log spans) per member.
-    fn compute(db: &Db<ProgramInputs<S>>, &root: &Node) -> Composed {
+    fn compute(db: &Db<ProgramInputs<S>>, &root: &FunctionKey) -> Composed {
         let view = View::new(db, true);
-        let edges = |node: Node| match held(db, node, root) {
+        let edges = |node: FunctionKey| match held(db, node, root) {
             Some(_) => Vec::new(),
             None => match alone(db, node) {
                 Alone::Blocked(bound) => blocking(&view, &bound),
@@ -59,7 +56,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for IncomingWrites {
         db.note_condensed(condensation.visits());
         let count = reached.successors().len();
         let keys = (0..count)
-            .map(|at| reached.key(Dense::from_index(at)))
+            .map(|at| reached.key(Node::from_index(at)))
             .collect::<Vec<_>>();
         let mut answers = vec![None::<StackWrites>; count];
         let mut kept = Kept::Held;
@@ -127,8 +124,8 @@ impl Kept {
 /// cycle's only where every member, assumed to write `cycle_seed`, computes that seed, else none.
 fn solved_component<S: Source + Sync + 'static>(
     view: &View<'_, S>,
-    (keys, answers): (&[Node], &[Option<StackWrites>]),
-    members: &[Dense],
+    (keys, answers): (&[FunctionKey], &[Option<StackWrites>]),
+    members: &[Node],
     bounds: &[Result<WritesBound, Option<StackWrites>>],
     cyclic: bool,
 ) -> Vec<Option<StackWrites>> {
@@ -136,7 +133,7 @@ fn solved_component<S: Source + Sync + 'static>(
     let stated = |target: u64| {
         let key = (target, view.thumb_at(target));
         let at = keys.binary_search(&key).ok()?;
-        match cyclic && members.binary_search(&Dense::from_index(at)).is_ok() {
+        match cyclic && members.binary_search(&Node::from_index(at)).is_ok() {
             true => seed.spans(),
             false => answers[at].as_ref()?.spans(),
         }
@@ -167,8 +164,8 @@ fn solved_component<S: Source + Sync + 'static>(
 /// A body's answer where held, never the root's own.
 fn held<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
-    node: Node,
-    root: Node,
+    node: FunctionKey,
+    root: FunctionKey,
 ) -> Option<std::rc::Rc<Composed>> {
     (node != root)
         .then(|| db.held::<IncomingWrites>(&node).ok().flatten())
@@ -176,7 +173,7 @@ fn held<S: Source + Sync + 'static>(
 }
 
 /// A body's bound as its alone read states it.
-fn alone<S: Source + Sync + 'static>(db: &Db<ProgramInputs<S>>, node: Node) -> Alone {
+fn alone<S: Source + Sync + 'static>(db: &Db<ProgramInputs<S>>, node: FunctionKey) -> Alone {
     let Ok(read) = db.get::<CalleeReads>(&node) else {
         return Alone::Unheld(Kept::Transient);
     };
@@ -191,7 +188,10 @@ fn alone<S: Source + Sync + 'static>(db: &Db<ProgramInputs<S>>, node: Node) -> A
 
 /// The bodies a bound's blocking calls go to, each in the instruction set it is entered in; an
 /// import has no body, so its call stays unstated.
-fn blocking<S: Source + Sync + 'static>(view: &View<'_, S>, bound: &WritesBound) -> Vec<Node> {
+fn blocking<S: Source + Sync + 'static>(
+    view: &View<'_, S>,
+    bound: &WritesBound,
+) -> Vec<FunctionKey> {
     let targets = bound.blocking().into_iter();
     let bodies =
         targets.filter(|target| crate::native::AloneProgram::import_at(view, *target).is_none());

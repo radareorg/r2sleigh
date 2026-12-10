@@ -8,18 +8,15 @@ use std::sync::Arc;
 use super::analysis::{DispatchTables, LaterTables, Shared};
 use super::returns::{Asks, BodyWalk};
 use super::snapshot::{Answers, Gathered, Ran, Read, Snapshot, Tables, Walks};
-use super::{HaltingStubs, ProgramInputs, Source, View};
+use super::{FunctionKey, HaltingStubs, ProgramInputs, Source, View};
 use crate::discovery::Return;
 use crate::query::db::{Db, Suspended};
-
-/// A body's key: its entry and whether it is walked in Thumb.
-type Node = (u64, bool);
 
 /// One row read ahead: a body's first round of tables, or its later rounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
-    First(Node),
-    Later(Node),
+    First(FunctionKey),
+    Later(FunctionKey),
 }
 
 /// A table read's estimated cost on a worker, µs: 0.6 to 1.4 ms median, 20 to 35 µs more
@@ -30,7 +27,7 @@ const READ_US: u64 = 1_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Batch {
     Firsts(usize),
-    Later(Node),
+    Later(FunctionKey),
 }
 
 /// What one dispatch round's reads ahead share: the batch's snapshot tables, the walk's facts, the
@@ -38,7 +35,7 @@ enum Batch {
 pub(super) struct Ahead<'a, 'p, S> {
     pub(super) tables: &'a Tables<'p, S>,
     pub(super) walks: &'a Walks<'p>,
-    pub(super) answers: &'a BTreeMap<Node, Return>,
+    pub(super) answers: &'a BTreeMap<FunctionKey, Return>,
     pub(super) returning: &'a BTreeSet<u64>,
     pub(super) apart: crate::pool::Apart,
 }
@@ -84,10 +81,14 @@ type Rows<S> = RefCell<BTreeMap<Key, Row<S>>>;
 impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
     /// The round's table reads on the first workers where they repay their loads (`Pool::spread`),
     /// a later read where a probe of the walk reaches a new dispatch; `O(rows)` (D696).
-    pub(super) fn read(&self, db: &Db<ProgramInputs<S>>, asked: BTreeMap<Node, (Asks, &BodyWalk)>) {
+    pub(super) fn read(
+        &self,
+        db: &Db<ProgramInputs<S>>,
+        asked: BTreeMap<FunctionKey, (Asks, &BodyWalk)>,
+    ) {
         use crate::pool::{Results, Step};
         let rows: Rows<S> = RefCell::default();
-        let probed = |node: &Node| match asked.get(node) {
+        let probed = |node: &FunctionKey| match asked.get(node) {
             Some((Asks::First, walk)) => Some((*walk).clone()),
             _ => None,
         };
@@ -147,7 +148,7 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
         rows: &Rows<S>,
         key: Key,
         taken: Taken,
-    ) -> Option<Node> {
+    ) -> Option<FunctionKey> {
         let row = rows.borrow_mut().remove(&key);
         let row = row.expect("a row read on a worker is suspended until its finish");
         match taken {
@@ -164,7 +165,7 @@ impl<S: Source + Sync + 'static> Ahead<'_, '_, S> {
         db: &Db<ProgramInputs<S>>,
         row: Row<S>,
         (value, read): (crate::native::Tables, Read),
-    ) -> Option<Node> {
+    ) -> Option<FunctionKey> {
         let Read {
             reads,
             control,

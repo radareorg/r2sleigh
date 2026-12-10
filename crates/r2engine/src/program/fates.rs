@@ -216,12 +216,12 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for CallBoundary {
             (CalleeKey::Entry(_), World::Open) => None,
             (CalleeKey::Entry(entry), World::Closed) => {
                 // One decision reads another only through the forwarder component (ADR section 4).
-                if db.running("call-boundary") > 1 {
+                if db.running::<CallBoundary>() > 1 {
                     db.defect(format_args!(
                         "call-boundary {entry:#x} reached inside another"
                     ));
                 }
-                if db.running("register-effects") > 0 {
+                if db.running::<RegisterEffects>() > 0 {
                     db.defect(format_args!(
                         "call-boundary {entry:#x} reached from a register effect"
                     ));

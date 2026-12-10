@@ -127,7 +127,7 @@ impl crate::pool::Apart {
         let taken = snapshot.into_read();
         match ran {
             Err(crate::Stopped) => Ran::Stopped,
-            Ok(_) if taken.missed || self == Self::Missed => Ran::Here {
+            Ok(_) if taken.missed || self.misses() => Ran::Here {
                 missed: taken.missed,
             },
             Ok(value) => Ran::Read(value, taken),
@@ -619,8 +619,12 @@ mod tests {
             _ => None,
         };
         assert_eq!(here(ran(Apart::ByWork, true, false)), Some(true));
-        assert_eq!(here(ran(Apart::Missed, false, false)), Some(false));
-        assert_eq!(here(ran(Apart::Missed, true, false)), Some(true));
-        assert!(matches!(ran(Apart::Missed, false, true), Ran::Stopped));
+        assert!(matches!(ran(Apart::ByWork, false, true), Ran::Stopped));
+        #[cfg(feature = "pool_faults")]
+        {
+            assert_eq!(here(ran(Apart::Missed, false, false)), Some(false));
+            assert_eq!(here(ran(Apart::Missed, true, false)), Some(true));
+            assert!(matches!(ran(Apart::Missed, false, true), Ran::Stopped));
+        }
     }
 }

@@ -3553,8 +3553,6 @@ fn column_at(
         feeds: Box::default(),
         loaded: IdSet::new(slots),
         stack: Box::default(),
-        stack_feeds: Box::default(),
-        stack_loaded: Box::default(),
         formats: Box::default(),
         constants: Box::default(),
         vectors: walk
@@ -3695,21 +3693,20 @@ fn feed_stack(
     };
     let (spent, area_fed) = around.area;
     let stored = crate::semantic::stored_stack_homes(around.body, (at, spent), stack_pointer);
-    let mut stack_feeds = Vec::with_capacity(stored.len());
-    let mut stack_loaded = Vec::with_capacity(stored.len());
-    for (_, _, values) in &stored {
-        let mut fed = IdSet::new(around.registers.len() + area_fed.len());
+    let home = |(offset, widths, values): (i64, _, Vec<_>)| {
+        let mut feeds = IdSet::new(around.registers.len() + area_fed.len());
         for value in values {
-            fed.union_with(&dependents[*value]);
+            feeds.union_with(&dependents[value]);
         }
-        stack_loaded.push(fed.remove(around.memory()));
-        stack_feeds.push(fed);
-    }
-    column.stack_feeds = stack_feeds.into_boxed_slice();
-    column.stack_loaded = stack_loaded.into_boxed_slice();
-    column.stack = (stored.into_iter())
-        .map(|(offset, widths, _)| (offset, widths.into()))
-        .collect();
+        let loaded = feeds.remove(around.memory());
+        crate::arity::StackHome {
+            offset,
+            widths: Vec::into_boxed_slice(widths),
+            feeds,
+            loaded,
+        }
+    };
+    column.stack = stored.into_iter().map(home).collect();
 }
 
 /// The operands the printf literal at `address` consumes, none floating: a variadic callee's

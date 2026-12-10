@@ -207,8 +207,8 @@ struct Frame {
     held: bool,
     /// The `Newest` entries this held frame read, kept until its answer is held or not.
     pending: Pending,
-    /// The query this frame runs.
-    query: &'static str,
+    /// The query this frame runs, by its type.
+    query: Option<TypeId>,
     /// Whether a row it deposited beside its answer differs from the row held, or none was held:
     /// its answer then counts as changed though equal (D589).
     deposit_moved: bool,
@@ -473,8 +473,9 @@ impl<I: Inputs + 'static> Db<I> {
         }
     }
 
-    /// How many computations of the query named `query` are running, this one included.
-    pub fn running(&self, query: &'static str) -> usize {
+    /// How many computations of `Q` are running, this one included.
+    pub fn running<Q: Query<I>>(&self) -> usize {
+        let query = Some(TypeId::of::<Q>());
         (self.frames.borrow().iter())
             .filter(|frame| frame.query == query)
             .count()
@@ -780,7 +781,7 @@ impl<I: Inputs + 'static> Db<I> {
         }
         self.frames.borrow_mut().push(Frame {
             held: Q::RETENTION != Retention::Newest,
-            query: Q::NAME,
+            query: Some(TypeId::of::<Q>()),
             ..Frame::default()
         });
         let running = Running {
@@ -1114,7 +1115,7 @@ impl<Q: Query<I>, I: Inputs + 'static> Table<Q, I> {
         }
         db.frames.borrow_mut().push(Frame {
             held: Q::RETENTION != Retention::Newest,
-            query: Q::NAME,
+            query: Some(TypeId::of::<Q>()),
             ..Frame::default()
         });
         let frame = Running {
