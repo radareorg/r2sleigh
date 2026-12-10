@@ -77,9 +77,8 @@ document (iaito's), `jb` the same document with origins confined to one block,
 | `r2s.linear.count` | 3 | the functions `pd:sl` shows, 1 to 32 |
 | `r2s.threads` | every core, or `R2S_THREADS` | the workers callee bodies are read on, 1 to 4096 |
 
-radare2 before radare2#27708 evaluates `-e` once before plugins load, so
-`-e r2s.mode=...` also prints `variable 'r2s.mode' not found`; a later pass
-sets it.
+A startup `-e r2s.mode=...` needs radare2 at or after ee55ec5d75, which reads
+a plugin's keys once plugins load; an older radare2 reports the key unknown.
 
 The engine, not radare2, decides which function holds the seek. radare2's `af`
 start is a hint: it breaks a tie, and is walked where no function the engine

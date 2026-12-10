@@ -42,11 +42,10 @@ env:
   # a moving corpus would move the gate.
   TESTBINS_URL: https://github.com/radareorg/radare2-testbins
   TESTBINS_REF: 3bc992e70159372d999ef427b685091d9dc21fc1
-  # The radare2 the plugin is built and run against (ROADMAP D746, D754): the head of
-  # radareorg/radare2#27708 (the `-e` fix), a fork commit that a force-push of its branch makes
-  # unfetchable; a radareorg master commit once that PR merges.
-  RADARE2_URL: https://github.com/0verflowme/radare2
-  RADARE2_COMMIT: 373603d4957b6eaa3f31b16d5a5fbe17368a0f06
+  # The radare2 the plugin is built and run against (ROADMAP D746, D754): a radareorg master
+  # commit at or after ee55ec5d75, which reads a plugin's `-e` keys once plugins load.
+  RADARE2_URL: https://github.com/radareorg/radare2
+  RADARE2_COMMIT: e2b569007aca386666d430ef6bd8476a84936b2c
   # iaito master, the first commit with its r2sleigh decompiler and the test that drives it.
   IAITO_URL: https://github.com/radareorg/iaito
   IAITO_COMMIT: f34be846ebe44c2602d84882449431b6cdfc280a

@@ -158,9 +158,9 @@ radare2 may host `r2s` as a core plugin at the `r2s` boundary only (ruling
 - None of radare2's analysis: no names, types, variables, blocks or calling
   conventions, and nothing written back. Its function start is a hint; the
   engine owns the function containing the seek.
-- radare2 master at or after #27362 (d6af0a7ff9, `cmd.pdc`) until a release
-  holds it; the build refuses an ABI below 176 but cannot tell a 176 build
-  from before #27362.
+- radare2 master at or after ee55ec5d75 (a plugin's `-e` keys read once
+  plugins load; #27362's `cmd.pdc` before it) until a release holds it; the
+  build refuses an ABI below 176 but cannot tell which commit a build holds.
 
 ## Command Surface
 
