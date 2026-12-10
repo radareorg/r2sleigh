@@ -8491,6 +8491,41 @@ fn an_index_bounded_only_by_its_type_reaches_no_further_than_the_frame() {
     );
 }
 
+/// i386, go_stripped `0x080afdb0` reduced: `test byte [ebp-0x30], 2` lifts `ebp + 0xffffffd0`,
+/// displaced from the saved ebp's slot (D761).
+const FRAME_POINTER_BELOW: &[u8] = &[
+    0x72, 0x11, // 1000 jb 0x1013
+    0x55, // 1002 push ebp
+    0x89, 0xe5, // 1003 mov ebp, esp
+    0x57, // 1005 push edi
+    0x83, 0xec, 0x3c, // 1006 sub esp, 0x3c
+    0x74, 0x01, // 1009 je 0x100c
+    0xc3, // 100b ret
+    0x75, 0x05, // 100c jne 0x1013
+    0xf6, 0x45, 0xd0, 0x02, // 100e test byte [ebp-0x30], 2
+    0xc3, // 1012 ret
+    0x83, 0xec, 0x0c, // 1013 sub esp, 0xc
+    0x6a, 0x65, // 1016 push 0x65
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1018 int3, padding
+];
+
+/// A displacement is signed at its width (D761): `ebp-0x30` is 0x34 below the entry stack pointer,
+/// not 4 GiB above the saved ebp, so no frame object is sized past the frame and `afv` describes it.
+#[test]
+fn a_frame_pointer_displacement_is_signed_at_its_width() {
+    let functions = [("f", BASE, 0x19)];
+    let literal = common::Literal::of_code(FRAME_POINTER_BELOW, &functions).in_i386();
+    let mut open = r2engine::program::OpenProgram::of(literal);
+    let prepared = open.prepared(BASE).expect("it prepares");
+    let slots = &prepared.artifact().artifact().certificates().stack_slots;
+    let framed = (slots.values()).all(|slot| slot.size.is_none_or(|size| size <= 0x40));
+    assert!(framed, "{slots:?}");
+    let info = open.function_info(BASE).expect("it is described");
+    let huge = (info.locals.iter()).find(|local| local.ty.contains("4294"));
+    assert!(huge.is_none(), "{:?}", info.locals);
+}
+
 /// A masked byte store and a store at an index no range bounds into one stack buffer, then a read
 /// past the 16 bytes the mask admits. The mask alone proved a 16-byte array that nothing reads, so
 /// staged elided both stores.

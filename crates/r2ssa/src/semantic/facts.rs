@@ -2323,23 +2323,23 @@ impl<'a> ObjectModelBuilder<'a> {
     fn displaced_parent(&self, graph: &SsaGraph, value_id: ValueId) -> Option<(ValueId, i64)> {
         let inst = graph.inst(graph.def_inst(value_id)?)?;
         let rooted = |id: &ValueId| resolve_stack_root(self.facts, *id).is_some();
-        let var = |id: &ValueId| graph.var(*id);
+        // A displacement is signed at its width: i386's `ebp - 0x34` adds 0xffffffcc (D761).
+        let delta = |id: &ValueId| {
+            let var = graph.var(*id);
+            var.constant_bits()
+                .map(|bits| crate::constant::sign_extend(bits, var.size))
+        };
         match &inst.payload {
             crate::InstPayload::Op(crate::SSAOp::IntAdd { a, b, .. }) => {
-                match (
-                    rooted(a),
-                    var(b).constant_bits(),
-                    rooted(b),
-                    var(a).constant_bits(),
-                ) {
-                    (true, Some(delta), _, _) => Some((*a, delta as i64)),
-                    (_, _, true, Some(delta)) => Some((*b, delta as i64)),
+                match (rooted(a), delta(b), rooted(b), delta(a)) {
+                    (true, Some(delta), _, _) => Some((*a, delta)),
+                    (_, _, true, Some(delta)) => Some((*b, delta)),
                     _ => None,
                 }
             }
             crate::InstPayload::Op(crate::SSAOp::IntSub { a, b, .. }) => {
-                let delta = var(b).constant_bits()?;
-                rooted(a).then(|| (*a, (delta as i64).wrapping_neg()))
+                let delta = delta(b)?;
+                rooted(a).then(|| (*a, delta.wrapping_neg()))
             }
             crate::InstPayload::Op(
                 crate::SSAOp::Copy { src, .. }

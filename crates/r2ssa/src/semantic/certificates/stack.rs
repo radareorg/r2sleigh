@@ -1301,9 +1301,13 @@ pub(crate) fn accessed_object_extent(
             // so the frame's ceiling ends it however far the range admits (`shared::clipped`).
             u32::try_from(ceiling.map_or(end, |ceiling| end.min(ceiling))).ok()?
         } else {
-            u32::try_from(access.object_offset?)
+            let end = u32::try_from(access.object_offset?)
                 .ok()?
-                .checked_add(access.width)?
+                .checked_add(access.width)?;
+            // An exact access past the frame's ceiling is in no one object: the layout answers.
+            ceiling
+                .is_none_or(|ceiling| u64::from(end) <= ceiling)
+                .then_some(end)?
         };
         extent = extent.max(end);
     }
