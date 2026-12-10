@@ -1246,6 +1246,12 @@ impl Uncontained {
     pub fn is_empty(&self) -> bool {
         self.registers.is_empty() && self.handed.is_empty() && self.area.is_empty()
     }
+
+    /// Whether the check held the row to nothing: no slot witnessed, or every slot readable.
+    pub fn is_vacuous(&self) -> bool {
+        let (witnessed, may_read, slots) = self.witnessed;
+        witnessed == 0 || may_read == slots
+    }
 }
 
 /// A1 apart from recovery (D730): each slot read raw, or a call may find where its callee may read,
@@ -2410,6 +2416,18 @@ mod tests {
         let mut unhanded = body;
         unhanded.columns[0].handed = None;
         assert_eq!(uncontained(&unhanded, &settled, &none), None);
+    }
+
+    /// A check is vacuous where it witnesses no slot or the row may read every slot (D768).
+    #[test]
+    fn a_check_witnessing_nothing_or_bounding_nothing_is_vacuous() {
+        let check = |witnessed| Uncontained {
+            witnessed,
+            ..Uncontained::default()
+        };
+        assert!(check((0, 1, 4)).is_vacuous());
+        assert!(check((2, 4, 4)).is_vacuous());
+        assert!(!check((2, 3, 4)).is_vacuous());
     }
 
     /// D744: under a convention that assigns by type, a body reading every slot and handing two

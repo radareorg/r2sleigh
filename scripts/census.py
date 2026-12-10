@@ -565,6 +565,18 @@ def count_cases(args):
 
 STATS = ROOT / "scripts/stats_baseline.txt"
 STAT = re.compile(r"^r2s: stats: (\S+) (\d+)$", re.MULTILINE)
+SCAN_SITE = re.compile(r"^r2s: scans at (\S+) (\d+)$", re.MULTILINE)
+
+
+def printed_stats(stderr):
+    """The counts an `R2S_STATS=1` process printed (crates/r2s/src/main.rs `report_stats`), by name:
+    every reader of them reads them here (D768)."""
+    return {name: int(count) for name, count in STAT.findall(stderr)}
+
+
+def printed_scan_sites(stderr):
+    """The element visits a `work-meter` build's `R2S_STATS=1` process printed by call site (D417)."""
+    return {site: int(count) for site, count in SCAN_SITE.findall(stderr)}
 
 
 def stats_of(binary, command, executable, threads=1):
@@ -573,7 +585,7 @@ def stats_of(binary, command, executable, threads=1):
     argv, _ = invocation(executable, binary, command, threads)
     done = subprocess.run(argv, capture_output=True, text=True, errors="replace",
                           env={**os.environ, "R2S_STATS": "1"})
-    found = dict((name, int(count)) for name, count in STAT.findall(done.stderr))
+    found = printed_stats(done.stderr)
     if done.returncode != 0 or not found:
         sys.exit(f"{binary.name}: `{command}` exited {done.returncode} and printed {len(found)} stats")
     return found
@@ -592,7 +604,7 @@ def stats_lines(path=STATS):
 # Stats a sound engine holds at 0 in every case, whatever the baseline says: no bless moves them.
 ZERO = ("defects", "arity_unwitnessed", "unwalked", "arity_uncontained")
 # A1's witness, which only a `ci`-profile build runs and prints (D743).
-WITNESS = ("arity_contained", "arity_uncontained")
+WITNESS = ("arity_contained", "arity_uncontained", "arity_vacuous", "arity_unchecked")
 NO_WITNESS = "this build runs no A1 witness (D743): build r2s with `--profile ci`"
 
 
@@ -644,7 +656,8 @@ def stats_cases(args):
         header = ("# R2S_STATS=1 counts per census.py TIMED case, held exactly by `census.py stats` (ROADMAP D403).\n"
                   "# A move either way fails; rewrite with `census.py stats --bless` and name the cause.\n"
                   "# Release work only: a release and a `ci`-profile build print the same counts, but for\n"
-                  "# A1's witness (arity_contained, arity_uncontained), which only a `ci` build prints (D743).\n")
+                  "# A1's witness (arity_contained, _uncontained, _vacuous, _unchecked), which only a `ci` build\n"
+                  "# prints (D743, D768).\n")
         Path(args.baseline).write_text(header + "".join(
             f"{case} | {stat} | {count}\n" for (case, stat), count in sorted(measured.items())))
         return
@@ -681,10 +694,10 @@ PANIC = re.compile(r"^thread .* panicked at (\S+?):?$", re.MULTILINE)
 
 
 def contained(binary, executable):
-    """A1's containment over `afi` of every function in one session: the settled rows checked and
-    failed, each function `afl` lists with whether a row was checked for it, the trace line naming
-    each failure, and each panic or failed session; `None` for an architecture the build decodes
-    no code for."""
+    """A1's containment over `afi` of every function in one session: the settled rows checked, failed
+    and vacuous as the engine counts them, each function `afl` lists with whether a row was checked
+    for it, the trace line naming each failure, and each panic or failed session; `None` for an
+    architecture the build decodes no code for."""
     listing = r2s(binary, "afl", executable)
     if UNDECODED.search(listing):
         return None
@@ -697,25 +710,22 @@ def contained(binary, executable):
     done = subprocess.run(argv, input=script, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                           text=True, errors="replace", env={**os.environ, "R2S_STATS": "1",
                                                             "R2DEC_TRACE_REFUSAL": "arity-containment"})
-    counted = dict((name, int(count)) for name, count in STAT.findall(done.stderr))
+    counted = printed_stats(done.stderr)
     broken = [f"panicked at {at}" for at in PANIC.findall(done.stderr)]
     if done.returncode != 0 or not counted:
         broken.append(f"`aa; afi` of every function exited {done.returncode} and printed no stats")
         return 0, 0, [(f, "no row") for f in functions], [], 0, broken
-    if "arity_contained" not in counted:
-        sys.exit(f"{binary.name}: {NO_WITNESS}")
+    if missing := [stat for stat in WITNESS if stat not in counted]:
+        sys.exit(f"{binary.name}: prints no {', '.join(missing)}: {NO_WITNESS}")
+    # The trace names entries for the listing alone: every count, so every verdict, is the engine's (D768).
     traced = [line.split(": ", 1)[-1] for line in done.stderr.splitlines() if "arity-containment" in line]
     def entries(suffix):
         return {int(line.split(":")[0], 16) for line in traced if line.endswith(suffix)}
     checked, declared = entries(": checked"), entries(": unchecked, no recovered skeleton")
-    # `N witnessed, M may be read of S`: a row with nothing witnessed, or every slot readable, is vacuous.
-    shapes = [tuple(map(int, re.findall(r"\d+", line.split(": ", 1)[1])[:3]))
-              for line in traced if line.endswith(": checked")]
-    vacuous = sum(witnessed == 0 or may == slots for witnessed, may, slots in shapes)
     named = [line for line in traced if "not in may-read" in line]
-    rows, failed = counted.get("arity_contained", 0), counted.get("arity_uncontained", 0)
     marked = {f: "checked" if int(f, 16) in checked else "no skeleton" if int(f, 16) in declared else "no row"
               for f in functions}
+    rows, failed, vacuous = counted["arity_contained"], counted["arity_uncontained"], counted["arity_vacuous"]
     return rows, failed, list(marked.items()), named, vacuous, broken
 
 
@@ -726,7 +736,7 @@ def witness_runs(binaries, executable):
         argv, _ = invocation(executable, binary, "afl", 1)
         done = subprocess.run(argv, capture_output=True, text=True, errors="replace",
                               env={**os.environ, "R2S_STATS": "1"})
-        counted = dict(STAT.findall(done.stderr))
+        counted = printed_stats(done.stderr)
         if done.returncode == 0 and counted:
             return WITNESS[0] in counted
     sys.exit("contain: no binary this build decodes")

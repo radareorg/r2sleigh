@@ -870,15 +870,16 @@ arity. It has two halves: what the body's own operations read, and what its call
   exact dual of settle's per-entry-slot `reaches`, each entry one `reaches` admits); each raw area slot no settled
   area slot covers, where the area is not unknown or past its budget and no floor reads past its
   parameters with no list. `Arity` runs it on every member of every component it solves, and
-  `Analysed` asks a root's own row, which no caller asks. It counts `arity_contained` and
-  `arity_uncontained` (`R2S_STATS=1`), traces each row under `R2DEC_TRACE_REFUSAL`
+  `Analysed` asks a root's own row, which no caller asks. It counts `arity_contained`,
+  `arity_uncontained`, `arity_vacuous` and `arity_unchecked` (`R2S_STATS=1`; `contain`'s counts and
+  verdicts are these, the trace only naming entries, D768), traces each row under `R2DEC_TRACE_REFUSAL`
   (`arity-containment`: slots witnessed, may be read, of how many; a violation named; a body with no
   recovered skeleton, a declared interface, `unchecked`), and asserts once per `Arity`, after every
   row is counted, in debug builds. It never moves an arity: it observes.
 - **Where it runs** (D743, ruling 2026-12-03): where debug assertions do (`r2ssa::arity::WITNESS`),
   the `ci` profile every CI gate grades and the dev and test builds. A release build computes no
-  `RawReads`, no hand-on marks and no check, and prints neither count, so `census.py contain` refuses
-  it; `census.py stats` holds the two counts only where a build prints them, and blesses only there
+  `RawReads`, no hand-on marks and no check, and prints none of its counts, so `census.py contain` refuses
+  it; `census.py stats` holds its counts only where a build prints them, and blesses only there
   (CI's step passes `--witness`, refusing a build that prints none). The skeleton's witness fields
   (`raw`, a column's `handed`, an area read's `raw`) are `None` there, and `uncontained` with them,
   so no consumer reads an empty witness as a fact. `Analysed` still asks the root's own `Arity` row

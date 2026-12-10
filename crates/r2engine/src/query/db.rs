@@ -180,6 +180,10 @@ pub struct DbStats {
     pub arity_contained: u64,
     /// Of those, the bodies whose settled may-read set misses a slot they read raw: 0 (D730).
     pub arity_uncontained: u64,
+    /// Of those, the checks that held the row to nothing (`Uncontained::is_vacuous`, D768).
+    pub arity_vacuous: u64,
+    /// Settled bodies A1 could not check, no skeleton recovered for them (D768).
+    pub arity_unchecked: u64,
 }
 
 /// A held answer found good, with what it depends on.
@@ -403,11 +407,18 @@ impl<I: Inputs + 'static> Db<I> {
         self.stats.borrow_mut().arity_unwitnessed += 1;
     }
 
-    /// Count a settled body A1's containment was checked on, and whether it holds (D730).
-    pub fn note_arity_contained(&self, holds: bool) {
+    /// Count a settled body A1's containment was checked on, whether it holds and whether the
+    /// check was vacuous (D730, D768).
+    pub fn note_arity_contained(&self, holds: bool, vacuous: bool) {
         let mut stats = self.stats.borrow_mut();
         stats.arity_contained += 1;
         stats.arity_uncontained += u64::from(!holds);
+        stats.arity_vacuous += u64::from(vacuous);
+    }
+
+    /// Count a settled body A1 could not check, having no recovered skeleton (D768).
+    pub fn note_arity_unchecked(&self) {
+        self.stats.borrow_mut().arity_unchecked += 1;
     }
 
     /// Count a program-graph condensation's nodes entered and edges followed (D412).

@@ -24,6 +24,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from census import printed_scan_sites, printed_stats  # noqa: E402
+
 BUDGET = 2.3
 # A dimension graded past N = 64: a superlinear term with a small constant passes there (D693's
 # reaching walks read 2.07 at 64 and 2.42 at 512 in one block; D457's 2.26 at 64, 2.44 at 128).
@@ -151,12 +154,10 @@ def scans(r2s, binary, address):
     by call site."""
     done = subprocess.run([r2s, "-q", "-c", f"aa; pdd @ {address}", str(binary)],
                           env={**os.environ, "R2S_STATS": "1"}, capture_output=True, text=True)
-    found = re.search(r"^r2s: stats: scans (\d+)$", done.stderr, re.MULTILINE)
-    if done.returncode != 0 or not found:
+    found = printed_stats(done.stderr).get("scans")
+    if done.returncode != 0 or found is None:
         sys.exit(f"{binary}: exited {done.returncode} with no scans line; is {r2s} a work-meter build?")
-    sites = {site: int(count) for site, count in
-             re.findall(r"^r2s: scans at (\S+) (\d+)$", done.stderr, re.MULTILINE)}
-    return int(found.group(1)), sites
+    return found, printed_scan_sites(done.stderr)
 
 
 def superlinear(n, fixed, one, two):

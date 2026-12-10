@@ -81,6 +81,10 @@ pub struct AnalysisStats {
     pub arity_contained: Option<u64>,
     /// Of those, the bodies whose may-read set misses a slot they read raw: 0 (D730).
     pub arity_uncontained: Option<u64>,
+    /// Of those, the checks with no slot witnessed or every slot readable (D768).
+    pub arity_vacuous: Option<u64>,
+    /// Settled bodies A1 could not check, having no recovered skeleton (D768).
+    pub arity_unchecked: Option<u64>,
 }
 pub use proved::Proved;
 pub use r2source::confidence::{Confidence, Fact, Mark};

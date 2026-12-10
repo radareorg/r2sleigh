@@ -522,6 +522,7 @@ fn contained<S: Source + Sync + 'static>(
         return None;
     }
     let Some(uncontained) = uncontained else {
+        db.note_arity_unchecked();
         r2il::refusal_evidence!(
             "arity-containment",
             "{:#x}: unchecked, no recovered skeleton",
@@ -529,7 +530,7 @@ fn contained<S: Source + Sync + 'static>(
         );
         return None;
     };
-    db.note_arity_contained(uncontained.is_empty());
+    db.note_arity_contained(uncontained.is_empty(), uncontained.is_vacuous());
     let (witnessed, may_read, slots) = uncontained.witnessed;
     r2il::refusal_evidence!(
         "arity-containment",

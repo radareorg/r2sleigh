@@ -757,6 +757,8 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
             arity_unwitnessed: self.db.stats().arity_unwitnessed,
             arity_contained: (r2ssa::arity::WITNESS).then(|| self.db.stats().arity_contained),
             arity_uncontained: (r2ssa::arity::WITNESS).then(|| self.db.stats().arity_uncontained),
+            arity_vacuous: (r2ssa::arity::WITNESS).then(|| self.db.stats().arity_vacuous),
+            arity_unchecked: (r2ssa::arity::WITNESS).then(|| self.db.stats().arity_unchecked),
         }
     }
 

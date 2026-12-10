@@ -116,6 +116,8 @@ fn a_listing_prepares_no_function_and_builds_no_binding_plan() {
     let nothing = r2engine::query::AnalysisStats {
         arity_contained: witness,
         arity_uncontained: witness,
+        arity_vacuous: witness,
+        arity_unchecked: witness,
         ..Default::default()
     };
     assert_eq!(

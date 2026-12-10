@@ -612,8 +612,10 @@ class StatsRatchet(unittest.TestCase):
         self.assertEqual(census.stats_nonzero(counted), ["bash pdf: arity_uncontained 1, held at 0"])
 
     def test_the_baseline_reads_back_what_the_printer_writes(self) -> None:
-        text = "r2s: stats: sealed.computed 12\nr2s: stats: frames_built 7\n"
-        self.assertEqual(census.STAT.findall(text), [("sealed.computed", "12"), ("frames_built", "7")])
+        text = ("r2s: stats: sealed.computed 12\nr2s: stats: frames_built 7\n"
+                "r2s: stats: call_reads_built 3 of 4 rows, 0 reloaded of 9\nr2s: scans at a.rs:1 5\n")
+        self.assertEqual(census.printed_stats(text), {"sealed.computed": 12, "frames_built": 7})
+        self.assertEqual(census.printed_scan_sites(text), {"a.rs:1": 5})
 
 
 class WitnessInCiOnly(unittest.TestCase):
@@ -685,22 +687,25 @@ class WitnessInCiOnly(unittest.TestCase):
 
 
 class Containment(unittest.TestCase):
-    """D730: A1 on every settled row, read from one traced session's counts per binary."""
+    """D730: A1 on every settled row, read from one traced session's counts per binary; every count
+    is the engine's, the trace naming entries for the listing alone (D768)."""
 
-    def run_over(self, runs: dict[Path, tuple[int, int, str]], *paths: str) -> tuple[int | None, str]:
+    def run_over(self, runs: dict[Path, tuple[int, int, int, str]], *paths: str) -> tuple[int | None, str]:
         def run(argv, input=None, **_):
             if argv[-2] == "afl":
                 return mock.Mock(returncode=0, stderr="r2s: stats: arity_contained 0\n")
             self.assertEqual(input, "aa\nafi @ 0x1000\nafi @ 0x2000\nq\n")
             self.assertEqual(argv, ["r2s", str(argv[-1])])
-            checked, failed, trace = runs[Path(argv[-1])]
+            checked, failed, vacuous, trace = runs[Path(argv[-1])]
             if checked < 0:
                 return mock.Mock(returncode=101, stderr=trace)
-            stats = f"r2s: stats: arity_contained {checked}\nr2s: stats: arity_uncontained {failed}\n"
+            counts = {"arity_contained": checked, "arity_uncontained": failed, "arity_vacuous": vacuous,
+                      "arity_unchecked": 0}
+            stats = "".join(f"r2s: stats: {stat} {count}\n" for stat, count in counts.items())
             return mock.Mock(returncode=0, stderr=stats + trace)
 
         def listing(binary, command, executable):
-            if runs.get(Path(binary), (0, 0, ""))[2] == "undecoded":
+            if runs.get(Path(binary), (0, 0, 0, ""))[3] == "undecoded":
                 return "r2s: this build decodes no PowerPC code\n"
             return "0x1000 1 2 main\n0x2000 1 2 f\n"
 
@@ -731,7 +736,8 @@ class Containment(unittest.TestCase):
                                   "0x2000: 0 witnessed, 1 may be read of 14: checked")
             declared = self.traced("0x1000: 1 witnessed, 14 may be read of 14: checked",
                                    "0x2000: unchecked, no recovered skeleton")
-            runs = {Path(root) / "shown" / "a": (3, 0, checked), Path(root) / "shown" / "b.so.6": (4, 0, declared)}
+            runs = {Path(root) / "shown" / "a": (3, 0, 1, checked),
+                    Path(root) / "shown" / "b.so.6": (4, 0, 1, declared)}
             code, out = self.run_over(runs, root)
         self.assertIsNone(code)
         self.assertIn("contain: 7 settled rows (2 vacuous: nothing witnessed or every slot readable), 3 of 4 "
@@ -745,12 +751,35 @@ class Containment(unittest.TestCase):
             binary.write_bytes(ELF)
             trace = self.traced("0x1000: 1 witnessed, 1 may be read of 14: checked",
                                 "0x1000: read raw, not in may-read: slots [1], handed on [], argument-area slots []")
-            code, out = self.run_over({binary: (27, 1, trace)}, str(binary))
+            code, out = self.run_over({binary: (27, 1, 0, trace)}, str(binary))
         self.assertEqual(code, 1)
         self.assertIn("1 of 27 settled rows miss a slot read raw", out)
         self.assertIn("0x1000: read raw, not in may-read: slots [1]", out)
         self.assertIn("shapes: no row: 0x2000", out)
 
+    def test_a_reworded_trace_moves_no_count_and_no_verdict(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            binary = Path(root) / "shapes"
+            binary.write_bytes(ELF)
+            reworded = self.traced("0x1000: 0 of 14 slots held, 14 readable: A1 holds")
+            code, out = self.run_over({binary: (27, 0, 5, reworded)}, str(binary))
+            self.assertIsNone(code, out)
+            self.assertIn("contain: 27 settled rows (5 vacuous: nothing witnessed or every slot readable)", out)
+            code, out = self.run_over({binary: (27, 1, 5, reworded)}, str(binary))
+        self.assertEqual(code, 1)
+        self.assertIn("1 of 27 settled rows miss a slot read raw", out)
+
+    def test_a_build_printing_part_of_the_witness_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            binary = Path(root) / "old"
+            binary.write_bytes(ELF)
+            done = mock.Mock(returncode=0, stderr="r2s: stats: arity_contained 3\nr2s: stats: arity_uncontained 0\n")
+            with mock.patch.object(census, "r2s", return_value="0x1000 1 2 main\n"), \
+                    mock.patch.object(census, "invocation", side_effect=lambda r2s, b, c, w: ([r2s, c, str(b)], 1)), \
+                    mock.patch.object(census.subprocess, "run", return_value=done):
+                with self.assertRaises(SystemExit) as stopped:
+                    census.contained(binary, "r2s")
+        self.assertIn("prints no arity_vacuous, arity_unchecked", str(stopped.exception.code))
 
     def test_a_panic_or_a_failed_session_fails_and_an_undecoded_binary_is_counted_apart(self) -> None:
         with tempfile.TemporaryDirectory() as root:
@@ -758,8 +787,8 @@ class Containment(unittest.TestCase):
                 (Path(root) / name).write_bytes(ELF)
             checked = self.traced("0x1000: 1 witnessed, 2 may be read of 14: checked")
             panicked = checked + "thread 'main' (7) panicked at crates/x.rs:1:2:\nattempt to add with overflow\n"
-            runs = {Path(root) / "panics": (1, 0, panicked), Path(root) / "dies": (-1, 0, "Killed\n"),
-                    Path(root) / "ppc": (0, 0, "undecoded"), Path(root) / "fine": (1, 0, checked)}
+            runs = {Path(root) / "panics": (1, 0, 0, panicked), Path(root) / "dies": (-1, 0, 0, "Killed\n"),
+                    Path(root) / "ppc": (0, 0, 0, "undecoded"), Path(root) / "fine": (1, 0, 0, checked)}
             code, out = self.run_over(runs, root)
         self.assertEqual(code, 1)
         self.assertIn("panics: panicked at crates/x.rs:1:2", out)
