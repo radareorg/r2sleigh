@@ -59,9 +59,10 @@ jobs:
   #
   # Every push runs the first tier: format, Clippy, tests (the golden files,
   # the census among them), Dylints, dependencies, the build, certification,
-  # the radare2 differential, hostile input, source-gold, the radare2 plugin and
-  # iaito's decompiler test. The second tier, both equivalence ratchets, Kani,
-  # release timing against the base and the coverage sweep (41 of 57 jobs, most
+  # the radare2 differential, hostile input, source-gold, the radare2 plugin,
+  # iaito's decompiler test, the leftover checks and, on a pull request, mutants on
+  # its changed lines (D769). The second tier, both equivalence ratchets, Kani,
+  # release timing against the base and the coverage sweep (41 of 62 jobs, most
   # of the runner-minutes), runs on master, nightly,
   # by hand, in the merge queue, on a pull request whose base is master (the
   # next to merge) or that carries the `full-ci` label, and when
@@ -172,6 +173,76 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: python3 scripts/comment_runs.py --base "$BASE"
+
+  # ── Leftovers are caught at the PR, not by audit (ROADMAP D769) ────
+  #
+  # The anti-hack ast-grep rules and the dead doc identifiers, each held to its committed
+  # baseline, and the seeded cases of the workspace lint table Clippy denies (`unreachable_pub`,
+  # `allow_attributes_without_reason`): about a minute, most of it the toolchain.
+  leftovers:
+    name: Leftovers (anti-hack rules, doc identifiers, lint seeds)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      AST_GREP_VERSION: 0.51.3
+      AST_GREP_SHA256: 22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef47342c1ec7d80897ca47
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the toolchain the repository pins
+        run: rustup toolchain install --profile minimal --component clippy
+      - name: Install ast-grep
+        run: |
+          zip="$RUNNER_TEMP/ast-grep.zip"
+          curl -sSfL -o "$zip" \
+            "https://github.com/ast-grep/ast-grep/releases/download/$AST_GREP_VERSION/app-x86_64-unknown-linux-gnu.zip"
+          echo "$AST_GREP_SHA256  $zip" | sha256sum -c -
+          unzip -q -d "$RUNNER_TEMP/ast-grep" "$zip"
+          echo "$RUNNER_TEMP/ast-grep" >> "$GITHUB_PATH"
+      - name: Rules, identifiers and lint seeds
+        run: bash scripts/quality-gate.sh --only leftovers
+
+  # ── cargo-mutants on the pull request's changed lines (ROADMAP D769) ──
+  #
+  # Each mutant on a changed line of `crates/*/src` runs its package's tests; a missed one fails.
+  # Bounded: more than scripts/mutants_diff.py's budget fails before a build, and the budget's
+  # mutants are sliced over the shards below (doc/rewrite_quality_gates.md has the costs).
+  mutants-diff:
+    name: Mutants on the changed lines (${{ matrix.shard }})
+    # A round's branch is the sum of its items, each graded at its own pull request.
+    if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'round-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/4, 2/4, 3/4, 4/4]
+    env:
+      # One shared target with one job: the copies cargo-mutants builds reuse its dependencies.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      R2SLEIGH_MUTANTS_BASE: ${{ github.event.pull_request.base.sha }}
+      R2SLEIGH_MUTANTS_SHARD: ${{ matrix.shard }}
+      R2SLEIGH_MUTANTS_TEST_TOOL: nextest
+    steps:
+      - name: Free disk
+        run: |
+          sudo nohup rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            >/dev/null 2>&1 &
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install the toolchain the repository pins
+        run: rustup toolchain install --profile minimal
+      # r2rewrite's rule proofs link Z3.
+      - name: Install Z3
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libz3-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: mutants-diff
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0,cargo-nextest
+      - name: Each mutant on a changed line is caught
+        run: bash scripts/quality-gate.sh --only diff-mutants
 
   # ── Every baseline source is in an equivalence shard (ROADMAP D43) ──
   #

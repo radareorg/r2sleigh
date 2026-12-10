@@ -17,6 +17,9 @@ Phases (and the CI job that runs each, doc/rewrite_quality_gates.md):
              tools/dylints/r2sleigh_lints/warning-baseline.txt     (dylint)
   kani       every Kani harness in the repo                        (kani, second tier)
   mutants    targeted cargo mutants for crates/r2ssa/src/var.rs    (local only)
+  diff-mutants  cargo mutants on the lines changed since a base      (mutants-diff, pull requests)
+  leftovers  anti-hack ast-grep rules, dead doc identifiers, the
+             workspace lint table's seeded cases (D769)            (leftovers)
   contracts  the harness and gate contracts, pure Python           (capture-gate)
   frame      frame agreement (scripts/frame_agree.py, D633)        (local only)
   equiv      the equivalence harness's tests, then the gate        (equivalence jobs)
@@ -24,10 +27,13 @@ Phases (and the CI job that runs each, doc/rewrite_quality_gates.md):
 Environment:
   R2SLEIGH_MUTANTS_JOBS     Jobs for cargo mutants, default: 2
   R2SLEIGH_MUTANTS_TIMEOUT  Global cargo mutants timeout seconds, default: 300
+  R2SLEIGH_MUTANTS_BASE     diff-mutants' base commit, default: origin/master
+  R2SLEIGH_MUTANTS_SHARD    diff-mutants' slice K/N, default: all of it
+  R2SLEIGH_MUTANTS_TEST_TOOL  diff-mutants' test runner, cargo or nextest, default: cargo
 EOF
 }
 
-all_phases="deps lint rewrite dylint kani mutants contracts frame equiv"
+all_phases="deps lint rewrite dylint kani mutants diff-mutants leftovers contracts frame equiv"
 dry_run=0
 only=""
 while [ "$#" -gt 0 ]; do
@@ -167,11 +173,12 @@ fi
 phase "Tool availability checks"
 require_file Cargo.toml
 if selected deps || selected lint || selected rewrite || selected dylint || selected kani || selected mutants \
-    || selected frame || selected equiv; then
+    || selected diff-mutants || selected leftovers || selected frame || selected equiv; then
     require_command cargo "install Rust from https://rustup.rs/"
     require_command rustup "install Rust from https://rustup.rs/"
 fi
-if selected dylint || selected contracts || selected frame || selected equiv; then
+if selected dylint || selected diff-mutants || selected leftovers || selected contracts || selected frame \
+    || selected equiv; then
     require_command python3 "install Python 3"
 fi
 if selected deps; then
@@ -204,6 +211,15 @@ fi
 if selected mutants; then
     require_pattern "next_version_is_checked_and_monotonic" crates/r2ssa/src/var.rs
     require_command cargo-mutants "cargo install --locked cargo-mutants"
+fi
+if selected diff-mutants; then
+    require_command git "install git"
+    require_command cargo-mutants "cargo install --locked cargo-mutants"
+fi
+if selected leftovers; then
+    require_command git "install git"
+    require_command cargo-clippy "rustup component add clippy"
+    require_command ast-grep "unzip ast-grep 0.51.3 from https://github.com/ast-grep/ast-grep/releases onto PATH"
 fi
 
 if [ "$missing_count" -ne 0 ]; then
@@ -269,6 +285,26 @@ if selected mutants; then
         --timeout "$mutants_timeout" \
         --no-times \
         --output "$mutants_out/mutants-r2ssa-var"
+fi
+
+if selected diff-mutants; then
+    phase "cargo mutants on the changed lines"
+    # D769: each mutant on a line changed since the base runs its package's tests; a missed one fails.
+    mutants_args=(--base "${R2SLEIGH_MUTANTS_BASE:-origin/master}" --jobs "${R2SLEIGH_MUTANTS_JOBS:-1}"
+        --test-tool "${R2SLEIGH_MUTANTS_TEST_TOOL:-cargo}")
+    if [ -n "${R2SLEIGH_MUTANTS_SHARD:-}" ]; then
+        mutants_args+=(--shard "$R2SLEIGH_MUTANTS_SHARD")
+    fi
+    run python3 scripts/mutants_diff.py "${mutants_args[@]}"
+fi
+
+if selected leftovers; then
+    phase "Leftovers: anti-hack rules, doc identifiers, the lint table (D769)"
+    for test in anti_hack doc_identifiers workspace_lints mutants_diff; do
+        run python3 "scripts/test_$test.py"
+    done
+    run python3 scripts/anti_hack.py
+    run python3 scripts/doc_identifiers.py
 fi
 
 if selected contracts; then

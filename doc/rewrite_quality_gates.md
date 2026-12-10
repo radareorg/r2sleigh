@@ -25,6 +25,8 @@ Phases
 | `dylint` | `cargo dylint --path tools/dylints/r2sleigh_lints --workspace -- --all-features --lib --bins`, its warning count held to `warning-baseline.txt` by `scripts/dylint_ratchet.py` | `dylint` job, every push |
 | `kani` | every crate whose `src` holds a `kani::proof` harness; r2dec's proves D540's shift fold (`render/terms.rs`) | `kani` job, second tier (about 21 minutes, 18 of them r2ssa's strided division proof) |
 | `mutants` | `cargo mutants` on `crates/r2ssa/src/var.rs`, each mutant built in its own tree (`CARGO_TARGET_DIR` unset), what it must not mutate (the Kani harnesses, the disjoint flag bits' `|`) marked `#[cfg_attr(test, mutants::skip)]` in the source with its reason; output in `$CARGO_TARGET_DIR/quality-gate/mutants-r2ssa-var` (default `target/`); 82 mutants, 69 caught and 13 unviable, in about 14 minutes | local only |
+| `diff-mutants` | `scripts/mutants_diff.py`: `cargo mutants --in-diff` over the lines of `crates/*/src` changed since `R2SLEIGH_MUTANTS_BASE` (default `origin/master`), each mutant tested by its own package's suite for at most 900 s; a missed mutant fails, and more than 80 mutants fail before a build | `mutants-diff` job, 4 shards, every pull request but a round branch's |
+| `leftovers` | the anti-hack ast-grep rules (`scripts/anti_hack.py`), the dead doc identifiers (`scripts/doc_identifiers.py`), each held to its baseline, and the tests of both, of `mutants_diff.py` and of the workspace lint table (`scripts/test_workspace_lints.py`) | `leftovers` job, every push |
 | `contracts` | every gate's own Python tests (`scripts/test_*.py`, `tests/decbench`, `tests/test_no_plugin.py`), the ABI-row audit, the committed mutant outcomes | `capture-gate` job, every push |
 | `frame` | builds `r2s`, then `scripts/frame_agree.py --committed` at D633's bounds | local only |
 | `equiv` | `tests/equiv`'s unit tests, builds `r2s`, then `tests/equiv/run_equiv.py` against `tests/equiv/baseline.json` | `equivalence-harness` and the sharded `equivalence` jobs |
@@ -49,6 +51,7 @@ cargo install cargo-udeps --locked
 cargo install cargo-dylint dylint-link
 cargo install --locked kani-verifier && cargo kani setup
 cargo install --locked cargo-mutants
+# ast-grep 0.51.3 (the leftovers phase): unzip app-x86_64-unknown-linux-gnu.zip from its GitHub release onto PATH
 rustup component add rustfmt clippy
 rustup toolchain install nightly-2026-10-01 --component rustc-dev --component llvm-tools-preview
 ```
@@ -72,6 +75,7 @@ Reading failures
   address facts are classified by string prefix instead of a typed contract.
 - **Kani**: fix the invariant or tighten the proof; never delete a harness.
 - **Mutants**: a survivor means the tests do not pin the behaviour.
+- **Leftovers**: see "Leftovers at the PR (D769)" below.
 
 ## Round 5 lints (D289, D411, D416)
 
@@ -203,3 +207,44 @@ Reading failures
   route, cloning one read and comparing with `==` or `match` are not selecting;
   a kind handed to any other function is. The type cannot carry this rule:
   r2types sits below r2engine, and any constructor r2engine can call, r2dec can.
+
+## Leftovers at the PR (D769)
+
+What the round-19 audit found by reading, a check now finds at the pull request.
+
+- **Unreasoned allows and unreachable `pub`**: the workspace lint table (`Cargo.toml`) warns
+  `clippy::allow_attributes_without_reason` and `unreachable_pub`, which CI's Clippy denies.
+  D769 gave the 21 standing allows their reasons and narrowed the 327 unreachable `pub` items
+  (437 warnings, a shared test module counted per binary) to `pub(crate)`. Clippy never sees a
+  `cfg_attr(dylint_lib = ..., allow(...))`, so the ast-grep rule
+  `cfg-attr-allow-without-reason` holds those three and any new one. `scripts/test_workspace_lints.py`
+  runs Clippy with the root's table on a seeded crate and checks every member inherits it.
+- **Anti-hack rules** (`tools/ast-grep/rules`, `sgconfig.yml`): a production `cfg!(test)` or
+  `cfg(not(test))`; an environment variable read below `r2s`; a corpus or fixture name in a
+  string; a name compared with a literal (r2engine, r2ssa, r2types, r2dec); a `summary_` string
+  in r2dec or r2engine; rendered text rewritten by `replace`. Each rule's seeded cases are in
+  `tools/ast-grep/rule-tests` (`ast-grep test`). Findings are held exactly to
+  `tools/ast-grep/baseline.txt` by rule and file: 13 when D769 landed (7 environment reads,
+  2 test-only items in `r2ssa` `function/edit.rs`, 2 `main` comparisons in r2dec, 2 comment
+  escapes). A judged site carries `// ast-grep-ignore: <rule> -- <reason>`; one without a rule
+  and a reason fails.
+- **Dead doc identifiers**: a backticked Rust-path-shaped span in `doc/adr-*.md` or ROADMAP.md
+  names a word of a tracked non-Markdown file, or is followed by ` (history)`. The 735 standing
+  (552 distinct) are listed in `scripts/doc_identifiers_baseline.txt`, which only shrinks
+  (`--bless`). Of them 392 name code git history holds and 343 never existed here: names
+  planned by open rows, and other programs' names (Ghidra's decompiler, libc internals).
+- **Mutants on the changed lines**: `scripts/mutants_diff.py`. No baseline run (the `quality`
+  job grades the unmutated tree); a mutant's tests stop at 900 s, and a timeout counts as
+  caught, so the limit stays above a package's whole suite. The D773 diff (126 lines of
+  r2engine, 2 of r2s) makes 32 mutants. On a 64-core host with `cargo test` and one shared
+  target, 27 of them took 1,730 s: 20 caught (51 to 124 s each, rebuild included), 6
+  unviable, and 1 missed (`References::is_empty` replaced with `true`, which no r2engine test
+  reads), which this gate would have failed; a `+=` made `*=` in `Indexing::finish` hangs until
+  the timeout (`--shard 6/8` through the script: 4 mutants, 3 caught and that one timed out,
+  21 minutes with the copy's rebuild). CI slices the mutants over 4 jobs with `cargo nextest` (fail-fast) and refuses
+  more than 80: on a 4-core runner a job is a warm-up build and up to 20 mutants, bounded by
+  its 120 minutes, so a pull request costs at most 8 runner-hours; D773's, estimated from
+  these timings at 3 to 4 times slower, about 3 (not yet measured on GitHub). A
+  round's branch is not run, being its items' sum. Equivalent mutants are marked
+  `#[cfg_attr(test, mutants::skip)]` (the `mutants` crate) with the reason beside them.
+
