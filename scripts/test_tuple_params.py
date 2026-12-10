@@ -24,6 +24,10 @@ class Parameters(unittest.TestCase):
     def test_a_tuple_type_bound_to_one_name_is_no_destructuring(self) -> None:
         self.assertEqual(self.count("fn f(pair: (u8, u8), at: Option<(u8, u8)>) {}"), 0)
 
+    def test_a_generic_argument_list_ends_no_parameter(self) -> None:
+        self.assertEqual(self.count("fn f(map: HashMap<u8, (u8, u8)>, g: impl Fn(u8) -> u8) {}"), 0)
+        self.assertEqual(self.count("fn f(map: Map<K, V>, (a, b): (u8, u8)) {}"), 1)
+
     def test_generics_arrows_lifetimes_and_attributes_are_read_through(self) -> None:
         text = "fn f<'a, F: Fn(u8) -> u8>(#[allow(x)] (a, b): (&'a u8, F), c: &'a [u8; 2]) {}"
         self.assertEqual(self.count(text), 1)

@@ -40,16 +40,16 @@ MUTANTS = [
     # The direct returns beside a tail its callee may write root nothing (D734's every-lane roots): the mutual
     # recursion's `ret`s hand back rax computed from rsi beside each `jmp`, so A1 finds rsi missing from both rows.
     ("a-direct-return-beside-a-tail-roots-nothing",
-     [(RECOVER, "        let at = direct_returned_values(func, graph, &facts, lane.storage);\n",
-       "        let at = match owned_tail_blocks(func, graph, &facts, &[lane.storage]).is_empty() {\n"
-       "            true => direct_returned_values(func, graph, &facts, lane.storage),\n"
-       "            false => crate::dense::IdSet::default(),\n"
-       "        };\n")],
+     [(RECOVER, "            let at = direct_returned_values(func, graph, facts, lane.storage);\n",
+       "            let at = match owned_tail_blocks(func, graph, facts, &[lane.storage]).is_empty() {\n"
+       "                true => direct_returned_values(func, graph, facts, lane.storage),\n"
+       "                false => crate::dense::IdSet::default(),\n"
+       "            };\n")],
      [ARITY]),
     # Only the first result lane is rooted at the returns: what feeds xmm0 beside rax goes unread (D734).
     ("an-unproven-results-lanes-root-nothing",
-     [(RECOVER, "    let at_returns = (slots.results.iter()).flat_map(|lane| {",
-       "    let at_returns = (slots.results.iter().take(1)).flat_map(|lane| {")],
+     [(RECOVER, "        let at_returns = (self.slots.results.iter()).flat_map(|lane| {",
+       "        let at_returns = (self.slots.results.iter().take(1)).flat_map(|lane| {")],
      [ARITY]),
     # A value a call finds in a slot carries nothing to it: `f` hands `rsi` to `g` in `rsi` and `rdx`, both of
     # which `g` may read past its parameters, and `settle` drops `rsi` from `f`'s may-read set.
@@ -75,13 +75,13 @@ MUTANTS = [
     # The witness roots no byte of a stated import's register: ceilf's float drops the entry xmm0 and xmm1 its
     # sum reads, an under-read containment cannot see; the witness's own pin from below must.
     ("a-stated-call-reads-none-of-its-register",
-     [(RECOVER, "            .map(|listed| crate::arity::listed_bytes(*storage, listed, homes))",
+     [(RECOVER, "            .map(|listed| crate::arity::listed_bytes(*storage, listed, self.homes))",
        "            .map(|_| crate::bytes::ByteMask::NONE)")],
      [ARITY]),
     # The witness roots a stated import's whole register: `ceilf(float)` handed a 16-byte xmm0 reads the
     # entry's upper bytes, which no execution reads (ts3server `0x5d1450`); A1 fails on a sound row.
     ("a-stated-call-reads-its-whole-register",
-     [(RECOVER, "            .map(|listed| crate::arity::listed_bytes(*storage, listed, homes))",
+     [(RECOVER, "            .map(|listed| crate::arity::listed_bytes(*storage, listed, self.homes))",
        "            .map(|_| crate::bytes::ByteMask::whole(storage.size))")],
      [ARITY]),
     # An entry handed back in any register is no read: `rdx` returned in `rax` is dropped (OR22).

@@ -102,7 +102,7 @@ def skip_generics(code: str, i: int) -> int:
 def parameters(code: str, i: int) -> list[str]:
     """The top-level comma-separated parameters of the list whose `(` is at `i`."""
     closers: list[str] = []
-    start, found = i + 1, []
+    start, found, angles = i + 1, [], 0
     for j in range(i, len(code)):
         c = code[j]
         if c in OPEN:
@@ -112,7 +112,12 @@ def parameters(code: str, i: int) -> list[str]:
             if not closers:
                 found.append(code[start:j])
                 break
-        elif c == "," and len(closers) == 1:
+        # A type's generic arguments (`HashMap<A, (B, C)>`) hold commas no parameter ends at.
+        elif c == "<" and len(closers) == 1:
+            angles += 1
+        elif c == ">" and len(closers) == 1 and angles and code[j - 1] not in "-=":
+            angles -= 1
+        elif c == "," and len(closers) == 1 and not angles:
             found.append(code[start:j])
             start = j + 1
     return [parameter.strip() for parameter in found if parameter.strip()]

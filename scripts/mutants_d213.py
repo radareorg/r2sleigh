@@ -61,8 +61,8 @@ MUTANTS = [
     ("a-written-result-is-void", [(FATES, "true => SourceClosedResult::Void,\n                    false => SourceClosedResult::Unread,",
                                    "true | false => SourceClosedResult::Void,")], [BOUNDARY]),
     # The fact r2ssa states.
-    ("integer-undefined-never-stated", [(RECOVER, "                float: Some(float),\n                second: None,\n                integer_undefined: true,",
-                                         "                float: Some(float),\n                second: None,\n                integer_undefined: false,")],
+    ("integer-undefined-never-stated", [(RECOVER, "                    float: Some(float),\n                    second: None,\n                    integer_undefined: true,",
+                                         "                    float: Some(float),\n                    second: None,\n                    integer_undefined: false,")],
      [BOUNDARY]),
     # The padding no way in hides behind.
     ("hlt-is-code", [(ESCAPES, "|| (!transfer.call && transfer.target.offset == address))", ")")], [BOUNDARY]),
