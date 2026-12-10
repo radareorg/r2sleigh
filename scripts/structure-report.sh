@@ -89,6 +89,10 @@ done
 long_comments=$(python3 "$root/scripts/comment_runs.py" --count)
 current="${current}long_comments ${long_comments}
 "
+# A destructured tuple parameter binds arguments `too_many_arguments` counts as one (D764).
+tuple_params=$(python3 "$root/scripts/tuple_params.py" --count)
+current="${current}tuple_params ${tuple_params}
+"
 current=${current%$'\n'}
 
 if [ "${1:-}" = "--bless" ]; then

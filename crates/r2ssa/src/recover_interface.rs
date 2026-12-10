@@ -1476,17 +1476,12 @@ fn recovered_result(
     live_out: &crate::liveout::FunctionLiveOut,
     slot: CanonicalStorageId,
 ) -> RecoveredFunctionResult {
-    let returns = Returns {
-        func,
-        graph,
-        facts,
-        live_out,
-        entry_undefined: false,
-    };
+    let returns = Returns::over(func, graph, facts, live_out);
     recovered_result_over(&returns, slot, false)
 }
 
 /// A body, its facts, and the values its returns hand back.
+#[derive(Clone, Copy)]
 struct Returns<'a> {
     func: &'a SSAFunction,
     graph: &'a SsaGraph,
@@ -1494,6 +1489,24 @@ struct Returns<'a> {
     live_out: &'a crate::liveout::FunctionLiveOut,
     /// The carrier's entry bytes define nothing (doc/adr-scratch-result.md, case 1).
     entry_undefined: bool,
+}
+
+impl<'a> Returns<'a> {
+    /// The returns `live_out` holds, whose carrier's entry bytes are the caller's.
+    const fn over(
+        func: &'a SSAFunction,
+        graph: &'a SsaGraph,
+        facts: &'a crate::semantic::PreparedFunctionFacts,
+        live_out: &'a crate::liveout::FunctionLiveOut,
+    ) -> Self {
+        Self {
+            func,
+            graph,
+            facts,
+            live_out,
+            entry_undefined: false,
+        }
+    }
 }
 
 /// `recovered_result`, where `skip_unstated` sets aside the values a call defines and nothing states.
@@ -1727,12 +1740,7 @@ fn recover_interface_inner(
     )>,
     slots: &ConventionModel,
     machine_context: Option<&crate::SourceMachineContext>,
-    Stated {
-        closed,
-        integer_unread,
-        through_slot,
-        unseen,
-    }: Stated,
+    stated: Stated,
 ) -> Result<Option<RecoveredInterface>, crate::fixpoint::Exhausted> {
     // A convention with no argument registers still places its arguments: x86
     // cdecl puts every one on the stack. Only a convention that states neither
@@ -1744,13 +1752,8 @@ fn recover_interface_inner(
     {
         return Ok(None);
     }
-    // Recovery is intentionally a bounded two-phase path used only when the
-    // source supplied no exact interface. This provisional O(V + E) fact pass
-    // establishes the observation domain; the ordinary preparation pass then
-    // seals the recovered interface into the final artifact. A cheaper raw-use
-    // scan cannot distinguish program inputs from preserved machine state.
-    // The graph the prep facts were read off, or one built here when none came with them.
-    let homes = crate::arity::Homes::of_registers(machine_context);
+    // A bounded two-phase path: this provisional O(V + E) fact pass is the observation domain, and
+    // the ordinary preparation pass seals the recovered interface into the final artifact.
     let built;
     let (graph, prep, prefix) = match provisional {
         Some((provisional, prefix)) => (&provisional.graph, Some(&provisional.facts), Some(prefix)),
@@ -1777,162 +1780,403 @@ fn recover_interface_inner(
         );
         return Ok(None);
     }
+    let body = crate::semantic::Body {
+        function: func,
+        prep,
+        graph,
+        machine_context,
+    };
+    Ok(Recovery::new(body, &facts, slots, stated).recover())
+}
 
-    let lanes = r2source::convention::TypedResults {
-        integer: slots.result(),
-        float: slots.results().float,
-        second: slots.results().second,
-    };
-    // The direct returns' values in the lane a tail-exact result is decided over, found once.
-    let mut direct = None;
-    let tail = match tail_result_storage(func, &facts, lanes) {
-        TailResult::NoTailBoundary => TailResult::NoTailBoundary,
-        TailResult::Exact(result) => TailResult::Exact(result),
-        // A tail to an undescribed callee leaves the result unread, unless a direct return writes
-        // the lane (`shape_mutual_even`'s `return accumulator ^ ...`); an import thunk refuses.
-        TailResult::Unproven => {
-            let slot = lanes.integer;
-            direct =
-                slot.zip(slot.and_then(|slot| direct_return_result(func, graph, &facts, slot)));
-            match direct.as_ref() {
-                Some((slot, _)) => {
-                    r2il::refusal_evidence!(
-                        "interface-recovery",
-                        "a tail transfer owns one path and a direct return owns another; \
-                         the direct return's {slot:?} is the result"
-                    );
-                    TailResult::Exact(SourceCallResult::register(*slot))
-                }
-                None => {
-                    r2il::refusal_evidence!(
-                        "interface-recovery",
-                        "a tail transfer to a target without a complete prototype owns the \
-                         result boundary, so the result is unproven; tails {:?}",
-                        (facts.call_sites.by_id.values())
-                            .filter(|call| call.transfer == crate::CallSiteTransfer::TailCall)
-                            .map(|call| {
-                                let boundary = facts.boundaries.calls.get(&call.id);
-                                (
-                                    call.id,
-                                    call.at,
-                                    call.direct_target,
-                                    boundary.map(|boundary| boundary.complete),
-                                    boundary.and_then(|boundary| boundary.result_kind),
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                    );
-                    TailResult::Unproven
-                }
-            }
+/// One function's recovery: its body and facts, its convention and what the program states beside
+/// it. Each stage of the decision and of the arity is a method.
+struct Recovery<'a> {
+    body: crate::semantic::Body<'a>,
+    facts: &'a crate::semantic::PreparedFunctionFacts,
+    slots: &'a ConventionModel,
+    stated: Stated,
+    homes: crate::arity::Homes,
+    lanes: r2source::convention::TypedResults,
+    /// Each entry carrier's widest read, found once for every argument that asks (D105).
+    held_widths: std::cell::OnceCell<crate::semantic::HeldLaneWidths>,
+}
+
+/// The result the tails, the lanes and the closed world decide, and what decided it.
+struct Decision {
+    result: RecoveredFunctionResult,
+    /// The values the decided result's returns hand back.
+    live_out: crate::liveout::FunctionLiveOut,
+    carriers: Option<r2source::SourceResultCarriers>,
+    causes: BTreeSet<SourceResultCause>,
+    /// The closed world's decision, applied as stated (doc/adr-result-side.md).
+    applied: Option<r2source::SourceClosedResult>,
+    /// The bytes a closed float read decides, the width what feeds the lane is read at (D358).
+    decided_bytes: Option<u32>,
+    holds_input: bool,
+    unreached: bool,
+    no_tail_boundary: bool,
+    tail_unproven: bool,
+    /// The closed world's integer-lane decision, a fact of a result held there (D440).
+    integer_unread: bool,
+}
+
+/// What the body's operations observe of its entry, from the decided result's roots (D734).
+struct Observed {
+    /// The result registers the decision names.
+    named: Vec<CanonicalStorageId>,
+    observations: crate::deadphi::ProvenProgramObservations,
+    save_area: Option<crate::save_area::SaveArea>,
+    cursor_count: Option<r2source::SourceTailCount>,
+    observed: Vec<CanonicalStorageId>,
+    handed_storages: Vec<CanonicalStorageId>,
+    /// The entry reads the decided result's own observation makes, where it roots apart.
+    decided_observed: Option<Vec<CanonicalStorageId>>,
+    /// An escaped address may reach a homed argument or the argument area (FrameReach).
+    escapes_incoming: bool,
+    own: Own,
+}
+
+/// The body's own observations: the calls of walked bodies, whose statements `settle` reads, read
+/// as reading nothing (doc/adr-cold-closure.md, §1).
+struct Own {
+    observations: crate::deadphi::ProvenProgramObservations,
+    observed: Vec<CanonicalStorageId>,
+    handed: Vec<(CanonicalStorageId, crate::CallSiteId)>,
+    handed_storages: Vec<CanonicalStorageId>,
+    ignored: BTreeSet<crate::graph::UseSite>,
+}
+
+/// The register sections in convention order: each slot's class and register, its use, each
+/// section's span; and A1's raw witness (D730, `WITNESS` builds only).
+struct Sections {
+    registers: Vec<(SlotClass, CanonicalStorageId)>,
+    uses: Vec<SlotUse>,
+    spans: Vec<(Section, std::ops::Range<usize>)>,
+    raw: Option<crate::arity::RawReads>,
+}
+
+impl<'a> Recovery<'a> {
+    fn new(
+        body: crate::semantic::Body<'a>,
+        facts: &'a crate::semantic::PreparedFunctionFacts,
+        slots: &'a ConventionModel,
+        stated: Stated,
+    ) -> Self {
+        Self {
+            homes: crate::arity::Homes::of_registers(body.machine_context),
+            lanes: r2source::convention::TypedResults {
+                integer: slots.result(),
+                float: slots.results().float,
+                second: slots.results().second,
+            },
+            body,
+            facts,
+            slots,
+            stated,
+            held_widths: std::cell::OnceCell::new(),
         }
-    };
-    // Why the direct returns beside void tails leave the result unproven, where they do.
-    let mut beside_void_tails = None;
-    let mut result = match tail {
-        // A group states no exact tail result (`stated_result`).
-        TailResult::Unproven
-        | TailResult::Exact(
-            SourceCallResult::Unproven { .. } | SourceCallResult::Unstated { .. },
-        ) => RecoveredFunctionResult::Unproven,
-        // The tail callee's value is this function's, at the width the callee states.
-        TailResult::Exact(SourceCallResult::Register {
-            storage: slot,
-            width,
-        }) => {
-            let narrow = CanonicalStorageId {
-                size: u32::from(width.logical),
-                ..slot
-            };
-            let (observed, above) = match width.fills(slot) {
-                true => (slot, r2source::SourceAbove::Undefined),
-                false => {
-                    let (_, returned) =
-                        direct.insert((slot, direct_returns(func, graph, &facts, &[slot])));
-                    let returns = (func, graph, &facts, &*returned);
-                    joined_with_direct_returns(returns, (slot, narrow), width)
-                }
-            };
-            RecoveredFunctionResult::Register(RecoveredResult {
-                slot,
-                observed,
-                float: false,
-                above,
+    }
+
+    fn recover(&self) -> Option<RecoveredInterface> {
+        let crate::semantic::Body {
+            function: func,
+            graph,
+            machine_context,
+            ..
+        } = self.body;
+        let mut decision = self.tail_decision();
+        self.choose_lane(&mut decision);
+        let seen = self.observe(&decision)?;
+        let sections = self.sections(&seen);
+        let return_mechanism = recovered_return_mechanism(self.facts);
+        let area = self.argument_area(&sections, &seen.own.observations, return_mechanism);
+        let skeleton = self.skeleton(&seen, &sections, area.as_ref(), return_mechanism);
+        let registers = &sections.registers;
+        let settled = self.settle(&skeleton, registers.len());
+        let parameters = recovered_parameters(&skeleton, &settled);
+        let uses = settled.uses.into_vec();
+        let counts = (sections.spans.iter().zip(&settled.counts))
+            .map(|((section, range), count)| (*section, range.clone(), *count))
+            .collect::<Vec<_>>();
+        let tail_count = self.tail_count(&seen);
+        let result_is_return_address = decision.result.register().is_some()
+            && result_is_the_return_address(
+                graph,
+                self.facts,
+                &decision.live_out,
+                return_mechanism,
+            );
+        // Rule 4: a stack slot is a parameter only behind a full register section it overflows
+        // from, since SysV and AAPCS64 reach the stack with registers of another class still free.
+        let stack_parameters = match (settled.full, settled.area) {
+            (true, Some(area)) => area.slots,
+            _ => Vec::new(),
+        };
+        let arity_floor = settled.floor;
+        parameters_evidence(&parameters, &uses, arity_floor.as_ref());
+        let boundary = crate::body_boundary::BodyBoundary {
+            locations: slot_locations(&counts, registers, &stack_parameters),
+            slots: boundary_slots(&uses, &stack_parameters),
+            floor: arity_floor.clone(),
+            skeleton: Some(std::sync::Arc::new(skeleton)),
+        };
+        let unproven_result = self.unproven_result(&mut decision);
+        let Decision {
+            result,
+            carriers,
+            applied,
+            holds_input,
+            unreached,
+            integer_unread,
+            ..
+        } = decision;
+        Some(RecoveredInterface {
+            parameters: parameters.into_boxed_slice(),
+            stack_parameters: stack_parameters.into_boxed_slice(),
+            result,
+            result_is_return_address,
+            return_mechanism,
+            unproven_result,
+            result_carriers: carriers,
+            arity_floor,
+            variadic: seen.save_area.is_some(),
+            tail_count,
+            closed: (applied.is_some() || integer_unread).then_some(
+                r2source::SourceClosedDecision {
+                    result: applied,
+                    integer_unread,
+                    through_slot: self.stated.through_slot,
+                },
+            ),
+            result_holds_input: holds_input,
+            unreached: unreached && result == RecoveredFunctionResult::Void,
+            boundary,
+            security_check: machine_context
+                .is_some_and(|machine| crate::security_cookie::proves_check(func, machine)),
+        })
+    }
+
+    /// The skeleton settled by the one arity rule, each walked callee's statement read (D734).
+    fn settle(
+        &self,
+        skeleton: &crate::arity::AritySkeleton,
+        registers: usize,
+    ) -> crate::arity::Settled {
+        let placed = |storage: CanonicalStorageId| skeleton.slot_of(storage);
+        let statement_of = |entry: u64| {
+            let interface = self.body.machine_context?.body_statement(entry)?;
+            Some(crate::arity::CalleeArity::of(interface, registers, &placed))
+        };
+        crate::arity::settle(skeleton, &statement_of)
+    }
+
+    /// The variadic tail's count where a save area is proven: the cursor's, or the area's own.
+    fn tail_count(&self, seen: &Observed) -> Option<r2source::SourceTailCount> {
+        let crate::semantic::Body {
+            function: func,
+            graph,
+            prep,
+            ..
+        } = self.body;
+        seen.save_area.as_ref().zip(prep).and_then(|(area, prep)| {
+            seen.cursor_count.or_else(|| {
+                let tail = (area, &seen.observations);
+                crate::tail_count::tail_count(func, graph, prep, self.slots, tail)
             })
-        }
-        TailResult::Exact(SourceCallResult::Pair { low, high }) => {
-            RecoveredFunctionResult::Pair { low, high }
-        }
-        // A void tail leaves nothing; a direct return that defines a byte is still a result.
-        TailResult::Exact(SourceCallResult::Void) => match slots.result() {
-            None => RecoveredFunctionResult::Void,
-            Some(slot) => {
-                let (_, returned) =
-                    direct.insert((slot, direct_returns(func, graph, &facts, &[slot])));
-                let returns = (func, graph, &facts, &*returned);
-                let (result, cause) =
-                    direct_returns_beside_void_tails(returns, slots, (slot, homes));
-                beside_void_tails = cause;
-                result
+        })
+    }
+
+    /// What the tail transfers say about the result, and the direct returns' values in the lane a
+    /// tail-exact result is decided over where finding it found them.
+    fn tail(
+        &self,
+    ) -> (
+        TailResult,
+        Option<(CanonicalStorageId, crate::liveout::FunctionLiveOut)>,
+    ) {
+        let crate::semantic::Body {
+            function: func,
+            graph,
+            ..
+        } = self.body;
+        let facts = self.facts;
+        let mut direct = None;
+        let tail = match tail_result_storage(func, facts, self.lanes) {
+            TailResult::NoTailBoundary => TailResult::NoTailBoundary,
+            TailResult::Exact(result) => TailResult::Exact(result),
+            // A tail to an undescribed callee leaves the result unread, unless a direct return writes
+            // the lane (`shape_mutual_even`'s `return accumulator ^ ...`); an import thunk refuses.
+            TailResult::Unproven => {
+                let slot = self.lanes.integer;
+                direct =
+                    slot.zip(slot.and_then(|slot| direct_return_result(func, graph, facts, slot)));
+                match direct.as_ref() {
+                    Some((slot, _)) => {
+                        r2il::refusal_evidence!(
+                            "interface-recovery",
+                            "a tail transfer owns one path and a direct return owns another; \
+                             the direct return's {slot:?} is the result"
+                        );
+                        TailResult::Exact(SourceCallResult::register(*slot))
+                    }
+                    None => {
+                        r2il::refusal_evidence!(
+                            "interface-recovery",
+                            "a tail transfer to a target without a complete prototype owns the \
+                             result boundary, so the result is unproven; tails {:?}",
+                            (facts.call_sites.by_id.values())
+                                .filter(|call| call.transfer == crate::CallSiteTransfer::TailCall)
+                                .map(|call| {
+                                    let boundary = facts.boundaries.calls.get(&call.id);
+                                    (
+                                        call.id,
+                                        call.at,
+                                        call.direct_target,
+                                        boundary.map(|boundary| boundary.complete),
+                                        boundary.and_then(|boundary| boundary.result_kind),
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                        );
+                        TailResult::Unproven
+                    }
+                }
             }
-        },
-        TailResult::NoTailBoundary => RecoveredFunctionResult::Void,
-    };
-    let no_tail_boundary = matches!(tail, TailResult::NoTailBoundary);
-    let tail_unproven = matches!(tail, TailResult::Unproven);
-    let mut result_causes = BTreeSet::new();
-    result_causes.extend(beside_void_tails);
-    // What the direct returns beside a tail hand back is a result a tail's statement or their own
-    // write decides: those values are its roots, as a body's with no tail are (D694).
-    let decided = match result {
-        RecoveredFunctionResult::Register(decided) => vec![decided.slot()],
-        RecoveredFunctionResult::Pair { low, high } => vec![low, high],
-        _ => Vec::new(),
-    };
-    let mut live_out = match (direct, no_tail_boundary || decided.is_empty()) {
-        (_, true) => crate::liveout::FunctionLiveOut::default(),
-        (Some((slot, returned)), false) if decided == [slot] => returned,
-        (_, false) => direct_returns(func, graph, &facts, &decided),
-    };
-    let mut result_carriers = None;
-    let pair_read = closed
-        == Some(r2source::SourceClosedResult::Read(
-            r2source::SourceReadLanes::Pair,
-        ));
-    let integer_read = matches!(
-        closed,
-        Some(r2source::SourceClosedResult::Read(
-            r2source::SourceReadLanes::Integer { .. }
-        ))
-    );
-    let mut applied = None;
-    // The bytes a closed float read decides, the width what feeds the lane is read at (D358).
-    let mut decided_bytes = None;
-    let mut result_holds_input = false;
-    let mut unreached = false;
-    // An exact tail-call interface owns this boundary. Looking at the value
-    // present before the branch would instead mistake a call argument for the
-    // value the callee returns into the same register.
-    if no_tail_boundary && let Some(candidate) = slots.result() {
-        let mut candidate_live_out =
-            crate::liveout::FunctionLiveOut::compute(func, graph, &[candidate]);
+        };
+        (tail, direct)
+    }
+
+    /// The result the tail transfers decide, beside what the direct returns hand back.
+    fn tail_decision(&self) -> Decision {
+        let crate::semantic::Body {
+            function: func,
+            graph,
+            ..
+        } = self.body;
+        let facts = self.facts;
+        let (tail, mut direct) = self.tail();
+        // Why the direct returns beside void tails leave the result unproven, where they do.
+        let mut beside_void_tails = None;
+        let result = match tail {
+            // A group states no exact tail result (`stated_result`).
+            TailResult::Unproven
+            | TailResult::Exact(
+                SourceCallResult::Unproven { .. } | SourceCallResult::Unstated { .. },
+            ) => RecoveredFunctionResult::Unproven,
+            // The tail callee's value is this function's, at the width the callee states.
+            TailResult::Exact(SourceCallResult::Register {
+                storage: slot,
+                width,
+            }) => {
+                let narrow = CanonicalStorageId {
+                    size: u32::from(width.logical),
+                    ..slot
+                };
+                let (observed, above) = match width.fills(slot) {
+                    true => (slot, r2source::SourceAbove::Undefined),
+                    false => {
+                        let (_, returned) =
+                            direct.insert((slot, direct_returns(func, graph, facts, &[slot])));
+                        let returns = Returns::over(func, graph, facts, returned);
+                        joined_with_direct_returns(&returns, slot, narrow, width)
+                    }
+                };
+                RecoveredFunctionResult::Register(RecoveredResult {
+                    slot,
+                    observed,
+                    float: false,
+                    above,
+                })
+            }
+            TailResult::Exact(SourceCallResult::Pair { low, high }) => {
+                RecoveredFunctionResult::Pair { low, high }
+            }
+            // A void tail leaves nothing; a direct return that defines a byte is still a result.
+            TailResult::Exact(SourceCallResult::Void) => match self.slots.result() {
+                None => RecoveredFunctionResult::Void,
+                Some(slot) => {
+                    let (_, returned) =
+                        direct.insert((slot, direct_returns(func, graph, facts, &[slot])));
+                    let returns = Returns::over(func, graph, facts, returned);
+                    let (result, cause) =
+                        direct_returns_beside_void_tails(returns, self.slots, slot, self.homes);
+                    beside_void_tails = cause;
+                    result
+                }
+            },
+            TailResult::NoTailBoundary => RecoveredFunctionResult::Void,
+        };
+        let no_tail_boundary = matches!(tail, TailResult::NoTailBoundary);
+        // What the direct returns beside a tail hand back is a result a tail's statement or their own
+        // write decides: those values are its roots, as a body's with no tail are (D694).
+        let decided = match result {
+            RecoveredFunctionResult::Register(decided) => vec![decided.slot()],
+            RecoveredFunctionResult::Pair { low, high } => vec![low, high],
+            _ => Vec::new(),
+        };
+        let live_out = match (direct, no_tail_boundary || decided.is_empty()) {
+            (_, true) => crate::liveout::FunctionLiveOut::default(),
+            (Some((slot, returned)), false) if decided == [slot] => returned,
+            (_, false) => direct_returns(func, graph, facts, &decided),
+        };
+        Decision {
+            result,
+            live_out,
+            carriers: None,
+            causes: beside_void_tails.into_iter().collect(),
+            applied: None,
+            decided_bytes: None,
+            holds_input: false,
+            unreached: false,
+            no_tail_boundary,
+            tail_unproven: matches!(tail, TailResult::Unproven),
+            integer_unread: false,
+        }
+    }
+
+    /// The lane the returns, the callees and the closed world choose for the result, in order.
+    fn choose_lane(&self, decision: &mut Decision) {
+        // An exact tail-call interface owns this boundary: the value present before the branch
+        // would mistake a call argument for the value the callee returns into the same register.
+        if decision.no_tail_boundary
+            && let Some(candidate) = self.slots.result()
+        {
+            self.candidate(decision, candidate);
+        }
+        self.body_proven(decision);
+        self.float_entry(decision);
+        self.forwarder_carriers(decision);
+        self.tail_carriers(decision);
+        self.closed_world(decision);
+    }
+
+    /// The convention's integer result as the returns leave it, and the float and second lanes
+    /// beside it, where no tail transfer owns the boundary.
+    fn candidate(&self, decision: &mut Decision, candidate: CanonicalStorageId) {
+        let crate::semantic::Body {
+            function: func,
+            graph,
+            ..
+        } = self.body;
+        let mut live_out = crate::liveout::FunctionLiveOut::compute(func, graph, &[candidate]);
         let (recovered, returned) =
-            returned_result(func, graph, &facts, &candidate_live_out, (slots, homes));
-        result = recovered;
-        unreached = !candidate_live_out.has_returns();
+            returned_result(func, graph, self.facts, &live_out, (self.slots, self.homes));
+        decision.result = recovered;
+        decision.unreached = !live_out.has_returns();
         let handed_back = returned == Returned::HandedBack;
-        result_holds_input = returned == Returned::Input;
-        if result == RecoveredFunctionResult::Unproven {
+        decision.holds_input = returned == Returned::Input;
+        if decision.result == RecoveredFunctionResult::Unproven {
             let causes = [
-                (!candidate_live_out.has_returns()).then_some(SourceResultCause::NoReturn),
-                (candidate_live_out.clobbered_blocks().next().is_some())
+                (!live_out.has_returns()).then_some(SourceResultCause::NoReturn),
+                (live_out.clobbered_blocks().next().is_some())
                     .then_some(SourceResultCause::Clobbered),
                 handed_back.then_some(SourceResultCause::HandedBack),
             ];
-            result_causes.extend(causes.into_iter().flatten());
+            decision.causes.extend(causes.into_iter().flatten());
         }
         if handed_back {
-            result_carriers = Some(r2source::SourceResultCarriers {
+            decision.carriers = Some(r2source::SourceResultCarriers {
                 integer: candidate,
                 float: None,
                 second: None,
@@ -1941,192 +2185,271 @@ fn recover_interface_inner(
                 float_unwritten: false,
             });
         }
-        // A body that writes both result registers on its way out hands back one of them: the
-        // callers' reads say which, where they agree (doc/adr-resolved-bodies.md, "Caller reads").
-        if result.register().is_some()
-            && let Some((float, float_live_out)) = float_result_written(func, graph, &facts, slots)
+        self.both_written(decision, candidate, &mut live_out);
+        self.float_beside(decision, candidate, handed_back, &mut live_out);
+        self.second_written(decision, &mut live_out);
+        let result = decision.result;
+        if !live_out.is_empty()
+            && (live_out.unresolved_blocks().next().is_none()
+                || result.register().is_some()
+                || matches!(result, RecoveredFunctionResult::Pair { .. }))
         {
-            let float_read = (closed.and_then(float_bytes)).map(|bytes| float_lane(float, bytes));
-            match closed {
-                Some(r2source::SourceClosedResult::Read(r2source::SourceReadLanes::Integer {
-                    ..
-                })) => {
-                    applied = closed;
-                }
-                // The carrier is the lane the reads take, as a declared float's is (`low_lane`):
-                // AArch64's float slot is all of q0, and a double is d0.
-                _ if float_read.is_some() => {
-                    let observed = float_read.expect("checked");
-                    result = RecoveredFunctionResult::Register(RecoveredResult {
-                        slot: observed,
-                        observed,
-                        float: true,
-                        above: r2source::SourceAbove::Undefined,
-                    });
-                    candidate_live_out = float_live_out;
-                    decided_bytes = Some(observed.size);
-                    applied = closed;
-                }
-                _ => {
-                    result_carriers = Some(r2source::SourceResultCarriers {
-                        integer: candidate,
-                        float: Some(float),
-                        second: None,
-                        integer_undefined: false,
-                        float_second: None,
-                        float_unwritten: false,
-                    });
-                    result = RecoveredFunctionResult::Unproven;
-                    result_causes.insert(SourceResultCause::Ambiguous);
-                }
-            }
+            decision.live_out = live_out;
         }
-        // An integer register holding nothing the body computed leaves the float one, which the body
-        // or a callee's stated result fills, as the result where every reading call reads it there.
-        let integer_unheld = handed_back || result == RecoveredFunctionResult::Void;
-        if integer_unheld
-            && let Some(float) = slots.results().float
-            && let Some((float, float_live_out)) =
-                result_register_written(func, graph, float, Some(&facts), (true, true))
-        {
-            match (closed.and_then(float_bytes)).map(|bytes| float_lane(float, bytes)) {
-                Some(observed) => {
-                    result = RecoveredFunctionResult::Register(RecoveredResult {
-                        slot: observed,
-                        observed,
-                        float: true,
-                        above: r2source::SourceAbove::Undefined,
-                    });
-                    result_carriers = None;
-                    candidate_live_out = float_live_out;
-                    decided_bytes = Some(observed.size);
-                    applied = closed;
-                }
-                // A written float lane is a carrier no read decided: never void (D200). One an unstated
-                // call fills is that call's (`result_calls`).
-                None if result == RecoveredFunctionResult::Void => {
-                    result = RecoveredFunctionResult::Unproven;
-                    if result_register_written(func, graph, float, Some(&facts), (true, false))
-                        .is_some()
-                    {
-                        result_causes.insert(SourceResultCause::Written);
-                    }
-                    result_carriers = Some(r2source::SourceResultCarriers {
-                        integer: candidate,
-                        float: Some(float),
-                        second: None,
-                        integer_undefined: true,
-                        float_second: None,
-                        float_unwritten: false,
-                    });
-                }
-                // An argument handed back beside a written float: the callers' reads choose (D358).
-                None if handed_back => {
-                    result_carriers = Some(r2source::SourceResultCarriers {
-                        integer: candidate,
-                        float: Some(float),
-                        second: None,
-                        integer_undefined: false,
-                        float_second: None,
-                        float_unwritten: false,
-                    });
-                }
-                None => {}
-            }
+    }
+
+    /// A body that writes both result registers on its way out hands back one of them: the
+    /// callers' reads say which, where they agree (doc/adr-resolved-bodies.md, "Caller reads").
+    fn both_written(
+        &self,
+        decision: &mut Decision,
+        candidate: CanonicalStorageId,
+        live_out: &mut crate::liveout::FunctionLiveOut,
+    ) {
+        let crate::semantic::Body {
+            function: func,
+            graph,
+            ..
+        } = self.body;
+        let closed = self.stated.closed;
+        if decision.result.register().is_none() {
+            return;
         }
-        // An integer result whose second register the body also writes on every return is one
-        // value in both where every reading call reads the second (doc/adr-language-profile.md,
-        // item 1); unasked, it asks them.
-        if let RecoveredFunctionResult::Register(low) = result
-            && !low.float()
-            && let Some(high) =
-                written_on_every_return(func, graph, &facts, (slots.results().second, homes))
-        {
-            let both =
-                || crate::liveout::FunctionLiveOut::compute(func, graph, &[low.slot(), high]);
-            // One closed-world call reading the second register is evidence the value spans both.
-            if pair_read {
-                result = RecoveredFunctionResult::Pair {
-                    low: low.slot(),
-                    high,
-                };
-                candidate_live_out = both();
-                applied = closed;
-            } else if !integer_read {
-                // The second register is a carrier a reading call may take; what feeds it is observed.
-                result_carriers = Some(r2source::SourceResultCarriers {
-                    integer: low.slot(),
-                    float: None,
-                    second: Some(high),
+        let Some((float, float_live_out)) =
+            float_result_written(func, graph, self.facts, self.slots)
+        else {
+            return;
+        };
+        let float_read = (closed.and_then(float_bytes)).map(|bytes| float_lane(float, bytes));
+        match closed {
+            Some(r2source::SourceClosedResult::Read(r2source::SourceReadLanes::Integer {
+                ..
+            })) => {
+                decision.applied = closed;
+            }
+            // The carrier is the lane the reads take, as a declared float's is (`low_lane`):
+            // AArch64's float slot is all of q0, and a double is d0.
+            _ if float_read.is_some() => {
+                let observed = float_read.expect("checked");
+                decision.result = RecoveredFunctionResult::Register(RecoveredResult {
+                    slot: observed,
+                    observed,
+                    float: true,
+                    above: r2source::SourceAbove::Undefined,
+                });
+                *live_out = float_live_out;
+                decision.decided_bytes = Some(observed.size);
+                decision.applied = closed;
+            }
+            _ => {
+                decision.carriers = Some(r2source::SourceResultCarriers {
+                    integer: candidate,
+                    float: Some(float),
+                    second: None,
                     integer_undefined: false,
                     float_second: None,
                     float_unwritten: false,
                 });
-                candidate_live_out = both();
+                decision.result = RecoveredFunctionResult::Unproven;
+                decision.causes.insert(SourceResultCause::Ambiguous);
             }
         }
-        if !candidate_live_out.is_empty()
-            && (candidate_live_out.unresolved_blocks().next().is_none()
-                || result.register().is_some()
-                || matches!(result, RecoveredFunctionResult::Pair { .. }))
-        {
-            live_out = candidate_live_out;
+    }
+
+    /// An integer register holding nothing the body computed leaves the float one, which the body
+    /// or a callee's stated result fills, as the result where every reading call reads it there.
+    fn float_beside(
+        &self,
+        decision: &mut Decision,
+        candidate: CanonicalStorageId,
+        handed_back: bool,
+        live_out: &mut crate::liveout::FunctionLiveOut,
+    ) {
+        let crate::semantic::Body {
+            function: func,
+            graph,
+            ..
+        } = self.body;
+        let (facts, closed) = (Some(self.facts), self.stated.closed);
+        let integer_unheld = handed_back || decision.result == RecoveredFunctionResult::Void;
+        let Some((float, float_live_out)) = (self.slots.results().float)
+            .filter(|_| integer_unheld)
+            .and_then(|float| result_register_written(func, graph, float, facts, (true, true)))
+        else {
+            return;
+        };
+        let carriers = |integer_undefined| r2source::SourceResultCarriers {
+            integer: candidate,
+            float: Some(float),
+            second: None,
+            integer_undefined,
+            float_second: None,
+            float_unwritten: false,
+        };
+        match (closed.and_then(float_bytes)).map(|bytes| float_lane(float, bytes)) {
+            Some(observed) => {
+                decision.result = RecoveredFunctionResult::Register(RecoveredResult {
+                    slot: observed,
+                    observed,
+                    float: true,
+                    above: r2source::SourceAbove::Undefined,
+                });
+                decision.carriers = None;
+                *live_out = float_live_out;
+                decision.decided_bytes = Some(observed.size);
+                decision.applied = closed;
+            }
+            // A written float lane is a carrier no read decided: never void (D200). One an unstated
+            // call fills is that call's (`result_calls`).
+            None if decision.result == RecoveredFunctionResult::Void => {
+                decision.result = RecoveredFunctionResult::Unproven;
+                if result_register_written(func, graph, float, facts, (true, false)).is_some() {
+                    decision.causes.insert(SourceResultCause::Written);
+                }
+                decision.carriers = Some(carriers(true));
+            }
+            // An argument handed back beside a written float: the callers' reads choose (D358).
+            None if handed_back => decision.carriers = Some(carriers(false)),
+            None => {}
         }
     }
-    // A body may prove a result the convention does not name: a position-
-    // independent code thunk returns the address a call pushed, in whichever
-    // register its name says. Only one carrier may qualify, or the body has
-    // proven nothing about which of them a caller reads.
-    // An unproven convention carrier may be what the caller reads, so no other carrier is the one result.
-    if no_tail_boundary && result == RecoveredFunctionResult::Void {
-        let mut proven = body_proven_result(func, graph, &facts, machine_context, slots);
-        if let Some((candidate, candidate_live_out)) = proven.take() {
-            result = recovered_result(func, graph, &facts, &candidate_live_out, candidate);
-            live_out = candidate_live_out;
+
+    /// An integer result whose second register the body also writes on every return is one value
+    /// in both where every reading call reads the second (doc/adr-language-profile.md, item 1).
+    fn second_written(
+        &self,
+        decision: &mut Decision,
+        live_out: &mut crate::liveout::FunctionLiveOut,
+    ) {
+        let crate::semantic::Body {
+            function: func,
+            graph,
+            ..
+        } = self.body;
+        let closed = self.stated.closed;
+        let RecoveredFunctionResult::Register(low) = decision.result else {
+            return;
+        };
+        let second = (self.slots.results().second, self.homes);
+        let Some(high) = (!low.float())
+            .then(|| written_on_every_return(func, graph, self.facts, second))
+            .flatten()
+        else {
+            return;
+        };
+        let both = || crate::liveout::FunctionLiveOut::compute(func, graph, &[low.slot(), high]);
+        let pair_read = closed
+            == Some(r2source::SourceClosedResult::Read(
+                r2source::SourceReadLanes::Pair,
+            ));
+        let integer_read = matches!(
+            closed,
+            Some(r2source::SourceClosedResult::Read(
+                r2source::SourceReadLanes::Integer { .. }
+            ))
+        );
+        // One closed-world call reading the second register is evidence the value spans both.
+        if pair_read {
+            decision.result = RecoveredFunctionResult::Pair {
+                low: low.slot(),
+                high,
+            };
+            *live_out = both();
+            decision.applied = closed;
+        } else if !integer_read {
+            // The second register is a carrier a reading call may take; what feeds it is observed.
+            decision.carriers = Some(r2source::SourceResultCarriers {
+                integer: low.slot(),
+                float: None,
+                second: Some(high),
+                integer_undefined: false,
+                float_second: None,
+                float_unwritten: false,
+            });
+            *live_out = both();
         }
     }
-    // An entry byte of the float lane, an input, may be the result where the integer one holds none.
-    if !tail_unproven
-        && result == RecoveredFunctionResult::Void
-        && let Some(float) = slots.results().float
-    {
-        let tails = owned_tail_blocks(func, graph, &facts, &[float]);
+
+    /// A result the convention does not name, as a PIC thunk returns the address a call pushed;
+    /// one carrier alone may qualify, and an unproven convention carrier may be the one read.
+    fn body_proven(&self, decision: &mut Decision) {
+        let crate::semantic::Body {
+            function: func,
+            graph,
+            machine_context,
+            ..
+        } = self.body;
+        if decision.no_tail_boundary && decision.result == RecoveredFunctionResult::Void {
+            let facts = self.facts;
+            let mut proven = body_proven_result(func, graph, facts, machine_context, self.slots);
+            if let Some((candidate, candidate_live_out)) = proven.take() {
+                decision.result =
+                    recovered_result(func, graph, facts, &candidate_live_out, candidate);
+                decision.live_out = candidate_live_out;
+            }
+        }
+    }
+
+    /// An entry byte of the float lane, an input, may be the result where the integer one holds none.
+    fn float_entry(&self, decision: &mut Decision) {
+        let crate::semantic::Body {
+            function: func,
+            graph,
+            ..
+        } = self.body;
+        let Some(float) = (self.slots.results().float).filter(|_| {
+            !decision.tail_unproven && decision.result == RecoveredFunctionResult::Void
+        }) else {
+            return;
+        };
+        let tails = owned_tail_blocks(func, graph, self.facts, &[float]);
         let float_live_out =
             crate::liveout::FunctionLiveOut::compute(func, graph, &[float]).without(&tails);
         // A path that never writes the lane reaches the entry unresolved, or through a merge's arm.
         if float_live_out.has_returns()
             && (float_live_out.unresolved_blocks().next().is_some()
-                || returns_the_callers_value(graph, &float_live_out, (float, homes)))
+                || returns_the_callers_value(graph, &float_live_out, (float, self.homes)))
         {
-            result = RecoveredFunctionResult::Unproven;
-            result_causes.insert(SourceResultCause::HandedBack);
+            decision.result = RecoveredFunctionResult::Unproven;
+            decision.causes.insert(SourceResultCause::HandedBack);
             // The witness: no direct return's float byte is the body's or a call's result (D458).
-            let unwritten = !written_at_returns(graph, Some(&facts), &float_live_out, (true, true));
-            result_carriers = (slots.result()).map(|integer| r2source::SourceResultCarriers {
-                integer,
-                float: Some(float),
-                second: None,
-                integer_undefined: true,
-                float_second: None,
-                float_unwritten: unwritten,
-            });
+            let facts = Some(self.facts);
+            let unwritten = !written_at_returns(graph, facts, &float_live_out, (true, true));
+            decision.carriers =
+                (self.slots.result()).map(|integer| r2source::SourceResultCarriers {
+                    integer,
+                    float: Some(float),
+                    second: None,
+                    integer_undefined: true,
+                    float_second: None,
+                    float_unwritten: unwritten,
+                });
         }
     }
-    // A forwarder's carriers are the lanes its calls leave at its returns, so the open read the
-    // decision reads names them though no callee is resolved there (D317).
-    if no_tail_boundary
-        && result == RecoveredFunctionResult::Unproven
-        && result_carriers.is_none()
-        && let Some(integer) = slots.result()
-    {
+
+    /// A forwarder's carriers are the lanes its calls leave at its returns, so the open read the
+    /// decision reads names them though no callee is resolved there (D317).
+    fn forwarder_carriers(&self, decision: &mut Decision) {
+        let crate::semantic::Body {
+            function: func,
+            graph,
+            ..
+        } = self.body;
+        let (facts, slots) = (self.facts, self.slots);
+        let open = decision.no_tail_boundary
+            && decision.result == RecoveredFunctionResult::Unproven
+            && decision.carriers.is_none();
+        let Some(integer) = slots.result().filter(|_| open) else {
+            return;
+        };
         let float = (slots.results().float).filter(|lane| {
-            result_register_written(func, graph, *lane, Some(&facts), (true, true)).is_some()
+            result_register_written(func, graph, *lane, Some(facts), (true, true)).is_some()
         });
         let second =
-            (slots.results().second).filter(|lane| left_by_calls(func, graph, &facts, *lane).1);
+            (slots.results().second).filter(|lane| left_by_calls(func, graph, facts, *lane).1);
         // A forwarder whose callees keep the other lanes (the one call model) leaves only this one.
-        if float.is_some() || second.is_some() || left_by_calls(func, graph, &facts, integer).0 {
-            result_carriers = Some(r2source::SourceResultCarriers {
+        if float.is_some() || second.is_some() || left_by_calls(func, graph, facts, integer).0 {
+            decision.carriers = Some(r2source::SourceResultCarriers {
                 integer,
                 float,
                 second,
@@ -2136,285 +2459,401 @@ fn recover_interface_inner(
             });
         }
     }
-    // A tail keeps the caller's return address, so a forwarder's lanes at return are its tail
-    // callees' lanes at theirs: none holds a value where each callee's carriers hold none (D525).
-    if tail_unproven
-        && result_carriers.is_none()
-        && let (Some(context), Some(float)) = (machine_context, slots.results().float)
-        && let Some(carrier) = tails_hold_no_value(func, &facts, lanes, context)
-    {
-        result_carriers = Some(forwarded_carriers(
-            func,
+
+    /// A tail keeps the caller's return address, so a forwarder's lanes at return are its tail
+    /// callees' lanes at theirs: none holds a value where each callee's carriers hold none (D525).
+    fn tail_carriers(&self, decision: &mut Decision) {
+        let crate::semantic::Body {
+            function: func,
             graph,
-            &facts,
-            (slots, homes),
-            (carrier, float),
-        ));
-    }
-    // The lane after the float one, written at a return, makes a float result one group with it.
-    if let Some(carriers) = &mut result_carriers
-        && let (Some(_), Some(context)) = (carriers.float, machine_context)
-    {
-        let results = convention_results(context.convention());
-        let lanes = crate::site_boundary::ResultLanes::of(slots, &results);
-        let model = context.convention().map(|model| &model.results[..]);
-        carriers.float_second = model
-            .and_then(|model| lanes.after_float(model))
-            .filter(|(lane, _)| lane_supply(func, graph, &facts, (context, *lane), false).is_some())
-            .and_then(|(_, id)| u8::try_from(id).ok());
-    }
-    // Void only where every lane of the return set holds nothing (S36): asked only of a `Void` the
-    // body or the closed world would decide, whose cause then keeps it `Unproven`.
-    let deciding_void = result == RecoveredFunctionResult::Void
-        || (result == RecoveredFunctionResult::Unproven
-            && closed == Some(r2source::SourceClosedResult::Void));
-    let unheld = deciding_void
-        .then(|| unheld_lane_written(func, graph, &facts, machine_context?))
-        .flatten();
-    if let Some(cause) = unheld {
-        result = RecoveredFunctionResult::Unproven;
-        result_causes.insert(cause);
-    }
-    // The closed world's held decision, a stated input applied as stated (doc/adr-result-side.md).
-    match closed {
-        Some(r2source::SourceClosedResult::Read(_)) => applied = closed,
-        // A decided `void` yields to a lane the walk finds written: no `Void` unless every lane holds none.
-        Some(r2source::SourceClosedResult::Void) if unheld.is_some() => {
-            r2il::refusal_evidence!(
-                "interface-recovery",
-                "a closed-world void yields to {unheld:?}"
-            );
+            machine_context,
+            ..
+        } = self.body;
+        let (facts, slots) = (self.facts, self.slots);
+        if decision.tail_unproven
+            && decision.carriers.is_none()
+            && let (Some(context), Some(float)) = (machine_context, slots.results().float)
+            && let Some(carrier) = tails_hold_no_value(func, facts, self.lanes, context)
+        {
+            decision.carriers = Some(forwarded_carriers(
+                func,
+                graph,
+                facts,
+                (slots, self.homes),
+                (carrier, float),
+            ));
         }
-        // A cited `void` slot is the C type every way in calls it through: a written lane is no result (S30).
-        Some(
-            r2source::SourceClosedResult::Void | r2source::SourceClosedResult::DeclaredVoid(_),
-        ) => {
-            result = RecoveredFunctionResult::Void;
-            live_out = crate::liveout::FunctionLiveOut::default();
-            result_carriers = None;
-            result_causes.clear();
-            applied = closed;
+        // The lane after the float one, written at a return, makes a float result one group with it.
+        if let Some(carriers) = &mut decision.carriers
+            && let (Some(_), Some(context)) = (carriers.float, machine_context)
+        {
+            let results = convention_results(context.convention());
+            let lanes = crate::site_boundary::ResultLanes::of(slots, &results);
+            let model = context.convention().map(|model| &model.results[..]);
+            carriers.float_second = model
+                .and_then(|model| lanes.after_float(model))
+                .filter(|(lane, _)| {
+                    lane_supply(func, graph, facts, (context, *lane), false).is_some()
+                })
+                .and_then(|(_, id)| u8::try_from(id).ok());
         }
-        Some(
-            cause @ (r2source::SourceClosedResult::Unread
-            | r2source::SourceClosedResult::ForwardCycle),
-        ) => {
-            if result == RecoveredFunctionResult::Unproven {
-                result_causes.insert(match cause {
-                    r2source::SourceClosedResult::Unread => SourceResultCause::Unread,
-                    _ => SourceResultCause::ForwardCycle,
-                });
+    }
+
+    /// Void only where every lane of the return set holds nothing (S36), then the closed world's
+    /// held decision, a stated input applied as stated (doc/adr-result-side.md).
+    fn closed_world(&self, decision: &mut Decision) {
+        let crate::semantic::Body {
+            function: func,
+            graph,
+            machine_context,
+            ..
+        } = self.body;
+        let closed = self.stated.closed;
+        // Asked only of a `Void` the body or the closed world would decide, whose cause then keeps
+        // it `Unproven`.
+        let deciding_void = decision.result == RecoveredFunctionResult::Void
+            || (decision.result == RecoveredFunctionResult::Unproven
+                && closed == Some(r2source::SourceClosedResult::Void));
+        let unheld = deciding_void
+            .then(|| unheld_lane_written(func, graph, self.facts, machine_context?))
+            .flatten();
+        if let Some(cause) = unheld {
+            decision.result = RecoveredFunctionResult::Unproven;
+            decision.causes.insert(cause);
+        }
+        match closed {
+            Some(r2source::SourceClosedResult::Read(_)) => decision.applied = closed,
+            // A decided `void` yields to a lane the walk finds written: no `Void` unless every lane holds none.
+            Some(r2source::SourceClosedResult::Void) if unheld.is_some() => {
+                r2il::refusal_evidence!(
+                    "interface-recovery",
+                    "a closed-world void yields to {unheld:?}"
+                );
             }
-            applied = closed;
+            // A cited `void` slot is the C type every way in calls it through: a written lane is no result (S30).
+            Some(
+                r2source::SourceClosedResult::Void | r2source::SourceClosedResult::DeclaredVoid(_),
+            ) => {
+                decision.result = RecoveredFunctionResult::Void;
+                decision.live_out = crate::liveout::FunctionLiveOut::default();
+                decision.carriers = None;
+                decision.causes.clear();
+                decision.applied = closed;
+            }
+            Some(
+                cause @ (r2source::SourceClosedResult::Unread
+                | r2source::SourceClosedResult::ForwardCycle),
+            ) => {
+                if decision.result == RecoveredFunctionResult::Unproven {
+                    decision.causes.insert(match cause {
+                        r2source::SourceClosedResult::Unread => SourceResultCause::Unread,
+                        _ => SourceResultCause::ForwardCycle,
+                    });
+                }
+                decision.applied = closed;
+            }
+            None => {}
         }
-        None => {}
+        decision.integer_unread = self.stated.integer_unread
+            && matches!(
+                decision.result,
+                RecoveredFunctionResult::Register(RecoveredResult { float: false, .. })
+            );
     }
-    // The integer lane's decision is a fact of a result held in the integer register (D440).
-    let integer_unread = integer_unread
-        && matches!(
-            result,
-            RecoveredFunctionResult::Register(RecoveredResult { float: false, .. })
-        );
-    // Every result lane at the direct returns, whatever the decision, by A1's own rule: the
-    // operations that wrote what a return hands back are read (D734, adr-cold-closure.md).
-    let at_returns = (slots.results.iter()).flat_map(|lane| {
-        let at = direct_returned_values(func, graph, &facts, lane.storage);
-        let all = |value| (value, crate::bytes::ByteMask::All);
-        at.iter().map(all).collect::<Vec<_>>()
-    });
-    // A copy back is no read only into a register the body restores, which callers keep: one the
-    // result names is the call's output to them (`CalleeBoundaries` drops it), so it is read.
-    let named = match result {
-        RecoveredFunctionResult::Register(result) => vec![result.slot()],
-        RecoveredFunctionResult::Pair { low, high } => vec![low, high],
-        RecoveredFunctionResult::Void | RecoveredFunctionResult::Unproven => Vec::new(),
-    };
-    let kept = |storage| {
-        machine_context.is_some_and(|context| context.restores(storage))
+
+    /// A copy back is no read only into a register the body restores, which callers keep: one the
+    /// result names is the call's output to them (`CalleeBoundaries` drops it), so it is read.
+    fn kept(&self, named: &[CanonicalStorageId], storage: CanonicalStorageId) -> bool {
+        self.body
+            .machine_context
+            .is_some_and(|context| context.restores(storage))
             && !(named.iter())
                 .any(|named| crate::semantic::register_storages_overlap(*named, storage))
-    };
-    let returned = crate::arity::handed_back_roots(graph, at_returns, homes, &kept);
-    // What the decided result reads, by the same rule: the width a slot of `returned` is read at,
-    // never whether it is one (D734). `None` where it roots what `returned` does.
-    let decided = (result != RecoveredFunctionResult::Unproven)
-        .then(|| {
-            let demand = decided_bytes.map_or(crate::bytes::ByteMask::All, |bytes| {
-                crate::bytes::ByteMask::whole(bytes)
-            });
-            let roots = live_out.iter().map(|value| (value, demand));
-            crate::arity::handed_back_roots(graph, roots, homes, &kept)
-        })
-        .filter(|decided| *decided != returned);
-    r2il::refusal_evidence!(
-        "interface-recovery",
-        "observation roots: live_out={} returned={} unresolved_blocks={} positive obligations={}",
-        live_out.len(),
-        returned.len(),
-        live_out.unresolved_blocks().count(),
-        facts
-            .obligations
-            .obligations()
-            .values()
-            .filter(|obligation| obligation.id.kind.is_positive_observation_root())
-            .count()
-    );
-    let Some(observations) = crate::deadphi::ProvenProgramObservations::find_beside(
-        graph,
-        &returned,
-        &facts,
-        machine_context,
-        &|_| false,
-    ) else {
+    }
+
+    /// The program observations the decided result's roots and every result lane's make, the save
+    /// area they leave a variadic prologue, and the body's own; `None` where none is proven.
+    fn observe(&self, decision: &Decision) -> Option<Observed> {
+        let crate::semantic::Body {
+            function: func,
+            graph,
+            machine_context,
+            ..
+        } = self.body;
+        let facts = self.facts;
+        // Every result lane at the direct returns, whatever the decision, by A1's own rule: the
+        // operations that wrote what a return hands back are read (D734, adr-cold-closure.md).
+        let at_returns = (self.slots.results.iter()).flat_map(|lane| {
+            let at = direct_returned_values(func, graph, facts, lane.storage);
+            let all = |value| (value, crate::bytes::ByteMask::All);
+            at.iter().map(all).collect::<Vec<_>>()
+        });
+        let named = match decision.result {
+            RecoveredFunctionResult::Register(result) => vec![result.slot()],
+            RecoveredFunctionResult::Pair { low, high } => vec![low, high],
+            RecoveredFunctionResult::Void | RecoveredFunctionResult::Unproven => Vec::new(),
+        };
+        let kept = |storage| self.kept(&named, storage);
+        let returned = crate::arity::handed_back_roots(graph, at_returns, self.homes, &kept);
+        // What the decided result reads, by the same rule: the width a slot of `returned` is read at,
+        // never whether it is one (D734). `None` where it roots what `returned` does.
+        let decided = (decision.result != RecoveredFunctionResult::Unproven)
+            .then(|| {
+                let demand = (decision.decided_bytes)
+                    .map_or(crate::bytes::ByteMask::All, crate::bytes::ByteMask::whole);
+                let roots = decision.live_out.iter().map(|value| (value, demand));
+                crate::arity::handed_back_roots(graph, roots, self.homes, &kept)
+            })
+            .filter(|decided| *decided != returned);
         r2il::refusal_evidence!(
             "interface-recovery",
-            "no proven program observations: result_slot={:?} live_out={} unresolved_blocks={}",
-            slots.result(),
-            live_out.len(),
-            live_out.unresolved_blocks().count()
+            "observation roots: live_out={} returned={} unresolved_blocks={} positive obligations={}",
+            decision.live_out.len(),
+            returned.len(),
+            decision.live_out.unresolved_blocks().count(),
+            facts
+                .obligations
+                .obligations()
+                .values()
+                .filter(|obligation| obligation.id.kind.is_positive_observation_root())
+                .count()
         );
-        return Ok(None);
-    };
-    // A variadic prologue's saves to the register save area are its tail, not parameter reads.
-    let mut cursor_count = None;
-    let mut save_area = prep
-        .and_then(|prep| crate::save_area::register_save_area(graph, prep, slots, &observations))
-        .or_else(|| {
-            let (prep, machine) = prep.zip(machine_context)?;
-            let homes = (graph, prep);
-            crate::save_area::home_va_list(homes, &facts, slots, machine, &observations)
-        })
-        .or_else(|| {
-            // A home the body walks itself is a tail only where its count is proven.
-            let (prep, machine) = prep.zip(machine_context)?;
-            let area = crate::save_area::home_cursor((graph, prep), machine, &observations)?;
-            let tail = (&area, &observations);
-            cursor_count = Some(crate::tail_count::tail_count(
-                func, graph, prep, slots, tail,
-            )?);
-            Some(area)
-        });
-    // A carrier passed straight to a call is read by that call: the callee's statement reads it.
-    // Each entry carrier's widest read, found once for every argument that asks (D105).
-    let held_widths = std::cell::OnceCell::new();
-    let held = |call: crate::CallSiteId, index: u32, storage: CanonicalStorageId, carrier| {
-        let identity = facts.call_sites.by_id.get(&call)?.raw_identity?;
-        let context = machine_context?;
+        let Some(observations) = crate::deadphi::ProvenProgramObservations::find_beside(
+            graph,
+            &returned,
+            facts,
+            machine_context,
+            &|_| false,
+        ) else {
+            r2il::refusal_evidence!(
+                "interface-recovery",
+                "no proven program observations: result_slot={:?} live_out={} unresolved_blocks={}",
+                self.slots.result(),
+                decision.live_out.len(),
+                decision.live_out.unresolved_blocks().count()
+            );
+            return None;
+        };
+        Some(self.entry_reads(named, observations, &returned, decided))
+    }
+
+    /// A variadic prologue's saves to the register save area are its tail, not parameter reads; a
+    /// home the body walks itself is a tail only where its count is proven.
+    fn save_area(
+        &self,
+        observations: &crate::deadphi::ProvenProgramObservations,
+    ) -> (
+        Option<crate::save_area::SaveArea>,
+        Option<r2source::SourceTailCount>,
+    ) {
+        let crate::semantic::Body {
+            function: func,
+            graph,
+            prep,
+            machine_context,
+        } = self.body;
+        let slots = self.slots;
+        let mut cursor_count = None;
+        let save_area = prep
+            .and_then(|prep| crate::save_area::register_save_area(graph, prep, slots, observations))
+            .or_else(|| {
+                let (prep, machine) = prep.zip(machine_context)?;
+                let homes = (graph, prep);
+                crate::save_area::home_va_list(homes, self.facts, slots, machine, observations)
+            })
+            .or_else(|| {
+                let (prep, machine) = prep.zip(machine_context)?;
+                let area = crate::save_area::home_cursor((graph, prep), machine, observations)?;
+                let tail = (&area, observations);
+                cursor_count = Some(crate::tail_count::tail_count(
+                    func, graph, prep, slots, tail,
+                )?);
+                Some(area)
+            });
+        (save_area, cursor_count)
+    }
+
+    /// The lane the callee of `call` holds of the carrier passed straight to it at `index`: that
+    /// call reads it, as the callee's statement does, where its uses admit the lane's width.
+    fn held(
+        &self,
+        call: crate::CallSiteId,
+        index: u32,
+        storage: CanonicalStorageId,
+        carrier: Option<crate::ValueId>,
+    ) -> Option<CanonicalStorageId> {
+        let crate::semantic::Body { prep, graph, .. } = self.body;
+        let identity = self.facts.call_sites.by_id.get(&call)?.raw_identity?;
+        let context = self.body.machine_context?;
         let interface = context.call_site_interface(identity)?;
         let lane = crate::semantic::callee_held_lane(interface, index, storage)?;
         let views = prep.map(|prep| &prep.views);
         let widths =
-            held_widths.get_or_init(|| crate::semantic::HeldLaneWidths::of(graph, context));
+            (self.held_widths).get_or_init(|| crate::semantic::HeldLaneWidths::of(graph, context));
         let admitted = |carrier| widths.admits(graph, views, carrier, lane.size);
         Option::<crate::ValueId>::is_none_or(carrier, admitted).then_some(lane)
-    };
-    let handed = passed_through_entry_storages(&facts.boundaries, graph, held);
-    let observed_reads = |saved: Option<&crate::dense::IdSet<crate::ValueId>>| {
-        observed_entry_read_storages(graph, &observations, saved)
-    };
-    let mut observed = observed_reads(save_area.as_ref().map(|area| &area.saved));
-    let read_at = |reads: &[CanonicalStorageId], slot: CanonicalStorageId| {
-        (reads.iter()).any(|read| observed_in_slot(*read, slot, machine_context).is_some())
-    };
-    let handed_storages = handed
-        .iter()
-        .map(|(storage, _)| *storage)
-        .collect::<Vec<_>>();
-    // A tail slot read past its save contradicts the area.
-    if let Some(area) = &save_area
-        && slots.arguments(r2source::convention::SlotClass::Integer)[area.named..]
-            .iter()
-            .any(|slot| read_at(&observed, *slot) || read_at(&handed_storages, *slot))
-    {
-        r2il::refusal_evidence!(
-            "interface-recovery",
-            "a register past the {} named slots is read beside its save, so no save area is proven",
-            area.named
-        );
-        save_area = None;
-        observed = observed_reads(None);
     }
-    // The entry reads the decided result's observation makes: a slot's width, never a slot.
-    let decided_observed = decided.map(|decided| {
-        let found = crate::deadphi::ProvenProgramObservations::find_beside(
+
+    /// The entry reads the observations make, the save area a read past it contradicts, and the
+    /// reads the decided result's own observation makes: a slot's width, never a slot.
+    fn entry_reads(
+        &self,
+        named: Vec<CanonicalStorageId>,
+        observations: crate::deadphi::ProvenProgramObservations,
+        returned: &[(crate::ValueId, crate::bytes::ByteMask)],
+        decided: Option<Vec<(crate::ValueId, crate::bytes::ByteMask)>>,
+    ) -> Observed {
+        let crate::semantic::Body {
             graph,
-            &decided,
-            &facts,
+            prep,
             machine_context,
-            &|_| false,
-        );
-        let found = found.expect("the inventory that observed the body is complete");
-        observed_entry_read_storages(graph, &found, save_area.as_ref().map(|a| &a.saved))
-    });
-    // A call's read of a register its certified boundary does not pass is no read (`liveness`).
-    let ignored_reads = crate::function::unpassed_call_reads(graph, machine_context);
-    // The calls of walked bodies, whose statements `settle` reads: the body's own uses rest on none
-    // of them, each read as reading nothing (doc/adr-cold-closure.md, §1).
-    let walked = |target: u64| machine_context.is_some_and(|context| context.walks(target));
-    let walked_at = |call: crate::CallSiteId| {
-        (facts.call_sites.by_id.get(&call))
-            .is_some_and(|site| site.direct_target.is_some_and(walked))
-    };
-    let body_call = |at: crate::InstId| {
-        facts
-            .call_sites
-            .by_inst
-            .get(at)
-            .is_some_and(|call| walked_at(*call))
-    };
-    let own = crate::deadphi::ProvenProgramObservations::find_beside(
-        graph,
-        &returned,
-        &facts,
-        machine_context,
-        &body_call,
-    )
-    .expect("the inventory that observed the body is complete");
-    let own_observed =
-        observed_entry_read_storages(graph, &own, save_area.as_ref().map(|area| &area.saved));
-    let own_handed = (handed.iter().copied())
-        .filter(|(_, call)| !walked_at(*call))
-        .collect::<Vec<_>>();
-    let own_handed_storages = (own_handed.iter())
-        .map(|(storage, _)| *storage)
-        .collect::<Vec<_>>();
-    let mut own_ignored = ignored_reads;
-    let body_calls = facts
-        .call_sites
-        .by_id
-        .values()
-        .filter(|site| walked_at(site.id));
-    for call in body_calls.map(|site| site.at) {
-        for read in graph.call_boundary_reads(call) {
-            let sites = graph
-                .inputs(read)
+            ..
+        } = self.body;
+        let (facts, slots) = (self.facts, self.slots);
+        let (mut save_area, cursor_count) = self.save_area(&observations);
+        let held = |call, index, storage, carrier| self.held(call, index, storage, carrier);
+        let handed = passed_through_entry_storages(&facts.boundaries, graph, held);
+        let observed_reads = |saved: Option<&crate::dense::IdSet<crate::ValueId>>| {
+            observed_entry_read_storages(graph, &observations, saved)
+        };
+        let mut observed = observed_reads(save_area.as_ref().map(|area| &area.saved));
+        let read_at = |reads: &[CanonicalStorageId], slot: CanonicalStorageId| {
+            (reads.iter()).any(|read| observed_in_slot(*read, slot, machine_context).is_some())
+        };
+        let handed_storages = handed
+            .iter()
+            .map(|(storage, _)| *storage)
+            .collect::<Vec<_>>();
+        // A tail slot read past its save contradicts the area.
+        if let Some(area) = &save_area
+            && slots.arguments(r2source::convention::SlotClass::Integer)[area.named..]
                 .iter()
-                .flat_map(|value| graph.use_sites(*value));
-            own_ignored.extend(sites.filter(|site| site.inst == read).copied());
+                .any(|slot| read_at(&observed, *slot) || read_at(&handed_storages, *slot))
+        {
+            r2il::refusal_evidence!(
+                "interface-recovery",
+                "a register past the {} named slots is read beside its save, so no save area is proven",
+                area.named
+            );
+            save_area = None;
+            observed = observed_reads(None);
+        }
+        let saved = save_area.as_ref().map(|area| &area.saved);
+        let decided_observed = decided.map(|decided| {
+            let found = crate::deadphi::ProvenProgramObservations::find_beside(
+                graph,
+                &decided,
+                facts,
+                machine_context,
+                &|_| false,
+            );
+            let found = found.expect("the inventory that observed the body is complete");
+            observed_entry_read_storages(graph, &found, saved)
+        });
+        let own = self.own(returned, &handed, saved);
+        // A body with no prep facts places no frame address (tests only).
+        let escapes_incoming = prep.is_some_and(|prep| {
+            let model = machine_context.and_then(crate::SourceMachineContext::convention);
+            argument_place_escapes((graph, prep), facts, model)
+        });
+        Observed {
+            named,
+            observations,
+            save_area,
+            cursor_count,
+            observed,
+            handed_storages,
+            decided_observed,
+            escapes_incoming,
+            own,
         }
     }
-    // The call of unproven arity a `CallUse` at `inst` reads for, by the one link; a call with no
-    // boundary (a `/GS` check) is no other call's.
-    let own_handed_to = |inst: crate::InstId| {
-        let at = graph.call_reading(inst)?;
-        let call = facts.call_sites.by_inst.get(at)?;
-        if walked_at(*call) {
+
+    /// Whether `target` is a walked body, whose statement `settle` reads.
+    fn walked(&self, target: u64) -> bool {
+        (self.body.machine_context).is_some_and(|context| context.walks(target))
+    }
+
+    /// Whether `call` reaches a walked body.
+    fn walked_at(&self, call: crate::CallSiteId) -> bool {
+        (self.facts.call_sites.by_id.get(&call))
+            .is_some_and(|site| site.direct_target.is_some_and(|target| self.walked(target)))
+    }
+
+    /// The body's own observations, reads, handed carriers and ignored reads beside the walked
+    /// bodies' calls; a call's read its certified boundary does not pass is no read (`liveness`).
+    fn own(
+        &self,
+        returned: &[(crate::ValueId, crate::bytes::ByteMask)],
+        handed: &[(CanonicalStorageId, crate::CallSiteId)],
+        saved: Option<&crate::dense::IdSet<crate::ValueId>>,
+    ) -> Own {
+        let crate::semantic::Body {
+            graph,
+            machine_context,
+            ..
+        } = self.body;
+        let facts = self.facts;
+        let body_call = |at: crate::InstId| {
+            (facts.call_sites.by_inst.get(at)).is_some_and(|call| self.walked_at(*call))
+        };
+        let observations = crate::deadphi::ProvenProgramObservations::find_beside(
+            graph,
+            returned,
+            facts,
+            machine_context,
+            &body_call,
+        )
+        .expect("the inventory that observed the body is complete");
+        let observed = observed_entry_read_storages(graph, &observations, saved);
+        let handed = (handed.iter().copied())
+            .filter(|(_, call)| !self.walked_at(*call))
+            .collect::<Vec<_>>();
+        let handed_storages = (handed.iter())
+            .map(|(storage, _)| *storage)
+            .collect::<Vec<_>>();
+        let mut ignored = crate::function::unpassed_call_reads(graph, machine_context);
+        let body_calls = (facts.call_sites.by_id.values()).filter(|site| self.walked_at(site.id));
+        for call in body_calls.map(|site| site.at) {
+            for read in graph.call_boundary_reads(call) {
+                let sites = (graph.inputs(read).iter()).flat_map(|value| graph.use_sites(*value));
+                ignored.extend(sites.filter(|site| site.inst == read).copied());
+            }
+        }
+        Own {
+            observations,
+            observed,
+            handed,
+            handed_storages,
+            ignored,
+        }
+    }
+
+    /// The call of unproven arity a `CallUse` at `inst` reads for, by the one link; a call with no
+    /// boundary (a `/GS` check) is no other call's.
+    fn handed_to(&self, inst: crate::InstId) -> Option<SourceUnprovenCall> {
+        let at = self.body.graph.call_reading(inst)?;
+        let call = self.facts.call_sites.by_inst.get(at)?;
+        if self.walked_at(*call) {
             return None;
         }
-        let call = facts.boundaries.calls.get(call)?;
-        (call.may_read_unlisted()).then(|| unproven_call(&facts, machine_context, call.call_site))
-    };
-    // An escaped address that may reach a homed argument or the argument area lets code outside
-    // read them (FrameReach); a body with no prep facts places no frame address (tests only).
-    let escapes_incoming = prep.is_some_and(|prep| {
-        let model = machine_context.and_then(crate::SourceMachineContext::convention);
-        argument_place_escapes((graph, prep), &facts, model)
-    });
-    // Each register slot's use on the body's own (doc/adr-call-boundary.md, rule 3).
-    let use_of = |slot: CanonicalStorageId| {
+        let call = self.facts.boundaries.calls.get(call)?;
+        let context = self.body.machine_context;
+        (call.may_read_unlisted()).then(|| unproven_call(self.facts, context, call.call_site))
+    }
+
+    /// Each register slot's use on the body's own (doc/adr-call-boundary.md, rule 3).
+    fn use_of(&self, seen: &Observed, slot: CanonicalStorageId) -> SlotUse {
+        let crate::semantic::Body {
+            graph,
+            machine_context,
+            ..
+        } = self.body;
+        let (slots, own) = (self.slots, &seen.own);
+        let integers = slots.arguments(r2source::convention::SlotClass::Integer);
         // The prologue saves every vector register under the count it is handed, and the area
         // records no float save apart from a named float's read: no float is named here.
-        if save_area.is_some()
+        if seen.save_area.is_some()
             && slots
                 .arguments(r2source::convention::SlotClass::Float)
                 .contains(&slot)
@@ -2427,30 +2866,36 @@ fn recover_interface_inner(
                 .max_by_key(|read| read.size)
         };
         let entries = graph.entry_values_at(slot.location());
-        let saved = save_area.as_ref().is_some_and(|area| {
-            (slots
-                .arguments(r2source::convention::SlotClass::Integer)
-                .get(area.named..))
-            .is_some_and(|tail| tail.contains(&slot))
+        let saved = (seen.save_area.as_ref()).is_some_and(|area| {
+            integers
+                .get(area.named..)
+                .is_some_and(|tail| tail.contains(&slot))
         });
         let home = (machine_context.and_then(crate::SourceMachineContext::convention))
             .zip(shared_position(slots, slot))
             .and_then(|(model, position)| model.home(position));
+        let handed_to = |inst| self.handed_to(inst);
         if let Some(home) = home.filter(|_| !saved)
-            && homed_in_its_home(graph, &facts, &own, home, (&entries, &own_handed_to))
+            && homed_in_its_home(
+                graph,
+                self.facts,
+                &own.observations,
+                home,
+                (&entries, &handed_to),
+            )
         {
             return SlotUse::Homed {
                 loaded: false,
-                escapes: escapes_incoming,
+                escapes: seen.escapes_incoming,
             };
         }
-        if let Some(read) = widest(&own_observed) {
+        if let Some(read) = widest(&own.observed) {
             return SlotUse::Read {
                 bytes: crate::site_boundary::ByteMask::low(read.size),
             };
         }
-        if let Some(read) = widest(&own_handed_storages) {
-            let mut to = (own_handed.iter())
+        if let Some(read) = widest(&own.handed_storages) {
+            let mut to = (own.handed.iter())
                 .filter(|(storage, _)| observed_in_slot(*storage, slot, machine_context).is_some())
                 .map(|(_, call)| *call)
                 .collect::<Vec<_>>();
@@ -2465,75 +2910,80 @@ fn recover_interface_inner(
             return SlotUse::SaveArea;
         }
         match unobserved_use(
-            (graph, &facts),
-            (&own_ignored, &own),
-            &own_handed_to,
+            (graph, self.facts),
+            (&own.ignored, &own.observations),
+            &handed_to,
             &entries,
         ) {
             SlotUse::Homed { loaded, .. } => SlotUse::Homed {
                 loaded,
-                escapes: escapes_incoming,
+                escapes: seen.escapes_incoming,
             },
             used => used,
         }
-    };
-    // The register sections in convention order: each slot's class and register, and its use.
-    let (mut registers, mut uses, mut spans) = (Vec::new(), Vec::new(), Vec::new());
-    if slots.shares_positions() {
-        // Microsoft x64 shares positions: a position is a float where only its float register is read.
-        for (position, integer) in slots
-            .arguments(r2source::convention::SlotClass::Integer)
-            .iter()
-            .enumerate()
-        {
-            let integer_use = use_of(*integer);
-            let float = (slots
-                .arguments(r2source::convention::SlotClass::Float)
-                .get(position))
-            .map(|float| (*float, use_of(*float)));
-            match float {
-                Some((float, float_use)) if float_use.proves() && !integer_use.proves() => {
-                    registers.push((SlotClass::Float, float));
-                    uses.push(float_use);
-                }
-                _ => {
-                    registers.push((SlotClass::Integer, *integer));
-                    uses.push(integer_use);
-                }
+    }
+
+    /// The register sections in convention order: each slot's class and register, and its use.
+    fn sections(&self, seen: &Observed) -> Sections {
+        let slots = self.slots;
+        let (mut registers, mut uses, mut spans) = (Vec::new(), Vec::new(), Vec::new());
+        if slots.shares_positions() {
+            for (position, integer) in slots.arguments(SlotClass::Integer).iter().enumerate() {
+                let (register, used) = self.shared_position(seen, position, *integer);
+                registers.push(register);
+                uses.push(used);
+            }
+            spans.push((Section::Shared, 0..registers.len()));
+        } else {
+            for (section, class) in [
+                (Section::Integer, SlotClass::Integer),
+                (Section::Float, SlotClass::Float),
+            ] {
+                let start = registers.len();
+                let section_slots = slots.arguments(class);
+                registers.extend(section_slots.iter().map(|slot| (class, *slot)));
+                uses.extend(section_slots.iter().map(|slot| self.use_of(seen, *slot)));
+                spans.push((section, start..registers.len()));
             }
         }
-        spans.push((Section::Shared, 0..registers.len()));
-    } else {
-        for (section, class, section_slots) in [
-            (
-                Section::Integer,
-                SlotClass::Integer,
-                slots.arguments(r2source::convention::SlotClass::Integer),
-            ),
-            (
-                Section::Float,
-                SlotClass::Float,
-                slots.arguments(r2source::convention::SlotClass::Float),
-            ),
-        ] {
-            let start = registers.len();
-            for slot in section_slots {
-                registers.push((class, *slot));
-                uses.push(use_of(*slot));
-            }
-            spans.push((section, start..registers.len()));
+        let kept = |storage| self.kept(&seen.named, storage);
+        Sections {
+            registers,
+            uses,
+            spans,
+            raw: crate::arity::WITNESS.then(|| self.raw_reads(&kept)),
         }
     }
-    // The bytes the body's own operations read, A1's raw witness (D730, `WITNESS` builds only): a
-    // call no walked body's statement or unlisted read decides reads its listed arguments' bytes.
-    let results = slots.results.iter().map(|lane| lane.storage);
-    let read_by_call = |read: crate::InstId| {
+
+    /// The register at a shared `position` and its use: Microsoft x64's position is a float where
+    /// only its float register is read.
+    fn shared_position(
+        &self,
+        seen: &Observed,
+        position: usize,
+        integer: CanonicalStorageId,
+    ) -> ((SlotClass, CanonicalStorageId), SlotUse) {
+        let integer_use = self.use_of(seen, integer);
+        let float = (self.slots.arguments(SlotClass::Float).get(position))
+            .map(|float| (*float, self.use_of(seen, *float)));
+        match float {
+            Some((float, float_use)) if float_use.proves() && !integer_use.proves() => {
+                ((SlotClass::Float, float), float_use)
+            }
+            _ => ((SlotClass::Integer, integer), integer_use),
+        }
+    }
+
+    /// The bytes a `CallUse` at `read` reads, A1's raw witness (D730): a call no walked body's
+    /// statement or unlisted read decides reads its listed arguments' bytes.
+    fn read_by_call(&self, read: crate::InstId) -> Option<crate::bytes::ByteMask> {
+        let (graph, facts) = (self.body.graph, self.facts);
         let Some(crate::SSAOp::CallUse { storage, .. }) = graph.op(read) else {
             return None;
         };
         let call = graph.call_reading(read);
         let call = call.and_then(|at| facts.call_sites.by_inst.get(at));
-        let boundary = (call.filter(|call| !walked_at(**call)))
+        let boundary = (call.filter(|call| !self.walked_at(**call)))
             .and_then(|call| facts.boundaries.calls.get(call))
             .filter(|boundary| !boundary.may_read_unlisted());
         let arguments = boundary.into_iter().flat_map(|boundary| {
@@ -2546,17 +2996,37 @@ fn recover_interface_inner(
             crate::semantic::CallBoundarySlot::Stack(_) => None,
         });
         listed
-            .map(|listed| crate::arity::listed_bytes(*storage, listed, homes))
+            .map(|listed| crate::arity::listed_bytes(*storage, listed, self.homes))
             .reduce(crate::bytes::ByteMask::union)
-    };
-    let raw = crate::arity::WITNESS.then(|| {
-        crate::arity::RawReads::of((func, graph, homes), (&facts, &kept), results, read_by_call)
-    });
-    // The argument area as the body reads it, or `None` where the exits do not agree on where it is.
-    let return_mechanism = recovered_return_mechanism(&facts);
-    let argument_area = {
-        // A convention with no argument registers takes its step from the
-        // stack entry the specification declares instead.
+    }
+
+    /// The bytes the body's own operations read (D730, `WITNESS` builds only).
+    fn raw_reads(&self, kept: &dyn Fn(CanonicalStorageId) -> bool) -> crate::arity::RawReads {
+        let crate::semantic::Body {
+            function: func,
+            graph,
+            ..
+        } = self.body;
+        let results = self.slots.results.iter().map(|lane| lane.storage);
+        crate::arity::RawReads::of(
+            (func, graph, self.homes),
+            (self.facts, kept),
+            results,
+            |read| self.read_by_call(read),
+        )
+    }
+
+    /// The argument area as the body reads it, or `None` where the exits do not agree on where it
+    /// is; it starts where the convention's stack section does, past Microsoft x64's home.
+    fn argument_area(
+        &self,
+        sections: &Sections,
+        own: &crate::deadphi::ProvenProgramObservations,
+        return_mechanism: Option<RecoveredReturnMechanism>,
+    ) -> Option<(crate::arity::AreaSkeleton, Vec<crate::ValueId>)> {
+        let slots = self.slots;
+        // A convention with no argument registers takes its step from the stack entry the
+        // specification declares instead.
         let slot_bytes = slots
             .arguments(r2source::convention::SlotClass::Integer)
             .first()
@@ -2568,23 +3038,15 @@ fn recover_interface_inner(
                 },
                 |slot| slot.size,
             );
-        // The area starts where the convention's stack section does: past Microsoft x64's home.
         let first = (slots.stack_arguments()).map_or(0, |placement| placement.first_offset());
+        let held = (sections.raw.as_ref(), self.facts, self.body.prep);
         match return_mechanism {
-            Some(RecoveredReturnMechanism::Link) => Some(area_skeleton_of(
-                (raw.as_ref(), &facts, prep),
-                &own,
-                first,
-                slot_bytes,
-            )),
-            Some(RecoveredReturnMechanism::Stacked { slot_bytes: spent }) => {
-                Some(area_skeleton_of(
-                    (raw.as_ref(), &facts, prep),
-                    &own,
-                    i64::from(spent) + first,
-                    slot_bytes,
-                ))
+            Some(RecoveredReturnMechanism::Link) => {
+                Some(area_skeleton_of(held, own, first, slot_bytes))
             }
+            Some(RecoveredReturnMechanism::Stacked { slot_bytes: spent }) => Some(
+                area_skeleton_of(held, own, i64::from(spent) + first, slot_bytes),
+            ),
             None => {
                 r2il::refusal_evidence!(
                     "interface-recovery",
@@ -2593,84 +3055,147 @@ fn recover_interface_inner(
                 None
             }
         }
-    };
-    // A proven variadic tail is that escape: its cursor walks the homes and the area.
-    let escapes = save_area.is_none() && escapes_incoming;
-    // A supervisor call reads registers no operation names, so what it is handed is no read here.
-    let enters_supervisor = (graph.insts.iter()).any(|inst| {
-        matches!(&inst.payload, crate::graph::InstPayload::Op(op) if func.enters_supervisor(op))
-    });
-    // The one arity rule (doc/adr-cold-closure.md §1) settles the skeleton below; a body with no
-    // return of its own spends what the call pushes before its callee reads the argument area.
-    let pushed = machine_context
-        .filter(|context| context.call_moves_stack_pointer())
-        .and_then(crate::SourceMachineContext::stack_pointer_carrier)
-        .map_or(0, |carrier| i64::from(carrier.size));
-    let spent = match return_mechanism {
-        Some(RecoveredReturnMechanism::Stacked { slot_bytes }) => i64::from(slot_bytes),
-        Some(RecoveredReturnMechanism::Link) => 0,
-        None => pushed,
-    };
-    let skeleton = arity_skeleton(
-        (func, prep, graph, &facts, machine_context),
-        (&registers, &uses),
-        (
-            crate::arity::AritySkeleton {
-                entry: func.entry,
-                sections: spans.clone().into_boxed_slice(),
-                uses: Box::default(),
-                widths: registers.iter().map(|(_, slot)| slot.size).collect(),
-                registers: registers.clone().into_boxed_slice(),
-                aliases: aliases_of(slots, registers.len()),
-                // Each slot's widest read the body observes or hands on: what types a parameter,
-                // at the width the decided result reads it where that reads it at all (D734).
-                observed: (registers.iter())
-                    .map(|(_, slot)| {
-                        let widest = |reads: &[CanonicalStorageId]| {
-                            (reads.iter().chain(&handed_storages))
-                                .filter_map(|read| observed_in_slot(*read, *slot, machine_context))
-                                .max_by_key(|read| read.size)
-                        };
-                        let read = widest(&observed)?;
-                        Some(decided_observed.as_deref().and_then(widest).unwrap_or(read))
-                    })
-                    .collect(),
-                kept: crate::dense::IdSet::new(registers.len()),
-                opaque: crate::dense::IdSet::new(registers.len()),
-                raw: (raw.as_ref())
-                    .map(|raw| crate::arity::raw_entry_reads((graph, raw), &registers)),
-                columns: Box::default(),
-                // The variadic tail starts at the first unnamed slot, so each slot below it is a parameter.
-                save_area: save_area.as_ref().map(|area| area.named),
-                pins: [
-                    unseen.then_some(SourceFloorCause::UnresolvedTransfer),
-                    enters_supervisor.then_some(SourceFloorCause::SupervisorEntry),
-                    escapes.then_some(SourceFloorCause::ArgumentAreaEscapes),
-                ]
-                .into_iter()
-                .flatten()
-                .collect(),
-                area: argument_area.as_ref().map(|(area, _)| area.clone()),
-                by_type: slots.assigned_by_type.is_some(),
-            },
-            (
-                spent,
-                argument_area.as_ref().map_or(&[][..], |(_, fed)| fed),
-            ),
-        ),
-    );
-    let placed = |storage: CanonicalStorageId| skeleton.slot_of(storage);
-    let statement_of = |entry: u64| {
-        let interface = machine_context?.body_statement(entry)?;
-        Some(crate::arity::CalleeArity::of(
-            interface,
-            registers.len(),
-            &placed,
-        ))
-    };
-    let settled = crate::arity::settle(&skeleton, &statement_of);
-    // A hole spells its class's residual type: a float register's at a double's width.
-    let parameters = crate::arity::register_parameters(&skeleton, &settled)
+    }
+
+    /// The body's arity skeleton beside what it states: the one arity rule (doc/adr-cold-closure.md
+    /// §1) settles it; a by-type body settles from its uses and pins alone, so no column is built (D744).
+    fn skeleton(
+        &self,
+        seen: &Observed,
+        sections: &Sections,
+        area: Option<&(crate::arity::AreaSkeleton, Vec<crate::ValueId>)>,
+        return_mechanism: Option<RecoveredReturnMechanism>,
+    ) -> crate::arity::AritySkeleton {
+        let crate::semantic::Body {
+            function: func,
+            graph,
+            machine_context,
+            ..
+        } = self.body;
+        let registers = &sections.registers;
+        // A proven variadic tail is that escape: its cursor walks the homes and the area.
+        let escapes = seen.save_area.is_none() && seen.escapes_incoming;
+        // A supervisor call reads registers no operation names, so what it is handed is no read here.
+        let enters_supervisor = (graph.insts.iter()).any(|inst| {
+            matches!(&inst.payload, crate::graph::InstPayload::Op(op) if func.enters_supervisor(op))
+        });
+        // A body with no return of its own spends what the call pushes before its callee reads the
+        // argument area.
+        let pushed = machine_context
+            .filter(|context| context.call_moves_stack_pointer())
+            .and_then(crate::SourceMachineContext::stack_pointer_carrier)
+            .map_or(0, |carrier| i64::from(carrier.size));
+        let spent = match return_mechanism {
+            Some(RecoveredReturnMechanism::Stacked { slot_bytes }) => i64::from(slot_bytes),
+            Some(RecoveredReturnMechanism::Link) => 0,
+            None => pushed,
+        };
+        let stated = crate::arity::AritySkeleton {
+            entry: func.entry,
+            sections: sections.spans.clone().into_boxed_slice(),
+            uses: sections.uses.as_slice().into(),
+            widths: registers.iter().map(|(_, slot)| slot.size).collect(),
+            registers: registers.clone().into_boxed_slice(),
+            aliases: aliases_of(self.slots, registers.len()),
+            observed: self.observed_widths(seen, registers),
+            kept: crate::dense::IdSet::new(registers.len()),
+            opaque: crate::dense::IdSet::new(registers.len()),
+            raw: (sections.raw.as_ref())
+                .map(|raw| crate::arity::raw_entry_reads((graph, raw), registers)),
+            columns: Box::default(),
+            // The variadic tail starts at the first unnamed slot, so each slot below it is a parameter.
+            save_area: seen.save_area.as_ref().map(|area| area.named),
+            pins: [
+                self.stated
+                    .unseen
+                    .then_some(SourceFloorCause::UnresolvedTransfer),
+                enters_supervisor.then_some(SourceFloorCause::SupervisorEntry),
+                escapes.then_some(SourceFloorCause::ArgumentAreaEscapes),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            area: area.map(|(area, _)| area.clone()),
+            by_type: self.slots.assigned_by_type.is_some(),
+        };
+        if stated.by_type {
+            return stated;
+        }
+        let fed = area.map_or(&[][..], |(_, fed)| fed);
+        let around = Around::new(
+            self.body,
+            self.facts,
+            registers,
+            &sections.uses,
+            (spent, fed),
+        );
+        arity_skeleton(around, stated)
+    }
+
+    /// Each slot's widest read the body observes or hands on: what types a parameter, at the width
+    /// the decided result reads it where that reads it at all (D734).
+    fn observed_widths(
+        &self,
+        seen: &Observed,
+        registers: &[(SlotClass, CanonicalStorageId)],
+    ) -> Box<[Option<CanonicalStorageId>]> {
+        let machine_context = self.body.machine_context;
+        (registers.iter())
+            .map(|(_, slot)| {
+                let widest = |reads: &[CanonicalStorageId]| {
+                    (reads.iter().chain(&seen.handed_storages))
+                        .filter_map(|read| observed_in_slot(*read, *slot, machine_context))
+                        .max_by_key(|read| read.size)
+                };
+                let read = widest(&seen.observed)?;
+                Some(
+                    (seen.decided_observed.as_deref())
+                        .and_then(widest)
+                        .unwrap_or(read),
+                )
+            })
+            .collect()
+    }
+
+    /// The causes an unproven result carries, the calls that fill its lanes among them, and the
+    /// seed a cycle's fixpoint starts from where only returned values leave it open.
+    fn unproven_result(&self, decision: &mut Decision) -> Option<SourceUnprovenResult> {
+        let crate::semantic::Body {
+            function: func,
+            graph,
+            ..
+        } = self.body;
+        if decision.result != RecoveredFunctionResult::Unproven {
+            return None;
+        }
+        let facts = self.facts;
+        let mut causes = std::mem::take(&mut decision.causes);
+        causes.extend(result_calls(
+            func,
+            graph,
+            facts,
+            self.lanes,
+            decision.tail_unproven,
+        ));
+        if causes.is_empty() {
+            causes.insert(SourceResultCause::Undefined);
+        }
+        let only_returned =
+            (causes.iter()).all(|cause| matches!(cause, SourceResultCause::Returned(_)));
+        let seed = (only_returned && decision.no_tail_boundary)
+            .then(|| seed_result(func, graph, facts, (self.slots, self.homes)))
+            .flatten();
+        SourceUnprovenResult::of(causes, seed)
+    }
+}
+
+/// The register parameters `settled` places; a hole spells its class's residual type: a float
+/// register's at a double's width.
+fn recovered_parameters(
+    skeleton: &crate::arity::AritySkeleton,
+    settled: &crate::arity::Settled,
+) -> Vec<RecoveredParameter> {
+    crate::arity::register_parameters(skeleton, settled)
         .expect("recovery places every slot")
         .into_iter()
         .map(|parameter| RecoveredParameter {
@@ -2679,25 +3204,15 @@ fn recover_interface_inner(
             class: parameter.class,
             basis: parameter.basis,
         })
-        .collect::<Vec<_>>();
-    let uses = settled.uses.into_vec();
-    let counts = (spans.iter().zip(&settled.counts))
-        .map(|((section, range), count)| (*section, range.clone(), *count))
-        .collect::<Vec<_>>();
-    let tail_count = save_area.as_ref().zip(prep).and_then(|(area, prep)| {
-        cursor_count.or_else(|| {
-            crate::tail_count::tail_count(func, graph, prep, slots, (area, &observations))
-        })
-    });
-    let result_is_return_address = result.register().is_some()
-        && result_is_the_return_address(graph, &facts, &live_out, return_mechanism);
-    // Rule 4: a stack slot is a parameter only behind a register section it overflows from that is
-    // full, since SysV and AAPCS64 reach the stack with registers of another class still free.
-    let stack_parameters = match (settled.full, settled.area) {
-        (true, Some(area)) => area.slots,
-        _ => Vec::new(),
-    };
-    let arity_floor = settled.floor;
+        .collect()
+}
+
+/// The register parameters recovery settled, from which uses, beside the arity floor.
+fn parameters_evidence(
+    parameters: &[RecoveredParameter],
+    uses: &[SlotUse],
+    arity_floor: Option<&SourceArityFloor>,
+) {
     r2il::refusal_evidence!(
         "interface-recovery",
         "register parameters {:?} from uses {:?}; a floor: {:?}",
@@ -2712,123 +3227,58 @@ fn recover_interface_inner(
         uses,
         arity_floor
     );
-    let boundary = crate::body_boundary::BodyBoundary {
-        locations: slot_locations(&counts, &registers, &stack_parameters),
-        slots: crate::dense::IdVec::from_fn(uses.len() + stack_parameters.len(), |id| {
-            let at = crate::dense::DenseId::index(id);
-            match uses.get(at) {
-                Some(used) => used.clone(),
-                None => {
-                    let parameter = stack_parameters[at - uses.len()];
-                    match parameter.read() {
-                        StackSlotRead::Unread => SlotUse::Unread,
-                        StackSlotRead::Unproven => {
-                            SlotUse::Unknown(SourceFloorCause::ArgumentAreaRead)
-                        }
-                        StackSlotRead::Observed => SlotUse::Read {
-                            bytes: crate::site_boundary::ByteMask::low(parameter.observed_bytes()),
-                        },
-                    }
+}
+
+/// Each register slot's use, then each argument-area parameter's read, as the boundary holds them.
+fn boundary_slots(
+    uses: &[SlotUse],
+    stack_parameters: &[RecoveredStackParameter],
+) -> crate::dense::IdVec<crate::body_boundary::SlotId, SlotUse> {
+    crate::dense::IdVec::from_fn(uses.len() + stack_parameters.len(), |id| {
+        let at = crate::dense::DenseId::index(id);
+        match uses.get(at) {
+            Some(used) => used.clone(),
+            None => {
+                let parameter = stack_parameters[at - uses.len()];
+                match parameter.read() {
+                    StackSlotRead::Unread => SlotUse::Unread,
+                    StackSlotRead::Unproven => SlotUse::Unknown(SourceFloorCause::ArgumentAreaRead),
+                    StackSlotRead::Observed => SlotUse::Read {
+                        bytes: crate::site_boundary::ByteMask::low(parameter.observed_bytes()),
+                    },
                 }
             }
-        }),
-        floor: arity_floor.clone(),
-        skeleton: Some(std::sync::Arc::new(skeleton)),
-    };
-    let unproven_result = match result {
-        RecoveredFunctionResult::Unproven => {
-            let calls = result_calls(func, graph, &facts, lanes, tail_unproven);
-            result_causes.extend(calls);
-            if result_causes.is_empty() {
-                result_causes.insert(SourceResultCause::Undefined);
-            }
-            let only_returned = result_causes
-                .iter()
-                .all(|cause| matches!(cause, SourceResultCause::Returned(_)));
-            let seed = (only_returned && no_tail_boundary)
-                .then(|| seed_result(func, graph, &facts, (slots, homes)))
-                .flatten();
-            SourceUnprovenResult::of(result_causes, seed)
         }
-        _ => None,
-    };
-
-    Ok(Some(RecoveredInterface {
-        parameters: parameters.into_boxed_slice(),
-        stack_parameters: stack_parameters.into_boxed_slice(),
-        result,
-        result_is_return_address,
-        return_mechanism,
-        unproven_result,
-        result_carriers,
-        arity_floor,
-        variadic: save_area.is_some(),
-        tail_count,
-        closed: (applied.is_some() || integer_unread).then_some(r2source::SourceClosedDecision {
-            result: applied,
-            integer_unread,
-            through_slot,
-        }),
-        result_holds_input,
-        unreached: unreached && result == RecoveredFunctionResult::Void,
-        boundary,
-        security_check: machine_context
-            .is_some_and(|machine| crate::security_cookie::proves_check(func, machine)),
-    }))
+    })
 }
 
 /// The body's arity skeleton (doc/adr-cold-closure.md §1): its uses, kept slots and each call that
 /// may read past its list, beside `stated`'s: `O(calls × R)` reaching walks, `O(R(V + E))` feeds.
 fn arity_skeleton(
-    (func, prep, graph, facts, machine_context): (
-        &SSAFunction,
-        Option<&crate::DecompilePrepFacts>,
-        &SsaGraph,
-        &crate::semantic::PreparedFunctionFacts,
-        Option<&crate::SourceMachineContext>,
-    ),
-    (registers, uses): (&[(SlotClass, CanonicalStorageId)], &[SlotUse]),
-    (stated, (spent, area_fed)): (crate::arity::AritySkeleton, (i64, &[crate::ValueId])),
+    mut around: Around<'_>,
+    stated: crate::arity::AritySkeleton,
 ) -> crate::arity::AritySkeleton {
     use crate::arity::Callee;
-    // A by-type body settles from its uses and pins alone, so no call's column is built (D744).
-    if stated.by_type {
-        return crate::arity::AritySkeleton {
-            uses: uses.into(),
-            ..stated
-        };
-    }
+    let crate::semantic::Body {
+        function: func,
+        graph,
+        machine_context,
+        ..
+    } = around.body;
+    let (facts, registers, uses) = (around.facts, around.registers, around.uses);
+    let area_fed = around.area.1;
     let kept = kept_past_merges(graph, registers);
     let walked = |target: u64| machine_context.is_some_and(|context| context.walks(target));
-    let calls_a_body =
-        (facts.call_sites.by_id.values()).any(|site| site.direct_target.is_some_and(walked));
-    let dependents = calls_a_body.then(|| dependents_of(graph, (registers, uses), area_fed));
-    let opaque = written_to_memory(graph, dependents.as_ref(), registers.len());
-    let arrivals = calls_a_body.then(|| crate::semantic::arrival_merges(graph));
+    let opaque = written_to_memory(graph, around.dependents.as_ref(), registers.len());
     // One solve of where the stack pointer stands, shared by every walked call's argument area.
-    let mut stack_pointer = calls_a_body
+    let mut stack_pointer = around
+        .calls_a_body()
         .then(|| crate::semantic::stack_pointer_reaching(func, graph))
         .flatten();
     // Where the entry values the body reads nothing of are handed, A1's witness (D730).
     let handing = (stated.raw.as_ref())
         .filter(|_| !facts.boundaries.calls.is_empty())
         .map(|raw| crate::arity::Handing::of(graph, registers, raw));
-    let mut around = Around {
-        body: crate::semantic::Body {
-            function: func,
-            prep,
-            graph,
-            machine_context,
-        },
-        facts,
-        registers,
-        uses,
-        // The skeleton's walks share what no path changes (doc/adr-cold-closure.md, Reaching walks).
-        walks: crate::semantic::ReachingWalks::default(),
-        arrivals,
-        dependents,
-        area: (spent, area_fed),
-    };
     let mut columns = Vec::new();
     for boundary in facts.boundaries.calls.values() {
         let call = facts.call_sites.by_id.get(&boundary.call_site);
@@ -2884,7 +3334,37 @@ struct Around<'a> {
 /// Where a call's walk starts: its machine context, and its block and operation.
 type Walk<'a> = (&'a crate::SourceMachineContext, (u64, usize));
 
-impl Around<'_> {
+impl<'a> Around<'a> {
+    /// The body around its calls: `arrivals` and `dependents` only where a call reaches a walked body.
+    fn new(
+        body: crate::semantic::Body<'a>,
+        facts: &'a crate::semantic::PreparedFunctionFacts,
+        registers: &'a [(SlotClass, CanonicalStorageId)],
+        uses: &'a [SlotUse],
+        area: (i64, &'a [crate::ValueId]),
+    ) -> Self {
+        let walked =
+            |target: u64| (body.machine_context).is_some_and(|context| context.walks(target));
+        let calls_a_body =
+            (facts.call_sites.by_id.values()).any(|site| site.direct_target.is_some_and(walked));
+        Self {
+            body,
+            facts,
+            registers,
+            uses,
+            // The skeleton's walks share what no path changes (doc/adr-cold-closure.md, Reaching walks).
+            walks: crate::semantic::ReachingWalks::default(),
+            arrivals: calls_a_body.then(|| crate::semantic::arrival_merges(body.graph)),
+            dependents: calls_a_body.then(|| dependents_of(body.graph, (registers, uses), area.1)),
+            area,
+        }
+    }
+
+    /// Whether a call reaches a walked body: `new` finds the dependents then alone.
+    const fn calls_a_body(&self) -> bool {
+        self.dependents.is_some()
+    }
+
     /// The feed memory gives back: past the register slots and the argument-area reads (D694).
     fn memory(&self) -> crate::body_boundary::SlotId {
         use crate::dense::DenseId;
@@ -2956,8 +3436,7 @@ fn column_at(
     (callee, handing): (crate::arity::Callee, Option<&crate::arity::Handing>),
 ) -> crate::arity::Column {
     use crate::dense::IdSet;
-    let crate::semantic::Body { prep, graph, .. } = around.body;
-    let facts = around.facts;
+    let graph = around.body.graph;
     let slots = around.registers.len();
     let tail =
         call.is_some_and(|call| call.transfer == crate::semantic::CallSiteTransfer::TailCall);
@@ -2978,9 +3457,7 @@ fn column_at(
         constants: Box::default(),
         vectors: walk
             .filter(|(context, _)| !body_call && declared_variadic(context, call))
-            .and_then(|(context, at)| {
-                passed_vectors((graph, prep, facts, context), around.registers, call, at)
-            }),
+            .and_then(|walk| passed_vectors(around, call, walk)),
         handed: handing.map(|handing| {
             handing.at(
                 graph,
@@ -3134,31 +3611,28 @@ fn literal_format(context: &crate::SourceMachineContext, address: u64) -> Option
     (!consumed.any_floating).then_some(consumed.count)
 }
 
-/// The most vector registers the call at `at` passes, its count's bound (psABI 3.2.3), where the
-/// convention's floats are the body's float slots and the bound fits them; else None. O(reads + R).
+/// The most vector registers the call `walk` starts at passes, its count's bound (psABI 3.2.3), where
+/// the convention's floats are the body's float slots and the bound fits them; else None. O(reads + R).
 fn passed_vectors(
-    (graph, prep, facts, context): (
-        &SsaGraph,
-        Option<&crate::DecompilePrepFacts>,
-        &crate::semantic::PreparedFunctionFacts,
-        &crate::SourceMachineContext,
-    ),
-    registers: &[(SlotClass, CanonicalStorageId)],
+    around: &Around<'_>,
     call: Option<&crate::semantic::CallSiteFact>,
-    (block, op): (u64, usize),
+    walk: Walk<'_>,
 ) -> Option<u8> {
+    let crate::semantic::Body { prep, graph, .. } = around.body;
+    let (context, (block, op)) = walk;
     let identity = call.and_then(|call| call.raw_identity);
     let instruction = identity.map(crate::SourceCallSiteIdentity::instruction);
     let direct = identity.and_then(crate::semantic::direct_target_from_raw_identity);
     let site = context.site_model(instruction, direct)?;
     let floats = site.arguments(SlotClass::Float);
-    let own = (registers.iter()).filter(|(class, _)| *class == SlotClass::Float);
+    let own = (around.registers.iter()).filter(|(class, _)| *class == SlotClass::Float);
     if !own.map(|(_, slot)| slot).eq(floats) {
         return None;
     }
     let count = site.forms.count_register?;
     let reads = graph.boundary_reads_spelled_at(block, op);
-    let passed = crate::semantic::count_register_bound((graph, prep, &facts.values), reads, count)?;
+    let values = &around.facts.values;
+    let passed = crate::semantic::count_register_bound((graph, prep, values), reads, count)?;
     let passed = u8::try_from(passed).ok()?;
     (usize::from(passed) <= floats.len()).then_some(passed)
 }
@@ -3595,13 +4069,7 @@ fn seed_result(
     {
         return None;
     }
-    let returns = Returns {
-        func,
-        graph,
-        facts,
-        live_out: &live_out,
-        entry_undefined: false,
-    };
+    let returns = Returns::over(func, graph, facts, &live_out);
     let result = recovered_result_over(&returns, slot, true).register()?;
     let bits = storage_bits(result.observed())?;
     (storage_bits(result.slot()).is_some()).then_some(SourceResultSeed {
@@ -3643,13 +4111,7 @@ fn direct_return_result(
         return None;
     }
     // A direct return answers only where it defines a byte: a canary's residue defines none (D200).
-    let returns = Returns {
-        func,
-        graph,
-        facts,
-        live_out: &direct,
-        entry_undefined: false,
-    };
+    let returns = Returns::over(func, graph, facts, &direct);
     let defines = recovered_result_over(&returns, candidate, false)
         .register()
         .is_some();
@@ -3685,30 +4147,19 @@ fn direct_returned_values(
 /// The tail callee's `narrow` width joined with every direct return's written width (an unknown
 /// one keeps the whole `slot`), and the fill above that the tail and every direct return state alike.
 fn joined_with_direct_returns(
-    (func, graph, facts, live_out): (
-        &SSAFunction,
-        &SsaGraph,
-        &crate::semantic::PreparedFunctionFacts,
-        &crate::liveout::FunctionLiveOut,
-    ),
-    (slot, narrow): (CanonicalStorageId, CanonicalStorageId),
+    returns: &Returns<'_>,
+    slot: CanonicalStorageId,
+    narrow: CanonicalStorageId,
     tail: SourceResultWidth,
 ) -> (CanonicalStorageId, r2source::SourceAbove) {
     let undefined = r2source::SourceAbove::Undefined;
-    if live_out.unresolved_blocks().next().is_some() {
+    if returns.live_out.unresolved_blocks().next().is_some() {
         return (slot, undefined);
     }
-    if !live_out.has_returns() {
+    if !returns.live_out.has_returns() {
         return (narrow, tail.above);
     }
-    let returns = Returns {
-        func,
-        graph,
-        facts,
-        live_out,
-        entry_undefined: false,
-    };
-    match recovered_result_over(&returns, slot, false) {
+    match recovered_result_over(returns, slot, false) {
         RecoveredFunctionResult::Void => (narrow, undefined),
         RecoveredFunctionResult::Register(direct) if !direct.float() => {
             match direct.observed().size.cmp(&narrow.size) {
@@ -3724,15 +4175,14 @@ fn joined_with_direct_returns(
 /// What the direct returns beside tail transfers to void callees leave: void where none defines a
 /// byte, unproven, with its cause, where one is clobbered or hands back the caller's input.
 fn direct_returns_beside_void_tails(
-    (func, graph, facts, live_out): (
-        &SSAFunction,
-        &SsaGraph,
-        &crate::semantic::PreparedFunctionFacts,
-        &crate::liveout::FunctionLiveOut,
-    ),
+    returns: Returns<'_>,
     slots: &ConventionModel,
-    (slot, homes): (CanonicalStorageId, crate::arity::Homes),
+    slot: CanonicalStorageId,
+    homes: crate::arity::Homes,
 ) -> (RecoveredFunctionResult, Option<SourceResultCause>) {
+    let Returns {
+        graph, live_out, ..
+    } = returns;
     let entry_undefined = entry_defines_nothing(graph, slots, slot);
     let untouched = live_out.unresolved_blocks().next().is_some()
         || returns_the_callers_value(graph, live_out, (slot, homes));
@@ -3745,11 +4195,8 @@ fn direct_returns_beside_void_tails(
         return (RecoveredFunctionResult::Unproven, Some(cause));
     }
     let returns = Returns {
-        func,
-        graph,
-        facts,
-        live_out,
         entry_undefined,
+        ..returns
     };
     (recovered_result_over(&returns, slot, false), None)
 }
@@ -3949,7 +4396,8 @@ fn forwarded_carriers(
         .result()
         .map_or((RecoveredFunctionResult::Void, None), |slot| {
             let returned = direct_returns(func, graph, facts, &[slot]);
-            direct_returns_beside_void_tails((func, graph, facts, &returned), slots, (slot, homes))
+            let returns = Returns::over(func, graph, facts, &returned);
+            direct_returns_beside_void_tails(returns, slots, slot, homes)
         });
     if direct != (RecoveredFunctionResult::Void, None) {
         r2il::refusal_evidence!(
