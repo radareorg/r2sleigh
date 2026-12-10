@@ -184,6 +184,10 @@ fn a_block_operation_and_a_computed_call_name_the_addresses_their_block_folds() 
             (CALLS + 7, CALLEE, Role::Call, Basis::Folded),
         ]
     );
+    assert_eq!(
+        (index.len(), index.is_empty()),
+        (index.facts().count(), false)
+    );
     // The references to one address come back by source, each with the instruction and the function holding it.
     let to = index
         .to(CALLEE)
