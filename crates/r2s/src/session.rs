@@ -9,7 +9,7 @@ use r2engine::program::OpenProgram;
 use r2image::Image;
 use r2s::opened::Opened;
 
-pub struct Session {
+pub(crate) struct Session {
     pub program: OpenProgram<Opened>,
     pub path: String,
     /// Where `pd`, `px` and the rest read from when no address is given.
@@ -50,12 +50,12 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn open(path: &str) -> Result<Self, String> {
+    pub(crate) fn open(path: &str) -> Result<Self, String> {
         Self::of(path, Image::open(path).map_err(|error| error.to_string())?)
     }
 
     /// `-a`/`-b`: the file as raw code of `arch`, at address 0 (D577).
-    pub fn open_raw(path: &str, arch: r2image::Arch) -> Result<Self, String> {
+    pub(crate) fn open_raw(path: &str, arch: r2image::Arch) -> Result<Self, String> {
         Self::of(
             path,
             Image::open_raw(path, arch).map_err(|error| error.to_string())?,
@@ -90,13 +90,13 @@ impl Session {
     }
 
     /// Seek to `to`, as `s` does: the history `s-` undoes records it.
-    pub fn seek(&mut self, to: u64) {
+    pub(crate) fn seek(&mut self, to: u64) {
         self.seeks.push(self.addr, to);
         self.addr = to;
     }
 
     /// The depth what the running statement prints is painted at, where it is painted.
-    pub const fn paints(&self) -> Option<r2s_tui::theme::Depth> {
+    pub(crate) const fn paints(&self) -> Option<r2s_tui::theme::Depth> {
         match self.grepped {
             true => None,
             false => r2s_tui::theme::Depth::of(self.color),
@@ -105,7 +105,7 @@ impl Session {
 
     /// The width the running statement's lines are cut to: the terminal's, unless a grep reads
     /// them, which then reads the plain grid as a pipe would.
-    pub const fn width(&self) -> Option<usize> {
+    pub(crate) const fn width(&self) -> Option<usize> {
         match self.grepped {
             true => None,
             false => self.columns,
@@ -113,12 +113,12 @@ impl Session {
     }
 
     /// Whether `pdd` draws rails for the running statement: `asm.rails`, unless a grep reads it.
-    pub const fn railed(&self) -> bool {
+    pub(crate) const fn railed(&self) -> bool {
         self.rails && !self.grepped
     }
 
     /// How `pdf`'s gutter is drawn: 10 cells of lanes in plain mode and from 160 columns, 6 under.
-    pub fn gutter(&self) -> crate::flow::Gutter {
+    pub(crate) fn gutter(&self) -> crate::flow::Gutter {
         let narrow = self.width().is_some_and(|columns| columns < 160);
         crate::flow::Gutter {
             width: (self.lines_width).unwrap_or(if narrow { 6 } else { 10 }),
@@ -128,7 +128,7 @@ impl Session {
     }
 
     /// The entry of the function holding `address`, the engine's answer; none is the refusal (D749).
-    pub fn containing(&mut self, address: u64) -> Result<u64, String> {
+    pub(crate) fn containing(&mut self, address: u64) -> Result<u64, String> {
         let containing = self.program.function_at(address, None)?;
         containing
             .entry()
@@ -136,12 +136,12 @@ impl Session {
     }
 
     /// The binary as the container states it.
-    pub fn image(&self) -> &Image {
+    pub(crate) fn image(&self) -> &Image {
         &self.program.source().image
     }
 
     /// The binary, to be written to.
-    pub fn image_mut(&mut self) -> &mut Image {
+    pub(crate) fn image_mut(&mut self) -> &mut Image {
         &mut self.program.source_mut().image
     }
 }
@@ -169,7 +169,7 @@ mod tests {
 /// The seek history: every address `s` went to, and the one the cursor stands on. A cursor
 /// moved by other means (`@`, the visual mode) joins it at the next step. `O(1)` amortised.
 #[derive(Debug, Default)]
-pub struct Seeks {
+pub(crate) struct Seeks {
     visited: Vec<u64>,
     at: usize,
 }
@@ -184,7 +184,7 @@ impl Seeks {
     }
 
     /// The address one step back or forward from `current`, which becomes the cursor; none at an end.
-    pub fn step(&mut self, current: u64, forward: bool) -> Option<u64> {
+    pub(crate) fn step(&mut self, current: u64, forward: bool) -> Option<u64> {
         self.joined(current);
         let to = match forward {
             true => self

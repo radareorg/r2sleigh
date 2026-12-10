@@ -205,7 +205,10 @@ impl Grid<'_> {
 /// The layered graph: the blocks, then one dummy per rank each long edge
 /// crosses; every hop between adjacent ranks; and each edge's hops in order
 /// (none for a self-loop).
-#[allow(clippy::type_complexity)]
+#[allow(
+    clippy::type_complexity,
+    reason = "one result tuple, read once by its caller"
+)]
 fn layered(
     sizes: &[(u32, u32)],
     ranks: &[usize],

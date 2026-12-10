@@ -12,7 +12,7 @@ use crate::signedness::ScalarSignednessEvidence;
 use r2ssa::dense::IdMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignatureParamCandidate {
+pub(crate) struct SignatureParamCandidate {
     pub name: String,
     pub ty: CTypeLike,
     pub arg_index: usize,
@@ -20,7 +20,7 @@ pub struct SignatureParamCandidate {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecoveredSignatureParam {
+pub(crate) struct RecoveredSignatureParam {
     pub name: String,
     pub arg_index: usize,
     /// A register formal's entry value; a stack formal has none (`FormalHome::Frame`).
@@ -486,7 +486,7 @@ fn is_unmaterialized_aggregate_name(name: &str) -> bool {
     name.trim().is_empty()
 }
 
-pub fn materialize_signature_type_like(ty: CTypeLike, ptr_bits: u32) -> CTypeLike {
+pub(crate) fn materialize_signature_type_like(ty: CTypeLike, ptr_bits: u32) -> CTypeLike {
     match ty {
         CTypeLike::Pointer(inner) => {
             if matches!(*inner, CTypeLike::Unknown | CTypeLike::Void)
@@ -541,7 +541,11 @@ pub fn materialize_signature_type_like(ty: CTypeLike, ptr_bits: u32) -> CTypeLik
 
 /// Whether two signature types are the same type for signature purposes: equal once materialized
 /// and builtin names folded; an unstated sign is its word, equal only to itself (D265).
-pub fn signature_types_are_equivalent(left: &CTypeLike, right: &CTypeLike, ptr_bits: u32) -> bool {
+pub(crate) fn signature_types_are_equivalent(
+    left: &CTypeLike,
+    right: &CTypeLike,
+    ptr_bits: u32,
+) -> bool {
     normalized_signature_type(left, ptr_bits) == normalized_signature_type(right, ptr_bits)
 }
 
@@ -585,7 +589,7 @@ pub(crate) fn resolve_builtin_typedefs(ty: CTypeLike, ptr_bits: u32) -> CTypeLik
     }
 }
 
-pub fn render_signature_type(ty: &CTypeLike, ptr_bits: u32) -> String {
+pub(crate) fn render_signature_type(ty: &CTypeLike, ptr_bits: u32) -> String {
     match materialize_signature_type_like(ty.clone(), ptr_bits) {
         CTypeLike::Const(inner) => format!("const {}", render_signature_type(&inner, ptr_bits)),
         CTypeLike::Void => "void".to_string(),

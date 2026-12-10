@@ -135,7 +135,10 @@ impl SSAFunction {
         .map(Prepared::into_function)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "standing structure debt from before D769, not counted by structure-report.sh"
+    )]
     pub(crate) fn from_blocks_for_decompile_with_interface_and_control<
         C: SsaWorkControl + ?Sized,
     >(
@@ -407,7 +410,10 @@ impl SSAFunction {
     }
 
     /// The same, told which carrier the convention says a callee restores.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "standing structure debt from before D769, not counted by structure-report.sh"
+    )]
     fn from_blocks_raw_for_decompile_with_carriers_and_control<C: SsaWorkControl + ?Sized>(
         blocks: &[R2ILBlock],
         cfg: CFG,

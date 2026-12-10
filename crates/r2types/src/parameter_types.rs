@@ -147,7 +147,7 @@ impl SlotType {
 
 /// A formal at its slot's class: a float register's width-only integer is the float of its width
 /// (psABI 3.2.3 SSE class, AAPCS64 6.8.2 C.1), resting on the convention; any other stands.
-pub fn at_slot_class(
+pub(crate) fn at_slot_class(
     ty: CTypeLike,
     confidence: r2source::confidence::Confidence,
     class: Option<r2source::convention::SlotClass>,

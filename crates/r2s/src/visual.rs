@@ -118,7 +118,7 @@ fn line_addresses(answer: &r2engine::RenderedFunctionJson) -> Vec<Vec<u64>> {
 }
 
 /// The shell and the line reader a command typed in the visual mode runs with.
-pub struct Visual<'a> {
+pub(crate) struct Visual<'a> {
     pub session: &'a mut Session,
 }
 

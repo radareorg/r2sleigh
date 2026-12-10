@@ -1,29 +1,32 @@
 //! One x86-64 instruction lifted by the trusted specification and run through `r2il::eval`,
 //! with `[rsi]` pointing at a cell that holds [`HELD`]; each test target uses part of it.
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "shared by several test binaries, each using a subset"
+)]
 
 use r2il::eval::{Flow, Mapped, State, step};
 use r2il::{Endianness, R2ILOp};
 use r2sleigh_lift::{Disassembler, TrustedSleighProfile};
 
 /// Where `[rsi]` points.
-pub const CELL: u64 = 0x5000;
+pub(crate) const CELL: u64 = 0x5000;
 /// What the cell holds before every run.
-pub const HELD: u128 = 0x1111_2222_3333_4444_5555_6666_7777_8888;
+pub(crate) const HELD: u128 = 0x1111_2222_3333_4444_5555_6666_7777_8888;
 
-pub struct Machine {
+pub(crate) struct Machine {
     pub disassembler: Disassembler,
 }
 
 impl Machine {
-    pub fn x86_64() -> Self {
+    pub(crate) fn x86_64() -> Self {
         Self {
             disassembler: Disassembler::from_trusted_profile(TrustedSleighProfile::X86_64)
                 .expect("trusted x86-64 specification"),
         }
     }
 
-    pub fn register(&self, name: &str) -> (u64, u32) {
+    pub(crate) fn register(&self, name: &str) -> (u64, u32) {
         let register = self
             .disassembler
             .arch_spec()
@@ -35,7 +38,7 @@ impl Machine {
     }
 
     /// The operations `bytes`, one instruction, lift to; none `Unimplemented`.
-    pub fn lift(&self, bytes: &[u8]) -> Vec<R2ILOp> {
+    pub(crate) fn lift(&self, bytes: &[u8]) -> Vec<R2ILOp> {
         let mut padded = bytes.to_vec();
         padded.resize(16, 0);
         let lifted = self
@@ -51,7 +54,11 @@ impl Machine {
     }
 
     /// Runs `bytes` from `registers`, RSI at [`CELL`]; the state it leaves.
-    pub fn run(&self, bytes: &[u8], registers: &[(&str, u128)]) -> State<impl Mapped + use<>> {
+    pub(crate) fn run(
+        &self,
+        bytes: &[u8],
+        registers: &[(&str, u128)],
+    ) -> State<impl Mapped + use<>> {
         let held = HELD.to_le_bytes();
         let memory = move |address: u64| {
             let at = usize::try_from(address.checked_sub(CELL)?).ok()?;
@@ -70,13 +77,13 @@ impl Machine {
         state
     }
 
-    pub fn read(&self, state: &State<impl Mapped>, name: &str) -> u128 {
+    pub(crate) fn read(&self, state: &State<impl Mapped>, name: &str) -> u128 {
         let (offset, size) = self.register(name);
         state.register(offset, size).expect(name)
     }
 }
 
 /// The cell's low `bytes` bytes.
-pub fn low(bytes: u32) -> u128 {
+pub(crate) fn low(bytes: u32) -> u128 {
     HELD & (u128::MAX >> (128 - 8 * bytes))
 }

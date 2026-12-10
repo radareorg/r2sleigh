@@ -5,17 +5,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The recorders' input stream (`stream.h`), drawn in the same order.
-pub struct Stream(pub u64);
+pub(crate) struct Stream(pub u64);
 
 impl Stream {
-    pub fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
 
-    pub fn pick(&mut self) -> u64 {
+    pub(crate) fn pick(&mut self) -> u64 {
         match self.next() % 13 {
             0 => 0,
             1 => 1,
@@ -33,15 +33,15 @@ impl Stream {
         }
     }
 
-    pub fn frand(&mut self) -> f64 {
+    pub(crate) fn frand(&mut self) -> f64 {
         self.next() as i64 as f64 / 9.2e12
     }
 
-    pub fn fbits(&mut self) -> u64 {
+    pub(crate) fn fbits(&mut self) -> u64 {
         u64::from((self.frand() as f32).to_bits())
     }
 
-    pub fn fplane(&mut self) -> u128 {
+    pub(crate) fn fplane(&mut self) -> u128 {
         let lo = match self.next() % 4 {
             0 => DOUBLES[(self.next() % DOUBLES.len() as u64) as usize],
             1 => self.frand().to_bits(),
@@ -69,7 +69,7 @@ impl Stream {
     }
 }
 
-pub const DOUBLES: [u64; 26] = [
+pub(crate) const DOUBLES: [u64; 26] = [
     0,
     0x8000_0000_0000_0000,
     0x3ff0_0000_0000_0000,
@@ -98,7 +98,7 @@ pub const DOUBLES: [u64; 26] = [
     0x000f_ffff_ffff_ffff,
 ];
 
-pub const SINGLES: [u32; 22] = [
+pub(crate) const SINGLES: [u32; 22] = [
     0,
     0x8000_0000,
     0x3f80_0000,
@@ -123,7 +123,7 @@ pub const SINGLES: [u32; 22] = [
     0x007f_ffff,
 ];
 
-pub fn fnv(mut hash: u64, bytes: &[u8]) -> u64 {
+pub(crate) fn fnv(mut hash: u64, bytes: &[u8]) -> u64 {
     for byte in bytes {
         hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
     }
@@ -131,7 +131,7 @@ pub fn fnv(mut hash: u64, bytes: &[u8]) -> u64 {
 }
 
 /// A float result lane an instruction writes: its width in bits and its index in the register.
-pub type Lane = (u32, u32);
+pub(crate) type Lane = (u32, u32);
 
 fn nan(bits: u32, x: u128) -> bool {
     match bits {
@@ -143,7 +143,7 @@ fn nan(bits: u32, x: u128) -> bool {
 }
 
 /// Bit-equal but where both are NaNs in a `produced` lane: p-code leaves a result NaN's payload open.
-pub fn same_lanes(lifted: u128, cpu: u128, produced: &[Lane]) -> bool {
+pub(crate) fn same_lanes(lifted: u128, cpu: u128, produced: &[Lane]) -> bool {
     let open = produced.iter().fold(0u128, |open, &(bits, lane)| {
         let at = lane * bits;
         let mask = (u128::MAX >> (128 - bits)) << at;
@@ -156,7 +156,7 @@ pub fn same_lanes(lifted: u128, cpu: u128, produced: &[Lane]) -> bool {
 }
 
 /// Each case's assembly by name, from a `cases.txt` (`name|flags|asm|...`).
-pub fn assembly(cases: &str) -> BTreeMap<String, String> {
+pub(crate) fn assembly(cases: &str) -> BTreeMap<String, String> {
     cases
         .lines()
         .filter(|line| !line.starts_with('#') && !line.is_empty())
@@ -207,7 +207,11 @@ fn a_nan_payload_is_open_only_in_a_produced_lane() {
 }
 
 /// The cases that stop or disagree, in case order, held exactly: `R2S_BLESS=1` rewrites the list.
-pub fn ratchet(order: &[String], outcomes: &BTreeMap<String, BTreeSet<String>>, path: &Path) {
+pub(crate) fn ratchet(
+    order: &[String],
+    outcomes: &BTreeMap<String, BTreeSet<String>>,
+    path: &Path,
+) {
     let listed: String = order
         .iter()
         .filter_map(|name| {

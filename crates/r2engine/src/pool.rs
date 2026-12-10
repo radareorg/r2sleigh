@@ -21,7 +21,13 @@ pub struct Pool {
     width: usize,
     /// The workers, a resource and no program fact, or why the system refused them: then every
     /// batch runs on this thread, and the refusal is the caller's to state.
-    #[cfg_attr(dylint_lib = "r2sleigh_lints", allow(cache_outside_query_database))]
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            cache_outside_query_database,
+            reason = "the workers are a resource, no program fact"
+        )
+    )]
     workers: std::cell::OnceCell<Result<rayon::ThreadPool, String>>,
     /// How many of the first workers a pinned batch ran on: warm, their heaps already paid.
     #[cfg_attr(

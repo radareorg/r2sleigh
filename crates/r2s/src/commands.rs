@@ -18,7 +18,7 @@ use r2engine::query::Role;
 /// honoured was refused before this runs anything. Only a line of the output
 /// that radare2's grep would print broken is refused after the command ran;
 /// every command that changes anything prints ASCII, so none reaches it.
-pub fn run(session: &mut Session, statement: &Statement) -> Result<String, String> {
+pub(crate) fn run(session: &mut Session, statement: &Statement) -> Result<String, String> {
     let grep = match &statement.grep {
         Some(Suffix::Help) => return Ok(format!("{}\n", crate::grep::help())),
         Some(Suffix::Filter(grep)) => Some(grep),

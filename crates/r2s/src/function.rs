@@ -10,7 +10,7 @@ use crate::commands::parse_number;
 use crate::session::Session;
 
 /// `afi`: what the function is.
-pub fn info(session: &mut Session, argument: &str) -> Result<String, String> {
+pub(crate) fn info(session: &mut Session, argument: &str) -> Result<String, String> {
     // An address inside a function describes that function, as radare2's `afi @` does (D576).
     let address = parse_number(session, argument)?;
     let entry = session.containing(address)?;
@@ -194,7 +194,7 @@ fn signature(info: &r2engine::program::info::FunctionInfo, name: Option<&str>) -
 }
 
 /// `afv`: the function's arguments, then its locals.
-pub fn variables(session: &mut Session, argument: &str) -> Result<String, String> {
+pub(crate) fn variables(session: &mut Session, argument: &str) -> Result<String, String> {
     let address = parse_number(session, argument)?;
     let entry = session.containing(address)?;
     let info = session.program.function_info(entry)?;
@@ -283,7 +283,7 @@ fn spell_local(session: &Session, entry: u64, local: &Local) -> String {
 
 /// `afb`: radare2's block listing of the function holding the address (D749), from its walk alone
 /// (OR7): start, end, size and each tagged edge; radare2's trace column has nothing behind it.
-pub fn blocks(session: &mut Session, argument: &str) -> Result<String, String> {
+pub(crate) fn blocks(session: &mut Session, argument: &str) -> Result<String, String> {
     use r2engine::program::EdgeKind;
     let address = parse_number(session, argument)?;
     let entry = session.containing(address)?;

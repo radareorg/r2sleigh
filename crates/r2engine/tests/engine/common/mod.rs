@@ -4,7 +4,10 @@
 //! are, and a patch layer, which is everything `Source` asks for. No binary on
 //! disk: the engine never knows what a file is, so its tests need not either.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "shared by several test binaries, each using a subset"
+)]
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -17,38 +20,38 @@ use r2engine::program::{
 
 /// What a program linked against the GNU C library states of its platform:
 /// glibc's dynamic linker in `PT_INTERP`.
-pub const GLIBC: &[PlatformEvidence] = &[PlatformEvidence::Interpreter(
+pub(crate) const GLIBC: &[PlatformEvidence] = &[PlatformEvidence::Interpreter(
     r2engine::program::Libc::Glibc,
 )];
 
-pub const BASE: u64 = 0x1000;
+pub(crate) const BASE: u64 = 0x1000;
 /// `mov eax, 1; ret`
-pub const ONE: u64 = BASE;
+pub(crate) const ONE: u64 = BASE;
 /// `call one; ret`
-pub const CALLER: u64 = BASE + 0x10;
+pub(crate) const CALLER: u64 = BASE + 0x10;
 /// `mov eax, 2; ret`
-pub const TWO: u64 = BASE + 0x20;
+pub(crate) const TWO: u64 = BASE + 0x20;
 /// `lea rax, [one]; test edi, edi; je L; mov eax, 5; L: add rax, 8; ret`
-pub const FORKED: u64 = BASE + 0x30;
+pub(crate) const FORKED: u64 = BASE + 0x30;
 /// `test edi, edi; je L; lea rax, [one]; L: add rax, 8; ret`
-pub const JOINED: u64 = BASE + 0x50;
+pub(crate) const JOINED: u64 = BASE + 0x50;
 /// `lea rdi, [one]; call one; ret`
-pub const PASSES: u64 = BASE + 0x70;
+pub(crate) const PASSES: u64 = BASE + 0x70;
 /// `lea rax, [one]; add rax, 8; ret`
-pub const STEPPED: u64 = BASE + 0x80;
+pub(crate) const STEPPED: u64 = BASE + 0x80;
 /// `jmp qword [rip + 2]`, the linkage stub for an import where the program has one.
-pub const STUB: u64 = BASE + 0x90;
+pub(crate) const STUB: u64 = BASE + 0x90;
 /// The slot that stub reads, which the loader fills with the import.
-pub const SLOT: u64 = BASE + 0x98;
+pub(crate) const SLOT: u64 = BASE + 0x98;
 /// Where the program keeps a string, where it has one.
-pub const TEXT: u64 = BASE + 0xa0;
+pub(crate) const TEXT: u64 = BASE + 0xa0;
 /// Where a second import's stub is, in the room `TEXT` takes when the program has no string: `JUMP_STUB` bytes
 /// are written there by the test, and the slot is the last eight bytes of the code.
-pub const STUB2: u64 = BASE + 0xa0;
+pub(crate) const STUB2: u64 = BASE + 0xa0;
 /// The slot [`STUB2`] reads.
-pub const SLOT2: u64 = BASE + 0xa8;
+pub(crate) const SLOT2: u64 = BASE + 0xa8;
 /// `jmp qword [rip + 2]`, the linkage stub at [`STUB`] and at [`STUB2`].
-pub const JUMP_STUB: [u8; 6] = [0xff, 0x25, 0x02, 0x00, 0x00, 0x00];
+pub(crate) const JUMP_STUB: [u8; 6] = [0xff, 0x25, 0x02, 0x00, 0x00, 0x00];
 
 /// Copy `bytes` into `code` at `at`.
 const fn place<const N: usize>(mut code: [u8; 0xb0], at: usize, bytes: [u8; N]) -> [u8; 0xb0] {
@@ -118,15 +121,15 @@ const CODE: [u8; 0xb0] = {
 };
 
 /// An ARM function the container states: `blx thumb; bx lr`.
-pub const ARM_ENTRY: u64 = BASE;
+pub(crate) const ARM_ENTRY: u64 = BASE;
 /// A Thumb function nothing states, reached only by that `blx`:
 /// `push {r4, lr}; bl leaf; pop {r4, pc}`.
-pub const THUMB_CALLED: u64 = BASE + 0x10;
+pub(crate) const THUMB_CALLED: u64 = BASE + 0x10;
 /// A Thumb function reached only by the Thumb `bl`: `movs r0, 1; bx lr`.
-pub const THUMB_LEAF: u64 = BASE + 0x20;
+pub(crate) const THUMB_LEAF: u64 = BASE + 0x20;
 /// A stated Thumb veneer whose mapping symbols switch it to ARM halfway:
 /// `bx pc; mov r8, r8` then `bx lr`.
-pub const VENEER: u64 = BASE + 0x24;
+pub(crate) const VENEER: u64 = BASE + 0x24;
 
 const ARM_THUMB: [u8; 0x30] = {
     let mut code = [0; 0x30];
@@ -153,11 +156,11 @@ const ARM_THUMB: [u8; 0x30] = {
 };
 
 /// The one import stub in `Literal::plt`, after PLT0 and four zero bytes.
-pub const PLT_STUB: u64 = BASE + 0x10;
+pub(crate) const PLT_STUB: u64 = BASE + 0x10;
 /// `call stub; ret`
-pub const PLT_CALLER: u64 = BASE + 0x20;
+pub(crate) const PLT_CALLER: u64 = BASE + 0x20;
 /// The slot the stub jumps through, which the loader fills with `_Exit`.
-pub const PLT_SLOT: u64 = BASE + 0x1000;
+pub(crate) const PLT_SLOT: u64 = BASE + 0x1000;
 
 const PLT: [u8; 0x26] = [
     0xff, 0x35, 0xea, 0x0f, 0x00, 0x00, // push qword [rip + 0xfea]
@@ -184,7 +187,7 @@ const PLT_PASSING: [u8; 0x2b] = [
 ];
 
 /// [`PLT`]'s `.plt` and then `text`, a function of the program's own that reaches the stub at [`PLT_STUB`].
-pub const fn plt_then<const N: usize>(text: &[u8]) -> [u8; N] {
+pub(crate) const fn plt_then<const N: usize>(text: &[u8]) -> [u8; N] {
     let mut bytes = [0; N];
     let mut at = 0;
     while at < 0x20 {
@@ -247,7 +250,7 @@ const STUB_HELPER: [u8; 0x24] = [
 ];
 
 /// Where [`PLT_CET`]'s `.plt.sec` stub begins.
-pub const PLT_SEC_STUB: u64 = BASE + 0x20;
+pub(crate) const PLT_SEC_STUB: u64 = BASE + 0x20;
 
 /// The same `.plt` with a cache-line flush before the stub's jump through the slot: an effect the
 /// jump does not carry, so the body is no import stub.
@@ -275,7 +278,7 @@ const PLT_NOP_PADDED: [u8; 0x26] = {
 };
 
 /// `cmp rdi, 10; jae L; mov esi, 0; L: mov rax, rdi; ret`: L is entered with rdi below ten and above.
-pub const GUARDED_JOIN: &[u8] = &[
+pub(crate) const GUARDED_JOIN: &[u8] = &[
     0x48, 0x83, 0xff, 0x0a, // cmp rdi, 10
     0x73, 0x05, // jae L
     0xbe, 0x00, 0x00, 0x00, 0x00, // mov esi, 0
@@ -284,7 +287,7 @@ pub const GUARDED_JOIN: &[u8] = &[
 ];
 
 /// `eax` is one, eleven or twenty-one where `shr eax, 2` reads it, so the shift leaves nought, two or five.
-pub const SHIFT_MERGE: &[u8] = &[
+pub(crate) const SHIFT_MERGE: &[u8] = &[
     0xb8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
     0x83, 0xff, 0x01, // cmp edi, 1
     0x74, 0x07, // je 0x1011
@@ -299,7 +302,7 @@ pub const SHIFT_MERGE: &[u8] = &[
 ];
 
 /// `mov rax, 0x1010; mov rcx, [rax]; mov al, 5; mov rdx, [rax]; ret`, then the word at 0x1010: `mov al` leaves rax 0x1005.
-pub const OVERWRITTEN: &[u8] = &[
+pub(crate) const OVERWRITTEN: &[u8] = &[
     0x48, 0xc7, 0xc0, 0x10, 0x10, 0x00, 0x00, // mov rax, 0x1010
     0x48, 0x8b, 0x08, // mov rcx, qword [rax]
     0xb0, 0x05, // mov al, 5
@@ -309,7 +312,7 @@ pub const OVERWRITTEN: &[u8] = &[
 ];
 
 /// An ARM import stub that builds its slot's address in two halves: `movw ip, #0x2000; movt ip, #0; ldr pc, [ip]`.
-pub const MOVED_STUB: &[u8] = &[
+pub(crate) const MOVED_STUB: &[u8] = &[
     0x00, 0xc0, 0x02, 0xe3, // movw ip, #0x2000
     0x00, 0xc0, 0x40, 0xe3, // movt ip, #0
     0x00, 0xf0, 0x9c, 0xe5, // ldr pc, [ip]
@@ -319,7 +322,7 @@ pub const MOVED_STUB: &[u8] = &[
 /// is the distance to the GOT and decodes as a conditional `andeq`, then two
 /// stubs. The GOT is at 0x2010: PLT0 jumps through its third word, the
 /// resolver's, and the stubs through the fourth and fifth, the imports' slots.
-pub const ARM_PLT: &[u8] = &[
+pub(crate) const ARM_PLT: &[u8] = &[
     0x04, 0xe0, 0x2d, 0xe5, // 0x1000 str lr, [sp, #-4]!
     0x04, 0xe0, 0x9f, 0xe5, // 0x1004 ldr lr, [pc, #4], the word at 0x1010
     0x0e, 0xe0, 0x8f, 0xe0, // 0x1008 add lr, pc, lr: the GOT
@@ -334,10 +337,10 @@ pub const ARM_PLT: &[u8] = &[
 ];
 
 /// The import slots `ARM_PLT`'s two stubs read.
-pub const ARM_PLT_SLOTS: [u64; 2] = [0x201c, 0x2020];
+pub(crate) const ARM_PLT_SLOTS: [u64; 2] = [0x201c, 0x2020];
 
 /// ARM `movw r0, #0x1010; movt r0, #0; ldr r1, [r0]; bx lr`, then the word at 0x1010: the pair builds one address.
-pub const MOVED: &[u8] = &[
+pub(crate) const MOVED: &[u8] = &[
     0x10, 0x00, 0x01, 0xe3, // movw r0, #0x1010
     0x00, 0x00, 0x40, 0xe3, // movt r0, #0
     0x00, 0x10, 0x90, 0xe5, // ldr r1, [r0]
@@ -346,7 +349,7 @@ pub const MOVED: &[u8] = &[
 ];
 
 /// `ident: mov rax, rdi; ret` at `BASE`, `hands: lea rdi, [text]; call ident; ret` at `HANDS`, and `"hi"` at `HANDED`.
-pub const HANDING: &[u8] = &[
+pub(crate) const HANDING: &[u8] = &[
     0x48, 0x89, 0xf8, 0xc3, // ident: mov rax, rdi; ret
     0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // to 0x1010
     0x48, 0x8d, 0x3d, 0x29, 0x00, 0x00, 0x00, // 0x1010 lea rdi, [rip + 0x29]
@@ -358,11 +361,11 @@ pub const HANDING: &[u8] = &[
     b'h', b'i', 0x00, 0x00, // 0x1040, the text
 ];
 /// Where `HANDING` places `hands`, and the text it hands on.
-pub const HANDS: u64 = BASE + 0x10;
-pub const HANDED: u64 = BASE + 0x40;
+pub(crate) const HANDS: u64 = BASE + 0x10;
+pub(crate) const HANDED: u64 = BASE + 0x40;
 
 /// `HANDING` opened: its code up to the text, and the text a data section.
-pub fn handing() -> Literal {
+pub(crate) fn handing() -> Literal {
     let functions = [("ident", BASE, 4), ("hands", HANDS, 0xd)];
     Literal::of_code(HANDING, &functions).with_data_after(HANDED)
 }
@@ -370,7 +373,7 @@ pub fn handing() -> Literal {
 /// `f: call t; ret`, `g: jmp t`, `h: lea rdi, [t]; call one; ret` and
 /// `one: mov eax, 1; ret`, then `"1"` at `t`: two transfers to one address
 /// and one use of it as a value.
-pub const TRANSFERRING: [u8; 0x102] = {
+pub(crate) const TRANSFERRING: [u8; 0x102] = {
     let mut bytes = [0xcc; 0x102];
     let runs: [(usize, &[u8]); 5] = [
         (0x00, &[0xe8, 0xfb, 0x00, 0x00, 0x00, 0xc3]), // f: call 0x1100; ret
@@ -399,10 +402,10 @@ pub const TRANSFERRING: [u8; 0x102] = {
     bytes
 };
 /// Where `TRANSFERRING` keeps `"1"`, which is also where its calls and jumps go.
-pub const TRANSFERRED: u64 = BASE + 0x100;
+pub(crate) const TRANSFERRED: u64 = BASE + 0x100;
 
 /// `TRANSFERRING` as one run of code, stating `t` a function where its text is; the caller says what the section after its code is.
-pub fn transferring() -> Literal {
+pub(crate) fn transferring() -> Literal {
     let functions = [
         ("f", BASE, 6),
         ("g", BASE + 0x10, 5),
@@ -427,7 +430,7 @@ pub fn transferring() -> Literal {
 ///   1026  mov  eax, 40  ; ret      ; case 3
 ///   1030  the four entries
 /// ```
-pub const TABLE_SWITCH: &[u8] = &[
+pub(crate) const TABLE_SWITCH: &[u8] = &[
     0x83, 0xff, 0x03, // 1000 cmp edi, 3
     0x77, 0x1b, // 1003 ja 0x1020
     0x89, 0xff, // 1005 mov edi, edi
@@ -446,7 +449,7 @@ pub const TABLE_SWITCH: &[u8] = &[
 
 /// A switch in an arm of a switch (gnulib `quotearg_buffer_restyled`): the inner dispatch is first
 /// reached through the outer's arm, so only a second round reads its table (D285).
-pub const NESTED_SWITCH: &[u8] = &[
+pub(crate) const NESTED_SWITCH: &[u8] = &[
     0x83, 0xff, 0x01, // 1000 cmp edi, 1
     0x77, 0x29, // 1003 ja 0x102e
     0x89, 0xff, // 1005 mov edi, edi
@@ -467,12 +470,12 @@ pub const NESTED_SWITCH: &[u8] = &[
 ];
 
 /// `TABLE_SWITCH` opened as one function, `pick`.
-pub fn table_switch() -> Literal {
+pub(crate) fn table_switch() -> Literal {
     Literal::of_code(TABLE_SWITCH, &[("pick", BASE, 0x2c)])
 }
 
 /// A slot the loader binds to an import, as a `JUMP_SLOT` record states it.
-pub fn import_slot(vaddr: u64, import: &str) -> Relocation {
+pub(crate) fn import_slot(vaddr: u64, import: &str) -> Relocation {
     Relocation {
         vaddr,
         ntype: 7,
@@ -487,7 +490,7 @@ pub fn import_slot(vaddr: u64, import: &str) -> Relocation {
 }
 
 /// What the loader writes into an import's slot: the import's address, which another image defines.
-pub fn import_write(place: u64, width: u64, import: &str) -> LoaderWrite {
+pub(crate) fn import_write(place: u64, width: u64, import: &str) -> LoaderWrite {
     LoaderWrite {
         place,
         width,
@@ -500,7 +503,7 @@ pub fn import_write(place: u64, width: u64, import: &str) -> LoaderWrite {
 }
 
 /// One run of code the loader maps readable and executable.
-pub fn code_segment(vaddr: u64, vsize: u64) -> Segment {
+pub(crate) fn code_segment(vaddr: u64, vsize: u64) -> Segment {
     Segment {
         vaddr,
         vsize,
@@ -515,7 +518,7 @@ pub fn code_segment(vaddr: u64, vsize: u64) -> Segment {
 }
 
 /// The bytes, the container's statement about them, and what has been written.
-pub struct Literal {
+pub(crate) struct Literal {
     code: &'static [u8],
     patches: BTreeMap<u64, u8>,
     written: Vec<(u64, Range<u64>)>,
@@ -525,7 +528,7 @@ pub struct Literal {
 }
 
 impl Literal {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let function = |name: &str, vaddr, size| Symbol {
             name: name.into(),
             vaddr,
@@ -575,7 +578,7 @@ impl Literal {
     }
 
     /// An x86-64 program of one run of code at `BASE`, stating each `(name, vaddr, size)` as a function.
-    pub fn of_code(code: &'static [u8], functions: &[(&str, u64, u64)]) -> Self {
+    pub(crate) fn of_code(code: &'static [u8], functions: &[(&str, u64, u64)]) -> Self {
         let mut program = Self::new();
         program.code = code;
         program.container.segments = vec![code_segment(BASE, code.len() as u64)];
@@ -597,14 +600,14 @@ impl Literal {
     }
 
     /// The same bytes, the container stating where the loader places them.
-    pub fn loaded(mut self, load: r2abi::statement::LoadBase) -> Self {
+    pub(crate) fn loaded(mut self, load: r2abi::statement::LoadBase) -> Self {
         self.container.posture.load = load;
         self
     }
 
     /// A little-endian ARM program: a stated ARM function that calls into
     /// Thumb code nothing states, and a stated veneer that switches to ARM.
-    pub fn arm_thumb() -> Self {
+    pub(crate) fn arm_thumb() -> Self {
         let mut program = Self::new().in_arm();
         program.code = &ARM_THUMB;
         program.container.segments = vec![code_segment(BASE, ARM_THUMB.len() as u64)];
@@ -628,7 +631,7 @@ impl Literal {
     }
 
     /// The same bytes as little-endian AArch64.
-    pub fn in_aarch64(mut self) -> Self {
+    pub(crate) fn in_aarch64(mut self) -> Self {
         self.container.arch = Arch {
             name: "aarch64".to_owned(),
             bits: 64,
@@ -639,7 +642,7 @@ impl Literal {
     }
 
     /// The same bytes as 32-bit x86.
-    pub fn in_i386(mut self) -> Self {
+    pub(crate) fn in_i386(mut self) -> Self {
         self.container.arch = Arch {
             name: "x86".to_owned(),
             bits: 32,
@@ -650,7 +653,7 @@ impl Literal {
     }
 
     /// The same bytes as little-endian 32-bit ARM.
-    pub fn in_arm(mut self) -> Self {
+    pub(crate) fn in_arm(mut self) -> Self {
         self.container.arch = Arch {
             name: "arm".to_owned(),
             bits: 32,
@@ -661,7 +664,7 @@ impl Literal {
     }
 
     /// The same bytes as little-endian Thumb: each function symbol Thumb, `$t` at `BASE`.
-    pub fn in_thumb(mut self) -> Self {
+    pub(crate) fn in_thumb(mut self) -> Self {
         for symbol in &mut self.container.symbols {
             symbol.thumb = true;
         }
@@ -676,12 +679,12 @@ impl Literal {
     }
 
     /// A `.plt` holding PLT0, the zero pad after it, and one stub for `_Exit`, then a caller.
-    pub fn plt() -> Self {
+    pub(crate) fn plt() -> Self {
         Self::plt_importing("_Exit")
     }
 
     /// [`Self::plt`] with its one slot filled by an `IRELATIVE` resolver: no import is bound anywhere.
-    pub fn plt_resolved() -> Self {
+    pub(crate) fn plt_resolved() -> Self {
         let mut program = Self::plt();
         program.container.relocations.clear();
         for write in &mut program.container.loader_writes {
@@ -694,7 +697,7 @@ impl Literal {
 
     /// The same `.plt` padded as ld pads it, its sections aligned as ld
     /// states them.
-    pub fn plt_nop_padded() -> Self {
+    pub(crate) fn plt_nop_padded() -> Self {
         let mut program = Self::plt();
         program.code = &PLT_NOP_PADDED;
         for section in &mut program.container.sections {
@@ -704,14 +707,14 @@ impl Literal {
     }
 
     /// The same `.plt`, its stub flushing a cache line before it jumps.
-    pub fn plt_fenced() -> Self {
+    pub(crate) fn plt_fenced() -> Self {
         let mut program = Self::plt();
         program.code = &PLT_FENCED;
         program
     }
 
     /// The same `.plt`, its one stub standing for `import`.
-    pub fn plt_importing(import: &str) -> Self {
+    pub(crate) fn plt_importing(import: &str) -> Self {
         let mut program = Self::new();
         program.code = &PLT;
         program.container.segments = vec![code_segment(BASE, PLT.len() as u64)];
@@ -751,7 +754,7 @@ impl Literal {
     }
 
     /// A `.plt` whose stub is for `import`, then `code`: a function of the program's own that reaches it.
-    pub fn plt_wrapped(import: &str, code: &'static [u8]) -> Self {
+    pub(crate) fn plt_wrapped(import: &str, code: &'static [u8]) -> Self {
         let mut program = Self::plt_importing(import).running_on(GLIBC);
         program.code = code;
         program.container.segments = vec![code_segment(BASE, code.len() as u64)];
@@ -760,23 +763,23 @@ impl Literal {
     }
 
     /// [`Self::plt_wrapped`] with a wrapper that frees only a pointer that is set.
-    pub fn plt_guarded_wrapper() -> Self {
+    pub(crate) fn plt_guarded_wrapper() -> Self {
         Self::plt_wrapped("free", &PLT_GUARDED_WRAPPER)
     }
 
     /// [`Self::plt_wrapped`] with a function that is one jump to the stub for `import`.
-    pub fn plt_forwarding_to(import: &str) -> Self {
+    pub(crate) fn plt_forwarding_to(import: &str) -> Self {
         Self::plt_wrapped(import, &PLT_FORWARDING_WRAPPER)
     }
 
     /// [`Self::plt_wrapped`] with a wrapper that computes the stub's argument.
-    pub fn plt_computing_wrapper() -> Self {
+    pub(crate) fn plt_computing_wrapper() -> Self {
         Self::plt_wrapped("malloc", &PLT_COMPUTING_WRAPPER)
     }
 
     /// [`Self::plt_importing`] with the container stating the stub at [`PLT_STUB`] stands for `stated`, as
     /// Mach-O's indirect symbol table does, while its jump goes through the slot bound to `bound`.
-    pub fn plt_declaring(stated: &str, bound: &str) -> Self {
+    pub(crate) fn plt_declaring(stated: &str, bound: &str) -> Self {
         let mut program = Self::plt_importing(bound);
         program.container.import_stubs = vec![r2engine::program::ImportStub {
             vaddr: PLT_STUB,
@@ -787,7 +790,7 @@ impl Literal {
     }
 
     /// [`Self::plt_importing`], its caller writing `edi` before the call.
-    pub fn plt_passing(import: &str) -> Self {
+    pub(crate) fn plt_passing(import: &str) -> Self {
         let mut program = Self::plt_importing(import);
         program.code = &PLT_PASSING;
         program.container.segments = vec![code_segment(BASE, PLT_PASSING.len() as u64)];
@@ -797,7 +800,7 @@ impl Literal {
 
     /// [`Self::plt`]'s import slot, and one code section holding only `jmp rax`: a tail transfer
     /// through no word the loader writes.
-    pub fn tail_section() -> Self {
+    pub(crate) fn tail_section() -> Self {
         let mut program = Self::plt();
         program.code = &TAIL_THROUGH_A_REGISTER;
         program.container.segments = vec![code_segment(BASE, 2)];
@@ -808,7 +811,7 @@ impl Literal {
     }
 
     /// A Mach-O stub helper whose header reads `dyld_stub_binder`'s slot.
-    pub fn stub_helper() -> Self {
+    pub(crate) fn stub_helper() -> Self {
         let mut program = Self::plt_importing("dyld_stub_binder");
         program.code = &STUB_HELPER;
         program.container.segments = vec![code_segment(BASE, STUB_HELPER.len() as u64)];
@@ -819,7 +822,7 @@ impl Literal {
     }
 
     /// [`Self::plt`] as ld lays it out for CET: the stub in `.plt.sec`, PLT0 and the lazy entry in `.plt`.
-    pub fn plt_cet() -> Self {
+    pub(crate) fn plt_cet() -> Self {
         let mut program = Self::plt();
         program.code = &PLT_CET;
         program.container.segments = vec![code_segment(BASE, PLT_CET.len() as u64)];
@@ -841,7 +844,7 @@ impl Literal {
 
     /// The same program, stated as Go built by the toolchain of `version`, where one is stated,
     /// its pclntab marking the functions at `assembly` as written in assembly.
-    pub fn in_go(mut self, version: Option<(u32, u32)>, assembly: Option<&[u64]>) -> Self {
+    pub(crate) fn in_go(mut self, version: Option<(u32, u32)>, assembly: Option<&[u64]>) -> Self {
         self.container.languages = r2engine::program::Languages {
             program: r2engine::program::SourceLanguage::Go,
             ranges: Vec::new(),
@@ -852,7 +855,7 @@ impl Literal {
     }
 
     /// The same program, the function at `range` stated as written in `language`.
-    pub fn with_language_at(
+    pub(crate) fn with_language_at(
         mut self,
         range: Range<u64>,
         language: r2engine::program::SourceLanguage,
@@ -862,32 +865,32 @@ impl Literal {
     }
 
     /// The same program, stated as written in `language`.
-    pub fn in_language(mut self, language: r2engine::program::SourceLanguage) -> Self {
+    pub(crate) fn in_language(mut self, language: r2engine::program::SourceLanguage) -> Self {
         self.container.languages.program = language;
         self
     }
 
     /// The same program as a Mach-O, which states Darwin by its format.
-    pub fn mach_o(mut self) -> Self {
+    pub(crate) fn mach_o(mut self) -> Self {
         self.container.format = Format::MachO;
         self
     }
 
     /// The same program as a PE, which states Windows and Microsoft x64 by its format.
-    pub fn pe(mut self) -> Self {
+    pub(crate) fn pe(mut self) -> Self {
         self.container.format = Format::Pe;
         self.container.libraries.clear();
         self
     }
 
     /// The same program, its `DT_NEEDED` naming these libraries.
-    pub fn needing(mut self, libraries: &[&str]) -> Self {
+    pub(crate) fn needing(mut self, libraries: &[&str]) -> Self {
         self.container.libraries = libraries.iter().map(|name| (*name).to_owned()).collect();
         self
     }
 
     /// The same program, its `.gnu.version_r` needing these versions of `library`.
-    pub fn needing_versions(mut self, library: &str, versions: &[&str]) -> Self {
+    pub(crate) fn needing_versions(mut self, library: &str, versions: &[&str]) -> Self {
         self.container
             .version_needs
             .push(r2engine::program::VersionNeed {
@@ -898,13 +901,13 @@ impl Literal {
     }
 
     /// The same program, its container stating this of the platform it runs on.
-    pub fn running_on(mut self, evidence: &[PlatformEvidence]) -> Self {
+    pub(crate) fn running_on(mut self, evidence: &[PlatformEvidence]) -> Self {
         self.container.platform = evidence.iter().copied().collect();
         self
     }
 
     /// The same code as a `.plt`, stating a 32-bit slot at `slot` the loader fills with `import`.
-    pub fn in_plt(mut self, slot: u64, import: &str) -> Self {
+    pub(crate) fn in_plt(mut self, slot: u64, import: &str) -> Self {
         ".plt".clone_into(&mut self.container.sections[0].name);
         self.container.symbols.clear();
         self.container.relocations.push(import_slot(slot, import));
@@ -915,7 +918,7 @@ impl Literal {
     }
 
     /// The same program with one symbol stripped from the container.
-    pub fn stripped_of(mut self, name: &str) -> Self {
+    pub(crate) fn stripped_of(mut self, name: &str) -> Self {
         self.container
             .symbols
             .retain(|symbol| &*symbol.name != name);
@@ -923,7 +926,7 @@ impl Literal {
     }
 
     /// The same program with one more function stated, wherever it points.
-    pub fn stating(mut self, name: &str, vaddr: u64) -> Self {
+    pub(crate) fn stating(mut self, name: &str, vaddr: u64) -> Self {
         self.container.symbols.push(Symbol {
             name: name.into(),
             vaddr,
@@ -937,7 +940,7 @@ impl Literal {
     }
 
     /// The same program with `size` zero bytes mapped at address 0, as an ELF header is in a shared object.
-    pub fn with_header(mut self, size: u64) -> Self {
+    pub(crate) fn with_header(mut self, size: u64) -> Self {
         self.header = size;
         self.preceded_by(Section {
             name: ".header".to_owned(),
@@ -950,14 +953,14 @@ impl Literal {
     }
 
     /// The same program with a section listed ahead of its code.
-    pub fn preceded_by(mut self, section: Section) -> Self {
+    pub(crate) fn preceded_by(mut self, section: Section) -> Self {
         self.container.sections.insert(0, section);
         self
     }
 
     /// The same program with one more frame its call-frame information states, covering `range`
     /// and entered as `entry` says.
-    pub fn unwinding(mut self, range: Range<u64>, entry: r2abi::frames::FrameEntry) -> Self {
+    pub(crate) fn unwinding(mut self, range: Range<u64>, entry: r2abi::frames::FrameEntry) -> Self {
         self.container.unwind.insert(r2abi::frames::UnwindFrame {
             start: range.start,
             end: range.end,
@@ -971,7 +974,7 @@ impl Literal {
 
     /// The same program with one more frame entered as a call leaves it, whose LSDA, read as
     /// `lsda` says, states `pads` as `(start, end, pad)` call-site ranges (D570).
-    pub fn unwinding_to(
+    pub(crate) fn unwinding_to(
         mut self,
         range: Range<u64>,
         pads: &[(u64, u64, Option<u64>)],
@@ -993,7 +996,7 @@ impl Literal {
     }
 
     /// The same program with one more entry point in the container.
-    pub fn entering(mut self, vaddr: u64, kind: EntryKind) -> Self {
+    pub(crate) fn entering(mut self, vaddr: u64, kind: EntryKind) -> Self {
         self.container.entries.push(Entry {
             vaddr,
             kind,
@@ -1004,7 +1007,7 @@ impl Literal {
     }
 
     /// The same program entering `vaddr` as `kind`, from the word the container states at `slot`.
-    pub fn entering_from(mut self, vaddr: u64, kind: EntryKind, slot: u64) -> Self {
+    pub(crate) fn entering_from(mut self, vaddr: u64, kind: EntryKind, slot: u64) -> Self {
         self.container.entries.push(Entry {
             vaddr,
             kind,
@@ -1018,31 +1021,31 @@ impl Literal {
     }
 
     /// The same program, its code section ending at `end`: what follows is no code.
-    pub fn text_ending(mut self, end: u64) -> Self {
+    pub(crate) fn text_ending(mut self, end: u64) -> Self {
         self.container.sections[0].vsize = end - BASE;
         self.container.sections[0].file_size = end - BASE;
         self
     }
 
     /// The same program with one more symbol in the container.
-    pub fn declaring(mut self, symbol: Symbol) -> Self {
+    pub(crate) fn declaring(mut self, symbol: Symbol) -> Self {
         self.container.symbols.push(symbol);
         self
     }
 
     /// The same program with what its debug information would declare.
-    pub fn with_declarations(mut self, declarations: r2abi::Declarations) -> Self {
+    pub(crate) fn with_declarations(mut self, declarations: r2abi::Declarations) -> Self {
         self.container.declarations = declarations;
         self
     }
 
     /// The same program with an import: a linkage stub, and the slot it reads.
-    pub fn importing(self, import: &str) -> Self {
+    pub(crate) fn importing(self, import: &str) -> Self {
         self.importing_through(STUB..STUB + 6, SLOT, import)
     }
 
     /// [`Self::importing`] with the stub over `stub` and the slot at `slot`.
-    pub fn importing_through(mut self, stub: Range<u64>, slot: u64, import: &str) -> Self {
+    pub(crate) fn importing_through(mut self, stub: Range<u64>, slot: u64, import: &str) -> Self {
         let section = |name: &str, vaddr, vsize, is_code| Section {
             name: name.to_owned(),
             vaddr,
@@ -1072,7 +1075,7 @@ impl Literal {
 
     /// [`Self::importing`], the container naming the DLL that defines the import, as a PE's
     /// import directory does.
-    pub fn importing_from(self, dll: &str, import: &str) -> Self {
+    pub(crate) fn importing_from(self, dll: &str, import: &str) -> Self {
         let mut program = self.importing(import);
         program.container.symbols.push(Symbol {
             name: import.into(),
@@ -1085,13 +1088,13 @@ impl Literal {
     }
 
     /// The same program, its PE load configuration naming the `/GS` cookie at `address`.
-    pub fn with_security_cookie(mut self, address: u64) -> Self {
+    pub(crate) fn with_security_cookie(mut self, address: u64) -> Self {
         self.container.security_cookie = Some(address);
         self
     }
 
     /// The same program stating `import` from `dylib`, as a two-level namespace's ordinal names it.
-    pub fn with_dylib(mut self, import: &str, dylib: &str) -> Self {
+    pub(crate) fn with_dylib(mut self, import: &str, dylib: &str) -> Self {
         self.container.symbols.push(Symbol {
             name: import.into(),
             import: true,
@@ -1102,7 +1105,7 @@ impl Literal {
     }
 
     /// The same program with a data section, where a write can put a string.
-    pub fn with_data(mut self) -> Self {
+    pub(crate) fn with_data(mut self) -> Self {
         self.container.sections.push(Section {
             name: ".data".to_owned(),
             vaddr: TEXT,
@@ -1115,12 +1118,12 @@ impl Literal {
     }
 
     /// The same program with its code ending at `end` and the rest of its bytes a data section.
-    pub fn with_data_after(self, end: u64) -> Self {
+    pub(crate) fn with_data_after(self, end: u64) -> Self {
         self.split_at(end, ".rodata", false)
     }
 
     /// The same program with its code ending at `end` and the rest of its bytes a second section the container states holds instructions.
-    pub fn with_code_after(self, end: u64) -> Self {
+    pub(crate) fn with_code_after(self, end: u64) -> Self {
         self.split_at(end, ".init", true)
     }
 
@@ -1145,12 +1148,12 @@ impl Literal {
     }
 
     /// The same program with its bytes from `end` on mapped as data: readable, and no instruction there can run.
-    pub fn data_mapped_after(self, end: u64) -> Self {
+    pub(crate) fn data_mapped_after(self, end: u64) -> Self {
         self.data_after(end, false)
     }
 
     /// The same program with its bytes from `end` on mapped as data the program may write once it runs.
-    pub fn writable_data_after(self, end: u64) -> Self {
+    pub(crate) fn writable_data_after(self, end: u64) -> Self {
         self.data_after(end, true)
     }
 
@@ -1174,31 +1177,31 @@ impl Literal {
     }
 
     /// The same program, stating that the loader makes this range read-only once it is done.
-    pub fn sealed(mut self, range: Range<u64>) -> Self {
+    pub(crate) fn sealed(mut self, range: Range<u64>) -> Self {
         self.container.sealed.push(range);
         self
     }
 
     /// The same program, its container stating the dynamic linker that loads it (`PT_INTERP`).
-    pub fn interpreted(mut self) -> Self {
+    pub(crate) fn interpreted(mut self) -> Self {
         self.container.posture.interpreter = Some("/lib64/ld-linux-x86-64.so.2".to_owned());
         self
     }
 
     /// The same program, with the container naming its `index`th section `name`.
-    pub fn renamed(mut self, index: usize, name: &str) -> Self {
+    pub(crate) fn renamed(mut self, index: usize, name: &str) -> Self {
         name.clone_into(&mut self.container.sections[index].name);
         self
     }
 
     /// The same program, with one more relocation record the container states.
-    pub fn relocated(mut self, relocation: Relocation) -> Self {
+    pub(crate) fn relocated(mut self, relocation: Relocation) -> Self {
         self.container.relocations.push(relocation);
         self
     }
 
     /// The same program, stating that the loader writes this before it runs.
-    pub fn loader_written(mut self, write: LoaderWrite) -> Self {
+    pub(crate) fn loader_written(mut self, write: LoaderWrite) -> Self {
         self.container.loader_writes.push(write);
         self.container
             .loader_writes
@@ -1207,7 +1210,7 @@ impl Literal {
     }
 
     /// Write bytes over the program's own, as a patch would.
-    pub fn write(&mut self, vaddr: u64, bytes: &[u8]) {
+    pub(crate) fn write(&mut self, vaddr: u64, bytes: &[u8]) {
         for (offset, byte) in bytes.iter().enumerate() {
             self.patches.insert(vaddr + offset as u64, *byte);
         }
@@ -1258,7 +1261,7 @@ impl Source for Literal {
 }
 
 /// A literal program whose instruction at `at` cannot be read without a defect.
-pub struct Faulting {
+pub(crate) struct Faulting {
     pub literal: Literal,
     pub at: u64,
 }
@@ -1287,7 +1290,7 @@ impl Source for Faulting {
 }
 
 /// The literal program, opened.
-pub fn opened() -> OpenProgram<Literal> {
+pub(crate) fn opened() -> OpenProgram<Literal> {
     OpenProgram::of(Literal::new())
 }
 
@@ -1330,7 +1333,7 @@ fn parenthesized(text: &str, open: usize) -> Option<&str> {
 
 /// A line with an unproven result's carrier identity taken off its returned value (D201):
 /// `return r2sleigh_carrier_u32(x);` reads `return x;`.
-pub fn uncarried(line: &str) -> String {
+pub(crate) fn uncarried(line: &str) -> String {
     let Some(at) = line.find("r2sleigh_carrier_u") else {
         return line.to_owned();
     };
@@ -1348,7 +1351,7 @@ pub fn uncarried(line: &str) -> String {
 ///
 /// Each pipeline spells a parameter its own way, so a test compares the
 /// parameters' count, types and uses, never one pipeline's spelling of a name.
-pub fn parameters(c: &str) -> Vec<(String, String)> {
+pub(crate) fn parameters(c: &str) -> Vec<(String, String)> {
     let signature = c.lines().next().unwrap_or_default();
     let Some(open) = signature.find('(') else {
         return Vec::new();
@@ -1365,7 +1368,7 @@ pub fn parameters(c: &str) -> Vec<(String, String)> {
 
 /// `caller` stores 5 into `local` before its call to `store_through` and reads `local` after it: the
 /// callee's write through the stack argument is not folded away as 5 (D217).
-pub fn assert_local_stays_in_memory(caller: &str) {
+pub(crate) fn assert_local_stays_in_memory(caller: &str) {
     let call = caller.find("call to store_through").expect(caller);
     let stored = caller.find("(uint32_t)5U);").expect(caller);
     let read = caller.rfind("r2sleigh_load_u32(").expect(caller);
@@ -1375,7 +1378,7 @@ pub fn assert_local_stays_in_memory(caller: &str) {
 
 /// The arguments of the first call to `callee` in the body (past the signature
 /// and any declaration of it), split at their top-level commas.
-pub fn call_arguments(c: &str, callee: &str) -> Option<Vec<String>> {
+pub(crate) fn call_arguments(c: &str, callee: &str) -> Option<Vec<String>> {
     let call = format!("{callee}(");
     c.lines().skip(1).find_map(|line| {
         let at = line.find(&call)?;
@@ -1395,7 +1398,7 @@ pub fn call_arguments(c: &str, callee: &str) -> Option<Vec<String>> {
 
 /// `expression` without its leading casts and enclosing parentheses: what it
 /// converts, whichever pipeline spelled the conversion.
-pub fn bare(expression: &str) -> &str {
+pub(crate) fn bare(expression: &str) -> &str {
     let mut expression = expression.trim();
     while expression.starts_with('(') {
         let Some(inner) = parenthesized(expression, 0) else {

@@ -30,7 +30,7 @@ pub use supervisor::SupervisorCall;
 
 pub(crate) use assumptions::*;
 pub(crate) use boundaries::*;
-pub use build_facts::BuildFacts;
+pub(crate) use build_facts::BuildFacts;
 pub(crate) use call_sites::*;
 pub use certificates::*;
 pub use control_domains::*;
@@ -42,7 +42,7 @@ pub(crate) use loops::*;
 pub(crate) use objects::*;
 pub(crate) use predicates::*;
 pub(crate) use prefix::*;
-pub use private_objects::MemoryRoundTrips;
+pub(crate) use private_objects::MemoryRoundTrips;
 pub(crate) use private_objects::*;
 pub(crate) use reaching::ReachingStorage;
 pub(crate) use shared::*;

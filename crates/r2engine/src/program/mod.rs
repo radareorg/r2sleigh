@@ -1027,7 +1027,13 @@ pub(crate) struct ProgramInputs<S> {
     /// slot has to answer for the import too; only a stub is an entry.
     slots: BTreeMap<u64, String>,
     /// The decoders and their assembly, loaded the first time a question needs them; the container decides them, so no write moves them.
-    #[cfg_attr(dylint_lib = "r2sleigh_lints", allow(cache_outside_query_database))]
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            cache_outside_query_database,
+            reason = "the decoders the container decides, loaded once; no program fact"
+        )
+    )]
     machines: std::cell::OnceCell<Result<Machines, Unassembled>>,
     /// The workers alone reads run on: a resource, never an analysis bound, so no answer reads its
     /// width (`anal.threads`, D695).

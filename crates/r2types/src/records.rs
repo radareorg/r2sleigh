@@ -8,7 +8,7 @@ use crate::{AggregateDefinition, CTypeLike, EvidenceTypes, Signedness};
 /// A parameter's record as its accesses lay it out: the tag, the members, the spans spelled at a
 /// member's address, and the accesses refused one by one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InferredRecord {
+pub(crate) struct InferredRecord {
     pub tag: String,
     pub definition: AggregateDefinition,
     /// The member at each accessed offset, by its index in `definition.members`.
@@ -35,7 +35,7 @@ pub enum SpanRefusal {
 
 /// Why a parameter's accesses lay out no record at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecordRefusal {
+pub(crate) enum RecordRefusal {
     /// Members and refused accesses of one width are as much an array's elements as a record's
     /// members (doc/adr-aggregates.md, the `argv` measurement); a span adds no width.
     OneWidth,

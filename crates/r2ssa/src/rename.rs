@@ -47,7 +47,7 @@ struct Versions {
 
 /// Context for SSA renaming.
 #[derive(Debug)]
-pub struct RenameContext {
+pub(crate) struct RenameContext {
     /// Each exact semantic-name/width/storage identity's versions: one lookup serves a read or
     /// a write.
     states: FxHashMap<RenameIdentity, Versions>,
@@ -113,7 +113,7 @@ struct LaneState {
 
 /// Decompiler-safe call boundary policy.
 #[derive(Debug, Clone, Default)]
-pub struct CallBoundaryConfig {
+pub(crate) struct CallBoundaryConfig {
     /// Registers a call leaves changed in this body, which it defines afresh; empty in a body that never calls.
     pub clobbered: Vec<CanonicalStorageId>,
     /// Registers a call leaves as it found them, sorted: the ones the
@@ -188,7 +188,7 @@ impl CallBoundaryConfig {
 
     /// What the call at `instruction` says of its callee, asked once for both consumers: a direct
     /// call names a callee whose boundary may have been read; a slot call states only its model.
-    pub fn callee_boundary(
+    pub(crate) fn callee_boundary(
         &self,
         op: &r2il::R2ILOp,
         instruction: Option<u64>,
@@ -215,7 +215,7 @@ impl CallBoundaryConfig {
 
 /// What one callee's own boundary says about the convention's registers.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct CalleeBoundary<'a> {
+pub(crate) struct CalleeBoundary<'a> {
     /// The callee's entry address, where this call names one.
     pub target: Option<u64>,
     /// Carriers its body proves it leaves exactly as it found them.
@@ -228,25 +228,25 @@ pub struct CalleeBoundary<'a> {
 
 impl CalleeBoundary<'_> {
     /// Whether the convention the program states for this call keeps `storage`.
-    pub fn keeps(&self, storage: CanonicalStorageId) -> bool {
+    pub(crate) fn keeps(&self, storage: CanonicalStorageId) -> bool {
         self.convention
             .is_some_and(|model| !model.clobbers(storage))
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CallBoundaryDef {
+pub(crate) struct CallBoundaryDef {
     pub name: String,
     pub size: u32,
 }
 
 impl RenameContext {
     /// Create a new rename context.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with_families(None)
     }
 
-    pub fn with_families(families: Option<Arc<RegisterFamilyInfo>>) -> Self {
+    pub(crate) fn with_families(families: Option<Arc<RegisterFamilyInfo>>) -> Self {
         Self {
             states: FxHashMap::default(),
             counters: Vec::new(),
@@ -405,7 +405,7 @@ impl RenameContext {
     }
 
     /// Initialize one exact rename identity.
-    pub fn init_identity(&mut self, identity: RenameIdentity) {
+    pub(crate) fn init_identity(&mut self, identity: RenameIdentity) {
         if self.initialized(&identity) {
             return;
         }
@@ -457,14 +457,14 @@ impl RenameContext {
     }
 
     /// Pop a version from a variable's stack (when leaving a block's scope).
-    pub fn pop_version(&mut self, identity: &RenameIdentity) {
+    pub(crate) fn pop_version(&mut self, identity: &RenameIdentity) {
         if let Some(state) = self.states.get_mut(identity) {
             state.stack.pop();
         }
     }
 
     /// Create an SSAVar for reading one exact rename identity.
-    pub fn read_var(&self, identity: &RenameIdentity) -> SSAVar {
+    pub(crate) fn read_var(&self, identity: &RenameIdentity) -> SSAVar {
         let state = self.states.get(identity);
         let version = state.and_then(|state| state.stack.last().copied());
         let disambiguator = state.and_then(|state| state.disambiguator);
@@ -478,18 +478,18 @@ impl RenameContext {
     }
 
     /// Create an SSAVar for writing one exact rename identity.
-    pub fn write_var(&mut self, identity: &RenameIdentity) -> SSAVar {
+    pub(crate) fn write_var(&mut self, identity: &RenameIdentity) -> SSAVar {
         let (version, disambiguator) = self.push_version(identity);
         identity.as_var(version, disambiguator)
     }
 
     /// Whether this identity has a version stack, meaning the body defines it.
-    pub fn knows_identity(&self, identity: &RenameIdentity) -> bool {
+    pub(crate) fn knows_identity(&self, identity: &RenameIdentity) -> bool {
         self.states.contains_key(identity)
     }
 
     /// Find initialized identities with this register spelling and exact width.
-    pub fn matching_identities_ci(&self, name: &str, size: u32) -> Vec<RenameIdentity> {
+    pub(crate) fn matching_identities_ci(&self, name: &str, size: u32) -> Vec<RenameIdentity> {
         let needle = name.to_ascii_lowercase();
         let mut matches: Vec<RenameIdentity> = self
             .states
@@ -512,7 +512,7 @@ impl Default for RenameContext {
 
 /// Result of renaming a function.
 #[derive(Debug, Clone)]
-pub struct RenamedFunction {
+pub(crate) struct RenamedFunction {
     /// SSA operations for each block (block addr -> ops).
     pub blocks: FxHashMap<u64, Vec<SSAOp>>,
     /// Where each of those operations came from, one entry per operation
@@ -535,7 +535,7 @@ pub struct RenamedFunction {
 
 /// Where one renamed operation came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RenamedOrigin {
+pub(crate) enum RenamedOrigin {
     /// A merge of edges rather than anything the machine executes.
     Phi,
     /// The renaming of lifted operation `index` of the block, executed for
@@ -550,7 +550,7 @@ pub enum RenamedOrigin {
 
 impl RenamedFunction {
     /// Create a new empty renamed function.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             blocks: FxHashMap::default(),
             origins: FxHashMap::default(),
@@ -568,7 +568,7 @@ impl RenamedFunction {
 /// `rename_function_with_names_and_call_boundaries_and_control`, which is what
 /// a name becomes when its parameters have none.
 #[derive(Clone, Copy)]
-pub struct RenameInputs<'a> {
+pub(crate) struct RenameInputs<'a> {
     pub cfg: &'a CFG,
     pub domtree: &'a DomTree,
     pub phi_placement: &'a PhiPlacement,
@@ -576,7 +576,7 @@ pub struct RenameInputs<'a> {
     pub call_boundaries: Option<&'a CallBoundaryConfig>,
 }
 
-pub fn rename_function<C: SsaWorkControl + ?Sized>(
+pub(crate) fn rename_function<C: SsaWorkControl + ?Sized>(
     inputs: RenameInputs<'_>,
     definitions: &DefinitionSitesByIdentity,
     families: Option<Arc<RegisterFamilyInfo>>,

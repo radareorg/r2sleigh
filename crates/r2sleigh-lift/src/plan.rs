@@ -24,13 +24,13 @@ enum Fate {
 /// A pass's edits to one instruction, each against the index of an operation it was given;
 /// applying them is `O(n)` in the operations, and free when there are none.
 #[derive(Default)]
-pub struct Plan {
+pub(crate) struct Plan {
     /// By operation index, ascending; a pass walks the operations in order, so each lands at the end.
     edits: Vec<(usize, Edit)>,
 }
 
 impl Plan {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
@@ -46,37 +46,37 @@ impl Plan {
     }
 
     /// Operations computed just before operation `at`, which a label naming `at` reaches first.
-    pub fn insert_before(&mut self, at: usize, ops: impl IntoIterator<Item = R2ILOp>) {
+    pub(crate) fn insert_before(&mut self, at: usize, ops: impl IntoIterator<Item = R2ILOp>) {
         let ops: Vec<R2ILOp> = ops.into_iter().collect();
         debug_assert!(ops.iter().all(|op| !op.is_local_branch()));
         self.edit(at).before.extend(ops);
     }
 
     /// Operations that complete operation `at`, which a label naming the next operation skips.
-    pub fn insert_after(&mut self, at: usize, ops: impl IntoIterator<Item = R2ILOp>) {
+    pub(crate) fn insert_after(&mut self, at: usize, ops: impl IntoIterator<Item = R2ILOp>) {
         let ops: Vec<R2ILOp> = ops.into_iter().collect();
         debug_assert!(ops.iter().all(|op| !op.is_local_branch()));
         self.edit(at).after.extend(ops);
     }
 
     /// `op` in the place of operation `at`; a local branch keeps the label the old one named.
-    pub fn replace(&mut self, at: usize, op: R2ILOp) {
+    pub(crate) fn replace(&mut self, at: usize, op: R2ILOp) {
         self.edit(at).fate = Fate::Replace(op);
     }
 
-    pub fn remove(&mut self, at: usize) {
+    pub(crate) fn remove(&mut self, at: usize) {
         self.edit(at).fate = Fate::Remove;
     }
 
     /// Operations `ops` in the place of operation `at`.
-    pub fn expand(&mut self, at: usize, ops: impl IntoIterator<Item = R2ILOp>) {
+    pub(crate) fn expand(&mut self, at: usize, ops: impl IntoIterator<Item = R2ILOp>) {
         self.remove(at);
         self.insert_before(at, ops);
     }
 
     /// The operations with the plan applied. A label naming operation `t` names the start of what
     /// `t` became: the operations inserted before it, or what follows if it was removed.
-    pub fn apply(self, ops: Vec<R2ILOp>) -> Vec<R2ILOp> {
+    pub(crate) fn apply(self, ops: Vec<R2ILOp>) -> Vec<R2ILOp> {
         let Some(&(last, _)) = self.edits.last() else {
             return ops;
         };

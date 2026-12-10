@@ -706,7 +706,10 @@ impl SourceMachineContext {
 
     /// Unbound until [`Self::bind_call_reads`] (D436). A transfer ending a `terminal_blocks` block
     /// (no successor, as the source states) is a tail call, whatever it transfers through.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "standing structure debt from before D769, not counted by structure-report.sh"
+    )]
     pub(crate) fn from_blocks_with_interfaces_tail_calls_and_terminals(
         blocks: &[R2ILBlock],
         arch: Option<&Arch>,

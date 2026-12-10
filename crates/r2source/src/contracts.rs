@@ -1551,7 +1551,10 @@ impl SourceFunctionInterface {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "standing structure debt from before D769, not counted by structure-report.sh"
+    )]
     pub fn new_with_logical_types(
         revision_identity: impl Into<Vec<u8>>,
         convention: ConventionId,
@@ -1575,7 +1578,10 @@ impl SourceFunctionInterface {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "standing structure debt from before D769, not counted by structure-report.sh"
+    )]
     pub fn new_exact_with_logical_types(
         revision_identity: impl Into<Vec<u8>>,
         convention: ConventionId,
@@ -1599,7 +1605,10 @@ impl SourceFunctionInterface {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "standing structure debt from before D769, not counted by structure-report.sh"
+    )]
     fn new_with_logical_types_internal(
         revision_identity: impl Into<Vec<u8>>,
         convention: ConventionId,
@@ -3200,7 +3209,10 @@ impl std::fmt::Display for SourceCallSiteInterfaceError {
 impl std::error::Error for SourceCallSiteInterfaceError {}
 
 impl SourceCallSiteInterface {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "standing structure debt from before D769, not counted by structure-report.sh"
+    )]
     pub fn new(
         revision_identity: impl Into<Vec<u8>>,
         identity: SourceCallSiteIdentity,

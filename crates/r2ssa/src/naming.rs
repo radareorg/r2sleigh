@@ -1,7 +1,7 @@
 use r2il::{ArchSpec, SpaceId, Varnode, select_register_name};
 use rustc_hash::FxHashMap;
 
-pub type RegisterNameMap = FxHashMap<(u64, u32), String>;
+pub(crate) type RegisterNameMap = FxHashMap<(u64, u32), String>;
 
 /// Each register-space `(offset, size)` the file names, with the name it is spelled by.
 pub(crate) fn register_name_map(arch: &ArchSpec) -> RegisterNameMap {
@@ -28,7 +28,7 @@ pub fn frame_object_name(entry_offset: i64) -> String {
 
 /// A promoted frame slot's spelling, in the coordinate every frame object is
 /// named by: where it sits relative to the frame the function was entered with.
-pub fn frame_slot_name(entry_offset: i64) -> String {
+pub(crate) fn frame_slot_name(entry_offset: i64) -> String {
     if entry_offset < 0 {
         format!("stack:m{}", entry_offset.unsigned_abs())
     } else {
@@ -37,13 +37,13 @@ pub fn frame_slot_name(entry_offset: i64) -> String {
 }
 
 /// A temporary's name: the instruction it belongs to and its offset there (ROADMAP D36).
-pub fn temporary_name(instruction: u64, offset: u64) -> String {
+pub(crate) fn temporary_name(instruction: u64, offset: u64) -> String {
     format!("tmp:{instruction:x}:{offset:x}")
 }
 
 /// A varnode's name, read or written by `instruction`, whose own a temporary is; a register is
 /// spelled by the map, or `reg:<offset>` where it has none.
-pub fn varnode_to_name(
+pub(crate) fn varnode_to_name(
     vn: &Varnode,
     reg_names: Option<&RegisterNameMap>,
     instruction: u64,

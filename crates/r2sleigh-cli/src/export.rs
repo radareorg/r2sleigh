@@ -15,7 +15,7 @@ use thiserror::Error;
 pub(crate) const SSA_JSON_SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InstructionAction {
+pub(crate) enum InstructionAction {
     Lift,
     Ssa,
     Defuse,
@@ -23,7 +23,7 @@ pub enum InstructionAction {
 }
 
 impl InstructionAction {
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Lift => "lift",
             Self::Ssa => "ssa",
@@ -40,14 +40,14 @@ impl fmt::Display for InstructionAction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExportFormat {
+pub(crate) enum ExportFormat {
     Json,
     Text,
     CLike,
 }
 
 impl ExportFormat {
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Json => "json",
             Self::Text => "text",
@@ -62,7 +62,7 @@ impl fmt::Display for ExportFormat {
     }
 }
 
-pub struct InstructionExportInput<'a> {
+pub(crate) struct InstructionExportInput<'a> {
     pub disasm: &'a Disassembler,
     pub arch: &'a ArchSpec,
     pub block: &'a R2ILBlock,
@@ -72,7 +72,7 @@ pub struct InstructionExportInput<'a> {
 }
 
 #[derive(Debug, Error)]
-pub enum ExportError {
+pub(crate) enum ExportError {
     #[error(
         "unsupported action/format combination: action={action} format={format}. Supported formats for {action}: {supported}"
     )]
@@ -87,7 +87,7 @@ pub enum ExportError {
     SerializeError(String),
 }
 
-pub fn export_instruction(
+pub(crate) fn export_instruction(
     input: &InstructionExportInput<'_>,
     action: InstructionAction,
     format: ExportFormat,
@@ -104,7 +104,7 @@ pub fn export_instruction(
     }
 }
 
-pub fn op_json_named(disasm: &Disassembler, op: &R2ILOp) -> Result<String, ExportError> {
+pub(crate) fn op_json_named(disasm: &Disassembler, op: &R2ILOp) -> Result<String, ExportError> {
     let mut value =
         serde_json::to_value(op).map_err(|e| ExportError::SerializeError(e.to_string()))?;
     annotate_register_names(&mut value, disasm);
@@ -373,7 +373,7 @@ fn op_name_from_value(value: &Value) -> Option<String> {
 }
 
 #[derive(Serialize)]
-pub struct SSAOpInfo {
+pub(crate) struct SSAOpInfo {
     pub op: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dst: Option<String>,
@@ -388,7 +388,7 @@ struct SSAJsonDocument {
     operations: Vec<SSAOpInfo>,
 }
 
-pub fn ssa_op_to_info(op: &r2ssa::SSAOp) -> SSAOpInfo {
+pub(crate) fn ssa_op_to_info(op: &r2ssa::SSAOp) -> SSAOpInfo {
     let op_name = serde_json::to_value(op)
         .ok()
         .and_then(|v| op_name_from_value(&v))

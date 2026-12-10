@@ -16,7 +16,7 @@ use crate::value_table::VarId;
 
 /// What one forwarding pass did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Forwarding {
+pub(crate) struct Forwarding {
     /// Reads moved from a copy to the value it copied.
     pub reads_forwarded: usize,
 }

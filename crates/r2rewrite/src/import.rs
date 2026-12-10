@@ -938,7 +938,10 @@ impl Importer<'_> {
         })
     }
 
-    #[allow(clippy::type_complexity)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "one result tuple, read once by its caller"
+    )]
     fn import_expr(&mut self, id: MachineExprId) -> Option<(TermId, Vec<Substitution>)> {
         let expr = self.projection.expr(id)?;
         let ty = *expr.ty();
@@ -1388,7 +1391,10 @@ impl Importer<'_> {
         }
     }
 
-    #[allow(clippy::type_complexity)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "one result tuple, read once by its caller"
+    )]
     fn import_pair(
         &mut self,
         left: MachineExprId,
@@ -1751,7 +1757,10 @@ impl Importer<'_> {
     /// A producer's term stands in for a read only in the class the reader
     /// reads: a floating reader over an integer term is a reinterpretation,
     /// not a substitution. A literal is bits and takes the reader's type.
-    #[allow(clippy::type_complexity)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "one result tuple, read once by its caller"
+    )]
     fn in_readers_class(
         &mut self,
         substitution: (TermId, Vec<Substitution>),
@@ -1772,7 +1781,10 @@ impl Importer<'_> {
 
     /// The producer's term in place of a read of `value`, under the policy in
     /// the module doc; `None` keeps the read as a leaf.
-    #[allow(clippy::type_complexity)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "one result tuple, read once by its caller"
+    )]
     fn try_substitute(&mut self, value: ValueId) -> Option<(TermId, Vec<Substitution>)> {
         let inst = self.artifact.graph().def_inst(value)?;
         let root = self.projection.root_of(inst)?;

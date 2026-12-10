@@ -34,18 +34,18 @@ pub enum World {
 
 /// An import, by the address its calls reach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ImportId(pub u64);
+pub(super) struct ImportId(pub u64);
 
 /// Whose boundary: a function of the image by its entry, or an import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum CalleeKey {
+pub(super) enum CalleeKey {
     Entry(u64),
     Import(ImportId),
 }
 
 /// One lane joined over every call to a callee.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct JoinedLane {
+pub(super) struct JoinedLane {
     /// Whether a body may leave a result here: the typed lanes, and each lane the convention also
     /// passes arguments in (its entry bytes may be handed back). x87's are written before they hold one.
     pub held: bool,
@@ -84,7 +84,7 @@ impl JoinedLane {
 /// What one callee's boundary states (doc/adr-result-side.md, section 3): under the closed world,
 /// each lane's fate over every call and the result decided from it; for an import, what it reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CallBoundary {
+pub(super) enum CallBoundary {
     Sites {
         forwarding: Box<Forwarding>,
         result: BoundaryResult,
@@ -96,7 +96,7 @@ pub enum CallBoundary {
 
 /// What the closed world decides of one function's result, once (doc/adr-result-side.md, section 3).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BoundaryResult {
+pub(super) struct BoundaryResult {
     /// Each lane's decision, by `LaneId`.
     pub lanes: [LaneDecision; LANES],
     /// What the seal applies as a stated input; none where the calls decide nothing.
@@ -109,7 +109,7 @@ pub struct BoundaryResult {
 
 /// One result lane, decided over every call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LaneDecision {
+pub(super) enum LaneDecision {
     /// The body holds no result here: no such lane, an unheld one, or one beside an undefined integer.
     NoResult,
     /// Some call reads it.
@@ -125,7 +125,7 @@ pub enum LaneDecision {
 /// What a body's own seal states of its result, which the decision reads: the supply, handed in
 /// by the seal that asks (doc/adr-result-side.md, "S31a as built").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Supply {
+pub(super) struct Supply {
     /// A declaration states the result, which no call overrules.
     pub declared: bool,
     pub returns: Returns,
@@ -137,7 +137,7 @@ pub struct Supply {
 
 /// The shape of a body's own result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Returns {
+pub(super) enum Returns {
     Void,
     Register,
     Unproven,
@@ -146,7 +146,7 @@ pub enum Returns {
 
 /// Which carriers an unproven result names beside the integer register.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Carriers {
+pub(super) struct Carriers {
     pub float: bool,
     pub second: bool,
     /// No return defines a byte of the integer register (scratch-result cases 1 to 3).
@@ -157,7 +157,7 @@ pub struct Carriers {
 
 impl Supply {
     /// The supply a sealed interface states. O(causes).
-    pub fn of(open: &r2source::SourceFunctionInterface) -> Self {
+    pub(super) fn of(open: &r2source::SourceFunctionInterface) -> Self {
         let returns = match open.return_kind() {
             r2source::SourceFunctionReturn::Void => Returns::Void,
             r2source::SourceFunctionReturn::Register { .. } => Returns::Register,
@@ -253,7 +253,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for CallBoundary {
 
 /// The calls to one function joined, before any returned lane is forwarded.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Direct {
+pub(super) struct Direct {
     lanes: [JoinedLane; LANES],
     calls: u32,
     /// The loader's own calls a cited row states (r2abi `loader_call`, D237, D240); their reads are in `lanes`.
@@ -492,7 +492,7 @@ fn join_site(
 
 /// One function's lanes once every returned lane is forwarded to its caller's own calls.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Forwarding {
+pub(super) struct Forwarding {
     pub lanes: [JoinedLane; LANES],
     pub calls: u32,
     pub loader_calls: u32,
@@ -507,7 +507,7 @@ pub struct Forwarding {
 /// A caller lane `at` is returned to, dead there only where its own ways in on that lane are every
 /// way in: a `Returned` lane hands the bytes to the caller's same lane only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Forwarder {
+pub(super) struct Forwarder {
     pub at: usize,
     pub caller: u64,
 }
@@ -1231,7 +1231,7 @@ impl BoundaryResult {
     }
 
     /// The decision the seal applies, with what it assumes: the result, the integer lane, or both.
-    pub fn decision(&self) -> Option<r2source::SourceClosedDecision> {
+    pub(super) fn decision(&self) -> Option<r2source::SourceClosedDecision> {
         let integer_unread = self.lanes[usize::from(LaneId::INTEGER.0)] == LaneDecision::Dead;
         (self.result.is_some() || integer_unread).then_some(r2source::SourceClosedDecision {
             result: self.result,
@@ -1378,7 +1378,7 @@ fn decided_result(
 
 /// A source of a callee's result, strongest first (doc/adr-call-boundary.md, "The callee's boundary").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Authority {
+pub(super) enum Authority {
     /// DWARF or a library declaration whose arrivals hold.
     Declared,
     /// The body's own proof.
@@ -1389,7 +1389,7 @@ pub enum Authority {
 
 /// A source the authority order overrules on one result lane: refusal evidence, never a decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Dispute {
+pub(super) struct Dispute {
     pub lane: LaneId,
     pub kept: Authority,
     pub lost: Authority,

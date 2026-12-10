@@ -748,7 +748,7 @@ fn returns_plainly(
 /// Every rule that asks "is this read?" has until now asked the use list alone,
 /// which cannot see past the end of the function. Asking both is what makes the
 /// question answerable for a value that exists in order to be returned.
-pub fn is_read(graph: &SsaGraph, live_out: &FunctionLiveOut, value: ValueId) -> bool {
+pub(crate) fn is_read(graph: &SsaGraph, live_out: &FunctionLiveOut, value: ValueId) -> bool {
     !graph.use_sites(value).is_empty() || live_out.contains(value)
 }
 

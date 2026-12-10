@@ -1519,7 +1519,10 @@ fn semantic_op_name(op: &R2ILOp) -> &'static str {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "standing structure debt from before D769, not counted by structure-report.sh"
+)]
 fn check_const_memory_access(
     issues: &mut Vec<ValidationIssue>,
     arch: &ArchSpec,

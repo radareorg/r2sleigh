@@ -137,9 +137,13 @@ sleigh-compiler = { path = "vendor/sleigh-compiler" }
 # counts and fails when one rises. `clippy.toml` sets the thresholds.
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)", "cfg(dylint_lib, values(any()))"] }
+# A `pub` no path outside its crate reaches is `pub(crate)` (D769); CI's Clippy denies warnings.
+unreachable_pub = "warn"
 
 [workspace.lints.clippy]
 excessive_nesting = "allow"
 too_many_arguments = "allow"
 too_many_lines = "allow"
 cognitive_complexity = "allow"
+# An allow states why the lint is wrong there (D769).
+allow_attributes_without_reason = "warn"

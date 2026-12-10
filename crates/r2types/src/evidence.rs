@@ -26,7 +26,7 @@ use r2ssa::dense::{Condensation, Csr, DenseId, IdMap, Node};
 
 /// A node of the recovered type graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum EvidenceNode {
+pub(crate) enum EvidenceNode {
     /// One SSA value of the prepared graph.
     Value(r2ssa::ValueId),
     /// One memory object: a stack home, a frame object, a heap block.
@@ -377,7 +377,7 @@ impl EvidenceTypes {
         reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
     )
 )]
-pub fn solve_evidence_types(
+pub(crate) fn solve_evidence_types(
     source: &r2ssa::SsaArtifact,
     callsite_signatures: &BTreeMap<r2ssa::CallSiteId, FunctionType>,
     signedness: &IdMap<r2ssa::ValueId, BTreeSet<ScalarSignednessEvidence>>,

@@ -9,7 +9,7 @@ use crate::op::SSAOp;
 
 /// A set of a value's bytes, bit `b` for byte `b`; `All` saturates past 64.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ByteMask {
+pub(crate) enum ByteMask {
     /// Exactly these bytes.
     Bytes(u64),
     /// Every byte of the value, however wide.
@@ -18,10 +18,10 @@ pub enum ByteMask {
 
 impl ByteMask {
     /// No byte.
-    pub const NONE: Self = Self::Bytes(0);
+    pub(crate) const NONE: Self = Self::Bytes(0);
 
     /// Every byte of a value `size_bytes` wide.
-    pub const fn whole(size_bytes: u32) -> Self {
+    pub(crate) const fn whole(size_bytes: u32) -> Self {
         match size_bytes {
             0..64 => Self::Bytes((1u64 << size_bytes) - 1),
             64 => Self::Bytes(u64::MAX),
@@ -30,13 +30,13 @@ impl ByteMask {
     }
 
     /// Whether the mask names no byte at all.
-    pub const fn is_empty(self) -> bool {
+    pub(crate) const fn is_empty(self) -> bool {
         matches!(self, Self::Bytes(0))
     }
 
     /// The bytes in either mask.
     #[must_use]
-    pub const fn union(self, other: Self) -> Self {
+    pub(crate) const fn union(self, other: Self) -> Self {
         match (self, other) {
             (Self::Bytes(a), Self::Bytes(b)) => Self::Bytes(a | b),
             _ => Self::All,
@@ -45,7 +45,7 @@ impl ByteMask {
 
     /// The bytes in both masks.
     #[must_use]
-    pub const fn intersection(self, other: Self) -> Self {
+    pub(crate) const fn intersection(self, other: Self) -> Self {
         match (self, other) {
             (Self::Bytes(a), Self::Bytes(b)) => Self::Bytes(a & b),
             (Self::All, other) | (other, Self::All) => other,
@@ -54,7 +54,7 @@ impl ByteMask {
 
     /// The bytes not in `other`; `All` less anything stays `All`.
     #[must_use]
-    pub const fn without(self, other: Self) -> Self {
+    pub(crate) const fn without(self, other: Self) -> Self {
         match (self, other) {
             (Self::Bytes(a), Self::Bytes(b)) => Self::Bytes(a & !b),
             (_, Self::All) => Self::NONE,
@@ -64,7 +64,7 @@ impl ByteMask {
 
     /// The same bytes `bytes` places more significant; a carry past 64 saturates.
     #[must_use]
-    pub const fn shifted_up(self, bytes: u32) -> Self {
+    pub(crate) const fn shifted_up(self, bytes: u32) -> Self {
         match self {
             Self::Bytes(0) => Self::NONE,
             Self::Bytes(mask) if bytes < 64 && mask.leading_zeros() >= bytes => {
@@ -76,7 +76,7 @@ impl ByteMask {
 
     /// The same bytes `bytes` places less significant; bytes below fall off.
     #[must_use]
-    pub const fn shifted_down(self, bytes: u32) -> Self {
+    pub(crate) const fn shifted_down(self, bytes: u32) -> Self {
         match self {
             Self::Bytes(mask) => Self::Bytes(if bytes < 64 { mask >> bytes } else { 0 }),
             Self::All => Self::All,
@@ -85,7 +85,7 @@ impl ByteMask {
 
     /// The least significant bytes covering every byte named; `None` when
     /// there is none or the mask saturated.
-    pub const fn extent_bytes(self) -> Option<u32> {
+    pub(crate) const fn extent_bytes(self) -> Option<u32> {
         match self {
             Self::Bytes(0) | Self::All => None,
             Self::Bytes(mask) => Some(64 - mask.leading_zeros()),
@@ -94,7 +94,7 @@ impl ByteMask {
 
     /// Whether byte `byte` is named.
     #[cfg(test)]
-    pub const fn contains(self, byte: u32) -> bool {
+    pub(crate) const fn contains(self, byte: u32) -> bool {
         match self {
             Self::All => true,
             Self::Bytes(mask) => byte < 64 && mask & (1 << byte) != 0,

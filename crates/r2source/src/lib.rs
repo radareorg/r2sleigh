@@ -954,7 +954,11 @@ impl OwnedFunctionSnapshot {
     /// The sole in-crate mint used by the future synchronous radare adapter.
     /// It is intentionally private: no external code can assemble source
     /// authority from detached pieces.
-    #[allow(clippy::too_many_arguments, dead_code)]
+    #[allow(
+        clippy::too_many_arguments,
+        dead_code,
+        reason = "the radare adapter's mint, uncalled until it lands; structure debt from before D769"
+    )]
     fn from_captured_parts(
         machine: MachineProfile,
         function: FunctionIdentity,

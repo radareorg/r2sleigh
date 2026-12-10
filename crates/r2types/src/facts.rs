@@ -606,7 +606,7 @@ impl FunctionTypeFacts {
 }
 
 /// The signature states a type, or names a parameter.
-pub fn signature_is_specific(signature: &FunctionSignatureSpec) -> bool {
+pub(crate) fn signature_is_specific(signature: &FunctionSignatureSpec) -> bool {
     signature.ret_type.is_some()
         || signature
             .params
@@ -614,7 +614,7 @@ pub fn signature_is_specific(signature: &FunctionSignatureSpec) -> bool {
             .any(|param| param.ty.is_some() || param.name.is_some())
 }
 
-pub fn is_generic_signature_type(ty: Option<&CTypeLike>) -> bool {
+pub(crate) fn is_generic_signature_type(ty: Option<&CTypeLike>) -> bool {
     match ty {
         None => true,
         Some(CTypeLike::Unknown | CTypeLike::Void) => true,
@@ -625,7 +625,7 @@ pub fn is_generic_signature_type(ty: Option<&CTypeLike>) -> bool {
     }
 }
 
-pub fn signature_hint_can_replace_existing(
+pub(crate) fn signature_hint_can_replace_existing(
     existing: &CTypeLike,
     hint: Option<&CTypeLike>,
     ptr_bits: u32,
@@ -735,7 +735,7 @@ pub fn signature_hint_can_replace_existing(
     }
 }
 
-pub fn is_weak_storage_scalar_type(ty: &CTypeLike, ptr_bits: u32) -> bool {
+pub(crate) fn is_weak_storage_scalar_type(ty: &CTypeLike, ptr_bits: u32) -> bool {
     match crate::word_free(ty) {
         CTypeLike::Int { .. } => true,
         CTypeLike::Typedef { name, .. } => is_weak_storage_scalar_typedef(name, ptr_bits),
@@ -743,7 +743,7 @@ pub fn is_weak_storage_scalar_type(ty: &CTypeLike, ptr_bits: u32) -> bool {
     }
 }
 
-pub fn is_weak_storage_scalar_typedef(name: &str, ptr_bits: u32) -> bool {
+pub(crate) fn is_weak_storage_scalar_typedef(name: &str, ptr_bits: u32) -> bool {
     let normalized = name.trim().to_ascii_lowercase();
     matches!(
         normalized.as_str(),
@@ -768,7 +768,7 @@ pub fn is_weak_storage_scalar_typedef(name: &str, ptr_bits: u32) -> bool {
         ))
 }
 
-pub fn is_weak_pointer_sized_storage_typedef(name: &str, ptr_bits: u32) -> bool {
+pub(crate) fn is_weak_pointer_sized_storage_typedef(name: &str, ptr_bits: u32) -> bool {
     let normalized = name.trim().to_ascii_lowercase();
     (ptr_bits == 64
         && matches!(

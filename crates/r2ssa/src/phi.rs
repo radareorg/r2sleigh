@@ -21,14 +21,14 @@ use crate::var::{CanonicalStorageId, CanonicalStorageSpace, SSAVar};
 /// slices under one spelling. Canonical storage completes the identity; the
 /// name remains a separate presentation projection.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct RenameIdentity {
+pub(crate) struct RenameIdentity {
     pub name: String,
     pub size: u32,
     pub storage: CanonicalStorageId,
 }
 
 impl RenameIdentity {
-    pub fn new(name: impl Into<String>, storage: CanonicalStorageId) -> Self {
+    pub(crate) fn new(name: impl Into<String>, storage: CanonicalStorageId) -> Self {
         Self {
             name: name.into(),
             size: storage.size,
@@ -37,7 +37,7 @@ impl RenameIdentity {
     }
 
     /// `instruction` reads or writes the varnode; a temporary is that instruction's own.
-    pub fn from_varnode(
+    pub(crate) fn from_varnode(
         varnode: &r2il::Varnode,
         reg_names: Option<&RegisterNameMap>,
         instruction: u64,
@@ -51,7 +51,7 @@ impl RenameIdentity {
     /// The identity a varnode is renamed under: its register family's root
     /// when the architecture's geometry puts it inside a wider register, and
     /// the exact varnode otherwise (doc/adr-register-identity.md §2).
-    pub fn for_varnode(
+    pub(crate) fn for_varnode(
         varnode: &r2il::Varnode,
         reg_names: Option<&RegisterNameMap>,
         families: Option<&RegisterFamilyInfo>,
@@ -77,11 +77,11 @@ impl RenameIdentity {
         Self::from_varnode(&varnode, reg_names, NO_TEMPORARY)
     }
 
-    pub fn synthetic(name: impl Into<String>, size: u32) -> Self {
+    pub(crate) fn synthetic(name: impl Into<String>, size: u32) -> Self {
         Self::new(name, CanonicalStorageId::unknown(0, size))
     }
 
-    pub fn as_var(&self, version: u32, disambiguator: u32) -> SSAVar {
+    pub(crate) fn as_var(&self, version: u32, disambiguator: u32) -> SSAVar {
         SSAVar::new(&self.name, version, self.size).with_rename_disambiguator(disambiguator)
     }
 }
@@ -94,20 +94,20 @@ fn is_temporary(identity: &RenameIdentity) -> bool {
     identity.storage.space == CanonicalStorageSpace::Unique
 }
 
-pub type DefinitionSitesByIdentity = BTreeMap<RenameIdentity, BTreeSet<u64>>;
-pub type CanonicalStorageByIdentity = BTreeMap<RenameIdentity, CanonicalStorageId>;
-pub type DefinitionCollection = (DefinitionSitesByIdentity, CanonicalStorageByIdentity);
+pub(crate) type DefinitionSitesByIdentity = BTreeMap<RenameIdentity, BTreeSet<u64>>;
+pub(crate) type CanonicalStorageByIdentity = BTreeMap<RenameIdentity, CanonicalStorageId>;
+pub(crate) type DefinitionCollection = (DefinitionSitesByIdentity, CanonicalStorageByIdentity);
 
 /// Information about phi nodes to be placed in the CFG.
 #[derive(Debug, Clone, Default)]
-pub struct PhiPlacement {
+pub(crate) struct PhiPlacement {
     /// Phi nodes to place at each block, keyed internally by exact rename identity.
     pub phis: FxHashMap<u64, Vec<PhiInfo>>,
 }
 
 /// Information about a single phi node.
 #[derive(Debug, Clone)]
-pub struct PhiInfo {
+pub(crate) struct PhiInfo {
     /// Typed rename identity. The name inside it is retained for presentation.
     pub identity: RenameIdentity,
     /// Lifted storage identity, independent of register/display names.
@@ -118,12 +118,12 @@ pub struct PhiInfo {
 
 impl PhiPlacement {
     /// Create a new empty phi placement.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// Compute phi placement while polling dominance-frontier worklists.
-    pub fn compute_with_storage_and_control<C: SsaWorkControl + ?Sized>(
+    pub(crate) fn compute_with_storage_and_control<C: SsaWorkControl + ?Sized>(
         cfg: &CFG,
         domtree: &DomTree,
         defs: &DefinitionSitesByIdentity,
@@ -177,7 +177,7 @@ impl PhiPlacement {
     }
 
     /// Keep only the merges whose identity is live on entry to their block.
-    pub fn retain_live(mut self, live_in: &LiveIn) -> Self {
+    pub(crate) fn retain_live(mut self, live_in: &LiveIn) -> Self {
         for (block, phis) in &mut self.phis {
             phis.retain(|phi| live_in.is_live(*block, &phi.identity));
         }
@@ -186,7 +186,7 @@ impl PhiPlacement {
     }
 
     /// Get phi nodes for a specific block.
-    pub fn get_phis(&self, block: u64) -> &[PhiInfo] {
+    pub(crate) fn get_phis(&self, block: u64) -> &[PhiInfo] {
         self.phis.get(&block).map(|v| v.as_slice()).unwrap_or(&[])
     }
 }
@@ -204,7 +204,7 @@ pub(crate) fn register_root_slot(
 }
 
 /// Collect definitions and storage while polling the block/operation scan.
-pub fn collect_defs_from_cfg_with_names_storage_and_control<C: SsaWorkControl + ?Sized>(
+pub(crate) fn collect_defs_from_cfg_with_names_storage_and_control<C: SsaWorkControl + ?Sized>(
     cfg: &CFG,
     reg_names: Option<&RegisterNameMap>,
     families: Option<&RegisterFamilyInfo>,
@@ -277,7 +277,7 @@ fn observed_clobbers(
 /// Renaming resolves these itself and, doing so per call site, could see an
 /// identity a previous site had just created. Resolving once against the
 /// definitions the body already has removes that order dependency.
-pub fn call_boundary_identities(
+pub(crate) fn call_boundary_identities(
     defs: &DefinitionSitesByIdentity,
     reg: &crate::rename::CallBoundaryDef,
     reg_names: Option<&RegisterNameMap>,
@@ -324,7 +324,7 @@ pub fn call_boundary_identities(
 /// `CallDefine` for each. Phi placement ran before those existed, so a
 /// register two paths defined -- one by a call and one by an instruction --
 /// reached a join with no phi, and the return that read it had no value.
-pub fn add_call_boundary_def_sites(
+pub(crate) fn add_call_boundary_def_sites(
     cfg: &CFG,
     call_boundaries: &crate::rename::CallBoundaryConfig,
     reg_names: Option<&RegisterNameMap>,
@@ -382,7 +382,7 @@ pub fn add_call_boundary_def_sites(
 /// A call reads its arguments and a return its value through the convention
 /// rather than through an operand, so both are added to the reads a block
 /// makes; without them the carrier a return hands back looks dead everywhere.
-pub fn live_in_by_block(
+pub(crate) fn live_in_by_block(
     cfg: &CFG,
     call_boundaries: &crate::rename::CallBoundaryConfig,
     naming: IdentityNaming<'_>,
@@ -537,7 +537,7 @@ pub fn live_in_by_block(
 
 /// Which bytes of each numbered identity are live on entry to each block: the fixpoint's own
 /// bit matrix, asked one identity at one block, rather than a set built for every block.
-pub struct LiveIn {
+pub(crate) struct LiveIn {
     live: Vec<u64>,
     words: usize,
     position: FxHashMap<u64, usize>,
@@ -548,7 +548,7 @@ pub struct LiveIn {
 impl LiveIn {
     /// Whether any byte of `identity` is live on entry to `block`; an identity no operation
     /// names, or a block the walk never reached, is not.
-    pub fn is_live(&self, block: u64, identity: &RenameIdentity) -> bool {
+    pub(crate) fn is_live(&self, block: u64, identity: &RenameIdentity) -> bool {
         let (Some(index), Some(number)) = (self.position.get(&block), self.numbers.get(identity))
         else {
             return false;
@@ -564,7 +564,7 @@ impl LiveIn {
 /// How a varnode is named as a rename identity: the register names and the
 /// register families that put a lane inside its root.
 #[derive(Debug, Clone, Copy)]
-pub struct IdentityNaming<'a> {
+pub(crate) struct IdentityNaming<'a> {
     pub reg_names: Option<&'a RegisterNameMap>,
     pub families: Option<&'a RegisterFamilyInfo>,
 }

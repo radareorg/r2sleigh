@@ -5,8 +5,10 @@ use super::*;
 
 mod walk;
 
-pub(crate) use walk::{Access, Accesses, Evidence, FrameWalk, PlaceBits, PlaceFacts, walk};
-pub use walk::{DynamicFrame, FramePoint, FramePoints};
+pub(crate) use walk::{
+    Access, Accesses, Evidence, FramePoint, FrameWalk, PlaceBits, PlaceFacts, walk,
+};
+pub use walk::{DynamicFrame, FramePoints};
 use walk::{Extent, Origin};
 
 /// What one call reaches of the frame besides what has escaped.

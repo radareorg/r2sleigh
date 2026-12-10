@@ -77,7 +77,7 @@ pub fn solve_constraints<K: SolverNode>(
 /// constraints arrive in, and equals a batch solve of the same set. `O(α(N))` per constraint plus
 /// one memoised meet.
 #[derive(Debug)]
-pub struct IncrementalSolver<K> {
+pub(crate) struct IncrementalSolver<K> {
     arena: TypeArena,
     nodes: NodeInterner<K>,
     classes: NodeClasses,
@@ -91,7 +91,7 @@ pub struct IncrementalSolver<K> {
 }
 
 impl<K: SolverNode> IncrementalSolver<K> {
-    pub fn new(arena: TypeArena) -> Self {
+    pub(crate) fn new(arena: TypeArena) -> Self {
         Self {
             arena,
             nodes: NodeInterner::default(),
@@ -104,17 +104,17 @@ impl<K: SolverNode> IncrementalSolver<K> {
     }
 
     /// The arena types are interned into, the solver's own.
-    pub fn arena(&self) -> &TypeArena {
+    pub(crate) fn arena(&self) -> &TypeArena {
         &self.arena
     }
 
-    pub fn arena_mut(&mut self) -> &mut TypeArena {
+    pub(crate) fn arena_mut(&mut self) -> &mut TypeArena {
         &mut self.arena
     }
 
     /// `a` and `b` are one variable. Their records' pointer fields at one offset hold one
     /// pointee, so those join too, by a pending queue: each union is one fewer class.
-    pub fn equal(&mut self, a: &K, b: &K) {
+    pub(crate) fn equal(&mut self, a: &K, b: &K) {
         let (a, b) = (self.intern(a), self.intern(b));
         self.unify(a, b);
     }
@@ -162,7 +162,7 @@ impl<K: SolverNode> IncrementalSolver<K> {
 
     /// `value` was loaded from the pointer field at `offset` of `base`'s record: every value
     /// loaded from that field is one pointee (doc/adr-memory-places.md, invariant 4).
-    pub fn pointer_field(&mut self, base: &K, offset: i64, value: &K) {
+    pub(crate) fn pointer_field(&mut self, base: &K, offset: i64, value: &K) {
         let value = self.intern(value);
         let base = self.intern(base);
         let class = self.classes.find(base);
@@ -175,7 +175,7 @@ impl<K: SolverNode> IncrementalSolver<K> {
     }
 
     /// The pointer fields of the class rooted at `class`, as class roots.
-    pub fn pointees_of_class(&mut self, class: usize) -> Vec<usize> {
+    pub(crate) fn pointees_of_class(&mut self, class: usize) -> Vec<usize> {
         let fields = self.pointees[class].values().copied().collect::<Vec<_>>();
         (fields.into_iter())
             .map(|node| self.classes.find(node))
@@ -183,7 +183,7 @@ impl<K: SolverNode> IncrementalSolver<K> {
     }
 
     /// `base` points at a record with a `width`-byte member at `offset` that moves `value`.
-    pub fn field(&mut self, base: &K, offset: i64, width: u32, value: Option<&K>) {
+    pub(crate) fn field(&mut self, base: &K, offset: i64, width: u32, value: Option<&K>) {
         let value = value.map(|value| self.intern(value));
         let base = self.intern(base);
         let class = self.classes.find(base);
@@ -192,7 +192,7 @@ impl<K: SolverNode> IncrementalSolver<K> {
 
     /// The record accesses of `node`'s class, by offset then width, each with its value node.
     /// `O(k log k)` for the class's `k` accesses.
-    pub fn record(&mut self, node: &K) -> Vec<(i64, u32, Option<K>)> {
+    pub(crate) fn record(&mut self, node: &K) -> Vec<(i64, u32, Option<K>)> {
         let Some(id) = self.nodes.get(node) else {
             return Vec::new();
         };
@@ -208,7 +208,7 @@ impl<K: SolverNode> IncrementalSolver<K> {
     }
 
     /// `node` lies below `ty`.
-    pub fn bound(&mut self, node: &K, ty: TypeId) {
+    pub(crate) fn bound(&mut self, node: &K, ty: TypeId) {
         let node = self.intern(node);
         let class = self.classes.find(node);
         let met = match self.types[class] {
@@ -219,26 +219,26 @@ impl<K: SolverNode> IncrementalSolver<K> {
     }
 
     /// The type of `node`'s class, where some bound reached it.
-    pub fn type_of(&mut self, node: &K) -> Option<TypeId> {
+    pub(crate) fn type_of(&mut self, node: &K) -> Option<TypeId> {
         let id = self.nodes.get(node)?;
         let class = self.classes.find(id);
         self.types[class]
     }
 
     /// The class `node` is in, by its root, seeing the node first where it is new.
-    pub fn class_seeing(&mut self, node: &K) -> usize {
+    pub(crate) fn class_seeing(&mut self, node: &K) -> usize {
         let id = self.intern(node);
         self.classes.find(id)
     }
 
     /// The class `node` is in, by its root, where the node has been seen.
-    pub fn class_of(&mut self, node: &K) -> Option<usize> {
+    pub(crate) fn class_of(&mut self, node: &K) -> Option<usize> {
         let id = self.nodes.get(node)?;
         Some(self.classes.find(id))
     }
 
     /// Every node whose class has a type, with it, in the order the nodes were first seen.
-    pub fn typed(&mut self) -> Vec<(K, TypeId)> {
+    pub(crate) fn typed(&mut self) -> Vec<(K, TypeId)> {
         let mut typed = Vec::new();
         for id in 0..self.nodes.nodes.len() {
             if let Some(ty) = self.types[self.classes.find(id)] {
@@ -249,7 +249,7 @@ impl<K: SolverNode> IncrementalSolver<K> {
     }
 
     /// Every node with a typed class, and its type.
-    pub fn into_solved(mut self) -> SolvedTypes<K> {
+    pub(crate) fn into_solved(mut self) -> SolvedTypes<K> {
         let mut var_types = FxHashMap::default();
         for (id, node) in std::mem::take(&mut self.nodes)
             .into_nodes()

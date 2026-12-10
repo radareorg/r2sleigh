@@ -15,7 +15,7 @@ use crate::value_table::VarId;
 
 /// How far an address may move from where it points.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Extent {
+pub(crate) enum Extent {
     /// Only upward: a non-negative index, or a callee proven to reach only upward.
     Upward,
     /// Either way.
@@ -27,7 +27,7 @@ pub enum Extent {
 
 /// An entry offset an address points at, and which way it may move from there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct FramePoint {
+pub(crate) struct FramePoint {
     pub at: i64,
     pub extent: Extent,
 }
@@ -265,7 +265,10 @@ impl FramePoints {
 
     /// Each call's statement from `stated`, else its target from `blocking`: the fixed spans, the
     /// self calls' bases and the blocking calls'. `None` where neither answers.
-    #[allow(clippy::type_complexity)]
+    #[allow(
+        clippy::type_complexity,
+        reason = "one result tuple, read once by its caller"
+    )]
     fn writes_bound(
         &self,
         (least, _): (i64, i64),

@@ -46,7 +46,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::model::{Signedness, StructField, StructShape, Type, TypeArena, TypeId};
 
 #[derive(Debug, Default, Clone, Copy)]
-pub struct TypeLattice;
+pub(crate) struct TypeLattice;
 
 #[cfg(test)]
 thread_local! {
@@ -71,7 +71,7 @@ impl TypeLattice {
         Some((a_bits.min(b_bits), signedness))
     }
 
-    pub fn is_subtype(arena: &TypeArena, sub: TypeId, sup: TypeId) -> bool {
+    pub(crate) fn is_subtype(arena: &TypeArena, sub: TypeId, sup: TypeId) -> bool {
         let mut assumed = BTreeSet::new();
         Self::is_subtype_coinductive(arena, sub, sup, &mut assumed)
     }
@@ -154,12 +154,12 @@ impl TypeLattice {
     }
 
     /// The greatest lower bound, or `Bottom` where the construction refuses.
-    pub fn meet(arena: &mut TypeArena, a: TypeId, b: TypeId) -> TypeId {
+    pub(crate) fn meet(arena: &mut TypeArena, a: TypeId, b: TypeId) -> TypeId {
         Self::try_meet(arena, a, b).unwrap_or_else(|| arena.bottom())
     }
 
     /// The greatest lower bound, refusing rather than inventing recursion.
-    pub fn try_meet(arena: &mut TypeArena, a: TypeId, b: TypeId) -> Option<TypeId> {
+    pub(crate) fn try_meet(arena: &mut TypeArena, a: TypeId, b: TypeId) -> Option<TypeId> {
         let mut state = ProductState::default();
         let id = Self::meet_pair(arena, a, b, &mut state);
         state.settle(arena).then_some(id)

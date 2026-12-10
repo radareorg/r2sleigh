@@ -309,7 +309,7 @@ impl CTypeLike {
     }
 }
 
-pub fn to_c_type_like(arena: &TypeArena, ty: TypeId) -> CTypeLike {
+pub(crate) fn to_c_type_like(arena: &TypeArena, ty: TypeId) -> CTypeLike {
     match arena.get(ty) {
         Type::Top | Type::Bottom => CTypeLike::Unknown,
         Type::Bool => CTypeLike::Bool,
@@ -345,7 +345,7 @@ pub fn to_c_type_like(arena: &TypeArena, ty: TypeId) -> CTypeLike {
     }
 }
 
-pub fn render_c_type_like(ty: &CTypeLike) -> String {
+pub(crate) fn render_c_type_like(ty: &CTypeLike) -> String {
     match ty {
         CTypeLike::Void => "void".to_string(),
         // `_Bool`, not `bool`: this spelling goes into the C the decompiler

@@ -13,7 +13,10 @@
 //! equivalence is checked by asserting the hypotheses and `before != after`
 //! and requiring Unsat.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "shared by several test binaries, each using a subset"
+)]
 
 use r2rewrite::{ObjectPlacement, TermArena, TermId, TermKind};
 use r2ssa::{
@@ -25,7 +28,7 @@ use rustc_hash::FxHashMap;
 use z3::Sort;
 use z3::ast::{Array, BV, Bool};
 
-pub struct Encoder<'a> {
+pub(crate) struct Encoder<'a> {
     arena: &'a TermArena,
     variables: FxHashMap<(u32, MachineType), BV>,
     memo: FxHashMap<TermId, BV>,
@@ -66,7 +69,7 @@ fn from_bool(b: &Bool, width: u32) -> BV {
 }
 
 impl<'a> Encoder<'a> {
-    pub fn new(arena: &'a TermArena) -> Self {
+    pub(crate) fn new(arena: &'a TermArena) -> Self {
         Self {
             arena,
             variables: FxHashMap::default(),
@@ -119,11 +122,11 @@ impl<'a> Encoder<'a> {
         }
     }
 
-    pub fn hypotheses(&self) -> &[Bool] {
+    pub(crate) fn hypotheses(&self) -> &[Bool] {
         &self.hypotheses
     }
 
-    pub fn variables(&self) -> &FxHashMap<(u32, MachineType), BV> {
+    pub(crate) fn variables(&self) -> &FxHashMap<(u32, MachineType), BV> {
         &self.variables
     }
 
@@ -143,7 +146,7 @@ impl<'a> Encoder<'a> {
         bv
     }
 
-    pub fn encode(&mut self, id: TermId) -> BV {
+    pub(crate) fn encode(&mut self, id: TermId) -> BV {
         if let Some(bv) = self.memo.get(&id) {
             return bv.clone();
         }

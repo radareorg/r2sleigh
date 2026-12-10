@@ -1,9 +1,12 @@
 //! Reading facts off rendered C whichever pipeline spelled it.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "shared by several test binaries, each using a subset"
+)]
 
 /// `text` split at its commas outside parentheses, each piece trimmed.
-pub fn top_level(text: &str) -> Vec<String> {
+pub(crate) fn top_level(text: &str) -> Vec<String> {
     let mut pieces = vec![String::new()];
     let mut depth = 0usize;
     for c in text.chars() {
@@ -40,12 +43,12 @@ fn closing(text: &str, open: usize) -> Option<usize> {
 }
 
 /// The comma-separated operands inside the parentheses opened at `open`.
-pub fn arguments_at(text: &str, open: usize) -> Vec<String> {
+pub(crate) fn arguments_at(text: &str, open: usize) -> Vec<String> {
     closing(text, open).map_or_else(Vec::new, |close| top_level(&text[open + 1..close]))
 }
 
 /// The parameter names on the signature line, the first line of `c`.
-pub fn parameter_names(c: &str) -> Vec<String> {
+pub(crate) fn parameter_names(c: &str) -> Vec<String> {
     let signature = c.lines().next().unwrap_or_default();
     let Some(open) = signature.find('(') else {
         return Vec::new();
@@ -61,7 +64,7 @@ pub fn parameter_names(c: &str) -> Vec<String> {
 }
 
 /// `expression` without its leading casts and enclosing parentheses.
-pub fn bare(expression: &str) -> &str {
+pub(crate) fn bare(expression: &str) -> &str {
     let mut expression = expression.trim();
     while expression.starts_with('(') {
         let Some(close) = closing(expression, 0) else {
@@ -94,7 +97,7 @@ fn first_assignment<'c>(c: &'c str, name: &str) -> Option<&'c str> {
 /// Whether `value` is `parameter`, or reaches it through each variable's first
 /// assignment (the entry value; later ones are loop-carried copies), or through
 /// a load from an address `c` stores exactly once.
-pub fn starts_from(c: &str, value: &str, parameter: &str) -> bool {
+pub(crate) fn starts_from(c: &str, value: &str, parameter: &str) -> bool {
     let mut value = bare(value).to_owned();
     for _ in 0..c.lines().count() {
         if value == parameter {
@@ -152,7 +155,7 @@ fn split_top(text: &str, op: char) -> Vec<&str> {
 }
 
 /// The number a C integer literal spells, suffix and all.
-pub fn literal(text: &str) -> Option<u64> {
+pub(crate) fn literal(text: &str) -> Option<u64> {
     let digits = bare(text).trim_end_matches(['U', 'u', 'L', 'l']);
     match digits.strip_prefix("0x") {
         Some(hex) => u64::from_str_radix(hex, 16).ok(),
@@ -173,7 +176,7 @@ fn size_of(ty: &str) -> Option<i64> {
 }
 
 /// Each local `afv` lists by name, with its entry-stack offset and declared type.
-pub fn afv_locals(afv: &str) -> std::collections::BTreeMap<String, (i64, String)> {
+pub(crate) fn afv_locals(afv: &str) -> std::collections::BTreeMap<String, (i64, String)> {
     afv.lines()
         .filter_map(|line| {
             // radare2's line, before the fate the frame model states after ` ; ` (D633).
@@ -252,7 +255,7 @@ fn evaluate(c: &str, afv: &str, expression: &str) -> Option<(i64, bool)> {
 }
 
 /// The entry-stack offset of the address `expression` computes, where a stack object is its base.
-pub fn entry_offset(c: &str, afv: &str, expression: &str) -> Option<i64> {
+pub(crate) fn entry_offset(c: &str, afv: &str, expression: &str) -> Option<i64> {
     match evaluate(c, afv, expression)? {
         (offset, true) => Some(offset),
         (_, false) => None,
@@ -268,7 +271,7 @@ fn call_of(expression: &str, callee: &str) -> Option<Vec<String>> {
 
 /// The entry-stack offset `expression` reads, as a named local or through a load helper, seeing
 /// through a reinterpretation of the bits read.
-pub fn read_offset(c: &str, afv: &str, expression: &str) -> Option<i64> {
+pub(crate) fn read_offset(c: &str, afv: &str, expression: &str) -> Option<i64> {
     let expression = bare(expression);
     for through in ["r2sleigh_float_from_bits_64", "r2sleigh_float_from_bits_32"] {
         if let Some([bits]) = call_of(expression, through).as_deref() {
@@ -286,7 +289,7 @@ pub fn read_offset(c: &str, afv: &str, expression: &str) -> Option<i64> {
 
 /// Each stack write in `c` as (entry offset, value), spelled as an `afv` local's assignment, an
 /// array element's, or a store helper.
-pub fn stack_writes(c: &str, afv: &str) -> Vec<(i64, String)> {
+pub(crate) fn stack_writes(c: &str, afv: &str) -> Vec<(i64, String)> {
     let mut writes = Vec::new();
     for line in c.lines().map(str::trim) {
         let statement = line.strip_suffix(';').unwrap_or(line);
@@ -325,7 +328,7 @@ pub fn stack_writes(c: &str, afv: &str) -> Vec<(i64, String)> {
 }
 
 /// The array `c` declares that holds every byte of `[from, to)` on the entry stack, if one does.
-pub fn array_spanning(c: &str, afv: &str, from: i64, to: i64) -> Option<String> {
+pub(crate) fn array_spanning(c: &str, afv: &str, from: i64, to: i64) -> Option<String> {
     c.lines().find_map(|line| {
         let declared = line.trim().strip_suffix("];")?;
         let (head, count) = declared.split_once('[')?;
@@ -338,7 +341,7 @@ pub fn array_spanning(c: &str, afv: &str, from: i64, to: i64) -> Option<String> 
 }
 
 /// The operands of the first call to `callee` in the body, past the signature and declarations.
-pub fn call_arguments(c: &str, callee: &str) -> Option<Vec<String>> {
+pub(crate) fn call_arguments(c: &str, callee: &str) -> Option<Vec<String>> {
     let call = format!("{callee}(");
     c.lines().skip(1).find_map(|line| {
         let at = line.find(&call)?;
@@ -355,7 +358,7 @@ pub fn call_arguments(c: &str, callee: &str) -> Option<Vec<String>> {
 }
 
 /// The expression the first `return` in the body hands back.
-pub fn returned(c: &str) -> Option<&str> {
+pub(crate) fn returned(c: &str) -> Option<&str> {
     c.lines()
         .find_map(|line| line.trim().strip_prefix("return "))
         .map(|value| value.trim_end_matches(';'))
@@ -363,7 +366,7 @@ pub fn returned(c: &str) -> Option<&str> {
 
 /// Whether `c` reads `bits` of memory at the constant `address`, as a dereference or through a
 /// load helper.
-pub fn reads_at(c: &str, address: u64, bits: u32) -> bool {
+pub(crate) fn reads_at(c: &str, address: u64, bits: u32) -> bool {
     let helper = format!("r2sleigh_load_u{bits}(");
     let deref = format!("*(uint{bits}_t*)");
     c.lines().any(|line| {
@@ -384,7 +387,7 @@ pub fn reads_at(c: &str, address: u64, bits: u32) -> bool {
 
 /// The constant `value` is, directly or through each name's first assignment in `c`: a copy
 /// between two names of one slot is the value it copies.
-pub fn constant_of(c: &str, value: &str) -> Option<u64> {
+pub(crate) fn constant_of(c: &str, value: &str) -> Option<u64> {
     let mut value = bare(value);
     for _ in 0..c.lines().count() {
         if let Some(constant) = literal(value) {
@@ -400,7 +403,7 @@ pub fn constant_of(c: &str, value: &str) -> Option<u64> {
 
 /// The bytes a type `afv` prints occupies: `T[N]`, a scalar, or a `struct r2sleigh_bits_K`
 /// carrier of K bits.
-pub fn afv_size(ty: &str) -> Option<i64> {
+pub(crate) fn afv_size(ty: &str) -> Option<i64> {
     if let Some(bits) = ty.strip_prefix("struct r2sleigh_bits_") {
         return Some(bits.parse::<i64>().ok()? / 8);
     }

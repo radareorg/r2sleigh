@@ -58,7 +58,7 @@ pub struct DeadPhis {
 /// program reads the value. Consumers such as interface recovery may make a
 /// positive claim only from this narrower certificate.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ProvenProgramObservations {
+pub(crate) struct ProvenProgramObservations {
     values: crate::dense::IdSet<ValueId>,
     /// The bytes of each observed value some observation reaches.
     bytes: crate::dense::IdMap<ValueId, ByteMask>,
@@ -143,12 +143,12 @@ impl ProvenProgramObservations {
 
     /// Whether nothing reads `value`: no observation depends on it, and no instruction whose
     /// semantics no rule models may. The complement of `contains` proves nothing (ROADMAP D327).
-    pub fn proven_unread(&self, value: ValueId) -> bool {
+    pub(crate) fn proven_unread(&self, value: ValueId) -> bool {
         !self.values.contains(value) && !self.unmodelled.contains(value)
     }
 
     /// `proven_unread` of `bytes` alone: no observation reaches one of them (OR30, D760).
-    pub fn proven_unread_bytes(&self, value: ValueId, bytes: ByteMask) -> bool {
+    pub(crate) fn proven_unread_bytes(&self, value: ValueId, bytes: ByteMask) -> bool {
         let seen = match self.values.contains(value) {
             true => self.observed_bytes(value).unwrap_or(ByteMask::All),
             false => ByteMask::NONE,
@@ -156,24 +156,24 @@ impl ProvenProgramObservations {
         !self.unmodelled.contains(value) && seen.intersection(bytes).is_empty()
     }
 
-    pub fn contains(&self, value: ValueId) -> bool {
+    pub(crate) fn contains(&self, value: ValueId) -> bool {
         self.values.contains(value)
     }
 
     /// The bytes of a value some observation reaches.
-    pub fn observed_bytes(&self, value: ValueId) -> Option<ByteMask> {
+    pub(crate) fn observed_bytes(&self, value: ValueId) -> Option<ByteMask> {
         self.bytes.get(value).copied()
     }
 
     /// How many of a value's least significant bytes some observation
     /// reaches, through the most significant one; `None` for a value
     /// nothing observes or one observed past the bytes a mask can name.
-    pub fn observed_extent_bytes(&self, value: ValueId) -> Option<u32> {
+    pub(crate) fn observed_extent_bytes(&self, value: ValueId) -> Option<u32> {
         self.bytes.get(value)?.extent_bytes()
     }
 
     /// The chain of values from the root that observes `value` down to it.
-    pub fn witness(&self, value: ValueId) -> (Option<&str>, Vec<ValueId>) {
+    pub(crate) fn witness(&self, value: ValueId) -> (Option<&str>, Vec<ValueId>) {
         let mut chain = vec![value];
         let mut current = value;
         while let Some(parent) = self.parents.get(current) {

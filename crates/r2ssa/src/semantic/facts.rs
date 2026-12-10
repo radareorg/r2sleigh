@@ -243,7 +243,7 @@ impl ObjectKind {
 /// The identity of a pointee object: the object the pointer was read from,
 /// and where inside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct PointeeObjectKey {
+pub(crate) struct PointeeObjectKey {
     pub base: ObjectId,
     pub offset: i64,
     pub size: u32,

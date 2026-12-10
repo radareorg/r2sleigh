@@ -33,7 +33,7 @@ use crate::semantic::{ObjectKind, ObjectModel, StructuredDataflowFacts, Structur
         reason = "the members of one entity (a certificate, carrier, return or component): a few ids each, where a dense index would cost O(values) per entity"
     )
 )]
-pub fn carrier_mirrors_memory(
+pub(crate) fn carrier_mirrors_memory(
     structured: &StructuredDataflowFacts,
     objects: &ObjectModel,
     graph: &SsaGraph,
