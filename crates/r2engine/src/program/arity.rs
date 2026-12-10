@@ -440,7 +440,7 @@ impl<S: Source + Sync + 'static> Component<'_, '_, S> {
         let interface = row.and_then(|row| row.0.statement.as_ref());
         Stating::Row(interface.map(|interface| {
             CalleeArity::of(interface, caller.registers.len(), &|storage| {
-                caller.slot_of(storage)
+                caller.slots_of(storage)
             })
         }))
     }
@@ -567,7 +567,7 @@ fn member_statement(
 ) -> Option<CalleeArity> {
     let slots = caller.registers.len();
     let interface = read?.interface.as_ref()?;
-    let placed = |storage| caller.slot_of(storage);
+    let placed = |storage| caller.slots_of(storage);
     if read?.skeleton.is_none() {
         return Some(CalleeArity::of(interface, slots, &placed));
     }

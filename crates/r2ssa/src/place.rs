@@ -94,21 +94,7 @@ pub fn place(model: &ConventionModel, classes: &[ParamClass]) -> Placement {
     let registers = |of: SlotClass| model.arguments(of).to_vec();
     let (integers, floats) = (registers(SlotClass::Integer), registers(SlotClass::Float));
     let shared = model.shares_positions();
-    // The stack section counts from the call; a parameter is placed from the entry, past the
-    // return address a call pushes.
-    let pushed = model.owned.iter().find_map(|range| match range {
-        OwnedRange::ReturnAddress(at) => Some(at.end - at.start),
-        _ => None,
-    });
-    let stack = model
-        .sections
-        .iter()
-        .find_map(|section| match section.class {
-            SectionClass::Stack { first, step } if step > 0 => {
-                Some((first + pushed.unwrap_or(0), step))
-            }
-            _ => None,
-        });
+    let stack = stack_section(model);
     let (mut taken_integers, mut taken_floats, mut stack_bytes) = (0usize, 0usize, 0u32);
     let mut placement = Placement {
         locations: Vec::with_capacity(classes.len()),
@@ -126,6 +112,8 @@ pub fn place(model: &ConventionModel, classes: &[ParamClass]) -> Placement {
         integers.len() + floats.len()
     };
     let mut stacked = 0usize;
+    let backfill = model.forms.floats_backfill.is_some();
+    let mut floats_free = FloatRegisters::new(floats.len());
     let slot = |at: usize| crate::body_boundary::SlotId(u32::try_from(at).unwrap_or(u32::MAX));
     for (position, class) in classes.iter().enumerate() {
         let (pool, taken, bytes) = match *class {
@@ -136,15 +124,22 @@ pub fn place(model: &ConventionModel, classes: &[ParamClass]) -> Placement {
                 return placement;
             }
         };
-        let index = if shared { position } else { *taken };
+        let index = match class {
+            _ if shared => Some(position),
+            ParamClass::Float(_) if backfill => floats_free.take(&floats, u32::from(bytes)),
+            _ => Some(*taken),
+        };
         *taken += 1;
         let section = match class {
             ParamClass::Float(_) => SlotClass::Float,
             _ => SlotClass::Integer,
         };
-        if let Some(register) = pool.get(index) {
+        if let Some((index, register)) = index.and_then(|index| Some((index, pool.get(index)?))) {
             let lane = match class {
-                ParamClass::Float(_) => low_lane(*register, u32::from(bytes)),
+                ParamClass::Float(_) => (backfill
+                    .then(|| floats_free.run(&floats, index, u32::from(bytes))))
+                .flatten()
+                .unwrap_or_else(|| low_lane(*register, u32::from(bytes))),
                 _ => *register,
             };
             placement
@@ -175,6 +170,24 @@ pub fn place(model: &ConventionModel, classes: &[ParamClass]) -> Placement {
     placement
 }
 
+/// Where the first stack argument is and the step to the next: the stack section counts from the
+/// call, a parameter from the entry, past the return address a call pushes.
+fn stack_section(model: &ConventionModel) -> Option<(i64, u32)> {
+    let pushed = model.owned.iter().find_map(|range| match range {
+        OwnedRange::ReturnAddress(at) => Some(at.end - at.start),
+        _ => None,
+    });
+    model
+        .sections
+        .iter()
+        .find_map(|section| match section.class {
+            SectionClass::Stack { first, step } if step > 0 => {
+                Some((first + pushed.unwrap_or(0), step))
+            }
+            _ => None,
+        })
+}
+
 /// A float narrower than its register takes its low bytes, as a Sleigh pentry places it; the
 /// graded register files number lanes from the low byte.
 fn low_lane(register: CanonicalStorageId, bytes: u32) -> CanonicalStorageId {
@@ -182,6 +195,77 @@ fn low_lane(register: CanonicalStorageId, bytes: u32) -> CanonicalStorageId {
         size: bytes.min(register.size),
         ..register
     }
+}
+
+/// The float registers not yet allocated where the row states `floats_backfill`: a float wider than
+/// one takes the lowest free run of them aligned to its width, and after one is stacked none does.
+struct FloatRegisters {
+    free: Vec<bool>,
+    spilled: bool,
+}
+
+impl FloatRegisters {
+    fn new(count: usize) -> Self {
+        Self {
+            free: vec![true; count],
+            spilled: false,
+        }
+    }
+
+    /// How many registers a float of `bytes` takes: one where a register holds it.
+    fn width(registers: &[CanonicalStorageId], bytes: u32) -> usize {
+        let each = registers.first().map_or(1, |register| register.size.max(1));
+        usize::try_from(bytes.div_ceil(each)).map_or(1, |width| width.max(1))
+    }
+
+    /// The run of `bytes` from `index` as one register, where it is wider than one slot.
+    fn run(
+        &self,
+        registers: &[CanonicalStorageId],
+        index: usize,
+        bytes: u32,
+    ) -> Option<CanonicalStorageId> {
+        let width = Self::width(registers, bytes);
+        let run = registers.get(index..index.checked_add(width)?)?;
+        (width > 1)
+            .then(|| run_storage(run))
+            .flatten()
+            .filter(|run| run.size == bytes)
+    }
+
+    /// The first slot of the lowest free aligned run `bytes` takes, now taken; `None` once spilled.
+    fn take(&mut self, registers: &[CanonicalStorageId], bytes: u32) -> Option<usize> {
+        let width = Self::width(registers, bytes);
+        let fits = |at: usize| {
+            (self.free.get(at..at + width)).is_some_and(|run| run.iter().all(|free| *free))
+                && (width == 1 || self.run(registers, at, bytes).is_some())
+        };
+        let found = (!self.spilled)
+            .then(|| (0..self.free.len()).step_by(width).find(|at| fits(*at)))
+            .flatten();
+        match found {
+            Some(at) => self.free[at..at + width]
+                .iter_mut()
+                .for_each(|free| *free = false),
+            None => self.spilled = true,
+        }
+        found
+    }
+}
+
+/// The one register a run of slots makes, where they abut with no gap: d0 of s0 and s1 (OR30).
+pub(crate) fn run_storage(slots: &[CanonicalStorageId]) -> Option<CanonicalStorageId> {
+    let first = slots.iter().map(|slot| slot.offset).min()?;
+    let end = (slots.iter()).map(|slot| slot.offset.checked_add(u64::from(slot.size)));
+    let end = end.collect::<Option<Vec<_>>>()?.into_iter().max()?;
+    let size = slots.iter().map(|slot| slot.size).sum::<u32>();
+    let space = slots[0].space;
+    let one = slots.iter().all(|slot| slot.space == space);
+    (one && end - first == u64::from(size)).then_some(CanonicalStorageId {
+        space,
+        offset: first,
+        size,
+    })
 }
 
 /// A declaration placed for the body it describes: refused under `DW_CC_nocall`, or where a
@@ -276,6 +360,7 @@ mod tests {
                 entry_stack: None,
                 variadic_on_stack: false,
                 spill_adjoins_stack: None,
+                floats_backfill: None,
                 guard: None,
                 stack_bound: None,
                 security_cookie: None,

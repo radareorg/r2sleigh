@@ -187,6 +187,19 @@ impl AritySkeleton {
                 .filter(|at| *at < self.registers.len())
         })
     }
+
+    /// The slots a callee's parameter in `storage` takes here: `slot_of`'s, with the narrower
+    /// slots beside it it covers, s0 and s1 for d0 (OR30). O(R).
+    pub fn slots_of(&self, storage: CanonicalStorageId) -> Option<Range<usize>> {
+        let at = self.slot_of(storage)?;
+        let covered = |at: &usize| {
+            (self.registers.get(*at))
+                .is_some_and(|(_, slot)| slot.size < storage.size && storage.overlaps(*slot))
+        };
+        let start = (0..at).rev().take_while(covered).last().unwrap_or(at);
+        let end = (at + 1..self.registers.len()).take_while(covered).last();
+        Some(start..end.unwrap_or(at) + 1)
+    }
 }
 
 /// What `settle` reads of one callee's statement, in its caller's slot order.
@@ -221,7 +234,7 @@ impl CalleeArity {
     pub fn of(
         interface: &r2source::SourceFunctionInterface,
         slots: usize,
-        placed: &dyn Fn(crate::CanonicalStorageId) -> Option<usize>,
+        placed: &dyn Fn(crate::CanonicalStorageId) -> Option<Range<usize>>,
     ) -> Self {
         let parameters = read_parameters(interface);
         Self::over(
@@ -252,7 +265,7 @@ impl CalleeArity {
             Option<&SourceArityFloor>,
         ),
         slots: usize,
-        placed: &dyn Fn(crate::CanonicalStorageId) -> Option<usize>,
+        placed: &dyn Fn(crate::CanonicalStorageId) -> Option<Range<usize>>,
     ) -> Self {
         let variadic = interface.is_variadic();
         // `bounds_call_reads` is `!variadic && bounds_all_but_a_tail`, here over `floor`.
@@ -289,20 +302,20 @@ impl CalleeArity {
                 stack.push((offset, size_bytes, *read));
                 continue;
             }
-            let Some(slot) = location.register().and_then(placed) else {
+            let Some(taken) = location.register().and_then(placed) else {
                 arity.unplaced = true;
                 continue;
             };
-            let slot = SlotId::from_index(slot);
+            let slot = SlotId::from_index(taken.start);
             if format == Some(*location) {
                 arity.format = Some(slot);
             }
             if let Some(count) = counted.filter(|_| counting == Some(*location)) {
                 arity.tail_count = Some((slot, count));
             }
-            arity.homes.insert(slot);
-            if *read {
-                arity.reads.insert(slot);
+            for slot in taken.map(SlotId::from_index) {
+                arity.homes.insert(slot);
+                _ = read.then(|| arity.reads.insert(slot));
             }
         }
         arity.stack = stack.into_boxed_slice();
@@ -318,7 +331,7 @@ impl CalleeArity {
             &r2source::SourceFunctionInterface,
             Option<&SourceArityFloor>,
         ),
-        placed: &dyn Fn(crate::CanonicalStorageId) -> Option<usize>,
+        placed: &dyn Fn(crate::CanonicalStorageId) -> Option<Range<usize>>,
     ) -> Option<IdSet<SlotId>> {
         if self.unplaced || interface.is_variadic() || interface.unbounded_reads().is_some() {
             return None;
@@ -328,7 +341,9 @@ impl CalleeArity {
             return Some(may);
         }
         for storage in floor?.past()? {
-            may.insert(SlotId::from_index(placed(*storage)?));
+            for at in placed(*storage)? {
+                may.insert(SlotId::from_index(at));
+            }
         }
         Some(may)
     }
@@ -913,8 +928,8 @@ pub struct SettledRegister {
     pub class: SlotClass,
     /// The convention's register.
     pub slot: CanonicalStorageId,
-    /// The read that types it, never wider than the slot: a hole's is the slot's, a float hole's a
-    /// double's.
+    /// The read that types it, never wider than the slot but for a float spanning the next (OR30):
+    /// a hole's is the slot's, a float hole's a double's.
     pub observed: CanonicalStorageId,
     pub basis: r2source::Basis,
 }
@@ -930,6 +945,20 @@ pub fn register_parameters(
     }
     let slots = (skeleton.sections.iter().zip(&settled.counts))
         .flat_map(|((_, range), count)| range.start..range.start + count);
+    // A float read wider than its slot is one parameter over the slots it spans (OR30, D760).
+    let mut spanned = 0;
+    let slots = slots.filter(|at| {
+        if *at < spanned {
+            return false;
+        }
+        let (class, slot) = skeleton.registers[*at];
+        let read = skeleton.observed.get(*at).copied().flatten();
+        let wide = read.filter(|read| class == SlotClass::Float && read.size > slot.size);
+        if let Some(read) = wide {
+            spanned = *at + usize::try_from(read.size / slot.size.max(1)).unwrap_or(1);
+        }
+        true
+    });
     let parameters = slots.map(|at| {
         let (class, slot) = skeleton.registers[at];
         let read = skeleton.observed.get(at).copied().flatten();
@@ -1380,7 +1409,7 @@ fn handed_in(
 /// The values the body's own operations read a byte of, from roots of its own, never recovery's:
 /// A1's raw witness (doc/adr-cold-closure.md, "D730 as built").
 pub(crate) struct RawReads {
-    read: IdSet<crate::ValueId>,
+    read: crate::dense::IdMap<crate::ValueId, crate::bytes::ByteMask>,
 }
 
 impl RawReads {
@@ -1472,7 +1501,7 @@ impl RawReads {
 
     /// Whether an operation of the body reads a byte of `value`.
     pub(crate) fn reads(&self, value: crate::ValueId) -> bool {
-        self.read.contains(value)
+        self.read.get(value).is_some()
     }
 }
 
@@ -1725,14 +1754,20 @@ fn read_through_stores(
     mut roots: Vec<(crate::ValueId, crate::bytes::ByteMask)>,
     loaded: &crate::dense::IdVec<crate::ValueId, Option<crate::ObjectId>>,
     stores: &crate::dense::IdVec<crate::ObjectId, Vec<crate::ValueId>>,
-) -> IdSet<crate::ValueId> {
-    let mut read = IdSet::new(graph.values.len());
+) -> crate::dense::IdMap<crate::ValueId, crate::bytes::ByteMask> {
+    let mut read = crate::dense::IdMap::new(graph.values.len());
     let mut drawn = IdSet::new(stores.len());
     while !roots.is_empty() {
         let round = (roots.drain(..)).map(|(value, bytes)| (value, bytes, crate::edge_fold::ALL));
         let closure = crate::bytes::closure_under(graph, round.collect::<Vec<_>>());
         for (value, bytes) in closure.bytes.iter() {
-            if bytes.is_empty() || !read.insert(value) {
+            if bytes.is_empty() {
+                continue;
+            }
+            let held = read.get_or_insert_with(value, || crate::bytes::ByteMask::NONE);
+            let first = held.is_empty();
+            *held = held.union(*bytes);
+            if !first {
                 continue;
             }
             if let Some(object) = loaded[value].filter(|object| drawn.insert(*object)) {
@@ -1763,27 +1798,36 @@ pub(crate) fn listed_bytes(
     }
 }
 
-/// The register slots an entry value, or an entry lane of one, overlaps; none for another value.
+/// The register slots `bytes` of an entry value (or an entry lane of one) cover, placed as recovery
+/// credits them (OR30, `slot_bytes_read`); none for another value.
 fn entry_slots<'r>(
     graph: &crate::graph::SsaGraph,
-    value: &crate::graph::GraphValue,
+    machine_context: Option<&'r crate::SourceMachineContext>,
+    value: crate::ValueId,
+    bytes: crate::bytes::ByteMask,
     registers: &'r [(SlotClass, CanonicalStorageId)],
 ) -> impl Iterator<Item = usize> + 'r {
-    let storage = graph.entry_storage(value.id);
+    let storage = graph.entry_storage(value);
+    let covers = move |slot| {
+        storage.is_some_and(|root| {
+            !crate::machine_context::slot_bytes_read(machine_context, root, bytes, slot).is_empty()
+        })
+    };
     (registers.iter().enumerate())
-        .filter(move |(_, (_, slot))| storage.is_some_and(|storage| storage.overlaps(*slot)))
+        .filter(move |(_, (_, slot))| covers(*slot))
         .map(|(at, _)| at)
 }
 
-/// The register slots whose entry value (or an entry lane of it) an operation of the body reads
-/// a byte of (`RawReads`, D730). O(entry values × R).
+/// The register slots a byte of whose entry value (or an entry lane of it) an operation of the
+/// body reads (`RawReads`, D730). O(entry values × R).
 pub(crate) fn raw_entry_reads(
     (graph, raw): (&crate::graph::SsaGraph, &RawReads),
     registers: &[(SlotClass, CanonicalStorageId)],
+    machine_context: Option<&crate::SourceMachineContext>,
 ) -> IdSet<SlotId> {
     let mut reads = IdSet::new(registers.len());
-    for value in graph.values.iter().filter(|value| raw.reads(value.id)) {
-        for at in entry_slots(graph, value, registers) {
+    for (value, bytes) in raw.read.iter() {
+        for at in entry_slots(graph, machine_context, value, *bytes, registers) {
             reads.insert(SlotId::from_index(at));
         }
     }
@@ -1827,6 +1871,7 @@ impl Handing {
     /// walk is O(R × (V + E)).
     pub(crate) fn of(
         graph: &crate::graph::SsaGraph,
+        machine_context: Option<&crate::SourceMachineContext>,
         registers: &[(SlotClass, CanonicalStorageId)],
         raw: &IdSet<SlotId>,
     ) -> Self {
@@ -1834,7 +1879,9 @@ impl Handing {
         let mut pending = Vec::new();
         for value in &graph.values {
             let mut slots = IdSet::new(registers.len());
-            let unread = entry_slots(graph, value, registers).map(SlotId::from_index);
+            let whole = crate::bytes::ByteMask::All;
+            let unread = entry_slots(graph, machine_context, value.id, whole, registers);
+            let unread = unread.map(SlotId::from_index);
             for at in unread.filter(|at| !raw.contains(*at)) {
                 slots.insert(at);
             }
@@ -1864,13 +1911,23 @@ impl Handing {
             let Some(mark) = self.marks.get(*src).filter(|mark| !mark.is_empty()) else {
                 continue;
             };
-            let fed = match graph.def_inst(*src) {
-                None => mark.clone(),
-                Some(_) => self.reached_from(graph, registers.len(), *src),
+            let mut filled = (registers.iter().enumerate())
+                .filter(|(_, (_, slot))| storage.overlaps(*slot))
+                .map(|(at, _)| at);
+            // An entry handed as it came fills each slot it covers with that slot's (OR30).
+            let own = |at: usize| {
+                let mut fed = IdSet::new(registers.len());
+                let slot = SlotId::from_index(at);
+                _ = mark.contains(slot).then(|| fed.insert(slot));
+                (at, fed)
             };
-            // A convention argument register is one slot's.
-            let filled = (registers.iter()).position(|(_, slot)| storage.overlaps(*slot));
-            handed.extend(filled.map(|at| (at, fed)));
+            match graph.def_inst(*src) {
+                None => handed.extend(filled.map(own)),
+                Some(_) => {
+                    let fed = self.reached_from(graph, registers.len(), *src);
+                    handed.extend(filled.next().map(|at| (at, fed)));
+                }
+            }
         }
         handed.retain(|(_, fed)| !fed.is_empty());
         handed.into_boxed_slice()
@@ -2965,7 +3022,10 @@ mod tests {
             Vec::<r2source::SourceStackSlotSpec>::new(),
         )
         .expect("an interface");
-        let placed = |storage: crate::CanonicalStorageId| slots.iter().position(|s| *s == storage);
+        let placed = |storage: crate::CanonicalStorageId| {
+            let at = slots.iter().position(|s| *s == storage)?;
+            Some(at..at + 1)
+        };
         let arity = CalleeArity::of(&interface, slots.len(), &placed);
         assert!(arity.exact);
         assert_eq!((arity.homes, arity.reads), (set(&[0, 1]), set(&[1])));
@@ -3775,7 +3835,10 @@ mod tests {
         )
         .expect("an interface");
         let slots = INTEGER.map(|offset| register(offset, 8));
-        let placed = |storage: CanonicalStorageId| slots.iter().position(|s| *s == storage);
+        let placed = |storage: CanonicalStorageId| {
+            let at = slots.iter().position(|s| *s == storage)?;
+            Some(at..at + 1)
+        };
         let floor =
             SourceArityFloor::of([SourceFloorCause::HandedOn(SourceUnprovenCall::Indirect)])
                 .expect("a floor");
@@ -4207,7 +4270,7 @@ mod tests {
             .fold(0u8, |bits, at| bits | 1 << at);
         let own_call = CalleeArity::settled(body, settled);
         let own_may = own_call.may_read.as_ref().map_or(0b1111, bits_of);
-        let placed = |storage: CanonicalStorageId| body.slot_of(storage);
+        let placed = |storage: CanonicalStorageId| body.slots_of(storage);
         let statement = SettledStatement::of(body, settled).expect("every slot is placed");
         let restated = restated(interface, &statement).expect("it restates");
         let stated = CalleeArity::of(&restated, 4, &placed);

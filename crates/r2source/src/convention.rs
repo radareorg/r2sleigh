@@ -220,6 +220,8 @@ pub struct BoundaryForms {
     pub variadic_on_stack: bool,
     /// The row's passage stating a variadic spill ends where the stack arguments start (D762).
     pub spill_adjoins_stack: Option<&'static str>,
+    /// The row's passage stating a wide float takes the lowest free aligned run of float registers.
+    pub floats_backfill: Option<&'static str>,
     /// The platform's stack protector word, addressed from a reserved register.
     pub guard: Option<SourceStackGuard>,
     /// The runtime's lowest stack pointer (Go's `g.stackguard0`).
@@ -718,6 +720,7 @@ pub mod testing {
                 entry_stack: None,
                 variadic_on_stack: false,
                 spill_adjoins_stack: None,
+                floats_backfill: None,
                 guard: None,
                 stack_bound: None,
                 security_cookie: None,
@@ -902,6 +905,7 @@ mod tests {
                 entry_stack: None,
                 variadic_on_stack: false,
                 spill_adjoins_stack: None,
+                floats_backfill: None,
                 guard: None,
                 stack_bound: None,
                 security_cookie: None,

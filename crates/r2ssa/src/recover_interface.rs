@@ -51,7 +51,8 @@ impl RecoveredParameter {
         self.slot
     }
 
-    /// The entry read that satisfied it, never wider than the slot; a hole's is the slot.
+    /// The entry read that satisfied it, never wider than the slot but for a float over the slots
+    /// it spans (a double over s0 and s1, OR30); a hole's is the slot.
     pub const fn observed(&self) -> CanonicalStorageId {
         self.observed
     }
@@ -656,11 +657,11 @@ fn observed_entry_read_storages(
     graph: &SsaGraph,
     observations: &crate::deadphi::ProvenProgramObservations,
     saved: Option<&crate::dense::IdSet<crate::ValueId>>,
-) -> Vec<CanonicalStorageId> {
+) -> Vec<EntryRead> {
     let mut reads = Vec::new();
-    let mut note = |storage: CanonicalStorageId| {
-        if !reads.contains(&storage) {
-            reads.push(storage);
+    let mut note = |read: EntryRead| {
+        if !reads.contains(&read) {
+            reads.push(read);
         }
     };
     let mut lanes = ReadLanes::new(graph, observations);
@@ -671,22 +672,11 @@ fn observed_entry_read_storages(
             && let Some(root) = (graph.entry_storage(value.id))
                 .filter(|root| root.space == CanonicalStorageSpace::Register)
         {
-            // Every register value is its root, so the width the program
-            // read is the low lane holding every observed byte, not the
-            // register's: bytes two and three of `rdi` are `edi`'s, whether
-            // the build rooted the read at `rdi` or at `edi`.
-            // A lane is a power of two bytes wide, so the observed run is
-            // rounded up to the lane that holds it, as a stack parameter's
-            // is: three bytes read through `& 0xffffff` take the four-byte
-            // lane, and six take the whole register. Covering a byte the
-            // program did not read is the side a formal may err on; a lane
-            // no register has would leave the interface unmintable.
-            let storage = Some(lanes.lane(value.id))
-                .filter(|bytes| *bytes > 0 && *bytes < root.size)
-                .map_or(root, |size| CanonicalStorageId { size, ..root });
+            // Each lane read keeps its byte in the root, rounded up to a power of two (D760).
+            let reads = lanes.reads(value.id);
             // Which observation this parameter rests on is the whole question
             // when the count is wrong, and it is knowable only here.
-            let (root, chain) = observations.witness(value.id);
+            let (from, chain) = observations.witness(value.id);
             let steps = chain
                 .iter()
                 .map(|step| {
@@ -709,18 +699,60 @@ fn observed_entry_read_storages(
                 .collect::<Vec<_>>();
             r2il::refusal_evidence!(
                 "interface-recovery",
-                "entry read {storage:?} ({:?}, bytes {}) is observed from {}: {}",
+                "entry reads {reads:?} of {root:?} ({:?}, bytes {}) are observed from {}: {}",
                 value.id,
                 observations
                     .observed_bytes(value.id)
                     .unwrap_or(crate::deadphi::ByteMask::NONE),
-                root.unwrap_or("?"),
+                from.unwrap_or("?"),
                 steps.join(" <- ")
             );
-            note(storage);
+            for (at, size) in reads {
+                note(EntryRead { root, at, size });
+            }
         }
     }
     reads
+}
+
+/// One entry read: `size` bytes of `root` from its byte `at`, by significance (OR30, D760).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EntryRead {
+    root: CanonicalStorageId,
+    at: u32,
+    size: u32,
+}
+
+impl EntryRead {
+    /// A read of every byte of `storage`, as a carrier handed on whole is.
+    const fn whole(storage: CanonicalStorageId) -> Self {
+        Self {
+            root: storage,
+            at: 0,
+            size: storage.size,
+        }
+    }
+
+    fn bytes(self) -> crate::bytes::ByteMask {
+        crate::bytes::ByteMask::whole(self.size).shifted_up(self.at)
+    }
+}
+
+/// The power-of-two lane, aligned to its width, holding every byte of `bytes` of a `size`-byte
+/// value: three bytes read through `& 0xffffff` take four, six the whole register.
+fn aligned_lane(bytes: crate::bytes::ByteMask, size: u32) -> (u32, u32) {
+    let crate::bytes::ByteMask::Bytes(mask) = bytes else {
+        return (0, size);
+    };
+    let (low, high) = (mask.trailing_zeros(), 64 - mask.leading_zeros());
+    let mut width = (high - low).next_power_of_two();
+    while low / width * width + width < high {
+        width *= 2;
+    }
+    match width >= size {
+        true => (0, size),
+        false => (low / width * width, width),
+    }
 }
 
 /// The widest offset-0 lane of an entry value an operation reads whole, which is the width it is
@@ -746,6 +778,41 @@ impl<'a> ReadLanes<'a> {
             observations,
             lanes,
         }
+    }
+
+    /// The lanes an entry `value` is read in, each at its byte: an operation's offset-0 lane, a
+    /// SUBPIECE's lane from its offset, and a lane holding any other byte observed of it (D760).
+    fn reads(&mut self, value: crate::ValueId) -> Vec<(u32, u32)> {
+        let size = self.graph.var(value).size;
+        let (mut reads, mut covered) = (Vec::new(), crate::bytes::ByteMask::NONE);
+        for site in self.graph.use_sites(value).to_vec() {
+            let piece = (self.graph.inst(site.inst)).and_then(|inst| match &inst.payload {
+                crate::graph::InstPayload::Op(crate::SSAOp::Subpiece { offset, .. })
+                    if *offset > 0 && *offset < size =>
+                {
+                    Some((*offset, inst.output?))
+                }
+                _ => None,
+            });
+            let (at, lane) = match piece {
+                Some((at, dst)) => (at, self.lane(dst).min(size - at)),
+                None => (0, self.read_at(site, size).min(size)),
+            };
+            if lane > 0 && !reads.contains(&(at, lane)) {
+                reads.push((at, lane));
+                covered = covered.union(crate::bytes::ByteMask::whole(lane).shifted_up(at));
+            }
+        }
+        let observed =
+            (self.observations.observed_bytes(value)).unwrap_or(crate::bytes::ByteMask::All);
+        let rest = observed
+            .intersection(crate::bytes::ByteMask::whole(size))
+            .without(covered);
+        let lane = (!rest.is_empty()).then(|| aligned_lane(rest, size));
+        if let Some(lane) = lane.filter(|lane| !reads.contains(lane)) {
+            reads.push(lane);
+        }
+        reads
     }
 
     /// `value`'s lane in bytes, a power of two that covers every byte observed of it; 0 where
@@ -862,26 +929,33 @@ fn passed_through(
     }
 }
 
-/// True when a read of `read` observes bytes of the candidate slot.
-///
-/// A convention slot names the full register; a function may read only its low
-/// half (`w0` of `x0`). Both are the same argument, so containment rather than
-/// equality decides.
-/// What a read observes of a slot: the read itself inside it, or the slot where it is the low lane of the read's root.
+/// What `read` observes of a slot: the slot's low lane holding every byte of it the read covers
+/// (`w0` of `x0`; s1 of a d0 read, OR30), placed as A1's witness places it; `None` for no byte.
 fn observed_in_slot(
-    read: CanonicalStorageId,
+    read: EntryRead,
     slot: CanonicalStorageId,
     machine_context: Option<&crate::SourceMachineContext>,
 ) -> Option<CanonicalStorageId> {
-    if read.space != slot.space || read.offset != slot.offset || read.size == 0 {
+    let covered =
+        crate::machine_context::slot_bytes_read(machine_context, read.root, read.bytes(), slot);
+    if covered.is_empty() {
         return None;
     }
-    if read.size <= slot.size {
-        return Some(read);
-    }
-    machine_context
-        .is_some_and(|context| context.is_low_lane_of(slot, read))
-        .then_some(slot)
+    let extent = covered.extent_bytes().unwrap_or(slot.size);
+    let size = extent.next_power_of_two().min(slot.size);
+    Some(CanonicalStorageId { size, ..slot })
+}
+
+/// The width of a read wider than `slot` that starts at its least significant byte: one float
+/// parameter over the slots it covers, a double over s0 and s1 (OR30, D760).
+fn spans_from(
+    read: EntryRead,
+    slot: CanonicalStorageId,
+    machine_context: Option<&crate::SourceMachineContext>,
+) -> Option<u32> {
+    let low = crate::bytes::ByteMask::whole(1).shifted_up(read.at);
+    let first = crate::machine_context::slot_bytes_read(machine_context, read.root, low, slot);
+    (read.size > slot.size && first == crate::bytes::ByteMask::whole(1)).then_some(read.size)
 }
 
 /// The widest low slice that contributes to a recovered result.
@@ -1828,10 +1902,10 @@ struct Observed {
     observations: crate::deadphi::ProvenProgramObservations,
     save_area: Option<crate::save_area::SaveArea>,
     cursor_count: Option<r2source::SourceTailCount>,
-    observed: Vec<CanonicalStorageId>,
-    handed_storages: Vec<CanonicalStorageId>,
+    observed: Vec<EntryRead>,
+    handed_storages: Vec<EntryRead>,
     /// The entry reads the decided result's own observation makes, where it roots apart.
-    decided_observed: Option<Vec<CanonicalStorageId>>,
+    decided_observed: Option<Vec<EntryRead>>,
     /// An escaped address may reach a homed argument or the argument area (FrameReach).
     escapes_incoming: bool,
     own: Own,
@@ -1841,9 +1915,9 @@ struct Observed {
 /// as reading nothing (doc/adr-cold-closure.md, §1).
 struct Own {
     observations: crate::deadphi::ProvenProgramObservations,
-    observed: Vec<CanonicalStorageId>,
+    observed: Vec<EntryRead>,
     handed: Vec<(CanonicalStorageId, crate::CallSiteId)>,
-    handed_storages: Vec<CanonicalStorageId>,
+    handed_storages: Vec<EntryRead>,
     ignored: BTreeSet<crate::graph::UseSite>,
 }
 
@@ -1963,7 +2037,7 @@ impl<'a> Recovery<'a> {
         skeleton: &crate::arity::AritySkeleton,
         registers: usize,
     ) -> crate::arity::Settled {
-        let placed = |storage: CanonicalStorageId| skeleton.slot_of(storage);
+        let placed = |storage: CanonicalStorageId| skeleton.slots_of(storage);
         let statement_of = |entry: u64| {
             let interface = self.body.machine_context?.body_statement(entry)?;
             Some(crate::arity::CalleeArity::of(interface, registers, &placed))
@@ -2717,12 +2791,12 @@ impl<'a> Recovery<'a> {
             observed_entry_read_storages(graph, &observations, saved)
         };
         let mut observed = observed_reads(save_area.as_ref().map(|area| &area.saved));
-        let read_at = |reads: &[CanonicalStorageId], slot: CanonicalStorageId| {
+        let read_at = |reads: &[EntryRead], slot: CanonicalStorageId| {
             (reads.iter()).any(|read| observed_in_slot(*read, slot, machine_context).is_some())
         };
         let handed_storages = handed
             .iter()
-            .map(|(storage, _)| *storage)
+            .map(|(storage, _)| EntryRead::whole(*storage))
             .collect::<Vec<_>>();
         // A tail slot read past its save contradicts the area.
         if let Some(area) = &save_area
@@ -2810,7 +2884,7 @@ impl<'a> Recovery<'a> {
             .filter(|(_, call)| !self.walked_at(*call))
             .collect::<Vec<_>>();
         let handed_storages = (handed.iter())
-            .map(|(storage, _)| *storage)
+            .map(|(storage, _)| EntryRead::whole(*storage))
             .collect::<Vec<_>>();
         let mut ignored = crate::function::unpassed_call_reads(graph, machine_context);
         let body_calls = (facts.call_sites.by_id.values()).filter(|site| self.walked_at(site.id));
@@ -2860,12 +2934,12 @@ impl<'a> Recovery<'a> {
         {
             return SlotUse::SaveArea;
         }
-        let widest = |reads: &[CanonicalStorageId]| {
+        let widest = |reads: &[EntryRead]| {
             (reads.iter())
                 .filter_map(|read| observed_in_slot(*read, slot, machine_context))
                 .max_by_key(|read| read.size)
         };
-        let entries = graph.entry_values_at(slot.location());
+        let entries = graph.entry_values_over(slot);
         let saved = (seen.save_area.as_ref()).is_some_and(|area| {
             integers
                 .get(area.named..)
@@ -2896,7 +2970,9 @@ impl<'a> Recovery<'a> {
         }
         if let Some(read) = widest(&own.handed_storages) {
             let mut to = (own.handed.iter())
-                .filter(|(storage, _)| observed_in_slot(*storage, slot, machine_context).is_some())
+                .filter(|(storage, _)| {
+                    observed_in_slot(EntryRead::whole(*storage), slot, machine_context).is_some()
+                })
                 .map(|(_, call)| *call)
                 .collect::<Vec<_>>();
             to.sort_unstable();
@@ -2909,11 +2985,14 @@ impl<'a> Recovery<'a> {
         if saved {
             return SlotUse::SaveArea;
         }
+        let observations = &own.observations;
+        let unread = |value| unread_in(graph, machine_context, observations, slot, value);
         match unobserved_use(
             (graph, self.facts),
-            (&own.ignored, &own.observations),
+            &own.ignored,
             &handed_to,
             &entries,
+            &unread,
         ) {
             SlotUse::Homed { loaded, .. } => SlotUse::Homed {
                 loaded,
@@ -3101,7 +3180,7 @@ impl<'a> Recovery<'a> {
             kept: crate::dense::IdSet::new(registers.len()),
             opaque: crate::dense::IdSet::new(registers.len()),
             raw: (sections.raw.as_ref())
-                .map(|raw| crate::arity::raw_entry_reads((graph, raw), registers)),
+                .map(|raw| crate::arity::raw_entry_reads((graph, raw), registers, machine_context)),
             columns: Box::default(),
             // The variadic tail starts at the first unnamed slot, so each slot below it is a parameter.
             save_area: seen.save_area.as_ref().map(|area| area.named),
@@ -3140,11 +3219,25 @@ impl<'a> Recovery<'a> {
         registers: &[(SlotClass, CanonicalStorageId)],
     ) -> Box<[Option<CanonicalStorageId>]> {
         let machine_context = self.body.machine_context;
-        (registers.iter())
-            .map(|(_, slot)| {
-                let widest = |reads: &[CanonicalStorageId]| {
+        (registers.iter().enumerate())
+            .map(|(at, (class, slot))| {
+                // A float read wider than its slot is one parameter over the run it covers (OR30).
+                let run = |size: u32| {
+                    let count = usize::try_from(size / slot.size.max(1)).ok()?;
+                    let run = registers.get(at..at.checked_add(count)?)?;
+                    let floats = run.iter().all(|(class, _)| *class == SlotClass::Float);
+                    let slots = run.iter().map(|(_, slot)| *slot).collect::<Vec<_>>();
+                    crate::place::run_storage(&slots).filter(|run| floats && run.size == size)
+                };
+                let observed = |read: &EntryRead| {
+                    let span = (*class == SlotClass::Float)
+                        .then(|| spans_from(*read, *slot, machine_context).and_then(run))
+                        .flatten();
+                    span.or_else(|| observed_in_slot(*read, *slot, machine_context))
+                };
+                let widest = |reads: &[EntryRead]| {
                     (reads.iter().chain(&seen.handed_storages))
-                        .filter_map(|read| observed_in_slot(*read, *slot, machine_context))
+                        .filter_map(observed)
                         .max_by_key(|read| read.size)
                 };
                 let read = widest(&seen.observed)?;
@@ -3278,7 +3371,7 @@ fn arity_skeleton(
     // Where the entry values the body reads nothing of are handed, A1's witness (D730).
     let handing = (stated.raw.as_ref())
         .filter(|_| !facts.boundaries.calls.is_empty())
-        .map(|raw| crate::arity::Handing::of(graph, registers, raw));
+        .map(|raw| crate::arity::Handing::of(graph, machine_context, registers, raw));
     let mut columns = Vec::new();
     for boundary in facts.boundaries.calls.values() {
         let call = facts.call_sites.by_id.get(&boundary.call_site);
@@ -3559,7 +3652,14 @@ fn feed_registers(
                     let format = literal_format(context, constant);
                     formats.extend(format.map(|count| (SlotId::from_index(at), count)));
                 }
-                fed.union_with(&dependents[value]);
+                // An entry found in its own register is the caller's bytes of this slot alone (OR30).
+                match graph
+                    .entry_storage(value)
+                    .filter(|entry| entry.overlaps(*slot))
+                {
+                    Some(_) => _ = fed.insert(SlotId::from_index(at)),
+                    None => _ = fed.union_with(&dependents[value]),
+                }
             }
         }
         if fed.remove(around.memory()) {
@@ -3668,7 +3768,7 @@ fn dependents_of(
     let mut carried = crate::dense::IdVec::from_fn(graph.values.len(), |_| IdSet::new(0));
     let mut pending = Vec::new();
     for (at, ((_, slot), used)) in registers.iter().zip(uses).enumerate() {
-        let entries = graph.entry_values_at(slot.location());
+        let entries = graph.entry_values_over(*slot);
         for value in entries.iter().filter(|_| !used.proves()) {
             if carried[*value].insert(crate::body_boundary::SlotId::from_index(at)) {
                 pending.push(*value);
@@ -3869,16 +3969,30 @@ fn argument_place_escapes(
     })
 }
 
+/// Whether no observation reads the bytes entry `value` holds of `slot`: an entry wider than the
+/// slot is unread here where none of those is (OR30, D760).
+fn unread_in(
+    graph: &SsaGraph,
+    machine_context: Option<&crate::SourceMachineContext>,
+    observations: &crate::deadphi::ProvenProgramObservations,
+    slot: CanonicalStorageId,
+    value: crate::ValueId,
+) -> bool {
+    let all = crate::bytes::ByteMask::All;
+    let bytes = graph.entry_storage(value).map_or(all, |entry| {
+        crate::machine_context::slot_bytes_read(machine_context, slot, all, entry)
+    });
+    observations.proven_unread_bytes(value, bytes)
+}
+
 /// `slot`'s use where no observation reads it (rule 3; doc/adr-result-side.md, "Parameter side"):
 /// `Unknown` reaching an unproven call or not proven `dead`, `Homed` only copied, else `Unread`.
 fn unobserved_use(
     (graph, facts): (&SsaGraph, &crate::semantic::PreparedFunctionFacts),
-    (ignored, observations): (
-        &BTreeSet<crate::graph::UseSite>,
-        &crate::deadphi::ProvenProgramObservations,
-    ),
+    ignored: &BTreeSet<crate::graph::UseSite>,
     handed: &dyn Fn(crate::InstId) -> Option<SourceUnprovenCall>,
     entries: &[crate::ValueId],
+    unread: &dyn Fn(crate::ValueId) -> bool,
 ) -> SlotUse {
     let (mut moved, mut used) = (false, false);
     let storage = |value| graph.value(value).and_then(|value| value.canonical_storage);
@@ -3922,7 +4036,7 @@ fn unobserved_use(
         }
     }
     // `Unread` is a proof: an operation with no modelled semantics may read what nothing observes.
-    if let Some(alive) = (entries.iter()).find(|value| !observations.proven_unread(**value)) {
+    if let Some(alive) = (entries.iter()).find(|value| !unread(**value)) {
         r2il::refusal_evidence!(
             "interface-recovery",
             "entry value {alive:?} is neither observed nor proven dead: {}",

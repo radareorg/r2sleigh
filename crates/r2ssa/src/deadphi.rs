@@ -147,6 +147,15 @@ impl ProvenProgramObservations {
         !self.values.contains(value) && !self.unmodelled.contains(value)
     }
 
+    /// `proven_unread` of `bytes` alone: no observation reaches one of them (OR30, D760).
+    pub fn proven_unread_bytes(&self, value: ValueId, bytes: ByteMask) -> bool {
+        let seen = match self.values.contains(value) {
+            true => self.observed_bytes(value).unwrap_or(ByteMask::All),
+            false => ByteMask::NONE,
+        };
+        !self.unmodelled.contains(value) && seen.intersection(bytes).is_empty()
+    }
+
     pub fn contains(&self, value: ValueId) -> bool {
         self.values.contains(value)
     }

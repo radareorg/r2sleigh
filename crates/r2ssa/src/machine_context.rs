@@ -1234,6 +1234,18 @@ impl SourceMachineContext {
             )
     }
 
+    /// The least significant byte `storage` occupies of its register carrier, by the geometry.
+    fn carrier_byte(&self, storage: CanonicalStorageId) -> Option<(RegisterStorage, u64)> {
+        match self.register_projection(storage)?.disposition {
+            r2il::RegisterProjectionDisposition::Bound { carrier, slice }
+                if slice.lsb_bit_offset % 8 == 0 =>
+            {
+                Some((carrier, slice.lsb_bit_offset / 8))
+            }
+            _ => None,
+        }
+    }
+
     /// Every call site of the raw lifted input, by instruction.
     pub(crate) const fn raw_call_sites(&self) -> &BTreeMap<u64, RawCallSite> {
         &self.raw_call_sites
@@ -1867,6 +1879,36 @@ impl SourceMachineContext {
     pub fn source_string_literal_count(&self) -> usize {
         self.source_string_literals.len()
     }
+}
+
+/// The bytes of `slot` that `bytes` of an entry `root` cover, placed by the register geometry, else
+/// every byte of a slot it overlaps: recovery's and A1's one placement (OR30, D760). O(log n).
+pub(crate) fn slot_bytes_read(
+    machine_context: Option<&SourceMachineContext>,
+    root: CanonicalStorageId,
+    bytes: crate::bytes::ByteMask,
+    slot: CanonicalStorageId,
+) -> crate::bytes::ByteMask {
+    use crate::bytes::ByteMask;
+    let bytes = bytes.intersection(ByteMask::whole(root.size));
+    if bytes.is_empty() || !root.overlaps(slot) {
+        return ByteMask::NONE;
+    }
+    let whole = ByteMask::whole(slot.size);
+    if root == slot {
+        return bytes.intersection(whole);
+    }
+    let placed = machine_context.and_then(|context| {
+        let ((carrier, at), (slot_carrier, from)) =
+            (context.carrier_byte(root)?, context.carrier_byte(slot)?);
+        let shift = |by: u64| u32::try_from(by).ok();
+        (carrier == slot_carrier).then_some(())?;
+        match at >= from {
+            true => Some(bytes.shifted_up(shift(at - from)?)),
+            false => Some(bytes.shifted_down(shift(from - at)?)),
+        }
+    });
+    placed.unwrap_or(whole).intersection(whole)
 }
 
 /// Every transfer in the raw lifted input that can be a call site, keyed by

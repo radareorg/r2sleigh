@@ -225,6 +225,9 @@ pub struct ConventionRow {
     /// The passage stating a variadic callee spills its argument registers directly below its
     /// stack arguments, so a pointer `va_list` walks from the spill into them (D762).
     pub spill_adjoins_stack: Option<&'static str>,
+    /// The passage stating a float wider than one float register takes the lowest free aligned run
+    /// of them, back-filling a gap until one goes to the stack (OR30, D760).
+    pub floats_backfill: Option<&'static str>,
     /// The caller-allocated area a callee may store its register arguments in (Microsoft x64).
     pub home: Option<HomeArea>,
     /// The entry stack pointer's residue modulo an alignment.
@@ -494,6 +497,7 @@ const SYSTEM_V_AMD64: ConventionRow = ConventionRow {
         stack_field: -8,
     }),
     spill_adjoins_stack: None,
+    floats_backfill: None,
     home: None,
     refused: None,
     assigned_by_type: None,
@@ -536,6 +540,7 @@ const MICROSOFT_X64: ConventionRow = ConventionRow {
     count_register: None,
     save_area: None,
     spill_adjoins_stack: None,
+    floats_backfill: None,
     home: Some(HomeArea { step: 8 }),
     refused: None,
     assigned_by_type: None,
@@ -582,6 +587,7 @@ const I386_CDECL: ConventionRow = ConventionRow {
     count_register: None,
     save_area: None,
     spill_adjoins_stack: None,
+    floats_backfill: None,
     home: None,
     refused: None,
     assigned_by_type: None,
@@ -660,6 +666,7 @@ const AAPCS64: ConventionRow = ConventionRow {
         stack_field: -8,
     }),
     spill_adjoins_stack: None,
+    floats_backfill: None,
     home: None,
     refused: None,
     assigned_by_type: None,
@@ -715,6 +722,14 @@ const AAPCS64_DARWIN: ConventionRow = ConventionRow {
     ..AAPCS64
 };
 
+const AAPCS32_VFP_BACKFILL: &str = "AAPCS32 (ARM-software/abi-aa 2024Q3), 6.5 \"Parameter \
+    Passing\", Rule C.1: \"If the argument is a VFP CPRC and there are sufficient consecutive VFP \
+    registers of the appropriate type unallocated then the argument is allocated to the \
+    lowest-numbered sequence of such registers\"; Rule C.2: \"If the argument is a VFP CPRC then \
+    any VFP registers that are unallocated are marked as unavailable. The NSAA is adjusted \
+    upwards until it is correctly aligned for the argument and the argument is copied to the \
+    stack at the adjusted NSAA. The argument has now been allocated\"";
+
 const AAPCS32_SPILL_ADJOINS: &str = "AAPCS32 (ARM-software/abi-aa 2024Q3), 8.1.4 \"Additional \
     Types\": va_list is \"struct __va_list { void *__ap; }\", and \"A va_list may address any \
     object in a parameter list\"; 6.5 \"Parameter Passing\", Rule A.3: \"The next stacked \
@@ -732,6 +747,7 @@ const AAPCS32: ConventionRow = ConventionRow {
     count_register: None,
     save_area: None,
     spill_adjoins_stack: Some(AAPCS32_SPILL_ADJOINS),
+    floats_backfill: Some(AAPCS32_VFP_BACKFILL),
     home: None,
     refused: None,
     assigned_by_type: None,
@@ -784,6 +800,7 @@ const RISCV_LP64: ConventionRow = ConventionRow {
     count_register: None,
     save_area: None,
     spill_adjoins_stack: Some(RISCV_SPILL_ADJOINS),
+    floats_backfill: None,
     home: None,
     refused: None,
     assigned_by_type: None,
@@ -824,6 +841,7 @@ const GO_AMD64: ConventionRow = ConventionRow {
     count_register: None,
     save_area: None,
     spill_adjoins_stack: None,
+    floats_backfill: None,
     frame_pointer: Some(RegName("rbp")),
     home: None,
     refused: None,
@@ -1041,6 +1059,15 @@ mod tests {
             let cited = id.row().spill_adjoins_stack.filter(|it| !it.is_empty());
             let pointer = matches!(id, ConventionId::Aapcs32 | ConventionId::RiscVLp64);
             assert_eq!(cited.is_some(), pointer, "{id:?}");
+        }
+    }
+
+    /// AAPCS32's VFP back-fill is the one allocation that places a double over two float slots.
+    #[test]
+    fn only_aapcs32_back_fills_its_float_registers() {
+        for id in ConventionId::ALL {
+            let cited = id.row().floats_backfill.filter(|it| !it.is_empty());
+            assert_eq!(cited.is_some(), id == ConventionId::Aapcs32, "{id:?}");
         }
     }
 

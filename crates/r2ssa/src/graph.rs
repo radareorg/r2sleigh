@@ -978,6 +978,15 @@ impl SsaGraph {
         values
     }
 
+    /// The caller's values holding a byte of `slot`, by value: d0's holds s1's (OR30). O(C).
+    pub fn entry_values_over(&self, slot: CanonicalStorageId) -> Vec<ValueId> {
+        let held = self.entry_candidates.0.iter();
+        let over = held.filter(|(storage, _)| storage.overlaps(slot));
+        let mut values = over.map(|(_, value)| *value).collect::<Vec<_>>();
+        values.sort_unstable();
+        values
+    }
+
     /// The one entry predicate (D693): the storage the caller filled that `value` is at the entry,
     /// as wide as it: a formal lane's projection its lane, an undefined version 0 its register.
     pub fn entry_storage(&self, value: ValueId) -> Option<CanonicalStorageId> {

@@ -4440,6 +4440,7 @@ fn forms(
         }),
         variadic_on_stack: prototype.variadic_on_stack,
         spill_adjoins_stack: row.spill_adjoins_stack,
+        floats_backfill: row.floats_backfill,
         guard: guard(match guard_row {
             Some(r2abi::GuardRow::ThreadSlot(slot)) => Some(slot),
             _ => None,

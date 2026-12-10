@@ -2265,3 +2265,65 @@ fn a_root_states_its_row_whatever_its_result_decides() {
     let stats = open.analysis_stats();
     assert_eq!(stats.arity_unwitnessed, 0, "{stats:?}");
 }
+
+/// A32 `f`: `vstmia r0, {d0}; bx lr`, `__gnu_Unwind_Save_VFP_D`'s store of one double; `g`:
+/// `vpush {d5}; str sp, [r0]; add sp, sp, 8; bx lr`, libarm.so `0x2d8f0`'s escaping save of d5.
+const VFP_DOUBLES_STORED: &[u8] = &[
+    0x02, 0x0b, 0x80, 0xec, // 1000 vstmia r0, {d0}
+    0x1e, 0xff, 0x2f, 0xe1, // 1004 bx lr
+    0x00, 0x00, 0xa0, 0xe1, 0x00, 0x00, 0xa0, 0xe1, // 1008 nop; nop
+    0x02, 0x5b, 0x2d, 0xed, // 1010 vpush {d5}
+    0x00, 0xd0, 0x80, 0xe5, // 1014 str sp, [r0]
+    0x08, 0xd0, 0x8d, 0xe2, // 1018 add sp, sp, 8
+    0x1e, 0xff, 0x2f, 0xe1, // 101c bx lr
+    0x00, 0x00, 0xa0, 0xe1, 0x00, 0x00, 0xa0, 0xe1, 0x00, 0x00, 0xa0, 0xe1, 0x00, 0x00, 0xa0,
+    0xe1, // 1020 padding
+];
+
+/// The float slots `at` reads and those it does not, by recovery and by A1's witness alike, and
+/// where its one double parameter arrives (OR30, D760).
+fn vfp_slots_read(at: u64, (read, unread): (&[usize], &[usize]), double: u64) {
+    use r2ssa::dense::DenseId;
+    let functions = [("f", BASE, 0x08), ("g", BASE + 0x10, 0x10)];
+    let mut open = OpenProgram::of(Literal::of_code(VFP_DOUBLES_STORED, &functions).in_arm());
+    let prepared = open.prepared(at).expect("it prepares");
+    let artifact = prepared.artifact().shared_artifact();
+    let boundary = artifact.facts().body_boundary.as_ref();
+    let skeleton = (boundary.and_then(|boundary| boundary.skeleton.as_ref())).expect("a skeleton");
+    let float = (skeleton.registers.iter())
+        .position(|(class, _)| *class == r2source::convention::SlotClass::Float)
+        .expect("a float slot");
+    let lanes =
+        (read.iter().map(|lane| (lane, true))).chain(unread.iter().map(|lane| (lane, false)));
+    for (lane, reads) in lanes {
+        assert_eq!(
+            skeleton.uses[float + lane].proves(),
+            reads,
+            "s{lane}: {skeleton:?}"
+        );
+        if let Some(raw) = skeleton.raw.as_ref() {
+            let witnessed = raw.contains(SlotId::from_index(float + lane));
+            assert_eq!(witnessed, reads, "s{lane} witnessed: {skeleton:?}");
+        }
+    }
+    let info = open.function_info(at).expect("it is described");
+    let wide = (info.arguments.iter()).filter_map(|argument| argument.storage);
+    let wide = wide
+        .filter(|storage| storage.size == 8)
+        .map(|storage| storage.offset);
+    assert_eq!(wide.collect::<Vec<_>>(), [double], "{:?}", info.arguments);
+}
+
+/// A wide read reads every slot it covers (OR30, D760): `vstmia r0, {d0}` reads s0 and s1, and its
+/// one parameter there is a double at d0, not two floats.
+#[test]
+fn a_double_stored_whole_reads_both_its_float_slots() {
+    vfp_slots_read(BASE, (&[0, 1], &[2, 3]), 0x300);
+}
+
+/// `vpush {d5}` reads s10 and s11, the high half of q2, and not s8 or s9: recovery and A1's
+/// witness place the read at its byte in q2, not from q2's first (D760).
+#[test]
+fn a_double_in_a_high_lane_reads_only_its_own_float_slots() {
+    vfp_slots_read(BASE + 0x10, (&[10, 11], &[8, 9]), 0x328);
+}
