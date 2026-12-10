@@ -1,0 +1,9 @@
+id: env-switch-below-r2s
+valid:
+  - 'fn arity(request: &Request) -> usize { request.arity }'
+  - '#[cfg(test)] mod tests { fn child() -> bool { std::env::var("CHILD").is_ok() } }'
+  - '#[test] fn child() { assert!(std::env::var_os("CHILD").is_none()); }'
+invalid:
+  - 'fn wide() -> bool { std::env::var("R2S_WIDE").is_ok() }'
+  - 'fn traced() -> bool { std::env::var_os("R2S_TRACE").is_some() }'
+  - 'use std::env; fn traced() -> bool { env::var_os("R2S_TRACE").is_some() }'

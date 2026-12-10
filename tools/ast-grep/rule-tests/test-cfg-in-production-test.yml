@@ -1,0 +1,10 @@
+id: test-cfg-in-production
+valid:
+  - 'fn width() -> u32 { 64 }'
+  - '#[cfg(test)] mod tests { #[test] fn t() {} }'
+  - '#[cfg(feature = "sleigh")] fn lift() {}'
+invalid:
+  - 'fn width() -> u32 { if cfg!(test) { 32 } else { 64 } }'
+  - 'fn quiet() -> bool { cfg!(not(test)) }'
+  - '#[cfg(not(test))] fn lift() {}'
+  - '#[cfg_attr(not(test), expect(dead_code, reason = "only a test calls it"))] fn kill() {}'

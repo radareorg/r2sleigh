@@ -1,0 +1,7 @@
+id: summary-local-spelled
+valid:
+  - 'fn local(i: usize) -> String { format!("var_{i}") }'
+  - '#[cfg(test)] mod tests { fn no_summary(c: &str) { assert!(!c.contains("summary_")); } }'
+invalid:
+  - 'fn local(i: usize) -> String { format!("summary_{i}") }'
+  - 'const ITERATOR: &str = "summary_iter";'

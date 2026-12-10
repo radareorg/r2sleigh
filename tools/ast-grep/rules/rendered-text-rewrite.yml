@@ -1,0 +1,24 @@
+id: rendered-text-rewrite
+language: rust
+severity: error
+message: rendered text rewritten by string replacement
+note: >-
+  AGENTS.md, Anti-Hack Standard: output cleanup that hides a missing upstream fact. The renderer
+  spells C from typed facts; escaping text into a comment says so beside an `ast-grep-ignore`.
+files:
+  - crates/r2dec/src/**/*.rs
+  - crates/r2engine/src/**/*.rs
+  - crates/r2s/src/**/*.rs
+ignores:
+  - '**/tests.rs'
+  - '**/tests/**'
+rule:
+  all:
+    - any:
+        - pattern: $X.replace($LIT, $$$REST)
+        - pattern: $X.replacen($LIT, $$$REST)
+    - not:
+        matches: in-test
+constraints:
+  LIT:
+    kind: string_literal

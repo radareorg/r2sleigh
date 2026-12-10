@@ -1,0 +1,7 @@
+# ast-grep's rules for AGENTS.md's Anti-Hack Standard (ROADMAP D769); `scripts/anti_hack.py` runs them.
+ruleDirs:
+  - tools/ast-grep/rules
+utilDirs:
+  - tools/ast-grep/utils
+testConfigs:
+  - testDir: tools/ast-grep/rule-tests

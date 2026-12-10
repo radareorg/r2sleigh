@@ -1,0 +1,15 @@
+id: test-cfg-in-production
+language: rust
+severity: error
+message: production code that behaves differently when tested
+note: >-
+  AGENTS.md, Anti-Hack Standard: test- or fixture-specific behaviour is a correctness bug. A test
+  reaches the code through its real path; test-only items live under `#[cfg(test)]`.
+files:
+  - crates/*/src/**/*.rs
+rule:
+  any:
+    - kind: macro_invocation
+      regex: '^cfg!\s*\(.*\btest\b'
+    - kind: attribute_item
+      regex: 'not\(\s*test\s*\)'

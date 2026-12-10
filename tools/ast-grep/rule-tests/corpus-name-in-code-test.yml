@@ -1,0 +1,8 @@
+id: corpus-name-in-code
+valid:
+  - 'fn arch() -> &''static str { "x86-64" }'
+  - '#[cfg(test)] mod tests { const BIN: &str = "pumasim"; }'
+invalid:
+  - 'fn floor(name: &str) -> bool { name.contains("pumasim") }'
+  - 'const FIXTURE: &str = "tests/gold/review.c";'
+  - 'fn sweep(p: &str) -> bool { p.ends_with("0pack") }'

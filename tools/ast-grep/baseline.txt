@@ -1,0 +1,11 @@
+# Anti-hack findings standing when D769 landed (scripts/anti_hack.py): rule, file, count. Only falls.
+env-switch-below-r2s crates/r2dec/src/debug.rs 2
+env-switch-below-r2s crates/r2dec/src/placement_mutants.rs 1
+env-switch-below-r2s crates/r2il/src/refusal_evidence.rs 1
+env-switch-below-r2s crates/r2sleigh-lift/src/temporary_move.rs 1
+env-switch-below-r2s crates/r2ssa/src/function/mod.rs 1
+env-switch-below-r2s crates/r2ssa/src/semantic/shared.rs 1
+name-equals-literal crates/r2dec/src/ast.rs 2
+rendered-text-rewrite crates/r2dec/src/codegen.rs 1
+rendered-text-rewrite crates/r2engine/src/lib.rs 1
+test-cfg-in-production crates/r2ssa/src/function/edit.rs 2

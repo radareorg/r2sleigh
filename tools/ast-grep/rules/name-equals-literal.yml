@@ -1,0 +1,30 @@
+id: name-equals-literal
+language: rust
+severity: error
+message: a name compared with a literal decides a fact
+note: >-
+  AGENTS.md, Non-Negotiable 6: symbol names are hints, never semantic proof, and a name-owned role
+  signature is an Anti-Hack blocker. Where C itself keys on the identifier (`main`), say so beside an
+  `ast-grep-ignore` naming this rule.
+files:
+  - crates/r2engine/src/**/*.rs
+  - crates/r2ssa/src/**/*.rs
+  - crates/r2types/src/**/*.rs
+  - crates/r2dec/src/**/*.rs
+ignores:
+  - '**/tests.rs'
+  - '**/tests/**'
+rule:
+  all:
+    - any:
+        - pattern: $X.name == $LIT
+        - pattern: $X.name() == $LIT
+        - pattern: $LIT == $X.name
+        - pattern: $LIT == $X.name()
+        - pattern: $X.name != $LIT
+        - pattern: $X.name() != $LIT
+    - not:
+        matches: in-test
+constraints:
+  LIT:
+    kind: string_literal

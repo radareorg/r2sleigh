@@ -1,0 +1,8 @@
+id: cfg-attr-allow-without-reason
+valid:
+  - 'struct S { #[cfg_attr(dylint_lib = "r2sleigh_lints", allow(cache_outside_query_database, reason = "a resource"))] f: u8 }'
+  - '#[cfg_attr(feature = "serde", derive(Serialize))] struct S;'
+  - '#[allow(dead_code, reason = "shared")] fn f() {}'
+invalid:
+  - 'struct S { #[cfg_attr(dylint_lib = "r2sleigh_lints", allow(cache_outside_query_database))] f: u8 }'
+  - '#[cfg_attr(kani, expect(unused))] fn f() {}'

@@ -1,0 +1,8 @@
+id: rendered-text-rewrite
+valid:
+  - 'fn line(c: &CExpr) -> String { render(c) }'
+  - 'fn swap(v: &mut Vec<u8>, i: usize, b: u8) -> u8 { std::mem::replace(&mut v[i], b) }'
+  - '#[cfg(test)] mod tests { fn tidy(c: String) -> String { c.replace("  ", " ") } }'
+invalid:
+  - 'fn tidy(c: String) -> String { c.replace("(int)(int)", "(int)") }'
+  - 'fn tidy(c: String) -> String { c.replacen("goto ", "", 1) }'

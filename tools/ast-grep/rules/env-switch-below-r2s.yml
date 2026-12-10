@@ -1,0 +1,31 @@
+id: env-switch-below-r2s
+language: rust
+severity: error
+message: an environment variable read below `r2s`
+note: >-
+  AGENTS.md, Non-Negotiables 2 and 3: what the engine knows arrives through `Source` and the typed
+  request `r2s` builds. A switch read below it is a fact no request states; a perturbation or trace
+  knob that must not move output says so beside an `ast-grep-ignore` naming this rule.
+files:
+  - crates/r2abi/src/**/*.rs
+  - crates/r2il/src/**/*.rs
+  - crates/r2image/src/**/*.rs
+  - crates/r2sleigh-lift/src/**/*.rs
+  - crates/r2ssa/src/**/*.rs
+  - crates/r2source/src/**/*.rs
+  - crates/r2types/src/**/*.rs
+  - crates/r2rewrite/src/**/*.rs
+  - crates/r2engine/src/**/*.rs
+  - crates/r2dec/src/**/*.rs
+ignores:
+  - '**/tests.rs'
+  - '**/tests/**'
+rule:
+  all:
+    - any:
+        - pattern: std::env::var($$$ARGS)
+        - pattern: std::env::var_os($$$ARGS)
+        - pattern: env::var($$$ARGS)
+        - pattern: env::var_os($$$ARGS)
+    - not:
+        matches: in-test

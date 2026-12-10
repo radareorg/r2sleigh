@@ -1,0 +1,19 @@
+id: summary-local-spelled
+language: rust
+severity: error
+message: a `summary_` local spelled into rendered C
+note: >-
+  AGENTS.md, Summaries: a summary-only route renders comments, facts, residuals and refusals, never
+  executable C, and no `summary_*` local is blessed.
+files:
+  - crates/r2dec/src/**/*.rs
+  - crates/r2engine/src/**/*.rs
+ignores:
+  - '**/tests.rs'
+  - '**/tests/**'
+rule:
+  all:
+    - kind: string_literal
+      regex: '^"summary_'
+    - not:
+        matches: in-test

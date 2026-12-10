@@ -1,0 +1,10 @@
+id: name-equals-literal
+valid:
+  - 'fn same(a: &Sym, b: &Sym) -> bool { a.name == b.name }'
+  - 'fn noreturn(f: &Facts) -> bool { f.never_returns }'
+  - '#[cfg(test)] mod tests { fn rdi(v: &Var) -> bool { v.name() == "rdi" } }'
+invalid:
+  - 'fn noreturn(f: &Func) -> bool { f.name == "exit" }'
+  - 'fn alloc(f: &Func) -> bool { f.name() == "malloc" }'
+  - 'fn alloc(f: &Func) -> bool { "malloc" == f.name() }'
+  - 'fn kept(f: &Func) -> bool { f.name != "abort" }'

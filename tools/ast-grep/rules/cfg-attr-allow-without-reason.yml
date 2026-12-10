@@ -1,0 +1,16 @@
+id: cfg-attr-allow-without-reason
+language: rust
+severity: error
+message: a conditional allow without a reason
+note: >-
+  Clippy's `allow_attributes_without_reason` reads only the attributes a build's cfg keeps, so a
+  `cfg_attr(dylint_lib = ..., allow(...))` escapes it. Each allow states why the lint is wrong there.
+files:
+  - crates/**/*.rs
+rule:
+  kind: attribute_item
+  all:
+    - regex: '^#!?\[\s*cfg_attr\('
+    - regex: '\b(allow|expect)\s*\('
+    - not:
+        regex: '\breason\s*='

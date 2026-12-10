@@ -1,0 +1,18 @@
+id: corpus-name-in-code
+language: rust
+severity: error
+message: production code spells a test corpus or fixture
+note: >-
+  AGENTS.md, Anti-Hack Standard: test-, fixture- or benchmark-specific semantic recovery. Code that
+  names a corpus binary or fixture path recovers for that input, not from the facts it states.
+files:
+  - crates/*/src/**/*.rs
+ignores:
+  - '**/tests.rs'
+  - '**/tests/**'
+rule:
+  all:
+    - kind: string_literal
+      regex: '(?i)pumasim|0pack|decbench|testbins|tests/(corpus|gold|equiv|decbench)/'
+    - not:
+        matches: in-test

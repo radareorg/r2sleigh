@@ -1,0 +1,23 @@
+# Inside a `#[cfg(test)]` module or a test function: code no production build compiles.
+id: in-test
+language: rust
+rule:
+  any:
+    - inside:
+        stopBy: end
+        kind: mod_item
+        follows:
+          stopBy:
+            not:
+              any: [{ kind: attribute_item }, { kind: line_comment }, { kind: block_comment }]
+          kind: attribute_item
+          regex: '^#\[cfg\(test\)\]'
+    - inside:
+        stopBy: end
+        kind: function_item
+        follows:
+          stopBy:
+            not:
+              any: [{ kind: attribute_item }, { kind: line_comment }, { kind: block_comment }]
+          kind: attribute_item
+          regex: '^#\[(test|cfg\(test\))\]'
