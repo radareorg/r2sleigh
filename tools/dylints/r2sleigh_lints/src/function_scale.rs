@@ -197,11 +197,6 @@ const STANDING_SCANS: &[(&str, &str, usize)] = &[
         1,
     ),
     (
-        "r2ssa::recover_interface::observed_entry_read_storages",
-        "lane",
-        1,
-    ),
-    (
         "r2ssa::recover_interface::passed_through_entry_storages",
         ".contains()",
         1,

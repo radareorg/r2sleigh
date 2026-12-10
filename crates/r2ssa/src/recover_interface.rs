@@ -653,6 +653,13 @@ fn area_read(
 /// phi or alias-composition op is not parameter evidence. The upstream positive
 /// observation certificate is the authority for admitting an entry read; an
 /// unsupported/unknown obligation can cause refusal but cannot prove a parameter.
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        scan_in_loop,
+        reason = "`reads` walks one entry value's own use sites: O(V + uses) over the loop"
+    )
+)]
 fn observed_entry_read_storages(
     graph: &SsaGraph,
     observations: &crate::deadphi::ProvenProgramObservations,
@@ -782,6 +789,13 @@ impl<'a> ReadLanes<'a> {
 
     /// The lanes an entry `value` is read in, each at its byte: an operation's offset-0 lane, a
     /// SUBPIECE's lane from its offset, and a lane holding any other byte observed of it (D760).
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            scan_in_loop,
+            reason = "`lane` answers each value once (`lanes` memoizes it): O(uses reached) over every call"
+        )
+    )]
     fn reads(&mut self, value: crate::ValueId) -> Vec<(u32, u32)> {
         let size = self.graph.var(value).size;
         let (mut reads, mut covered) = (Vec::new(), crate::bytes::ByteMask::NONE);

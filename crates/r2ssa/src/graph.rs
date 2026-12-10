@@ -34,6 +34,30 @@ mod tests {
         Varnode::new(SpaceId::Register, offset, size)
     }
 
+    proptest::proptest! {
+        /// The window `entry_values_over` reads holds every candidate a scan of all finds (D760).
+        #[test]
+        fn the_overlap_window_finds_what_a_scan_finds(
+            held in proptest::collection::vec((0u64..64, 0u32..20, proptest::bool::ANY), 0..24),
+            slot in (0u64..64, 0u32..20, proptest::bool::ANY),
+        ) {
+            use crate::{CanonicalStorageId, CanonicalStorageSpace};
+            let storage = |(offset, size, ram): (u64, u32, bool)| CanonicalStorageId {
+                space: if ram { CanonicalStorageSpace::Ram } else { CanonicalStorageSpace::Register },
+                offset,
+                size,
+            };
+            let mut candidates = super::EntryCandidates::default();
+            for (at, held) in held.into_iter().enumerate() {
+                candidates.insert(storage(held), super::ValueId(at as u32));
+            }
+            let slot = storage(slot);
+            let scan = (candidates.0.iter()).filter(|(held, _)| held.overlaps(slot)).collect::<Vec<_>>();
+            let near = (candidates.near(slot).iter()).filter(|(held, _)| held.overlaps(slot)).collect::<Vec<_>>();
+            proptest::prop_assert_eq!(near, scan);
+        }
+    }
+
     /// Two registers written on both arms of a branch, merged.
     fn two_phi_merge() -> SSAFunction {
         let mut arch = ArchSpec::new("two-phi-merge");
@@ -360,7 +384,7 @@ pub struct SsaGraph {
 /// The caller's values at the entry by storage, each as wide as its storage: a root's entry
 /// value or a formal lane's projection (B3; doc/adr-cold-closure.md, Reaching walks).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct EntryCandidates(Vec<(CanonicalStorageId, ValueId)>);
+pub(crate) struct EntryCandidates(Vec<(CanonicalStorageId, ValueId)>, u32);
 
 impl EntryCandidates {
     /// Each value `SsaGraph::entry_storage` places, by storage: O(V + C log C) for C candidates.
@@ -370,7 +394,8 @@ impl EntryCandidates {
             .filter_map(|value| Some((graph.entry_storage(value.id)?, value.id))))
         .collect::<Vec<_>>();
         candidates.sort_unstable();
-        Self(candidates)
+        let widest = (candidates.iter()).map(|(storage, _)| storage.size).max();
+        Self(candidates, widest.unwrap_or(0))
     }
 
     /// The candidates for `storage`, by value.
@@ -392,10 +417,22 @@ impl EntryCandidates {
         &self.0[start..end]
     }
 
+    /// The candidates that may overlap `slot`: each starting after `slot`'s start less the widest
+    /// candidate and before its end, one run in storage order. O(log C).
+    fn near(&self, slot: CanonicalStorageId) -> &[(CanonicalStorageId, ValueId)] {
+        let key = |held: &CanonicalStorageId| (held.space, i128::from(held.offset));
+        let first = (slot.space, i128::from(slot.offset) - i128::from(self.1));
+        let end = (slot.space, i128::from(slot.offset) + i128::from(slot.size));
+        let start = self.0.partition_point(|(held, _)| key(held) <= first);
+        let stop = start + self.0[start..].partition_point(|(held, _)| key(held) < end);
+        &self.0[start..stop]
+    }
+
     /// Hold `value`, an entry value minted after the graph was built (`ensure_entry_value`).
     fn insert(&mut self, storage: CanonicalStorageId, value: ValueId) {
         let at = self.0.partition_point(|held| *held < (storage, value));
         self.0.insert(at, (storage, value));
+        self.1 = self.1.max(storage.size);
     }
 }
 
@@ -978,9 +1015,10 @@ impl SsaGraph {
         values
     }
 
-    /// The caller's values holding a byte of `slot`, by value: d0's holds s1's (OR30). O(C).
+    /// The caller's values holding a byte of `slot`, by value: d0's holds s1's (OR30).
+    /// O(log C + k log k), k the candidates starting within the widest one before `slot`.
     pub fn entry_values_over(&self, slot: CanonicalStorageId) -> Vec<ValueId> {
-        let held = self.entry_candidates.0.iter();
+        let held = self.entry_candidates.near(slot).iter();
         let over = held.filter(|(storage, _)| storage.overlaps(slot));
         let mut values = over.map(|(_, value)| *value).collect::<Vec<_>>();
         values.sort_unstable();
