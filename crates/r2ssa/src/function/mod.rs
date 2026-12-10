@@ -579,7 +579,7 @@ impl TrustedSeal {
         self,
         control: &C,
     ) -> Result<TrustedSsaArtifact, SsaPrepareError> {
-        #[cfg(debug_assertions)]
+        #[cfg(any(test, feature = "oracles"))]
         let unmoved = self.boundary_without_facts().map(|boundary| {
             let interface = boundary.interface.cloned();
             (interface, boundary.skeleton.cloned(), boundary.premises)
@@ -594,7 +594,7 @@ impl TrustedSeal {
         } = self;
         let artifact =
             SsaArtifact::collect_sealed(sealed, machine_context, finish, control, entry_bytes)?;
-        #[cfg(debug_assertions)]
+        #[cfg(any(test, feature = "oracles"))]
         if let Some((interface, skeleton, premises)) = unmoved {
             let boundary = artifact.facts().body_boundary.as_ref();
             let collected = SealedBoundary {
@@ -1019,7 +1019,7 @@ impl TrustedConstruction {
         )?;
         let kept = constructed.kept;
         // The oracle is no work of the request: unmetered, so a meter counts the same in debug.
-        #[cfg(debug_assertions)]
+        #[cfg(any(test, feature = "oracles"))]
         if kept {
             let unmetered = &crate::control::UncheckedSsaWorkControl;
             let full = crate::dense::unmetered(|| {

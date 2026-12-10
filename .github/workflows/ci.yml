@@ -274,12 +274,13 @@ jobs:
   #
   # Built once, with the `ci` profile: optimised, so the gates fit in minutes,
   # with the debug build's overflow checks and assertions kept, so a panic is
-  # still the function's refusal. Every gate below downloads this binary
-  # instead of compiling its own.
+  # still the function's refusal, and the whole-function oracles on. Every gate
+  # below downloads this binary instead of compiling its own; the counted and
+  # timed jobs read the same shell without the oracles (ruling OR29, D770).
   build:
     name: Build the shell
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - name: Install the toolchain the repository pins
@@ -288,7 +289,7 @@ jobs:
         with:
           shared-key: ci-shell
       - name: Build
-        run: cargo build --profile ci -p r2s --features sleigh
+        run: cargo build --profile ci -p r2s --features sleigh,oracles
       # A1 (D730): every settled row's may-read set holds each slot its body reads raw; seconds.
       - name: A1 containment over the committed corpus
         run: python3 scripts/census.py contain --r2s target/ci/r2s
@@ -296,6 +297,18 @@ jobs:
         with:
           name: r2s
           path: target/ci/r2s
+          retention-days: 1
+          if-no-files-found: error
+      # The shell the counted and timed jobs grade: no oracle's work is the request's (OR29).
+      - name: Build the counted shell
+        run: |
+          mkdir -p target/counted
+          cargo build --profile ci -p r2s --features sleigh
+          cp target/ci/r2s target/counted/r2s
+      - uses: actions/upload-artifact@v7
+        with:
+          name: r2s-counted
+          path: target/counted/r2s
           retention-days: 1
           if-no-files-found: error
       # The same shell counting its allocations; only r2s, the leaf crate, rebuilds.
@@ -657,7 +670,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: r2s
+          name: r2s-counted
           path: ${{ runner.temp }}/head
       - uses: actions/download-artifact@v8
         with:
@@ -717,7 +730,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: r2s
+          name: r2s-counted
           path: ${{ runner.temp }}/head
       - uses: actions/download-artifact@v8
         with:

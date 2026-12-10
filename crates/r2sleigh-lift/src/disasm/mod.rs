@@ -1038,7 +1038,7 @@ impl TrustedLiftedFunction {
             Err(reason) => return Err(Unwalked { source, reason }),
         };
         let trusted_arch = Arc::clone(lifts[0].authority.shared_arch_spec());
-        #[cfg(debug_assertions)]
+        #[cfg(any(test, feature = "oracles"))]
         let oracle = (lifts[0].authority.profile())
             .is_some_and(Disassembler::holds_decoder_here)
             .then(|| uncounted(|| Disassembler::lift_owned_function(source.clone())));
@@ -1048,7 +1048,7 @@ impl TrustedLiftedFunction {
                 .filter(|lift| lift.block.addr == block.address())
                 .ok_or_else(|| LiftError::Parse("the walked blocks are not the capture's".into()))
         });
-        #[cfg(debug_assertions)]
+        #[cfg(any(test, feature = "oracles"))]
         if let Some(oracle) = oracle {
             agree_with_block_lift(&lifted, &oracle);
         }
@@ -1099,7 +1099,7 @@ fn walked_lifts<'w>(
 
 /// A walked lift's blocks against a block lift of the same capture: equal operations, spans and
 /// bytes, or a defect in the walk's claim that its lift is the block lift (D716; debug builds).
-#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "oracles"))]
 fn agree_with_block_lift(
     walked: &Result<TrustedLiftedFunction>,
     decoded: &Result<TrustedLiftedFunction>,
@@ -1979,7 +1979,7 @@ pub fn decodes_here() -> u64 {
 }
 
 /// `check`'s decodes, uncounted: the debug oracle checks a read and is not the read's work.
-#[cfg(debug_assertions)]
+#[cfg(any(test, feature = "oracles"))]
 fn uncounted<T>(check: impl FnOnce() -> T) -> T {
     let decodes = decodes_here();
     let checked = check();

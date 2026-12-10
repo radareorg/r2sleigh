@@ -24,6 +24,9 @@ sleigh-compiler = "2.0"
 
 [features]
 default = []
+# Whole-function debug oracles (D716's walked lift, the kept construction): gates run them, the
+# counted and timed builds do not (ruling OR29, ROADMAP D770).
+oracles = []
 # The languages each feature reads (`TrustedSleighProfile`, `selection`); only these are compiled.
 x86 = ["sleigh-config/sla-x86", "sleigh-config/sla-x86-64"]
 arm = ["sleigh-config/sla-ARM8_le", "sleigh-config/sla-ARM8_be", "sleigh-config/sla-AARCH64", "sleigh-config/sla-AARCH64_AppleSilicon"]

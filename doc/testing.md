@@ -14,7 +14,8 @@ Layers
   `crates/r2s/tests/golden.rs`: a command's whole output on a fixed binary,
   so a pull request's diff shows what moved ([tests/db/README.md](../tests/db/README.md)).
 - **The claim oracle**, `crates/r2engine/tests/engine/oracle.rs`, described below.
-- **End-to-end harnesses** that run a built `r2s` over real binaries.
+- **End-to-end harnesses** that run a built `r2s` over real binaries; build it with
+  `--features sleigh,oracles` to run the whole-function oracles, as CI's gate shell does (D770).
 
 The claim oracle
 ----------------

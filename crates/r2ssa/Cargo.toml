@@ -20,6 +20,8 @@ default = []
 # Test only: state the boundary facts unsoundly, so a reader's guard is shown to hold alone (ROADMAP D68).
 fact_mutants = []
 sleigh-config = ["dep:sleigh-config", "r2sleigh-lift/x86"]
+# The kept-construction and collect oracles (ruling OR29, ROADMAP D770).
+oracles = ["r2sleigh-lift/oracles"]
 # Count each element a function-scale table hands out (`dense::element_visits`, ROADMAP D417).
 work-meter = []
 

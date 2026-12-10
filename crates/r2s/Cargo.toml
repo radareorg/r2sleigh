@@ -42,6 +42,9 @@ alloc-count = []
 placement_mutants = ["r2engine/placement_mutants"]
 # Count element visits of function-scale tables; R2S_STATS prints `scans` (the scaling bench, D417).
 work-meter = ["r2engine/work-meter"]
+# Whole-function debug oracles (D716's walked lift, the kept construction): gates run them, the
+# counted and timed builds do not (ruling OR29, ROADMAP D770).
+oracles = ["r2engine/oracles"]
 # Profile the heap: dhat's allocator; with R2S_HEAP_PROFILE set, a script writes dhat-heap.json (`census.py heap`).
 dhat-heap = ["dep:dhat"]
 
