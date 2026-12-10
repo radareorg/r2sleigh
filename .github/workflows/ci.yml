@@ -46,9 +46,9 @@ env:
   # commit at or after ee55ec5d75, which reads a plugin's `-e` keys once plugins load.
   RADARE2_URL: https://github.com/radareorg/radare2
   RADARE2_COMMIT: e2b569007aca386666d430ef6bd8476a84936b2c
-  # iaito master, the first commit with its r2sleigh decompiler and the test that drives it.
+  # iaito master with its r2sleigh decompiler, its cancel test (M7), and the build against radare2 master.
   IAITO_URL: https://github.com/radareorg/iaito
-  IAITO_COMMIT: f34be846ebe44c2602d84882449431b6cdfc280a
+  IAITO_COMMIT: 7f80f6d231abe6d3958be9c9d9612b7d3cf993e1
   # A harness that stalls says where: the steps below that drive one run
   # under `timeout -s ABRT`, and the fault handler prints every thread's
   # stack when that signal lands.
@@ -582,7 +582,7 @@ jobs:
         with:
           name: radare2-plugin
           path: plugin
-      # The suite skips its r2sleigh case without the plugin, so the case's own PASS line is read.
+      # The suite skips its r2sleigh cases without the plugin, so each case's own PASS line is read.
       - name: test_decompileroptions with the plugin loaded
         working-directory: iaito
         env:
@@ -593,6 +593,7 @@ jobs:
           export LD_LIBRARY_PATH="$HOME/radare2/lib"
           make -C tests/decompileroptions check 2>&1 | tee "$RUNNER_TEMP/iaito-test.log"
           grep -q "^PASS   : DecompilerOptionTests::r2sleighDecompiler()" "$RUNNER_TEMP/iaito-test.log"
+          grep -q "^PASS   : DecompilerOptionTests::cancelRunningDecompilation()" "$RUNNER_TEMP/iaito-test.log"
 
   # ── Release timing, against the base ───────────────────────────────
   #
