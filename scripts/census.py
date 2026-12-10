@@ -349,17 +349,27 @@ def counted_rise(metric, case, base, head, budget, entries, commit):
             f"`{metric} | {case} | {commit or '<base commit>'} | {printed} | Dnnn | <cause>`")
 
 
+class Refused(SystemExit):
+    """A binary `r2s` refuses to open: the process's exit where a case needs it, `contain`'s failed
+    session (D768); `reason` names the refusal without the binary."""
+
+    def __init__(self, message, reason):
+        super().__init__(message)
+        self.reason = reason
+
+
 @functools.cache
 def states_threads(executable, binary):
     """Whether this build has the preparation pool's width as a key (D695): `-e` of a key it lacks
-    exits 1 before any analysis."""
+    exits 1 before any analysis; `Refused` where the binary does not open."""
     done = subprocess.run([executable, "-e", f"{THREADS}=1", "-q", "-c", "", str(binary)],
                           capture_output=True, text=True, errors="replace")
     if done.returncode == 0:
         return True
     if f"Invalid config key {THREADS}" in done.stderr:
         return False
-    sys.exit(f"{executable}: `-e {THREADS}=1` on {binary} exited {done.returncode}: {done.stderr.strip()[:200]}")
+    said = f"exited {done.returncode}: {done.stderr.strip()[:200]}"
+    raise Refused(f"{executable}: `-e {THREADS}=1` on {binary} {said}", f"r2s refused it: {said}")
 
 
 def invocation(executable, binary, command, threads):
@@ -703,7 +713,10 @@ def contained(binary, executable):
         return None
     functions = [line.split()[0] for line in listing.splitlines() if line.startswith("0x")]
     # One command a line on stdin: a libc's `afi` of every function is past one argument's limit.
-    argv, _ = invocation(executable, binary, "aa", 1)
+    try:
+        argv, _ = invocation(executable, binary, "aa", 1)
+    except Refused as refused:
+        return 0, 0, [(f, "no row") for f in functions], [], 0, [refused.reason]
     argv = [arg for arg in argv if arg not in ("-c", "aa")]
     script = "".join(f"{command}\n" for command in ["aa", *(f"afi @ {f}" for f in functions), "q"])
     # Only the containment rows are traced: every predicate's trace runs to gigabytes on a libc.
@@ -733,7 +746,10 @@ def witness_runs(binaries, executable):
     """Whether the build prints A1's witness counts, read off the first binary whose listing prints
     any count: a release build prints none (D743)."""
     for binary in binaries:
-        argv, _ = invocation(executable, binary, "afl", 1)
+        try:
+            argv, _ = invocation(executable, binary, "afl", 1)
+        except Refused:
+            continue
         done = subprocess.run(argv, capture_output=True, text=True, errors="replace",
                               env={**os.environ, "R2S_STATS": "1"})
         counted = printed_stats(done.stderr)

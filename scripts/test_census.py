@@ -769,6 +769,36 @@ class Containment(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("1 of 27 settled rows miss a slot read raw", out)
 
+    def test_a_binary_r2s_refuses_is_a_failed_session_not_an_exit(self) -> None:
+        refusal = "r2s: unrecognised binary: Invalid ELF header size or alignment\n"
+        counts = "".join(f"r2s: stats: {stat} 0\n" for stat in census.WITNESS)
+
+        def run(argv, input=None, **_):
+            refused = Path(argv[-1]).name == "a-refused"
+            if argv[1:3] == ["-e", "anal.threads=1"] and argv[-3:-1] == ["-c", ""]:
+                return mock.Mock(returncode=1 if refused else 0, stderr=refusal if refused else "")
+            self.assertFalse(refused, argv)
+            return mock.Mock(returncode=0, stderr=counts)
+
+        def listing(binary, command, executable):
+            return refusal if Path(binary).name == "a-refused" else "0x1000 1 2 main\n"
+
+        census.states_threads.cache_clear()
+        self.addCleanup(census.states_threads.cache_clear)
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as root:
+            for name in ("a-refused", "fine"):
+                (Path(root) / name).write_bytes(ELF)
+            with mock.patch.object(census, "r2s", side_effect=listing), \
+                    mock.patch.object(census.subprocess, "run", side_effect=run), \
+                    contextlib.redirect_stdout(out):
+                with self.assertRaises(SystemExit) as stopped:
+                    census.contain(argparse.Namespace(r2s="r2s", binaries=[root], unchecked=False))
+        self.assertEqual(stopped.exception.code, 1, out.getvalue())
+        self.assertIn("a-refused: r2s refused it: exited 1: r2s: unrecognised binary", out.getvalue())
+        self.assertIn("over 2 binaries, 0 miss a slot read raw or handed on; 1 panics or failed sessions",
+                      out.getvalue())
+
     def test_a_build_printing_part_of_the_witness_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             binary = Path(root) / "old"
