@@ -24,7 +24,7 @@ use crate::graph::{BlockId, SsaGraph, ValueId};
 /// What reaches the returning blocks in some storages, every return answered by linear passes
 /// (D443, doc/adr-result-side.md "D443 as built"): the aggregate interface recovery reads.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ReturnReach {
+pub(crate) struct ReturnReach {
     /// Each definition that reaches some return.
     values: crate::dense::IdSet<ValueId>,
     /// Every returning block, resolved or not.
@@ -408,13 +408,17 @@ impl ReturnReach {
     /// What reaches every return in `storages`. O(ops + phis + B + E + R log R) per storage,
     /// where a walk per return costs O(R (B + E)).
     #[cfg_attr(feature = "work-meter", track_caller)]
-    pub fn over(func: &SSAFunction, graph: &SsaGraph, storages: &[CanonicalStorageId]) -> Self {
+    pub(crate) fn over(
+        func: &SSAFunction,
+        graph: &SsaGraph,
+        storages: &[CanonicalStorageId],
+    ) -> Self {
         Self::beside(func, graph, storages, &BTreeSet::new())
     }
 
     /// The same over the returns not `set_aside`. Cost as above.
     #[cfg_attr(feature = "work-meter", track_caller)]
-    pub fn beside(
+    pub(crate) fn beside(
         func: &SSAFunction,
         graph: &SsaGraph,
         storages: &[CanonicalStorageId],
@@ -527,19 +531,19 @@ impl ReturnReach {
     }
 
     /// Whether the caller reads this value once the function returns.
-    pub fn contains(&self, value: ValueId) -> bool {
+    pub(crate) fn contains(&self, value: ValueId) -> bool {
         self.values.contains(value)
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = ValueId> + '_ {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = ValueId> + '_ {
         self.values.iter()
     }
 
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.values.len()
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
 
@@ -548,17 +552,17 @@ impl ReturnReach {
     }
 
     /// Returning blocks whose outgoing register value this pass could not name.
-    pub fn unresolved_blocks(&self) -> impl Iterator<Item = u64> + '_ {
+    pub(crate) fn unresolved_blocks(&self) -> impl Iterator<Item = u64> + '_ {
         self.unresolved.iter().copied()
     }
 
     /// Unresolved returning blocks where a call or a supervisor call, not the entry, holds the register.
-    pub fn clobbered_blocks(&self) -> impl Iterator<Item = u64> + '_ {
+    pub(crate) fn clobbered_blocks(&self) -> impl Iterator<Item = u64> + '_ {
         self.clobbered.iter().copied()
     }
 
     /// Whether any block returns, resolved or not.
-    pub fn has_returns(&self) -> bool {
+    pub(crate) fn has_returns(&self) -> bool {
         !self.returns.is_empty()
     }
 
@@ -633,7 +637,7 @@ impl FunctionLiveOut {
     }
 
     /// The aggregate facts, without the per-return sets.
-    pub fn reach(&self) -> &ReturnReach {
+    pub(crate) fn reach(&self) -> &ReturnReach {
         &self.reach
     }
 

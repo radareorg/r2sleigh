@@ -1086,7 +1086,7 @@ impl SsaGraph {
 
     /// The caller's values holding a byte of `slot`, by value: d0's holds s1's (OR30).
     /// O(log C + k log k), k the candidates starting within the widest one before `slot`.
-    pub fn entry_values_over(&self, slot: CanonicalStorageId) -> Vec<ValueId> {
+    pub(crate) fn entry_values_over(&self, slot: CanonicalStorageId) -> Vec<ValueId> {
         let held = self.entry_candidates.near(slot).iter();
         let over = held.filter(|(storage, _)| storage.overlaps(slot));
         let mut values = over.map(|(_, value)| *value).collect::<Vec<_>>();
@@ -1122,7 +1122,7 @@ impl SsaGraph {
 
     /// `entry_storage` with no formal lane's projection: a register the caller left, not a lane a
     /// declaration states it passed (D774's projection-out ruling, for "hands back nothing").
-    pub fn entry_storage_unprojected(&self, value: ValueId) -> Option<CanonicalStorageId> {
+    pub(crate) fn entry_storage_unprojected(&self, value: ValueId) -> Option<CanonicalStorageId> {
         (self.formal_projection_storage(value).is_none())
             .then(|| self.entry_storage(value))
             .flatten()

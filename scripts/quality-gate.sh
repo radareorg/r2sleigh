@@ -18,8 +18,8 @@ Phases (and the CI job that runs each, doc/rewrite_quality_gates.md):
   kani       every Kani harness in the repo                        (kani, second tier)
   mutants    targeted cargo mutants for crates/r2ssa/src/var.rs    (local only)
   diff-mutants  cargo mutants on the lines changed since a base      (mutants-diff, pull requests)
-  leftovers  anti-hack ast-grep rules, dead doc identifiers, the
-             workspace lint table's seeded cases (D769)            (leftovers)
+  leftovers  anti-hack ast-grep rules, dead doc identifiers, unused
+             pub, the workspace lint table's seeded cases (D769)   (leftovers)
   contracts  the harness and gate contracts, pure Python           (capture-gate)
   frame      frame agreement (scripts/frame_agree.py, D633)        (local only)
   equiv      the equivalence harness's tests, then the gate        (equivalence jobs)
@@ -300,11 +300,12 @@ fi
 
 if selected leftovers; then
     phase "Leftovers: anti-hack rules, doc identifiers, the lint table (D769)"
-    for test in anti_hack doc_identifiers workspace_lints mutants_diff; do
+    for test in anti_hack doc_identifiers unused_pub workspace_lints mutants_diff; do
         run python3 "scripts/test_$test.py"
     done
     run python3 scripts/anti_hack.py
     run python3 scripts/doc_identifiers.py
+    run python3 scripts/unused_pub.py
 fi
 
 if selected contracts; then

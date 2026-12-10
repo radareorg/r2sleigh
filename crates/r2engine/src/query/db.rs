@@ -353,14 +353,14 @@ impl<I: Inputs + 'static> Registry<I> {
 /// A row [`Db::suspend`] set aside: [`Db::resume`] or [`Db::resume_asking`] consume it, and
 /// dropped unfinished it is abandoned, however its batch ends: nothing held, none running (D695).
 #[must_use = "a suspended row dropped is abandoned"]
-pub struct Suspended<Q: Query<I>, I: Inputs + 'static> {
+pub(crate) struct Suspended<Q: Query<I>, I: Inputs + 'static> {
     tables: Rc<Registry<I>>,
     /// `None` once finished.
     key: Option<Q::Key>,
 }
 
 impl<Q: Query<I>, I: Inputs + 'static> Suspended<Q, I> {
-    pub fn key(&self) -> &Q::Key {
+    pub(crate) fn key(&self) -> &Q::Key {
         self.key.as_ref().expect("a suspended row is finished once")
     }
 
@@ -507,7 +507,7 @@ impl<I: Inputs + 'static> Db<I> {
     }
 
     /// Count a settled body A1 could not check, having no recovered skeleton (D768).
-    pub fn note_arity_unchecked(&self) {
+    pub(crate) fn note_arity_unchecked(&self) {
         self.stats.borrow_mut().arity_unchecked += 1;
     }
 
@@ -767,7 +767,7 @@ impl<I: Inputs + 'static> Db<I> {
 
     /// Begin `Q` at `key` as asking would, run `gather` in its frame and set the row aside (D695)
     /// until it is resumed or dropped; `None` where `key` is held or running: `get` answers it.
-    pub fn suspend<Q: Query<I>, T>(
+    pub(crate) fn suspend<Q: Query<I>, T>(
         &self,
         key: &Q::Key,
         gather: impl FnOnce() -> T,
@@ -802,7 +802,7 @@ impl<I: Inputs + 'static> Db<I> {
 
     /// Finish the suspended row at `key` with its pure part's value and byte ranges, held as
     /// `execute` holds an answer, through the same policy; a row the request stopped is not held.
-    pub fn resume<Q: Query<I>>(
+    pub(crate) fn resume<Q: Query<I>>(
         &self,
         row: Suspended<Q, I>,
         value: Q::Value,
@@ -816,7 +816,7 @@ impl<I: Inputs + 'static> Db<I> {
 
     /// [`Db::resume`] where `asked`, run in the row's frame (its asks the row's dependencies), says
     /// the pure part read what the database holds; else it is abandoned. Whether held (D696).
-    pub fn resume_asking<Q: Query<I>>(
+    pub(crate) fn resume_asking<Q: Query<I>>(
         &self,
         row: Suspended<Q, I>,
         value: Q::Value,

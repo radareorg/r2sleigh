@@ -26,7 +26,7 @@ Phases
 | `kani` | every crate whose `src` holds a `kani::proof` harness; r2dec's proves D540's shift fold (`render/terms.rs`) | `kani` job, second tier (about 21 minutes, 18 of them r2ssa's strided division proof) |
 | `mutants` | `cargo mutants` on `crates/r2ssa/src/var.rs`, each mutant built in its own tree (`CARGO_TARGET_DIR` unset), what it must not mutate (the Kani harnesses, the disjoint flag bits' `|`) marked `#[cfg_attr(test, mutants::skip)]` in the source with its reason; output in `$CARGO_TARGET_DIR/quality-gate/mutants-r2ssa-var` (default `target/`); 82 mutants, 69 caught and 13 unviable, in about 14 minutes | local only |
 | `diff-mutants` | `scripts/mutants_diff.py`: `cargo mutants --in-diff` over the lines of `crates/*/src` changed since `R2SLEIGH_MUTANTS_BASE` (default `origin/master`), each mutant tested by its own package's suite for at most 900 s; a missed mutant fails, and more than 80 mutants fail before a build | `mutants-diff` job, 4 shards, an item's pull request in the equivalence or full tier (`ci_plan.py`) |
-| `leftovers` | the anti-hack ast-grep rules (`scripts/anti_hack.py`), the dead doc identifiers (`scripts/doc_identifiers.py`), each held to its baseline, and the tests of both, of `mutants_diff.py` and of the workspace lint table (`scripts/test_workspace_lints.py`) | `leftovers` job, every push |
+| `leftovers` | the anti-hack ast-grep rules (`scripts/anti_hack.py`), the dead doc identifiers (`scripts/doc_identifiers.py`), the unused `pub` items (`scripts/unused_pub.py`), each held to its baseline, and the tests of both, of `mutants_diff.py` and of the workspace lint table (`scripts/test_workspace_lints.py`) | `leftovers` job, every push |
 | `contracts` | every gate's own Python tests (`scripts/test_*.py`, `tests/decbench`, `tests/test_no_plugin.py`), the ABI-row audit, the committed mutant outcomes | `capture-gate` job, every push |
 | `frame` | builds `r2s`, then `scripts/frame_agree.py --committed` at D633's bounds | local only |
 | `equiv` | `tests/equiv`'s unit tests, builds `r2s`, then `tests/equiv/run_equiv.py` against `tests/equiv/baseline.json` | `equivalence-harness` and the sharded `equivalence` jobs |
@@ -219,6 +219,15 @@ What the round-19 audit found by reading, a check now finds at the pull request.
   `cfg_attr(dylint_lib = ..., allow(...))`, so the ast-grep rule
   `cfg-attr-allow-without-reason` holds those three and any new one. `scripts/test_workspace_lints.py`
   runs Clippy with the root's table on a seeded crate and checks every member inherits it.
+- **Unused `pub`** (`scripts/unused_pub.py`): a library's `pub` item that no source outside
+  its crate names, where the package's own integration tests, benches, examples and binaries
+  count as users (ruling 2026-12-10), as do other crates' tests and the Dylints' `ITEMS`. It
+  reads words, so it never flags a used item and can miss an unused one whose name another
+  crate spells. 822 stood when it was written (463 functions, methods and modules, 359 types
+  and constants), 817 on D774 (3 deleted, 2 narrowed beside the 10 the items added); they are listed in
+  `scripts/unused_pub_baseline.txt`, which only shrinks. A type a used `pub`
+  signature names must stay `pub` (`private_interfaces`) though nothing outside names it;
+  such a line stays listed until the signature changes.
 - **Anti-hack rules** (`tools/ast-grep/rules`, `sgconfig.yml`): a production `cfg!(test)` or
   `cfg(not(test))`; an environment variable read below `r2s`; a corpus or fixture name in a
   string; a name compared with a literal (r2engine, r2ssa, r2types, r2dec); a `summary_` string

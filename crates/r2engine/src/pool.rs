@@ -101,11 +101,11 @@ pub const MARGIN: usize = 4;
 
 /// A cold worker's share, in µs of a batch's estimated work: what repays its first heap pages
 /// (2 to 31 MB measured) as well as its handoff (D765).
-pub const COLD_US: u64 = 80_000;
+pub(crate) const COLD_US: u64 = 80_000;
 
 /// A warm worker's share: four handoffs (0.25 ms each on two to four workers), so its handoff is
 /// at most a quarter of its work; it holds no new heap (D765).
-pub const WARM_US: u64 = 1_000;
+pub(crate) const WARM_US: u64 = 1_000;
 
 // Item costs and these shares are medians measured on one shared 64-core host (D765, its ADR
 // section): retune them where a host's handoff, heap or item cost moves.
