@@ -241,6 +241,13 @@ impl ReturnTypeFact {
     }
 
     /// Decide in order: the declared graph, the declaration, a void boundary, the recovered carrier, what every exit agrees on.
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            entity_keyed_map,
+            reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+        )
+    )]
     pub(crate) fn decide(
         source: &r2ssa::SsaArtifact,
         signatures: &BTreeMap<r2ssa::CallSiteId, FunctionType>,
@@ -251,6 +258,13 @@ impl ReturnTypeFact {
         fact
     }
 
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            entity_keyed_map,
+            reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+        )
+    )]
     fn decided_from(
         source: &r2ssa::SsaArtifact,
         signatures: &BTreeMap<r2ssa::CallSiteId, FunctionType>,
@@ -429,6 +443,13 @@ fn read_width(
 }
 
 /// What each value-carrying return hands back, then each tail call's result.
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 fn exits<'a>(
     source: &'a r2ssa::SsaArtifact,
     signatures: &'a BTreeMap<r2ssa::CallSiteId, FunctionType>,
@@ -454,6 +475,13 @@ fn exits<'a>(
 }
 
 /// What a tail call hands back on this function's behalf: nothing, or its callee's declared result.
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 fn tail_result(
     source: &r2ssa::SsaArtifact,
     signatures: &BTreeMap<r2ssa::CallSiteId, FunctionType>,

@@ -797,6 +797,13 @@ struct Owed {
 
 /// What obligation seeding reads beside the graph and boundaries: the private stack objects, the
 /// certified round trips, and the blocks whose conditional branch sends both arms to one block.
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub(crate) struct SeedingFacts<'a> {
     pub(crate) private_stack_objects: &'a BTreeSet<crate::ObjectId>,
     pub(crate) memory_round_trips: &'a crate::semantic::MemoryRoundTrips,
@@ -806,6 +813,13 @@ pub(crate) struct SeedingFacts<'a> {
 }
 
 impl<'a> SeedingFacts<'a> {
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            entity_keyed_map,
+            reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+        )
+    )]
     pub(crate) const fn new(
         private_stack_objects: &'a BTreeSet<crate::ObjectId>,
         memory_round_trips: &'a crate::semantic::MemoryRoundTrips,

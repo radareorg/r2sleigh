@@ -418,6 +418,13 @@ impl<T> ByDirection<T> {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub struct PreparedFunctionCertificates {
     pub loops: BTreeMap<LoopId, LoopCertificate>,
     pub switches: BTreeMap<u64, SwitchCertificate>,
@@ -505,6 +512,13 @@ pub(crate) fn stack_array_element_index(
 }
 
 /// The objects some access reaches at an index no value range bounds: one pass over the accesses.
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 fn unbounded_index_objects(
     values: &crate::values::ValueRanges,
     objects: &ObjectModel,
@@ -774,6 +788,13 @@ pub(crate) fn movable_for_clause_value(
         })
 }
 
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub(crate) fn collect_prepared_function_certificates(
     body: Body<'_>,
     derived: Derived<'_>,

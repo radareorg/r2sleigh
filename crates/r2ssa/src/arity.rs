@@ -1413,14 +1413,14 @@ impl RawReads {
         };
         // Each framed store's value by its object, and the object each framed load reads.
         let mut stored = IdSet::new(graph.insts.len());
-        let mut stores = BTreeMap::<_, Vec<crate::ValueId>>::new();
+        let mut stores = crate::dense::IdVec::from_fn(facts.objects.objects.len(), |_| Vec::new());
         let mut loaded = crate::dense::IdVec::from_fn(graph.values.len(), |_| None);
         let accesses = facts.structured.memory_accesses.values();
         for access in accesses.filter(|access| framed(access.object)) {
             match (access.is_write, access.value) {
                 (true, Some(value)) => {
                     stored.insert(access.id.inst);
-                    stores.entry(access.object).or_default().push(value);
+                    stores[access.object].push(value);
                 }
                 (false, Some(value)) => loaded[value] = Some(access.object),
                 (_, None) => {}
@@ -1724,10 +1724,10 @@ fn read_through_stores(
     graph: &crate::graph::SsaGraph,
     mut roots: Vec<(crate::ValueId, crate::bytes::ByteMask)>,
     loaded: &crate::dense::IdVec<crate::ValueId, Option<crate::ObjectId>>,
-    stores: &BTreeMap<crate::ObjectId, Vec<crate::ValueId>>,
+    stores: &crate::dense::IdVec<crate::ObjectId, Vec<crate::ValueId>>,
 ) -> IdSet<crate::ValueId> {
     let mut read = IdSet::new(graph.values.len());
-    let mut drawn = BTreeSet::new();
+    let mut drawn = IdSet::new(stores.len());
     while !roots.is_empty() {
         let round = (roots.drain(..)).map(|(value, bytes)| (value, bytes, crate::edge_fold::ALL));
         let closure = crate::bytes::closure_under(graph, round.collect::<Vec<_>>());
@@ -1736,7 +1736,7 @@ fn read_through_stores(
                 continue;
             }
             if let Some(object) = loaded[value].filter(|object| drawn.insert(*object)) {
-                let stored = stores.get(&object).into_iter().flatten();
+                let stored = stores[object].iter();
                 roots.extend(stored.map(|value| (*value, crate::bytes::ByteMask::All)));
             }
         }

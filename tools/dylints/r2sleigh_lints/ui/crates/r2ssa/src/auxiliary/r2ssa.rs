@@ -22,3 +22,13 @@ pub mod graph {
         pub insts: Vec<GraphInst>,
     }
 }
+
+pub mod semantic {
+    pub mod facts {
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct ObjectId(pub u32);
+
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct CallSiteId(pub u32);
+    }
+}

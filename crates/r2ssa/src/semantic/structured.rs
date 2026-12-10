@@ -493,6 +493,13 @@ pub(crate) fn insert_raw_member_subeffect(
     );
 }
 
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub(crate) fn collect_structured_recursive_call_facts(
     function: &SSAFunction,
     call_sites: &CallSiteFacts,

@@ -1,28 +1,46 @@
 warning: `BTreeMap` keyed by a function's entity; use an index over dense ids (r2ssa::dense)
-  --> $DIR/entity_keyed_map.rs:17:18
+  --> $DIR/entity_keyed_map.rs:18:18
    |
 LL |     definitions: BTreeMap<ValueId, InstId>,
    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: `#[warn(entity_keyed_map)]` on by default
 
+warning: `BTreeMap` keyed by a function's entity; use an index over dense ids (r2ssa::dense)
+  --> $DIR/entity_keyed_map.rs:22:13
+   |
+LL |     stores: BTreeMap<ObjectId, Vec<ValueId>>,
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `BTreeMap` keyed by a function's entity; use an index over dense ids (r2ssa::dense)
+  --> $DIR/entity_keyed_map.rs:23:12
+   |
+LL |     calls: BTreeMap<CallSiteId, u64>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^
+
 warning: `HashMap` keyed by a function's entity; use an index over dense ids (r2ssa::dense)
-  --> $DIR/entity_keyed_map.rs:22:35
+  --> $DIR/entity_keyed_map.rs:26:35
    |
 LL | fn readers(values: &[ValueId]) -> HashMap<InstId, usize> {
    |                                   ^^^^^^^^^^^^^^^^^^^^^^
 
 warning: `BTreeSet` keyed by a function's entity; use an index over dense ids (r2ssa::dense)
-  --> $DIR/entity_keyed_map.rs:23:9
+  --> $DIR/entity_keyed_map.rs:27:9
    |
 LL |     let mut seen = BTreeSet::<ValueId>::new();
    |         ^^^^^^^^
 
 warning: `BTreeMap` keyed by a function's entity; use an index over dense ids (r2ssa::dense)
-  --> $DIR/entity_keyed_map.rs:24:9
+  --> $DIR/entity_keyed_map.rs:28:9
    |
 LL |     let mut counts = BTreeMap::new();
    |         ^^^^^^^^^^
 
-warning: 4 warnings emitted
+warning: `BTreeSet` keyed by a function's entity; use an index over dense ids (r2ssa::dense)
+  --> $DIR/entity_keyed_map.rs:38:9
+   |
+LL |     let mut drawn = BTreeSet::new();
+   |         ^^^^^^^^^
+
+warning: 7 warnings emitted
 

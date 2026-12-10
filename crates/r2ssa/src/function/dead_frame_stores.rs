@@ -18,6 +18,13 @@ impl SsaArtifact {
 
 /// The accesses of every callee-owned, write-only, unescaped, uncalled, bounded frame object, or
 /// none while any frame read has an unbounded index. Cost: doc/adr-frame-model.md, "Dead frame stores".
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 fn dead_frame_stores(artifact: &SsaArtifact) -> IdSet<InstId> {
     let certificates = artifact.certificates();
     let unbounded =

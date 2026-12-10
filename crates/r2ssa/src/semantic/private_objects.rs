@@ -3,6 +3,13 @@
 use super::*;
 
 /// Frame objects no address of which leaves the function: the one escape analysis, `FrameReach` (doc/adr-frame-model.md).
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub(crate) fn private_stack_objects(objects: &ObjectModel) -> BTreeSet<ObjectId> {
     if objects.frame_reach.whole() {
         return BTreeSet::new();

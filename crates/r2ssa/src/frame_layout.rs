@@ -7,6 +7,13 @@ use crate::{CanonicalStorageId, ObjectId, SsaArtifact, ValueId};
 
 /// Where each frame object lies in the one array, and the array's alignment and size.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub struct FrameLayout {
     /// The least entry offset any object starts at; the array's byte `pad` stands for it.
     low: i64,
@@ -19,6 +26,13 @@ pub struct FrameLayout {
 impl FrameLayout {
     /// The layout of `objects` (entry offset, size) under `sp % alignment == residue` at entry, less
     /// any with a byte `callee` does not own; the array reaches entry, or a home past it.
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            entity_keyed_map,
+            reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+        )
+    )]
     pub(crate) fn lay_out(
         objects: impl IntoIterator<Item = (ObjectId, i64, u32)>,
         (alignment, residue): (u32, u32),

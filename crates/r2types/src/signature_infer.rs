@@ -362,6 +362,13 @@ pub(crate) fn signedness_aliases(
         .collect()
 }
 
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 fn certified_parameter_home_aliases(
     prepared: &SsaArtifact,
     recovered_params: &[RecoveredSignatureParam],

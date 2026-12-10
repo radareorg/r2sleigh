@@ -1329,6 +1329,13 @@ impl CallFacts {
     }
 
     /// The function's types, solved once with every callee prototype its calls reach.
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            entity_keyed_map,
+            reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+        )
+    )]
     pub(crate) fn solve(&self, source: &r2ssa::SsaArtifact) -> SolvedFunction {
         let ptr_bits = source
             .machine_context()
@@ -1353,6 +1360,13 @@ pub(crate) struct SolvedFunction {
 }
 
 impl SolvedFunction {
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            entity_keyed_map,
+            reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+        )
+    )]
     pub(crate) fn of(
         source: &r2ssa::SsaArtifact,
         signatures: &BTreeMap<r2ssa::CallSiteId, crate::FunctionType>,
@@ -1383,6 +1397,13 @@ impl SolvedFunction {
     }
 }
 
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 fn callsite_signatures(
     callsites: &FunctionCallsiteFacts,
     resolution: &CalleeResolutionFacts,

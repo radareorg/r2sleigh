@@ -3667,6 +3667,13 @@ pub struct SSAFunction {
 /// reaches therefore read the same bytes as last written by the same writes.
 /// A read with no exact offset, or annotated by more than one location, says
 /// nothing. `O(A log A)` in the reads.
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub(crate) fn same_content_reads(
     memory_accesses: &BTreeMap<
         crate::semantic::StructuredAccessId,

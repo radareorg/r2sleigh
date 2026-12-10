@@ -314,6 +314,13 @@ impl Import {
 
     /// The producers whose values a value's term spells as the frame object each addresses, through
     /// every producer it absorbed: the same walk as `substituted`.
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            entity_keyed_map,
+            reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+        )
+    )]
     pub fn addressed(&self, value: ValueId) -> BTreeSet<(CanonicalInstructionId, ObjectId)> {
         let Some(step) = (self.value(value)).and_then(|imported| self.step(imported.base_root))
         else {

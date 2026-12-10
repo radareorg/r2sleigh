@@ -11,6 +11,13 @@ use walk::{Extent, Origin};
 
 /// What one call reaches of the frame besides what has escaped.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub enum CallFrameReach {
     Objects(BTreeSet<ObjectId>),
     /// Nothing bounds it: the interface is unknown, incomplete or variadic,
@@ -20,6 +27,13 @@ pub enum CallFrameReach {
 
 /// The frame objects outside code can touch; the default is the whole frame (default deny).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub struct FrameReach {
     escaped: BTreeSet<ObjectId>,
     /// The objects whose own address escapes, before the closure around them.
@@ -83,6 +97,13 @@ impl FrameReach {
     }
 
     /// The build's points as objects: no walk, and so no points, is the whole frame.
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            entity_keyed_map,
+            reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+        )
+    )]
     pub(crate) fn of(
         function: &SSAFunction,
         graph: &SsaGraph,
@@ -326,6 +347,13 @@ pub(crate) fn compiler_slot_addresses(
 /// objects to the partition and one to the callee that indexes it. So an escaped address reaches
 /// every object of this frame around it, out to a slot the compiler owns, which no C object spans.
 /// One pass over the frame's starts below the entry pointer: `O(objects + escaped log escaped)`.
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 fn close_upward(
     escaped: &mut BTreeSet<ObjectId>,
     frame: &FrameIndex,
@@ -378,6 +406,13 @@ fn close_upward(
 
 /// The frame slots the compiler owns: a save of a register the convention preserves (its entry
 /// value stored) and a decided stack protector's canary not inside a wider object.
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 fn compiler_slots(model: &ObjectModel) -> BTreeSet<ObjectId> {
     (model.compiler_slots.iter())
         .filter_map(|address| {
@@ -476,6 +511,13 @@ fn compiler_slot_stores(
 }
 
 /// The frame objects by where each starts in the entry frame, built once; the unplaced ones apart.
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 struct FrameIndex {
     starts: BTreeMap<i64, BTreeSet<ObjectId>>,
     unplaced: BTreeSet<ObjectId>,
@@ -574,6 +616,13 @@ fn call_reaches(
 
 /// The frame objects any byte of these entry-relative ranges lies in; an
 /// object nothing places may be any of them.
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 fn objects_in(frame: &FrameIndex, ranges: &[(i64, i64)]) -> BTreeSet<ObjectId> {
     let mut found = frame.unplaced.clone();
     for (low, high) in ranges.iter().filter(|(low, high)| low < high) {

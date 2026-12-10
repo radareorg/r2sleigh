@@ -73,6 +73,13 @@ use crate::span::StorageSpans;
 use crate::var::{CanonicalStorageId, CanonicalStorageSpace, SSAVar};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub struct PreparedFunctionFacts {
     /// The static phases' facts, shared with a kept build's held prefix (D289).
     pub addresses: std::sync::Arc<AddressProvenanceFacts>,
@@ -264,6 +271,13 @@ impl PreparedFunctionFacts {
         Self::collect_inner(over, control)
     }
 
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            entity_keyed_map,
+            reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+        )
+    )]
     fn collect_inner<C: crate::SsaWorkControl + ?Sized>(
         over: CollectionOver<'_>,
         control: &C,

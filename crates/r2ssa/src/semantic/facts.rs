@@ -313,6 +313,13 @@ impl<'a> IntoIterator for &'a ObjectTable {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub struct ObjectModel {
     pub objects: ObjectTable,
     pub value_objects: BTreeMap<MemoryObjectKey, ObjectId>,
@@ -623,6 +630,13 @@ pub struct CallSiteFact {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub struct CallSiteFacts {
     pub by_id: BTreeMap<CallSiteId, CallSiteFact>,
     pub by_inst: crate::dense::IdMap<InstId, CallSiteId>,
@@ -1092,6 +1106,13 @@ impl SourceFormalParameterFact {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub struct SourceBoundaryFacts {
     pub parameters: BTreeMap<u32, SourceFormalParameterFact>,
     pub calls: BTreeMap<CallSiteId, SourceCallBoundaryFact>,
@@ -1660,6 +1681,13 @@ pub(crate) enum ByteSource {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub struct StructuredDataflowFacts {
     pub loops: BTreeMap<LoopId, StructuredLoopFact>,
     /// Loop-carried values whose motion round the latch is known exactly,
@@ -1679,6 +1707,13 @@ pub struct StructuredDataflowFacts {
 }
 
 /// What a body's structured facts are built from.
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub(crate) struct StructuredParts {
     pub(crate) loops: BTreeMap<LoopId, StructuredLoopFact>,
     pub(crate) inductions: crate::dense::IdMap<ValueId, InductionFact>,
@@ -1849,6 +1884,13 @@ pub struct PreparedAssumptionBinding {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub(crate) struct ObjectModelBuilder<'a> {
     pub(crate) facts: Option<&'a DecompilePrepFacts>,
     pub(crate) addresses: &'a AddressProvenanceFacts,
@@ -1963,6 +2005,13 @@ impl<'a> ObjectModelBuilder<'a> {
         self.indexed_displacements.get(value).copied().unwrap_or(0)
     }
 
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            entity_keyed_map,
+            reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+        )
+    )]
     pub(crate) fn build(
         mut self,
         function: &SSAFunction,

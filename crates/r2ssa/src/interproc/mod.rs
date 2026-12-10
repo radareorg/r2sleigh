@@ -678,6 +678,13 @@ struct CallObservation {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 struct LocalSummaryFacts {
     arg_count_hint: Option<usize>,
     direct_callees: BTreeSet<u64>,
@@ -709,6 +716,13 @@ struct LocalSummaryFacts {
 }
 
 #[derive(Debug)]
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 struct CallArgumentState {
     by_call: BTreeMap<CallSiteId, Vec<SummaryOperand>>,
     converged: bool,
@@ -2847,6 +2861,13 @@ fn block_carrier_effect(
 
 /// The call-argument state, solved under a stated lattice height; a solve
 /// that runs past it degrades every observation to unknown.
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 fn collect_call_arg_state_of_height(
     prepared: &SsaArtifact,
     abi: &Formals<'_>,
@@ -3050,6 +3071,13 @@ fn unknown_call_arguments(
     (0..count).map(|_| SummaryOperand::Unknown).collect()
 }
 
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub fn observe_call_arguments(
     prepared: &SsaArtifact,
     abi: &Formals<'_>,
@@ -3099,6 +3127,13 @@ fn merge_call_carrier_states(
         .collect()
 }
 
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 fn classify_return_target(
     prepared: &SsaArtifact,
     return_op: crate::OpId,
@@ -3137,6 +3172,13 @@ fn exact_return_address_use(
     .then_some(inst)
 }
 
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 fn exact_return_boundary_observation(
     prepared: &SsaArtifact,
     return_inst: crate::graph::InstId,
@@ -3166,6 +3208,13 @@ fn exact_return_boundary_observation(
     Some(classify_value_observation(prepared, *value, calls))
 }
 
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 fn classify_value_observation(
     prepared: &SsaArtifact,
     value_id: ValueId,
@@ -3188,6 +3237,13 @@ fn classify_value_observation(
     }
 }
 
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 fn return_call_site_for_value(
     prepared: &SsaArtifact,
     value_id: ValueId,

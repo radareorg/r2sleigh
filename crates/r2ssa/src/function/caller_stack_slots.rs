@@ -14,6 +14,13 @@ impl SsaArtifact {
 }
 
 /// Each caller slot only read, with what it holds. One pass over the accesses and the formals.
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 fn caller_stack_slots(artifact: &SsaArtifact) -> BTreeMap<ObjectId, CallerStackSlotCertificate> {
     let machine = artifact.machine_context();
     let area_placed = (machine.convention()).is_some_and(|model| model.stack_arguments().is_some())

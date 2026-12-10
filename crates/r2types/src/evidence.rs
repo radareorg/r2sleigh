@@ -370,6 +370,13 @@ impl EvidenceTypes {
 /// call site; call sites without one contribute no type evidence rather than a
 /// default prototype, because a guessed arity would type arguments that no
 /// callee declares.
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub fn solve_evidence_types(
     source: &r2ssa::SsaArtifact,
     callsite_signatures: &BTreeMap<r2ssa::CallSiteId, FunctionType>,
@@ -547,6 +554,13 @@ impl<'a> EvidenceBuilder<'a> {
     }
 
     /// What each callee declares about the values it is handed and returns.
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            entity_keyed_map,
+            reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+        )
+    )]
     fn gather_callee_prototypes(
         &mut self,
         callsite_signatures: &BTreeMap<r2ssa::CallSiteId, FunctionType>,
@@ -594,6 +608,13 @@ impl<'a> EvidenceBuilder<'a> {
 
     /// Every certified access says its address is a pointer and how wide the
     /// thing it points at is, and ties a whole-cell home to the value it holds.
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            entity_keyed_map,
+            reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+        )
+    )]
     fn gather_memory_widths(&mut self) {
         let certificates = self.source.certificates();
         let mut address_bounds = Vec::new();
@@ -668,6 +689,13 @@ impl<'a> EvidenceBuilder<'a> {
     /// An allocator declares `void *` because it cannot know; the accesses the
     /// caller makes to the block do know, and a block reached only at one width
     /// is a pointer to that width.
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            entity_keyed_map,
+            reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+        )
+    )]
     fn gather_allocation_element_widths(
         &mut self,
         callsite_signatures: &BTreeMap<r2ssa::CallSiteId, FunctionType>,
@@ -820,6 +848,13 @@ impl<'a> EvidenceBuilder<'a> {
     /// variable, so its type and the type of every value that passes through it
     /// are the same type. An object touched at more than one width, or narrower
     /// than itself, is an aggregate and is left alone.
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            entity_keyed_map,
+            reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+        )
+    )]
     fn scalar_memory_cells(&self) -> FxHashSet<r2ssa::ObjectId> {
         let certificates = self.source.certificates();
         let mut widths: BTreeMap<r2ssa::ObjectId, BTreeSet<u32>> = BTreeMap::new();

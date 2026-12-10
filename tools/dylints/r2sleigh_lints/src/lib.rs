@@ -1026,6 +1026,8 @@ fn is_function_entity(item: Option<Known>) -> bool {
                 | Known::BlockId
                 | Known::OpId
                 | Known::TermId
+                | Known::ObjectId
+                | Known::CallSiteId
         )
     )
 }

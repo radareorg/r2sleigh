@@ -206,6 +206,13 @@ impl crate::fixpoint::Join for Holding {
 /// settle; the merges are numbered after, in block and location order, and
 /// the uses, the definitions and each merge's inputs are read once off the
 /// settled states.
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub(crate) fn build_memory_ssa(
     function: &SSAFunction,
     graph: &SsaGraph,

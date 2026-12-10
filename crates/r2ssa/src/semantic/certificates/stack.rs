@@ -166,6 +166,13 @@ pub(crate) fn checked_ranges_overlap(
     left_offset < right_end && right_offset < left_end
 }
 
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub(crate) fn collect_callee_stack_allocation_certificates<'a>(
     function: &'a SSAFunction,
     prep: Option<&crate::DecompilePrepFacts>,
@@ -727,6 +734,13 @@ pub(crate) fn collect_stack_frame_round_trip_certificates(
 /// The stack pointer's own arithmetic is the last thing certified, because
 /// whether a use of it counts as a reader depends on what the frame, the
 /// return control, and the merge analysis have already accounted for.
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub(crate) struct StackGeometryContext<'a> {
     pub(crate) frame_round_trips: &'a BTreeMap<ObjectId, StackFrameRoundTripCertificate>,
     pub(crate) return_controls: &'a crate::dense::IdMap<InstId, MachineReturnControlCertificate>,
@@ -1296,6 +1310,13 @@ pub(crate) fn accessed_object_extent(
     (extent > 0).then_some(extent)
 }
 
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
+    )
+)]
 pub(crate) struct AllocationSizing<'a> {
     pub(crate) array_layouts: &'a BTreeMap<ObjectId, StackArrayLayoutDisposition>,
     pub(crate) values: &'a crate::values::ValueRanges,
