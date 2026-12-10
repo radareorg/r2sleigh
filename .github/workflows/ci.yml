@@ -60,8 +60,8 @@ jobs:
   # Every push runs the first tier: format, Clippy, tests (the golden files,
   # the census among them), Dylints, dependencies, the build, certification,
   # the radare2 differential, hostile input, source-gold, the radare2 plugin,
-  # iaito's decompiler test, the leftover checks and, on a pull request, mutants on
-  # its changed lines (D769). The second tier, both equivalence ratchets, Kani,
+  # iaito's decompiler test and the leftover checks (D769). The second tier,
+  # both equivalence ratchets, Kani,
   # release timing against the base and the coverage sweep (41 of 62 jobs, most
   # of the runner-minutes), runs on master, nightly,
   # by hand, in the merge queue, on a pull request whose base is master (the
@@ -70,8 +70,9 @@ jobs:
   # restack of a 30-PR stack queues 30 first tiers, not 1,560 jobs. A pull
   # request on a round's branch (`round-19`, or a stacked `r19-*` item) also
   # runs both equivalence ratchets (ROADMAP D714, D729); they block only where
-  # branch protection requires them. scripts/ci_plan.py decides; test_ci_plan.py
-  # holds its cases and these jobs' wiring.
+  # branch protection requires them. An item's pull request in either tier runs
+  # mutants on its changed lines; a round's branch on master does not (D769).
+  # scripts/ci_plan.py decides; test_ci_plan.py holds its cases and these jobs' wiring.
   plan:
     name: Plan
     runs-on: ubuntu-24.04
@@ -79,6 +80,7 @@ jobs:
     outputs:
       full: ${{ steps.plan.outputs.full }}
       equivalence: ${{ steps.plan.outputs.equivalence }}
+      mutants: ${{ steps.plan.outputs.mutants }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -88,6 +90,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           REQUESTED: ${{ inputs.full }}
           BASE: ${{ github.event.pull_request.base.ref }}
+          HEAD: ${{ github.event.pull_request.head.ref }}
           LABELED_FULL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
         run: |
           plan="$(python3 scripts/ci_plan.py)"
@@ -204,12 +207,12 @@ jobs:
   # ── cargo-mutants on the pull request's changed lines (ROADMAP D769) ──
   #
   # Each mutant on a changed line of `crates/*/src` runs its package's tests; a missed one fails.
-  # Bounded: more than scripts/mutants_diff.py's budget fails before a build, and the budget's
-  # mutants are sliced over the shards below (doc/rewrite_quality_gates.md has the costs).
+  # An item's pull request in the equivalence or full tier, not a round's branch on master
+  # (scripts/ci_plan.py). More than mutants_diff.py's budget fails before a build.
   mutants-diff:
     name: Mutants on the changed lines (${{ matrix.shard }})
-    # A round's branch is the sum of its items, each graded at its own pull request.
-    if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'round-')
+    needs: plan
+    if: needs.plan.outputs.mutants == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:

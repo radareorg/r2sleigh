@@ -75,7 +75,39 @@ class Tiers(unittest.TestCase):
         out = subprocess.run(
             [sys.executable, str(HERE / "ci_plan.py")], env=env, check=True, capture_output=True, text=True
         ).stdout
-        self.assertEqual(out, "full=false\nequivalence=true\n")
+        self.assertEqual(out, "full=false\nequivalence=true\nmutants=true\n")
+        env["BASE"], env["HEAD"] = "master", "round-19c"
+        out = subprocess.run(
+            [sys.executable, str(HERE / "ci_plan.py")], env=env, check=True, capture_output=True, text=True
+        ).stdout
+        self.assertEqual(out, "full=true\nequivalence=true\nmutants=false\n")
+
+
+class Mutants(unittest.TestCase):
+    """D769: mutants on the changed lines grade item pull requests in the equivalence or full tier."""
+
+    def mutants(self, base: str, head: str, event: str = "pull_request", **kw: bool) -> bool:
+        return ci_plan.mutants(event, ci_plan.tiers(event, kw.get("requested", False), base, False), base, head)
+
+    def test_an_item_pr_in_the_equivalence_or_full_tier_runs_them(self) -> None:
+        self.assertTrue(self.mutants("round-19c", "r19c-d769"))
+        self.assertTrue(self.mutants("r19-d705", "r19-d706"))
+        self.assertTrue(self.mutants("master", "fix-typo"))
+        self.assertTrue(self.mutants("feature", "x", requested=True))
+
+    def test_a_round_branch_on_the_trunk_is_exempt(self) -> None:
+        for head in ("round-19", "round-19b", "round-20"):
+            with self.subTest(head=head):
+                self.assertFalse(self.mutants("master", head))
+                self.assertFalse(self.mutants("master", head, requested=True))
+        # Only the integration branch itself: an item named like one still runs them.
+        self.assertTrue(self.mutants("master", "round-19-fix"))
+
+    def test_the_first_tier_and_other_events_run_none(self) -> None:
+        self.assertFalse(self.mutants("feature", "x"))
+        for event in ("push", "merge_group", "schedule", "workflow_dispatch"):
+            with self.subTest(event=event):
+                self.assertFalse(self.mutants("", "", event=event))
 
 
 def workflow_jobs(text: str) -> dict[str, dict]:
@@ -110,7 +142,7 @@ def plan_wiring(path: pathlib.Path) -> list[str]:
     jobs = workflow_jobs(path.read_text(encoding="utf-8"))
     problems = []
     outputs = jobs["plan"]["outputs"]
-    for name in ("full", "equivalence"):
+    for name in ("full", "equivalence", "mutants"):
         if outputs.get(name) != f"${{{{ steps.plan.outputs.{name} }}}}":
             problems.append(f"plan output {name} is {outputs.get(name)!r}, not steps.plan's")
     if "python3 scripts/ci_plan.py" not in jobs["plan"]["text"]:
@@ -119,6 +151,8 @@ def plan_wiring(path: pathlib.Path) -> list[str]:
         condition = jobs.get(job, {}).get("if", "")
         if "needs.plan.outputs.equivalence == 'true'" not in condition or "outputs.full" in condition:
             problems.append(f"{job} is gated on {condition!r}, not needs.plan.outputs.equivalence")
+    if jobs.get("mutants-diff", {}).get("if", "") != "needs.plan.outputs.mutants == 'true'":
+        problems.append("mutants-diff is not gated on needs.plan.outputs.mutants alone")
     return problems
 
 

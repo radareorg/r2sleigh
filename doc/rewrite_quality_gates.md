@@ -25,7 +25,7 @@ Phases
 | `dylint` | `cargo dylint --path tools/dylints/r2sleigh_lints --workspace -- --all-features --lib --bins`, its warning count held to `warning-baseline.txt` by `scripts/dylint_ratchet.py` | `dylint` job, every push |
 | `kani` | every crate whose `src` holds a `kani::proof` harness; r2dec's proves D540's shift fold (`render/terms.rs`) | `kani` job, second tier (about 21 minutes, 18 of them r2ssa's strided division proof) |
 | `mutants` | `cargo mutants` on `crates/r2ssa/src/var.rs`, each mutant built in its own tree (`CARGO_TARGET_DIR` unset), what it must not mutate (the Kani harnesses, the disjoint flag bits' `|`) marked `#[cfg_attr(test, mutants::skip)]` in the source with its reason; output in `$CARGO_TARGET_DIR/quality-gate/mutants-r2ssa-var` (default `target/`); 82 mutants, 69 caught and 13 unviable, in about 14 minutes | local only |
-| `diff-mutants` | `scripts/mutants_diff.py`: `cargo mutants --in-diff` over the lines of `crates/*/src` changed since `R2SLEIGH_MUTANTS_BASE` (default `origin/master`), each mutant tested by its own package's suite for at most 900 s; a missed mutant fails, and more than 80 mutants fail before a build | `mutants-diff` job, 4 shards, every pull request but a round branch's |
+| `diff-mutants` | `scripts/mutants_diff.py`: `cargo mutants --in-diff` over the lines of `crates/*/src` changed since `R2SLEIGH_MUTANTS_BASE` (default `origin/master`), each mutant tested by its own package's suite for at most 900 s; a missed mutant fails, and more than 80 mutants fail before a build | `mutants-diff` job, 4 shards, an item's pull request in the equivalence or full tier (`ci_plan.py`) |
 | `leftovers` | the anti-hack ast-grep rules (`scripts/anti_hack.py`), the dead doc identifiers (`scripts/doc_identifiers.py`), each held to its baseline, and the tests of both, of `mutants_diff.py` and of the workspace lint table (`scripts/test_workspace_lints.py`) | `leftovers` job, every push |
 | `contracts` | every gate's own Python tests (`scripts/test_*.py`, `tests/decbench`, `tests/test_no_plugin.py`), the ABI-row audit, the committed mutant outcomes | `capture-gate` job, every push |
 | `frame` | builds `r2s`, then `scripts/frame_agree.py --committed` at D633's bounds | local only |
@@ -244,7 +244,8 @@ What the round-19 audit found by reading, a check now finds at the pull request.
   21 minutes with the copy's rebuild). CI slices the mutants over 4 jobs with `cargo nextest` (fail-fast) and refuses
   more than 80: on a 4-core runner a job is a warm-up build and up to 20 mutants, bounded by
   its 120 minutes, so a pull request costs at most 8 runner-hours; D773's, estimated from
-  these timings at 3 to 4 times slower, about 3 (not yet measured on GitHub). A
-  round's branch is not run, being its items' sum. Equivalent mutants are marked
+  these timings at 3 to 4 times slower, about 3 (not yet measured on GitHub). It grades an
+  item's pull request in the equivalence or full tier; `ci_plan.py` exempts a round's branch
+  on master, its items' sum. Equivalent mutants are marked
   `#[cfg_attr(test, mutants::skip)]` (the `mutants` crate) with the reason beside them.
 
