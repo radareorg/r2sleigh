@@ -1250,27 +1250,23 @@ fn placed_object_extent(
     (extent > 0).then_some(extent)
 }
 
-/// The extent an object's accesses reach, when every one lands at a known
-/// non-negative offset inside it; the containment proof is the offsets.
+/// The extent an object's accesses reach, when every one lands at a known non-negative offset
+/// inside it (the containment proof); an indexed one ends at the frame ceiling (D761).
 pub(crate) fn accessed_object_extent(
     values: &crate::values::ValueRanges,
     objects: &ObjectModel,
     structured: &StructuredDataflowFacts,
     object: ObjectId,
 ) -> Option<u32> {
+    let ceiling = objects.frame_ceilings.get(&object).copied();
     let mut extent = 0u32;
     for access in structured.memory_accesses.values() {
         if access.object != object {
             continue;
         }
-        // An indexed access files its offset as zero because the machine
-        // computes it; how far it reaches is what the index can reach, from
-        // where the address starts. An address displaced from the object's
-        // base -- `table[i].high` -- reaches that much further, and its
-        // displacement is the constant part the annotation kept. One whose
-        // index has no proven bound leaves the extent unproven, and the
-        // frame's own layout answers instead.
-        let offset = if objects.address_is_indexed(access.address) {
+        // An indexed access reaches as far as its index from where its address starts (plus a
+        // displacement, `table[i].high`); an unbounded index leaves the frame's layout to answer.
+        let end = if objects.address_is_indexed(access.address) {
             let index = objects.index_for_address(access.address)?;
             let bound = values.upper_bound(index);
             // One unbounded index leaves the whole object unsized, so which
@@ -1283,16 +1279,19 @@ pub(crate) fn accessed_object_extent(
                 access.width
             );
             let bound = bound?;
-            // A base below the object -- `buffer[i - 1]` addressed from one
-            // byte under it -- reaches less far, not further, so nothing is
-            // added for it.
+            // A base below the object (`buffer[i - 1]`) reaches less far, so nothing is added.
             let displacement =
-                u32::try_from(objects.indexed_displacement(access.address).max(0)).ok()?;
-            u32::try_from(bound).ok()?.checked_add(displacement)?
+                u64::try_from(objects.indexed_displacement(access.address).max(0)).ok()?;
+            let end = (bound.saturating_add(displacement)).saturating_add(u64::from(access.width));
+            // The range is MAY evidence: an index the program executes stays inside the object,
+            // so the frame's ceiling ends it however far the range admits (`shared::clipped`).
+            u32::try_from(ceiling.map_or(end, |ceiling| end.min(ceiling))).ok()?
         } else {
-            u32::try_from(access.object_offset?).ok()?
+            u32::try_from(access.object_offset?)
+                .ok()?
+                .checked_add(access.width)?
         };
-        extent = extent.max(offset.checked_add(access.width)?);
+        extent = extent.max(end);
     }
     (extent > 0).then_some(extent)
 }

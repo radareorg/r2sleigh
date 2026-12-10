@@ -8449,6 +8449,48 @@ fn a_store_a_read_at_an_unbounded_index_may_reach_is_rendered() {
     assert!(!output.contains("r2sleigh_residual"), "{output}");
 }
 
+/// i386 -O0 `for (i = 0; i < n; i++) buf[i] = 1;` beside a dword store at `buf` (entry -0x21):
+/// `i < n` bounds `i` only by its type, as lab1B `0x80489b7`'s `u32::MAX`-byte buffer (D761).
+const TYPE_BOUNDED_INDEX: &[u8] = &[
+    0x83, 0xec, 0x28, // 1000 sub esp, 0x28
+    0xc7, 0x44, 0x24, 0x07, 0x11, 0x00, 0x00, 0x00, // 1003 mov dword [esp + 7], 0x11
+    0xc7, 0x04, 0x24, 0x00, 0x00, 0x00, 0x00, // 100b mov dword [esp], 0
+    0xeb, 0x10, // 1012 jmp 0x1024
+    0x8d, 0x54, 0x24, 0x07, // 1014 lea edx, [esp + 7]
+    0x8b, 0x04, 0x24, // 1018 mov eax, [esp]
+    0x01, 0xd0, // 101b add eax, edx
+    0xc6, 0x00, 0x01, // 101d mov byte [eax], 1
+    0x83, 0x04, 0x24, 0x01, // 1020 add dword [esp], 1
+    0x8b, 0x04, 0x24, // 1024 mov eax, [esp]
+    0x3b, 0x44, 0x24, 0x2c, // 1027 cmp eax, [esp + 0x2c]
+    0x72, 0xe7, // 102b jb 0x1014
+    0x0f, 0xb6, 0x44, 0x24, 0x08, // 102d movzx eax, byte [esp + 8]
+    0x83, 0xc4, 0x28, // 1032 add esp, 0x28
+    0xc3, // 1035 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // padding
+];
+
+/// A frame object's extent is bounded by the frame (D761): the index's range is MAY evidence, so
+/// the buffer ends at the entry stack pointer, 0x21 bytes up, and `afv` states it.
+#[test]
+fn an_index_bounded_only_by_its_type_reaches_no_further_than_the_frame() {
+    let functions = [("f", BASE, 0x36)];
+    let literal = common::Literal::of_code(TYPE_BOUNDED_INDEX, &functions).in_i386();
+    let mut open = r2engine::program::OpenProgram::of(literal);
+    let prepared = open.prepared(BASE).expect("it prepares");
+    let slots = &prepared.artifact().artifact().certificates().stack_slots;
+    let buffer = (slots.values()).find(|slot| slot.offset == -0x21);
+    assert_eq!(buffer.map(|slot| slot.size), Some(Some(0x21)), "{slots:?}");
+    let info = open.function_info(BASE).expect("it is described");
+    let local = (info.locals.iter()).find(|local| local.offset == -0x21);
+    assert!(
+        local.is_some_and(|local| local.ty.contains("264")),
+        "{:?}",
+        info.locals
+    );
+}
+
 /// A masked byte store and a store at an index no range bounds into one stack buffer, then a read
 /// past the 16 bytes the mask admits. The mask alone proved a 16-byte array that nothing reads, so
 /// staged elided both stores.
