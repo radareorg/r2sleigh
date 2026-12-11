@@ -1471,6 +1471,30 @@ fn sole_call_instruction(artifact: &SsaArtifact) -> crate::CanonicalInstructionI
     }
 }
 
+/// The callee widths a test states are the ones the artifact's context reads, as the trusted
+/// path's are (D610): a load of 8 through the first argument, nothing through the second.
+#[cfg(feature = "test-support")]
+#[test]
+fn stated_callee_widths_reach_the_machine_context() {
+    let mut block = R2ILBlock::new(0x1000, 4);
+    block.push(R2ILOp::Call {
+        target: make_const(0x2000, 8),
+    });
+    let loads = crate::ArgumentWidths::stated([(0, crate::AccessWidths::of(8))]);
+    let artifact = SsaArtifact::for_decompile_with_callee_widths(
+        &[block],
+        crate::DecompileInputs::default(),
+        std::sync::Arc::new(BTreeMap::from([(0x2000, loads)])),
+    )
+    .expect("prepared");
+    let stated = artifact.machine_context().callee_dereferenced(0x2000);
+    assert_eq!(
+        stated.and_then(|widths| widths.at(0)),
+        Some(crate::AccessWidths::of(8))
+    );
+    assert_eq!(stated.and_then(|widths| widths.at(1)), None);
+}
+
 /// x86-64 `call rax; ret`, its interface stating a variadic tail no format counts (D776).
 fn indirect_variadic_call_artifact() -> SsaArtifact {
     let rax = CanonicalStorageId {

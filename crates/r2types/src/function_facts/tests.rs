@@ -849,6 +849,88 @@ fn function_facts_owns_canonical_call_render_disposition() {
     assert_eq!(fact.proof_values, vec![arg]);
 }
 
+/// A function declared `void` that ends in a tail call to a callee returning in rax discards the
+/// result: the transfer is a void return, never `return callee();` (D776).
+#[test]
+fn a_void_function_s_tail_call_to_a_value_returning_callee_is_a_void_return() {
+    let register = |offset| r2ssa::CanonicalStorageId {
+        space: r2ssa::CanonicalStorageSpace::Register,
+        offset,
+        size: 8,
+    };
+    let target = r2ssa::CanonicalStorageId {
+        space: r2ssa::CanonicalStorageSpace::Constant,
+        offset: 0x402000,
+        size: 8,
+    };
+    let mut block = R2ILBlock::new(0x401000, 4);
+    block.stamp_instruction(0, 0x401000);
+    block.push(R2ILOp::Branch {
+        target: Varnode::constant(0x402000, 8),
+    });
+    let revision = b"void-tail".to_vec();
+    let function_interface = r2ssa::SourceFunctionInterface::new_exact(
+        revision.clone(),
+        r2source::ConventionId::SysVAmd64,
+        [],
+        r2ssa::SourceFunctionReturn::Void,
+        [],
+    )
+    .and_then(|interface| interface.with_return_address_storage(register(0x30)))
+    .and_then(|interface| interface.with_stack_pointer_storage(register(0x28)))
+    .expect("an exact void interface");
+    let identity = r2ssa::SourceCallSiteIdentity::new(0x401000, target);
+    let call_interface = r2ssa::SourceCallSiteInterface::new(
+        revision,
+        identity,
+        true,
+        r2source::ConventionId::SysVAmd64,
+        [],
+        false,
+        r2ssa::SourceCallResult::register(register(0x00)),
+    )
+    .expect("an exact call-site interface");
+    let conventions = r2source::convention::testing::model(r2ssa::ConventionId::SysVAmd64)
+        .killed([register(0x00), register(0x10), register(0x18)])
+        .preserved([register(0x20), register(0x28), register(0x30)])
+        .conventions();
+    let prepared = r2ssa::SsaArtifact::for_decompile_with(
+        &[block],
+        r2ssa::DecompileInputs {
+            arch: Some(&x86_stack_home_arch()),
+            function_interface: Some(function_interface),
+            conventions: Some(conventions),
+            call_site_interfaces: vec![call_interface],
+            tail_call_identities: vec![identity],
+            ..Default::default()
+        },
+    )
+    .expect("prepared");
+    let certificate = (prepared.certificates().callsites.values())
+        .next()
+        .expect("a call");
+    assert_eq!(certificate.transfer, r2ssa::CallSiteTransfer::TailCall);
+    let boundary = &prepared.facts().boundaries.calls[&certificate.call_site];
+    assert!(
+        boundary.results_complete
+            && matches!(
+                boundary.result_kind,
+                Some(r2ssa::SourceCallResult::Register { .. })
+            ),
+        "{boundary:#?}"
+    );
+    let render = prepared_call_render_facts(&prepared);
+    let fact = render
+        .by_callsite
+        .values()
+        .next()
+        .expect("the call's render fact");
+    assert_eq!(
+        fact.disposition,
+        CallsiteRenderDisposition::TerminalVoidReturn
+    );
+}
+
 /// A call's render disposition reads the boundary's variadic state (D776): a call stated fixed is
 /// a statement, and one stated variadic whose tail no count states is a residual.
 #[test]

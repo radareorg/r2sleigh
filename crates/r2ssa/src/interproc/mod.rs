@@ -295,6 +295,16 @@ impl ArgumentWidths {
         }
     }
 
+    /// Widths a callee accesses through the arguments at the positions given, as its body would.
+    #[cfg(feature = "test-support")]
+    pub fn stated(positions: impl IntoIterator<Item = (usize, AccessWidths)>) -> Self {
+        let mut widths = Self::default();
+        for (position, accessed) in positions {
+            widths.join(position, accessed);
+        }
+        widths
+    }
+
     /// The widths at `position`, none where nothing is accessed through it.
     pub fn at(&self, position: usize) -> Option<AccessWidths> {
         match self.0.get(position) {

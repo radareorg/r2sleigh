@@ -24,6 +24,8 @@ sleigh-config = ["dep:sleigh-config", "r2sleigh-lift/x86"]
 oracles = ["r2sleigh-lift/oracles"]
 # Count each element a function-scale table hands out (`dense::element_visits`, ROADMAP D417).
 work-meter = []
+# Test only: constructors another crate's tests build inputs with that only the trusted path sets (D776).
+test-support = []
 
 [dev-dependencies]
 # `#[mutants::skip]` marks code `cargo mutants` must not mutate, with its reason beside it.

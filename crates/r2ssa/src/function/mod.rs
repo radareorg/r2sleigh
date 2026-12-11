@@ -1387,6 +1387,25 @@ impl SsaArtifact {
     /// Build decompiler-prepared SSA from the blocks and whatever the source
     /// knows about them.
     pub fn for_decompile_with(blocks: &[R2ILBlock], inputs: DecompileInputs<'_>) -> Option<Self> {
+        Self::decompile_with(blocks, inputs, None)
+    }
+
+    /// [`Self::for_decompile_with`], each direct callee accessing what it is handed at the widths
+    /// `dereferenced` states, as the trusted path reads them off the callees' bodies (D610).
+    #[cfg(feature = "test-support")]
+    pub fn for_decompile_with_callee_widths(
+        blocks: &[R2ILBlock],
+        inputs: DecompileInputs<'_>,
+        dereferenced: CalleeWidths,
+    ) -> Option<Self> {
+        Self::decompile_with(blocks, inputs, Some(dereferenced))
+    }
+
+    fn decompile_with(
+        blocks: &[R2ILBlock],
+        inputs: DecompileInputs<'_>,
+        dereferenced: Option<CalleeWidths>,
+    ) -> Option<Self> {
         let DecompileInputs {
             arch,
             function_interface,
@@ -1409,6 +1428,9 @@ impl SsaArtifact {
             tail_call_identities,
         );
         machine_context.set_callee_preserved(callees.preserved().clone());
+        if let Some(dereferenced) = dereferenced {
+            machine_context.set_callee_dereferenced(dereferenced);
+        }
         let function = SSAFunction::from_blocks_for_decompile_with_interface_and_control(
             blocks,
             arch,

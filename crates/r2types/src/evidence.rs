@@ -228,10 +228,10 @@ fn handed_dereferenced(
     // A call whose arguments are not all stated, or one no certificate states, may be handed any
     // parameter: each may then be accessed at a width nothing states.
     let (certificates, boundaries) = (&source.certificates().callsites, &source.facts().boundaries);
-    let unstated = certificates.len() < source.facts().call_sites.by_id.len()
-        || (certificates.keys()).any(|site| {
-            !(boundaries.calls.get(site)).is_some_and(|boundary| boundary.arguments_complete)
-        });
+    let unstated = (source.facts().call_sites.by_id.keys()).any(|site| {
+        !certificates.contains_key(site)
+            || !(boundaries.calls.get(site)).is_some_and(|boundary| boundary.arguments_complete)
+    });
     let parameters = source.facts().boundaries.parameters.values();
     let entries = parameters
         .filter_map(|parameter| parameter.value())
@@ -2069,6 +2069,116 @@ mod tests {
                 .as_ref()
                 .and_then(|signature| signature.params[0].ty.as_ref()),
             Some(&unsigned)
+        );
+    }
+
+    fn register(offset: u64) -> r2ssa::CanonicalStorageId {
+        r2ssa::CanonicalStorageId {
+            space: r2ssa::CanonicalStorageSpace::Register,
+            offset,
+            size: 8,
+        }
+    }
+
+    /// `f(p)`'s interfaces: `p` in rdi, and each `(at, target, variadic)` call handed rdi where fixed.
+    fn handed_on_interfaces(
+        calls: Vec<(u64, u64, bool)>,
+    ) -> (
+        r2ssa::SourceFunctionInterface,
+        Vec<r2ssa::SourceCallSiteInterface>,
+    ) {
+        let revision = b"handed-on".to_vec();
+        let slot = r2source::SourceSlot::integer(0);
+        let function = r2ssa::SourceFunctionInterface::new_exact(
+            revision.clone(),
+            r2source::ConventionId::SysVAmd64,
+            [r2ssa::SourceAbiParameterSpec::new(0, register(0x10), slot)],
+            r2ssa::SourceFunctionReturn::Void,
+            [],
+        )
+        .and_then(|interface| interface.with_return_address_storage(register(0x30)))
+        .and_then(|interface| interface.with_stack_pointer_storage(register(0x28)))
+        .expect("an exact interface");
+        let constant = |offset| r2ssa::CanonicalStorageId {
+            space: r2ssa::CanonicalStorageSpace::Constant,
+            offset,
+            size: 8,
+        };
+        let calls = (calls.into_iter())
+            .map(|(at, target, variadic)| {
+                let arguments = (!variadic)
+                    .then(|| r2ssa::SourceCallArgumentSpec::new(0, register(0x10)))
+                    .into_iter();
+                r2ssa::SourceCallSiteInterface::new(
+                    revision.clone(),
+                    r2ssa::SourceCallSiteIdentity::new(at, constant(target)),
+                    true,
+                    r2source::ConventionId::SysVAmd64,
+                    arguments,
+                    variadic,
+                    r2ssa::SourceCallResult::Void,
+                )
+                .expect("an exact call-site interface")
+            })
+            .collect();
+        (function, calls)
+    }
+
+    /// x86-64 `f(p)`: `call 0x402000` loading 8 bytes through rdi, then `call 0x403000`, variadic
+    /// with no count, where `unstated_call` (D610, D776); no `ret`, whose effect opens every width.
+    fn handed_on(unstated_call: bool) -> Option<r2ssa::AccessWidths> {
+        use r2il::{ArchSpec, R2ILBlock, R2ILOp, RegisterDef, Varnode};
+        let mut arch = ArchSpec::new("x86-64");
+        for (name, offset) in [("rax", 0x00), ("rdi", 0x10), ("rsp", 0x28), ("rip", 0x30)] {
+            arch.add_register(RegisterDef::new(name, offset, 8));
+        }
+        let mut block = R2ILBlock::new(0x401000, 8);
+        block.stamp_instruction(0, 0x401000);
+        block.push(R2ILOp::Call {
+            target: Varnode::constant(0x402000, 8),
+        });
+        let mut calls = vec![(0x401000, 0x402000, false)];
+        if unstated_call {
+            block.stamp_instruction(1, 0x401005);
+            block.push(R2ILOp::Call {
+                target: Varnode::constant(0x403000, 8),
+            });
+            calls.push((0x401005, 0x403000, true));
+        }
+        let (function_interface, call_site_interfaces) = handed_on_interfaces(calls);
+        let conventions = r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
+            .arguments(r2source::convention::SlotClass::Integer, [register(0x10)])
+            .preserved([0x00, 0x10, 0x28, 0x30].map(register))
+            .conventions();
+        let loads = r2ssa::ArgumentWidths::stated([(0, r2ssa::AccessWidths::of(8))]);
+        let source = r2ssa::SsaArtifact::for_decompile_with_callee_widths(
+            &[block],
+            r2ssa::DecompileInputs {
+                arch: Some(&r2ssa::Arch::new(arch)),
+                function_interface: Some(function_interface),
+                conventions: Some(conventions),
+                call_site_interfaces,
+                ..Default::default()
+            },
+            std::sync::Arc::new(BTreeMap::from([(0x402000, loads)])),
+        )
+        .expect("prepared");
+        let entry = (source.facts().boundaries.parameters.get(&0))
+            .and_then(|parameter| parameter.value())
+            .expect("p's entry value");
+        let signedness = IdMap::new(source.graph().values.len());
+        solve_evidence_types(&source, &BTreeMap::new(), &signedness, 64).handed_dereferenced(entry)
+    }
+
+    /// A parameter handed whole to a callee that loads 8 bytes through it is accessed at 8 bytes;
+    /// a call whose arguments the boundary does not state may be handed it too, at any width.
+    #[test]
+    fn a_handed_parameter_takes_its_callees_widths_open_where_a_call_is_unstated() {
+        let eight = r2ssa::AccessWidths::of(8);
+        assert_eq!(handed_on(false), Some(eight));
+        assert_eq!(
+            handed_on(true),
+            Some(eight.join(r2ssa::AccessWidths::OPEN_ONLY))
         );
     }
 }
