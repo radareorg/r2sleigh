@@ -193,7 +193,7 @@ fn unchecked(
             merged.extend(phi.sources.iter().map(|(_, source)| *source));
         }
         for (id, op) in block.sited() {
-            op.for_each_source(|source| {
+            op.sources().for_each(|source| {
                 uses.get_or_insert_with(*source, Vec::new).push((id, op));
             });
             if let SSAOp::Load { dst, addr, .. } = op {
@@ -310,7 +310,9 @@ pub(crate) fn inserted_addresses(
             match op {
                 SSAOp::Load { addr, .. } if inserted.contains(id) => work.push(*addr),
                 _ if inserted.contains(id) => {}
-                _ => op.for_each_source(|source| *reads.get_or_insert_with(*source, || 0) += 1),
+                _ => op
+                    .sources()
+                    .for_each(|source| *reads.get_or_insert_with(*source, || 0) += 1),
             }
             if let SSAOp::IntAdd { dst, .. } | SSAOp::IntSub { dst, .. } | SSAOp::Copy { dst, .. } =
                 op
@@ -510,7 +512,7 @@ fn unread_words(func: &SSAFunction, inserted: &IdSet<OpId>, words: &[OpId]) -> V
             loaded.extend(op.dst().map(|dst| (id, *dst)));
         }
         if !inserted.contains(id) {
-            op.for_each_source(|source| {
+            op.sources().for_each(|source| {
                 read.insert(*source);
             });
         }

@@ -628,7 +628,7 @@ pub fn validate_ssa_function(function: &SSAFunction) -> Result<(), SsaIntegrityE
         for (op_idx, op) in block.ops().iter().enumerate() {
             let mut zero_width_source = None;
             let mut source_idx = 0usize;
-            op.for_each_source(|source| {
+            op.sources().for_each(|source| {
                 let source = var(source);
                 if zero_width_source.is_none() && source.size == 0 {
                     zero_width_source = Some((source_idx, source.clone()));

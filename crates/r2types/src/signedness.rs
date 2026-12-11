@@ -132,7 +132,7 @@ fn live_values<V: DenseId>(
     }
     let mut pending = returned.into_iter().collect::<Vec<_>>();
     for (op, _) in operations.iter().filter(|(op, _)| op.dst().is_none()) {
-        op.for_each_source(|source| pending.push(*source));
+        op.sources().for_each(|source| pending.push(*source));
     }
     let mut live = IdSet::default();
     while let Some(value) = pending.pop() {
@@ -141,7 +141,7 @@ fn live_values<V: DenseId>(
         }
         pending.extend(merged.get(value).into_iter().flatten().copied());
         if let Some((op, _)) = definitions.get(value).map(|index| operations[*index]) {
-            op.for_each_source(|source| pending.push(*source));
+            op.sources().for_each(|source| pending.push(*source));
         }
     }
     live
@@ -178,7 +178,7 @@ fn control_condition_values<V: DenseId>(
         if !condition_carrier_op(op, facts) {
             continue;
         }
-        op.for_each_source(|source| {
+        op.sources().for_each(|source| {
             if !facts(*source).1 && !values.contains(*source) {
                 pending.push(*source);
             }

@@ -150,7 +150,7 @@ pub(crate) fn computed<V>(
     // No operation folds over more than three operands (`r2il::eval::apply`), so no allocation.
     let mut words = [r2il::eval::Word::new(0, 1).ok()?; 3];
     let (mut count, mut fits) = (0, true);
-    op.for_each_source(|source| {
+    op.sources().for_each(|source| {
         let word = (operands.get(count))
             .and_then(|value| r2il::eval::Word::new(u128::from(*value), facts(source).0).ok());
         match (words.get_mut(count), word) {

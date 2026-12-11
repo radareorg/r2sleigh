@@ -335,11 +335,12 @@ fn fold(
                 // Unknown until it is folded, so a malformed cycle through it reads no constant.
                 known.insert(var, None);
                 pending.push((var, true));
-                op.for_each_source(|source| pending.push((*source, false)));
+                op.sources()
+                    .for_each(|source| pending.push((*source, false)));
                 continue;
             }
             let (mut operands, mut count, mut all) = ([0; 3], 0, true);
-            op.for_each_source(|source| {
+            op.sources().for_each(|source| {
                 let value = literal(*source).or_else(|| known.get(*source).copied().flatten());
                 match (operands.get_mut(count), value) {
                     (Some(slot), Some(value)) => *slot = value,

@@ -5016,21 +5016,6 @@ impl SSAFunction {
         self.blocks.iter().flat_map(|b| b.ops().iter())
     }
 
-    /// Iterate over all source uses in all blocks.
-    pub fn for_each_source<F: FnMut(u64, SourceRef<'_>)>(&self, mut f: F) {
-        for block in self.blocks() {
-            block.for_each_source(|src| {
-                f(
-                    block.addr,
-                    SourceRef {
-                        var: self.var(*src.var),
-                        site: src.site,
-                    },
-                );
-            });
-        }
-    }
-
     /// The storage an entry-lane projection stands for.
     pub fn formal_projection_storage(&self, id: VarId) -> Option<CanonicalStorageId> {
         self.formal_projections.get(id).copied()
@@ -5427,7 +5412,7 @@ impl<V> SSABlock<V> {
     pub fn for_each_op_source<F: FnMut(SourceRef<'_, V>)>(&self, mut f: F) {
         for (op_idx, op) in self.ops().iter().enumerate() {
             let mut src_idx = 0usize;
-            op.for_each_source(|src| {
+            op.sources().for_each(|src| {
                 f(SourceRef {
                     var: src,
                     site: SourceSite::Op { op_idx, src_idx },
@@ -5438,7 +5423,7 @@ impl<V> SSABlock<V> {
     }
 
     /// Visit all source variables (phis first, then ops) in index order.
-    pub fn for_each_source<F: FnMut(SourceRef<'_, V>)>(&self, mut f: F) {
+    pub(crate) fn for_each_source<F: FnMut(SourceRef<'_, V>)>(&self, mut f: F) {
         self.for_each_phi_source(&mut f);
         self.for_each_op_source(f);
     }
