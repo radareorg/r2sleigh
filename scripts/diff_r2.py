@@ -77,6 +77,7 @@ import json
 import pathlib
 import re
 import signal
+import struct
 import subprocess
 import sys
 import threading
@@ -807,9 +808,92 @@ FDE = re.compile(r"FDE cie=\S+ pc=([0-9a-f]+)\.\.\.?([0-9a-f]+)")
 
 def frame_descriptions(binary, timeout):
     """Each `.eh_frame` FDE's code range, `objdump --dwarf=frames`'s rows: the container's statement a
-    judgment of an entry cites. Empty where objdump is missing or fails."""
+    judgment of an entry cites; where objdump finds none, the FDEs `PT_GNU_EH_FRAME`'s table names
+    (an image with no `.eh_frame` section, D785). Empty where neither states one."""
     out, _, _ = run(["objdump", "--dwarf=frames", str(binary)], timeout)
-    return ["{} {}".format(*match.groups()) for match in FDE.finditer(out)]
+    found = ["{} {}".format(*match.groups()) for match in FDE.finditer(out)]
+    if not found:
+        try:
+            found = ["{:016x} {:016x}".format(low, high) for low, high in indexed_frames(binary.read_bytes())]
+        except (IndexError, ValueError, KeyError, struct.error):
+            found = []
+    return found
+
+
+def indexed_frames(data):
+    """The (start, end) of each FDE a little-endian ELF64's `.eh_frame_hdr` search table names, read
+    from the program headers alone, as the unwinder does; empty where the header states no table."""
+    if data[:6] != b"\x7fELF\x02\x01":
+        return []
+    phoff, = struct.unpack_from("<Q", data, 0x20)
+    phentsize, phnum = struct.unpack_from("<HH", data, 0x36)
+    headers = [struct.unpack_from("<IIQQQQQQ", data, phoff + i * phentsize) for i in range(phnum)]
+    loads = [(h[3], h[2], h[5]) for h in headers if h[0] == 1]  # PT_LOAD: vaddr, offset, filesz
+
+    def at(vaddr):
+        held = next((off + vaddr - va for va, off, size in loads if va <= vaddr < va + size), None)
+        if held is None:
+            raise ValueError("no PT_LOAD holds {:#x}".format(vaddr))
+        return held
+
+    def pointer(encoding, place):
+        """The value at file offset `place` (address `vaddr(place)`), and its width."""
+        form = {0x0: "<Q", 0x2: "<H", 0x3: "<I", 0x4: "<Q", 0xa: "<h", 0xb: "<i", 0xc: "<q"}[encoding & 0xf]
+        return struct.unpack_from(form, data, place)[0], struct.calcsize(form)
+
+    def uleb(place):
+        value = shift = 0
+        while True:
+            byte = data[place]
+            place += 1
+            value |= (byte & 0x7f) << shift
+            shift += 7
+            if byte < 0x80:
+                return value, place
+
+    hdr = next((h for h in headers if h[0] == 0x6474E550), None)  # PT_GNU_EH_FRAME
+    if hdr is None:
+        return []
+    base, start = hdr[3], hdr[2]
+    version, ptr_enc, count_enc, table_enc = data[start:start + 4]
+    if version != 1 or count_enc == 0xff or table_enc != 0x3b:  # datarel|sdata4, what linkers write
+        return []
+    place = start + 4
+    _, width = pointer(ptr_enc, place)
+    count, count_width = pointer(count_enc, place + width)
+    place += width + count_width
+    frames = []
+    for row in range(count):
+        _, fde = struct.unpack_from("<ii", data, place + 8 * row)
+        fde_vaddr = base + fde
+        offset = at(fde_vaddr)
+        cie_vaddr = fde_vaddr + 4 - struct.unpack_from("<I", data, offset + 4)[0]
+        encoding = fde_encoding(data, at(cie_vaddr), uleb)
+        value, width = pointer(encoding, offset + 8)
+        low = (fde_vaddr + 8 + value if encoding & 0x70 == 0x10 else value) & (2**64 - 1)
+        length, _ = pointer(encoding & 0x0f, offset + 8 + width)
+        frames.append((low, low + length))
+    return sorted(frames)
+
+
+def fde_encoding(data, cie, uleb):
+    """The pointer encoding a CIE's `R` augmentation states for its FDEs (absptr without one)."""
+    augmentation = data[cie + 9:data.index(b"\0", cie + 9)].decode()
+    place = cie + 10 + len(augmentation)
+    _, place = uleb(place)  # code alignment
+    _, place = uleb(place)  # data alignment (sleb; only its length matters here)
+    _, place = uleb(place)  # return address register (v3; v1's byte reads the same below 0x80)
+    if not augmentation.startswith("z"):
+        return 0
+    _, place = uleb(place)
+    for letter in augmentation[1:]:
+        if letter == "R":
+            return data[place]
+        if letter == "P":
+            place += 1 + {0x0: 8, 0x2: 2, 0x3: 4, 0x4: 8, 0xa: 2, 0xb: 4, 0xc: 8}[data[place] & 0xf]
+        else:
+            place += 1  # L
+    return 0
 
 
 def sections(lines):

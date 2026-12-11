@@ -1,29 +1,21 @@
 //! What the binary's call-frame information says about each function's frame.
 //!
-//! `.eh_frame` survives `strip --strip-all`: the C++ runtime and every
-//! unwinder need it, so a stripped binary still states, for each function it
-//! covers, where the function starts and ends and where it saves each register
-//! it preserves. That is a fact the container states, not one inferred from
-//! the code, and the frame partition takes its save slots as boundaries no
-//! local may cross.
+//! `.eh_frame` survives `strip --strip-all`: every unwinder needs it, so a stripped binary still
+//! states, for each function it covers, where it starts and ends and where it saves each register
+//! it preserves. That is a container fact, and the frame partition takes its save slots as
+//! boundaries no local may cross.
 //!
-//! Each save is placed relative to the stack pointer on entry. The CFI places
-//! it relative to the CFA, and the CFA at the function's first address is the
-//! entry stack pointer plus a constant the CIE states (`rsp + 8` on x86-64,
-//! `sp + 0` on AArch64). A frame whose CFA at entry is not stated that way, or
-//! is not stated from the stack pointer, has its extent read and its saves
-//! refused: a slot placed from a guessed CFA would be a guessed boundary.
+//! Each save is placed from the stack pointer on entry: the CFA at the function's first address is
+//! that plus a constant the CIE states (`rsp + 8` on x86-64, `sp + 0` on AArch64). A frame whose
+//! entry CFA is not stated so has its extent read and its saves refused, as a slot placed from a
+//! guessed CFA is a guessed boundary. The first row also states how control enters the frame: as a
+//! call leaves it, or, for a split-off part, with its parent's frame.
 //!
-//! The first row also states how control enters the frame: in the state a call
-//! leaves, or in some other, as a split-off part of a function is entered by
-//! its parent's jump with the parent's frame.
-//!
-//! It fails closed per entry. An FDE that does not parse is skipped; the rest
-//! of the section is still read.
-//!
-//! A relocatable object's frames are read at the placed section base, and an
-//! FDE's start is where the record at its `pc_begin` field resolves: the field
-//! holds zero until a static link fills it. An FDE no record resolves is refused.
+//! It fails closed per entry: an FDE that does not parse is skipped, the rest still read. A
+//! relocatable object's frames are read at the placed section base, each FDE starting where the
+//! record at its `pc_begin` field resolves (zero until a static link fills it), or refused.
+//! With no `.eh_frame` section, each FDE `PT_GNU_EH_FRAME`'s search table names is read from the
+//! segment holding `eh_frame_ptr`, as the unwinder does; without a table, none (no end is stated).
 
 use std::collections::BTreeMap;
 
@@ -59,6 +51,35 @@ pub(crate) fn call_state(architecture: object::Architecture) -> Option<CallState
     })
 }
 
+/// The `PT_GNU_EH_FRAME` segment: `.eh_frame_hdr`'s bytes at the address the loader maps them.
+#[derive(Clone, Copy)]
+pub(crate) struct Header<'data> {
+    pub address: u64,
+    pub bytes: &'data [u8],
+}
+
+impl<'data> Header<'data> {
+    fn parse(
+        &self,
+        endian: gimli::RunTimeEndian,
+        address_size: u8,
+    ) -> Option<gimli::ParsedEhFrameHdr<gimli::EndianSlice<'data, gimli::RunTimeEndian>>> {
+        let bases = gimli::BaseAddresses::default().set_eh_frame_hdr(self.address);
+        let header = gimli::EhFrameHdr::new(self.bytes, endian);
+        header.parse(&bases, address_size).ok()
+    }
+
+    /// The address the header's `eh_frame_ptr` names: where `.eh_frame` begins.
+    pub(crate) fn eh_frame(&self, little: bool, is_64: bool) -> Option<u64> {
+        let endian = match little {
+            true => gimli::RunTimeEndian::Little,
+            false => gimli::RunTimeEndian::Big,
+        };
+        let parsed = self.parse(endian, if is_64 { 8 } else { 4 })?;
+        parsed.eh_frame_ptr().direct().ok()
+    }
+}
+
 /// What relocates a relocatable object's frames: where each section is placed, and where each record resolves, by its place, sorted.
 pub(crate) struct Relocated<'a> {
     pub placed: &'a dyn Fn(&object::read::Section<'_, '_>) -> u64,
@@ -69,6 +90,7 @@ pub(crate) struct Relocated<'a> {
 /// indirect pointer reaches; a relocatable object states none, so its frames read no table.
 struct Tables<'a> {
     writes: &'a [LoaderWrite],
+    /// Each section with an address, then each loaded segment: a region no section names.
     sections: Vec<(u64, &'a [u8])>,
     little: bool,
     /// The image's pointer size, an `absptr` field's width.
@@ -92,7 +114,7 @@ impl Tables<'_> {
         }
     }
 
-    /// The bytes from `at` to the end of the section holding it.
+    /// The bytes from `at` to the end of the section holding it, or of the segment where none does.
     fn bytes(&self, at: u64) -> Option<&[u8]> {
         let (start, data) = (self.sections.iter())
             .find(|(start, data)| *start <= at && at - *start < data.len() as u64)?;
@@ -127,10 +149,11 @@ impl Tables<'_> {
 /// Read every frame `.eh_frame` and `.debug_frame` describe.
 pub(crate) fn read(
     file: &object::File<'_>,
+    header: Option<Header<'_>>,
     relocated: Option<&Relocated<'_>>,
     writes: &[LoaderWrite],
 ) -> UnwindFrames {
-    use object::{Object as _, ObjectSection as _};
+    use object::{Object as _, ObjectSection as _, ObjectSegment as _};
     let endian = match file.endianness() {
         object::Endianness::Little => gimli::RunTimeEndian::Little,
         object::Endianness::Big => gimli::RunTimeEndian::Big,
@@ -148,7 +171,8 @@ pub(crate) fn read(
     };
     let targets = relocated.map(|relocated| relocated.targets);
     let mut bases = gimli::BaseAddresses::default();
-    if let Some((address, _)) = section(".eh_frame_hdr") {
+    let header_address = section(".eh_frame_hdr").map(|(address, _)| address);
+    if let Some(address) = header_address.or(header.map(|header| header.address)) {
         bases = bases.set_eh_frame_hdr(address);
     }
     if let Some((address, _)) = section(".text") {
@@ -162,12 +186,22 @@ pub(crate) fn read(
         sections: (file.sections())
             .filter(|section| section.address() != 0)
             .filter_map(|section| Some((section.address(), section.data().ok()?)))
+            .chain(
+                (file.segments())
+                    .filter_map(|segment| Some((segment.address(), segment.data().ok()?))),
+            )
             .collect(),
         little: endian == gimli::RunTimeEndian::Little,
         pointer: usize::from(address_size),
     };
-    let reading = Reading { call, tables };
-    let mut frames = UnwindFrames::default();
+    let mut reading = Reading {
+        call,
+        tables,
+        endian,
+        address_size,
+        context: gimli::UnwindContext::new(),
+        frames: UnwindFrames::default(),
+    };
     if let Some((address, data)) = section(".eh_frame") {
         let mut eh_frame = gimli::EhFrame::new(data, endian);
         eh_frame.set_address_size(address_size);
@@ -177,7 +211,9 @@ pub(crate) fn read(
             data,
             targets,
         });
-        read_section(&eh_frame, &bases, at, &reading, &mut frames);
+        reading.section(&eh_frame, &bases, at);
+    } else if let Some(header) = header {
+        reading.indexed(file, header, &bases);
     }
     if let Some((address, data)) = section(".debug_frame") {
         let mut debug_frame = gimli::DebugFrame::new(data, endian);
@@ -187,67 +223,116 @@ pub(crate) fn read(
             data,
             targets,
         });
-        read_section(&debug_frame, &bases, at, &reading, &mut frames);
+        reading.section(&debug_frame, &bases, at);
     }
+    let mut frames = reading.frames;
     frames.seal_pads();
     frames
 }
 
-/// What every FDE of either section is read with: the call state its rows read, the tables its LSDA reads.
+/// What every FDE of either section is read with: the call state its rows read, the tables its
+/// LSDA reads; and the frames read so far.
 struct Reading<'a> {
     call: Option<CallState>,
     tables: Tables<'a>,
+    endian: gimli::RunTimeEndian,
+    address_size: u8,
+    context: gimli::UnwindContext<usize>,
+    frames: UnwindFrames,
 }
 
-fn read_section<'a, S>(
-    section: &S,
-    bases: &gimli::BaseAddresses,
-    relocated: Option<Placed<'_>>,
-    reading: &Reading<'_>,
-    frames: &mut UnwindFrames,
-) where
-    S: gimli::UnwindSection<gimli::EndianSlice<'a, gimli::RunTimeEndian>>,
-    S::Offset: gimli::UnwindOffset<usize>,
-{
-    let Reading { call, ref tables } = *reading;
-    let mut context = gimli::UnwindContext::new();
-    let mut entries = section.entries(bases);
-    loop {
-        let entry = match entries.next() {
-            Ok(Some(entry)) => entry,
-            Ok(None) => break,
-            // A malformed length stops the walk: nothing after it can be found.
-            Err(_) => break,
-        };
-        let gimli::CieOrFde::Fde(partial) = entry else {
-            continue;
-        };
-        let Ok(fde) =
-            partial.parse(|section, bases, offset| section.cie_from_offset(bases, offset))
-        else {
-            continue;
-        };
-        if fde.len() == 0 {
-            continue;
-        }
-        let start = match relocated {
-            Some(placed) => {
-                let Some(start) = placed.start(fde.offset()) else {
-                    continue;
-                };
-                start
+impl Reading<'_> {
+    fn section<'a, S>(
+        &mut self,
+        section: &S,
+        bases: &gimli::BaseAddresses,
+        relocated: Option<Placed<'_>>,
+    ) where
+        S: gimli::UnwindSection<gimli::EndianSlice<'a, gimli::RunTimeEndian>>,
+        S::Offset: gimli::UnwindOffset<usize>,
+    {
+        let mut entries = section.entries(bases);
+        loop {
+            let entry = match entries.next() {
+                Ok(Some(entry)) => entry,
+                Ok(None) => break,
+                // A malformed length stops the walk: nothing after it can be found.
+                Err(_) => break,
+            };
+            let gimli::CieOrFde::Fde(partial) = entry else {
+                continue;
+            };
+            let Ok(fde) =
+                partial.parse(|section, bases, offset| section.cie_from_offset(bases, offset))
+            else {
+                continue;
+            };
+            let start = match relocated {
+                Some(placed) => placed.start(fde.offset()),
+                None => Some(fde.initial_address()),
+            };
+            if let Some(start) = start {
+                self.insert(section, bases, &fde, start);
             }
-            None => fde.initial_address(),
-        };
+        }
+    }
+
+    /// Each FDE `header`'s search table names, read from the loaded segment holding `.eh_frame`.
+    fn indexed(
+        &mut self,
+        file: &object::File<'_>,
+        header: Header<'_>,
+        bases: &gimli::BaseAddresses,
+    ) -> Option<()> {
+        use gimli::{EhFrame, UnwindSection as _};
+        use object::{Object as _, ObjectSegment as _};
+        let parsed = header.parse(self.endian, self.address_size)?;
+        let at = parsed.eh_frame_ptr().direct().ok()?;
+        let data = file.segments().find_map(|segment| {
+            let data = segment.data().ok()?;
+            let offset = usize::try_from(at.checked_sub(segment.address())?).ok()?;
+            (offset < data.len()).then(|| &data[offset..])
+        })?;
+        let mut eh_frame = EhFrame::new(data, self.endian);
+        eh_frame.set_address_size(self.address_size);
+        let bases = bases.clone().set_eh_frame(at);
+        let table = parsed.table()?;
+        let mut entries = table.iter(&bases);
+        // A malformed entry stops the walk: the rows after it are read at its width.
+        while let Ok(Some((_, pointer))) = entries.next() {
+            let Ok(fde) = (table.pointer_to_offset(pointer)).and_then(|offset| {
+                eh_frame.fde_from_offset(&bases, offset, EhFrame::cie_from_offset)
+            }) else {
+                continue;
+            };
+            self.insert(&eh_frame, &bases, &fde, fde.initial_address());
+        }
+        Some(())
+    }
+
+    /// One FDE's frame, from `start`; an empty or overflowing extent is skipped.
+    fn insert<'a, S>(
+        &mut self,
+        section: &S,
+        bases: &gimli::BaseAddresses,
+        fde: &gimli::FrameDescriptionEntry<gimli::EndianSlice<'a, gimli::RunTimeEndian>>,
+        start: u64,
+    ) where
+        S: gimli::UnwindSection<gimli::EndianSlice<'a, gimli::RunTimeEndian>>,
+        S::Offset: gimli::UnwindOffset<usize>,
+    {
+        if fde.len() == 0 {
+            return;
+        }
         let Some(end) = start.checked_add(fde.len()) else {
-            continue;
+            return;
         };
-        let (entry, saves) = call
-            .and_then(|call| rows(section, bases, &mut context, &fde, call))
+        let (entry, saves) = (self.call)
+            .and_then(|call| rows(section, bases, &mut self.context, fde, call))
             .unwrap_or_default();
         let personality = fde.cie().personality();
-        let (pads, lsda) = tables.read(personality, fde.lsda(), start..end);
-        frames.insert(UnwindFrame {
+        let (pads, lsda) = self.tables.read(personality, fde.lsda(), start..end);
+        self.frames.insert(UnwindFrame {
             start,
             end,
             saves,
@@ -421,7 +506,8 @@ mod tests {
 
     fn frames_of(bytes: &[u8]) -> UnwindFrames {
         let file = object::File::parse(bytes).expect("an object");
-        read(&file, None, &[])
+        let located = crate::roles::Located::of(&file);
+        read(&file, located.header(), None, &[])
     }
 
     /// The DWARF fixture is a clang x86-64 ELF; its `.eh_frame` describes every

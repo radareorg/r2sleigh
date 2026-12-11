@@ -1111,7 +1111,12 @@ impl Image {
             placed: &placed,
             targets: &targets,
         };
-        let unwind = unwind::read(&file, relocatable.then_some(&relocated), &loader_writes);
+        let unwind = unwind::read(
+            &file,
+            located.header(),
+            relocatable.then_some(&relocated),
+            &loader_writes,
+        );
         let languages = language::read(&file, &symbols);
 
         let mut entries = Vec::new();

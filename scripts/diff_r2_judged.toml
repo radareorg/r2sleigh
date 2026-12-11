@@ -1599,16 +1599,6 @@ verdict = "r2s-right"
 upstream = "anal.trycatch skips a cleanup pad (canal.c:684), so a call made only there has no reference"
 reason = "class D570, found by the round 14 exit's CI run (radare2 6.2.4, testbins 3bc992e70): 150 more calls made only in pumasim's cleanup pads; each call's block is reached from its function's entry only through an unwind (`u`) edge in `afb` (150 of 150), and the nearest stated pad at or below each states action 0 in every record (150 of 150 cleanup-only); e.g. 0x3cba6d `call _ZdaPvm` in QDir::readDirEntries (radare2 lists 0x3cb020 without it); radare2 6.2.4 skips cleanup pads (libr/core/canal.c:684)"
 
-[[judged]]
-command = "axt"
-binaries = "libhermes.so"
-corpus = "elf"
-lacking = "r2"
-r2s = '^\S+ 0x(9e0b0|9e0d0|a527c|a5458|a556c) \[CALL:--x\] bl '
-verdict = "r2s-right"
-upstream = "anal.trycatch skips a cleanup pad (canal.c:684), so a call made only there has no reference"
-reason = "class D570 on AArch64, found by the round 14 exit's CI run: 5 `bl operator delete` calls in libhermes.so's pads (getExecutedFunctions 0x9e0b0 and 0x9e0d0, hardenedHermesRuntimeConfig 0xa527c, makeHermesRuntime 0xa5458, makeThreadSafeHermesRuntime 0xa556c); each call's block is reached from its function's entry only through an unwind (`u`) edge in `afb` (5 of 5); radare2 lists each function and not the call, as it skips cleanup pads (libr/core/canal.c:684 at 6.2.4)"
-
 # ── The analysis verbs (ROADMAP D490): afl entries, afb blocks, afi noreturn, afv frame, axt references ──
 #
 # lacking   the side that does not state the fact: `r2` (r2s states it alone) or `r2s`
@@ -1843,14 +1833,6 @@ r2s = ' basis=(called|handed)$'
 r2 = '^<missing> refs='
 verdict = "deliberate"
 reason = "class A: r2s's aa follows each direct call and each code address handed to a call; radare2's aa is `af@@ sym.*;af@entry0;afva` (6.2.4 cmd_anal.inc.c:180) and follows neither (aaa's aac does). rust_nonnull_x86_64 0x5137b: r2s's fcn.502b0 calls it at 0x502d7, radare2 never analyses 0x502b0; ts3server 0x7bde70: fcn.79d0c0 hands it in `lea rdi, [0x7bde70]` at 0x79d110"
-
-[[judged]]
-command = "afl"
-binaries = "x86_64-pie-memimg"
-corpus = "elf"
-lacking = "r2s"
-verdict = "unfilled"
-reason = "class A: x86_64-pie-memimg entry0 hands 0x1139 to __libc_start_main (`lea rdi`), and 0x1030 is its PLT stub; radare2 lists main and fcn.00001030, r2s states neither, as the memory image's import is not stated. Owner ROADMAP I (the dynamic symbols of an ELF without section headers)"
 
 [[judged]]
 command = "afl"
