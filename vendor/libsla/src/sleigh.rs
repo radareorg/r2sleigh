@@ -553,22 +553,30 @@ struct PcodeDisassemblyOutput<'a> {
     instructions: Vec<PcodeInstruction>,
 }
 
-impl PcodeDisassemblyOutput<'_> {
-    fn space(&self, space: *mut sys::AddrSpace) -> AddressSpace {
-        let id = space as usize;
-        match self.spaces.iter().find(|known| known.id.raw_id() == id) {
-            Some(known) => known.clone(),
-            // SAFETY: Sleigh hands out only spaces it owns, which outlive the decode.
-            None => unsafe { &*space }.into(),
-        }
+/// `space` read from a specification's `spaces`, never through its name (a lock and a copy per read).
+fn known_space(spaces: &[AddressSpace], space: *mut sys::AddrSpace) -> AddressSpace {
+    let id = space as usize;
+    match spaces.iter().find(|known| known.id.raw_id() == id) {
+        Some(known) => known.clone(),
+        // SAFETY: Sleigh hands out only spaces it owns, which outlive the decode.
+        None => unsafe { &*space }.into(),
     }
+}
 
+fn known_address(spaces: &[AddressSpace], address: &sys::Address) -> Address {
+    Address {
+        offset: address.offset(),
+        address_space: known_space(spaces, address.address_space()),
+    }
+}
+
+impl PcodeDisassemblyOutput<'_> {
     fn varnode(&self, varnode: &sys::VarnodeData) -> VarnodeData {
         let size = sys::varnode_size(varnode);
         VarnodeData {
             address: Address {
                 offset: sys::varnode_offset(varnode),
-                address_space: self.space(sys::varnode_space(varnode)),
+                address_space: known_space(self.spaces, sys::varnode_space(varnode)),
             },
             size: size.try_into().unwrap_or_else(|err| {
                 panic!("unable to convert Ghidra varnode size: {size}. {err}")
@@ -586,10 +594,7 @@ impl api::PcodeEmit for PcodeDisassemblyOutput<'_> {
         input_variables: &CxxVector<sys::VarnodeData>,
     ) {
         let instruction = PcodeInstruction {
-            address: Address {
-                offset: address.offset(),
-                address_space: self.space(address.address_space()),
-            },
+            address: known_address(self.spaces, address),
             op_code: op_code.into(),
             inputs: input_variables
                 .into_iter()
@@ -640,12 +645,15 @@ impl InstructionLoader for InstructionBytes {
 
 /// Wrapper around the public load image API so that it can be converted to the native API.
 /// This is required in order to pass a trait object reference down into the native API.
-struct InstructionLoaderWrapper<'a>(&'a dyn InstructionLoader);
+struct InstructionLoaderWrapper<'a> {
+    loader: &'a dyn InstructionLoader,
+    spaces: &'a [AddressSpace],
+}
 
 impl InstructionLoaderWrapper<'_> {
     /// Returns true only if the requested number of instruction bytes are read.
     fn is_readable(&self, varnode: &VarnodeData) -> bool {
-        self.0
+        self.loader
             .load_instruction_bytes(varnode)
             .is_ok_and(|data| data.len() == varnode.size)
     }
@@ -659,10 +667,10 @@ impl api::LoadImage for InstructionLoaderWrapper<'_> {
     ) -> std::result::Result<(), String> {
         let varnode = VarnodeData {
             size: data.len(),
-            address: address.into(),
+            address: known_address(self.spaces, address),
         };
 
-        let loaded_data = self.0.load_instruction_bytes(&varnode)?;
+        let loaded_data = self.loader.load_instruction_bytes(&varnode)?;
         data[..loaded_data.len()].copy_from_slice(&loaded_data);
 
         Ok(())
@@ -784,14 +792,16 @@ impl GhidraSleighBuilder<HasSpec> {
                 source: Box::new(err),
             })?;
 
-        let spaces = (0..sleigh.num_spaces())
+        let spaces: Vec<AddressSpace> = (0..sleigh.num_spaces())
             // SAFETY: Address spaces returned from sleigh are safe to dereference
             .map(|i| AddressSpace::from(unsafe { &*sleigh.address_space(i) }))
             .collect();
+        let default_code_space = known_space(&spaces, sleigh.default_code_space());
         Ok(GhidraSpecification {
             sleigh,
             processor_spec: self.store,
             spaces,
+            default_code_space,
         })
     }
 }
@@ -806,6 +816,8 @@ pub struct GhidraSpecification {
     processor_spec: UniquePtr<sys::DocumentStorage>,
     /// The specification's address spaces, read once.
     spaces: Vec<AddressSpace>,
+    /// The space code executes in, one of `spaces`.
+    default_code_space: AddressSpace,
 }
 
 // SAFETY: once built, `&self` reaches only const C++ methods (the getters below and a decoder's
@@ -845,7 +857,7 @@ impl GhidraSpecification {
 
     /// Get the default address space for code execution
     pub fn default_code_space(&self) -> AddressSpace {
-        unsafe { &*self.sleigh.default_code_space() }.into()
+        self.default_code_space.clone()
     }
 
     /// List all available address spaces
@@ -985,7 +997,10 @@ impl Sleigh for GhidraSleigh {
             .specification
             .sys_address(&address)
             .expect("invalid address");
-        let loader = InstructionLoaderWrapper(loader);
+        let loader = InstructionLoaderWrapper {
+            loader,
+            spaces: &self.specification.spaces,
+        };
         let rust_loader = rust::RustLoadImage(&loader);
         let mut output = PcodeDisassemblyOutput {
             spaces: &self.specification.spaces,
@@ -1004,7 +1019,7 @@ impl Sleigh for GhidraSleigh {
             .context_targets()
             .iter()
             .map(|target| ContextTarget {
-                address: target.address().into(),
+                address: known_address(&self.specification.spaces, target.address()),
                 word: u32::try_from(target.word()).unwrap_or_default(),
                 mask: target.mask(),
                 value: target.value(),
@@ -1029,7 +1044,10 @@ impl Sleigh for GhidraSleigh {
             .specification
             .sys_address(&address)
             .expect("invalid address");
-        let loader = InstructionLoaderWrapper(loader);
+        let loader = InstructionLoaderWrapper {
+            loader,
+            spaces: &self.specification.spaces,
+        };
         let rust_loader = rust::RustLoadImage(&loader);
         let mut output = NativeDisassemblyOutput::default();
         let mut emitter = rust::RustAssemblyEmit(&mut output);
