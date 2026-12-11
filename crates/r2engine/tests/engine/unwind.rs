@@ -136,3 +136,42 @@ fn a_pads_walk_that_panics_refuses_that_walk_only() {
         index.coverage.unread
     );
 }
+
+/// `outer` again, its pad calling through RAX: the pad's bytes and its opaque call are the body's.
+const UNWINDING_OPAQUE: &[u8] = &[
+    0xe8, 0x1b, 0x00, 0x00, 0x00, // 0x1000 call 0x1020
+    0x83, 0xc0, 0x01, // 0x1005 add eax, 1
+    0xc3, // 0x1008 ret
+    0x89, 0xc7, // 0x1009 mov edi, eax (the pad)
+    0xff, 0xd0, // 0x100b call rax
+    0xc3, // 0x100d ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, 0xcc, 0xb8, 0x07, 0x00, 0x00, 0x00, // 0x1020 mov eax, 7
+    0xc3, // 0x1025 ret
+];
+
+/// The survey's extent and its unfollowed transfers count a pad's own instructions (D570).
+#[test]
+fn a_pads_bytes_and_opaque_call_join_the_surveyed_body() {
+    let surveyed = |lsda: Option<LsdaRead>| {
+        let functions = [("outer", BASE, 0xe), ("callee", CALLEE, 6)];
+        let literal = Literal::of_code(UNWINDING_OPAQUE, &functions);
+        let literal = match lsda {
+            Some(read) => {
+                literal.unwinding_to(BASE..BASE + 0xe, &[(BASE, BASE + 5, Some(PAD))], read)
+            }
+            None => literal,
+        };
+        let mut program = OpenProgram::of(literal);
+        let extent = program.function_extents().expect("surveyed")[&BASE];
+        let indirect = program
+            .references()
+            .expect("indexed")
+            .value
+            .coverage
+            .indirect;
+        (extent.bytes, indirect)
+    };
+    assert_eq!(surveyed(None), (9, Some(0)));
+    assert_eq!(surveyed(read()), (9 + 5, Some(1)));
+}

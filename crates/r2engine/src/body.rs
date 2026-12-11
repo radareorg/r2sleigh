@@ -28,6 +28,9 @@ use r2source::AdvisorySuccessorKind;
 
 use crate::discovery::Never;
 
+mod starts;
+use starts::Starts;
+
 use r2ssa::cfg::{BasicBlock, BlockTerminator};
 
 /// Longest instruction any supported architecture encodes, and the window
@@ -697,16 +700,16 @@ impl Trace {
             return;
         };
         let normal = &self.0.decoded;
-        let own = |at: &&u64| !normal.contains_key(*at);
+        let own = |at: &u64| !normal.contains(*at);
         let instructions = (pads.decoded.iter()).filter(|(at, _)| own(at));
         self.0.pad_extent = Some(Box::new(PadExtent {
-            unresolved: pads.unresolved_transfers(|at| !normal.contains_key(&at)),
-            spans: joined(instructions.clone().map(|(at, size)| (*at, *size))),
+            unresolved: pads.unresolved_transfers(|at| !normal.contains(at)),
+            spans: joined(instructions.clone()),
             blocks: (pads.leaders.iter())
-                .filter(|leader| pads.decoded.contains_key(leader))
-                .filter(own)
+                .filter(|leader| pads.decoded.contains(**leader))
+                .filter(|leader| own(leader))
                 .count(),
-            bytes: instructions.map(|(_, size)| u64::from(*size)).sum(),
+            bytes: instructions.map(|(_, size)| u64::from(size)).sum(),
         }));
         self.0.unwinds = Vec::new();
     }
@@ -794,7 +797,7 @@ impl Trace {
     pub fn exits_after(&self) -> impl Iterator<Item = u64> + '_ {
         let walk = &self.0;
         let through = (walk.halting.iter())
-            .filter_map(|call| Some(call.saturating_add(u64::from(*walk.decoded.get(call)?))));
+            .filter_map(|call| Some(call.saturating_add(u64::from(walk.decoded.get(*call)?))));
         (walk.gated.values().flatten().map(|(_, after)| *after)).chain(through)
     }
 
@@ -812,7 +815,7 @@ impl Trace {
 
     /// Whether the walk decoded an instruction that begins at `address`. `O(log n)`.
     pub fn begins(&self, address: u64) -> bool {
-        self.0.decoded.contains_key(&address)
+        self.0.decoded.contains(address)
     }
 
     /// The instructions the walk reached that enter the supervisor.
@@ -824,7 +827,7 @@ impl Trace {
     /// order with abutting instructions joined. Padding between blocks is no
     /// instruction of the body and lies in no range. O(instructions).
     pub fn spans(&self) -> Vec<std::ops::Range<u64>> {
-        let spans = joined(self.0.decoded.iter().map(|(at, size)| (*at, *size)));
+        let spans = joined(self.0.decoded.iter());
         let Some(pads) = &self.0.pad_extent else {
             return spans;
         };
@@ -848,12 +851,10 @@ impl Trace {
     pub fn extent(&self) -> TraceExtent {
         let walk = &self.0;
         let leaders = (walk.leaders.iter())
-            .filter(|leader| walk.decoded.contains_key(leader))
+            .filter(|leader| walk.decoded.contains(**leader))
             .count();
-        let bytes = walk
-            .decoded
-            .values()
-            .map(|size| u64::from(*size))
+        let bytes = (walk.decoded.iter())
+            .map(|(_, size)| u64::from(size))
             .sum::<u64>();
         let (pad_blocks, pad_bytes) =
             (walk.pad_extent.as_ref()).map_or((0, 0), |pads| (pads.blocks, pads.bytes));
@@ -913,7 +914,7 @@ struct Walk {
     link: Option<r2il::Varnode>,
     /// The size of each instruction decoded, by address: a whole program's survey holds one per
     /// instruction, so nothing else rides in it.
-    decoded: BTreeMap<u64, u32>,
+    decoded: Starts,
     /// Every constant an instruction leaves in the link register, where it leaves one.
     return_addresses: BTreeMap<u64, Box<[u64]>>,
     /// The lift of each instruction, where the walk keeps it.
@@ -994,7 +995,7 @@ impl Walk {
             entry,
             dispatched,
             link: program.return_address_register(),
-            decoded: BTreeMap::new(),
+            decoded: Starts::default(),
             return_addresses: BTreeMap::new(),
             lifted: (keep != Keep::Nothing).then(BTreeMap::new),
             decodes: keep == Keep::Decodes,
@@ -1075,7 +1076,7 @@ impl Walk {
             ))
         });
         walk.grow(
-            &|at| self.decoded.contains_key(&at),
+            &|at| self.decoded.contains(at),
             &self.unwinds,
             disasm,
             program,
@@ -1120,7 +1121,7 @@ impl Walk {
             entry,
             dispatched: dispatched.clone(),
             link,
-            decoded: BTreeMap::new(),
+            decoded: Starts::default(),
             return_addresses: BTreeMap::new(),
             lifted: (keep != Keep::Nothing).then(BTreeMap::new),
             decodes: keep == Keep::Decodes,
@@ -1234,7 +1235,7 @@ impl Walk {
                     None => break,
                 },
             };
-            if self.decoded.contains_key(&addr) || outside.is_some_and(|outside| outside(addr)) {
+            if self.decoded.contains(addr) || outside.is_some_and(|outside| outside(addr)) {
                 continue;
             }
             let arm = self.arms.contains(&addr) && !self.direct.contains(&addr);
@@ -1271,15 +1272,10 @@ impl Walk {
     /// The start of a decoded instruction sharing a byte with `[at, at + len)` that does not begin at `at`'s
     /// instruction. `O(log n)`.
     fn inside(&self, at: u64, len: u64) -> Option<u64> {
-        let before = (self.decoded.range(..at).next_back())
-            .filter(|(start, size)| *start + u64::from(**size) > at)
-            .map(|(start, _)| *start);
-        before.or_else(|| {
-            self.decoded
-                .range(at..at + len)
-                .next()
-                .map(|(start, _)| *start)
-        })
+        let before = (self.decoded.before(at))
+            .filter(|(start, size)| *start + u64::from(*size) > at)
+            .map(|(start, _)| start);
+        before.or_else(|| self.decoded.first_in(at, len))
     }
 
     /// Refuse an instruction that overlaps one decoded, once per pair.
@@ -1380,21 +1376,21 @@ impl Walk {
     /// this instruction's.
     fn returns_after(&self, addr: u64, next: u64) -> bool {
         let mut at = addr;
-        while let Some((start, size)) = self.decoded.range(..at).next_back() {
-            if start + u64::from(*size) != at {
+        while let Some((start, size)) = self.decoded.before(at) {
+            if start + u64::from(size) != at {
                 return false;
             }
             if self
                 .return_addresses
-                .get(start)
+                .get(&start)
                 .is_some_and(|addresses| addresses.contains(&next))
             {
                 return true;
             }
-            if self.leaders.contains(start) {
+            if self.leaders.contains(&start) {
                 return false;
             }
-            at = *start;
+            at = start;
         }
         false
     }
@@ -1759,7 +1755,7 @@ impl Walk {
         let pads = self.pads.take();
         let unwinds = std::mem::take(&mut self.unwinds);
         let (mut body, mut decodes) = self.normal_body();
-        let (held, pad_decodes) = finish_pads(pads, &|at| self.decoded.contains_key(&at), unwinds);
+        let (held, pad_decodes) = finish_pads(pads, &|at| self.decoded.contains(at), unwinds);
         decodes.extend(pad_decodes);
         decodes.sort_by_key(|decoded| decoded.lift.addr);
         body.pads = held;
