@@ -612,6 +612,7 @@ fn build_type_analysis_inner(
         // Enrichment states these as it writes each slot.
         parameter_types: crate::ParameterTypes::default(),
         // Enrichment states these from the solve, beside the exact signature.
+        c_type_seeds: crate::CTypeSeeds::default(),
         records: crate::Records::default(),
         register_params: input.parsed_context.register_params.clone(),
         callee_facts,

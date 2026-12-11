@@ -491,6 +491,9 @@ pub struct FunctionTypeFacts {
     /// What each parameter's type in the merged signature rests on, one row per convention slot
     /// (doc/adr-provenance.md, C2; D261).
     pub parameter_types: crate::ParameterTypes,
+    /// What the solve states of each value's C type (D779); `CTypeFacts::of` assembles the fact
+    /// from it with the reader's projection. Nothing renders from it yet.
+    pub c_type_seeds: crate::CTypeSeeds,
     /// The records this function's parameters' accesses lay out.
     pub records: Records,
     pub register_params: Vec<ExternalRegisterParamSpec>,
@@ -509,6 +512,7 @@ pub struct FunctionTypeFacts {
 pub struct FunctionTypeFactInputs {
     pub merged_signature: Option<FunctionSignatureSpec>,
     pub parameter_types: crate::ParameterTypes,
+    pub c_type_seeds: crate::CTypeSeeds,
     pub records: Records,
     pub register_params: Vec<ExternalRegisterParamSpec>,
     pub callee_facts: BTreeMap<u64, CalleeFact>,
@@ -546,6 +550,7 @@ impl FunctionTypeFacts {
         FunctionTypeFacts::builder(FunctionTypeFactInputs {
             merged_signature: self.merged_signature,
             parameter_types: self.parameter_types,
+            c_type_seeds: self.c_type_seeds,
             records: self.records,
             register_params: self.register_params,
             callee_facts: self.callee_facts,
@@ -809,6 +814,7 @@ impl FunctionTypeFactsBuilder {
         let FunctionTypeFactInputs {
             merged_signature,
             parameter_types,
+            c_type_seeds,
             records,
             register_params,
             callee_facts,
@@ -825,6 +831,7 @@ impl FunctionTypeFactsBuilder {
         FunctionTypeFacts {
             merged_signature,
             parameter_types,
+            c_type_seeds,
             records,
             register_params,
             callee_facts,

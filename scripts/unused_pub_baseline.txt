@@ -573,8 +573,6 @@ crates/r2ssa/src/liveout.rs clobbered_blocks 1
 crates/r2ssa/src/liveout.rs has_returns 1
 crates/r2ssa/src/liveout.rs unresolved_blocks 1
 crates/r2ssa/src/local_classes.rs LocalClasses 1
-crates/r2ssa/src/machine/mod.rs MachineAddressProvenance 1
-crates/r2ssa/src/machine/mod.rs MachineAddressSpace 1
 crates/r2ssa/src/machine/mod.rs MachineBuildError 1
 crates/r2ssa/src/machine/mod.rs MachineDirectValueGeometry 1
 crates/r2ssa/src/machine/mod.rs MachineEntity 1

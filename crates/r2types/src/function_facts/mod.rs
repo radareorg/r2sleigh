@@ -970,6 +970,8 @@ impl SourceOwnedFunctionFacts {
                 .count(),
         };
         enriched.apply_return_type_fact(solved.returns.clone());
+        enriched.types.c_type_seeds =
+            crate::CTypeSeeds::of(source, solved, &enriched.types.parameter_types);
         // The types are final here; the projection the seal holds is built from them once.
         enriched.canonicalize_type_facts();
         Self::project_render(source, &mut enriched);

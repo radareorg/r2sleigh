@@ -55,6 +55,10 @@ pub struct EvidenceTypes {
     records: Vec<RecordClass>,
     /// The record class each loaded base's load roots, by the load's access id.
     loaded_records: Vec<(r2ssa::StructuredAccessId, usize)>,
+    /// Each value's equality class in the solve, numbered densely in value order (D779).
+    classes: IdMap<r2ssa::ValueId, u32>,
+    /// Each argument a callee slot types on a basis that states a C type, in call-site order.
+    stated: Vec<(r2ssa::ValueId, CTypeLike, r2source::Basis)>,
 }
 
 /// What names a record class: its lowest parameter slot, else its lowest access, as its
@@ -342,6 +346,17 @@ impl EvidenceTypes {
 
     pub fn value_type(&self, value: r2ssa::ValueId) -> Option<&CTypeLike> {
         self.value_types.get(value)
+    }
+
+    /// The equality class the solve put `value` in: one variable to the solver (copies, merges,
+    /// a scalar cell's loads and stores).
+    pub(crate) fn class_of(&self, value: r2ssa::ValueId) -> Option<u32> {
+        self.classes.get(value).copied()
+    }
+
+    /// Each argument a callee's DWARF or cited row types, with the type and its basis.
+    pub(crate) fn stated(&self) -> &[(r2ssa::ValueId, CTypeLike, r2source::Basis)] {
+        &self.stated
     }
 
     /// What declared callee slots state of parameter entry value `value`, where one is handed it.
@@ -1188,10 +1203,21 @@ impl<'a> EvidenceBuilder<'a> {
             }
         }
 
+        let stated = (self.callee_slots.iter())
+            .filter_map(|(node, ty, basis)| match node {
+                EvidenceNode::Value(value) if basis.states_type() => {
+                    Some((*value, ty.clone(), *basis))
+                }
+                _ => None,
+            })
+            .collect();
+        let classes = self.value_classes();
         let (declared, handed) = self.declared_bounds();
         let mut types = EvidenceTypes {
             declared,
             handed,
+            classes,
+            stated,
             ..EvidenceTypes::default()
         };
         for (node, ty) in self.solver.typed() {
@@ -1204,6 +1230,22 @@ impl<'a> EvidenceBuilder<'a> {
         }
         self.read_records(&mut types);
         types
+    }
+
+    /// Each value the solve saw, with its class renumbered densely by first value. O(V alpha(V)).
+    fn value_classes(&mut self) -> IdMap<r2ssa::ValueId, u32> {
+        let values = self.source.graph().values.len();
+        let mut classes = IdMap::new(values);
+        let mut numbered = FxHashMap::<usize, u32>::default();
+        for index in 0..values {
+            let value = r2ssa::ValueId(index as u32);
+            let Some(root) = self.solver.class_of(&EvidenceNode::Value(value)) else {
+                continue;
+            };
+            let next = numbered.len() as u32;
+            classes.insert(value, *numbered.entry(root).or_insert(next));
+        }
+        classes
     }
 
     /// What typed callee slots state of each entry value, a pointer at itself and an integer in its

@@ -1,7 +1,7 @@
 # ADR: typed spelling, the C-type fact
 
 Status: Accepted (2026-12-11) under the OR23 ruling and the D779 design rulings of the same day, for ROADMAP D779.
-Nothing here is implemented; S0 is next.
+S0 is built (see "S0 as built"); S1 is next.
 D700 (cast deletion), D156 (signed locals), D713 (`size_t n` in `afi` and `pdd`) and D350 (one declaration per
 callee) build on the stages below.
 
@@ -12,9 +12,11 @@ r2dec spells that type and chooses none. One rule, from the OR23 ruling (2026-12
 a value is spelled at its r2types type where that type holds its class's bits; otherwise it is unsigned at its
 width, the fallback D3 spells today, and r2types states the fallback and its cause.
 
-- **One owner.** The fact is `CTypeFacts` (planned), a field of `FunctionTypeFacts`, built once inside the
-  enrichment that already solves the function's types (`SolvedFunction`). Its keys are dense `ValueId`s of the
-  exact artifact that `SourceOwnedFunctionFacts` retains, so the ids are valid wherever r2dec reads them.
+- **One owner.** The fact is `CTypeFacts`, r2types'. What it rests on (`CTypeSeeds`, a field of
+  `FunctionTypeFacts`) is stated once inside the enrichment that already solves the function's types
+  (`SolvedFunction`); the fact is assembled from it by its reader, with the `MachineProjection` the reader already
+  holds, so the projection is built once. Its keys are dense `ValueId`s of the exact artifact that
+  `SourceOwnedFunctionFacts` retains, so the ids are valid wherever r2dec reads them.
 - **Per local class.** `structure::classes` may merge the values of one r2ssa `LocalClasses` class into one C
   variable, so the type is stated once per class and every value of the class reads the same entry.
 - **Operators stay r2dec's.** The type an operation is computed in (unsigned and at least `int` wide, or signed
@@ -84,38 +86,38 @@ it is constant over, and the fallback stated rather than chosen.
 
 ## The C-type fact
 
-`CTypeFacts` (planned), on `FunctionTypeFacts`:
+`CTypeFacts`, on `FunctionTypeFacts`:
 
 - `by_value`: `IdVec<ValueId, EntryId>`, with each value's entry, `O(1)` per lookup.
-- `entries`: one `CTypeEntry` (planned) per `LocalClasses` class that holds a bound value:
+- `entries`: one `CTypeEntry` per `LocalClasses` class that holds a bound value:
   - `class`: the class's `MachineType`, which every value of the class has (r2ssa's invariant);
   - `spelled`: the `CTypeLike` r2dec declares the local at;
-  - `basis`: `CTypeBasis` (planned).
+  - `basis`: `CTypeBasis`.
 - Formals: `ParameterTypes` stays the owner of each formal's declaration and gains its class (the
   `agreed`/`located_class` decision, moved). A formal's entry value reads the entry built from that row, so there
   is one owner.
 - The result: `ReturnTypeFact` stays the owner. Its unproven carrier becomes `unproven_result` (planned) beside
   `unproven_parameter`, and `result_carrier` leaves r2dec.
-- Callees: D350's declaration keyed by callee in the query database uses the same `CTypeBasis` (planned) and states each
+- Callees: D350's declaration keyed by callee in the query database uses the same `CTypeBasis` and states each
   parameter's class. A call site reads it and converts each argument as C converts at a prototype.
 
-`CTypeBasis` (planned) says where a stated type comes from, and maps to the `r2source::Basis` that grades it, so
+`CTypeBasis` says where a stated type comes from, and maps to the `r2source::Basis` that grades it, so
 grading keeps one owner:
 
 | Variant | Evidence | `r2source::Basis` |
 |---|---|---|
 | `Dwarf` | the function's DWARF: a formal, a frame local through `stack_slot_logical_type`, the return | `DebugInfo` |
-| `CitedRow` (planned) | an r2abi row with its citation: a library callee's parameter or result reaching this value | `Declared` |
+| `CitedRow` | an r2abi row with its citation: a library callee's parameter or result reaching this value | `Declared` |
 | `Interface` | the function's own settled interface or a callee's: width and class, a stated pointer | `Certified`, `Called` |
 | `Body` | the body's sign-seeding operations (`SignFact`, D265's rule) and the solver's pointer evidence | `Decoded`, `Solved` |
 | `ClassAtWidth(cause)` | nothing stated, or the stated type was refused | none |
 
-`ClassAtWidthCause` (planned) is one of `Unstated`, `Conflict` (two sources of equal grade disagree within a
-class), or `NotHeld` (planned) (the stated type does not hold the class's bits; the refused type and its basis are kept for
+`ClassAtWidthCause` is one of `Unstated`, `Conflict` (two sources of equal grade disagree within a
+class), or `NotHeld` (the stated type does not hold the class's bits; the refused type and its basis are kept for
 `pddj`).
 
 **Precedence.** The strongest grade wins (`Basis::grade`). Equal grades that disagree give `Conflict`. A
-`CitedRow` (planned) or `Interface` type reaches a value only through an exact copy, merge or call boundary: the edges
+`CitedRow` or `Interface` type reaches a value only through an exact copy, merge or call boundary: the edges
 `infer_scalar_signedness` already follows, and the solver's equality classes.
 
 **How a class's bits relate to the type (OR23).** A type T *holds* a class κ when every bit pattern κ can hold is
@@ -147,7 +149,7 @@ recomputed. In total, `O(V + I)` per function, linear in the values and instruct
 The decompiler rewrite's "Spelling (D3)" bullet reads: a term is spelled by its kind as unsigned C at its width.
 Amended:
 
-- A value's name is declared at the type its `CTypeEntry` (planned) spells: r2types' type where that type holds the class's
+- A value's name is declared at the type its `CTypeEntry` spells: r2types' type where that type holds the class's
   bits, unsigned at the class's width where it does not, a fallback r2types states with its cause.
 - A term's operator is computed as D3 says: unsigned and at least `int` wide, signed where the term's
   interpretation is signed, with the shift guard and the byte copies unchanged. Each cast this introduces between
@@ -203,7 +205,7 @@ with L5 removes the 64-bit multiply, computed in `unsigned int`, which wraps. Th
 x before this was written.
 
 **The re-check.** The deletion pass (D700) only edits the C tree, and `CastCheck` (planned), in r2dec beside
-`structure/certify.rs`, trusts nothing it says. It takes the sealed tree, the `CTypeFacts` (planned) and `ValueRanges`, and
+`structure/certify.rs`, trusts nothing it says. It takes the sealed tree, the `CTypeFacts` and `ValueRanges`, and
 in one bottom-up pass recomputes τ for every node by C17's promotion, conversion and assignment rules alone. At
 each node that carries a term observation (`CExpr::Observed` ids map nodes to terms), it checks S: τ is wide
 enough for the demanded bits; L4's conditions hold where the operation reads high bits; and P holds wherever τ is
@@ -237,18 +239,60 @@ equivalence on x86-64 and aarch64.
 
 | Stage | Lands | Gate | Cost |
 |---|---|---|---|
-| S0 | `CTypeFacts` (planned) built in `SolvedFunction` from what r2types already computes, on `FunctionTypeFacts`; `RenderInput` gains a lookup; nothing renders from it. The committed casts-per-line counter, `scripts/casts.py` (planned), calibrated to the sweep's 0.7427 (15,746 casts in 21,201 lines) | census byte-identical; a `crates/r2types/tests/` test over an in-memory program states a `Dwarf`, a `CitedRow` (planned), a `Body` and each `ClassAtWidth` (planned) cause; a test that one class has one entry | `O(V + I)` per function |
-| S1 | value and local types read `CTypeEntry::class_type` (planned), the fallback the entry states for every class, so the output does not move while the owner does | census byte-identical; casts per line equal | `O(1)` per value |
+| S0 | `CTypeFacts` built in `SolvedFunction` from what r2types already computes, on `FunctionTypeFacts`; `RenderInput` gains a lookup; nothing renders from it. The committed casts-per-line counter, `scripts/casts.py` (planned), calibrated to the sweep's 0.7427 (15,746 casts in 21,201 lines) | census byte-identical; a `crates/r2types/tests/` test over an in-memory program states a `Dwarf`, a `CitedRow`, a `Body` and each `ClassAtWidth` cause; a test that one class has one entry | `O(V + I)` per function |
+| S1 | value and local types read `CTypeEntry::class_type`, the fallback the entry states for every class, so the output does not move while the owner does | census byte-identical; casts per line equal | `O(1)` per value |
 | S2 | formals and the result: the class, the declaration and the carrier come from `ParameterTypes` and `ReturnTypeFact`; `result_carrier` moves to r2types | census byte-identical; a test that `afi` and `pdd` spell one parameter row; `afi` unchanged | `O(P + R)` |
 | S3 (D350) | call sites read the callee-keyed declaration, and `decide_prototypes` is deleted in the same change (ruling 5) | census judged (merged declarations); `extern_agree.py` callees declared two ways 0 | `O(A)` per call, `O(log C)` per declaration lookup |
 | S4 | the Dylint `r2dec_chooses_c_type` (planned) at deny: no `CTypeLike` scalar built in `crates/r2dec/src/render/` outside the operation-type function and tests. D779 exits here | Dylint baseline 0; the exit bar (AGENTS.md) | none |
 | S5 (D700) | the lemmas L0 to L5, the deletion pass and `CastCheck` (planned) with its Kani harnesses, on S1's types; the r2abi `DataModel` (planned) rows with their citations, which L5 reads; `Premise::ModularSignedConversion` (planned) named on the proof line where `CastCheck` (planned) finds a conversion that relies on it | casts per line below 0.74 on the census sweep; 0 identity casts; proof lines that gain the premise judged in the census; a target without a `DataModel` (planned) row keeps its literal casts; `CastCheck` (planned) failures 0 over the corpus; certification 0 invented | `O(n)` C nodes, twice |
-| S6 (D156) | entries spell `spelled` instead of `class_type` (planned): signed and DWARF-typed locals, and without DWARF, locals signed on `Body` evidence (ruling 2) | the DWARF-graded signedness count rises on bzip2 -O0 and gzip -O2; casts per line not above S5's; census judged line by line | `O(1)` per value |
+| S6 (D156) | entries spell `spelled` instead of `class_type`: signed and DWARF-typed locals, and without DWARF, locals signed on `Body` evidence (ruling 2) | the DWARF-graded signedness count rises on bzip2 -O0 and gzip -O2; casts per line not above S5's; census judged line by line | `O(1)` per value |
 
 D713 lands after S2, and D350 lands as S3. S5 comes before S6 so that typed locals never arrive without the lemmas
 that delete their casts. Each moved census line in S3 and S6 is judged by hand against the disassembly, per AGENTS.md
 Task Protocol 6. Release `pdd` timing on the 0pack and pumasim functions is taken at S0 and S5, the two stages that
 add a pass.
+
+## S0 as built
+
+`r2types::CTypeSeeds` (`crates/r2types/src/c_types.rs`) is a field of `FunctionTypeFacts`, built by
+`CTypeSeeds::of` in `enrich_report_from_source` from the `SolvedFunction` the enrichment already holds and the final
+`ParameterTypes`: the stated seeds by value, each value's body signs, the solve's pointers and its classes.
+`CTypeFacts::of(source, seeds, projection)` assembles the fact where a reader holds the projection; nothing in r2dec
+reads it yet, so release builds never assemble it.
+
+- **Class.** A value's class is the type of its root in r2ssa's `MachineProjection`, the projection r2dec builds
+  over the same artifact and hands to `CTypeFacts::of`; a value with no root (a formal, a constant) is unsigned at its width, as `value_type`
+  falls back. An integer's sign and an address's provenance are erased, since they are the operations' (ruling 1).
+  A function with no projection has no fact, as r2dec refuses it.
+- **Entries.** One per `LocalClasses` class and C class: r2ssa joins a location's contents along merges, and a
+  merge is unsigned at its width while a float operation's output is a float, so the two get an entry each.
+  `by_value` covers every value of the graph.
+- **Seeds.** `Dwarf`: a formal whose `ParameterTypes` row rests on `DebugInfo`, and an argument a callee's DWARF
+  row types. `CitedRow`: a row on `Declared`. `Interface`: a row on any other basis that states a type (a formal's
+  stated pointer); a width-only basis seeds nothing. `Body`: the signedness pass's seeds (`Decoded`; both kinds is a
+  disagreeing seed), and the solve's pointer on `Solved` where no stated seed reached the value's solve class (the
+  solve read that pointer from the stated row).
+- **Reach.** A stated seed reaches every value the solve equates with its value (copies, observed merges, a scalar
+  cell's loads and stores). Each solve class is reduced to one seed first, so a class adds one seed per entry.
+- **Decision.** The strongest `Basis::grade` wins; two of that grade that disagree give `Conflict`; a chosen type that
+  does not hold the class gives `NotHeld` with it and its basis. Otherwise `Unstated`. A fallback spells
+  `CTypeEntry::class_type`, the one `r2types::class_type` that r2dec's `terms::c_type` also reads.
+- **Meet.** The seeds of the strongest grade meet pairwise, commutatively and associatively, so their order is not the
+  answer's: of two that agree, the one stating a sign the other leaves unstated, so each later seed is checked against
+  the most specific before it (agreement through an unstated sign is not transitive: `char *` agrees with both
+  `signed char *` and `unsigned char *`); of two equally specific, the greatest type in `CTypeLike`'s order (a
+  qualifier or a name over what it stands for; of two names, the later spelling), then the stronger `Basis`.
+- **Cost.** Seeds: one pass over values and the formals, `O(V + I)`, beside the solve. Assembly: one pass over
+  values with `O(1)` seeds each, `O(V)`, on the reader's projection. Built first in the enrichment with a projection
+  of its own, the fact cost every analysed function a second projection, read or not: counted instructions rose
+  4.3% on vim `afi; pdd` and 4.6% on bash `pdf`, and 0pack `0x58e3d0`'s heap 6.2% (CI on #479); a second
+  projection is about 85% of that rise. Split at the projection, counted instructions sit at most 0.18% above
+  S0-1 (bash `pdf`) and the heap at most 2%.
+- **Not yet.** `RenderInput`'s lookup lands with its first reader, S1. Not seeded: a frame local's DWARF type
+  (`stack_slot_logical_type`) and the function's DWARF return, and a call result, since `FunctionType` states no
+  basis for its return. `apply_decompile_type_override` (tests only) does not rebuild the fact.
+- **Casts per line.** `scripts/casts.py` counts cast chains (a run of adjacent casts once) over every line of a
+  census run. It reads 0.7430 (12,761 / 17,174) on the committed corpus at `r20-d778`, against the sweep's 0.7427.
 
 ## Risks, and what stays a residual
 
