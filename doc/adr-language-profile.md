@@ -11,9 +11,9 @@ Four places assume C, and each fails on a Rust, Go or C++ binary:
 
 | Assumption | Where | What fails |
 |---|---|---|
-| One platform calling convention per binary | `r2abi` rows; `calling_convention` in r2ssa, r2engine, r2types | Go's internal convention (ABIInternal, Go 1.17 and later) passes integers in RAX, RBX, RCX, RDI, RSI, R8 to R11 on x86-64 and X0 to X15 on arm64, and returns several values. Rust passes a slice or `&str` as two registers and returns small aggregates in two. |
+| One platform calling convention per binary | `r2abi` rows; `calling_convention` (history) in r2ssa, r2engine, r2types | Go's internal convention (ABIInternal, Go 1.17 and later) passes integers in RAX, RBX, RCX, RDI, RSI, R8 to R11 on x86-64 and X0 to X15 on arm64, and returns several values. Rust passes a slice or `&str` as two registers and returns small aggregates in two. |
 | `Premise::UbFreeSource` stated as C's undefined behaviour | r2ssa (stack protector, frame reach), r2engine, r2dec | Go and Rust guarantee more (memory safety), and insert their own checks: Go's stack-growth prologue (`morestack`), Rust's bounds, overflow and unwrap checks, each ending in a call that does not return. |
-| Library models are libc's | r2abi (prototypes, `stack_guard`), r2ssa (`printf` formats) | Go's runtime (`runtime.newobject`, `runtime.growslice`, `runtime.panicIndex`) and Rust's `core` (`panic_bounds_check`, `alloc::alloc`) look like unknown calls. |
+| Library models are libc's | r2abi (prototypes, `stack_guard`), r2ssa (`printf` formats) | Go's runtime (`runtime.newobject`, `runtime.growslice`, `runtime.panicIndex`) and Rust's `core` (`panic_bounds_check` (external), `alloc::alloc`) look like unknown calls. |
 | C is the only type system and output | r2dec (`CType`, 29 files) | Fat pointers, tuples, multiple returns, enums with data and closures have no C spelling. Names are not demangled (Rust legacy and v0, C++ Itanium, Go). |
 
 Each is a single seam, so it is cheaper to make them a profile now than to
@@ -65,7 +65,7 @@ The profile, owned by r2abi (the cited rows) and selected by r2engine, states:
    - A pair is handled or it refuses: no consumer reads it as one register or
      as none.
 2. **Premises.** What the language guarantees, as `Premise` values the
-   consumer accepts or refuses: `UbFreeSource` for C and C++, `MemorySafe`
+   consumer accepts or refuses: `UbFreeSource` for C and C++, `MemorySafe` (planned)
    for safe Rust and Go (a callee reaches the frame only through what it is
    handed, which is the frame model's escape rule already). The frame ADR's
    C wording becomes "under the profile's premise".
@@ -108,7 +108,7 @@ The profile, owned by r2abi (the cited rows) and selected by r2engine, states:
    filter the demangled form (`r_name_filter`: letters, digits, `.`, `:` and
    `_` kept, brackets, `~`, `,`, `-`, `/`, `;`, `?`, `@`, quotes and spaces
    made `_`, the rest dropped), and C has no `::`. The demanglers
-   (`cpp_demangle`, `rustc-demangle`) are dependencies for the maintainer
+   (`cpp_demangle` (external), `rustc-demangle`) are dependencies for the maintainer
    to accept.
 6. **Rendering.** The spelling of the language-neutral render tree.
 

@@ -21,7 +21,7 @@ a macro. Every value is text that was printed and read back, and every value
 is one untyped integer or that text. A script that wants to know what writes
 a variable greps a listing for a register name. A script that wants eight
 bytes of `AAAAAAAA` in a register spells `0x4141414141414141` itself, because
-`r_num_math` has no pack and `'A'` is one byte (`libr/util/unum.c:267`).
+`r_num_math` (external) has no pack and `'A'` is one byte (`libr/util/unum.c:267`).
 
 The engine already holds something stronger. F1 gave every function, block,
 instruction and SSA value a stable id. `crates/r2engine/src/query/mod.rs`
@@ -132,7 +132,7 @@ The shell gets a language of its own, and radare2's command line is a lexical
 subset of it. radare2's grammar bounds what `scripts/diff_r2.py` gates, and it
 does not bound what the shell can say.
 
-What radare2 cannot do fixes the requirement. `r_num_math` in
+What radare2 cannot do fixes the requirement. `r_num_math` (external) in
 `libr/util/unum.c` evaluates `+ - * / % & ^ |` and `<<`/`>>` over 64-bit
 integers, and 79 `$` variables read session and program numbers. A character
 constant is one byte: `unum.c:267` returns `str[1]` for `'A'`, and line 289

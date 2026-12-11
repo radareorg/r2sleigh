@@ -10,7 +10,7 @@ Status: done (placement moves to the compiler specification at M1d)
    (`{d0,s0,v0,q0}`) or the low lane of a wider home (`xmm0`). A floating
    result is returned in the convention's float result slot. A floating
    operand past the floating registers is not placed. The slots are carried
-   on `SourceConventionSlots::float_argument_slots`/`float_result_slot`. They
+   on `SourceConventionSlots::float_argument_slots` (history)/`float_result_slot` (history). They
    are read from r2abi's sdb (`fparg`, `fpret0`) until M1d moves them to the
    `.cspec`'s float entries (doc/adr-machine-profile.md).
 2. **`MachineType::Float { width_bits }`** covers 32 and 64 bits; any other
@@ -54,7 +54,7 @@ Status: done (placement moves to the compiler specification at M1d)
 
 ## Done
 
-- All six decisions landed. The `stress_test` floating fixtures render on
+- All six decisions landed. The `stress_test` (history) floating fixtures render on
   arm64 and x86-64, and Darwin arm64 variadic floating operands render from
   their stack slots.
 

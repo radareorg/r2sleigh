@@ -49,7 +49,7 @@ the caller reads as `eax` (too narrow).
 
 ## Done
 
-- `r2ssa::lanes` and its capture in `Lifted::prepare`; interface recovery reads it for each return's value; `narrow_zero_extend_input_size` deleted.
+- `r2ssa::lanes` and its capture in `Lifted::prepare`; interface recovery reads it for each return's value; `narrow_zero_extend_input_size` (history) deleted.
 - Result widths fixed for `main`, `fnv1a32`, `gt` and `pearson` (issues #58, #63).
 - `exact_logical_lane_input` follows extension and low-insert chains to the lane exactly as wide as the result, so a `uint8_t` function returns the byte.
 

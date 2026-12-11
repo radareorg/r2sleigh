@@ -22,7 +22,7 @@ Counts by address class (parsed from `pdd` text, 0 of 55,180 unparsed):
 
 Three causes cover the table.
 
-1. r2ssa states an access's address in three shapes: `parameter_expressions`, `pointee_expressions` and `ParameterFields`. No single index says which object and which place an access denotes. `ParameterFields` stops at the first load and keeps one refusal per parameter.
+1. r2ssa states an access's address in three shapes: `parameter_expressions`, `pointee_expressions` and `ParameterFields` (history). No single index says which object and which place an access denotes. `ParameterFields` (history) stops at the first load and keeps one refusal per parameter.
 2. r2types lays out parameters only. `solver.rs` has `Equal` and `Subtype`, so a field's type cannot be a variable. `aggregates::layout` is a second representation beside the lattice's `StructShape`, and `certified_parameter_pointers` is a second owner (D74).
 3. No rule says when a byte copy may become an lvalue. `adr-aggregates.md` forbids it on pointer reached memory, with cause. Frame slots and globals have no rule at all.
 
@@ -57,10 +57,10 @@ The round 18 rulings on the open questions:
 | Callee spans per argument | r2ssa interproc | `dereferenced_args` as `(offset, width)` spans |
 | Records, members, refused spans, tags | r2types | `Constraint::Field`, `Constraint::Element`, `FunctionTypeFacts::records` |
 | Declared import data | r2abi | data object rows with a cited header |
-| Global object extent and licence | r2engine | `GlobalObjectFacts` under `Premise::ClosedWorld` |
+| Global object extent and licence | r2engine | `GlobalObjectFacts` (planned) under `Premise::ClosedWorld` |
 | Spelling | r2dec | member address, element address, lvalue where licensed |
 
-Deleted when the new owner lands (ROADMAP D1): `ParameterFields`, `collect_parameter_fields`, `ParameterFieldRefusal`, `ObjectModel::access_path`, the `BTreeMap` object tables, `aggregates::layout`, `parameter_aggregates`, the r2dec `members_of` join. `parameter_expressions` and `pointee_expressions` become views of the index. D74 closes.
+Deleted when the new owner lands (ROADMAP D1): `ParameterFields` (history), `collect_parameter_fields` (history), `ParameterFieldRefusal` (history), `ObjectModel::access_path` (history), the `BTreeMap` object tables, `aggregates::layout`, `parameter_aggregates` (history), the r2dec `members_of` join. `parameter_expressions` and `pointee_expressions` become views of the index. D74 closes.
 
 ```
 Place = Field { offset: i64, width: u32 }
@@ -94,7 +94,7 @@ Per function, with V values and A accesses:
 3. Unification merges record classes, smaller field map into larger. At most V merges occur, and span states only move forward (clean, span, refused). Cost `O((V + A) α(V) + A log A)`. No fixpoint, round cap or cache.
 4. A cyclic class is refused as `Recursive` until D645 admits a cycle that a record class identity closes.
 5. A caller imports a callee's spans in `O(spans)` per call site. The callee states them once in `O(callee accesses)`. Cold `pdd` equals `aa; pdd` (D573).
-6. `GlobalObjectFacts` is program wide and runs once per session. Its cost and its extent rule are D656's step 0. No global row builds before that number exists.
+6. `GlobalObjectFacts` (planned) is program wide and runs once per session. Its cost and its extent rule are D656's step 0. No global row builds before that number exists.
 
 Timing gate: each of the five timing rows stays within +0.10% of the chain base per row, or the row states a cause and `scripts/cost_causes.txt` carries its line. A rise over 2% on `aa; pdd @ 0x3b6b20` (pumasim) or `pdd @ 0x62ecf0` (0pack) stops the row even with a cause. Peak RSS is reported per row.
 
@@ -243,7 +243,7 @@ Readers of `PointeeObjectKey` equality as must alias (invariant 10):
 
 `ObjectId` is minted dense from 0 per function: 2,621 of 2,621 functions, 31,782 objects.
 
-Parameter view: in 177 parameters the places alone (every access whose parameter expression names the slot) lay out another structure than `ParameterFields`' def-use reach (54 with other fields, 93 where the reach refused `NotAffine`, 24 the reach never saw, 6 the other way). D642 keeps the reach so its output is byte identical; D643 drops it.
+Parameter view: in 177 parameters the places alone (every access whose parameter expression names the slot) lay out another structure than `ParameterFields` (history)' def-use reach (54 with other fields, 93 where the reach refused `NotAffine`, 24 the reach never saw, 6 the other way). D642 keeps the reach so its output is byte identical; D643 drops it.
 
 ### D642: `MemoryPlaces`
 
@@ -253,7 +253,7 @@ Two deviations, recorded. `parameter_expressions` and `pointee_expressions` stay
 
 ### D643: `Constraint::Field`
 
-r2types: `Constraint::Field { base, offset, width, value }` adds one record access to the base's class; `IncrementalSolver::equal` moves the smaller record list into the larger, so each access moves `O(log N)` times; `record` sorts one class's accesses, `O(k log k)`. `solve_evidence_types` emits one `Field` per access `MemoryPlaces` states as a constant field of a parameter (`gather_fields`, `O(A)`). `records.rs` lays a class out: members are the accesses that contain no other (a suffix minimum of ends, `O(A)`); a member at a negative offset or unaligned to its width is refused alone; a wider access is a span where it starts at a member and its last byte ends a member or lies in padding, else refused alone as `Interior` or `Straddle`. A member read as two solved types is untyped (its width). `OneWidth` counts members and refused accesses, not spans: `{8@0, 8@8, 16@0}` stays refused, `{8@0, 4@4}` lays out `f_4`. Deleted: `aggregates.rs` (`layout`, `parameter_aggregates`, `InferredAggregate`), `FunctionTypeFacts::{inferred_aggregates, parameter_structures}` (now `records`), and D642's parameter reach (`memory_places/reach.rs`). r2dec `members_of` spells each access through a parameter at the member or span its record states, else keeps the byte arithmetic; the all or nothing rule is gone. A pointer member of an inferred record whose tag the unit cannot name is `void *` (r2dec `tags.rs`); it had refused the whole record once a callee's own record named the pointee.
+r2types: `Constraint::Field { base, offset, width, value }` adds one record access to the base's class; `IncrementalSolver::equal` moves the smaller record list into the larger, so each access moves `O(log N)` times; `record` sorts one class's accesses, `O(k log k)`. `solve_evidence_types` emits one `Field` per access `MemoryPlaces` states as a constant field of a parameter (`gather_fields`, `O(A)`). `records.rs` lays a class out: members are the accesses that contain no other (a suffix minimum of ends, `O(A)`); a member at a negative offset or unaligned to its width is refused alone; a wider access is a span where it starts at a member and its last byte ends a member or lies in padding, else refused alone as `Interior` or `Straddle`. A member read as two solved types is untyped (its width). `OneWidth` counts members and refused accesses, not spans: `{8@0, 8@8, 16@0}` stays refused, `{8@0, 4@4}` lays out `f_4`. Deleted: `aggregates.rs` (`layout`, `parameter_aggregates` (history), `InferredAggregate` (history)), `FunctionTypeFacts::{inferred_aggregates, parameter_structures}` (now `records`), and D642's parameter reach (`memory_places/reach.rs`). r2dec `members_of` spells each access through a parameter at the member or span its record states, else keeps the byte arithmetic; the all or nothing rule is gone. A pointer member of an inferred record whose tag the unit cannot name is `void *` (r2dec `tags.rs`); it had refused the whole record once a callee's own record named the pointee.
 
 `argN` always names the entry value: formals are no class members (r2ssa `local_classes.rs` `member`), so `&argN->f_K` is exact wherever the place says base `Parameter(N)`, through a copy, a reload or a merged register name alike.
 

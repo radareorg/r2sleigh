@@ -79,7 +79,7 @@ statement without `packed`.
 |---|---|---|
 | Accesses, offsets, widths | r2ssa | `certificates().memory_accesses`, `addresses().parameter_expression` (exist) |
 | Every access P reaches is a certified constant-offset one | r2ssa | a per-slot fact over def-use, beside `parameter_expression` (new) |
-| Layout: fields, their types, padding, the tag | r2types | `FunctionTypeFacts::inferred_aggregates`, keyed by slot, as `AggregateDefinition` (new field, existing type) |
+| Layout: fields, their types, padding, the tag | r2types | `FunctionTypeFacts::inferred_aggregates` (history), keyed by slot, as `AggregateDefinition` (new field, existing type) |
 | The parameter's type | r2types | `certified_parameter_pointers`, which already decides each accessed parameter's pointee for signature inference and the exact source signature, returns `Pointer(Struct(tag))` where the layout holds (extended) |
 | Definition and spelling | r2dec | `render::tags` defines a tag the type graph states or r2types infers (extended) |
 
@@ -108,8 +108,8 @@ the declared path renders today: `declarations.rs` asserts no `->`.
 Second exit (P9b, inferred aggregates, 2026-10-14): an access through a
 parameter that points to its inferred structure is spelled at the member's
 address, `r2sleigh_load_u16((void*)&arg0->f_2)`. r2types states each
-structure's member per accessed offset (`FunctionTypeFacts::parameter_structures`).
-r2dec joins it with r2ssa's `parameter_fields`, which names each access by
+structure's member per accessed offset (`FunctionTypeFacts::parameter_structures` (history)).
+r2dec joins it with r2ssa's `parameter_fields` (history), which names each access by
 its structured access id, and gives that access's canonical cell the member's
 address in place of the byte offset. The read or write stays the byte copy
 every cell uses. The address arithmetic is discharged as before, so the

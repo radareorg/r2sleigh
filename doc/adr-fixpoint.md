@@ -31,7 +31,7 @@ stated where it is written.
   meaning-preserving rewriting that says when it stops.
 - Out of K: the r2types confidence loops (`globals`, `arrays`, `structs`)
   rank candidates by `u8` scores and are rewritten in C3; the r2dec loops
-  (`placement`, `rules`, `recording`, `prepared_semantic`) belong to the
+  (`placement`, `rules`, `recording`, `prepared_semantic` (history)) belong to the
   renderer R replaces. They are not ported only to be deleted.
 
 ## Done
@@ -42,7 +42,7 @@ stated where it is written.
 - K3: `optimize.rs` runs one stated order of passes to a fixpoint; a run at its budget (one round per operation) leaves a correct, less simplified function and says so. Its silent round cap is deleted.
 - Already-sound passes keep their own written termination arguments: views, demand, dead phis, liveness, SCCP, dominators, `interproc` summaries, the loop-carrier worklist.
 - D415: value ranges on `fixpoint::wto_sparse` (below).
-- r2dec's `prepared_semantic` four-round loop went with legacy r2dec (D, 2026-10-10).
+- r2dec's `prepared_semantic` (history) four-round loop went with legacy r2dec (D, 2026-10-10).
 
 ## Weak topological order
 

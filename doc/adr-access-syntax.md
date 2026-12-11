@@ -11,10 +11,10 @@ and the renderer asks. This replaces a six-rung ladder in the renderer that
 inspected rendered expressions after the plan had already elided the values
 those expressions needed.
 
-- **`AccessSyntax`** (`crates/r2dec/src/binding_plan/access_syntax.rs`) is
+- **`AccessSyntax` (history)** (`crates/r2dec/src/binding_plan/access_syntax.rs`) is
   stored per `StructuredAccessId` and is total: an access that no structured
-  shape fits is spelled by its address. Its variants are `SlotName`,
-  `SlotMember`, `SlotBytes`, `SlotIndexedBytes`, `ParamArray`, `PtrMember`,
+  shape fits is spelled by its address. Its variants are `SlotName` (history),
+  `SlotMember` (history), `SlotBytes` (history), `SlotIndexedBytes` (history), `ParamArray` (history), `PtrMember`,
   `Subscript` (the rewriter's proven `base[index]`) and `Address`
   (dereferenced, or decomposed as `base + index * stride + offset`).
 - **Derivation is in priority order,** because the order encodes real
@@ -34,8 +34,8 @@ those expressions needed.
 - **An object's address is a term.** The exact base address of a certified
   stack object is `TermKind::ObjectAddress(o)` (`exact_stack_object_address`),
   a leafless constant of the frame, like a `Literal`. The plan admits it as a
-  frame constant (`frame_constant`), the renderer spells it in every position
-  (`materialize_term`), and the ledger counts repeated occurrences as repeated
+  frame constant (`frame_constant` (history)), the renderer spells it in every position
+  (`materialize_term` (history)), and the ledger counts repeated occurrences as repeated
   spellings.
 - **What makes a frame position an object:** a declared slot, a direct
   access, an address that leaves as a value, a position the stack pointer
@@ -47,20 +47,20 @@ those expressions needed.
 
 ## Done
 
-- The plan computes `access_syntax`; an audit compared it with the ladder
+- The plan computes `access_syntax` (history); an audit compared it with the ladder
   over the corpus until they agreed.
 - The three stack-object refusals that left an access unspellable are closed.
   A parameter home is verified by its stores; an argument slot that is no
   parameter's own location is a local; and a slot read at several widths is a
-  byte array (`SlotBytes`).
-- `render_certified_memory_expr_for_fact` is one `match` over the plan's
+  byte array (`SlotBytes` (history)).
+- `render_certified_memory_expr_for_fact` (history) is one `match` over the plan's
   answer. The ladder and the audit are deleted.
 - `ObjectAddress` terms replace the separate call-argument address path.
 
 ## Left
 
 Nothing in this ADR. The binding plan itself is replaced by R
-(doc/adr-renderer-printer.md), which keeps `AccessSyntax` as the plan's
+(doc/adr-renderer-printer.md), which keeps `AccessSyntax` (history) as the plan's
 answer.
 
 ## Consequences

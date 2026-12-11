@@ -36,7 +36,7 @@ preservation proof once depended on how a clobber list was spelled (M1b).
   logical value's carrier; nothing compares storages by equality.
 - **Consumers read the index.** Liveness, dead-merge pruning, the demand
   release, written widths, parameter widths (`cover(demanded)`) and r2dec's
-  dead values read it. `unread_defined_values` is deleted.
+  dead values read it. `unread_defined_values` (history) is deleted.
 - **Checked against the machine.** The relation is checked against
   `r2il::eval`: exhaustively at 8 and 16 bits, under Kani at 32 and 64.
 - **Cost.** O(ops × W) once per sealed function, W the widest value in bytes;
@@ -73,13 +73,13 @@ preservation proof once depended on how a clobber list was spelled (M1b).
 ## Left
 
 - B2 moves into R (doc/adr-renderer-printer.md, R2). Measured over the
-  census, r2dec's `unread_defined_values` holds 934 values that r2ssa calls
+  census, r2dec's `unread_defined_values` (history) holds 934 values that r2ssa calls
   observed. The roots are not the cause; the obligation inventory disagrees
   with r2dec about liveness. It marks `CALLDEF`s read only by non-argument
   `CallUse`s as structural but used; stack-pointer adds that nothing reads as
   `LiveObligation`; never-read values as `UnsupportedUnknown`. The inventory
   has to own that liveness, with one checker, before r2dec can read it. Exit
-  (in R2): `unread_defined_values` is deleted.
+  (in R2): `unread_defined_values` (history) is deleted.
 - B3 rest: a recovered interface's float slots (with P7, ROADMAP.md);
   declared ones match by lane (above). Exit: no boundary match by storage
   equality where a slot is a lane.

@@ -38,8 +38,8 @@ matches an architecture name or a register name.
     reserved may change), so nothing relies on an enumerated clobber list;
   - whether a narrow write zeroes the rest is r2ssa's structural fact
     (`Written::is_conventional_extension`).
-- **Consumers.** `SourceMachineRoles`, `SourceConventionSlots` and
-  `SourceCallEffect` are built from the profile in `r2engine::native`. r2ssa,
+- **Consumers.** `SourceMachineRoles`, `SourceConventionSlots` (history) and
+  `SourceCallEffect` (history) are built from the profile in `r2engine::native`. r2ssa,
   r2types and r2dec read those or the profile.
 - **Where the sdb and the `.cspec` disagree,** the difference is listed and
   judged, and the bundle is the authority. Each step leaves the census
@@ -47,7 +47,7 @@ matches an architecture name or a register name.
 
 ## Done
 
-- M0 (80b8e559): `LanguageProfile` parses the whole `.cspec`; r2abi's `CompilerSpec` is deleted.
+- M0 (80b8e559): `LanguageProfile` parses the whole `.cspec`; r2abi's `CompilerSpec` (history) is deleted.
 - M1a (36f1d7b2): argument and result slots from the default prototype; a PE runs under the Windows `.cspec`.
 - M1b (797e11f2): call effects from the prototype; callees are asked about the whole call universe.
 - M1c (5a205ad2): convention name, red zone and variadic tail from r2abi's cited ABI rows by platform.
@@ -57,8 +57,8 @@ matches an architecture name or a register name.
 ## Left
 
 - M2: r2ssa reads roles and slots only. Exit: `abi.rs` alias tables,
-  `MachineArchitectureFamily::from_arch_spec`, `call_argument_register_defs`/
-  `return_read_register_defs` by name, `call_moves_stack_pointer` by family
+  `MachineArchitectureFamily::from_arch_spec` (history), `call_argument_register_defs` (history)/
+  `return_read_register_defs` (history) by name, `call_moves_stack_pointer` by family
   and the direction-flag class check deleted.
 - M3: r2types reads the profile through the facts. Exit: `prepare.rs` alias
   and frame tables, `arrays.rs` prefixes, `signature_infer`'s convention

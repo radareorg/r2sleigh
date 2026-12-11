@@ -14,8 +14,8 @@ shape that produces them:
   binding plan's fixpoint (`binding_plan/rules.rs`, `seal.rs`, 5.3k lines) and
   the effect ledger each re-derive facts the sealed artifact states.
 - It retries. A failed placement re-runs the plan without the value
-  (`apply_decisions_once`, the gap and split loops in
-  `build_product_from_input_with_control`), so cost and output depend on the
+  (`apply_decisions_once` (history), the gap and split loops in
+  `build_product_from_input_with_control` (history)), so cost and output depend on the
   order failures are found.
 - It repairs instead of refusing. Wrong C reaches users: `uncompress2` returns
   `case 1`'s constant where the binary returns a stack slot, `deflateInit2_`
@@ -185,10 +185,10 @@ Measured (2026-10-23) over bash, ls-toybox and pigz, 2,508 functions, one mutant
 
 One function under O2 and seven under O3 differ only in a selection. Against the base, the natural
 order moves 13 of the 2,508 functions (+9 residual sites): the lazily declared locals of seven bash
-functions' block-transfer loops are numbered in reverse postorder (`reached_5` for `reached`), bash
+functions' block-transfer loops are numbered in reverse postorder (`reached_5` (external) for `reached`), bash
 `0x8ee40` lists its `_next` temporaries in another order, and five hold a gapped forward copy (bash
 `0x2dd90`, `0x48140`, `0x85d70`, ls-toybox `0x392dc`, `0x501c8`). 0pack `0x476982` has 9 residual
-sites under all four orders: the base's 7 under O1 read `rsp_8` after a loop whose entry copy at
+sites under all four orders: the base's 7 under O1 read `rsp_8` (external) after a loop whose entry copy at
 `0x4769b1` is a gap, so nothing assigns it on a zero-trip path, and that read is what the rule refuses.
 
 Ledgered: ROADMAP D62 (a callee's result presence is one fact per callee, not each call site's to
@@ -200,7 +200,7 @@ certificate agreeing that a gap traps) and D64 (`Values` immutable once spelled)
 D58 reads a bound name as a variable when every write to it is spelled (`owed` is 0) and spells the
 blocks in reverse postorder. Reverse postorder is not dominance: a block spelled first can lie on the
 other arm of a branch from the block that reads. At `15486ea7` pumasim `0x279d80` and `0x27b040`
-read `tmp_lane_279e4c_0_0_1` and `tmp_lane_27b110_0_0_1` at an `atan2f` the lane's block does not
+read `tmp_lane_279e4c_0_0_1` (external) and `tmp_lane_27b110_0_0_1` (external) at an `atan2f` the lane's block does not
 dominate (4 reads, assigned only on the other arm), and the proof line said `0 residual`. The
 parents print the same C on a mirrored layout (`lane_nondom8`) and a residual at the tip, so D58
 moved which functions show the error; it was r2ssa's fact that was wrong.
@@ -254,7 +254,7 @@ lane_nondom9(flag rdi, p rsi, q rdx): xmm1 = flag ? p[0] : p[1]; ucomiss xmm4, x
   | `proven_low_lane` in the callsite certificate | a proof that the bits are equal | unchanged: it proves the bits, `defined_before` the scope |
   | `class_value` in `PredicateFact::comparison` operands | class names for range narrowing, trip and tail counts, certificates; r2types copies them into `PredicateComparisonFact` | not a read, no renderer reads it |
   | `StackReloadSourceCertificate::canonical_source` | a key for r2types' address steps and field inference | not rendered |
-  | `class_value`/`class_key` in `values.rs`, `uncertified_call_reads`, `expression_phi_has_single_canonical_root`, `tail_offsets`, `address_candidates`, `predicates` | equality keys | safe |
+  | `class_value`/`class_key` in `values.rs`, `uncertified_call_reads` (history), `expression_phi_has_single_canonical_root`, `tail_offsets`, `address_candidates`, `predicates` | equality keys | safe |
   | `copy_root`, `same_integer_root` | the view's root, which dominates what it is the copy root of | safe by construction |
 
   r2ssa alone was enough for the 25,735 functions measured: with the guard turned into a report, the
@@ -279,7 +279,7 @@ pumasim 13 before, 1, 1, 0, 5 and 11 now; the 18 left all say `may be uninitiali
 binary has as many as at the parents. 240 generated float objects (1,920 functions, `libm`
 callees): 56 functions warn at the tip and 0 now, under the natural order and O1, O2 and O3 alike;
 90 change text, none is newly refused, and residual sites go 63,560 to 63,531 (34 functions have
-fewer; `s106_O1` `0x8000540` has 19 to 25 and one more `goto`, since the call now reads the
+fewer; `s106_O1` (external) `0x8000540` has 19 to 25 and one more `goto`, since the call now reads the
 carrier, whose chain holds a register read from entry, and renders that chain as residuals).
 `census.py orders` over bash, ls-toybox and pigz (2,508 functions): O1, O2 and O3 differ 0, 0, 0
 (the text moves in 64, 332 and 720; 0, 1 and 7 differ only in a selection), now over the refused
@@ -353,14 +353,14 @@ alone (`Values::declaration`): its argument classes, its declared prototype wher
 result class and `variadic`/`noreturn`.
 
 Before this the first call rendered won, so the placement of a loop's exits (SD, 2026-10-22) changed
-which call that was. pumasim `png_decompress_chunk` (`0x003b6b20`) calls `png_free` seven times, two
-of them with `rax` overwritten after the call and five not; libpng's `png_free` returns nothing and no
+which call that was. pumasim `png_decompress_chunk` (external) (`0x003b6b20`) calls `png_free` (external) seven times, two
+of them with `rax` overwritten after the call and five not; libpng's `png_free` (external) returns nothing and no
 summary reads its body (it jumps through a loaded pointer), so each call declares from its own result. Written in
 address order the first call overwrites `rax`, so `void png_free` won and 23 sites were residual;
 with an exit written in the loop a call that does not overwrite it was first (`uint64_t png_free`,
 20 sites, 25 obligations moved from residual to rendered with no new evidence). The invariant is the
 first outcome, whichever block is written first, and the engine test
-`a_callee_is_declared_by_its_first_call_in_address_order_whichever_block_is_written_first` holds it
+`a_callee_is_declared_by_its_first_call_in_address_order_whichever_block_is_written_first` (history) holds it
 under two layouts. A callee's result is a program fact the call sites should not each spell (ROADMAP
 D62).
 
@@ -411,10 +411,10 @@ obligation was reached by a rule that named its fate.
 
 ## What is deleted
 
-`observation_journal`, `binding_plan`, `placement`, `normalize`, `fold`,
-`analysis/prepared_semantic`, `effect_ledger`, `single_evaluation`,
+`observation_journal` (history), `binding_plan` (history), `placement`, `normalize`, `fold`,
+`analysis/prepared_semantic`, `effect_ledger` (history), `single_evaluation` (history),
 `unrendered` and the retry loops in `lib.rs`. The target is under 20k lines.
-Done (2026-10-10), with `structured_region`, `typed`, `stage_timing`, the legacy
+Done (2026-10-10), with `structured_region` (history), `typed`, `stage_timing` (history), the legacy
 structurer and `pdim`/`pdih`: `crates/r2dec/src` went from 84,963 to 17,564 lines.
 
 ## How it lands

@@ -9,7 +9,7 @@ the only owner of what a stack frame holds. Today twelve places each decide
 part of it: identity (`ObjectModelBuilder`, `promote.rs`'s `PromotedSlot`,
 r2types' `StackAddressRoot` slots, and the binding plan's `stack_m{offset}`),
 extent (three rules), escape (four analyses), containment (three rules), and
-roles. On top of that, r2engine's `restated_slots` feeds proofs back in as
+roles. On top of that, r2engine's `restated_slots` (history) feeds proofs back in as
 declarations.
 
 - **Inputs:** the stack roots (exact, entry-relative, indexed); the memory
@@ -72,13 +72,13 @@ D290 as built (2026-11-13, `rd-frame`). One walk states frame escape: `semantic:
 - **Derived.** A value computed from an address by more than offset arithmetic (a mask, an `xor`, a merge of an address with a non-address, a merge or held place that moves again) keeps its points as `Derived`. The seal keeps a derived address in its object (provenance under `UbFreeSource`). Promotion and the canary place it nowhere, as an unknown address. The re-move rule is the widening: a stepped pointer settles in two rounds.
 - **Upward indices (D731).** An `Indexed { from, up }` point is the address `sp + from + i`; `up` states `i >= 0`, so the access reaches only `[from, ∞)`. `up` holds only where the index's top bit is proven clear (`clear_top_bits`): a zero extension adds its fill, a mask keeps the larger count, a logical right shift by `k` adds `k`; a value below `2^(w - z)` shifted left by `k <= z` keeps `z - k`, and a product of factors below `2^(w - za)` and `2^(w - zb)` is below `2^(2w - za - zb)`, so it keeps `za + zb - w` where that is positive. Anything else, or past 32 visits, proves nothing. A second index added to an indexed point keeps `up` only where both are upward, and a constant added or subtracted moves `from` with it, so `from` stays the least address an upward point reaches.
 - **Readers.** Promotion asks `reaches(place, saves)`; the canary decision asks `names(lo, hi)`, where only a point inside the slot names it. The seal maps escaped points with `FrameIndex::containing`, adds the points of each opaque access the object model places in no frame object or in the unknown object (S27's rule), and closes the objects to the compiler slots (saves, a decided canary at its slot's base): nothing proves where the object an escaped address points into ends (`rows[4]` is four objects to the partition and one to the callee that indexes it), and no C object spans a compiler slot. `escaped_incoming` is the escaped offsets at or above 0, and 0 where a run passes a variadic spill the convention row says adjoins the stack arguments (D762).
-- **One build.** The spans are read from the points before the object model exists: a run opens at the lowest escaped place, or the start of the place an interior address lies in, and at the points of opaque accesses no stack root places; it closes at the next compiler slot's offset, else at its last place's widest access. Under `whole` runs still open (an escaped object keeps its extent), but a derived point opens none: its offset is where its address was computed from, and nothing keeps it in that place's object (D755). `collect_object_and_memory_facts` builds the model once; `BuildInputs` and `CallAreas` are deleted.
-- **One end per span (D368).** The object builder clips every callee write span and escape run to the frame boundaries once, before the evidenced roots read them, so an object's extent and its callee reach are one end. A reach that still passes every boundary refuses (`frame-callee-reach`) and the object keeps its accesses' extent. aarch64 clang-O1 `shape_pointer_to_pointer` had read an unclipped `2^35` end, overflowed `u32` and dropped the reach. An object's accessed extent ends at its frame ceiling the same way (D761): an index bounded only by its type is MAY evidence, and lab1B `0x80489b7`'s `stack_m33` had stated `u32::MAX` bytes from `i < strlen(buf)`.
-- **A canary inside an object.** One rule, read in the object build before any escape run is seeded: a canary store inside a declared slot, a write span clipped to the frame boundaries, or above the root of a write no extent bounds (to its boundary) is no compiler slot. The escape runs and the seal both read `ObjectModel::interior_canaries`.
+- **One build.** The spans are read from the points before the object model exists: a run opens at the lowest escaped place, or the start of the place an interior address lies in, and at the points of opaque accesses no stack root places; it closes at the next compiler slot's offset, else at its last place's widest access. Under `whole` runs still open (an escaped object keeps its extent), but a derived point opens none: its offset is where its address was computed from, and nothing keeps it in that place's object (D755). `collect_object_and_memory_facts` builds the model once; `BuildInputs` (history) and `CallAreas` are deleted.
+- **One end per span (D368).** The object builder clips every callee write span and escape run to the frame boundaries once, before the evidenced roots read them, so an object's extent and its callee reach are one end. A reach that still passes every boundary refuses (`frame-callee-reach`) and the object keeps its accesses' extent. aarch64 clang-O1 `shape_pointer_to_pointer` had read an unclipped `2^35` end, overflowed `u32` and dropped the reach. An object's accessed extent ends at its frame ceiling the same way (D761): an index bounded only by its type is MAY evidence, and lab1B `0x80489b7`'s `stack_m33` (external) had stated `u32::MAX` bytes from `i < strlen(buf)`.
+- **A canary inside an object.** One rule, read in the object build before any escape run is seeded: a canary store inside a declared slot, a write span clipped to the frame boundaries, or above the root of a write no extent bounds (to its boundary) is no compiler slot. The escape runs and the seal both read `ObjectModel::interior_canaries` (history).
 - **One stack pointer per call (D351).** The walk places each call's area base once, in the boundary's coordinates (a `CallRestore`'s pointer, else the reaching one past what the transfer spends), on `FramePoints::call_bases`; the seal maps `CallReads::stack` from it to objects, and a call it does not place reaches the whole frame.
 - **Carried places.** Promotion assumes every place an address is stored into carries it to its loads, then withdraws the places it refuses until the assumption holds, at most one round per place. A round that reads an unplaced address promotes nothing, so its places keep their stores: the walk runs once more with no place carrying and holds both rounds' points, so each stored address also leaves. An entry edge runs the prologue again, so any escape or opaque access there reads the whole frame, and promotion refuses.
 
-Deleted: `slot_promotion::Reach` with its classifier, `stack_protector::escapes`, `FrameReach`'s seal taint (`escaped_objects`, `Carry`, `Incoming`), `CallAreas`, `BuildInputs` and the second build. Cost: the walk is `O(rounds x 65 x (V + E))`, rounds at most the carrier places; the seal is `O(points x log objects)`. Moves, judged by the Exit bar: a phi of two exact addresses keeps both, so the places it reads stay in memory and the rest may promote (promotion said `whole`); a compared address no longer escapes the canary's slot; gcc -O2 `shape_byte_indexed_buffer`'s run opens at `rsp + 8`, where the old taint's origin union also took `rsp + 0`.
+Deleted: `slot_promotion::Reach` with its classifier, `stack_protector::escapes`, `FrameReach`'s seal taint (`escaped_objects` (history), `Carry`, `Incoming`), `CallAreas`, `BuildInputs` (history) and the second build. Cost: the walk is `O(rounds x 65 x (V + E))`, rounds at most the carrier places; the seal is `O(points x log objects)`. Moves, judged by the Exit bar: a phi of two exact addresses keeps both, so the places it reads stay in memory and the rest may promote (promotion said `whole`); a compared address no longer escapes the canary's slot; gcc -O2 `shape_byte_indexed_buffer`'s run opens at `rsp + 8`, where the old taint's origin union also took `rsp + 0`.
 
 ## Reloads
 
@@ -121,7 +121,7 @@ entries` before.
   with every sink stated once, read by the obligations (`private` is the
   frame objects not escaped), the certificates, memory SSA and r2dec's
   binding plan; `private_stack_objects`' per-object walk,
-  `escaping_roots`/`escaping_addresses`, `callee_reached` and r2dec's own
+  `escaping_roots` (history)/`escaping_addresses` (history), `callee_reached` (history) and r2dec's own
   walk deleted; containment one `FrameIndex` (O(log n)). Census: one
   rendering fixed (stores to locals read through a pointer array were
   dropped), 14 `_start` reorderings. `promote.rs`'s escape set is P4.3's.
@@ -216,15 +216,15 @@ entries` before.
   `scripts/frame_agree.py`.
 - P4.1: certificates and memory SSA read it. Exit: `ObjectModelBuilder`'s
   frame half, `FrameReach`'s containment, `private_stack_objects` and three
-  escape analyses (`escaping_roots`, `FrameReach`'s taint, `promote.rs`'s
+  escape analyses (`escaping_roots` (history), `FrameReach`'s taint, `promote.rs`'s
   `escaped`) are deleted.
 - P4.2: r2types and the renderer read it. Exit: `prepare.rs`'s width
-  fallback, r2types' frame roles and its `StackSlotKey` slots are deleted.
+  fallback, r2types' frame roles and its `StackSlotKey` (history) slots are deleted.
 - P4.3: promotion as an SSA rewrite. Exit: `promote.rs`, `PromotedSlot`,
-  `promoted_slot_sites` and the `(block, index)`-keyed promoted maps are
+  `promoted_slot_sites` (history) and the `(block, index)`-keyed promoted maps are
   deleted.
 - P4.3 done (2026-10-07): `promote.rs`, its `promoted` map threaded
-  through phi placement and renaming, and `promoted_slot_sites` are
+  through phi placement and renaming, and `promoted_slot_sites` (history) are
   deleted. `slot_promotion.rs` runs after SSA construction, before the
   stack-protector decision, so preparation seals one frame:
   - `frame_address.rs` resolves an address to a root and offset through
@@ -258,7 +258,7 @@ entries` before.
 - P4.5 done (2026-10-07): the frame owns the slots it proves
   (`SsaArtifact::proved_parameter_home`, `stack_slot_role`,
   `stack_slot_logical_type`); `restated()` restates only declarations,
-  `restated_slots` is deleted. Removing the restatement exposed
+  `restated_slots` (history) is deleted. Removing the restatement exposed
   `promote.rs` deciding escape upward only: P4.3a-c make a frame address
   stored or held in a register (at a call or the block's end) escape both
   ways to a save slot strictly between, take the frame pointer from the
@@ -268,7 +268,7 @@ entries` before.
   `cursor` stays in memory, the callee's reach no longer merges `rows`
   into one 32-byte object, and the rendering (counted `assumed`) differs
   where it was equal.
-- P4.5: the restatement removed. Exit: the proved half of `restated_slots`
+- P4.5: the restatement removed. Exit: the proved half of `restated_slots` (history)
   is deleted.
 - Exit for the whole of P4: one owner of frame objects, and `afv` agrees with
   `pdd` on every local's name and extent.
@@ -358,7 +358,7 @@ reached by an escape 3,122 (1,460 of them also rewritten), accessed at two width
 access 749, the one `whole` function 31, a save 2. D654 is not built. The largest class is the reach,
 D674's.
 
-On AArch64, switch-hello-world `_vfprintf_r` 0x16e9c (D637) refuses the whole frame on four derived
+On AArch64, switch-hello-world `_vfprintf_r` (external) 0x16e9c (D637) refuses the whole frame on four derived
 points (-896, -872, -640, -624). Under the switch its whole-frame refusal lifts and 13 places promote,
 all saves; `[sp, 0x90]` (entry -1136) stays in memory because it is accessed at two widths (7 accesses
 in the walk: the 64-bit table address and 32-bit `str w25`), so the table read stays unresolved and its 198 loads
@@ -420,11 +420,11 @@ The measurements behind ROADMAP's one-line statuses of D731 and D755 (the rows k
   undecided canary (1,469 vars, no 27520-bit struct), bash `glob_vector` its 18 rbp locals.
 - **D755, the sweep.** `afv` over every function of 172 elf binaries (91,634) against d5a5028d: 738
   move, 176 of them to what 07f2b3eb stated. The rest are of three kinds. Runs reopened in frames
-  `whole` for other reasons, by the rule of any frame (bash `printf_builtin` `lea rdx, [rsp + 0x50]`
-  handed on; bashbot `sendTCP` opens the same run with its VLA as without). Precision the held tail
-  adds (calc.file `uw_frame_state_for` -0x24 is `read_sleb128`'s 4-byte write, no dead `edx` escaped
-  at `jmp eax`; arm1 `_int_memalign` no longer states a save slot as a var). And a real object lost,
-  exposed rather than caused: level01 `__get_phys_pages` 0x08078a80 and `__get_avphys_pages`
+  `whole` for other reasons, by the rule of any frame (bash `printf_builtin` (external) `lea rdx, [rsp + 0x50]`
+  handed on; bashbot `sendTCP` (external) opens the same run with its VLA as without). Precision the held tail
+  adds (calc.file `uw_frame_state_for` (external) -0x24 is `read_sleb128`'s 4-byte write, no dead `edx` escaped
+  at `jmp eax`; arm1 `_int_memalign` (external) no longer states a save slot as a var). And a real object lost,
+  exposed rather than caused: level01 `__get_phys_pages` 0x08078a80 and `__get_avphys_pages` (external)
   0x08078ad0, 754392adc 0x0806fc80 and 0x0806fca0 hand `&info` to `__sysinfo`, an i386 system-call
   wrapper stated at exactly 0 (D756), so d5a5028d stated their `struct sysinfo` (512 and 448 bits)
   only through the dead `eax` the old tail rule escaped; the scalars and the promoted argument slot

@@ -6,7 +6,7 @@ Status: built in round 15 (ROADMAP D572).
 
 Stripped distribution binaries keep the names of their local functions in a
 `.gnu_debugdata` section. r2image did not read it, so ls-toybox (AArch64)
-listed 321 named functions where radare2 lists 1,133, and `perror_msg` at
+listed 321 named functions where radare2 lists 1,133, and `perror_msg` (external) at
 0x30da8 printed as `fcn.00030da8`.
 
 ## What the container states

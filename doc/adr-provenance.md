@@ -55,7 +55,7 @@ It replaces about 45 ad hoc flags, scores and source enums.
 - C1, types (09bfbeb4): `SourceFunctionInterface::types` (debug info, a
   library prototype, a recovery's carrier widths, else convention) replaces
   the two type booleans; `callee_signature_types` replaces
-  `callee_signature_from_source_types`.
+  `callee_signature_from_source_types` (history).
 - C1, format parameter (f0d3d9af): one `format_parameter: Option<Fact<u32>>`.
   A declaration's carries the types' basis; a body proof is `Certified` and
   fills only a gap that a declaration left.
@@ -69,7 +69,7 @@ It replaces about 45 ad hoc flags, scores and source enums.
   pins it).
 
 - C2, the function's answer (#197): `FunctionInfo::returns` is a
-  `Fact<Option<CTypeLike>>` and `return_unproven` is deleted; an argument's
+  `Fact<Option<CTypeLike>>` and `return_unproven` (history) is deleted; an argument's
   type is a `Fact` that r2types states (`parameter_declaration_fact`: the
   signature's on the interface's types, the body's solve's as `Solved`, else
   the carrier width). A return's basis is read off its evidence: the
@@ -80,11 +80,11 @@ It replaces about 45 ad hoc flags, scores and source enums.
 
 ## Left
 
-- C1 rest: r2dec reads the grade. Exit: `from_source_signature` is deleted.
+- C1 rest: r2dec reads the grade. Exit: `from_source_signature` (history) is deleted.
 - C2 rest: the convention, a local's type and the syscall number and name as
   `Fact`s, and `aflj` and `pddj` carrying each confidence.
 - C3 (with K's r2types loops): r2types candidates and source enums onto
-  `Basis`. Exit: every `confidence: u8`, `TypeFactSource`, `StructDeclSource`,
+  `Basis`. Exit: every `confidence: u8`, `TypeFactSource` (history), `StructDeclSource` (history),
   `ConstraintSource` and the projection-confidence fields are deleted.
 - C4 rest: the answer-field Dylint. A reference carries a `Confidence` once
   one first rests on a premise; none does today.

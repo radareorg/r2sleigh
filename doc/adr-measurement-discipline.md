@@ -68,7 +68,7 @@ Kuna's own documentation admits its output varies with the worker split
 
 **D47. A type or layout change records what it improved and what it worsened.** Owner: GT,
 with `r2types`.
-- A PR that moves types or layouts records per project `n`, `perfect_off`, `perfect_on`,
+- A PR that moves types or layouts records per project `n`, `perfect_off` (planned), `perfect_on` (planned),
   `improved` and `worse`, with the option set explicit in both arms. `improved` and
   `worse` decide shipping: a change flipping 400 functions each way moves the total by zero.
   Layout work also records layout F1 and nesting F1, because `type_match` cannot see

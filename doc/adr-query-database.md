@@ -40,13 +40,13 @@ engine. Commands, the visual mode and the agent surface all ask it.
 - Q0 (deda98de): `Db`, `Inputs`, `Query`, dependency recording, red-green
   revalidation, and the property test `a_session_answers_as_a_fresh_open`.
 - Q1, first half (2bf3f0a3): the name table and the import stubs are queries
-  read through `Recorded`. `derived_at`, `names_revision` and
-  `entries_revision` are deleted.
+  read through `Recorded`. `derived_at` (history), `names_revision` (history) and
+  `entries_revision` (history) are deleted.
 - Q3, returns and survey: the container's and machine's fixed facts are
   inputs (Q3a), the conventions assembled as the machine loads (Q3c);
   `ComesBack` (Q3b), `SurveyQuery` and `Modes` (Q3d) read the program
   through one `View`. `Db::held` and `Db::deposit` share answers;
-  `Mutex<Returns>`, the `survey` cache, `modes_at` and `modes_revision` are
+  `Mutex<Returns>`, the `survey` cache, `modes_at` (history) and `modes_revision` (history) are
   deleted. `PointerParameters` (Q3e) answers a callee's pointer
   parameters; a call cycle is the database's `Cycle`. `Mutex<Pointers>` is
   deleted. A query says how each answer is held (`Hold`): held; transient,
@@ -66,9 +66,9 @@ engine. Commands, the visual mode and the agent surface all ask it.
 
 The reference index states an address where an instruction forms it, not where a later instruction leaves a use.
 
-- **Rule.** A number an instruction leaves in a register it names is a `Computes` claim when it is not zero, the program maps it, and either (a) lifting the run one page on moves it by that page, so it is where the program itself is, or (b) it is absolute and handed to a parameter its callee takes a pointer in. Case (a) needs no fate: `lea rdi, [obj]; lea rsi, [obj]; sub rsi, rdi` (ada_test_dwarf `register_tm_clones` 0x22b0, 0x22b7), `lea r15, [table]; call [r15+rbx*8]` (`__libc_csu_init` 0x2816) and a table base the arms derive from (`__strptime_internal` 0xbf458) each form an address, and radare2 lists each.
+- **Rule.** A number an instruction leaves in a register it names is a `Computes` claim when it is not zero, the program maps it, and either (a) lifting the run one page on moves it by that page, so it is where the program itself is, or (b) it is absolute and handed to a parameter its callee takes a pointer in. Case (a) needs no fate: `lea rdi, [obj]; lea rsi, [obj]; sub rsi, rdi` (ada_test_dwarf `register_tm_clones` 0x22b0, 0x22b7), `lea r15, [table]; call [r15+rbx*8]` (`__libc_csu_init` 0x2816) and a table base the arms derive from (`__strptime_internal` (external) 0xbf458) each form an address, and radare2 lists each.
 - **Pages.** `adrp` forms a page. radare2 lists it when a mapping holds it (aarch64-readonly-ranges `adrp x0, segment.LOAD0` at 0x400170 is listed; `adrp x0, 0x401000`, in no mapping, is not) and lists the full address at the `add` or `ldr`; r2s now claims both, so a bench that keys the page at the `adrp` and one that keys the address at the `add` both find their record.
-- **Deleted.** The step-or-result verdict (`r2ssa::fate`, `WalkedBody::fate_of`, `result_of`) existed only to withhold the `adrp` page; it also withheld every `lea` a later `sub` or indexed load read, so two instructions that form the same address got different answers. Cost: one def-use graph and fixpoint per walked body no longer built for it. The engine oracle's follow rule (`Following`, a claim fails when something builds on the number) went with it: a `Computes` claim is now ruled by the register the instruction leaves holding the value, and a neighbouring value (`lea rax, [one]; add rax, 8` claiming `one + 8` at the lea) still fails.
+- **Deleted.** The step-or-result verdict (`r2ssa::fate`, `WalkedBody::fate_of`, `result_of` (history)) existed only to withhold the `adrp` page; it also withheld every `lea` a later `sub` or indexed load read, so two instructions that form the same address got different answers. Cost: one def-use graph and fixpoint per walked body no longer built for it. The engine oracle's follow rule (`Following`, a claim fails when something builds on the number) went with it: a `Computes` claim is now ruled by the register the instruction leaves holding the value, and a neighbouring value (`lea rax, [one]; add rax, 8` claiming `one + 8` at the lea) still fails.
 
 ## Left
 
@@ -116,7 +116,7 @@ The reference index states an address where an instruction forms it, not where a
   names, stubs and modes are deleted, so every reader asks the database
   and none reads a stale table. `start` reads what the container names
   with no decoder (`naming::of`, built and dropped; since 2026-10-11 no
-  held `StatedNames` copy beside `Names`), so `iS` loads no machine.
+  held `StatedNames` (history) copy beside `Names`), so `iS` loads no machine.
 - Q4d: `Revision` and the revision an `Answer` carried are deleted: no
   reader compared it once every answer moved onto the database. The tests
   that read its axes now say what those axes protected, as analyses

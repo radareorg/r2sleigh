@@ -7,8 +7,8 @@ Status: S0 (D204), S1 (D200), S2 (D201), S3 (D202, in call-boundary S7) and S4 (
 A function is declared with a value when its body leaves a scratch value in the result register.
 
 - Hand audit 3.5.1 measured this on 541 of 670 source-void DecBench functions (81%), 49 of 59 in bzip2 -O0 and 25 of 34 in gzip -O2.
-  - `to_upper` returns the last char it loaded.
-  - toybox `dlist_add_nomalloc` returns `*arg0 + 8`.
+  - `to_upper` (external) returns the last char it loaded.
+  - toybox `dlist_add_nomalloc` (external) returns `*arg0 + 8`.
 - This ADR measured a second set: 35 gcc 13.3 x86-64 debug builds.
   - The builds are DecBench O2 and O2-noinline of bzip2, diffutils, findutils, grep, gzip, libexpat and zlib, plus the audit's bzip2 -O0.
   - They hold 1,383 source-void functions that return and 4,039 source-value functions.
@@ -19,7 +19,7 @@ A function is declared with a value when its body leaves a scratch value in the 
 - The call-boundary ADR changes a written carrier alone to `Unproven`. Today `Unproven` renders `return r2sleigh_residual_u64(n)`, which traps.
   - That change hides the value at every return of up to 1,317 source-void functions. It also stops equivalence from comparing their output.
 - The closed world proves that no caller reads a result. It does not prove the result is void.
-  - Among source-value functions with a written carrier, 87 have every call site `Dead` (72 after removing `.isra` clones). Examples: bzip2 `BZ2_bzDecompressEnd`, cmp `c_stack_action`, find `explain_how_to_report_bugs`, diff `set_char_quoting`.
+  - Among source-value functions with a written carrier, 87 have every call site `Dead` (72 after removing `.isra` clones). Examples: bzip2 `BZ2_bzDecompressEnd`, cmp `c_stack_action`, find `explain_how_to_report_bugs` (external), diff `set_char_quoting`.
   - This is the "3 more silently wrong" of D72 remainder 2, measured at scale.
 
 ## Decision
@@ -29,7 +29,7 @@ A result lane is a carrier only when some return path leaves in it a byte that s
 1. **Entry byte of a non-input.** The byte is the entry byte of a location that the convention says is not an input, and the body does not read it as one. On SysV x86-64 this is RAX in a body that does not read AL on entry. It never applies to AArch64 X0, SysV RDX or XMM0, which are input locations.
 2. **Left by a call that states no result there.** The callee states no result in that lane and overwrites the lane on every path.
    - An import overwrites every `killedbycall` register of the cspec, and its r2abi row declares the result.
-   - For a function of the image, the result comes from its `CallBoundary` (`Void`, or a `Value` in other lanes). The overwrite comes from d72's `EntrySummary::overwrites`.
+   - For a function of the image, the result comes from its `CallBoundary` (`Void`, or a `Value` in other lanes). The overwrite comes from d72's `EntrySummary::overwrites` (history).
    - If the callee may leave the lane untouched, the pre-call bytes flow through.
 3. **Written by a compiler-inserted operation.** Today this means the stack-protector check (`stack_protector.rs`, `record_compiler_inserted`). The check is elided under `Premise::UbFreeSource`, so this void carries that premise.
 
@@ -43,7 +43,7 @@ Rules:
 - **Closed world on a written lane.** When a written lane holds a defined byte and every site is `Dead`, the result is `Unproven { cause: Unread }`, never `Void`.
   - This amends the call-boundary rule "When a path writes the result, the world is closed and every site is `Dead`, the result is `Void { Solved, ClosedWorld }`". The rule now holds only when every written lane is `Undefined`.
 - **Value.** It stays as the call-boundary ADR states: DWARF, a declaration, or a closed-world `Read`. This ADR adds no Value source.
-- **Declared callbacks (deferred, D205).** An address that flows only into parameters declared `void (*)(...)` is `Void { Declared, UbFreeSource }`. Example slots: `atexit`, `on_exit`, `__cxa_atexit`, `signal`'s handler, `twalk`, `tdestroy`, `pthread_once`, `_obstack_begin`'s freefun.
+- **Declared callbacks (deferred, D205).** An address that flows only into parameters declared `void (*)(...)` is `Void { Declared, UbFreeSource }`. Example slots: `atexit`, `on_exit`, `__cxa_atexit`, `signal`'s handler, `twalk`, `tdestroy`, `pthread_once` (external), `_obstack_begin`'s freefun.
 
 Owners:
 
@@ -85,7 +85,7 @@ Method:
   - GCC's IPA-SRA removed the return of this clone, and the machine code returns nothing.
   - DWARF names the origin's `int`. The C renders the binary correctly.
 - **Why the rest stays `Unproven`:**
-  - 441 return a written value (loop temporary, pointer, flag word): `to_upper`, `dlist_add_nomalloc`.
+  - 441 return a written value (loop temporary, pointer, flag word): `to_upper` (external), `dlist_add_nomalloc` (external).
   - 233 return a declared value import's result (`redundant` returns `fprintf`).
   - 200 return the result of an unproven function of the image.
   - 98 write XMM0 or x87.
@@ -101,13 +101,13 @@ The population is written carriers: 1,317 source void, 4,039 source value. A fal
 
 | Candidate | True voids | False voids | Why it fails |
 |---|---|---|---|
-| Closed world, every site `Dead` | 790 | 87 (72) | An unread result is still a result: `BZ2_bzDecompressEnd`, `c_stack_action`, `run_in_dir`, `set_cloexec_flag` |
+| Closed world, every site `Dead` | 790 | 87 (72) | An unread result is still a result: `BZ2_bzDecompressEnd`, `c_stack_action`, `run_in_dir` (external), `set_cloexec_flag` (external) |
 | Closed world with tail forwarders | 867 | 103 (83) | A void forwarder's `jmp g` discards g's value. It does not make g void |
-| Closed world `Dead` and no sole-use write | 727 | 23 (9) | `return printf(...)` (`explain_how_to_report_bugs`) and gzip `deflate`'s tail call are values nobody reads |
+| Closed world `Dead` and no sole-use write | 727 | 23 (9) | `return printf(...)` (`explain_how_to_report_bugs` (external)) and gzip `deflate`'s tail call are values nobody reads |
 | The returned write has another use (loop temporary, store address) | 216 | 20 (20) | `set_char_quoting` returns the old bit it also stores. diff3 `skipwhite` and `reverse_diff3_blocklist` return a pointer they also walk. bzip2 `uInt64_qrm10` |
 | Ghidra's negative: another use or a call's output means no output | 1,217 | 1,011 (989) | `mkCell`-style `p = malloc(); p->x = 0; return p;`, plus every `xmalloc` |
 | Some return path holds no defined value | 562 | 11 (2) | find `safe_atoi` returns a value on one path and falls through after `error(1, ...)` on another. C allows falling off the end |
-| Declared void callback slot only | 4 | 0 | Sound, kept as D205. The yield is 4 (find `close_stdout`, grep `clean_up_stdout`) |
+| Declared void callback slot only | 4 | 0 | Sound, kept as D205. The yield is 4 (find `close_stdout`, grep `clean_up_stdout` (external)) |
 
 Byte-identical counterexamples rule out every body-local use pattern:
 
@@ -181,7 +181,7 @@ What the code said that this ADR did not, and the owner chosen:
 
 - This base has no r2engine `CallBoundary` query. Result presence stays in r2ssa `recover_interface`, its one owner today. r2types projects Written and EntryInput into `ReturnTypeFact`, and r2dec spells it.
 - Case 1 is `entry_defines_nothing`: the result slot is no convention argument, and `read_on_entry` finds no use of its entry value past copies, merges, zero extensions and subpieces, other than a call's or a return's boundary read. A path that leaves the slot untouched then leaves no result. A body that reads AL, or stores entry RAX, keeps the base rule: Unproven.
-- Case 2 needed no new code. `returned_by_call` already counts a complete void boundary, or a register outside the stated result, as no value. An image callee that leaves the register untouched on every path is `preserved_by_target`, so its call defines nothing and the pre-call bytes flow on. A callee that leaves it untouched on some paths only still defines it at the call. d72's `EntrySummary::overwrites` is not on this base.
+- Case 2 needed no new code. `returned_by_call` already counts a complete void boundary, or a register outside the stated result, as no value. An image callee that leaves the register untouched on every path is `preserved_by_target`, so its call defines nothing and the pre-call bytes flow on. A callee that leaves it untouched on some paths only still defines it at the call. d72's `EntrySummary::overwrites` (history) is not on this base.
 - Case 3: `lanes` marks every operation in `compiler_inserted()`, and each decided check's difference, `Fill::Undefined`. `stack_protector::decide` records the differences (`checked_differences`). gcc's `xor eax, eax` scrub after storing the guard is not recorded and stays data.
 - `lanes::defines_nothing` judges a returned value. Its bytes are Undefined, Zero, Sign or, under case 1, the slot's own entry bytes: the path leaves nothing. Otherwise undefined joined with data is data.
 - A void tail beside direct returns joins them (`direct_returns_beside_void_tails`). `direct_return_result` answers an unproven tail only where a direct return defines a byte.
@@ -205,7 +205,7 @@ Measured, release r2s on the 35 builds (`decbench_baseline.json`), base then hea
 | `refused` | 36 to 36 | 96 to 91 |
 
 - 169 new voids, 127 base voids moved, each named `moves` in `known.txt`: 91 XMM0 entry bytes (D208), 26 a callee's value or a written XMM0 at a return (D200), 10 a call or tail to a callee D208 left Unproven (D212).
-- The 2 false voids are the named clones `insert_primary.part.0` and `add_count.part.0`. The 3 XMM0 defects are Written: `constrain_rate`, `file_sparseness.isra.0`, and `estimate_timestamp_success_rate` through its tail to `constrain_rate`. `huft_free.isra.0` and both `visit_open_fds` clones are no longer void.
+- The 2 false voids are the named clones `insert_primary.part.0` and `add_count.part.0`. The 3 XMM0 defects are Written: `constrain_rate`, `file_sparseness.isra.0`, and `estimate_timestamp_success_rate` (external) through its tail to `constrain_rate`. `huft_free.isra.0` and both `visit_open_fds` clones are no longer void.
 - bzip2 O2 `compress` (`0x49d0`) is `void`, its 5 `return 0;` now `return;`.
 - CI's shapes: `canary_void` and `tail_free` void; `sum_args` (reads AL), `identity` and `some_path` not; `bump` and `exported_void` move by D208. The mutants `entry-byte` and `inserted-write-unread` replace their base forms.
 - Certification on radare2's ELF bins (24 binaries, 8 functions): 0 invented, 0 undefined reads.

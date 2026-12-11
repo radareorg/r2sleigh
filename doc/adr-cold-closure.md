@@ -15,7 +15,7 @@ D759 open); restates D23 by ruling; amends
   `resolved`), `callee-reads` 23.4 s over 1,447 (910 asked by `component`), `walked` 7.4 s over
   6,767 for about 4,700 functions, `reference-index` 6.0 s, `survey` 6.9 s inclusive. The
   closure is shared: three `pdd` in one session cost what one does.
-- The closure is the arity half of the owner graph. `bodies()` chains `arity_owners`, so a body
+- The closure is the arity half of the owner graph. `bodies()` chains `arity_owners` (history), so a body
   that hands an untouched argument slot to a callee of unproven arity makes that callee an owner,
   and `Resolved(f)` waits on `Resolved(g)`: a whole re-preparation (69 ms) that recurses and runs
   `state_asked` again. Owner edges counted in `bodies()`, before the import filter and with
@@ -24,7 +24,7 @@ D759 open); restates D23 by ruling; amends
   survey's floor.
 - The fact is needed. Of 138 functions (bash, pigz, bomb, 0pack), 7 move without the edges, and
   each, read against disassembly and source, loses proven precision: an exact arity or a rendered
-  call (bomb `secret_phase` and `phase_defused`, 0pack `0x6c2730`, bash `0x63a60`, `0x7b380`), a
+  call (bomb `secret_phase` (external) and `phase_defused` (external), 0pack `0x6c2730`, bash `0x63a60`, `0x7b380`), a
   tighter floor (bash `0x81c80`), or a call bound to its callee's exact interface (bash `0x33f80`,
   whose unbound side spells `int32_t` from the caller's literal). P7 forbids dropping them.
 - So the defect is how the fact is derived: recovery is the only arity rule, so one arity costs
@@ -64,7 +64,7 @@ Interface recovery states a body's arity skeleton and decides its arity with one
 - D693 is recovery's internal refactor, and the skeleton stays private to r2ssa; D694 exports it
   as its first reader outside recovery.
 - Rulings, decided 2026-12-01: **R1** a pinned body's count still rises through its callees'
-  statements, and a pin only floors it (superseding the all-or-nothing rule of `arity_owners`,
+  statements, and a pin only floors it (superseding the all-or-nothing rule of `arity_owners` (history),
   since deleted); **R2** a slot a floor callee's statement lists as read proves the caller's
   parameter, and an unlisted one stays unproven; **R3** a tail hand-off reads the tail callee's
   statement as a call does. A variadic callee is a floor that keeps its tail; a `Stated` callee
@@ -229,7 +229,7 @@ Built only if D691 measures it net-positive.
   unresolved transfer, a `CallOther` or a tail to an unknown target. A known tail adds its
   target's reads and argument area. `AL` and `x8` are named lanes.
 - **Composition and carrier.** r2engine composes the rows over the call graph, a least fixpoint
-  over unions. `CallReads` carries the result as a `Negative` (`ReadCeiling`, under
+  over unions. `CallReads` carries the result as a `Negative` (`ReadCeiling` (planned), under
   `Premise::ClosedWorld`, guarded by `compile_fail`).
 - **One question.** Every reader of `may_read_unlisted` asks `may_read(slot)` of the boundary
   instead, so a slot outside the ceiling is never handed. The readers: the probe, `handed_to`,
@@ -583,7 +583,7 @@ Each of the 78 disagreements falls into one of these classes:
 | Class | Rows | Example | Judgement |
 |-------|-----:|---------|-----------|
 | The emulation misses a copy through a saved register | 30 | vim `0xd29c0` | The probe's "surely" test does not follow copies, and master's does. §1's column for a slot read past merges carries this. An emulation gap |
-| A floor callee's listed slot | 17 | vim `msg_add_fname` hands `rdi` untouched to `home_replace` (floor, 5 listed) | `settle` counts the slot, but master does not: the boundary may read unlisted slots, so the slot stays unproven. `msg_add_fname` has 2 parameters, so there `settle` is closer. A rule to rule on |
+| A floor callee's listed slot | 17 | vim `msg_add_fname` (external) hands `rdi` untouched to `home_replace` (external) (floor, 5 listed) | `settle` counts the slot, but master does not: the boundary may read unlisted slots, so the slot stays unproven. `msg_add_fname` (external) has 2 parameters, so there `settle` is closer. A rule to rule on |
 | A pinned body raised by master | 12 | bash `0x699a0` (`Homed`): master 4 exact, alone 0 | Master raises pinned bodies through callee statements, and `Homed` is positional. §1's "a pinned body settles to what it reads alone" loses these. Recommendation below |
 | The call model | 8 | vim `0x7f090`: master names `0x7ec10`, which the alone read never reaches | The two call models differ (Context). D693's one call model removes the difference |
 | A variadic callee | 4 | pumasim `0x3e1ef0` hands on to `qWarning(const char*, ...)` | The emulated statement drops the variadic tail, and `settle`'s statement keeps it. An emulation gap |
@@ -638,7 +638,7 @@ in the kernel. D695's real W = 64 run must confirm every row.
 7. **`settle`'s rules (D693).** Three rules need a ruling. First, a pinned body's count still rises
    through its callees' statements: pins only floor it, and `Homed` is a pin only past the settled
    count (12 rows). Second, does a floor callee's listed slot prove the caller's parameter? On these
-   17 rows, `settle` says yes and master says no; on vim's `msg_add_fname` the source sides with
+   17 rows, `settle` says yes and master says no; on vim's `msg_add_fname` (external) the source sides with
    yes, and the other 16 are unread. Third, a tail hand-off reads the tail callee's statement
    (4 rows, a gain). Each moves master's census.
 8. **The full differential.** The step's gate asks for `settle(skeleton(f), master's final callee
@@ -665,7 +665,7 @@ The 278 functions that disagree, by class:
 | Class | Rows | Judgement |
 |-------|-----:|-----------|
 | A slot past the first past the count reaches a call its callee leaves unbounded | 232 | soundness, the reviewed rule: a floor callee (184; bash `xrealloc` hands `rcx` to `fatal_error`, whose format `dcgettext` returns), a callee round-19 never prepared (22, the probe's gap), an indirect call (8), a `Stated` one (5), mixed (13) |
-| A floor callee's unlisted written slot proves nothing (R2) | 22 | soundness: bash `err_unboundvar(name)` hands `name` to `report_error`'s tail, whose format no literal fixes |
+| A floor callee's unlisted written slot proves nothing (R2) | 22 | soundness: bash `err_unboundvar(name)` hands `name` to `report_error`'s (external) tail, whose format no literal fixes |
 | A self call reads what the body settles to | 1 | gain: vim `check_snapshot_rec(a, b)` was 6 through `sete r8b`/`r9b` under W7 |
 | A tail hand-off (R3), a pinned body rising (R1), or a callee round-19 left unstated | 33 | gain, as before |
 | A variadic call whose literal or constant count fixes its tail bounds it | 8 | gain: bash `file_error` calls `report_error("%s: %s", name, strerror(errno))` |
@@ -694,7 +694,7 @@ its caller's result is `Ambiguous`, the slot unfolded either way.
 Wall at W = 1, release, against round-19: vim 87.1 → 129.2 s, bash 13.8 → 28.3 s, 0pack 16.3 →
 19.0 s, pumasim 27.0 → 29.1 s, 0pack `0x58e3d0` 10.8 → 13.5 s. With the probe at the first slot
 only (otherwise this build) bash takes 15.2 s: the rise is the floors each further slot names,
-which `arity_owners` re-prepares (D694's deletion), not `settle`.
+which `arity_owners` (history) re-prepares (D694's deletion), not `settle`.
 
 cargo-mutants over `arity.rs`: 117 mutants, 88 caught, 11 unviable, 2 timeouts (the self call's
 fixpoint does not end under a reversed `unproven` or `settled` rule) and 16 missed, each since
@@ -739,7 +739,7 @@ caught by a test beside the rule (rerun at those sites: 21 of 22 caught, the las
   their alone reads at the settled arity (mapped as the row, no ClosedWorld: invariant 5) with
   composed writes. Its observation reads no result decision (D734), so it states its row's arity,
   and a read stating its row's parameters is mapped as the row is: the restatement to the row
-  (`at_row`, `arity_restated`) is deleted. The witness `arity_unwitnessed` counts
+  (`at_row` (history), `arity_restated` (history)) is deleted. The witness `arity_unwitnessed` counts
   answers whose arity is not the row's, held at 0 in every stats case by `census.py stats`.
 - **Reaching walks.** Since D693's one call model a slot a walked callee keeps crosses every earlier
   call, so a walk for it runs back to the entry, and the skeleton's and the boundary pass's
@@ -760,13 +760,13 @@ caught by a test beside the rule (rerun at those sites: 21 of 22 caught, the las
   the clean set with `WalkStops`, against a rebuild once per sealed graph. What stays: a single walk
   (`value_reaching`, the variadic and return walkers) shares nothing, and a walk from a call in or
   after a loop re-walks the blocks a cycle reaches, `O(blocks a cycle reaches)` per walk.
-- **Deleted:** `arity_owners`, `arity_open`, `member_owned`'s arity half, `Assumed`'s count, floor
+- **Deleted:** `arity_owners` (history), `arity_open` (history), `member_owned`'s (history) arity half, `Assumed`'s count, floor
   and their raise, `proves()`'s exact clause; `Component` is Tarjan over result edges and the cycle
   fixpoint tracks results and writes only.
 - **Return roots** (the mutual-recursion fix). Recovery's provisional context states no interface
   of the body's own, so no `ReturnValue` obligation carries an input: recovery's own return roots
   are the only ones, and they were filled only for a body with no tail and a decided carrier. gcc
-  and clang -O1/-O2 `shape_mutual_even`/`_odd` read `accumulator` only in `return accumulator ^ c`
+  and clang -O1/-O2 `shape_mutual_even`/`shape_mutual_odd` read `accumulator` only in `return accumulator ^ c`
   and in the walked tail's argument, which `find_beside` drops; both settled at exactly one and 11
   shapes.c records differed. Now a result a tail's statement or a direct return decides roots what
   the direct returns hand back, as with no tail, and each lane of an unproven result no decision
@@ -790,22 +790,22 @@ float premise moved 201 rows from the earlier D694 build: 108 new floors, 87 exa
 master's floor and 6 to a floor at another count. The 114 new floors were traced, each naming a
 callee whose listed past registers are the vector registers (the 87 agree with master and print no
 trace; they follow from the same change): `xmm0`-`xmm7` reach, untouched, an indirect call or a
-variadic call whose format is no literal, whose `al` count is not read (vim `ml_flush_line` under
-`diff_buf_delete`, bomb `submitr`). The `al` bound on a variadic call's vector reads recovers 2
+variadic call whose format is no literal, whose `al` count is not read (vim `ml_flush_line` (external) under
+`diff_buf_delete` (external), bomb `submitr`). The `al` bound on a variadic call's vector reads recovers 2
 of them (D715 as built, below). The other 164 floors rest on a call that may read the register it is
 handed: an indirect call, an unresolved transfer, a variadic tail, an import with no declaration
-(`_Znwm`, `__xstat64`, `tgoto`, `__isoc99_sscanf`) and cycles through them, three on an exact callee
-whose home the call finds no value for (vim `hash_find`'s tail jump). The 216 exact rows are
+(`_Znwm`, `__xstat64` (external), `tgoto`, `__isoc99_sscanf`) and cycles through them, three on an exact callee
+whose home the call finds no value for (vim `hash_find`'s (external) tail jump). The 216 exact rows are
 may-read proofs: no register past the count reaches a call that may read it. vim
-`check_snapshot_rec` and `restore_snapshot` fall from master's 6 to the source's 2 (byte writes are
+`check_snapshot_rec` (external) and `restore_snapshot` (external) fall from master's 6 to the source's 2 (byte writes are
 not reads). The census moves in 7 functions against D693: c_cleanup `0x9e8` and rv `main` (both
 builds) exact, c_cleanup `main` floors on its homed register, `syscalls` `entry0` and member_call
 name fewer calls, and member_call `0x401390` floors at 2 (the vector registers reach its virtual
-call). A/B: 3 of 138 move from the earlier build (bash `0x265f0`, bomb `submitr`, `driver_post`,
-each a floor on vector reach; `driver_post`'s result widens to 64 bits, its callers' calls to a
+call). A/B: 3 of 138 move from the earlier build (bash `0x265f0`, bomb `submitr`, `driver_post` (external),
+each a floor on vector reach; `driver_post`'s (external) result widens to 64 bits, its callers' calls to a
 floor being residuals that read no result); the seven D691 functions do not move from it. Against
 master 28 of 138 differ; of the seven, four keep master's text, bash `0x81c80` keeps its arity with
-one cause fewer, `0x7b380` is exact at 1, and bomb `phase_defused` floors at 0: `r9` and the vector
+one cause fewer, `0x7b380` is exact at 1, and bomb `phase_defused` (external) floors at 0: `r9` and the vector
 registers enter `__isoc99_sscanf`, which states nothing, untouched. The history gate moves 0
 answers.
 
@@ -928,7 +928,7 @@ home is loaded only for a callee that reads nothing), an `xor edx, edx` whose fo
 `0x401207`), an `rdx` handed back through a merge at the return (rv -O2 `mul_div`) and the
 `cmove` arm a fold proves dead (manual_limits clang -O1 `table_walk`, `0x4012a0`).
 
-Cost: one `over_every_return` per result lane and one closure round per framed object first read,
+Cost: one `over_every_return` (history) per result lane and one closure round per framed object first read,
 `O(K × (V + E) + lanes × (B + E))` per recovery; the hand-on marks `O(R × (V + E))` and one closure
 per marked written `CallUse`; the check `O(calls × (R + stored) × R / 64)` per row. A root's own row is one more
 `Arity` per analysed root, its callees' rows held: `arity.computed` +1 per timed root (+2 for vim's
@@ -987,7 +987,7 @@ every function over the 172 radare2 test ELFs this build decodes failed A1 on 21
   callee is known to make. armeb `0x19684`'s r0 and r2 are real reads (its format consumes both).
 - **The tail mutant, retargeted.** `a-direct-return-beside-a-tail-roots-nothing` emptied `live_out`,
   which since D734 roots nothing A1 grades. It now empties recovery's every-lane roots where a tail's
-  callee may write the lane; the witness walks every return (`over_every_return`), so `arity::a1_` kills it.
+  callee may write the lane; the witness walks every return (`over_every_return` (history)), so `arity::a1_` kills it.
 - **One byte-order owner.** `ArchSpec::space_endianness` states a space's byte order (its declared
   one, else the data's); the lifter and the machine context's space entries take it from there, and
   `Homes::of_registers` (A1's listed bytes, OR22's homes) and `RegisterFamilyInfo` (liveness's
@@ -1007,7 +1007,7 @@ every function over the 172 radare2 test ELFs this build decodes failed A1 on 21
   `registers:` rows on VFP lanes, no `handed:` row, and 10 frame-extent panics. The dual's `Slots`
   arm (a stated callee's stack parameters) is graded by that sweep alone: where `credit` reads a
   stored parameter, the entry is already a read.
-  - **ARM32 VFP slots (22 rows, 8 binaries; recovery under-reads).** `__gnu_Unwind_Save_VFP_D`
+  - **ARM32 VFP slots (22 rows, 8 binaries; recovery under-reads).** `__gnu_Unwind_Save_VFP_D` (external)
     (`vstmia r0, {d0-d15}`) reads every byte of s0..s15, but `observed_in_slot` credits a wide read
     to its low lane only, so the row states s1..s3 of each q register `unread` (in release C too).
     Making each covered slot a read would render a double as two floats: it needs a ruling on one
@@ -1015,7 +1015,7 @@ every function over the 172 radare2 test ELFs this build decodes failed A1 on 21
     `mint_entry_lane_projections` (`then_some` evaluating an offset below the lane) refused these
     functions before any row.
   - **A 4 GiB frame object (5 binaries).** `accessed_object_extent` takes an index bounded only by
-    its 32-bit type as proven, so lab1B `0x80489b7`'s `stack_m33` is `u32::MAX` bytes
+    its 32-bit type as proven, so lab1B `0x80489b7`'s `stack_m33` (external) is `u32::MAX` bytes
     (`struct r2sleigh_bits_4294967288`, release too) and `program/info.rs` overflows in debug (D761).
 
 ## D715 as built
@@ -1070,17 +1070,17 @@ are exact again, both master's: bomb `submitr` (7 parameters; `xor eax, eax` bef
 `__sprintf_chk`); both through a cited import, so the walked-body narrowing keeps them (rerun on
 `c7ad467d`: 270 floors and 216 exacts against master, as before it). 3 vim floors name fewer
 calls. No row falls, no count moves, and no row is exact where master floored. The other 107 rest on what no
-count bounds: 105 reach an indirect call or a body an unresolved transfer pins (vim `vim_strchr`'s
-call through a pointer, bash `xfree`, pumasim `QMutex::lock`), 2 only `_Znwm`'s uncited row. A/B: 2
-of 138 move, both back to master's text (`submitr`; `driver_post` exact at 4, its result `u32`
+count bounds: 105 reach an indirect call or a body an unresolved transfer pins (vim `vim_strchr`'s (external)
+call through a pointer, bash `xfree`, pumasim `QMutex::lock` (external)), 2 only `_Znwm`'s uncited row. A/B: 2
+of 138 move, both back to master's text (`submitr`; `driver_post` (external) exact at 4, its result `u32`
 again). The census is byte-identical, `census.py stats` moves no counter, the history gate moves 0
 answers. Wall at W = 1 on the first build (`28c59560`, release, mean of two): vim 38.0 → 38.7 s,
 pumasim 30.2 → 30.6 s, 0pack `0x62ecf0` 15.6 → 16.0 s, bash `pdf` 17.1 → 16.5 s, 0pack `0x58e3d0`
 11.3 → 11.0 s, within the runs' spread; peaks within 1%. The narrowing only removes work; on
 `c7ad467d` vim cold took 39.3, 38.3 s against round-19's 40.9, 39.1 s, peak 241 against 242 MB.
 
-Open: the undeclared imports these chains also reach (`tgoto`, `tputs`, `Gpm_Open`; bomb
-`phase_defused`'s `__isoc99_sscanf`) state nothing, so a call to one may read any register. A cited
+Open: the undeclared imports these chains also reach (`tgoto`, `tputs`, `Gpm_Open` (external); bomb
+`phase_defused`'s (external) `__isoc99_sscanf`) state nothing, so a call to one may read any register. A cited
 row would bound each, a variadic one by its count; every chain among the 107 that reaches one also
 reaches an indirect call or a pin.
 
@@ -1267,7 +1267,7 @@ survey and resolution work on the pool; no alone-read schedule reaches their gat
   again by `lift_owned_function` on the database thread and counted in `relifted`.
 - **Workers hold no specification.** `TargetParts::target` gives a target with no decoder, and
   `NativeTarget::program_counter` travels with it. A worker's read that parsed a specification
-  (`specification_loads_here` moved) is handed back to the database thread as a counted defect,
+  (`specification_loads_here` (history) moved) is handed back to the database thread as a counted defect,
   so the claim is tested at every width in every build (`a_worker_reads_its_walk_s_lift_and_decodes_nothing`
   fails at W = 4 with the oracle unguarded). The table and pad readers take the decoder as an
   argument, so no reader on a worker can default it. The per-worker load (0.145 s, 34–43 MB, D695)
@@ -1296,7 +1296,7 @@ the first had a load-20 outlier.
 | 0pack `pdd @ 0x62ecf0` | 16.5, 17.4 / 16.8, 16.9 s | 16.3, 16.0 / 15.4, 15.5 s | 276 / 279 MB | 401, 446 / 292, 292 MB | 73.8 → 73.0 G (−1.1%) |
 | 0pack `pdd @ 0x58e3d0` | 12.3, 14.5 / 12.2, 11.2 s | 11.6, 12.1 / 12.5, 11.5 s | 282 / 281 MB | 334, 337 / 299, 298 MB | 54.6 → 53.9 G (−1.3%) |
 
-AArch64, decoded again on the database thread (ls-toybox `pdd @ 0x501c8`, `tar_main`, 859
+AArch64, decoded again on the database thread (ls-toybox `pdd @ 0x501c8`, `tar_main` (external), 859
 captures decoded again at W = 1 and W = 64 alike, `defects` and `unwalked` 0, the base's bytes): 12.0 and 12.2 s against 12.1 and 12.1 s at W = 1, 11.6
 and 12.3 s against 12.2 and 12.6 s at W = 64, peak RSS at W = 64 168 MB against 292 MB. Its serial
 survey dominates there, so the pool's parallelism the base had on AArch64 bought nothing measurable.
@@ -1588,7 +1588,7 @@ decoded again there still loads v8A). A shared immutable `SleighBase` is the fol
 | the processor spec's `DocumentStorage` | `doclist`, `tagmap`, the elements | `parseDocument` under `parseDocumentMutex`, at load | read by each decoder's construction and committed reset (`getTag`, `XmlDecode` over `const Element`) |
 | each decoder | `ContextInternal`, `ContextCache` (its `mutable` window), `DisassemblyCache`, each `ParserContext` (`mutable n2addr`), `PcodeCacher`, the commit record, `RustLoadImageProxy::inner` | its own thread | written |
 
-  The decode path holds no `const_cast`. Process globals, from `nm` of every libsla object: the
+  The decode path holds no `const_cast` (external). Process globals, from `nm` of every libsla object: the
   element and attribute ids (static initialisation), their lookup maps and lists (filled once under
   libsla's `Once`, then read), `uintbmasks` and `opcode_name` (read only), the spec compiler's and
   p-code parser's scanner state (never reached by a decode) and the XML parser's (behind
@@ -1616,7 +1616,7 @@ decoded again there still loads v8A). A shared immutable `SleighBase` is the fol
   `crates/r2sleigh-lift/tests/shared_specification.rs` and the ThreadSanitizer gate: see "D719
   after review".
 - **Left as it was.** The decoding batches' schedule (`Pool::spread`, `MARGIN`, `WARM`,
-  `DECODERS`, `STEPS_PER_WORKER`, `READS_PER_WORKER`, `BODIES_PER_WORKER`) was sized for D696's
+  `DECODERS`, `STEPS_PER_WORKER` (history), `READS_PER_WORKER` (history), `BODIES_PER_WORKER` (history)) was sized for D696's
   0.13 s load and is kept: retuning it for a 60 µs decoder is its own measured change. AArch64
   captures are still decoded again with v8A on the database thread (D716), now through that
   thread's decoder of the one v8A load; a preparation worker could make its own v8A decoder, but
@@ -1717,7 +1717,7 @@ of 15 functions.
     --all-features --test shared_specification --test next_instruction_pair
   ```
 
-  On nightly 1.98.0 (2026-06-17, with `rust-src`; `libsla.a` references `__tsan_read8`), with the
+  On nightly 1.98.0 (2026-06-17, with `rust-src`; `libsla.a` references `__tsan_read8` (external)), with the
   first loads racing through `SPECIFICATIONS`: no report, both tests pass. A write to the shared
   `SleighProxy` planted in `DecoderProxy::disassemblePcode` is reported 6 times. This replaces the
   `-Cunsafe-allow-abi-mismatch` run above, whose uninstrumented std cannot see a `Mutex` and so
@@ -1776,7 +1776,7 @@ answers of 15 functions.
   wrote the bytes a return hands back; an entry byte handed back through them is no read (D358;
   since OR22 only where its own register holds it, through copies too: "OR22 as built"). The roots
   no longer read the decision: not the decided lane's live-out, not D694's `if result == Unproven`
-  gate, not `float_root`'s raw float live-out. So a body's alone read, its `Arity` row and every
+  gate, not `float_root`'s (history) raw float live-out. So a body's alone read, its `Arity` row and every
   later preparation of it observe one set of slots.
 - **Widths.** A slot is read at the width the decided result reads it: a second observation from the
   decided result's roots alone (a closed float read at its bytes), taken only where it reaches the
@@ -1808,22 +1808,22 @@ answers of 15 functions.
 - **Moves.** The census's 39 earlier binaries are byte-identical; only the fixture moves, as above.
   pumasim `QWidget::repaint` (`0x292420`) states 6 alone, in its row and in its own `pdd` (was 7, 7
   and 6), and its callers pass 6; on the 50-function pumasim session the `double` an xmm0 merge
-  handed back leaves `QPainter::drawPixmap` (both), `QCommonStyle::drawControl`, both
-  `drawComplexControl`s, and `QWidget::resize`'s floor falls from 4 to 3. Against fc0a0cb2 by `afi`
+  handed back leaves `QPainter::drawPixmap` (external) (both), `QCommonStyle::drawControl` (external), both
+  `drawComplexControl` (external)s, and `QWidget::resize`'s floor falls from 4 to 3. Against fc0a0cb2 by `afi`
   over the 80 radare2 test ELFs, every arity move is a slot A1's raw witness reads or hands on (where
   fc0a0cb2 stated a floor, a vacuous row), and `contain` on `ls` and `ifunc_rel64` falls from 9
   misses to 1:
-  - fedora `ls`: the seven `rev_strcmp_df_*`/`rev_xstrcoll_df_version` take rdx (2 to 3): the
+  - fedora `ls`: the seven `rev_strcmp_df_*`/`rev_xstrcoll_df_version` (external) take rdx (2 to 3): the
     `or edx, ecx` after `sete dl` leaves the caller's upper rdx bytes in the rdx lane.
   - `ifunc_rel64` (static glibc): 51 functions gain slots, 14 move a width. The root is
-    `__lll_lock_wait_private` and `__lll_unlock_wake_private`, which keep rdx by `push`/`pop`, then a
+    `__lll_lock_wait_private` and `__lll_unlock_wake_private` (external), which keep rdx by `push`/`pop`, then a
     `Copy` hand-back and so a read: their callers hand them rdx, so the callers' rdx is read
-    in turn up the lock users (`_IO_flush_all_lockp`, `abort`, `__fcloseall`, the malloc hooks);
+    in turn up the lock users (`_IO_flush_all_lockp` (external), `abort`, `__fcloseall` (external), the malloc hooks);
     `strip` is `dead_lane`'s shape (rdx, r8). The cost is plain: slots no C source names, and
     callers passing `r2sleigh_residual`s or never-assigned locals for them
-    (`_nl_expand_alias(r13_1, rsi_7, rdx_7)` in `_nl_find_domain`). OR22, ruled since, removes the
+    (`_nl_expand_alias(r13_1, rsi_7, rdx_7)` in `_nl_find_domain` (external)). OR22, ruled since, removes the
     cascade ("OR22 as built").
-  - `ld-2.31.so` `dl_cet_check`: rdx `u64` to `u32`, the width `mov %edx, %esi` reads where D694's
+  - `ld-2.31.so` `dl_cet_check` (external): rdx `u64` to `u32`, the width `mov %edx, %esi` reads where D694's
     written-width roots read the whole register.
   - `ifunc_rel64` `0x40a370`'s handed-on miss is fc0a0cb2's too, and stands.
   The engine fixture `a_released_wide_insert_base_is_rendered_where_it_is_read` keeps its v2 input:
@@ -1880,38 +1880,38 @@ read of that slot; any other use is.
   at most), its home moves (twice: unset, one offset, two) or a write first carries it; the kept
   gate is one `O(log r)` compare per entry reached. `unobserved_use` adds one storage compare per
   copy it already walks.
-- **Tests.** `handed_back_roots_root_what_wrote_the_lane` and `_walk_views_and_merges` (the own entry
+- **Tests.** `handed_back_roots_root_what_wrote_the_lane` and `handed_back_roots_walk_views_and_merges` (the own entry
   through a save and reassembled from its halves, no root; another register's entry, through a save,
   as a `Piece` half and as swapped halves, rooted; a save on a refused file, rooted);
-  `a_byte_restored_by_an_insert_is_read`; `a_restore_is_a_copy_back_not_a_merge_or_an_insert` (a save
+  `a_byte_restored_by_an_insert_is_read`; `a_restore_is_a_copy_back_not_a_merge_or_an_insert` (history) (a save
   and restore, on one arm too, restores; an untouched register, an arm leaving it alone, a low byte
   written, do not); the engine's
   `a_register_kept_by_push_and_pop_is_no_parameter_of_the_body_or_its_callers` (`push rdx; pop rdx`
   takes rdi alone, and so does its caller; popped into rax or used, rdx is read); mutants in
   `mutants_d730.py`, since `contain` cannot see this shared rule.
-- **Moves.** The census moves only `result_lanes_gcc_x64_O2`: `keep_rdx` 3 to 1 at a `HandedBack`
+- **Moves.** The census moves only `result_lanes_gcc_x64_O2` (external): `keep_rdx` 3 to 1 at a `HandedBack`
   floor, and `main`'s call to it becomes a residual (`CallNotRendered`: the floored callee may read
   past rdi), the floor's price until D758. `afi` of every function of 65 radare2 test ELFs (9,201
   functions) against round 19 (6b17c83d9; b6be09202 and c2b146afd move no output) and against
   1a6b56822, before D734: 168 falls, 24 narrower widths, 1 new floor, no rise. 167 falls land exactly
   on what 1a6b56822 stated, floor included: D734's cascade undone, not a new rule's reach. They are
   floors on both sides of the change, so none is a claim the change makes: `__lll_lock_wait_private`
-  3 to at least 1, `getprotobynumber` at least 1 (its C arity), `_mcount` at least 0, `abort` at
+  3 to at least 1, `getprotobynumber` at least 1 (its C arity), `_mcount` (external) at least 0, `abort` at
   least 0. Some lose a real parameter D734 had found by accident, each a loss of D758, not of
   OR22: `openlog` 0xf63b0 keeps `logfac` in rdx across `call __lll_lock_wait_private`, which keeps
-  it, and hands it to `openlog_internal` (at least 3), so it states at least 2 where C says 3, and its
+  it, and hands it to `openlog_internal` (external) (at least 3), so it states at least 2 where C says 3, and its
   gap text "no value reaches its declared argument 2" is the kept set's (on the fast path rdx is
-  never written); `_IO_seekpos` 3 to at least 1 (its mode crosses the lock to
-  `_IO_seekpos_unlocked`), `getutline_r` 3 to at least 2 (rdx to the indirect `call [rax + 0x18]`),
-  `__fopen_internal` 3 to at least 2 (`is32` through r13d to `_IO_new_file_fopen`'s unproven fourth
+  never written); `_IO_seekpos` (external) 3 to at least 1 (its mode crosses the lock to
+  `_IO_seekpos_unlocked` (external)), `getutline_r` (external) 3 to at least 2 (rdx to the indirect `call [rax + 0x18]`),
+  `__fopen_internal` (external) 3 to at least 2 (`is32` through r13d to `_IO_new_file_fopen`'s (external) unproven fourth
   parameter) and `_mid_memalign` 3 to at least 2 (the caller address to the hook tail). The one fall
-  away from 1a6b56822 is libtoolocore `openAt` (1 to at least 0): `mov x0, x0` hands x0 back over a
+  away from 1a6b56822 is libtoolocore `openAt` (external) (1 to at least 0): `mov x0, x0` hands x0 back over a
   `svc` whose lift writes no x0, a restore, and its `SupervisorEntry` floor stands. The new floor is
-  demangle-test-cpp `allocator_traits::max_size` 0x1c57 (0 to at least 0): -O0 reloads rdi into rdi
+  demangle-test-cpp `allocator_traits::max_size` (external) 0x1c57 (0 to at least 0): -O0 reloads rdi into rdi
   for a callee that keeps it, so rdi comes back restored. The widths fall to what the body reads
-  (`_Unwind_GetGR` `int`, `read_encoded_value_with_base` `u8`). x86-64 equivalence holds 828 of 828;
+  (`_Unwind_GetGR` (external) `int`, `read_encoded_value_with_base` (external) `u8`). x86-64 equivalence holds 828 of 828;
   AArch64 equivalence is not run here (the baseline counts with a qemu plugin, perf here), so CI's
-  shard grades it and `openAt` is the mover to judge.
+  shard grades it and `openAt` (external) is the mover to judge.
 - **AArch64 movers (judged 2026-12-04, at 9777ba28f).** AArch64 equivalence holds 826 of 828. On
   AArch64 the first argument and the result share x0, so a -O0 `return q` is this rule's restore:
   `branchy.c` gcc-O0 `narrow64` (0x400940, `str x0, [sp, 8]; ldr x0, [sp, 8]`; `uint32_t(uint64_t)`)
@@ -1977,14 +1977,14 @@ read alone (D320, D363, D695), and the restore is a fact of the body's lift.
   lift spells it `Unimplemented`. So the futex `syscall` in `__lll_lock_wait_private` and
   `__lll_lock_wake_private` (`push rdx; ...; syscall; pop rdx`) restores nothing: they read rdx
   (at least 3, a supervisor entry), and their callers floor as at e8c66085 (radare2's `libc.so.6`:
-  `openlog` 3, `getprotobynumber` 3 where C says 1, `_IO_seekpos` 3, `getutline_r` 3, `_mid_memalign`
-  3, `__fopen_internal` 2 at an indirect call and `_IO_new_file_fopen`). Reading that restore again
+  `openlog` 3, `getprotobynumber` 3 where C says 1, `_IO_seekpos` (external) 3, `getutline_r` (external) 3, `_mid_memalign`
+  3, `__fopen_internal` (external) 2 at an indirect call and `_IO_new_file_fopen` (external)). Reading that restore again
   needs the kernel's memory effect stated (D771).
 - **Bounded.** The construction polls the request's control (`KeptBy::control`, the engine's
   `ssa_execution_control`): stopped, the row restores nothing, and `effect_on_flow` polls the stop so
   no stopped row is kept.
 - **Not stated.** A save live across a call: read under no callee's statement, a call may write its
-  argument area, which holds every slot above the stack pointer at the call, so `_mcount`'s saves
+  argument area, which holds every slot above the stack pointer at the call, so `_mcount`'s (external) saves
   promote no slot and keep nothing (the `-pg` arguments stay a read). A restore through another
   register (`mov r8, rdx; ...; mov rdx, r8`), which the sieve passes over. Both are reads, never a
   claim.
@@ -2029,8 +2029,8 @@ D588's W = 64 miss had two causes, neither a preparation in flight.
   and only the owning worker's collect returns those pages. Each worker now collects as its task
   ends (`allocation::on_task_end`, set by r2s's allocator; W = 1 calls nothing).
 - **The collect is D338's purge too.** mimalloc v3's `mi_collect(true)` frees the thread's empty
-  pages and then purges every arena whatever its delay (`theap.c` `mi_theap_collect_ex`,
-  `arena.c` `mi_arenas_try_purge` with force and visit-all), so the slices any thread freed are
+  pages and then purges every arena whatever its delay (`theap.c` `mi_theap_collect_ex` (external),
+  `arena.c` `mi_arenas_try_purge` (external) with force and visit-all), so the slices any thread freed are
   returned at each worker task end, not once per 64 MiB a thread frees. The two are not fully
   apart: on the session at W = 64 no collect read 577 and 600 MB, a worker's `mi_collect(false)`
   (its non-full pages, the purge left at D338's count) 556 and 577, the forced collect 535 and
@@ -2153,7 +2153,7 @@ shard now frees its old table once no reader can hold it (`name.rs`).
 
 ## What it deletes
 
-- In `resolved.rs`: `arity_owners`, `arity_open`, the arity half of `member_owned`, the count and
+- In `resolved.rs`: `arity_owners` (history), `arity_open` (history), the arity half of `member_owned` (history), the count and
   floor of `Assumed` and their raise, the exact-arity clause of `proves()`, and the arity chain in
   `bodies()`.
 - `Resolved` asked of an arity owner (618 computes on vim), and the callee reads the component
@@ -2161,15 +2161,15 @@ shard now frees its old table once no reader can hold it (`name.rs`).
   1,393 fewer.
 - D716: every capture's Sleigh decode on the preparation path (`lift_owned_function` runs only where
   a walk is not the capture's, AArch64 and Thumb runs after an `it`, counted), each preparation
-  worker's specification load (`run_alone`'s `shared_profile_for_analysis`, the view itself deleted
+  worker's specification load (`run_alone`'s `shared_profile_for_analysis` (history), the view itself deleted
   once only tests called it, `AloneTask::profile`; `TargetParts::with` stays as the decoding
   workers' target, D696), the `r2ssa::Arch` tables a worker's or an AArch64 preparation built again,
-  and `shared_arch_and_disassembler`, the non-certifying machine view no caller reads once the
+  and `shared_arch_and_disassembler` (history), the non-certifying machine view no caller reads once the
   machine certifies.
 - D719: each decoding worker's Sleigh load (35 to 43 MB, 0.13 s; `Apart::load` now makes a decoder
   of the one shared load), each thread's own parse and its counters (`LOADED`, `LOADS`,
-  `specification_loads_here`, `loaded_here`: now `SPECIFICATIONS`, `DECODERS`, `decodes_here`,
-  `holds_decoder_here`; the meters `decoders_made_here` and `specification_loads` that only a test
+  `specification_loads_here` (history), `loaded_here` (history): now `SPECIFICATIONS`, `DECODERS`, `decodes_here`,
+  `holds_decoder_here`; the meters `decoders_made_here` (history) and `specification_loads` (history) that only a test
   read are deleted too), and `Sleigh`'s `mutable` decode state, now `SleighDecoder`'s.
 - Not deleted: `Walked`'s `Newest` re-walks of skeleton bodies inside the closure. A batch's gathers
   must commute (D695 as built), so each releases the newest walk, and a body walked for a caller's

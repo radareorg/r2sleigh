@@ -54,16 +54,16 @@ convergent and sound. The partition now comes first.
 ## Done
 
 - All seven decisions landed. The proxies for interference are gone
-  (`blocks_reachable_from`, `run_is_read_after`, `use_point`,
-  `values_read_together`, `CoreadValues`, `set_interferes`,
-  `set_outlives_a_redefinition`, `coalescing_pre_partition`, and the seal's
+  (`blocks_reachable_from` (history), `run_is_read_after` (history), `use_point` (history),
+  `values_read_together` (history), `CoreadValues` (history), `set_interferes` (history),
+  `set_outlives_a_redefinition` (history), `coalescing_pre_partition` (history), and the seal's
   own component rebuild).
 
 ## Left
 
 - R replaces decision 5's rounds with a single render plan
-  (doc/adr-renderer-printer.md). `inlinable_core` and
-  `duplicable_bound_constants`, with its `admitted`/`unrendered` round inputs,
+  (doc/adr-renderer-printer.md). `inlinable_core` (history) and
+  `duplicable_bound_constants` (history), with its `admitted`/`unrendered` round inputs,
   still exist in `binding_plan/rules.rs` until then.
 - Known conservatism, each a candidate to remove:
   - the read closure keeps a candidate leaf's own object beside its

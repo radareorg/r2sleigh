@@ -14,7 +14,7 @@ text was built.
 
 Reading the rendered body as a program gives a labelled graph `R` over block
 *occurrences* (one rendered copy of a block), with `π` mapping each to its
-block in `G`. The control certificate `I_S` is:
+block in `G`. The control certificate `I_S` (planned) is:
 
 - (i) every block has an occurrence, and the body starts at the entry's first;
 - (ii) at every occurrence of `b`, the labelled multiset of out-edges equals
@@ -23,7 +23,7 @@ block in `G`. The control certificate `I_S` is:
 - (iii) an `if` tests `b`'s certified predicate with the polarity its arms
   say, and a `switch` tests `b`'s certified selector.
 
-Consequences of `I_S`: rendered paths equal machine paths, so rendered control
+Consequences of `I_S` (planned): rendered paths equal machine paths, so rendered control
 domains equal canonical ones without building a formula; loop body, latches
 and exits are implied; a `ControlTransfer` obligation is discharged iff (ii)
 holds at every occurrence, a `ControlPredicate` iff (iii). An unconditional
@@ -62,7 +62,7 @@ Whether a block may be a member of a chain has one owner, the text: the block's 
 (`Explore::edge`, `test_regions`), so D2 writes a value the function keeps as a statement of its own and `sub esi, 5;
 jne` with `esi` returned is a test of its own (`a_second_test_joins_the_chain_only_if_it_computes_nothing_the_function_keeps`),
 and a load, store or call is a statement (`a_second_test_that_reads_memory_is_a_test_of_its_own`). r2ssa's
-`owes_only_its_branch` was a second owner of the same question and is gone (2026-10-23): replacing it by `true` moved 0
+`owes_only_its_branch` (history) was a second owner of the same question and is gone (2026-10-23): replacing it by `true` moved 0
 of 3,765 renderings, a condition holds a load in none of them, and no program the engine tests build makes it refuse
 what the text accepts. What it guarded is read where it can be read, as below: a statement of a member that the chain
 does not carry is a lost statement, a `Statement` violation, and an effect that went unrendered is the ledger's.
@@ -77,7 +77,7 @@ variable, or whose value writes: that write is a second effect of the arm.
 
 ### The statements of a block
 
-`I_T`: every statement the placement wrote for a block is written, and as often as any other statement of that
+`I_T` (planned): every statement the placement wrote for a block is written, and as often as any other statement of that
 block. The unit is a block's text, which a copy reproduces whole. A *statement* is a marker (§5) counted by the
 marker it stands for (`Placed::statement_of`: itself, or the one `copy_of` copied); the walk meets one at a statement
 under a marker, at a value of a selection, and at each test of a chain past its head (the head's own is on its
@@ -115,7 +115,7 @@ positions, `O(B + E)`. The difference-on-tree count over `idom` answers how many
 subtree and needs the lowest common ancestor of each edge (`O((B + E) log B)`, a lifting table);
 only whether any edge leaves is asked, so it is not built.
 
-This writes each block exactly once, satisfies `I_S` for any graph,
+This writes each block exactly once, satisfies `I_S` (planned) for any graph,
 reducible or not, runs in `O(|B| + |E|)` after the dominator tree, and makes
 every backward `goto` target a loop header or an irreducible-cycle entry.
 Every arm ends every path in a transfer. An indirect branch with declared
@@ -127,7 +127,7 @@ and it has a complete obligation inventory, only no loop certificate.
 ### §5 The quality layer
 
 Every readability improvement is a rewrite `AST → AST` that must preserve
-`I_S`, proven by re-running the checker on its result; a rewrite that fails is
+`I_S` (planned), proven by re-running the checker on its result; a rewrite that fails is
 not applied. Each stage must also keep every observed occurrence, since the
 certificate is blind to an `if` rebuilt without its observation chain; the
 gate checks both and names the failing stage. Asking the plan for an
@@ -149,7 +149,7 @@ to another run (a cycle of jumps has none); it holds no residual or gap, because
 second site of one unproven cell (the skipped-block copy asks the same predicate, `tails::copyable`,
 so a skipped block holding a residual stays one). Each `goto` to a tail is replaced by a fresh copy (every marker
 minted anew), and a tail nothing falls into and no `goto` names goes with the blocks it ran through
-(`structure/tails.rs`). A copy carries its blocks' whole out-edge sets, which `I_S` already asks of a
+(`structure/tails.rs`). A copy carries its blocks' whole out-edge sets, which `I_S` (planned) already asks of a
 block written twice, so a copy where the edge did not go is refused by the certificate. The pass
 runs after the skipped-block copy, which needs the jumps the tail copies replace: `bi_windup`'s
 `put_byte` is a block the compiler merged out of two arms and the copy into those arms is the source's
@@ -219,8 +219,8 @@ per round; a round that decides nothing ends the loop.
 
 ## Done
 
-- S0: the checker over the old tree; `R2DEC_CONTROL_CERTIFICATE` prints one `control-certificate` line per function (and on the refusal-evidence channel).
-- S1: placement in `structure/place.rs`, the certificate in `structure/certify.rs`; the region builders, domain proofs, linearizer, structuring deadline and every `safety_reason` deleted; noreturn prototypes spelled; irreducible cycles keep a complete inventory.
+- S0: the checker over the old tree; `R2DEC_CONTROL_CERTIFICATE` (history) prints one `control-certificate` line per function (and on the refusal-evidence channel).
+- S1: placement in `structure/place.rs`, the certificate in `structure/certify.rs`; the region builders, domain proofs, linearizer, structuring deadline and every `safety_reason` (history) deleted; noreturn prototypes spelled; irreducible cycles keep a complete inventory.
 - S2, in part: jump-to-next and unreferenced-label elision, `break`/`continue` to the innermost loop header and the first block after it, and the checker. The rest of the original S2 was in the legacy cleanup pass `structure/rewrite.rs`, deleted with the legacy decompiler in 51b9d6a9 (2026-10-10) and not replaced: while and do-while rotation (the certificate supports both, the writer emits only `for(;;)`), switch-tail absorption, bounded tail duplication of returns, short-circuit `if`, and return into arms. 2026-10-22 measurement on DecBench (`tests/decbench/RESULT-2026-10-17.md`): this is why 40.2% of r2s's scored functions end in a goto.
 - S3: DecBench read 680 of 860, every mean above the previous run.
 - S2, four of the five (2026-10-22, B5): short-circuit `if` as condition chains (`structure/condition.rs`), `while` and
@@ -228,13 +228,13 @@ per round; a round that decides nothing ends the loop.
   return into arms (`tails::join_returns`) and bounded tail duplication of returns (`tails::inline_tails`); switch-tail
   absorption is still not replaced. See "the recoveries together" below.
 
-- S4 (2026-10-22): the recoveries below, each checked by `I_S` on its result.
+- S4 (2026-10-22): the recoveries below, each checked by `I_S` (planned) on its result.
 
 ## Left
 
 - Labels over functions the old structurer handled exceed what it rendered. Exit: no more labels than before over that set.
 - Node splitting of irreducible entries. Exit: gated by the checker.
-- Whether lexical ancestry equals dominance retires `region_does_not_dominate_occurrence`. Exit: placement census measured (post-dominance hoisting and `goto` into scope may move the refusal rather than remove it).
+- Whether lexical ancestry equals dominance retires `region_does_not_dominate_occurrence` (history). Exit: placement census measured (post-dominance hoisting and `goto` into scope may move the refusal rather than remove it).
 
 ## 2026-10-22: what the gotos cost and what recovers it
 
@@ -269,7 +269,7 @@ two (`ExitCount { found: 1 }`), and the stage reverted every chain of the functi
 later test is inside the DAG; any other edge to a member leaves it, as a lone test's always did. Over bash, ld-2.31.so,
 fedora_32_bin_ls, ls-toybox, pigz, bashbot O0 and static-glibc (3,765 functions) 12 functions change, none is newly
 refused, no goto or residual site is added; eleven move only control lines (more `&&`, `do`/`while` for `for (;;)`,
-fewer `break`, the statements equal) and pigz `get_header` writes one copy fewer of a two-statement tail. The engine
+fewer `break`, the statements equal) and pigz `get_header` (external) writes one copy fewer of a two-statement tail. The engine
 program, `top: movzx edx, [rdi]; add rdi, 1; test dl, dl; je done; cmp dl, 0x3a; jne top; done: lea rax, [rdi - 1]`,
 rendered two tests in a `for (;;)` and renders `do { c = *p; q = p + 1; p = q; } while (c != 0 && c != 58); return q - 1;`.
 
@@ -296,8 +296,8 @@ return's copy drops its first statement: 204 change, 204 refused (before, 144 of
 assignment of its arm for a copy until the certificate refused it in four functions; it moves only copies an edge
 carries.
 
-**Chain members, one owner.** The text decides (section 3); r2ssa's `owes_only_its_branch` is deleted, with the
-`NotInert` fault and the certificate's `inert` parameter. Forced to `true` it moved 0 of 3,765 renderings, a condition
+**Chain members, one owner.** The text decides (section 3); r2ssa's `owes_only_its_branch` (history) is deleted, with the
+`NotInert` (history) fault and the certificate's `inert` parameter. Forced to `true` it moved 0 of 3,765 renderings, a condition
 holds a load in none of them, and the text refused every program the engine tests build that it refused. The statement
 clause is what reads a member's text where the fact claimed to.
 
@@ -343,7 +343,7 @@ No function changes under both: over bash, ls-toybox, pigz, 0pack and pumasim (2
 the guards alone and 55 under the spelling order alone, none is newly refused, and the effects add: residual sites
 0pack 47,850 (base), 47,850 (guards), 47,898 (both); pumasim 67,628, 67,628, 67,644; bash 10,316, 10,316, 10,322;
 ls-toybox 7,902, 7,902, 7,905; pigz 1,301 throughout. One function gains a goto, bash `0x48140` (1 to 2): D58's rule
-reads its tail's `r13_4` as a residual (a forward copy into the merge is a gap), and a skipped block that holds a
+reads its tail's `r13_4` (external) as a residual (a forward copy into the merge is a gap), and a skipped block that holds a
 residual is not copied into the arms that fall to it (D61 (3)). The write orders: O1, O2 and O3 differ 0, 0, 0 over
 bash, ls-toybox and pigz (2,508 functions) at the tip, against 0, 120 and 187 on the base with the knobs alone; the
 text moves in 64, 332 and 720 functions, so the knobs are live.
@@ -381,7 +381,7 @@ can read a call's arguments; `tests/architecture.rs` fails a function deciding i
 `Evidence` holds the set of proven sites once (`Evidence::new`) and `never_returns` is its only reader; since D384 the
 mutation target's nine name-cut mutants are replaced by four site mutants (any proven site, an unsited call, a
 neighbouring instruction, a call through a pointer). The stage
-runs for every function: a skip for an empty set (`declares_noreturn`, gone in the fifth review) was a second reader that
+runs for every function: a skip for an empty set (`declares_noreturn` (history), gone in the fifth review) was a second reader that
 a name-keyed mutant could change unseen. `render::structured` ends in the stage as an expression with no early `return`.
 The stage is kept only while the control certificate holds and is reverted whole otherwise (section 5); the checker
 reads the arm's end through the same predicate, so a guard on a call the machine returns from leaves an edge the
@@ -399,7 +399,7 @@ a nested form passed them (the sixth review: 50 of 58 such mutants lived, 8 of t
 `errx(1, fmt, x2_1, x3_2)` among them). `exit_calls` also draws 2,048 calls from a fixed xorshift seed (`Draw`): none
 to twenty arguments, each a tree of every form to depth eight, with the literal values (zero, one, the extremes, a raw
 draw), six symbols, the sites, operators, cast types and roles, and the callee as a function or an import drawn;
-`the_drawn_calls_reach_twenty_arguments_depth_eight_and_both_sites` holds that reach. The predicate and its five
+`the_drawn_calls_reach_twenty_arguments_depth_eight_and_both_sites` (history) holds that reach. The predicate and its five
 readers run over all of them, and `scripts/mutants_d75.py` carries the review's 58 mutants as source edits. A reader
 keyed to one value no draw holds, or to a depth past eight, is untested. `scripts/mutants_d75.py` runs each test
 command on the unmutated tree first and stops if one fails, and a mutant dies only by a test that passed there.
@@ -459,7 +459,7 @@ GED, `tests/decbench/mined_set.py`, base `a0d9e34a` against `23728d11`):
 | and the exactly-one-arm rule (`23728d11`) | 268 (+7, 0 lost) | 43.91 | 70,040 | 45 / 13 | same | 40 (0) | 108 |
 
 The else arm adds -28 at `089bfd50` over the then arm alone (11 rows better, 3 worse: zlib `test_dict_inflate` six rows, grep
-`kwsincr` and `update_patterns` two each, bzip2recover `main`; against grep `EGexecute` twice and bzip2 `uncompress`).
+`kwsincr` and `update_patterns` (external) two each, bzip2recover `main`; against grep `EGexecute` twice and bzip2 `uncompress`).
 The python respelling of `counterfactual_ged.py` on the base renderings of the same set gives 267 (+7, 1 lost) and 70,071
 (the then-arm build: 70,063, four more sites). 199 sites stand in the base renderings (182 then arms, 17 else arms, counted on
 the text) and none in the head's. The 13 functions that score worse, by 1 to 6 each: `bsGetBit`, `EGexecute` (two rows),
@@ -645,8 +645,8 @@ build's output and each step's (the tip reproduces the 2026-10-17 run's GED on 1
 | runs through blocks and jumps | 212 (+10, 1 lost) | -1,937 | 2,694 | 426 |
 
 The 212 are 102 distinct functions of 552 (96 at the tip); the ten new are seven (level, function)
-pairs, `BZ2_bzCompressEnd` and `BZ2_bzDecompressEnd` at both levels, `myfeof`, `buf_has_encoding_errors`
-and `inflateUndermine` at one (the zlib ones in four binaries); the one lost is `skip_devices`, whose
+pairs, `BZ2_bzCompressEnd` and `BZ2_bzDecompressEnd` at both levels, `myfeof`, `buf_has_encoding_errors` (external)
+and `inflateUndermine` at one (the zlib ones in four binaries); the one lost is `skip_devices` (external), whose
 source is `return a || b`. The unguarded join on the first step: 218 perfect (+17, 2 lost), total GED -452.
 Over the 558 distinct functions the goto classes of the analysis go from 2,214 to 1,356: TR1 487 to 22,
 TR4 246 to 23, FW 580 to 237; left are JN 305 and JNB 283 (a jump over a block no rule closes), FW 237,
@@ -673,7 +673,7 @@ a chain and none held two, so the re-reading was 9,011 of 885,426 statement read
 `a_consumed_region_is_not_read_for_chains_of_its_own` pins it).
 
 **Latch copies: the reads are counted once.** Invariant: a loop's copies are written before its test only when every
-read of each is inside the loop. Owner: `structure/latch.rs`. `may_hoist` counted the reads of the whole loop body for
+read of each is inside the loop. Owner: `structure/latch.rs`. `may_hoist` (history) counted the reads of the whole loop body for
 each candidate latch, so a statement was counted once per enclosing candidate (O(n·d) for depth d): 50 nested loops
 counted 8,100 expressions and 100 counted 31,200 (450 and 900 now). One scan counts the reads of the function and, for
 each `for (;;)`, takes the reads of its copies inside the loop as the count at its exit less the count at its entry; a
@@ -692,8 +692,8 @@ A probe printed, for each test block of the 15 chains D474 left, what `tested` (
 returns and what `chain::link` reads.
 
 - zlib, 12 functions: every chain compares one `ValueId` (example O2: ValueId 2322,
-  `tmp:lane:4bf0:0:0`, in the tests at 0x4bf0, 0x4bf9, 0x4c02, 0x4c0b), so the names `rax_97` and
-  `rax_93` the text gives it are not D470's split. `tested` returned `None`: `proven_constant`
+  `tmp:lane:4bf0:0:0`, in the tests at 0x4bf0, 0x4bf9, 0x4c02, 0x4c0b), so the names `rax_97` (external) and
+  `rax_93` (external) the text gives it are not D470's split. `tested` returned `None`: `proven_constant`
   held for neither side, the literal 0x45 included, because the value-range solve broke its bound
   and stated every value top. D650 keeps each literal's bits there; the 12 print `switch`.
 - grep O2 0x5050 and O2-noinline 0x7950: every link reads (`cmp bpl, 0x3a`, `test bpl, bpl` by

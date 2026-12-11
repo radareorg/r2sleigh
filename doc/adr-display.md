@@ -295,9 +295,9 @@ tests whether a setter's call is the next call line.
   (`libr/core/canal.c:158` and `:888`, `"%s.%08"PFMT64x`), written by
   `r2source::unnamed_function` alone; `afl`, `axt`, `pddj`'s `name` and the
   visual mode ask `NameDb::function`. C keeps `unnamed_identifier`
-  (`fcn_1e1d0`): `rendered_name_of` takes no display spelling, and a refused
+  (`fcn_1e1d0` (external)): `rendered_name_of` takes no display spelling, and a refused
   rendering's definition is `rendered_name_of(None, entry)`. A refusal comment
-  of an unnamed function reads the listing's spelling (below). bash `main` stays `fcn_1e1d0` in `pdd`:
+  of an unnamed function reads the listing's spelling (below). bash `main` stays `fcn_1e1d0` (external) in `pdd`:
   `respell_nonconforming_main` (r2dec `ast.rs:2072-2095`) refuses the name
   `main` to a prototype C11 5.1.2.2.1 does not allow, which is correct C.
 - D574, seeking. `OpenProgram::address_spelled` resolves a name the table
@@ -327,7 +327,7 @@ tests whether a setter's call is the next call line.
   agree, over every `_Z` FUNC symbol (`readelf -sW`, version suffix cut):
   0pack 8,884 names, 8,371 equal, 513 refused (5.8%), 0 different; pumasim
   14,814, 14,476, 338 (2.3%), 0; demangle-test-cpp 72, 67, 5, 0. Under 10% on
-  both, so no `cpp_demangle` dependency. Script:
+  both, so no `cpp_demangle` (external) dependency. Script:
   `designs/round15/demangle/compare.py` in the round's scratchpad.
 - `Name::shown(demangle)`: the spelled form of a `Symbol` or `Import` whose
   text parses whole, else `spelled()`. It is the same symbol respelled by the
@@ -413,7 +413,7 @@ tests whether a setter's call is the next call line.
   gives each the lowest free lane from a min-heap, lane 1 nearest the
   address. Glyphs are radare2's: `┌─<`, `└─>`, an upward edge mirrored
   (`┌─>` at its target, `└─<` at its source) with `╎` for its lane, as
-  `get_utf8_char` maps `:` (`libr/core/disasm.c:446-460`); ASCII as
+  `get_utf8_char` (external) maps `:` (`libr/core/disasm.c:446-460`); ASCII as
   `reflines.c:486-503` and `:552-555` write it. A horizontal run keeps a lane
   it crosses. A row any edge reaches takes `>`, else `<`. A stub sits in cell
   `w`, or `w + 1` where a head stands. `asm.lines=false` keeps the rail and the

@@ -68,12 +68,12 @@ merge carrier in 0pack, which R deletes the journal for.
 A body that writes both convention result registers on a path to a return
 (RAX and XMM0 on x86-64: vectorized integer code, or a double function whose
 loop test leaves RAX written) does not say which is its result. r2ssa's
-recovery makes it unproven and says why (`result_ambiguous`), where it
+recovery makes it unproven and says why (`result_ambiguous` (history)), where it
 returned RAX before and miscompiled `avg`.
 
 Each call decides it for itself. The callee's interface keeps its exact
 parameters and names the two registers (`result_carriers`); r2ssa reads the
-caller's own lifted code after the call (`caller_reads::reads_after_call`):
+caller's own lifted code after the call (`caller_reads::reads_after_call` (history)):
 the first touch of each result register up to the next transfer is a read
 (the caller takes what the call left there), a write, or nothing. One register
 read decides the call's result, a float at the read's width; r2types types it
@@ -84,7 +84,7 @@ Every request asks every call in the program: the walked bodies whose trace
 calls it (`Survey`, inverted once, O(call edges)), each lifted without
 preparation. Every reading call agreeing on one register decides it; none, or
 calls that disagree, leave it unproven. Only the rendered root is prepared
-again with that evidence (`SourceResultReads`); a callee read for its caller
+again with that evidence (`SourceResultReads` (history)); a callee read for its caller
 never asks.
 
 One world (D573, round 14 ruling): the answer to `pdd`, `pdf`, `afi`, `afv`,
@@ -248,7 +248,7 @@ entry-stack-pointer coordinates and for one area base `A` and slot width `w`:
    at the field's width. System V AMD64 holds `reg_save_area` (`A`) with
    `gp_offset` at `d = -16` (psABI 3.5.7, Figures 3.33 and 3.34), AAPCS64
    `__gr_top` (`A + w·N`) with `__gr_offs` at `d = +16` ("Variable argument
-   lists"); r2abi's cited rows state both, carried by `SourceConventionSlots`.
+   lists"); r2abi's cited rows state both, carried by `SourceConventionSlots` (history).
    clang writes the field with its `fp_offset`/`__vr_offs` neighbour as one
    little-endian word, so a wider store covering the field counts.
 
@@ -285,7 +285,7 @@ unread, so a call to `vfold` was counted from the registers written
 `Exact(2)`, while its root, reading `vfold`'s summary, is a floor of 0:
 certification graded `main` calling it with 2, "defined with 0". System V
 hands a call to a variadic or unprototyped function its vector count in
-`al` (psABI 3.2.3; r2abi's row, on `SourceConventionSlots`), so a register
+`al` (psABI 3.2.3; r2abi's row, on `SourceConventionSlots` (history)), so a register
 count is refused (`CountRegisterSet`) where the body sets that register for
 the call alone: a constant at most 8 only the call reads, found from the
 call's own `CallUse`, O(reads). The call keeps no argument past its callee's
@@ -345,8 +345,8 @@ never-assigned arguments. None closes: that needs the count-driven tail.
   the closure D23 forbids needs a fact of the call site; conditional.
 - A tail jump to a variadic callee whose count is unproven is spelled
   `UnsupportedInstruction` plus `TailTransferNotRendered` (pumasim
-  `QColor::setRgb`'s `qWarning`), not by its refusal as M3 spells a call.
-- pumasim `0x23fdf0` under `aa`: three calls to `QWidget::setMinimumSize`
+  `QColor::setRgb`'s (external) `qWarning`), not by its refusal as M3 spells a call.
+- pumasim `0x23fdf0` under `aa`: three calls to `QWidget::setMinimumSize` (external)
   that passed three invented arguments are now "another call disagrees with
   its declaration" gaps (P7's 41, conditional).
 - Named float parameters (`fp_offset`, `__vr_offs`) with W11; Microsoft
@@ -483,7 +483,7 @@ computed once (adr-memory-model, decision 2). A prepared body is never held:
 it costs about 8 ns per byte to compute again, a summary microseconds.
 
 **Measured (2026-10-15).** The summary is already one held answer per body,
-per demand, per session (`two_callers_of_one_callee_prepare_it_once`).
+per demand, per session (`two_callers_of_one_callee_prepare_it_once_and_both_see_a_write_to_it`).
 Resolutions by what asked for them:
 
 | Run | Resolutions / bodies | Alone | Again with owners | Root | Root and summary |
@@ -568,9 +568,9 @@ Algorithm:
 
 - D412's condensation runs over the pending callees `Summary(f)` reaches. A body's callees stop at the one that empties `unwritten`, since past it nothing more can be kept. Each component is solved callee first.
 - Each member starts at `unwritten`. It is closed again only when a pending callee inside its component shrinks. A set shrinks at most `r` times for `r` registers, so a component costs `O(k + E × r)` closings. Every member is deposited, and none is entry-dependent.
-- `KeptAcross` is deleted. Its readers, the deep `CallEffect.kept` in `fates.rs` and `Program::kept_at`, read `Summary.kept`.
+- `KeptAcross` (history) is deleted. Its readers, the deep `CallEffect.kept` in `fates.rs` and `Program::kept_at`, read `Summary.kept`.
 
-The cost is what `KeptAcross` lifted. Measured walks: pumasim `aa; pdd @ 0x3b6b20` stays 375, output identical; cold `pdd @ 0x23fdf0` goes 216 to 217, and one residual obligation leaves its proof line.
+The cost is what `KeptAcross` (history) lifted. Measured walks: pumasim `aa; pdd @ 0x3b6b20` stays 375, output identical; cold `pdd @ 0x23fdf0` goes 216 to 217, and one residual obligation leaves its proof line.
 
 `reads` reaches a build only through the root's `read_callees`, which reads every direct callee in one round. A statement round (`state_asked`, the owners' `state`) adds none. A callee's writes have their own reader table: doc/adr-callee-builds.md, "D441 as built". A bound added in round two would move `BuildKey`'s `lane_reads` and rebuild a kept build. In r2ssa, a call that falls to `CallReads::every_location` at a walked direct callee takes that callee's bound (`CallReads::lanes`) on each result register no argument register overlaps (RAX beside the count register; an argument's width stays its interface's). `register_read_bytes` then reads only those low bytes. Gate 4 holds: `a_cycles_kept_registers_are_one_answer_whichever_member_is_asked_first` renders a pair with unequal kept sets in three orders, byte-identical. With no row, an indirect call or an import, the register is read whole.
 
@@ -620,7 +620,7 @@ Tarjan, O(V + E) over the owner edges the demand names, each component deposited
 - SM2 (2026-10-15): a first seal no second preparation reads is never collected; discovery's
   handed functions and the dispatch tables read the convention's seal.
 - Q/FS reference index (2026-10-16): `ReferenceIndex` reads `Walked` for every function the survey
-  walked, so `ax`, `axt`, `pdf`, `afb`, `pdil` and `ResultReads` read one body, a followed
+  walked, so `ax`, `axt`, `pdf`, `afb`, `pdil` and `ResultReads` (history) read one body, a followed
   dispatch's arms included. `Walk::lifted` puts a dispatch's cases on its block as `SwitchInfo`, the one
   carrier: the walked def-use reaches the arms (without it they were unreachable blocks, the graph did not
   build, and 21 libc, 13 0pack and 77 pumasim bodies went unread), and the annotation pass claims one `Target`
@@ -637,12 +637,12 @@ Tarjan, O(V + E) over the owner edges the demand names, each component deposited
   cut and 8.2 after (about 480 unresolved indirect transfers walked, 97 dispatches solved); the arms add 7 to 17%
   more code to claim. Without table reading the index is below the old one, which sealed a graph for every
   claim (libc 57.6 to 49.8 G); with it, pumasim +2.5%, 0pack +0.3%, libc +16%, peak RSS pumasim +6%.
-  `ResultReads` reads the same body at no measured cost (`aa; pdd` on five census functions, +/-0.5%).
+  `ResultReads` (history) reads the same body at no measured cost (`aa; pdd` on five census functions, +/-0.5%).
 - D6 (2026-10-16): the dispatch tables of a body are the held query `DispatchTables`, read once per function
   and read by the survey and by `Walked`. The survey runs its table-free fixpoint, tells `ComesBack` the
   answers so far (`Walker::answered`, so a table read finds its callees decided), then continues each
   finished trace through its arms (`Trace::dispatch`, `Walker::dispatch`) and the fixpoint with it: the
-  arms' callees are believed, and `afl` sizes, `afb`, `afi`, the callers `ResultReads` sees and the
+  arms' callees are believed, and `afl` sizes, `afb`, `afi`, the callers `ResultReads` (history) sees and the
   holders all read the body `Walked` walks. A lone `pdd` asks `DispatchTables` for its own function only,
   so it stays a lazy single-function request. One round: a dispatch first reached through an arm stays
   unresolved, as before.
@@ -653,7 +653,7 @@ Tarjan, O(V + E) over the owner edges the demand names, each component deposited
 - A round reads only instructions no earlier round read, so the rounds end within one per indirect branch. Cost: one trace per round, plus one walk and the regions' seals where a new stop is reached; most bodies pay one trace.
 - A later round can add an edge into a region an earlier round sealed: a third switch's arm entering the inner dispatch past its guard (test `a_later_round_entering_an_earlier_rounds_guarded_arm_drops_the_rounds`). An inner arm can also re-enter the first round's dispatch past its guard (test `a_later_round_reentering_the_first_rounds_guarded_dispatch_drops_the_rounds`). So where any round past the first read a table, one seal of the whole body through every table must read every table the same (instruction, base, entry size, count), else every later round's table is dropped, which removes the edges they added. One whole-body seal per body with a nested dispatch.
 - Default-deny: a region's entry registers and frame are unknown, so a guard or base outside the region leaves the inner dispatch unresolved. A region seal the convention refuses records `dispatch-table` evidence and reads nothing; a cancelled one refuses the whole row.
-- `Trace::follow` tells the walk every table before walking, so a nested dispatch is followed in the same pass. `dispatch_reads` is deleted; `read_tables` seals the region it is handed.
+- `Trace::follow` tells the walk every table before walking, so a nested dispatch is followed in the same pass. `dispatch_reads` (history) is deleted; `read_tables` seals the region it is handed.
 
 ## D367 as built (2026-11-13): the rounds continue one walk
 

@@ -72,17 +72,17 @@ identity.
 
 ### §8 Gates
 
-- S0: the `split_entries` print left `structure/certify.rs`, and D774 deleted
-  `register_identity_census`, which nothing called: no instrument holds S0 now.
+- S0: the `split_entries` (history) print left `structure/certify.rs`, and D774 deleted
+  `register_identity_census` (history), which nothing called: no instrument holds S0 now.
 - The landing gate was that every function that rendered before renders after;
   it held at `719878ca`.
 
 ## Done
 
-- S0: the `split_entries` instrument; zero on every census binary while it ran (deleted unread, D774).
+- S0: the `split_entries` (history) instrument; zero on every census binary while it ran (deleted unread, D774).
 - S1: identity is the family root in `phi.rs` and `rename.rs`; reads emit `Subpiece`, writes `Insert` or the lift's zext.
 - S2 (`719878ca`): the family pass and the reconciliations of §6 deleted; program-relative roots, zero-started scratch inserts and lane folds added.
 
 ## Left
 
-- `StackObjectRefusal::ParameterHomeWidthMismatch` still exists in `binding_plan` (`construction.rs`, `seal.rs`), although S2 meant to delete it. Exit: either it is shown to be a genuine stack-home refusal and documented as such, or it is removed.
+- `StackObjectRefusal::ParameterHomeWidthMismatch` (history) still exists in `binding_plan` (history) (`construction.rs`, `seal.rs`), although S2 meant to delete it. Exit: either it is shown to be a genuine stack-home refusal and documented as such, or it is removed.

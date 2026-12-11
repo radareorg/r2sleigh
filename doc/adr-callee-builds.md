@@ -2,7 +2,7 @@
 
 Status: built 2026-11-12 (D226, D286 to D289). Owners: r2ssa `TrustedConstruction` and `BuildKey`, r2engine `resolved.rs`.
 
-D573 (round 14) deleted the build search this ADR's decision describes (`built_resolved`, `callee_built`, `built_read`, `resolve_built`): every request now resolves in the closed world (doc/adr-resolved-bodies.md, "One world"), which reads each callee alone and then again against its owners, so `Demand::Result` had no reader. `BuildKey` and the kept build of `restate_against` (D289, D365, D441) stand. D586 measures what the closure pays.
+D573 (round 14) deleted the build search this ADR's decision describes (`built_resolved` (history), `callee_built` (history), `built_read` (history), `resolve_built` (history)): every request now resolves in the closed world (doc/adr-resolved-bodies.md, "One world"), which reads each callee alone and then again against its owners, so `Demand::Result` had no reader. `BuildKey` and the kept build of `restate_against` (D289, D365, D441) stand. D586 measures what the closure pays.
 
 ## Problem
 
@@ -24,8 +24,8 @@ The owners:
 
 - r2ssa `TrustedConstruction` is a function built and recovered, before its seal. `restated` takes other callee evidence and returns the construction against it.
 - r2ssa `BuildKey` is everything the build reads of the callees. Its parts: the carriers a call defines, the carriers a callee keeps among them, a result carrier a call does not already define whole, the return-address proof, the security check, the narrower result widths, each call's argument area, the re-entering callees, the unstated imports and the premises.
-- Slot promotion records whether its answer read an argument area (`argument_areas_read`: a frame address stored at or above some call's stack pointer). The areas compare only where it did. An owner's statement bounds its call's area, so without the record every restated function with a call to its owner would build again (10 of 38 on pumasim).
-- r2engine `built_resolved` (`resolved.rs`) walks the owners depth-first for `Demand::Result`. It builds a function alone, resolves the owners its build names, then updates the build with their statements (`built_read`). A function with no owner, or whose owners prove nothing, is sealed alone and its read deposited as `CalleeReads`. The builds held are those on the path: O(depth) builds, each dropped when its function closes.
+- Slot promotion records whether its answer read an argument area (`argument_areas_read` (history): a frame address stored at or above some call's stack pointer). The areas compare only where it did. An owner's statement bounds its call's area, so without the record every restated function with a call to its owner would build again (10 of 38 on pumasim).
+- r2engine `built_resolved` (history) (`resolved.rs`) walks the owners depth-first for `Demand::Result`. It builds a function alone, resolves the owners its build names, then updates the build with their statements (`built_read` (history)). A function with no owner, or whose owners prove nothing, is sealed alone and its read deposited as `CalleeReads`. The builds held are those on the path: O(depth) builds, each dropped when its function closes.
 - `Demand::Arity` (`aa`) is unchanged: the alone read is the `CallBoundary` supply there (D317).
 
 ## Invariants
@@ -82,9 +82,9 @@ A call's stack writes are their own fact, `CallReads::writes`, beside its reads 
 
 A tail transfer hands its callee every register: a frame address one holds where the transfer runs escapes. A body that never reads its stack pointer still has its transfers at the entry pointer.
 
-The writes are read at ask time from the frame walk's stores and call bases and the sealed context, so a kept build holds no stale bound. `BuildKey` holds each call's read and written areas. A kept build compares them only over what they decide: a read area over the places holding an address (`handed`), a written area over the places only `rewritten` keeps (slot promotion records them) and the bytes above the entry pointer; a call at an unplaced base reads and writes the whole frame either way; a body with a call to itself compares every written area. `by_area` is deleted: every x86-64 return load met it, so a restated function was compared on every area.
+The writes are read at ask time from the frame walk's stores and call bases and the sealed context, so a kept build holds no stale bound. `BuildKey` holds each call's read and written areas. A kept build compares them only over what they decide: a read area over the places holding an address (`handed`), a written area over the places only `rewritten` keeps (slot promotion records them) and the bytes above the entry pointer; a call at an unplaced base reads and writes the whole frame either way; a body with a call to itself compares every written area. `by_area` (history) is deleted: every x86-64 return load met it, so a restated function was compared on every area.
 
-D376's asks: the walk names each unstated call whose writes kept a loaded place (`FramePoints::rewriting_calls`, tail transfers excluded). The convention seal and every tier-2 resolution (`Stated::asks`) state those callees' reads from their alone read, their writes from `IncomingWrites` (D441, below), and build again. An alone read (`CalleeReads`) asks none, so a statement never reads a statement. Cold callee builds (`built_resolved`) do not ask yet.
+D376's asks: the walk names each unstated call whose writes kept a loaded place (`FramePoints::rewriting_calls`, tail transfers excluded). The convention seal and every tier-2 resolution (`Stated::asks`) state those callees' reads from their alone read, their writes from `IncomingWrites` (D441, below), and build again. An alone read (`CalleeReads`) asks none, so a statement never reads a statement. Cold callee builds (`built_resolved` (history)) do not ask yet.
 
 Measured (Mac, instructions retired, median of 3, base `a2ad45017`): cold pumasim `pdd @ 0x23fdf0` 19.84 to 20.25 G (+2.1%; the rd3 merge alone 21.28 G, `0x2312c0` rebuilt); 20 restated functions rebuild where the base rebuilt 10, each because an owner's statement frees a place an unstated call kept.
 
@@ -109,7 +109,7 @@ Keep rule (`Prior::kept`):
 2. All parts equal: keep, no decision runs.
 3. Only `upward` or `areas` differ: decide every held round, the no-carrier round included. Keep where each round promotes the same places with the same `unplaced` flag and the final points' projection (`unplaced`, the set of `at` over escaped and opaque points, what `names` reads) is equal; the kept function takes the decided `FramePoints`. Otherwise build again.
 
-`same_where_asked`, `same_where_read`, `areas_alike`, `differing`, `Places`, `asked_reach`, `held_places` and `rewrite_decides` are deleted. The `FrameWalk` (tables per round) sits in `Reuse` beside `Provisional` and drops at the seal.
+`same_where_asked` (history), `same_where_read` (history), `areas_alike` (history), `differing`, `Places`, `asked_reach` (history), `held_places` (history) and `rewrite_decides` (history) are deleted. The `FrameWalk` (tables per round) sits in `Reuse` beside `Provisional` and drops at the seal.
 
 - Equivalence: propagation is deterministic and reads no evidence, so equal raw SSA and an equal carried set give an equal table; the decision is pure, so equal promoted sets give equal next rounds; C reads `FramePoints` only through `names` (`stack_protector.rs`). The debug `difference` in `restated` stays the oracle, and now runs unmetered.
 - Cost: Θ(rounds x |D|) per restatement, |D| = O(sinks x 64 + calls x places + (B + E) K log K + places x points log saves), with no propagation. The bound Ω(changed coordinates read) is not met: a reach flip still decides every round.
@@ -127,7 +127,7 @@ Keep rule (`Prior::kept`):
 
 **Proof of an accepted cycle.** The assumption satisfies the fixpoint equation (each member's computed writes equal it). Induct on the depth of a returning execution's activations inside the component: the deepest calls no member, so it writes its own stores and its callees' stated writes, inside its summary; an outer one writes its own stores and its calls' writes shifted, inside its summary by the equation. A call that never returns reaches no later load.
 
-**Why no member is rebuilt.** The bound is read off the body's alone build. That walk takes an unstated call to write the whole frame below the entry pointer (`call_events`: "Unbounded, it is still this frame's: it ends at the entry pointer"), so its points hold for every callee whose writes stay below the call's frame. `solve` refuses a substituted span that reaches the entry pointer (`a_composed_write_past_the_entry_pointer_bounds_nothing`), so every composed answer stands on points walked under a weaker assumption than the one substituted. The dry run restated each member; this build moves the same 5 census records.
+**Why no member is rebuilt.** The bound is read off the body's alone build. That walk takes an unstated call to write the whole frame below the entry pointer (`call_events`: "Unbounded, it is still this frame's: it ends at the entry pointer"), so its points hold for every callee whose writes stay below the call's frame. `solve` refuses a substituted span that reaches the entry pointer (`a_composed_write_past_the_entry_pointer_bounds_nothing` (history)), so every composed answer stands on points walked under a weaker assumption than the one substituted. The dry run restated each member; this build moves the same 5 census records.
 
 **Readers.**
 

@@ -34,12 +34,12 @@ product of two sizes. A function past the budget refuses with a typed reason
 | `F` and `c`, 2026-10-13 (#188) | `F`: 38.0 MB heap and 93.4 MB RSS (pumasim's 6-byte stub `0x1c3030`); pumasim `0x23fdf0`: 136.3 MB heap, so `c = (136.3 − 38.0) MB / 92,007` = 1.07 KB per operation. The cuts sized and left (the type interned 2.3 MiB, value geometries 3.4, obligation identities about 3, native spans 1.7) reach about 950 B: the 600 B exit is F2.5's single numbering (`GraphInst` and `GraphValue` are 64 bytes each, 12 MiB on 0pack) |
 | largest real function | ts3server `fcn.004430b0`, 107 KB of code: 598 MB, 2.3 s |
 | `R`, one session | 25 to 97 medium pumasim functions plateau at 445 to 484 MB; 50 functions including the largest reach 869 MB (heap 778.5 MB: render facts 52, liveness 48, graphs 48, value tables 43, ledgers 37, obligations 46) |
-| program survey | `afl` on pumasim: 1.3 s and 156 MB, once per session; a 100-byte function whose indirect call asks the call graph's returns pays all of it (`init_fpri`) |
+| program survey | `afl` on pumasim: 1.3 s and 156 MB, once per session; a 100-byte function whose indirect call asks the call graph's returns pays all of it (`init_fpri` (external)) |
 | `A` | 56 MB on the pumasim Gui constructor at the default purge delay (contabo, 2026-10-11) |
 
 Every function over 1 GB in the sweep was the walk decoding a debug file's
-zero fill as code (libc-2.26-debug.so: `_IO_vfscanf` 1.2 GB,
-`__rpc_thread_destroy` 4.7 GB); the walk now stops at the file's last byte
+zero fill as code (libc-2.26-debug.so: `_IO_vfscanf` (external) 1.2 GB,
+`__rpc_thread_destroy` (external) 4.7 GB); the walk now stops at the file's last byte
 (`UnresolvedReason::Unbacked`).
 
 ## Where `c` goes

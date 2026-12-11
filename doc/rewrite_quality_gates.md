@@ -26,7 +26,7 @@ Phases
 | `kani` | every crate whose `src` holds a `kani::proof` harness; r2dec's proves D540's shift fold (`render/terms.rs`) | `kani` job, second tier (about 21 minutes, 18 of them r2ssa's strided division proof) |
 | `mutants` | `cargo mutants` on `crates/r2ssa/src/var.rs`, each mutant built in its own tree (`CARGO_TARGET_DIR` unset), what it must not mutate (the Kani harnesses, the disjoint flag bits' `|`) marked `#[cfg_attr(test, mutants::skip)]` in the source with its reason; output in `$CARGO_TARGET_DIR/quality-gate/mutants-r2ssa-var` (default `target/`); 82 mutants, 69 caught and 13 unviable, in about 14 minutes | local only |
 | `diff-mutants` | `scripts/mutants_diff.py`: `cargo mutants --in-diff` over the lines of `crates/*/src` changed since `R2SLEIGH_MUTANTS_BASE` (default `origin/master`), each mutant tested by its own package's suite for at most 900 s; a missed mutant fails, and more than 80 mutants fail before a build | `mutants-diff` job, 4 shards, an item's pull request in the equivalence or full tier (`ci_plan.py`) |
-| `leftovers` | the anti-hack ast-grep rules (`scripts/anti_hack.py`), the dead doc identifiers (`scripts/doc_identifiers.py`), the unused `pub` items (`scripts/unused_pub.py`), each held to its baseline, and the tests of both, of `mutants_diff.py` and of the workspace lint table (`scripts/test_workspace_lints.py`) | `leftovers` job, every push |
+| `leftovers` | the anti-hack ast-grep rules (`scripts/anti_hack.py`), the dead doc identifiers (`scripts/doc_identifiers.py`, none allowed), the unused `pub` items (`scripts/unused_pub.py`), the other two held to their baselines, and the tests of both, of `mutants_diff.py` and of the workspace lint table (`scripts/test_workspace_lints.py`) | `leftovers` job, every push |
 | `contracts` | every gate's own Python tests (`scripts/test_*.py`, `tests/decbench`, `tests/test_no_plugin.py`), the ABI-row audit, the committed mutant outcomes | `capture-gate` job, every push |
 | `frame` | builds `r2s`, then `scripts/frame_agree.py --committed` at D633's bounds | local only |
 | `equiv` | `tests/equiv`'s unit tests, builds `r2s`, then `tests/equiv/run_equiv.py` against `tests/equiv/baseline.json` | `equivalence-harness` and the sharded `equivalence` jobs |
@@ -238,10 +238,14 @@ What the round-19 audit found by reading, a check now finds at the pull request.
   escapes). A judged site carries `// ast-grep-ignore: <rule> -- <reason>`; one without a rule
   and a reason fails.
 - **Dead doc identifiers**: a backticked Rust-path-shaped span in `doc/adr-*.md` or ROADMAP.md
-  names a word of a tracked non-Markdown file, or is followed by ` (history)`. The 735 standing
-  (552 distinct) are listed in `scripts/doc_identifiers_baseline.txt`, which only shrinks
-  (`--bless`). Of them 392 name code git history holds and 343 never existed here: names
-  planned by open rows, and other programs' names (Ghidra's decompiler, libc internals).
+  names a word of a tracked non-Markdown file (a trailing `N` standing for a width), or is
+  followed by ` (history)`, ` (planned)` or ` (external)` (ruling 2026-12-10); any other fails,
+  with no baseline. Of the 735 standing when the check landed, 8 were renamed to the live name,
+  8 are width families, 389 git history holds and 41 the docs record as deleted or not built
+  are `(history)`, 41 that an open row or an ADR plans are `(planned)`, and 248 are other
+  programs' names (libc, Qt, radare2, Ghidra, the corpus binaries and their rendered names)
+  marked `(external)`. The items rebased under it added 30 more: 18 `(history)`, 8
+  `(external)`, 3 `(planned)` and 1 renamed.
 - **Mutants on the changed lines**: `scripts/mutants_diff.py`. No baseline run (the `quality`
   job grades the unmutated tree); a mutant's tests stop at 900 s, and a timeout counts as
   caught, so the limit stays above a package's whole suite. The D773 diff (126 lines of

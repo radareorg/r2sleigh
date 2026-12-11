@@ -34,9 +34,9 @@ structural decisions that close each gap.
 | Decoder (Sleigh, vendored) | instruction length and text | `diff_r2 pd`; `decode_sweep` (random words per language, no fault) | present |
 | Lift semantics (specs) | each instruction's effect | the CPU oracle: AArch64 (Apple M5) and x86-64 (contabo, D35) present; ARM32 refused (D32) | present |
 | Lift passes (`translate.rs`) | a rewrite of one instruction's ops | `decode_sweep`: each pass's input and output through `r2il::eval` from the same seeded states, and per language the passes that must have edited an instruction the evaluator ran (D34) | present |
-| User-operation expansion (`expand_user_operation`) | what a modelled user operation stands for | AArch64 oracle (`ext`, `tbl`, `ushl`, `rev64`, `umaxv`, `uaddlv`); `packed_extension` and `word_shuffle` against the SDM through `r2il::eval`; shape tests for `umax`/`umin` (`neon_lanes`). **Not the sweep**: `r2il::eval` runs no user operation, so only a run that skips one is compared (edited 0 on x86-64 and aarch64) | partial: a reference per operation next to the sweep (D34) |
+| User-operation expansion (`expand_user_operation`) | what a modelled user operation stands for | AArch64 oracle (`ext`, `tbl`, `ushl`, `rev64`, `umaxv`, `uaddlv`); `packed_extension` (history) and `word_shuffle` against the SDM through `r2il::eval`; shape tests for `umax`/`umin` (`neon_lanes` (history)). **Not the sweep**: `r2il::eval` runs no user operation, so only a run that skips one is compared (edited 0 on x86-64 and aarch64) | partial: a reference per operation next to the sweep (D34) |
 | `internal_control` | an instruction's local loops and skips as values and guarded accesses | `local_control_tests`: Sleigh's p-code and the lift through `r2il::eval::run` | present (x86 loops) |
-| Temporary names (`r2il::number_temporaries`, r2ssa `naming.rs`) | which value a `tmp_` name is | `stable_temporaries`: every census function's `pdd`, `pdil` and `ao` byte-identical with Sleigh's temporaries shifted or reversed (D36) | present |
+| Temporary names (`r2il::number_temporaries`, r2ssa `naming.rs`) | which value a `tmp_` (history) name is | `stable_temporaries`: every census function's `pdd`, `pdil` and `ao` byte-identical with Sleigh's temporaries shifted or reversed (D36) | present |
 | Register effects | reads and writes per instruction | AO against radare2's `aeaj` | present (#284) |
 | r2ssa rewrites | value-preserving IR edits | `EditPlan` with stable ids ([stable identity](adr-stable-identity.md)), the semantic kernel | present |
 | Arity | how many arguments a callee takes | certification and equivalence; the floor's cause **not typed** (D37) | partial |
@@ -58,7 +58,7 @@ structural decisions that close each gap.
   r2ssa's `EditPlan` does for the IR: a label naming op `t` names the start of
   what `t` became (its insertions before it, or what follows if it was
   removed). A replaced branch keeps its label; inserted ops carry none. The
-  per-pass `starts`/`at` vectors and `relabel_local_branches` are deleted
+  per-pass `starts`/`at` vectors and `relabel_local_branches` (history) are deleted
   (D1). `whole_unique_reads`, `canonicalize_memory_operands`,
   `split_odd_register_zeroes`, `forward_repeated_loads` and user-operation
   expansion all edit through it. The last three kept no label (the middle one
@@ -160,9 +160,9 @@ r2engine reads it.
   fact (`Component`), so r2ssa states the callee's statement and r2engine asks
   whether its owner is a member.
 - Since D694 r2ssa's `settle` reads the causes and r2engine composes it over
-  the hand-on graph ([cold-closure](adr-cold-closure.md)); `arity_owners` and
-  the owner rule it applied are deleted. The old `reads_past_parameters` boolean and the
-  `arity_owners` set `SourceMachineContext` carried are gone.
+  the hand-on graph ([cold-closure](adr-cold-closure.md)); `arity_owners` (history) and
+  the owner rule it applied are deleted. The old `reads_past_parameters` (history) boolean and the
+  `arity_owners` (history) set `SourceMachineContext` carried are gone.
 - The cycle fixpoint (#279) needs no discovery round: an open member's callees
   are the ones its causes name, so `Cycle::index` walks nothing. As outside a
   cycle, a statement flows along owner edges only: a member's call to another
@@ -198,7 +198,7 @@ r2engine reads it.
   returned ends the same way, so the verdict is the count and not the
   overflow's skid. Only `budget` is `slow`.
 - Wall time is a hang guard under `instructions` (`ITIMER_REAL`, not
-  `ITIMER_VIRTUAL`: a blocked call retires nothing and uses no CPU, so a
+  `ITIMER_VIRTUAL` (external): a blocked call retires nothing and uses no CPU, so a
   virtual timer never fires). Its outcome, `hang`, grades nothing: an original
   that hangs is dropped, a rendering that does leaves the vector ungraded.
 - Each record, `config` and baseline states its measure and budget. The
@@ -454,7 +454,7 @@ graded.** Owner: GT.
   It labels tips lacking `full-ci` and unlabels non-tips carrying it, so a hand-made
   `full-ci` on a mid-stack PR is removed on the next event; use `workflow_dispatch` of
   `ci.yml` (which `plan` runs in full) for a one-off. PRs based on master are untouched.
-- Why `pull_request` with a same-repo guard, not `pull_request_target`: the workflow runs
+- Why `pull_request` with a same-repo guard, not `pull_request_target` (external): the workflow runs
   the PR's own checkout, and only in-repo branches get a write token, so no fork code
   ever runs with one. Fork PRs are not labelled until an in-repo event follows.
 - A label added with `GITHUB_TOKEN` starts no workflow, so `labeled` is not in `ci.yml`'s

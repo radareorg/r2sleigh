@@ -70,16 +70,16 @@ it. Identity is now stable and the IR cannot change once facts exist.
 
 ## Done
 
-- Step 0: an access carries its own memory space; `memory_spaces_by_op` and its remap deleted.
+- Step 0: an access carries its own memory space; `memory_spaces_by_op` (history) and its remap deleted.
 - Step 1: the `OpId` arena, private `ops`/`ids`, `OpOrigin`, graph `OpId`↔`InstId` maps, `EditPlan`; `op_instruction_addrs` and position shifting deleted.
-- Step 2: stage types; `seal` replaces `prepare_graph`; `op_mut`, `cfg_mut`, public `remove_*`, `optimize()`, `Blocks::edit`, `IrRevision` and the revision assert deleted.
-- Step 3: certificates, obligations and r2types/r2dec maps keyed by `InstId`/`OpId`; every `op_index` field, `op_site_for_inst`, `inst_id_for_op_site` and `rendered_site` deleted; `pdd` byte-identical on the coverage binaries.
+- Step 2: stage types; `seal` replaces `prepare_graph` (history); `op_mut` (history), `cfg_mut` (history), public `remove_*`, `optimize()`, `Blocks::edit`, `IrRevision` (history) and the revision assert deleted.
+- Step 3: certificates, obligations and r2types/r2dec maps keyed by `InstId`/`OpId`; every `op_index` field, `op_site_for_inst` (history), `inst_id_for_op_site` (history) and `rendered_site` (history) deleted; `pdd` byte-identical on the coverage binaries.
 - Step 4 (with P1.7): formals as live-ins related to their root by a view; version-0 definitions deleted; the sealed validator check on.
 
 ## Left
 
 - `seal_body_proven_interface` still rewrites the interface's format parameter after the artifact is built. Exit: it becomes one `Fact` at C1 (doc/adr-provenance.md).
 - The address-proven formals change no test and no census function when turned off. Exit: P7 proves what they are for or deletes them.
-- r2dec's `NormalizedOpSite` and `NormalizationOrigins` rows are positions in the normalized copy, which normalization still edits. Exit: keyed by the copy's `OpId` (`GapMarker`'s printed `op_idx` stays).
+- r2dec's `NormalizedOpSite` (history) and `NormalizationOrigins` (history) rows are positions in the normalized copy, which normalization still edits. Exit: keyed by the copy's `OpId` (`GapMarker`'s printed `op_idx` stays).
 - The demand release keeps `Insert(0, lane, 0)`, printed as `(0 & ~mask) | lane << 0`. Canonicalising it to `zext` in r2ssa let value analysis claim a register bound that holds only for the bytes read. Exit: R's printer spells it, with listing claims made only before meaning-only rewrites.
 - `def_use_graph` seals a raw function and discards one prep collection. Exit: an F2 index answers it without a seal.

@@ -27,7 +27,7 @@ for two answers to disagree.
   renaming, lane and value-table index maps, which run before the value table
   exists or are its interning index; the per-block value-range maps, which P5
   rebuilds as an index.
-- **One index layer.** `Sealed` owns a `FunctionIndex`; each index is computed
+- **One index layer.** `Sealed` owns a `FunctionIndex` (planned); each index is computed
   at most once, on first use, from the IR and the indexes it declares as
   inputs: structure (RPO, dominators with frontiers, loops, def-use, use
   sites), values (views, constants and ranges, written lanes, demand),
@@ -57,12 +57,12 @@ for two answers to disagree.
 ## Done
 
 - F2.0 (`15ac7a9c`): `r2ssa::dense` and the `ENTITY_KEYED_MAP` Dylint.
-- F2.1, in part: `DomTree` is Cooper–Harvey–Kennedy over dense RPO numbers with O(1) `dominates` (`15ac7a9c`); natural loops are one index read by loop facts and placement (`8741ba40`); `SsaQueryIndex` is deleted (`f634efbf`); r2dec's placement reads the function's `domtree()`.
+- F2.1, in part: `DomTree` is Cooper–Harvey–Kennedy over dense RPO numbers with O(1) `dominates` (`15ac7a9c`); natural loops are one index read by loop facts and placement (`8741ba40`); `SsaQueryIndex` (history) is deleted (`f634efbf`); r2dec's placement reads the function's `domtree()`.
 - F2.2, in part: liveness is computed once, after the boundaries that refine it (`09f23ac1`); merges are pruned by pre-SSA liveness, closing the temporary and flag half of #56 (`f9111a28`).
 - F2.3 stage 1 (`94bc999f`): `SSAOp<V = SSAVar>` with one operand `map`.
 - F2.3 stage 2 (`39f44fec`): the graph's payload is `SSAOp<ValueId>`.
 - F2.3 stage 3 (`3aaaca78` for 3a): `SSABlock<V>`/`PhiNode<V>` generic; blocks hold `SSAOp<VarId>` over the `ValueTable`; fixtures write by name through `NamedBlockMut`, passes through `BlockMut`.
-- F2.3 stage 4: the optimiser runs on ids; `VarKey` is deleted; SCCP's lattice is an `IdVec`, its uses a `Csr`; plans are over ids.
+- F2.3 stage 4: the optimiser runs on ids; `VarKey` (history) is deleted; SCCP's lattice is an `IdVec`, its uses a `Csr`; plans are over ids.
 - F2.3 stage 5a (`99f92add`): `IdMap` packs its entries behind a presence bitset.
 - F2.3 stage 5b: prep facts are indexes over sealed values; `ValueViews<I>` is generic over a dense id; stack, entry and indexed roots and formals are `IdMap`s solved on `fixpoint::sparse`.
 - F2.3 stage 5c: compare definitions are `IdMap<ValueId, _>`; lifted storage is a `ValueTable` column; seal passes that take the first match read one snapshot ordered by variable, so the match does not depend on interning order.
@@ -72,9 +72,9 @@ for two answers to disagree.
 
 ## Left
 
-- F2.1: a `FunctionIndex` on `Sealed` holding RPO, dominators, loops and def-use, and the test-only graph builds replaced by it. Exit: no `SsaGraph` built outside the seal.
+- F2.1: a `FunctionIndex` (planned) on `Sealed` holding RPO, dominators, loops and def-use, and the test-only graph builds replaced by it. Exit: no `SsaGraph` built outside the seal.
 - F2.2: byte-granular liveness over locations (a lane write every reader sees whole defines the register), `ValueLiveness::compute_with_relocations` and r2dec's relocated liveness folded into the one model, #47 and #50. Exit: one liveness model, those issues closed. F2.2b is built (below); F2.2a and one value liveness per seal are open with their facts.
-- F2.3 transitional readers, left over from stages 4 and 5: `SSAFunction::named`, `named_block`, `named_blocks`, `named_ops` and `SsaGraph::named_op` serve readers still keyed by name; r2types' local struct and stack-slot analyses read named blocks and ask the frame through `FrameRoots` (P9 owns their move); r2dec's prepared semantics asks through `value_of` and `canonical_root_var` until the printer reads values. Exit: those accessors deleted.
+- F2.3 transitional readers, left over from stages 4 and 5: `SSAFunction::named`, `named_block`, `named_blocks`, `named_ops` (history) and `SsaGraph::named_op` serve readers still keyed by name; r2types' local struct and stack-slot analyses read named blocks and ask the frame through `FrameRoots` (history) (P9 owns their move); r2dec's prepared semantics asks through `value_of` and `canonical_root_var` (history) until the printer reads values. Exit: those accessors deleted.
 - F2.4: the builder with an incremental def-use. The seal still builds the graph twice when the demand pass releases a base (`function/stage.rs`), and the optimiser rebuilds its definition maps once per pass, O(n), until a pass measurably needs better. Measured (2026-10-05): the second build happens in 179 of 1261 census seals and costs at most 10 ms of a 2.7 s `pdd` on the largest pumasim function (92k instructions); interface recovery's duplicate build is gone. Exit: one graph build per function, when a measurement needs it.
 - F2.5: machine projection and term arena as indexes. Exit: no per-round rebuild.
 
@@ -146,7 +146,7 @@ Cost: `O(V + E)` visits, metered (`Condensation::visits`, and
 hash probes and `O(V log V)` to number. The engine search it replaced kept
 `BTreeMap`s, `O((V + E) log V)`.
 
-Deleted: `view::strongly_connected_components` (value views and unstructured
+Deleted: `view::strongly_connected_components` (history) (value views and unstructured
 cycle blocks read the condensation), `resolved::Search` (resolved components
 and component forwarding), and interproc's Kosaraju (`compute_summary_sccs`).
 Readers to come: relift order (component and finish rank), callee summaries,
@@ -384,7 +384,7 @@ Readers at 718a898b2:
 - `contains`, `iter`, `is_read`: `demand.rs` (`of_returning`), `deadphi.rs`,
   `function/dead_frame_stores.rs:107`, `semantic/shared.rs:1472`,
   `semantic/loops.rs:352`.
-- `over_every_return`: `recover_interface.rs:3274`; `reaching`:
+- `over_every_return` (history): `recover_interface.rs:3274`; `reaching`:
   `semantic/mod.rs:601`.
 - `ValueLiveness`: `span.rs` (`StorageSpans::compute`, `ComponentLiveness`,
   `phi_is_unread`) at `semantic/mod.rs:371`; the test-only
@@ -436,7 +436,7 @@ Open, with the fact that stopped each:
   proof that `LoopCarriedState` seeds cannot move `obligations.unmodelled`,
   `is_complete` or the return-control certificates, or recovery reading no
   loop fact.
-- F2.2a, the exit reach read from an index. Built twice: an `ExitWrites` index
+- F2.2a, the exit reach read from an index. Built twice: an `ExitWrites` (history) index
   of each block's writes, calls and merges, filled while the graph is built
   (`O(1)` per operation), with `FunctionLiveOut::compute` reading it by a block
   walk that scans no operation. On each build 64,176 old-against-new
@@ -452,7 +452,7 @@ Open, with the fact that stopped each:
 
 **Withdrawn (round 17).** This design dropped copies at spell time and proved it by listing where
 each r2dec pass assigns the class local; its three counterexamples share that cause. It is kept as
-the record; "D470 as built" below replaces it, and `current_at` is not built (it had no other reader).
+the record; "D470 as built" below replaces it, and `current_at` (history) is not built (it had no other reader).
 
 **Invariant I.** For every class `C`, member `m`, and point `q` where the rendered C reads `C`'s
 local `L` to mean `m`, the last assignment to `L` executed on every path to `q` is `m`'s.
@@ -516,7 +516,7 @@ reader is bound (below). The reading point is where the text stands, not the SSA
   copy into `C` (**Tests**).
 
 A forwarded value `v` (unbound, its expression printed at its reader) whose expression reads a
-member that `current_at` refuses at the reader is bound on the next attempt: it then prints at
+member that `current_at` (history) refuses at the reader is bound on the next attempt: it then prints at
 its own SSA position, where its operands are current. This covers a read forwarded past a
 redefinition, which SSA interference does not see.
 
@@ -530,10 +530,10 @@ refused read, and the set only grows: at most `|instructions|` more attempts, ea
 
 **What r2dec owns.** It declares one symbol per class with bound members, named by the location
 with a numeric suffix where two classes share it, ordered by smallest member id; it reads
-`class` and `current_at`. It decides no interference and no class.
+`class` and `current_at` (history). It decides no interference and no class.
 
 **Expected cost.** One pass over phi edges and one dominance frontier per class in the
-collection; `current_at` `O(log |C|)` per read. Cause line: "D470: local classes, one pass over
+collection; `current_at` (history) `O(log |C|)` per read. Cause line: "D470: local classes, one pass over
 phi edges and one dominance frontier per class".
 
 ### D470 step 0, review round 1 and the amended rules
@@ -553,13 +553,13 @@ counterexamples to the section above. Witnesses and the rule that answers each:
    reads none of what is written") sees it and refuses. A copy is then always on its edge.
 2. **A refused read with nothing to bind.** `interfering_lanes` is 0 for `same_content` pairs and
    for two values of one location live at once with disjoint demanded bytes, so a member's
-   statement can overwrite `L` while an earlier member is still read at its SSA use; `current_at`
+   statement can overwrite `L` while an earlier member is still read at its SSA use; `current_at` (history)
    refuses, the reader is already bound, and the retry adds nothing (advisor: `m1`, `m2` of one
    content, `store(m1)` after `m2`; the bound "one instruction per refused read" fails).
    **Rule:** r2ssa joins two webs only where no member of one has a live range overlapping a
    member of the other, with no `same_content` or lane exemption (`ValueLiveness::segments`
    overlap, the strict test), and checks at build that each member is current at each of its
-   SSA uses and phi-edge uses. Then at every SSA reading point `current_at` returns the member
+   SSA uses and phi-edge uses. Then at every SSA reading point `current_at` (history) returns the member
    read, and a refusal arises only where r2dec prints an unbound value's expression after its
    SSA position. The retry binds the innermost forwarded value holding the refused read, which
    prints it at its SSA position: the bound set grows by one per attempt, at most
@@ -567,7 +567,7 @@ counterexamples to the section above. Witnesses and the rule that answers each:
 
 Gaps the reviews named, each answered:
 - Classes range over all values with one location and type; "bound" is r2dec's and grows per
-  attempt. An unbound member's definition stays an element of `current_at`, so a read after it
+  attempt. An unbound member's definition stays an element of `current_at` (history), so a read after it
   of an earlier member refuses (conservative); its edge copy is kept (site 2), so `L` holds the
   phi on that edge.
 - Each phi and operand pair is a join attempt from singletons, under rule 2; a web with an

@@ -49,7 +49,7 @@ Invariants
 5. **One disjoint segment map, the loader's.** r2image lays segments out in header order, a later
    one mapping over an earlier, as Linux does (an r-- `PT_LOAD` inside `.text` leaves that page
    r-- in `/proc/PID/maps`); a read stops where mapping stops. radare2 adds its section maps in
-   reverse (`cbin.c`, `r_list_foreach_prev`), so the earlier stays on top: there the plugin reads
+   reverse (`cbin.c`, `r_list_foreach_prev` (external)), so the earlier stays on top: there the plugin reads
    radare2's bytes under the container's permissions, as r2s reads the file's. Only a file out of
    the ELF specification's ascending `p_vaddr` order shows the difference.
 
@@ -58,7 +58,7 @@ Placement
 
 radare2's base (`bin.baddr`, `-B`) is a fact about the program, so its Source owner applies it:
 `image_of` parses the descriptor's file and calls `Image::placed(descriptor.base)`, and the engine
-runs in radare2's addresses. Every address it spells (C names such as `fcn_X`, literals, refusal
+runs in radare2's addresses. Every address it spells (C names such as `fcn_X` (external), literals, refusal
 reasons, notes, offsets) is radare2's by construction; the host translates nothing.
 
 - **The rule** (`r2abi::placement`): an address moves iff it names a place in the image. Segments,
@@ -142,7 +142,7 @@ Not seen
 Judged
 ------
 
-- radare2 maps no PE headers (`bin_pe`'s maps start at the first section; measured on radare2
+- radare2 maps no PE headers (`bin_pe`'s (external) maps start at the first section; measured on radare2
   fcbf271203), while r2image maps them at the image base as the Windows loader does: the header
   page is a gap, and the plugin's C equals r2s's `pdd` on `seh_x64.exe`, `testapp-msvc64.exe`,
   `cpp_sample.exe` and `pe_imports_x64.dll`. A gap under an executable segment (an `om-` of a code

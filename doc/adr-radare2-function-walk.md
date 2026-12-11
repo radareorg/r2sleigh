@@ -3,7 +3,7 @@
 Status: engine side done; radare2 side partly upstreamed (differential target)
 
 This ADR has two halves. The engine's own walk (`r2ssa::body`, driven by
-`r2engine::discovery`) is what this repo runs. radare2's `fcn_recurse` in
+`r2engine::discovery`) is what this repo runs. radare2's `fcn_recurse` (external) in
 `libr/anal/fcn.c` is the differential target, and the changes to it are
 upstream pull requests, one idea each.
 
@@ -31,7 +31,7 @@ upstream pull requests, one idea each.
 **radare2's walk, as the oracle reads it:**
 
 - `anal.depth` (default 128, clamped to 192 by
-  `R_ANAL_FCN_RECURSE_STACK_LIMIT`) bounds the depth-first chain, which is a
+  `R_ANAL_FCN_RECURSE_STACK_LIMIT` (external)) bounds the depth-first chain, which is a
   property of the function's shape, not its size. It exists only to protect
   the C stack, at about 5.5 KB per frame at `-O0`.
 - Running out of depth leaves edges into addresses that no block covers. A
@@ -40,17 +40,17 @@ upstream pull requests, one idea each.
 - The entry stack delta, `anal->cmpval` and `anal->leaddrs` are path state in
   globals, so a block reached by two paths takes the first-walked path's
   value. Jump-table detection is therefore order-dependent.
-- `fcn_recurse`'s return value is the rightmost assigning child's outcome,
-  which sometimes leaks a byte count, and `__core_anal_fcn` branches on it.
+- `fcn_recurse`'s (external) return value is the rightmost assigning child's outcome,
+  which sometimes leaks a byte count, and `__core_anal_fcn` (external) branches on it.
 
 ## Done
 
 - Engine: the body walk and discovery as worklists, with no depth limit.
-- radare2 PR 26717 (open): `fcn_recurse` de-recursed with explicit
+- radare2 PR 26717 (open): `fcn_recurse` (external) de-recursed with explicit
   `Enter`/`Exit` frames that replay the recursion's order exactly, so output
   is identical except for functions the old walk truncated. Nested switch-case
   walks keep their own frame vector. `anal.depth` is kept, because
-  `r_core_anal_fcn` still uses it for callee recursion. Under `anal.jmp.indir`,
+  `r_core_anal_fcn` (external) still uses it for callee recursion. Under `anal.jmp.indir`,
   an indirect jump's targets are walked after its block finishes. The
   frame-pointer fix found on the way (26718) is merged; the CFA location kind
   (26719) is open.
@@ -65,12 +65,12 @@ upstream pull requests, one idea each.
    measured in IO reads per function. Open as radare2#26986: `aa` reads 109,762
    to 36,583 on 0pack, 94,428 to 23,866 on vim, CPU unchanged on local files.
 3. Carry the predecessor in the frame. Measured with no CPU payoff, not taken:
-   `try_get_jmptbl_info`'s block scan is 0 to 1 of 1746 to 2506 walk samples on
+   `try_get_jmptbl_info`'s (external) block scan is 0 to 1 of 1746 to 2506 walk samples on
    vim, 0pack and libstdc++.
 4. Edge-labelled path state with a join: the entry delta, the last compare and
    the live `lea` candidates become forward dataflow facts, where unequal
    labels become unknown. Result-changing, so it is measured separately; needs design.
-5. Derive the cap on `r_core_anal_fcn`'s callee recursion. Measured with no
+5. Derive the cap on `r_core_anal_fcn`'s (external) callee recursion. Measured with no
    payoff, not taken: `anal.depth` 128 or 4096 finds the same functions (`aa`:
    vim 4706, ls-linux64 121; `af @ main` with `anal.calls`: vim 215, 0pack 282);
    only 8 truncated anything (0pack 273).
@@ -97,14 +97,14 @@ Sources, quoted at the tags named:
   `info->call_site_encoding = *p++; p = read_uleb128 (p, &tmp); info->action_table = p + tmp;`.
 - The same file, `PERSONALITY_FUNCTION`: `if (! ip_before_insn) --ip;`, then for each record
   `// Note that all call-site encodings are "absolute" displacements.` `cs_start`, `cs_len`, `cs_lp`
-  read in the call-site encoding and `cs_action` as uleb128;
+  read in the call-site encoding and `cs_action` (external) as uleb128;
   `else if (ip < info.Start + cs_start + cs_len) { if (cs_lp) landing_pad = info.LPStart + cs_lp;`.
   GCC 14.2.0 `libgcc/unwind-c.c` (`__gcc_personality_v0`) reads the same header and loop.
 - GCC 14.2.0 `libgcc/unwind-pe.h`: `DW_EH_PE_omit 0xff`, `DW_EH_PE_uleb128 0x01`,
   `DW_EH_PE_udata2 0x02`, `DW_EH_PE_udata4 0x03`, `DW_EH_PE_udata8 0x04`, `DW_EH_PE_sleb128 0x09`,
   `DW_EH_PE_sdata2 0x0A`, `DW_EH_PE_sdata4 0x0B`, `DW_EH_PE_sdata8 0x0C`, `DW_EH_PE_pcrel 0x10`,
   `DW_EH_PE_indirect 0x80`.
-- LLVM 19.1.0 `llvm/lib/CodeGen/AsmPrinter/EHStreamer.cpp`, `emitExceptionTable`: "The call-site
+- LLVM 19.1.0 `llvm/lib/CodeGen/AsmPrinter/EHStreamer.cpp`, `emitExceptionTable` (external): "The call-site
   table is a list of all call sites that may throw an exception ... Each record indicates: * The
   position of the call-site. * The position of the landing pad. * The first action record for that
   call site. A missing entry in the call-site table indicates that a call is not supposed to throw."
