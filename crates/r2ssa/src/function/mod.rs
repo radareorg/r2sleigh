@@ -7,6 +7,7 @@
 mod blocks;
 mod build;
 mod caller_stack_slots;
+mod control_carriers;
 mod dead_frame_stores;
 mod edit;
 mod named_edit;
@@ -1215,6 +1216,7 @@ impl SsaArtifact {
         artifact.seal_body_proven_interface();
         artifact.seal_dead_frame_stores();
         artifact.seal_caller_stack_slots();
+        artifact.seal_control_carriers();
         Ok(artifact)
     }
 
@@ -1777,6 +1779,7 @@ impl SsaArtifact {
         };
         assumed.seal_dead_frame_stores();
         assumed.seal_caller_stack_slots();
+        assumed.seal_control_carriers();
         assumed
     }
 
@@ -2134,6 +2137,22 @@ impl SsaArtifact {
         mechanism.is_some_and(|mechanism| {
             self.entry_stack_offset(object) == Some(mechanism.stack_offset())
         })
+    }
+
+    /// The return-address slot, where the body reads it and never writes it: what it reads there
+    /// is the address it returns to. One pass over the accesses.
+    pub fn read_only_return_address_slot(&self) -> Option<crate::ObjectId> {
+        let mut slot = None;
+        for access in self.structured().memory_accesses.values() {
+            if !self.return_address_stack_object(access.object) {
+                continue;
+            }
+            if access.is_write {
+                return None;
+            }
+            slot = Some(access.object);
+        }
+        slot
     }
 
     pub fn certificates(&self) -> &crate::semantic::PreparedFunctionCertificates {

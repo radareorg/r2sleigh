@@ -270,6 +270,18 @@ pub enum CallerSlotSupply {
     Formal(u32),
 }
 
+/// What an entry register no parameter admits holds; C has no value for it, so it reads as a residual.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryRegisterSupply {
+    /// One of the convention's integer argument registers.
+    UnadmittedArgument,
+    /// No argument register: a value the caller left there.
+    HeldFromEntry,
+    /// A variadic body's tail: an argument register past its parameters, or the vector count;
+    /// `argument` says whether it is an argument register.
+    VariadicTail { argument: bool },
+}
+
 /// A caller's stack slot this body reads and never writes (doc/adr-frame-model.md, "Caller slots").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallerStackSlotCertificate {
@@ -419,6 +431,10 @@ pub struct PreparedFunctionCertificates {
     pub stack_geometry: StackGeometryCertificate,
     pub machine_return_controls: crate::dense::IdMap<InstId, MachineReturnControlCertificate>,
     pub machine_return_control_by_inst: crate::dense::IdMap<InstId, InstId>,
+    /// What only a certified return's control reads, through its carrying copies; filled once sealed.
+    pub return_control_carriers: crate::dense::IdSet<InstId>,
+    /// What only a direct call's spelled target reads, through its carrying copies; filled once sealed.
+    pub direct_call_target_carriers: crate::dense::IdSet<InstId>,
     pub callsites: BTreeMap<CallSiteId, CallsiteCertificate>,
     /// Every call's return-address store, for the ledgers that ask per op.
     pub call_return_address_stores: crate::dense::IdSet<InstId>,
@@ -1334,6 +1350,8 @@ pub(crate) fn collect_prepared_function_certificates(
         stack_geometry,
         machine_return_controls,
         machine_return_control_by_inst,
+        return_control_carriers: crate::dense::IdSet::default(),
+        direct_call_target_carriers: crate::dense::IdSet::default(),
         callsites,
         return_control_objects,
         call_return_address_objects: objects_accessed_only_by(

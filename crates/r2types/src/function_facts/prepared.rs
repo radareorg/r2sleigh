@@ -540,6 +540,7 @@ pub struct LoopStructureFact {
     pub for_loop: Option<r2ssa::ForLoopCertificate>,
 }
 
+/// A switch r2ssa certifies (`SwitchCertificate`): what it switches on and what renders it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwitchSelectorFact {
     pub proof_node: String,
@@ -547,6 +548,8 @@ pub struct SwitchSelectorFact {
     pub selector: Option<r2ssa::ValueId>,
     pub cases: Vec<(u64, u64)>,
     pub default: Option<u64>,
+    /// The operations a table dispatch performs to reach its case, which the `switch` stands for.
+    pub dispatch: Vec<InstId>,
 }
 
 /// What r2types states of one call site's callee. The call's own facts (arity, variadic state,
@@ -1769,18 +1772,17 @@ pub(crate) fn prepared_control_facts(prepared: &r2ssa::SsaArtifact) -> FunctionC
             )
         })
         .collect();
-    let switches = predicates
-        .switches
-        .iter()
+    let switches = (certificates.switches.iter())
         .map(|(block_addr, switch)| {
             (
                 *block_addr,
                 SwitchSelectorFact {
-                    proof_node: r2ssa::ProofNodeId::switch_certificate(*block_addr).to_string(),
+                    proof_node: switch.proof_node.to_string(),
                     block_addr: switch.block_addr,
                     selector: switch.selector,
                     cases: switch.cases.clone(),
                     default: switch.default,
+                    dispatch: switch.dispatch.clone(),
                 },
             )
         })

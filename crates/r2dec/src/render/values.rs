@@ -87,6 +87,8 @@ pub(super) struct Values<'a> {
     markers: RefCell<Markers>,
     /// The switch dispatch operations r2ssa's certificates own.
     dispatch: r2ssa::dense::IdSet<InstId>,
+    /// The function's certified control, switches included, as `FunctionFacts` states it.
+    control: Option<&'a r2types::FunctionControlFacts>,
     elisions: crate::certified::Elisions,
     /// The calls the facts describe, by instruction.
     calls: r2ssa::dense::IdMap<InstId, CallPlan>,
@@ -448,7 +450,7 @@ impl<'d> Demand<'d> {
             if live(inst.id) {
                 self.statement(input, planned, inst, op);
                 self.drain();
-            } else if let Some(selector) = self.selector(artifact, inst, op) {
+            } else if let Some(selector) = self.selector(input, inst, op) {
                 self.operand(selector, inst.id);
                 self.drain();
             }
@@ -480,14 +482,14 @@ impl<'d> Demand<'d> {
     /// A table dispatch's selector, which the `switch` reads though the dispatch itself is elided.
     fn selector(
         &self,
-        artifact: &SsaArtifact,
+        input: &RenderInput<'_>,
         inst: &r2ssa::GraphInst,
         op: &SSAOp<ValueId>,
     ) -> Option<ValueId> {
         matches!(op, SSAOp::BranchInd { .. })
             .then(|| self.graph.block(inst.block))
             .flatten()
-            .and_then(|block| artifact.certificates().switches.get(&block.addr))
+            .and_then(|block| input.control()?.switch_for_block(block.addr))
             .and_then(|switch| switch.selector)
     }
 
@@ -499,7 +501,7 @@ impl<'d> Demand<'d> {
         inst: &r2ssa::GraphInst,
         op: &SSAOp<ValueId>,
     ) {
-        let (artifact, inventory) = (input.artifact(), input.obligations());
+        let inventory = input.obligations();
         match op {
             SSAOp::Store { addr, val, .. } => {
                 match self.roots.access(store_access(inventory, inst.id)) {
@@ -537,11 +539,7 @@ impl<'d> Demand<'d> {
                     self.operand(*target, inst.id);
                 }
             }
-            SSAOp::BranchInd { .. } => {
-                if let Some(selector) = self.selector(artifact, inst, op) {
-                    self.operand(selector, inst.id);
-                }
-            }
+            // A switch's transfer is its dispatch, elided: `bind_all` reads its selector.
             SSAOp::Return { .. } => {
                 for value in returned_values(inventory, inst.id) {
                     self.operand(value, inst.id);
@@ -821,23 +819,6 @@ fn leaf_value(projection: &MachineProjection, expr: MachineExprId) -> Option<Val
     }
 }
 
-/// The object the caller pushed the return address into, where the body reads it and never
-/// writes it: what it reads there is that address. One pass over the accesses.
-fn return_address_slot(artifact: &SsaArtifact) -> Option<ObjectId> {
-    let accesses = &artifact.structured().memory_accesses;
-    let mut slot = None;
-    for access in accesses.values() {
-        if !artifact.return_address_stack_object(access.object) {
-            continue;
-        }
-        if access.is_write {
-            return None;
-        }
-        slot = Some(access.object);
-    }
-    slot
-}
-
 /// The access a live store writes, by its write obligation.
 fn store_access(inventory: &SemanticObligationInventory, inst: InstId) -> StructuredAccessId {
     let ordinal = inventory
@@ -870,9 +851,7 @@ impl<'a> Values<'a> {
         let roots = canonical_roots(artifact, &projection, &readers)?;
         let (planned, unplanned, results) = plan_calls(input, tags);
         let elisions = crate::certified::Elisions::of(artifact);
-        let mut dispatch = r2ssa::dense::IdSet::new(graph.insts.len());
-        let switches = artifact.certificates().switches.values();
-        dispatch.extend(switches.flat_map(|switch| switch.dispatch.iter().copied()));
+        let dispatch = input.switch_dispatch();
         let bound = Demand::new(artifact, &readers, &projection, &roots).bind_all(
             input,
             &planned,
@@ -909,6 +888,7 @@ impl<'a> Values<'a> {
             pending: RefCell::new(Attempt::default()),
             markers: RefCell::new(Markers::of(&roots)),
             dispatch,
+            control: input.control(),
             elisions,
             calls: planned,
             unplanned,
@@ -918,7 +898,7 @@ impl<'a> Values<'a> {
             strings: input.string_literals(),
             globals: super::globals::Globals::of(input),
             ptr_bits: input.ptr_bits(),
-            return_address: return_address_slot(artifact),
+            return_address: artifact.read_only_return_address_slot(),
             own: Own::of(input),
             little_endian: matches!(
                 artifact
@@ -1461,47 +1441,24 @@ impl<'a> Values<'a> {
             .then(|| (**inner).clone())
     }
 
-    /// An entry register no parameter admits, which C cannot read: an unadmitted argument slot
-    /// (the convention's), else a value held from entry.
+    /// An entry register no parameter admits, which C cannot read, as r2ssa states what it holds.
     fn entry_read(&self, value: ValueId, ty: &MachineType) -> Option<CExpr> {
-        // None leaves a held residual: a def-less value with no caller's storage.
-        let storage = self.graph.entry_storage(value);
-        let context = self.artifact.machine_context();
-        let slots = context.convention();
-        let position = storage.zip(slots).and_then(|(storage, slots)| {
-            (slots
-                .arguments(r2source::convention::SlotClass::Integer)
-                .iter())
-            .position(|slot| slot.space == storage.space && slot.offset == storage.offset)
-        });
-        // A variadic body's tail: an argument slot past its parameters, or the vector count.
-        // The integer section's own parameters: a float one takes no integer slot.
-        let integers = |interface: &r2ssa::SourceFunctionInterface| {
-            (interface.parameters().iter())
-                .filter_map(r2source::SourceAbiParameterSpec::register_storage)
-                .filter(|storage| {
-                    (slots.into_iter().flat_map(|slots| {
-                        slots.arguments(r2source::convention::SlotClass::Integer)
-                    }))
-                    .any(|slot| slot.space == storage.space && slot.offset == storage.offset)
-                })
-                .count()
-        };
-        let tail = context.function_interface().is_some_and(|interface| {
-            interface.is_variadic()
-                && (position.is_some_and(|slot| slot >= integers(interface))
-                    || storage
-                        .zip(slots.and_then(|model| model.forms.count_register))
-                        .is_some_and(|(storage, count)| storage.overlaps(count)))
-        });
-        let residual = match position {
-            Some(_) => crate::prelude::ResidualCause::UnadmittedArgument,
-            None => crate::prelude::ResidualCause::HeldFromEntry,
-        };
-        let cause = match (tail, position) {
-            (true, _) => super::proof::UnassignedCause::VariadicTail,
-            (false, Some(_)) => super::proof::UnassignedCause::UnadmittedArgument,
-            (false, None) => super::proof::UnassignedCause::Held,
+        use super::proof::UnassignedCause;
+        use crate::prelude::ResidualCause;
+        use r2ssa::EntryRegisterSupply as Supply;
+        let (residual, cause) = match self.artifact.entry_register_supply(value)? {
+            Supply::UnadmittedArgument => (
+                ResidualCause::UnadmittedArgument,
+                UnassignedCause::UnadmittedArgument,
+            ),
+            Supply::HeldFromEntry => (ResidualCause::HeldFromEntry, UnassignedCause::Held),
+            Supply::VariadicTail { argument: true } => (
+                ResidualCause::UnadmittedArgument,
+                UnassignedCause::VariadicTail,
+            ),
+            Supply::VariadicTail { argument: false } => {
+                (ResidualCause::HeldFromEntry, UnassignedCause::VariadicTail)
+            }
         };
         let read = crate::prelude::residual(&terms::c_type(ty)?, residual)?;
         self.unassigned_read(value, cause, ty);
@@ -2490,7 +2447,7 @@ impl<'a> Values<'a> {
         let selector = match op {
             SSAOp::Switch { selector } => *selector,
             // A table dispatch: the certificate states the value its cases are values of.
-            SSAOp::BranchInd { .. } => self.artifact.certificates().switches.get(&addr)?.selector?,
+            SSAOp::BranchInd { .. } => self.control?.switch_for_block(addr)?.selector?,
             _ => return None,
         };
         self.attempt();
@@ -2686,7 +2643,8 @@ impl<'a> Values<'a> {
         }
     }
 
-    /// The producers only a return's return address and exit stack pointer read.
+    /// The producers only a return's return address and exit stack pointer read. Still derived here:
+    /// the walk stops at what this rendering binds, so it moves to r2ssa with D647 (ROADMAP D780).
     #[cfg_attr(
         dylint_lib = "r2sleigh_lints",
         allow(
