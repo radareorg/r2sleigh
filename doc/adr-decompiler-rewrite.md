@@ -124,6 +124,8 @@ The obligation inventory says what must be rendered, so no stage re-derives it.
   spelling refuses, and its statement is a gap whose kind names the missing
   fact (`CallNotRendered`, `TermNotSpelled`, `StoreNotSpelled`,
   `ValueHasNoCType`, `EffectNotRendered`, `UnsupportedInstruction`).
+  Amended by OR23 (2026-12-11): a name is declared at the type r2types states where it holds its
+  class's bits, and a cast is deleted only under a re-checked lemma ([typed spelling](adr-typed-spelling.md)).
 
 Cost: one canonicalisation, `O(terms × rules applied)`, then one pass over
 the operations and their uses.
