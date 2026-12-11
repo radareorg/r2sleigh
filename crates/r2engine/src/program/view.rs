@@ -213,11 +213,13 @@ impl<'a, S: Source + Sync + 'static> View<'a, S> {
     }
 
     /// A decoder under the program's default convention, for a walk that reads no boundary.
-    pub(super) fn decoder_of(&self, machine: &'a Machine) -> Result<NativeTarget<'a>, String> {
+    pub(super) fn decoder_of(
+        &self,
+        machine: &'a Machine,
+    ) -> Result<NativeTarget<'a>, crate::Refusal> {
         let assembled = self.db.inputs().assembled();
-        let assembled = assembled.ok_or("the program was not assembled")?;
-        self.target_under(machine, assembled)
-            .map_err(|why| why.to_string())
+        let assembled = assembled.ok_or(crate::Refusal::NoDefaultConvention)?;
+        Ok(self.target_under(machine, assembled)?)
     }
 
     /// One convention's held model and the specification it reads.
@@ -268,10 +270,10 @@ impl<'a, S: Source + Sync + 'static> View<'a, S> {
         })
     }
 
-    pub(super) fn target(&self, addr: u64) -> Result<NativeTarget<'a>, String> {
+    pub(super) fn target(&self, addr: u64) -> Result<NativeTarget<'a>, crate::Refusal> {
         let machine = self.machine_at(addr);
-        let machine = machine.ok_or("no Sleigh specification for this architecture")?;
-        self.target_of(machine, addr).map_err(|why| why.to_string())
+        let machine = machine.ok_or(crate::Refusal::NoSpecification)?;
+        Ok(self.target_of(machine, addr)?)
     }
 
     /// `ComesBack`'s key: a callee and whether it is entered in Thumb, which only a machine with

@@ -102,7 +102,7 @@ impl r2engine::program::Source for Stopping {
 /// What a session prints of a program: its functions, its references, each function rendered.
 fn answers<S: r2engine::program::Source + Sync>(
     program: &mut r2engine::program::OpenProgram<S>,
-) -> Result<String, String> {
+) -> Result<String, r2engine::Refusal> {
     let functions = program.functions()?;
     let references = program.references()?.value;
     let mut said = format!(
@@ -154,7 +154,7 @@ fn a_stop_anywhere_in_a_request_moves_no_later_answer() {
             let mut program = OpenProgram::of(stopping);
             program.stop_on(stop);
             let stopped = answers(&mut program);
-            assert_eq!(stopped, Err(r2engine::Stopped.to_string()), "read {at}");
+            assert_eq!(stopped, Err(r2engine::Refusal::Stopped), "read {at}");
             program.stop_on(EngineCancellationToken::default());
             let again = answers(&mut program).expect("the next request answers");
             assert_eq!(again, fresh, "a stop at read {at} moved a later answer");
@@ -194,7 +194,7 @@ fn a_stop_on_any_worker_moves_no_later_answer() {
         program.set_threads(4).expect("the pool starts");
         program.stop_on(stop);
         let stopped = answers(&mut program);
-        assert_eq!(stopped, Err(r2engine::Stopped.to_string()), "read {at}");
+        assert_eq!(stopped, Err(r2engine::Refusal::Stopped), "read {at}");
         program.stop_on(EngineCancellationToken::default());
         let again = answers(&mut program).expect("the next request answers");
         assert_eq!(again, fresh, "a stop at read {at} moved a later answer");

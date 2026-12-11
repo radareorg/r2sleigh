@@ -17,7 +17,7 @@ use crate::query::{
     Answer, Answered, Completion, Coverage, Decoders, Instruction, Line, Listing, Memory, Proved,
     References, ReferencesTo, Referring, Stop, Unread, WalkedBody, Work,
 };
-use crate::{EngineDecompileResponse, SealedFunctionAnalysis};
+use crate::{Broken, EngineDecompileResponse, Refusal, SealedFunctionAnalysis, Step};
 
 /// One function listed block by block, and why the analysis its lines would
 /// carry was refused, where it was.
@@ -228,14 +228,16 @@ fn refuses_the_body(error: &NativeRefusal) -> bool {
     !error.names_no_function() && !matches!(error, NativeRefusal::Panicked { .. })
 }
 
-/// Why nothing is listed at `entry`, where no function is named there or its walk panicked.
-fn unwalked(entry: u64, error: NativeRefusal) -> String {
+/// Why nothing is listed at `entry`, where no function is named there or its walk panicked;
+/// `after` is the analysis refusal the walk was answering.
+fn unwalked(entry: u64, error: NativeRefusal, after: Option<NativeRefusal>) -> Refusal {
     match error {
-        NativeRefusal::Panicked { location, message } => {
-            let panicked = crate::isolation::Panicked { location, message };
-            format!("nothing is listed at {entry:#x}: the walk {panicked}")
-        }
-        error => error.to_string(),
+        NativeRefusal::Panicked { location, message } => Refusal::Defect {
+            step: Step::Walk(entry),
+            panicked: crate::isolation::Panicked { location, message },
+            after: after.map(Box::new),
+        },
+        error => Refusal::Function(error),
     }
 }
 
@@ -653,22 +655,18 @@ fn gaps(lines: &[Line], holders: Option<&crate::discovery::Holders>) -> Vec<crat
 
 impl<S: Source + Sync + 'static> OpenProgram<S> {
     /// One function's analysis, done once per state of this program.
-    pub fn prepared(&mut self, entry: u64) -> Result<Arc<Prepared>, String> {
+    pub fn prepared(&mut self, entry: u64) -> Result<Arc<Prepared>, Refusal> {
         self.request(|this| this.prepare(entry))
     }
 
     /// One function's walk, dispatches followed, walked again where it was dropped.
-    pub fn walk(&mut self, entry: u64) -> Result<Arc<crate::native::Walk>, String> {
+    pub fn walk(&mut self, entry: u64) -> Result<Arc<crate::native::Walk>, Refusal> {
         self.request(|this| {
             this.loaded()?;
             this.assembled()?;
             let key = (entry, this.view().thumb_at(entry));
-            let walking = (this.db.get::<super::analysis::Walked>(&key))
-                .map_err(|cycle| format!("{cycle:?}"))?;
-            walking
-                .resolved()
-                .cloned()
-                .map_err(|refusal| refusal.to_string())
+            let walking = this.db.get::<super::analysis::Walked>(&key)?;
+            Ok(walking.resolved().cloned()?)
         })
     }
 
@@ -682,10 +680,10 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     }
 
     /// The analysis, within a request already started.
-    fn prepare(&self, entry: u64) -> Result<Arc<Prepared>, String> {
+    fn prepare(&self, entry: u64) -> Result<Arc<Prepared>, Refusal> {
         self.loaded()?;
         self.assembled()?;
-        self.analysed(entry).map_err(|refusal| refusal.to_string())
+        Ok(self.analysed(entry)?)
     }
 
     /// Read one prepared function's sealed type analysis; a refusal may be this request's stop, so it is not held.
@@ -696,13 +694,13 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
         entry: u64,
         prepared: &Arc<Prepared>,
         read: impl FnOnce(&SealedFunctionAnalysis) -> R,
-    ) -> Result<Result<R, Box<EngineDecompileResponse>>, String> {
+    ) -> Result<Result<R, Box<EngineDecompileResponse>>, Refusal> {
         let sealed = match self.sealing(entry) {
             super::analysis::Sealing::Sealed(sealed) => sealed.0,
             super::analysis::Sealing::Refused { response, .. } => {
                 return Ok(Err(Box::new((*response).clone())));
             }
-            super::analysis::Sealing::Unanalysed(refusal) => return Err(refusal.to_string()),
+            super::analysis::Sealing::Unanalysed(refusal) => return Err(refusal.into()),
         };
         let refused = |panicked: crate::isolation::Panicked| {
             let name = prepared.name();
@@ -714,14 +712,13 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
 
     /// One function rendered, or the record of why it was not; an address nothing maps names no
     /// function, so it is the request's error.
-    pub fn rendered(&mut self, entry: u64) -> Result<Rendering, String> {
+    pub fn rendered(&mut self, entry: u64) -> Result<Rendering, Refusal> {
         self.request(|this| {
             let key = this.analysis_key(entry);
-            let render = this.db.get::<super::analysis::Rendered>(&key);
-            let render = render.map_err(|cycle| format!("{cycle:?}"))?;
+            let render = this.db.get::<super::analysis::Rendered>(&key)?;
             let rendering = &render.0.rendering;
             match rendering.refused() {
-                Some(refusal) if refusal.names_no_function() => Err(refusal.to_string()),
+                Some(refusal) if refusal.names_no_function() => Err(refusal.clone().into()),
                 _ => Ok(Rendering::clone(rendering)),
             }
         })
@@ -729,16 +726,14 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
 
     /// What one function is, read off the sealed analysis every rendering draws from; where the
     /// analysis refused, what the walk shows and the record (ROADMAP D29).
-    pub fn function_info(&mut self, entry: u64) -> Result<super::info::FunctionInfo, String> {
+    pub fn function_info(&mut self, entry: u64) -> Result<super::info::FunctionInfo, Refusal> {
         self.request(|this| {
             let view = this.view();
             let noreturn = view.exit(entry, view.thumb_at(entry));
             let prepared = match this.analysed(entry) {
                 Ok(prepared) => prepared,
                 // An address nothing maps names no function.
-                Err(refusal) if refusal.names_no_function() => {
-                    return Err(refusal.to_string());
-                }
+                Err(refusal) if refusal.names_no_function() => return Err(refusal.into()),
                 Err(refusal) => {
                     let graph = this.graph_of(entry).ok();
                     let blocks = graph.as_ref().map_or(&[][..], |graph| &graph.blocks);
@@ -748,7 +743,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
             };
             let artifact = prepared.artifact().artifact();
             // The analysis read this walk, so it stands; its shape is the one `afb` lists.
-            let walk = this.body_of(entry).map_err(|refusal| refusal.to_string())?;
+            let walk = this.body_of(entry)?;
             let pads = (this.target(entry).ok())
                 // A pad walk that panics leaves the description without pads, as a listing's does.
                 .and_then(|target| target.decoder().ok())
@@ -760,27 +755,27 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
                 super::info::FunctionInfo::read(entry, artifact, facts, noreturn, blocks.clone())
             };
             // The frame's locals are the frame model's, whichever pipeline renders (ADR frame-model).
-            this.read_sealed(entry, &prepared, read)?
-                .map_err(|refused| match refused.output {
-                    crate::EngineRendering::Listing { reason, .. } => reason.to_string(),
-                    crate::EngineRendering::Function(_) => String::new(),
-                })
+            let refused = |response: Box<EngineDecompileResponse>| match response.output {
+                crate::EngineRendering::Listing { reason, .. } => Refusal::Sealing(reason),
+                crate::EngineRendering::Function(_) => unreachable!("a sealing refusal renders"),
+            };
+            this.read_sealed(entry, &prepared, read)?.map_err(refused)
         })
     }
 
     /// The operations Sleigh produced for one function, before any analysis.
-    pub fn lifted(&mut self, entry: u64) -> Result<String, String> {
+    pub fn lifted(&mut self, entry: u64) -> Result<String, Refusal> {
         self.request(|this| {
             this.loaded()?;
             this.assembled()?;
-            let walk = this.body_of(entry).map_err(|refusal| refusal.to_string())?;
+            let walk = this.body_of(entry)?;
             Ok(crate::native::lifted(&this.target(entry)?, &walk))
         })
     }
 
     /// A run of instructions, each carrying what its own run of neighbours
     /// shows. Nothing is walked or prepared.
-    pub fn listing(&mut self, request: Listing) -> Result<Answer<Vec<Line>>, String> {
+    pub fn listing(&mut self, request: Listing) -> Result<Answer<Vec<Line>>, Refusal> {
         self.request(|this| {
             this.loaded()?;
             // A machine it cannot assemble still lists, with no callee parameters and nothing saying what a call clobbers.
@@ -796,7 +791,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     }
 
     /// A run of instructions, each lifted alone with the registers it reads and writes and its operations.
-    pub fn instructions(&mut self, request: Listing) -> Result<Answer<Vec<Instruction>>, String> {
+    pub fn instructions(&mut self, request: Listing) -> Result<Answer<Vec<Instruction>>, Refusal> {
         self.request(|this| {
             this.loaded()?;
             if let Err(reason) = this.assembled() {
@@ -825,7 +820,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     /// that includes a walk that panics: every step past the tables is inside
     /// an isolation boundary, so no defect in one function's listing unwinds
     /// through the caller.
-    pub fn function_listing(&mut self, entry: u64) -> Result<FunctionListing, String> {
+    pub fn function_listing(&mut self, entry: u64) -> Result<FunctionListing, Refusal> {
         self.request(|this| this.listed_body(entry))
     }
 
@@ -834,7 +829,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     pub fn function_blocks(
         &mut self,
         entry: u64,
-    ) -> Result<Result<FunctionBlocks, NativeRefusal>, String> {
+    ) -> Result<Result<FunctionBlocks, NativeRefusal>, Refusal> {
         self.request(|this| {
             let (_, walked) = match this.walked_view(entry)? {
                 Ok(walked) => walked,
@@ -850,18 +845,19 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
 
     /// [`FunctionGraph`]; a body that cannot be walked is refused. O(body + lines): one walk, each
     /// line placed once.
-    pub fn function_graph(&mut self, entry: u64) -> Result<FunctionGraph, String> {
+    pub fn function_graph(&mut self, entry: u64) -> Result<FunctionGraph, Refusal> {
         self.request(|this| this.graph_of(entry))
     }
 
     /// One function's graph, within a request already started.
-    fn graph_of(&self, entry: u64) -> Result<FunctionGraph, String> {
-        let (target, walked) = self
-            .walked_view(entry)?
-            .map_err(|refusal| refusal.to_string())?;
+    fn graph_of(&self, entry: u64) -> Result<FunctionGraph, Refusal> {
+        let (target, walked) = self.walked_view(entry)??;
         let lines = isolated(|| self.walked_lines(&target, entry, &walked.lifted).value);
-        let lines =
-            lines.map_err(|panicked| format!("no graph at {entry:#x}: its lines {panicked}"))?;
+        let lines = lines.map_err(|panicked| Refusal::Defect {
+            step: Step::GraphLines(entry),
+            panicked,
+            after: None,
+        })?;
         // Both are in address order, so each line is placed once.
         let placed = walked.shape.placed(lines, |line| line.address);
         let blocks = (placed.into_iter())
@@ -879,21 +875,26 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     fn walked_view(
         &self,
         entry: u64,
-    ) -> Result<Result<(crate::native::NativeTarget<'_>, WalkView), NativeRefusal>, String> {
+    ) -> Result<Result<(crate::native::NativeTarget<'_>, WalkView), NativeRefusal>, Refusal> {
         self.loaded()?;
         self.assembled()?;
         let target = self.target(entry)?;
         let walk = match self.body_of(entry) {
             Ok(walk) => walk,
             Err(error) if refuses_the_body(&error) => return Ok(Err(error)),
-            Err(error) => return Err(unwalked(entry, error)),
+            Err(error) => return Err(unwalked(entry, error, None)),
         };
         let disasm = match target.decoder() {
             Ok(disasm) => disasm,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        let view = isolated(|| WalkView::of(disasm, &self.view(), &walk))
-            .map_err(|panicked| format!("nothing is listed at {entry:#x}: its pads {panicked}"))?;
+        let view = isolated(|| WalkView::of(disasm, &self.view(), &walk)).map_err(|panicked| {
+            Refusal::Defect {
+                step: Step::Pads(entry),
+                panicked,
+                after: None,
+            }
+        })?;
         Ok(Ok((target, view)))
     }
 
@@ -914,7 +915,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
 
     /// The listing, within a request already started; its edges are read off the shape of the body
     /// it lists once, `O(B log L)`.
-    fn listed_body(&self, entry: u64) -> Result<FunctionListing, String> {
+    fn listed_body(&self, entry: u64) -> Result<FunctionListing, Refusal> {
         let (mut listing, shape) = self.listed_shape(entry)?;
         listing.edges = flow_edges(&listing.lines.value, &shape);
         // The survey every request reads: its caller sets, never the reference index (D566). A survey
@@ -931,7 +932,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     }
 
     /// [`Self::listed_body`] before its edges are read.
-    fn listed_shape(&self, entry: u64) -> Result<(FunctionListing, Shape), String> {
+    fn listed_shape(&self, entry: u64) -> Result<(FunctionListing, Shape), Refusal> {
         self.loaded()?;
         self.assembled()?;
         let target = self.target(entry)?;
@@ -944,12 +945,13 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
             },
             Err(reason) => reason,
         };
-        let refused = reason.to_string();
+        let after = Some(Box::new(reason.clone()));
         isolated(|| self.walked_listing(&target, entry, reason)).unwrap_or_else(|panicked| {
-            Err(format!(
-                "nothing is listed at {entry:#x}: the listing of the walk {panicked}, \
-                 after the analysis was refused: {refused}"
-            ))
+            Err(Refusal::Defect {
+                step: Step::WalkListing(entry),
+                panicked,
+                after,
+            })
         })
     }
 
@@ -1017,16 +1019,13 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
         target: &crate::native::NativeTarget<'_>,
         entry: u64,
         reason: NativeRefusal,
-    ) -> Result<(FunctionListing, Shape), String> {
+    ) -> Result<(FunctionListing, Shape), Refusal> {
         let walk = match self.body_of(entry) {
             Ok(walk) => walk,
             Err(error @ NativeRefusal::Panicked { .. }) => {
-                let unwalked = unwalked(entry, error);
-                return Err(format!(
-                    "{unwalked}, after the analysis was refused: {reason}"
-                ));
+                return Err(unwalked(entry, error, Some(reason)));
             }
-            Err(error) if error.names_no_function() => return Err(error.to_string()),
+            Err(error) if error.names_no_function() => return Err(error.into()),
             Err(error) => {
                 let listing = FunctionListing {
                     lines: Answer::complete(Vec::new()),
@@ -1042,7 +1041,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
                 return Ok((listing, shape));
             }
         };
-        let disasm = target.decoder().map_err(|refusal| refusal.to_string())?;
+        let disasm = target.decoder()?;
         let walked = WalkView::of(disasm, &self.view(), &walk);
         let listing = FunctionListing {
             lines: self.walked_lines(target, entry, &walked.lifted),
@@ -1058,19 +1057,19 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     }
 
     /// Survey the program once, radare2's `aa`: later answers are faster, never different (D573).
-    pub fn analyse_program(&mut self) -> Result<(), String> {
+    pub fn analyse_program(&mut self) -> Result<(), Refusal> {
         self.request(|this| this.surveyed().map(|_| ()))
     }
 
     /// Every function the program has, from what the container states and
     /// what the bodies reach.
-    pub fn functions(&mut self) -> Result<Vec<Discovered>, String> {
+    pub fn functions(&mut self) -> Result<Vec<Discovered>, Refusal> {
         self.request(|this| Ok(this.surveyed()?.functions.clone()))
     }
 
     /// Every address the container states or a body reaches as a function that holds no code
     /// the file backs, with the strongest reason given, in address order; none is a function.
-    pub fn placeless_starts(&mut self) -> Result<BTreeMap<u64, Confidence>, String> {
+    pub fn placeless_starts(&mut self) -> Result<BTreeMap<u64, Confidence>, Refusal> {
         self.request(|this| Ok(this.surveyed()?.placeless.clone()))
     }
 
@@ -1078,13 +1077,13 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     /// one of its instructions, in address order: more than one where bodies
     /// share a tail, none outside every body. O(log n) once discovery has
     /// walked the program at this state of its bytes.
-    pub fn functions_holding(&mut self, vaddr: u64) -> Result<Vec<u64>, String> {
+    pub fn functions_holding(&mut self, vaddr: u64) -> Result<Vec<u64>, Refusal> {
         self.request(|this| Ok(this.surveyed()?.holders.at(vaddr).to_vec()))
     }
 
     /// The function holding `vaddr` (D576, D749); a `hint` breaks a tie or is walked where no body
     /// holds it. O(log S) at a stated start, unsurveyed; else O(log n) surveyed, plus that walk.
-    pub fn function_at(&mut self, vaddr: u64, hint: Option<u64>) -> Result<Containing, String> {
+    pub fn function_at(&mut self, vaddr: u64, hint: Option<u64>) -> Result<Containing, Refusal> {
         self.request(|this| {
             // The survey lists every stated start (asserted in `SurveyQuery`), so one asks none.
             this.loaded()?;
@@ -1096,8 +1095,13 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
                 return Ok(Containing::Listed(vaddr));
             }
             // The first survey read of a view: a defect in it is the request's refusal, not an unwind.
-            let survey = crate::isolation::isolated(|| this.surveyed())
-                .map_err(|panicked| format!("the survey {panicked}"))??;
+            let survey = crate::isolation::isolated(|| this.surveyed()).map_err(|panicked| {
+                Refusal::Defect {
+                    step: Step::Survey,
+                    panicked,
+                    after: None,
+                }
+            })??;
             if (survey.functions)
                 .binary_search_by_key(&vaddr, |found| found.address)
                 .is_ok()
@@ -1135,7 +1139,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
 
     /// The address a spelling a listing prints names: a name the table holds, else an unnamed
     /// function's `fcn.%08x` where the survey lists that entry. O(log n) once surveyed.
-    pub fn address_spelled(&mut self, spelling: &str) -> Result<Option<u64>, String> {
+    pub fn address_spelled(&mut self, spelling: &str) -> Result<Option<u64>, Refusal> {
         if let Some(named) = self.address_named(spelling)? {
             return Ok(Some(named));
         }
@@ -1159,7 +1163,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     ///
     /// The walk follows no dispatch table, so a jump table's arms are not
     /// counted; one resolved body for every consumer is P6.
-    pub fn function_extents(&mut self) -> Result<BTreeMap<u64, crate::body::TraceExtent>, String> {
+    pub fn function_extents(&mut self) -> Result<BTreeMap<u64, crate::body::TraceExtent>, Refusal> {
         self.request(|this| Ok(this.surveyed()?.extents.clone()))
     }
 
@@ -1171,7 +1175,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     /// reaches. Only a body holding one is prepared, and the number is the
     /// value the platform's number register holds there, proven or not given.
     /// A site two bodies share takes their number where they agree.
-    pub fn syscalls(&mut self) -> Result<Vec<Syscall>, String> {
+    pub fn syscalls(&mut self) -> Result<Vec<Syscall>, Refusal> {
         self.request(|this| {
             let sites = this.surveyed()?.supervisor.clone();
             let container = this.source().container();
@@ -1208,7 +1212,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
         view: &View<'_, S>,
         survey: &Survey,
         asked: BTreeMap<u64, Vec<u64>>,
-    ) -> Result<Vec<Line>, String> {
+    ) -> Result<Vec<Line>, Refusal> {
         let mut lines = Vec::new();
         if asked.is_empty() {
             return Ok(lines);
@@ -1218,7 +1222,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
             self.db.poll();
             let thumb = match survey.walked_in(owner) {
                 Some(Ok(thumb)) => thumb,
-                _ => return Err(format!("{owner:#x} holds a reference and was not walked")),
+                _ => return Err(Broken::Unwalked { owner }.into()),
             };
             lines.extend(claimed_lines(view, &walker, (owner, thumb), addresses)?);
         }
@@ -1232,7 +1236,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
         &mut self,
         entry: u64,
         table: &r2abi::Syscalls,
-    ) -> Result<BTreeMap<u64, Option<u64>>, String> {
+    ) -> Result<BTreeMap<u64, Option<u64>>, Refusal> {
         let Ok(prepared) = self.prepare(entry) else {
             return Ok(BTreeMap::new());
         };
@@ -1255,12 +1259,11 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     ///
     /// Each body's blocks are listed as `pdf` lists them and the index is what
     /// those lines claim, in the instruction set discovery walked the body in.
-    pub fn references(&mut self) -> Result<Answer<Arc<References>>, String> {
+    pub fn references(&mut self) -> Result<Answer<Arc<References>>, Refusal> {
         self.request(|this| {
             // A callee's body is read in the instruction set discovery settled, so that is settled first.
             this.loaded()?;
-            let index = this.db.get::<ReferenceIndex>(&());
-            let index = index.map_err(|cycle| format!("{cycle:?}"))?;
+            let index = this.db.get::<ReferenceIndex>(&())?;
             let index = index.as_ref().clone()?;
             Ok(Answer::complete(index.0))
         })
@@ -1268,7 +1271,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
 
     /// Every reference to `wanted` with its line, each first owner listed again once (D612):
     /// `O(log R + k)` into the index, then `O(sum of the first owners' bodies)`.
-    pub fn references_to(&mut self, wanted: u64) -> Result<ReferencesTo, String> {
+    pub fn references_to(&mut self, wanted: u64) -> Result<ReferencesTo, Refusal> {
         let index = self.references()?.value;
         // The lines are a request of their own, under the same stop.
         self.request(|this| {
@@ -1277,10 +1280,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
             // Each owner's wanted addresses: the line of a claim is its first owner's (`Indexing::read`).
             let mut asked = BTreeMap::<u64, Vec<u64>>::new();
             for (_, claim) in index.to(wanted).filter(|(_, claim)| !claim.word) {
-                let owner = *claim
-                    .owners
-                    .first()
-                    .ok_or("a claimed instruction with no owner")?;
+                let owner = *claim.owners.first().ok_or(Broken::Ownerless)?;
                 asked.entry(owner).or_default().push(claim.address);
             }
             let lines = this.asked_lines(&view, &survey, asked)?;
@@ -1301,12 +1301,9 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     }
 
     /// Discovery over the whole program, which settles each function's instruction set and whether it returns.
-    pub(super) fn surveyed(&self) -> Result<Arc<Survey>, String> {
+    pub(super) fn surveyed(&self) -> Result<Arc<Survey>, Refusal> {
         self.loaded()?;
-        let answer = self
-            .db
-            .get::<SurveyQuery>(&())
-            .map_err(|cycle| format!("{cycle:?}"))?;
+        let answer = self.db.get::<SurveyQuery>(&())?;
         answer.as_ref().clone().map(|surveyed| surveyed.0)
     }
 
@@ -1331,7 +1328,7 @@ pub(super) struct ReferenceIndex;
 
 impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for ReferenceIndex {
     type Key = ();
-    type Value = Result<super::analysis::Shared<References>, String>;
+    type Value = Result<super::analysis::Shared<References>, Refusal>;
     const NAME: &'static str = "reference-index";
     const RETENTION: Retention = Retention::Held;
 
@@ -1341,9 +1338,8 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for ReferenceIndex {
 }
 
 /// Read every believed body's references, each from the walk `pdf` and `afb` read.
-fn indexed<S: Source + Sync + 'static>(view: &View<'_, S>) -> Result<References, String> {
-    let survey = view.db.get::<SurveyQuery>(&());
-    let survey = survey.map_err(|cycle| format!("{cycle:?}"))?;
+fn indexed<S: Source + Sync + 'static>(view: &View<'_, S>) -> Result<References, Refusal> {
+    let survey = view.db.get::<SurveyQuery>(&())?;
     let survey = survey.as_ref().clone()?.0;
     let walked = &survey.walked;
     let mut index = Indexing::default();
@@ -1419,13 +1415,13 @@ fn listed_lines<S: Source + Sync + 'static>(
     walker: &super::returns::Walking<'_, S>,
     entry: u64,
     thumb: bool,
-) -> Result<ListedLines, String> {
+) -> Result<ListedLines, Refusal> {
     // `Walked`'s body, its decodes kept: the listing lifts nothing again (D162).
     let walk = match listed_walk(view, entry, thumb) {
         Ok(walk) => walk,
         Err(refusal) => return Ok(Err((Unread::Refused(refusal), Vec::new()))),
     };
-    let machine = walker.machine(thumb).ok_or("no machine")?;
+    let machine = walker.machine(thumb).ok_or(Refusal::NoPrimaryMachine)?;
     let decoder = (&walker.target(thumb).call, machine.decoder());
     let endian = super::view::endian(view.source());
     Ok(listed_from((view, view), decoder, (entry, endian), walk))
@@ -1452,11 +1448,11 @@ fn claimed_lines<S: Source + Sync + 'static>(
     walker: &super::returns::Walking<'_, S>,
     (owner, thumb): (u64, bool),
     mut addresses: Vec<u64>,
-) -> Result<Vec<Line>, String> {
+) -> Result<Vec<Line>, Refusal> {
     addresses.sort_unstable();
     addresses.dedup();
     let (listed, _) = listed_lines(view, walker, owner, thumb)?
-        .map_err(|(unread, _)| format!("{owner:#x} was read and is now unread: {unread:?}"))?;
+        .map_err(|(unread, _)| Broken::Unread { owner, unread })?;
     let mut taken = vec![false; addresses.len()];
     let mut lines = Vec::new();
     for line in listed {
@@ -1485,9 +1481,9 @@ fn agreed(
 }
 
 /// The line at `address` in `lines`, sorted by address: `O(log n)`.
-fn line_at(lines: &[Line], address: u64) -> Result<Line, String> {
+fn line_at(lines: &[Line], address: u64) -> Result<Line, Refusal> {
     let at = lines.binary_search_by_key(&address, |line| line.address);
-    let at = at.map_err(|_| format!("{address:#x}'s line is not in its owner's listing"))?;
+    let at = at.map_err(|_| Broken::Unlined { address })?;
     Ok(lines[at].clone())
 }
 
@@ -1574,7 +1570,7 @@ fn pads_walked<S: Source + Sync + 'static>(
 
 impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for SurveyQuery {
     type Key = ();
-    type Value = Result<Surveyed, String>;
+    type Value = Result<Surveyed, Refusal>;
     const NAME: &'static str = "survey";
     const RETENTION: Retention = Retention::Held;
 
@@ -1664,14 +1660,12 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for SurveyQuery {
 fn unlisted_stated_start(
     stated: &super::starts::StatedStarts,
     functions: &[Discovered],
-) -> Result<(), String> {
+) -> Result<(), Refusal> {
     let unlisted = stated
         .iter()
         .find(|(start, _)| (functions.binary_search_by_key(start, |found| found.address)).is_err());
     match unlisted {
-        Some((start, _)) => Err(format!(
-            "the survey does not list the stated start {start:#x}"
-        )),
+        Some((start, _)) => Err(Broken::Unlisted { start }.into()),
         None => Ok(()),
     }
 }
@@ -1885,4 +1879,27 @@ fn stated_functions<S: Source + Sync + 'static>(
     stated
         .map(|(vaddr, thumb)| (vaddr, Confidence::of(Basis::Stated), thumb))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stated start the survey does not list breaks the survey's invariant, named (D777).
+    #[test]
+    fn a_stated_start_the_survey_does_not_list_is_broken() {
+        let stated = super::super::starts::StatedStarts::stating(&[0x1000, 0x2000]);
+        let listed = |address| Discovered {
+            address,
+            confidence: Confidence::of(Basis::Stated),
+            thumb: false,
+            name: None,
+        };
+        assert_eq!(
+            unlisted_stated_start(&stated, &[listed(0x1000), listed(0x2000)]),
+            Ok(())
+        );
+        let unlisted = unlisted_stated_start(&stated, &[listed(0x1000)]);
+        assert_eq!(unlisted, Err(Broken::Unlisted { start: 0x2000 }.into()));
+    }
 }

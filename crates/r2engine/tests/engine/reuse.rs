@@ -454,7 +454,7 @@ fn a_rendering_the_request_stopped_is_not_held() {
     program.stop_on(cancellation.clone());
     cancellation.cancel();
     let stopped = program.rendered(ONE).map(|_| ());
-    assert_eq!(stopped, Err(r2engine::Stopped.to_string()));
+    assert_eq!(stopped, Err(r2engine::Refusal::Stopped));
     program.stop_on(r2engine::EngineCancellationToken::default());
     let rendering = program.rendered(ONE).expect("a fresh request renders");
     let fresh = opened().rendered(ONE).expect("it renders");

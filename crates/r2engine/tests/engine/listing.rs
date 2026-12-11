@@ -963,6 +963,19 @@ fn a_walk_that_panics_is_the_listings_refusal_and_the_session_goes_on() {
         ),
         Err(refused) => refused,
     };
+    // The refusal is typed: the walk's defect, after the analysis's (D777).
+    assert!(
+        matches!(
+            &refused,
+            r2engine::Refusal::Defect {
+                step: r2engine::Step::Walk(TWO),
+                after: Some(after),
+                ..
+            } if matches!(**after, r2engine::native::NativeRefusal::Panicked { .. })
+        ),
+        "{refused:?}"
+    );
+    let refused = refused.to_string();
     assert!(refused.contains("the walk panicked at "), "{refused}");
     assert!(refused.contains("common/mod.rs"), "{refused}");
     let defect = format!("a defect reading {ret:#x}");
@@ -1026,4 +1039,29 @@ fn a_resumed_walk_that_panics_refuses_that_walk_only() {
         index.coverage.unread
     );
     assert_eq!(index.coverage.indirect, None);
+}
+
+/// An address nothing maps names no function: `afb` and `pdf` answer the request's refusal. A
+/// stated function whose body is not code is a record instead, each request answering it (D777).
+#[test]
+fn no_function_is_the_request_s_refusal_and_a_body_not_code_is_a_record() {
+    use r2engine::Refusal;
+    use r2engine::body::BodyError;
+    use r2engine::native::NativeRefusal;
+    let mut program = opened();
+    let unmapped = 0x0dea_d000;
+    let blocks = (program.function_blocks(unmapped).map(|_| ())).expect_err("no function");
+    let unmapped = NativeRefusal::Body(BodyError::EntryUnmapped(unmapped));
+    assert_eq!(blocks, Refusal::Function(unmapped));
+    let listing = (program.function_listing(0x0dea_d000).map(|_| ())).expect_err("no function");
+    assert_eq!(listing, blocks);
+    // `0x06` encodes nothing in long mode: the body cannot be walked.
+    program.source_mut().write(ONE, &[0x06]);
+    let Err(refused) = program.function_blocks(ONE).expect("a record") else {
+        panic!("a body that is not code was walked");
+    };
+    assert!(!refused.names_no_function(), "{refused}");
+    let listed = program.function_listing(ONE).expect("a record");
+    assert!(listed.lines.value.is_empty(), "{:?}", listed.lines.value);
+    assert!(listed.refused.is_some());
 }

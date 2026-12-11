@@ -201,7 +201,10 @@ impl Session {
         let mode = Mode::parse(&request.mode)?;
         self.load(request.target, request.cached, host)?;
         let loaded = self.loaded.as_mut().expect("an accepted host view");
-        loaded.program.set_threads(request.threads)?;
+        loaded
+            .program
+            .set_threads(request.threads)
+            .map_err(String::from)?;
         let (seek, hint) = (request.seek, request.entry);
         let count = request.count.unwrap_or(3);
         let stop = Arc::new(AtomicBool::new(false));
@@ -807,7 +810,11 @@ impl Loaded {
 
     fn render(&mut self, entry: u64, mode: Mode) -> Result<Body, String> {
         if mode == Mode::Lift {
-            return self.program.lifted(entry).map(Body::Text);
+            return self
+                .program
+                .lifted(entry)
+                .map(Body::Text)
+                .map_err(String::from);
         }
         let rendering = self.program.rendered(entry)?;
         let text = rendering.response.output.text();

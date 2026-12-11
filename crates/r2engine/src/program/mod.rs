@@ -519,12 +519,12 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     }
 
     /// Whether the program's machine loads, and why not: loaded on first use, since which instruction set a file is written in no patch changes.
-    pub fn loaded(&self) -> Result<(), String> {
+    pub fn loaded(&self) -> Result<(), crate::Refusal> {
         self.db
             .inputs()
             .machines()
             .map(|_| ())
-            .map_err(|why| why.to_string())
+            .map_err(crate::Refusal::Unloaded)
     }
 
     /// What this binary calls each address it names.
@@ -559,7 +559,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
 
     /// The address a flag spelling names, with `entry0` always the declared
     /// entry: Mach-O names that address `main`, and radare2 answers both.
-    pub fn address_named(&mut self, spelling: &str) -> Result<Option<u64>, String> {
+    pub fn address_named(&mut self, spelling: &str) -> Result<Option<u64>, crate::Refusal> {
         let names = self.names();
         if let Some(addr) = names.address_of(spelling) {
             return Ok(Some(addr));
@@ -585,19 +585,19 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     }
 
     /// Whether what a native request needs of the machine was assembled when it loaded.
-    fn assembled(&self) -> Result<(), String> {
+    fn assembled(&self) -> Result<(), crate::Refusal> {
         let machines = self.db.inputs().machines();
-        let machines = machines.map_err(|why| why.to_string())?;
+        let machines = machines.map_err(crate::Refusal::Unloaded)?;
         (machines.assembled.as_ref())
             .map(|_| ())
-            .map_err(ToString::to_string)
+            .map_err(|why| crate::Refusal::Unloaded(why.clone()))
     }
 
     /// Everything about the machine that does not change between functions.
     ///
     /// Assembled once and handed out, so a caller holds one description of the
     /// program rather than building its own from the parts.
-    fn target(&self, addr: u64) -> Result<NativeTarget<'_>, String> {
+    fn target(&self, addr: u64) -> Result<NativeTarget<'_>, crate::Refusal> {
         self.view().target(addr)
     }
 
@@ -650,7 +650,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
 
     /// Run alone reads on `width` workers, none where it is 1: a resource, never an analysis bound,
     /// so no answer and no work count moves with it (D695).
-    pub fn set_threads(&mut self, width: usize) -> Result<(), String> {
+    pub fn set_threads(&mut self, width: usize) -> Result<(), crate::Refusal> {
         if width != self.threads() {
             let apart = self.db.inputs().pool.apart();
             self.db.inputs_mut().pool = crate::pool::Pool::new(width)?;
@@ -672,7 +672,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
 
     /// Why the workers did not start, where the system refused them (a thread or address-space
     /// limit): alone reads since ran on this thread, the same rows one at a time (D695).
-    pub fn threads_refused(&self) -> Option<&str> {
+    pub fn threads_refused(&self) -> Option<&rayon::ThreadPoolBuildError> {
         self.db.inputs().pool.refused()
     }
 
@@ -691,8 +691,8 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     /// stopped before it returned answers [`crate::Stopped`], never what it built after the stop.
     fn request<T>(
         &mut self,
-        ask: impl FnOnce(&mut Self) -> Result<T, String>,
-    ) -> Result<T, String> {
+        ask: impl FnOnce(&mut Self) -> Result<T, crate::Refusal>,
+    ) -> Result<T, crate::Refusal> {
         self.db.note_request(&self.db.inputs().control);
         let control = crate::EngineExecutionControl::new(self.stop.clone(), None);
         self.db.inputs_mut().control = control;
@@ -704,7 +704,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
                 let control = crate::EngineExecutionControl::new(self.stop.clone(), None);
                 self.db.inputs_mut().control = control;
                 self.stopped = true;
-                Err(crate::Stopped.to_string())
+                Err(crate::Refusal::Stopped)
             }
         }
     }

@@ -1,10 +1,74 @@
-//! Why a response rendered no C ([`Unrendered`]): each variant names its owner and carries its
-//! typed evidence (ROADMAP D777).
+//! Why a request answered nothing ([`Refusal`]) or a response rendered no C ([`Unrendered`]):
+//! each variant names its owner and carries its typed evidence; r2s spells it (ROADMAP D777).
 
 use crate::EnginePhase;
 use crate::isolation::Panicked;
-use crate::native::NativeRefusal;
+use crate::native::{NativeRefusal, Unassembled};
+use crate::query::Unread;
 use crate::query::db::Cycle;
+
+/// Why a request to an open program answered nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The request's stop reached the engine before it answered (D689): no answer, no record.
+    Stopped,
+    /// The program's machine did not load or assemble (owner: the program's `Machines`).
+    Unloaded(Unassembled),
+    /// No Sleigh specification decodes the function's address (owner: the program's view).
+    NoSpecification,
+    /// The program has no machine for its primary instruction set.
+    NoPrimaryMachine,
+    /// The program's default convention was not assembled.
+    NoDefaultConvention,
+    /// The function asked of refused: its walk, its machine, its preparation, or no function at
+    /// the address at all (owner: the native pipeline's record, ROADMAP D29).
+    Function(NativeRefusal),
+    /// The function's analysis stands and its sealing refused (owner: the sealed analysis).
+    Sealing(Unrendered),
+    /// A query asked for itself, at `key` as spelled: a defect in the query graph.
+    Cycle { query: &'static str, key: String },
+    /// A panic kept to this request at an isolation boundary: a defect, with where it was raised.
+    Defect {
+        step: Step,
+        panicked: Panicked,
+        /// The analysis refusal the step was answering, where it answered one.
+        after: Option<Box<NativeRefusal>>,
+    },
+    /// An invariant the survey or the reference index states did not hold: a defect, named.
+    Broken(Broken),
+    /// A pool of no workers, which runs nothing.
+    NoWorkers,
+}
+
+/// The step of a request a panic was kept to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// The function's walk.
+    Walk(u64),
+    /// The pads walked beside the function's body.
+    Pads(u64),
+    /// The listing of the walk, where the analysis was refused.
+    WalkListing(u64),
+    /// The lines of the function's graph.
+    GraphLines(u64),
+    /// The program's survey.
+    Survey,
+}
+
+/// An invariant of the survey or the reference index that did not hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Broken {
+    /// A reference's owner the survey did not walk.
+    Unwalked { owner: u64 },
+    /// A claimed instruction with no owner.
+    Ownerless,
+    /// An owner the index read whose listing is now unread.
+    Unread { owner: u64, unread: Unread },
+    /// A claimed address whose line its owner's listing does not hold.
+    Unlined { address: u64 },
+    /// A stated start the survey does not list (`function_at` answers it unsurveyed).
+    Unlisted { start: u64 },
+}
 
 /// A [`Cycle`] as a record a refusal holds across threads: its query, and its key as spelled.
 pub(crate) fn cycled(cycle: &Cycle) -> (&'static str, String) {
@@ -72,6 +136,89 @@ pub struct ExecutionStop {
     pub cause: r2ssa::SsaExecutionStopReason,
     pub phase: EnginePhase,
     pub during: bool,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stopped => write!(f, "{}", crate::Stopped),
+            Self::Unloaded(why) => write!(f, "{why}"),
+            Self::NoSpecification => f.write_str("no Sleigh specification for this architecture"),
+            Self::NoPrimaryMachine => f.write_str("no machine"),
+            Self::NoDefaultConvention => f.write_str("the program was not assembled"),
+            Self::Function(refusal) => write!(f, "{refusal}"),
+            Self::Sealing(why) => write!(f, "{why}"),
+            Self::Cycle { query, key } => spell_cycle(f, query, key),
+            Self::Defect {
+                step,
+                panicked,
+                after,
+            } => {
+                match step {
+                    Step::Walk(entry) => write!(f, "nothing is listed at {entry:#x}: the walk"),
+                    Step::Pads(entry) => write!(f, "nothing is listed at {entry:#x}: its pads"),
+                    Step::WalkListing(entry) => {
+                        write!(
+                            f,
+                            "nothing is listed at {entry:#x}: the listing of the walk"
+                        )
+                    }
+                    Step::GraphLines(entry) => write!(f, "no graph at {entry:#x}: its lines"),
+                    Step::Survey => write!(f, "the survey"),
+                }?;
+                write!(f, " {panicked}")?;
+                match after {
+                    Some(after) => write!(f, ", after the analysis was refused: {after}"),
+                    None => Ok(()),
+                }
+            }
+            Self::Broken(broken) => match broken {
+                Broken::Unwalked { owner } => {
+                    write!(f, "{owner:#x} holds a reference and was not walked")
+                }
+                Broken::Ownerless => write!(f, "a claimed instruction with no owner"),
+                Broken::Unread { owner, unread } => {
+                    write!(f, "{owner:#x} was read and is now unread: {unread:?}")
+                }
+                Broken::Unlined { address } => {
+                    write!(f, "{address:#x}'s line is not in its owner's listing")
+                }
+                Broken::Unlisted { start } => {
+                    write!(f, "the survey does not list the stated start {start:#x}")
+                }
+            },
+            Self::NoWorkers => write!(f, "a pool needs at least one worker"),
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+impl From<NativeRefusal> for Refusal {
+    fn from(refusal: NativeRefusal) -> Self {
+        Self::Function(refusal)
+    }
+}
+
+impl From<Cycle> for Refusal {
+    fn from(cycle: Cycle) -> Self {
+        let (query, key) = cycled(&cycle);
+        Self::Cycle { query, key }
+    }
+}
+
+impl From<Broken> for Refusal {
+    fn from(broken: Broken) -> Self {
+        Self::Broken(broken)
+    }
+}
+
+// TEMPORARY HACK: r2s reads a refusal as text until it spells it at one place (D777, 3/3 adds
+// `r2s::refused::spelled` and deletes this).
+impl From<Refusal> for String {
+    fn from(refusal: Refusal) -> Self {
+        refusal.to_string()
+    }
 }
 
 impl std::fmt::Display for ExecutionStop {
@@ -162,5 +309,12 @@ mod tests {
         assert_eq!(refusal.to_string(), debug);
         assert_eq!(debug, r#"Cycle { query: "survey", key: 4096 }"#);
         assert_eq!(refusal.kind(), "cycle");
+    }
+
+    /// Until r2s spells a refusal, its text is its record's Display.
+    #[test]
+    fn a_refusal_read_as_text_is_its_display() {
+        let refusal = Refusal::NoWorkers;
+        assert_eq!(String::from(refusal), "a pool needs at least one worker");
     }
 }

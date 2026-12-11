@@ -30,7 +30,7 @@ fn cores(reported: Option<std::num::NonZeroUsize>) -> usize {
 }
 
 /// What to say when the system refused `key`'s `width` workers (`why`), so one thread read.
-pub fn refused(key: &str, width: usize, why: &str) -> String {
+pub fn refused(key: &str, width: usize, why: &dyn std::fmt::Display) -> String {
     format!("{key}={width}: the workers did not start ({why}); one thread read")
 }
 

@@ -28,7 +28,7 @@ pub struct Pool {
             reason = "the workers are a resource, no program fact"
         )
     )]
-    workers: std::cell::OnceCell<Result<rayon::ThreadPool, String>>,
+    workers: std::cell::OnceCell<Result<rayon::ThreadPool, rayon::ThreadPoolBuildError>>,
     /// How many of the first workers a pinned batch ran on: warm, their heaps already paid.
     #[cfg_attr(
         dylint_lib = "r2sleigh_lints",
@@ -116,9 +116,9 @@ pub const DECODERS: usize = 16;
 
 impl Pool {
     /// A pool of `width` workers, which is a resource and never an analysis bound (D695).
-    pub fn new(width: usize) -> Result<Self, String> {
+    pub fn new(width: usize) -> Result<Self, crate::Refusal> {
         if width == 0 {
-            return Err("a pool needs at least one worker".to_owned());
+            return Err(crate::Refusal::NoWorkers);
         }
         Ok(Self {
             width,
@@ -160,9 +160,8 @@ impl Pool {
 
     /// Why the workers did not start, where the system refused them (a thread or address-space
     /// limit): every batch since ran on one thread.
-    pub fn refused(&self) -> Option<&str> {
-        let workers = self.workers.get()?;
-        workers.as_ref().err().map(String::as_str)
+    pub fn refused(&self) -> Option<&rayon::ThreadPoolBuildError> {
+        self.workers.get()?.as_ref().err()
     }
 
     /// The workers, started the first time; none at W = 1 or where the system refuses them.
@@ -173,8 +172,7 @@ impl Pool {
         let workers = self.workers.get_or_init(|| {
             let builder = rayon::ThreadPoolBuilder::new().num_threads(self.width);
             let builder = builder.stack_size(WORKER_STACK);
-            let workers = builder.thread_name(|_| "r2s-worker".to_owned()).build();
-            workers.map_err(|why| why.to_string())
+            builder.thread_name(|_| "r2s-worker".to_owned()).build()
         });
         workers.as_ref().ok()
     }
@@ -827,5 +825,19 @@ mod tests {
         // Key 2 is never finished; whichever finished first, the defect unwinds.
         assert!(caught.is_err());
         assert!(!finished.contains(&2));
+    }
+
+    /// A pool the system refused states the build's own error and runs no workers (D777).
+    #[test]
+    fn a_refused_start_is_stated_as_the_builder_said() {
+        let pool = Pool::new(2).expect("two workers");
+        assert!(pool.refused().is_none(), "nothing was started");
+        // The global pool builds once: a second build is the builder's typed error.
+        let _ = rayon::ThreadPoolBuilder::new().build_global();
+        let refused = (rayon::ThreadPoolBuilder::new().build_global()).expect_err("built once");
+        let spelled = refused.to_string();
+        assert!(pool.workers.set(Err(refused)).is_ok());
+        assert_eq!(pool.refused().map(ToString::to_string), Some(spelled));
+        assert!(pool.workers().is_none());
     }
 }

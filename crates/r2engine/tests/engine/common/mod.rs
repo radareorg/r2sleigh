@@ -641,6 +641,17 @@ impl Literal {
         self
     }
 
+    /// The same bytes, the container stating `name` at `bits`.
+    pub(crate) fn in_machine(mut self, name: &str, bits: u32) -> Self {
+        self.container.arch = Arch {
+            name: name.to_owned(),
+            bits,
+            endian: Endian::Little,
+            instructions: None,
+        };
+        self
+    }
+
     /// The same bytes as 32-bit x86.
     pub(crate) fn in_i386(mut self) -> Self {
         self.container.arch = Arch {

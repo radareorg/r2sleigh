@@ -518,6 +518,78 @@ fn the_plugin_era_route_contract_stays_deleted() {
     );
 }
 
+/// Every `Result<_, String>` in `view`, by its line: the error a result's last argument names.
+fn string_errors(view: View<'_>) -> Vec<String> {
+    let (code, text) = (view.code(), view.text());
+    let mut found = Vec::new();
+    for (at, opened) in code.match_indices("Result<") {
+        let named = code[..at].chars().next_back();
+        if named.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':') {
+            continue;
+        }
+        let arguments = &code[at + opened.len()..];
+        let (mut depth, mut last, mut end) = (1usize, 0usize, None);
+        let mut previous = ' ';
+        for (index, c) in arguments.char_indices() {
+            match c {
+                '<' | '(' | '[' => depth += 1,
+                // `->` in a closure type closes nothing.
+                '>' if previous == '-' => {}
+                '>' | ')' | ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(index);
+                        break;
+                    }
+                }
+                ',' if depth == 1 => last = index + 1,
+                _ => {}
+            }
+            previous = c;
+        }
+        let Some(end) = end else { continue };
+        let error = arguments[last..end].trim().trim_end_matches(',').trim();
+        if last > 0 && matches!(error, "String" | "std::string::String") {
+            let start = text[..at].rfind('\n').map_or(0, |newline| newline + 1);
+            let stop = text[at..].find('\n').map_or(text.len(), |newline| at + newline);
+            found.push(text[start..stop].trim().to_owned());
+        }
+    }
+    found
+}
+
+/// The engine boundary is typed (D777): no production result in r2engine carries a `String`
+/// error, and no typed cycle is flattened into text; r2s spells the typed refusal.
+#[test]
+fn no_engine_result_carries_a_string_error() {
+    let engine = production("crates/r2engine/src");
+    let stringly = string_errors(engine.view());
+    assert!(
+        stringly.is_empty(),
+        "r2engine answers a String error where a typed refusal belongs (D777):\n{stringly:#?}"
+    );
+    let flattened = engine.view().lines_with_text("{cycle:?}");
+    assert!(
+        flattened.is_empty(),
+        "a query cycle is a typed refusal, never its Debug text:\n{flattened:#?}"
+    );
+    // The finder finds: each spelling of a String error is caught, and nothing else is.
+    let probe = source::Source::new(
+        [
+            "fn a() -> Result<(), String> {}",
+            "fn b() -> Result<Vec<u8>, std::string::String> {}",
+            "fn c(f: impl FnOnce() -> Result<T, String>) {}",
+            "fn d() -> Result<String, Refusal> {}",
+            "fn e() -> io::Result<String> {}",
+            "fn f() -> Result<Result<u8, String>, Refusal> {}",
+        ]
+        .join("\n"),
+    );
+    let caught = string_errors(probe.view());
+    let named = caught.iter().map(|line| &line[..4]).collect::<Vec<_>>();
+    assert_eq!(named, ["fn a", "fn b", "fn c", "fn f"], "{caught:#?}");
+}
+
 /// Rendered C comes only from sealed facts, so text a test reads back is what native facts
 /// justify; no test blesses a `summary_*` local (AGENTS.md, "Tests must not train the engine").
 #[test]

@@ -663,7 +663,11 @@ fn stepped(session: &mut Session, argument: &str, forward: bool) -> Result<Strin
 
 /// `aa` and `aaa`: one survey of the program.
 fn analyse(session: &mut Session, _: &str) -> Result<String, String> {
-    session.program.analyse_program().map(|()| String::new())
+    session
+        .program
+        .analyse_program()
+        .map(|()| String::new())
+        .map_err(String::from)
 }
 
 /// A container format as radare2's `i` spells it: `elf64`, `mach064`, `pe`.
@@ -1638,7 +1642,7 @@ pub(crate) fn relocations(session: &Session) -> Table {
 fn low_tier(session: &mut Session, argument: &str) -> Result<String, String> {
     let address = parse_number(session, argument)?;
     let entry = session.containing(address)?;
-    session.program.lifted(entry)
+    session.program.lifted(entry).map_err(String::from)
 }
 
 /// `pdie <recording>`: the lift of a recorded function run by `r2il::eval` from the recording's
@@ -1881,4 +1885,21 @@ fn file_offset_of(session: &Session, vaddr: u64) -> Option<u64> {
     let offset_in_segment = vaddr - segment.vaddr;
     (offset_in_segment < segment.file_size)
         .then(|| image.file_base() + segment.file_offset + offset_in_segment)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::session::Session;
+
+    /// A survey the request's stop reached answers the stop, never an empty survey (D777).
+    #[test]
+    fn a_stopped_survey_is_refused() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/rv_O0g");
+        let mut session = Session::open(path).expect("the fixture opens");
+        let stop = r2engine::EngineCancellationToken::default();
+        stop.cancel();
+        session.program.stop_on(stop);
+        let stopped = super::analyse(&mut session, "");
+        assert_eq!(stopped, Err(r2engine::Refusal::Stopped.to_string()));
+    }
 }

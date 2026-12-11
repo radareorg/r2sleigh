@@ -49,7 +49,7 @@ pub use r2il::allocation;
 pub use r2sleigh_lift::disasm::syntax::number_spans;
 pub use r2sleigh_lift::flow::Flow;
 pub use r2sleigh_lift::{NumberSpan, Syntax};
-pub use refusal::{ExecutionStop, Unrendered};
+pub use refusal::{Broken, ExecutionStop, Refusal, Step, Unrendered};
 
 mod route;
 mod stub;

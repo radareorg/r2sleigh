@@ -166,3 +166,31 @@ fn a_pointer_stepped_in_a_loop_is_one_carrier_its_update_writes() {
         "{c}"
     );
 }
+
+/// An address nothing maps names no function: the request's refusal, typed with its owner's
+/// record, never text (D29, D777); a function the engine refuses is a rendering's record instead.
+#[test]
+fn an_unmapped_address_is_the_request_s_typed_refusal() {
+    use r2engine::Refusal;
+    use r2engine::body::BodyError;
+    use r2engine::native::NativeRefusal;
+    let mut program = opened();
+    let unmapped = 0x0dea_d000;
+    let refused = program
+        .rendered(unmapped)
+        .map(|_| ())
+        .expect_err("no function");
+    assert_eq!(
+        refused,
+        Refusal::Function(NativeRefusal::Body(BodyError::EntryUnmapped(unmapped)))
+    );
+    assert_eq!(
+        refused.to_string(),
+        format!("nothing mapped at {unmapped:#x}")
+    );
+    let info = program
+        .function_info(unmapped)
+        .map(|_| ())
+        .expect_err("no function");
+    assert_eq!(info, refused, "every request names the one refusal");
+}

@@ -144,7 +144,6 @@ crates/r2engine/src/names.rs text_in 1
 crates/r2engine/src/native.rs CalleeRead 1
 crates/r2engine/src/native.rs Outline 1
 crates/r2engine/src/native.rs OutlineBlock 1
-crates/r2engine/src/native.rs Unassembled 1
 crates/r2engine/src/native.rs Walkable 1
 crates/r2engine/src/pool.rs Pool 1
 crates/r2engine/src/pool.rs breadth_first 1

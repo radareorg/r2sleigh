@@ -297,7 +297,7 @@ fn a_stopped_index_is_the_request_s_error_and_the_next_one_is_whole() {
         .references()
         .map(|_| ())
         .expect_err("a stop answers nothing");
-    assert_eq!(stopped, r2engine::Stopped.to_string());
+    assert_eq!(stopped, r2engine::Refusal::Stopped);
     // The stop was the request's, not the program's: asked again, it equals a fresh program's.
     program.stop_on(r2engine::EngineCancellationToken::default());
     let again = program.references().expect("the index builds").value;

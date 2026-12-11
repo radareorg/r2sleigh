@@ -30,6 +30,17 @@ impl StatedStarts {
     }
 }
 
+#[cfg(test)]
+impl StatedStarts {
+    /// Starts stated at `starts`, none Thumb and each placing code.
+    pub(super) fn stating(starts: &[u64]) -> Self {
+        Self {
+            starts: starts.iter().map(|&start| (start, false)).collect(),
+            placeless: BTreeSet::new(),
+        }
+    }
+}
+
 /// The extent each sized function symbol states, `st_size` bytes from its start (ELF gABI; D506).
 /// Asked only for an entry a call or a jump offers, so a request that runs no discovery builds none.
 pub(super) struct StatedExtents;

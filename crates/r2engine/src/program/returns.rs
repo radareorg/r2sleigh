@@ -386,11 +386,12 @@ impl crate::body::Program for Knowing<'_> {
 
 impl<'p, S: Source + Sync + 'static> Walking<'p, S> {
     /// A walker over both instruction sets, entering each body in the set `entered` chooses.
-    pub(super) fn new(program: View<'p, S>, entered: bool) -> Result<Self, String> {
+    pub(super) fn new(program: View<'p, S>, entered: bool) -> Result<Self, crate::Refusal> {
         let decoder = |machine: Option<&'p Machine>| {
             machine.map(|m| program.decoder_of(m).map(|target| (target, &m.disasm)))
         };
-        let (primary, disasm) = decoder(program.machine_in(false)).ok_or("no machine")??;
+        let primary = decoder(program.machine_in(false));
+        let (primary, disasm) = primary.ok_or(crate::Refusal::NoPrimaryMachine)??;
         let (thumb, thumb_disasm) = decoder(program.machine_in(true)).transpose()?.unzip();
         Ok(Self {
             program,

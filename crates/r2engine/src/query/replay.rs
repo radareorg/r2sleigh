@@ -50,7 +50,7 @@ pub struct ReplayWrite {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplayRefusal {
     /// The program did not load, as its loader says.
-    Unloaded(String),
+    Unloaded(crate::Refusal),
     /// No decoder holds the entry.
     NoDecoder { entry: u64 },
     /// The specification names no register by this name.
