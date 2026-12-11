@@ -52,16 +52,9 @@ pub(super) struct Placed {
     pub(super) extent: u32,
 }
 
-/// The C type a machine type is spelled in: an unsigned integer, or `float` or `double`.
+/// The C type a machine type is spelled in: its class's own type, which `r2types` owns.
 pub(super) fn c_type(ty: &MachineType) -> Option<CType> {
-    match ty {
-        MachineType::Float {
-            width_bits: 32 | 64,
-        } => Some(CType::Float(ty.width_bits())),
-        MachineType::Float { .. } => None,
-        _ if wide(ty.width_bits()) => Some(CType::BitVector(ty.width_bits())),
-        _ => integer(ty.width_bits()),
-    }
+    r2types::class_type(ty)
 }
 
 /// Whether `bits` is a carrier no C integer holds: a struct `crate::bitvector` defines, which C

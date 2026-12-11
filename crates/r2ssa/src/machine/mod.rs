@@ -555,7 +555,13 @@ const MAX_SPELLABLE_CONSTANT_BITS: u32 = 128;
 /// -- which is exactly what a wider constant in this model is: a narrow value
 /// the lift gave a wide varnode.
 const fn constant_width_is_spellable(width_bits: u32) -> bool {
-    width_bits <= MAX_SPELLABLE_CONSTANT_BITS || matches!(width_bits, 256 | 512)
+    width_bits <= MAX_SPELLABLE_CONSTANT_BITS || carrier_width_is_supported(width_bits)
+}
+
+/// Whether a value this wide, past every C integer, has a carrier the renderer's helpers take
+/// apart (`r2dec::bitvector`); any other such width is no C type.
+pub const fn carrier_width_is_supported(width_bits: u32) -> bool {
+    matches!(width_bits, 256 | 512)
 }
 
 /// Exact bitvector constant carried by prepared SSA.

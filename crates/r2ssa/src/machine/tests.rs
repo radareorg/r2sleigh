@@ -2830,3 +2830,10 @@ fn corrupted_write_disposition_is_rejected() {
         Err(MachineBuildError::WriteDispositionMismatch(inst))
     );
 }
+
+#[test]
+fn only_the_helpers_widths_past_every_c_integer_have_a_carrier() {
+    assert!(carrier_width_is_supported(256) && carrier_width_is_supported(512));
+    assert!(!carrier_width_is_supported(128) && !carrier_width_is_supported(80));
+    assert!(constant_width_is_spellable(512) && !constant_width_is_spellable(384));
+}

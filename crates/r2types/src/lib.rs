@@ -7,6 +7,7 @@
 pub(crate) mod records;
 pub use records::SpanRefusal;
 pub(crate) mod analysis;
+pub(crate) mod c_types;
 pub(crate) mod callee;
 pub(crate) mod constraint;
 pub(crate) mod context;
@@ -23,6 +24,7 @@ pub(crate) mod solver;
 
 pub(crate) use facts::{SignatureCertificate, is_generic_signature_type};
 
+pub use c_types::class_type;
 pub use callee::{
     CalleeClass, CalleeIdentity, CalleeIdentityContext, CalleeIdentityKey, CalleeResolutionFacts,
     CalleeTargetIdentityRequest, CalleeTargetResolutionRequest, ResolvedCalleeTarget,

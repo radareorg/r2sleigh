@@ -163,7 +163,8 @@ pub use machine::{
     MachineType, MachineUseConversion, MachineUseDisposition, MachineUseRefusal, MachineUseSlice,
     MachineValueBinding, MachineValueGeometryDisposition, MachineValueGeometryRefusal,
     MachineValueUse, MachineWriteDisposition, MachineWriteProjection, MachineWriteRefusal,
-    MachineZeroDivisorBehavior, float_width_is_supported, machine_address_provenance,
+    MachineZeroDivisorBehavior, carrier_width_is_supported, float_width_is_supported,
+    machine_address_provenance,
 };
 pub use machine_context::{
     DataStructs, MACHINE_CONTEXT_SCHEMA_VERSION, MachineAbiModel, MachineMemoryEndianness,

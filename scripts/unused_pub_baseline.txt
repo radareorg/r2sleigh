@@ -592,7 +592,6 @@ crates/r2ssa/src/machine/mod.rs MachineWriteRefusal 1
 crates/r2ssa/src/machine/mod.rs MachineZeroDivisorBehavior 1
 crates/r2ssa/src/machine/mod.rs carrier_location 1
 crates/r2ssa/src/machine/mod.rs carrier_storage 1
-crates/r2ssa/src/machine/mod.rs float_width_is_supported 1
 crates/r2ssa/src/machine/mod.rs for_test 1
 crates/r2ssa/src/machine/mod.rs machine_address_provenance 1
 crates/r2ssa/src/machine/mod.rs memory_address_for_access 1
