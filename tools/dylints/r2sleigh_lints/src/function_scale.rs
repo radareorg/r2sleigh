@@ -324,7 +324,6 @@ const STANDING_BLOCK_KEYS: &[(&str, usize)] = &[
     ("r2ssa::address::AddressCollector::<'a>::collect", 1),
     ("r2ssa::address::AddressCollector::stack_out", 1),
     ("r2ssa::cfg::CFG::addr_to_node", 1),
-    ("r2ssa::cfg::CFG::dfs_back_edges", 2),
     ("r2ssa::cfg::DeclaredSuccessors::by_block", 1),
     ("r2ssa::cfg::DeclaredSuccessors::unresolved", 1),
     ("r2ssa::demand::exits_are_named_beside", 1),

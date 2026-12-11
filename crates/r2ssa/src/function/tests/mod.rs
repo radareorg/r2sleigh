@@ -584,7 +584,8 @@ fn checked_decompile_builder_reports_expired_deadline() {
     let deadline = Instant::now()
         .checked_sub(Duration::from_millis(1))
         .expect("one millisecond is representable");
-    let control = crate::SsaExecutionControl::with_deadline(deadline);
+    let control =
+        crate::SsaExecutionControl::new(crate::SsaCancellationToken::default(), Some(deadline));
 
     let result = SsaArtifact::for_decompile_with_control(&controlled_prep_blocks(), None, &control);
 

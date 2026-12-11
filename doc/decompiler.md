@@ -8,20 +8,15 @@ everything else is a visible residual or a refusal. `r2s` runs it as `pdd`
 is [adr-renderer-printer.md](adr-renderer-printer.md): r2dec reads only sealed
 facts and owns no policy.
 
-Input and route
----------------
+Input
+-----
 
-`r2engine` builds the request: it prepares a `TrustedSsaArtifact`
-([ssa.md](ssa.md)), derives type facts ([types.md](types.md)), selects a
-`r2types::DecompileRouteKind` and seals it into `SourceOwnedFunctionFacts`,
-which retains the exact `Arc<SsaArtifact>`. `r2dec::render::RenderInput::new`
-borrows that seal and nothing else.
-
-| Route | Output |
-|-------|--------|
-| `Standard` | the native render below |
-| `StructuredWorker`, `SummaryIslands`, `LinearWorker`, `VmSummary` | summary comment only, never executable C |
-| `FallbackComment` | `/* r2sleigh refused <fn>: <reason> */` |
+`r2engine` builds the request from a `TrustedSsaArtifact` ([ssa.md](ssa.md)),
+which owns the lift, derives type facts ([types.md](types.md)) and seals them
+into `SourceOwnedFunctionFacts`, which retains the exact `Arc<SsaArtifact>`.
+`r2dec::render::RenderInput::new` borrows that seal and nothing else. Every
+function takes this one path; a function the engine refuses renders
+`/* r2sleigh refused <fn>: <reason> */` instead, with the reason beside it.
 
 Pipeline
 --------

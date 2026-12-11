@@ -35,7 +35,7 @@ fact r2ssa, r2types or r2engine owns.
 
 | Stage | Input | Output | Cost |
 |---|---|---|---|
-| D0 contract | `SourceOwnedFunctionFacts`, `DecompileRouteFacts`, the language profile | `RenderInput`: the sealed IR, certificates, frame model, types, call contracts, route, profile, as indexes over dense ids; nothing else. Served first by an adapter over today's facts, which LX and T replace (ROADMAP D27) | O(1) borrow |
+| D0 contract | `SourceOwnedFunctionFacts`, the language profile | `RenderInput`: the sealed IR, certificates, frame model, types, call contracts, profile, as indexes over dense ids; nothing else. Served first by an adapter over today's facts, which LX and T replace (ROADMAP D27) | O(1) borrow |
 | D1 control | dominator tree, loops, certified predicates and selectors | structured tree over block occurrences, with the §3 certificate of [adr-structure-dominator-tree](adr-structure-dominator-tree.md) | O(blocks + edges) |
 | D2 values | the partition, the frame model's bindings, each value's readers | for each value: a declared name, an inlined term, or a residual | O(values + uses) |
 | D3 expressions | D2's terms | r2rewrite terms, simplified only by proved rules | O(terms × rules applied), each rule decreasing a stated measure |

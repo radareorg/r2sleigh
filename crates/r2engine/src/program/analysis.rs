@@ -538,14 +538,12 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Sealed {
             Err(refusal) => return Sealing::Unanalysed(refusal.clone()),
         };
         let view = View::new(db, true);
-        let target = match target(&view, key.0, key.1) {
-            Ok(target) => target,
-            Err(refusal) => return Sealing::Unanalysed(refusal),
-        };
+        if let Err(refusal) = target(&view, key.0, key.1) {
+            return Sealing::Unanalysed(refusal);
+        }
         let control = db.inputs().control.clone();
-        let sealed = crate::isolation::isolated(|| {
-            crate::native::sealed(&target, &view, key.0, prepared, &control)
-        });
+        let sealed =
+            crate::isolation::isolated(|| crate::native::sealed(&view, prepared, &control));
         let response = match sealed {
             Ok(Ok(sealed)) => return Sealing::Sealed(Shared(Arc::new(sealed))),
             Ok(Err(refused)) => Rc::from(refused),

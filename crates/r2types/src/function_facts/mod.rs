@@ -686,23 +686,6 @@ pub fn admissible_declaration_type(
     admissible.then_some(ty)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum DecompileRouteKind {
-    Standard,
-    StructuredWorker,
-    FallbackComment,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DecompileRouteFacts {
-    pub kind: DecompileRouteKind,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fallback_comment: Option<String>,
-    pub use_prepared_semantic_view: bool,
-}
-
 /// An import stub as r2engine's route decides it: one tail transfer to the import `name` and
 /// nothing else, rendered as the import's `signature`, or a comment where nothing states one.
 #[derive(Debug, Clone, PartialEq)]
@@ -710,33 +693,6 @@ pub struct ImportStub {
     pub entry: u64,
     pub name: String,
     pub signature: Option<crate::FunctionType>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FunctionInputQualityFacts {
-    pub expected_blocks: usize,
-    pub lifted_blocks: usize,
-    pub actual_lifted_blocks: usize,
-    pub read_failures: usize,
-    pub invalid_blocks: usize,
-    pub null_lift_failures: usize,
-    pub truncated_blocks: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub refusal_reason: Option<String>,
-}
-
-impl FunctionInputQualityFacts {
-    pub fn is_complete(&self) -> bool {
-        self.refusal_reason.is_none()
-            && self.expected_blocks > 0
-            && self.lifted_blocks > 0
-            && self.expected_blocks == self.lifted_blocks
-            && self.lifted_blocks == self.actual_lifted_blocks
-            && self.read_failures == 0
-            && self.invalid_blocks == 0
-            && self.null_lift_failures == 0
-            && self.truncated_blocks == 0
-    }
 }
 
 /// Advisory function-analysis report.
@@ -749,8 +705,6 @@ impl FunctionInputQualityFacts {
 pub struct FunctionFacts {
     types: FunctionTypeFacts,
     interproc_summary: Option<r2ssa::PreparedInterprocSummarySet>,
-    decompile_route: Option<DecompileRouteFacts>,
-    input_quality: Option<FunctionInputQualityFacts>,
     callee_resolution: CalleeResolutionFacts,
     /// Spellings radare2 already holds for the addresses this function
     /// touches. Rendering reads them; nothing that decides behaviour does.
@@ -787,7 +741,7 @@ pub struct SourceOwnedFunctionFacts {
 }
 
 /// A report whose call, control and render facts are the source's projection under its final
-/// types. Only enrichment makes one, the route stamp is its one write, and only the seal takes it.
+/// types. Only enrichment makes one, and only the seal takes it.
 #[derive(Debug, Clone)]
 pub(crate) struct ProjectedFacts {
     report: FunctionFacts,
@@ -796,24 +750,6 @@ pub(crate) struct ProjectedFacts {
 impl ProjectedFacts {
     pub(crate) fn report(&self) -> &FunctionFacts {
         &self.report
-    }
-
-    pub(crate) fn into_report(self) -> FunctionFacts {
-        self.report
-    }
-
-    pub(crate) fn stamp_route(
-        &mut self,
-        kind: DecompileRouteKind,
-        reason: impl Into<String>,
-        fallback_comment: Option<String>,
-    ) -> bool {
-        SourceOwnedFunctionFacts::stamp_report_decompile_route(
-            &mut self.report,
-            kind,
-            reason,
-            fallback_comment,
-        )
     }
 }
 
@@ -1078,45 +1014,6 @@ impl SourceOwnedFunctionFacts {
         parameter_fact(&self.source, &self.report, slot, width_bits)
     }
 
-    pub(crate) fn stamp_report_decompile_route(
-        report: &mut FunctionFacts,
-        kind: DecompileRouteKind,
-        reason: impl Into<String>,
-        fallback_comment: Option<String>,
-    ) -> bool {
-        let reason = reason.into();
-        let reason = if reason.trim().is_empty() {
-            "source-owned decompile route".to_string()
-        } else {
-            reason
-        };
-        let compatible = true;
-        let (kind, reason, fallback_comment) = if compatible {
-            (kind, reason, fallback_comment)
-        } else {
-            let reason = format!(
-                "source-owned route refused: {:?} is incompatible with retained report",
-                kind
-            );
-            (
-                DecompileRouteKind::FallbackComment,
-                reason.clone(),
-                Some(format!("/* {reason} */")),
-            )
-        };
-        let use_prepared_semantic_view =
-            kind == DecompileRouteKind::Standard && report.render().is_some();
-        report.set_decompile_route(Some(DecompileRouteFacts {
-            kind,
-            reason: Some(reason),
-            fallback_comment: (kind == DecompileRouteKind::FallbackComment)
-                .then_some(fallback_comment)
-                .flatten(),
-            use_prepared_semantic_view,
-        }));
-        compatible
-    }
-
     /// Attach the decompile evidence the source can support.
     ///
     /// Parameter-slot resolution needs a coherent ABI. When the source does not
@@ -1136,7 +1033,7 @@ impl SourceOwnedFunctionFacts {
         let solved = calls.solve(source);
         let projected =
             Self::enrich_report_from_source(source, std::mem::take(report), calls, &solved);
-        *report = projected.into_report();
+        *report = projected.report;
     }
 
     /// The report enriched from the source: its assumptions, its calls, the solved types, the exact
@@ -1427,8 +1324,6 @@ impl FunctionFacts {
         Self {
             types,
             interproc_summary: None,
-            decompile_route: None,
-            input_quality: None,
             callee_resolution: CalleeResolutionFacts::default(),
             display_names: crate::DisplayNames::default(),
             user_operations: None,
@@ -1481,24 +1376,6 @@ impl FunctionFacts {
     pub fn with_assumption_usage(mut self, usage: r2ssa::AssumptionUsageReport) -> Self {
         self.assumption_usage = usage;
         self
-    }
-
-    pub fn with_decompile_route(mut self, route: DecompileRouteFacts) -> Self {
-        self.decompile_route = Some(route);
-        self
-    }
-
-    pub fn with_input_quality(mut self, input_quality: FunctionInputQualityFacts) -> Self {
-        self.input_quality = Some(input_quality);
-        self
-    }
-
-    pub fn set_input_quality(&mut self, input_quality: Option<FunctionInputQualityFacts>) {
-        self.input_quality = input_quality;
-    }
-
-    pub fn input_quality(&self) -> Option<&FunctionInputQualityFacts> {
-        self.input_quality.as_ref()
     }
 
     pub fn with_callee_resolution(mut self, callee_resolution: CalleeResolutionFacts) -> Self {
@@ -1700,26 +1577,6 @@ impl FunctionFacts {
             .as_ref()?
             .get(userop as usize)
             .map(String::as_str)
-    }
-
-    fn set_decompile_route(&mut self, route: Option<DecompileRouteFacts>) {
-        self.decompile_route = route;
-    }
-
-    pub fn decompile_route(&self) -> Option<&DecompileRouteFacts> {
-        self.decompile_route.as_ref()
-    }
-
-    pub fn decompile_fallback_comment(&self) -> Option<&str> {
-        self.decompile_route
-            .as_ref()
-            .filter(|route| route.kind == DecompileRouteKind::FallbackComment)
-            .and_then(|route| {
-                route
-                    .fallback_comment
-                    .as_deref()
-                    .or(route.reason.as_deref())
-            })
     }
 
     #[cfg(test)]

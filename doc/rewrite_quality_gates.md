@@ -169,11 +169,12 @@ Reading failures
   function goes, the lint guards nothing.
 - D699 deleted 67 lints. 78 of their 84 `"fn X"` predicates named deleted
   functions. Of the six live ones, three are `#[cfg(test)]`, which a
-  `--lib --bins` run never compiles; `semantic_route_plan` is r2engine's, which
+  `--lib --bins` run never compiles; `semantic_route_plan` (history) is r2engine's, which
   r2dec cannot call (it does not depend on r2engine); and what was asked of
-  `decompile_route_decision` and `render_engine_decompile_request` is now held
-  by `r2engine_decompile_request_and_route_planning_read_function_facts_only`
-  and by `FunctionFacts`' private fields. `type_spelling_reparsed` became
+  `decompile_route_decision` (history) and `render_engine_decompile_request` is now held
+  by `r2engine_decompile_request_reads_function_facts_only`
+  and by `FunctionFacts`' private fields. D778 deleted the route contract
+  itself; `the_plugin_era_route_contract_stays_deleted` holds it deleted. `type_spelling_reparsed` became
   `the_type_spelling_parser_stays_a_test_fixture`.
 - `R2DEC_SOURCE_SHAPED_DECOMPILE_ORACLE` keyed on a raw `decompile(&func)`
   call that no longer exists. Its rule (AGENTS.md, "Tests must not train the
@@ -188,7 +189,7 @@ Reading failures
   (a lint over resolved items, or a field or signature invariant) covers its
   seam, since a tombstone only catches its own spelling. D699 first moved 78 of
   the deleted lints' names onto the lists; 60 stay. 18 went: r2dec's route plan
-  helpers (r2dec does not depend on r2engine, and `R2DEC_ROUTE_POLICY_OWNERSHIP`
+  helpers (r2dec does not depend on r2engine, and `R2DEC_ROUTE_POLICY_OWNERSHIP` (history)
   catches a route built or written by type) and r2dec's callee identity and
   policy helpers (the call-target lints catch the builders and the
   `ram:`/`const:` parse they wrapped).
@@ -200,13 +201,17 @@ Reading failures
   (below); reading `loops`/`switches` of
   `PreparedFunctionCertificates` or `predicates`/`switches` of `PredicateFacts`;
   defaulting a missing expression to `CExpr::IntLit(1)`.
-- r2dec selects a route when it builds one (a `DecompileRouteFacts` literal, a
-  `DecompileRouteKind` used as a value, a call yielding an owned route that no
+- r2dec selects a route when it builds one (a `DecompileRouteFacts` (history) literal, a
+  `DecompileRouteKind` (history) used as a value, a call yielding an owned route that no
   operand value carried, as a deserializer or a local helper does) or writes one
   (an assignment, a `&mut` borrow, so `mem::replace` and `swap`). Reading a
   route, cloning one read and comparing with `==` or `match` are not selecting;
   a kind handed to any other function is. The type cannot carry this rule:
   r2types sits below r2engine, and any constructor r2engine can call, r2dec can.
+  D778 deleted both types, since every function took the one route, and the
+  lint with them: a lint that names a path nothing resolves fails the build
+  (`LINT_NAMES_NOTHING`), and with no route type r2dec has nothing to select.
+  `the_plugin_era_route_contract_stays_deleted` refuses the types' return.
 
 ## Leftovers at the PR (D769)
 

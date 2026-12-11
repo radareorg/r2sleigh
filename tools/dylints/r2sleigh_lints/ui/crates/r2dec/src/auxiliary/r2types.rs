@@ -1,27 +1,6 @@
 // Every item the lints name in r2types, at r2types' own paths.
 
 pub mod function_facts {
-    #[derive(Clone, Copy, PartialEq)]
-    pub enum DecompileRouteKind {
-        Standard,
-        FallbackComment,
-    }
-
-    #[derive(Clone, PartialEq)]
-    pub struct DecompileRouteFacts {
-        pub kind: DecompileRouteKind,
-    }
-
-    pub struct FunctionFacts {
-        pub route: Option<DecompileRouteFacts>,
-    }
-
-    impl FunctionFacts {
-        pub fn decompile_route(&self) -> Option<&DecompileRouteFacts> {
-            self.route.as_ref()
-        }
-    }
-
     pub mod prepared {
         pub struct InterprocSummaryView;
 

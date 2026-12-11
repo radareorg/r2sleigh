@@ -684,7 +684,8 @@ impl SSAFunction {
     }
 
     /// Build raw SSA without architecture metadata.
-    pub fn from_blocks_raw_no_arch(blocks: &[R2ILBlock]) -> Option<Self> {
+    #[cfg(test)]
+    pub(crate) fn from_blocks_raw_no_arch(blocks: &[R2ILBlock]) -> Option<Self> {
         Self::from_blocks_raw(blocks, None)
     }
 }

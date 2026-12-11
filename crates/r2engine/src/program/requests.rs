@@ -749,7 +749,10 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
             };
             // The frame's locals are the frame model's, whichever pipeline renders (ADR frame-model).
             this.read_sealed(entry, &prepared, read)?
-                .map_err(|refused| refused.diagnostics.route_reason.unwrap_or_default())
+                .map_err(|refused| match refused.output {
+                    crate::EngineRendering::Listing { reason, .. } => reason,
+                    crate::EngineRendering::Function(_) => String::new(),
+                })
         })
     }
 

@@ -681,63 +681,6 @@ fn test_control_domain() -> r2ssa::ControlDomain {
 }
 
 #[test]
-fn function_facts_owns_input_quality_evidence() {
-    let complete = FunctionInputQualityFacts {
-        expected_blocks: 2,
-        lifted_blocks: 2,
-        actual_lifted_blocks: 2,
-        read_failures: 0,
-        invalid_blocks: 0,
-        null_lift_failures: 0,
-        truncated_blocks: 0,
-        refusal_reason: None,
-    };
-    assert!(complete.is_complete());
-
-    let refused = FunctionInputQualityFacts {
-        expected_blocks: 2,
-        lifted_blocks: 1,
-        actual_lifted_blocks: 1,
-        read_failures: 1,
-        invalid_blocks: 0,
-        null_lift_failures: 0,
-        truncated_blocks: 0,
-        refusal_reason: Some("incomplete lifted function input".to_string()),
-    };
-    assert!(!refused.is_complete());
-
-    let mismatch = FunctionInputQualityFacts {
-        expected_blocks: 2,
-        lifted_blocks: 2,
-        actual_lifted_blocks: 1,
-        read_failures: 0,
-        invalid_blocks: 0,
-        null_lift_failures: 0,
-        truncated_blocks: 0,
-        refusal_reason: Some("inconsistent lifted function input".to_string()),
-    };
-    assert!(!mismatch.is_complete());
-
-    let mut facts = FunctionFacts::default().with_input_quality(refused.clone());
-    assert_eq!(facts.input_quality(), Some(&refused));
-    assert!(
-        !facts.input_quality().expect("quality fact").is_complete(),
-        "incomplete lift quality must travel as refusal evidence"
-    );
-
-    facts.set_input_quality(Some(complete.clone()));
-    assert_eq!(facts.input_quality(), Some(&complete));
-    assert!(facts.input_quality().expect("quality fact").is_complete());
-
-    facts.set_input_quality(Some(mismatch.clone()));
-    assert_eq!(facts.input_quality(), Some(&mismatch));
-    assert!(!facts.input_quality().expect("quality fact").is_complete());
-
-    facts.set_input_quality(None);
-    assert_eq!(facts.input_quality(), None);
-}
-
-#[test]
 fn function_facts_owns_canonical_callee_resolution() {
     let callsite = r2ssa::InstId(3);
     let function_names = FxHashMap::from_iter([(0x402000, "sym.helper".to_string())]);
@@ -2368,36 +2311,6 @@ fn decompile_type_override_requires_render_authorized_signature() {
     assert_eq!(
         facts.types.render_authorized_signature(),
         Some(&override_signature)
-    );
-}
-
-#[test]
-fn decompile_fallback_comment_requires_fallback_route() {
-    let fallback = DecompileRouteFacts {
-        kind: DecompileRouteKind::FallbackComment,
-        reason: Some("typed refusal".to_string()),
-        fallback_comment: Some("/* typed fallback */".to_string()),
-        use_prepared_semantic_view: false,
-    };
-    let standard_with_comment = DecompileRouteFacts {
-        kind: DecompileRouteKind::Standard,
-        reason: Some("must not render".to_string()),
-        fallback_comment: Some("/* wrong route */".to_string()),
-        use_prepared_semantic_view: false,
-    };
-
-    assert_eq!(
-        FunctionFacts::default()
-            .with_decompile_route(fallback)
-            .decompile_fallback_comment(),
-        Some("/* typed fallback */")
-    );
-    assert_eq!(
-        FunctionFacts::default()
-            .with_decompile_route(standard_with_comment)
-            .decompile_fallback_comment(),
-        None,
-        "fallback comments are refusal payloads, not a side channel on executable routes"
     );
 }
 

@@ -955,96 +955,6 @@ fn prepared_predicates_recover_signed_less_from_of_sf_flags() {
 }
 
 #[test]
-fn cfg_risk_summary_reports_loops_and_switch_density() {
-    let blocks = vec![
-        R2ILBlock {
-            addr: 0x1000,
-            size: 4,
-            ops: vec![R2ILOp::CBranch {
-                target: make_const(0x1010, 8),
-                cond: make_const(1, 1),
-            }],
-            ..Default::default()
-        },
-        R2ILBlock {
-            addr: 0x1004,
-            size: 4,
-            ops: vec![R2ILOp::Branch {
-                target: make_const(0x1020, 8),
-            }],
-            ..Default::default()
-        },
-        R2ILBlock {
-            addr: 0x1010,
-            size: 4,
-            ops: vec![R2ILOp::Branch {
-                target: make_const(0x1000, 8),
-            }],
-            ..Default::default()
-        },
-        R2ILBlock {
-            addr: 0x1020,
-            size: 4,
-            ops: vec![],
-            switch_info: Some(R2ILSwitchInfo {
-                switch_addr: 0x1020,
-                default_target: Some(0x1040),
-                cases: vec![
-                    SwitchCase {
-                        value: 0,
-                        target: 0x1030,
-                    },
-                    SwitchCase {
-                        value: 1,
-                        target: 0x1040,
-                    },
-                ],
-            }),
-            ..Default::default()
-        },
-        R2ILBlock {
-            addr: 0x1030,
-            size: 4,
-            ops: vec![R2ILOp::Return {
-                target: make_ram(0, 8),
-            }],
-            ..Default::default()
-        },
-        R2ILBlock {
-            addr: 0x1040,
-            size: 4,
-            ops: vec![R2ILOp::Return {
-                target: make_ram(0, 8),
-            }],
-            ..Default::default()
-        },
-    ];
-
-    let func = SSAFunction::from_blocks_raw_no_arch(&blocks).expect("ssa function");
-    let summary = func.cfg_risk_summary();
-
-    assert_eq!(summary.block_count, 6);
-    assert_eq!(
-        summary.loop_count, 1,
-        "expected one natural loop, got {summary:?}"
-    );
-    assert_eq!(
-        summary.back_edge_count, 1,
-        "expected one back edge from loop latch, got {summary:?}"
-    );
-    assert_eq!(summary.switch_block_count, 1);
-    assert_eq!(summary.max_switch_cases, 3);
-
-    assert_eq!(
-        CFG::from_blocks(&blocks)
-            .expect("cfg should build")
-            .risk_summary(),
-        summary,
-        "a caller that has only the graph must read the same risk as a caller holding SSA"
-    );
-}
-
-#[test]
 fn producerless_switch_selector_is_retained_as_a_leaf() {
     let mut selector = R2ILBlock::new(0x1080, 4);
     selector.push(R2ILOp::BranchInd {
@@ -1102,7 +1012,7 @@ fn producerless_switch_selector_is_retained_as_a_leaf() {
 }
 
 #[test]
-fn public_ssa_path_handles_a_deep_cycle_and_reports_its_back_edge() {
+fn public_ssa_path_handles_a_deep_cycle_and_keeps_its_latch_edge() {
     const BLOCK_COUNT: usize = 8_192;
     const BASE: u64 = 0x10_0000;
 
@@ -1128,17 +1038,13 @@ fn public_ssa_path_handles_a_deep_cycle_and_reports_its_back_edge() {
     let latch = BASE + (BLOCK_COUNT as u64 - 1) * 4;
 
     let function = SSAFunction::from_blocks_raw_no_arch(&blocks).expect("SSA for deep cyclic CFG");
-    let risk = function.cfg_risk_summary();
 
     assert_eq!(function.entry, BASE);
     assert_eq!(function.root(), crate::cfg::ENTRY_EDGE);
     assert_eq!(function.block_addrs(), expected_order);
-    assert_eq!(risk.block_count, BLOCK_COUNT);
-    assert_eq!(risk.loop_count, 1);
-    assert_eq!(risk.back_edge_count, 1);
     assert_eq!(
-        function.cfg().collect_back_edges().get(&BASE),
-        Some(&vec![latch])
+        function.cfg().predecessors(BASE),
+        vec![latch, crate::cfg::ENTRY_EDGE]
     );
 }
 

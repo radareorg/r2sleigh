@@ -55,13 +55,6 @@ mod stub;
 pub use r2dec::{
     BreakPoint, CReference, CRole, EffectObligationAudit, EffectObligationDisposition,
 };
-use route::decompile_route_decision;
-pub use route::{
-    EngineDiagnostics, EnginePlan, EngineRequestKind, EngineRequestPlan, EngineRouteDecision,
-    EngineTypedRouteDecision, select_engine_plan, should_use_prepared_semantic_view,
-};
-#[cfg(test)]
-use route::{plan_decompile_request, semantic_route_reason};
 const MISSING_SOURCE_SNAPSHOT_REFUSAL: &str =
     "engine analysis requires an immutable source snapshot";
 
@@ -592,10 +585,6 @@ impl EngineExecutionControl {
         self.cancellation = cancellation;
     }
 
-    fn replace_deadline(&mut self, deadline: Instant) {
-        self.deadline = Some(deadline);
-    }
-
     /// The same stop and deadline, counting into meters of its own: a worker's, which
     /// [`EngineExecutionControl::absorb`] adds back on the database thread (D695).
     pub(crate) fn apart(&self) -> Self {
@@ -643,7 +632,6 @@ pub struct EngineExecutionRefusal {
     pub reason: String,
     pub phase: EnginePhase,
     pub metrics: Box<EngineMetrics>,
-    pub diagnostics: Box<EngineDiagnostics>,
 }
 
 impl std::fmt::Display for EngineExecutionRefusal {
@@ -661,12 +649,6 @@ fn engine_execution_refusal(
 ) -> EngineExecutionRefusal {
     metrics.refuse_from(phase);
     EngineExecutionRefusal {
-        diagnostics: Box::new(EngineDiagnostics {
-            plan: Some(EnginePlan::RefuseWithEvidence),
-            route_reason: Some(reason.clone()),
-            refusal: Some(reason.clone()),
-            ..EngineDiagnostics::default()
-        }),
         reason,
         phase,
         metrics: Box::new(metrics),
@@ -679,12 +661,6 @@ fn engine_render_execution_refusal(
     metrics: EngineMetrics,
 ) -> EngineExecutionRefusal {
     EngineExecutionRefusal {
-        diagnostics: Box::new(EngineDiagnostics {
-            plan: Some(EnginePlan::RefuseWithEvidence),
-            route_reason: Some(reason.clone()),
-            refusal: Some(reason.clone()),
-            ..EngineDiagnostics::default()
-        }),
         reason,
         phase,
         metrics: Box::new(metrics),
@@ -762,110 +738,6 @@ pub struct EngineAnalyzeRequestParts {
 }
 
 #[derive(Debug, Clone)]
-pub struct EngineFunctionInput {
-    pub function_name: String,
-    pub function_addr: u64,
-    pub blocks: Vec<R2ILBlock>,
-    pub arch: Option<r2ssa::Arch>,
-    pub source_snapshot: Option<Arc<EngineSourceSnapshot>>,
-    pub semantic_metadata_enabled: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EngineFunctionInputQuality {
-    pub expected_blocks: usize,
-    pub lifted_blocks: usize,
-    pub read_failures: usize,
-    pub invalid_blocks: usize,
-    pub null_lift_failures: usize,
-    pub truncated_blocks: usize,
-}
-
-impl EngineFunctionInputQuality {
-    pub fn complete(lifted_blocks: usize) -> Self {
-        Self {
-            expected_blocks: lifted_blocks,
-            lifted_blocks,
-            read_failures: 0,
-            invalid_blocks: 0,
-            null_lift_failures: 0,
-            truncated_blocks: 0,
-        }
-    }
-
-    pub fn is_complete(self) -> bool {
-        self.expected_blocks > 0
-            && self.lifted_blocks > 0
-            && self.expected_blocks == self.lifted_blocks
-            && self.read_failures == 0
-            && self.invalid_blocks == 0
-            && self.null_lift_failures == 0
-            && self.truncated_blocks == 0
-    }
-
-    pub fn refusal_reason(self) -> Option<String> {
-        if self.expected_blocks == 0 || self.lifted_blocks == 0 {
-            return Some(format!(
-                "empty lifted function input: expected_blocks={} lifted_blocks={} read_failures={} invalid_blocks={} null_lift_failures={} truncated_blocks={}",
-                self.expected_blocks,
-                self.lifted_blocks,
-                self.read_failures,
-                self.invalid_blocks,
-                self.null_lift_failures,
-                self.truncated_blocks
-            ));
-        }
-        (!self.is_complete()).then(|| {
-            format!(
-                "incomplete lifted function input: expected_blocks={} lifted_blocks={} read_failures={} invalid_blocks={} null_lift_failures={} truncated_blocks={}",
-                self.expected_blocks,
-                self.lifted_blocks,
-                self.read_failures,
-                self.invalid_blocks,
-                self.null_lift_failures,
-                self.truncated_blocks
-            )
-        })
-    }
-
-    pub fn refusal_reason_for_actual_lifted_blocks(
-        self,
-        actual_lifted_blocks: usize,
-    ) -> Option<String> {
-        if self.lifted_blocks != actual_lifted_blocks {
-            return Some(format!(
-                "inconsistent lifted function input: expected_blocks={} lifted_blocks={} actual_lifted_blocks={} read_failures={} invalid_blocks={} null_lift_failures={} truncated_blocks={}",
-                self.expected_blocks,
-                self.lifted_blocks,
-                actual_lifted_blocks,
-                self.read_failures,
-                self.invalid_blocks,
-                self.null_lift_failures,
-                self.truncated_blocks
-            ));
-        }
-        self.refusal_reason()
-    }
-}
-
-fn function_input_quality_facts(
-    quality: EngineFunctionInputQuality,
-    actual_lifted_blocks: usize,
-    refusal_reason: Option<String>,
-) -> r2types::FunctionInputQualityFacts {
-    r2types::FunctionInputQualityFacts {
-        expected_blocks: quality.expected_blocks,
-        lifted_blocks: quality.lifted_blocks,
-        actual_lifted_blocks,
-        read_failures: quality.read_failures,
-        invalid_blocks: quality.invalid_blocks,
-        null_lift_failures: quality.null_lift_failures,
-        truncated_blocks: quality.truncated_blocks,
-        refusal_reason,
-    }
-}
-
-#[derive(Debug, Clone)]
 pub struct EngineAnalyzeRequestInput {
     pub function_name: String,
     pub function_addr: u64,
@@ -874,14 +746,6 @@ pub struct EngineAnalyzeRequestInput {
     pub source_snapshot: Option<Arc<EngineSourceSnapshot>>,
     pub ptr_bits: Option<u32>,
     pub semantic_metadata_enabled: bool,
-    pub parsed_context: r2types::ParsedExternalContext,
-    pub include_interproc_summary_set: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct EngineAnalyzeFunctionRequestInput {
-    pub function: EngineFunctionInput,
-    pub ptr_bits: Option<u32>,
     pub parsed_context: r2types::ParsedExternalContext,
     pub include_interproc_summary_set: bool,
 }
@@ -1023,8 +887,24 @@ impl EngineAnalyzeRequest {
         Self::full_semantics(engine_analyze_request_parts_from_input(input))
     }
 
-    pub fn full_semantics_for_function(input: EngineAnalyzeFunctionRequestInput) -> Self {
-        Self::full_semantics_from_input(engine_analyze_request_input_from_function(input))
+    /// The request a trusted artifact answers: it owns the lift, the name, the machine and the
+    /// function's own context; the caller states only what lies around it.
+    fn for_trusted(
+        trusted: Arc<r2ssa::TrustedSsaArtifact>,
+        parsed_context: r2types::ParsedExternalContext,
+    ) -> Self {
+        let parts = EngineAnalyzeRequestParts {
+            function_name: String::new(),
+            function_addr: 0,
+            blocks: Vec::new(),
+            arch: None,
+            source_snapshot: None,
+            ptr_bits: 0,
+            semantic_metadata_enabled: true,
+            parsed_context,
+            include_interproc_summary_set: true,
+        };
+        Self::from_parts(parts, EngineSemanticMode::Full).with_trusted_ssa(trusted)
     }
 
     pub fn from_input_with_compile_missing_semantics(
@@ -1084,7 +964,7 @@ impl EngineAnalyzeRequest {
     /// precomputed-semantic input. Root-only interprocedural solving remains
     /// enabled when requested because it derives solely from this exact owner.
     /// Trusted authority remains request-local.
-    pub fn with_trusted_ssa(mut self, trusted: Arc<r2ssa::TrustedSsaArtifact>) -> Self {
+    fn with_trusted_ssa(mut self, trusted: Arc<r2ssa::TrustedSsaArtifact>) -> Self {
         let function_addr = trusted.source().function().address();
         // The capture knows what the program calls this function; taking the
         // synthesized form unconditionally made a refusal report `fcn.401680`
@@ -1148,14 +1028,6 @@ impl EngineAnalyzeRequest {
         &self.blocks
     }
 
-    /// How many blocks were lifted, asking whoever owns them.
-    pub fn lifted_block_count(&self) -> usize {
-        match self.trusted_ssa.as_deref() {
-            Some(trusted) => trusted.source_block_count(),
-            None => self.blocks.len(),
-        }
-    }
-
     fn canonicalize_trusted(self) -> Self {
         let trusted = self.trusted_ssa.clone();
         self.with_optional_trusted_ssa(trusted)
@@ -1164,22 +1036,6 @@ impl EngineAnalyzeRequest {
     pub fn with_cancellation(mut self, cancellation: EngineCancellationToken) -> Self {
         self.execution.replace_cancellation(cancellation);
         self
-    }
-}
-
-fn engine_analyze_request_input_from_function(
-    input: EngineAnalyzeFunctionRequestInput,
-) -> EngineAnalyzeRequestInput {
-    EngineAnalyzeRequestInput {
-        function_name: input.function.function_name,
-        function_addr: input.function.function_addr,
-        blocks: input.function.blocks,
-        arch: input.function.arch,
-        source_snapshot: input.function.source_snapshot,
-        ptr_bits: input.ptr_bits,
-        semantic_metadata_enabled: input.function.semantic_metadata_enabled,
-        parsed_context: input.parsed_context,
-        include_interproc_summary_set: input.include_interproc_summary_set,
     }
 }
 
@@ -1206,7 +1062,6 @@ fn engine_analyze_request_parts_from_input(
 pub struct EngineAnalyzeResponse {
     pub artifact: EngineAnalysisArtifact,
     pub metrics: EngineMetrics,
-    pub diagnostics: EngineDiagnostics,
 }
 
 /// One function's type analysis, sealed against its body and route, that every tier and `afi` read.
@@ -1215,7 +1070,6 @@ pub struct SealedFunctionAnalysis {
     function_name: String,
     source_owned_facts: r2types::SourceOwnedFunctionFacts,
     trusted_ssa: Option<Arc<r2ssa::TrustedSsaArtifact>>,
-    input_quality: Option<r2types::FunctionInputQualityFacts>,
     render_target: EngineRenderTarget,
     /// What sealing cost, which every rendering of it reports beside its own.
     metrics: EngineMetrics,
@@ -1247,69 +1101,38 @@ struct EngineDecompileRequest<'a> {
     execution: EngineExecutionControl,
 }
 
-impl EngineDecompileRequest<'_> {
-    fn function_facts(&self) -> &FunctionFacts {
-        self.sealed.source_owned_facts.report()
-    }
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct EngineFunctionDecompileRequest {
     analysis: EngineAnalyzeRequest,
-    input_quality: Option<EngineFunctionInputQuality>,
 }
 
+/// One function asked of the engine: the trusted artifact that owns its lift, and what the program
+/// states around it.
 #[derive(Debug, Clone)]
 pub struct EngineFunctionDecompileRequestInput {
-    function: EngineFunctionInput,
-    ptr_bits: Option<u32>,
+    trusted_ssa: Arc<r2ssa::TrustedSsaArtifact>,
     parsed_context: r2types::ParsedExternalContext,
-    input_quality: EngineFunctionInputQuality,
     execution: EngineExecutionControl,
-    trusted_ssa: Option<Arc<r2ssa::TrustedSsaArtifact>>,
     callee_facts: Vec<CalleeFacts>,
     declared_signatures: Vec<r2types::SourceOwnedCalleeSignature>,
 }
 
 impl EngineFunctionDecompileRequestInput {
-    /// How many blocks were lifted, asking whoever owns them.
-    fn lifted_block_count(&self) -> usize {
-        match self.trusted_ssa.as_deref() {
-            Some(trusted) => trusted.source_block_count(),
-            None => self.function.blocks.len(),
-        }
-    }
-
-    pub fn single_function(
-        function: EngineFunctionInput,
-        ptr_bits: Option<u32>,
+    pub fn new(
+        trusted_ssa: Arc<r2ssa::TrustedSsaArtifact>,
         parsed_context: r2types::ParsedExternalContext,
     ) -> Self {
-        let function_block_count = function.blocks.len();
         Self {
-            function,
-            ptr_bits,
+            trusted_ssa,
             parsed_context,
-            input_quality: EngineFunctionInputQuality::complete(function_block_count),
             execution: EngineExecutionControl::default(),
-            trusted_ssa: None,
             callee_facts: Vec::new(),
             declared_signatures: Vec::new(),
         }
     }
 
-    pub fn with_input_quality(mut self, input_quality: EngineFunctionInputQuality) -> Self {
-        self.input_quality = input_quality;
-        self
-    }
-
     pub fn with_execution_control(mut self, execution: EngineExecutionControl) -> Self {
         self.execution = execution;
-        self
-    }
-
-    pub fn with_trusted_ssa(mut self, trusted: Arc<r2ssa::TrustedSsaArtifact>) -> Self {
-        self.trusted_ssa = Some(trusted);
         self
     }
 
@@ -1326,65 +1149,15 @@ impl EngineFunctionDecompileRequestInput {
         self.declared_signatures = signatures.into_iter().collect();
         self
     }
-
-    pub fn with_cancellation(mut self, cancellation: EngineCancellationToken) -> Self {
-        self.execution.replace_cancellation(cancellation);
-        self
-    }
-
-    pub fn with_deadline(mut self, deadline: Instant) -> Self {
-        self.execution.replace_deadline(deadline);
-        self
-    }
 }
 
 impl EngineFunctionDecompileRequest {
     pub(crate) fn full_semantics_for_function(input: EngineFunctionDecompileRequestInput) -> Self {
-        let trusted_ssa = input.trusted_ssa;
-        let callee_facts = input.callee_facts;
-        let declared_signatures = input.declared_signatures;
-        Self {
-            input_quality: Some(input.input_quality),
-            analysis: EngineAnalyzeRequest::full_semantics_for_function(
-                EngineAnalyzeFunctionRequestInput {
-                    function: input.function,
-                    ptr_bits: input.ptr_bits,
-                    parsed_context: input.parsed_context,
-                    include_interproc_summary_set: true,
-                },
-            )
+        let analysis = EngineAnalyzeRequest::for_trusted(input.trusted_ssa, input.parsed_context)
             .with_execution_control(input.execution)
-            .with_optional_trusted_ssa(trusted_ssa)
-            .with_callee_facts(callee_facts)
-            .with_declared_signatures(declared_signatures),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct EngineFunctionAnalysisArtifactRequest {
-    pub analysis: EngineAnalyzeRequest,
-}
-
-#[derive(Debug, Clone)]
-pub struct EngineFunctionAnalysisArtifactRequestInput {
-    pub function: EngineFunctionInput,
-    pub ptr_bits: Option<u32>,
-    pub parsed_context: r2types::ParsedExternalContext,
-}
-
-impl EngineFunctionAnalysisArtifactRequest {
-    pub fn full_semantics_for_function(input: EngineFunctionAnalysisArtifactRequestInput) -> Self {
-        Self {
-            analysis: EngineAnalyzeRequest::full_semantics_for_function(
-                EngineAnalyzeFunctionRequestInput {
-                    function: input.function,
-                    ptr_bits: input.ptr_bits,
-                    parsed_context: input.parsed_context,
-                    include_interproc_summary_set: true,
-                },
-            ),
-        }
+            .with_callee_facts(input.callee_facts)
+            .with_declared_signatures(input.declared_signatures);
+        Self { analysis }
     }
 }
 
@@ -1459,9 +1232,7 @@ pub struct EngineDecompileResponse {
     pub obligation_ledger: Option<r2dec::ledger::ObligationLedger>,
     /// The sealed report, shared with the analysis that holds it.
     pub function_facts: std::sync::Arc<FunctionFacts>,
-    pub input_quality: Option<r2types::FunctionInputQualityFacts>,
     pub metrics: EngineMetrics,
-    pub diagnostics: EngineDiagnostics,
     /// The premises the analysis relied on, whatever the rendering kept of what they decided.
     pub premises: BTreeSet<r2source::Premise>,
     /// Where effect accounting refused, each refused or unaccounted obligation with its
@@ -1592,11 +1363,7 @@ impl EngineSession {
         metrics.type_time = artifact_elapsed;
         poll_engine_execution(&request.execution, EnginePhase::Certification, &metrics)?;
         metrics.planning_time = started.elapsed();
-        Ok(EngineAnalyzeResponse {
-            artifact,
-            metrics,
-            diagnostics: EngineDiagnostics::default(),
-        })
+        Ok(EngineAnalyzeResponse { artifact, metrics })
     }
 
     /// Type one function once and seal the facts every tier reads; a refusal is the response a rendering returns.
@@ -1604,10 +1371,8 @@ impl EngineSession {
         &self,
         request: EngineFunctionDecompileRequest,
     ) -> Result<SealedFunctionAnalysis, Box<EngineDecompileResponse>> {
-        let started = Instant::now();
         let EngineFunctionDecompileRequest {
             analysis: analysis_request,
-            input_quality,
         } = request;
         let execution = analysis_request.execution.clone();
         let canonical_name = analysis_request.function_name.clone();
@@ -1620,27 +1385,9 @@ impl EngineSession {
             return Err(Box::new(refused_decompile_response_with_metrics(
                 &display_name,
                 &refusal.reason,
-                None,
                 *refusal.metrics,
-                *refusal.diagnostics,
             )));
         }
-        let actual_lifted_blocks = analysis_request.lifted_block_count();
-        let input_quality_facts = if let Some(quality) = input_quality {
-            let reason = quality.refusal_reason_for_actual_lifted_blocks(actual_lifted_blocks);
-            let facts = function_input_quality_facts(quality, actual_lifted_blocks, reason.clone());
-            if let Some(reason) = reason {
-                return Err(Box::new(refused_decompile_response(
-                    &display_name,
-                    &reason,
-                    started.elapsed(),
-                    Some(facts),
-                )));
-            }
-            Some(facts)
-        } else {
-            None
-        };
         let requested_render_target =
             EngineRenderTarget::for_arch(analysis_request.arch.as_ref(), analysis_request.ptr_bits);
         let analyze_response = match self.analyze_checked(analysis_request) {
@@ -1649,15 +1396,12 @@ impl EngineSession {
                 return Err(Box::new(refused_decompile_response_with_metrics(
                     &display_name,
                     &refusal.reason,
-                    input_quality_facts,
                     *refusal.metrics,
-                    *refusal.diagnostics,
                 )));
             }
         };
 
         let mut metrics = analyze_response.metrics;
-        let analyze_diagnostics = analyze_response.diagnostics;
         let artifact = analyze_response.artifact;
         // A refusal carries the analysed facts; copied only when one is made.
         let analyzed = |artifact: &EngineAnalysisArtifact| {
@@ -1669,9 +1413,7 @@ impl EngineSession {
                 refused_decompile_response_with_metrics_and_audits(
                     &display_name,
                     "source-owned machine context cannot define an exact render target",
-                    input_quality_facts,
                     metrics,
-                    analyze_diagnostics,
                     analyzed(&artifact),
                     None,
                 ),
@@ -1683,9 +1425,7 @@ impl EngineSession {
                 refused_decompile_response_with_metrics_and_audits(
                     &display_name,
                     "requested render target does not match the source-owned machine context",
-                    input_quality_facts,
                     metrics,
-                    analyze_diagnostics,
                     analyzed(&artifact),
                     None,
                 ),
@@ -1699,47 +1439,26 @@ impl EngineSession {
                 refused_decompile_response_with_metrics_and_audits(
                     &display_name,
                     &refusal.reason,
-                    input_quality_facts,
                     *refusal.metrics,
-                    *refusal.diagnostics,
                     analyzed(&artifact),
                     None,
                 ),
             ));
         }
         let normalization_started = Instant::now();
-        let cfg_summary = artifact.ssa_func().function().cfg_risk_summary();
-        let route = decompile_route_decision(
-            &display_name,
-            artifact.function_facts(),
-            Some(artifact.ssa_func()),
-            &cfg_summary,
-        )
-        .route;
-        let finalization = r2types::DecompileFinalization {
-            kind: route.kind,
-            reason: route
-                .reason
-                .clone()
-                .or_else(|| route.fallback_comment.clone())
-                .unwrap_or_else(|| "engine decompile route decision".to_string()),
-            fallback_comment: route.fallback_comment,
-        };
         let EngineAnalysisArtifact {
             type_analysis,
             trusted_ssa,
         } = artifact;
-        let source_owned_facts = match type_analysis.finalize_for_decompile(finalization) {
+        let source_owned_facts = match type_analysis.finalize_for_decompile() {
             Ok(facts) => facts,
             Err(refused) => {
                 metrics.refuse_from(EnginePhase::Normalization);
                 return Err(Box::new(
                     refused_decompile_response_with_metrics_and_audits(
                         &display_name,
-                        "requested decompile route is incompatible with source-owned facts",
-                        input_quality_facts,
+                        "source-owned facts do not match the analysis they were sealed from",
                         metrics,
-                        analyze_diagnostics,
                         Some(std::sync::Arc::new(*refused.facts)),
                         None,
                     ),
@@ -1755,22 +1474,10 @@ impl EngineSession {
             function_name: display_name,
             source_owned_facts,
             trusted_ssa,
-            input_quality: input_quality_facts,
             render_target,
             metrics,
             import_stub: None,
         })
-    }
-
-    pub fn decompile_function_from_input(
-        &self,
-        input: EngineFunctionDecompileRequestInput,
-    ) -> EngineDecompileResponse {
-        let execution = input.execution.clone();
-        match self.seal_function_from_input(input) {
-            Ok(sealed) => self.render_sealed(&sealed, &execution),
-            Err(refused) => *refused,
-        }
     }
 
     /// Type one function from checked input, once, for every tier and `afi` to read.
@@ -1778,23 +1485,6 @@ impl EngineSession {
         &self,
         input: EngineFunctionDecompileRequestInput,
     ) -> Result<SealedFunctionAnalysis, Box<EngineDecompileResponse>> {
-        let actual_lifted_blocks = input.lifted_block_count();
-        if let Some(reason) = input
-            .input_quality
-            .refusal_reason_for_actual_lifted_blocks(actual_lifted_blocks)
-        {
-            let input_quality = function_input_quality_facts(
-                input.input_quality,
-                actual_lifted_blocks,
-                Some(reason.clone()),
-            );
-            return Err(Box::new(refused_decompile_response(
-                &input.function.function_name,
-                &reason,
-                Duration::default(),
-                Some(input_quality),
-            )));
-        }
         self.seal_function(EngineFunctionDecompileRequest::full_semantics_for_function(
             input,
         ))
@@ -1824,7 +1514,6 @@ impl EngineSession {
     ) -> EngineDecompileResponse {
         let started = Instant::now();
         let sealed = request.sealed;
-        let input_quality = sealed.input_quality.clone();
         let response_function_facts = request.sealed.source_owned_facts.shared_report();
         if sealed.trusted_ssa.as_deref().is_some_and(|trusted| {
             !trusted.shares_artifact(&sealed.source_owned_facts.shared_source())
@@ -1832,14 +1521,11 @@ impl EngineSession {
             return refused_decompile_response_with_metrics_and_audits(
                 &sealed.function_name,
                 "trusted SSA does not match the source-owned function facts",
-                input_quality,
                 sealed.metrics.clone(),
-                EngineDiagnostics::default(),
                 Some(response_function_facts),
                 None,
             );
         }
-        let mut diagnostics = decompile_diagnostics_from_function_facts(request.function_facts());
         let planning_time = started.elapsed();
 
         if let Err(refusal) = poll_engine_execution(
@@ -1850,9 +1536,7 @@ impl EngineSession {
             return refused_decompile_response_with_metrics_and_audits(
                 &sealed.function_name,
                 &refusal.reason,
-                input_quality,
                 *refusal.metrics,
-                *refusal.diagnostics,
                 Some(response_function_facts),
                 None,
             );
@@ -1874,9 +1558,7 @@ impl EngineSession {
                 return refused_decompile_response_with_metrics_and_audits(
                     &sealed.function_name,
                     &refusal.reason,
-                    input_quality,
                     *refusal.metrics,
-                    *refusal.diagnostics,
                     Some(response_function_facts),
                     obligation_ledger,
                 );
@@ -1913,17 +1595,6 @@ impl EngineSession {
                 render_time,
             ),
         }
-        diagnostics
-            .warnings
-            .extend(rendered.semantic_kernel_warnings);
-        if let Some(stop) = &rendered.stopped {
-            // The reason the run gives for itself is the stop, not the route it
-            // was taking when the stop arrived. The refusal is recorded too: the
-            // body above is what was reached, and a reader is entitled to know
-            // it is not the whole function.
-            diagnostics.route_reason = Some(stop.reason.clone());
-            diagnostics.refusal = Some(stop.reason.clone());
-        }
         metrics.planning_time += planning_time;
         metrics.render_time = render_time;
         let rendering_stopped = rendered.stopped.is_some();
@@ -1949,9 +1620,7 @@ impl EngineSession {
             let mut response = refused_decompile_response_with_metrics_and_audits(
                 &sealed.function_name,
                 &reason,
-                input_quality,
                 metrics,
-                diagnostics,
                 Some(response_function_facts),
                 obligation_ledger,
             );
@@ -1964,9 +1633,7 @@ impl EngineSession {
             return refused_decompile_response_with_metrics_and_audits(
                 &sealed.function_name,
                 &refusal.reason,
-                input_quality,
                 *refusal.metrics,
-                *refusal.diagnostics,
                 Some(response_function_facts),
                 obligation_ledger,
             );
@@ -1981,9 +1648,7 @@ impl EngineSession {
             output,
             obligation_ledger,
             function_facts: response_function_facts,
-            input_quality,
             metrics,
-            diagnostics,
             premises,
             undecided: Vec::new(),
         }
@@ -2025,36 +1690,8 @@ fn effect_obligation_refusal_reason(audit: EffectObligationAudit) -> Option<Stri
         })
 }
 
-fn decompile_diagnostics_from_function_facts(function_facts: &FunctionFacts) -> EngineDiagnostics {
-    let Some(route) = function_facts.decompile_route() else {
-        return EngineDiagnostics {
-            plan: None,
-            route_reason: Some("missing FunctionFacts decompile route".to_string()),
-            warnings: vec![
-                "decompile request reached render without engine-stamped route facts".to_string(),
-            ],
-            refusal: None,
-        };
-    };
-    EngineDiagnostics {
-        plan: Some(engine_plan_from_decompile_route_kind(route.kind)),
-        route_reason: route.reason.clone(),
-        warnings: Vec::new(),
-        refusal: route.fallback_comment.clone(),
-    }
-}
-
-fn engine_plan_from_decompile_route_kind(kind: r2types::DecompileRouteKind) -> EnginePlan {
-    match kind {
-        r2types::DecompileRouteKind::Standard => EnginePlan::FastLocal,
-        r2types::DecompileRouteKind::StructuredWorker => EnginePlan::SemanticStructured,
-        r2types::DecompileRouteKind::FallbackComment => EnginePlan::RefuseWithEvidence,
-    }
-}
-
 struct EngineRenderedDecompile {
     product: ReadyEngineRenderedProduct,
-    semantic_kernel_warnings: Vec<String>,
     structuring_executed: bool,
     /// Set when rendering stopped and the output above is what it had reached.
     ///
@@ -2152,7 +1789,6 @@ fn render_engine_decompile_request<C: r2ssa::SsaWorkControl>(
                 output: EngineRendering::Function(Box::new(function)),
                 obligation_ledger: None,
             },
-            semantic_kernel_warnings: Vec::new(),
             structuring_executed: false,
             stopped: None,
         });
@@ -2165,16 +1801,6 @@ fn render_engine_decompile_request<C: r2ssa::SsaWorkControl>(
         Ok(rendered) => {
             let stop = rendered.stopped().copied();
             let (function, ledger) = rendered.into_parts();
-            // A stop after the body was certified keeps the rendering it reached.
-            let semantic_kernel_warnings = (stop.iter())
-                .map(|stop| {
-                    format!(
-                        "rendering stopped in {:?}: {}; the body above is what was reached",
-                        stop.phase(),
-                        stop.reason()
-                    )
-                })
-                .collect();
             let stopped =
                 stop.map(|stop| engine_render_stop_from_decompiler(stop, Some(ledger.clone())));
             Ok(EngineRenderedDecompile {
@@ -2182,7 +1808,6 @@ fn render_engine_decompile_request<C: r2ssa::SsaWorkControl>(
                     output: EngineRendering::Function(Box::new(function)),
                     obligation_ledger: Some(ledger),
                 },
-                semantic_kernel_warnings,
                 structuring_executed: true,
                 stopped,
             })
@@ -2254,81 +1879,35 @@ pub(crate) fn panicked_decompile_response(
     refused_decompile_response_with_metrics(
         function_name,
         &format!("the analysis {panicked}"),
-        None,
         metrics,
-        EngineDiagnostics::default(),
-    )
-}
-
-/// A refusal before any phase ran: every phase from the snapshot on is refused.
-fn refused_decompile_response(
-    function_name: &str,
-    reason: &str,
-    planning_time: Duration,
-    input_quality: Option<r2types::FunctionInputQualityFacts>,
-) -> EngineDecompileResponse {
-    let mut metrics = EngineMetrics {
-        planning_time,
-        ..EngineMetrics::default()
-    };
-    metrics.refuse_from(EnginePhase::SnapshotContext);
-    refused_decompile_response_with_metrics(
-        function_name,
-        reason,
-        input_quality,
-        metrics,
-        EngineDiagnostics::default(),
     )
 }
 
 fn refused_decompile_response_with_metrics(
     function_name: &str,
     reason: &str,
-    input_quality: Option<r2types::FunctionInputQualityFacts>,
     metrics: EngineMetrics,
-    diagnostics: EngineDiagnostics,
 ) -> EngineDecompileResponse {
-    refused_decompile_response_with_metrics_and_audits(
-        function_name,
-        reason,
-        input_quality,
-        metrics,
-        diagnostics,
-        None,
-        None,
-    )
+    refused_decompile_response_with_metrics_and_audits(function_name, reason, metrics, None, None)
 }
 
+/// A refusal: its comment is the listing and its reason rides beside it, nowhere else.
 fn refused_decompile_response_with_metrics_and_audits(
     function_name: &str,
     reason: &str,
-    input_quality: Option<r2types::FunctionInputQualityFacts>,
     metrics: EngineMetrics,
-    mut diagnostics: EngineDiagnostics,
     existing_function_facts: Option<std::sync::Arc<FunctionFacts>>,
     obligation_ledger: Option<r2dec::ledger::ObligationLedger>,
 ) -> EngineDecompileResponse {
-    let function_facts = std::sync::Arc::new(seal_refused_decompile_function_facts(
-        std::sync::Arc::unwrap_or_clone(existing_function_facts.unwrap_or_default()),
-        function_name,
-        reason,
-    ));
     let output = EngineRendering::Listing {
-        text: decompile_route_output_from_function_facts(function_name, &function_facts)
-            .expect("refused decompile response must stamp a fallback route"),
+        text: artifact_guard_fallback_comment(function_name, reason),
         reason: reason.to_owned(),
     };
-    let route_diagnostics = decompile_diagnostics_from_function_facts(&function_facts);
-    diagnostics.plan = route_diagnostics.plan;
-    diagnostics.route_reason = route_diagnostics.route_reason;
-    diagnostics.refusal = route_diagnostics.refusal;
     EngineDecompileResponse {
         output,
         obligation_ledger,
-        function_facts,
-        input_quality,
+        function_facts: existing_function_facts.unwrap_or_default(),
         metrics,
-        diagnostics,
         premises: BTreeSet::new(),
         undecided: Vec::new(),
     }
@@ -2352,39 +1931,6 @@ fn undecided_obligations(
     undecided
         .filter_map(|(id, _)| inventory.name(graph, id))
         .collect()
-}
-
-fn seal_refused_decompile_function_facts(
-    function_facts: FunctionFacts,
-    function_name: &str,
-    reason: &str,
-) -> FunctionFacts {
-    let output = artifact_guard_fallback_comment(function_name, reason);
-    let route = r2types::DecompileRouteFacts {
-        kind: r2types::DecompileRouteKind::FallbackComment,
-        reason: Some(reason.to_string()),
-        fallback_comment: Some(output),
-        use_prepared_semantic_view: false,
-    };
-    function_facts.with_decompile_route(route)
-}
-
-fn decompile_route_output_from_function_facts(
-    _function_name: &str,
-    function_facts: &FunctionFacts,
-) -> Option<String> {
-    let route = function_facts.decompile_route()?;
-    match route.kind {
-        r2types::DecompileRouteKind::FallbackComment => route
-            .fallback_comment
-            .as_ref()
-            .or(route.reason.as_ref())
-            .cloned(),
-        r2types::DecompileRouteKind::StructuredWorker => function_facts
-            .decompile_fallback_comment()
-            .map(str::to_string),
-        r2types::DecompileRouteKind::Standard => None,
-    }
 }
 
 #[cfg(test)]

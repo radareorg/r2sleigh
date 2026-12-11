@@ -62,16 +62,6 @@ pub(crate) use edit::{Anchor, BlockEdits, EditPlan, Insertion, ShapeEdit};
 pub use named_edit::NamedBlockMut;
 pub use stage::{Lifted, Prepared, Sealed};
 
-/// Query-only CFG risk summary for decompilation preflight.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CFGRiskSummary {
-    pub block_count: usize,
-    pub loop_count: usize,
-    pub back_edge_count: usize,
-    pub switch_block_count: usize,
-    pub max_switch_cases: usize,
-}
-
 pub use r2source::StackAddressBase;
 
 /// `SsaPrepareError::MalformedInput`, with the predicate that decided it named.
@@ -469,7 +459,6 @@ enum SsaArtifactProvenance {
 #[derive(Debug, Clone)]
 pub struct TrustedSsaArtifact {
     artifact: Arc<SsaArtifact>,
-    source_block_count: usize,
     arch: crate::Arch,
 }
 
@@ -479,7 +468,6 @@ pub struct TrustedSeal {
     sealed: Sealed,
     machine_context: SourceMachineContext,
     finish: Finish,
-    source_block_count: usize,
     arch: crate::Arch,
     /// The heap live as the seal began, which the preparation's trace measures from.
     entry_bytes: Option<usize>,
@@ -588,7 +576,6 @@ impl TrustedSeal {
             sealed,
             machine_context,
             finish,
-            source_block_count,
             arch,
             entry_bytes,
         } = self;
@@ -614,7 +601,6 @@ impl TrustedSeal {
         }
         Ok(TrustedSsaArtifact {
             artifact: Arc::new(artifact),
-            source_block_count,
             arch,
         })
     }
@@ -634,7 +620,6 @@ struct Constructed {
     function: Prepared,
     machine_context: SourceMachineContext,
     finish: Finish,
-    source_block_count: usize,
     arch: crate::Arch,
     /// What the recovered result's closed-world decision takes for granted.
     closed_premises: &'static [r2source::Premise],
@@ -887,7 +872,6 @@ impl Constructed {
             mut function,
             machine_context,
             finish,
-            source_block_count,
             arch,
             closed_premises,
             callee_premises,
@@ -916,7 +900,6 @@ impl Constructed {
             sealed,
             machine_context,
             finish,
-            source_block_count,
             arch,
             entry_bytes,
         })
@@ -3389,7 +3372,6 @@ impl TrustedSsaArtifact {
                 native_spans: Some(native_spans),
                 body_boundary,
             },
-            source_block_count: blocks.len(),
             arch,
         })
     }
@@ -3414,19 +3396,6 @@ impl TrustedSsaArtifact {
     /// wrapper. Equal content from an independent allocation is not enough.
     pub fn shares_artifact(&self, artifact: &Arc<SsaArtifact>) -> bool {
         Arc::ptr_eq(&self.artifact, artifact)
-    }
-
-    /// How many blocks the trusted lift produced.
-    ///
-    /// The p-code itself used to be retained here as evidence of the lift
-    /// event. Nothing read it: preparation consumes it into the SSA function
-    /// and the graph, native spans are separate evidence in the obligation
-    /// inventory, and the only question anyone asked of the blocks afterwards
-    /// was how many there were. On one 501-block function that retention was
-    /// fourteen megabytes, held for the life of the artifact and of the cache
-    /// entry that keeps it.
-    pub const fn source_block_count(&self) -> usize {
-        self.source_block_count
     }
 
     /// Architecture extracted from the same embedded trusted Sleigh profile.
@@ -5024,40 +4993,6 @@ impl SSAFunction {
     /// Check if block A dominates block B.
     pub fn dominates(&self, a: u64, b: u64) -> bool {
         self.domtree.dominates(a, b)
-    }
-
-    /// Summarize CFG features that are useful for conservative decompiler preflight.
-    ///
-    /// This is intentionally query-only: it reports structure, but does not encode
-    /// fallback policy or mutate SSA state.
-    pub fn cfg_risk_summary(&self) -> CFGRiskSummary {
-        let back_edges = self.cfg.collect_back_edges();
-        let back_edge_count = back_edges.values().map(Vec::len).sum();
-        let loop_count = back_edges.len();
-        let mut switch_block_count = 0usize;
-        let mut max_switch_cases = 0usize;
-
-        for &addr in &self.block_order {
-            if let Some(crate::cfg::BlockTerminator::Switch { cases, default }) =
-                self.cfg.get_block(addr).map(|block| &block.terminator)
-            {
-                switch_block_count += 1;
-                let case_count = cases.len() + usize::from(default.is_some());
-                max_switch_cases = max_switch_cases.max(case_count);
-            }
-        }
-
-        // The program's blocks: the entry-edge block is the graph's own.
-        let block_count = self.num_blocks().max(self.cfg.block_addrs().count())
-            - usize::from(self.cfg.has_entry_edge());
-
-        CFGRiskSummary {
-            block_count,
-            loop_count,
-            back_edge_count,
-            switch_block_count,
-            max_switch_cases,
-        }
     }
 
     /// Get the immediate dominator of a block.

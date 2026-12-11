@@ -278,30 +278,20 @@ fn lifted_returning_object(declared: bool) -> r2sleigh_lift::TrustedLiftedFuncti
 
 /// The C for that function in a program whose object at 0x2000 is, where `declared`, an `int32_t`.
 fn rendered_returning_object(declared: bool) -> String {
-    let embedded = r2sleigh_lift::embedded_machine("x86-64").expect("an x86-64 machine");
     let lifted = lifted_returning_object(declared);
     let artifact = r2ssa::TrustedSsaArtifact::prepare(lifted).expect("a prepared body");
-    let input = r2engine::EngineFunctionDecompileRequestInput::single_function(
-        r2engine::EngineFunctionInput {
-            function_name: "sym.object".to_owned(),
-            function_addr: 0x1000,
-            blocks: Vec::new(),
-            arch: Some(r2ssa::Arch::new(embedded.arch)),
-            semantic_metadata_enabled: true,
-            source_snapshot: None,
-        },
-        Some(64),
-        r2types::ParsedExternalContext {
-            program_extents: r2types::ProgramExtents::new([(0x1000, 0x1007), (0x2000, 0x2004)]),
-            ..r2types::ParsedExternalContext::default()
-        },
-    )
-    .with_input_quality(r2engine::EngineFunctionInputQuality::complete(1))
-    .with_trusted_ssa(std::sync::Arc::new(artifact));
-    r2engine::EngineSession::new()
-        .decompile_function_from_input(input)
-        .output
-        .into_text()
+    let context = r2types::ParsedExternalContext {
+        program_extents: r2types::ProgramExtents::new([(0x1000, 0x1007), (0x2000, 0x2004)]),
+        ..r2types::ParsedExternalContext::default()
+    };
+    let input =
+        r2engine::EngineFunctionDecompileRequestInput::new(std::sync::Arc::new(artifact), context);
+    let session = r2engine::EngineSession::new();
+    let sealed = session
+        .seal_function_from_input(input)
+        .unwrap_or_else(|refused| panic!("a sealed analysis: {}", refused.output));
+    let control = r2engine::EngineExecutionControl::default();
+    session.render_sealed(&sealed, &control).output.into_text()
 }
 
 #[test]

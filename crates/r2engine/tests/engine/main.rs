@@ -28,7 +28,6 @@ mod imports;
 mod lane_flow;
 mod language;
 mod layouts;
-mod legacy_route_interlock;
 mod linked_guard;
 mod listing;
 mod load_base;

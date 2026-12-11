@@ -204,10 +204,6 @@ impl SsaExecutionControl {
         Self::new(cancellation, None)
     }
 
-    pub fn with_deadline(deadline: Instant) -> Self {
-        Self::new(SsaCancellationToken::default(), Some(deadline))
-    }
-
     pub fn deadline(&self) -> Option<Instant> {
         self.deadline
     }

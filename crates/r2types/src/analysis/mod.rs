@@ -41,13 +41,6 @@ pub struct TypeAnalysis {
     callee_signatures: BTreeMap<u64, crate::SourceOwnedCalleeSignature>,
 }
 
-#[derive(Debug, Clone)]
-pub struct DecompileFinalization {
-    pub kind: crate::DecompileRouteKind,
-    pub reason: String,
-    pub fallback_comment: Option<String>,
-}
-
 impl TypeAnalysis {
     pub fn source(&self) -> &SsaArtifact {
         self.source.as_ref()
@@ -183,20 +176,7 @@ impl TypeAnalysis {
         self.function_facts.report().type_facts()
     }
 
-    pub fn finalize_for_decompile(
-        mut self,
-        finalization: DecompileFinalization,
-    ) -> Result<SourceOwnedFunctionFacts, FinalizationRefused> {
-        if !self.function_facts.stamp_route(
-            finalization.kind,
-            finalization.reason,
-            finalization.fallback_comment,
-        ) {
-            return Err(FinalizationRefused {
-                error: TypeAnalysisError::IncompatibleDecompileRoute,
-                facts: Box::new(self.function_facts.into_report()),
-            });
-        }
+    pub fn finalize_for_decompile(self) -> Result<SourceOwnedFunctionFacts, FinalizationRefused> {
         SourceOwnedFunctionFacts::seal_with_callee_signatures(
             self.source,
             self.function_facts,
@@ -225,7 +205,6 @@ pub enum TypeAnalysisError {
     IncoherentMachineMemoryModel,
     AssumptionSetMismatch,
     FunctionFactsSourceMismatch,
-    IncompatibleDecompileRoute,
     DerivedSignatureMismatch,
     DerivedTypeFactsMismatch,
     SourceEnrichmentFailed,

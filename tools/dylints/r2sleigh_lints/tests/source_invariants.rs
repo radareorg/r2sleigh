@@ -282,13 +282,12 @@ fn assert_retired(crate_name: &str, production: View<'_>, retired: &[(&str, &str
     );
 }
 
-/// Decompile route and refusal policy has one owner, `r2engine`, and one
-/// carrier, `FunctionFacts::decompile_route`. The seams that let a route or a
-/// refusal travel beside it, and the caches that let an old answer stand in
-/// for a new analysis, were deleted; none may come back in any file.
+/// A refusal has one carrier, the response's listing, and one owner, `r2engine`. The seams that let
+/// a route or a refusal travel beside it, and the caches that let an old answer stand in for a new
+/// analysis, were deleted; none may come back in any file.
 #[test]
 fn r2engine_retired_route_cache_and_mutation_seams_stay_deleted() {
-    const ROUTE: &str = "a route beside FunctionFacts::decompile_route is a second owner of it";
+    const ROUTE: &str = "a route beside the refusal it states is a second owner of it";
     const SEAL: &str = "facts are sealed once, by finalize_for_decompile, and not edited after";
     const EVIDENCE: &str =
         "prepared evidence is derived by its r2types owner, not set by the engine";
@@ -404,7 +403,7 @@ fn r2engine_seals_source_owned_facts_exactly_once() {
         .item("pub fn finalize_for_decompile(")
         .parameters();
     assert!(
-        finalize.contains("mut self") && !finalize.contains("&mut self"),
+        finalize.contains("self") && !finalize.contains("&self") && !finalize.contains("&mut self"),
         "finalize_for_decompile must consume its TypeAnalysis: {finalize}"
     );
 }
@@ -432,8 +431,8 @@ fn r2engine_decompile_response_carries_function_facts_not_a_route_decision() {
 }
 
 /// The request that drives a decompile is the engine's own. Outside callers
-/// build it through the checked input's constructors, which run the
-/// input-quality check, and cannot set its fields.
+/// build it from a trusted artifact through the input's constructors, and
+/// cannot set its fields.
 #[test]
 fn r2engine_raw_decompile_requests_stay_private() {
     let engine = production("crates/r2engine/src");
@@ -458,10 +457,10 @@ fn r2engine_raw_decompile_requests_stay_private() {
     );
 }
 
-/// A route, refusal comment, callee resolution or type facts beside a decompile request or route
-/// planning would be a second owner of what `FunctionFacts` states (D699).
+/// A route, refusal comment, callee resolution or type facts beside a decompile request would be a
+/// second owner of what `FunctionFacts` states (D699).
 #[test]
-fn r2engine_decompile_request_and_route_planning_read_function_facts_only() {
+fn r2engine_decompile_request_reads_function_facts_only() {
     let engine = production("crates/r2engine/src");
     let engine = engine.view();
     let request = engine.item("struct EngineDecompileRequest<");
@@ -470,19 +469,54 @@ fn r2engine_decompile_request_and_route_planning_read_function_facts_only() {
         "callee_resolution",
         "route",
         "type_facts",
+        "FunctionTypeFacts",
     ] {
         assert!(
             !request.contains(side_channel),
             "EngineDecompileRequest must not carry {side_channel} beside its sealed analysis:\n{request}"
         );
     }
-    let planning = engine.item("fn decompile_route_decision(").parameters();
-    for side_channel in ["FunctionTypeFacts", "type_facts"] {
-        assert!(
-            !planning.contains(side_channel),
-            "route planning must read type facts through FunctionFacts, not {side_channel}:\n{planning}"
-        );
-    }
+}
+
+/// The plugin-era route contract decided nothing: every function took one route, and its request
+/// carried a lift the trusted artifact already owns. It was deleted (D778) and stays deleted.
+#[test]
+fn the_plugin_era_route_contract_stays_deleted() {
+    const ROUTE: &str = "a route that answers the same for every function decides nothing";
+    const INPUT: &str = "the trusted artifact owns the lift; a request carries no second copy";
+    let engine = production("crates/r2engine/src");
+    assert_retired(
+        "r2engine",
+        engine.view(),
+        &[
+            ("EnginePlan", ROUTE),
+            ("EngineRequestKind", ROUTE),
+            ("EngineRouteDecision", ROUTE),
+            ("EngineTypedRouteDecision", ROUTE),
+            ("EngineRequestPlan", ROUTE),
+            ("EngineDiagnostics", ROUTE),
+            ("fn decompile_route_decision(", ROUTE),
+            ("fn semantic_route_plan(", ROUTE),
+            ("fn select_engine_plan(", ROUTE),
+            ("DecompileRouteKind", ROUTE),
+            ("EngineFunctionInput", INPUT),
+            ("fn decompile_function_from_input(", INPUT),
+            ("fn lifted_block_count(", INPUT),
+        ],
+    );
+    let types = production("crates/r2types/src");
+    assert_retired(
+        "r2types",
+        types.view(),
+        &[
+            ("DecompileRouteFacts", ROUTE),
+            ("DecompileRouteKind", ROUTE),
+            ("DecompileFinalization", ROUTE),
+            ("IncompatibleDecompileRoute", ROUTE),
+            ("fn stamp_route(", ROUTE),
+            ("FunctionInputQualityFacts", INPUT),
+        ],
+    );
 }
 
 /// Rendered C comes only from sealed facts, so text a test reads back is what native facts

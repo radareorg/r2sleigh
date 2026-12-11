@@ -14,19 +14,6 @@ fn register_assumption(id: &str, name: &str, value: u64) -> r2ssa::AnalysisAssum
     }
 }
 
-fn test_decompile_route(
-    kind: r2types::DecompileRouteKind,
-    reason: Option<&str>,
-    fallback_comment: Option<&str>,
-) -> r2types::DecompileRouteFacts {
-    r2types::DecompileRouteFacts {
-        kind,
-        reason: reason.map(str::to_string),
-        fallback_comment: fallback_comment.map(str::to_string),
-        use_prepared_semantic_view: kind == r2types::DecompileRouteKind::Standard,
-    }
-}
-
 fn const_return_blocks(addr: u64, value: u64) -> Vec<R2ILBlock> {
     let mut block = R2ILBlock::new(addr, 4);
     block.push(r2il::R2ILOp::Return {
@@ -263,20 +250,17 @@ fn authoritative_source_interface_reaches_prepared_ssa_through_request() {
         target: r2il::Varnode::register(0x30, 8),
     };
     let arch = x86_64_result_arch();
-    let request =
-        EngineAnalyzeRequest::full_semantics_for_function(EngineAnalyzeFunctionRequestInput {
-            function: EngineFunctionInput {
-                function_name: "sym.snapshot".to_string(),
-                function_addr: 0x401000,
-                blocks,
-                arch: Some(arch),
-                source_snapshot: Some(snapshot.clone()),
-                semantic_metadata_enabled: false,
-            },
-            ptr_bits: Some(64),
-            parsed_context: r2types::ParsedExternalContext::default(),
-            include_interproc_summary_set: false,
-        });
+    let request = EngineAnalyzeRequest::full_semantics_from_input(EngineAnalyzeRequestInput {
+        function_name: "sym.snapshot".to_string(),
+        function_addr: 0x401000,
+        blocks,
+        arch: Some(arch),
+        source_snapshot: Some(snapshot.clone()),
+        semantic_metadata_enabled: false,
+        ptr_bits: Some(64),
+        parsed_context: r2types::ParsedExternalContext::default(),
+        include_interproc_summary_set: false,
+    });
     assert!(Arc::ptr_eq(
         request.source_snapshot.as_ref().expect("request snapshot"),
         &snapshot
@@ -321,20 +305,17 @@ fn absent_source_snapshot_refuses_before_ssa_construction() {
     let blocks = const_return_blocks(0x401000, 0);
     let arch = x86_64_result_arch();
     let session = EngineSession::new();
-    let request =
-        EngineAnalyzeRequest::full_semantics_for_function(EngineAnalyzeFunctionRequestInput {
-            function: EngineFunctionInput {
-                function_name: "sym.no_snapshot".to_string(),
-                function_addr: 0x401000,
-                blocks,
-                arch: Some(arch),
-                source_snapshot: None,
-                semantic_metadata_enabled: false,
-            },
-            ptr_bits: Some(64),
-            parsed_context: r2types::ParsedExternalContext::default(),
-            include_interproc_summary_set: false,
-        });
+    let request = EngineAnalyzeRequest::full_semantics_from_input(EngineAnalyzeRequestInput {
+        function_name: "sym.no_snapshot".to_string(),
+        function_addr: 0x401000,
+        blocks,
+        arch: Some(arch),
+        source_snapshot: None,
+        semantic_metadata_enabled: false,
+        ptr_bits: Some(64),
+        parsed_context: r2types::ParsedExternalContext::default(),
+        include_interproc_summary_set: false,
+    });
 
     let refusal = session
         .analyze_checked(request)
@@ -516,24 +497,6 @@ fn analyze_request_input_builder_owns_parts_and_pointer_width() {
         explicit.semantic_mode,
         EngineSemanticMode::Optional
     ));
-
-    let grouped =
-        EngineAnalyzeRequest::full_semantics_for_function(EngineAnalyzeFunctionRequestInput {
-            function: EngineFunctionInput {
-                function_name: "sym.grouped".to_string(),
-                function_addr: 0x403000,
-                blocks: const_return_blocks(0x403000, 0),
-                arch: explicit.arch,
-                source_snapshot: Some(test_source_snapshot("sym.grouped/rev1")),
-                semantic_metadata_enabled: false,
-            },
-            ptr_bits: Some(32),
-            parsed_context: r2types::ParsedExternalContext::default(),
-            include_interproc_summary_set: false,
-        });
-    assert_eq!(grouped.function_name, "sym.grouped");
-    assert_eq!(grouped.ptr_bits, 32);
-    assert!(matches!(grouped.semantic_mode, EngineSemanticMode::Full));
 }
 
 #[test]
@@ -619,96 +582,6 @@ fn interproc_summary_build_uses_only_trusted_callee_bodies() {
 }
 
 #[test]
-fn cfg_risk_summary_counts_a_switch_case_back_edge_alongside_a_self_loop() {
-    let mut entry = R2ILBlock::new(0x1000, 4);
-    entry.push(r2il::R2ILOp::CBranch {
-        target: r2il::Varnode::constant(0x1000, 8),
-        cond: r2il::Varnode::constant(1, 1),
-    });
-    let mut switch = R2ILBlock::new(0x1004, 4);
-    switch.switch_info = Some(r2il::SwitchInfo {
-        switch_addr: 0x1004,
-        default_target: Some(0x1008),
-        cases: vec![r2il::SwitchCase {
-            value: 0,
-            target: 0x1000,
-        }],
-    });
-
-    let blocks = [entry, switch];
-    let summary = r2ssa::CFG::from_blocks(&blocks)
-        .expect("cfg should build")
-        .risk_summary();
-
-    assert_eq!(summary.block_count, 2);
-    assert_eq!(summary.loop_count, 1);
-    // Two edges re-enter the entry: the block's own conditional branch and
-    // the switch case. A summary that folded them into one would under-count
-    // exactly the shape the guard's back-edge threshold exists to catch.
-    assert_eq!(summary.back_edge_count, 2);
-    assert_eq!(summary.switch_block_count, 1);
-    assert_eq!(summary.max_switch_cases, 2);
-}
-
-fn self_looping_blocks(base: u64, loop_count: usize) -> Vec<R2ILBlock> {
-    let mut blocks = Vec::with_capacity(loop_count + 1);
-    for index in 0..loop_count {
-        let addr = base + (index as u64) * 4;
-        let mut block = R2ILBlock::new(addr, 4);
-        block.push(r2il::R2ILOp::CBranch {
-            target: r2il::Varnode::constant(addr, 8),
-            cond: r2il::Varnode::constant(1, 1),
-        });
-        blocks.push(block);
-    }
-    let mut exit = R2ILBlock::new(base + (loop_count as u64) * 4, 4);
-    exit.push(r2il::R2ILOp::Return {
-        target: r2il::Varnode::constant(0, 8),
-    });
-    blocks.push(exit);
-    blocks
-}
-
-#[test]
-fn cfg_risk_summary_reads_the_same_counters_the_ssa_summary_reports() {
-    let blocks = self_looping_blocks(0x3000, 9);
-    let prepared =
-        r2ssa::SSAFunction::from_blocks_raw_no_arch(&blocks).expect("raw SSA should build");
-    let from_cfg = r2ssa::CFG::from_blocks(&blocks)
-        .expect("cfg should build")
-        .risk_summary();
-
-    assert_eq!(
-        from_cfg,
-        prepared.cfg_risk_summary(),
-        "the cheap CFG derivation must report what renamed SSA reports"
-    );
-    assert_eq!(from_cfg.loop_count, 9);
-}
-
-#[test]
-fn cfg_risk_summary_answers_for_input_whose_raw_ssa_will_not_form() {
-    // An unreachable block that jumps into the entry leaves a predecessor
-    // outside the domain SSA retains, so preparation refuses the input.
-    let mut blocks = self_looping_blocks(0x4000, 9);
-    let mut orphan = R2ILBlock::new(0x4100, 4);
-    orphan.push(r2il::R2ILOp::Branch {
-        target: r2il::Varnode::constant(0x4000, 8),
-    });
-    blocks.push(orphan);
-
-    assert!(r2ssa::SSAFunction::from_blocks_raw_no_arch(&blocks).is_none());
-    // The two derivations do not accept the same inputs. Anything that
-    // reintroduces a block-level guard has to decide what this input is,
-    // because the CFG still summarizes it while the SSA phase is going to
-    // refuse it as malformed under its own reason.
-    let summary = r2ssa::CFG::from_blocks(&blocks)
-        .expect("cfg should build")
-        .risk_summary();
-    assert_eq!(summary.loop_count, 9, "the CFG alone still answers");
-}
-
-#[test]
 fn analyze_reports_planning_time() {
     let session = EngineSession::new();
     let request = EngineAnalyzeRequest {
@@ -747,20 +620,19 @@ fn analyze_reports_planning_time() {
         EnginePhaseStatus::Executed
     );
 
-    let decompiled = session.decompile_function_from_input(
-        EngineFunctionDecompileRequestInput::single_function(
-            EngineFunctionInput {
-                function_name: "sym.zero".to_string(),
-                function_addr: 0x401000,
-                blocks: const_return_blocks(0x401000, 0),
-                arch: Some(x86_64_result_arch()),
-                source_snapshot: Some(exact_empty_test_source_snapshot("sym.zero/decompile/rev1")),
-                semantic_metadata_enabled: false,
-            },
-            Some(64),
-            r2types::ParsedExternalContext::default(),
-        ),
-    );
+    let decompiled = session.decompile_function(EngineFunctionDecompileRequest {
+        analysis: EngineAnalyzeRequest::full_semantics_from_input(EngineAnalyzeRequestInput {
+            function_name: "sym.zero".to_string(),
+            function_addr: 0x401000,
+            blocks: const_return_blocks(0x401000, 0),
+            arch: Some(x86_64_result_arch()),
+            source_snapshot: Some(exact_empty_test_source_snapshot("sym.zero/decompile/rev1")),
+            ptr_bits: Some(64),
+            semantic_metadata_enabled: false,
+            parsed_context: r2types::ParsedExternalContext::default(),
+            include_interproc_summary_set: true,
+        }),
+    });
     assert_eq!(
         decompiled.metrics.phase_timings.len(),
         EnginePhase::ALL.len()
@@ -786,21 +658,34 @@ impl EngineSession {
     }
 }
 
+/// A decompile's analysis of `blocks` under a fresh snapshot, as a trusted artifact's would run.
+fn test_decompile_analysis(function_name: &str, blocks: Vec<R2ILBlock>) -> EngineAnalyzeRequest {
+    EngineAnalyzeRequest::full_semantics_from_input(EngineAnalyzeRequestInput {
+        function_name: function_name.to_string(),
+        function_addr: blocks.first().map_or(0, |block| block.addr),
+        blocks,
+        arch: None,
+        source_snapshot: Some(test_source_snapshot(&format!("{function_name}/rev1"))),
+        ptr_bits: Some(64),
+        semantic_metadata_enabled: false,
+        parsed_context: r2types::ParsedExternalContext::default(),
+        include_interproc_summary_set: true,
+    })
+}
+
 fn controlled_ssa_test_request(
     function_name: &str,
     blocks: Vec<R2ILBlock>,
 ) -> EngineAnalyzeRequest {
-    EngineAnalyzeRequest::full_semantics_for_function(EngineAnalyzeFunctionRequestInput {
-        function: EngineFunctionInput {
-            function_name: function_name.to_string(),
-            function_addr: blocks.first().map(|block| block.addr).unwrap_or(0),
-            blocks,
-            arch: None,
-            source_snapshot: Some(test_source_snapshot(&format!(
-                "{function_name}/controlled/rev1"
-            ))),
-            semantic_metadata_enabled: false,
-        },
+    EngineAnalyzeRequest::full_semantics_from_input(EngineAnalyzeRequestInput {
+        function_name: function_name.to_string(),
+        function_addr: blocks.first().map(|block| block.addr).unwrap_or(0),
+        blocks,
+        arch: None,
+        source_snapshot: Some(test_source_snapshot(&format!(
+            "{function_name}/controlled/rev1"
+        ))),
+        semantic_metadata_enabled: false,
         ptr_bits: Some(64),
         parsed_context: r2types::ParsedExternalContext::default(),
         include_interproc_summary_set: false,
@@ -860,17 +745,12 @@ fn controlled_r2dec_sealed() -> SealedFunctionAnalysis {
     )
     .expect("source-owned test facts");
     let source_owned_facts = type_analysis
-        .finalize_for_decompile(r2types::DecompileFinalization {
-            kind: r2types::DecompileRouteKind::Standard,
-            reason: "controlled r2dec residual test".to_string(),
-            fallback_comment: None,
-        })
-        .expect("compatible controlled r2dec route");
+        .finalize_for_decompile()
+        .expect("a sealed controlled r2dec analysis");
     SealedFunctionAnalysis {
         function_name: "sym.r2dec_controlled".to_string(),
         source_owned_facts,
         trusted_ssa: None,
-        input_quality: None,
         render_target: EngineRenderTarget {
             architecture: "x86-64".to_string(),
             ptr_bits: 64,
@@ -1052,24 +932,19 @@ fn inner_stops_keep_exact_audits(polled: &[EnginePhase]) {
             response.metrics.phase_timings[EnginePhase::FfiConversion as usize].status,
             EnginePhaseStatus::NotExecuted
         );
-        assert_eq!(
-            response.diagnostics.route_reason.as_deref(),
-            Some(expected_reason.as_str()),
-            "an execution stop remains primary over audits retained from the partial render"
-        );
+        let refused = match &response.output {
+            EngineRendering::Listing { reason, .. } => Some(reason.as_str()),
+            EngineRendering::Function(_) => None,
+        };
         if phase == EnginePhase::Rendering {
             assert_eq!(response.effect_obligations(), completed_effect_obligations);
             assert!(
                 !response.output.text().trim().is_empty(),
                 "the stopped render retains the partial output it reached"
             );
-            assert!(
-                response
-                    .diagnostics
-                    .refusal
-                    .as_deref()
-                    .is_some_and(|value| value.contains(&expected_reason)),
-                "the execution stop must remain the response refusal: {}",
+            assert_eq!(
+                refused, None,
+                "the body reached is kept: {}",
                 response.output
             );
         } else {
@@ -1077,20 +952,7 @@ fn inner_stops_keep_exact_audits(polled: &[EnginePhase]) {
                 response.effect_obligations(),
                 EffectObligationAudit::NOT_RUN
             );
-            assert!(
-                response
-                    .diagnostics
-                    .refusal
-                    .as_deref()
-                    .is_some_and(|refusal| refusal.contains(&expected_reason))
-            );
-            assert_eq!(
-                response
-                    .function_facts
-                    .decompile_route()
-                    .map(|route| route.kind),
-                Some(r2types::DecompileRouteKind::FallbackComment)
-            );
+            assert_eq!(refused, Some(expected_reason.as_str()));
             assert!(response.output.text().starts_with("/* r2sleigh refused"));
             assert!(!response.output.text().contains("() {"));
         }
@@ -1257,25 +1119,12 @@ fn refused_effect_obligations_produce_a_typed_engine_refusal() {
         EnginePhaseStatus::Refused,
         render_time,
     );
-    let sentinel_quality = r2types::FunctionInputQualityFacts {
-        expected_blocks: 7,
-        lifted_blocks: 7,
-        actual_lifted_blocks: 7,
-        read_failures: 0,
-        invalid_blocks: 0,
-        null_lift_failures: 0,
-        truncated_blocks: 0,
-        refusal_reason: None,
-    };
+    let sentinel_facts = std::sync::Arc::new(FunctionFacts::default());
     let response = refused_decompile_response_with_metrics_and_audits(
         "sym.effect_refusal",
         &reason,
-        None,
         metrics,
-        EngineDiagnostics::default(),
-        Some(std::sync::Arc::new(
-            FunctionFacts::default().with_input_quality(sentinel_quality.clone()),
-        )),
+        Some(std::sync::Arc::clone(&sentinel_facts)),
         obligation_ledger,
     );
 
@@ -1284,23 +1133,15 @@ fn refused_effect_obligations_produce_a_typed_engine_refusal() {
         response.metrics.phase_timings[EnginePhase::Rendering as usize].status,
         EnginePhaseStatus::Refused
     );
-    assert_eq!(
-        response.diagnostics.route_reason.as_deref(),
-        Some(reason.as_str())
-    );
-    assert!(
-        response
-            .diagnostics
-            .refusal
-            .as_deref()
-            .is_some_and(|value| value.contains(reason.as_str()))
-    );
+    assert!(matches!(
+        &response.output,
+        EngineRendering::Listing { reason: refused, .. } if *refused == reason
+    ));
     assert!(response.output.text().starts_with("/* r2sleigh refused"));
     assert!(effect_obligation_refusal_reason(EffectObligationAudit::NOT_RUN).is_none());
-    assert_eq!(
-        response.function_facts.input_quality(),
-        Some(&sentinel_quality),
-        "late effect refusal replaces only the route and retains existing function facts"
+    assert!(
+        std::sync::Arc::ptr_eq(&response.function_facts, &sentinel_facts),
+        "a late effect refusal retains the function facts it was handed"
     );
     assert!(
         effect_obligation_refusal_reason(EffectObligationAudit {
@@ -1479,21 +1320,18 @@ fn engine_execution_control_translates_combined_ssa_control() {
 fn analyze_checked_refuses_pre_cancelled_request_with_full_phase_report() {
     let cancellation = EngineCancellationToken::default();
     cancellation.cancel();
-    let request =
-        EngineAnalyzeRequest::full_semantics_for_function(EngineAnalyzeFunctionRequestInput {
-            function: EngineFunctionInput {
-                function_name: "sym.cancelled".to_string(),
-                function_addr: 0x401000,
-                blocks: const_return_blocks(0x401000, 0),
-                arch: None,
-                source_snapshot: Some(test_source_snapshot("sym.cancelled/rev1")),
-                semantic_metadata_enabled: false,
-            },
-            ptr_bits: Some(64),
-            parsed_context: r2types::ParsedExternalContext::default(),
-            include_interproc_summary_set: false,
-        })
-        .with_cancellation(cancellation);
+    let request = EngineAnalyzeRequest::full_semantics_from_input(EngineAnalyzeRequestInput {
+        function_name: "sym.cancelled".to_string(),
+        function_addr: 0x401000,
+        blocks: const_return_blocks(0x401000, 0),
+        arch: None,
+        source_snapshot: Some(test_source_snapshot("sym.cancelled/rev1")),
+        semantic_metadata_enabled: false,
+        ptr_bits: Some(64),
+        parsed_context: r2types::ParsedExternalContext::default(),
+        include_interproc_summary_set: false,
+    })
+    .with_cancellation(cancellation);
 
     let refusal = EngineSession::new()
         .analyze_checked(request)
@@ -1508,10 +1346,6 @@ fn analyze_checked_refuses_pre_cancelled_request_with_full_phase_report() {
             .iter()
             .all(|timing| timing.status == EnginePhaseStatus::Refused)
     );
-    assert_eq!(
-        refusal.diagnostics.refusal.as_deref(),
-        Some(refusal.reason.as_str())
-    );
 }
 
 #[test]
@@ -1519,21 +1353,11 @@ fn decompile_expired_deadline_returns_actionable_refusal_without_c() {
     let deadline = Instant::now()
         .checked_sub(Duration::from_millis(1))
         .expect("deadline before now");
-    let input = EngineFunctionDecompileRequestInput::single_function(
-        EngineFunctionInput {
-            function_name: "sym.expired".to_string(),
-            function_addr: 0x401000,
-            blocks: const_return_blocks(0x401000, 0),
-            arch: None,
-            source_snapshot: Some(test_source_snapshot("sym.expired/rev1")),
-            semantic_metadata_enabled: false,
-        },
-        Some(64),
-        r2types::ParsedExternalContext::default(),
-    )
-    .with_deadline(deadline);
-
-    let response = EngineSession::new().decompile_function_from_input(input);
+    let control = EngineExecutionControl::new(EngineCancellationToken::default(), Some(deadline));
+    let analysis = test_decompile_analysis("sym.expired", const_return_blocks(0x401000, 0))
+        .with_execution_control(control);
+    let response =
+        EngineSession::new().decompile_function(EngineFunctionDecompileRequest { analysis });
     assert!(
         response
             .output
@@ -1541,13 +1365,10 @@ fn decompile_expired_deadline_returns_actionable_refusal_without_c() {
             .contains("deadline exceeded before snapshot_context")
     );
     assert!(!response.output.text().contains("uint64_t sym_expired"));
-    assert!(
-        response
-            .diagnostics
-            .refusal
-            .as_deref()
-            .is_some_and(|reason| reason.contains("deadline exceeded"))
-    );
+    assert!(matches!(
+        &response.output,
+        EngineRendering::Listing { reason, .. } if reason.contains("deadline exceeded")
+    ));
     assert_eq!(response.metrics.phase_timings.len(), EnginePhase::ALL.len());
     assert!(
         response
@@ -1564,24 +1385,15 @@ fn cancellation_and_deadline_coexist_and_refuse_without_partial_c() {
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(30))
         .expect("future deadline");
-    let input = EngineFunctionDecompileRequestInput::single_function(
-        EngineFunctionInput {
-            function_name: "sym.combined".to_string(),
-            function_addr: 0x401000,
-            blocks: const_return_blocks(0x401000, 7),
-            arch: None,
-            source_snapshot: Some(test_source_snapshot("sym.combined/rev1")),
-            semantic_metadata_enabled: false,
-        },
-        Some(64),
-        r2types::ParsedExternalContext::default(),
-    )
-    .with_deadline(deadline)
-    .with_cancellation(cancellation.clone());
-    assert_eq!(input.execution.deadline(), Some(deadline));
+    let control =
+        EngineExecutionControl::with_cancellation_and_deadline(cancellation.clone(), deadline);
+    let analysis = test_decompile_analysis("sym.combined", const_return_blocks(0x401000, 7))
+        .with_execution_control(control);
+    assert_eq!(analysis.execution.deadline(), Some(deadline));
     cancellation.cancel();
 
-    let response = EngineSession::new().decompile_function_from_input(input);
+    let response =
+        EngineSession::new().decompile_function(EngineFunctionDecompileRequest { analysis });
 
     assert!(
         response
@@ -1608,37 +1420,12 @@ fn engine_owns_public_guard_fallback_comments() {
 }
 
 #[test]
-fn function_analysis_artifact_request_builder_owns_analysis_policy() {
-    let request = EngineFunctionAnalysisArtifactRequest::full_semantics_for_function(
-        EngineFunctionAnalysisArtifactRequestInput {
-            function: EngineFunctionInput {
-                function_name: "dbg.artifact".to_string(),
-                function_addr: 0x6600,
-                blocks: Vec::new(),
-                arch: None,
-                source_snapshot: Some(test_source_snapshot("dbg.artifact/rev1")),
-                semantic_metadata_enabled: false,
-            },
-            ptr_bits: Some(64),
-            parsed_context: r2types::ParsedExternalContext::default(),
-        },
-    );
-
-    assert_eq!(request.analysis.function_name, "dbg.artifact");
-    assert_eq!(request.analysis.function_addr, 0x6600);
-    assert_eq!(request.analysis.ptr_bits, 64);
-    assert_eq!(request.analysis.semantic_mode, EngineSemanticMode::Full);
-    assert!(request.analysis.include_interproc_summary_set);
-}
-
-#[test]
 fn decompile_function_uses_engine_summary_preprobe_without_plugin_policy() {
     let blocks = const_return_blocks(0x401000, 0);
     let parsed_context = r2types::ParsedExternalContext::default();
     let session = EngineSession::new();
 
     let response = session.decompile_function(EngineFunctionDecompileRequest {
-        input_quality: None,
         analysis: EngineAnalyzeRequest {
             function_name: "dbg.init_node".to_string(),
             function_addr: 0x401000,
@@ -1658,345 +1445,6 @@ fn decompile_function_uses_engine_summary_preprobe_without_plugin_policy() {
     });
 
     assert!(response.output.text().contains("init_node"));
-    assert!(
-        response.function_facts.decompile_route().is_some(),
-        "decompile response should carry FunctionFacts route"
-    );
-}
-
-#[test]
-fn decompile_function_from_input_refuses_incomplete_lifted_function() {
-    let blocks = const_return_blocks(0x401000, 0);
-    let parsed_context = r2types::ParsedExternalContext::default();
-    let session = EngineSession::new();
-
-    let response = session.decompile_function_from_input(EngineFunctionDecompileRequestInput {
-        function: EngineFunctionInput {
-            function_name: "sym.partial".to_string(),
-            function_addr: 0x401000,
-            blocks,
-            arch: None,
-            source_snapshot: Some(test_source_snapshot("sym.partial/rev1")),
-            semantic_metadata_enabled: false,
-        },
-        ptr_bits: Some(64),
-        parsed_context,
-        input_quality: EngineFunctionInputQuality {
-            expected_blocks: 2,
-            lifted_blocks: 1,
-            read_failures: 1,
-            invalid_blocks: 0,
-            null_lift_failures: 0,
-            truncated_blocks: 0,
-        },
-        execution: EngineExecutionControl::default(),
-        trusted_ssa: None,
-        callee_facts: Vec::new(),
-        declared_signatures: Vec::new(),
-    });
-
-    assert!(
-        response
-            .output
-            .text()
-            .contains("incomplete lifted function input"),
-        "{}",
-        response.output
-    );
-    let route = response
-        .function_facts
-        .decompile_route()
-        .expect("refusal route must travel through FunctionFacts");
-    assert_eq!(route.kind, r2types::DecompileRouteKind::FallbackComment);
-    assert!(
-        route
-            .fallback_comment
-            .as_deref()
-            .is_some_and(|comment| comment.contains("read_failures=1")),
-        "{route:?}"
-    );
-    assert_eq!(
-        response.diagnostics.refusal,
-        route.fallback_comment.clone(),
-        "engine diagnostics must derive refusal from FunctionFacts route"
-    );
-    let quality = response
-        .input_quality
-        .as_ref()
-        .expect("input quality must remain response-local");
-    assert_eq!(quality.expected_blocks, 2);
-    assert_eq!(quality.lifted_blocks, 1);
-    assert_eq!(quality.actual_lifted_blocks, 1);
-    assert_eq!(quality.read_failures, 1);
-    assert_eq!(
-        quality.refusal_reason.as_deref(),
-        Some(
-            "incomplete lifted function input: expected_blocks=2 lifted_blocks=1 read_failures=1 invalid_blocks=0 null_lift_failures=0 truncated_blocks=0"
-        )
-    );
-}
-
-#[test]
-fn decompile_function_from_input_refuses_inconsistent_lift_quality() {
-    let blocks = const_return_blocks(0x401000, 0);
-    let parsed_context = r2types::ParsedExternalContext::default();
-    let session = EngineSession::new();
-
-    let response = session.decompile_function_from_input(EngineFunctionDecompileRequestInput {
-        function: EngineFunctionInput {
-            function_name: "sym.inconsistent".to_string(),
-            function_addr: 0x401000,
-            blocks,
-            arch: None,
-            source_snapshot: Some(test_source_snapshot("sym.inconsistent/rev1")),
-            semantic_metadata_enabled: false,
-        },
-        ptr_bits: Some(64),
-        parsed_context,
-        input_quality: EngineFunctionInputQuality::complete(2),
-        execution: EngineExecutionControl::default(),
-        trusted_ssa: None,
-        callee_facts: Vec::new(),
-        declared_signatures: Vec::new(),
-    });
-
-    assert!(
-        response
-            .output
-            .text()
-            .contains("inconsistent lifted function input"),
-        "{}",
-        response.output
-    );
-    assert!(response.output.text().contains("actual_lifted_blocks=1"));
-    let route = response
-        .function_facts
-        .decompile_route()
-        .expect("refusal route must travel through FunctionFacts");
-    assert_eq!(route.kind, r2types::DecompileRouteKind::FallbackComment);
-    assert_eq!(response.diagnostics.refusal, route.fallback_comment.clone());
-    let quality = response
-        .input_quality
-        .as_ref()
-        .expect("input quality must remain response-local");
-    assert_eq!(quality.expected_blocks, 2);
-    assert_eq!(quality.lifted_blocks, 2);
-    assert_eq!(quality.actual_lifted_blocks, 1);
-    assert!(
-        quality
-            .refusal_reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("actual_lifted_blocks=1")),
-        "{quality:?}"
-    );
-}
-
-#[test]
-fn decompile_function_from_input_refuses_zero_lifted_function() {
-    let parsed_context = r2types::ParsedExternalContext::default();
-    let session = EngineSession::new();
-
-    let response = session.decompile_function_from_input(EngineFunctionDecompileRequestInput {
-        function: EngineFunctionInput {
-            function_name: "sym.all_failed".to_string(),
-            function_addr: 0x401000,
-            blocks: Vec::new(),
-            arch: None,
-            source_snapshot: Some(test_source_snapshot("sym.all_failed/rev1")),
-            semantic_metadata_enabled: false,
-        },
-        ptr_bits: Some(64),
-        parsed_context,
-        input_quality: EngineFunctionInputQuality {
-            expected_blocks: 1,
-            lifted_blocks: 0,
-            read_failures: 0,
-            invalid_blocks: 0,
-            null_lift_failures: 1,
-            truncated_blocks: 0,
-        },
-        execution: EngineExecutionControl::default(),
-        trusted_ssa: None,
-        callee_facts: Vec::new(),
-        declared_signatures: Vec::new(),
-    });
-
-    assert!(
-        response
-            .output
-            .text()
-            .contains("empty lifted function input"),
-        "{}",
-        response.output
-    );
-    assert!(response.output.text().contains("null_lift_failures=1"));
-    let route = response
-        .function_facts
-        .decompile_route()
-        .expect("refusal route must travel through FunctionFacts");
-    assert_eq!(route.kind, r2types::DecompileRouteKind::FallbackComment);
-    assert_eq!(response.diagnostics.refusal, route.fallback_comment.clone());
-    let quality = response
-        .input_quality
-        .as_ref()
-        .expect("input quality must remain response-local");
-    assert_eq!(quality.expected_blocks, 1);
-    assert_eq!(quality.lifted_blocks, 0);
-    assert_eq!(quality.actual_lifted_blocks, 0);
-    assert_eq!(quality.null_lift_failures, 1);
-    assert!(
-        quality
-            .refusal_reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("empty lifted function input")),
-        "{quality:?}"
-    );
-}
-
-#[test]
-fn decompile_function_from_input_refuses_zero_expected_blocks() {
-    let parsed_context = r2types::ParsedExternalContext::default();
-    let session = EngineSession::new();
-
-    let response = session.decompile_function_from_input(EngineFunctionDecompileRequestInput {
-        function: EngineFunctionInput {
-            function_name: "sym.empty".to_string(),
-            function_addr: 0x401000,
-            blocks: Vec::new(),
-            arch: None,
-            source_snapshot: Some(test_source_snapshot("sym.empty/rev1")),
-            semantic_metadata_enabled: false,
-        },
-        ptr_bits: Some(64),
-        parsed_context,
-        input_quality: EngineFunctionInputQuality::complete(0),
-        execution: EngineExecutionControl::default(),
-        trusted_ssa: None,
-        callee_facts: Vec::new(),
-        declared_signatures: Vec::new(),
-    });
-
-    assert!(
-        response
-            .output
-            .text()
-            .contains("empty lifted function input"),
-        "{}",
-        response.output
-    );
-    assert!(response.output.text().contains("expected_blocks=0"));
-    let route = response
-        .function_facts
-        .decompile_route()
-        .expect("refusal route must travel through FunctionFacts");
-    assert_eq!(route.kind, r2types::DecompileRouteKind::FallbackComment);
-    assert_eq!(response.diagnostics.refusal, route.fallback_comment.clone());
-    let quality = response
-        .input_quality
-        .as_ref()
-        .expect("input quality must remain response-local");
-    assert_eq!(quality.expected_blocks, 0);
-    assert_eq!(quality.lifted_blocks, 0);
-    assert_eq!(quality.actual_lifted_blocks, 0);
-    assert!(
-        quality
-            .refusal_reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("expected_blocks=0")),
-        "{quality:?}"
-    );
-}
-
-#[test]
-fn decompile_function_from_input_attaches_complete_input_quality() {
-    let blocks = const_return_blocks(0x401000, 0);
-    let parsed_context = r2types::ParsedExternalContext::default();
-    let session = EngineSession::new();
-
-    let response = session.decompile_function_from_input(EngineFunctionDecompileRequestInput {
-        function: EngineFunctionInput {
-            function_name: "sym.complete".to_string(),
-            function_addr: 0x401000,
-            blocks,
-            arch: None,
-            source_snapshot: Some(test_source_snapshot("sym.complete/rev1")),
-            semantic_metadata_enabled: false,
-        },
-        ptr_bits: Some(64),
-        parsed_context,
-        input_quality: EngineFunctionInputQuality::complete(1),
-        execution: EngineExecutionControl::default(),
-        trusted_ssa: None,
-        callee_facts: Vec::new(),
-        declared_signatures: Vec::new(),
-    });
-
-    let quality = response
-        .input_quality
-        .as_ref()
-        .expect("complete input quality must remain response-local");
-    assert!(quality.is_complete(), "{quality:?}");
-    assert_eq!(quality.expected_blocks, 1);
-    assert_eq!(quality.lifted_blocks, 1);
-    assert_eq!(quality.actual_lifted_blocks, 1);
-    assert_eq!(quality.refusal_reason, None);
-}
-
-#[test]
-fn decompile_function_refuses_incomplete_optional_input_quality() {
-    let blocks = const_return_blocks(0x401000, 0);
-    let parsed_context = r2types::ParsedExternalContext::default();
-    let session = EngineSession::new();
-
-    let response = session.decompile_function(EngineFunctionDecompileRequest {
-        input_quality: Some(EngineFunctionInputQuality {
-            expected_blocks: 2,
-            lifted_blocks: 1,
-            read_failures: 1,
-            invalid_blocks: 0,
-            null_lift_failures: 0,
-            truncated_blocks: 0,
-        }),
-        analysis: EngineAnalyzeRequest {
-            function_name: "sym.direct_partial".to_string(),
-            function_addr: 0x401000,
-            blocks,
-            arch: None,
-            source_snapshot: Some(test_source_snapshot("sym.direct_partial/rev1")),
-            trusted_ssa: None,
-            callee_facts: Vec::new(),
-            declared_signatures: Vec::new(),
-            ptr_bits: 64,
-            semantic_metadata_enabled: false,
-            parsed_context,
-            semantic_mode: EngineSemanticMode::Full,
-            include_interproc_summary_set: true,
-            execution: EngineExecutionControl::default(),
-        },
-    });
-
-    assert!(
-        response
-            .output
-            .text()
-            .contains("incomplete lifted function input"),
-        "{}",
-        response.output
-    );
-    let route = response
-        .function_facts
-        .decompile_route()
-        .expect("refusal route must travel through FunctionFacts");
-    assert_eq!(route.kind, r2types::DecompileRouteKind::FallbackComment);
-    let quality = response
-        .input_quality
-        .as_ref()
-        .expect("direct decompile refusal must retain input quality");
-    assert_eq!(quality.expected_blocks, 2);
-    assert_eq!(quality.lifted_blocks, 1);
-    assert_eq!(quality.actual_lifted_blocks, 1);
-    assert_eq!(quality.read_failures, 1);
-    assert!(quality.refusal_reason.is_some());
 }
 
 #[test]
@@ -2006,7 +1454,6 @@ fn decompile_function_uses_canonical_display_identity_without_raw_payloads() {
     let session = EngineSession::new();
 
     let response = session.decompile_function(EngineFunctionDecompileRequest {
-        input_quality: None,
         analysis: EngineAnalyzeRequest {
             function_name: "dbg.raw_name".to_string(),
             function_addr: 0x401000,
@@ -2035,10 +1482,6 @@ fn decompile_function_uses_canonical_display_identity_without_raw_payloads() {
         "canonical analysis name must remain the r2engine display identity: {}",
         response.output
     );
-    assert!(
-        response.function_facts.decompile_route().is_some(),
-        "decompile response should carry FunctionFacts route"
-    );
 }
 
 #[test]
@@ -2048,7 +1491,6 @@ fn decompile_function_does_not_invent_raw_payload_callee_names() {
     let session = EngineSession::new();
 
     let response = session.decompile_function(EngineFunctionDecompileRequest {
-        input_quality: None,
         analysis: EngineAnalyzeRequest {
             function_name: "sym.caller".to_string(),
             function_addr: 0x401000,
@@ -2081,7 +1523,6 @@ fn decompile_function_does_not_invent_raw_payload_strings() {
     let session = EngineSession::new();
 
     let response = session.decompile_function(EngineFunctionDecompileRequest {
-        input_quality: None,
         analysis: EngineAnalyzeRequest {
             function_name: "sym.string_const".to_string(),
             function_addr: 0x401000,
@@ -2105,116 +1546,6 @@ fn decompile_function_does_not_invent_raw_payload_strings() {
         "uncertified raw strings must not render as string literals: {}",
         response.output
     );
-}
-
-#[test]
-fn decompile_request_builder_owns_analysis_policy() {
-    let request = EngineFunctionDecompileRequest::full_semantics_for_function(
-        EngineFunctionDecompileRequestInput {
-            function: EngineFunctionInput {
-                function_name: "sym.demo".to_string(),
-                function_addr: 0x401000,
-                blocks: Vec::new(),
-                arch: None,
-                source_snapshot: Some(test_source_snapshot("sym.demo/rev1")),
-                semantic_metadata_enabled: false,
-            },
-            ptr_bits: Some(64),
-            parsed_context: r2types::ParsedExternalContext::default(),
-            input_quality: EngineFunctionInputQuality::complete(0),
-            execution: EngineExecutionControl::default(),
-            trusted_ssa: None,
-            callee_facts: Vec::new(),
-            declared_signatures: Vec::new(),
-        },
-    );
-
-    assert_eq!(request.analysis.function_name, "sym.demo");
-    assert_eq!(request.analysis.function_addr, 0x401000);
-    assert_eq!(request.analysis.ptr_bits, 64);
-    assert_eq!(request.analysis.semantic_mode, EngineSemanticMode::Full);
-    assert!(request.analysis.include_interproc_summary_set);
-}
-
-#[test]
-fn engine_plan_maps_routes_to_work_levels() {
-    let route = test_decompile_route(
-        r2types::DecompileRouteKind::FallbackComment,
-        Some("refused"),
-        None,
-    );
-    assert_eq!(
-        select_engine_plan(EngineRequestKind::Decompile, Some(&route), None),
-        EnginePlan::RefuseWithEvidence
-    );
-    assert_eq!(
-        select_engine_plan(EngineRequestKind::Decompile, None, None),
-        EnginePlan::FastLocal
-    );
-}
-
-#[test]
-fn semantic_route_reason_preserves_exact_engine_route_reason() {
-    for (route, expected) in [
-        (
-            test_decompile_route(
-                r2types::DecompileRouteKind::StructuredWorker,
-                Some("structured proof"),
-                None,
-            ),
-            Some("structured proof".to_string()),
-        ),
-        (
-            test_decompile_route(
-                r2types::DecompileRouteKind::FallbackComment,
-                Some("fallback comment"),
-                Some("fallback comment"),
-            ),
-            Some("fallback comment".to_string()),
-        ),
-        (
-            test_decompile_route(r2types::DecompileRouteKind::Standard, None, None),
-            None,
-        ),
-    ] {
-        assert_eq!(semantic_route_reason(&route), expected);
-    }
-}
-
-#[test]
-fn request_plan_covers_decompile() {
-    let blocks = const_return_blocks(0x3010, 0);
-    let prepared = r2ssa::SsaArtifact::for_decompile(&blocks, None).expect("prepared");
-    let cfg_summary = prepared.function().cfg_risk_summary();
-    let function_facts = FunctionFacts::default();
-
-    let decompile =
-        plan_decompile_request("sym.simple", &function_facts, Some(&prepared), &cfg_summary);
-    assert_eq!(decompile.request(), EngineRequestKind::Decompile);
-    assert_eq!(decompile.engine_plan(), EnginePlan::FastLocal);
-    assert_eq!(decompile.diagnostics().plan, Some(EnginePlan::FastLocal));
-}
-
-#[test]
-fn request_plan_preserves_refusal_diagnostics() {
-    let comment = "/* r2sleigh refused: semantic evidence unavailable */".to_string();
-    let route = test_decompile_route(
-        r2types::DecompileRouteKind::FallbackComment,
-        Some(&comment),
-        Some(&comment),
-    );
-    let decision = EngineRouteDecision {
-        request: EngineRequestKind::Decompile,
-        plan: select_engine_plan(EngineRequestKind::Decompile, Some(&route), None),
-        route,
-    };
-
-    let request_plan = EngineRequestPlan::decompile(decision);
-    let diagnostics = request_plan.diagnostics();
-
-    assert_eq!(request_plan.engine_plan(), EnginePlan::RefuseWithEvidence);
-    assert_eq!(diagnostics.refusal, Some(comment.clone()));
-    assert_eq!(diagnostics.route_reason, Some(comment));
 }
 
 #[test]

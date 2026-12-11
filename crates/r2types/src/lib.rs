@@ -49,12 +49,11 @@ pub(crate) use function_facts::exact_source_return_type;
 pub use function_facts::{
     AggregateDefinition, AggregateDefinitions, ArrayAccessRenderFact, BranchPredicateFact,
     CallArgumentValueFact, CallResultFact, CallsiteArgumentFacts, CallsiteRenderDisposition,
-    CallsiteRenderFact, CertifiedEntity, ControlBlockAssumptionFact, DecompileRouteFacts,
-    DecompileRouteKind, FunctionCallRenderFacts, FunctionCallResultFacts, FunctionCallsiteFacts,
-    FunctionControlFacts, FunctionFacts, FunctionInputQualityFacts, FunctionRenderFacts,
-    ImportStub, InterprocSummaryView, MemoryAccessRenderFact, PredicateComparisonFact,
-    RegisterCallArgumentLocationFact, ReturnTypeEvidence, ReturnTypeFact, ReturnTypeRefusal,
-    ReturnValueRenderFact, SourceOwnedCalleeSignature, SourceOwnedFunctionFacts,
+    CallsiteRenderFact, CertifiedEntity, ControlBlockAssumptionFact, FunctionCallRenderFacts,
+    FunctionCallResultFacts, FunctionCallsiteFacts, FunctionControlFacts, FunctionFacts,
+    FunctionRenderFacts, ImportStub, InterprocSummaryView, MemoryAccessRenderFact,
+    PredicateComparisonFact, RegisterCallArgumentLocationFact, ReturnTypeEvidence, ReturnTypeFact,
+    ReturnTypeRefusal, ReturnValueRenderFact, SourceOwnedCalleeSignature, SourceOwnedFunctionFacts,
     StackCallArgumentLocationFact, UnprovenCause, admissible_declaration_type,
     admit_declaration_type, declaration_type_width_bits, unread_slot,
 };
@@ -69,8 +68,8 @@ pub use r2source::DisplayNames;
 pub use r2ssa::AssumptionUsageReport;
 
 pub use analysis::{
-    DecompileFinalization, FinalizationRefused, TypeAnalysis, TypeAnalysisError,
-    TypeAnalysisRequest, build_source_owned_type_analysis,
+    FinalizationRefused, TypeAnalysis, TypeAnalysisError, TypeAnalysisRequest,
+    build_source_owned_type_analysis,
 };
 
 mod data_object;

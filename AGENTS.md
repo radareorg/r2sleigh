@@ -63,8 +63,7 @@ and refusal, consumers interpret it); `r2source::OwnedFunctionSnapshot`;
 `r2types::FunctionTypeFacts` (type/layout/signature payload);
 `r2types::FunctionFacts` (advisory combined report);
 `r2types::SourceOwnedFunctionFacts` retaining the exact `Arc<SsaArtifact>`
-(runtime authority); `r2types::DecompileRouteFacts` (route chosen by
-`r2engine`); the `r2engine` typed request/response APIs.
+(runtime authority); the `r2engine` typed request/response APIs.
 
 ## Anti-Hack Standard
 

@@ -30,8 +30,7 @@ use r2ssa::{ArgumentReach, CalleePreservedCarriers, TrustedSsaArtifact};
 
 use crate::declared::{Declared, Placement, Restatement};
 use crate::{
-    CalleeFacts, EngineDecompileResponse, EngineFunctionDecompileRequestInput, EngineFunctionInput,
-    EngineFunctionInputQuality, EngineSession,
+    CalleeFacts, EngineDecompileResponse, EngineFunctionDecompileRequestInput, EngineSession,
 };
 
 /// What an alone read asks: the program's bytes, container and held tables, never another body's
@@ -1180,7 +1179,6 @@ pub struct Prepared {
     outline: Outline,
     facts: Vec<crate::CalleeFacts>,
     declared: Vec<r2types::SourceOwnedCalleeSignature>,
-    ptr_bits: u32,
     unread: Vec<Unread>,
     extents: r2types::ProgramExtents,
     /// The table each dispatch reads, as the walk fetched it, by the dispatching instruction.
@@ -1479,7 +1477,7 @@ fn render(
 ) -> Result<EngineDecompileResponse, NativeRefusal> {
     let control = program.control();
     let prepared = analysed(target, program, entry)?;
-    Ok(match sealed(target, program, entry, &prepared, &control) {
+    Ok(match sealed(program, &prepared, &control) {
         Ok(sealed) => EngineSession::new().render_sealed(&sealed, &control),
         Err(refused) => *refused,
     })
@@ -1487,56 +1485,28 @@ fn render(
 
 /// The type analysis of one prepared function under this request's control; a refusal is the response a rendering returns.
 pub fn sealed(
-    target: &NativeTarget<'_>,
     program: &dyn Program,
-    entry: u64,
     prepared: &Prepared,
     control: &crate::EngineExecutionControl,
 ) -> Result<crate::SealedFunctionAnalysis, Box<EngineDecompileResponse>> {
-    let sealed =
-        EngineSession::new().seal_function_from_input(request(target, entry, prepared, control))?;
+    let sealed = EngineSession::new().seal_function_from_input(request(prepared, control))?;
     Ok(sealed.stub_of(program))
 }
 
-/// The request one prepared function is analysed under.
+/// The request one prepared function is analysed under: its artifact owns the lift, the name and
+/// the machine.
 fn request(
-    target: &NativeTarget<'_>,
-    entry: u64,
     prepared: &Prepared,
     control: &crate::EngineExecutionControl,
 ) -> EngineFunctionDecompileRequestInput {
-    let Prepared {
-        artifact,
-        outline,
-        facts,
-        declared,
-        ptr_bits,
-        unread: _,
-        extents,
-        tables: _,
-    } = prepared;
-    let block_count = artifact.source_block_count();
-    EngineFunctionDecompileRequestInput::single_function(
-        EngineFunctionInput {
-            function_name: outline.name.clone(),
-            function_addr: entry,
-            // The artifact owns the lift and the request reads it from there.
-            blocks: Vec::new(),
-            arch: Some(target.arch.clone()),
-            semantic_metadata_enabled: true,
-            source_snapshot: None,
-        },
-        Some(*ptr_bits),
-        r2types::ParsedExternalContext {
-            program_extents: extents.clone(),
-            ..r2types::ParsedExternalContext::default()
-        },
-    )
-    .with_input_quality(EngineFunctionInputQuality::complete(block_count))
-    .with_trusted_ssa(std::sync::Arc::clone(artifact))
-    .with_callee_facts(facts.clone())
-    .with_declared_signatures(declared.clone())
-    .with_execution_control(control.clone())
+    let context = r2types::ParsedExternalContext {
+        program_extents: prepared.extents.clone(),
+        ..r2types::ParsedExternalContext::default()
+    };
+    EngineFunctionDecompileRequestInput::new(std::sync::Arc::clone(&prepared.artifact), context)
+        .with_callee_facts(prepared.facts.clone())
+        .with_declared_signatures(prepared.declared.clone())
+        .with_execution_control(control.clone())
 }
 
 /// What the functions this one calls contribute to preparing it.
@@ -2187,7 +2157,6 @@ fn analyse(
         outline: Outline::of(&walk.root),
         facts,
         declared,
-        ptr_bits,
         unread,
         extents: program.extents().clone(),
         tables,

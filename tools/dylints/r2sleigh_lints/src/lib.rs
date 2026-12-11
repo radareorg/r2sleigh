@@ -116,14 +116,6 @@ rustc_lint::declare_lint!(
 );
 
 rustc_lint::declare_lint!(
-    /// r2dec building a `DecompileRouteFacts`, using a `DecompileRouteKind` as a value or writing
-    /// one: r2engine chooses the route and `FunctionFacts` carries it. Reading one is not choosing.
-    pub R2DEC_ROUTE_POLICY_OWNERSHIP,
-    Warn,
-    "r2dec must consume engine route decisions, not own route/refusal policy"
-);
-
-rustc_lint::declare_lint!(
     /// r2dec reading a loop, switch or predicate map of `PreparedFunctionCertificates` or
     /// `PredicateFacts`: control proof reaches rendering through `FunctionFacts`.
     pub R2DEC_DIRECT_PREPARED_CONTROL_FACTS,
@@ -321,7 +313,6 @@ rustc_lint::impl_lint_pass!(R2sleighLintPass => [
     R2DEC_RAW_CALL_TARGET_ADDRESS_PARSER,
     R2DEC_CALL_TARGET_POLICY_OWNERSHIP,
     R2DEC_CALLEE_RESOLUTION_FALLBACK_OWNERSHIP,
-    R2DEC_ROUTE_POLICY_OWNERSHIP,
     R2DEC_DIRECT_PREPARED_CONTROL_FACTS,
     R2DEC_DEFAULT_TRUE_BRANCH_CONDITION,
     FACTS_METHOD_SHAPED_LIKE_A_RENDERING_DECISION,
@@ -346,7 +337,6 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
         R2DEC_RAW_CALL_TARGET_ADDRESS_PARSER,
         R2DEC_CALL_TARGET_POLICY_OWNERSHIP,
         R2DEC_CALLEE_RESOLUTION_FALLBACK_OWNERSHIP,
-        R2DEC_ROUTE_POLICY_OWNERSHIP,
         R2DEC_DIRECT_PREPARED_CONTROL_FACTS,
         R2DEC_DEFAULT_TRUE_BRANCH_CONDITION,
         FACTS_METHOD_SHAPED_LIKE_A_RENDERING_DECISION,
@@ -592,18 +582,6 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
 
         if is_r2dec_path(cx, expr)
             && !clippy_utils::is_in_test(cx.tcx, expr.hir_id)
-            && selects_a_route(cx, named, expr)
-        {
-            span_lint(
-                cx,
-                R2DEC_ROUTE_POLICY_OWNERSHIP,
-                expr.span,
-                "r2dec selects a route here; r2engine chooses the route and FunctionFacts carries it",
-            );
-        }
-
-        if is_r2dec_path(cx, expr)
-            && !clippy_utils::is_in_test(cx.tcx, expr.hir_id)
             && reads_prepared_control_facts(cx, named, expr)
         {
             span_lint(
@@ -657,105 +635,6 @@ fn forbidden_r2_json_command_literal(expr: &Expr<'_>) -> bool {
     let text = symbol.as_str();
     let command = text.split_whitespace().next().unwrap_or(text.as_ref());
     matches!(command, "afcfj" | "afvj" | "tsj")
-}
-
-/// Whether `item` is a route r2engine chooses and `FunctionFacts` carries (`r2types`).
-fn is_route(item: Option<Known>) -> bool {
-    matches!(
-        item,
-        Some(Known::DecompileRouteFacts | Known::DecompileRouteKind)
-    )
-}
-
-/// Whether `ty` holds a route anywhere in its structure, owned or borrowed.
-fn carries_a_route(named: &Named, ty: rustc_middle::ty::Ty<'_>) -> bool {
-    ty.walk()
-        .filter_map(|part| part.as_type())
-        .any(|part| is_route(named.adt(part)))
-}
-
-/// Whether `ty` holds a route by value or behind `&mut`: one its holder may keep or change.
-fn owns_a_route(named: &Named, ty: rustc_middle::ty::Ty<'_>) -> bool {
-    use rustc_middle::ty::{Adt, Array, Ref, Slice, Tuple};
-    match ty.kind() {
-        Ref(_, _, rustc_ast::Mutability::Not) => false,
-        Ref(_, inner, rustc_ast::Mutability::Mut) | Array(inner, _) | Slice(inner) => {
-            owns_a_route(named, *inner)
-        }
-        Adt(adt, args) => {
-            is_route(named.item(adt.did())) || args.types().any(|arg| owns_a_route(named, arg))
-        }
-        Tuple(items) => items.iter().any(|item| owns_a_route(named, item)),
-        _ => false,
-    }
-}
-
-/// Whether `expr` builds a route (a literal, an uncompared kind, a call minting one) or writes
-/// one (an assignment, a `&mut` borrow); doc/rewrite_quality_gates.md, "Lints".
-fn selects_a_route(cx: &LateContext<'_>, named: &Named, expr: &Expr<'_>) -> bool {
-    use rustc_hir::def::{CtorOf, DefKind, Res};
-    let typeck = cx.typeck_results();
-    let mutably_borrowed = typeck.expr_adjustments(expr).iter().any(|adjustment| {
-        matches!(
-            adjustment.kind,
-            rustc_middle::ty::adjustment::Adjust::Borrow(
-                rustc_middle::ty::adjustment::AutoBorrow::Ref(
-                    rustc_middle::ty::adjustment::AutoBorrowMutability::Mut { .. }
-                )
-            )
-        )
-    });
-    if mutably_borrowed && carries_a_route(named, typeck.expr_ty(expr)) {
-        return true;
-    }
-    match expr.kind {
-        ExprKind::Struct(..) => is_route(named.adt(typeck.expr_ty(expr))),
-        ExprKind::Assign(place, ..) | ExprKind::AssignOp(_, place, _) => {
-            carries_a_route(named, typeck.expr_ty(place))
-        }
-        ExprKind::AddrOf(_, rustc_ast::Mutability::Mut, place) => {
-            carries_a_route(named, typeck.expr_ty(place))
-        }
-        ExprKind::Call(_, operands) => yields_a_route_from_nothing(cx, named, expr, operands),
-        ExprKind::MethodCall(_, receiver, operands, _) => {
-            yields_a_route_from_nothing(cx, named, expr, operands)
-                && !carries_a_route(named, typeck.expr_ty_adjusted(receiver))
-        }
-        ExprKind::Path(ref qpath) => {
-            let Res::Def(DefKind::Ctor(CtorOf::Variant, _), ctor) =
-                cx.qpath_res(qpath, expr.hir_id)
-            else {
-                return false;
-            };
-            // A comparison reads the kind; an assignment is reported once, at the write.
-            let read_or_written = clippy_utils::get_parent_expr(cx, expr).is_some_and(|parent| {
-                matches!(
-                    parent.kind,
-                    ExprKind::Binary(op, ..)
-                        if matches!(op.node, rustc_hir::BinOpKind::Eq | rustc_hir::BinOpKind::Ne)
-                ) || matches!(parent.kind, ExprKind::Assign(..) | ExprKind::AssignOp(..))
-            });
-            !read_or_written && is_route(named.item(cx.tcx.parent(cx.tcx.parent(ctor))))
-        }
-        _ => false,
-    }
-}
-
-/// Whether the call `expr` yields a route it may keep while no operand value carried one; a
-/// function or closure handed in produces values rather than carrying one.
-fn yields_a_route_from_nothing(
-    cx: &LateContext<'_>,
-    named: &Named,
-    expr: &Expr<'_>,
-    operands: &[Expr<'_>],
-) -> bool {
-    use rustc_middle::ty::{Closure, FnDef, FnPtr};
-    let typeck = cx.typeck_results();
-    let carried = |operand: &Expr<'_>| {
-        let ty = typeck.expr_ty_adjusted(operand);
-        !matches!(ty.kind(), FnDef(..) | Closure(..) | FnPtr(..)) && carries_a_route(named, ty)
-    };
-    owns_a_route(named, typeck.expr_ty(expr)) && !operands.iter().any(carried)
 }
 
 /// Whether `expr` reads a loop, switch or predicate map of the prepared SSA artifact (`r2ssa`).

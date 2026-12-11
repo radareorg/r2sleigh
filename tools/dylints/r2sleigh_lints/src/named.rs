@@ -39,8 +39,6 @@ macro_rules! items {
 
 items! {
     DisplayNames: Type "r2source::display_names::DisplayNames",
-    DecompileRouteFacts: Type "r2types::function_facts::DecompileRouteFacts",
-    DecompileRouteKind: Type "r2types::function_facts::DecompileRouteKind",
     CertificateLoops: Field "r2ssa::semantic::certificates::PreparedFunctionCertificates::loops",
     CertificateSwitches: Field "r2ssa::semantic::certificates::PreparedFunctionCertificates::switches",
     PredicateMap: Field "r2ssa::semantic::facts::PredicateFacts::predicates",
