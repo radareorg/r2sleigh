@@ -113,13 +113,11 @@ crates/r2engine/src/lib.rs EngineAnalyzeRequestParts 1
 crates/r2engine/src/lib.rs EngineAnalyzeResponse 1
 crates/r2engine/src/lib.rs EngineExecutionRefusal 1
 crates/r2engine/src/lib.rs EngineMetrics 1
-crates/r2engine/src/lib.rs EnginePhase 1
 crates/r2engine/src/lib.rs EnginePhaseStatus 1
 crates/r2engine/src/lib.rs EngineRenderTarget 1
 crates/r2engine/src/lib.rs EngineSemanticMode 1
 crates/r2engine/src/lib.rs EngineSourceSnapshot 1
 crates/r2engine/src/lib.rs EngineSourceSnapshotError 1
-crates/r2engine/src/lib.rs SealedFunctionAnalysis 1
 crates/r2engine/src/lib.rs analyze 1
 crates/r2engine/src/lib.rs analyze_checked 1
 crates/r2engine/src/lib.rs engine_effective_ptr_bits 1
@@ -754,7 +752,6 @@ crates/r2ssa/src/semantic/facts.rs root_parameter 1
 crates/r2ssa/src/semantic/facts.rs validate_carrier_members 1
 crates/r2ssa/src/semantic/frame_reach.rs escaped_incoming 1
 crates/r2ssa/src/semantic/frame_reach.rs escapes_directly 1
-crates/r2ssa/src/semantic/frame_reach/walk.rs DynamicFrame 1
 crates/r2ssa/src/semantic/frame_reach/walk.rs FramePoints 1
 crates/r2ssa/src/semantic/frame_reach/walk.rs reloaded_formats 1
 crates/r2ssa/src/semantic/frame_reach/walk.rs rewriting_calls 1
@@ -806,7 +803,6 @@ crates/r2ssa/src/view.rs representative_value 1
 crates/r2ssa/src/view.rs same_bits 1
 crates/r2ssa/src/view.rs same_integer_root 1
 crates/r2types/src/analysis/mod.rs FinalizationRefused 1
-crates/r2types/src/analysis/mod.rs TypeAnalysisError 1
 crates/r2types/src/callee.rs CalleeCallArgPolicy 1
 crates/r2types/src/callee.rs CalleeIdentityContext 1
 crates/r2types/src/callee.rs CalleeIdentityEvidence 1

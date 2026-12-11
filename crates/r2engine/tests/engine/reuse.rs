@@ -278,6 +278,15 @@ fn lifted_returning_object(declared: bool) -> r2sleigh_lift::TrustedLiftedFuncti
 
 /// The C for that function in a program whose object at 0x2000 is, where `declared`, an `int32_t`.
 fn rendered_returning_object(declared: bool) -> String {
+    let (session, sealed) = sealed_returning_object(declared);
+    let control = r2engine::EngineExecutionControl::default();
+    session.render_sealed(&sealed, &control).output.into_text()
+}
+
+/// That function's sealed analysis, and the session that sealed it.
+fn sealed_returning_object(
+    declared: bool,
+) -> (r2engine::EngineSession, r2engine::SealedFunctionAnalysis) {
     let lifted = lifted_returning_object(declared);
     let artifact = r2ssa::TrustedSsaArtifact::prepare(lifted).expect("a prepared body");
     let input = r2engine::EngineFunctionDecompileRequestInput::new(std::sync::Arc::new(artifact));
@@ -285,8 +294,36 @@ fn rendered_returning_object(declared: bool) -> String {
     let sealed = session
         .seal_function_from_input(input)
         .unwrap_or_else(|refused| panic!("a sealed analysis: {}", refused.output));
-    let control = r2engine::EngineExecutionControl::default();
-    session.render_sealed(&sealed, &control).output.into_text()
+    (session, sealed)
+}
+
+/// A stop is typed wherever it lands (D777): one before certification is the response's record,
+/// spelled in its comment, and no body was kept to have stopped partway.
+#[test]
+fn a_render_stopped_before_it_began_states_its_typed_stop() {
+    use r2engine::{EnginePhase, EngineRendering, ExecutionStop, Unrendered};
+    let (session, sealed) = sealed_returning_object(false);
+    let whole = session.render_sealed(&sealed, &r2engine::EngineExecutionControl::default());
+    assert!(matches!(whole.output, EngineRendering::Function(_)));
+    assert_eq!(whole.stopped, None, "a whole rendering stopped nowhere");
+    let stop = r2engine::EngineCancellationToken::default();
+    stop.cancel();
+    let control = r2engine::EngineExecutionControl::with_cancellation(stop);
+    let response = session.render_sealed(&sealed, &control);
+    let expected = ExecutionStop {
+        cause: r2ssa::SsaExecutionStopReason::Cancelled,
+        phase: EnginePhase::Certification,
+        during: false,
+    };
+    let EngineRendering::Listing { text, reason } = &response.output else {
+        panic!("a stopped request rendered C: {}", response.output);
+    };
+    assert_eq!(*reason, Unrendered::Stopped(expected));
+    assert!(text.contains(&expected.to_string()), "{text}");
+    assert_eq!(
+        response.stopped, None,
+        "a refusal keeps no body to have stopped in"
+    );
 }
 
 #[test]

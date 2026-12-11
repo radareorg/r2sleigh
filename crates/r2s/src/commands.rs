@@ -1842,7 +1842,7 @@ fn obligations(session: &mut Session, argument: &str) -> Result<String, String> 
     let addr = session.containing(address)?;
     let rendering = session.program.rendered(addr)?;
     let Some(ledger) = rendering.response.obligation_ledger.as_ref() else {
-        let why = rendering.refused.as_ref().map_or_else(
+        let why = rendering.refused().map_or_else(
             || "the function did not reach native rendering".to_owned(),
             ToString::to_string,
         );

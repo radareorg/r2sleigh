@@ -37,6 +37,7 @@ use serde::{Deserialize, Serialize};
 
 mod json;
 mod library;
+mod refusal;
 use json::*;
 pub use json::{
     InfoBinJson, InfoCoreJson, InfoJson, NoteJson, NoteRefusalJson, RenderProofJson,
@@ -48,6 +49,7 @@ pub use r2il::allocation;
 pub use r2sleigh_lift::disasm::syntax::number_spans;
 pub use r2sleigh_lift::flow::Flow;
 pub use r2sleigh_lift::{NumberSpan, Syntax};
+pub use refusal::{ExecutionStop, Unrendered};
 
 mod route;
 mod stub;
@@ -55,8 +57,6 @@ mod stub;
 pub use r2dec::{
     BreakPoint, CReference, CRole, EffectObligationAudit, EffectObligationDisposition,
 };
-const MISSING_SOURCE_SNAPSHOT_REFUSAL: &str =
-    "engine analysis requires an immutable source snapshot";
 
 /// Immutable, source-owned interface facts for one exact lifted revision.
 ///
@@ -609,41 +609,43 @@ impl EngineExecutionControl {
                 .is_some_and(|deadline| Instant::now() >= deadline)
     }
 
-    fn refusal_reason(&self, phase: EnginePhase) -> Option<String> {
-        if self.cancellation.is_cancelled() {
-            return Some(format!(
-                "engine request cancelled before {} phase",
-                phase.as_str()
-            ));
-        }
-        self.deadline
+    /// The stop that refuses `phase` before it begins, where one has landed.
+    fn stop_before(&self, phase: EnginePhase) -> Option<ExecutionStop> {
+        let cause = if self.cancellation.is_cancelled() {
+            r2ssa::SsaExecutionStopReason::Cancelled
+        } else if self
+            .deadline
             .is_some_and(|deadline| Instant::now() >= deadline)
-            .then(|| {
-                format!(
-                    "engine request deadline exceeded before {} phase",
-                    phase.as_str()
-                )
-            })
+        {
+            r2ssa::SsaExecutionStopReason::DeadlineExceeded
+        } else {
+            return None;
+        };
+        Some(ExecutionStop {
+            cause,
+            phase,
+            during: false,
+        })
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct EngineExecutionRefusal {
-    pub reason: String,
+    pub reason: Unrendered,
     pub phase: EnginePhase,
     pub metrics: Box<EngineMetrics>,
 }
 
 impl std::fmt::Display for EngineExecutionRefusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.reason)
+        write!(formatter, "{}", self.reason)
     }
 }
 
 impl std::error::Error for EngineExecutionRefusal {}
 
 fn engine_execution_refusal(
-    reason: String,
+    reason: Unrendered,
     phase: EnginePhase,
     mut metrics: EngineMetrics,
 ) -> EngineExecutionRefusal {
@@ -656,7 +658,7 @@ fn engine_execution_refusal(
 }
 
 fn engine_render_execution_refusal(
-    reason: String,
+    reason: Unrendered,
     phase: EnginePhase,
     metrics: EngineMetrics,
 ) -> EngineExecutionRefusal {
@@ -671,18 +673,19 @@ fn ssa_prepare_execution_refusal(
     error: r2ssa::SsaPrepareError,
     metrics: EngineMetrics,
 ) -> EngineExecutionRefusal {
+    let stopped = |cause| {
+        Unrendered::Stopped(ExecutionStop {
+            cause,
+            phase: EnginePhase::Ssa,
+            during: true,
+        })
+    };
     let reason = match error {
-        r2ssa::SsaPrepareError::Cancelled => {
-            "engine request cancelled during ssa phase".to_string()
-        }
+        r2ssa::SsaPrepareError::Cancelled => stopped(r2ssa::SsaExecutionStopReason::Cancelled),
         r2ssa::SsaPrepareError::DeadlineExceeded => {
-            "engine request deadline exceeded during ssa phase".to_string()
+            stopped(r2ssa::SsaExecutionStopReason::DeadlineExceeded)
         }
-        r2ssa::SsaPrepareError::MalformedInput => {
-            "malformed SSA source input during ssa phase".to_string()
-        }
-        r2ssa::SsaPrepareError::Exhausted(exhausted) => exhausted.to_string(),
-        r2ssa::SsaPrepareError::Integrity(rule) => format!("SSA integrity: {rule}"),
+        error => Unrendered::Prepare(error),
     };
     engine_execution_refusal(reason, EnginePhase::Ssa, metrics)
 }
@@ -692,7 +695,8 @@ fn poll_engine_execution(
     phase: EnginePhase,
     metrics: &EngineMetrics,
 ) -> Result<(), EngineExecutionRefusal> {
-    if let Some(reason) = execution.refusal_reason(phase) {
+    if let Some(stop) = execution.stop_before(phase) {
+        let reason = Unrendered::Stopped(stop);
         return Err(engine_execution_refusal(reason, phase, metrics.clone()));
     }
     Ok(())
@@ -1158,10 +1162,10 @@ impl EngineFunctionDecompileRequest {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineRendering {
     Function(Box<r2dec::RenderedFunction>),
-    /// Nothing rendered: the comment printed, and the reason it states, as the refusal gave it.
+    /// Nothing rendered: the comment printed, and the typed reason it states.
     Listing {
         text: String,
-        reason: String,
+        reason: Unrendered,
     },
 }
 
@@ -1226,6 +1230,8 @@ pub struct EngineDecompileResponse {
     /// Where effect accounting refused, each refused or unaccounted obligation with its
     /// operation and seed, in reading order (D174, D253).
     pub undecided: Vec<r2ssa::NamedObligation>,
+    /// Where the request's stop landed inside rendering and the body above is what it reached.
+    pub stopped: Option<ExecutionStop>,
 }
 
 impl EngineDecompileResponse {
@@ -1261,7 +1267,7 @@ impl EngineSession {
         let phase_started = Instant::now();
         if request.source_snapshot.is_none() && request.trusted_ssa.is_none() {
             return Err(engine_execution_refusal(
-                MISSING_SOURCE_SNAPSHOT_REFUSAL.to_string(),
+                Unrendered::NoSnapshot,
                 EnginePhase::SnapshotContext,
                 metrics,
             ));
@@ -1292,7 +1298,7 @@ impl EngineSession {
         } else {
             let Some(source_snapshot) = request.source_snapshot.as_deref() else {
                 return Err(engine_execution_refusal(
-                    MISSING_SOURCE_SNAPSHOT_REFUSAL.to_string(),
+                    Unrendered::NoSnapshot,
                     EnginePhase::SnapshotContext,
                     metrics,
                 ));
@@ -1372,7 +1378,7 @@ impl EngineSession {
         ) {
             return Err(Box::new(refused_decompile_response_with_metrics(
                 &display_name,
-                &refusal.reason,
+                refusal.reason,
                 *refusal.metrics,
             )));
         }
@@ -1383,7 +1389,7 @@ impl EngineSession {
             Err(refusal) => {
                 return Err(Box::new(refused_decompile_response_with_metrics(
                     &display_name,
-                    &refusal.reason,
+                    refusal.reason,
                     *refusal.metrics,
                 )));
             }
@@ -1400,7 +1406,7 @@ impl EngineSession {
             return Err(Box::new(
                 refused_decompile_response_with_metrics_and_audits(
                     &display_name,
-                    "source-owned machine context cannot define an exact render target",
+                    Unrendered::NoRenderTarget,
                     metrics,
                     analyzed(&artifact),
                     None,
@@ -1412,7 +1418,7 @@ impl EngineSession {
             return Err(Box::new(
                 refused_decompile_response_with_metrics_and_audits(
                     &display_name,
-                    "requested render target does not match the source-owned machine context",
+                    Unrendered::RenderTargetMismatch,
                     metrics,
                     analyzed(&artifact),
                     None,
@@ -1426,7 +1432,7 @@ impl EngineSession {
             return Err(Box::new(
                 refused_decompile_response_with_metrics_and_audits(
                     &display_name,
-                    &refusal.reason,
+                    refusal.reason,
                     *refusal.metrics,
                     analyzed(&artifact),
                     None,
@@ -1445,7 +1451,7 @@ impl EngineSession {
                 return Err(Box::new(
                     refused_decompile_response_with_metrics_and_audits(
                         &display_name,
-                        "source-owned facts do not match the analysis they were sealed from",
+                        Unrendered::FactsMismatch,
                         metrics,
                         Some(std::sync::Arc::new(*refused.facts)),
                         None,
@@ -1508,7 +1514,7 @@ impl EngineSession {
         }) {
             return refused_decompile_response_with_metrics_and_audits(
                 &sealed.function_name,
-                "trusted SSA does not match the source-owned function facts",
+                Unrendered::TrustedMismatch,
                 sealed.metrics.clone(),
                 Some(response_function_facts),
                 None,
@@ -1523,7 +1529,7 @@ impl EngineSession {
         ) {
             return refused_decompile_response_with_metrics_and_audits(
                 &sealed.function_name,
-                &refusal.reason,
+                refusal.reason,
                 *refusal.metrics,
                 Some(response_function_facts),
                 None,
@@ -1545,7 +1551,7 @@ impl EngineSession {
                 let refusal = engine_render_execution_refusal(stop.reason, stop.phase, metrics);
                 return refused_decompile_response_with_metrics_and_audits(
                     &sealed.function_name,
-                    &refusal.reason,
+                    refusal.reason,
                     *refusal.metrics,
                     Some(response_function_facts),
                     obligation_ledger,
@@ -1585,19 +1591,27 @@ impl EngineSession {
         }
         metrics.planning_time += planning_time;
         metrics.render_time = render_time;
+        let stopped = rendered
+            .stopped
+            .as_ref()
+            .and_then(|stop| match stop.reason {
+                Unrendered::Stopped(stop) => Some(stop),
+                _ => None,
+            });
         let rendering_stopped = rendered.stopped.is_some();
         let ReadyEngineRenderedProduct {
             output,
             obligation_ledger,
         } = rendered.product;
-        if !rendering_stopped
-            && let Some(reason) =
-                effect_obligation_refusal_reason(effect_obligations_of(obligation_ledger.as_ref()))
-        {
+        let audit = effect_obligations_of(obligation_ledger.as_ref());
+        if !rendering_stopped && refuses_effects(audit) {
             // The frame model's typed refusal names the owner where the frame is dynamic (D355).
-            let dynamic = (sealed.trusted_ssa.as_ref())
+            let frame = (sealed.trusted_ssa.as_ref())
                 .and_then(|ssa| ssa.artifact().function().frame_points()?.dynamic_frame());
-            let reason = dynamic.map_or(reason.clone(), |frame| format!("{frame}; {reason}"));
+            let reason = Unrendered::Effects {
+                audit: Box::new(audit),
+                frame,
+            };
             metrics.record_phase(
                 EnginePhase::Rendering,
                 EnginePhaseStatus::Refused,
@@ -1607,7 +1621,7 @@ impl EngineSession {
             let undecided = undecided_obligations(obligation_ledger.as_ref(), artifact);
             let mut response = refused_decompile_response_with_metrics_and_audits(
                 &sealed.function_name,
-                &reason,
+                reason,
                 metrics,
                 Some(response_function_facts),
                 obligation_ledger,
@@ -1620,7 +1634,7 @@ impl EngineSession {
         {
             return refused_decompile_response_with_metrics_and_audits(
                 &sealed.function_name,
-                &refusal.reason,
+                refusal.reason,
                 *refusal.metrics,
                 Some(response_function_facts),
                 obligation_ledger,
@@ -1639,43 +1653,47 @@ impl EngineSession {
             metrics,
             premises,
             undecided: Vec::new(),
+            stopped,
         }
     }
 }
 
-fn effect_obligation_refusal_reason(audit: EffectObligationAudit) -> Option<String> {
-    (matches!(audit.disposition, EffectObligationDisposition::Refused)
+/// Whether effect accounting refuses the rendering: [`Unrendered::Effects`].
+fn refuses_effects(audit: EffectObligationAudit) -> bool {
+    matches!(audit.disposition, EffectObligationDisposition::Refused)
         || audit.refused != 0
         || audit.unaccounted != 0
-        || audit.conflicts != 0)
-        .then(|| {
-            fn tally(
-                count: usize,
-                label: &str,
-                obligation: Option<r2ssa::SpelledObligation>,
-            ) -> String {
-                obligation.map_or_else(
-                    || format!("{count} {label}"),
-                    |spelled| {
-                        format!(
-                            "{count} {label} ({} at {})",
-                            spelled.id().kind,
-                            spelled.instruction()
-                        )
-                    },
+        || audit.conflicts != 0
+}
+
+/// The refused effect accounting as [`Unrendered::Effects`] states it.
+fn spell_effect_obligations(
+    f: &mut std::fmt::Formatter<'_>,
+    audit: &EffectObligationAudit,
+) -> std::fmt::Result {
+    fn tally(count: usize, label: &str, obligation: Option<r2ssa::SpelledObligation>) -> String {
+        obligation.map_or_else(
+            || format!("{count} {label}"),
+            |spelled| {
+                format!(
+                    "{count} {label} ({} at {})",
+                    spelled.id().kind,
+                    spelled.instruction()
                 )
-            }
-            format!(
-                "native effect obligations refused: {}, {}, {}",
-                tally(audit.refused, "refused", audit.refused_obligation),
-                tally(
-                    audit.unaccounted,
-                    "unaccounted",
-                    audit.unaccounted_obligation
-                ),
-                tally(audit.conflicts, "conflicts", audit.conflicting_obligation)
-            )
-        })
+            },
+        )
+    }
+    write!(
+        f,
+        "native effect obligations refused: {}, {}, {}",
+        tally(audit.refused, "refused", audit.refused_obligation),
+        tally(
+            audit.unaccounted,
+            "unaccounted",
+            audit.unaccounted_obligation
+        ),
+        tally(audit.conflicts, "conflicts", audit.conflicting_obligation)
+    )
 }
 
 struct EngineRenderedDecompile {
@@ -1695,7 +1713,7 @@ struct ReadyEngineRenderedProduct {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct EngineRenderExecutionStop {
-    reason: String,
+    reason: Unrendered,
     phase: EnginePhase,
     obligation_ledger: Box<Option<r2dec::ledger::ObligationLedger>>,
     certification_completed: bool,
@@ -1728,17 +1746,12 @@ fn engine_render_stop_reason(
     reason: r2ssa::SsaExecutionStopReason,
     phase: EnginePhase,
 ) -> EngineRenderExecutionStop {
-    let reason = match reason {
-        r2ssa::SsaExecutionStopReason::Cancelled => {
-            format!("engine request cancelled during {} phase", phase.as_str())
-        }
-        r2ssa::SsaExecutionStopReason::DeadlineExceeded => format!(
-            "engine request deadline exceeded during {} phase",
-            phase.as_str()
-        ),
-    };
     EngineRenderExecutionStop {
-        reason,
+        reason: Unrendered::Stopped(ExecutionStop {
+            cause: reason,
+            phase,
+            during: true,
+        }),
         phase,
         obligation_ledger: Box::new(None),
         certification_completed: false,
@@ -1804,7 +1817,7 @@ fn render_engine_decompile_request<C: r2ssa::SsaWorkControl>(
             Err(engine_render_stop_from_decompiler(stop, None))
         }
         Err(r2dec::render::RenderStop::Refused(reason)) => Err(EngineRenderExecutionStop {
-            reason,
+            reason: Unrendered::Certificate(reason),
             phase: EnginePhase::Structuring,
             obligation_ledger: Box::new(None),
             certification_completed: false,
@@ -1866,14 +1879,14 @@ pub(crate) fn panicked_decompile_response(
     metrics.refuse_from(phase);
     refused_decompile_response_with_metrics(
         function_name,
-        &format!("the analysis {panicked}"),
+        Unrendered::Panicked(panicked.clone()),
         metrics,
     )
 }
 
 fn refused_decompile_response_with_metrics(
     function_name: &str,
-    reason: &str,
+    reason: Unrendered,
     metrics: EngineMetrics,
 ) -> EngineDecompileResponse {
     refused_decompile_response_with_metrics_and_audits(function_name, reason, metrics, None, None)
@@ -1882,14 +1895,14 @@ fn refused_decompile_response_with_metrics(
 /// A refusal: its comment is the listing and its reason rides beside it, nowhere else.
 fn refused_decompile_response_with_metrics_and_audits(
     function_name: &str,
-    reason: &str,
+    reason: Unrendered,
     metrics: EngineMetrics,
     existing_function_facts: Option<std::sync::Arc<FunctionFacts>>,
     obligation_ledger: Option<r2dec::ledger::ObligationLedger>,
 ) -> EngineDecompileResponse {
     let output = EngineRendering::Listing {
-        text: artifact_guard_fallback_comment(function_name, reason),
-        reason: reason.to_owned(),
+        text: artifact_guard_fallback_comment(function_name, &reason.to_string()),
+        reason,
     };
     EngineDecompileResponse {
         output,
@@ -1898,6 +1911,7 @@ fn refused_decompile_response_with_metrics_and_audits(
         metrics,
         premises: BTreeSet::new(),
         undecided: Vec::new(),
+        stopped: None,
     }
 }
 
@@ -2014,7 +2028,7 @@ pub fn artifact_guard_fallback_comment(function_name: &str, reason: &str) -> Str
 fn build_engine_analysis_artifact(
     request: &EngineAnalyzeRequest,
     analysis: &EngineAnalysis,
-) -> Result<EngineAnalysisArtifact, String> {
+) -> Result<EngineAnalysisArtifact, Unrendered> {
     let trusted_ssa = request
         .parsed_context
         .assumptions
@@ -2045,39 +2059,31 @@ fn build_engine_analysis_artifact(
                 r2ssa::PreparedInterprocSummaryError::ArchitectureMismatch
                 | r2ssa::PreparedInterprocSummaryError::UnknownOrIncoherentMachineContext,
             ) => None,
-            Err(error) => {
-                return Err(format!(
-                    "interprocedural summary construction failed: {error:?}"
-                ));
-            }
+            Err(error) => return Err(Unrendered::Interproc(error)),
         }
     } else {
         None
     };
-    if let Some(reason) = request.execution.refusal_reason(EnginePhase::Types) {
-        return Err(format!("type analysis stopped: {reason}"));
+    if let Some(stop) = request.execution.stop_before(EnginePhase::Types) {
+        return Err(Unrendered::TypesStopped(stop));
     }
     let mut type_request = r2types::TypeAnalysisRequest::new(
         Arc::clone(&semantic_analysis.ssa_func),
         request.parsed_context.clone(),
     )
-    .map_err(|error| format!("type analysis request rejected the source: {error:?}"))?;
+    .map_err(Unrendered::SourceRejected)?;
     type_request = type_request
         .with_source_owned_callee_signatures(build_source_owned_callee_signatures(request))
-        .map_err(|error| {
-            format!("type analysis request rejected the captured callees: {error:?}")
-        })?;
+        .map_err(Unrendered::CalleesRejected)?;
     if let Some(interproc_summary_set) = interproc_summary_set {
         type_request = type_request
             .with_interproc_summary(interproc_summary_set)
-            .map_err(|error| {
-                format!("type analysis request rejected the interprocedural summary: {error:?}")
-            })?;
+            .map_err(Unrendered::InterprocRejected)?;
     }
-    let type_analysis = r2types::build_source_owned_type_analysis(type_request)
-        .map_err(|error| format!("type analysis failed: {error:?}"))?;
-    if let Some(reason) = request.execution.refusal_reason(EnginePhase::Certification) {
-        return Err(format!("certification stopped: {reason}"));
+    let type_analysis =
+        r2types::build_source_owned_type_analysis(type_request).map_err(Unrendered::Types)?;
+    if let Some(stop) = request.execution.stop_before(EnginePhase::Certification) {
+        return Err(Unrendered::CertificationStopped(stop));
     }
     EngineAnalysisArtifact::new(
         type_analysis,
@@ -2085,9 +2091,7 @@ fn build_engine_analysis_artifact(
         // only accompany its exact retained SSA allocation.
         trusted_ssa,
     )
-    .ok_or_else(|| {
-        "trusted SSA authority does not accompany its own type analysis source".to_string()
-    })
+    .ok_or(Unrendered::Untrusted)
 }
 
 fn sanitize_fallback_comment_text(text: &str) -> String {

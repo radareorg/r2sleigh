@@ -226,7 +226,7 @@ impl<'a, S: Source + Sync + 'static> View<'a, S> {
         assembled: &'a super::Assembled,
     ) -> Result<crate::native::Assembly<'a>, NativeRefusal> {
         let model = self.db.get::<super::Convention>(&assembled.convention);
-        let model = model.map_err(|cycle| NativeRefusal::Prepare(format!("{cycle:?}")))?;
+        let model = model.map_err(NativeRefusal::from)?;
         Ok(crate::native::Assembly {
             convention: (*model).clone()?,
             compiler: &assembled.compiler,
@@ -250,7 +250,7 @@ impl<'a, S: Source + Sync + 'static> View<'a, S> {
         let machines = inputs.machines().map_err(NativeRefusal::Unassembled)?;
         let assembly = self.convention_of(assembled)?;
         let call = self.db.get::<super::AnyCall>(&assembled.convention);
-        let call = call.map_err(|cycle| NativeRefusal::Prepare(format!("{cycle:?}")))?;
+        let call = call.map_err(NativeRefusal::from)?;
         Ok(NativeTarget {
             arch: machine.tables(),
             decoder: Some(&machine.disasm),

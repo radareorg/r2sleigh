@@ -134,7 +134,7 @@ fn an_address_no_instruction_can_run_at_is_refused_rather_than_rendered_as_a_fun
         .data_mapped_after(common::TRANSFERRED);
     let mut program = OpenProgram::of(data);
     let rendering = (program.rendered(common::TRANSFERRED)).expect("a refusal is a record");
-    let refused = (rendering.refused.clone()).expect("data was rendered as a function");
+    let refused = (rendering.refused().cloned()).expect("data was rendered as a function");
     assert_eq!(
         refused.to_string(),
         "no instruction can run at 0x1100: the program maps it without execute permission"

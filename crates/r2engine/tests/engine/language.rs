@@ -14,7 +14,7 @@ fn rendered(program: Literal) -> Result<String, String> {
     let rendering = OpenProgram::of(program.running_on(GLIBC))
         .rendered(BASE)
         .expect("a refusal is a record, never an error");
-    match rendering.refused {
+    match rendering.refused().cloned() {
         Some(refusal) => {
             assert!(
                 matches!(refusal, NativeRefusal::Convention { .. }),

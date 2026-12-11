@@ -246,7 +246,7 @@ fn a_branch_that_leaves_a_return_address_is_a_call() {
     assert_eq!(calls, [Some(0xffff_0fc0)], "the helper call is missing");
     // No equivalence target grades ARM32, so its C is a refusal record (ROADMAP D32).
     let rendering = program.rendered(ARM).expect("a refusal is a record");
-    let refused = rendering.refused.expect("ARM32 is rendered");
+    let refused = rendering.refused().expect("ARM32 is rendered");
     assert_eq!(refused.kind(), "architecture", "{refused}");
     assert!(rendering.response.output.function().is_none());
     // Control comes back, so the `bx lr` after the transfer is this body's.

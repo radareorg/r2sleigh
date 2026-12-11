@@ -289,7 +289,7 @@ pub(super) fn dispatch_tables<S: Source + Sync + 'static>(
     db.get::<DispatchTables>(&key).map_or_else(
         |cycle| {
             Shared(Arc::new(crate::native::Tables::refused(
-                NativeRefusal::Prepare(format!("{cycle:?}")),
+                NativeRefusal::from(cycle),
             )))
         },
         |tables| (*tables).clone(),
@@ -304,7 +304,7 @@ pub(super) fn later_tables<S: Source + Sync + 'static>(
     db.get::<LaterTables>(&key).map_or_else(
         |cycle| {
             Shared(Arc::new(crate::native::Tables::refused(
-                NativeRefusal::Prepare(format!("{cycle:?}")),
+                NativeRefusal::from(cycle),
             )))
         },
         |tables| (*tables).clone(),
@@ -594,7 +594,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Rendered {
         let refused = |refusal: NativeRefusal| {
             let name = crate::native::AloneProgram::name_at(&View::new(db, true), entry);
             let name = name.as_ref().map(|name| name.text());
-            let rendering = super::Rendering::refused(name, entry, language, refusal);
+            let rendering = super::Rendering::of_refusal(name, entry, language, refusal);
             Render(Rc::new(Drawn { rendering }))
         };
         // D32's admission is the container's fact, asked before any analysis is paid for.
@@ -630,7 +630,6 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Rendered {
             definition,
             unread,
             language,
-            refused: None,
             member_arities: member_arities(prepared.artifact().artifact()),
         };
         Render(Rc::new(Drawn { rendering }))

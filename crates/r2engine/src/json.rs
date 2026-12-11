@@ -119,11 +119,10 @@ impl RenderRefusalJson {
         let EngineRendering::Listing { reason, .. } = &rendering.response.output else {
             return None;
         };
-        let kind =
-            (rendering.refused.as_ref()).map_or("rendering", crate::native::NativeRefusal::kind);
+        let kind = (rendering.refused()).map_or("rendering", crate::native::NativeRefusal::kind);
         Some(Self {
             kind,
-            reason: reason.clone(),
+            reason: reason.to_string(),
         })
     }
 

@@ -320,7 +320,12 @@ fn absent_source_snapshot_refuses_before_ssa_construction() {
     let refusal = session
         .analyze_checked(request)
         .expect_err("missing source snapshot must refuse");
-    assert_eq!(refusal.reason, MISSING_SOURCE_SNAPSHOT_REFUSAL);
+    assert_eq!(refusal.reason, Unrendered::NoSnapshot);
+    assert_eq!(
+        refusal.reason.to_string(),
+        "engine analysis requires an immutable source snapshot"
+    );
+    assert_eq!(refusal.to_string(), refusal.reason.to_string());
     assert_eq!(refusal.phase, EnginePhase::SnapshotContext);
 }
 
@@ -933,10 +938,21 @@ fn inner_stops_keep_exact_audits(polled: &[EnginePhase]) {
             EnginePhaseStatus::NotExecuted
         );
         let refused = match &response.output {
-            EngineRendering::Listing { reason, .. } => Some(reason.as_str()),
+            EngineRendering::Listing { reason, .. } => Some(reason.to_string()),
             EngineRendering::Function(_) => None,
         };
+        // The stop is typed on the response, a body kept or not (D777).
+        let typed = ExecutionStop {
+            cause: reason,
+            phase,
+            during: true,
+        };
         if phase == EnginePhase::Rendering {
+            assert_eq!(
+                response.stopped,
+                Some(typed),
+                "the kept body says it stopped"
+            );
             assert_eq!(response.effect_obligations(), completed_effect_obligations);
             assert!(
                 !response.output.text().trim().is_empty(),
@@ -952,7 +968,15 @@ fn inner_stops_keep_exact_audits(polled: &[EnginePhase]) {
                 response.effect_obligations(),
                 EffectObligationAudit::NOT_RUN
             );
-            assert_eq!(refused, Some(expected_reason.as_str()));
+            assert_eq!(refused, Some(expected_reason));
+            assert_eq!(
+                response.stopped, None,
+                "a refusal renders no body to have stopped"
+            );
+            assert!(matches!(
+                &response.output,
+                EngineRendering::Listing { reason: Unrendered::Stopped(stop), .. } if *stop == typed
+            ));
             assert!(response.output.text().starts_with("/* r2sleigh refused"));
             assert!(!response.output.text().contains("() {"));
         }
@@ -1003,7 +1027,7 @@ fn r2dec_stop_mapping_preserves_all_decompiler_phases_and_reasons() {
             match reason {
                 r2ssa::SsaExecutionStopReason::Cancelled => {
                     assert_eq!(
-                        mapped.reason,
+                        mapped.reason.to_string(),
                         format!(
                             "engine request cancelled during {} phase",
                             engine_phase.as_str()
@@ -1012,7 +1036,7 @@ fn r2dec_stop_mapping_preserves_all_decompiler_phases_and_reasons() {
                 }
                 r2ssa::SsaExecutionStopReason::DeadlineExceeded => {
                     assert_eq!(
-                        mapped.reason,
+                        mapped.reason.to_string(),
                         format!(
                             "engine request deadline exceeded during {} phase",
                             engine_phase.as_str()
@@ -1106,10 +1130,16 @@ fn refused_effect_obligations_produce_a_typed_engine_refusal() {
     ledger.record_conflict(ids[7]);
     let obligation_ledger = Some(ledger);
     let effect_obligations = effect_obligations_of(obligation_ledger.as_ref());
-    let reason = effect_obligation_refusal_reason(effect_obligations)
-        .expect("refused effects must refuse the native engine outcome");
+    assert!(
+        refuses_effects(effect_obligations),
+        "refused effects must refuse the native engine outcome"
+    );
+    let reason = Unrendered::Effects {
+        audit: Box::new(effect_obligations),
+        frame: None,
+    };
     assert_eq!(
-        reason,
+        reason.to_string(),
         "native effect obligations refused: 2 refused (memory-write at 0x401000:op:7), 1 unaccounted (memory-write at 0x401000:op:15), 1 conflicts (memory-write at 0x401000:op:14)"
     );
     let render_time = Duration::from_micros(17);
@@ -1122,7 +1152,7 @@ fn refused_effect_obligations_produce_a_typed_engine_refusal() {
     let sentinel_facts = std::sync::Arc::new(FunctionFacts::default());
     let response = refused_decompile_response_with_metrics_and_audits(
         "sym.effect_refusal",
-        &reason,
+        reason.clone(),
         metrics,
         Some(std::sync::Arc::clone(&sentinel_facts)),
         obligation_ledger,
@@ -1138,13 +1168,13 @@ fn refused_effect_obligations_produce_a_typed_engine_refusal() {
         EngineRendering::Listing { reason: refused, .. } if *refused == reason
     ));
     assert!(response.output.text().starts_with("/* r2sleigh refused"));
-    assert!(effect_obligation_refusal_reason(EffectObligationAudit::NOT_RUN).is_none());
+    assert!(!refuses_effects(EffectObligationAudit::NOT_RUN));
     assert!(
         std::sync::Arc::ptr_eq(&response.function_facts, &sentinel_facts),
         "a late effect refusal retains the function facts it was handed"
     );
     assert!(
-        effect_obligation_refusal_reason(EffectObligationAudit {
+        refuses_effects(EffectObligationAudit {
             disposition: EffectObligationDisposition::Admitted,
             total: 1,
             rendered: 0,
@@ -1156,10 +1186,35 @@ fn refused_effect_obligations_produce_a_typed_engine_refusal() {
             refused_obligation: None,
             unaccounted_obligation: None,
             conflicting_obligation: None,
-        })
-        .is_some(),
+        }),
         "nonzero refusal counts fail closed independently of disposition"
     );
+    let admitted = EffectObligationAudit {
+        disposition: EffectObligationDisposition::Admitted,
+        total: 1,
+        rendered: 0,
+        justified_elision: 0,
+        refused: 0,
+        gapped: 0,
+        unaccounted: 0,
+        conflicts: 0,
+        refused_obligation: None,
+        unaccounted_obligation: None,
+        conflicting_obligation: None,
+    };
+    assert!(!refuses_effects(admitted));
+    for audit in [
+        EffectObligationAudit {
+            unaccounted: 1,
+            ..admitted
+        },
+        EffectObligationAudit {
+            conflicts: 1,
+            ..admitted
+        },
+    ] {
+        assert!(refuses_effects(audit), "each count fails closed alone");
+    }
 }
 
 fn analyze_with_injected_ssa_control<C: r2ssa::SsaWorkControl + ?Sized>(
@@ -1226,7 +1281,10 @@ fn analyze_checked_maps_mid_ssa_cancellation() {
 
     assert_eq!(control.polls.get(), 10);
     assert_eq!(refusal.phase, EnginePhase::Ssa);
-    assert_eq!(refusal.reason, "engine request cancelled during ssa phase");
+    assert_eq!(
+        refusal.reason.to_string(),
+        "engine request cancelled during ssa phase"
+    );
     assert_eq!(
         refusal.metrics.phase_timings[EnginePhase::Ssa as usize].status,
         EnginePhaseStatus::Refused
@@ -1250,7 +1308,7 @@ fn analyze_checked_maps_mid_ssa_deadline() {
     assert_eq!(control.polls.get(), 10);
     assert_eq!(refusal.phase, EnginePhase::Ssa);
     assert_eq!(
-        refusal.reason,
+        refusal.reason.to_string(),
         "engine request deadline exceeded during ssa phase"
     );
     assert_eq!(
@@ -1270,10 +1328,12 @@ fn analyze_checked_keeps_malformed_ssa_distinct_from_execution_stops() {
     assert_eq!(refusal.phase, EnginePhase::Ssa);
     assert_eq!(
         refusal.reason,
+        Unrendered::Prepare(r2ssa::SsaPrepareError::MalformedInput)
+    );
+    assert_eq!(
+        refusal.reason.to_string(),
         "malformed SSA source input during ssa phase"
     );
-    assert!(!refusal.reason.contains("cancelled"));
-    assert!(!refusal.reason.contains("deadline"));
     assert_eq!(
         refusal.metrics.phase_timings[EnginePhase::Ssa as usize].status,
         EnginePhaseStatus::Refused
@@ -1337,7 +1397,11 @@ fn analyze_checked_refuses_pre_cancelled_request_with_full_phase_report() {
         .analyze_checked(request)
         .expect_err("pre-cancelled analysis must fail closed");
     assert_eq!(refusal.phase, EnginePhase::SnapshotContext);
-    assert!(refusal.reason.contains("cancelled before snapshot_context"));
+    assert!(
+        (refusal.reason.to_string()).contains("cancelled before snapshot_context"),
+        "{}",
+        refusal.reason
+    );
     assert_eq!(refusal.metrics.phase_timings.len(), EnginePhase::ALL.len());
     assert!(
         refusal
@@ -1367,7 +1431,8 @@ fn decompile_expired_deadline_returns_actionable_refusal_without_c() {
     assert!(!response.output.text().contains("uint64_t sym_expired"));
     assert!(matches!(
         &response.output,
-        EngineRendering::Listing { reason, .. } if reason.contains("deadline exceeded")
+        EngineRendering::Listing { reason: Unrendered::Stopped(stop), .. }
+            if stop.cause == r2ssa::SsaExecutionStopReason::DeadlineExceeded
     ));
     assert_eq!(response.metrics.phase_timings.len(), EnginePhase::ALL.len());
     assert!(

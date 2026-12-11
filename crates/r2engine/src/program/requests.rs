@@ -422,6 +422,8 @@ pub struct RenderedResponse {
     pub premises: std::collections::BTreeSet<r2source::Premise>,
     /// Where effect accounting refused, each undecided obligation named (D174).
     pub undecided: Vec<r2ssa::NamedObligation>,
+    /// Where the request's stop landed inside rendering, so the body is what it reached.
+    pub stopped: Option<crate::ExecutionStop>,
 }
 
 impl From<EngineDecompileResponse> for RenderedResponse {
@@ -431,6 +433,7 @@ impl From<EngineDecompileResponse> for RenderedResponse {
             obligation_ledger: response.obligation_ledger,
             premises: response.premises,
             undecided: response.undecided,
+            stopped: response.stopped,
         }
     }
 }
@@ -445,9 +448,6 @@ pub struct Rendering {
     pub unread: Vec<crate::native::Unread>,
     /// The function's source language, as the container states it (LP0).
     pub language: r2abi::statement::SourceLanguage,
-    /// Why nothing was analysed to render, where nothing was: the response is then that record's
-    /// comment alone (ROADMAP D29).
-    pub refused: Option<NativeRefusal>,
     /// Each member call's instruction and the parameter count its contract's exact callee
     /// declares, sorted by instruction (D272).
     pub member_arities: Vec<(r2ssa::InstId, usize)>,
@@ -456,27 +456,39 @@ pub struct Rendering {
 impl Rendering {
     /// The record of a function the engine refused to analyse or render, under its name; an
     /// unnamed one is commented as a listing names it and defined as C names it.
-    pub(super) fn refused(
+    pub(super) fn of_refusal(
         name: Option<&str>,
         entry: u64,
         language: r2abi::statement::SourceLanguage,
         refusal: NativeRefusal,
     ) -> Self {
         let shown = name.map_or_else(|| r2source::unnamed_function(entry), str::to_owned);
-        let reason = refusal.to_string();
-        let text = crate::artifact_guard_fallback_comment(&shown, &reason);
+        let text = crate::artifact_guard_fallback_comment(&shown, &refusal.to_string());
+        let reason = crate::Unrendered::Analysis(refusal);
         Self {
             response: RenderedResponse {
                 output: crate::EngineRendering::Listing { text, reason },
                 obligation_ledger: None,
                 premises: std::collections::BTreeSet::new(),
                 undecided: Vec::new(),
+                stopped: None,
             },
             definition: r2dec::rendered_name_of(name, entry),
             unread: Vec::new(),
             language,
-            refused: Some(refusal),
             member_arities: Vec::new(),
+        }
+    }
+
+    /// Why nothing was analysed to render, where nothing was: the response is then that record's
+    /// comment alone (ROADMAP D29).
+    pub fn refused(&self) -> Option<&NativeRefusal> {
+        match &self.response.output {
+            crate::EngineRendering::Listing {
+                reason: crate::Unrendered::Analysis(refusal),
+                ..
+            } => Some(refusal),
+            _ => None,
         }
     }
 
@@ -664,8 +676,8 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
     /// their tables were read, the walk that follows none where they were not.
     fn body_of(&self, entry: u64) -> Result<Arc<crate::native::Walk>, NativeRefusal> {
         let key = (entry, self.view().thumb_at(entry));
-        let walking = (self.db.get::<super::analysis::Walked>(&key))
-            .map_err(|cycle| NativeRefusal::Prepare(format!("{cycle:?}")))?;
+        let walking =
+            (self.db.get::<super::analysis::Walked>(&key)).map_err(NativeRefusal::from)?;
         walking.0.clone()
     }
 
@@ -708,7 +720,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
             let render = this.db.get::<super::analysis::Rendered>(&key);
             let render = render.map_err(|cycle| format!("{cycle:?}"))?;
             let rendering = &render.0.rendering;
-            match &rendering.refused {
+            match rendering.refused() {
                 Some(refusal) if refusal.names_no_function() => Err(refusal.to_string()),
                 _ => Ok(Rendering::clone(rendering)),
             }
@@ -750,7 +762,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
             // The frame's locals are the frame model's, whichever pipeline renders (ADR frame-model).
             this.read_sealed(entry, &prepared, read)?
                 .map_err(|refused| match refused.output {
-                    crate::EngineRendering::Listing { reason, .. } => reason,
+                    crate::EngineRendering::Listing { reason, .. } => reason.to_string(),
                     crate::EngineRendering::Function(_) => String::new(),
                 })
         })
@@ -950,8 +962,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
         prepared: &Prepared,
     ) -> Result<(FunctionListing, Shape), NativeRefusal> {
         let key = (entry, self.view().thumb_at(entry));
-        let walking = (self.db.get::<super::analysis::Walked>(&key))
-            .map_err(|cycle| NativeRefusal::Prepare(format!("{cycle:?}")))?;
+        let walking = self.db.get::<super::analysis::Walked>(&key)?;
         let walk = walking.0.as_ref().map_err(Clone::clone)?;
         let WalkView {
             shape,

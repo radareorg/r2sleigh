@@ -381,7 +381,12 @@ pub enum NativeRefusal {
     },
     Capture(r2source::SnapshotValidationError),
     Lift(String),
-    Prepare(String),
+    Prepare(r2ssa::SsaPrepareError),
+    /// A query asked for itself: a defect in the query graph.
+    Cycle {
+        query: &'static str,
+        key: String,
+    },
     /// The analysis panicked: a defect, kept to this function and reported
     /// with where it was raised rather than taking the session with it.
     Panicked {
@@ -396,7 +401,7 @@ impl NativeRefusal {
     fn of_preparation(error: r2ssa::SsaPrepareError) -> Self {
         match error {
             r2ssa::SsaPrepareError::Cancelled => crate::Stopped::throw(),
-            error => Self::Prepare(error.to_string()),
+            error => Self::Prepare(error),
         }
     }
 
@@ -420,6 +425,7 @@ impl NativeRefusal {
             Self::Capture(_) => "capture",
             Self::Lift(_) => "lift",
             Self::Prepare(_) => "preparation",
+            Self::Cycle { .. } => "cycle",
             Self::Panicked { .. } => "panicked",
         }
     }
@@ -475,6 +481,13 @@ impl std::fmt::Display for Unassembled {
     }
 }
 
+impl From<crate::query::db::Cycle> for NativeRefusal {
+    fn from(cycle: crate::query::db::Cycle) -> Self {
+        let (query, key) = crate::refusal::cycled(&cycle);
+        Self::Cycle { query, key }
+    }
+}
+
 impl From<crate::isolation::Panicked> for NativeRefusal {
     fn from(panicked: crate::isolation::Panicked) -> Self {
         Self::Panicked {
@@ -505,7 +518,9 @@ impl std::fmt::Display for NativeRefusal {
             }
             Self::Convention { name, reason } => write!(f, "under the {name} convention: {reason}"),
             Self::Capture(error) => write!(f, "{error}"),
-            Self::Lift(error) | Self::Prepare(error) => write!(f, "{error}"),
+            Self::Lift(error) => write!(f, "{error}"),
+            Self::Prepare(error) => write!(f, "{error}"),
+            Self::Cycle { query, key } => crate::refusal::spell_cycle(f, query, key),
             Self::Panicked { location, message } => {
                 let panicked = crate::isolation::Panicked {
                     location: location.clone(),

@@ -354,7 +354,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for AnyCall {
     fn compute(db: &Db<ProgramInputs<S>>, id: &r2abi::ConventionId) -> Self::Value {
         let held = |id: &r2abi::ConventionId| {
             let model = db.get::<Convention>(id);
-            let model = model.map_err(|cycle| NativeRefusal::Prepare(format!("{cycle:?}")))?;
+            let model = model.map_err(NativeRefusal::from)?;
             (*model).clone()
         };
         let mut joined = held(id)?;
@@ -618,7 +618,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
         let key = self.analysis_key(entry);
         let analysis = self.db.get::<analysis::Analysed>(&key);
         analysis.map_or_else(
-            |cycle| Err(NativeRefusal::Prepare(format!("{cycle:?}"))),
+            |cycle| Err(NativeRefusal::from(cycle)),
             |analysis| analysis.0.clone(),
         )
     }
@@ -628,7 +628,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
         let key = self.analysis_key(entry);
         let sealing = self.db.get::<analysis::Sealed>(&key);
         sealing.map_or_else(
-            |cycle| analysis::Sealing::Unanalysed(NativeRefusal::Prepare(format!("{cycle:?}"))),
+            |cycle| analysis::Sealing::Unanalysed(cycle.into()),
             |sealing| (*sealing).clone(),
         )
     }
