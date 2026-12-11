@@ -56,6 +56,13 @@ class UnusedTests(unittest.TestCase):
             ("crates/b/src/lib.rs", "uses"): 1,
         }))
 
+    def test_an_out_of_line_unit_test_is_inside_its_crate(self):
+        for path in ("crates/a/src/tests.rs", "crates/a/src/disasm/tests.rs", "crates/a/src/tests/x.rs"):
+            with self.subTest(path=path):
+                files = {**seeded(), path: "pub fn helper() { super::Unused.unused_method() }\n"}
+                found = u.unused({k: v for k, v in files.items() if "/ui/" not in k})
+                self.assertEqual(sorted(n for _, n in found), ["Unused", "unused_method", "uses"])
+
     def test_a_binary_crate_is_no_library(self):
         found = u.unused({"crates/c/src/main.rs": "pub fn alone() {}\n", "crates/c/src/x.rs": "pub fn x() {}\n"})
         self.assertEqual(found, collections.Counter())

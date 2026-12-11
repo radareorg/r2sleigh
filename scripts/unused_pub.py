@@ -2,9 +2,10 @@
 """Unused `pub` (ROADMAP D769): a library's `pub` item that nothing outside its crate names is `pub(crate)`.
 
 An item is a `pub` fn, method, struct, enum, union, trait, type, const, static or mod in a library
-crate's `src` (its `#[cfg(test)]` modules left out). Outside its crate is every other tracked Rust or C
-source of the workspace and its lints: the other crates, and its own package's integration tests, benches, examples and binaries, which
-are API users (ruling 2026-12-10). An item is used when its name is a word there. The check reads words,
+crate's `src` (its unit tests left out). Outside its crate is every other tracked Rust or C source of the
+workspace and its lints: the other crates, and its own package's integration tests, benches, examples and
+binaries, which are API users (ruling 2026-12-10); its unit tests, in line or in `tests.rs`, are not.
+An item is used when its name is a word there. The check reads words,
 not resolved paths, so it cannot flag a used item (rustc's `unreachable_pub` covers reachability); it can
 miss an unused one whose name another crate spells. The ones standing when D769 landed are listed in
 `unused_pub_baseline.txt` (file, item, count), held exactly, and only shrink (`--bless`).
@@ -49,26 +50,33 @@ def without_test_modules(text: str) -> str:
     return text
 
 
-def library_sources(path: str) -> str | None:
-    """The crate directory whose library `path` belongs to, or None for a test, bench, example or binary."""
+def owner(path: str) -> str | None:
+    """The crate directory whose library `path` is part of, its out-of-line unit tests included, or None
+    for a binary or a file outside a crate's `src` (an integration test, bench or example)."""
     parts = path.split("/")
     if len(parts) < 4 or parts[0] != "crates" or parts[2] != "src" or not path.endswith(".rs"):
         return None
-    if parts[3] in ("main.rs", "bin") or parts[-1] == "tests.rs" or "tests" in parts[3:-1]:
-        return None
-    return "/".join(parts[:2])
+    return None if parts[3] in ("main.rs", "bin") else "/".join(parts[:2])
+
+
+def is_unit_test(path: str) -> bool:
+    parts = path.split("/")
+    return parts[-1] == "tests.rs" or "tests" in parts[3:-1]
 
 
 def unused(files: dict[str, str]) -> collections.Counter[Key]:
-    """Each library `pub` item no file outside its crate names, counted by (file, name)."""
-    libraries = {path: crate for path in files
-                 if (crate := library_sources(path)) is not None and f"{crate}/src/lib.rs" in files}
+    """Each library `pub` item no file outside its crate names, counted by (file, name). A crate's own unit
+    tests are inside it: an item only they exercise is still unused API."""
+    owners = {path: crate for path in files
+              if (crate := owner(path)) is not None and f"{crate}/src/lib.rs" in files}
     words = {path: set(WORD.findall(text)) for path, text in files.items()}
     outside: dict[str, set[str]] = {}
-    for crate in set(libraries.values()):
-        outside[crate] = set().union(*(w for path, w in words.items() if libraries.get(path) != crate))
+    for crate in set(owners.values()):
+        outside[crate] = set().union(*(w for path, w in words.items() if owners.get(path) != crate))
     found: collections.Counter[Key] = collections.Counter()
-    for path, crate in sorted(libraries.items()):
+    for path, crate in sorted(owners.items()):
+        if is_unit_test(path):
+            continue
         for name in ITEM.findall(without_test_modules(files[path])):
             if name not in outside[crate]:
                 found[(path, name)] += 1

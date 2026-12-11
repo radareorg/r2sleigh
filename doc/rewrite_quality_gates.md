@@ -221,10 +221,13 @@ What the round-19 audit found by reading, a check now finds at the pull request.
   runs Clippy with the root's table on a seeded crate and checks every member inherits it.
 - **Unused `pub`** (`scripts/unused_pub.py`): a library's `pub` item that no source outside
   its crate names, where the package's own integration tests, benches, examples and binaries
-  count as users (ruling 2026-12-10), as do other crates' tests and the Dylints' `ITEMS`. It
+  count as users (ruling 2026-12-10), as do other crates' tests and the Dylints' `ITEMS`; its
+  own unit tests, in line or in an out-of-line `tests.rs`, do not. It
   reads words, so it never flags a used item and can miss an unused one whose name another
   crate spells. 822 stood when it was written (463 functions, methods and modules, 359 types
-  and constants), 817 on D774 (3 deleted, 2 narrowed beside the 10 the items added); they are listed in
+  and constants), 817 on D774 (3 deleted, 2 narrowed beside the 10 the items added), and 1,029 once an
+  out-of-line `tests.rs` stopped counting as a user (212 standing items only their unit tests
+  name, none added in round 19c); they are listed in
   `scripts/unused_pub_baseline.txt`, which only shrinks. A type a used `pub`
   signature names must stay `pub` (`private_interfaces`) though nothing outside names it;
   such a line stays listed until the signature changes.
