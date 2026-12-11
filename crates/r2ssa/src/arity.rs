@@ -4513,8 +4513,7 @@ mod tests {
                 bounded += 1;
                 assert!(low.below(*o) && o.below(high), "{body:?} {s:?}");
             }
-            let fixed = |at: &usize| statements[*at].format.is_none();
-            let each = || (0..statements.len()).filter(fixed);
+            let each = || 0..statements.len();
             let rising = each().flat_map(|i| each().map(move |j| (i, j)));
             for (i, j) in rising.filter(|(i, j)| stated[*i].below(stated[*j])) {
                 pairs += 1;

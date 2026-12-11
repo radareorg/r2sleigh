@@ -875,7 +875,15 @@ hand-on graph in waves and stops where reading more cannot move the root (perf p
   gate shell, tests) D694's composition then solves the whole closure below the root (`whole`, no
   deposit), and each row the brackets return must equal its row there. A1's witness (D730) checks
   each row the brackets return, and under `oracles` `whole` checks every other body, so the gate
-  shell's `census.py contain` still witnesses the whole closure below every root.
+  shell's `census.py contain` still witnesses the whole closure below every root. A `WITNESS`
+  build without `oracles` (the counted `ci` shell `census.py stats` reads) now witnesses only the
+  returned rows: a read body that is not exact has no x* row to check, since its `low` iterate
+  under-states may-read and A1 against it could fail falsely. Restoring the whole closure there
+  would cost the closure the brackets avoid, so its `arity_contained` counts fell with the reads
+  (vim `afi; pdd @ 0x1d52a0` 1563 → 73, bash `pdf @ 0x1e1d0` 712 → 389) and the gate shell's
+  `contain` is the whole-closure witness.
+  `the_brackets_answer_and_witness_only_their_exact_rows_without_the_whole_closure` holds that
+  path without `agree`: the rows returned and the one witness each.
 - **Cost.** Per root `Σ_E c(v)` alone reads instead of `Σ_{V*} c(v)`, plus `O((|E| + edges(E))·h)`
   `settle` evaluations per bracket for lattice height h, across all waves. No cross-root memo or
   explored-fraction fallback was needed: the verifier's per-wave re-solve is gone, and an alone read

@@ -2382,10 +2382,11 @@ fn the_brackets_read_no_body_past_a_stable_caller() {
         open.function_info(at).expect("it is described");
     }
     let stats = open.analysis_stats();
-    // `q` and `r`, then `p` on its own; `w`'s row is held. A1, none vacuous: `q`'s two rows and
-    // the oracle's three past them, `r`'s, `p`'s three.
+    // `q` and `r`, then `p` on its own; `w`'s row is held. A1, none vacuous: `q`'s two rows,
+    // `r`'s, `p`'s three, and under the oracles `whole`'s three past `q`'s.
     assert_eq!(stats.arity.computed, 3, "{stats:?}");
+    let whole = if cfg!(feature = "oracles") { 3 } else { 0 };
     let witnessed = (stats.arity_contained, stats.arity_vacuous);
-    assert_eq!(witnessed, (Some(9), Some(0)), "{stats:?}");
+    assert_eq!(witnessed, (Some(6 + whole), Some(0)), "{stats:?}");
     assert_eq!(stats.defects, 0, "{stats:?}");
 }

@@ -1896,4 +1896,64 @@ mod tests {
         brackets.touched = vec![1];
         assert_eq!(brackets.frontier(&[]), vec![3]);
     }
+
+    /// `q` calls `p`, which writes every argument slot but `rdi` and calls `x`; `x` stores `edi`
+    /// and hands `y`, which reads `esi`, every other slot untouched.
+    const STABLE_OVER_AN_OPEN_CALLEE: &[u8] = &[
+        0xe8, 0x0b, 0x00, 0x00, 0x00, // 1000 call 0x1010
+        0x31, 0xc0, // 1005 xor eax, eax
+        0xc3, // 1007 ret
+        0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1008
+        0x31, 0xf6, // 1010 xor esi, esi
+        0x31, 0xd2, // 1012 xor edx, edx
+        0x31, 0xc9, // 1014 xor ecx, ecx
+        0x45, 0x31, 0xc0, // 1016 xor r8d, r8d
+        0x45, 0x31, 0xc9, // 1019 xor r9d, r9d
+        0x66, 0x49, 0x0f, 0x6e, 0xc2, 0x66, 0x49, 0x0f, 0x6e, 0xca, // 101c movq xmm0-1, r10
+        0x66, 0x49, 0x0f, 0x6e, 0xd2, 0x66, 0x49, 0x0f, 0x6e, 0xda, // 1026 movq xmm2-3, r10
+        0x66, 0x49, 0x0f, 0x6e, 0xe2, 0x66, 0x49, 0x0f, 0x6e, 0xea, // 1030 movq xmm4-5, r10
+        0x66, 0x49, 0x0f, 0x6e, 0xf2, 0x66, 0x49, 0x0f, 0x6e, 0xfa, // 103a movq xmm6-7, r10
+        0xe8, 0x07, 0x00, 0x00, 0x00, // 1044 call 0x1050
+        0x31, 0xc0, // 1049 xor eax, eax
+        0xc3, // 104b ret
+        0xcc, 0xcc, 0xcc, 0xcc, // 104c
+        0x89, 0x3d, 0x9a, 0x01, 0x00, 0x00, // 1050 mov [rip + 0x19a], edi
+        0xe8, 0x05, 0x00, 0x00, 0x00, // 1056 call 0x1060
+        0x31, 0xc0, // 105b xor eax, eax
+        0xc3, // 105d ret
+        0xcc, 0xcc, // 105e
+        0x89, 0xf0, // 1060 mov eax, esi
+        0xc3, // 1062 ret
+    ];
+
+    #[test]
+    fn the_brackets_answer_and_witness_only_their_exact_rows_without_the_whole_closure() {
+        // D794's every-build path, `Brackets` with no `agree`: `x` hands the unread `y` its `rsi`
+        // and stays open below the stable `p`, so only `q`'s row returns, the one A1 witnesses.
+        const BASE: u64 = 0x1000;
+        let functions = [
+            ("q", 0, 8),
+            ("p", 0x10, 0x3c),
+            ("x", 0x50, 0x0e),
+            ("y", 0x60, 3),
+        ];
+        let program = text_program(STABLE_OVER_AN_OPEN_CALLEE.to_vec(), &functions);
+        let view = View::new(&program.db, true);
+        let brackets = Brackets::solve(&program.db, &view, (BASE, false));
+        let read = |known: &Known| matches!(known, Known::Read(Some(_)));
+        let state = (brackets.keys.iter().zip(&brackets.known))
+            .map(|(key, known)| (key.0 - BASE, read(known)))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            state,
+            [(0, true), (0x10, true), (0x50, true), (0x60, false)]
+        );
+        let rows = brackets.rows();
+        let keys = rows.iter().map(|(key, _)| key.0 - BASE).collect::<Vec<_>>();
+        assert_eq!(keys, [0]);
+        let stats = program.analysis_stats();
+        let witnessed = (stats.arity_contained, stats.arity_uncontained);
+        assert_eq!(witnessed, (Some(1), Some(0)), "{stats:?}");
+        assert_eq!(stats.arity.computed, 0, "no arity query ran: {stats:?}");
+    }
 }
