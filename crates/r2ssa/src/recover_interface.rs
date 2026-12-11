@@ -1724,7 +1724,6 @@ fn written_bytes(
             let facts = |id: &crate::ValueId| crate::op::var_facts(graph.var(*id));
             let inputs = op
                 .sources()
-                .into_iter()
                 .map(|source| {
                     let bytes = match facts(source) {
                         (size, Some(_)) => vec![crate::lanes::Byte::Data; size as usize],
@@ -4429,21 +4428,21 @@ fn lane_at_returns(
         if checked {
             return Lane::Open;
         }
-        let sources = op.sources();
+        let mut sources = op.sources();
         let conventional = graph
             .op_for_inst(inst.id)
             .is_some_and(|id| written.is_conventional_extension(id));
         // An operation that moves bytes hands on its sources'; any other computes data.
         match crate::bytes::rule(op, var_facts) {
-            Rule::Copy => pending.extend(sources.first().copied()),
-            Rule::Extend { .. } if conventional => pending.extend(sources.first().copied()),
+            Rule::Copy => pending.extend(sources.next().copied()),
+            Rule::Extend { .. } if conventional => pending.extend(sources.next().copied()),
             Rule::Slice { .. } => {
                 moved = true;
-                pending.extend(sources.first().copied());
+                pending.extend(sources.next().copied());
             }
             Rule::Concat { .. } | Rule::Insert { .. } => {
                 moved = true;
-                pending.extend(sources.iter().take(2).copied());
+                pending.extend(sources.take(2).copied());
             }
             _ => defined = true,
         }
@@ -6306,6 +6305,72 @@ mod tests {
             recovered.result().register().map(|result| result.slot()),
             Some(register(0, 8))
         );
+    }
+
+    /// What `ops; ret` leaves in x0 as a declared body's result lane, sealed unprepared with
+    /// its conventional extensions recorded; x3 and its w3 are no argument.
+    fn body_lane(ops: Vec<R2ILOp>) -> r2source::SourceBodyLane {
+        let mut arch = arch_spec();
+        arch.add_register(RegisterDef::new("w1", 8, 4));
+        arch.add_register(RegisterDef::new("w2", 16, 4));
+        arch.add_register(RegisterDef::new("x3", 24, 8));
+        arch.add_register(RegisterDef::new("w3", 24, 4));
+        let mut block = R2ILBlock::new(0x1000, 8);
+        ops.into_iter().for_each(|op| block.push(op));
+        block.push(R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        });
+        let artifact =
+            crate::SsaArtifact::from_blocks(&[block], Some(&crate::Arch::new(arch))).expect("ssa");
+        let lanes = body_result_lanes(
+            artifact.function(),
+            artifact.graph(),
+            artifact.facts(),
+            &candidates(),
+        );
+        lanes.integer.expect("an integer lane").1
+    }
+
+    /// A byte moved into the lane is what its source is: a parameter's is written, one nothing
+    /// states is open; a slice or a concatenation may hide which byte it moved.
+    #[test]
+    fn a_result_lane_follows_moved_bytes_to_their_source() {
+        use r2source::SourceBodyLane as Lane;
+        let (x0, w) = (Varnode::register(0, 8), |at| Varnode::register(at, 4));
+        let copy = |at| R2ILOp::Copy {
+            dst: x0.clone(),
+            src: Varnode::register(at, 8),
+        };
+        assert_eq!(body_lane(vec![copy(8)]), Lane::Written);
+        assert_eq!(body_lane(vec![copy(24)]), Lane::Open);
+        let piece = |dst: Varnode, hi, lo| R2ILOp::Piece { dst, hi, lo };
+        assert_eq!(body_lane(vec![piece(x0.clone(), w(8), w(16))]), Lane::Open);
+        let pair = Varnode::unique(0x100, 16);
+        let sliced = vec![
+            piece(
+                pair.clone(),
+                Varnode::register(8, 8),
+                Varnode::register(16, 8),
+            ),
+            R2ILOp::Subpiece {
+                dst: x0.clone(),
+                src: pair,
+                offset: 0,
+            },
+        ];
+        assert_eq!(body_lane(sliced), Lane::Open);
+        // `w0 = w3` is the convention's zero extension and moves w3's bytes; a sign extension
+        // computes its own.
+        let zext = R2ILOp::IntZExt {
+            dst: x0.clone(),
+            src: w(24),
+        };
+        assert_eq!(body_lane(vec![zext]), Lane::Open);
+        let sext = R2ILOp::IntSExt {
+            dst: x0,
+            src: w(24),
+        };
+        assert_eq!(body_lane(vec![sext]), Lane::Written);
     }
 
     #[test]

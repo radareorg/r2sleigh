@@ -457,22 +457,23 @@ pub(crate) fn transfer<V>(
         (false, sign) => Byte::Widened { sign },
     };
     // The one byte relation (`crate::bytes`), read forward.
-    let sources = op.sources();
+    let source = |at: usize| {
+        op.sources()
+            .nth(at)
+            .expect("the byte rule names this operand")
+    };
     let mut out = match crate::bytes::rule(op, &facts) {
-        Rule::Copy => input(sources[0]),
-        Rule::Extend { sign, .. } => extended(input(sources[0]), size, fill(sign)),
-        Rule::Slice { offset } => input(sources[0])
-            .into_iter()
-            .skip(offset as usize)
-            .collect(),
+        Rule::Copy => input(source(0)),
+        Rule::Extend { sign, .. } => extended(input(source(0)), size, fill(sign)),
+        Rule::Slice { offset } => input(source(0)).into_iter().skip(offset as usize).collect(),
         Rule::Concat { .. } => {
-            let mut bytes = input(sources[1]);
-            bytes.extend(input(sources[0]));
+            let mut bytes = input(source(1));
+            bytes.extend(input(source(0)));
             bytes
         }
         Rule::Insert { first, .. } => {
-            let mut bytes = input(sources[0]);
-            for (at, byte) in input(sources[1]).into_iter().enumerate() {
+            let mut bytes = input(source(0));
+            for (at, byte) in input(source(1)).into_iter().enumerate() {
                 if let Some(slot) = bytes.get_mut(first as usize + at) {
                     *slot = byte;
                 }

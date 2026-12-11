@@ -396,7 +396,7 @@ pub(crate) fn ssa_op_to_info(op: &r2ssa::SSAOp) -> SSAOpInfo {
     SSAOpInfo {
         op: op_name,
         dst: op.dst().map(|v| v.display_name()),
-        sources: op.sources().iter().map(|v| v.display_name()).collect(),
+        sources: op.sources().map(|v| v.display_name()).collect(),
         operation: op.clone(),
     }
 }

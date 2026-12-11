@@ -296,13 +296,11 @@ impl FormalDependence {
             SSAOp::Atomic(access) => {
                 self.reloaded_bits(prepared, access.dst)
                     | op.sources()
-                        .into_iter()
                         .map(|source| self.bits_of(*source))
                         .fold(0, |left, right| left | right)
             }
             op => op
                 .sources()
-                .into_iter()
                 .map(|source| self.bits_of(*source))
                 .fold(0, |left, right| left | right),
         }

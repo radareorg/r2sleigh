@@ -653,7 +653,6 @@ fn eval_const_op(
     }
     let operands = op
         .sources()
-        .into_iter()
         .map(|id| known(*id))
         .collect::<Option<Vec<_>>>()?;
     crate::constant::computed(
@@ -955,9 +954,7 @@ fn apply_sccp_results(
 
 fn count_source_replacements<V: PartialEq>(before: &SSAOp<V>, after: &SSAOp<V>) -> usize {
     let mut count = 0;
-    let before_sources = before.sources();
-    let after_sources = after.sources();
-    for (a, b) in before_sources.iter().zip(after_sources.iter()) {
+    for (a, b) in before.sources().zip(after.sources()) {
         if a != b {
             count += 1;
         }
@@ -1822,7 +1819,6 @@ fn combine_measure(
 ) -> (bool, usize, usize) {
     let unknown = op
         .sources()
-        .into_iter()
         .filter(|var| const_value(values, **var).is_none());
     let through = match op {
         SSAOp::Subpiece { src, .. } => depth.get(*src).copied().unwrap_or(0),
@@ -1842,9 +1838,7 @@ fn definition_depths(defs: &IdMap<VarId, Op>, limit: usize) -> IdMap<VarId, usiz
                 continue;
             }
             let sources: Vec<VarId> = match defs.get(var) {
-                Some(op) if !matches!(op, SSAOp::Phi { .. }) => {
-                    op.sources().into_iter().copied().collect()
-                }
+                Some(op) if !matches!(op, SSAOp::Phi { .. }) => op.sources().copied().collect(),
                 _ => Vec::new(),
             };
             if expanded {
@@ -1991,11 +1985,7 @@ fn simplify_op(op: &Op, values: &mut Minting<'_>) -> Option<Op> {
         let const_of = |var: &VarId| const_value(values, *var);
         // Over constants the value is what `r2il::eval` says the operation computes, or nothing.
         if folds_over_constants(op)
-            && let Some(operands) = op
-                .sources()
-                .into_iter()
-                .map(const_of)
-                .collect::<Option<Vec<_>>>()
+            && let Some(operands) = op.sources().map(const_of).collect::<Option<Vec<_>>>()
         {
             Constant(crate::constant::computed(
                 op,
@@ -2109,6 +2099,39 @@ mod sccp_tests {
     use super::*;
     use crate::SSAVar;
     use crate::value_table::ValueTable;
+
+    /// A rewrite counts each operand it replaced; an operation it left alone counts none.
+    #[test]
+    fn source_replacements_count_each_changed_operand() {
+        let add = |a: u32, b: u32| SSAOp::IntAdd { dst: 0, a, b };
+        assert_eq!(count_source_replacements(&add(1, 2), &add(3, 4)), 2);
+        assert_eq!(count_source_replacements(&add(1, 2), &add(1, 2)), 0);
+    }
+
+    /// A merge is depth 0 whatever it merges: a fold reads through definitions, not edges.
+    #[test]
+    fn a_merge_starts_a_definition_chain() {
+        use crate::dense::DenseId;
+        let var = VarId::from_index;
+        let mut defs = IdMap::new(3);
+        defs.insert(
+            var(1),
+            SSAOp::IntNegate {
+                dst: var(1),
+                src: var(0),
+            },
+        );
+        defs.insert(
+            var(2),
+            SSAOp::Phi {
+                dst: var(2),
+                sources: vec![var(1)],
+            },
+        );
+        let depths = definition_depths(&defs, 3);
+        assert_eq!(depths.get(var(1)), Some(&1));
+        assert_eq!(depths.get(var(2)), Some(&0));
+    }
 
     /// A rule over ids, run on an operation a test spells by name, with the
     /// definitions it may fold through, and its answer named back.

@@ -2520,3 +2520,69 @@ fn a_reach_is_upward_only_where_no_term_lands_below_the_pointer() {
     assert!(!ArgumentReach::from([scaled(8, -8, None)]).is_upward());
     assert!(!ArgumentReach::unbounded().is_upward());
 }
+
+/// What each definition's output is computed from: an operation unions its operands' formals, and
+/// an atomic read of the frame adds what was stored where it reads, its own operand included.
+#[test]
+fn a_definition_is_computed_from_its_operands_and_what_the_frame_held() {
+    let mut spec = x86_64_arch_spec();
+    spec.add_register(RegisterDef::new("rsi", 32, 8));
+    spec.add_register(RegisterDef::new("rdx", 40, 8));
+    let arch = crate::Arch::new(spec);
+    let slot = tmp(0x100, 8);
+    let blk = block(
+        0x4300,
+        vec![
+            R2ILOp::IntAdd {
+                dst: reg(0, 8),
+                a: reg(8, 8),
+                b: reg(32, 8),
+            },
+            R2ILOp::IntSub {
+                dst: slot.clone(),
+                a: reg(24, 8),
+                b: c(8, 8),
+            },
+            R2ILOp::Store {
+                space: SpaceId::Ram,
+                addr: slot.clone(),
+                val: reg(8, 8),
+            },
+            R2ILOp::Atomic(Box::new(r2il::AtomicAccess {
+                dst: reg(40, 8),
+                space: SpaceId::Ram,
+                addr: slot,
+                update: r2il::AtomicUpdate::Fetch {
+                    op: r2il::AtomicFetchOp::Add,
+                    operand: reg(32, 8),
+                },
+                ordering: MemoryOrdering::SeqCst,
+            })),
+            R2ILOp::Return { target: reg(16, 8) },
+        ],
+    );
+    let prepared = exact_untyped_artifact(
+        &[blk],
+        &arch,
+        b"formal-dependence",
+        r2source::ConventionId::SysVAmd64,
+        &[8, 32],
+        16,
+        24,
+    );
+    let abi = Formals::of(prepared.machine_context()).expect("source-owned ABI");
+    let dependence = dependence::FormalDependence::of(&prepared, &abi);
+    let graph = prepared.graph();
+    let defined = |find: fn(&SSAOp<crate::graph::ValueId>) -> bool| {
+        (graph.blocks.iter())
+            .flat_map(|block| graph.op_insts(block.id).iter())
+            .filter_map(|inst| graph.op(*inst))
+            .find(|op| find(op))
+            .and_then(|op| op.dst().copied())
+            .unwrap_or_else(|| panic!("the definition in {graph:?}"))
+    };
+    let sum = defined(|op| matches!(op, SSAOp::IntAdd { a, b, .. } if a != b));
+    let fetched = defined(|op| matches!(op, SSAOp::Atomic(_)));
+    assert_eq!(dependence.bits_of(sum), 0b11);
+    assert_eq!(dependence.bits_of(fetched), 0b11);
+}

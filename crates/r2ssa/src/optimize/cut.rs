@@ -2,6 +2,7 @@
 //! condition (D447, doc/adr-one-ir.md "D447 as built").
 
 use r2abi::statement::LoadBase;
+use r2il::Operands;
 
 use super::{Op, eval_const_op};
 use crate::dense::IdVec;
@@ -34,6 +35,12 @@ fn opaque(op: &Op) -> bool {
         )
 }
 
+/// The operands SCCP evaluates `op` from: none where it is opaque.
+#[cfg_attr(test, mutants::skip)] // An opaque definition is `None` whatever it visits.
+fn evaluated_from(op: &Op) -> Operands<'_, VarId> {
+    if opaque(op) { [].into() } else { op.sources() }
+}
+
 impl<'f> Values<'f> {
     fn new(func: &'f SSAFunction, defs: &'f Definitions) -> Self {
         Self {
@@ -61,8 +68,7 @@ impl<'f> Values<'f> {
             return Vec::new();
         }
         match self.defs.op(var) {
-            Some((_, op)) if opaque(op) => Vec::new(),
-            Some((_, op)) => op.sources().into_iter().copied().collect(),
+            Some((_, op)) => evaluated_from(op).copied().collect(),
             None => self.defs.phi_sources(var).to_vec(),
         }
     }

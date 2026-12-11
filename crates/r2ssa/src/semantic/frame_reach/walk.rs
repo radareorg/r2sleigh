@@ -2232,8 +2232,9 @@ impl<'a> Walker<'a> {
                 if addresses.contains(&var) {
                     self.opaque(id, value, true);
                 }
-                let handed = (op.sources().iter())
-                    .any(|source| **source == var && !addresses.contains(*source));
+                let handed = op
+                    .sources()
+                    .any(|source| *source == var && !addresses.contains(source));
                 if handed {
                     self.escape(value);
                 }
@@ -3223,5 +3224,39 @@ mod tests {
             extents_of(&[block]),
             BTreeMap::from([(-0x20, BTreeSet::from([Extent::Either]))])
         );
+    }
+
+    /// A frame address an access stores as a value leaves the function; one it only addresses
+    /// stays, an access no exact place states.
+    #[test]
+    fn an_address_handed_as_an_operand_escapes_and_one_addressed_through_does_not() {
+        use r2il::{MemoryOrdering, R2ILBlock, R2ILOp, SpaceId, Varnode};
+        let escaped = |address_is_the_value: bool| {
+            let mut block = R2ILBlock::new(0x1000, 4);
+            let slot = Varnode::unique(0x100, 8);
+            block.push(R2ILOp::IntSub {
+                dst: slot.clone(),
+                a: Varnode::register(16, 8),
+                b: Varnode::constant(0x40, 8),
+            });
+            let (addr, val) = match address_is_the_value {
+                true => (Varnode::register(0, 8), slot),
+                false => (slot, Varnode::register(8, 8)),
+            };
+            block.push(R2ILOp::StoreConditional {
+                result: None,
+                space: SpaceId::Ram,
+                addr,
+                val,
+                ordering: MemoryOrdering::SeqCst,
+            });
+            points_of(&[block]).escaped
+        };
+        assert!(
+            (escaped(true).iter()).any(|point| point.at == -0x40),
+            "{:?}",
+            escaped(true)
+        );
+        assert!(escaped(false).is_empty(), "{:?}", escaped(false));
     }
 }

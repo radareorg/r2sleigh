@@ -100,7 +100,7 @@ fn derived_only_from(defs: &Definitions, var: VarId, leaf: impl Fn(VarId) -> boo
         }
         match defs.op(var) {
             Some((_, op)) if inert(op) && !matches!(op, SSAOp::Load { .. }) => {
-                work.extend(op.sources().into_iter().copied());
+                work.extend(op.sources().copied());
             }
             _ => return false,
         }
@@ -377,7 +377,7 @@ impl<'f> Readers<'f> {
         merged.extend(phis.flat_map(|phi| phi.sources.iter().map(|(_, source)| *source)));
         for (id, op) in blocks().flat_map(|block| block.sited()) {
             ops.insert(id, op);
-            let sources = op.sources().into_iter().copied();
+            let sources = op.sources().copied();
             sources.for_each(|source| readers.get_or_insert_with(source, Vec::new).push(id));
         }
         Self {
@@ -691,5 +691,39 @@ fn lane_read(func: &SSAFunction, op: &SSAOp<VarId>, var: VarId, bytes: u64) -> L
             }
         }
         (_, Read::Into(Some(dst))) => LaneRead::Into(Some(dst), all_bytes(func.var(dst).size)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stack_protector::tests::{function, ops};
+    use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
+
+    /// Register arithmetic over entry values is derived from them; a load is not.
+    #[test]
+    fn a_load_is_no_derivation_from_its_address() {
+        let mut block = R2ILBlock::new(0x1000, 0x10);
+        block.push(R2ILOp::Copy {
+            dst: Varnode::register(8, 8),
+            src: Varnode::register(0x38, 8),
+        });
+        block.push(R2ILOp::IntXor {
+            dst: Varnode::register(0, 8),
+            a: Varnode::register(8, 8),
+            b: Varnode::register(0x30, 8),
+        });
+        block.push(R2ILOp::Load {
+            dst: Varnode::register(0x10, 8),
+            space: SpaceId::Ram,
+            addr: Varnode::register(0x38, 8),
+        });
+        let func = function(&[block]);
+        let defs = Definitions::of(&func);
+        let ops = ops(&func);
+        let dst = |at: usize| *ops[at].1.dst().expect("a definition");
+        let entry = |var: VarId| func.var(var).version == 0;
+        assert!(derived_only_from(&defs, dst(1), entry), "{ops:?}");
+        assert!(!derived_only_from(&defs, dst(2), entry), "{ops:?}");
     }
 }

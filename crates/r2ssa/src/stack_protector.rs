@@ -316,7 +316,7 @@ pub(crate) fn inserted_addresses(
                 op
                 && crate::var::is_lifted_temporary(func.var(*dst), func.storage_of(*dst))
             {
-                arithmetic.insert(*dst, (id, op.sources().into_iter().copied().collect()));
+                arithmetic.insert(*dst, (id, op.sources().copied().collect()));
             }
         }
     }
@@ -652,4 +652,182 @@ fn fails_without_return(func: &SSAFunction, block: u64) -> bool {
             } | BlockTerminator::IndirectCall { fallthrough: None }
         )
     )
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use r2il::{ArchSpec, R2ILBlock, R2ILOp, RegisterDef, SpaceId, Varnode};
+
+    pub(crate) const RSP: u64 = 0x20;
+    const FS: u64 = 0x110;
+
+    /// Raw SSA over x86-64's integer registers: RAX, RCX, RDX, RSP, RSI, RDI at their offsets.
+    pub(crate) fn function(blocks: &[R2ILBlock]) -> SSAFunction {
+        let mut arch = ArchSpec::new("x86-64");
+        arch.addr_size = 8;
+        for (name, offset) in [
+            ("RAX", 0),
+            ("RCX", 8),
+            ("RDX", 0x10),
+            ("RSP", RSP),
+            ("RSI", 0x30),
+            ("RDI", 0x38),
+            ("FS_OFFSET", FS),
+        ] {
+            arch.add_register(RegisterDef::new(name, offset, 8));
+        }
+        SSAFunction::from_blocks_raw(blocks, Some(&crate::Arch::from(arch))).expect("ssa")
+    }
+
+    /// Every operation of the function, in block order.
+    pub(crate) fn ops(func: &SSAFunction) -> Vec<(OpId, SSAOp<VarId>)> {
+        (func.blocks().iter())
+            .flat_map(|block| block.sited())
+            .map(|(id, op)| (id, op.clone()))
+            .collect()
+    }
+
+    fn ids(set: &IdSet<OpId>) -> Vec<OpId> {
+        set.iter().collect()
+    }
+
+    fn add(dst: Varnode, a: Varnode, by: u64) -> R2ILOp {
+        R2ILOp::IntAdd {
+            dst,
+            a,
+            b: Varnode::constant(by, 8),
+        }
+    }
+
+    fn load(dst: Varnode, addr: Varnode) -> R2ILOp {
+        R2ILOp::Load {
+            dst,
+            space: SpaceId::Ram,
+            addr,
+        }
+    }
+
+    /// The address arithmetic only inserted loads read is taken; arithmetic another reader sees,
+    /// or a load not inserted reads, stays.
+    #[test]
+    fn inserted_addresses_take_arithmetic_only_inserted_loads_read() {
+        let rsp = Varnode::register(RSP, 8);
+        let mut block = R2ILBlock::new(0x1000, 0x10);
+        block.push(add(Varnode::unique(0x10, 8), rsp.clone(), 8));
+        block.push(load(Varnode::register(0, 8), Varnode::unique(0x10, 8)));
+        block.push(add(Varnode::unique(0x20, 8), rsp.clone(), 16));
+        block.push(load(Varnode::register(8, 8), Varnode::unique(0x20, 8)));
+        block.push(add(Varnode::unique(0x30, 8), rsp.clone(), 24));
+        block.push(load(Varnode::register(0x10, 8), Varnode::unique(0x30, 8)));
+        block.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x30, 8),
+            val: Varnode::register(0x38, 8),
+        });
+        // Read by an inserted load and an inserted store: only inserted operations read it.
+        block.push(add(Varnode::unique(0x40, 8), rsp, 32));
+        block.push(load(Varnode::register(0x30, 8), Varnode::unique(0x40, 8)));
+        block.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x40, 8),
+            val: Varnode::register(0x38, 8),
+        });
+        let func = function(&[block]);
+        let ops = ops(&func);
+        assert_eq!(ops.len(), 10, "{ops:?}");
+        let mut inserted = IdSet::default();
+        for at in [1, 5, 8, 9] {
+            inserted.insert(ops[at].0);
+        }
+        let taken = inserted_addresses(&func, &inserted, &[]);
+        assert_eq!(ids(&taken), [ops[0].0, ops[7].0], "{ops:?}");
+    }
+
+    /// A word load is unread when only inserted operations read its value.
+    #[test]
+    fn a_word_another_operation_reads_stays() {
+        let mut block = R2ILBlock::new(0x1000, 0x10);
+        block.push(load(Varnode::register(0, 8), Varnode::constant(0x4000, 8)));
+        block.push(load(Varnode::register(8, 8), Varnode::register(0, 8)));
+        block.push(load(
+            Varnode::register(0x10, 8),
+            Varnode::constant(0x4008, 8),
+        ));
+        block.push(load(Varnode::register(0x30, 8), Varnode::register(0x10, 8)));
+        block.push(R2ILOp::Copy {
+            dst: Varnode::register(0x38, 8),
+            src: Varnode::register(0x10, 8),
+        });
+        let func = function(&[block]);
+        let ops = ops(&func);
+        assert_eq!(ops.len(), 5, "{ops:?}");
+        let mut inserted = IdSet::default();
+        inserted.insert(ops[1].0);
+        inserted.insert(ops[3].0);
+        let words = [ops[0].0, ops[2].0];
+        assert_eq!(unread_words(&func, &inserted, &words), [ops[0].0]);
+    }
+
+    /// gcc's prologue in a body that never returns: the guard read and its store to an unread
+    /// frame slot are the compiler's.
+    #[test]
+    fn an_unchecked_prologue_in_a_body_that_never_returns_is_inserted() {
+        let mut entry = R2ILBlock::new(0x1000, 0x10);
+        entry.push(add(
+            Varnode::unique(0x10, 8),
+            Varnode::register(FS, 8),
+            0x28,
+        ));
+        entry.push(load(Varnode::register(0, 8), Varnode::unique(0x10, 8)));
+        entry.push(R2ILOp::IntSub {
+            dst: Varnode::unique(0x20, 8),
+            a: Varnode::register(RSP, 8),
+            b: Varnode::constant(8, 8),
+        });
+        entry.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x20, 8),
+            val: Varnode::register(0, 8),
+        });
+        entry.push(R2ILOp::Branch {
+            target: Varnode::ram(0x1010, 8),
+        });
+        let mut spin = R2ILBlock::new(0x1010, 2);
+        spin.push(R2ILOp::Branch {
+            target: Varnode::ram(0x1010, 8),
+        });
+        let mut func = function(&[entry, spin]);
+        func.restate_frame_points(crate::semantic::FramePoints::default());
+        let ops = ops(&func);
+        let at = |find: fn(&SSAOp<VarId>) -> bool| {
+            (ops.iter())
+                .find(|(_, op)| find(op))
+                .map(|(id, _)| *id)
+                .expect("the operation")
+        };
+        let (read, store) = (
+            at(|op| matches!(op, SSAOp::Load { .. })),
+            at(|op| matches!(op, SSAOp::Store { .. })),
+        );
+        let storage = |offset| crate::CanonicalStorageId {
+            space: crate::CanonicalStorageSpace::Register,
+            offset,
+            size: 8,
+        };
+        let guard = r2source::SourceStackGuard {
+            base: storage(FS),
+            offset: 0x28,
+            width: 8,
+        };
+        let defs = Definitions::of(&func);
+        let inserted = unchecked(
+            &func,
+            &defs,
+            Guard::Slot(&guard),
+            Some(storage(RSP)),
+            &IdSet::default(),
+        );
+        assert_eq!(ids(&inserted), [read, store], "{ops:?}");
+    }
 }

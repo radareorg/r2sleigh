@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::var::SSAVar;
-use r2il::{AtomicFetchOp, MemoryOrdering, SpaceId};
+use r2il::{AtomicFetchOp, MemoryOrdering, Operands, SpaceId};
 
 /// An SSA operation representing a single semantic action with versioned variables.
 ///
@@ -514,13 +514,13 @@ impl<V> AtomicOp<V> {
     }
 
     /// The operands after the address: the fetch's operand, or the expected value and the replacement.
-    pub fn operands(&self) -> Vec<&V> {
+    pub fn operands(&self) -> Operands<'_, V> {
         match &self.update {
-            AtomicUpdateOp::Fetch { operand, .. } => vec![operand],
+            AtomicUpdateOp::Fetch { operand, .. } => [operand].into(),
             AtomicUpdateOp::CompareExchange {
                 expected,
                 replacement,
-            } => vec![expected, replacement],
+            } => [expected, replacement].into(),
         }
     }
 
@@ -595,68 +595,82 @@ pub struct OpTransfer<'a, V> {
     pub instruction: Option<u64>,
 }
 
+/// The value operations that read one operand, `src`; `unary_operation!(src)` binds it.
+macro_rules! unary_operation {
+    ($($field:ident),*) => {
+        SSAOp::Copy { $($field,)* .. }
+            | SSAOp::IntNegate { $($field,)* .. }
+            | SSAOp::IntNot { $($field,)* .. }
+            | SSAOp::IntZExt { $($field,)* .. }
+            | SSAOp::IntSExt { $($field,)* .. }
+            | SSAOp::BoolNot { $($field,)* .. }
+            | SSAOp::Subpiece { $($field,)* .. }
+            | SSAOp::PopCount { $($field,)* .. }
+            | SSAOp::Lzcount { $($field,)* .. }
+            | SSAOp::FloatNeg { $($field,)* .. }
+            | SSAOp::FloatAbs { $($field,)* .. }
+            | SSAOp::FloatSqrt { $($field,)* .. }
+            | SSAOp::FloatCeil { $($field,)* .. }
+            | SSAOp::FloatFloor { $($field,)* .. }
+            | SSAOp::FloatRound { $($field,)* .. }
+            | SSAOp::FloatNaN { $($field,)* .. }
+            | SSAOp::Int2Float { $($field,)* .. }
+            | SSAOp::Float2Int { $($field,)* .. }
+            | SSAOp::FloatFloat { $($field,)* .. }
+            | SSAOp::Trunc { $($field,)* .. }
+            | SSAOp::Cast { $($field,)* .. }
+    };
+}
+
+/// The value operations that read two operands, `a` and `b`; `binary_operation!(a, b)` binds them.
+macro_rules! binary_operation {
+    ($($field:ident),*) => {
+        SSAOp::IntAdd { $($field,)* .. }
+            | SSAOp::IntSub { $($field,)* .. }
+            | SSAOp::IntMult { $($field,)* .. }
+            | SSAOp::IntDiv { $($field,)* .. }
+            | SSAOp::IntSDiv { $($field,)* .. }
+            | SSAOp::IntRem { $($field,)* .. }
+            | SSAOp::IntSRem { $($field,)* .. }
+            | SSAOp::IntCarry { $($field,)* .. }
+            | SSAOp::IntSCarry { $($field,)* .. }
+            | SSAOp::IntSBorrow { $($field,)* .. }
+            | SSAOp::IntAnd { $($field,)* .. }
+            | SSAOp::IntOr { $($field,)* .. }
+            | SSAOp::IntXor { $($field,)* .. }
+            | SSAOp::IntLeft { $($field,)* .. }
+            | SSAOp::IntRight { $($field,)* .. }
+            | SSAOp::IntSRight { $($field,)* .. }
+            | SSAOp::IntEqual { $($field,)* .. }
+            | SSAOp::IntNotEqual { $($field,)* .. }
+            | SSAOp::IntLess { $($field,)* .. }
+            | SSAOp::IntSLess { $($field,)* .. }
+            | SSAOp::IntLessEqual { $($field,)* .. }
+            | SSAOp::IntSLessEqual { $($field,)* .. }
+            | SSAOp::BoolAnd { $($field,)* .. }
+            | SSAOp::BoolOr { $($field,)* .. }
+            | SSAOp::BoolXor { $($field,)* .. }
+            | SSAOp::FloatAdd { $($field,)* .. }
+            | SSAOp::FloatSub { $($field,)* .. }
+            | SSAOp::FloatMult { $($field,)* .. }
+            | SSAOp::FloatDiv { $($field,)* .. }
+            | SSAOp::FloatEqual { $($field,)* .. }
+            | SSAOp::FloatNotEqual { $($field,)* .. }
+            | SSAOp::FloatLess { $($field,)* .. }
+            | SSAOp::FloatLessEqual { $($field,)* .. }
+    };
+}
+
 /// The operations that compute a value from their operands and touch nothing else.
 macro_rules! value_operation {
     () => {
-        SSAOp::Phi { .. }
-            | SSAOp::Copy { .. }
-            | SSAOp::IntAdd { .. }
-            | SSAOp::IntSub { .. }
-            | SSAOp::IntMult { .. }
-            | SSAOp::IntDiv { .. }
-            | SSAOp::IntSDiv { .. }
-            | SSAOp::IntRem { .. }
-            | SSAOp::IntSRem { .. }
-            | SSAOp::IntNegate { .. }
-            | SSAOp::IntCarry { .. }
-            | SSAOp::IntSCarry { .. }
-            | SSAOp::IntSBorrow { .. }
-            | SSAOp::IntAnd { .. }
-            | SSAOp::IntOr { .. }
-            | SSAOp::IntXor { .. }
-            | SSAOp::IntNot { .. }
-            | SSAOp::IntLeft { .. }
-            | SSAOp::IntRight { .. }
-            | SSAOp::IntSRight { .. }
-            | SSAOp::IntEqual { .. }
-            | SSAOp::IntNotEqual { .. }
-            | SSAOp::IntLess { .. }
-            | SSAOp::IntSLess { .. }
-            | SSAOp::IntLessEqual { .. }
-            | SSAOp::IntSLessEqual { .. }
-            | SSAOp::IntZExt { .. }
-            | SSAOp::IntSExt { .. }
-            | SSAOp::BoolNot { .. }
-            | SSAOp::BoolAnd { .. }
-            | SSAOp::BoolOr { .. }
-            | SSAOp::BoolXor { .. }
+        unary_operation!()
+            | binary_operation!()
+            | SSAOp::Phi { .. }
             | SSAOp::Piece { .. }
-            | SSAOp::Subpiece { .. }
-            | SSAOp::PopCount { .. }
-            | SSAOp::Lzcount { .. }
-            | SSAOp::FloatAdd { .. }
-            | SSAOp::FloatSub { .. }
-            | SSAOp::FloatMult { .. }
-            | SSAOp::FloatDiv { .. }
-            | SSAOp::FloatNeg { .. }
-            | SSAOp::FloatAbs { .. }
-            | SSAOp::FloatSqrt { .. }
-            | SSAOp::FloatCeil { .. }
-            | SSAOp::FloatFloor { .. }
-            | SSAOp::FloatRound { .. }
-            | SSAOp::FloatNaN { .. }
-            | SSAOp::FloatEqual { .. }
-            | SSAOp::FloatNotEqual { .. }
-            | SSAOp::FloatLess { .. }
-            | SSAOp::FloatLessEqual { .. }
-            | SSAOp::Int2Float { .. }
-            | SSAOp::Float2Int { .. }
-            | SSAOp::FloatFloat { .. }
-            | SSAOp::Trunc { .. }
             | SSAOp::PtrAdd { .. }
             | SSAOp::PtrSub { .. }
             | SSAOp::SegmentOp { .. }
-            | SSAOp::Cast { .. }
             | SSAOp::Extract { .. }
             | SSAOp::Insert(_)
             | SSAOp::Select(_)
@@ -1575,11 +1589,79 @@ impl<V> SSAOp<V> {
         }
     }
 
-    /// Get all source variables used by this operation.
-    pub fn sources(&self) -> Vec<&V> {
-        let mut sources = Vec::new();
-        self.for_each_source(|src| sources.push(src));
-        sources
+    /// The source variables this operation reads, in operand order; allocates nothing.
+    pub fn sources(&self) -> Operands<'_, V> {
+        use SSAOp::*;
+        match self {
+            Phi { sources, .. } => sources[..].into(),
+
+            unary_operation!(src) | New { src, .. } => [src].into(),
+
+            Load { addr, .. } | LoadLinked { addr, .. } => [addr].into(),
+
+            Store { addr, val, .. } | StoreConditional { addr, val, .. } => [addr, val].into(),
+
+            BlockTransfer(transfer) => [
+                &transfer.destination,
+                &transfer.source,
+                &transfer.count,
+                &transfer.direction,
+            ]
+            .into(),
+
+            Atomic(access) => match &access.update {
+                AtomicUpdateOp::Fetch { operand, .. } => [&access.addr, operand].into(),
+                AtomicUpdateOp::CompareExchange {
+                    expected,
+                    replacement,
+                } => [&access.addr, expected, replacement].into(),
+            },
+
+            LoadGuarded { addr, guard, .. } => [addr, guard].into(),
+
+            StoreGuarded {
+                addr, val, guard, ..
+            } => [addr, val, guard].into(),
+
+            binary_operation!(a, b) => [a, b].into(),
+
+            Piece { hi, lo, .. } => [hi, lo].into(),
+
+            Extract { src, position, .. } => [src, position].into(),
+
+            Insert(insert) => [&insert.src, &insert.value, &insert.position].into(),
+
+            Select(select) => [&select.cond, &select.if_true, &select.if_false].into(),
+
+            PtrAdd { base, index, .. } | PtrSub { base, index, .. } => [base, index].into(),
+
+            SegmentOp {
+                segment, offset, ..
+            } => [segment, offset].into(),
+
+            Branch { target, .. }
+            | BranchInd { target, .. }
+            | Call { target, .. }
+            | CallInd { target, .. }
+            | Return { target } => [target].into(),
+
+            Switch { selector } => [selector].into(),
+
+            CBranch { target, cond } => [target, cond].into(),
+
+            CallOther { inputs, .. } => inputs[..].into(),
+
+            CallRestore { src, .. } | CallUse { src, .. } => [src].into(),
+
+            Fence { .. }
+            | ClearExclusive
+            | IndivisibleAccess
+            | Nop
+            | Unimplemented
+            | Breakpoint
+            | CpuId { .. }
+            | CallDefine { .. } => [].into(),
+        }
     }
 
     /// What this operation does with the values it reads, as the lifted operation it mirrors says.
@@ -2076,7 +2158,7 @@ mod tests {
             });
             let expected = (1..=seen.len()).collect::<Vec<_>>();
             let mut got = numbered.dst().into_iter().copied().collect::<Vec<_>>();
-            got.extend(numbered.sources().into_iter().copied());
+            got.extend(numbered.sources().copied());
             got.sort_unstable();
             assert_eq!(got, expected, "{op}");
             let names = seen.iter().map(String::as_str).collect::<Vec<_>>();
@@ -2141,10 +2223,7 @@ mod tests {
             a: a.clone(),
             b: b.clone(),
         };
-        let sources = op.sources();
-        assert_eq!(sources.len(), 2);
-        assert_eq!(sources[0], &a);
-        assert_eq!(sources[1], &b);
+        assert_eq!(op.sources().collect::<Vec<_>>(), [&a, &b]);
     }
 
     #[test]
@@ -2157,10 +2236,7 @@ mod tests {
             dst,
             sources: vec![s1.clone(), s2.clone()],
         };
-        let sources = op.sources();
-        assert_eq!(sources.len(), 2);
-        assert_eq!(sources[0], &s1);
-        assert_eq!(sources[1], &s2);
+        assert_eq!(op.sources().collect::<Vec<_>>(), [&s1, &s2]);
     }
 
     #[test]
@@ -2199,8 +2275,8 @@ mod tests {
     }
 
     #[test]
-    fn test_for_each_source_matches_sources() {
-        let ops = vec![
+    fn sources_are_in_operand_order_from_either_end() {
+        let ops = [
             SSAOp::Phi {
                 dst: SSAVar::new("RAX", 2, 8),
                 sources: vec![SSAVar::new("RAX", 0, 8), SSAVar::new("RAX", 1, 8)],
@@ -2222,15 +2298,21 @@ mod tests {
             },
         ];
 
-        for op in &ops {
-            let from_sources: Vec<String> = op.sources().iter().map(|v| v.display_name()).collect();
-            let mut from_visitor = Vec::new();
-            op.for_each_source(|v| from_visitor.push(v.display_name()));
-            assert_eq!(
-                from_sources, from_visitor,
-                "for_each_source must preserve order and membership for {:?}",
-                op
-            );
+        let expected = [
+            &["RAX_0", "RAX_1"][..],
+            &["RAX_1", "RBX_0"],
+            &["RSP_0", "RAX_1"],
+            &["RDI_0", "RSI_0"],
+        ];
+        for (op, expected) in ops.iter().zip(expected) {
+            let names = |sources: &mut dyn Iterator<Item = &SSAVar>| {
+                sources.map(SSAVar::display_name).collect::<Vec<_>>()
+            };
+            assert_eq!(op.sources().len(), expected.len(), "{op:?}");
+            assert_eq!(names(&mut op.sources()), expected, "{op:?}");
+            let mut reversed = names(&mut op.sources().rev());
+            reversed.reverse();
+            assert_eq!(reversed, expected, "{op:?}");
         }
     }
 

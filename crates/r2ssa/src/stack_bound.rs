@@ -198,7 +198,9 @@ fn only_read_by(
                 .sited_phis()
                 .any(|(_, phi)| phi.sources.iter().any(|(_, s)| *s == current))
                 || block.sited().any(|(at, op)| {
-                    !check.contains(at) && !taken.contains(at) && op.sources().contains(&&current)
+                    !check.contains(at)
+                        && !taken.contains(at)
+                        && op.sources().any(|source| *source == current)
                 })
         });
         if read_elsewhere {
@@ -382,4 +384,57 @@ fn is_value(op: &SSAOp<VarId>) -> bool {
             | SSAOp::PtrSub { .. }
             | SSAOp::Cast { .. }
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stack_protector::tests::{RSP, function, ops};
+    use r2il::{R2ILBlock, R2ILOp, Varnode};
+
+    /// `cmp (rsp + 0x10), r14`'s address, through a copy; with `extra`, another reader of the sum.
+    fn taken_by_check(extra: bool) -> (Vec<OpId>, Vec<OpId>) {
+        let mut block = R2ILBlock::new(0x1000, 0x10);
+        block.push(R2ILOp::IntAdd {
+            dst: Varnode::unique(0x10, 8),
+            a: Varnode::register(RSP, 8),
+            b: Varnode::constant(0x10, 8),
+        });
+        block.push(R2ILOp::Copy {
+            dst: Varnode::unique(0x20, 8),
+            src: Varnode::unique(0x10, 8),
+        });
+        block.push(R2ILOp::IntLess {
+            dst: Varnode::unique(0x30, 1),
+            a: Varnode::unique(0x20, 8),
+            b: Varnode::register(0x38, 8),
+        });
+        if extra {
+            block.push(R2ILOp::Copy {
+                dst: Varnode::register(0, 8),
+                src: Varnode::unique(0x10, 8),
+            });
+        }
+        let func = function(&[block]);
+        let defs = Definitions::of(&func);
+        let ops = ops(&func);
+        let mut check = IdSet::default();
+        check.insert(ops[2].0);
+        let compared = *ops[1].1.dst().expect("the copy");
+        let taken = only_read_by(&func, &defs, compared, &check);
+        (
+            taken.iter().collect(),
+            ops.iter().map(|(id, _)| *id).collect(),
+        )
+    }
+
+    /// The copy and the sum are the check's while it alone reads them; a second reader of the
+    /// sum keeps it.
+    #[test]
+    fn only_the_checks_own_arithmetic_is_taken() {
+        let (taken, ops) = taken_by_check(false);
+        assert_eq!(taken, [ops[0], ops[1]]);
+        let (taken, ops) = taken_by_check(true);
+        assert_eq!(taken, [ops[1]]);
+    }
 }

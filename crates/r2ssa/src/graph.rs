@@ -970,11 +970,7 @@ impl SsaGraph {
 
             for (op_idx, (op_id, op)) in block.sited().enumerate() {
                 reads.clear();
-                reads.extend(
-                    op.sources()
-                        .into_iter()
-                        .map(|value| numbering.intern(*value)),
-                );
+                reads.extend(op.sources().map(|value| numbering.intern(*value)));
                 let output = op.dst().map(|dst| numbering.intern(*dst));
                 let payload = InstPayload::Op(op.map(&mut |operand| numbering.value_of(*operand)));
                 let inst_id = inputs.push_row(reads.iter().copied());

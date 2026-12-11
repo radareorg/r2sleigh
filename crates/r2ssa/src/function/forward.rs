@@ -273,7 +273,6 @@ fn resolve_chains(forwarded: Forwarded) -> Forwarded {
 fn moved_reads(before: &SSAOp<VarId>, after: &SSAOp<VarId>) -> usize {
     before
         .sources()
-        .into_iter()
         .zip(after.sources())
         .filter(|(old, new)| old != new)
         .count()
@@ -574,5 +573,19 @@ mod tests {
             reads_source || !reads_copy,
             "a call's use of its argument register names the forwarded value"
         );
+    }
+
+    /// Each operand position the rewrite changed counts once.
+    #[test]
+    fn moved_reads_counts_each_changed_operand() {
+        use crate::dense::DenseId;
+        let var = VarId::from_index;
+        let add = |a, b| SSAOp::IntAdd {
+            dst: var(0),
+            a: var(a),
+            b: var(b),
+        };
+        assert_eq!(moved_reads(&add(1, 2), &add(3, 4)), 2);
+        assert_eq!(moved_reads(&add(1, 2), &add(1, 2)), 0);
     }
 }
