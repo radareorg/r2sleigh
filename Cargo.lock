@@ -1323,6 +1323,7 @@ dependencies = [
 name = "r2engine"
 version = "0.1.0"
 dependencies = [
+ "mutants",
  "proptest",
  "r2abi",
  "r2dec",

@@ -825,6 +825,82 @@ and in full later, and would build twice. This blocks landing absent a ruling: a
 the unsound first-slot rule's, or fund a staged preparation (a construction held and resumed) as its
 own item.
 
+## D794 as built: the arity closure by brackets
+
+`Arity(root)` no longer prepares every body reachable over `Column::reached` edges; it reads the
+hand-on graph in waves and stops where reading more cannot move the root (perf plan item 3, T1).
+
+- **Lattice and bounds.** The bracket order is D694's without exactness: homes, reads, may-read
+  (`None` greatest), unplaced, and the read argument-area parameters a call stores (one it does not
+  store is unplaced). `CalleeArity::nothing` is its bottom; `CalleeArity::top(caller, entry)`,
+  beside it in r2ssa, its top at a caller: every slot read and homed, a floor, unplaced, each home
+  the caller's calls to `entry` store read, may read any. D411's missing statement lies between
+  them. `brackets_hold_every_statement_between_nothing_and_top` checks, over every three-slot body
+  (with and without a stored home) and every statement (plain, unplaced, area-reading, variadic),
+  that `settle` then restate is monotone in this order and bounded by `nothing` and `top`.
+- **T1.** For explored set E, let `low` and `high` be the least fixpoints over E with every unread
+  body at `nothing` and at `top`. Then `low ≤ x* ≤ high` on E (x* the whole closure's fixpoint, the
+  rows today's composition deposits). Proof: pin the unread bodies at x*; x*|E is a fixpoint of that
+  system, and its least fixpoint extended by x* is a pre-fixpoint of the whole system, so the two
+  agree; monotonicity in the pins gives the bounds. `high` need only be a post-fixpoint: any `y`
+  with `T(y) ≤ y` for the top-pinned system is above the least fixpoint of the x*-pinned one.
+- **Stable, exact.** A read body is stable where `low` and `high` read alike (`rises`), so both
+  equal x* to every caller. A body's `low` is x*'s where it is stable, held, or reaches no unread
+  body through unstable read bodies (the restriction of a joint least fixpoint to a subsystem is
+  that subsystem's least fixpoint with the rest pinned). A row is x*'s row, cause labels included,
+  where every successor is exact, since `settle` reads a callee only through `CalleeArity::of`.
+- **Waves.** From the root: read the wave's bodies in one pool batch (`prepare_alone` without
+  descent), number their callees (a held row is exact at once), carry both fixpoints on from the
+  wave and its callers, then the next wave is every unread body the root reaches through unstable
+  read bodies. It ends when that set is empty, at worst at today's closure. `low` only rises as E
+  grows (an unread body's `nothing` is a read body's first iterate) and `high` only falls (a newly
+  read body starts at `top`, its pin), so neither is solved again per wave.
+- **The reach, kept.** `Brackets::frontier` keeps `explored`, the bodies the root reaches through
+  unstable read bodies, across waves instead of walking it again from the root (a chain of N
+  forwarders read one per wave would cost Θ(N²)). A body's stability moves only where `read` or
+  `rise` set it, so only the wave and the bodies `rise` touched are checked. A body that settles
+  unmarks what its successors reach through unstable read bodies; each unmarked body is explored
+  again where an explored unstable caller still reaches it, and the reach then spreads from those,
+  from the wave and from any body that became unstable. Growth is O(V + E) over all waves; a
+  settling costs the explored bodies below it and their callers. Under `oracles` every wave's
+  frontier is checked against the whole walk, and
+  `the_frontier_is_kept_across_waves_in_linear_work` meters it on a 32 and a 64 forwarder chain
+  (123 and 251 bodies and edges; the whole walk per wave took 994 and 4,034).
+- **Answer and deposits.** The root's row is its `low` row; every other read body whose successors
+  are all exact is deposited, the rest hold only their alone reads. Rows are x*'s, so D573 holds:
+  a later request finds fewer rows held and reads more, never answers differently. A cycled alone
+  read keeps the root transient and deposits nothing, as before. Premises are defined on the
+  fixpoint, not on what was read (ruling 2026-12-11).
+- **Oracle and witness.** The brackets answer and deposit in every build. Under `oracles` (CI's
+  gate shell, tests) D694's composition then solves the whole closure below the root (`whole`, no
+  deposit), and each row the brackets return must equal its row there. A1's witness (D730) checks
+  each row the brackets return, and under `oracles` `whole` checks every other body, so the gate
+  shell's `census.py contain` still witnesses the whole closure below every root.
+- **Cost.** Per root `Σ_E c(v)` alone reads instead of `Σ_{V*} c(v)`, plus `O((|E| + edges(E))·h)`
+  `settle` evaluations per bracket for lattice height h, across all waves. No cross-root memo or
+  explored-fraction fallback was needed: the verifier's per-wave re-solve is gone, and an alone read
+  costs about 500 `settle` evaluations (85 M against 0.17 M instructions).
+- **Measured** (`instructions:u`, ci profile `sleigh` as CI counts it, outputs identical; W = 1
+  median of 3 unless one run, then the default width's median of 3):
+
+| Case | base 769c71e8b | brackets | ratio |
+|---|---|---|---|
+| vim `afi; pdd @ 0x1d52a0`, W = 1 | 187.77 G | 42.89 G | 0.228 (4.38x) |
+| pumasim `pdd @ 0x23fdf0`, W = 1 | 150.28 G | 147.97 G | 0.985 |
+| pumasim session, 50 `pdd`, W = 1 (one run) | 437.06 G | 433.68 G | 0.992 |
+| 0pack `pdd @ 0x58e3d0`, W = 1 | 57.839 G | 57.863 G | 1.0004 |
+| vim, default width | 191.13 G | 44.51 G | 0.233 |
+| pumasim session, default width | 449.05 G | 445.55 G | 0.992 |
+| bash `pdd @ 0x84fa0`, default width (one run) | 81.12 G | 34.95 G | 0.431 |
+| vim `pdd @ 0x9e930`, default width (one run) | 263.41 G | 219.60 G | 0.834 |
+| bash `aa; pdd @ 0x2e630`, default width (one run) | 14.85 G | 14.84 G | 1.000 |
+
+  0pack's five-body closure pays both brackets for no pruning: +24 M (0.04%).
+  vim's peak RSS fell 633 → 251 MB. `the_brackets_read_no_body_past_a_stable_caller` (engine
+  tests) holds the pruning: a stable caller of an open callee stops the waves, and its caller's
+  row is deposited while its own is not. Census over the committed corpus byte-identical against the
+  base for both the gate shell (oracle asserting on every root) and the counted shell.
+
 ## D730 as built
 
 A1 (doc/drafts/information-recovery.md §4.4: every entry slot read in any execution is in may(f)) is

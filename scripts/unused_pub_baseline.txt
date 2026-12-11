@@ -163,7 +163,6 @@ crates/r2engine/src/query/db.rs DbStats 1
 crates/r2engine/src/query/db.rs QueryStats 1
 crates/r2engine/src/query/db.rs Waker 1
 crates/r2engine/src/query/db.rs changed_at 1
-crates/r2engine/src/query/db.rs deposit 1
 crates/r2engine/src/query/db.rs deposit_beside 1
 crates/r2engine/src/query/db.rs drop_newest 1
 crates/r2engine/src/query/db.rs has_read 1

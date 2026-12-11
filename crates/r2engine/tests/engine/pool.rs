@@ -77,7 +77,8 @@ fn every_width_answers_alike_and_counts_alike() {
     }
 }
 
-/// The tree's alone reads ran on the pool: each was computed once, the same at every width.
+/// The tree's alone reads ran on the pool: each was computed once, the same at every width, and
+/// gathered in the batch before the brackets ask it (75 reuses; 51 if each were read when asked).
 #[test]
 fn a_tree_is_read_alone_once_per_body_at_every_width() {
     for width in [1, 4] {
@@ -86,7 +87,11 @@ fn a_tree_is_read_alone_once_per_body_at_every_width() {
         program.rendered(BASE).expect("it renders");
         let reads = program.analysis_stats().callee_reads;
         assert_eq!(reads.recomputed, 0, "W = {width}");
-        assert!(reads.computed >= 12, "W = {width}: {reads:?}");
+        assert_eq!(
+            (reads.computed, reads.reused),
+            (12, 75),
+            "W = {width}: {reads:?}"
+        );
     }
 }
 

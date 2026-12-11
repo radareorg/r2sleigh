@@ -32,6 +32,8 @@ oracles = ["r2ssa/oracles", "r2sleigh-lift/oracles"]
 pool_faults = []
 
 [dev-dependencies]
+# `#[mutants::skip]` marks code `cargo mutants` must not mutate, with its reason beside it.
+mutants = "0.0.4"
 r2source = { path = "../r2source", features = ["testing"] }
 proptest = "1.12"
 r2dec = { path = "../r2dec", features = ["placement_mutants"] }

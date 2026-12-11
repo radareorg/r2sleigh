@@ -385,6 +385,35 @@ impl CalleeArity {
         }
     }
 
+    /// The greatest statement the body at `entry` may make to `caller`'s calls, every field at its
+    /// greatest: each slot read, a floor, unplaced, each stored home read, any slot (D794). O(calls).
+    pub fn top(caller: &AritySkeleton, entry: u64) -> Self {
+        let slots = caller.registers.len();
+        let mut all = IdSet::new(slots);
+        for at in 0..slots {
+            all.insert(SlotId::from_index(at));
+        }
+        let calls = (caller.columns.iter()).filter(|column| column.callee == Callee::Body(entry));
+        let homes = calls.flat_map(|column| column.stack.iter());
+        let mut stack = (homes
+            .flat_map(|home| home.widths.iter().map(|width| (home.offset, *width))))
+        .map(|(offset, width)| (offset, width, true))
+        .collect::<Vec<_>>();
+        stack.sort_unstable();
+        stack.dedup();
+        Self {
+            exact: false,
+            tail_bounds: false,
+            reads: all.clone(),
+            homes: all,
+            stack: stack.into_boxed_slice(),
+            format: None,
+            tail_count: None,
+            unplaced: true,
+            may_read: None,
+        }
+    }
+
     /// What `settled` states of the body to a call, at least `stated` (tested): its parameters and
     /// reads, exact with none past them, area parameter or save area; any slot where `stated` does.
     fn settled(skeleton: &AritySkeleton, settled: &Settled) -> Self {
@@ -4306,5 +4335,193 @@ mod tests {
         (problems.into_iter())
             .filter_map(|(failed, what)| failed.then_some(what))
             .collect()
+    }
+
+    /// A statement in the bracket order (D794) as bits over three slots: homes, reads, may-read
+    /// (`None` all and greatest), unplaced and the read argument-area parameters, by `places`' index.
+    #[derive(Clone, Copy)]
+    struct Bracketed {
+        homes: u8,
+        reads: u8,
+        may: Option<u8>,
+        unplaced: bool,
+        stack: u64,
+    }
+
+    impl Bracketed {
+        /// `arity` at `call`, where a read parameter the call does not store is unplaced.
+        fn of(
+            call: Option<&Column>,
+            arity: &CalleeArity,
+            places: &mut BTreeMap<(i64, u32), usize>,
+        ) -> Self {
+            let bits =
+                |set: &IdSet<SlotId>| set.iter().fold(0u8, |bits, at| bits | 1 << at.index());
+            let read = (arity.stack.iter()).filter(|(_, _, read)| *read);
+            let read = read.map(|(offset, width, _)| (*offset, *width));
+            let (stored, unstored): (Vec<_>, Vec<_>) = read.partition(|(offset, width)| {
+                call.is_none_or(|call| call.home(*offset, *width).is_some())
+            });
+            let unplaced = arity.unplaced || !unstored.is_empty();
+            let stack = stored.into_iter().fold(0u64, |stack, place| {
+                let next = places.len();
+                stack | 1 << *places.entry(place).or_insert(next)
+            });
+            Self {
+                homes: bits(&arity.homes),
+                reads: bits(&arity.reads),
+                may: arity.may_read.as_ref().map(bits),
+                unplaced,
+                stack,
+            }
+        }
+
+        /// Every field of `self` at or below `high`'s; exactness is not in the order.
+        fn below(self, high: Self) -> bool {
+            let within = |a: u8, b: u8| a & !b == 0;
+            let may = match (self.may, high.may) {
+                (_, None) => true,
+                (None, Some(_)) => false,
+                (Some(a), Some(b)) => within(a, b),
+            };
+            within(self.homes, high.homes)
+                && within(self.reads, high.reads)
+                && may
+                && (!self.unplaced || high.unplaced)
+                && self.stack & !high.stack == 0
+        }
+    }
+
+    /// An interface of one register parameter, the alone statement `projected` restates.
+    fn one_parameter() -> r2source::SourceFunctionInterface {
+        let slot = r2source::SourceSlot {
+            id: 0,
+            class: r2source::convention::SlotClass::Integer,
+            basis: r2source::Basis::Decoded,
+        };
+        r2source::SourceFunctionInterface::new(
+            b"alone".to_vec(),
+            r2source::ConventionId::SysVAmd64,
+            [r2source::SourceAbiParameterSpec::new(
+                0,
+                register(INTEGER[0], 8),
+                slot,
+            )],
+            r2source::SourceFunctionReturn::Void,
+            Vec::<r2source::SourceStackSlotSpec>::new(),
+        )
+        .expect("an interface")
+    }
+
+    /// What a caller reads of `body` settled against `callee`: `interface` restated, then `of`.
+    fn projected(
+        interface: &r2source::SourceFunctionInterface,
+        body: &AritySkeleton,
+        callee: &Option<CalleeArity>,
+    ) -> CalleeArity {
+        let settled = settle(body, &|_| callee.clone());
+        let statement = SettledStatement::of(body, &settled).expect("a statement");
+        let restated = restated(interface, &statement).expect("restated");
+        CalleeArity::of(&restated, 3, &|storage| body.slots_of(storage))
+    }
+
+    /// Each three-slot body, and where nothing is kept one storing slot 2 at argument-area
+    /// offset 8, which only a read argument-area parameter credits.
+    fn bracket_bodies() -> Vec<AritySkeleton> {
+        let held = |uses: [SlotUse; 3]| {
+            cases3_may().map(move |(may, found, kept)| (held3(&uses, (may, found), kept), kept))
+        };
+        let mut bodies = Vec::new();
+        for (body, kept) in uses3().flat_map(held) {
+            if kept == (0, false) {
+                let mut stored = body.clone();
+                stored.columns[0].stack = Box::new([StackHome {
+                    offset: 8,
+                    widths: Box::new([8]),
+                    feeds: set3(&[2]),
+                    loaded: false,
+                }]);
+                bodies.push(stored);
+            }
+            bodies.push(body);
+        }
+        bodies
+    }
+
+    /// Every statement over three slots, each also unplaced, reading an argument-area parameter
+    /// (exact or a floor) and variadic with a format, as `None` may read any.
+    fn bracket_statements() -> Vec<CalleeArity> {
+        let mut all = Vec::new();
+        // Unplaced or read past, the may-read sets collapse to `None`: each once.
+        for statement in statements3_may().into_iter().flat_map(bracket_variants) {
+            if !all.contains(&statement) {
+                all.push(statement);
+            }
+        }
+        all
+    }
+
+    /// `base`, unplaced, reading an argument-area parameter (exact or a floor), and variadic.
+    fn bracket_variants(base: CalleeArity) -> Vec<CalleeArity> {
+        let mut unplaced = base.clone();
+        (unplaced.unplaced, unplaced.may_read) = (true, None);
+        let mut stacked = base.clone();
+        stacked.stack = Box::new([(8, 8, true)]);
+        let mut floor = stacked.clone();
+        (floor.exact, floor.may_read) = (false, None);
+        let mut variadic = base.clone();
+        variadic.may_read = None;
+        variadic.tail_bounds = true;
+        variadic.format = variadic.reads.iter().next();
+        let variadic = (!base.exact && variadic.format.is_some()).then_some(variadic);
+        [base, unplaced, stacked, floor]
+            .into_iter()
+            .chain(variadic)
+            .collect()
+    }
+
+    #[test]
+    fn brackets_hold_every_statement_between_nothing_and_top() {
+        // T1's premises (D794): `settle` then restate is monotone in the bracket order, `nothing`
+        // and `top` bound every statement, D411's `None` among them, so brackets that agree are exact.
+        let statements = bracket_statements();
+        let mut places = BTreeMap::new();
+        let (mut pairs, mut bounded) = (0usize, 0usize);
+        let interface = one_parameter();
+        for body in bracket_bodies() {
+            let call = Some(&body.columns[0]);
+            // Where the call stores no home, a read argument-area parameter is unplaced.
+            let stored = !body.columns[0].stack.is_empty();
+            let statements = (statements.iter())
+                .filter(|s| stored || s.stack.is_empty())
+                .collect::<Vec<_>>();
+            let top = CalleeArity::top(&body, G);
+            let at = |s: &CalleeArity, places: &mut _| Bracketed::of(call, s, places);
+            let stated = (statements.iter().map(|s| at(s, &mut places))).collect::<Vec<_>>();
+            let highest = at(&top, &mut places);
+            assert!(stated.iter().all(|s| s.below(highest)), "{body:?}");
+            let mut out = |s: Option<CalleeArity>| {
+                Bracketed::of(None, &projected(&interface, &body, &s), &mut places)
+            };
+            let settled = (statements.iter())
+                .map(|s| out(Some((*s).clone())))
+                .collect::<Vec<_>>();
+            let (low, high) = (out(Some(CalleeArity::nothing(3))), out(Some(top)));
+            for (s, o) in
+                (statements.iter().map(Some).chain([None])).zip(settled.iter().chain([&out(None)]))
+            {
+                bounded += 1;
+                assert!(low.below(*o) && o.below(high), "{body:?} {s:?}");
+            }
+            let fixed = |at: &usize| statements[*at].format.is_none();
+            let each = || (0..statements.len()).filter(fixed);
+            let rising = each().flat_map(|i| each().map(move |j| (i, j)));
+            for (i, j) in rising.filter(|(i, j)| stated[*i].below(stated[*j])) {
+                pairs += 1;
+                let (a, b) = (statements[i], statements[j]);
+                assert!(settled[i].below(settled[j]), "{body:?} {a:?} {b:?}");
+            }
+        }
+        assert!(pairs > 1_000_000 && bounded > 100_000, "{pairs} {bounded}");
     }
 }

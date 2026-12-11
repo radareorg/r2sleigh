@@ -2327,3 +2327,65 @@ fn a_double_stored_whole_reads_both_its_float_slots() {
 fn a_double_in_a_high_lane_reads_only_its_own_float_slots() {
     vfp_slots_read(BASE + 0x10, (&[10, 11], &[8, 9]), 0x328);
 }
+
+/// `r`, `q` and `w` each call the next; `p` writes every argument slot but `rdi` and calls `x`;
+/// `x` stores `edi` and hands `y`, which reads `esi`, every other slot untouched.
+const STABLE_ABOVE_AN_OPEN_CALLEE: &[u8] = &[
+    0xe8, 0x0b, 0x00, 0x00, 0x00, // 1000 call 0x1010
+    0x31, 0xc0, // 1005 xor eax, eax
+    0xc3, // 1007 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1008
+    0xe8, 0x03, 0x00, 0x00, 0x00, // 1010 call 0x1018
+    0x31, 0xc0, // 1015 xor eax, eax
+    0xc3, // 1017 ret
+    0xe8, 0x03, 0x00, 0x00, 0x00, // 1018 call 0x1020
+    0x31, 0xc0, // 101d xor eax, eax
+    0xc3, // 101f ret
+    0x31, 0xf6, // 1020 xor esi, esi
+    0x31, 0xd2, // 1022 xor edx, edx
+    0x31, 0xc9, // 1024 xor ecx, ecx
+    0x45, 0x31, 0xc0, // 1026 xor r8d, r8d
+    0x45, 0x31, 0xc9, // 1029 xor r9d, r9d
+    0x66, 0x49, 0x0f, 0x6e, 0xc2, 0x66, 0x49, 0x0f, 0x6e, 0xca, // 102c movq xmm0-1, r10
+    0x66, 0x49, 0x0f, 0x6e, 0xd2, 0x66, 0x49, 0x0f, 0x6e, 0xda, // 1036 movq xmm2-3, r10
+    0x66, 0x49, 0x0f, 0x6e, 0xe2, 0x66, 0x49, 0x0f, 0x6e, 0xea, // 1040 movq xmm4-5, r10
+    0x66, 0x49, 0x0f, 0x6e, 0xf2, 0x66, 0x49, 0x0f, 0x6e, 0xfa, // 104a movq xmm6-7, r10
+    0xe8, 0x07, 0x00, 0x00, 0x00, // 1054 call 0x1060
+    0x31, 0xc0, // 1059 xor eax, eax
+    0xc3, // 105b ret
+    0xcc, 0xcc, 0xcc, 0xcc, // 105c
+    0x89, 0x3d, 0x9a, 0x01, 0x00, 0x00, // 1060 mov [rip + 0x19a], edi
+    0xe8, 0x05, 0x00, 0x00, 0x00, // 1066 call 0x1070
+    0x31, 0xc0, // 106b xor eax, eax
+    0xc3, // 106d ret
+    0xcc, 0xcc, // 106e
+    0x89, 0xf0, // 1070 mov eax, esi
+    0xc3, // 1072 ret
+];
+
+/// `q`'s brackets stop at the stable `p`, `y` unread: `w`'s row is deposited, `p`'s (over the open
+/// `x`) is not, so `p` is its own root; read whole, `q` would deposit every row (D794).
+#[test]
+fn the_brackets_read_no_body_past_a_stable_caller() {
+    let mut open = OpenProgram::of(Literal::of_code(
+        STABLE_ABOVE_AN_OPEN_CALLEE,
+        &[
+            ("r", BASE, 8),
+            ("q", BASE + 0x10, 8),
+            ("w", BASE + 0x18, 8),
+            ("p", BASE + 0x20, 0x3c),
+            ("x", BASE + 0x60, 0x0e),
+            ("y", BASE + 0x70, 3),
+        ],
+    ));
+    for at in [BASE, BASE + 0x18, BASE + 0x20] {
+        open.function_info(at).expect("it is described");
+    }
+    let stats = open.analysis_stats();
+    // `q` and `r`, then `p` on its own; `w`'s row is held. A1, none vacuous: `q`'s two rows and
+    // the oracle's three past them, `r`'s, `p`'s three.
+    assert_eq!(stats.arity.computed, 3, "{stats:?}");
+    let witnessed = (stats.arity_contained, stats.arity_vacuous);
+    assert_eq!(witnessed, (Some(9), Some(0)), "{stats:?}");
+    assert_eq!(stats.defects, 0, "{stats:?}");
+}

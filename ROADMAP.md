@@ -10,7 +10,7 @@ rejected, merged and superseded rows leave this file when their round merges, ex
 rows the gap table names and the built rows whose gate is open (round 26); a row still cited here is marked "(history)".
 [doc/roadmap-history.md](doc/roadmap-history.md) indexes every removed row by number: rows removed on 2026-11-15 read
 in full with `git show f011873c0:ROADMAP.md`, rows and measurements removed on 2026-11-30 with
-`git show 10c75bd2:ROADMAP.md`. Row ids are never renumbered; the next free row is D794.
+`git show 10c75bd2:ROADMAP.md`. Row ids are never renumbered; the next free row is D795.
 
 Rows cite the [end-to-end audit](doc/reviews/2026-10-end-to-end-audit.md) as `audit W1` (correctness), `M`
 (missing), `D` (design), `P` (performance), `B` (build) and `T` (tests), always with the word `audit`, since the
@@ -190,7 +190,7 @@ Survey 2026-12-11 ([four reports](doc/survey-2026-12-11/) at 459a282d5: architec
 
 1. Seams: D776 (one call-site fact), D777 (typed engine boundary), D778 (the plugin-era route contract deleted),
    D779 (the typed C-type fact, OR23), D780 (r2dec reads facts, never re-derives them).
-2. Cost and gates that ride: D781, D782, D783, D784, D786, D787, D788.
+2. Cost and gates that ride: D781, D782, D783, D784, D786, D787, D788, D794.
 3. Payoff, in measured order: D666, D705, D740, D721, D610, D669, D701, D242, D732, D667, D668 (measured: D789, D791 to D793), D724, D752, D78,
    D551, D727, D720.
 4. Typed C: D700, D156, D350, gap G21, HACK-5, D713, **T**, D261, D263, D83, D70, D71, D703, D725, D728, D738.
@@ -340,6 +340,7 @@ Rulings in force
 
 | Date | Ruling | Rows |
 |------|--------|------|
+| 2026-12-11 | The lazy arity closure (perf plan item 3) is accepted: premises are defined on the fixpoint, not on what was read; the top of the arity statement lattice lives in r2ssa beside `nothing`; it lands only with 0 unequal roots on the census corpus and D573 green | D794, D694, D573 |
 | 2026-12-11 | D779's design ruled ([typed spelling](doc/adr-typed-spelling.md), "Rulings"): (1) operator types stay in r2dec behind one function the Dylint allows; (2) without DWARF, body sign evidence may make a local signed (basis `Body`), conflicting evidence falls back to unsigned at width with the conflict as cause; (3) a `CastCheck` (planned) failure re-spells the function with every cast kept and is counted, gate 0; (4) the two's-complement conversion to a signed type is a typed premise named on the proof line of every function whose spelling relies on it; (5) S3 lands as D350 itself, call-site types from the fact and `decide_prototypes` deleted together; (6) each target's data model (LP64, LLP64, ILP32) for literal suffixes comes from a cited r2abi row | D779, D700, D156, D350, D713 |
 | 2026-12-11 | OR23 ruled (amend): a term is spelled at its r2types type where that type holds its class's bits; a cast is deleted only under a lemma (C1 with C's promotion rule) the certificate re-checks; unsigned at its width stays the fallback. r2types states the type (D779); r2dec chooses none | D779, D700, D156, D713 |
 | 2026-12-11 | Round 20 opens with the seams the survey named (D776 to D780) before the payoff rows, and carries the hot-path allocation, allocator, heap-graded memory gate and preparation-width rows (D781 to D784) and the source-gold re-baseline (D786); D785 is pulled forward from round 21 | D776 to D786 |
@@ -687,6 +688,7 @@ r2engine
 | D791 | r2engine `declared` (`member_call`); r2ssa `MemberCalls` | A call through this function's own DWARF-typed pointer-to-code parameter, or through a typed member reached by a frame reload of a typed parameter (aarch64 -O0), takes the type as its contract | census: rv_O0g `dispatch`, member_call aarch64 O0g and O2g `ops_*`, x64 O0g `ops_make` render with their declared arity | open; round 22 |
 | D792 | r2engine (closed world, D573) | A pointer parameter every caller passes the same constant entry (review.c `dispatch(add, argc)`) calls that entry, under `Premise::ClosedWorld` | equivalence review.c `dispatch` trap records go to equal | open; backlog |
 | D793 | r2ssa value sets; r2engine seal-2 contract (as S32 mints members) | An indirect call whose targets are stated (an image table's `table_targets`, or a frame array of constant code addresses whose every element store reaches the load) takes the contract every target's interface agrees on; disagreeing targets refuse | equivalence: `shape_function_pointer` and `table_dispatch` trap records go to equal on x86-64 and aarch64; census `shapes` `0x402125`, `code_pointer_table` render | open; round 22 |
+| D794 | r2engine `program/arity.rs` (`Brackets`; D694's composition kept as the `oracles` check `whole`); r2ssa `CalleeArity::top` | The arity closure is read only as far as it can move the root: least fixpoints with unread bodies at `nothing` and at `top` bracket the whole closure's (T1), a body whose brackets agree is exact, and the waves stop when the root reaches no unread body through unstable ones (perf plan item 3, adr-cold-closure.md "D794 as built") | `brackets_hold_every_statement_between_nothing_and_top`, `the_brackets_read_no_body_past_a_stable_caller`; the oracle (brackets against the whole closure, every root and deposit) under `oracles`; census byte-identical; D573 | built (round 20): vim `afi; pdd @ 0x1d52a0` 187.8 → 42.9 G instructions at W = 1 (4.4x), pumasim -1.5%, session -0.8%, 0pack +0.04%; census byte-identical with the oracle on every root of the committed corpus; `stats_baseline.txt` re-blessed (fewer alone reads and arity rows) |
 
 r2dec
 -----

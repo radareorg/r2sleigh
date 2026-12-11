@@ -1,11 +1,12 @@
-//! Each body's arity: `settle` over its alone skeleton, composed callee first over the hand-on
-//! graph's condensation, a component to its joint least fixpoint (doc/adr-cold-closure.md, D694).
+//! Each body's arity: `settle` over its alone skeleton at its callees' rows, read only as far as
+//! brackets at `nothing` and `top` disagree (doc/adr-cold-closure.md, D694, "D794 as built").
 
 use std::any::TypeId;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use r2ssa::arity::{AritySkeleton, Callee, CalleeArity, Settled, SettledStatement, Uncontained};
+#[cfg(any(test, feature = "oracles"))]
 use r2ssa::dense::{DenseId, Node, Reached};
 
 use super::analysis::{AloneInterface, CalleeReads, Shared};
@@ -32,8 +33,8 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Arity {
     const NAME: &'static str = "arity";
     const RETENTION: Retention = Retention::Held;
 
-    /// One condensation of the hand-on graph below `root`, O(V + E), held rows its leaves; each
-    /// component solved once, callee first, each member deposited unless an alone read met a cycle.
+    /// The root's row by brackets over the hand-on graph read only as far as they disagree, each
+    /// exact row deposited unless a read met a cycle; under the oracles checked whole (D794).
     fn compute(db: &Db<ProgramInputs<S>>, &root: &FunctionKey) -> Shared<Row> {
         // An arity reads alone reads only: no seal and no register effect waits on one.
         use super::fates::{CallBoundary, RegisterEffects};
@@ -45,73 +46,16 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Arity {
             db.defect(format_args!("{query} reached arity {:#x}", root.0));
         }
         let view = View::new(db, true);
-        prepare_alone(db, &view, root);
-        let cycled = std::cell::Cell::new(false);
-        let alone = |node: FunctionKey| {
-            let read = alone(db, node);
-            cycled.set(cycled.get() || read.is_err());
-            read.ok()
-        };
-        let edges = |node: FunctionKey| match held(db, node, root) {
-            Some(_) => Vec::new(),
-            None => callees(&view, node, alone(node)),
-        };
-        let reached = Reached::from(root, edges);
-        let condensation = reached.condensation();
-        db.note_condensed(condensation.visits());
-        let count = reached.successors().len();
-        let keys = (0..count)
-            .map(|at| reached.key(Node::from_index(at)))
-            .collect::<Vec<_>>();
-        let mut rows = vec![None::<Shared<Row>>; count];
-        let mut solved = Vec::new();
-        let mut broken = Vec::new();
-        for (_, members) in condensation.components() {
-            if let [only] = members
-                && let Some(known) = held(db, keys[only.index()], root)
-            {
-                rows[only.index()] = Some(known);
-                continue;
-            }
-            let reads = (members.iter())
-                .map(|member| alone(keys[member.index()]))
-                .collect::<Vec<_>>();
-            let component = Component {
-                view: &view,
-                keys: &keys,
-                rows: &rows,
-                members,
-                reads: &reads,
-                callers: callers(&reached, members),
-            };
-            for (member, (statement, uncontained)) in members.iter().zip(component.solve()) {
-                broken.extend(contained(db, keys[member.index()], uncontained));
-                let transient = cycled.get();
-                let row = Row {
-                    statement,
-                    transient,
-                };
-                rows[member.index()] = Some(Shared(Arc::new(row)));
-                solved.push(*member);
-            }
+        let brackets = Brackets::solve(db, &view, root);
+        db.note_condensed(brackets.visits());
+        let mut exact = brackets.rows();
+        #[cfg(any(test, feature = "oracles"))]
+        agree(db, &view, root, &exact);
+        let own = take(&mut exact, root);
+        if !own.0.transient {
+            db.deposit::<Self>(exact);
         }
-        // Every row is counted before a broken one fails a debug build.
-        debug_assert!(broken.is_empty(), "A1 fails: {broken:x?}");
-        let own = reached.root();
-        let row = |node: &Node| rows[node.index()].clone().expect("every component solved");
-        if !cycled.get() {
-            let others = (solved.iter()).filter(|node| **node != own);
-            let others = others.map(|node| (keys[node.index()], row(node)));
-            db.deposit::<Self>(others.collect::<Vec<_>>());
-        }
-        let own = row(&own);
-        match cycled.get() && !own.0.transient {
-            true => Shared(Arc::new(Row {
-                statement: own.0.statement.clone(),
-                transient: true,
-            })),
-            false => own,
-        }
+        own
     }
 
     fn hold(value: &Shared<Row>) -> Hold {
@@ -119,6 +63,100 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Arity {
             true => Hold::Transient,
             false => Hold::Held,
         }
+    }
+}
+
+/// The root's row, taken from `rows`.
+fn take(rows: &mut Vec<(FunctionKey, Shared<Row>)>, root: FunctionKey) -> Shared<Row> {
+    let at = (rows.iter().position(|(key, _)| *key == root)).expect("the root's row is exact");
+    rows.remove(at).1
+}
+
+/// The oracle (D794): the whole closure below `root`, held rows its leaves, each component solved
+/// callee first; every solved row by key, A1 checked on each the brackets' `witnessed` lacks.
+#[cfg(any(test, feature = "oracles"))]
+fn whole<S: Source + Sync + 'static>(
+    db: &Db<ProgramInputs<S>>,
+    view: &View<'_, S>,
+    root: FunctionKey,
+    witnessed: &[(FunctionKey, Shared<Row>)],
+) -> Vec<(FunctionKey, Shared<Row>)> {
+    prepare_alone(db, view, vec![root], root, true);
+    let alone = |node: FunctionKey| alone(db, node).ok();
+    let edges = |node: FunctionKey| match held(db, node, root) {
+        Some(_) => Vec::new(),
+        None => callees(view, node, alone(node)),
+    };
+    let reached = Reached::from(root, edges);
+    let condensation = reached.condensation();
+    let count = reached.successors().len();
+    let keys = (0..count)
+        .map(|at| reached.key(Node::from_index(at)))
+        .collect::<Vec<_>>();
+    let mut rows = vec![None::<Shared<Row>>; count];
+    let mut solved = Vec::new();
+    let mut broken = Vec::new();
+    for (_, members) in condensation.components() {
+        if let [only] = members
+            && let Some(known) = held(db, keys[only.index()], root)
+        {
+            rows[only.index()] = Some(known);
+            continue;
+        }
+        let reads = (members.iter())
+            .map(|member| alone(keys[member.index()]))
+            .collect::<Vec<_>>();
+        let component = Component {
+            view,
+            keys: &keys,
+            rows: &rows,
+            members,
+            reads: &reads,
+            callers: callers(&reached, members),
+        };
+        for (member, (statement, uncontained)) in members.iter().zip(component.solve()) {
+            let key = keys[member.index()];
+            if witnessed
+                .binary_search_by_key(&key, |(key, _)| *key)
+                .is_err()
+            {
+                broken.extend(contained(db, key, uncontained));
+            }
+            let row = Shared(Arc::new(Row {
+                statement,
+                transient: false,
+            }));
+            rows[member.index()] = Some(row.clone());
+            solved.push((key, row));
+        }
+    }
+    // Every row is counted before a broken one fails a debug build.
+    debug_assert!(broken.is_empty(), "A1 fails: {broken:x?}");
+    solved.sort_by_key(|(key, _)| *key);
+    solved
+}
+
+/// Under the oracles, the brackets' `exact` rows against the whole closure's: each one equal, the
+/// root's among them, unless a cycled read leaves either transient (D794).
+#[cfg(any(test, feature = "oracles"))]
+#[cfg_attr(test, mutants::skip)] // An oracle: no engine whose brackets are right tells it from none.
+fn agree<S: Source + Sync + 'static>(
+    db: &Db<ProgramInputs<S>>,
+    view: &View<'_, S>,
+    root: FunctionKey,
+    exact: &[(FunctionKey, Shared<Row>)],
+) {
+    let whole = whole(db, view, root, exact);
+    for (key, row) in exact {
+        let at = whole.binary_search_by_key(key, |(key, _)| *key);
+        let held = at.map(|at| &whole[at].1);
+        let alike = held.is_ok_and(|held| held.0.statement == row.0.statement);
+        assert!(
+            alike || row.0.transient,
+            "brackets moved arity {:#x} under {:#x}",
+            key.0,
+            root.0
+        );
     }
 }
 
@@ -163,12 +201,14 @@ impl<S: Source + Sync + 'static> Default for Waiting<S> {
     }
 }
 
-/// The hand-on closure's alone reads on the pool before the condensation asks them, each row what
-/// `CalleeReads` computes; `O(V + E)`, at most W walks live, gathers commuting (D695 as built).
+/// The alone reads of `from`, and where `descend` the hand-on closure below them, on the pool before
+/// they are asked, each what `CalleeReads` computes; `O(V + E)`, at most W walks live (D695).
 fn prepare_alone<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     view: &View<'_, S>,
+    from: Vec<FunctionKey>,
     root: FunctionKey,
+    descend: bool,
 ) {
     let inputs = db.inputs();
     let tables = super::snapshot::Tables::of(inputs, view);
@@ -179,11 +219,14 @@ fn prepare_alone<S: Source + Sync + 'static>(
     crate::isolation::Deferred::raised(|| {
         db.waking(waker, || {
             inputs.pool().breadth_first(
-                [root],
+                from,
                 &results,
                 |place, &node| gather(db, &waiting, place, (node, root)),
                 |task| Prepared::Alone(Box::new(super::analysis::run_alone(&tables, apart, *task))),
-                |&node, prepared| finish(db, view, &waiting, (node, prepared)),
+                |&node, prepared| match finish(db, view, &waiting, (node, prepared)) {
+                    next if descend => next,
+                    _ => Vec::new(),
+                },
             );
         });
     });
@@ -372,6 +415,7 @@ fn callees<S: Source + Sync + 'static>(
         .collect()
 }
 
+#[cfg(any(test, feature = "oracles"))]
 /// Each member's callers within its component, by member index. O(E) over the members' rows.
 fn callers(reached: &Reached<FunctionKey>, members: &[Node]) -> Vec<Vec<usize>> {
     let mut callers = vec![Vec::new(); members.len()];
@@ -385,6 +429,7 @@ fn callers(reached: &Reached<FunctionKey>, members: &[Node]) -> Vec<Vec<usize>> 
     callers
 }
 
+#[cfg(any(test, feature = "oracles"))]
 /// One component of the hand-on graph, every component it reaches solved.
 struct Component<'c, 'v, S: Source + Sync + 'static> {
     view: &'c View<'v, S>,
@@ -402,9 +447,11 @@ type Statement = Option<Arc<r2source::SourceFunctionInterface>>;
 /// which every caller reads; `None` before its first evaluation (the lattice's bottom).
 type Iterate = Option<(Settled, Statement)>;
 
+#[cfg(any(test, feature = "oracles"))]
 /// A member's iterate at the fixpoint, with what A1 finds its settled arity leaves out.
 type Solved = (Iterate, Option<Uncontained>);
 
+#[cfg(any(test, feature = "oracles"))]
 impl<S: Source + Sync + 'static> Component<'_, '_, S> {
     /// The members' rows at their joint least fixpoint, each with what A1 finds its settled arity
     /// leaves out (`Members::solve`).
@@ -446,12 +493,14 @@ impl<S: Source + Sync + 'static> Component<'_, '_, S> {
     }
 }
 
+#[cfg(any(test, feature = "oracles"))]
 /// Who states a callee to a member's call: a member as its iterate does, or a solved row.
 enum Stating {
     Member(usize),
     Row(Option<CalleeArity>),
 }
 
+#[cfg(any(test, feature = "oracles"))]
 /// One component's members as the fixpoint reads them: their alone reads, each one's callers by
 /// index, and who states each callee.
 struct Members<'m> {
@@ -460,6 +509,7 @@ struct Members<'m> {
     stating: &'m dyn Fn(&AritySkeleton, u64) -> Stating,
 }
 
+#[cfg(any(test, feature = "oracles"))]
 impl Members<'_> {
     /// Each member's iterate at the joint least fixpoint, with what A1 finds its settled arity
     /// leaves out where it has one and the witness runs, against that fixpoint (D730, D743).
@@ -595,6 +645,7 @@ fn row(read: Option<&CalleeRead>, iterate: Option<&(Settled, Statement)>) -> Sta
     restated
 }
 
+#[cfg(any(test, feature = "oracles"))]
 /// A component's joint least fixpoint by worklist, a caller rerun when what it reads of a member
 /// rises: each slot's `c` facts rise at most twice, A ≤ HOLE_BUDGET: `O(k + c·(R + A)·E)` (D694).
 fn least_fixpoint(
@@ -625,6 +676,381 @@ fn rises(was: &Statement, now: &Statement) -> bool {
         (Some(was), Some(now)) => CalleeArity::reads_apart(was, now),
         (was, now) => was.is_some() != now.is_some(),
     }
+}
+
+/// What the brackets know of one body of the hand-on graph below a root (D794).
+enum Known {
+    /// Reached but not read: `nothing` below, `top` above.
+    Unread,
+    /// Its row, held before the root asked: exact in both brackets.
+    Held(Shared<Row>),
+    /// Its alone read, its iterates in both brackets.
+    Read(Option<Arc<CalleeRead>>),
+}
+
+/// The hand-on graph below a root read in waves, each body at its least fixpoint with every unread
+/// body at `nothing` (low) and at `top` (high); a read body is stable where both state it alike.
+struct Brackets<'b, 'v, S: Source + Sync + 'static> {
+    db: &'b Db<ProgramInputs<S>>,
+    view: &'b View<'v, S>,
+    keys: Vec<FunctionKey>,
+    #[cfg_attr(
+        dylint_lib = "r2sleigh_lints",
+        allow(
+            cache_outside_query_database,
+            reason = "one compute's dense numbering of the bodies it reached"
+        )
+    )]
+    index: std::collections::BTreeMap<FunctionKey, usize>,
+    known: Vec<Known>,
+    succ: Vec<Vec<usize>>,
+    callers: Vec<Vec<usize>>,
+    /// Each read body's iterate in the low bracket; `None` its bottom.
+    low: Vec<Iterate>,
+    /// In the high bracket; `None` a read body's top.
+    high: Vec<Iterate>,
+    /// Reached from the root through unstable read bodies, kept across waves (`frontier`).
+    explored: Vec<bool>,
+    /// Each body's `stable` as `frontier` last saw it.
+    steady: Vec<bool>,
+    /// The bodies whose iterates `rise` set since `frontier` last ran.
+    touched: Vec<usize>,
+    /// Bodies and edges `frontier` stepped over, across waves: its work meter.
+    #[cfg(test)]
+    walked: u64,
+}
+
+impl<'b, 'v, S: Source + Sync + 'static> Brackets<'b, 'v, S> {
+    /// Waves from `root` until no body reached through unstable read bodies is unread: each wave one
+    /// pool batch, both fixpoints carried on (low rises, high falls). Theorem T1, D794.
+    fn solve(db: &'b Db<ProgramInputs<S>>, view: &'b View<'v, S>, root: FunctionKey) -> Self {
+        let mut brackets = Self {
+            db,
+            view,
+            keys: Vec::new(),
+            index: Default::default(),
+            known: Vec::new(),
+            succ: Vec::new(),
+            callers: Vec::new(),
+            low: Vec::new(),
+            high: Vec::new(),
+            explored: Vec::new(),
+            steady: Vec::new(),
+            touched: Vec::new(),
+            #[cfg(test)]
+            walked: 0,
+        };
+        brackets.reach(root, root);
+        brackets.explored[0] = true;
+        let mut wave = vec![0];
+        while !wave.is_empty() {
+            brackets.read(&wave, root);
+            let mut seeds = wave
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>();
+            seeds.extend(
+                wave.iter()
+                    .flat_map(|at| brackets.callers[*at].iter().copied()),
+            );
+            brackets.rise(&seeds, false);
+            brackets.rise(&seeds, true);
+            wave = brackets.frontier(&wave);
+        }
+        brackets
+    }
+
+    /// The bodies numbered and the edges followed, as a condensation counts its visits (D412).
+    fn visits(&self) -> u64 {
+        let edges = self.succ.iter().map(Vec::len).sum::<usize>();
+        u64::try_from(self.keys.len() + edges).unwrap_or(u64::MAX)
+    }
+
+    /// The dense id of `key`, numbered as reached: its held row, else unread.
+    fn reach(&mut self, key: FunctionKey, root: FunctionKey) -> usize {
+        if let Some(at) = self.index.get(&key) {
+            return *at;
+        }
+        let at = self.keys.len();
+        self.index.insert(key, at);
+        self.keys.push(key);
+        self.known
+            .push(held(self.db, key, root).map_or(Known::Unread, Known::Held));
+        self.succ.push(Vec::new());
+        self.callers.push(Vec::new());
+        self.low.push(None);
+        self.high.push(None);
+        self.explored.push(false);
+        self.steady.push(self.stable(at));
+        at
+    }
+
+    /// One wave: `wave`'s alone reads in one pool batch, then each one's callees reached.
+    fn read(&mut self, wave: &[usize], root: FunctionKey) {
+        let from = wave.iter().map(|at| self.keys[*at]).collect();
+        prepare_alone(self.db, self.view, from, root, false);
+        for &at in wave {
+            let read = alone(self.db, self.keys[at]).ok();
+            let callees = callees(self.view, self.keys[at], read.clone());
+            self.known[at] = Known::Read(read);
+            for callee in callees {
+                let to = self.reach(callee, root);
+                self.succ[at].push(to);
+                self.callers[to].push(at);
+            }
+        }
+    }
+
+    /// One bracket's fixpoint carried on from `seeds`, a caller rerun when what it reads rises
+    /// (low) or falls (high); monotone `settle` bounds each by the lattice's height (D694).
+    fn rise(&mut self, seeds: &std::collections::BTreeSet<usize>, high: bool) {
+        let mut pending = seeds.clone();
+        while let Some(at) = pending.pop_first() {
+            let Some(next) = self.evaluate(at, high) else {
+                continue;
+            };
+            let iterates = match high {
+                true => &mut self.high,
+                false => &mut self.low,
+            };
+            let moved = iterates[at]
+                .as_ref()
+                .is_none_or(|was| rises(&was.1, &next.1));
+            iterates[at] = Some(next);
+            self.touched.push(at);
+            if moved {
+                pending.extend(self.callers[at].iter().copied());
+            }
+        }
+    }
+
+    /// `settle` over read body `at`'s skeleton in one bracket, its interface restated to that.
+    fn evaluate(&self, at: usize, high: bool) -> Iterate {
+        let Known::Read(Some(read)) = &self.known[at] else {
+            return None;
+        };
+        let skeleton = read.skeleton.as_ref()?;
+        let statement_of = |entry| self.statement_of(skeleton, entry, high);
+        let settled = r2ssa::arity::settle(skeleton, &statement_of);
+        let restated = restate(read, &settled);
+        Some((settled, restated))
+    }
+
+    /// What the body at `entry` states to `caller` in one bracket; one not reached states nothing.
+    fn statement_of(&self, caller: &AritySkeleton, entry: u64, high: bool) -> Option<CalleeArity> {
+        let at = *self.index.get(&(entry, self.view.thumb_at(entry)))?;
+        let slots = caller.registers.len();
+        let placed = |storage| caller.slots_of(storage);
+        match &self.known[at] {
+            Known::Unread if high => Some(CalleeArity::top(caller, entry)),
+            Known::Unread => Some(CalleeArity::nothing(slots)),
+            Known::Held(row) => (row.0.statement.as_ref())
+                .map(|interface| CalleeArity::of(interface, slots, &placed)),
+            Known::Read(read) => {
+                let iterate = match high {
+                    true => self.high[at].as_ref(),
+                    false => self.low[at].as_ref(),
+                };
+                bracketed(read.as_deref(), caller, entry, iterate, high)
+            }
+        }
+    }
+
+    /// Whether both brackets state body `at` alike to every caller: a held row, or a read body
+    /// `alike` in both; an unread one never.
+    fn stable(&self, at: usize) -> bool {
+        match &self.known[at] {
+            Known::Unread => false,
+            Known::Held(_) => true,
+            Known::Read(read) => alike(read.as_deref(), &self.low[at], &self.high[at]),
+        }
+    }
+
+    /// The next wave: the unread bodies the root reaches through unstable read bodies, by dense id,
+    /// with `explored` moved only where `wave` or `rise` moved a body (doc/adr-cold-closure.md).
+    fn frontier(&mut self, wave: &[usize]) -> Vec<usize> {
+        let (mut settled, mut spreading) = (Vec::new(), wave.to_vec());
+        for at in wave
+            .iter()
+            .copied()
+            .chain(std::mem::take(&mut self.touched))
+        {
+            let stable = self.stable(at);
+            if std::mem::replace(&mut self.steady[at], stable) != stable {
+                match stable {
+                    true => settled.push(at),
+                    false => spreading.push(at),
+                }
+            }
+        }
+        // Unmark what a settled body reaches through spreading bodies, each at most once; their
+        // explored spreading callers spread again below.
+        settled.retain(|at| self.explored[*at]);
+        while let Some(at) = settled.pop() {
+            #[cfg(test)]
+            self.meter(at);
+            let explored = &mut self.explored;
+            let unmarked = (self.succ[at].iter().copied())
+                .filter(|to| *to != 0 && std::mem::replace(&mut explored[*to], false))
+                .collect::<Vec<_>>();
+            for to in unmarked {
+                spreading.extend(self.callers[to].iter().copied());
+                settled.extend(Some(to).filter(|to| self.spreads(*to)));
+            }
+        }
+        // Each body is marked at most once here, so the walk ends.
+        spreading.retain(|at| self.explored[*at]);
+        let mut frontier = std::collections::BTreeSet::new();
+        while let Some(at) = spreading.pop() {
+            if matches!(self.known[at], Known::Unread) {
+                frontier.insert(at);
+            }
+            if !self.spreads(at) {
+                continue;
+            }
+            #[cfg(test)]
+            self.meter(at);
+            let explored = &mut self.explored;
+            let fresh = self.succ[at].iter().copied();
+            spreading.extend(fresh.filter(|to| !std::mem::replace(&mut explored[*to], true)));
+        }
+        let frontier = frontier.into_iter().collect::<Vec<_>>();
+        #[cfg(any(test, feature = "oracles"))]
+        assert_eq!(
+            frontier,
+            self.walked_frontier(),
+            "the explored reach drifted"
+        );
+        frontier
+    }
+
+    /// One body and its edges stepped over by `frontier`, on its work meter.
+    #[cfg(test)]
+    fn meter(&mut self, at: usize) {
+        self.walked += 1 + self.succ[at].len() as u64;
+    }
+
+    /// Whether the root reaches past body `at` when it reaches `at`: the root, or an unstable read.
+    fn spreads(&self, at: usize) -> bool {
+        at == 0 || (matches!(self.known[at], Known::Read(_)) && !self.stable(at))
+    }
+
+    /// `frontier`'s oracle: the same set by a whole walk from the root. O(V + E) per wave.
+    #[cfg(any(test, feature = "oracles"))]
+    #[cfg_attr(test, mutants::skip)] // An oracle: no engine whose frontier is right tells it from none.
+    fn walked_frontier(&self) -> Vec<usize> {
+        let mut frontier = std::collections::BTreeSet::new();
+        let mut seen = vec![false; self.keys.len()];
+        let mut stack = vec![0];
+        seen[0] = true;
+        while let Some(at) = stack.pop() {
+            let (unread, read): (Vec<usize>, Vec<usize>) =
+                (self.succ[at].iter()).partition(|to| matches!(self.known[**to], Known::Unread));
+            frontier.extend(unread);
+            let unstable = read
+                .into_iter()
+                .filter(|to| !seen[*to] && !self.stable(*to));
+            for to in unstable.collect::<Vec<_>>() {
+                seen[to] = true;
+                stack.push(to);
+            }
+        }
+        frontier.into_iter().collect()
+    }
+
+    /// Whether each body's low iterate is what every caller reads of its least fixpoint: held,
+    /// stable, or reaching no unread body through unstable read ones (T1). O(V + E).
+    fn exact(&self) -> Vec<bool> {
+        let mut tainted = vec![false; self.keys.len()];
+        let mut stack = (0..self.keys.len())
+            .filter(|at| matches!(self.known[*at], Known::Unread))
+            .collect::<Vec<_>>();
+        for at in &stack {
+            tainted[*at] = true;
+        }
+        while let Some(at) = stack.pop() {
+            let callers = self.callers[at].iter().copied();
+            let rising = callers.filter(|caller| !tainted[*caller] && !self.stable(*caller));
+            for caller in rising.collect::<Vec<_>>() {
+                tainted[caller] = true;
+                stack.push(caller);
+            }
+        }
+        tainted.into_iter().map(|tainted| !tainted).collect()
+    }
+
+    /// Every read body's row whose callees are all exact, the root's among them, by key, each at
+    /// its low iterate, A1 checked on each (D730). A cycled read's are transient.
+    fn rows(&self) -> Vec<(FunctionKey, Shared<Row>)> {
+        let exact = self.exact();
+        // `alone` reads `None` only where asking met a query cycle.
+        let cycled = (self.known.iter()).any(|known| matches!(known, Known::Read(None)));
+        let mut rows = Vec::new();
+        let mut broken = Vec::new();
+        for (at, known) in self.known.iter().enumerate() {
+            let Known::Read(read) = known else {
+                continue;
+            };
+            let closed = self.succ[at].iter().all(|to| exact[*to]);
+            debug_assert!(closed || at != 0, "the root's brackets ended open");
+            if !closed {
+                continue;
+            }
+            let uncontained = self.uncontained(at, read.as_deref());
+            broken.extend(contained(self.db, self.keys[at], uncontained));
+            let statement = row(read.as_deref(), self.low[at].as_ref());
+            let transient = cycled;
+            rows.push((
+                self.keys[at],
+                Shared(Arc::new(Row {
+                    statement,
+                    transient,
+                })),
+            ));
+        }
+        debug_assert!(broken.is_empty(), "A1 fails: {broken:x?}");
+        rows.sort_by_key(|(key, _)| *key);
+        rows
+    }
+
+    /// What A1 finds body `at`'s low settled arity leaves out, its callees as the low bracket
+    /// states them (D730).
+    fn uncontained(&self, at: usize, read: Option<&CalleeRead>) -> Option<Uncontained> {
+        let skeleton = read?.skeleton.as_ref()?;
+        let (settled, _) = self.low[at].as_ref()?;
+        let statement_of = |entry| self.statement_of(skeleton, entry, false);
+        r2ssa::arity::uncontained(skeleton, settled, &statement_of)
+    }
+}
+
+/// What a read body states to `caller` in one bracket at `iterate`: above, `top` until its skeleton
+/// first settles, else as `member_statement` (D794).
+fn bracketed(
+    read: Option<&CalleeRead>,
+    caller: &AritySkeleton,
+    entry: u64,
+    iterate: Option<&(Settled, Statement)>,
+    high: bool,
+) -> Option<CalleeArity> {
+    match high && iterate.is_none() && settles(read) {
+        true => Some(CalleeArity::top(caller, entry)),
+        false => member_statement(read, caller, iterate),
+    }
+}
+
+/// Whether a read body's `low` and `high` iterates state it alike to every caller (`rises`); one
+/// that settles nothing is stated as read in both (D794).
+fn alike(read: Option<&CalleeRead>, low: &Iterate, high: &Iterate) -> bool {
+    match (settles(read), low, high) {
+        (false, _, _) => true,
+        (true, Some(low), Some(high)) => !rises(&low.1, &high.1),
+        (true, _, _) => false,
+    }
+}
+
+/// Whether `read` states an interface its skeleton settles, so its iterates start at a bound.
+fn settles(read: Option<&CalleeRead>) -> bool {
+    read.is_some_and(|read| read.interface.is_some() && read.skeleton.is_some())
 }
 
 #[cfg(test)]
@@ -869,6 +1295,45 @@ mod tests {
             mapping: r2source::Premises::new(),
             skeleton: skeleton.map(Arc::new),
         }
+    }
+
+    #[test]
+    fn a_body_is_topped_above_only_until_its_skeleton_settles() {
+        // D794: the high bracket states a read body at `top` before its first evaluation, a body
+        // that settles nothing (a declaration, no interface) as read in both brackets.
+        let caller = body(A, [read(), SlotUse::Unread, SlotUse::Unread], B, &[1]);
+        let callee = body(B, [read(), SlotUse::Unread, SlotUse::Unread], A, &[1]);
+        let settling = alone_read(Some(callee.clone()));
+        let top = CalleeArity::top(&caller, B);
+        let at = |read, iterate, high| bracketed(Some(read), &caller, B, iterate, high);
+        assert_eq!(at(&settling, None, true), Some(top));
+        assert_eq!(at(&settling, None, false), Some(CalleeArity::nothing(3)));
+        let declared = alone_read(None);
+        let unstated = CalleeRead {
+            interface: None,
+            ..alone_read(Some(callee.clone()))
+        };
+        for read in [&declared, &unstated] {
+            let stated = member_statement(Some(read), &caller, None);
+            assert_eq!(at(read, None, true), stated);
+            assert!(alike(Some(read), &None, &None));
+        }
+        // A settling body is alike only once both iterates read alike.
+        let iterate = |reads: &[usize]| {
+            let mut stated = CalleeArity::nothing(3);
+            for at in reads {
+                stated.reads.insert(SlotId::from_index(*at));
+                stated.homes.insert(SlotId::from_index(*at));
+            }
+            let settled = r2ssa::arity::settle(&callee, &|_| Some(stated.clone()));
+            let restated = restate(&settling, &settled);
+            Some((settled, restated))
+        };
+        let (low, high) = (iterate(&[]), iterate(&[0, 1]));
+        assert!(alike(Some(&settling), &low, &low));
+        assert!(!alike(Some(&settling), &low, &high));
+        assert!(!alike(Some(&settling), &low, &None));
+        assert!(!alike(Some(&settling), &None, &None));
     }
 
     #[test]
@@ -1306,5 +1771,129 @@ mod tests {
         (problems.into_iter())
             .filter_map(|(failed, what)| failed.then_some(what))
             .collect()
+    }
+
+    /// An x86-64 program at 0x1000 whose one executable `.text` is `bytes`, with `functions`
+    /// (name, offset, size) defined in it.
+    fn text_program(
+        bytes: Vec<u8>,
+        functions: &[(&str, u64, u64)],
+    ) -> crate::program::OpenProgram<crate::program::reads::tests::Image> {
+        use crate::program::{Arch, Container, Endian, Section, SectionRole, Segment};
+        use crate::program::{Symbol, SymbolKind, reads::tests::Image};
+        const BASE: u64 = 0x1000;
+        let size = bytes.len() as u64;
+        let symbols = functions.iter().map(|(name, at, size)| Symbol {
+            name: (*name).into(),
+            vaddr: BASE + at,
+            size: *size,
+            kind: SymbolKind::Function,
+            defined: true,
+            ..Symbol::default()
+        });
+        let container = Container {
+            arch: Arch {
+                name: "x86-64".to_owned(),
+                bits: 64,
+                endian: Endian::Little,
+                instructions: None,
+            },
+            segments: vec![Segment {
+                vaddr: BASE,
+                vsize: size,
+                file_size: size,
+                permissions: crate::program::Permissions {
+                    read: true,
+                    write: false,
+                    execute: true,
+                },
+                ..Segment::default()
+            }],
+            sections: vec![Section {
+                name: ".text".to_owned(),
+                vaddr: BASE,
+                vsize: size,
+                file_size: size,
+                role: SectionRole::Code,
+                loaded: true,
+                ..Section::default()
+            }],
+            symbols: symbols.collect(),
+            ..Container::default()
+        };
+        crate::program::OpenProgram::of(Image {
+            vaddr: BASE,
+            bytes,
+            container,
+        })
+    }
+
+    /// `n` bodies each `call` the next and `ret`, handing every argument register on unchanged,
+    /// and the last reads `rsi`: each wave reads one body below an unstable prefix.
+    fn forwarding_chain(
+        n: u64,
+    ) -> crate::program::OpenProgram<crate::program::reads::tests::Image> {
+        let mut bytes = Vec::new();
+        for at in 0..n {
+            let mut body = [0xcc; 0x10];
+            body[..6].copy_from_slice(&[0xe8, 0x0b, 0, 0, 0, 0xc3]); // call +0x10; ret
+            if at + 1 == n {
+                body[..3].copy_from_slice(&[0x89, 0xf0, 0xc3]); // mov eax, esi; ret
+            }
+            bytes.extend_from_slice(&body);
+        }
+        let names = (0..n).map(|at| format!("f{at}")).collect::<Vec<_>>();
+        let functions = (names.iter().zip(0..n))
+            .map(|(name, at)| (name.as_str(), 0x10 * at, if at + 1 == n { 3 } else { 6 }))
+            .collect::<Vec<_>>();
+        text_program(bytes, &functions)
+    }
+
+    /// The reach is kept across waves, not walked again from the root each wave: a chain twice
+    /// as long costs `frontier` at most twice the work (a whole walk per wave costs four times).
+    #[test]
+    fn the_frontier_is_kept_across_waves_in_linear_work() {
+        let walked = |n| {
+            let program = forwarding_chain(n);
+            let view = View::new(&program.db, true);
+            let brackets = Brackets::solve(&program.db, &view, (0x1000, false));
+            let read =
+                (brackets.known.iter()).filter(|known| matches!(known, Known::Read(Some(_))));
+            assert_eq!(read.count() as u64, n, "every body is read, one per wave");
+            brackets.walked
+        };
+        let (once, twice) = (walked(32), walked(64));
+        assert!(twice * 100 <= once * 205, "{once} -> {twice}");
+    }
+
+    /// A body that settles in a wave unmarks what the root reached only through it: `f1` settles
+    /// as `f2` is read, so `f2`'s unread callee `f3` is no frontier although `f2` is unstable.
+    #[test]
+    fn a_body_settling_takes_what_it_alone_reached_out_of_the_frontier() {
+        let program = forwarding_chain(4);
+        let view = View::new(&program.db, true);
+        let mut brackets = Brackets::solve(&program.db, &view, (0x1000, false));
+        let read = |known: &Known| matches!(known, Known::Read(Some(_)));
+        assert!(brackets.known.iter().all(read), "the whole chain is read");
+        // The wave before: `f0` and `f1` read and unstable, `f2` the frontier, `f3` unreached.
+        brackets.known[3] = Known::Unread;
+        for at in [1, 2, 3] {
+            (brackets.low[at], brackets.high[at]) = (None, None);
+        }
+        brackets.explored = vec![true, true, true, false];
+        brackets.steady = vec![false; 4];
+        assert!(
+            !brackets.stable(2),
+            "a read body with no iterate is unstable"
+        );
+        // The wave reads `f2`, and `f1` settles in it.
+        let f1 = std::mem::replace(&mut brackets.known[1], Known::Read(None));
+        brackets.touched = vec![1];
+        assert_eq!(brackets.frontier(&[2]), Vec::<usize>::new());
+        assert_eq!(brackets.explored, [true, true, false, false]);
+        // Unsettled again, `f1` spreads to `f3` through `f2`.
+        brackets.known[1] = f1;
+        brackets.touched = vec![1];
+        assert_eq!(brackets.frontier(&[]), vec![3]);
     }
 }
