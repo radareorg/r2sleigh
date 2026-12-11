@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::{CARRIED, Operation, Word, apply, mask};
-use crate::{Endianness, R2ILOp, SpaceId, Varnode};
+use crate::{Endianness, Operands, R2ILOp, SpaceId, Varnode};
 
 /// One operand of an operation: its width, and what is known of its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,14 +152,15 @@ pub fn reads_of(ops: &[R2ILOp], whole: bool, endian: Endianness) -> Reads {
     let mut cancels = Vec::with_capacity(ops.len());
     for op in ops {
         let inputs = op.inputs();
-        let operands = operands_of(&inputs, &held, &numbers);
+        let first = inputs.clone().next();
+        let operands = operands_of(inputs, &held, &numbers);
         let operation = Operation::of(op).map(|(operation, _, _)| operation);
         let mask = operation.map_or(0, |operation| ignored_operands(operation, &operands));
         ignored.push(mask);
         let cancelling = mask == 0b11
             && matches!(operands.as_slice(), [_, second] if second.known == Known::Same(0))
-            && inputs[0].space == SpaceId::Register;
-        cancels.push(cancelling.then(|| inputs[0].clone()));
+            && first.is_some_and(|first| first.space == SpaceId::Register);
+        cancels.push(first.filter(|_| cancelling).cloned());
         numbers.step(op);
         let Some(output) = op.output().filter(|output| output.space == SpaceId::Unique) else {
             continue;
@@ -213,7 +214,7 @@ pub fn leaves_zero(ops: &[R2ILOp], at: &Varnode) -> bool {
         };
         let value = constant_result(
             operation,
-            &operands_of(&inputs, &held, &Numbers::new(Endianness::Custom, false)),
+            &operands_of(inputs, &held, &Numbers::new(Endianness::Custom, false)),
             dst.size,
         );
         forget(&mut held, dst);
@@ -364,9 +365,9 @@ impl Numbers {
 
 /// What each of `inputs` is known to be: a constant, a temporary or register holding one, or the
 /// same value as an earlier input.
-fn operands_of(inputs: &[&Varnode], held: &Held, numbers: &Numbers) -> Vec<Operand> {
+fn operands_of(inputs: Operands<'_, Varnode>, held: &Held, numbers: &Numbers) -> Vec<Operand> {
     let mut operands = Vec::with_capacity(inputs.len());
-    for (at, input) in inputs.iter().enumerate() {
+    for (at, input) in inputs.clone().enumerate() {
         let value = match input.space {
             SpaceId::Const => Some(u128::from(input.offset) & mask(input.size)),
             SpaceId::Unique | SpaceId::Register => (held
@@ -377,7 +378,8 @@ fn operands_of(inputs: &[&Varnode], held: &Held, numbers: &Numbers) -> Vec<Opera
         };
         let known = match value {
             Some(bits) => Known::Value(bits),
-            None => match (0..at).find(|before| numbers.alike(inputs[*before], input)) {
+            None => match (inputs.clone().take(at)).position(|before| numbers.alike(before, input))
+            {
                 Some(before) => Known::Same(before),
                 None => Known::Nothing,
             },
@@ -426,7 +428,7 @@ fn unused(ops: &[R2ILOp], ignored: &mut [u32]) {
             let end = output.offset.saturating_add(u64::from(output.size));
             live.retain(|(start, stop)| !(*start >= output.offset && *stop <= end));
         }
-        for (position, input) in op.inputs().into_iter().enumerate() {
+        for (position, input) in op.inputs().enumerate() {
             let skipped = position < 32 && ignored[at] >> position & 1 == 1;
             if input.space == SpaceId::Unique && !skipped {
                 let end = input.offset.saturating_add(u64::from(input.size));

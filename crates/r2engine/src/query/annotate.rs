@@ -437,7 +437,7 @@ fn moved_whole(lift: &r2il::R2ILBlock, value: u64) -> bool {
             (varnode.space == SpaceId::Const && varnode.offset == value)
                 || holders.contains(&varnode)
         };
-        let reads = op.inputs().into_iter().filter(|input| holds(input)).count();
+        let reads = op.inputs().filter(|input| holds(input)).count();
         let carried = match op.value_movement() {
             ValueMovement::Moves(input) if holds(input) => {
                 moved |= op
@@ -625,7 +625,6 @@ fn follow_copies(
     let copied = op.value_use() == ValueUse::Carries
         && op
             .inputs()
-            .iter()
             .any(|input| holders.iter().any(|held| overlaps(held, input)));
     holders.retain(|held| !covers(written, held));
     if copied {

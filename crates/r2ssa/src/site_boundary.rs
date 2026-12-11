@@ -763,7 +763,7 @@ fn cancelled_inputs(operation: &R2ILOp, cancelled: &[CanonicalStorageId]) -> u32
                     <= cancelled.offset + u64::from(cancelled.size)
         })
     };
-    (operation.inputs().into_iter().enumerate().take(32))
+    (operation.inputs().enumerate().take(32))
         .filter(|(_, input)| inside(input))
         .fold(0, |bits, (at, _)| bits | 1 << at)
 }
@@ -1549,7 +1549,7 @@ impl<B: Lifted> Steps for CallerFlow<'_, B> {
 fn step_of(operation: &R2ILOp, op: usize, mode: Mode, lanes: &Lanes) -> Step {
     let ignored = mode.ignored | mode.cancelled;
     let mut reads = [0; LANES];
-    for (at, input) in operation.inputs().into_iter().enumerate() {
+    for (at, input) in operation.inputs().enumerate() {
         if ignored == u32::MAX || (at < 32 && ignored >> at & 1 == 1) {
             continue;
         }
@@ -2225,7 +2225,7 @@ impl<B: Lifted> CallerFlow<'_, B> {
                 continue;
             }
             // An instruction cancelling a register against itself reads no value of it.
-            let read = (operation.inputs().into_iter().enumerate()).any(|(at, input)| {
+            let read = (operation.inputs().enumerate()).any(|(at, input)| {
                 covers_any(input, register) && (at >= 32 || mode.cancelled & 1 << at == 0)
             });
             if read {
@@ -2273,8 +2273,33 @@ mod tests {
 
     use super::{
         CallEffect, CallEffects, CallerFlow, Counted, LANES as LANE_COUNT, LaneBytes, LaneFate,
-        OTHERS, Overwrites, ResultLanes, SiteBoundary, TakeOnly,
+        OTHERS, Overwrites, ResultLanes, SiteBoundary, TakeOnly, cancelled_inputs,
     };
+
+    /// An input is cancelled where it lies inside a cancelled register, by its position.
+    #[test]
+    fn cancelled_inputs_are_the_positions_inside_a_cancelled_register() {
+        let rdx = CanonicalStorageId {
+            space: CanonicalStorageSpace::Register,
+            offset: 0x10,
+            size: 8,
+        };
+        let xor = |a, b| R2ILOp::IntXor {
+            dst: Varnode::register(0x10, 4),
+            a,
+            b,
+        };
+        let (edx, rdi) = (Varnode::register(0x10, 4), Varnode::register(0x38, 8));
+        assert_eq!(
+            cancelled_inputs(&xor(rdi.clone(), edx.clone()), &[rdx]),
+            0b10
+        );
+        assert_eq!(
+            cancelled_inputs(&xor(edx.clone(), edx.clone()), &[rdx]),
+            0b11
+        );
+        assert_eq!(cancelled_inputs(&xor(edx, rdi), &[]), 0);
+    }
 
     /// A fate without its bytes.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]

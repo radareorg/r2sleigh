@@ -931,7 +931,6 @@ fn lane_write_widened_later(
         // A read of the root, or of any other lane of it, needs the insert.
         if later
             .inputs()
-            .iter()
             .any(|input| overlaps_root(input) && !is_lane(input))
         {
             return false;

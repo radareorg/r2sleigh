@@ -29,7 +29,7 @@ pub(crate) fn move_temporaries(ops: &mut [R2ILOp], how: TemporaryMove) {
     const BASE: u64 = 0x4000_0000;
     let mut ranges = Vec::new();
     for op in ops.iter() {
-        for varnode in op.inputs().into_iter().chain(op.output()) {
+        for varnode in op.inputs().chain(op.output()) {
             if varnode.space == SpaceId::Unique {
                 ranges.push((
                     varnode.offset,
@@ -66,7 +66,7 @@ pub(crate) fn move_temporaries(ops: &mut [R2ILOp], how: TemporaryMove) {
         };
     };
     for op in ops {
-        op.inputs_mut().into_iter().for_each(&mut moved);
+        op.inputs_mut().for_each(&mut moved);
         op.output_mut().into_iter().for_each(&mut moved);
     }
 }
@@ -89,7 +89,7 @@ mod tests {
         ];
         move_temporaries(&mut ops, TemporaryMove::Reverse);
         let holder = ops[0].output().unwrap().offset;
-        let piece = ops[1].inputs()[0].offset;
+        let piece = ops[1].inputs().next().unwrap().offset;
         assert_eq!(piece, holder + 4);
         assert!(ops[1].output().unwrap().offset < holder);
     }

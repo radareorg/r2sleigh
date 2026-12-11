@@ -406,7 +406,7 @@ pub enum Operation {
 
 impl Operation {
     /// The operation an r2il operation computes with, its result and its operands, where it computes from them alone.
-    pub fn of(op: &R2ILOp) -> Option<(Self, &Varnode, Vec<&Varnode>)> {
+    pub fn of(op: &R2ILOp) -> Option<(Self, &Varnode, crate::Operands<'_, Varnode>)> {
         use Operation as O;
         let (operation, dst) = match op {
             R2ILOp::Copy { dst, .. } => (O::Copy, dst),

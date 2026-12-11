@@ -216,11 +216,7 @@ pub fn whole_unique_reads(
     let mut plan = Plan::new();
     for (index, op) in ops.iter().enumerate() {
         let mut pieces: Vec<(Varnode, Varnode, u32)> = Vec::new();
-        for read in op
-            .inputs()
-            .into_iter()
-            .filter(|v| v.space == SpaceId::Unique)
-        {
+        for read in op.inputs().filter(|v| v.space == SpaceId::Unique) {
             if let Some((holder, shift)) = holder_of(&live, read, big_endian)?
                 && !pieces.iter().any(|(seen, ..)| seen == read)
             {
@@ -311,7 +307,7 @@ fn take_pieces(
                 offset,
             }],
         );
-        for input in op.inputs_mut().into_iter().filter(|input| **input == read) {
+        for input in op.inputs_mut().filter(|input| **input == read) {
             *input = piece.clone();
         }
     }
@@ -424,7 +420,7 @@ pub fn canonicalize_memory_operands(
             plan.replace(index, access);
             continue;
         }
-        if !op.output().is_some_and(in_ram) && !op.inputs().into_iter().any(in_ram) {
+        if !op.output().is_some_and(in_ram) && !op.inputs().any(in_ram) {
             continue;
         }
         let mut op = op.clone();

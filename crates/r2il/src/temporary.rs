@@ -11,7 +11,7 @@ pub fn number_temporaries(ops: &mut [R2ILOp]) -> Result<(), TemporariesOverlap> 
     let mut next = 0u64;
     let temporaries = ops
         .iter()
-        .flat_map(|op| op.inputs().into_iter().chain(op.output()))
+        .flat_map(|op| op.inputs().chain(op.output()))
         .filter(|varnode| varnode.space == SpaceId::Unique);
     for varnode in temporaries {
         placed
@@ -29,7 +29,7 @@ pub fn number_temporaries(ops: &mut [R2ILOp]) -> Result<(), TemporariesOverlap> 
         }
     };
     for op in ops {
-        op.inputs_mut().into_iter().for_each(place);
+        op.inputs_mut().for_each(place);
         op.output_mut().into_iter().for_each(place);
     }
     Ok(())
@@ -105,7 +105,10 @@ mod tests {
         assert_eq!(format!("{low:?}"), format!("{high:?}"));
         assert_eq!(low[0].output(), Some(&Varnode::unique(0, 8)));
         assert_eq!(low[1].output(), Some(&Varnode::unique(8, 1)));
-        assert_eq!(low[2].inputs(), vec![&Varnode::unique(8, 1)]);
+        assert_eq!(
+            low[2].inputs().collect::<Vec<_>>(),
+            [&Varnode::unique(8, 1)]
+        );
     }
 
     #[test]

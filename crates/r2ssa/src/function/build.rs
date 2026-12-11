@@ -465,7 +465,7 @@ impl SSAFunction {
             let mut used = Vec::new();
             for block in cfg.blocks() {
                 for op in &block.ops {
-                    for varnode in op.inputs().into_iter().chain(op.output()) {
+                    for varnode in op.inputs().chain(op.output()) {
                         if matches!(varnode.space, r2il::SpaceId::Register) {
                             used.push((varnode.offset, varnode.size));
                         }

@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use crate::memory::MemoryOrdering;
 use crate::metadata::{InstructionRuns, OpMetadata};
+use crate::operands::{Operands, OperandsMut};
 use crate::space::SpaceId;
 use crate::varnode::Varnode;
 
@@ -126,24 +127,27 @@ pub struct AtomicAccess {
 
 impl AtomicAccess {
     /// The operands after the address: the fetch's operand, or the expected value and the replacement.
-    pub fn operands(&self) -> Vec<&Varnode> {
+    pub fn operands(&self) -> Operands<'_, Varnode> {
         match &self.update {
-            AtomicUpdate::Fetch { operand, .. } => vec![operand],
+            AtomicUpdate::Fetch { operand, .. } => [operand].into(),
             AtomicUpdate::CompareExchange {
                 expected,
                 replacement,
-            } => vec![expected, replacement],
+            } => [expected, replacement].into(),
         }
     }
 
-    pub fn operands_mut(&mut self) -> Vec<&mut Varnode> {
-        match &mut self.update {
-            AtomicUpdate::Fetch { operand, .. } => vec![operand],
+    pub fn operands_mut(
+        &mut self,
+    ) -> impl DoubleEndedIterator<Item = &mut Varnode> + ExactSizeIterator {
+        let operands: OperandsMut<'_, Varnode> = match &mut self.update {
+            AtomicUpdate::Fetch { operand, .. } => [operand].into(),
             AtomicUpdate::CompareExchange {
                 expected,
                 replacement,
-            } => vec![expected, replacement],
-        }
+            } => [expected, replacement].into(),
+        };
+        operands
     }
 }
 
@@ -1082,11 +1086,11 @@ impl R2ILOp {
     /// the canonical form the lift gives: a memory slot an indirect transfer
     /// reads its destination from is data, and the lift loads it explicitly
     /// first, so the operand here is never that slot.
-    pub fn data_inputs(&self) -> Vec<&Varnode> {
+    pub fn data_inputs(&self) -> Operands<'_, Varnode> {
         match self {
-            R2ILOp::CBranch { cond, .. } => vec![cond],
-            R2ILOp::Return { .. } => Vec::new(),
-            _ if self.transfer().is_some() => Vec::new(),
+            R2ILOp::CBranch { cond, .. } => [cond].into(),
+            R2ILOp::Return { .. } => [].into(),
+            _ if self.transfer().is_some() => [].into(),
             _ => self.inputs(),
         }
     }
@@ -1289,28 +1293,33 @@ impl R2ILOp {
     ///
     /// This is the symmetric counterpart to `output()`, enabling consumers
     /// to iterate over all inputs without pattern matching on every variant.
-    pub fn inputs(&self) -> Vec<&Varnode> {
+    pub fn inputs(&self) -> Operands<'_, Varnode> {
         match self {
             // Data movement
-            R2ILOp::Copy { src, .. } => vec![src],
-            R2ILOp::Load { addr, .. } => vec![addr],
-            R2ILOp::Store { addr, val, .. } => vec![addr, val],
-            R2ILOp::BlockTransfer(transfer) => vec![
+            R2ILOp::Copy { src, .. } => [src].into(),
+            R2ILOp::Load { addr, .. } => [addr].into(),
+            R2ILOp::Store { addr, val, .. } => [addr, val].into(),
+            R2ILOp::BlockTransfer(transfer) => [
                 &transfer.destination,
                 &transfer.source,
                 &transfer.count,
                 &transfer.direction,
-            ],
-            R2ILOp::Fence { .. } | R2ILOp::ClearExclusive | R2ILOp::IndivisibleAccess => vec![],
-            R2ILOp::LoadLinked { addr, .. } => vec![addr],
-            R2ILOp::StoreConditional { addr, val, .. } => vec![addr, val],
-            R2ILOp::Atomic(access) => std::iter::once(&access.addr)
-                .chain(access.operands())
-                .collect(),
-            R2ILOp::LoadGuarded { addr, guard, .. } => vec![addr, guard],
+            ]
+            .into(),
+            R2ILOp::Fence { .. } | R2ILOp::ClearExclusive | R2ILOp::IndivisibleAccess => [].into(),
+            R2ILOp::LoadLinked { addr, .. } => [addr].into(),
+            R2ILOp::StoreConditional { addr, val, .. } => [addr, val].into(),
+            R2ILOp::Atomic(access) => match &access.update {
+                AtomicUpdate::Fetch { operand, .. } => [&access.addr, operand].into(),
+                AtomicUpdate::CompareExchange {
+                    expected,
+                    replacement,
+                } => [&access.addr, expected, replacement].into(),
+            },
+            R2ILOp::LoadGuarded { addr, guard, .. } => [addr, guard].into(),
             R2ILOp::StoreGuarded {
                 addr, val, guard, ..
-            } => vec![addr, val, guard],
+            } => [addr, val, guard].into(),
 
             // Binary integer operations
             R2ILOp::IntAdd { a, b, .. }
@@ -1334,32 +1343,32 @@ impl R2ILOp {
             | R2ILOp::IntLess { a, b, .. }
             | R2ILOp::IntSLess { a, b, .. }
             | R2ILOp::IntLessEqual { a, b, .. }
-            | R2ILOp::IntSLessEqual { a, b, .. } => vec![a, b],
+            | R2ILOp::IntSLessEqual { a, b, .. } => [a, b].into(),
 
             // Unary integer operations
             R2ILOp::IntNegate { src, .. }
             | R2ILOp::IntNot { src, .. }
             | R2ILOp::IntZExt { src, .. }
-            | R2ILOp::IntSExt { src, .. } => vec![src],
+            | R2ILOp::IntSExt { src, .. } => [src].into(),
 
             // Boolean operations
-            R2ILOp::BoolNot { src, .. } => vec![src],
+            R2ILOp::BoolNot { src, .. } => [src].into(),
             R2ILOp::BoolAnd { a, b, .. }
             | R2ILOp::BoolOr { a, b, .. }
-            | R2ILOp::BoolXor { a, b, .. } => vec![a, b],
+            | R2ILOp::BoolXor { a, b, .. } => [a, b].into(),
 
             // Bit manipulation
-            R2ILOp::Piece { hi, lo, .. } => vec![hi, lo],
-            R2ILOp::Subpiece { src, .. } => vec![src],
-            R2ILOp::PopCount { src, .. } | R2ILOp::Lzcount { src, .. } => vec![src],
+            R2ILOp::Piece { hi, lo, .. } => [hi, lo].into(),
+            R2ILOp::Subpiece { src, .. } => [src].into(),
+            R2ILOp::PopCount { src, .. } | R2ILOp::Lzcount { src, .. } => [src].into(),
 
             // Control flow
-            R2ILOp::Branch { target } => vec![target],
-            R2ILOp::CBranch { target, cond } => vec![target, cond],
-            R2ILOp::BranchInd { target } => vec![target],
-            R2ILOp::Call { target } => vec![target],
-            R2ILOp::CallInd { target } => vec![target],
-            R2ILOp::Return { target } => vec![target],
+            R2ILOp::Branch { target } => [target].into(),
+            R2ILOp::CBranch { target, cond } => [target, cond].into(),
+            R2ILOp::BranchInd { target } => [target].into(),
+            R2ILOp::Call { target } => [target].into(),
+            R2ILOp::CallInd { target } => [target].into(),
+            R2ILOp::Return { target } => [target].into(),
 
             // Binary float operations
             R2ILOp::FloatAdd { a, b, .. }
@@ -1369,7 +1378,7 @@ impl R2ILOp {
             | R2ILOp::FloatEqual { a, b, .. }
             | R2ILOp::FloatNotEqual { a, b, .. }
             | R2ILOp::FloatLess { a, b, .. }
-            | R2ILOp::FloatLessEqual { a, b, .. } => vec![a, b],
+            | R2ILOp::FloatLessEqual { a, b, .. } => [a, b].into(),
 
             // Unary float operations
             R2ILOp::FloatNeg { src, .. }
@@ -1382,46 +1391,48 @@ impl R2ILOp {
             | R2ILOp::Int2Float { src, .. }
             | R2ILOp::Float2Int { src, .. }
             | R2ILOp::FloatFloat { src, .. }
-            | R2ILOp::Trunc { src, .. } => vec![src],
+            | R2ILOp::Trunc { src, .. } => [src].into(),
 
             // Special operations
-            R2ILOp::CallOther { inputs, .. } => inputs.iter().collect(),
-            R2ILOp::Nop | R2ILOp::Unimplemented | R2ILOp::Breakpoint => vec![],
-            R2ILOp::CpuId { .. } => vec![],
-            R2ILOp::Multiequal { inputs, .. } => inputs.iter().collect(),
-            R2ILOp::Indirect { src, indirect, .. } => vec![src, indirect],
+            R2ILOp::CallOther { inputs, .. } => inputs[..].into(),
+            R2ILOp::Nop | R2ILOp::Unimplemented | R2ILOp::Breakpoint => [].into(),
+            R2ILOp::CpuId { .. } => [].into(),
+            R2ILOp::Multiequal { inputs, .. } => inputs[..].into(),
+            R2ILOp::Indirect { src, indirect, .. } => [src, indirect].into(),
             R2ILOp::PtrAdd { base, index, .. } | R2ILOp::PtrSub { base, index, .. } => {
-                vec![base, index]
+                [base, index].into()
             }
             R2ILOp::SegmentOp {
                 segment, offset, ..
-            } => vec![segment, offset],
-            R2ILOp::New { src, .. } | R2ILOp::Cast { src, .. } => vec![src],
-            R2ILOp::Extract { src, position, .. } => vec![src, position],
+            } => [segment, offset].into(),
+            R2ILOp::New { src, .. } | R2ILOp::Cast { src, .. } => [src].into(),
+            R2ILOp::Extract { src, position, .. } => [src, position].into(),
             R2ILOp::Insert {
                 src,
                 value,
                 position,
                 ..
-            } => vec![src, value, position],
+            } => [src, value, position].into(),
             R2ILOp::Select {
                 cond,
                 if_true,
                 if_false,
                 ..
-            } => vec![cond, if_true, if_false],
+            } => [cond, if_true, if_false].into(),
         }
     }
 
     /// Returns mutable references to the input varnodes for this operation.
     ///
     /// This enables transformation passes to modify operands in-place.
-    pub fn inputs_mut(&mut self) -> Vec<&mut Varnode> {
-        match self {
+    pub fn inputs_mut(
+        &mut self,
+    ) -> impl DoubleEndedIterator<Item = &mut Varnode> + ExactSizeIterator {
+        let inputs: OperandsMut<'_, Varnode> = match self {
             // Data movement
-            R2ILOp::Copy { src, .. } => vec![src],
-            R2ILOp::Load { addr, .. } => vec![addr],
-            R2ILOp::Store { addr, val, .. } => vec![addr, val],
+            R2ILOp::Copy { src, .. } => [src].into(),
+            R2ILOp::Load { addr, .. } => [addr].into(),
+            R2ILOp::Store { addr, val, .. } => [addr, val].into(),
             R2ILOp::BlockTransfer(transfer) => {
                 let BlockTransfer {
                     destination,
@@ -1430,25 +1441,25 @@ impl R2ILOp {
                     direction,
                     ..
                 } = transfer.as_mut();
-                vec![destination, source, count, direction]
+                [destination, source, count, direction].into()
             }
-            R2ILOp::Fence { .. } | R2ILOp::ClearExclusive | R2ILOp::IndivisibleAccess => vec![],
-            R2ILOp::LoadLinked { addr, .. } => vec![addr],
-            R2ILOp::StoreConditional { addr, val, .. } => vec![addr, val],
+            R2ILOp::Fence { .. } | R2ILOp::ClearExclusive | R2ILOp::IndivisibleAccess => [].into(),
+            R2ILOp::LoadLinked { addr, .. } => [addr].into(),
+            R2ILOp::StoreConditional { addr, val, .. } => [addr, val].into(),
             R2ILOp::Atomic(access) => {
                 let AtomicAccess { addr, update, .. } = access.as_mut();
                 match update {
-                    AtomicUpdate::Fetch { operand, .. } => vec![addr, operand],
+                    AtomicUpdate::Fetch { operand, .. } => [addr, operand].into(),
                     AtomicUpdate::CompareExchange {
                         expected,
                         replacement,
-                    } => vec![addr, expected, replacement],
+                    } => [addr, expected, replacement].into(),
                 }
             }
-            R2ILOp::LoadGuarded { addr, guard, .. } => vec![addr, guard],
+            R2ILOp::LoadGuarded { addr, guard, .. } => [addr, guard].into(),
             R2ILOp::StoreGuarded {
                 addr, val, guard, ..
-            } => vec![addr, val, guard],
+            } => [addr, val, guard].into(),
 
             // Binary integer operations
             R2ILOp::IntAdd { a, b, .. }
@@ -1472,32 +1483,32 @@ impl R2ILOp {
             | R2ILOp::IntLess { a, b, .. }
             | R2ILOp::IntSLess { a, b, .. }
             | R2ILOp::IntLessEqual { a, b, .. }
-            | R2ILOp::IntSLessEqual { a, b, .. } => vec![a, b],
+            | R2ILOp::IntSLessEqual { a, b, .. } => [a, b].into(),
 
             // Unary integer operations
             R2ILOp::IntNegate { src, .. }
             | R2ILOp::IntNot { src, .. }
             | R2ILOp::IntZExt { src, .. }
-            | R2ILOp::IntSExt { src, .. } => vec![src],
+            | R2ILOp::IntSExt { src, .. } => [src].into(),
 
             // Boolean operations
-            R2ILOp::BoolNot { src, .. } => vec![src],
+            R2ILOp::BoolNot { src, .. } => [src].into(),
             R2ILOp::BoolAnd { a, b, .. }
             | R2ILOp::BoolOr { a, b, .. }
-            | R2ILOp::BoolXor { a, b, .. } => vec![a, b],
+            | R2ILOp::BoolXor { a, b, .. } => [a, b].into(),
 
             // Bit manipulation
-            R2ILOp::Piece { hi, lo, .. } => vec![hi, lo],
-            R2ILOp::Subpiece { src, .. } => vec![src],
-            R2ILOp::PopCount { src, .. } | R2ILOp::Lzcount { src, .. } => vec![src],
+            R2ILOp::Piece { hi, lo, .. } => [hi, lo].into(),
+            R2ILOp::Subpiece { src, .. } => [src].into(),
+            R2ILOp::PopCount { src, .. } | R2ILOp::Lzcount { src, .. } => [src].into(),
 
             // Control flow
-            R2ILOp::Branch { target } => vec![target],
-            R2ILOp::CBranch { target, cond } => vec![target, cond],
-            R2ILOp::BranchInd { target } => vec![target],
-            R2ILOp::Call { target } => vec![target],
-            R2ILOp::CallInd { target } => vec![target],
-            R2ILOp::Return { target } => vec![target],
+            R2ILOp::Branch { target } => [target].into(),
+            R2ILOp::CBranch { target, cond } => [target, cond].into(),
+            R2ILOp::BranchInd { target } => [target].into(),
+            R2ILOp::Call { target } => [target].into(),
+            R2ILOp::CallInd { target } => [target].into(),
+            R2ILOp::Return { target } => [target].into(),
 
             // Binary float operations
             R2ILOp::FloatAdd { a, b, .. }
@@ -1507,7 +1518,7 @@ impl R2ILOp {
             | R2ILOp::FloatEqual { a, b, .. }
             | R2ILOp::FloatNotEqual { a, b, .. }
             | R2ILOp::FloatLess { a, b, .. }
-            | R2ILOp::FloatLessEqual { a, b, .. } => vec![a, b],
+            | R2ILOp::FloatLessEqual { a, b, .. } => [a, b].into(),
 
             // Unary float operations
             R2ILOp::FloatNeg { src, .. }
@@ -1520,35 +1531,36 @@ impl R2ILOp {
             | R2ILOp::Int2Float { src, .. }
             | R2ILOp::Float2Int { src, .. }
             | R2ILOp::FloatFloat { src, .. }
-            | R2ILOp::Trunc { src, .. } => vec![src],
+            | R2ILOp::Trunc { src, .. } => [src].into(),
 
             // Special operations
-            R2ILOp::CallOther { inputs, .. } => inputs.iter_mut().collect(),
-            R2ILOp::Nop | R2ILOp::Unimplemented | R2ILOp::Breakpoint => vec![],
-            R2ILOp::CpuId { .. } => vec![],
-            R2ILOp::Multiequal { inputs, .. } => inputs.iter_mut().collect(),
-            R2ILOp::Indirect { src, indirect, .. } => vec![src, indirect],
+            R2ILOp::CallOther { inputs, .. } => inputs[..].as_mut().into(),
+            R2ILOp::Nop | R2ILOp::Unimplemented | R2ILOp::Breakpoint => [].into(),
+            R2ILOp::CpuId { .. } => [].into(),
+            R2ILOp::Multiequal { inputs, .. } => inputs[..].as_mut().into(),
+            R2ILOp::Indirect { src, indirect, .. } => [src, indirect].into(),
             R2ILOp::PtrAdd { base, index, .. } | R2ILOp::PtrSub { base, index, .. } => {
-                vec![base, index]
+                [base, index].into()
             }
             R2ILOp::SegmentOp {
                 segment, offset, ..
-            } => vec![segment, offset],
-            R2ILOp::New { src, .. } | R2ILOp::Cast { src, .. } => vec![src],
-            R2ILOp::Extract { src, position, .. } => vec![src, position],
+            } => [segment, offset].into(),
+            R2ILOp::New { src, .. } | R2ILOp::Cast { src, .. } => [src].into(),
+            R2ILOp::Extract { src, position, .. } => [src, position].into(),
             R2ILOp::Insert {
                 src,
                 value,
                 position,
                 ..
-            } => vec![src, value, position],
+            } => [src, value, position].into(),
             R2ILOp::Select {
                 cond,
                 if_true,
                 if_false,
                 ..
-            } => vec![cond, if_true, if_false],
-        }
+            } => [cond, if_true, if_false].into(),
+        };
+        inputs
     }
 }
 
@@ -2209,7 +2221,7 @@ mod tests {
                 let transfer = op
                     .transfer()
                     .map(|one| (one.target.offset, one.direct, one.call));
-                let data = op.data_inputs().iter().map(|input| input.offset).collect();
+                let data = op.data_inputs().map(|input| input.offset).collect();
                 (transfer, data)
             })
             .collect::<Vec<(_, Vec<u64>)>>();

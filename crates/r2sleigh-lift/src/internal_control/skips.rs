@@ -368,7 +368,7 @@ fn live_before(live: &mut FxHashSet<Varnode>, op: &R2ILOp) {
     if let Some(output) = op.output() {
         live.remove(output);
     }
-    live.extend(op.inputs().into_iter().cloned());
+    live.extend(op.inputs().cloned());
 }
 
 /// What each block leaves read later. A predicated block reads a name only where it did not
@@ -392,10 +392,7 @@ fn live_after(blocks: &[Block], predicates: &[Predicate]) -> Vec<FxHashSet<Varno
             predicate => {
                 let mut written = FxHashSet::default();
                 for (op, _) in &block.ops {
-                    let exposed = op
-                        .inputs()
-                        .into_iter()
-                        .filter(|input| !written.contains(*input));
+                    let exposed = op.inputs().filter(|input| !written.contains(*input));
                     live.extend(exposed.cloned());
                     written.extend(op.output().cloned());
                 }
@@ -957,7 +954,7 @@ mod tests {
             ]);
             assert!(
                 !ops.iter()
-                    .any(|op| op.is_integer_division() && op.inputs().contains(&&Y)),
+                    .any(|op| op.is_integer_division() && op.inputs().any(|input| *input == Y)),
                 "{ops:?}"
             );
             assert_eq!(divided_by(&ops, 0), 0, "{ops:?}");

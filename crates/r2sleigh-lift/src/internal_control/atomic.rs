@@ -125,11 +125,7 @@ impl Region<'_> {
                 let Some(depth) = depth.checked_sub(1) else {
                     return true;
                 };
-                op.is_memory_read()
-                    || op
-                        .inputs()
-                        .into_iter()
-                        .any(|input| self.reads_old(input, index, depth))
+                op.is_memory_read() || op.inputs().any(|input| self.reads_old(input, index, depth))
             }
         }
     }
@@ -164,10 +160,9 @@ impl Region<'_> {
         let mut clone = op.clone();
         let inputs = op
             .inputs()
-            .into_iter()
             .map(|input| self.materialize(input, index, depth, out))
             .collect::<Option<Vec<_>>>()?;
-        for (slot, input) in clone.inputs_mut().into_iter().zip(inputs) {
+        for (slot, input) in clone.inputs_mut().zip(inputs) {
             *slot = input;
         }
         let fresh = out.temps.allocate(varnode.size)?;

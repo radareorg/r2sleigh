@@ -612,7 +612,7 @@ fn observed_register_storages(blocks: &[R2ILBlock]) -> BTreeSet<RegisterStorage>
     blocks
         .iter()
         .flat_map(|block| &block.ops)
-        .flat_map(|op| op.inputs().into_iter().chain(op.output()))
+        .flat_map(|op| op.inputs().chain(op.output()))
         .filter(|varnode| varnode.space == SpaceId::Register)
         .map(|varnode| RegisterStorage {
             offset: varnode.offset,

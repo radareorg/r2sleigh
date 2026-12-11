@@ -662,7 +662,7 @@ impl InstructionTempAllocator {
     fn for_ops(ops: &[R2ILOp]) -> Self {
         let next = ops
             .iter()
-            .flat_map(|op| op.inputs().into_iter().chain(op.output()))
+            .flat_map(|op| op.inputs().chain(op.output()))
             .filter(|varnode| varnode.space == SpaceId::Unique)
             .filter_map(|varnode| varnode.offset.checked_add(u64::from(varnode.size.max(1))))
             .max()

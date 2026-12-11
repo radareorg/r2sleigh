@@ -625,7 +625,7 @@ fn validate_laminar_component(
 pub fn validate_op(op: &R2ILOp, op_index: usize) -> Result<(), ValidationError> {
     let mut issues = Vec::new();
 
-    for (input_index, input) in op.inputs().iter().enumerate() {
+    for (input_index, input) in op.inputs().enumerate() {
         validate_varnode(
             &mut issues,
             input,

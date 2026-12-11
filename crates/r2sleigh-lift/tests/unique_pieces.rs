@@ -14,11 +14,7 @@ fn reads_only_what_it_wrote(name: &str, word: &[u8]) {
     let block = machine.disasm.lift(&window, 0x1000).expect("lifts");
     let mut written = BTreeSet::new();
     for op in &block.ops {
-        for read in op
-            .inputs()
-            .into_iter()
-            .filter(|v| v.space == SpaceId::Unique)
-        {
+        for read in op.inputs().filter(|v| v.space == SpaceId::Unique) {
             assert!(
                 written.contains(&(read.offset, read.size)),
                 "{name} {word:02x?} reads {read:?} where it wrote nothing: {:#?}",

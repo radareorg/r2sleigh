@@ -62,6 +62,12 @@ pub struct Operands<'a, T> {
     rest: slice::Iter<'a, T>,
 }
 
+/// [`Operands`] borrowed mutably, for passes that rewrite operands in place.
+pub(crate) struct OperandsMut<'a, T> {
+    inline: Inline<&'a mut T>,
+    rest: slice::IterMut<'a, T>,
+}
+
 impl<'a, T, const N: usize> From<[&'a T; N]> for Operands<'a, T> {
     fn from(fields: [&'a T; N]) -> Self {
         Self {
@@ -76,6 +82,24 @@ impl<'a, T> From<&'a [T]> for Operands<'a, T> {
         Self {
             inline: Inline::new([]),
             rest: list.iter(),
+        }
+    }
+}
+
+impl<'a, T, const N: usize> From<[&'a mut T; N]> for OperandsMut<'a, T> {
+    fn from(fields: [&'a mut T; N]) -> Self {
+        Self {
+            inline: Inline::new(fields),
+            rest: [].iter_mut(),
+        }
+    }
+}
+
+impl<'a, T> From<&'a mut [T]> for OperandsMut<'a, T> {
+    fn from(list: &'a mut [T]) -> Self {
+        Self {
+            inline: Inline::new([]),
+            rest: list.iter_mut(),
         }
     }
 }
@@ -116,6 +140,7 @@ macro_rules! operand_iterator {
 }
 
 operand_iterator!(Operands, &'a T);
+operand_iterator!(OperandsMut, &'a mut T);
 
 impl<T> Clone for Operands<'_, T> {
     fn clone(&self) -> Self {
@@ -153,5 +178,16 @@ mod tests {
         let operands = Operands::from(&list[..]);
         assert_eq!(operands.rev().collect::<Vec<_>>(), [&5, &4]);
         assert_eq!(Operands::<u8>::from([]).len(), 0);
+    }
+
+    #[test]
+    fn mutable_operands_rewrite_in_place() {
+        let (mut a, mut b) = (1, 2);
+        OperandsMut::from([&mut a, &mut b]).for_each(|operand| *operand *= 10);
+        let mut list = [3, 4];
+        OperandsMut::from(&mut list[..])
+            .rev()
+            .for_each(|operand| *operand += 1);
+        assert_eq!((a, b, list), (10, 20, [4, 5]));
     }
 }

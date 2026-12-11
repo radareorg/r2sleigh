@@ -439,7 +439,7 @@ fn named(op: &r2il::R2ILOp) -> impl Iterator<Item = u64> + '_ {
     let stated = |varnode: &&r2il::Varnode| {
         matches!(varnode.space, r2il::SpaceId::Const | r2il::SpaceId::Ram)
     };
-    (op.inputs().into_iter().chain(op.output()))
+    (op.inputs().chain(op.output()))
         .filter(stated)
         .map(|varnode| varnode.offset)
 }

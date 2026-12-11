@@ -76,7 +76,7 @@ fn effective(ops: &[R2ILOp], scratch: impl Fn(&Varnode) -> bool) -> Vec<bool> {
         if let Some(out) = op.output().filter(|out| scratch(out)) {
             kill(&mut needed, out);
         }
-        let scratches = op.inputs().into_iter().filter(|vn| scratch(vn));
+        let scratches = op.inputs().filter(|vn| scratch(vn));
         needed.extend(scratches.map(|vn| {
             let (from, to) = range(vn);
             (vn.space, from, to)

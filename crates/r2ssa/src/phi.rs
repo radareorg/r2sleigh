@@ -646,7 +646,6 @@ impl IdentityNumbers<'_> {
             .map(|varnode| self.bytes(varnode, instruction));
         let reads = op
             .inputs()
-            .into_iter()
             .filter(tracked)
             .map(|varnode| self.bytes(varnode, instruction))
             .collect();
