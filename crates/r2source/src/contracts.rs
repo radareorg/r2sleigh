@@ -2475,12 +2475,9 @@ impl SourceFunctionInterface {
             )
     }
 
-    /// What the applied closed-world decision takes for granted; none where none was applied.
-    pub const fn closed_premises(&self) -> &'static [crate::Premise] {
-        match self.closed_result {
-            Some(decision) => decision.premises(),
-            None => &[],
-        }
+    /// The closed world's decision of the result and the integer lane, where one was applied.
+    pub const fn closed_decision(&self) -> Option<crate::SourceClosedDecision> {
+        self.closed_result
     }
 
     /// Why a written result is unproven: the cause the closed world's decision names, else a
@@ -3546,6 +3543,20 @@ mod tests {
             SourceCallResult::Void,
         )
         .expect("test callsite")
+    }
+
+    /// The closed world's decision is stated as recorded, and none before one is applied (D721).
+    #[test]
+    fn a_function_states_the_closed_decision_it_was_given() {
+        let interface = exact_return_interface(b"closed", ConventionId::SysVAmd64, []);
+        assert_eq!(interface.closed_decision(), None);
+        let decision = crate::SourceClosedDecision {
+            result: Some(crate::SourceClosedResult::Unread),
+            integer_unread: true,
+            through_slot: false,
+        };
+        let decided = interface.with_closed_result(decision);
+        assert_eq!(decided.closed_decision(), Some(decision));
     }
 
     /// Each contract carries the convention it was built under, as an id; no spelling is parsed.

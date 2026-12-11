@@ -2003,7 +2003,7 @@ read of that slot; any other use is.
   least 0 at a `HandedBack` floor, its unproven return spelling X0_0 as an `unadmitted-argument`
   residual; `main`'s call to it is `CallNotRendered`, `keep_rdx`'s price. clang-O0 reloads into x8
   and `mov w0, w8`, another register, so is unmoved. The two are D758's, and await CI's bless (D5).
-  Unchanged by the move: the result side still says `WidthBetween`, not `HandedBack`, since
+  Unchanged by the move: the result side still says `WidthBetween` (history), not `HandedBack`, since
   `returns_the_callers_value` walks only `Phi`s while this walk passes the promoted slot's `Copy`.
   D758 restores both and gives the result side the one walk ("D758 as built").
 

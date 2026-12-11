@@ -147,14 +147,14 @@ Under the closed world, each lane's supply meets its joined demand:
 | None | None | None; a `Dispute` if the callee overwrites the lane on every path | None |
 | PassThrough, `Scratch` or `Empty` | None | None (the caller reads its own bytes) | None |
 | PassThrough, `Input` | None, premise `ClosedWorld` | Unproven({HandedBack}) | Unproven({HandedBack}) |
-| Unproven, causes only `HandedBack` or `NoReturn` | None, premise `ClosedWorld` (D213) | Result at `Solved`, premises `ClosedWorld` and `UbFreeSource`, where some path leaves no caller byte | Unproven |
-| Unproven, any other cause (`Written`, `Returned`, `Tailed`, `Clobbered`, `Unknown`) | Unproven({Unread}) (D202) | Result at `Solved`, both premises, where some path leaves no caller byte | Unproven |
+| Unproven, causes only `HandedBack` or `NoReturn` | None, premise `ClosedWorld` (D213) | Result at `Solved`, premise `UbFreeSource` alone (R1, D721), where some path leaves no caller byte | Unproven |
+| Unproven, any other cause (`Written`, `Returned`, `Tailed`, `Clobbered`, `Unknown`) | Unproven({Unread}) (D202) | Result at `Solved`, premise `UbFreeSource` (R1, D721), where some path leaves no caller byte | Unproven |
 | Result (a declaration) | Result | Result | Result |
 
 - `Read` decides `Result` only where some return path is proven to leave no caller byte in the lane. A lane whose paths are only pass-through or unfollowed stays `Unproven`.
 - The reason: under `-fipa-ra`, `void f(long x, long y){ sink = y; }` leaves x0 alone, so a caller that keeps its own `a` in x0 across the call and reads it has the same bytes as `r = keep(a, b)`. A path that writes the lane admits no such reading: no compiler keeps a caller value in a register the callee may write.
 - "Dead at every way in" needs at least one call; on the integer lane, one call or one tail caller that forwards the lane (D445). A function nothing calls or tails to keeps its open result: no call executes it, so no fact decides it.
-- The `Result` width is the written width met with the reads' agreed width, as `fates::forwarded` computes it today.
+- The `Result` width is the callee's own written width (R3, "D721 as built"); no read bounds it.
 
 The function's result follows from its lanes:
 
@@ -183,7 +183,7 @@ A lane that no row below proves is `Unproven`.
 | `PassThrough` | the body's held register effect states the lane kept on every path to a return; a call on a path to a return keeps only what its callee's closed row keeps, and a call naming no callee denies (section 5, D363) | r2ssa register effect, held by r2engine | `Decoded` |
 | `Result` | DWARF for this body whose arrivals hold | r2engine `declared`, r2ssa `place` | `DebugInfo` |
 | `Result` | a cited library row, through an import binding | r2abi, r2engine | `Declared` |
-| `Result` | the decision: a lane `Read` at some call, where some path leaves no caller byte | r2engine decision | `Solved`, `ClosedWorld`, `UbFreeSource` |
+| `Result` | the decision: a lane `Read` at some call, where some path leaves no caller byte | r2engine decision | `Solved`, `UbFreeSource` (D721) |
 | `above: Zero` or `Sign` | every byte above `logical` is that fill on every path | r2ssa `lanes` (S24) | `Decoded` |
 | `above` of a declared result | the convention's result extension row; with no row, `Undefined` | r2abi `SpecOverride::Extension` | `Declared` |
 
@@ -856,10 +856,10 @@ The open part, built 2026-11-16 (rd10-load-base): `resolved_alone` asks first to
 A closed-world read proves a result exists. Its type needs the width pinned and, at a pointer's width, the kind.
 
 - Fact. A caller compiled against the declaration reads at most the declared width before it extends, and the body writes at least it, so the declared width lies between the widest read and the width the body writes. It is pinned where they agree, and only where every read is known.
-- Owners. r2ssa `site_boundary`: `LaneFate::Read { bytes, returned, lost }` states the bytes another path hands back to the caller's callers or loses. r2engine `fates.rs`: `every_read` walks the callers a lane is returned to, read lanes included (`Direct.read_returned`), and fails on an `unknown`, `cycle` or `unbounded` lane or on a function whose reads are not every read (`reads_known`: `only_called`, or every take into a cited slot by `DeclaredSlot`); `bounded` states `SourceReadLanes::Integer { widest }`. r2types `decided_from` (`read_width`): decided at the body's width where the widest read equals it and it is below a pointer's; otherwise `Unproven` with `WidthUnbounded`, `WidthBetween` or `PointerWide`, carried through `r2sleigh_carrier_uN`.
+- Owners. r2ssa `site_boundary`: `LaneFate::Read { bytes, returned, lost }` states the bytes another path hands back to the caller's callers or loses. r2engine `fates.rs`: `every_read` (history) walks the callers a lane is returned to, read lanes included (`Direct.read_returned`), and fails on an `unknown`, `cycle` or `unbounded` lane or on a function whose reads are not every read (`reads_known` (history): `only_called`, or every take into a cited slot by `DeclaredSlot`); `bounded` (history) states `SourceReadLanes::Integer { widest }`. r2types `decided_from` (`read_width`): decided at the body's width where the widest read equals it and it is below a pointer's; otherwise `Unproven` with `WidthUnbounded` (history), `WidthBetween` (history) or `PointerWide` (history), carried through `r2sleigh_carrier_uN`.
 - Refuted: deciding at the widest read alone. gclib `used_c`, statics `g_1` and `s_8` have callers that truncate (`(int)used_c(v, 2)`, source `long`); source-gold read 3 new silent widths and 3 `bool` results as bytes.
 - Cost: one walk per decided integer read, each function pushed only when its mask grows, at most 128 times: `O((V + E) x 128)` over the returners it reaches, typically itself alone. A session deciding every member of a chain of k forwarders walks `O(k^2)`; a held per-lane answer over the forwarder components would make it `O(V + E)`, and no measured binary needs it (census `stats` held exactly; contabo +0.093% at most). `Escapes` and `DeclaredSlot` are held program queries.
-- Open: the two parameter lines of D610 (`combined` p0, clones `main` p1) are stop facts. A read is an instruction's input width, so `mov r11, rax; shl r11, 32` reads 8 bytes of a 32-bit result (hashes O2 `djb2`, `WidthBetween`): demanded bytes would decide it.
+- Open: the two parameter lines of D610 (`combined` p0, clones `main` p1) are stop facts. A read is an instruction's input width, so `mov r11, rax; shl r11, 32` reads 8 bytes of a 32-bit result (hashes O2 `djb2`, `WidthBetween` (history)): demanded bytes would decide it.
 
 ## D610 parameters as built (2026-11-19)
 
@@ -872,6 +872,19 @@ A parameter handed whole to callees that load or store through it is an address;
 - Cost: `O(arguments)` per body over facts the summary already walks; the body's own pass runs only where a parameter is handed to an accessing callee.
 - Refuted for results: `tail`'s one caller reads 8 bytes at offset 8, which states nothing of the pointee at offset 0 (source `struct node *`); a result a caller dereferences stays `Unproven` until accesses at offset 0 state a pointee.
 - Open: clones `main` p1 (`r2sleigh_word_u64 *` for `char **`): the pointee is pointer-wide and handed to a reading callee, so its own kind is the same question one level down.
+
+## D721 as built (2026-12-11, r20-d721)
+
+A read result's existence and its width are two facts (doc/drafts/information-recovery.md 4.1, ruling 2026-12-02).
+
+- Existence (R1). A call whose live read of lane l reaches the call's own definition of l proves the callee returns a value there: l is call-clobbered (psABI 3.2.1, AAPCS64 6.1.1), so under `-fipa-ra` the compiler keeps no value of its own in it, and C17 6.3.2.2p1 and 6.9.1p12 forbid reading a `void` or fallen-off result. The premise is the ub-free source alone: `SourceClosedDecision::premises` states `UbFreeSource` for a `Read`, and `ClosedWorld` only beside a dead integer lane; `Unread`, `Void` and `ForwardCycle` keep `ClosedWorld` (R2). The proof line reads "a call reads the result (assuming ub-free)".
+- Width (R3, at the written width). r2types `read_width` decides at W, the width the body's returns write (`written_width`: the logical value's width within the register), with no read's width. Proof: a reader of w ≤ W bits truncates, which C17 6.3.1.3p2 (and GCC's and Clang's modulo conversion to a signed type) computes as the machine does. A reader of w > W bits exists only where the body leaves a fill above W: a zero or sign fill (r2ssa's lanes, `SourceAbove`, S24) on every path, which the C type extends to exactly (6.3.1.3p1); the caller's bytes above W are read by no caller of the source's type, which a conforming compiler writes in full and whose upper bits the ABI leaves unspecified (psABI 3.2.3, AAPCS64 6.9), so the decision rests on the read's own premise. The sign follows the fill: a sign fill is a signed W-bit integer, a zero fill is never signed (the unstated word or an unsigned W-bit integer), and a whole register or the caller's bytes take their seeds' sign as before (`signed_by`).
+- Not the least k. The draft's least k in {8, 16, 32, 64} from `ValueRanges` would declare `uint8_t` for a `setcc al; movzx eax, al` body. A compiled caller of the original program, and the equivalence harness (`equiv_rt.c` compares the DWARF width of RAX), reads the original type's width, which may exceed k; GCC -O2 compiles `uint8_t f(int a, int b) { return a < b; }` to `cmp; setl al; ret`, leaving bits 8 to 31 the caller's. k below W is therefore exact only for C readers and refuted at the machine boundary, so W is the floor; `IntSExt`'s range is not needed and not built.
+- Floats. A reader of 4 bytes of an 8-byte float reads bits of the double, which no C conversion computes, so the callee's width is exact for no disagreeing reader; `Read(Float)` still needs the reads to agree.
+- Deleted: r2engine `every_read` (history), `reads_known` (history), `bounded` (history), `Direct::read_returned` (history), `JoinedLane::unbounded` (history); r2ssa `LaneFate::Read`'s `returned` and `lost` (now `Read(ByteMask)`); r2source `SourceReadLanes::Integer`'s `widest`; r2types `WidthUnbounded` (history), `WidthBetween` (history), `PointerWide` (history). D610's refuted cases read again: `used_c` is the body's 64-bit word, `pearson` its zero-extended 32 bits, `argv_at` a 64-bit word silent on pointerness.
+- Cost: `O(1)` per decided result over the interface's stated width and fill, where D610 walked `O((V + E) × 128)` per read.
+- Refuted on the way: deciding only over a stated fill left 4 bash results and 2 census results undecided whose every known reader agreed (`shape_bool_probe`'s `setb al`); the ABI argument above decides them, and no closed world is asked.
+- Measured: radare2's test `bash`, every function by `afi` after `aa` (numbers in ROADMAP D721); the fixture `tests/gold/width_unbounded.c` holds six results whose address a table takes, each `WidthUnbounded` on the parent at every compiler and level.
 
 ## Open questions
 

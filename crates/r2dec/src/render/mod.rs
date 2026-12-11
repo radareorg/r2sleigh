@@ -536,9 +536,9 @@ fn drop_unmentioned_locals(c: &mut CFunction) {
 fn close_ledger(input: &RenderInput<'_>, values: Option<&values::Values<'_>>) -> ObligationLedger {
     let mut ledger = ObligationLedger::open(input.obligations(), input.graph())
         .with_premises(input.function().premises_with_result())
-        .with_result_premises(
+        .with_closed_decision(
             (input.artifact().machine_context().function_interface())
-                .map_or(&[], r2source::SourceFunctionInterface::closed_premises),
+                .and_then(r2source::SourceFunctionInterface::closed_decision),
         )
         .with_exits(input.function().assumed_exits());
     match values {

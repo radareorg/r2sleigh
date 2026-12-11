@@ -67,7 +67,7 @@ fn before_aa_a_function_reads_its_callers() {
         .output
         .into_text();
     assert!(
-        before.contains("a call reads the result (assuming closed-world)"),
+        before.contains("a call reads the result (assuming ub-free)"),
         "{before}"
     );
     open.analyse_program().expect("it surveys");
@@ -496,7 +496,7 @@ fn a_second_register_read_past_the_call_s_block_is_half_of_the_result() {
     let f = rendered(Literal::of_code(SECOND_READ_PAST_A_JUMP, &functions));
     assert!(f.starts_with("__uint128_t f("), "{f}");
     assert!(
-        f.contains("a call reads the result (assuming closed-world)"),
+        f.contains("a call reads the result (assuming ub-free)"),
         "{f}"
     );
 }
@@ -733,10 +733,10 @@ fn a_call_in_a_switch_arm_reads_the_result_as_any_call_does() {
         &[("f", BASE, 0x0a), ("caller", BASE + 0x10, 0x52)],
     );
     let text = rendered(program);
-    // Code at 0x1061 no body holds may call `f` too: no read bounds the width (D610).
-    assert!(text.starts_with("r2sleigh_result_u32 f("), "{text}");
+    // Code at 0x1061 no body holds may call `f` too: the width is `f`'s own (R3, D721).
+    assert!(text.starts_with("r2sleigh_word_u32 f("), "{text}");
     assert!(text.contains("a call reads the result"), "{text}");
-    assert!(text.contains("unproven (WidthUnbounded)"), "{text}");
+    assert!(!text.contains("unproven"), "{text}");
     assert!(!text.contains("r2sleigh_residual"), "{text}");
 }
 
@@ -1167,19 +1167,19 @@ fn header_of_f(program: Literal) -> String {
     header.unwrap_or(text)
 }
 
-/// D610: every way in reads AL of a body that writes EAX. A `uint8_t` and an `int` truncated by its
-/// callers compile alike, so the width lies between them: unproven, never the body's 32 bits.
+/// Every way in reads AL of a body that writes EAX zero-extended: the body's 32 bits are exact for
+/// a reader of any width, the read's own width states nothing (R3, D721).
 #[test]
-fn a_result_read_narrower_than_its_body_writes_it_is_unproven() {
+fn a_result_read_narrower_than_its_body_writes_is_the_bodys_width() {
     let functions = [("f", BASE, 0x04), ("caller", BASE + 0x10, 0x08)];
     let text = rendered(Literal::of_code(READ_AS_BYTE_ONCE, &functions));
-    assert!(text.starts_with("r2sleigh_result_u32 f("), "{text}");
-    assert!(text.contains("unproven (WidthBetween)"), "{text}");
+    assert!(text.starts_with("r2sleigh_word_u32 f("), "{text}");
+    assert!(!text.contains("unproven"), "{text}");
 }
 
-/// D610: one way in reads all of EAX, which the body writes: every read and the body agree.
+/// Two ways in read AL and EAX of a body that writes EAX: the body's width, not the widest read's (R3).
 #[test]
-fn the_widest_read_of_every_way_in_bounds_the_result() {
+fn readers_of_two_widths_take_the_bodys_width() {
     let functions = [
         ("f", BASE, 0x04),
         ("caller", BASE + 0x10, 0x08),
@@ -1187,6 +1187,34 @@ fn the_widest_read_of_every_way_in_bounds_the_result() {
     ];
     let header = header_of_f(Literal::of_code(READ_AS_BYTE, &functions));
     assert!(header.starts_with("r2sleigh_word_u32 f("), "{header}");
+}
+
+/// rv -O0 `fcn_1521`'s shape: `f`'s result is what an indirect call left (`call rdi`); its caller
+/// stores RAX.
+const READ_AFTER_INDIRECT: &[u8] = &[
+    0x48, 0x83, 0xec, 0x08, // 1000 sub rsp, 8
+    0xff, 0xd7, // 1004 call rdi
+    0x48, 0x83, 0xc4, 0x08, // 1006 add rsp, 8
+    0xc3, // 100a ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 100b padding
+    0xe8, 0xeb, 0xff, 0xff, 0xff, // 1010 call 0x1000
+    0x48, 0x89, 0x01, // 1015 mov [rcx], rax
+    0xc3, // 1018 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1019 padding
+];
+
+/// A read result the body leaves unproven is still read: the clause spells the decision, never
+/// the unproven cause (D721).
+#[test]
+fn a_read_result_left_unproven_says_a_call_reads_it() {
+    let functions = [("f", BASE, 0x0b), ("caller", BASE + 0x10, 0x09)];
+    let text = rendered(Literal::of_code(READ_AFTER_INDIRECT, &functions));
+    assert!(text.contains("the result is unproven ("), "{text}");
+    assert!(
+        text.contains("; a call reads the result (assuming ub-free)"),
+        "{text}"
+    );
+    assert!(!text.contains("no call reads the result"), "{text}");
 }
 
 /// The byte read, then `lea rax, [rip + f]; mov [rdx], rax`: a way in other than a call may read more.
@@ -1203,13 +1231,13 @@ const READ_AS_BYTE_AND_TAKEN: &[u8] = &[
     0xcc, // 1022 padding
 ];
 
-/// D610: where a way in is not a call the program shows, no read bounds the width: unproven.
+/// A way in that is not a call the program shows reads no other width: the body's decides (R3, D721).
 #[test]
-fn a_result_whose_ways_in_are_not_all_known_keeps_its_width_unproven() {
+fn a_result_whose_ways_in_are_not_all_known_is_the_bodys_width() {
     let functions = [("f", BASE, 0x04), ("caller", BASE + 0x10, 0x12)];
     let text = rendered(Literal::of_code(READ_AS_BYTE_AND_TAKEN, &functions));
-    assert!(text.starts_with("r2sleigh_result_u32 f("), "{text}");
-    assert!(text.contains("unproven (WidthUnbounded)"), "{text}");
+    assert!(text.starts_with("r2sleigh_word_u32 f("), "{text}");
+    assert!(!text.contains("unproven"), "{text}");
 }
 
 /// `f` is `lea rax, [rdi + 8]; ret`, and its one caller stores all of RAX.
@@ -1224,11 +1252,12 @@ const READ_AS_WORD: &[u8] = &[
     0xcc, // 1019 padding
 ];
 
-/// D610: a pointer-wide result no caller dereferences may be a pointer or an integer: unproven.
+/// A pointer-wide result no caller dereferences is a 64-bit word: exact by width, silent on whether
+/// it is a pointer, and of no sign (R3, D721).
 #[test]
-fn a_pointer_wide_result_no_evidence_types_stays_unproven() {
+fn a_pointer_wide_result_no_evidence_types_is_a_word() {
     let functions = [("f", BASE, 0x05), ("caller", BASE + 0x10, 0x09)];
     let text = rendered(Literal::of_code(READ_AS_WORD, &functions));
-    assert!(text.starts_with("r2sleigh_result_u64 f("), "{text}");
-    assert!(text.contains("unproven (PointerWide)"), "{text}");
+    assert!(text.starts_with("r2sleigh_word_u64 f("), "{text}");
+    assert!(!text.contains("unproven"), "{text}");
 }

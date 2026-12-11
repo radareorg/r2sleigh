@@ -49,7 +49,7 @@ os.environ.setdefault("R2S_THREADS", "1")
 CLASSES = ("void-open", "void-closed", "refused", "unanswered")
 VOIDS = ("void-open", "void-closed")
 # The Unproven cause the proof line names for the result (`r2types::UnprovenCause::name`), whichever it is, so a
-# cause added later (D610's `WidthUnbounded`, `WidthBetween`, `PointerWide`) is counted by its name.
+# cause added later is counted by its name.
 CAUSE = re.compile(r"r2dec proof:[^\n]*?; the result is unproven \((\w+)\)")
 CLONE = re.compile(r"\.(isra|constprop|part)\.\d")
 KINDS = ("clone", "defect", "moves")

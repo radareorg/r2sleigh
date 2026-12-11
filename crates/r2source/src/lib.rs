@@ -113,14 +113,16 @@ pub struct SourceClosedDecision {
 }
 
 impl SourceClosedDecision {
-    /// What the decision takes for granted: every call the image shows, and a slot's type only
-    /// where no call is undefined.
+    /// What the decision takes for granted: a read only that no call is undefined (R1, ruling
+    /// 2026-12-02); an unread lane every call the image shows, and a slot's type the source too.
     pub const fn premises(self) -> &'static [Premise] {
+        let read = matches!(self.result, Some(SourceClosedResult::Read(_)));
         let slotted =
             self.through_slot || matches!(self.result, Some(SourceClosedResult::DeclaredVoid(_)));
-        match slotted {
-            true => &[Premise::ClosedWorld, Premise::UbFreeSource],
-            false => &[Premise::ClosedWorld],
+        match (read && !self.integer_unread, slotted || read) {
+            (true, _) => &[Premise::UbFreeSource],
+            (false, true) => &[Premise::ClosedWorld, Premise::UbFreeSource],
+            (false, false) => &[Premise::ClosedWorld],
         }
     }
 }
@@ -135,7 +137,8 @@ pub enum SourceClosedResult {
     Unread,
     /// A call returns it on through a cycle of forwarders, which proves no read.
     ForwardCycle,
-    /// A call reads these lanes as the call leaves them: a value at `Solved` under the closed world.
+    /// A call reads these lanes as the call leaves them: a value at `Solved`, existence from any
+    /// reading call under the ub-free source (R1), with no closed world (D721).
     Read(SourceReadLanes),
     /// Every way in is a call that leaves every lane dead or a cited `void` callback slot the
     /// address reaches, so no way in reads a result (S30, premises closed world and UB-free source).
@@ -154,10 +157,10 @@ pub struct SourceSlotOrigin {
 /// The result lanes a reading call takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum SourceReadLanes {
-    /// The integer register's low bytes; `widest` is the widest read's extent in bytes where every
-    /// read of the lane is known (D610), none where a way in or a read's reach is not.
-    Integer { widest: Option<u8> },
-    /// The float register's low bytes, as wide as every read that states a width.
+    /// The integer register: its width is the callee's, never the reads' (D721).
+    Integer,
+    /// The float register's low bytes, as wide as every read that states a width: a read's bits of
+    /// a wider float are no C conversion, so no callee width is exact for it (D721).
     Float { bytes: u8 },
     /// The integer and second integer registers, one value.
     Pair,
@@ -1229,6 +1232,38 @@ impl Eq for OwnedFunctionSnapshot {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A read rests on the ub-free source alone; an unread lane on every call the image shows (R1,
+    /// R2, ruling 2026-12-02).
+    #[test]
+    fn a_read_assumes_no_closed_world_and_an_unread_lane_does() {
+        let decision = |result, integer_unread, through_slot| SourceClosedDecision {
+            result,
+            integer_unread,
+            through_slot,
+        };
+        let read = Some(SourceClosedResult::Read(SourceReadLanes::Integer));
+        assert_eq!(
+            decision(read, false, false).premises(),
+            [Premise::UbFreeSource]
+        );
+        assert_eq!(
+            decision(read, false, true).premises(),
+            [Premise::UbFreeSource]
+        );
+        let both = [Premise::ClosedWorld, Premise::UbFreeSource];
+        assert_eq!(decision(read, true, false).premises(), both);
+        let unread = Some(SourceClosedResult::Unread);
+        assert_eq!(
+            decision(unread, false, false).premises(),
+            [Premise::ClosedWorld]
+        );
+        assert_eq!(decision(unread, false, true).premises(), both);
+        assert_eq!(
+            decision(None, true, false).premises(),
+            [Premise::ClosedWorld]
+        );
+    }
 
     /// Block spans answer from one sorted index, out of order and with a block nested in another.
     #[test]

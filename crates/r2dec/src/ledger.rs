@@ -244,9 +244,9 @@ pub struct ObligationLedger {
     /// Calls the body ends at where only a walk found the callee reaching no return.
     #[serde(default)]
     unproven_exits: usize,
-    /// What the result's closed-world decision takes for granted (`SourceClosedDecision`).
+    /// The closed world's decision of the result, which the proof line spells with its premises.
     #[serde(default)]
-    result_premises: BTreeSet<r2source::Premise>,
+    closed_decision: Option<r2source::SourceClosedDecision>,
 }
 
 /// A ledger as read back, before its columns are checked against one another.
@@ -266,7 +266,7 @@ struct LedgerColumns {
     #[serde(default)]
     unproven_exits: usize,
     #[serde(default)]
-    result_premises: BTreeSet<r2source::Premise>,
+    closed_decision: Option<r2source::SourceClosedDecision>,
 }
 
 impl TryFrom<LedgerColumns> for ObligationLedger {
@@ -318,7 +318,7 @@ impl TryFrom<LedgerColumns> for ObligationLedger {
             exits: columns.exits,
             exit_premises: columns.exit_premises,
             unproven_exits: columns.unproven_exits,
-            result_premises: columns.result_premises,
+            closed_decision: columns.closed_decision,
         })
     }
 }
@@ -351,7 +351,7 @@ impl ObligationLedger {
             exits: 0,
             exit_premises: BTreeSet::new(),
             unproven_exits: 0,
-            result_premises: BTreeSet::new(),
+            closed_decision: None,
         }
     }
 
@@ -372,17 +372,19 @@ impl ObligationLedger {
         &self.premises
     }
 
-    /// The same ledger, stating what the result's closed-world decision takes for granted.
-    pub fn with_result_premises(self, premises: &[r2source::Premise]) -> Self {
-        let result_premises = premises.iter().copied().collect();
+    /// The same ledger, stating what the closed world decided of the result.
+    pub(crate) fn with_closed_decision(
+        self,
+        decided: Option<r2source::SourceClosedDecision>,
+    ) -> Self {
         Self {
-            result_premises,
+            closed_decision: decided,
             ..self
         }
     }
 
-    pub const fn result_premises(&self) -> &BTreeSet<r2source::Premise> {
-        &self.result_premises
+    pub const fn closed_decision(&self) -> Option<r2source::SourceClosedDecision> {
+        self.closed_decision
     }
 
     /// The same ledger, stating the calls the body ends at on a model's word.

@@ -18,8 +18,8 @@
   "facts": {
     "correct": 11,
     "missing": 0,
-    "marked_wrong": 28,
-    "silently_wrong": 12
+    "marked_wrong": 27,
+    "silently_wrong": 13
   },
   "correct": [
     "fnv1a32 parameter 1: 'uint64_t'",
@@ -35,8 +35,8 @@
     "unaligned_words parameter 1: 'uint64_t'"
   ],
   "recovery_rate": 0.2157,
-  "soundness_rate": 0.4783,
-  "soundness_without_qualifier": 0.7333,
+  "soundness_rate": 0.4583,
+  "soundness_without_qualifier": 0.6875,
   "silent": [
     "fnv1a32 parameter 0: expected 'const uint8_t*', said 'uint8_t*'",
     "fnv1a64 parameter 0: expected 'const uint8_t*', said 'uint8_t*'",
@@ -49,6 +49,7 @@
     "murmur3_32 parameter 0: expected 'const uint8_t*', said 'void*'",
     "xxhash32 parameter 0: expected 'const uint8_t*', said 'uint64_t'",
     "siphash24 parameter 0: expected 'const uint8_t*', said 'uint64_t'",
+    "pearson return: expected 'uint8_t', said 'uint32_t'",
     "unaligned_words parameter 0: expected 'const uint8_t*', said 'void*'"
   ],
   "silent_buckets": {
@@ -56,6 +57,9 @@
       "pointee": 2,
       "pointer_as_integer": 2,
       "qualifier": 8
+    },
+    "return": {
+      "width_wider": 1
     }
   },
   "marked_buckets": {
@@ -64,12 +68,11 @@
       "unstated_sign": 10
     },
     "return": {
-      "other": 4,
-      "unstated_sign": 12,
+      "unstated_sign": 15,
       "void_vs_value": 1
     }
   },
-  "marked_sign": 22,
+  "marked_sign": 25,
   "return_presence": {
     "void_to_void": {
       "total": 0,
@@ -100,6 +103,7 @@
     "murmur3_32 parameter 0: expected 'const uint8_t*', said 'void*'": "the parameter is certified a pointer, but its accesses read several widths, so no one pointee is proven",
     "xxhash32 parameter 0: expected 'const uint8_t*', said 'uint64_t'": "no certified memory access is attributed to this parameter (reads through memcpy or a pointer advanced in a loop), so it keeps its carrier width",
     "siphash24 parameter 0: expected 'const uint8_t*', said 'uint64_t'": "no certified memory access is attributed to this parameter (reads through memcpy or a pointer advanced in a loop), so it keeps its carrier width",
-    "unaligned_words parameter 0: expected 'const uint8_t*', said 'void*'": "the parameter is certified a pointer, but its accesses read several widths, so no one pointee is proven"
+    "unaligned_words parameter 0: expected 'const uint8_t*', said 'void*'": "the parameter is certified a pointer, but its accesses read several widths, so no one pointee is proven",
+    "pearson return: expected 'uint8_t', said 'uint32_t'": "D721 R3: the width is what the body writes, 32 bits (movzx eax, byte), its value the byte zero-filled; uint8_t is a narrower source type the callee does not state, and the least width was refuted (doc/adr-result-side.md)"
   }
 }

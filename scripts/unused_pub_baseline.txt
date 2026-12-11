@@ -57,7 +57,6 @@ crates/r2dec/src/ledger.rs refusals_by_kind 1
 crates/r2dec/src/ledger.rs unattributed_by_kind 1
 crates/r2dec/src/ledger.rs with_exits 1
 crates/r2dec/src/ledger.rs with_premises 1
-crates/r2dec/src/ledger.rs with_result_premises 1
 crates/r2dec/src/prelude.rs AtomicOrder 1
 crates/r2dec/src/prelude.rs FlagOp 1
 crates/r2dec/src/prelude.rs ResidualType 1

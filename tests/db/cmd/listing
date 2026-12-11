@@ -77,7 +77,7 @@ EXPECT=<<EOF
 ; CALL XREF from sym.main @ 0x401067(x)
 ; ? xrefs may be short: 5 indirect transfers unresolved
 ┌ 51: sym.fnv1a32 (arg0, arg1);
-│ ; * result rests on closed-world
+│ ; * result rests on ub-free
 │           0x00401330      f30f1efa       endbr64
 │           0x00401334      4885f6         test rsi, rsi
 │       ┌─< 0x00401337      7427           je 0x401360
@@ -98,7 +98,7 @@ EXPECT=<<EOF
 ; CALL XREF from sym.combined @ 0x401b7d(x)
 ; ? xrefs may be short: 5 indirect transfers unresolved
 ┌ 76: sym.crc32_bitwise (arg0, arg1);
-│ ; * result rests on closed-world
+│ ; * result rests on ub-free
 │           0x00401530      f30f1efa       endbr64
 │           0x00401534      4885f6         test rsi, rsi
 │       ┌─< 0x00401537      7440           je 0x401579
@@ -135,7 +135,7 @@ EXPECT=<<EOF
 ; CALL XREF from sym.main @ 0x4011d7(x)
 ; ? xrefs may be short: 5 indirect transfers unresolved
 ┌ 599: sym.siphash24 (arg0, arg1, arg2, arg3);
-│ ; ! result unproven: rax, PointerWide
+│ ; * result rests on ub-free
 │           0x004018b0      f30f1efa       endbr64
 │           0x004018b4      48b8756573..   mov rax, 0x736f6d6570736575
 │           0x004018be      4989f0         mov r8, rsi
@@ -308,7 +308,7 @@ EXPECT=<<EOF
 │           0x00401b05      48c1c220       rol rdx, 0x20
 │           0x00401b09      4831f0         xor rax, rsi
 │           0x00401b0c      4831d0         xor rax, rdx
-└           0x00401b0f      c3             ret                         ; ! result unproven (rax, PointerWide)
+└           0x00401b0f      c3             ret                         ; . returns rax
 EOF
 RUN
 
@@ -353,7 +353,7 @@ EXPECT=<<EOF
 ; ? xrefs may be short: 1 indirect transfer unresolved
 ┌ 152: sym._table_dispatch (arg0, arg1, ?);
 │ ; ~ at least 2 args
-│ ; ! result unproven: x0, WidthUnbounded
+│ ; * result rests on ub-free
 │           0x100000420      ff4301d1       sub sp, sp, 0x50
 │           0x100000424      fd7b04a9       stp x29, x30, [sp, 0x40]
 │           0x100000428      fd030191       add x29, sp, 0x40
@@ -391,7 +391,7 @@ EXPECT=<<EOF
 │       └─> 0x1000004a8      e00740f9       ldr x0, [sp, 0x8]
 │           0x1000004ac      fd7b44a9       ldp x29, x30, [sp, 0x40]
 │           0x1000004b0      ff430191       add sp, sp, 0x50
-└           0x1000004b4      c0035fd6       ret                        ; ! result unproven (x0, WidthUnbounded)
+└           0x1000004b4      c0035fd6       ret                        ; . returns x0
 EOF
 RUN
 
@@ -469,7 +469,7 @@ EXPECT=<<EOF
 ; CALL XREF from sym.main @ 0x401067(x)
 ; ? xrefs may be short: 5 indirect transfers unresolved
 / 51: sym.fnv1a32 (arg0, arg1);
-| ; * result rests on closed-world
+| ; * result rests on ub-free
 |           0x00401330      f30f1efa       endbr64
 |           0x00401334      4885f6         test rsi, rsi
 |       ,=< 0x00401337      7427           je 0x401360
@@ -498,7 +498,7 @@ EXPECT=<<EOF
 ; CALL XREF from sym.main @ 0x401067(x)
 ; ? xrefs may be short: 5 indirect transfers unresolved
 ┌ 51: sym.fnv1a32 (arg0, arg1);
-│ ; * result rests on closed-world
+│ ; * result rests on ub-free
 │           0x00401330      f30f1efa       endbr64
 │           0x00401334      4885f6         test rsi, rsi
 │           0x00401337      7427           je 0x401360

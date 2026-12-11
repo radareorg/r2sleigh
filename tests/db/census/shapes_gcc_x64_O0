@@ -251,7 +251,7 @@ NAME=0x00401176
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401176
 EXPECT=<<EOF
-r2sleigh_result_u64 shape_variadic(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
+r2sleigh_word_u64 shape_variadic(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
 {
     int32_t snprintf(char*, uint64_t, const char*, ...);
 
@@ -292,7 +292,7 @@ r2sleigh_result_u64 shape_variadic(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg
     uint64_t rax_58;
     _Alignas(16) uint8_t frame[264];
 
-    /* r2dec proof: no individual construct is marked; 240 source obligations: 141 rendered, 59 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 37 assumed (frame extent unproven); 49 statements rendered; 4 callee prototypes supplied by the source; a call reads the result (assuming closed-world); the result is unproven (PointerWide): 1 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 240 source obligations: 141 rendered, 59 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 37 assumed (frame extent unproven); 49 statements rendered; 4 callee prototypes supplied by the source; a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 40U), (uint64_t)arg0);
         r2sleigh_store_u64((void*)(uint64_t)(frame + 32U), (uint64_t)arg1);
@@ -343,7 +343,7 @@ r2sleigh_result_u64 shape_variadic(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg
         tmp_4013ac_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 72U));
         rax_58 = tmp_4013ac_8_1;
         {
-            return r2sleigh_carrier_u64((uint64_t)rax_58);
+            return (uint64_t)rax_58;
         }
     }
 }
@@ -357,7 +357,7 @@ NAME=0x004013c9
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x004013c9
 EXPECT=<<EOF
-r2sleigh_result_u64 vfold(uint32_t arg0, ...)
+r2sleigh_word_u64 vfold(uint32_t arg0, ...)
 {
     uint32_t tmp_4014e7_8_1;
     uint32_t tmp_4014ed_8_1;
@@ -375,7 +375,7 @@ r2sleigh_result_u64 vfold(uint32_t arg0, ...)
     uint32_t tmp_4014e0_8_1;
     _Alignas(16) uint8_t frame[248];
 
-    /* r2dec proof: 15 constructs are marked below; 122 source obligations: 62 rendered, 40 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 17 residual; 43 statements rendered; 8 held from entry, read as residuals (XMM0_0, XMM1_0, XMM2_0, XMM3_0, XMM4_0, XMM5_0, XMM6_0, XMM7_0); 6 variadic tail registers, read as residuals (R8_0, R9_0, RAX_0, RCX_0, RDX_0, RSI_0); a call reads the result (assuming closed-world); the result is unproven (PointerWide): 1 unproven-return carried */
+    /* r2dec proof: 15 constructs are marked below; 122 source obligations: 62 rendered, 40 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 17 residual; 43 statements rendered; 8 held from entry, read as residuals (XMM0_0, XMM1_0, XMM2_0, XMM3_0, XMM4_0, XMM5_0, XMM6_0, XMM7_0); 6 variadic tail registers, read as residuals (R8_0, R9_0, RAX_0, RCX_0, RDX_0, RSI_0); a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u32((void*)(uint64_t)(frame + 12U), (uint32_t)arg0);
         r2sleigh_store_u64((void*)((uint64_t)(frame + 64U) + (uint64_t)8U), (uint64_t)r2sleigh_residual_u64(1));
@@ -432,7 +432,7 @@ r2sleigh_result_u64 vfold(uint32_t arg0, ...)
                 tmp_4014f5_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 24U));
                 rax_17 = tmp_4014f5_8_1;
                 {
-                    return r2sleigh_carrier_u64((uint64_t)rax_17);
+                    return (uint64_t)rax_17;
                 }
             }
         }
@@ -448,9 +448,9 @@ NAME=0x00401515
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401515
 EXPECT=<<EOF
-r2sleigh_result_u64 shape_variadic_local(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
+r2sleigh_word_u64 shape_variadic_local(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
 {
-    r2sleigh_result_u64 vfold(uint32_t, ...);
+    r2sleigh_word_u64 vfold(uint32_t, ...);
 
     uint64_t tmp_401543_8_1;
     uint64_t rax_6;
@@ -480,7 +480,7 @@ r2sleigh_result_u64 shape_variadic_local(r2sleigh_word_u64 arg0, r2sleigh_word_u
     uint64_t rax_34;
     _Alignas(16) uint8_t frame[72];
 
-    /* r2dec proof: no individual construct is marked; 132 source obligations: 94 rendered, 38 elided, 0 refused; 29 statements rendered; a call reads the result (assuming closed-world); the result is unproven (PointerWide): 1 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 132 source obligations: 94 rendered, 38 elided, 0 refused; 29 statements rendered; a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)arg0);
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)arg1);
@@ -510,7 +510,7 @@ r2sleigh_result_u64 shape_variadic_local(r2sleigh_word_u64 arg0, r2sleigh_word_u
         tmp_401602_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 16U));
         tmp_401606_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 24U));
         rax_34 = vfold(5, tmp_401606_8_1, tmp_401602_8_1, rax_31, tmp_4015f3_8_1, rax_28);
-        return r2sleigh_carrier_u64((uint64_t)((uint64_t)((uint64_t)((uint64_t)rax_23 * (uint64_t)8U) + (uint64_t)rax_34) - (uint64_t)rax_23));
+        return (uint64_t)((uint64_t)((uint64_t)((uint64_t)rax_23 * (uint64_t)8U) + (uint64_t)rax_34) - (uint64_t)rax_23);
     }
 }
 
@@ -523,11 +523,11 @@ NAME=0x00401633
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401633
 EXPECT=<<EOF
-r2sleigh_result_u64 shape_step(r2sleigh_word_u64 arg0)
+r2sleigh_word_u64 shape_step(r2sleigh_word_u64 arg0)
 {
-    /* r2dec proof: no individual construct is marked; 13 source obligations: 6 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming closed-world); the result is unproven (PointerWide): 1 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 13 source obligations: 6 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free) */
     {
-        return r2sleigh_carrier_u64((uint64_t)((uint64_t)((uint64_t)arg0 * (uint64_t)0x5851f42d4c957f2dU) + (uint64_t)0x14057b7ef767814fU));
+        return (uint64_t)((uint64_t)((uint64_t)arg0 * (uint64_t)0x5851f42d4c957f2dU) + (uint64_t)0x14057b7ef767814fU);
     }
 }
 
@@ -558,10 +558,10 @@ NAME=0x0040167e
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x0040167e
 EXPECT=<<EOF
-r2sleigh_result_u64 shape_call_chain(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
+r2sleigh_word_u64 shape_call_chain(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
 {
     r2sleigh_result_u64 shape_stash(r2sleigh_word_u64*, r2sleigh_word_u64);
-    r2sleigh_result_u64 shape_step(r2sleigh_word_u64);
+    r2sleigh_word_u64 shape_step(r2sleigh_word_u64);
 
     uint64_t tmp_4016c3_8_1;
     uint64_t tmp_4016d9_8_1;
@@ -583,7 +583,7 @@ r2sleigh_result_u64 shape_call_chain(r2sleigh_word_u64 arg0, r2sleigh_word_u64 a
     uint64_t rax_35;
     _Alignas(16) uint8_t frame[104];
 
-    /* r2dec proof: no individual construct is marked; 147 source obligations: 94 rendered, 46 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 4 assumed (frame extent unproven); 30 statements rendered; a call reads the result (assuming closed-world); the result is unproven (PointerWide): 1 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 147 source obligations: 94 rendered, 46 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 4 assumed (frame extent unproven); 30 statements rendered; a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)arg0);
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)arg1);
@@ -615,7 +615,7 @@ r2sleigh_result_u64 shape_call_chain(r2sleigh_word_u64 arg0, r2sleigh_word_u64 a
         tmp_40178c_8_1 = r2sleigh_load_u64((void*)((uint64_t)(frame + 40U) + (uint64_t)24U));
         rax_35 = (uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)tmp_40173d_8_1 + (uint64_t)tmp_40173d_8_1) + (uint64_t)tmp_40173d_8_1) + (uint64_t)((uint64_t)tmp_40174b_8_1 * (uint64_t)8U)) + (uint64_t)tmp_40175d_8_1) - (uint64_t)tmp_40174b_8_1) ^ (uint64_t)((uint64_t)tmp_40178c_8_1 + (uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)tmp_401765_8_1 * (uint64_t)4U) + (uint64_t)tmp_401765_8_1) + (uint64_t)((uint64_t)tmp_401774_8_1 * (uint64_t)8U)) + (uint64_t)((uint64_t)tmp_401774_8_1 * (uint64_t)2U)) + (uint64_t)tmp_401774_8_1)));
         {
-            return r2sleigh_carrier_u64((uint64_t)rax_35);
+            return (uint64_t)rax_35;
         }
     }
 }
@@ -673,20 +673,20 @@ NAME=0x0040182c
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x0040182c
 EXPECT=<<EOF
-r2sleigh_result_u64 mixed_fold(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
+r2sleigh_word_u64 mixed_fold(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
 {
     uint8_t tmp_401845_8_1;
     uint16_t tmp_401853_8_1;
     uint32_t tmp_401861_8_1;
     _Alignas(16) uint8_t frame[24];
 
-    /* r2dec proof: no individual construct is marked; 31 source obligations: 20 rendered, 11 elided, 0 refused; 5 statements rendered; a call reads the result (assuming closed-world); the result is unproven (PointerWide): 1 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 31 source obligations: 20 rendered, 11 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 0U), (uint64_t)arg0);
         tmp_401845_8_1 = r2sleigh_load_u8((void*)(uint64_t)(frame + 0U));
         tmp_401853_8_1 = r2sleigh_load_u16((void*)((uint64_t)(frame + 0U) + (uint64_t)2U));
         tmp_401861_8_1 = r2sleigh_load_u32((void*)((uint64_t)(frame + 0U) + (uint64_t)4U));
-        return r2sleigh_carrier_u64((uint64_t)((uint64_t)arg1 ^ (uint64_t)((uint64_t)((uint64_t)(uint32_t)tmp_401861_8_1 << (uint64_t)(uint32_t)8U) ^ (uint64_t)((uint64_t)((uint64_t)(uint8_t)tmp_401845_8_1 << (uint64_t)(uint32_t)56U) ^ (uint64_t)((uint64_t)(uint16_t)tmp_401853_8_1 << (uint64_t)(uint32_t)40U)))));
+        return (uint64_t)((uint64_t)arg1 ^ (uint64_t)((uint64_t)((uint64_t)(uint32_t)tmp_401861_8_1 << (uint64_t)(uint32_t)8U) ^ (uint64_t)((uint64_t)((uint64_t)(uint8_t)tmp_401845_8_1 << (uint64_t)(uint32_t)56U) ^ (uint64_t)((uint64_t)(uint16_t)tmp_401853_8_1 << (uint64_t)(uint32_t)40U))));
     }
 }
 
@@ -704,7 +704,7 @@ __uint128_t mixed_from(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
     uint64_t tmp_4018ac_8_1;
     _Alignas(16) uint8_t frame[24];
 
-    /* r2dec proof: no individual construct is marked; 26 source obligations: 15 rendered, 11 elided, 0 refused; 5 statements rendered; a call reads the result (assuming closed-world) */
+    /* r2dec proof: no individual construct is marked; 26 source obligations: 15 rendered, 11 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u8((void*)(uint64_t)(frame + 0U), (uint8_t)arg0);
         r2sleigh_store_u16((void*)((uint64_t)(frame + 0U) + (uint64_t)2U), (uint16_t)((uint64_t)arg0 >> (uint64_t)(uint32_t)8U));
@@ -725,7 +725,7 @@ CMDS=aa; pdd @ 0x004018b6
 EXPECT=<<EOF
 struct fcn_4017ac_arg0;
 
-r2sleigh_result_u64 shape_struct_pointer(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
+r2sleigh_word_u64 shape_struct_pointer(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
 {
     __uint128_t mixed_from(r2sleigh_word_u64, r2sleigh_word_u64);
     r2sleigh_result_u64 mixed_touch(struct fcn_4017ac_arg0*);
@@ -745,7 +745,7 @@ r2sleigh_result_u64 shape_struct_pointer(r2sleigh_word_u64 arg0, r2sleigh_word_u
     _Alignas(16) uint8_t frame[72];
     __uint128_t pair_4018e7;
 
-    /* r2dec proof: no individual construct is marked; 83 source obligations: 51 rendered, 25 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 4 assumed (frame extent unproven); 20 statements rendered; a call reads the result (assuming closed-world); the result is unproven (PointerWide): 1 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 83 source obligations: 51 rendered, 25 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 4 assumed (frame extent unproven); 20 statements rendered; a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)arg0);
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)arg1);
@@ -767,7 +767,7 @@ r2sleigh_result_u64 shape_struct_pointer(r2sleigh_word_u64 arg0, r2sleigh_word_u
         tmp_401944_8_1 = r2sleigh_load_u64((void*)((uint64_t)(frame + 32U) + (uint64_t)8U));
         rax_21 = (uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)rdx_5 + (uint64_t)rdx_5) + (uint64_t)rdx_5) + (uint64_t)((uint64_t)rdx_6 * (uint64_t)4U)) + (uint64_t)rdx_6) + (uint64_t)((uint64_t)rcx_2 * (uint64_t)8U)) + (uint64_t)tmp_401944_8_1) - (uint64_t)rcx_2);
         {
-            return r2sleigh_carrier_u64((uint64_t)rax_21);
+            return (uint64_t)rax_21;
         }
     }
 }
@@ -781,9 +781,9 @@ NAME=0x00401961
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401961
 EXPECT=<<EOF
-r2sleigh_result_u64 shape_struct_value(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
+r2sleigh_word_u64 shape_struct_value(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
 {
-    r2sleigh_result_u64 mixed_fold(r2sleigh_word_u64, r2sleigh_word_u64);
+    r2sleigh_word_u64 mixed_fold(r2sleigh_word_u64, r2sleigh_word_u64);
     __uint128_t mixed_from(r2sleigh_word_u64, r2sleigh_word_u64);
 
     uint64_t rax_2;
@@ -795,7 +795,7 @@ r2sleigh_result_u64 shape_struct_value(r2sleigh_word_u64 arg0, r2sleigh_word_u64
     __uint128_t pair_401984;
     _Alignas(16) uint8_t frame[88];
 
-    /* r2dec proof: no individual construct is marked; 59 source obligations: 37 rendered, 22 elided, 0 refused; 10 statements rendered; a call reads the result (assuming closed-world); the result is unproven (PointerWide): 1 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 59 source obligations: 37 rendered, 22 elided, 0 refused; 10 statements rendered; a call reads the result (assuming ub-free) */
     {
         pair_401984 = mixed_from(arg0, arg1);
         rax_2 = (uint64_t)pair_401984;
@@ -806,7 +806,7 @@ r2sleigh_result_u64 shape_struct_value(r2sleigh_word_u64 arg0, r2sleigh_word_u64
         r2sleigh_store_u32((void*)((uint64_t)(frame + 48U) + (uint64_t)4U), (uint32_t)((uint64_t)rax_4 >> (uint64_t)(uint32_t)32U));
         tmp_4019d0_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 48U));
         rax_13 = mixed_fold(tmp_4019d0_8_1, (uint64_t)((uint64_t)rdx_2 ^ (uint64_t)rax_4));
-        return r2sleigh_carrier_u64((uint64_t)((uint64_t)((uint64_t)((uint64_t)rax_4 * (uint64_t)32U) + (uint64_t)rax_13) - (uint64_t)rax_4));
+        return (uint64_t)((uint64_t)((uint64_t)((uint64_t)rax_4 * (uint64_t)32U) + (uint64_t)rax_13) - (uint64_t)rax_4);
     }
 }
 
@@ -819,7 +819,7 @@ NAME=0x004019ec
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x004019ec
 EXPECT=<<EOF
-r2sleigh_result_u64 shape_struct_array(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1)
+r2sleigh_word_u64 shape_struct_array(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1)
 {
     uint64_t rdi_1;
     uint64_t rsi_1;
@@ -831,7 +831,7 @@ r2sleigh_result_u64 shape_struct_array(r2sleigh_word_u32 arg0, r2sleigh_word_u32
     uint32_t tmp_401a90_18_1;
     _Alignas(16) uint8_t frame[88];
 
-    /* r2dec proof: no individual construct is marked; 82 source obligations: 73 rendered, 6 elided, 0 refused, 3 compiler-inserted (assuming ub-free); 16 statements rendered; a call reads the result (assuming closed-world); the result is unproven (PointerWide): 1 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 82 source obligations: 73 rendered, 6 elided, 0 refused, 3 compiler-inserted (assuming ub-free); 16 statements rendered; a call reads the result (assuming ub-free) */
     {
         rdi_1 = (uint64_t)(uint32_t)arg0;
         rsi_1 = (uint64_t)(uint32_t)arg1;
@@ -853,7 +853,7 @@ r2sleigh_result_u64 shape_struct_array(r2sleigh_word_u32 arg0, r2sleigh_word_u32
             {
                 rax_23 = stack_m96_1;
                 {
-                    return r2sleigh_carrier_u64((uint64_t)rax_23);
+                    return (uint64_t)rax_23;
                 }
             }
         }
@@ -869,7 +869,7 @@ NAME=0x00401ac2
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401ac2
 EXPECT=<<EOF
-r2sleigh_result_u64 shape_stack_buffer(r2sleigh_word_u64 arg0, r2sleigh_word_u8 arg1)
+r2sleigh_word_u64 shape_stack_buffer(r2sleigh_word_u64 arg0, r2sleigh_word_u8 arg1)
 {
     uint64_t rsi_1;
     uint32_t stack_m104_1;
@@ -879,7 +879,7 @@ r2sleigh_result_u64 shape_stack_buffer(r2sleigh_word_u64 arg0, r2sleigh_word_u8 
     uint8_t tmp_401b4c_18_1;
     _Alignas(16) uint8_t frame[88];
 
-    /* r2dec proof: no individual construct is marked; 71 source obligations: 62 rendered, 6 elided, 0 refused, 3 compiler-inserted (assuming ub-free); 13 statements rendered; a call reads the result (assuming closed-world); the result is unproven (PointerWide): 1 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 71 source obligations: 62 rendered, 6 elided, 0 refused, 3 compiler-inserted (assuming ub-free); 13 statements rendered; a call reads the result (assuming ub-free) */
     {
         rsi_1 = (uint64_t)(uint8_t)arg1;
         stack_m104_1 = 0;
@@ -898,7 +898,7 @@ r2sleigh_result_u64 shape_stack_buffer(r2sleigh_word_u64 arg0, r2sleigh_word_u8 
             {
                 rax_21 = stack_m96_1;
                 {
-                    return r2sleigh_carrier_u64((uint64_t)rax_21);
+                    return (uint64_t)rax_21;
                 }
             }
         }
@@ -914,22 +914,22 @@ NAME=0x00401b92
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401b92
 EXPECT=<<EOF
-r2sleigh_result_u64 shape_recurse_direct(r2sleigh_word_u32 arg0, r2sleigh_word_u64 arg1)
+r2sleigh_word_u64 shape_recurse_direct(r2sleigh_word_u32 arg0, r2sleigh_word_u64 arg1)
 {
     uint64_t rax_2;
     uint64_t rax_10;
     uint64_t rax_12;
 
-    /* r2dec proof: no individual construct is marked; 36 source obligations: 26 rendered, 10 elided, 0 refused; 7 statements rendered; a call reads the result (assuming closed-world); the result is unproven (PointerWide): 2 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 36 source obligations: 26 rendered, 10 elided, 0 refused; 7 statements rendered; a call reads the result (assuming ub-free) */
     {
         rax_2 = (uint64_t)(uint32_t)((uint32_t)arg0 & (uint32_t)15U);
         if ((uint8_t)((uint64_t)rax_2 != (uint64_t)0U)) {
             rax_10 = shape_recurse_direct((uint32_t)((uint64_t)rax_2 - (uint64_t)1U), (uint64_t)((uint64_t)rax_2 + (uint64_t)((uint64_t)((uint64_t)arg1 + (uint64_t)arg1) + (uint64_t)arg1)));
             rax_12 = (uint64_t)((uint64_t)rax_10 ^ (uint64_t)((uint64_t)rax_2 << (uint64_t)(uint32_t)3U));
-            return r2sleigh_carrier_u64((uint64_t)rax_12);
+            return (uint64_t)rax_12;
         } else {
             rax_12 = (uint64_t)((uint64_t)arg1 | (uint64_t)1U);
-            return r2sleigh_carrier_u64((uint64_t)rax_12);
+            return (uint64_t)rax_12;
         }
     }
 }
@@ -943,20 +943,20 @@ NAME=0x00401bf6
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401bf6
 EXPECT=<<EOF
-r2sleigh_result_u64 shape_mutual_even(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
+r2sleigh_word_u64 shape_mutual_even(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
 {
-    r2sleigh_result_u64 shape_mutual_odd(r2sleigh_word_u64, r2sleigh_word_u64);
+    r2sleigh_word_u64 shape_mutual_odd(r2sleigh_word_u64, r2sleigh_word_u64);
 
     uint64_t rax_9;
 
-    /* r2dec proof: no individual construct is marked; 31 source obligations: 21 rendered, 10 elided, 0 refused; 5 statements rendered; a call reads the result (assuming closed-world); the result is unproven (PointerWide): 2 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 31 source obligations: 21 rendered, 10 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free) */
     {
         if ((uint8_t)((uint64_t)arg0 != (uint64_t)0U)) {
             rax_9 = shape_mutual_odd((uint64_t)((uint64_t)arg0 - (uint64_t)1U), (uint64_t)((uint64_t)((uint64_t)((uint64_t)arg1 * (uint64_t)32U) + (uint64_t)arg0) - (uint64_t)arg1));
-            return r2sleigh_carrier_u64((uint64_t)rax_9);
+            return (uint64_t)rax_9;
         } else {
             rax_9 = (uint64_t)((uint64_t)arg1 ^ (uint64_t)0xa5a5a5a5U);
-            return r2sleigh_carrier_u64((uint64_t)rax_9);
+            return (uint64_t)rax_9;
         }
     }
 }
@@ -970,20 +970,20 @@ NAME=0x00401c4a
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401c4a
 EXPECT=<<EOF
-r2sleigh_result_u64 shape_mutual_odd(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
+r2sleigh_word_u64 shape_mutual_odd(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
 {
-    r2sleigh_result_u64 shape_mutual_even(r2sleigh_word_u64, r2sleigh_word_u64);
+    r2sleigh_word_u64 shape_mutual_even(r2sleigh_word_u64, r2sleigh_word_u64);
 
     uint64_t rax_9;
 
-    /* r2dec proof: no individual construct is marked; 31 source obligations: 21 rendered, 10 elided, 0 refused; 5 statements rendered; a call reads the result (assuming closed-world); the result is unproven (PointerWide): 2 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 31 source obligations: 21 rendered, 10 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free) */
     {
         if ((uint8_t)((uint64_t)arg0 != (uint64_t)0U)) {
             rax_9 = shape_mutual_even((uint64_t)((uint64_t)arg0 - (uint64_t)1U), (uint64_t)((uint64_t)((uint64_t)((uint64_t)arg1 * (uint64_t)16U) + (uint64_t)arg1) + (uint64_t)((uint64_t)arg0 * (uint64_t)4U)));
-            return r2sleigh_carrier_u64((uint64_t)rax_9);
+            return (uint64_t)rax_9;
         } else {
             rax_9 = (uint64_t)((uint64_t)arg1 ^ (uint64_t)0x5a5a5a5aU);
-            return r2sleigh_carrier_u64((uint64_t)rax_9);
+            return (uint64_t)rax_9;
         }
     }
 }
@@ -997,21 +997,21 @@ NAME=0x00401c9f
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401c9f
 EXPECT=<<EOF
-r2sleigh_result_u64 shape_recurse_mutual(r2sleigh_word_u32 arg0, r2sleigh_word_u64 arg1)
+r2sleigh_word_u64 shape_recurse_mutual(r2sleigh_word_u32 arg0, r2sleigh_word_u64 arg1)
 {
-    r2sleigh_result_u64 shape_mutual_even(r2sleigh_word_u64, r2sleigh_word_u64);
-    r2sleigh_result_u64 shape_mutual_odd(r2sleigh_word_u64, r2sleigh_word_u64);
+    r2sleigh_word_u64 shape_mutual_even(r2sleigh_word_u64, r2sleigh_word_u64);
+    r2sleigh_word_u64 shape_mutual_odd(r2sleigh_word_u64, r2sleigh_word_u64);
 
     uint64_t rdi_1;
     uint64_t rax_4;
     uint64_t rax_9;
 
-    /* r2dec proof: no individual construct is marked; 40 source obligations: 25 rendered, 15 elided, 0 refused; 4 statements rendered; a call reads the result (assuming closed-world); the result is unproven (PointerWide): 1 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 40 source obligations: 25 rendered, 15 elided, 0 refused; 4 statements rendered; a call reads the result (assuming ub-free) */
     {
         rdi_1 = (uint64_t)(uint32_t)arg0;
         rax_4 = shape_mutual_even((uint64_t)(uint32_t)((uint32_t)rdi_1 & (uint32_t)15U), arg1);
         rax_9 = shape_mutual_odd((uint64_t)(uint32_t)((uint32_t)rdi_1 & (uint32_t)7U), (uint64_t)((uint64_t)arg1 ^ (uint64_t)0xffffU));
-        return r2sleigh_carrier_u64((uint64_t)((uint64_t)rax_4 + (uint64_t)rax_9));
+        return (uint64_t)((uint64_t)rax_4 + (uint64_t)rax_9);
     }
 }
 
@@ -1024,7 +1024,7 @@ NAME=0x00401cf8
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401cf8
 EXPECT=<<EOF
-r2sleigh_result_u64 shape_signed_divmod(r2sleigh_word_u64 arg0, int64_t arg1)
+r2sleigh_word_u64 shape_signed_divmod(r2sleigh_word_u64 arg0, int64_t arg1)
 {
     uint64_t stack_m48_1;
     uint64_t stack_m48_2;
@@ -1061,7 +1061,7 @@ r2sleigh_result_u64 shape_signed_divmod(r2sleigh_word_u64 arg0, int64_t arg1)
     uint64_t tmp_401de6_8_2;
     uint64_t rax_28;
 
-    /* r2dec proof: 4 constructs are marked below; 119 source obligations: 106 rendered, 7 elided, 0 refused, 6 residual; 43 statements rendered; a call reads the result (assuming closed-world); the result is unproven (PointerWide): 1 unproven-return carried */
+    /* r2dec proof: 4 constructs are marked below; 119 source obligations: 106 rendered, 7 elided, 0 refused, 6 residual; 43 statements rendered; a call reads the result (assuming ub-free) */
     {
         stack_m48_1 = (uint8_t)((uint64_t)arg1 != (uint64_t)0U) ? (uint64_t)arg1 : (uint64_t)-0x7;
         {
@@ -1115,7 +1115,7 @@ r2sleigh_result_u64 shape_signed_divmod(r2sleigh_word_u64 arg0, int64_t arg1)
                             tmp_401de6_8_2 = (uint64_t)((uint64_t)tmp_401dcf_8_2 + (uint64_t)rax_24);
                             rax_28 = (uint8_t)((int32_t)tmp_lane_401da1_b_0_1 <= (int32_t)tmp_lane_401d97_8_0_1) ? 0x4400 : 0x3300;
                             {
-                                return r2sleigh_carrier_u64((uint64_t)((uint64_t)tmp_401de6_8_2 + (uint64_t)rax_28));
+                                return (uint64_t)((uint64_t)tmp_401de6_8_2 + (uint64_t)rax_28);
                             }
                         }
                     }
@@ -1136,7 +1136,7 @@ CMDS=aa; pdd @ 0x00401e08
 EXPECT=<<EOF
 __uint128_t wide_make(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
 {
-    /* r2dec proof: no individual construct is marked; 18 source obligations: 11 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming closed-world) */
+    /* r2dec proof: no individual construct is marked; 18 source obligations: 11 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free) */
     {
         return (__uint128_t)((__uint128_t)(uint64_t)((uint64_t)((uint64_t)arg0 ^ (uint64_t)arg1) * (uint64_t)0xc2b2ae3d27d4eb4fU) << 64U | (__uint128_t)(uint64_t)((uint64_t)arg1 - (uint64_t)((uint64_t)arg0 * (uint64_t)0x61c8864680b583ebU)));
     }
@@ -1151,7 +1151,7 @@ NAME=0x00401e59
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401e59
 EXPECT=<<EOF
-r2sleigh_result_u64 shape_multiword_return(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
+r2sleigh_word_u64 shape_multiword_return(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
 {
     __uint128_t wide_make(r2sleigh_word_u64, r2sleigh_word_u64);
 
@@ -1162,7 +1162,7 @@ r2sleigh_result_u64 shape_multiword_return(r2sleigh_word_u64 arg0, r2sleigh_word
     __uint128_t pair_401e7b;
     __uint128_t pair_401e96;
 
-    /* r2dec proof: no individual construct is marked; 36 source obligations: 23 rendered, 13 elided, 0 refused; 7 statements rendered; a call reads the result (assuming closed-world); the result is unproven (PointerWide): 1 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 36 source obligations: 23 rendered, 13 elided, 0 refused; 7 statements rendered; a call reads the result (assuming ub-free) */
     {
         pair_401e7b = wide_make(arg0, arg1);
         rax_2 = (uint64_t)pair_401e7b;
@@ -1170,7 +1170,7 @@ r2sleigh_result_u64 shape_multiword_return(r2sleigh_word_u64 arg0, r2sleigh_word
         pair_401e96 = wide_make(rdx_2, rax_2);
         rax_4 = (uint64_t)pair_401e96;
         rdx_4 = (uint64_t)((__uint128_t)pair_401e96 >> 64U);
-        return r2sleigh_carrier_u64((uint64_t)((uint64_t)((uint64_t)rax_4 ^ (uint64_t)rdx_2) + (uint64_t)((uint64_t)rdx_4 ^ (uint64_t)rax_2)));
+        return (uint64_t)((uint64_t)((uint64_t)rax_4 ^ (uint64_t)rdx_2) + (uint64_t)((uint64_t)rdx_4 ^ (uint64_t)rax_2));
     }
 }
 
@@ -1183,16 +1183,16 @@ NAME=0x00401ec1
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401ec1
 EXPECT=<<EOF
-r2sleigh_result_u64 indirect_load(r2sleigh_word_u64* arg0, r2sleigh_word_u32 arg1)
+r2sleigh_word_u64 indirect_load(r2sleigh_word_u64* arg0, r2sleigh_word_u32 arg1)
 {
     uint64_t tmp_401ee2_0_1;
     uint64_t tmp_401ee5_0_1;
 
-    /* r2dec proof: no individual construct is marked; 17 source obligations: 10 rendered, 7 elided, 0 refused; 3 statements rendered; a call reads the result (assuming closed-world); the result is unproven (PointerWide): 1 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 17 source obligations: 10 rendered, 7 elided, 0 refused; 3 statements rendered; a call reads the result (assuming ub-free) */
     {
         tmp_401ee2_0_1 = r2sleigh_load_u64((void*)((uint64_t)arg0 + (uint64_t)(uint32_t)arg1 * 8U));
         tmp_401ee5_0_1 = r2sleigh_load_u64((void*)tmp_401ee2_0_1);
-        return r2sleigh_carrier_u64((uint64_t)tmp_401ee5_0_1);
+        return (uint64_t)tmp_401ee5_0_1;
     }
 }
 
@@ -1226,9 +1226,9 @@ NAME=0x00401f1c
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401f1c
 EXPECT=<<EOF
-r2sleigh_result_u64 shape_pointer_to_pointer(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
+r2sleigh_word_u64 shape_pointer_to_pointer(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
 {
-    r2sleigh_result_u64 indirect_load(r2sleigh_word_u64*, r2sleigh_word_u32);
+    r2sleigh_word_u64 indirect_load(r2sleigh_word_u64*, r2sleigh_word_u32);
     r2sleigh_result_u64 indirect_store(r2sleigh_word_u64*, r2sleigh_word_u32, r2sleigh_word_u64);
 
     uint64_t tmp_401f5f_8_1;
@@ -1257,7 +1257,7 @@ r2sleigh_result_u64 shape_pointer_to_pointer(r2sleigh_word_u64 arg0, r2sleigh_wo
     uint32_t tmp_401fe2_8_1;
     _Alignas(16) uint8_t frame[168];
 
-    /* r2dec proof: no individual construct is marked; 193 source obligations: 106 rendered, 65 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 19 assumed (frame extent unproven); 51 statements rendered; a call reads the result (assuming closed-world); the result is unproven (PointerWide): 1 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 193 source obligations: 106 rendered, 65 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 19 assumed (frame extent unproven); 51 statements rendered; a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)arg0);
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)arg1);
@@ -1318,7 +1318,7 @@ r2sleigh_result_u64 shape_pointer_to_pointer(r2sleigh_word_u64 arg0, r2sleigh_wo
                 tmp_402059_8_1 = r2sleigh_load_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)32U));
                 rax_30 = tmp_402059_8_1;
                 {
-                    return r2sleigh_carrier_u64((uint64_t)rax_30);
+                    return (uint64_t)rax_30;
                 }
             }
         }
@@ -1385,7 +1385,7 @@ NAME=0x004020d9
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x004020d9
 EXPECT=<<EOF
-r2sleigh_result_u64 shape_function_pointer(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
+r2sleigh_word_u64 shape_function_pointer(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
 {
     uint32_t tmp_40217e_8_1;
     uint64_t tmp_402184_8_1;
@@ -1400,7 +1400,7 @@ r2sleigh_result_u64 shape_function_pointer(r2sleigh_word_u64 arg0, r2sleigh_word
     uint32_t tmp_40217a_8_1;
     _Alignas(16) uint8_t frame[104];
 
-    /* r2dec proof: 3 constructs are marked below; 102 source obligations: 45 rendered, 32 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 22 residual; 25 statements rendered; 1 never assigned, read as residuals (RAX_13); the parameters are a floor: at least 2 (a register past them reaches an indirect call); an indirect call writes no frame slot this function did not expose (assuming frame-isolation); a call reads the result (assuming closed-world); the result is unproven (PointerWide): 1 unproven-return carried */
+    /* r2dec proof: 3 constructs are marked below; 102 source obligations: 45 rendered, 32 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 22 residual; 25 statements rendered; 1 never assigned, read as residuals (RAX_13); the parameters are a floor: at least 2 (a register past them reaches an indirect call); an indirect call writes no frame slot this function did not expose (assuming frame-isolation); a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)arg0);
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)arg1);
@@ -1433,7 +1433,7 @@ r2sleigh_result_u64 shape_function_pointer(r2sleigh_word_u64 arg0, r2sleigh_word
             tmp_402184_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 48U));
             rax_14 = tmp_402184_8_1;
             {
-                return r2sleigh_carrier_u64((uint64_t)rax_14);
+                return (uint64_t)rax_14;
             }
         }
     }
@@ -1450,7 +1450,7 @@ CMDS=aa; pdd @ 0x0040219e
 EXPECT=<<EOF
 r2sleigh_word_u8 shape_bool_probe(r2sleigh_word_u64 arg0)
 {
-    /* r2dec proof: no individual construct is marked; 11 source obligations: 4 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming closed-world) */
+    /* r2dec proof: no individual construct is marked; 11 source obligations: 4 rendered, 7 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free) */
     {
         return (uint8_t)((uint64_t)7U < (uint64_t)arg0);
     }
@@ -1465,7 +1465,7 @@ NAME=0x004021b4
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x004021b4
 EXPECT=<<EOF
-r2sleigh_result_u64 shape_bool_caller(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
+r2sleigh_word_u64 shape_bool_caller(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
 {
     r2sleigh_word_u8 shape_bool_probe(r2sleigh_word_u64);
 
@@ -1474,7 +1474,7 @@ r2sleigh_result_u64 shape_bool_caller(r2sleigh_word_u64 arg0, r2sleigh_word_u64 
     uint64_t rax_5;
     uint64_t stack_m16_2;
 
-    /* r2dec proof: no individual construct is marked; 42 source obligations: 29 rendered, 13 elided, 0 refused; 5 statements rendered; a call reads the result (assuming closed-world); the result is unproven (PointerWide): 1 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 42 source obligations: 29 rendered, 13 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free) */
     {
         rax_2 = (uint64_t)shape_bool_probe(arg0);
         stack_m16_1 = (uint8_t)((uint8_t)rax_2 == (uint8_t)0U) ? 0 : arg1;
@@ -1482,7 +1482,7 @@ r2sleigh_result_u64 shape_bool_caller(r2sleigh_word_u64 arg0, r2sleigh_word_u64 
             rax_5 = (uint64_t)shape_bool_probe(arg1);
             stack_m16_2 = (uint8_t)((uint8_t)rax_5 == (uint8_t)0U) ? stack_m16_1 : (uint64_t)((uint64_t)stack_m16_1 + (uint64_t)arg0);
             {
-                return r2sleigh_carrier_u64((uint64_t)stack_m16_2);
+                return (uint64_t)stack_m16_2;
             }
         }
     }
@@ -1500,19 +1500,19 @@ EXPECT=<<EOF
 r2sleigh_word_u32 fcn_402206(void)
 {
     int32_t printf(const char*, ...);
-    r2sleigh_result_u64 shape_bool_caller(r2sleigh_word_u64, r2sleigh_word_u64);
-    r2sleigh_result_u64 shape_call_chain(r2sleigh_word_u64, r2sleigh_word_u64);
-    r2sleigh_result_u64 shape_multiword_return(r2sleigh_word_u64, r2sleigh_word_u64);
-    r2sleigh_result_u64 shape_pointer_to_pointer(r2sleigh_word_u64, r2sleigh_word_u64);
-    r2sleigh_result_u64 shape_recurse_direct(r2sleigh_word_u32, r2sleigh_word_u64);
-    r2sleigh_result_u64 shape_recurse_mutual(r2sleigh_word_u32, r2sleigh_word_u64);
-    r2sleigh_result_u64 shape_signed_divmod(r2sleigh_word_u64, int64_t);
-    r2sleigh_result_u64 shape_stack_buffer(r2sleigh_word_u64, r2sleigh_word_u8);
-    r2sleigh_result_u64 shape_struct_array(r2sleigh_word_u32, r2sleigh_word_u32);
-    r2sleigh_result_u64 shape_struct_pointer(r2sleigh_word_u64, r2sleigh_word_u64);
-    r2sleigh_result_u64 shape_struct_value(r2sleigh_word_u64, r2sleigh_word_u64);
-    r2sleigh_result_u64 shape_variadic(r2sleigh_word_u64, r2sleigh_word_u64);
-    r2sleigh_result_u64 shape_variadic_local(r2sleigh_word_u64, r2sleigh_word_u64);
+    r2sleigh_word_u64 shape_bool_caller(r2sleigh_word_u64, r2sleigh_word_u64);
+    r2sleigh_word_u64 shape_call_chain(r2sleigh_word_u64, r2sleigh_word_u64);
+    r2sleigh_word_u64 shape_multiword_return(r2sleigh_word_u64, r2sleigh_word_u64);
+    r2sleigh_word_u64 shape_pointer_to_pointer(r2sleigh_word_u64, r2sleigh_word_u64);
+    r2sleigh_word_u64 shape_recurse_direct(r2sleigh_word_u32, r2sleigh_word_u64);
+    r2sleigh_word_u64 shape_recurse_mutual(r2sleigh_word_u32, r2sleigh_word_u64);
+    r2sleigh_word_u64 shape_signed_divmod(r2sleigh_word_u64, int64_t);
+    r2sleigh_word_u64 shape_stack_buffer(r2sleigh_word_u64, r2sleigh_word_u8);
+    r2sleigh_word_u64 shape_struct_array(r2sleigh_word_u32, r2sleigh_word_u32);
+    r2sleigh_word_u64 shape_struct_pointer(r2sleigh_word_u64, r2sleigh_word_u64);
+    r2sleigh_word_u64 shape_struct_value(r2sleigh_word_u64, r2sleigh_word_u64);
+    r2sleigh_word_u64 shape_variadic(r2sleigh_word_u64, r2sleigh_word_u64);
+    r2sleigh_word_u64 shape_variadic_local(r2sleigh_word_u64, r2sleigh_word_u64);
 
     uint64_t tmp_40222e_8_1;
     uint64_t tmp_402232_8_1;
@@ -1555,7 +1555,7 @@ r2sleigh_word_u32 fcn_402206(void)
     uint64_t rax_56;
     _Alignas(16) uint8_t frame[40];
 
-    /* r2dec proof: 3 constructs are marked below; 392 source obligations: 242 rendered, 132 elided, 0 refused, 18 residual; 56 statements rendered; 1 never assigned, read as residuals (RAX_52); 14 callee prototypes supplied by the source; a call reads the result (assuming closed-world, ub-free) */
+    /* r2dec proof: 3 constructs are marked below; 392 source obligations: 242 rendered, 132 elided, 0 refused, 18 residual; 56 statements rendered; 1 never assigned, read as residuals (RAX_52); 14 callee prototypes supplied by the source; a call reads the result (assuming ub-free) */
     /* symbol `main`; C allows that name no other prototype */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)0x123456789abcdefU);

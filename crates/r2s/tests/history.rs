@@ -48,11 +48,16 @@ fn an_answer_is_the_same_whatever_ran_before_it() {
     }
 }
 
-/// Every request reads the program's callers: `aa` is a survey and moves no answer.
+/// Every request reads the program's callers: `aa` is a survey and moves no answer. A call's read
+/// rests on the ub-free source, never the closed world (R1, D721).
 #[test]
-fn a_cold_answer_names_the_closed_world_it_reads() {
+fn a_cold_answer_names_the_premise_its_callers_read() {
     let text = shell(HASHES, &format!("pdd @ {FNV1A32:#x}"));
-    assert!(text.contains("assuming closed-world"), "{text}");
+    assert!(
+        text.contains("a call reads the result (assuming ub-free)"),
+        "{text}"
+    );
+    assert!(!text.contains("closed-world"), "{text}");
 }
 
 /// `_init` writes RAX on its path to `ret` and nothing reads it: the `ret` note states the result

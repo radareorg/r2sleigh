@@ -288,16 +288,8 @@ pub(crate) fn note_unproven_constructs(
     note_frame_isolation(&mut detail, ledger);
     note_header_linkage(&mut detail, ledger);
     note_landing_pads(&mut detail, landing_pads);
-    if let Some(premises) = ledger.map(crate::ledger::ObligationLedger::result_premises)
-        && !premises.is_empty()
-    {
-        let assumed = premises.iter().map(|premise| premise.spelled());
-        let assumed = assumed.collect::<Vec<_>>().join(", ");
-        let _ = write!(
-            &mut detail,
-            "{} (assuming {assumed})",
-            closed_world(func, unproven, integer_lane)
-        );
+    if let Some(decision) = ledger.and_then(crate::ledger::ObligationLedger::closed_decision) {
+        note_closed_world(&mut detail, decision, integer_lane);
     }
     if open_second_result {
         detail.push_str("; the result's second register is open: no call read decides it");
@@ -323,26 +315,30 @@ pub(crate) fn note_unproven_constructs(
     func.proof = Some(text);
 }
 
-/// A premise is its own clause: what the closed world decided of the result (D166, D234), or of
-/// the integer result register alone, which says nothing of the result (D440).
-fn closed_world(
-    func: &CFunction,
-    unproven: Option<Option<r2types::UnprovenCause>>,
+/// The closed world's decision and what it takes for granted, one clause (D166, D234); every
+/// decision assumes at least one premise, listed in `Premise` order.
+fn note_closed_world(
+    detail: &mut String,
+    decision: r2source::SourceClosedDecision,
     integer_lane: bool,
-) -> String {
-    let result = match unproven {
-        Some(Some(r2types::UnprovenCause::ForwardCycle)) => {
-            Some("; a call returns the result on through a cycle")
+) {
+    let assumed = decision.premises().iter().map(|premise| premise.spelled());
+    let assumed = assumed.collect::<Vec<_>>().join(", ");
+    let clause = closed_world(decision.result, integer_lane);
+    let _ = write!(detail, "{clause} (assuming {assumed})");
+}
+
+/// The clause spells the decision, never the unproven cause (D721); the integer register alone
+/// decided says nothing of the result (D440).
+fn closed_world(result: Option<r2source::SourceClosedResult>, integer_lane: bool) -> String {
+    use r2source::SourceClosedResult as Closed;
+    let result = match result {
+        Some(Closed::Read(_)) => Some("; a call reads the result"),
+        Some(Closed::ForwardCycle) => Some("; a call returns the result on through a cycle"),
+        Some(Closed::Void | Closed::Unread | Closed::DeclaredVoid(_)) => {
+            Some("; no call reads the result")
         }
-        // A value no body proves, decided only by its reading calls, or one whose width they leave open.
-        None if func.ret_type != crate::ast::CType::Void => Some("; a call reads the result"),
-        Some(Some(
-            r2types::UnprovenCause::WidthUnbounded
-            | r2types::UnprovenCause::WidthBetween
-            | r2types::UnprovenCause::PointerWide,
-        )) => Some("; a call reads the result"),
-        _ if integer_lane => None,
-        _ => Some("; no call reads the result"),
+        None => None,
     };
     let lane = integer_lane.then_some("; no call reads the integer result register");
     result.into_iter().chain(lane).collect()
@@ -577,6 +573,73 @@ fn count_body_statements(stmts: &[CStmt]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The clause follows the decision: every Read is read whatever leaves the result unproven, a
+    /// forwarding cycle is named, and the integer lane alone says nothing of the result (D440, D721).
+    #[test]
+    fn the_closed_world_clause_names_what_the_calls_decided() {
+        use r2source::{SourceClosedResult as Closed, SourceReadLanes};
+        let reads = "; a call reads the result";
+        let unread = "; no call reads the result";
+        let lane = "; no call reads the integer result register";
+        let read = Some(Closed::Read(SourceReadLanes::Integer));
+        assert_eq!(closed_world(read, false), reads);
+        let float = Some(Closed::Read(SourceReadLanes::Float { bytes: 8 }));
+        assert_eq!(closed_world(float, true), format!("{reads}{lane}"));
+        assert_eq!(closed_world(None, true), lane);
+        assert_eq!(closed_world(Some(Closed::Unread), false), unread);
+        assert_eq!(closed_world(Some(Closed::Void), false), unread);
+        let cycle = closed_world(Some(Closed::ForwardCycle), false);
+        assert_eq!(cycle, "; a call returns the result on through a cycle");
+    }
+
+    /// The proof line reads the decision the ledger carries: a Read rests on the ub-free source
+    /// alone, and an Unread on the closed world (ruling 2026-12-02).
+    #[test]
+    fn the_proof_line_spells_the_ledgers_closed_decision() {
+        use r2source::{SourceClosedDecision, SourceClosedResult as Closed, SourceReadLanes};
+        let ledger = |result| {
+            let mut block = r2il::R2ILBlock::new(0x1000, 4);
+            block.push(r2il::R2ILOp::Return {
+                target: r2il::Varnode::register(0, 8),
+            });
+            let artifact = r2ssa::SsaArtifact::raw(&[block], None).expect("an artifact");
+            let decided = SourceClosedDecision {
+                result: Some(result),
+                integer_unread: false,
+                through_slot: false,
+            };
+            crate::ledger::ObligationLedger::over([], artifact.graph())
+                .with_closed_decision(Some(decided))
+        };
+        let line = |result| {
+            let mut func = CFunction::new("f", crate::ast::CType::uint(32));
+            func.body.push(CStmt::Break);
+            let clauses = ProofClauses {
+                refused_object_types: Vec::new(),
+                unassigned: Vec::new(),
+                unclassed: None,
+            };
+            let parameters = (
+                &clauses,
+                ((false, false), &[][..]),
+                (0, 0, 0),
+                &[][..],
+                &[][..],
+            );
+            let ledger = ledger(result);
+            note_unproven_constructs(&mut func, Some(&ledger), 0, 0, 0, parameters, None, None, 0);
+            func.proof.expect("the proof line")
+        };
+        let read = line(Closed::Read(SourceReadLanes::Integer));
+        assert!(
+            read.contains("; a call reads the result (assuming ub-free)"),
+            "{read}"
+        );
+        let unread = line(Closed::Unread);
+        let closed = "; no call reads the result (assuming closed-world)";
+        assert!(unread.contains(closed), "{unread}");
+    }
 
     /// A formal whose C class is unknown refuses the signature: the header lists the formals before
     /// it as a floor and never spells `(void)`, which states no parameters (C17 6.7.6.3p10, D661).

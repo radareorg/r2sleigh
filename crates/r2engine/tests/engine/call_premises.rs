@@ -211,7 +211,7 @@ fn a_closed_result_moves_no_loop_or_switch_certificate() {
         integer_unread,
         through_slot,
     };
-    let read = SourceClosedResult::Read(SourceReadLanes::Integer { widest: Some(4) });
+    let read = SourceClosedResult::Read(SourceReadLanes::Integer);
     let slot = SourceClosedResult::DeclaredVoid(SourceSlotOrigin {
         import: 0x2000,
         parameter: 0,

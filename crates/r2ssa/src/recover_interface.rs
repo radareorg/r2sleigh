@@ -256,7 +256,7 @@ pub struct RecoveredInterface {
 
 impl RecoveredInterface {
     /// What the result's closed-world decision takes for granted; none where none was applied.
-    pub const fn closed_premises(&self) -> &'static [r2source::Premise] {
+    pub(crate) const fn closed_premises(&self) -> &'static [r2source::Premise] {
         match self.closed {
             Some(decision) => decision.premises(),
             None => &[],
@@ -2303,9 +2303,7 @@ impl<'a> Recovery<'a> {
         };
         let float_read = (closed.and_then(float_bytes)).map(|bytes| float_lane(float, bytes));
         match closed {
-            Some(r2source::SourceClosedResult::Read(r2source::SourceReadLanes::Integer {
-                ..
-            })) => {
+            Some(r2source::SourceClosedResult::Read(r2source::SourceReadLanes::Integer)) => {
                 decision.applied = closed;
             }
             // The carrier is the lane the reads take, as a declared float's is (`low_lane`):
@@ -2422,7 +2420,7 @@ impl<'a> Recovery<'a> {
         let integer_read = matches!(
             closed,
             Some(r2source::SourceClosedResult::Read(
-                r2source::SourceReadLanes::Integer { .. }
+                r2source::SourceReadLanes::Integer
             ))
         );
         // One closed-world call reading the second register is evidence the value spans both.
@@ -5360,7 +5358,7 @@ mod tests {
         };
         let alone = parameters(None);
         assert_eq!(alone, [register(0, 8), register(8, 8)]);
-        let read = r2source::SourceReadLanes::Integer { widest: Some(8) };
+        let read = r2source::SourceReadLanes::Integer;
         for decided in [
             r2source::SourceClosedResult::Read(read),
             r2source::SourceClosedResult::DeclaredVoid(slot),
@@ -5368,6 +5366,50 @@ mod tests {
         ] {
             assert_eq!(parameters(Some(decided)), alone, "{decided:?}");
         }
+    }
+
+    /// `x0 = x1 + 1; q0 = 0; ret` writes both result registers: alone it is `Ambiguous`, and a call
+    /// reading x0 decides the integer register, whatever the float one holds (D721).
+    #[test]
+    fn a_read_of_the_integer_register_decides_a_body_writing_both() {
+        let mut spec = arch_spec();
+        spec.add_register(RegisterDef::new("q0", 0x100, 16));
+        let mut block = R2ILBlock::new(0x1000, 8);
+        block.push(R2ILOp::IntAdd {
+            dst: Varnode::register(0, 8),
+            a: Varnode::register(8, 8),
+            b: Varnode::constant(1, 8),
+        });
+        block.push(R2ILOp::Copy {
+            dst: Varnode::register(0x100, 16),
+            src: Varnode::constant(0, 16),
+        });
+        block.push(R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        });
+        let arch = crate::Arch::new(spec);
+        let func = SSAFunction::from_blocks_with_arch(&[block], Some(&arch)).expect("ssa");
+        let slots = candidate_model()
+            .result(r2source::convention::SlotClass::Float, register(0x100, 16))
+            .build();
+        let result = |closed| {
+            let stated = Stated {
+                closed,
+                ..Stated::default()
+            };
+            let recovered = recover_interface_inner(&func, None, &slots, None, stated)
+                .expect("settles")
+                .expect("recovery");
+            (recovered.result(), recovered.unproven_result().cloned())
+        };
+        let (alone, unproven) = result(None);
+        assert_eq!(alone, RecoveredFunctionResult::Unproven);
+        let causes = unproven.map(|unproven| unproven.causes().to_vec());
+        assert!(causes.is_some_and(|causes| causes.contains(&SourceResultCause::Ambiguous)));
+        let read = r2source::SourceClosedResult::Read(r2source::SourceReadLanes::Integer);
+        let (decided, _) = result(Some(read));
+        let slot = decided.register().map(RecoveredResult::slot);
+        assert_eq!(slot, Some(register(0, 8)), "{decided:?}");
     }
 
     /// `q0 = (x2 + 1):(x1 + 1); ret`: a closed read of q0's low four bytes reads x1 at four and keeps x2,

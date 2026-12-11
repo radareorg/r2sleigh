@@ -16,36 +16,33 @@ const READ: &[u8] = &[
     0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1018 padding
 ];
 
-/// A closed-world read makes a written result a value at `Solved`, and the premise is stated on the
-/// proof line and in the response, apart from "no call reads"; a cold `pdd` is the same (D573).
+/// A read makes a written result a value at `Solved` on the ub-free premise alone (R1, D721), stated
+/// on the proof line and in the response, apart from "no call reads"; a cold `pdd` is the same (D573).
 #[test]
 fn a_closed_world_read_states_its_premise_and_a_cold_render_is_the_same() {
     let program = || Literal::of_code(READ, &[("f", BASE, 0x06), ("caller", BASE + 0x10, 0x08)]);
     let cold = OpenProgram::of(program())
         .rendered(BASE)
         .expect("it renders");
+    let premises = &cold.response.premises.clone();
     assert!(
-        cold.response
-            .premises
-            .contains(&r2source::Premise::ClosedWorld)
+        premises.contains(&r2source::Premise::UbFreeSource),
+        "{premises:?}"
+    );
+    assert!(
+        !premises.contains(&r2source::Premise::ClosedWorld),
+        "{premises:?}"
     );
     let cold = cold.response.output.into_text();
     let mut open = OpenProgram::of(program());
     open.analyse_program().expect("it surveys");
     let analysed = open.rendered(BASE).expect("it renders");
-    assert!(
-        analysed
-            .response
-            .premises
-            .contains(&r2source::Premise::ClosedWorld),
-        "{:?}",
-        analysed.response.premises
-    );
+    assert_eq!(&analysed.response.premises, premises);
     let text = analysed.response.output.into_text();
     assert!(text.starts_with("r2sleigh_word_u32 f("), "{text}");
     // The premise is its own clause, never a column of the obligation list (D234).
     assert!(
-        text.contains("; a call reads the result (assuming closed-world)"),
+        text.contains("; a call reads the result (assuming ub-free)"),
         "{text}"
     );
     assert!(!text.contains("refused, a call"), "{text}");
@@ -1388,9 +1385,9 @@ fn a_lane_forwarded_through_a_caller_whose_result_is_read_is_decided_per_lane() 
     open.analyse_program().expect("it surveys");
     let mid = open.rendered(BASE + 0x10).expect("it renders");
     let mid = mid.response.output.into_text();
-    // x0 is read and written whole: a pointer's width, its kind unproven (D610).
-    assert!(mid.starts_with("r2sleigh_result_u64 mid("), "{mid}");
-    assert!(mid.contains("unproven (PointerWide)"), "{mid}");
+    // x0 is read and written whole: a 64-bit word, exact by width and silent on its kind (R3, D721).
+    assert!(mid.starts_with("r2sleigh_word_u64 mid("), "{mid}");
+    assert!(!mid.contains("unproven"), "{mid}");
     let text = open.rendered(F).expect("it renders");
     let text = text.response.output.into_text();
     assert!(text.starts_with("void f("), "{text}");
@@ -1574,11 +1571,10 @@ fn a_termination_function_another_way_reaches_keeps_its_result() {
         &[0xe8, 0xeb, 0xff, 0xff, 0xff, 0x48, 0x89, 0x07, 0xc3],
     );
     let text = analysed(read);
-    // The call reads all of RAX and `f` writes EAX: a `long` and an `int` compile alike (D610).
-    assert!(text.starts_with("r2sleigh_result_u32 f(void)"), "{text}");
-    assert!(text.contains("unproven (WidthBetween)"), "{text}");
+    // The call reads all of RAX and `f` writes EAX, zero above: 32 bits are exact for it (R3, D721).
+    assert!(text.starts_with("r2sleigh_word_u32 f(void)"), "{text}");
     assert!(
-        text.contains("; a call reads the result (assuming closed-world)"),
+        text.contains("; a call reads the result (assuming ub-free)"),
         "{text}"
     );
 }
@@ -1608,11 +1604,10 @@ fn dyld_reads_the_integer_lane_of_the_main_a_mach_o_names() {
         .expect("it renders");
     let cold = cold.response.output.into_text();
     let text = analysed(program(true));
-    // Its exported symbol is a way in another image may take: no read bounds the width (D610).
-    assert!(text.starts_with("r2sleigh_result_u32 f(void)"), "{text}");
-    assert!(text.contains("unproven (WidthUnbounded)"), "{text}");
+    // Its exported symbol is a way in another image may take; the width is `f`'s own (R3, D721).
+    assert!(text.starts_with("r2sleigh_word_u32 f(void)"), "{text}");
     assert!(
-        text.contains("; a call reads the result (assuming closed-world)"),
+        text.contains("; a call reads the result (assuming ub-free)"),
         "{text}"
     );
     assert_eq!(cold, text);
@@ -1932,12 +1927,12 @@ const STARTS_HANDLER_AS_INIT: &[u8] = &[
 ];
 
 /// A function only `__libc_start_main`'s cited `int (*)(int, char **, char **)` slot takes returns
-/// that `int` under the closed world, though its RAX is a call's: LSB passes it to `exit` (D227).
+/// that `int`: LSB passes it to `exit` (D227), a read on the ub-free premise alone (R1, D721).
 #[test]
-fn a_main_only_libc_start_main_takes_returns_its_int_under_the_closed_world() {
+fn a_main_only_libc_start_main_takes_returns_its_int_on_the_ub_free_premise() {
     let (closed, premises) = handler_answer(at_exit(STARTS_HANDLER, "__libc_start_main"), true);
     assert!(
-        premises.contains(&r2source::Premise::ClosedWorld),
+        !premises.contains(&r2source::Premise::ClosedWorld),
         "{premises:?}"
     );
     assert!(
@@ -1945,7 +1940,7 @@ fn a_main_only_libc_start_main_takes_returns_its_int_under_the_closed_world() {
         "{closed}"
     );
     assert!(
-        closed.contains("reads the result (assuming closed-world, ub-free)"),
+        closed.contains("reads the result (assuming ub-free)"),
         "{closed}"
     );
     assert!(
@@ -2085,14 +2080,13 @@ fn a_main_a_wrapper_branches_to_returns_the_int_the_slot_reads() {
     open.analyse_program().expect("it surveys");
     let rendered = open.rendered(BASE + 0x40).expect("it renders");
     let text = rendered.response.output.into_text();
-    // No residual: the decision is `Read(Integer)`; `main` hands back `helper`'s whole x0 (D610).
+    // No residual: the decision is `Read(Integer)`; `main` hands back `helper`'s whole x0 (R3).
     assert!(
-        text.starts_with("r2sleigh_result_u64 fcn_1040(void)"),
+        text.starts_with("r2sleigh_word_u64 fcn_1040(void)"),
         "{text}"
     );
-    assert!(text.contains("unproven (WidthBetween)"), "{text}");
     assert!(
-        text.contains("reads the result (assuming closed-world, ub-free)"),
+        text.contains("reads the result (assuming ub-free)"),
         "{text}"
     );
 }
@@ -2160,10 +2154,10 @@ fn slotted_cycle_rendered(start: &[u8]) -> Vec<String> {
 #[test]
 fn a_three_member_forwarding_cycle_a_cited_slot_reads_returns_its_int() {
     for text in slotted_cycle_rendered(STARTS_HANDLER) {
-        // Each tail hands back the next member's whole RAX: the width is unproven (D610).
-        assert!(text.starts_with("r2sleigh_result_u"), "{text}");
+        // Each tail hands back the next member's whole RAX: a whole word (R3, D721).
+        assert!(text.starts_with("r2sleigh_word_u64 "), "{text}");
         assert!(
-            text.contains("a call reads the result (assuming closed-world, ub-free)"),
+            text.contains("a call reads the result (assuming ub-free)"),
             "{text}"
         );
     }

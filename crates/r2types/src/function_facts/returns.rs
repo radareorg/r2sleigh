@@ -45,12 +45,6 @@ pub enum UnprovenCause {
     ForwardCycle,
     /// The convention states no complete set of result lanes, so none is proven empty.
     LanesUnbounded,
-    /// A call reads the result, but not every read is known, so none bounds its width (D610).
-    WidthUnbounded,
-    /// Every read takes another width than the body writes: the C type may be either (D610).
-    WidthBetween,
-    /// Every read and the body agree on a pointer's width, and nothing states whether it is one (D610).
-    PointerWide,
 }
 
 impl UnprovenCause {
@@ -63,9 +57,6 @@ impl UnprovenCause {
             Self::Unread => "Unread",
             Self::ForwardCycle => "ForwardCycle",
             Self::LanesUnbounded => "LanesUnbounded",
-            Self::WidthUnbounded => "WidthUnbounded",
-            Self::WidthBetween => "WidthBetween",
-            Self::PointerWide => "PointerWide",
         }
     }
 
@@ -307,15 +298,10 @@ impl ReturnTypeFact {
         {
             return Self::unproven(source);
         }
-        // An integer register result a call reads is decided where every read and the body agree (D610).
-        if let Some(read) = interface.and_then(|interface| read_width(source, interface)) {
-            return match read {
-                Ok(bits) => {
-                    let ty = graph.unwrap_or_else(|| CTypeLike::uint(bits));
-                    Self::decided_by(ty, ReturnTypeEvidence::Carrier)
-                }
-                Err((bits, cause)) => Self::unproven_at(source, Some(bits), Some(cause), true),
-            };
+        // An integer register result a call reads is decided at the width the body writes (R3, D721).
+        if let Some(bits) = interface.and_then(read_width) {
+            let ty = graph.unwrap_or_else(|| CTypeLike::uint(bits));
+            return Self::decided_by(ty, ReturnTypeEvidence::Carrier);
         }
         if let Some(ty) = graph {
             return Self::decided_by(ty, ReturnTypeEvidence::Carrier);
@@ -332,7 +318,7 @@ impl ReturnTypeFact {
     }
 
     /// A carrier's integer, signed as every returned value's seeds state at its width, else the
-    /// unstated word; r2ssa's fill states no C sign (D265, RULING 1.7). O(returns).
+    /// unstated word; a sign fill is signed and a zero fill never is (R3, D721). O(returns).
     pub(crate) fn signed_by(
         self,
         source: &r2ssa::SsaArtifact,
@@ -373,10 +359,16 @@ impl ReturnTypeFact {
         let Ok(width) = u8::try_from(bits) else {
             return self;
         };
+        let interface = source.machine_context().function_interface();
+        let sign = match interface.and_then(|interface| fill(interface, bits)) {
+            Some(Fill::Sign) => crate::SignFact::Signed(r2source::Basis::Decoded),
+            Some(Fill::Zero) => crate::SignFact::of(false, unsigned),
+            Some(Fill::Whole) | None => crate::SignFact::of(signed, unsigned),
+        };
         let integer = crate::IntegerDecl {
             bits: width,
             width: r2source::Basis::CarrierWidth,
-            sign: crate::SignFact::of(signed, unsigned),
+            sign,
         };
         Self::decided_by(integer.spelled(), ReturnTypeEvidence::Carrier)
     }
@@ -416,30 +408,46 @@ fn written_width(interface: &r2ssa::SourceFunctionInterface) -> Option<u32> {
     Some(logical.map_or(whole, |bits| bits.min(whole)))
 }
 
-/// The width a read integer result is decided at (D610): the body's, where every read is known, the
-/// widest takes exactly that width, and it holds no pointer; else the body's width, unproven, and why.
-fn read_width(
-    source: &r2ssa::SsaArtifact,
-    interface: &r2ssa::SourceFunctionInterface,
-) -> Option<Result<u32, (u32, UnprovenCause)>> {
-    let r2source::SourceClosedResult::Read(r2source::SourceReadLanes::Integer { widest }) =
+/// The width a read integer result is decided at (R3, D721): the body's written width, exact for a
+/// reader of any width (doc/adr-result-side.md, "D721 as built"). O(1).
+fn read_width(interface: &r2ssa::SourceFunctionInterface) -> Option<u32> {
+    let r2source::SourceClosedResult::Read(r2source::SourceReadLanes::Integer) =
         interface.closed_result()?
     else {
         return None;
     };
-    let written = written_width(interface)?;
-    let Some(widest) = widest else {
-        return Some(Err((written, UnprovenCause::WidthUnbounded)));
+    written_width(interface)
+}
+
+/// What a register result leaves above its low `bits` on every path (doc/adr-result-side.md, "D721").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fill {
+    /// Nothing: the value is the whole register.
+    Whole,
+    /// Zero: the value lies in `[0, 2^bits)`, so an unsigned type is exact for every reader.
+    Zero,
+    /// The value's sign: it lies in the signed range, so a signed type is exact for every reader.
+    Sign,
+}
+
+/// The fill r2ssa states above a register result's low `bits`; none where it is the caller's, which
+/// no reader of the source's type reads (psABI 3.2.3, AAPCS64 6.9).
+fn fill(interface: &r2ssa::SourceFunctionInterface, bits: u32) -> Option<Fill> {
+    let r2ssa::SourceFunctionReturn::Register { storage } = interface.return_kind() else {
+        return None;
     };
-    // A caller may truncate (`(int)f()`) and a body widen (`movzx eax, al`): only agreement pins it.
-    if u32::from(widest).saturating_mul(8) != written {
-        return Some(Err((written, UnprovenCause::WidthBetween)));
+    if bits >= storage.size.saturating_mul(8) {
+        return Some(Fill::Whole);
     }
-    let pointer = (source.machine_context().memory_model()).default_address_bits();
-    Some(match written < pointer {
-        true => Ok(written),
-        false => Err((written, UnprovenCause::PointerWide)),
-    })
+    let width = interface.result_width()?;
+    if u32::from(width.logical).saturating_mul(8) != bits {
+        return None;
+    }
+    match width.above {
+        r2source::SourceAbove::Zero => Some(Fill::Zero),
+        r2source::SourceAbove::Sign => Some(Fill::Sign),
+        r2source::SourceAbove::Undefined => None,
+    }
 }
 
 /// What each value-carrying return hands back, then each tail call's result.
@@ -551,6 +559,84 @@ mod tests {
         exits: Vec<Result<Exit, ReturnTypeRefusal>>,
     ) -> Result<Option<CTypeLike>, ReturnTypeRefusal> {
         agreed(exits.into_iter())
+    }
+
+    /// A register result of `logical` bits in RAX, read by a call, its bytes above left `above`.
+    fn read_at(logical: u64, above: r2source::SourceAbove) -> r2ssa::SourceFunctionInterface {
+        let rax = r2ssa::CanonicalStorageId {
+            space: r2ssa::CanonicalStorageSpace::Register,
+            offset: 0,
+            size: 8,
+        };
+        let carrier = match logical {
+            64 => r2ssa::SourceCarrierKind::Full,
+            _ => r2ssa::SourceCarrierKind::LowBits,
+        };
+        let value = r2ssa::SourceLogicalValue::new(
+            0,
+            r2ssa::SourceCarrierProjection::new(carrier, 0, logical),
+        );
+        let kind = r2ssa::SourceTypeKind::SignedInteger;
+        let graph =
+            r2ssa::SourceTypeGraph::new([r2ssa::SourceType::new(0, kind, logical, logical)], [])
+                .expect("a type graph");
+        let interface = r2ssa::SourceFunctionInterface::new_exact_with_logical_types(
+            b"read-width".to_vec(),
+            r2source::ConventionId::SysVAmd64,
+            [],
+            r2ssa::SourceFunctionReturn::Register { storage: rax },
+            [],
+            [],
+            Some(value),
+            Some(graph),
+        )
+        .expect("an interface");
+        let read = r2source::SourceClosedResult::Read(r2source::SourceReadLanes::Integer);
+        interface
+            .with_closed_result(r2source::SourceClosedDecision {
+                result: Some(read),
+                integer_unread: false,
+                through_slot: false,
+            })
+            .with_result_above(above)
+    }
+
+    /// R3 (D721): a read result is decided at the width the body writes, whatever lies above it;
+    /// the fill states the sign a wider reader extends by, and nothing where it is the caller's.
+    #[test]
+    fn a_read_result_is_decided_at_the_written_width_and_its_fill_states_the_sign() {
+        use r2source::SourceAbove::{Sign, Undefined, Zero};
+        for above in [Zero, Sign, Undefined] {
+            assert_eq!(read_width(&read_at(32, above)), Some(32));
+        }
+        assert_eq!(fill(&read_at(32, Zero), 32), Some(Fill::Zero));
+        assert_eq!(fill(&read_at(32, Sign), 32), Some(Fill::Sign));
+        assert_eq!(fill(&read_at(32, Undefined), 32), None);
+        assert_eq!(fill(&read_at(64, Undefined), 64), Some(Fill::Whole));
+    }
+
+    /// The proof line and `afi` spell each cause by its own name.
+    #[test]
+    fn each_unproven_cause_is_spelled_by_its_name() {
+        use UnprovenCause::*;
+        let causes = [
+            Written,
+            Ambiguous,
+            EntryInput,
+            Unread,
+            ForwardCycle,
+            LanesUnbounded,
+        ];
+        let names = causes.map(UnprovenCause::name);
+        let spelled = [
+            "Written",
+            "Ambiguous",
+            "EntryInput",
+            "Unread",
+            "ForwardCycle",
+            "LanesUnbounded",
+        ];
+        assert_eq!(names, spelled);
     }
 
     #[test]

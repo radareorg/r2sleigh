@@ -103,7 +103,7 @@ fn a_frame_whose_personality_has_no_row_joins_no_pad() {
 }
 
 /// A defect at `outer`'s pad call refuses its pads' walk, never the survey: unwalked, `outer`
-/// states no call, so nothing is proven of `callee` (D587), whose return, decided before, stands.
+/// states no call, so nothing is proven of `callee` (D587) and its result is no read's.
 #[test]
 fn a_pads_walk_that_panics_refuses_that_walk_only() {
     let at = PAD + 2;
@@ -114,7 +114,8 @@ fn a_pads_walk_that_panics_refuses_that_walk_only() {
         });
         open.analyse_program().expect("the survey goes on");
         let rendering = open.rendered(CALLEE).expect("callee renders");
-        let closed = (rendering.response.premises).contains(&r2source::Premise::ClosedWorld);
+        // A call's read decides the result on the ub-free premise (R1, D721); no read, no premise.
+        let closed = (rendering.response.premises).contains(&r2source::Premise::UbFreeSource);
         let returns = open.function_info(CALLEE).expect("described").returns;
         (open, closed, returns)
     };
@@ -122,7 +123,10 @@ fn a_pads_walk_that_panics_refuses_that_walk_only() {
     assert!(whole, "every call is read where nothing faults");
     let (mut open, closed, refused_returns) = survey(at);
     assert!(!closed, "an unwalked body leaves the closed world unproven");
-    assert_eq!(refused_returns, returns);
+    // The read decided the width where `outer` was walked; unwalked, no call reads it (R1, D721).
+    let basis = |returns: Option<r2source::Fact<_>>| returns.map(|fact| fact.confidence.basis);
+    assert_eq!(basis(returns), Some(r2source::Basis::CarrierWidth));
+    assert_eq!(basis(refused_returns), Some(r2source::Basis::Convention));
     let index = open.references().expect("the index is read").value;
     let defect = format!("a defect reading {at:#x}");
     assert!(
