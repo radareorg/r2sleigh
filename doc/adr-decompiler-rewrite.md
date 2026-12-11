@@ -401,6 +401,28 @@ ledger's columns sum to its total, so a missing effect is a number in the line
 rather than an absence from it. The unaccounted count is zero only when every
 obligation was reached by a rule that named its fate.
 
+The line is a field of the function (`CFunction::proof`), not a comment the
+printer recognises by its words: the printer writes it first in the body and
+states its line, so nothing reads a fact back from the text (D780).
+
+## What the stages read, not derive (D780)
+
+Every elision the ledger names is a fact r2ssa states once the artifact is
+sealed: the return-control carriers and the direct-call-target carriers
+(`PreparedFunctionCertificates::return_control_carriers`,
+`direct_call_target_carriers`, the copies that carry the address closed over
+in `O(V + U)`), the read-only return-address slot
+(`SsaArtifact::read_only_return_address_slot`) and what an unadmitted entry
+register holds (`SsaArtifact::entry_register_supply`, beside the caller slots'
+`CallerSlotSupply`). A switch's selector and dispatch come through
+`FunctionFacts` (`FunctionControlFacts::switches`, projected from r2ssa's
+switch certificates), never the certificates by block address. A prelude
+typedef carries its kind (`CTypeLike::Typedef::prelude`), never a name prefix.
+Two derivations stay in r2dec, each until its owner lands: a return's frame
+teardown (`restores`) walks to what the rendering binds, so it moves with
+D647; and the tag layouts (`render/tags.rs`) are spelled through
+`calls::spellable`, a type choice D779's S2 and D713 move to r2types.
+
 ## The saturating discharge marker (D787)
 
 Rendering a term renders the producers its import absorbed, so D2 and D3 mark each absorbed

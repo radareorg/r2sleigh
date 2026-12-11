@@ -9,6 +9,22 @@ pub fn bit_vector_tag(bits: u32) -> String {
     format!("{BIT_VECTOR_TAG_PREFIX}{bits}")
 }
 
+/// A typedef r2sleigh declares in a rendering's prelude: it states a width and no C type the
+/// program gives (D165, D201, D265, D610).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum PreludeTypedef {
+    /// An integer of no stated sign: `r2sleigh_word_uN`.
+    UnstatedWord,
+    /// A parameter of no proven type: `r2sleigh_unproven_uN`.
+    UnprovenParameter,
+    /// An argument slot the callee does not read: `r2sleigh_unread_uN` or `_fN`.
+    UnreadSlot,
+    /// A result of no proven type, as its carrier: `r2sleigh_result_uN`.
+    ResultCarrier,
+}
+
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -46,6 +62,9 @@ pub enum CTypeLike {
     Typedef {
         name: String,
         ty: Box<CTypeLike>,
+        /// Which of r2sleigh's own prelude typedefs this is, so no reader parses `name` for it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prelude: Option<PreludeTypedef>,
     },
     /// A function type, with the signature it was recovered with.
     ///
@@ -185,6 +204,7 @@ impl CTypeLike {
     /// A name whose target the capture did not resolve.
     pub fn typedef(name: impl Into<String>) -> Self {
         CTypeLike::Typedef {
+            prelude: None,
             name: name.into(),
             ty: Box::new(CTypeLike::Unknown),
         }
@@ -208,8 +228,17 @@ impl CTypeLike {
     }
 
     /// A name over the type it stands for.
+    /// Which prelude typedef this is, where it is one.
+    pub const fn prelude(&self) -> Option<PreludeTypedef> {
+        match self {
+            CTypeLike::Typedef { prelude, .. } => *prelude,
+            _ => None,
+        }
+    }
+
     pub fn named(name: impl Into<String>, ty: CTypeLike) -> Self {
         CTypeLike::Typedef {
+            prelude: None,
             name: name.into(),
             ty: Box::new(ty),
         }
@@ -1075,6 +1104,30 @@ fn named_integer_bits(spelling: &str, ptr_bits: u32) -> Option<(u32, Signedness)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The prelude typedefs carry their mark; a source typedef of the same spelling carries none.
+    #[test]
+    fn a_prelude_typedef_is_its_mark_never_its_spelling() {
+        use crate::{is_unstated_word, is_width_only, unproven_parameter, unstated_word};
+        let word = unstated_word(64);
+        let unproven = unproven_parameter(32);
+        assert_eq!(word.prelude(), Some(PreludeTypedef::UnstatedWord));
+        assert_eq!(unproven.prelude(), Some(PreludeTypedef::UnprovenParameter));
+        assert!(is_unstated_word(&word) && !is_unstated_word(&unproven));
+        assert!(is_width_only(&word) && is_width_only(&unproven));
+        let unread = crate::unread_slot(r2source::convention::SlotClass::Integer, 64);
+        assert_eq!(
+            unread.as_ref().and_then(CTypeLike::prelude),
+            Some(PreludeTypedef::UnreadSlot)
+        );
+        assert!(!is_width_only(unread.as_ref().expect("a hole")));
+        let spelled = CTypeLike::named("r2sleigh_word_u64", CTypeLike::machine_bits(64));
+        assert_eq!(spelled.prelude(), None);
+        assert!(!is_unstated_word(&spelled) && !is_width_only(&spelled));
+        assert_eq!(CTypeLike::machine_bits(64).prelude(), None);
+        let resolved = crate::signature_infer::resolve_builtin_typedefs(word.clone(), 64);
+        assert_eq!(resolved, word, "folding typedefs keeps the mark");
+    }
 
     /// `typedef int callback(int);` and a `callback *`: one pointer, to the code.
     #[test]

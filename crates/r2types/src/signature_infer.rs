@@ -561,7 +561,7 @@ fn normalized_signature_type(ty: &CTypeLike, ptr_bits: u32) -> CTypeLike {
 /// `size_t` stays a name: it states more than its width. Plain `int` folds to `int32_t`.
 pub(crate) fn resolve_builtin_typedefs(ty: CTypeLike, ptr_bits: u32) -> CTypeLike {
     match ty {
-        CTypeLike::Typedef { name, ty } => {
+        CTypeLike::Typedef { name, ty, prelude } => {
             let target = match ty.unaliased() {
                 CTypeLike::Unknown => crate::convert::standard_type(&name, ptr_bits),
                 target => Some(target.clone()),
@@ -573,7 +573,7 @@ pub(crate) fn resolve_builtin_typedefs(ty: CTypeLike, ptr_bits: u32) -> CTypeLik
                 {
                     target
                 }
-                _ => CTypeLike::Typedef { name, ty },
+                _ => CTypeLike::Typedef { name, ty, prelude },
             }
         }
         CTypeLike::Pointer(inner) => {

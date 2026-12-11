@@ -646,7 +646,7 @@ pub(crate) fn signature_hint_can_replace_existing(
                 bits,
                 signedness: Signedness::Signed | Signedness::Unsigned | Signedness::Unknown,
             },
-            CTypeLike::Typedef { name, ty },
+            CTypeLike::Typedef { name, ty, .. },
         ) => {
             let normalized = name.trim().to_ascii_lowercase();
             crate::analysis::typedef_resolves(&normalized, ty)
@@ -719,6 +719,7 @@ pub(crate) fn signature_hint_can_replace_existing(
             CTypeLike::Typedef {
                 name: hint_name,
                 ty: hint_target,
+                ..
             },
         ) => {
             is_weak_storage_scalar_typedef(existing_name, ptr_bits)
@@ -847,6 +848,29 @@ fn dedup_preserving_order(items: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A width or a signature hint reads a typedef through to its target.
+    #[test]
+    fn a_typedef_is_read_through_to_its_target() {
+        let width = |ty: &CTypeLike| crate::declaration_type_width_bits(ty, 64);
+        assert_eq!(width(&CTypeLike::Const(Box::new(test_int(16)))), Some(16));
+        assert_eq!(width(&CTypeLike::typedef("int32_t")), Some(32));
+        let replaces = |existing: &CTypeLike, hint: &CTypeLike| {
+            signature_hint_can_replace_existing(existing, Some(hint), 64)
+        };
+        let handle = CTypeLike::named("handle_t", CTypeLike::uint(64));
+        assert!(replaces(&CTypeLike::uint(64), &handle));
+        assert!(!replaces(
+            &CTypeLike::uint(64),
+            &CTypeLike::typedef("mystery_t")
+        ));
+        let count = CTypeLike::named("count_t", test_int(32));
+        assert!(replaces(&CTypeLike::typedef("int"), &count));
+        assert!(!replaces(
+            &CTypeLike::typedef("int"),
+            &CTypeLike::typedef("mystery_t")
+        ));
+    }
 
     fn test_int(bits: u32) -> CTypeLike {
         CTypeLike::Int {

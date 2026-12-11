@@ -373,9 +373,9 @@ fn pointee_spelling(ty: &CType, names: &dyn Fn(&str, bool) -> bool) -> Option<CT
         CType::Struct(tag) => names(tag, false).then(|| ty.clone()),
         CType::Union(tag) => names(tag, true).then(|| ty.clone()),
         CType::Const(inner) => Some(CType::Const(Box::new(pointee_spelling(inner, names)?))),
-        CType::Typedef { name, ty: inner } if name != "char" && !r2types::is_width_only(ty) => {
-            pointee_spelling(inner, names)
-        }
+        CType::Typedef {
+            name, ty: inner, ..
+        } if name != "char" && !r2types::is_width_only(ty) => pointee_spelling(inner, names),
         ty => spellable(ty, names),
     }
 }
@@ -820,6 +820,28 @@ fn result_class(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pointer's pointee typedef is its target, except `char` and a prelude typedef, kept by name.
+    #[test]
+    fn a_pointee_typedef_is_its_target_but_char_and_the_prelude_keep_their_names() {
+        let names = |_: &str, _: bool| false;
+        let pointer = |ty: CType| CType::Pointer(Box::new(ty));
+        let size = CType::named("size_t", CType::u64());
+        assert_eq!(
+            spellable(&pointer(size), &names),
+            Some(pointer(CType::u64()))
+        );
+        let char_ = CType::named("char", CType::i8());
+        assert_eq!(
+            spellable(&pointer(char_.clone()), &names),
+            Some(pointer(char_))
+        );
+        let word = r2types::unstated_word(32);
+        assert_eq!(
+            spellable(&pointer(word.clone()), &names),
+            Some(pointer(word))
+        );
+    }
 
     fn spelled(expr: &CExpr) -> String {
         crate::codegen::CodeGenerator::new(crate::codegen::CodeGenConfig::default())

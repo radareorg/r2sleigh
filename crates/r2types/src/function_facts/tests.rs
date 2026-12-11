@@ -2506,3 +2506,22 @@ fn a_float_result_is_the_low_lane_of_the_float_register() {
     assert!(!super::float_lane(xmm0, register(0x1200, 2)));
     assert!(!super::float_lane(None, register(0x1200, 8)));
 }
+
+/// Recovered signedness refines a scalar of the same width and other sign, a typedef's included.
+#[test]
+fn recovered_signedness_outranks_a_typedef_of_the_other_sign() {
+    let signed = CTypeLike::Int {
+        bits: 32,
+        signedness: crate::Signedness::Signed,
+    };
+    let outranks = |existing: &CTypeLike| {
+        super::prepared::recovered_scalar_signedness_outranks(existing, &signed, 64)
+    };
+    assert!(outranks(&CTypeLike::named("mine_t", CTypeLike::uint(32))));
+    assert!(outranks(&CTypeLike::uint(32)));
+    assert!(!outranks(&CTypeLike::typedef("int32_t")));
+    assert!(!outranks(&CTypeLike::named(
+        "node",
+        CTypeLike::Struct("node".into())
+    )));
+}

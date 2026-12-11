@@ -669,13 +669,11 @@ const RESULT_TYPEDEF: &str = "r2sleigh_result_u";
 /// An unproven result's header type: the prelude typedef over the carrier, which claims no C type.
 pub(crate) fn result_carrier(bits: u32) -> CType {
     CType::Typedef {
+        prelude: Some(r2types::PreludeTypedef::ResultCarrier),
         name: format!("{RESULT_TYPEDEF}{bits}"),
         ty: Box::new(CType::uint(bits)),
     }
 }
-
-/// The prelude typedef's name for a slot the callee ignores: a hole below a read slot (D165).
-const UNREAD_TYPEDEF: &str = "r2sleigh_unread_";
 
 /// A hole's type at a call: r2types' typedef over the argument's class (`r2types::unread_slot`).
 pub(crate) fn unread_slot(class: &CType) -> Option<CType> {
@@ -690,7 +688,7 @@ pub(crate) fn unread_slot(class: &CType) -> Option<CType> {
 
 /// Whether `ty` is a hole's typedef.
 pub(crate) fn is_unread_slot(ty: &CType) -> bool {
-    matches!(ty, CType::Typedef { name, .. } if name.starts_with(UNREAD_TYPEDEF))
+    matches!(ty.prelude(), Some(r2types::PreludeTypedef::UnreadSlot))
 }
 
 /// Every prelude typedef `ty` spells, through pointers, arrays, qualifiers and function types.
@@ -711,23 +709,22 @@ pub(crate) fn typedefs_within(ty: &CType, out: &mut std::collections::BTreeSet<S
 
 /// The prelude's declaration of `ty`, where it is an unproven result's carrier typedef or a hole's.
 pub(crate) fn result_typedef(ty: &CType) -> Option<String> {
-    match ty {
-        CType::Typedef { name, ty }
-            if name.starts_with(RESULT_TYPEDEF)
-                || name.starts_with(r2types::UNSTATED_WORD)
-                || name.starts_with(r2types::UNPROVEN_PARAMETER) =>
-        {
-            match ty.as_ref() {
-                CType::Int { bits, .. } => Some(format!("typedef uint{bits}_t {name};\n")),
-                _ => None,
-            }
-        }
-        CType::Typedef { name, ty } if name.starts_with(UNREAD_TYPEDEF) => match ty.as_ref() {
-            CType::Int { bits, .. } => Some(format!("typedef uint{bits}_t {name};\n")),
-            CType::Float(32) => Some(format!("typedef float {name};\n")),
-            CType::Float(64) => Some(format!("typedef double {name};\n")),
-            _ => None,
-        },
+    use r2types::PreludeTypedef::{ResultCarrier, UnprovenParameter, UnreadSlot, UnstatedWord};
+    let CType::Typedef {
+        name,
+        ty,
+        prelude: Some(prelude),
+    } = ty
+    else {
+        return None;
+    };
+    match (prelude, ty.as_ref()) {
+        (
+            ResultCarrier | UnstatedWord | UnprovenParameter | UnreadSlot,
+            CType::Int { bits, .. },
+        ) => Some(format!("typedef uint{bits}_t {name};\n")),
+        (UnreadSlot, CType::Float(32)) => Some(format!("typedef float {name};\n")),
+        (UnreadSlot, CType::Float(64)) => Some(format!("typedef double {name};\n")),
         _ => None,
     }
 }
@@ -887,6 +884,50 @@ pub(crate) const INCLUDES: &[&str] = &["#include <stdint.h>"];
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A prelude typedef is its stated mark: a source typedef spelled like one declares nothing.
+    #[test]
+    fn a_prelude_typedef_is_its_mark_never_its_spelling() {
+        use r2source::convention::SlotClass::{Float, Integer};
+        let unread = |class, bits| r2types::unread_slot(class, bits).expect("a hole");
+        let declared = |ty: &CType| result_typedef(ty).expect("a prelude typedef");
+        assert_eq!(
+            declared(&unread(Integer, 32)),
+            "typedef uint32_t r2sleigh_unread_u32;\n"
+        );
+        assert_eq!(
+            declared(&unread(Float, 32)),
+            "typedef float r2sleigh_unread_f32;\n"
+        );
+        assert_eq!(
+            declared(&unread(Float, 64)),
+            "typedef double r2sleigh_unread_f64;\n"
+        );
+        assert!(is_unread_slot(&unread(Float, 64)));
+        assert_eq!(
+            declared(&result_carrier(16)),
+            "typedef uint16_t r2sleigh_result_u16;\n"
+        );
+        assert!(!is_unread_slot(&result_carrier(16)));
+        for marked in [r2types::unstated_word(8), r2types::unproven_parameter(64)] {
+            assert!(result_typedef(&marked).is_some() && !is_unread_slot(&marked));
+        }
+        for spelled in [
+            "r2sleigh_unread_u32",
+            "r2sleigh_result_u16",
+            "r2sleigh_word_u8",
+        ] {
+            let source = CType::named(spelled, CType::uint(32));
+            assert_eq!(result_typedef(&source), None, "{spelled}");
+            assert!(!is_unread_slot(&source), "{spelled}");
+        }
+        let odd = CType::Typedef {
+            name: "r2sleigh_unread_f16".to_owned(),
+            ty: Box::new(CType::Float(16)),
+            prelude: Some(r2types::PreludeTypedef::UnreadSlot),
+        };
+        assert_eq!(result_typedef(&odd), None, "no C type holds a 16-bit float");
+    }
 
     /// Each atomic helper wraps its builtin at the access's order; a failed compare-and-exchange
     /// keeps only the acquire; no builtin states a maximum, a minimum or 128 bits.

@@ -178,6 +178,7 @@ pub(crate) fn prepare_function_for_emission(mut func: CFunction) -> EmissionRead
     EmissionReadyFunction {
         function: CFunction {
             body: prepare_stmt_sequence_for_emission(func.body),
+            proof: func.proof,
             symbols: func.symbols,
             name: func.name,
             ret_type: func.ret_type,
@@ -204,12 +205,13 @@ fn spell_scalar_names(ty: &mut CType) {
         return;
     }
     match ty {
-        CType::Typedef { name, ty: inner }
-            if name != "char"
-                && matches!(
-                    inner.unaliased(),
-                    CType::Int { .. } | CType::Float(_) | CType::Bool
-                ) =>
+        CType::Typedef {
+            name, ty: inner, ..
+        } if name != "char"
+            && matches!(
+                inner.unaliased(),
+                CType::Int { .. } | CType::Float(_) | CType::Bool
+            ) =>
         {
             *ty = std::mem::replace(inner.as_mut(), CType::Unknown);
             spell_scalar_names(ty);
@@ -787,6 +789,11 @@ impl<'c> CodeGenerator<'c> {
             self.output.push_str(" */\n");
             // What the proof note says about a function nothing defines still
             // stands, and a comment is all it can be.
+            if let Some(proof) = &func.proof {
+                self.output.push_str("/* ");
+                self.emit_comment_text(proof);
+                self.output.push_str(" */\n");
+            }
             for stmt in &func.body {
                 if let CStmt::Comment(text) = stmt.unobserved() {
                     self.output.push_str("/* ");
@@ -888,6 +895,9 @@ impl<'c> CodeGenerator<'c> {
         }
 
         // Function body
+        if let Some(proof) = &func.proof {
+            self.emit_proof(proof);
+        }
         self.emit_stmt_sequence(&func.body);
 
         self.indent_level -= 1;
@@ -1165,9 +1175,6 @@ impl<'c> CodeGenerator<'c> {
             }
             CStmt::Comment(text) => {
                 if self.config.emit_comments {
-                    if text.starts_with("r2dec proof:") {
-                        self.proof_line = Some(self.current_line());
-                    }
                     self.emit_indent();
                     let start = self.output.len();
                     self.output.push_str("/* ");
@@ -1202,6 +1209,15 @@ impl<'c> CodeGenerator<'c> {
     }
 
     /// Emit a straight-line sequence, coalescing adjacent scalar self-updates.
+    /// The proof line, written as the body's first comment and recorded as the proof's line.
+    fn emit_proof(&mut self, proof: &str) {
+        let (line, before) = (self.current_line(), self.output.len());
+        self.emit_stmt(&CStmt::comment(proof));
+        if self.output.len() > before {
+            self.proof_line = Some(line);
+        }
+    }
+
     fn emit_stmt_sequence(&mut self, stmts: &[CStmt]) {
         for stmt in stmts {
             self.emit_stmt(stmt);
@@ -1884,6 +1900,76 @@ mod tests {
         std::cell::RefCell::new(crate::symbol::SymbolTable::new())
     }
 
+    /// The proof line is the function's stated proof, never a comment that reads like one; with
+    /// comments off it is not written, so no line is named.
+    #[test]
+    fn the_proof_line_is_the_stated_proof_not_a_comment_spelled_like_one() {
+        let lookalike = || {
+            let mut func = CFunction::new("f", CType::Void);
+            func.body = vec![CStmt::comment("r2dec proof: lookalike")];
+            func
+        };
+        let mut codegen = CodeGenerator::new(CodeGenConfig::default());
+        let emission = codegen.emit(&prepare_function_for_emission(lookalike()), 64);
+        assert_eq!(emission.proof_line(), None, "{}", emission.definition());
+        let mut stated = lookalike();
+        stated.proof = Some("r2dec proof: stated".to_owned());
+        let emission = codegen.emit(&prepare_function_for_emission(stated.clone()), 64);
+        let text = emission.definition();
+        let line = emission.proof_line().expect("the stated proof is written");
+        assert!(
+            text.lines().nth(line).expect("a line").contains("stated"),
+            "{text}"
+        );
+        let mut quiet = CodeGenerator::new(CodeGenConfig {
+            emit_comments: false,
+            ..CodeGenConfig::default()
+        });
+        let emission = quiet.emit(&prepare_function_for_emission(stated.clone()), 64);
+        assert_eq!(emission.proof_line(), None, "{}", emission.definition());
+        let declared = stated.as_declaration_only("declared only");
+        let text = codegen.generate_function(&prepare_function_for_emission(declared));
+        assert!(text.contains("/* r2dec proof: stated */"), "{text}");
+    }
+
+    /// A name over an arithmetic type is spelled as its target, through pointers; `char` and a
+    /// prelude typedef keep their names, and so does an unproven result's carrier.
+    #[test]
+    fn scalar_names_are_spelled_as_their_targets_but_char_and_the_prelude_keep_theirs() {
+        let symbols = test_table();
+        let local = |name: &str, ty: CType| CLocal {
+            ty,
+            name: crate::symbol::declare(&symbols, name),
+            stack_offset: None,
+            align: None,
+        };
+        let size = CType::named("size_t", CType::u64());
+        let mut func = CFunction::new("f", crate::prelude::result_carrier(64));
+        func.locals = vec![
+            local("a", CType::ptr(size.clone())),
+            local("b", CType::named("char", CType::i8())),
+            local("c", r2types::unstated_word(32)),
+            local("d", CType::named("flag", CType::Bool)),
+            local("e", CType::named("handle", CType::ptr(CType::Void))),
+        ];
+        let ready = prepare_function_for_emission(func);
+        let types = (ready.function.locals.iter()).map(|local| local.ty.to_string());
+        assert_eq!(
+            types.collect::<Vec<_>>(),
+            ["uint64_t*", "char", "r2sleigh_word_u32", "_Bool", "handle"]
+        );
+        assert_eq!(ready.function.ret_type.to_string(), "r2sleigh_result_u64");
+        let mut plain = CFunction::new("g", size);
+        plain.locals = Vec::new();
+        assert_eq!(
+            prepare_function_for_emission(plain)
+                .function
+                .ret_type
+                .to_string(),
+            "uint64_t"
+        );
+    }
+
     /// A name refers where the tree states it: a declared entry or sealed import slot, the function
     /// itself, an object; an unproven slot, an unplaced callee, a local or a look-alike, nowhere.
     #[test]
@@ -2012,6 +2098,7 @@ mod tests {
     fn declaration_only_function_emits_no_definition() {
         let symbols = test_table();
         let func = CFunction {
+            proof: None,
             declaration_only: Some(
                 "r2sleigh: PLT stub at 0x22c0; this symbol resolves to the import `snprintf`"
                     .to_string(),
@@ -2055,6 +2142,7 @@ mod tests {
     fn a_spelled_name_is_declared_above_the_function() {
         let symbols = test_table();
         let func = CFunction {
+            proof: None,
             declaration_only: None,
             externs: Vec::new(),
             typedefs: vec![
@@ -2097,6 +2185,7 @@ mod tests {
     fn test_generate_simple_function() {
         let symbols = test_table();
         let func = CFunction {
+            proof: None,
             declaration_only: None,
             externs: Vec::new(),
             typedefs: Vec::new(),
@@ -2136,6 +2225,7 @@ mod tests {
         let symbols = test_table();
         let buffer = crate::symbol::declare(&symbols, "stack_m32");
         let func = CFunction {
+            proof: None,
             declaration_only: None,
             externs: Vec::new(),
             typedefs: Vec::new(),
@@ -2170,6 +2260,7 @@ mod tests {
         let symbols = test_table();
         let declaration = |params: Option<Vec<CType>>, variadic: bool| {
             let func = CFunction {
+                proof: None,
                 declaration_only: None,
                 externs: vec![crate::ast::CExternDecl {
                     name: "sym_imp_fprintf".to_string(),
@@ -2230,6 +2321,7 @@ mod tests {
         let symbols = test_table();
         let value = crate::symbol::declare(&symbols, "value");
         let plain = CFunction {
+            proof: None,
             declaration_only: None,
             externs: Vec::new(),
             typedefs: Vec::new(),
@@ -2497,6 +2589,7 @@ mod tests {
         let symbols = test_table();
         let x = crate::symbol::declare(&symbols, "x");
         let func = CFunction {
+            proof: None,
             declaration_only: None,
             externs: Vec::new(),
             typedefs: Vec::new(),
@@ -2554,6 +2647,7 @@ mod tests {
             else_body: None,
         };
         let func = CFunction {
+            proof: Some("r2dec proof: test".to_owned()),
             declaration_only: None,
             externs: Vec::new(),
             typedefs: Vec::new(),
@@ -2569,11 +2663,7 @@ mod tests {
                 stack_offset: None,
                 align: None,
             }],
-            body: vec![
-                CStmt::comment("r2dec proof: test".to_owned()),
-                outer,
-                assign(1),
-            ],
+            body: vec![outer, assign(1)],
             params_known: true,
             variadic: false,
             symbols: std::rc::Rc::new(symbols),
