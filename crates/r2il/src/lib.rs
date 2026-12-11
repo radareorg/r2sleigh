@@ -35,6 +35,7 @@ pub mod eval;
 pub mod memory;
 pub mod metadata;
 pub mod opcode;
+pub mod operands;
 pub mod refusal_evidence;
 pub mod regname;
 pub mod serialize;
@@ -57,6 +58,7 @@ pub use opcode::{
     guarded_transfer, predicated_call, predicated_transfer, return_addresses, returns_to,
 };
 pub use opcode::{FloatOp, ValueMovement};
+pub use operands::Operands;
 pub use regname::select_register_name;
 pub use serialize::{
     ArchSpec, RegisterBitSlice, RegisterDef, RegisterProjection, RegisterProjectionDisposition,
