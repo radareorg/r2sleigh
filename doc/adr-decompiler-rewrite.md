@@ -401,6 +401,40 @@ ledger's columns sum to its total, so a missing effect is a number in the line
 rather than an absence from it. The unaccounted count is zero only when every
 obligation was reached by a rule that named its fate.
 
+## The saturating discharge marker (D787)
+
+Rendering a term renders the producers its import absorbed, so D2 and D3 mark each absorbed
+producer's instruction in a bitmap: `Demand::discharged` while binding, and while spelling
+`rendered` (from `discharges` and `access_discharges`) and `addressed` (D254). Those were walked
+per absorbed read: `Import::producers` collects a value's whole closure, `cl(x)`, into a B-tree set,
+`discharged_from` removes the producers the canonical term still reads (its exceptions, E(v)),
+and the caller ORs the rest in. On a chain of substitutions that is `n(n − 1)/2` steps; on 0pack
+`pdd @ 0x58e3d0` it was 7,491,962 step visits for 12,753 queries over at most 22,551 steps, 9.1%
+of the request's instructions.
+
+The bitmap is the only thing a consumer observes, and bits are only ever set. So each sink keeps a
+`Marker` beside it (`r2rewrite::import`): a `done` bit per import root meaning "every producer
+`cl(root)` collects already holds in this sink". A query skips a `done` root; otherwise it walks
+post-order below the roots not `done`, marks every collected producer not in E(v), and sets
+`done` on a root whose own exceptions all hold already and whose children all ended `done`. A
+producer with no instruction in the sink holds trivially.
+
+- Equality (perf-theory C1): after any sequence of queries the bitmap is exactly the union of the
+  walked sets. A bit is set only for `p ∈ cl(v)` outside E(v); a skipped subtree is `done`, so its closure
+  holds; `done` is set only when a root's whole closure holds, and nothing clears a bit.
+- Cost (C2): a root's substitutions are scanned only while it is not `done`, and a clean visit
+  makes it `done`: `O(e + Q)` over a sink's life, plus the spine above an exception not yet held,
+  walked again by each query that meets it. E(v) is computed only when the start is not `done`.
+- One marker per sink: the binding bitmap, `rendered` and `addressed` each have their own, and
+  the `addressed` marker collects the producers spelled as an object, where the exception is an
+  object the canonical term no longer names. The spelling phase holds the value or access as a
+  handle in its attempt and runs the walk when the attempt is kept, as the marks it replaces were.
+
+The walks the markers replace stay as the sets API (`Import::substituted`, `addressed`,
+`CanonicalRoots::discharges`), which the tests use as the oracle: random substitution DAGs with
+exceptions and instruction-less producers (`import.rs`), and random programs through the real
+import under three expansion policies (`tests/marker.rs`), compared after every query.
+
 ## What survives
 
 - The dominator-tree structurer and its certificate (SD, done): ported as D1.

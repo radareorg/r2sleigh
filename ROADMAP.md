@@ -10,7 +10,7 @@ rejected, merged and superseded rows leave this file when their round merges, ex
 rows the gap table names and the built rows whose gate is open (round 26); a row still cited here is marked "(history)".
 [doc/roadmap-history.md](doc/roadmap-history.md) indexes every removed row by number: rows removed on 2026-11-15 read
 in full with `git show f011873c0:ROADMAP.md`, rows and measurements removed on 2026-11-30 with
-`git show 10c75bd2:ROADMAP.md`. Row ids are never renumbered; the next free row is D787.
+`git show 10c75bd2:ROADMAP.md`. Row ids are never renumbered; the next free row is D788.
 
 Rows cite the [end-to-end audit](doc/reviews/2026-10-end-to-end-audit.md) as `audit W1` (correctness), `M`
 (missing), `D` (design), `P` (performance), `B` (build) and `T` (tests), always with the word `audit`, since the
@@ -190,7 +190,7 @@ Survey 2026-12-11 ([four reports](doc/survey-2026-12-11/) at 459a282d5: architec
 
 1. Seams: D776 (one call-site fact), D777 (typed engine boundary), D778 (the plugin-era route contract deleted),
    D779 (the typed C-type fact, OR23), D780 (r2dec reads facts, never re-derives them).
-2. Cost and gates that ride: D781, D782, D783, D784, D786.
+2. Cost and gates that ride: D781, D782, D783, D784, D786, D787.
 3. Payoff, in measured order: D666, D705, D740, D721, D610, D669, D701, D242, D732, D667, D668, D724, D752, D78,
    D551, D727, D720.
 4. Typed C: D700, D156, D350, gap G21, HACK-5, D713, **T**, D261, D263, D83, D70, D71, D703, D725, D728, D738.
@@ -680,6 +680,7 @@ r2engine
 | D784 | r2engine pool width (OR3's default of every core) | Preparation's default width is the one measured to pay: past 16 workers the measured cases gain nothing and pay RSS (vim 336 MB at 8, 402 MB at 88; survey 2026-12-11) | the default set from a measured sweep on CI's cases; `anal.threads` still overrides; output identical at every width | open; round 20 (cost) |
 | D785 | r2image `unwind.rs` (`roles.rs` already parses `PT_GNU_EH_FRAME`) | Unwind data is read where the container states it: with no section headers, r2image finds CFI only in a section named `.eh_frame`, so libarm64.so's 107 FDE starts go unread and r2s finds 10 functions where radare2 at the pin finds 85; 73 of the 75 it misses are FDE starts (survey 2026-12-11) | libarm64.so `afl` gains the 73; a test opening an image without section headers; `diff_r2` judged | open; round 20 (pulled from round 21) |
 | D786 | `tests/gold/source_gold_baseline.json` | The source-gold baseline is re-recorded: recovery reads 0.216 against a 0.373 baseline since #393 (9232da795) marked 8 facts it had stated; 6 are right to be marked, 2 are D156's missed facts. `correct` is ratcheted beside silent errors | baseline re-recorded with the 8 judged; a fall in `correct` fails | open; round 20 |
+| D787 | r2rewrite `import.rs` (`Marker`, the closure walk), `driver.rs` (`mark_discharges`, `mark_addressed`); r2dec `render/values.rs` (one marker per bitmap) | A saturating discharge marker, **LX**'s dense `Import::producers`: each bitmap D2 and D3 mark absorbed producers into keeps a `done` bit per import root (its whole closure holds there), so a query walks only below roots not `done`: `O(e + Q)` per bitmap against `Σ|cl(v)|·log` ([adr-decompiler-rewrite.md](doc/adr-decompiler-rewrite.md), "The saturating discharge marker"; perf-theory T5, C1) | marked sets equal the walked sets after every query (random DAGs with exceptions, random programs through the real import); census byte-identical; instructions fall on 0pack | built: `instructions:u` of the CI-profile counted build (sleigh, W = 1, median of 3), base → branch: 0pack `pdd @ 0x58e3d0` 57.839 G → 51.371 G (−11.18%), pumasim `pdd @ 0x23fdf0` 150.282 G → 150.268 G (−0.01%), vim `afi; pdd @ 0x1d52a0` 187.765 G both (+0.00%), every output `cmp`-identical; census byte-identical over 698 functions of 41 binaries; the old walks kept as the oracle (`import.rs` random DAGs with exceptions, `tests/marker.rs` random programs under three policies, a real exception); round 20 |
 | D790 | r2engine `query/db.rs` (`Dep::Bytes`) | What an unrelated write invalidates: `r2s`'s post-write `pdd` costs about 40% of cold (audit L27), and the survey reads every body, so a write in `main` renders `sum_array` again though its arity is kept (D750's host test) | the wide byte dependencies listed and measured on pumasim; a target set afterwards | open; round 24 (measure) |
 
 r2dec

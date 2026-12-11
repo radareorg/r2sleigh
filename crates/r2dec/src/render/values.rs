@@ -5,7 +5,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use r2rewrite::{CanonicalRoots, ExpansionQuery, Multiplicity, TermArena, TermId, TermKind};
+use r2rewrite::{
+    CanonicalRoots, Closure, ExpansionQuery, MarkSink, Marker, Multiplicity, TermArena, TermId,
+    TermKind,
+};
 use r2ssa::{
     InstId, InstPayload, MachineExprId, MachineExprKind, MachineProjection, MachineType, ObjectId,
     SSAOp, SemanticInstructionState, SemanticObligationComponent, SemanticObligationInventory,
@@ -81,6 +84,7 @@ pub(super) struct Values<'a> {
     unassigned: RefCell<Vec<super::proof::UnassignedRead>>,
     /// What the text being spelled reads and absorbs, kept only once a statement or test holding it is.
     pending: RefCell<Attempt>,
+    markers: RefCell<Markers>,
     /// The switch dispatch operations r2ssa's certificates own.
     dispatch: r2ssa::dense::IdSet<InstId>,
     elisions: crate::certified::Elisions,
@@ -113,8 +117,51 @@ pub(super) struct Values<'a> {
 struct Attempt {
     reads: Vec<super::proof::UnassignedRead>,
     marks: Vec<InstId>,
-    /// Producers whose values the text spells as the frame object each addresses.
-    addressed: Vec<InstId>,
+    /// The terms whose absorbed producers the text renders.
+    discharges: Vec<Discharge>,
+    /// The values whose terms spell producers' values as the frame object each addresses.
+    addressed: Vec<ValueId>,
+}
+
+/// The saturating markers of `Values::rendered` and `Values::addressed` (D787).
+struct Markers {
+    rendered: Marker,
+    addressed: Marker,
+}
+
+impl Markers {
+    fn of(roots: &CanonicalRoots) -> Self {
+        Self {
+            rendered: roots.marker(Closure::Absorbed),
+            addressed: roots.marker(Closure::Addressed),
+        }
+    }
+}
+
+/// A term the text spells, whose discharged instructions are marked once the text is kept.
+#[derive(Clone, Copy)]
+enum Discharge {
+    Value(ValueId),
+    Access(StructuredAccessId),
+}
+
+/// An instruction bitmap as a closure walk's sink: a producer with no instruction holds.
+struct Bits<'b> {
+    graph: &'b SsaGraph,
+    bits: &'b mut [bool],
+    inst: fn(&SsaGraph, &r2ssa::CanonicalInstructionId) -> Option<InstId>,
+}
+
+impl MarkSink for Bits<'_> {
+    fn holds(&self, producer: &r2ssa::CanonicalInstructionId) -> bool {
+        (self.inst)(self.graph, producer).is_none_or(|inst| self.bits[inst.0 as usize])
+    }
+
+    fn mark(&mut self, producer: &r2ssa::CanonicalInstructionId) {
+        if let Some(inst) = (self.inst)(self.graph, producer) {
+            self.bits[inst.0 as usize] = true;
+        }
+    }
 }
 
 struct Own {
@@ -307,10 +354,32 @@ struct Demand<'d> {
     bound: Vec<bool>,
     /// By instruction index: computed inside a term some statement or bound value renders.
     discharged: Vec<bool>,
+    /// The saturating marker of `discharged` (D787).
+    marker: Marker,
     work: Vec<ValueId>,
 }
 
-impl Demand<'_> {
+impl<'d> Demand<'d> {
+    fn new(
+        artifact: &'d SsaArtifact,
+        readers: &'d Readers<'d>,
+        projection: &'d MachineProjection,
+        roots: &'d CanonicalRoots,
+    ) -> Self {
+        let graph = artifact.graph();
+        Self {
+            artifact,
+            graph,
+            readers,
+            projection,
+            roots,
+            bound: vec![false; graph.insts.len()],
+            discharged: vec![false; graph.insts.len()],
+            marker: roots.marker(Closure::Absorbed),
+            work: Vec::new(),
+        }
+    }
+
     /// The canonical term `reader` computes in place of reading `value`, where it may.
     fn absorbed(&self, value: ValueId, reader: InstId) -> Option<TermId> {
         self.readers
@@ -348,10 +417,13 @@ impl Demand<'_> {
     }
 
     fn discharge(&mut self, value: ValueId) {
-        let discharges = (self.roots).discharges(self.artifact, self.projection, value);
-        for inst in discharged_insts(self.graph, discharges.iter()) {
-            self.discharged[inst.0 as usize] = true;
-        }
+        let mut sink = Bits {
+            graph: self.graph,
+            bits: &mut self.discharged,
+            inst: discharged_inst,
+        };
+        let over = (self.artifact, self.projection);
+        (self.roots).mark_discharges(&mut self.marker, over, value, &mut sink);
     }
 
     /// Which instructions bind their value: the statements' reads first, so a producer they absorb
@@ -626,15 +698,12 @@ fn classed_evidence(
     }
 }
 
-/// The instructions a term computes in place of reading their values.
-fn discharged_insts<'g>(
-    graph: &'g SsaGraph,
-    discharges: impl Iterator<Item = &'g r2ssa::CanonicalInstructionId> + 'g,
-) -> impl Iterator<Item = InstId> + 'g {
-    discharges.filter_map(|id| match id.site {
+/// The instruction a term computes in place of reading the value of `id`, an operation.
+fn discharged_inst(graph: &SsaGraph, id: &r2ssa::CanonicalInstructionId) -> Option<InstId> {
+    match id.site {
         r2ssa::CanonicalInstructionSite::Op(op) => graph.inst_for_op(op),
         _ => None,
-    })
+    }
 }
 
 /// The instruction a canonical id names: an operation, or the merge of its storage in its block.
@@ -804,17 +873,11 @@ impl<'a> Values<'a> {
         let mut dispatch = r2ssa::dense::IdSet::new(graph.insts.len());
         let switches = artifact.certificates().switches.values();
         dispatch.extend(switches.flat_map(|switch| switch.dispatch.iter().copied()));
-        let bound = Demand {
-            artifact,
-            graph,
-            readers: &readers,
-            projection: &projection,
-            roots: &roots,
-            bound: vec![false; graph.insts.len()],
-            discharged: vec![false; graph.insts.len()],
-            work: Vec::new(),
-        }
-        .bind_all(input, &planned, (&elisions, &dispatch));
+        let bound = Demand::new(artifact, &readers, &projection, &roots).bind_all(
+            input,
+            &planned,
+            (&elisions, &dispatch),
+        );
         let mut values = Self {
             artifact,
             graph,
@@ -844,6 +907,7 @@ impl<'a> Values<'a> {
             effect: RefCell::new(vec![false; graph.insts.len()]),
             unassigned: RefCell::new(Vec::new()),
             pending: RefCell::new(Attempt::default()),
+            markers: RefCell::new(Markers::of(&roots)),
             dispatch,
             elisions,
             calls: planned,
@@ -1311,13 +1375,9 @@ impl<'a> Values<'a> {
     }
 
     fn mark_discharged(&self, value: ValueId) {
-        let discharges = (self.roots).discharges(self.artifact, &self.projection, value);
-        for inst in discharged_insts(self.graph, discharges.iter()) {
-            self.mark(inst);
-        }
-        let addressed = self.roots.addressed(value);
-        let addressed = (addressed.iter()).filter_map(|id| canonical_inst(self.graph, id));
-        self.pending.borrow_mut().addressed.extend(addressed);
+        let mut pending = self.pending.borrow_mut();
+        pending.discharges.push(Discharge::Value(value));
+        pending.addressed.push(value);
     }
 
     /// `value` as `reader` reads it: its term where it is absorbed, else its name.
@@ -1527,15 +1587,34 @@ impl<'a> Values<'a> {
         let Attempt {
             reads,
             marks,
+            discharges,
             addressed,
         } = std::mem::take(&mut *self.pending.borrow_mut());
         self.unassigned.borrow_mut().extend(reads);
         for inst in marks {
             self.commit(inst);
         }
-        let mut held = self.addressed.borrow_mut();
-        for inst in addressed {
-            held[inst.0 as usize] = true;
+        let (roots, over) = (&self.roots, (self.artifact, &self.projection));
+        let markers = &mut *self.markers.borrow_mut();
+        let mut bits = Bits {
+            graph: self.graph,
+            bits: &mut self.rendered.borrow_mut(),
+            inst: discharged_inst,
+        };
+        for discharge in discharges {
+            let marker = &mut markers.rendered;
+            match discharge {
+                Discharge::Value(at) => roots.mark_discharges(marker, over, at, &mut bits),
+                Discharge::Access(at) => roots.mark_access_discharges(marker, over, at, &mut bits),
+            }
+        }
+        let mut bits = Bits {
+            graph: self.graph,
+            bits: &mut self.addressed.borrow_mut(),
+            inst: canonical_inst,
+        };
+        for value in addressed {
+            roots.mark_addressed(&mut markers.addressed, value, &mut bits);
         }
     }
 
@@ -2361,11 +2440,8 @@ impl<'a> Values<'a> {
                     }
                     _ => return None,
                 };
-                let discharges =
-                    (self.roots).access_discharges(self.artifact, &self.projection, access_id);
-                for discharged in discharged_insts(self.graph, discharges.iter()) {
-                    self.mark(discharged);
-                }
+                let discharge = Discharge::Access(access_id);
+                self.pending.borrow_mut().discharges.push(discharge);
                 (address, cell.ty)
             }
             None => (self.operand(address, inst)?, self.value_type(value)?),
@@ -3230,8 +3306,90 @@ fn member_name(
 }
 
 #[cfg(test)]
+#[path = "../../../r2rewrite/tests/fixture/mod.rs"]
+mod fixture;
+
+#[cfg(test)]
 mod tests {
     use super::super::proof::UnassignedCause;
+    use r2rewrite::MarkSink;
+
+    /// Binding discharges a value's whole absorbed chain, not only its own producer (D787).
+    #[test]
+    fn a_discharged_value_discharges_the_producers_its_term_absorbed() {
+        use super::fixture::{RAX, RDI, RIP, RSI, konst, reg, tmp};
+        let artifact = super::fixture::artifact(vec![
+            r2il::R2ILOp::IntMult {
+                dst: tmp(0x100, 8),
+                a: reg(RDI, 8),
+                b: reg(RSI, 8),
+            },
+            r2il::R2ILOp::IntAdd {
+                dst: tmp(0x108, 8),
+                a: tmp(0x100, 8),
+                b: konst(1, 8),
+            },
+            r2il::R2ILOp::IntXor {
+                dst: reg(RAX, 8),
+                a: tmp(0x108, 8),
+                b: konst(2, 8),
+            },
+            r2il::R2ILOp::Return {
+                target: reg(RIP, 8),
+            },
+        ]);
+        let projection = super::fixture::projection(&artifact);
+        let readers = super::Readers::new(artifact.graph(), artifact.obligations());
+        let roots = super::canonical_roots(&artifact, &projection, &readers).expect("roots");
+        let mut demand = super::Demand::new(&artifact, &readers, &projection, &roots);
+        let xor = artifact.graph().insts[2].output.expect("the xor's value");
+        demand.discharge(xor);
+        assert_eq!(demand.discharged[..3], [true, true, false]);
+    }
+
+    /// A bitmap holds what it marked, and a producer with no instruction always (D787).
+    #[test]
+    fn a_bitmap_holds_what_it_marks_and_a_producer_it_has_no_bit_for() {
+        use super::fixture::{RAX, RDI, RIP, konst, reg, tmp};
+        let artifact = super::fixture::artifact(vec![
+            r2il::R2ILOp::IntAdd {
+                dst: tmp(0x100, 8),
+                a: reg(RDI, 8),
+                b: konst(1, 8),
+            },
+            r2il::R2ILOp::Copy {
+                dst: reg(RAX, 8),
+                src: tmp(0x100, 8),
+            },
+            r2il::R2ILOp::Return {
+                target: reg(RIP, 8),
+            },
+        ]);
+        let graph = artifact.graph();
+        let add = graph.insts[0].id;
+        let id = (artifact.obligations().instruction_for_inst(graph, add))
+            .expect("the add's instruction")
+            .id;
+        let span = r2ssa::CanonicalInstructionId {
+            block_addr: 0x1000,
+            site: r2ssa::CanonicalInstructionSite::NativeSpan {
+                instruction_addr: 0x1000,
+                size: 4,
+            },
+        };
+        let mut bits = vec![false; graph.insts.len()];
+        let mut sink = super::Bits {
+            graph,
+            bits: &mut bits,
+            inst: super::discharged_inst,
+        };
+        assert!(!sink.holds(&id) && sink.holds(&span));
+        sink.mark(&id);
+        sink.mark(&span);
+        assert!(sink.holds(&id));
+        let set = (bits.iter().enumerate()).filter_map(|(at, bit)| bit.then_some(at));
+        assert_eq!(set.collect::<Vec<_>>(), [add.0 as usize]);
+    }
 
     /// A name read where its definition does not dominate is a residual, however many of its writes
     /// were spelled before: reverse postorder is not dominance (ROADMAP D68).

@@ -47,13 +47,11 @@ crates/r2dec/src/codegen.rs SourceLine 1
 crates/r2dec/src/codegen.rs unit_roles 1
 crates/r2dec/src/control.rs DecompileWorkControl 1
 crates/r2dec/src/control.rs with_phase 1
-crates/r2dec/src/ledger.rs LedgerClosure 1
 crates/r2dec/src/ledger.rs elisions_by_reason 1
 crates/r2dec/src/ledger.rs first_conflict_spelled 1
 crates/r2dec/src/ledger.rs first_spelled 1
 crates/r2dec/src/ledger.rs is_admitted 1
 crates/r2dec/src/ledger.rs is_decided 1
-crates/r2dec/src/ledger.rs is_fully_proven 2
 crates/r2dec/src/ledger.rs mark_split 1
 crates/r2dec/src/ledger.rs refusals_by_kind 1
 crates/r2dec/src/ledger.rs unattributed_by_kind 1
@@ -234,7 +232,6 @@ crates/r2rewrite/src/driver.rs DischargedInstructions 1
 crates/r2rewrite/src/driver.rs RewriteError 1
 crates/r2rewrite/src/import.rs DUPLICABLE_TREE_BUDGET 1
 crates/r2rewrite/src/import.rs DeclaredPointers 1
-crates/r2rewrite/src/import.rs ExpansionPolicy 1
 crates/r2rewrite/src/import.rs ImportStep 1
 crates/r2rewrite/src/import.rs ImportedAccess 1
 crates/r2rewrite/src/import.rs ImportedValue 1

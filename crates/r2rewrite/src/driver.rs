@@ -29,7 +29,10 @@ use r2ssa::{
 use serde::Serialize;
 
 use crate::canon::normalize;
-use crate::import::{ExpansionPolicy, Import, default_expansion_policy, import_with};
+use crate::import::{
+    Closure, ExpansionPolicy, Import, MarkSink, Marker, Substitution, default_expansion_policy,
+    import_with,
+};
 use crate::rules::{RULES, RuleId};
 use crate::term::{TermArena, TermId, TermKind};
 
@@ -180,6 +183,55 @@ impl CanonicalRoots {
             })
     }
 
+    /// A marker for one sink of `mark_discharges` and `mark_access_discharges`, or of `mark_addressed`.
+    pub fn marker(&self, closure: Closure) -> Marker {
+        self.import.marker(closure)
+    }
+
+    /// ORs `discharges(value)` into `sink`, saturating: a closure already held is not walked.
+    pub fn mark_discharges(
+        &self,
+        marker: &mut Marker,
+        over: (&SsaArtifact, &MachineProjection),
+        value: ValueId,
+        sink: &mut impl MarkSink,
+    ) {
+        let Some(canonical) = self.value(value) else {
+            return;
+        };
+        let reads = || unread(over, &self.arena, canonical.canonical);
+        self.import.mark_substituted(marker, value, reads, sink);
+    }
+
+    /// ORs `access_discharges(access)` into `sink`, saturating.
+    pub fn mark_access_discharges(
+        &self,
+        marker: &mut Marker,
+        over: (&SsaArtifact, &MachineProjection),
+        access: StructuredAccessId,
+        sink: &mut impl MarkSink,
+    ) {
+        let Some(canonical) = self.access(access) else {
+            return;
+        };
+        let reads = || unread(over, &self.arena, canonical.canonical);
+        self.import
+            .mark_access_substituted(marker, access, reads, sink);
+    }
+
+    /// ORs `addressed(value)` into `sink`, saturating.
+    pub fn mark_addressed(&self, marker: &mut Marker, value: ValueId, sink: &mut impl MarkSink) {
+        let Some(canonical) = self.value(value) else {
+            return;
+        };
+        let (arena, term) = (&self.arena, canonical.canonical);
+        let names = move |at: &Substitution| {
+            (at.addressed).is_some_and(|object| arena.names_object_address(term, object))
+        };
+        let named = || names;
+        self.import.mark_addressed(marker, value, named, sink);
+    }
+
     /// Every rewrite that produced a value's canonical term, copy elisions included, in
     /// application order.
     pub fn trace(&self, value: ValueId) -> Vec<Rewrite> {
@@ -232,11 +284,35 @@ pub fn renders_inline(arena: &TermArena, id: TermId) -> bool {
 /// reads.
 fn discharged_from(
     mut discharged: BTreeSet<CanonicalInstructionId>,
-    (artifact, projection): (&SsaArtifact, &MachineProjection),
+    over: (&SsaArtifact, &MachineProjection),
     arena: &TermArena,
     canonical: TermId,
 ) -> DischargedInstructions {
+    for read in read_producers(over, arena, canonical) {
+        discharged.remove(&read);
+    }
+    DischargedInstructions(discharged.into_iter().collect())
+}
+
+/// Whether a substitution's producer is one `canonical` no longer reads, as `discharged_from` asks.
+fn unread(
+    over: (&SsaArtifact, &MachineProjection),
+    arena: &TermArena,
+    canonical: TermId,
+) -> impl Fn(&Substitution) -> bool {
+    let reads = read_producers(over, arena, canonical);
+    move |at| reads.binary_search(&at.producer).is_err()
+}
+
+/// The producers whose values `canonical` still reads, sorted.
+fn read_producers(
+    over: (&SsaArtifact, &MachineProjection),
+    arena: &TermArena,
+    canonical: TermId,
+) -> Vec<CanonicalInstructionId> {
+    let (artifact, projection) = over;
     let graph = artifact.graph();
+    let mut reads = Vec::new();
     for leaf in arena.leaves(canonical) {
         if let Some(MachineExprKind::Source { binding, .. }) =
             projection.expr(leaf).map(|expr| expr.kind())
@@ -244,10 +320,12 @@ fn discharged_from(
             && projection.root_of(inst).is_some()
             && let Some(read) = artifact.obligations().instruction_for_inst(graph, inst)
         {
-            discharged.remove(&read.id);
+            reads.push(read.id);
         }
     }
-    DischargedInstructions(discharged.into_iter().collect())
+    reads.sort_unstable();
+    reads.dedup();
+    reads
 }
 
 /// The instructions that rendering a term also renders, in identity order.

@@ -49,6 +49,95 @@ pub struct Substitution {
     pub addressed: Option<ObjectId>,
 }
 
+/// The producers a closure walk collects; both walks descend only through absorbed producers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closure {
+    /// Those a read absorbed (`substituted`).
+    Absorbed,
+    /// Those a read spelled as the frame object each addresses (`addressed`).
+    Addressed,
+}
+
+impl Closure {
+    fn collects(self, at: &Substitution) -> bool {
+        (self == Self::Addressed) == at.addressed.is_some()
+    }
+}
+
+/// A bitmap a closure walk ORs producers into; bits are never cleared.
+pub trait MarkSink {
+    /// Whether `producer`'s bit is set, or nothing in the sink stands for it.
+    fn holds(&self, producer: &CanonicalInstructionId) -> bool;
+    fn mark(&mut self, producer: &CanonicalInstructionId);
+}
+
+/// One sink's saturating marker: `done[root]` holds once every producer the root's closure
+/// collects holds in that sink (D787), so a marker must serve exactly one sink.
+#[derive(Debug, Clone)]
+pub struct Marker {
+    closure: Closure,
+    done: Vec<bool>,
+    /// The walk that last visited each root.
+    seen: Vec<u32>,
+    epoch: u32,
+}
+
+impl Marker {
+    fn done(&self, root: MachineExprId) -> bool {
+        self.done.get(root.index()).copied().unwrap_or(false)
+    }
+
+    fn finish(&mut self, root: Option<MachineExprId>) {
+        if let Some(done) = root.and_then(|root| self.done.get_mut(root.index())) {
+            *done = true;
+        }
+    }
+
+    fn visit(&mut self, root: Option<MachineExprId>, epoch: u32) {
+        if let Some(seen) = root.and_then(|root| self.seen.get_mut(root.index())) {
+            *seen = epoch;
+        }
+    }
+
+    /// A walk leaves `frame`: its root is `done` if it stayed clean, else its parent is not clean.
+    fn leave(&mut self, frame: &Frame<'_>, parent: Option<&mut Frame<'_>>) {
+        match parent {
+            _ if frame.clean => self.finish(frame.root),
+            Some(parent) => parent.clean = false,
+            None => {}
+        }
+    }
+
+    fn next_epoch(&mut self) -> u32 {
+        if self.epoch == u32::MAX {
+            self.seen.fill(0);
+            self.epoch = 0;
+        }
+        self.epoch += 1;
+        self.epoch
+    }
+}
+
+/// One root a marker's walk is below: its step, the next substitution, and whether every
+/// producer met so far holds.
+struct Frame<'a> {
+    root: Option<MachineExprId>,
+    step: StepView<'a>,
+    next: usize,
+    clean: bool,
+}
+
+impl<'a> Frame<'a> {
+    fn new(root: Option<MachineExprId>, step: StepView<'a>) -> Self {
+        Self {
+            root,
+            step,
+            next: 0,
+            clean: true,
+        }
+    }
+}
+
 /// One import step: its own rewrites, after those of the producers it absorbed directly, in
 /// operand order; a value's whole trace and producer set are walked from these on demand.
 #[derive(Debug, Clone, Default)]
@@ -340,6 +429,116 @@ impl Import {
             stack.extend(fresh.filter_map(|at| self.step(at.root)));
         }
         addressed
+    }
+
+    /// A marker for one sink over this import's roots, saturating `closure`.
+    pub(crate) fn marker(&self, closure: Closure) -> Marker {
+        let roots = self.roots.own_at.len().saturating_sub(1);
+        Marker {
+            closure,
+            done: vec![false; roots],
+            seen: vec![0; roots],
+            epoch: 0,
+        }
+    }
+
+    /// ORs into `sink` what `substituted(value)` holds but `exceptions` drops.
+    pub(crate) fn mark_substituted<K: Fn(&Substitution) -> bool>(
+        &self,
+        marker: &mut Marker,
+        value: ValueId,
+        exceptions: impl FnOnce() -> K,
+        sink: &mut impl MarkSink,
+    ) {
+        assert_eq!(marker.closure, Closure::Absorbed, "one marker per closure");
+        self.mark_value(marker, value, exceptions, sink);
+    }
+
+    /// ORs into `sink` what `access_substituted(access)` holds but `exceptions` drops.
+    pub(crate) fn mark_access_substituted<K: Fn(&Substitution) -> bool>(
+        &self,
+        marker: &mut Marker,
+        access: StructuredAccessId,
+        exceptions: impl FnOnce() -> K,
+        sink: &mut impl MarkSink,
+    ) {
+        assert_eq!(marker.closure, Closure::Absorbed, "one marker per closure");
+        if let Some(imported) = self.access(access) {
+            self.mark(marker, (None, imported.step.view()), exceptions(), sink);
+        }
+    }
+
+    /// ORs into `sink` the producers of `addressed(value)` whose object `exceptions` keeps.
+    pub(crate) fn mark_addressed<K: Fn(&Substitution) -> bool>(
+        &self,
+        marker: &mut Marker,
+        value: ValueId,
+        exceptions: impl FnOnce() -> K,
+        sink: &mut impl MarkSink,
+    ) {
+        assert_eq!(marker.closure, Closure::Addressed, "one marker per closure");
+        self.mark_value(marker, value, exceptions, sink);
+    }
+
+    fn mark_value<K: Fn(&Substitution) -> bool>(
+        &self,
+        marker: &mut Marker,
+        value: ValueId,
+        exceptions: impl FnOnce() -> K,
+        sink: &mut impl MarkSink,
+    ) {
+        let Some(root) = self.value(value).map(|imported| imported.base_root) else {
+            return;
+        };
+        if marker.done(root) {
+            return;
+        }
+        if let Some(step) = self.step(root) {
+            self.mark(marker, (Some(root), step), exceptions(), sink);
+        }
+    }
+
+    /// The closure walk below every root not yet `done`, post-order on an explicit stack: a root is
+    /// `done` once its whole closure holds in the sink (doc/adr-decompiler-rewrite.md, D787).
+    fn mark(
+        &self,
+        marker: &mut Marker,
+        start: (Option<MachineExprId>, StepView<'_>),
+        keep: impl Fn(&Substitution) -> bool,
+        sink: &mut impl MarkSink,
+    ) {
+        let (root, step) = start;
+        let epoch = marker.next_epoch();
+        marker.visit(root, epoch);
+        let mut stack = vec![Frame::new(root, step)];
+        while let Some(frame) = stack.last_mut() {
+            let substitutions = frame.step.substitutions;
+            let Some(at) = substitutions.get(frame.next) else {
+                let left = stack.pop().expect("a frame on the stack");
+                marker.leave(&left, stack.last_mut());
+                continue;
+            };
+            frame.next += 1;
+            let collected = marker.closure.collects(at);
+            if collected && keep(at) {
+                sink.mark(&at.producer);
+            } else if collected && !sink.holds(&at.producer) {
+                frame.clean = false;
+            }
+            let child = (at.addressed.is_none() && !marker.done(at.root))
+                .then(|| self.step(at.root))
+                .flatten();
+            let Some(child) = child else {
+                continue;
+            };
+            // Substitutions form a DAG, so a root seen in this walk and not `done` was left dirty.
+            if marker.seen[at.root.index()] == epoch {
+                frame.clean = false;
+                continue;
+            }
+            marker.visit(Some(at.root), epoch);
+            stack.push(Frame::new(Some(at.root), child));
+        }
     }
 
     /// Whether every read `term` makes is of a literal or of an entry value
@@ -1824,5 +2023,351 @@ impl Importer<'_> {
                 addressed,
             }],
         ))
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/fixture/mod.rs"]
+mod fixture;
+
+#[cfg(test)]
+mod marker_tests {
+    //! The saturating marker against the walks it replaces, on random substitution DAGs (D787).
+
+    use super::fixture;
+    use super::*;
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % bound as u64) as usize
+        }
+    }
+
+    /// `n` distinct roots of a real projection, in instruction order.
+    fn roots(n: usize) -> Vec<MachineExprId> {
+        let ops = (0..n as u64).map(|at| r2il::R2ILOp::IntAdd {
+            dst: fixture::tmp(0x100 + 8 * at, 8),
+            a: fixture::reg(fixture::RDI, 8),
+            b: fixture::konst(at + 1, 8),
+        });
+        let artifact = fixture::artifact(ops.collect());
+        let projection = fixture::projection(&artifact);
+        let roots = (artifact.graph().insts.iter()).filter_map(|inst| projection.root_of(inst.id));
+        let roots: Vec<_> = roots.collect();
+        assert!(roots.len() >= n, "one root per operation");
+        roots[..n].to_vec()
+    }
+
+    fn producer(at: usize) -> CanonicalInstructionId {
+        let instruction_addr = at as u64;
+        CanonicalInstructionId {
+            block_addr: instruction_addr,
+            site: r2ssa::CanonicalInstructionSite::NativeSpan {
+                instruction_addr,
+                size: 1,
+            },
+        }
+    }
+
+    /// Value `i` imported at root `i`, each step's substitutions given by `i`.
+    fn import(roots: &[MachineExprId], substitutions: Vec<Vec<Substitution>>) -> Import {
+        let len = roots.iter().map(|root| root.index() + 1).max().unwrap_or(0);
+        let mut by_root = vec![Vec::new(); len];
+        for (root, run) in roots.iter().zip(substitutions) {
+            by_root[root.index()] = run;
+        }
+        let mut steps = Steps {
+            own_at: vec![0; len + 1],
+            substitutions_at: vec![0],
+            ..Steps::default()
+        };
+        for run in by_root {
+            steps.substitutions.extend(run);
+            (steps.substitutions_at).push(steps.substitutions.len() as u32);
+        }
+        let values = roots.iter().enumerate().map(|(at, base_root)| {
+            Some(ImportedValue {
+                value: ValueId(at as u32),
+                base_root: *base_root,
+                term: TermId::from_index(0),
+            })
+        });
+        Import {
+            values: values.collect(),
+            roots: steps,
+            ..Import::default()
+        }
+    }
+
+    /// A bitmap by producer, where `absent` producers stand for nothing.
+    struct Bitmap {
+        bits: Vec<bool>,
+        absent: Vec<bool>,
+        marks: usize,
+    }
+
+    impl MarkSink for Bitmap {
+        fn holds(&self, producer: &CanonicalInstructionId) -> bool {
+            let at = producer.block_addr as usize;
+            self.absent[at] || self.bits[at]
+        }
+
+        fn mark(&mut self, producer: &CanonicalInstructionId) {
+            let at = producer.block_addr as usize;
+            self.marks += 1;
+            self.bits[at] |= !self.absent[at];
+        }
+    }
+
+    /// One random substitution: mostly an absorbed root below `at`, sometimes an addressed read.
+    fn substitution(rng: &mut Rng, roots: &[MachineExprId], at: usize) -> Substitution {
+        let n = roots.len();
+        let (below, addressed) = match rng.below(6) {
+            0 => (rng.below(n), Some(ObjectId(rng.below(3) as u32))),
+            _ if at > 0 => (rng.below(at), None),
+            _ => (0, Some(ObjectId(0))),
+        };
+        Substitution {
+            root: roots[below],
+            producer: producer(if addressed.is_some() {
+                rng.below(n)
+            } else {
+                below
+            }),
+            addressed,
+        }
+    }
+
+    /// What the walk `closure` names collects from `value`, `dropped` by producer or object.
+    fn walked(import: &Import, closure: Closure, value: ValueId, dropped: &[bool]) -> Vec<usize> {
+        let at = |id: CanonicalInstructionId| id.block_addr as usize;
+        match closure {
+            Closure::Absorbed => (import.substituted(value).into_iter().map(at))
+                .filter(|at| !dropped[*at])
+                .collect(),
+            Closure::Addressed => (import.addressed(value).into_iter())
+                .filter(|(_, object)| !dropped[object.0 as usize])
+                .map(|(producer, _)| at(producer))
+                .collect(),
+        }
+    }
+
+    /// `3n` random queries of `import` under `closure`, with marks set beside them, each checked.
+    fn queries(rng: &mut Rng, import: &Import, closure: Closure, absent: &[bool]) {
+        let n = absent.len();
+        let mut marker = import.marker(closure);
+        let mut sink = Bitmap {
+            bits: vec![false; n],
+            absent: absent.to_vec(),
+            marks: 0,
+        };
+        let mut oracle = vec![false; n];
+        for _ in 0..3 * n {
+            if rng.below(8) == 0 {
+                let at = rng.below(n);
+                sink.mark(&producer(at));
+                oracle[at] |= !absent[at];
+            }
+            let value = ValueId(rng.below(n) as u32);
+            let dropped: Vec<bool> = (0..n.max(3)).map(|_| rng.below(4) == 0).collect();
+            for at in walked(import, closure, value, &dropped) {
+                oracle[at] |= !absent[at];
+            }
+            let keep = || {
+                let dropped = dropped.clone();
+                move |at: &Substitution| match at.addressed {
+                    Some(object) => !dropped[object.0 as usize],
+                    None => !dropped[at.producer.block_addr as usize],
+                }
+            };
+            match closure {
+                Closure::Absorbed => import.mark_substituted(&mut marker, value, keep, &mut sink),
+                Closure::Addressed => import.mark_addressed(&mut marker, value, keep, &mut sink),
+            }
+            assert_eq!(sink.bits, oracle, "{closure:?} after value {value:?}");
+        }
+    }
+
+    #[test]
+    fn the_marked_set_is_the_walked_union_after_every_query() {
+        let all = roots(48);
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        for _ in 0..400 {
+            let roots = &all[..2 + rng.below(all.len() - 1)];
+            let substitutions = (0..roots.len())
+                .map(|at| {
+                    let count = rng.below(5);
+                    (0..count)
+                        .map(|_| substitution(&mut rng, roots, at))
+                        .collect()
+                })
+                .collect();
+            let import = import(roots, substitutions);
+            let absent: Vec<bool> = roots.iter().map(|_| rng.below(6) == 0).collect();
+            for closure in [Closure::Absorbed, Closure::Addressed] {
+                queries(&mut rng, &import, closure, &absent);
+            }
+        }
+    }
+
+    #[test]
+    fn a_chain_is_walked_once_and_a_done_root_computes_no_exceptions() {
+        let n = 512;
+        let roots = roots(n);
+        let chain = (0..n)
+            .map(|at| match at {
+                0 => Vec::new(),
+                _ => vec![Substitution {
+                    root: roots[at - 1],
+                    producer: producer(at - 1),
+                    addressed: None,
+                }],
+            })
+            .collect();
+        let import = import(&roots, chain);
+        let mut marker = import.marker(Closure::Absorbed);
+        let mut sink = Bitmap {
+            bits: vec![false; n],
+            absent: vec![false; n],
+            marks: 0,
+        };
+        let none = || |_: &Substitution| true;
+        import.mark_substituted(&mut marker, ValueId(n as u32 - 1), none, &mut sink);
+        assert_eq!(sink.marks, n - 1, "the top's closure is the whole chain");
+        for at in 0..n as u32 {
+            let unreachable = || -> fn(&Substitution) -> bool { unreachable!("done") };
+            import.mark_substituted(&mut marker, ValueId(at), unreachable, &mut sink);
+        }
+        assert_eq!(sink.marks, n - 1, "every step below a done root is done");
+        assert!(sink.bits[..n - 1].iter().all(|bit| *bit) && !sink.bits[n - 1]);
+    }
+
+    #[test]
+    fn an_unheld_exception_keeps_its_spine_open() {
+        let roots = roots(3);
+        let step = |at: usize| Substitution {
+            root: roots[at],
+            producer: producer(at),
+            addressed: None,
+        };
+        let import = import(&roots, vec![Vec::new(), vec![step(0)], vec![step(1)]]);
+        let mut marker = import.marker(Closure::Absorbed);
+        let mut sink = Bitmap {
+            bits: vec![false; 3],
+            absent: vec![false; 3],
+            marks: 0,
+        };
+        let without_0 = || |at: &Substitution| at.producer != producer(0);
+        import.mark_substituted(&mut marker, ValueId(2), without_0, &mut sink);
+        assert_eq!(sink.bits, [false, true, false]);
+        let all = || |_: &Substitution| true;
+        import.mark_substituted(&mut marker, ValueId(2), all, &mut sink);
+        assert_eq!(
+            sink.bits,
+            [true, true, false],
+            "a dirty root is walked again"
+        );
+    }
+
+    /// An addressed read's root is not walked: the producers below it were not absorbed here.
+    #[test]
+    fn an_addressed_read_is_not_walked_into() {
+        let roots = roots(3);
+        let absorbed = Substitution {
+            root: roots[0],
+            producer: producer(0),
+            addressed: None,
+        };
+        let addressed = Substitution {
+            root: roots[1],
+            producer: producer(1),
+            addressed: Some(ObjectId(0)),
+        };
+        let import = import(&roots, vec![Vec::new(), vec![absorbed], vec![addressed]]);
+        let all = || |_: &Substitution| true;
+        for (closure, marked) in [
+            (Closure::Absorbed, [false, false, false]),
+            (Closure::Addressed, [false, true, false]),
+        ] {
+            let mut marker = import.marker(closure);
+            let mut sink = Bitmap {
+                bits: vec![false; 3],
+                absent: vec![false; 3],
+                marks: 0,
+            };
+            match closure {
+                Closure::Absorbed => {
+                    import.mark_substituted(&mut marker, ValueId(2), all, &mut sink)
+                }
+                Closure::Addressed => {
+                    import.mark_addressed(&mut marker, ValueId(2), all, &mut sink)
+                }
+            }
+            assert_eq!(sink.bits, marked, "{closure:?}");
+            // A substitution the closure does not collect leaves its step clean, whatever it holds.
+            let unreachable = || -> fn(&Substitution) -> bool { unreachable!("done") };
+            match closure {
+                Closure::Absorbed => {
+                    import.mark_substituted(&mut marker, ValueId(2), unreachable, &mut sink)
+                }
+                Closure::Addressed => {
+                    import.mark_addressed(&mut marker, ValueId(2), unreachable, &mut sink)
+                }
+            }
+        }
+    }
+
+    /// A root left dirty is walked once per query, however many paths reach it.
+    #[test]
+    fn a_dirty_root_two_paths_reach_is_walked_once() {
+        let roots = roots(6);
+        let on = |at: usize| Substitution {
+            root: roots[at],
+            producer: producer(at),
+            addressed: None,
+        };
+        // 5 reads 3 and 4, both read 2, and 2 reads 1 and 0, an exception nothing holds.
+        let steps = vec![
+            Vec::new(),
+            Vec::new(),
+            vec![on(0), on(1)],
+            vec![on(2)],
+            vec![on(2)],
+            vec![on(3), on(4)],
+        ];
+        let import = import(&roots, steps);
+        let mut marker = import.marker(Closure::Absorbed);
+        let mut sink = Bitmap {
+            bits: vec![false; 6],
+            absent: vec![false; 6],
+            marks: 0,
+        };
+        let without_0 = || |at: &Substitution| at.producer != producer(0);
+        import.mark_substituted(&mut marker, ValueId(5), without_0, &mut sink);
+        assert_eq!(sink.bits, [false, true, true, true, true, false]);
+        assert_eq!(
+            sink.marks, 5,
+            "3, 2, 1 below it, then 4, 2; 2 is not walked twice"
+        );
+    }
+
+    #[test]
+    fn each_walk_has_its_own_epoch_and_the_last_one_starts_over() {
+        let roots = roots(2);
+        let import = import(&roots, vec![Vec::new(), Vec::new()]);
+        let mut marker = import.marker(Closure::Absorbed);
+        assert_eq!((marker.next_epoch(), marker.next_epoch()), (1, 2));
+        marker.visit(Some(roots[1]), 2);
+        marker.epoch = u32::MAX;
+        assert_eq!(marker.next_epoch(), 1);
+        assert!(
+            marker.seen.iter().all(|seen| *seen == 0),
+            "a wrapped epoch forgets every visit"
+        );
     }
 }
