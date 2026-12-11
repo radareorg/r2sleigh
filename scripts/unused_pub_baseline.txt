@@ -889,7 +889,6 @@ crates/r2types/src/function_facts/mod.rs bindings_of 1
 crates/r2types/src/function_facts/mod.rs call_render 1
 crates/r2types/src/function_facts/mod.rs canonicalize_type_facts 1
 crates/r2types/src/function_facts/mod.rs certified_effect 1
-crates/r2types/src/function_facts/mod.rs exact_parameter_slot_for_value 1
 crates/r2types/src/function_facts/mod.rs expression_is_renderable 1
 crates/r2types/src/function_facts/mod.rs fact_for_site 1
 crates/r2types/src/function_facts/mod.rs guarded_phi_for_value 1

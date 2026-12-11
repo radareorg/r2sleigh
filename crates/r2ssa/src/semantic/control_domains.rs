@@ -4,15 +4,66 @@ use super::*;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ControlDomainFacts {
-    pub domains: BTreeMap<ControlDomainId, ControlDomain>,
-    pub by_block: BTreeMap<u64, ControlDomainId>,
+    pub(crate) domains: BTreeMap<ControlDomainId, ControlDomain>,
+    pub(crate) by_block: BTreeMap<u64, ControlDomainId>,
+    /// The branch guards, each linked to the next guarded edge dominating it
+    /// (doc/adr-structure-dominator-tree.md, "Control domains as a chain").
+    links: Vec<GuardLink>,
+}
+
+/// One guarded edge and the nearest guarded edge dominating it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GuardLink {
+    predicate: PredicateId,
+    truth: bool,
+    parent: Option<GuardLinkId>,
 }
 
 impl ControlDomainFacts {
-    pub fn for_block(&self, block_addr: u64) -> Option<&ControlDomain> {
+    /// Whether no block has a domain.
+    pub fn is_empty(&self) -> bool {
+        self.by_block.is_empty()
+    }
+
+    /// The branch guards that hold on every path into `block`, innermost first; `None` where the
+    /// block has no domain or a path into it is not represented.
+    pub fn branch_guards(
+        &self,
+        block_addr: u64,
+    ) -> Option<impl Iterator<Item = (PredicateId, bool)> + '_> {
+        let domain = self
+            .for_block(block_addr)
+            .filter(|domain| domain.complete)?;
+        Some(
+            std::iter::successors(domain.branch, |link| self.links[link.0 as usize].parent).map(
+                |link| {
+                    let link = self.links[link.0 as usize];
+                    (link.predicate, link.truth)
+                },
+            ),
+        )
+    }
+
+    pub(crate) fn for_block(&self, block_addr: u64) -> Option<&ControlDomain> {
         self.by_block
             .get(&block_addr)
             .and_then(|id| self.domains.get(id))
+    }
+
+    /// Every guard that holds in `domain`: its branch guards, innermost first, then its switch arms.
+    #[cfg(test)]
+    pub(crate) fn guards<'a>(
+        &'a self,
+        domain: &'a ControlDomain,
+    ) -> impl Iterator<Item = ControlGuard> + 'a {
+        std::iter::successors(domain.branch, |link| self.links[link.0 as usize].parent)
+            .map(|link| {
+                let GuardLink {
+                    predicate, truth, ..
+                } = self.links[link.0 as usize];
+                ControlGuard::Branch { predicate, truth }
+            })
+            .chain(domain.arms.iter().cloned())
     }
 }
 
@@ -22,17 +73,20 @@ pub(crate) struct ControlDomainState {
     pub(crate) complete: bool,
 }
 
+/// Each block's domain: its branch guards a chain up the dominator tree (D2), its switch arms and
+/// completeness a fixpoint (doc/adr-structure-dominator-tree.md, "Round 20").
 pub(crate) fn collect_control_domain_facts(
     function: &SSAFunction,
     predicates: &PredicateFacts,
     structured: &StructuredDataflowFacts,
 ) -> Result<ControlDomainFacts, crate::fixpoint::Exhausted> {
+    let tested = Tested::of(function, predicates);
+    let guard_of =
+        |predecessor, successor| control_guard_for_edge(function, &tested, predecessor, successor);
     let mut guard_universe = BTreeSet::new();
     for &predecessor in function.block_addrs() {
         for successor in function.successors(predecessor) {
-            if let (Some(guard), _) =
-                control_guard_for_edge(function, predicates, predecessor, successor)
-            {
+            if let (Some(guard), _) = guard_of(predecessor, successor) {
                 guard_universe.insert(guard);
             }
         }
@@ -53,14 +107,8 @@ pub(crate) fn collect_control_domain_facts(
             );
         }
     }
-    // The guards that hold at each block's entry: the greatest fixpoint
-    // from "every guard holds", solved on the fixpoint driver. An edge adds
-    // the guard its branch holds on it; a merge keeps what every reached
-    // edge agrees on, and an edge from a block not yet reached says nothing,
-    // which is the top this used to initialise every block to. A state only
-    // loses guards or widens a switch arm, so it moves at most once per
-    // guard and twice more; past that the driver refuses, where this used to
-    // stop and keep every block it had not settled.
+    // Arms and completeness from "every guard holds"; the height is the whole universe's, as
+    // when branch guards shared the state, so no block refuses that did not.
     let root = function.root();
     let entered = ControlDomainState {
         guards: BTreeSet::new(),
@@ -82,9 +130,8 @@ pub(crate) fn collect_control_domain_facts(
                 return entered.clone();
             }
             let mut along = state.clone();
-            let (guard, edge_complete) =
-                control_guard_for_edge(function, predicates, predecessor, block);
-            if let Some(guard) = guard {
+            let (guard, edge_complete) = guard_of(predecessor, block);
+            if let Some(guard @ ControlGuard::SwitchArm { .. }) = guard {
                 insert_control_guard(&mut along.guards, guard, &switch_arity);
             }
             along.complete &= edge_complete;
@@ -95,6 +142,8 @@ pub(crate) fn collect_control_domain_facts(
     let mut states = solved
         .inspect_err(|exhausted| r2il::refusal_evidence!("control-domains", "{exhausted}"))?
         .entry;
+
+    let (links, chain) = branch_chains(function, &tested, |block| states.contains_key(&block));
 
     let mut loops_by_block = BTreeMap::<u64, Vec<LoopId>>::new();
     for (loop_id, loop_fact) in &structured.loops {
@@ -110,18 +159,29 @@ pub(crate) fn collect_control_domain_facts(
         loops.dedup();
     }
 
-    let mut domain_ids = BTreeMap::<(Vec<ControlGuard>, Vec<LoopId>, bool), ControlDomainId>::new();
+    // Distinct links hold distinct guard sets, each naming its own edge, so a link is its set.
+    type DomainKey = (Option<GuardLinkId>, Vec<ControlGuard>, Vec<LoopId>, bool);
+    let mut domain_ids = BTreeMap::<DomainKey, ControlDomainId>::new();
     let mut domains = BTreeMap::new();
     let mut by_block = BTreeMap::new();
     for &block_addr in function.block_addrs() {
         // A block nothing reaches, or a pass that refused, claims no guard.
-        let state = states.remove(&block_addr).unwrap_or(ControlDomainState {
-            guards: BTreeSet::new(),
-            complete: false,
-        });
-        let guards = state.guards.into_iter().collect::<Vec<_>>();
+        let (branch, state) = match states.remove(&block_addr) {
+            Some(state) => (
+                (function.block_position(block_addr)).and_then(|at| chain[at]),
+                state,
+            ),
+            None => (
+                None,
+                ControlDomainState {
+                    guards: BTreeSet::new(),
+                    complete: false,
+                },
+            ),
+        };
+        let arms = state.guards.into_iter().collect::<Vec<_>>();
         let loops = loops_by_block.remove(&block_addr).unwrap_or_default();
-        let key = (guards.clone(), loops.clone(), state.complete);
+        let key = (branch, arms.clone(), loops.clone(), state.complete);
         let id = if let Some(id) = domain_ids.get(&key).copied() {
             id
         } else {
@@ -131,7 +191,8 @@ pub(crate) fn collect_control_domain_facts(
                 id,
                 ControlDomain {
                     id,
-                    guards,
+                    branch,
+                    arms,
                     loops,
                     complete: state.complete,
                 },
@@ -140,7 +201,52 @@ pub(crate) fn collect_control_domain_facts(
         };
         by_block.insert(block_addr, id);
     }
-    Ok(ControlDomainFacts { domains, by_block })
+    Ok(ControlDomainFacts {
+        domains,
+        by_block,
+        links,
+    })
+}
+
+/// Each reached block's innermost branch guard: its dominator's, or the guard of its one in-edge
+/// from a block it does not dominate (D1). The preorder visits a dominator first; `O(B + E)`.
+fn branch_chains(
+    function: &SSAFunction,
+    tested: &Tested,
+    reached: impl Fn(u64) -> bool,
+) -> (Vec<GuardLink>, Vec<Option<GuardLinkId>>) {
+    let domtree = function.domtree();
+    let mut links = Vec::<GuardLink>::new();
+    // By dense block position; a block the preorder does not visit has none.
+    let mut chain = vec![None; function.block_addrs().len()];
+    let place = |block| function.block_position(block);
+    for block in domtree.preorder() {
+        let parent = (domtree.idom(block).and_then(place)).and_then(|at| chain[at]);
+        // The entry has no forward in-edge: it dominates every block that reaches it.
+        let mut forward = (function.predecessors(block).into_iter())
+            .filter(|pred| reached(*pred) && !domtree.dominates(block, *pred));
+        let entering = match (forward.next(), forward.next()) {
+            (Some(pred), None) => control_guard_for_edge(function, tested, pred, block).0,
+            _ => None,
+        };
+        let link = match entering {
+            Some(ControlGuard::Branch { predicate, truth }) => {
+                links.push(GuardLink {
+                    predicate,
+                    truth,
+                    parent,
+                });
+                Some(GuardLinkId(
+                    u32::try_from(links.len() - 1).expect("fewer than 2^32 blocks"),
+                ))
+            }
+            _ => parent,
+        };
+        if let Some(at) = place(block) {
+            chain[at] = link;
+        }
+    }
+    (links, chain)
 }
 
 /// Meet two guard sets: what is true on both paths into a block.
@@ -286,9 +392,28 @@ pub(crate) fn meet_control_guards(
     met
 }
 
+/// Each block's predicate, by dense block position: the first its facts name.
+pub(crate) struct Tested(Vec<Option<PredicateId>>);
+
+impl Tested {
+    pub(crate) fn of(function: &SSAFunction, predicates: &PredicateFacts) -> Self {
+        let mut tested = vec![None; function.block_addrs().len()];
+        for fact in predicates.predicates.values() {
+            if let Some(at) = function.block_position(fact.block_addr) {
+                tested[at].get_or_insert(fact.id);
+            }
+        }
+        Self(tested)
+    }
+
+    fn at(&self, function: &SSAFunction, block: u64) -> Option<PredicateId> {
+        self.0[function.block_position(block)?]
+    }
+}
+
 pub(crate) fn control_guard_for_edge(
     function: &SSAFunction,
-    predicates: &PredicateFacts,
+    tested: &Tested,
     predecessor: u64,
     successor: u64,
 ) -> (Option<ControlGuard>, bool) {
@@ -303,12 +428,7 @@ pub(crate) fn control_guard_for_edge(
             if true_target == false_target {
                 return (None, *true_target == successor);
             }
-            let predicate = predicates
-                .predicates
-                .values()
-                .find(|fact| fact.block_addr == predecessor)
-                .map(|fact| fact.id);
-            let Some(predicate) = predicate else {
+            let Some(predicate) = tested.at(function, predecessor) else {
                 return (None, false);
             };
             if *true_target == successor {

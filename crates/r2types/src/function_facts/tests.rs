@@ -113,7 +113,6 @@ fn loop_carrier_coalescing_values_cover_every_program_point_role() {
                 },
             })
             .collect(),
-        ty: None,
     };
 
     assert_eq!(
@@ -161,7 +160,6 @@ fn coalescing_membership_is_order_independent_and_stack_slots_refuse_it() {
             updates,
             dominating_initializers,
             members,
-            ty: None,
         };
     let members = |values: Vec<u32>| {
         values
@@ -662,15 +660,6 @@ fn exact_source_param_slots_accept_exact_empty_interface() {
             .expect("empty resolver")
             .is_empty()
     );
-}
-
-fn test_control_domain() -> r2ssa::ControlDomain {
-    r2ssa::ControlDomain {
-        id: r2ssa::ControlDomainId(0),
-        guards: Vec::new(),
-        loops: Vec::new(),
-        complete: true,
-    }
 }
 
 #[test]
@@ -1294,7 +1283,10 @@ fn the_enriched_report_holds_the_projection_of_its_final_types() {
     // projects under the final types, and projecting writes no type.
     let report = canonical_report();
     assert!(!report.call_render.by_callsite.is_empty());
-    assert!(!report.control.control_domains.by_block.is_empty());
+    assert!(!report.control.control_domains.is_empty());
+    // The domains alone make the control facts non-empty.
+    assert!(!report.control.is_empty());
+    assert!(FunctionControlFacts::default().is_empty());
     let mut again = report.clone();
     let calls = CallFacts::project(
         source.as_ref(),
@@ -1808,7 +1800,6 @@ fn function_facts_owns_canonical_render_facts() {
                         width: 8,
                         object_offset: None,
                         materialize_result: false,
-                        control_domain: test_control_domain(),
                     },
                 },
             ),
@@ -1821,7 +1812,6 @@ fn function_facts_owns_canonical_render_facts() {
                         at: return_at,
                         value,
                         width: 8,
-                        control_domain: test_control_domain(),
                     },
                 },
             ),
@@ -1928,7 +1918,6 @@ fn function_render_facts_require_exact_array_access_identity() {
                     width: 4,
                     object_offset: None,
                     materialize_result: false,
-                    control_domain: test_control_domain(),
                 },
             },
         )]),
@@ -2045,7 +2034,6 @@ fn memory_access_lookup_requires_exact_address_space() {
                     width: 4,
                     object_offset: None,
                     materialize_result: false,
-                    control_domain: test_control_domain(),
                 },
             },
         )

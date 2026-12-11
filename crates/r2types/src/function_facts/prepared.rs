@@ -321,7 +321,6 @@ pub enum CertifiedEntity {
         updates: Vec<r2ssa::LoopCarrierUpdateFact>,
         dominating_initializers: Vec<r2ssa::LoopCarrierEdgeValue>,
         members: Vec<r2ssa::LoopCarrierMemberFact>,
-        ty: Option<CTypeLike>,
     },
 }
 
@@ -463,7 +462,6 @@ pub struct MemoryAccessRenderFact {
     /// True when one certified expression root contains multiple paths to this
     /// read and would duplicate the effect if rendered inline.
     pub materialize_result: bool,
-    pub control_domain: r2ssa::ControlDomain,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -496,7 +494,6 @@ pub struct ReturnValueRenderFact {
     pub at: r2ssa::InstId,
     pub value: r2ssa::ValueId,
     pub width: u32,
-    pub control_domain: r2ssa::ControlDomain,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1186,17 +1183,11 @@ pub(crate) fn prepared_guarded_phi_render_fact(
         .zip(graph.inputs(inst.id).iter().copied())
     {
         let predecessor = graph.block(*predecessor)?.addr;
-        let domain = prepared.control_domains().for_block(predecessor)?;
-        if !domain.complete {
-            return None;
-        }
+        let guards = prepared.control_domains().branch_guards(predecessor)?;
         let mut truths = BTreeMap::new();
         let mut conflicts = BTreeSet::new();
-        for guard in &domain.guards {
-            let r2ssa::ControlGuard::Branch { predicate, truth } = guard else {
-                continue;
-            };
-            record_guarded_phi_truth(&mut truths, &mut conflicts, *predicate, *truth);
+        for (predicate, truth) in guards {
+            record_guarded_phi_truth(&mut truths, &mut conflicts, predicate, truth);
         }
         for assumption in predicates
             .block_assumptions
@@ -1349,16 +1340,6 @@ pub(crate) fn prepared_render_facts(prepared: &r2ssa::SsaArtifact) -> FunctionRe
         .iter()
         .map(|(access, cert)| {
             let id = r2ssa::SemanticId::memory_access(*access);
-            let control_domain = prepared
-                .control_domains()
-                .for_block(
-                    prepared
-                        .graph()
-                        .block_addr_of(access.inst)
-                        .expect("memory certificate instruction stands in a block"),
-                )
-                .expect("memory certificate block has a control domain")
-                .clone();
             (
                 id,
                 CertifiedEffect::Memory {
@@ -1373,7 +1354,6 @@ pub(crate) fn prepared_render_facts(prepared: &r2ssa::SsaArtifact) -> FunctionRe
                         width: cert.width,
                         object_offset: cert.object_offset,
                         materialize_result: false,
-                        control_domain,
                     },
                 },
             )
@@ -1400,16 +1380,6 @@ pub(crate) fn prepared_render_facts(prepared: &r2ssa::SsaArtifact) -> FunctionRe
         .iter()
         .map(|cert| {
             let id = r2ssa::SemanticId::return_value(cert.at);
-            let control_domain = prepared
-                .control_domains()
-                .for_block(
-                    prepared
-                        .graph()
-                        .block_addr_of(cert.at)
-                        .expect("return certificate instruction stands in a block"),
-                )
-                .expect("return certificate block has a control domain")
-                .clone();
             (
                 id,
                 CertifiedEffect::Return {
@@ -1419,7 +1389,6 @@ pub(crate) fn prepared_render_facts(prepared: &r2ssa::SsaArtifact) -> FunctionRe
                         at: cert.at,
                         value: cert.value,
                         width: cert.width,
-                        control_domain,
                     },
                 },
             )
@@ -1555,7 +1524,6 @@ pub(crate) fn prepared_render_facts(prepared: &r2ssa::SsaArtifact) -> FunctionRe
                 updates: carrier.updates.clone(),
                 dominating_initializers: carrier.dominating_initializers.clone(),
                 members: carrier.members.clone(),
-                ty: None,
             },
         );
     }

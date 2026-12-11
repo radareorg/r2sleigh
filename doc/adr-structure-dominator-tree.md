@@ -700,3 +700,68 @@ returns and what `chain::link` reads.
   D604, `cmp bpl, 0x3d`); the chain refuses on condition 5, an arm holding the enclosing
   `for (;;)`'s `break`.
 - gzip O2-noinline 0x9c00: D604's `test edx, edx`; a `switch` since D604.
+
+## Round 20: linear guards, carriers and chains (D795)
+
+Perf item 8. Each rewrite computes the fact it replaces, so the census is byte-identical; what
+changes is the cost on the shapes `scripts/scaling.py` grades at N = 256.
+
+### Control domains as a chain
+
+The guard fixpoint was `S(b) = ⋂ (S(p) ∪ {g(p → b)})` over sets of guards with `S(root) = ∅`: a block at
+depth i of an if-chain held i guards, cloned per edge, `Θ(B · depth)` space and a height of every guard.
+
+- D1. An edge `u → v` dominates `b` iff `v` dominates `b` and every other in-edge of `v` leaves a
+  block `v` dominates. (⇐) a path to `b` first enters `v` by an edge whose source `v` does not
+  dominate, and only `u → v` is one. (⇒) given another in-edge `p → v` with `p` not dominated, a
+  path to `p` avoiding `v`, then `p → v`, then the tail after the last `v` of any path to `b`, misses
+  `u → v`.
+- D2. The branch part of the fixpoint is the guards of the dominating guarded edges: union-only
+  transfers make the system distributive, so its greatest fixpoint is the meet over paths, and a
+  branch guard names one edge. By D1 those edges are each block's one forward in-edge, at most one
+  per block of the dominator path, so `ControlDomainFacts` keeps a link `(guard, parent)` per such
+  block and `ControlDomain::branch` is the innermost link. Distinct links hold distinct sets, so
+  the domain ids and partition are as before.
+- Switch arms and completeness keep their fixpoint, now over states that hold arms only. The
+  height is still the whole guard universe's, so no block refuses that did not; the branch part
+  can no longer refuse at all.
+
+Checked by `control_domain_chains_equal_the_guard_fixpoint`: 1,000 random graphs with loops, edges
+back to the entry and irreducible cycles (199 of 2,000 in a trial), the chain against the old
+dataflow on every block. The unread control-domain copies in r2types' memory and return facts,
+`Θ(R · depth)` on many returns, are gone.
+
+### W1: carriers seeded by demand
+
+`loop_carrier_facts` queued every inner phi of the function for each loop, `Θ(K · I)`. A phi none of
+whose inputs is owned does nothing when taken (the first input's owners are absent, or the
+candidate set is cleared), and is queued again once an input gains an owner; dropping such no-op
+pops from an id-ordered queue leaves every effective pop in place. The seed is the inner phis that
+read an owned value. r2types' carrier type projection is deleted: it wrote a type on every carrier
+that no reader took (only stack slots' types are read), asking each member's parameter slot once per
+carrier, and a value is a member of every carrier of its span, `Θ(K³)` on `loop_chain`.
+
+### Compare chains settled once
+
+`fuse_compare_chains_in_function` starts a walk at each test not claimed, so a refused chain was
+walked again from each of its tests, and each step rebuilt the test (a fresh set of all values).
+Tests and links are now read once per block and a step is O(1). A link has one predecessor, so a
+walk can only come back to its head, whose test repeats a case: the cycle checks were that, and
+only the claimed check stays. Where a chain is refused as else-if and its walk stopped anywhere but
+at a test (a test can stop it for its selector or a repeated case, which depend on the start), the
+walk from its test at place i is the suffix: the same blocks, cases and stop. Its bodies rejoin
+unless a body is entered from a place before i, which one backward pass over the places answers;
+each test from the last place back to the first such entry is settled and not walked again. No
+later walk can claim a block of a settled suffix, since every test after a settled one is settled.
+
+SCCP's merge scan stops at bottom, and a merge at bottom is not scanned again: bottom absorbs every
+meet.
+
+### Open
+
+- Carrier members (`loop_carrier_member_rows`) hold every value of the carrier's storage span, so
+  `loop_chain` pays `O(K · |span|)` in the rows, the r2types bindings and the projection. The span is
+  the owner of that membership; the members should name the span, not copy it.
+- `nested_loops`: dominance frontiers, phi placement and the WTO hold `depth² / 2` entries.
+- `stack_slots_diamonds`: liveness and storage spans materialize a set per live block.
+- `shared_result_returns`: D443's per-return sets.

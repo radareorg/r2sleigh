@@ -210,7 +210,7 @@ impl FunctionControlFacts {
             && self.block_assumptions.is_empty()
             && self.loops.is_empty()
             && self.switches.is_empty()
-            && self.control_domains.by_block.is_empty()
+            && self.control_domains.is_empty()
     }
 
     pub fn branch_for_block(&self, block_addr: u64) -> Option<&BranchPredicateFact> {
@@ -305,26 +305,6 @@ impl FunctionRenderFacts {
             })
             .flatten()
             .copied()
-    }
-
-    /// Resolve a value carrying a direct parameter binding to one ABI slot.
-    ///
-    /// This deliberately does not walk expression inputs: an expression that
-    /// depends on one parameter is not necessarily identical to that parameter.
-    pub fn exact_parameter_slot_for_value(&self, value: r2ssa::ValueId) -> Option<usize> {
-        let mut slots = self.bindings_of(value).filter_map(|binding| {
-            let r2ssa::SemanticId::Parameter(slot) = binding else {
-                return None;
-            };
-            match self.certified_entities.get(binding) {
-                Some(CertifiedEntity::Parameter {
-                    slot: entity_slot, ..
-                }) if entity_slot == slot => usize::try_from(*slot).ok(),
-                _ => None,
-            }
-        });
-        let slot = slots.next()?;
-        slots.next().is_none().then_some(slot)
     }
 
     pub fn return_effect_id_for_inst(&self, inst: r2ssa::InstId) -> Option<r2ssa::SemanticId> {
@@ -990,35 +970,7 @@ impl SourceOwnedFunctionFacts {
         if let Some(param_slots) = param_slots.as_ref() {
             report.populate_array_access_render_facts_from_scalar_candidates(source, param_slots);
         }
-        report.populate_certified_loop_carrier_types(source);
     }
-}
-
-/// Each projected load's result and its member's type, from the graph the projection names.
-fn projected_load_types(source: &r2ssa::SsaArtifact) -> Vec<(r2ssa::ValueId, CTypeLike)> {
-    let Some(interface) = source.machine_context().function_interface() else {
-        return Vec::new();
-    };
-    let image = source.machine_context().data_structs();
-    let projections = source.aggregate_accesses();
-    (projections
-        .projections_for_revision(interface.revision_identity())
-        .into_iter())
-    .flat_map(BTreeMap::values)
-    .filter_map(|projection| {
-        let r2ssa::AggregateAccessBinding::Read { result } = projection.binding else {
-            return None;
-        };
-        let graph = match projection.graph {
-            r2ssa::GraphOf::Interface => interface.type_graph()?,
-            r2ssa::GraphOf::Image => &image?.graph,
-        };
-        Some((
-            result,
-            crate::convert::source_type_like(graph, projection.member_type_id)?,
-        ))
-    })
-    .collect()
 }
 
 fn exact_source_param_slot_resolver(source: &r2ssa::SsaArtifact) -> Option<ParamSlotResolver> {
@@ -1859,96 +1811,6 @@ impl FunctionFacts {
             };
             if let Some(reloads) = by_parameter.get(slot) {
                 home_reload_values.extend(reloads.iter().copied());
-            }
-        }
-    }
-
-    /// Attach one unambiguous certified type to each loop carrier.
-    ///
-    /// Carrier identity comes from prepared SSA. Types are projected only from
-    /// an exact parameter or return binding already authorized by the function
-    /// signature, or from an exact typed memory-access certificate. Conflicting
-    /// projections leave the carrier untyped.
-    #[cfg_attr(
-        dylint_lib = "r2sleigh_lints",
-        allow(
-            entity_keyed_map,
-            reason = "the members of one entity (a certificate, carrier, return or component): a few ids each, where a dense index would cost O(values) per entity"
-        )
-    )]
-    fn populate_certified_loop_carrier_types(&mut self, source: &r2ssa::SsaArtifact) {
-        let signature = self.types.render_authorized_signature().cloned();
-        let mut memory_value_types = r2ssa::dense::IdMap::<r2ssa::ValueId, CTypeLike>::default();
-        let mut conflicting_memory_values = r2ssa::dense::IdSet::default();
-        // A loaded value's type is its projected member's, in the member's graph (D348).
-        for (value, ty) in projected_load_types(source) {
-            match memory_value_types.get(value) {
-                None => {
-                    memory_value_types.insert(value, ty);
-                }
-                Some(existing) if *existing == ty => {}
-                Some(_) => {
-                    conflicting_memory_values.insert(value);
-                }
-            }
-        }
-        for value in conflicting_memory_values {
-            memory_value_types.remove(value);
-        }
-        let return_values = self
-            .render
-            .return_effects()
-            .map(|fact| fact.value)
-            .collect::<r2ssa::dense::IdSet<_>>();
-        let carriers = self
-            .render
-            .loop_carriers()
-            .filter_map(|entity| match entity {
-                CertifiedEntity::LoopCarrier { id, members, .. } => Some((*id, members.clone())),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-
-        for (id, members) in carriers {
-            let mut candidates = Vec::<CTypeLike>::new();
-            let carrier_values = members
-                .into_iter()
-                .map(|member| member.value)
-                .collect::<BTreeSet<_>>();
-            for value in &carrier_values {
-                if let Some(slot) = self.render.exact_parameter_slot_for_value(*value)
-                    && let Some(ty) = signature
-                        .as_ref()
-                        .and_then(|signature| signature.params.get(slot))
-                        .and_then(|param| param.ty.clone())
-                    && !candidates.contains(&ty)
-                {
-                    candidates.push(ty);
-                }
-                if let Some(ty) = memory_value_types.get(*value).cloned()
-                    && !candidates.contains(&ty)
-                {
-                    candidates.push(ty);
-                }
-            }
-            if carrier_values
-                .iter()
-                .any(|value| return_values.contains(*value))
-                && let Some(ty) = signature
-                    .as_ref()
-                    .and_then(|signature| signature.ret_type.clone())
-                && !candidates.contains(&ty)
-            {
-                candidates.push(ty);
-            }
-            let [ty] = candidates.as_slice() else {
-                continue;
-            };
-            if let Some(CertifiedEntity::LoopCarrier {
-                ty: carrier_type, ..
-            }) = self.render.certified_entities.get_mut(&id)
-            {
-                *carrier_type = Some(ty.clone());
             }
         }
     }

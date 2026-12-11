@@ -2775,9 +2775,10 @@ fn control_domains_intersect_shared_default_paths() {
         .for_block(0x1080)
         .expect("nested true domain");
     assert!(nested.complete);
+    let domains = artifact.control_domains();
     assert_eq!(
-        nested.guards,
-        vec![
+        domains.guards(nested).collect::<BTreeSet<_>>(),
+        BTreeSet::from([
             ControlGuard::Branch {
                 predicate: root_predicate,
                 truth: true,
@@ -2786,7 +2787,7 @@ fn control_domains_intersect_shared_default_paths() {
                 predicate: nested_predicate,
                 truth: true,
             },
-        ]
+        ])
     );
 
     let shared_default = artifact
@@ -2794,13 +2795,46 @@ fn control_domains_intersect_shared_default_paths() {
         .for_block(0x1044)
         .expect("shared default domain");
     assert!(shared_default.complete);
-    assert!(shared_default.guards.is_empty());
+    assert_eq!(domains.guards(shared_default).count(), 0);
     let merge = artifact
         .control_domains()
         .for_block(0x10c0)
         .expect("merge domain");
     assert!(merge.complete);
-    assert!(merge.guards.is_empty());
+    assert_eq!(domains.guards(merge).count(), 0);
+}
+
+#[test]
+fn control_domains_answer_branch_guards_by_block() {
+    let artifact = SsaArtifact::for_decompile(
+        &[
+            conditional_block(0x1000, 0, 0x1040),
+            branch_block(0x1004, 0x1080),
+            branch_block(0x1040, 0x1080),
+            R2ILBlock::new(0x1080, 4),
+        ],
+        None,
+    )
+    .expect("prepared SSA");
+    let domains = artifact.control_domains();
+    assert!(!domains.is_empty());
+    assert!(super::ControlDomainFacts::default().is_empty());
+    let predicate = (artifact.predicates().predicates.values())
+        .find(|fact| fact.block_addr == 0x1000)
+        .expect("the test's predicate")
+        .id;
+    let guards = |block| {
+        domains
+            .branch_guards(block)
+            .map(Iterator::collect::<Vec<_>>)
+    };
+    assert_eq!(guards(0x1040), Some(vec![(predicate, true)]));
+    assert_eq!(guards(0x1004), Some(vec![(predicate, false)]));
+    assert_eq!(guards(0x1080), Some(Vec::new()));
+    assert_eq!(
+        super::SemanticId::Predicate(predicate).to_string(),
+        format!("predicate:{}", predicate.0)
+    );
 }
 
 #[test]
@@ -2947,4 +2981,111 @@ fn a_convention_result_read_only_by_the_return_is_the_call_result() {
     .expect("the returned clobber is this call's result");
     // Nothing in the body reads it, which is what the use list alone gets wrong.
     assert!(graph.use_sites(found.value).is_empty());
+}
+
+/// The branch-guard dataflow D2 replaced: each block's guards and completeness, reached blocks only.
+fn guard_fixpoint(artifact: &SsaArtifact) -> BTreeMap<u64, super::ControlDomainState> {
+    use super::{ControlDomainState, Tested, control_guard_for_edge, insert_control_guard};
+    let function = artifact.function();
+    let tested = Tested::of(function, artifact.predicates());
+    let entered = ControlDomainState {
+        guards: BTreeSet::new(),
+        complete: true,
+    };
+    let edge = |predecessor, block, state: &ControlDomainState| {
+        if block == function.root() {
+            return entered.clone();
+        }
+        let mut along = state.clone();
+        let (guard, complete) = control_guard_for_edge(function, &tested, predecessor, block);
+        if let Some(guard) = guard {
+            insert_control_guard(&mut along.guards, guard, &BTreeMap::new());
+        }
+        along.complete &= complete;
+        along
+    };
+    let meet = |state: &mut ControlDomainState, other: &ControlDomainState| {
+        state.guards.retain(|guard| other.guards.contains(guard));
+        state.complete &= other.complete;
+    };
+    let solved = crate::fixpoint::forward_on_edges(
+        function,
+        "control-domains-oracle",
+        usize::MAX - 1,
+        entered.clone(),
+        meet,
+        edge,
+        |_, state| state.clone(),
+    );
+    solved.expect("no bound on the oracle").entry
+}
+
+/// Whether a cycle is left once every edge to a dominator is taken away.
+fn irreducible(function: &crate::SSAFunction, reached: usize) -> bool {
+    let forward = |block: u64| {
+        (function.successors(block).into_iter())
+            .filter(move |&succ| !function.dominates(succ, block))
+    };
+    let mut indegree = BTreeMap::<u64, usize>::new();
+    let reachable = |block: &&u64| function.dominates(function.root(), **block);
+    let edges = function.block_addrs().iter().filter(reachable);
+    for succ in edges.flat_map(|&block| forward(block)) {
+        *indegree.entry(succ).or_default() += 1;
+    }
+    let mut ready = vec![function.root()];
+    let mut left = reached;
+    while let Some(block) = ready.pop() {
+        left -= 1;
+        ready.extend(forward(block).filter(|succ| {
+            let count = indegree.get_mut(succ).expect("counted");
+            *count -= 1;
+            *count == 0
+        }));
+    }
+    left > 0
+}
+
+/// D2 against the dataflow it replaced: on random graphs with loops, irreducible cycles and
+/// edges back to the entry, every block's branch guards are the guarded edges dominating it.
+#[test]
+fn control_domain_chains_equal_the_guard_fixpoint() {
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = |bound: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % bound
+    };
+    let (mut cyclic, mut guarded) = (0, 0);
+    for _ in 0..1000 {
+        let count = 2 + next(14);
+        let addr = |index: u64| 0x1000 + 4 * index;
+        let blocks = (0..count)
+            .map(|index| match next(4) {
+                _ if index + 1 == count => R2ILBlock::new(addr(index), 4),
+                0 | 1 => conditional_block(addr(index), index % 3, addr(next(count))),
+                2 => branch_block(addr(index), addr(next(count))),
+                _ => R2ILBlock::new(addr(index), 4),
+            })
+            .collect::<Vec<_>>();
+        let Some(artifact) = SsaArtifact::for_symbolic(&blocks, None) else {
+            continue;
+        };
+        let solved = guard_fixpoint(&artifact);
+        let domains = artifact.control_domains();
+        for &block in artifact.function().block_addrs() {
+            let domain = domains.for_block(block).expect("every block has a domain");
+            let expected = solved.get(&block).cloned().unwrap_or_default();
+            let guards = domains.guards(domain).collect::<BTreeSet<_>>();
+            assert_eq!(guards, expected.guards, "{block:#x} of {blocks:?}");
+            assert_eq!(
+                domain.complete,
+                expected.complete && solved.contains_key(&block)
+            );
+            guarded += guards.len();
+        }
+        cyclic += usize::from(irreducible(artifact.function(), solved.len()));
+    }
+    assert!(guarded > 1000, "the graphs hold guards: {guarded}");
+    assert!(cyclic > 10, "the graphs hold irreducible cycles: {cyclic}");
 }

@@ -17,6 +17,7 @@ exact where Ir is noisy, and cheap enough to run at sizes where n^2 outgrows P*n
 dimension names each call site whose own visits more than triple from N to 2N.
 """
 import argparse
+import concurrent.futures
 import os
 import re
 import subprocess
@@ -30,7 +31,10 @@ from census import printed_scan_sites, printed_stats  # noqa: E402
 BUDGET = 2.3
 # A dimension graded past N = 64: a superlinear term with a small constant passes there (D693's
 # reaching walks read 2.07 at 64 and 2.42 at 512 in one block; D457's 2.26 at 64, 2.44 at 128).
-N_OF = {"calls_in_one_block": 256, "calls_across_blocks": 128, "rmw_round_trips": 128}
+N_OF = {"calls_in_one_block": 256, "calls_across_blocks": 128, "rmw_round_trips": 128,
+        # Item 8's shapes (D795): their quadratic terms have small constants, so N = 64 hides them.
+        "loop_chain": 256, "nested_loops": 256, "ladder": 256, "shared_result_returns": 256,
+        "compare_return_arms": 256, "lane_write_returns": 256, "stack_slots_diamonds": 256}
 # Element visits at METER_N: a linear pass reads 2 exactly but for its constant terms (D417).
 SCAN_BUDGET = 2.05
 METER_N = 512
@@ -39,14 +43,22 @@ SITE_GROWTH = 3.0
 # A dimension that fails today: the row that owns its cost, and the growth it is held at or None.
 # It fails once within budget (delete the entry) and, where held, above HELD_SLACK over its growth.
 # rmw_round_trips: memory SSA asks every held location per access, Ir 2.435 at N = 128 (D457).
-OPEN = {"rmw_round_trips": ("D457", None)}
+OPEN = {"rmw_round_trips": ("D457", None),
+        # Carrier members hold every value of their storage span, O(loops * span) (D795).
+        "loop_chain": ("D795", None),
+        # Frontiers, phi placement and the WTO hold depth^2 / 2 entries (D795).
+        "nested_loops": ("D795", None),
+        # FunctionLiveOut's per-return sets walk back to the one write (D443's open part).
+        "shared_result_returns": ("D443", None),
+        # Liveness and storage spans materialize a set per live block (D795).
+        "stack_slots_diamonds": ("D795", None)}
 # Element visits are exact, so a meter hold pins its growth: a new superlinear term fails even in
-# a file its row owns. None is open (D443 closed its walk per return).
-SCAN_OPEN = {}
+# a file its row owns. shared_result_returns: one write behind n returns, D443's per-return sets.
+SCAN_OPEN = {"shared_result_returns": ("D443", 2.14)}
 HELD_SLACK = 0.01
 # The files whose superlinear sites each open row owns, each walk counted at the code that asked
 # for it; a site elsewhere fails in any dimension.
-OPEN_SITES = {}
+OPEN_SITES = {"D443": ("crates/r2ssa/src/semantic/mod.rs",)}
 START = "_start:\n    call f\n    mov $60, %eax\n    xor %edi, %edi\n    syscall\n"
 
 
@@ -110,6 +122,63 @@ def rmw_round_trips(n):
                  f"    pop %rbx\n    ret\n")
 
 
+def arms(body, extra=""):
+    """`f` around `body`, saving the register its arms restore."""
+    return "s", f".text\n.globl _start\n{START}{extra}f:\n    push %rbx\n{body}    pop %rbx\n    ret\n"
+
+
+def loop_chain(n):
+    """n sequential loops: a guard set per block or a carrier scan per loop is O(n^2) (item 8)."""
+    return arms("    xor %eax, %eax\n" + "".join(
+        f"    mov $3, %rcx\n.Lc{i}:\n    add ${i + 1}, %rax\n    sub $1, %rcx\n    jnz .Lc{i}\n" for i in range(n)))
+
+
+def nested_loops(n):
+    """n nested loops: frontiers and the WTO hold n^2 / 2 entries (item 8)."""
+    regs = ["%rcx", "%rdx", "%rsi", "%r8", "%r9", "%r10", "%r11"]
+    opens = "".join(f"    mov $3, {regs[i % 7]}\n.Lh{i}:\n" for i in range(n))
+    closes = "".join(f"    sub $1, {regs[i % 7]}\n    jnz .Lh{i}\n" for i in reversed(range(n)))
+    return arms("    xor %eax, %eax\n" + opens + "    add $1, %rax\n" + closes)
+
+
+def ladder(n):
+    """an if-chain whose n arms jump to one tail: a guard set per block and a chain walk per
+    test are O(n^2) (item 8)."""
+    return arms("    xor %eax, %eax\n" + "".join(
+        f"    cmp ${i}, %edi\n    jne 1f\n    add ${i + 1}, %rax\n    jmp .Lend\n1:\n" for i in range(n)) + ".Lend:\n")
+
+
+def shared_result_returns(n):
+    """one result written at the top and n compare arms each returning it: a walk back per
+    return is O(n^2) (D443)."""
+    return arms("    mov %esi, %eax\n" + "".join(
+        f"    cmp ${i}, %edi\n    jne 1f\n    pop %rbx\n    ret\n1:\n" for i in range(n)))
+
+
+def compare_return_arms(n):
+    """n compare arms each returning its own constant (D443)."""
+    return arms("".join(
+        f"    cmp ${i}, %edi\n    jne 1f\n    mov ${i * 7 + 1}, %eax\n    pop %rbx\n    ret\n1:\n"
+        for i in range(n)) + "    xor %eax, %eax\n")
+
+
+def lane_write_returns(n):
+    """each arm writes %al and may return: every return hands back the lane chain (D443)."""
+    return arms("    mov %rsi, %rax\n" + "".join(
+        f"    mov ${i & 0x7f}, %al\n    cmp ${i}, %edi\n    jne 1f\n    pop %rbx\n    ret\n1:\n"
+        for i in range(n)))
+
+
+def stack_slots_diamonds(n):
+    """n slots each written in one arm of a diamond, then all read: live sets per block are
+    O(n^2) (D457)."""
+    frame = 8 * (n + 1)
+    zero = "".join(f"    movq $0, {8 * i}(%rsp)\n" for i in range(n))
+    body = "".join(f"    test ${1 << (i % 30)}, %edi\n    je 1f\n    mov %rsi, {8 * i}(%rsp)\n1:\n" for i in range(n))
+    reads = "".join(f"    add {8 * i}(%rsp), %rax\n" for i in range(n))
+    return arms(f"    sub ${frame}, %rsp\n    xor %eax, %eax\n{zero}{body}{reads}    add ${frame}, %rsp\n")
+
+
 DIMENSIONS = {
     "calls_in_one_block": calls_in_one_block,
     "calls_across_blocks": calls_across_blocks,
@@ -118,6 +187,13 @@ DIMENSIONS = {
     "halting_calls": halting_calls,
     "escaped_locals": escaped_locals,
     "rmw_round_trips": rmw_round_trips,
+    "loop_chain": loop_chain,
+    "nested_loops": nested_loops,
+    "ladder": ladder,
+    "shared_result_returns": shared_result_returns,
+    "compare_return_arms": compare_return_arms,
+    "lane_write_returns": lane_write_returns,
+    "stack_slots_diamonds": stack_slots_diamonds,
 }
 
 
@@ -136,7 +212,7 @@ def build(kind, source, out):
 
 def instructions(r2s, binary, address, work):
     """Instructions callgrind counts for one `aa; pdd @ address` process."""
-    out = Path(work) / "callgrind.out"
+    out = Path(work) / f"{Path(binary).name}.callgrind"
     done = subprocess.run(["valgrind", "--tool=callgrind", f"--callgrind-out-file={out}", r2s, "-q", "-c",
                            f"aa; pdd @ {address}", str(binary)],
                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
@@ -227,7 +303,9 @@ def main():
                 sizes.append((binary, build(kind, source, binary)))
             return sizes
 
-        for name in args.only or DIMENSIONS:
+        def graded(name):
+            """The dimension's table rows, failures and site lines; a pure function of the builds."""
+            lines, reasons, sites = [], [], []
             rows = []
             if args.r2s:
                 n = args.n or N_OF.get(name, 64)
@@ -240,13 +318,22 @@ def main():
             for label, counts, budget, open_rows, grown in rows:
                 ratio = growth(*counts)
                 shown = "n/a" if ratio is None else f"{ratio:.3f}"
-                print(f"| {name} | {label} | {counts[0]:,} | {counts[1]:,} | {counts[2]:,} | {shown} |",
-                      flush=True)
-                for _, shown in grown:
-                    print(f"{name}: {shown}", file=sys.stderr)
-                failed.extend(f"{label}: {reason}" for reason in unowned(name, grown))
+                lines.append(f"| {name} | {label} | {counts[0]:,} | {counts[1]:,} | {counts[2]:,} | {shown} |")
+                sites.extend(f"{name}: {shown}" for _, shown in grown)
+                reasons.extend(f"{label}: {reason}" for reason in unowned(name, grown))
                 if reason := verdict(name, ratio, budget, open_rows):
-                    failed.append(f"{label}: {reason}")
+                    reasons.append(f"{label}: {reason}")
+            return lines, reasons, sites
+
+        # Each dimension builds and counts its own files, so they run side by side; the table
+        # keeps the dimensions' order.
+        names = args.only or list(DIMENSIONS)
+        with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 1) as pool:
+            for lines, reasons, sites in pool.map(graded, names):
+                print("\n".join(lines), flush=True)
+                for line in sites:
+                    print(line, file=sys.stderr)
+                failed.extend(reasons)
     for line in failed:
         print(line, file=sys.stderr)
     if failed:

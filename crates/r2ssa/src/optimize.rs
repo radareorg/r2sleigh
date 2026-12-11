@@ -3,7 +3,7 @@
 //! This module applies a sequence of lightweight, SSA-safe optimizations
 //! intended to simplify analysis and decompilation output.
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeSet, VecDeque};
 
 use crate::control::{SsaExecutionStopReason, SsaWorkControl};
@@ -331,6 +331,9 @@ fn evaluate_phi_sccp(
             continue;
         }
         value = value.meet(get_lattice_value(values, *src, lattice));
+        if value == LatticeValue::Bottom {
+            break;
+        }
     }
     value
 }
@@ -414,6 +417,11 @@ impl Sccp<'_> {
     }
 
     fn evaluate_phi(&mut self, phi: &PhiNode<VarId>, block_addr: u64) {
+        // Bottom absorbs every meet, so a merge there stays there: each merge scans its inputs
+        // only while it can still move, O(height * inputs) for all its edges (D795).
+        if self.lattice[phi.dst] == LatticeValue::Bottom {
+            return;
+        }
         let value = evaluate_phi_sccp(
             phi,
             &self.executable,
@@ -1077,11 +1085,65 @@ fn inst_combine(func: &mut SSAFunction, stats: &mut OptimizationStats) -> bool {
 /// the source wrote. Always runs: the graph is what every later stage reads.
 /// One equality test a block ends in: `selector == value` sends control to
 /// `equal`, anything else to `other`.
+#[derive(Clone, Copy)]
 struct EqualityTest {
     selector: VarId,
     value: u64,
     equal: u64,
     other: u64,
+}
+
+/// Whether a walk from `addr` is spared: its block is fused, or its walk is a settled suffix.
+#[cfg_attr(test, mutants::skip)] // A settled walk is refused the same way, so sparing it changes only cost.
+fn decided(claimed: &FxHashSet<u64>, settled: &FxHashSet<u64>, addr: u64) -> bool {
+    claimed.contains(&addr) || settled.contains(&addr)
+}
+
+/// The tests of a chain refused as else-if whose walks, its suffixes, are refused the same way:
+/// no body at or after them is entered from before them (doc/adr-structure-dominator-tree.md).
+fn settled_suffixes(
+    func: &SSAFunction,
+    places: &mut [usize],
+    order: &[u64],
+    cases: &[(u64, u64)],
+    tested_at: &[usize],
+) -> Vec<u64> {
+    // `places` is every block's place in the chain by dense position, unplaced again on return.
+    for (at, block) in order.iter().enumerate() {
+        places[func
+            .block_position(*block)
+            .expect("a chain block is a block")] = at;
+    }
+    let placed = |block: u64| func.block_position(block).map(|position| places[position]);
+    // A body in the chain is a link a suffix's walk does not hold: its verdict is not the chain's.
+    let inside =
+        (cases.iter()).any(|(_, target)| placed(*target).is_some_and(|at| at != usize::MAX));
+    let mut entered_from = vec![usize::MAX; order.len()];
+    for ((_, target), &at) in cases.iter().zip(tested_at) {
+        let first = (func.predecessors(*target).into_iter())
+            .filter_map(placed)
+            .min()
+            .unwrap_or(usize::MAX);
+        entered_from[at] = entered_from[at].min(first);
+    }
+    for block in order {
+        places[func
+            .block_position(*block)
+            .expect("a chain block is a block")] = usize::MAX;
+    }
+    if inside {
+        return Vec::new();
+    }
+    let mut settled = Vec::new();
+    let mut reach = usize::MAX;
+    for at in (1..order.len()).rev() {
+        reach = reach.min(entered_from[at]);
+        if reach < at {
+            break;
+        }
+        settled.push(order[at]);
+    }
+    settled
 }
 
 /// A comparison chain, fused into the multiway branch it lowers.
@@ -1121,18 +1183,12 @@ fn fuse_compare_chains_in_function(func: &mut SSAFunction, stats: &mut Optimizat
         }
         Some((root(selector), value))
     };
-    // The test a condition is, through its copies and negations. Each step
-    // reads an operand of the operation before it, and `define` names no
-    // phi, so the walk runs down one acyclic definition chain; the visited
-    // set states that bound instead of a count.
+    // The test a condition is, through its copies and negations. `define` names no phi, so the
+    // walk runs down one acyclic definition chain, at most one step per value.
     let equality = |var: VarId| {
         let mut current = root(var);
         let mut negated = false;
-        let mut visited = IdSet::new(func.values().len());
-        loop {
-            if !visited.insert(current) {
-                return None;
-            }
+        for _ in 0..=func.values().len() {
             match define(current)? {
                 SSAOp::BoolNot { src, .. } => {
                     negated = !negated;
@@ -1149,8 +1205,9 @@ fn fuse_compare_chains_in_function(func: &mut SSAFunction, stats: &mut Optimizat
                 _ => return None,
             }
         }
+        None
     };
-    let test_of = |addr: u64| {
+    let test_at = |addr: u64| {
         let block = func.get_block(addr)?;
         let SSAOp::CBranch { cond, .. } = block.ops().last()? else {
             return None;
@@ -1180,7 +1237,7 @@ fn fuse_compare_chains_in_function(func: &mut SSAFunction, stats: &mut Optimizat
     };
     // A block that computes nothing the fused branch does not: values only,
     // no memory and no call, and it is entered from the chain alone.
-    let pure_link = |addr: u64| {
+    let pure_link_at = |addr: u64| {
         let block = func.get_block(addr)?;
         if !block.phis().is_empty() || func.predecessors(addr).len() != 1 {
             return None;
@@ -1203,6 +1260,16 @@ fn fuse_compare_chains_in_function(func: &mut SSAFunction, stats: &mut Optimizat
         }) || body.iter().all(|op| matches!(op, SSAOp::Nop));
         pure.then(|| last.clone())
     };
+    // Each block's test and link, read once: a refused chain is walked again from each of its
+    // tests, so a walk step must cost O(1) (D795).
+    let tests = (func.block_addrs().iter())
+        .filter_map(|&addr| Some((addr, test_at(addr)?)))
+        .collect::<FxHashMap<_, _>>();
+    let test_of = |addr: u64| tests.get(&addr).copied();
+    let link_ends = (func.block_addrs().iter())
+        .filter_map(|&addr| Some((addr, pure_link_at(addr)?)))
+        .collect::<FxHashMap<_, _>>();
+    let pure_link = |addr: u64| link_ends.get(&addr);
 
     struct Fusion {
         block: u64,
@@ -1213,19 +1280,26 @@ fn fuse_compare_chains_in_function(func: &mut SSAFunction, stats: &mut Optimizat
     }
     let mut fusions: Vec<Fusion> = Vec::new();
     let mut claimed = FxHashSet::default();
+    // Tests whose own walk is a known suffix of a refused one and is refused the same way.
+    let mut settled = FxHashSet::default();
+    let mut places = vec![usize::MAX; func.block_addrs().len()];
     for addr in func.block_addrs().to_vec() {
-        if claimed.contains(&addr) {
+        if decided(&claimed, &settled, addr) {
             continue;
         }
         let Some(head) = test_of(addr) else {
             continue;
         };
         let mut cases = vec![(head.value, head.equal)];
+        // Each case's test, by its place in the chain: the head is 0, the n-th link n.
+        let mut tested_at = vec![0];
+        let mut values = FxHashSet::from_iter([head.value]);
         let mut links = Vec::new();
         let mut cur = head.other;
         loop {
-            if cur == addr || links.contains(&cur) || claimed.contains(&cur) {
-                r2il::refusal_evidence!("fuse-compare-chain", "{addr:#x}: {cur:#x} closes a cycle");
+            // A link has one predecessor, so a walk returns only to its head, whose case repeats.
+            if claimed.contains(&cur) {
+                r2il::refusal_evidence!("fuse-compare-chain", "{addr:#x}: {cur:#x} is fused");
                 break;
             }
             let Some(last) = pure_link(cur) else {
@@ -1259,7 +1333,7 @@ fn fuse_compare_chains_in_function(func: &mut SSAFunction, stats: &mut Optimizat
                     // them a test reads: the copies of an extension share
                     // its view, not a root any of them can be named by.
                     if !views.same_bits(test.selector, head.selector)
-                        || cases.iter().any(|(value, _)| *value == test.value)
+                        || values.contains(&test.value)
                     {
                         r2il::refusal_evidence!(
                             "fuse-compare-chain",
@@ -1271,7 +1345,9 @@ fn fuse_compare_chains_in_function(func: &mut SSAFunction, stats: &mut Optimizat
                         break;
                     }
                     cases.push((test.value, test.equal));
+                    values.insert(test.value);
                     links.push(cur);
+                    tested_at.push(links.len());
                     cur = test.other;
                 }
                 _ => break,
@@ -1297,6 +1373,20 @@ fn fuse_compare_chains_in_function(func: &mut SSAFunction, stats: &mut Optimizat
                 "{addr:#x}: {} tests whose bodies rejoin, left as else-if",
                 cases.len()
             );
+            // A walk from a later test stops at `cur` too unless a test stopped it: its selector
+            // or a repeated case depends on where the walk started.
+            let anywhere = !matches!(pure_link(cur), Some(SSAOp::CBranch { .. }));
+            if anywhere {
+                let order = std::iter::once(addr).chain(links.iter().copied());
+                let order = order.collect::<Vec<_>>();
+                settled.extend(settled_suffixes(
+                    func,
+                    &mut places,
+                    &order,
+                    &cases,
+                    &tested_at,
+                ));
+            }
             continue;
         }
         if cases.iter().any(|(_, target)| chain.contains(target)) || chain.contains(&default) {
@@ -2841,6 +2931,67 @@ mod sccp_tests {
         );
     }
 
+    fn diamond(left: u64, right: u64) -> SSAFunction {
+        let arm = |addr, value| R2ILBlock {
+            addr,
+            size: 4,
+            ops: vec![
+                R2ILOp::Copy {
+                    dst: make_reg(0, 8),
+                    src: make_const(value, 8),
+                },
+                R2ILOp::Branch {
+                    target: make_const(0x100c, 8),
+                },
+            ],
+            ..Default::default()
+        };
+        raw_func(vec![
+            R2ILBlock {
+                addr: 0x1000,
+                size: 4,
+                ops: vec![R2ILOp::CBranch {
+                    target: make_const(0x1008, 8),
+                    cond: make_reg(16, 1),
+                }],
+                ..Default::default()
+            },
+            arm(0x1004, left),
+            arm(0x1008, right),
+            R2ILBlock {
+                addr: 0x100c,
+                size: 4,
+                ops: vec![
+                    R2ILOp::IntAdd {
+                        dst: make_reg(8, 8),
+                        a: make_reg(0, 8),
+                        b: make_const(1, 8),
+                    },
+                    R2ILOp::Return {
+                        target: make_ram(0, 8),
+                    },
+                ],
+                ..Default::default()
+            },
+        ])
+    }
+
+    #[test]
+    fn sccp_merges_equal_constants_and_only_those() {
+        let folded = |func: &SSAFunction, value: u64| {
+            sccp(func).0.iter().any(|(_, constant)| *constant == value)
+        };
+        assert!(
+            folded(&diamond(10, 10), 11),
+            "both arms carry 10, so the sum is 11"
+        );
+        let apart = diamond(10, 20);
+        assert!(
+            !folded(&apart, 11) && !folded(&apart, 21),
+            "the arms disagree"
+        );
+    }
+
     #[test]
     fn sccp_params_stay_bottom() {
         let func = raw_func(vec![R2ILBlock {
@@ -3352,6 +3503,125 @@ mod chain_tests {
                 .all(|(pred, _)| *pred == 0x1000 || *pred == 0x100c)),
             "phi sources: {:?}",
             merge.phis()
+        );
+    }
+
+    /// Four tests on one selector; the first and third share a body, which every other block
+    /// enters from a test of its own.
+    fn shared_body_chain() -> Vec<R2ILBlock> {
+        let mut head = vec![R2ILOp::IntAnd {
+            dst: r(8, 8),
+            a: r(0, 8),
+            b: c(7, 8),
+        }];
+        head.extend(test(1, 0x1030, false));
+        vec![
+            block(0x1000, head),
+            block(0x1004, test(2, 0x1020, false)),
+            block(0x1008, test(3, 0x1030, false)),
+            block(0x100c, test(4, 0x1024, false)),
+            block(
+                0x1010,
+                vec![R2ILOp::Branch {
+                    target: c(0x1040, 8),
+                }],
+            ),
+            block(0x1020, body(2, 0x1040)),
+            block(0x1024, body(4, 0x1040)),
+            block(0x1030, body(1, 0x1040)),
+            block(0x1040, vec![R2ILOp::Return { target: r(0, 8) }]),
+        ]
+    }
+
+    #[test]
+    fn a_refused_chain_settles_only_the_suffixes_no_earlier_test_enters() {
+        let func = SSAFunction::from_blocks_raw_no_arch(&shared_body_chain())
+            .expect("raw SSA function should build");
+        let cases = [(1, 0x1030), (2, 0x1020), (3, 0x1030), (4, 0x1024)];
+        // The body of 3 is entered from the head, so only the walk from the last test is settled.
+        let mut places = vec![usize::MAX; func.block_addrs().len()];
+        let order = [0x1000, 0x1004, 0x1008, 0x100c];
+        assert_eq!(
+            settled_suffixes(&func, &mut places, &order, &cases, &[0, 1, 2, 3]),
+            vec![0x100c]
+        );
+        assert!(places.iter().all(|place| *place == usize::MAX));
+        // A body that is itself a test of the chain settles nothing.
+        let looped = [(1, 0x1030), (2, 0x1008), (3, 0x1024)];
+        assert_eq!(
+            settled_suffixes(&func, &mut places, &order[..3], &looped, &[0, 1, 2]),
+            Vec::<u64>::new()
+        );
+        // With no body shared every suffix is settled, the last first.
+        let apart = [(1, 0x1030), (2, 0x1020), (3, 0x1024)];
+        assert_eq!(
+            settled_suffixes(&func, &mut places, &order[..3], &apart, &[0, 1, 2]),
+            vec![0x1008, 0x1004]
+        );
+    }
+
+    #[test]
+    fn a_suffix_of_a_refused_chain_still_fuses() {
+        let mut func = SSAFunction::from_blocks_raw_no_arch(&shared_body_chain())
+            .expect("raw SSA function should build");
+        optimize_function(&mut func, &OptimizationConfig::default());
+        assert!(matches!(
+            func.cfg().get_block(0x1000).expect("head").terminator,
+            BlockTerminator::ConditionalBranch { .. }
+        ));
+        assert_eq!(
+            func.cfg()
+                .get_block(0x1004)
+                .expect("second test")
+                .terminator,
+            BlockTerminator::Switch {
+                cases: vec![(2, 0x1020), (3, 0x1030), (4, 0x1024)],
+                default: Some(0x1040),
+            }
+        );
+    }
+
+    #[test]
+    fn a_walk_stopped_by_a_repeated_case_settles_nothing() {
+        // The head's walk stops at the second `== 1`; the walk from `== 2` passes it, and the
+        // body of 2 falls into that test's body, so it fuses.
+        let mut head = vec![R2ILOp::IntAnd {
+            dst: r(8, 8),
+            a: r(0, 8),
+            b: c(7, 8),
+        }];
+        head.extend(test(1, 0x1030, false));
+        let blocks = vec![
+            block(0x1000, head),
+            block(0x1004, test(2, 0x1020, false)),
+            block(0x1008, test(1, 0x1024, false)),
+            block(
+                0x100c,
+                vec![R2ILOp::Branch {
+                    target: c(0x1040, 8),
+                }],
+            ),
+            block(0x1020, body(2, 0x1024)),
+            block(0x1024, body(4, 0x1040)),
+            block(0x1030, body(1, 0x1040)),
+            block(0x1040, vec![R2ILOp::Return { target: r(0, 8) }]),
+        ];
+        let mut func =
+            SSAFunction::from_blocks_raw_no_arch(&blocks).expect("raw SSA function should build");
+        optimize_function(&mut func, &OptimizationConfig::default());
+        assert!(matches!(
+            func.cfg().get_block(0x1000).expect("head").terminator,
+            BlockTerminator::ConditionalBranch { .. }
+        ));
+        assert_eq!(
+            func.cfg()
+                .get_block(0x1004)
+                .expect("second test")
+                .terminator,
+            BlockTerminator::Switch {
+                cases: vec![(2, 0x1020), (1, 0x1024)],
+                default: Some(0x1040),
+            }
         );
     }
 

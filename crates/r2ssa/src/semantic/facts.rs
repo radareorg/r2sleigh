@@ -9,7 +9,7 @@ pub struct ObjectId(pub u32);
 pub struct PredicateId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct ControlDomainId(pub u32);
+pub(crate) struct ControlDomainId(pub(crate) u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct CallSiteId(pub u32);
@@ -30,7 +30,6 @@ pub enum SemanticId {
     Return(InstId),
     Call(CallSiteId),
     Predicate(PredicateId),
-    ControlDomain(ControlDomainId),
     Effect(InstId),
 }
 
@@ -81,7 +80,6 @@ impl std::fmt::Display for SemanticId {
             Self::Return(at) => write!(f, "return:{}", at.0),
             Self::Call(call_site) => write!(f, "call:{}", call_site.0),
             Self::Predicate(predicate) => write!(f, "predicate:{}", predicate.0),
-            Self::ControlDomain(domain) => write!(f, "domain:{}", domain.0),
             Self::Effect(at) => write!(f, "effect:{}", at.0),
         }
     }
@@ -1127,7 +1125,7 @@ pub struct LoopId(pub u32);
 /// Switch arms retain all values targeting one edge because a multi-label arm
 /// is a disjunction, not several independent guards.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum ControlGuard {
+pub(crate) enum ControlGuard {
     Branch {
         predicate: PredicateId,
         truth: bool,
@@ -1140,10 +1138,17 @@ pub enum ControlGuard {
 }
 
 /// Canonical control context shared by every path reaching a block.
+/// A branch guard in `ControlDomainFacts`' chain of guarded edges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub(crate) struct GuardLinkId(pub(crate) u32);
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct ControlDomain {
+pub(crate) struct ControlDomain {
     pub id: ControlDomainId,
-    pub guards: Vec<ControlGuard>,
+    /// The innermost branch guard; `ControlDomainFacts::guards` reads the rest of its chain.
+    pub branch: Option<GuardLinkId>,
+    /// One arm per switch whose arm holds, in guard order.
+    pub arms: Vec<ControlGuard>,
     pub loops: Vec<LoopId>,
     /// False means the CFG had no fully representable path proof for this block.
     pub complete: bool,

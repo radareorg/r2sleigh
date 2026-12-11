@@ -385,20 +385,21 @@ pub(crate) fn loop_carrier_facts(
                 .insert(carrier_index);
         }
     }
-    // A worklist over the loop's inner phis. A phi is given its one owner at
-    // most once -- one already owned is skipped -- and owners only grow, so
-    // a phi is re-queued only when an input it reads gains one: each phi is
-    // decided once, and the work is the phis plus their uses.
-    let mut pending = graph
-        .insts
-        .iter()
-        .filter(|inst| {
+    // A worklist over the inner phis that read an owned value: one reading none does nothing when
+    // taken, and is queued once an input gains an owner (W1, doc/adr-structure-dominator-tree.md).
+    let inner_merge = |inst: InstId| {
+        graph.inst(inst).is_some_and(|inst| {
             matches!(inst.payload, InstPayload::Phi { .. })
                 && graph
                     .block(inst.block)
                     .is_some_and(|block| block.addr != header)
         })
-        .map(|inst| inst.id)
+    };
+    let mut pending = owners_by_value
+        .iter()
+        .flat_map(|(value, _)| graph.use_sites(value))
+        .map(|site| site.inst)
+        .filter(|inst| inner_merge(*inst))
         .collect::<crate::dense::IdWorklist<_>>();
     while let Some(phi_inst) = pending.pop_first() {
         let Some(inst) = graph.inst(phi_inst) else {
