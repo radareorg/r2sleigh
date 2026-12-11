@@ -155,11 +155,38 @@ pub fn task_ended() {
     }
 }
 
+/// What the process allocator runs on each pool worker as it starts, where one is installed.
+static WORKER_STARTED: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Have the process allocator run `mark` on each pool worker before its first task: a worker
+/// purges on its own quantum, the database thread on a larger one (D782).
+pub fn on_worker_start(mark: fn()) {
+    let _ = WORKER_STARTED.set(mark);
+}
+
+/// A pool worker started on this thread.
+pub fn worker_started() {
+    if let Some(mark) = WORKER_STARTED.get() {
+        mark();
+    }
+}
+
 /// Whether a counting allocator is installed: set by the first allocation it sees.
 static COUNTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(test)]
 mod tests {
+    /// The hook installed is the one a worker's start runs; none installed, a start runs nothing.
+    #[test]
+    fn a_worker_start_runs_the_installed_hook() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        static STARTED: AtomicUsize = AtomicUsize::new(0);
+        super::worker_started();
+        super::on_worker_start(|| _ = STARTED.fetch_add(1, SeqCst));
+        super::worker_started();
+        assert_eq!(STARTED.load(SeqCst), 1);
+    }
+
     /// Each size falls in the first class whose bound holds it.
     #[test]
     fn a_size_counts_in_the_least_class_that_holds_it() {

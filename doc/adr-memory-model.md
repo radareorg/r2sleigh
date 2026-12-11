@@ -77,11 +77,12 @@ stays alive until the response is built.
    whatever the session's length.
 3. **The allocator returns garbage on a byte count, not a clock** (D338,
    "Deterministic memory" below): r2s's allocator forces a collect after
-   every 64 MiB freed, and mimalloc's purge timer never fires. A pool worker
+   every 256 MiB the database thread frees and every 64 MiB a pool worker
+   frees (D782), and mimalloc's purge timer never fires. A pool worker
    also collects as each task ends, since what other threads free of its
    blocks counts on no thread of its own (D759). mimalloc's forced collect
    purges every arena process-wide, so at W > 1 this purge also runs at each
-   worker task end, not only per 64 MiB a thread frees. Collects at
+   worker task end, not only per quantum a thread frees. Collects at
    query and analysis-phase ends were measured first and left more garbage
    resident: the peak sits inside one long phase.
 4. **No structure grows with a product.** The audit (2026-10-12) found five:
@@ -174,8 +175,9 @@ pumasim `0x23fdf0`, 5 to 10 runs each:
 | at each 16 MiB fall below the high mark | 227.2 to 227.5 / 225.8 to 226.1 | 1.10 / 1.11 |
 | at each query end, each analysis phase | 226.6 / 219.7, 222.2 | |
 
-64 MiB is the largest cadence whose peak stays under the base's lowest on
-both functions; the constant is r2s's `PURGE_EVERY`. A fall below the high
+64 MiB was the largest cadence whose peak stays under the base's lowest on
+both functions; it is now a pool worker's quantum, r2s's
+`WORKER_PURGE_EVERY`, and the database thread's is 256 MiB (D782, below). A fall below the high
 mark purges no churn but misses garbage left among live pages, and a phase
 end comes too late inside one long phase.
 
@@ -184,6 +186,39 @@ peak with purging at once: mimalloc 130.9 MiB (the live heap), glibc's heap
 32.1 MiB (libsla's C++ objects, 27.6 MiB live at exit: audit P27), r2s's
 text 15.7 MiB, the mapped binary 5.8 MiB, shared libraries 3.3 MiB. The C++
 heap and the text have no owner here that can shrink them.
+
+## The purge quantum by thread (D782, 2026-12-11)
+
+Purges are the allocation volume over the quantum Q, and the pages a purge
+makes refault grow about as `Q^0.5`, so purge faults fall about as
+`Q^-0.5` (survey 2026-12-11, `design-systems.md` P4). The database thread
+now collects every 256 MiB it frees; a pool worker keeps 64 MiB, since 256
+MiB on every worker cost 17 to 41% RSS at W = 88. The pool's
+`start_handler` calls `r2il::allocation::worker_started` before a worker's
+first task, which runs the hook r2s registers with `on_worker_start`; every
+other thread (the shell's, the plugin's engine thread) counts at the
+database quantum. Both rules are functions of the thread's own allocation
+sequence, so D338 holds.
+
+Measured base `r20-d778` against the branch, release builds, min of 3 runs
+(pumasim min of 7), on a host at load 130 to 300 (run-to-run cycles spread
+up to 8%, so cycles are indicative; faults and instructions are not
+load-sensitive). Peak RSS is a spread across runs, not load-insensitive: a
+range is given where the runs differed. Output md5 identical in every run.
+
+| Case, W | Faults | Peak RSS | cycles:u |
+|---|---|---|---|
+| 0pack, 1 | -46.5% | up to +5.8% | -8.1% |
+| pumasim, 1 (7 runs) | -45.3% | +0.5 to +2.8% | -2.3% (kernel -15.1%, both -3.0%) |
+| vim, 1 | -39.4% | +2.4% | -1.9% |
+| session, 1 | -40.8% | +7.1% (1.20x cold, D588 1.3) | -2.8% |
+| 0pack, 88 | -34.2% | +4.2% | +1.5% |
+| pumasim, 88 (7 runs) | -24.6% | +3.8% | -3.3% (kernel -16.3%, both -4.4%) |
+| vim, 88 | -5.4% | +4.5% | +7.3% |
+| session, 88 | -22.9% | +4.0% | -2.3% |
+
+Instructions retired move under 0.02%. A quiet-host rerun of the cycle
+column is open (ROADMAP D782).
 
 ## Left
 
