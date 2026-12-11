@@ -26,7 +26,10 @@ pub(crate) const KEYS: &[Key] = &[
         set: |session, value| {
             let width = r2s::threads::parse("anal.threads", value)?;
             r2s::allocator::workers(width);
-            session.program.set_threads(width).map_err(String::from)
+            session
+                .program
+                .set_threads(width)
+                .map_err(r2s::refused::spelled)
         },
     },
     Key {

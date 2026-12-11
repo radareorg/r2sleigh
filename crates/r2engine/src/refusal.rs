@@ -213,14 +213,6 @@ impl From<Broken> for Refusal {
     }
 }
 
-// TEMPORARY HACK: r2s reads a refusal as text until it spells it at one place (D777, 3/3 adds
-// `r2s::refused::spelled` and deletes this).
-impl From<Refusal> for String {
-    fn from(refusal: Refusal) -> Self {
-        refusal.to_string()
-    }
-}
-
 impl std::fmt::Display for ExecutionStop {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let cause = match self.cause {
@@ -309,12 +301,5 @@ mod tests {
         assert_eq!(refusal.to_string(), debug);
         assert_eq!(debug, r#"Cycle { query: "survey", key: 4096 }"#);
         assert_eq!(refusal.kind(), "cycle");
-    }
-
-    /// Until r2s spells a refusal, its text is its record's Display.
-    #[test]
-    fn a_refusal_read_as_text_is_its_display() {
-        let refusal = Refusal::NoWorkers;
-        assert_eq!(String::from(refusal), "a pool needs at least one worker");
     }
 }

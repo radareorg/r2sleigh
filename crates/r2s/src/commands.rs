@@ -9,6 +9,7 @@ use crate::grep::Suffix;
 use crate::line::{Command, Statement};
 use crate::session::Session;
 use r2engine::query::Role;
+use r2s::refused::spelled;
 
 /// Run one statement: its command, where it asks, then its grep. The answer
 /// is the text to print, as radare2 prints it: every line ends in a newline,
@@ -593,7 +594,8 @@ fn edits(a: &str, b: &str) -> usize {
 fn syscalls(session: &mut Session) -> Result<String, String> {
     Ok(session
         .program
-        .syscalls()?
+        .syscalls()
+        .map_err(spelled)?
         .into_iter()
         .map(|call| {
             let what = match (call.name, call.number) {
@@ -621,7 +623,8 @@ pub(crate) fn parse_number(session: &mut Session, text: &str) -> Result<u64, Str
     }
     session
         .program
-        .address_spelled(text)?
+        .address_spelled(text)
+        .map_err(spelled)?
         .ok_or_else(|| format!("unknown address or flag '{}'", text))
 }
 
@@ -663,11 +666,9 @@ fn stepped(session: &mut Session, argument: &str, forward: bool) -> Result<Strin
 
 /// `aa` and `aaa`: one survey of the program.
 fn analyse(session: &mut Session, _: &str) -> Result<String, String> {
-    session
-        .program
-        .analyse_program()
+    (session.program.analyse_program())
         .map(|()| String::new())
-        .map_err(String::from)
+        .map_err(spelled)
 }
 
 /// A container format as radare2's `i` spells it: `elf64`, `mach064`, `pe`.
@@ -856,8 +857,8 @@ struct ListedFunction {
 
 /// Every function discovery found, with the blocks and span its walk traced, named as `demangle` shows.
 fn listed_functions(session: &mut Session, demangle: bool) -> Result<Vec<ListedFunction>, String> {
-    let found = session.program.functions()?;
-    let extents = session.program.function_extents()?;
+    let found = session.program.functions().map_err(spelled)?;
+    let extents = session.program.function_extents().map_err(spelled)?;
     let names = session.program.names();
     Ok(found
         .iter()
@@ -944,7 +945,7 @@ fn cross_references(session: &mut Session, argument: &str) -> Result<String, Str
     if !argument.trim().is_empty() {
         return Err("ax takes no argument; use axt <address>".to_owned());
     }
-    let index = session.program.references()?.value;
+    let index = session.program.references().map_err(spelled)?.value;
     let mut out = String::from("from       to         role     size support\n");
     out.push_str(&"-".repeat(46));
     for fact in index.facts() {
@@ -992,7 +993,7 @@ fn references_to(session: &mut Session, argument: &str) -> Result<String, String
 /// Every reference to `wanted`, a row per referring function, each about the
 /// address the reference is made from.
 pub(crate) fn references_table(session: &mut Session, wanted: u64) -> Result<Table, String> {
-    let answer = session.program.references_to(wanted)?;
+    let answer = session.program.references_to(wanted).map_err(spelled)?;
     let names = session.program.names();
     let mut table = Table::default();
     let count = answer.referring.len();
@@ -1125,7 +1126,7 @@ fn strings_json(session: &Session) -> Result<String, String> {
 /// The strings `iz` and `izj` list, in address order, each with where it sits.
 fn stated_strings(session: &Session) -> Result<Vec<r2engine::StringJson>, String> {
     // The strings are read out of the image, so a patched image has other ones.
-    session.program.loaded()?;
+    session.program.loaded().map_err(spelled)?;
     let names = session.program.names();
     let found = (names.iter())
         .filter(|(_, name)| name.namespace == r2engine::names::Namespace::String)
@@ -1248,7 +1249,7 @@ fn text_type(text: &str) -> &'static str {
 fn flags(session: &Session) -> Result<String, String> {
     // The linkage stubs are named once there is a decoder to read them with,
     // so asking for the machine first is what makes the listing complete.
-    session.program.loaded()?;
+    session.program.loaded().map_err(spelled)?;
     let mut out = String::from("vaddr       size name\n");
     out.push_str(&"-".repeat(46));
     for (vaddr, name) in session.program.names().iter() {
@@ -1393,7 +1394,7 @@ fn macho_section_type(kind: u32) -> String {
 /// names.
 pub(crate) fn symbols(session: &Session) -> Result<Table, String> {
     // The stubs are read out of the code, so there must be a decoder first.
-    session.program.loaded()?;
+    session.program.loaded().map_err(spelled)?;
     let mut table = Table::headed([
         "nth paddr      vaddr      bind   type   size lib name".to_owned(),
         "-".repeat(60),
@@ -1642,7 +1643,7 @@ pub(crate) fn relocations(session: &Session) -> Table {
 fn low_tier(session: &mut Session, argument: &str) -> Result<String, String> {
     let address = parse_number(session, argument)?;
     let entry = session.containing(address)?;
-    session.program.lifted(entry).map_err(String::from)
+    session.program.lifted(entry).map_err(spelled)
 }
 
 /// `pdie <recording>`: the lift of a recorded function run by `r2il::eval` from the recording's
@@ -1778,7 +1779,7 @@ fn replay_stop(stop: r2engine::query::replay::ReplayStop) -> serde_json::Value {
 fn decompile(session: &mut Session, argument: &str) -> Result<String, String> {
     let address = parse_number(session, argument)?;
     let addr = session.containing(address)?;
-    let rendering = session.program.rendered(addr)?;
+    let rendering = session.program.rendered(addr).map_err(spelled)?;
     let laid = match &rendering.response.output {
         r2engine::EngineRendering::Function(rendered) if session.railed() || session.pdd_addr => {
             let emission = rendered.emission();
@@ -1831,7 +1832,7 @@ fn decompile(session: &mut Session, argument: &str) -> Result<String, String> {
 fn decompile_json(session: &mut Session, argument: &str) -> Result<String, String> {
     let address = parse_number(session, argument)?;
     let addr = session.containing(address)?;
-    let rendering = session.program.rendered(addr)?;
+    let rendering = session.program.rendered(addr).map_err(spelled)?;
     let name = session.program.names().function(addr, false);
     serde_json::to_string(&rendering.answer(&name, addr)).map_err(|error| error.to_string())
 }
@@ -1844,7 +1845,7 @@ fn decompile_json(session: &mut Session, argument: &str) -> Result<String, Strin
 fn obligations(session: &mut Session, argument: &str) -> Result<String, String> {
     let address = parse_number(session, argument)?;
     let addr = session.containing(address)?;
-    let rendering = session.program.rendered(addr)?;
+    let rendering = session.program.rendered(addr).map_err(spelled)?;
     let Some(ledger) = rendering.response.obligation_ledger.as_ref() else {
         let why = rendering.refused().map_or_else(
             || "the function did not reach native rendering".to_owned(),

@@ -102,7 +102,10 @@ pub(crate) fn json(session: &mut Session, argument: &str) -> Result<String, Stri
 pub(crate) fn function_json(session: &mut Session, argument: &str) -> Result<String, String> {
     let address = parse_number(session, argument)?;
     let addr = session.containing(address)?;
-    let listing = session.program.function_listing(addr)?;
+    let listing = session
+        .program
+        .function_listing(addr)
+        .map_err(r2s::refused::spelled)?;
     let lines = &listing.lines.value;
     if lines.is_empty() {
         return Err(format!("no blocks at {addr:#x}"));
@@ -190,10 +193,13 @@ enum Grade {
 /// `n` instructions from the seek, radare2's default of one, each with its notes at `grade`.
 fn read(session: &mut Session, argument: &str, grade: Grade) -> Result<Vec<Spelled>, String> {
     let count = parse_count(argument, 1)?;
-    let answer = session.program.instructions(Listing {
-        start: session.addr,
-        stop: Stop::After(count),
-    })?;
+    let answer = session
+        .program
+        .instructions(Listing {
+            start: session.addr,
+            stop: Stop::After(count),
+        })
+        .map_err(r2s::refused::spelled)?;
     if let Completion::Unmapped { at } = answer.completion
         && answer.value.is_empty()
     {

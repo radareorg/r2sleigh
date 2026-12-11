@@ -8,6 +8,7 @@
 use r2engine::program::OpenProgram;
 use r2image::Image;
 use r2s::opened::Opened;
+use r2s::refused::spelled;
 
 pub(crate) struct Session {
     pub program: OpenProgram<Opened>,
@@ -66,7 +67,7 @@ impl Session {
         let mut program = OpenProgram::of(Opened::of(image));
         let width = r2s::threads::default()?;
         r2s::allocator::workers(width);
-        program.set_threads(width)?;
+        program.set_threads(width).map_err(spelled)?;
         Ok(Self {
             color: 0,
             grepped: false,
@@ -129,7 +130,7 @@ impl Session {
 
     /// The entry of the function holding `address`, the engine's answer; none is the refusal (D749).
     pub(crate) fn containing(&mut self, address: u64) -> Result<u64, String> {
-        let containing = self.program.function_at(address, None)?;
+        let containing = self.program.function_at(address, None).map_err(spelled)?;
         containing
             .entry()
             .map_err(|uncontained| uncontained.to_string())

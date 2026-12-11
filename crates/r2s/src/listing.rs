@@ -12,10 +12,13 @@ use r2s_tui::theme::{Role, Roles};
 
 pub(crate) fn disassemble(session: &mut Session, argument: &str) -> Result<String, String> {
     let count = parse_count(argument, 16)?;
-    let answer = session.program.listing(Listing {
-        start: session.addr,
-        stop: Stop::After(count),
-    })?;
+    let answer = session
+        .program
+        .listing(Listing {
+            start: session.addr,
+            stop: Stop::After(count),
+        })
+        .map_err(r2s::refused::spelled)?;
     if let Completion::Unmapped { at } = answer.completion
         && answer.value.is_empty()
     {
@@ -347,7 +350,10 @@ pub(crate) fn disassemble_function(
 ) -> Result<String, String> {
     let address = parse_number(session, argument)?;
     let addr = session.containing(address)?;
-    let listing = session.program.function_listing(addr)?;
+    let listing = session
+        .program
+        .function_listing(addr)
+        .map_err(r2s::refused::spelled)?;
     let answer = &listing.lines;
     // A walk refused at the entry lists nothing: the record is the answer (ROADMAP D29).
     match (&listing.refused, answer.value.is_empty()) {

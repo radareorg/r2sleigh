@@ -7,6 +7,7 @@
 use crate::session::Session;
 use r2engine::program::EdgeKind as Edge;
 use r2engine::query::{AnnotationKind, Listing, Stop};
+use r2s::refused::spelled;
 use r2s_tui::{
     DecompiledLine, EdgeKind, Entry, Graph, GraphEdge, GraphNode, Host, ListKind, ListedLine,
 };
@@ -36,7 +37,7 @@ pub(crate) fn agf(session: &mut Session, argument: &str) -> Result<String, Strin
 
 /// The engine's graph of the function at `entry`, each block's lines spelled as `pd` spells them.
 fn graph_of(session: &mut Session, entry: u64) -> Result<Graph, String> {
-    let answer = session.program.function_graph(entry)?;
+    let answer = session.program.function_graph(entry).map_err(spelled)?;
     if answer.blocks.is_empty() {
         return Err(format!("no blocks at {entry:#x}"));
     }
@@ -202,7 +203,7 @@ impl Host for Visual<'_> {
         // The function the address is in, so a cursor inside a body renders
         // that body rather than one starting where the cursor is.
         let entry = self.session.containing(address)?;
-        let rendering = self.session.program.rendered(entry)?;
+        let rendering = self.session.program.rendered(entry).map_err(spelled)?;
         // A function shows the definition `pdd` prints; the unit's prelude is for a compiler.
         let (code, roles, addresses) = match &rendering.response.output {
             r2engine::EngineRendering::Function(rendered) => {

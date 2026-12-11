@@ -8,13 +8,14 @@ use r2engine::query::Mark;
 
 use crate::commands::parse_number;
 use crate::session::Session;
+use r2s::refused::spelled;
 
 /// `afi`: what the function is.
 pub(crate) fn info(session: &mut Session, argument: &str) -> Result<String, String> {
     // An address inside a function describes that function, as radare2's `afi @` does (D576).
     let address = parse_number(session, argument)?;
     let entry = session.containing(address)?;
-    let info = session.program.function_info(entry)?;
+    let info = session.program.function_info(entry).map_err(spelled)?;
     let names = session.program.names();
     let named = names.of(entry);
     let name = named.map(r2engine::names::Name::spelled);
@@ -197,7 +198,7 @@ fn signature(info: &r2engine::program::info::FunctionInfo, name: Option<&str>) -
 pub(crate) fn variables(session: &mut Session, argument: &str) -> Result<String, String> {
     let address = parse_number(session, argument)?;
     let entry = session.containing(address)?;
-    let info = session.program.function_info(entry)?;
+    let info = session.program.function_info(entry).map_err(spelled)?;
     if let Some(refused) = &info.refused {
         return Ok(format!("refused: {refused}"));
     }
@@ -287,7 +288,7 @@ pub(crate) fn blocks(session: &mut Session, argument: &str) -> Result<String, St
     use r2engine::program::EdgeKind;
     let address = parse_number(session, argument)?;
     let entry = session.containing(address)?;
-    let graph = match session.program.function_blocks(entry)? {
+    let graph = match session.program.function_blocks(entry).map_err(spelled)? {
         Ok(graph) => graph,
         Err(refused) => return Ok(format!("refused: {refused}")),
     };

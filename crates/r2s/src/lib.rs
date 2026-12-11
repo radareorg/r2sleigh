@@ -2,6 +2,7 @@
 
 pub mod allocator;
 pub mod opened;
+pub mod refused;
 pub mod threads;
 
 #[cfg(feature = "radare2")]

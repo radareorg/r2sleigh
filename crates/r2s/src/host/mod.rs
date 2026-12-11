@@ -118,6 +118,16 @@ impl From<&str> for Refusal {
     }
 }
 
+/// The engine's typed refusal, spelled: its stop stays the break it is (D777).
+impl From<r2engine::Refusal> for Refusal {
+    fn from(refusal: r2engine::Refusal) -> Self {
+        match refusal {
+            r2engine::Refusal::Stopped => Self::Stopped,
+            refusal => Self::Said(crate::refused::spelled(refusal)),
+        }
+    }
+}
+
 /// What a host read reads: the descriptor's own bytes, or radare2's maps with its cache over them
 /// and its relocation overlay beneath none of them.
 #[derive(Clone, Copy)]
@@ -201,10 +211,7 @@ impl Session {
         let mode = Mode::parse(&request.mode)?;
         self.load(request.target, request.cached, host)?;
         let loaded = self.loaded.as_mut().expect("an accepted host view");
-        loaded
-            .program
-            .set_threads(request.threads)
-            .map_err(String::from)?;
+        loaded.program.set_threads(request.threads)?;
         let (seek, hint) = (request.seek, request.entry);
         let count = request.count.unwrap_or(3);
         let stop = Arc::new(AtomicBool::new(false));
@@ -791,7 +798,7 @@ impl Loaded {
         seek: u64,
         hint: Option<u64>,
         placed: &mut Option<String>,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, Refusal> {
         let containing = self.program.function_at(seek, hint)?;
         let said = match (&containing, hint) {
             (Containing::Listed(entry), Some(hint)) if *entry != hint => Some(format!(
@@ -803,25 +810,21 @@ impl Loaded {
             _ => None,
         };
         *placed = said;
-        containing
+        Ok(containing
             .entry()
-            .map_err(|uncontained| uncontained.to_string())
+            .map_err(|uncontained| uncontained.to_string())?)
     }
 
-    fn render(&mut self, entry: u64, mode: Mode) -> Result<Body, String> {
+    fn render(&mut self, entry: u64, mode: Mode) -> Result<Body, Refusal> {
         if mode == Mode::Lift {
-            return self
-                .program
-                .lifted(entry)
-                .map(Body::Text)
-                .map_err(String::from);
+            return Ok(self.program.lifted(entry).map(Body::Text)?);
         }
         let rendering = self.program.rendered(entry)?;
         let text = rendering.response.output.text();
         let EngineRendering::Function(function) = &rendering.response.output else {
             // A document says the typed reason in `errors`, never a refusal comment as `code`.
             return match RenderRefusalJson::of(&rendering) {
-                Some(refused) if mode.documented() => Err(refused.reason),
+                Some(refused) if mode.documented() => Err(Refusal::Said(refused.reason)),
                 _ => Ok(Body::Text(text.to_owned())),
             };
         };
@@ -857,7 +860,7 @@ impl Loaded {
     }
 
     /// The function's C as `pdc` prints it, or the engine's refusal comment.
-    fn plain(&mut self, entry: u64) -> Result<String, String> {
+    fn plain(&mut self, entry: u64) -> Result<String, Refusal> {
         match self.render(entry, Mode::Plain)? {
             Body::Text(text) => Ok(text),
             Body::Document { .. } => unreachable!("`pdc` answers text"),
@@ -879,7 +882,7 @@ impl Loaded {
             .collect()
     }
 
-    fn linear(&mut self, entry: u64, count: usize) -> Result<String, String> {
+    fn linear(&mut self, entry: u64, count: usize) -> Result<String, Refusal> {
         if !(1..=32).contains(&count) {
             return Err("linear decompilation requires a count from 1 through 32".into());
         }
@@ -1369,6 +1372,21 @@ mod tests {
         assert!(within_budget(&patched, bss, 1, 1));
         assert!(!within_budget(&patched, bss, 2, 1));
         assert!(!within_budget(&patched, bss + 1, 1, 1));
+    }
+
+    /// The engine's refusal reaches the host as its variant: a stop stays the break radare2 sees,
+    /// any other is its record spelled once, at this boundary (D777).
+    #[test]
+    fn an_engine_refusal_reaches_the_host_as_its_variant() {
+        let stopped = Refusal::from(r2engine::Refusal::Stopped);
+        assert!(matches!(stopped, Refusal::Stopped), "{stopped:?}");
+        let machine = r2engine::Refusal::NoSpecification;
+        let spelled = machine.to_string();
+        let said = Refusal::from(machine);
+        assert!(
+            matches!(&said, Refusal::Said(text) if *text == spelled),
+            "{said:?}"
+        );
     }
 
     /// A map that is not the zero fill is read through at load, and radare2's break stops that

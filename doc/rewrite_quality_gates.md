@@ -212,6 +212,10 @@ Reading failures
   lint with them: a lint that names a path nothing resolves fails the build
   (`LINT_NAMES_NOTHING`), and with no route type r2dec has nothing to select.
   `the_plugin_era_route_contract_stays_deleted` refuses the types' return.
+- D777 typed the engine boundary: a request answers `r2engine::Refusal` and a response states
+  `r2engine::Unrendered`, each variant naming its owner; r2s spells them.
+  `no_engine_result_carries_a_string_error` fails any production `Result<_, String>` in r2engine
+  and any `{cycle:?}` flattened into text.
 
 ## Leftovers at the PR (D769)
 
