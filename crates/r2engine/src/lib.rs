@@ -888,11 +888,8 @@ impl EngineAnalyzeRequest {
     }
 
     /// The request a trusted artifact answers: it owns the lift, the name, the machine and the
-    /// function's own context; the caller states only what lies around it.
-    fn for_trusted(
-        trusted: Arc<r2ssa::TrustedSsaArtifact>,
-        parsed_context: r2types::ParsedExternalContext,
-    ) -> Self {
+    /// function's own context.
+    fn for_trusted(trusted: Arc<r2ssa::TrustedSsaArtifact>) -> Self {
         let parts = EngineAnalyzeRequestParts {
             function_name: String::new(),
             function_addr: 0,
@@ -901,7 +898,7 @@ impl EngineAnalyzeRequest {
             source_snapshot: None,
             ptr_bits: 0,
             semantic_metadata_enabled: true,
-            parsed_context,
+            parsed_context: r2types::ParsedExternalContext::default(),
             include_interproc_summary_set: true,
         };
         Self::from_parts(parts, EngineSemanticMode::Full).with_trusted_ssa(trusted)
@@ -980,10 +977,7 @@ impl EngineAnalyzeRequest {
         self.ptr_bits = engine_ptr_bits(self.arch.as_ref());
         self.source_snapshot = None;
         self.semantic_metadata_enabled = true;
-        // Where the program's sections lie is the caller's to state; the artifact knows one function.
-        let program_extents = std::mem::take(&mut self.parsed_context.program_extents);
         self.parsed_context = trusted_parsed_context(&trusted);
-        self.parsed_context.program_extents = program_extents;
         self.semantic_mode = EngineSemanticMode::Full;
         self.trusted_ssa = Some(trusted);
         self
@@ -1106,25 +1100,19 @@ pub(crate) struct EngineFunctionDecompileRequest {
     analysis: EngineAnalyzeRequest,
 }
 
-/// One function asked of the engine: the trusted artifact that owns its lift, and what the program
-/// states around it.
+/// One function asked of the engine: the trusted artifact that owns its lift and its context.
 #[derive(Debug, Clone)]
 pub struct EngineFunctionDecompileRequestInput {
     trusted_ssa: Arc<r2ssa::TrustedSsaArtifact>,
-    parsed_context: r2types::ParsedExternalContext,
     execution: EngineExecutionControl,
     callee_facts: Vec<CalleeFacts>,
     declared_signatures: Vec<r2types::SourceOwnedCalleeSignature>,
 }
 
 impl EngineFunctionDecompileRequestInput {
-    pub fn new(
-        trusted_ssa: Arc<r2ssa::TrustedSsaArtifact>,
-        parsed_context: r2types::ParsedExternalContext,
-    ) -> Self {
+    pub fn new(trusted_ssa: Arc<r2ssa::TrustedSsaArtifact>) -> Self {
         Self {
             trusted_ssa,
-            parsed_context,
             execution: EngineExecutionControl::default(),
             callee_facts: Vec::new(),
             declared_signatures: Vec::new(),
@@ -1153,7 +1141,7 @@ impl EngineFunctionDecompileRequestInput {
 
 impl EngineFunctionDecompileRequest {
     pub(crate) fn full_semantics_for_function(input: EngineFunctionDecompileRequestInput) -> Self {
-        let analysis = EngineAnalyzeRequest::for_trusted(input.trusted_ssa, input.parsed_context)
+        let analysis = EngineAnalyzeRequest::for_trusted(input.trusted_ssa)
             .with_execution_control(input.execution)
             .with_callee_facts(input.callee_facts)
             .with_declared_signatures(input.declared_signatures);

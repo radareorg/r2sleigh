@@ -280,12 +280,7 @@ fn lifted_returning_object(declared: bool) -> r2sleigh_lift::TrustedLiftedFuncti
 fn rendered_returning_object(declared: bool) -> String {
     let lifted = lifted_returning_object(declared);
     let artifact = r2ssa::TrustedSsaArtifact::prepare(lifted).expect("a prepared body");
-    let context = r2types::ParsedExternalContext {
-        program_extents: r2types::ProgramExtents::new([(0x1000, 0x1007), (0x2000, 0x2004)]),
-        ..r2types::ParsedExternalContext::default()
-    };
-    let input =
-        r2engine::EngineFunctionDecompileRequestInput::new(std::sync::Arc::new(artifact), context);
+    let input = r2engine::EngineFunctionDecompileRequestInput::new(std::sync::Arc::new(artifact));
     let session = r2engine::EngineSession::new();
     let sealed = session
         .seal_function_from_input(input)

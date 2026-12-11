@@ -1180,7 +1180,6 @@ pub struct Prepared {
     facts: Vec<crate::CalleeFacts>,
     declared: Vec<r2types::SourceOwnedCalleeSignature>,
     unread: Vec<Unread>,
-    extents: r2types::ProgramExtents,
     /// The table each dispatch reads, as the walk fetched it, by the dispatching instruction.
     tables: BTreeMap<u64, DispatchTable>,
 }
@@ -1499,11 +1498,7 @@ fn request(
     prepared: &Prepared,
     control: &crate::EngineExecutionControl,
 ) -> EngineFunctionDecompileRequestInput {
-    let context = r2types::ParsedExternalContext {
-        program_extents: prepared.extents.clone(),
-        ..r2types::ParsedExternalContext::default()
-    };
-    EngineFunctionDecompileRequestInput::new(std::sync::Arc::clone(&prepared.artifact), context)
+    EngineFunctionDecompileRequestInput::new(std::sync::Arc::clone(&prepared.artifact))
         .with_callee_facts(prepared.facts.clone())
         .with_declared_signatures(prepared.declared.clone())
         .with_execution_control(control.clone())
@@ -2158,7 +2153,6 @@ fn analyse(
         facts,
         declared,
         unread,
-        extents: program.extents().clone(),
         tables,
     })
 }

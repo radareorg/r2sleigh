@@ -22,8 +22,6 @@ pub struct ParsedExternalContext {
     pub merged_signature: Option<FunctionSignatureSpec>,
     pub register_params: Vec<ExternalRegisterParamSpec>,
     pub program_data_objects: crate::ProgramDataObjectTypeFacts,
-    /// Where the program's loaded sections lie, which is where a constant can name one of its objects.
-    pub program_extents: ProgramExtents,
     pub callee_facts: BTreeMap<u64, CalleeFact>,
     pub assumptions: r2ssa::AssumptionSet,
     pub diagnostics: Vec<String>,

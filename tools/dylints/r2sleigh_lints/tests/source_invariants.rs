@@ -282,9 +282,8 @@ fn assert_retired(crate_name: &str, production: View<'_>, retired: &[(&str, &str
     );
 }
 
-/// A refusal has one carrier, the response's listing, and one owner, `r2engine`. The seams that let
-/// a route or a refusal travel beside it, and the caches that let an old answer stand in for a new
-/// analysis, were deleted; none may come back in any file.
+/// A refusal has one carrier, the response's listing, and one owner, `r2engine`; no route or
+/// refusal seam beside it, nor a cache standing in for a new analysis, may come back.
 #[test]
 fn r2engine_retired_route_cache_and_mutation_seams_stay_deleted() {
     const ROUTE: &str = "a route beside the refusal it states is a second owner of it";
