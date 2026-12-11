@@ -549,34 +549,11 @@ pub struct SwitchSelectorFact {
     pub default: Option<u64>,
 }
 
+/// What r2types states of one call site's callee. The call's own facts (arity, variadic state,
+/// arguments, completeness) are r2ssa's alone, read off the artifact (D776).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CallResultFact {
-    pub callsite: InstId,
+pub struct CallsiteCalleeFacts {
     pub call_site_id: r2ssa::CallSiteId,
-    pub at: r2ssa::InstId,
-    pub value: r2ssa::ValueId,
-    pub width: u32,
-    pub relation: r2ssa::CallResultValueRelation,
-    pub carrier: r2ssa::ReturnCarrier,
-    pub owner: Option<r2ssa::ValueOwner>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CallsiteArgumentFacts {
-    pub callsite: InstId,
-    pub call_site_id: r2ssa::CallSiteId,
-    pub at: r2ssa::InstId,
-    pub target: r2ssa::ValueId,
-    pub direct_target: Option<u64>,
-    pub argument_values: Vec<CallArgumentValueFact>,
-    /// Whether the callee takes a variadic tail, as the source's prototype for
-    /// it says. Two call sites of one variadic callee legitimately pass
-    /// different numbers of arguments, and the declaration a rendering owes
-    /// the callee has to say so or it cannot describe both.
-    pub variadic: bool,
-    /// How many leading `argument_values` the callee's prototype names, where
-    /// a prototype described the call. The rest are the variadic tail.
-    pub fixed_argument_count: Option<usize>,
     /// Exact logical signature projected from a callee body in the same
     /// source-owned capture. Its carrier contract has already been checked
     /// against this call site by `r2ssa`.
@@ -586,62 +563,6 @@ pub struct CallsiteArgumentFacts {
     pub callee_signature_types: Option<r2source::Confidence>,
     /// The carrier's bits where the callee's own header is an unproven result.
     pub callee_unproven_bits: Option<u32>,
-    /// Per-callsite argument-count proof for a variadic call. This is absent
-    /// for fixed calls and never inferred from live argument registers.
-    pub variadic_argument_count_evidence: Option<r2ssa::VariadicCallsiteArgumentCountEvidence>,
-    pub variadic_argument_count_refusal: Option<r2ssa::VariadicCallsiteArgumentCountRefusal>,
-    pub register_argument_locations: Vec<RegisterCallArgumentLocationFact>,
-    pub stack_argument_locations: Vec<StackCallArgumentLocationFact>,
-    /// Whether the ABI boundary proved a reaching value for every argument the
-    /// callee's interface declares. False empties `argument_values`, which
-    /// reads identically to a callee that takes none.
-    pub arguments_complete: bool,
-    /// Whether every result value the caller observes was proved.
-    pub results_complete: bool,
-}
-
-impl CallsiteArgumentFacts {
-    pub fn argument_value(&self, index: usize) -> Option<r2ssa::ValueId> {
-        self.argument_values
-            .iter()
-            .find(|argument| argument.index == index)
-            .map(|argument| argument.value)
-    }
-
-    pub fn canonical_argument_values(&self) -> Vec<r2ssa::ValueId> {
-        let mut by_index = BTreeMap::new();
-        for argument in &self.argument_values {
-            by_index.insert(argument.index, argument.value);
-        }
-        for argument in &self.stack_argument_locations {
-            by_index.entry(argument.index).or_insert(argument.value);
-        }
-        by_index.into_values().collect()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CallArgumentValueFact {
-    pub index: usize,
-    pub value: r2ssa::ValueId,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegisterCallArgumentLocationFact {
-    pub index: usize,
-    pub value: r2ssa::ValueId,
-    pub storage: r2ssa::CanonicalStorageId,
-    pub source_inst: Option<r2ssa::InstId>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StackCallArgumentLocationFact {
-    pub index: usize,
-    pub value: r2ssa::ValueId,
-    pub object: r2ssa::ObjectId,
-    pub offset: i64,
-    pub memory_access: r2ssa::StructuredAccessId,
-    pub source_inst: Option<r2ssa::InstId>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -1113,119 +1034,23 @@ pub(crate) fn prepared_callee_resolution_facts(
     resolution
 }
 
-pub(crate) fn prepared_callsite_argument_facts(
+pub(crate) fn prepared_callsite_callee_facts(
     prepared: &r2ssa::SsaArtifact,
 ) -> FunctionCallsiteFacts {
-    let by_callsite = prepared
-        .certificates()
-        .callsites
-        .values()
+    // Carrier widths alone do not prove C signedness: a source-owned callee analysis fills the
+    // signature only after its exact retained interface matches the call site.
+    let by_callsite = (prepared.certificates().callsites.values())
         .map(|cert| {
-            let callsite = cert.at;
-            let argument_values = cert
-                .argument_values
-                .iter()
-                .copied()
-                .enumerate()
-                .map(|(index, value)| CallArgumentValueFact { index, value })
-                .collect();
-            let register_argument_locations = cert
-                .argument_certificates
-                .iter()
-                .filter_map(|argument| {
-                    let r2ssa::CallArgumentLocation::Register { storage } = &argument.location
-                    else {
-                        return None;
-                    };
-                    Some(RegisterCallArgumentLocationFact {
-                        index: argument.index,
-                        value: argument.value,
-                        storage: *storage,
-                        source_inst: argument.source_inst,
-                    })
-                })
-                .collect();
-            let stack_argument_locations = cert
-                .argument_certificates
-                .iter()
-                .filter_map(|argument| {
-                    let r2ssa::CallArgumentLocation::Stack {
-                        object,
-                        offset,
-                        memory_access,
-                    } = argument.location
-                    else {
-                        return None;
-                    };
-                    Some(StackCallArgumentLocationFact {
-                        index: argument.index,
-                        value: argument.value,
-                        object,
-                        offset,
-                        memory_access,
-                        source_inst: argument.source_inst,
-                    })
-                })
-                .collect();
-            (
-                callsite,
-                CallsiteArgumentFacts {
-                    callsite,
-                    call_site_id: cert.call_site,
-                    at: cert.at,
-                    target: cert.target,
-                    direct_target: cert.direct_target,
-                    argument_values,
-                    variadic: cert.variadic,
-                    fixed_argument_count: cert.fixed_argument_count,
-                    // Carrier widths alone do not prove C signedness. A
-                    // source-owned callee analysis fills this only after its
-                    // exact retained interface matches this call site.
-                    callee_signature: None,
-                    callee_unproven_bits: None,
-                    callee_signature_types: None,
-                    variadic_argument_count_evidence: cert.variadic_argument_count_evidence,
-                    variadic_argument_count_refusal: cert.variadic_argument_count_refusal,
-                    register_argument_locations,
-                    stack_argument_locations,
-                    arguments_complete: cert.arguments_complete,
-                    results_complete: cert.results_complete,
-                },
-            )
+            let facts = CallsiteCalleeFacts {
+                call_site_id: cert.call_site,
+                callee_signature: None,
+                callee_signature_types: None,
+                callee_unproven_bits: None,
+            };
+            (cert.at, facts)
         })
         .collect();
     FunctionCallsiteFacts { by_callsite }
-}
-
-pub(crate) fn prepared_call_result_facts(prepared: &r2ssa::SsaArtifact) -> FunctionCallResultFacts {
-    let mut by_value = r2ssa::dense::IdMap::default();
-    let mut by_callsite = IdMap::<InstId, Vec<r2ssa::ValueId>>::default();
-    for cert in prepared.certificates().call_results.values() {
-        let Some(callsite_cert) = prepared.certificates().callsites.get(&cert.call_site) else {
-            continue;
-        };
-        let callsite = callsite_cert.at;
-        by_callsite
-            .get_or_insert_with(callsite, Vec::new)
-            .push(cert.value);
-        by_value.insert(
-            cert.value,
-            CallResultFact {
-                callsite,
-                call_site_id: cert.call_site,
-                at: cert.at,
-                value: cert.value,
-                width: cert.width,
-                relation: cert.relation,
-                carrier: cert.carrier.clone(),
-                owner: cert.owner.clone(),
-            },
-        );
-    }
-    FunctionCallResultFacts {
-        by_value,
-        by_callsite,
-    }
 }
 
 pub(crate) fn prepared_call_render_facts(prepared: &r2ssa::SsaArtifact) -> FunctionCallRenderFacts {
@@ -1237,15 +1062,19 @@ pub(crate) fn prepared_call_render_facts(prepared: &r2ssa::SsaArtifact) -> Funct
             let callsite = cert.at;
             // This fact says how control leaves the site, not what the
             // statement assigns; the plan owns that, from the value it defines.
-            let count_refusal = if cert.variadic {
-                cert.variadic_argument_count_refusal.or_else(|| {
-                    cert.variadic_argument_count_evidence.is_none().then_some(
-                        r2ssa::VariadicCallsiteArgumentCountRefusal::MissingFormatParameter,
-                    )
-                })
-            } else {
-                None
-            };
+            let boundary = prepared.facts().boundaries.calls.get(&cert.call_site);
+            let count_refusal = boundary
+                .filter(|boundary| boundary.variadic == Some(true))
+                .and_then(|boundary| {
+                    boundary.variadic_argument_count_refusal.or_else(|| {
+                        boundary
+                            .variadic_argument_count_evidence
+                            .is_none()
+                            .then_some(
+                                r2ssa::VariadicCallsiteArgumentCountRefusal::MissingFormatParameter,
+                            )
+                    })
+                });
             let disposition = if count_refusal.is_some() {
                 CallsiteRenderDisposition::Residualized
             } else if cert.transfer == r2ssa::CallSiteTransfer::TailCall {
@@ -1261,12 +1090,8 @@ pub(crate) fn prepared_call_render_facts(prepared: &r2ssa::SsaArtifact) -> Funct
                     .function_interface()
                     .map(|interface| interface.return_kind())
                     .is_some_and(|kind| kind == r2ssa::SourceFunctionReturn::Void);
-                match prepared
-                    .facts()
-                    .boundaries
-                    .calls
-                    .get(&cert.call_site)
-                    .filter(|boundary| boundary.results_complete && boundary.at == cert.at)
+                match boundary
+                    .filter(|boundary| boundary.results_complete)
                     .and_then(|boundary| boundary.result_kind)
                 {
                     Some(_) if function_returns_void => {

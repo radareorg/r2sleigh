@@ -65,8 +65,8 @@ impl Anchored {
             let Some(line) = graph.instruction_for_inst(call.at) else {
                 continue;
             };
-            let proven = call.arguments_proven;
             let boundary = artifact.facts().boundaries.calls.get(&call.call_site);
+            let proven = boundary.is_some_and(|boundary| boundary.arguments_proven);
             let handed = match proven {
                 true => Ok(handed(artifact, call)),
                 // No boundary fact is a call no convention describes, as r2dec reads it.

@@ -139,11 +139,12 @@ fn decompile_ssa_models_post_call_arm64_return_register_clobber() {
 
 #[test]
 fn a_variadic_call_uses_its_literal_format_not_written_scratch_registers() {
-    let no_tail = variadic_format_call(4, true, Some(1), Some("complete: 100%%"));
+    let (no_tail, no_tail_boundary) =
+        variadic_format_call(4, true, Some(1), Some("complete: 100%%"));
     assert_eq!(no_tail.argument_values.len(), 2);
-    assert_eq!(no_tail.fixed_argument_count, Some(2));
+    assert_eq!(no_tail_boundary.fixed_argument_count, Some(2));
     assert_eq!(
-        no_tail
+        no_tail_boundary
             .variadic_argument_count_evidence
             .expect("literal count evidence")
             .format()
@@ -152,10 +153,11 @@ fn a_variadic_call_uses_its_literal_format_not_written_scratch_registers() {
         0
     );
 
-    let width_and_value = variadic_format_call(4, true, Some(1), Some("%*d"));
+    let (width_and_value, width_and_value_boundary) =
+        variadic_format_call(4, true, Some(1), Some("%*d"));
     assert_eq!(width_and_value.argument_values.len(), 4);
     assert_eq!(
-        width_and_value
+        width_and_value_boundary
             .variadic_argument_count_evidence
             .expect("literal count evidence")
             .format()
@@ -164,10 +166,11 @@ fn a_variadic_call_uses_its_literal_format_not_written_scratch_registers() {
         2
     );
 
-    let first_parameter_is_format = variadic_format_call(3, true, Some(0), Some("%u"));
+    let (first_parameter_is_format, first_parameter_is_format_boundary) =
+        variadic_format_call(3, true, Some(0), Some("%u"));
     assert_eq!(first_parameter_is_format.argument_values.len(), 3);
     assert_eq!(
-        first_parameter_is_format
+        first_parameter_is_format_boundary
             .variadic_argument_count_evidence
             .expect("literal count evidence")
             .format()

@@ -316,6 +316,8 @@ pub struct StackSlotCertificate {
     pub unbounded_index: bool,
 }
 
+/// The certified arguments of one call. Its arity, variadic state and completeness are its
+/// `SourceCallBoundaryFact`'s alone, under the same `call_site` (D776).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallsiteCertificate {
     pub call_site: CallSiteId,
@@ -334,35 +336,11 @@ pub struct CallsiteCertificate {
     /// a direct callee's is its read's (D592); any other call's the closed world.
     pub premises: r2source::Premises,
     pub argument_values: Vec<ValueId>,
-    /// Whether the callee takes a variadic tail, as radare2's prototype for it
-    /// says. Not a machine fact: nothing in the call instruction distinguishes
-    /// a variadic callee from any other, and a rendering that spells a
-    /// declaration for the callee needs to know which it is.
-    pub variadic: bool,
-    /// How many leading `argument_values` the callee's prototype names.
-    ///
-    /// Absent where no prototype described the call, which is not the same as
-    /// zero: zero says the callee is declared to take nothing.
-    pub fixed_argument_count: Option<usize>,
-    pub variadic_argument_count_evidence: Option<VariadicCallsiteArgumentCountEvidence>,
-    pub variadic_argument_count_refusal: Option<VariadicCallsiteArgumentCountRefusal>,
     pub stack_argument_values: Vec<StackCallArgumentCertificate>,
     /// The store of the return address the lift writes through the stack
     /// pointer just before the transfer, where the convention pushes one.
     pub return_address_store: Option<InstId>,
     pub argument_certificates: Vec<CallArgumentCertificate>,
-    /// Whether the ABI boundary proved a reaching value for every argument the
-    /// callee's interface declares.
-    ///
-    /// False leaves `argument_values` empty, which is not the same fact as a
-    /// callee that takes none. A rendering that cannot tell them apart spells
-    /// `callee()` for both.
-    pub arguments_complete: bool,
-    /// Whether every result value the caller observes was proved.
-    pub results_complete: bool,
-    /// The one "arguments proven" verdict, the boundary's (audit D3): `argument_values` are the
-    /// callee's arguments. r2engine's annotations and r2dec's calls both read it.
-    pub arguments_proven: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1233,25 +1211,6 @@ pub(crate) fn collect_prepared_function_certificates(
                     })
                 })
                 .collect::<Vec<_>>();
-            // The prototype and its callsite-count disposition must survive an
-            // incomplete boundary: that incompleteness is exactly what lets a
-            // renderer refuse an unresolved variadic format explicitly.
-            let (variadic, fixed_argument_count, count_evidence, count_refusal) =
-                boundary.map_or((false, None, None, None), |boundary| {
-                    (
-                        boundary.variadic.unwrap_or(false),
-                        boundary.fixed_argument_count,
-                        boundary.variadic_argument_count_evidence,
-                        boundary.variadic_argument_count_refusal,
-                    )
-                });
-            // Which half of the boundary was proved, kept apart. A call whose
-            // results are known and whose argument mapping is not is a
-            // different thing from one that takes no arguments.
-            let (arguments_complete, results_complete) =
-                boundary.map_or((false, false), |boundary| {
-                    (boundary.arguments_complete, boundary.results_complete)
-                });
             (
                 *id,
                 CallsiteCertificate {
@@ -1278,16 +1237,9 @@ pub(crate) fn collect_prepared_function_certificates(
                         (_, None) => [r2source::Premise::ClosedWorld].into_iter().collect(),
                     },
                     argument_values,
-                    variadic,
-                    fixed_argument_count,
-                    variadic_argument_count_evidence: count_evidence,
-                    variadic_argument_count_refusal: count_refusal,
                     stack_argument_values,
                     return_address_store: return_address_store_before(fact.at),
                     argument_certificates,
-                    arguments_complete,
-                    results_complete,
-                    arguments_proven: boundary.is_some_and(|boundary| boundary.arguments_proven),
                 },
             )
         })

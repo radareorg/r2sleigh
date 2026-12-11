@@ -1417,7 +1417,7 @@ impl SourceMachineContext {
     }
 
     /// Who owns the stack byte at an entry-relative offset: the model's rule, else growing down.
-    pub fn stack_owner(&self, offset: i64) -> r2source::convention::StackOwner {
+    pub(crate) fn stack_owner(&self, offset: i64) -> r2source::convention::StackOwner {
         self.convention().map_or(
             r2source::convention::StackOwner::growing_down(offset),
             |model| model.owner(offset),

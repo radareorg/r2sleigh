@@ -227,9 +227,11 @@ fn handed_dereferenced(
     }
     // A call whose arguments are not all stated, or one no certificate states, may be handed any
     // parameter: each may then be accessed at a width nothing states.
-    let certificates = &source.certificates().callsites;
+    let (certificates, boundaries) = (&source.certificates().callsites, &source.facts().boundaries);
     let unstated = certificates.len() < source.facts().call_sites.by_id.len()
-        || certificates.values().any(|site| !site.arguments_complete);
+        || (certificates.keys()).any(|site| {
+            !(boundaries.calls.get(site)).is_some_and(|boundary| boundary.arguments_complete)
+        });
     let parameters = source.facts().boundaries.parameters.values();
     let entries = parameters
         .filter_map(|parameter| parameter.value())

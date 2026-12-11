@@ -819,27 +819,26 @@ fn prepared_obligations_require_unknown_effects(prepared: &SsaArtifact) -> bool 
 /// exactly: the callee summary names argument positions, and the solve maps
 /// each position from its own carrier state, declaring unknown what it cannot
 /// follow. Only the rendering needs the count, not the effect.
-fn only_variadic_tail_unproven(
+pub(crate) fn only_variadic_tail_unproven(
     prepared: &SsaArtifact,
     instruction: crate::CanonicalInstructionId,
 ) -> bool {
     let crate::CanonicalInstructionSite::Op(op) = instruction.site else {
         return false;
     };
-    let certificates = prepared.certificates();
     let Some(inst) = prepared.graph().inst_for_op(op) else {
         return false;
     };
-    prepared
-        .call_sites()
-        .by_inst
-        .get(inst)
-        .and_then(|call_site| certificates.callsites.get(call_site))
-        .is_some_and(|site| {
-            site.direct_target.is_some()
-                && site.variadic
-                && site.variadic_argument_count_refusal.is_some()
-                && site.results_complete
+    let Some(call_site) = prepared.call_sites().by_inst.get(inst) else {
+        return false;
+    };
+    let direct = (prepared.certificates().callsites.get(call_site))
+        .is_some_and(|site| site.direct_target.is_some());
+    direct
+        && (prepared.facts().boundaries.calls.get(call_site)).is_some_and(|boundary| {
+            boundary.variadic == Some(true)
+                && boundary.variadic_argument_count_refusal.is_some()
+                && boundary.results_complete
         })
 }
 
@@ -2156,14 +2155,17 @@ fn collect_local_summary_facts_with_obligation_authority(
             .certificates()
             .callsites
             .values()
-            .map(|site| (
-                site.at,
-                site.variadic,
-                site.variadic_argument_count_refusal,
-                site.results_complete,
-                site.fixed_argument_count,
-                site.argument_values.len()
-            ))
+            .map(|site| {
+                let boundary = prepared.facts().boundaries.calls.get(&site.call_site);
+                (
+                    site.at,
+                    boundary.and_then(|boundary| boundary.variadic),
+                    boundary.and_then(|boundary| boundary.variadic_argument_count_refusal),
+                    boundary.is_some_and(|boundary| boundary.results_complete),
+                    boundary.and_then(|boundary| boundary.fixed_argument_count),
+                    site.argument_values.len(),
+                )
+            })
             .collect::<Vec<_>>()
     );
     let observed_call_argument_state = collect_call_arg_state(prepared, abi);

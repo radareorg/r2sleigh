@@ -57,10 +57,9 @@ pub(crate) fn import_stub(
     }
     // The signature certified for this call site is the one a caller's call renders with: the
     // import's declaration at the slot the stub jumps through; the identity's own is by name.
-    let certified = facts
-        .callsites()
-        .and_then(|callsites| callsites.by_callsite.get(at))
-        .and_then(|fact| fact.callee_signature.clone());
+    let site: Option<&r2types::CallsiteCalleeFacts> =
+        (facts.callsites()).and_then(|callsites| callsites.by_callsite.get(at));
+    let certified = site.and_then(|fact| fact.callee_signature.clone());
     Some(r2types::ImportStub {
         entry: prepared.function().entry,
         name: stated.text().to_owned(),

@@ -108,7 +108,7 @@ fn tail_jump_is_a_terminal_callsite_without_call_clobbers() {
 }
 
 use super::*;
-use crate::semantic::{CallArgumentLocation, SemanticId};
+use crate::semantic::{CallArgumentLocation, SemanticId, SourceCallBoundaryFact};
 use crate::{
     CallBoundarySlot, CanonicalStorageSpace, SourceAbiParameterSpec, SourceCallArgumentFact,
     SourceCallArgumentValue, SourceFunctionReturn, SourceStackSlotSpec, ValueId,
@@ -1121,7 +1121,7 @@ fn variadic_format_call_artifact_formed(
 /// The compiler that folded two `fprintf` calls into one left exactly this
 /// shape, and the count is a property of the format rather than of the
 /// path that chose it.
-fn merged_format_call(first: &str, second: &str) -> CallsiteCertificate {
+fn merged_format_call(first: &str, second: &str) -> (CallsiteCertificate, SourceCallBoundaryFact) {
     let mut arch = ArchSpec::new("x86-64");
     arch.addr_size = 8;
     for (index, name) in ["rdi", "rsi", "rdx", "rcx"].iter().enumerate() {
@@ -1238,15 +1238,27 @@ fn merged_format_call(first: &str, second: &str) -> CallsiteCertificate {
         &UncheckedSsaWorkControl,
     )
     .expect("decompile SSA");
-    SsaArtifact::from_prepared(function, machine_context)
-        .sole_callsite_certificate_in_block(0x1014)
-        .expect("callsite certificate")
-        .clone()
+    sole_call_in_block(
+        &SsaArtifact::from_prepared(function, machine_context),
+        0x1014,
+    )
+}
+
+/// The one call a block makes: its certificate and the boundary that owns its arity (D776).
+fn sole_call_in_block(
+    artifact: &SsaArtifact,
+    block_addr: u64,
+) -> (CallsiteCertificate, SourceCallBoundaryFact) {
+    let call = artifact
+        .sole_callsite_certificate_in_block(block_addr)
+        .expect("callsite certificate");
+    let boundary = &artifact.facts().boundaries.calls[&call.call_site];
+    (call.clone(), boundary.clone())
 }
 
 #[test]
 fn merged_formats_that_agree_prove_the_variadic_count() {
-    let call = merged_format_call("opened %d", "closed %d");
+    let (_, call) = merged_format_call("opened %d", "closed %d");
     let evidence = call
         .variadic_argument_count_evidence
         .expect("merged literal count");
@@ -1267,24 +1279,25 @@ fn variadic_format_call(
     variadic: bool,
     format_parameter: Option<u32>,
     format: Option<&str>,
-) -> CallsiteCertificate {
-    variadic_format_call_artifact(defined, variadic, format_parameter, format)
-        .sole_callsite_certificate_in_block(0x1600)
-        .expect("callsite certificate")
-        .clone()
+) -> (CallsiteCertificate, SourceCallBoundaryFact) {
+    sole_call_in_block(
+        &variadic_format_call_artifact(defined, variadic, format_parameter, format),
+        0x1600,
+    )
 }
 
 /// A format address the code forms from a page and an offset is the
 /// literal at that address, the way `adrp`/`add` spells every string.
 #[test]
 fn a_variadic_call_reads_a_format_formed_by_constant_arithmetic() {
-    let call = variadic_format_call_artifact_formed(4, true, Some(1), Some("%d %s"), true)
-        .sole_callsite_certificate_in_block(0x1600)
-        .expect("callsite certificate")
-        .clone();
+    let (call, boundary) = sole_call_in_block(
+        &variadic_format_call_artifact_formed(4, true, Some(1), Some("%d %s"), true),
+        0x1600,
+    );
     assert_eq!(call.argument_values.len(), 4);
     assert_eq!(
-        call.variadic_argument_count_evidence
+        boundary
+            .variadic_argument_count_evidence
             .expect("literal count evidence")
             .format()
             .expect("a format count")
@@ -1415,13 +1428,18 @@ fn two_calls_to_one_variadic_callee_may_pass_different_counts() {
     let [first, second] = calls.as_slice() else {
         unreachable!("the callsite count was checked above")
     };
+    let boundaries = &artifact.facts().boundaries.calls;
+    let (first_boundary, second_boundary) = (
+        &boundaries[&first.call_site],
+        &boundaries[&second.call_site],
+    );
     assert_eq!(first.target, second.target);
-    assert_eq!(first.fixed_argument_count, Some(2));
-    assert_eq!(second.fixed_argument_count, Some(2));
+    assert_eq!(first_boundary.fixed_argument_count, Some(2));
+    assert_eq!(second_boundary.fixed_argument_count, Some(2));
     assert_eq!(first.argument_values.len(), 4);
     assert_eq!(second.argument_values.len(), 2);
     assert_eq!(
-        first
+        first_boundary
             .variadic_argument_count_evidence
             .expect("first literal count")
             .format()
@@ -1430,7 +1448,7 @@ fn two_calls_to_one_variadic_callee_may_pass_different_counts() {
         0x3000
     );
     assert_eq!(
-        second
+        second_boundary
             .variadic_argument_count_evidence
             .expect("second literal count")
             .format()
@@ -1440,19 +1458,112 @@ fn two_calls_to_one_variadic_callee_may_pass_different_counts() {
     );
 }
 
+/// The call `artifact` makes, as the obligations name an instruction.
+fn sole_call_instruction(artifact: &SsaArtifact) -> crate::CanonicalInstructionId {
+    let call = (artifact.call_sites().by_id.values())
+        .next()
+        .expect("one call");
+    crate::CanonicalInstructionId {
+        block_addr: artifact.graph().block_addr_of(call.at).expect("its block"),
+        site: crate::CanonicalInstructionSite::Op(
+            artifact.graph().op_for_inst(call.at).expect("an op"),
+        ),
+    }
+}
+
+/// x86-64 `call rax; ret`, its interface stating a variadic tail no format counts (D776).
+fn indirect_variadic_call_artifact() -> SsaArtifact {
+    let rax = CanonicalStorageId {
+        space: CanonicalStorageSpace::Register,
+        offset: 0,
+        size: 8,
+    };
+    let mut arch = ArchSpec::new("x86-64");
+    arch.addr_size = 8;
+    arch.add_register(RegisterDef::new("rax", 0, 8));
+    let mut block = R2ILBlock::new(0x1600, 4);
+    block.stamp_instruction(0, 0x1600);
+    block.push(R2ILOp::CallInd {
+        target: make_reg(0, 8),
+    });
+    block.push(R2ILOp::Return {
+        target: make_const(0, 8),
+    });
+    let interface = SourceCallSiteInterface::new(
+        b"indirect-variadic".to_vec(),
+        SourceCallSiteIdentity::new(0x1600, rax),
+        true,
+        r2source::ConventionId::SysVAmd64,
+        [],
+        true,
+        SourceCallResult::Void,
+    )
+    .expect("exact callsite interface");
+    let conventions = r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
+        .killed([rax])
+        .conventions();
+    SsaArtifact::for_decompile_with(
+        &[block],
+        crate::DecompileInputs {
+            arch: Some(&crate::Arch::from(arch)),
+            conventions: Some(conventions),
+            call_site_interfaces: vec![interface],
+            ..Default::default()
+        },
+    )
+    .expect("prepared")
+}
+
+/// The summary composes past a call whose one gap is its variadic count only where the boundary
+/// states the callee variadic, its count refused and its results complete, and the call direct.
+#[test]
+fn only_a_direct_call_whose_variadic_count_is_refused_composes_past_its_tail() {
+    let composes = |artifact: &SsaArtifact| {
+        crate::interproc::only_variadic_tail_unproven(artifact, sole_call_instruction(artifact))
+    };
+    assert!(composes(&variadic_format_call_artifact(
+        4,
+        true,
+        None,
+        Some("%d")
+    )));
+    assert!(!composes(&variadic_format_call_artifact(
+        4,
+        true,
+        Some(1),
+        Some("%d")
+    )));
+    assert!(!composes(&variadic_format_call_artifact(
+        4, false, None, None
+    )));
+    let indirect = indirect_variadic_call_artifact();
+    let boundary = (indirect.facts().boundaries.calls.values())
+        .next()
+        .expect("a boundary");
+    assert!(
+        boundary.variadic == Some(true) && boundary.results_complete,
+        "{boundary:#?}"
+    );
+    assert!(
+        boundary.variadic_argument_count_refusal.is_some(),
+        "{boundary:#?}"
+    );
+    assert!(!composes(&indirect));
+}
+
 #[test]
 fn variadic_calls_without_literal_format_evidence_refuse() {
-    let no_format_role = variadic_format_call(4, true, None, Some("%d"));
+    let (no_format_role, boundary) = variadic_format_call(4, true, None, Some("%d"));
     assert!(no_format_role.argument_values.is_empty());
     assert_eq!(
-        no_format_role.variadic_argument_count_refusal,
+        boundary.variadic_argument_count_refusal,
         Some(crate::VariadicCallsiteArgumentCountRefusal::MissingFormatParameter)
     );
 
-    let non_literal = variadic_format_call(4, true, Some(1), None);
+    let (non_literal, boundary) = variadic_format_call(4, true, Some(1), None);
     assert!(non_literal.argument_values.is_empty());
     assert_eq!(
-        non_literal.variadic_argument_count_refusal,
+        boundary.variadic_argument_count_refusal,
         Some(crate::VariadicCallsiteArgumentCountRefusal::FormatArgumentNotLiteral)
     );
 }

@@ -1307,6 +1307,45 @@ fn a_build_a_callee_s_statement_moves_is_counted_rebuilt() {
     assert_eq!(stats.rebuilt, 1, "{stats:?}");
 }
 
+/// D776: a call's arity and variadic state have one owner, r2ssa's boundary fact; the certificate,
+/// the rendered C and `pddj` read the same call, and a call no statement makes variadic is fixed.
+#[test]
+fn a_calls_facts_read_the_same_through_every_consumer() {
+    const CALLER: u64 = BASE + 0x10;
+    let mut open = printing_open(19, b"%d\n\0", (false, false));
+    open.analyse_program().expect("it surveys");
+    let prepared = open.prepared(CALLER).expect("it prepares");
+    let artifact = prepared.artifact().shared_artifact();
+    let boundaries = &artifact.facts().boundaries.calls;
+    let certificates = &artifact.certificates().callsites;
+    assert_eq!(boundaries.len(), 2, "{boundaries:#?}");
+    let site = |target: u64| {
+        let certificate = (certificates.values())
+            .find(|certificate| certificate.direct_target == Some(target))
+            .expect("a call to the target");
+        (certificate, &boundaries[&certificate.call_site])
+    };
+    let (printf, printf_boundary) = site(BASE + 0x90);
+    assert_eq!(printf_boundary.variadic, Some(true), "{printf_boundary:#?}");
+    assert_eq!(printf_boundary.fixed_argument_count, Some(1));
+    assert!(printf_boundary.arguments_proven && printf_boundary.results_complete);
+    let count: r2ssa::VariadicCallsiteArgumentCountEvidence =
+        (printf_boundary.variadic_argument_count_evidence).expect("the literal's count");
+    assert_eq!(printf.argument_values.len(), count.total_argument_count);
+    assert_eq!(count.total_argument_count, 2);
+    let (_, f_boundary) = site(F);
+    assert_ne!(f_boundary.variadic, Some(true), "{f_boundary:#?}");
+
+    let rendered = open.rendered(CALLER).expect("it renders");
+    let text = rendered.response.output.text();
+    assert!(text.contains("printf(\"%d\\n\", (uint64_t)7U)"), "{text}");
+    let answer = rendered.answer("caller", CALLER);
+    let calls = (answer.calls.iter())
+        .map(|call| (call.callee.as_deref(), call.arguments, call.variadic))
+        .collect::<Vec<_>>();
+    assert_eq!(calls, [(Some("f"), 0, false), (Some("printf"), 2, true)]);
+}
+
 /// A format in writable data may change before the call (Codex review of #363): the call may read
 /// every vector argument register, so `f` is never void.
 #[test]

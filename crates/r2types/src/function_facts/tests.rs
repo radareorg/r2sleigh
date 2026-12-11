@@ -578,16 +578,9 @@ fn exact_tail_return_requires_a_complete_matching_source_boundary() {
         callee_linkage: r2source::AdvisoryCalleeLinkage::Unknown,
         premises: [r2source::Premise::ClosedWorld].into_iter().collect(),
         argument_values: Vec::new(),
-        variadic: false,
-        fixed_argument_count: Some(0),
-        variadic_argument_count_evidence: None,
-        variadic_argument_count_refusal: None,
         stack_argument_values: Vec::new(),
         return_address_store: None,
         argument_certificates: Vec::new(),
-        arguments_complete: true,
-        results_complete: true,
-        arguments_proven: true,
     };
     let mut boundary = r2ssa::SourceCallBoundaryFact {
         call_site: call_site_id,
@@ -729,73 +722,6 @@ fn prepared_display_name_does_not_create_a_known_signature() {
 }
 
 #[test]
-fn function_facts_owns_canonical_callsite_arguments() {
-    let callsite = r2ssa::InstId(7);
-    let value = r2ssa::ValueId(11);
-    let callsites = FunctionCallsiteFacts {
-        by_callsite: r2ssa::dense::IdMap::from_iter([(
-            callsite,
-            CallsiteArgumentFacts {
-                callsite,
-                call_site_id: r2ssa::CallSiteId(2),
-                at: r2ssa::InstId(5),
-                target: r2ssa::ValueId(10),
-                direct_target: Some(0x402000),
-                argument_values: vec![CallArgumentValueFact { index: 0, value }],
-                variadic: false,
-                fixed_argument_count: None,
-                callee_signature: None,
-                callee_unproven_bits: None,
-                callee_signature_types: None,
-                variadic_argument_count_evidence: None,
-                variadic_argument_count_refusal: None,
-                register_argument_locations: vec![RegisterCallArgumentLocationFact {
-                    index: 0,
-                    value,
-                    storage: r2ssa::CanonicalStorageId {
-                        space: r2ssa::CanonicalStorageSpace::Register,
-                        offset: 0,
-                        size: 8,
-                    },
-                    source_inst: Some(r2ssa::InstId(4)),
-                }],
-                stack_argument_locations: Vec::new(),
-                arguments_complete: true,
-                results_complete: true,
-            },
-        )]),
-    };
-
-    let facts = FunctionFacts::default().with_callsites(callsites);
-
-    assert_eq!(
-        facts
-            .callsites()
-            .and_then(|callsites| callsites.arguments_for_site(callsite))
-            .and_then(|args| args.argument_value(0)),
-        Some(value),
-        "callsite argument proof must travel through FunctionFacts, not r2dec local inference"
-    );
-    assert_eq!(
-        facts
-            .callsites()
-            .and_then(|callsites| callsites.arguments_for_site(callsite))
-            .and_then(|args| args.register_argument_locations.first())
-            .map(|location| (location.index, location.value, location.storage)),
-        Some((
-            0,
-            value,
-            r2ssa::CanonicalStorageId {
-                space: r2ssa::CanonicalStorageSpace::Register,
-                offset: 0,
-                size: 8,
-            },
-        )),
-        "register argument location proof must travel through FunctionFacts"
-    );
-}
-
-#[test]
 fn a_recovered_pointer_replaces_a_storage_width_scalar() {
     let existing = CTypeLike::Int {
         bits: 32,
@@ -923,221 +849,52 @@ fn function_facts_owns_canonical_call_render_disposition() {
     assert_eq!(fact.proof_values, vec![arg]);
 }
 
+/// A call's render disposition reads the boundary's variadic state (D776): a call stated fixed is
+/// a statement, and one stated variadic whose tail no count states is a residual.
 #[test]
-fn callsite_facts_own_canonical_argument_vector() {
-    let callsite = r2ssa::InstId(7);
-    let register_value = r2ssa::ValueId(11);
-    let stack_value = r2ssa::ValueId(12);
-    let duplicate_stack_value = r2ssa::ValueId(99);
-    let args = CallsiteArgumentFacts {
-        callsite,
-        call_site_id: r2ssa::CallSiteId(2),
-        at: r2ssa::InstId(5),
-        target: r2ssa::ValueId(10),
-        direct_target: Some(0x402000),
-        argument_values: vec![CallArgumentValueFact {
-            index: 0,
-            value: register_value,
-        }],
-        variadic: false,
-        fixed_argument_count: None,
-        callee_signature: None,
-        callee_unproven_bits: None,
-        callee_signature_types: None,
-        variadic_argument_count_evidence: None,
-        variadic_argument_count_refusal: None,
-        register_argument_locations: vec![RegisterCallArgumentLocationFact {
-            index: 0,
-            value: register_value,
-            storage: r2ssa::CanonicalStorageId {
-                space: r2ssa::CanonicalStorageSpace::Register,
-                offset: 0,
-                size: 8,
-            },
-            source_inst: Some(r2ssa::InstId(4)),
-        }],
-        stack_argument_locations: vec![
-            StackCallArgumentLocationFact {
-                index: 0,
-                value: duplicate_stack_value,
-                object: r2ssa::ObjectId(1),
-                offset: 0x20,
-                memory_access: r2ssa::StructuredAccessId {
-                    inst: r2ssa::InstId(3),
-                    ordinal: 0,
-                },
-                source_inst: Some(r2ssa::InstId(3)),
-            },
-            StackCallArgumentLocationFact {
-                index: 1,
-                value: stack_value,
-                object: r2ssa::ObjectId(2),
-                offset: 0x28,
-                memory_access: r2ssa::StructuredAccessId {
-                    inst: r2ssa::InstId(4),
-                    ordinal: 0,
-                },
-                source_inst: Some(r2ssa::InstId(4)),
-            },
-        ],
-        arguments_complete: true,
-        results_complete: true,
+fn a_call_render_disposition_reads_the_boundary_s_variadic_state() {
+    let disposition = |variadic: bool| {
+        let mut block = R2ILBlock::new(0x401000, 4);
+        block.stamp_instruction(0, 0x401000);
+        block.push(R2ILOp::Call {
+            target: Varnode::constant(0x402000, 8),
+        });
+        let target = r2ssa::CanonicalStorageId {
+            space: r2ssa::CanonicalStorageSpace::Constant,
+            offset: 0x402000,
+            size: 8,
+        };
+        let interface = r2ssa::SourceCallSiteInterface::new(
+            b"d776-render".to_vec(),
+            r2ssa::SourceCallSiteIdentity::new(0x401000, target),
+            true,
+            r2source::ConventionId::SysVAmd64,
+            [],
+            variadic,
+            r2ssa::SourceCallResult::Void,
+        )
+        .expect("an exact call-site interface");
+        let prepared = x86_stack_home_under(&[block], None, vec![interface]).expect("prepared");
+        let boundary = (prepared.facts().boundaries.calls.values())
+            .next()
+            .expect("a boundary");
+        assert_eq!(boundary.variadic, Some(variadic));
+        let render = prepared_call_render_facts(&prepared);
+        let fact = render
+            .by_callsite
+            .values()
+            .next()
+            .expect("the call's render fact")
+            .clone();
+        (fact.disposition, fact.residual_reason)
     };
-
     assert_eq!(
-        args.canonical_argument_values(),
-        vec![register_value, stack_value],
-        "canonical callsite argument ordering and stack fallback must be owned by r2types"
+        disposition(false),
+        (CallsiteRenderDisposition::Statement, None)
     );
-}
-
-#[test]
-fn function_facts_owns_canonical_call_results() {
-    let callsite = r2ssa::InstId(7);
-    let value = r2ssa::ValueId(21);
-    let derived_value = r2ssa::ValueId(22);
-    let owner = r2ssa::ValueOwner::StackSlot {
-        object: r2ssa::ObjectId(3),
-        offset: -8,
-    };
-    let call_results = FunctionCallResultFacts {
-        by_value: r2ssa::dense::IdMap::from_iter([
-            (
-                value,
-                CallResultFact {
-                    callsite,
-                    call_site_id: r2ssa::CallSiteId(2),
-                    at: r2ssa::InstId(8),
-                    value,
-                    width: 8,
-                    relation: r2ssa::CallResultValueRelation::Identity,
-                    carrier: r2ssa::ReturnCarrier::Register {
-                        storage: r2ssa::CanonicalStorageId {
-                            space: r2ssa::CanonicalStorageSpace::Register,
-                            offset: 0x10,
-                            size: 8,
-                        },
-                    },
-                    owner: Some(owner.clone()),
-                },
-            ),
-            (
-                derived_value,
-                CallResultFact {
-                    callsite,
-                    call_site_id: r2ssa::CallSiteId(2),
-                    at: r2ssa::InstId(9),
-                    value: derived_value,
-                    width: 4,
-                    relation: r2ssa::CallResultValueRelation::Derived,
-                    carrier: r2ssa::ReturnCarrier::Register {
-                        storage: r2ssa::CanonicalStorageId {
-                            space: r2ssa::CanonicalStorageSpace::Register,
-                            offset: 0x10,
-                            size: 4,
-                        },
-                    },
-                    owner: Some(r2ssa::ValueOwner::StackSlot {
-                        object: r2ssa::ObjectId(4),
-                        offset: -4,
-                    }),
-                },
-            ),
-        ]),
-        by_callsite: r2ssa::dense::IdMap::from_iter([(callsite, vec![value, derived_value])]),
-    };
-
-    let facts = FunctionFacts::default().with_call_results(call_results);
-
-    assert_eq!(
-        facts
-            .call_results()
-            .and_then(|results| results.result_for_value(value))
-            .and_then(|result| result.owner.as_ref()),
-        Some(&owner),
-        "call-result ownership proof must travel through FunctionFacts, not r2dec local inference"
-    );
-    assert_eq!(
-        facts
-            .call_results()
-            .and_then(|results| results.owner_for_site(callsite)),
-        Some(&owner),
-        "derived values must not replace the identity result's stable owner"
-    );
-    assert_eq!(
-        facts
-            .call_results()
-            .map(|results| results.results_for_site(callsite).count()),
-        Some(2),
-        "call-result site index must travel through FunctionFacts"
-    );
-    assert_eq!(
-        facts
-            .call_results()
-            .and_then(|results| results.owner_for_site(callsite)),
-        Some(&owner),
-        "call-result owner lookup must be available by callsite"
-    );
-}
-
-#[test]
-fn call_result_definition_is_not_replaced_by_a_later_stack_owner() {
-    let callsite = r2ssa::InstId(7);
-    let defined = r2ssa::ValueId(20);
-    let stored = r2ssa::ValueId(21);
-    let storage = r2ssa::CanonicalStorageId {
-        space: r2ssa::CanonicalStorageSpace::Register,
-        offset: 0x10,
-        size: 8,
-    };
-    let stack_owner = r2ssa::ValueOwner::StackSlot {
-        object: r2ssa::ObjectId(3),
-        offset: -8,
-    };
-    let call_results = FunctionCallResultFacts {
-        by_value: r2ssa::dense::IdMap::from_iter([
-            (
-                defined,
-                CallResultFact {
-                    callsite,
-                    call_site_id: r2ssa::CallSiteId(2),
-                    at: r2ssa::InstId(8),
-                    value: defined,
-                    width: 8,
-                    relation: r2ssa::CallResultValueRelation::Identity,
-                    carrier: r2ssa::ReturnCarrier::Register { storage },
-                    owner: Some(r2ssa::ValueOwner::Value(defined)),
-                },
-            ),
-            (
-                stored,
-                CallResultFact {
-                    callsite,
-                    call_site_id: r2ssa::CallSiteId(2),
-                    at: r2ssa::InstId(9),
-                    value: stored,
-                    width: 8,
-                    relation: r2ssa::CallResultValueRelation::Identity,
-                    carrier: r2ssa::ReturnCarrier::Register { storage },
-                    owner: Some(stack_owner.clone()),
-                },
-            ),
-        ]),
-        by_callsite: r2ssa::dense::IdMap::from_iter([(callsite, vec![defined, stored])]),
-    };
-
-    assert_eq!(
-        call_results
-            .definition_for_site(callsite)
-            .map(|result| result.value),
-        Some(defined),
-        "the call statement must keep the boundary definition the binding plan can spell"
-    );
-    assert_eq!(
-        call_results.owner_for_site(callsite),
-        Some(&stack_owner),
-        "the later stable owner remains available for subsequent result flow"
-    );
+    let (residualized, reason) = disposition(true);
+    assert_eq!(residualized, CallsiteRenderDisposition::Residualized);
+    assert!(reason.is_some_and(|reason| reason.starts_with("variadic callsite: ")));
 }
 
 #[test]
@@ -1192,11 +949,11 @@ fn prepared_call_results_bind_certified_exprs_to_stable_call_ids() {
             _ => None,
         })
         .expect("stored call result");
-    let result = facts
-        .call_results()
-        .and_then(|results| results.result_for_value(store_value))
-        .expect("canonical call-result fact");
-    let binding = r2ssa::SemanticId::call(result.call_site_id);
+    let result = prepared
+        .call_result_certificate_for_value(store_value)
+        .expect("canonical call-result certificate");
+    assert_eq!(result.relation, r2ssa::CallResultValueRelation::Identity);
+    let binding = r2ssa::SemanticId::call(result.call_site);
     let render = facts.render().expect("render facts");
 
     assert!(render.expression_is_renderable(store_value));
@@ -1304,7 +1061,7 @@ fn an_implicit_call_read_keeps_its_entry_value_as_a_certified_parameter() {
     assert_eq!(
         facts
             .callsites()
-            .and_then(|facts| facts.arguments_for_site(callsite))
+            .and_then(|facts| facts.by_callsite.get(callsite))
             .and_then(|facts| facts.callee_signature.as_ref()),
         None,
         "an exact carrier interface does not prove the callee's C signedness"
@@ -1338,7 +1095,7 @@ fn an_implicit_call_read_keeps_its_entry_value_as_a_certified_parameter() {
     assert_eq!(
         facts
             .callsites()
-            .and_then(|facts| facts.arguments_for_site(callsite))
+            .and_then(|facts| facts.by_callsite.get(callsite))
             .and_then(|facts| facts.callee_signature.as_ref()),
         Some(&signed_signature),
         "only the retained callee body may add logical signedness"
@@ -1364,27 +1121,11 @@ fn prepared_decompile_evidence_replaces_detached_source_dependent_rows() {
     let prepared = x86_stack_home_prepared(&[block]);
     let callsite = inst_at(&prepared, 0x401000, 0);
     let sentinel_value = r2ssa::ValueId(0xfeed);
-    let sentinel_callsite = CallsiteArgumentFacts {
-        callsite,
+    let sentinel_callsite = CallsiteCalleeFacts {
         call_site_id: r2ssa::CallSiteId(0xbeef),
-        at: r2ssa::InstId(0xbeef),
-        target: sentinel_value,
-        direct_target: Some(0x5555),
-        argument_values: vec![CallArgumentValueFact {
-            index: 0,
-            value: sentinel_value,
-        }],
-        variadic: false,
-        fixed_argument_count: None,
         callee_signature: None,
-        callee_unproven_bits: None,
+        callee_unproven_bits: Some(32),
         callee_signature_types: None,
-        variadic_argument_count_evidence: None,
-        variadic_argument_count_refusal: None,
-        register_argument_locations: Vec::new(),
-        stack_argument_locations: Vec::new(),
-        arguments_complete: true,
-        results_complete: true,
     };
     let sentinel_render = CallsiteRenderFact {
         callsite,
@@ -1420,7 +1161,7 @@ fn prepared_decompile_evidence_replaces_detached_source_dependent_rows() {
     assert_ne!(
         facts
             .callsites()
-            .and_then(|callsites| callsites.arguments_for_site(callsite)),
+            .and_then(|callsites| callsites.by_callsite.get(callsite)),
         Some(&sentinel_callsite),
         "a detached callsite row must not outrank the retained prepared artifact"
     );
@@ -1484,7 +1225,6 @@ fn the_enriched_report_holds_the_projection_of_its_final_types() {
     assert_eq!(again.types, report.types);
     assert_eq!(again.callee_resolution, report.callee_resolution);
     assert_eq!(again.callsites, report.callsites);
-    assert_eq!(again.call_results, report.call_results);
     assert_eq!(again.call_render, report.call_render);
     assert_eq!(again.control, report.control);
     assert_eq!(again.render, report.render);

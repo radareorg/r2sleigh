@@ -440,20 +440,23 @@ fn planned(
     let certificate =
         (artifact.certificates().callsites.get(site)).ok_or(CallRefusal::NoCertificate)?;
     // r2ssa's one verdict says the arguments are the callee's, and its refusal why not (D3, M3).
-    if !(certificate.arguments_proven && certificate.results_complete) {
-        let boundary = artifact.facts().boundaries.calls.get(site);
+    let boundary = artifact.facts().boundaries.calls.get(site);
+    let Some(boundary) =
+        boundary.filter(|boundary| boundary.arguments_proven && boundary.results_complete)
+    else {
         let why = boundary.and_then(|boundary| boundary.refusal);
         return Err(CallRefusal::Boundary(
             why.unwrap_or(r2ssa::CallBoundaryRefusal::NoConvention),
         ));
-    }
+    };
+    // A tail no statement names is no tail: only a stated variadic callee takes one (D776).
+    let variadic = boundary.variadic == Some(true);
     let graph = artifact.graph();
     let identity = resolution.and_then(|resolution| resolution.identity_for_callsite(inst));
     let reaches = call_site(artifact, inst).and_then(|site| site.reaches);
     let callee =
         callee((certificate, reaches), identity, graph, inst).ok_or(CallRefusal::NoCallee)?;
-    let result_kind =
-        (artifact.facts().boundaries.calls.get(site)).and_then(|boundary| boundary.result_kind);
+    let result_kind = boundary.result_kind;
     let pair = match result_kind {
         Some(r2source::SourceCallResult::Pair { low, high }) => Some((low, high)),
         _ => None,
@@ -475,14 +478,14 @@ fn planned(
     // Each argument passes in the class its register says, which a signature, where there is one,
     // must agree with; C passes a float in the variadic tail as a double.
     let signature = identity.and_then(|identity| identity.signature.as_ref());
-    let fixed = match (certificate.variadic, certificate.fixed_argument_count) {
+    let fixed = match (variadic, boundary.fixed_argument_count) {
         (false, _) => certificate.argument_values.len(),
         (true, Some(fixed)) if fixed <= certificate.argument_values.len() => fixed,
         (true, _) => return Err(CallRefusal::VariadicWithoutFixedCount),
     };
     check(
         !signature.is_some_and(|signature| {
-            signature.variadic != certificate.variadic || signature.params.len() != fixed
+            signature.variadic != variadic || signature.params.len() != fixed
         }),
         CallRefusal::SignatureArity,
     )?;
@@ -505,7 +508,7 @@ fn planned(
         )),
     };
     check(
-        !(matches!(callee, Callee::Through(_)) && certificate.variadic),
+        !(matches!(callee, Callee::Through(_)) && variadic),
         CallRefusal::IndirectVariadic,
     )?;
     let tail = (certificate.transfer == CallSiteTransfer::TailCall).then(|| {
@@ -537,16 +540,14 @@ fn planned(
         .unwrap_or_default();
     // The walk's closed call, where a statement or a composition proves it never comes back: a
     // bound ends no C (D379).
-    let never = (artifact.facts().boundaries.calls.get(site))
-        .and_then(|boundary| boundary.never.as_ref())
-        .filter(|closed| closed.never.proves().is_some());
+    let never = (boundary.never.as_ref()).filter(|closed| closed.never.proves().is_some());
     Ok(CallPlan {
         holes,
         callee,
         arguments,
         stacked,
         fixed,
-        variadic: certificate.variadic,
+        variadic,
         unread: unread_result(artifact, *site, result.is_none()),
         result,
         width,
@@ -971,5 +972,173 @@ mod tests {
             ),
             None
         );
+    }
+
+    const CALL: u64 = 0x401000;
+    const CALLEE: u64 = 0x402000;
+
+    fn register(offset: u64) -> CanonicalStorageId {
+        CanonicalStorageId {
+            space: r2ssa::CanonicalStorageSpace::Register,
+            offset,
+            size: 8,
+        }
+    }
+
+    /// x86-64 `call target; ret`, the call's interface stating no fixed argument and a `void`
+    /// result, a variadic tail where `variadic`: the boundary is the arity's one owner (D776).
+    fn call_artifact(
+        target: r2il::Varnode,
+        through: CanonicalStorageId,
+        variadic: bool,
+    ) -> SsaArtifact {
+        let mut arch = r2il::ArchSpec::new("x86-64");
+        for (name, offset) in [("rax", 0x00), ("rdi", 0x10), ("rsp", 0x28), ("rip", 0x30)] {
+            arch.add_register(r2il::RegisterDef::new(name, offset, 8));
+        }
+        let mut block = r2il::R2ILBlock::new(CALL, 4);
+        block.stamp_instruction(0, CALL);
+        block.push(match target.is_const() {
+            true => r2il::R2ILOp::Call { target },
+            false => r2il::R2ILOp::CallInd { target },
+        });
+        block.push(r2il::R2ILOp::Return {
+            target: r2il::Varnode::register(0x30, 8),
+        });
+        let interface = r2ssa::SourceCallSiteInterface::new(
+            b"d776-call".to_vec(),
+            r2ssa::SourceCallSiteIdentity::new(CALL, through),
+            true,
+            r2source::ConventionId::SysVAmd64,
+            [],
+            variadic,
+            r2ssa::SourceCallResult::Void,
+        )
+        .expect("an exact call-site interface");
+        let conventions = r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
+            .killed([register(0x00), register(0x10)])
+            .preserved([register(0x28), register(0x30)])
+            .conventions();
+        SsaArtifact::for_decompile_with(
+            &[block],
+            r2ssa::DecompileInputs {
+                arch: Some(&r2ssa::Arch::new(arch)),
+                conventions: Some(conventions),
+                call_site_interfaces: vec![interface],
+                ..Default::default()
+            },
+        )
+        .expect("prepared")
+    }
+
+    fn direct_call(variadic: bool) -> SsaArtifact {
+        let target = CanonicalStorageId {
+            space: r2ssa::CanonicalStorageSpace::Constant,
+            offset: CALLEE,
+            size: 8,
+        };
+        call_artifact(r2il::Varnode::constant(CALLEE, 8), target, variadic)
+    }
+
+    /// The call's plan, its callee named `callee` with `signature` where one is given.
+    fn plan_of(
+        artifact: &SsaArtifact,
+        signature: Option<r2types::FunctionType>,
+    ) -> Result<CallPlan, CallRefusal> {
+        let (&site, call) = (artifact.facts().call_sites.by_id.iter())
+            .next()
+            .expect("the one call");
+        let names = std::iter::once((CALLEE, "callee".to_string())).collect();
+        let context = r2types::CalleeIdentityContext {
+            function_names: &names,
+            symbols: &Default::default(),
+            callee_facts: &Default::default(),
+        };
+        let mut resolution = CalleeResolutionFacts::from_direct_call_targets(
+            call.direct_target.map(|target| (call.at, target)),
+            &context,
+        );
+        for identity in resolution.by_key.values_mut() {
+            identity.class = CalleeClass::Internal;
+            identity.signature = signature.clone();
+        }
+        planned(
+            artifact,
+            Some(&resolution),
+            artifact.obligations(),
+            (site, call.at),
+        )
+    }
+
+    fn signature(params: usize, variadic: bool) -> r2types::FunctionType {
+        let long = CType::Int {
+            bits: 64,
+            signedness: r2types::Signedness::Signed,
+        };
+        r2types::FunctionType {
+            return_type: CType::Void,
+            params: vec![long; params],
+            bases: vec![r2source::Basis::Solved; params],
+            variadic,
+        }
+    }
+
+    /// A call its boundary states fixed plans fixed, and a declaration that disagrees with the
+    /// boundary's arity or variadic state is refused, never spelled.
+    #[test]
+    fn a_stated_fixed_call_plans_as_its_boundary_states() {
+        let artifact = direct_call(false);
+        let boundary = artifact
+            .facts()
+            .boundaries
+            .calls
+            .values()
+            .next()
+            .expect("a boundary");
+        assert_eq!(boundary.variadic, Some(false));
+        let plan = plan_of(&artifact, None).expect("a plan");
+        assert!(!plan.variadic && plan.fixed == 0);
+        let plan = plan_of(&artifact, Some(signature(0, false))).expect("the declaration agrees");
+        assert!(!plan.variadic && plan.fixed == 0);
+        for (params, variadic) in [(1, false), (0, true)] {
+            let refused = plan_of(&artifact, Some(signature(params, variadic)));
+            assert_eq!(
+                refused.err(),
+                Some(CallRefusal::SignatureArity),
+                "{params} {variadic}"
+            );
+        }
+    }
+
+    /// A variadic call whose tail no count states: the boundary refuses its arguments, and the
+    /// plan is that refusal, whatever else the boundary proves.
+    #[test]
+    fn a_variadic_call_no_count_states_is_the_boundary_s_refusal() {
+        let artifact = direct_call(true);
+        let boundary = artifact
+            .facts()
+            .boundaries
+            .calls
+            .values()
+            .next()
+            .expect("a boundary");
+        assert_eq!(boundary.variadic, Some(true));
+        assert!(
+            !boundary.arguments_proven && boundary.results_complete,
+            "{boundary:#?}"
+        );
+        let refused = plan_of(&artifact, None).err();
+        assert!(
+            matches!(refused, Some(CallRefusal::Boundary(_))),
+            "{refused:?}"
+        );
+    }
+
+    /// An indirect call no identity names goes through its target value, fixed as stated.
+    #[test]
+    fn an_indirect_fixed_call_plans_through_its_target() {
+        let artifact = call_artifact(r2il::Varnode::register(0x00, 8), register(0x00), false);
+        let plan = plan_of(&artifact, None).expect("a plan");
+        assert!(matches!(plan.callee, Callee::Through(_)) && !plan.variadic);
     }
 }

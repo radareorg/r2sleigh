@@ -170,138 +170,12 @@ impl ParamSlotResolver {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FunctionCallsiteFacts {
-    pub by_callsite: IdMap<InstId, CallsiteArgumentFacts>,
+    pub by_callsite: IdMap<InstId, CallsiteCalleeFacts>,
 }
 
 impl FunctionCallsiteFacts {
     pub fn is_empty(&self) -> bool {
         self.by_callsite.is_empty()
-    }
-
-    pub fn arguments_for_site(&self, callsite: InstId) -> Option<&CallsiteArgumentFacts> {
-        self.by_callsite.get(callsite)
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct FunctionCallResultFacts {
-    pub by_value: r2ssa::dense::IdMap<r2ssa::ValueId, CallResultFact>,
-    pub by_callsite: IdMap<InstId, Vec<r2ssa::ValueId>>,
-}
-
-impl FunctionCallResultFacts {
-    pub fn is_empty(&self) -> bool {
-        self.by_value.is_empty() && self.by_callsite.is_empty()
-    }
-
-    pub fn result_for_value(&self, value: r2ssa::ValueId) -> Option<&CallResultFact> {
-        self.by_value.get(value)
-    }
-
-    pub fn results_for_site(&self, callsite: InstId) -> impl Iterator<Item = &CallResultFact> {
-        self.by_callsite
-            .get(callsite)
-            .into_iter()
-            .flatten()
-            .filter_map(|value| self.by_value.get(*value))
-    }
-
-    /// The value the call boundary itself defines.
-    ///
-    /// A result may acquire a stable stack owner after copies, a store and a
-    /// reload. That owner is useful for later reads, but it is not the value
-    /// whose definition the call statement renders. The boundary definition is
-    /// the earliest identity result carried in a register; propagated identity
-    /// results occur later. A tie is ambiguous and therefore remains unowned.
-    pub fn definition_for_site(&self, callsite: InstId) -> Option<&CallResultFact> {
-        let is_boundary_definition = |result: &CallResultFact| {
-            result.relation.is_identity()
-                && matches!(result.carrier, r2ssa::ReturnCarrier::Register { .. })
-        };
-        let earliest = self
-            .results_for_site(callsite)
-            .filter(|result| is_boundary_definition(result))
-            .map(|result| result.at)
-            .min()?;
-        let mut definitions = self
-            .results_for_site(callsite)
-            .filter(|result| is_boundary_definition(result) && result.at == earliest);
-        let definition = definitions.next()?;
-        definitions.next().is_none().then_some(definition)
-    }
-
-    pub fn owner_for_site(&self, callsite: InstId) -> Option<&r2ssa::ValueOwner> {
-        let direct_stack_owner = self.unique_owner_for_site_matching(callsite, |result, owner| {
-            result.relation.is_identity()
-                && matches!(&result.carrier, r2ssa::ReturnCarrier::Register { .. })
-                && matches!(owner, r2ssa::ValueOwner::StackSlot { .. })
-        });
-        match direct_stack_owner {
-            Ok(Some(owner)) => return Some(owner),
-            Err(()) => return None,
-            Ok(None) => {}
-        }
-
-        let carrier_stack_owner = self.unique_owner_for_site_matching(callsite, |result, owner| {
-            result.relation.is_identity()
-                && matches!(
-                (&result.carrier, owner),
-                (
-                    r2ssa::ReturnCarrier::StackSlot {
-                        object: carrier_object,
-                        offset: carrier_offset,
-                        ..
-                    },
-                    r2ssa::ValueOwner::StackSlot {
-                        object: owner_object,
-                        offset: owner_offset,
-                    }
-                ) if carrier_object == owner_object && carrier_offset == owner_offset
-                )
-        });
-        match carrier_stack_owner {
-            Ok(Some(owner)) => return Some(owner),
-            Err(()) => return None,
-            Ok(None) => {}
-        }
-
-        // A result carried in a register and owned by a value. Every branch
-        // above requires a stack slot, so a register-carried result never had
-        // an owner and the call site was never recorded as assigning it.
-        let register_owner = self.unique_owner_for_site_matching(callsite, |result, owner| {
-            result.relation.is_identity()
-                && matches!(&result.carrier, r2ssa::ReturnCarrier::Register { .. })
-                && matches!(owner, r2ssa::ValueOwner::Value(_))
-        });
-        match register_owner {
-            Ok(Some(owner)) => return Some(owner),
-            Err(()) => return None,
-            Ok(None) => {}
-        }
-
-        self.unique_owner_for_site_matching(callsite, |result, owner| {
-            result.relation.is_identity() && matches!(owner, r2ssa::ValueOwner::StackSlot { .. })
-        })
-        .ok()
-        .flatten()
-    }
-
-    fn unique_owner_for_site_matching(
-        &self,
-        callsite: InstId,
-        accept: impl Fn(&CallResultFact, &r2ssa::ValueOwner) -> bool,
-    ) -> Result<Option<&r2ssa::ValueOwner>, ()> {
-        let mut selected = None;
-        for result in self.results_for_site(callsite) {
-            let Some(owner) = result.owner.as_ref().filter(|owner| accept(result, owner)) else {
-                continue;
-            };
-            if selected.is_some_and(|existing| existing != owner) {
-                return Err(());
-            }
-            selected = Some(owner);
-        }
-        Ok(selected)
     }
 }
 
@@ -714,7 +588,6 @@ pub struct FunctionFacts {
     /// architecture, and an index means nothing without the table.
     user_operations: Option<std::sync::Arc<[String]>>,
     callsites: FunctionCallsiteFacts,
-    call_results: FunctionCallResultFacts,
     call_render: FunctionCallRenderFacts,
     control: FunctionControlFacts,
     render: FunctionRenderFacts,
@@ -1216,7 +1089,7 @@ impl CallFacts {
         let mut resolved = callee_facts.clone();
         resolved.extend(code_pointer_callees.clone());
         let resolution = prepared_callee_resolution_facts(source, names, resolved);
-        let mut callsites = prepared_callsite_argument_facts(source);
+        let mut callsites = prepared_callsite_callee_facts(source);
         FunctionFacts::apply_callsite_callee_signatures(source, &mut callsites, callee_signatures);
         Self {
             code_pointer_callees,
@@ -1328,7 +1201,6 @@ impl FunctionFacts {
             display_names: crate::DisplayNames::default(),
             user_operations: None,
             callsites: FunctionCallsiteFacts::default(),
-            call_results: FunctionCallResultFacts::default(),
             call_render: FunctionCallRenderFacts::default(),
             control: FunctionControlFacts::default(),
             render: FunctionRenderFacts::default(),
@@ -1411,7 +1283,8 @@ impl FunctionFacts {
         signatures: &BTreeMap<u64, SourceOwnedCalleeSignature>,
     ) {
         for arguments in callsites.by_callsite.values_mut() {
-            let Some(target) = arguments.direct_target else {
+            let certificate = source.certificates().callsites.get(&arguments.call_site_id);
+            let Some(target) = certificate.and_then(|certificate| certificate.direct_target) else {
                 continue;
             };
             let Some(signature) = signatures.get(&target) else {
@@ -1469,7 +1342,8 @@ impl FunctionFacts {
             {
                 let mut logical_signature = signature.signature.clone();
                 logical_signature.return_type = return_type;
-                logical_signature.variadic = arguments.variadic;
+                logical_signature.variadic =
+                    boundary.is_some_and(|boundary| boundary.variadic == Some(true));
                 arguments.callee_signature = Some(logical_signature);
                 arguments.callee_signature_types = Some(signature.interface.types().clone());
                 arguments.callee_unproven_bits = signature.unproven_bits;
@@ -1496,15 +1370,6 @@ impl FunctionFacts {
                 );
             }
         }
-    }
-
-    pub fn with_call_results(mut self, call_results: FunctionCallResultFacts) -> Self {
-        self.call_results = call_results;
-        self
-    }
-
-    pub fn call_results(&self) -> Option<&FunctionCallResultFacts> {
-        (!self.call_results.is_empty()).then_some(&self.call_results)
     }
 
     pub fn with_call_render(mut self, call_render: FunctionCallRenderFacts) -> Self {
@@ -1774,7 +1639,6 @@ impl FunctionFacts {
 
     /// Call results, control and render facts, replaced whole from the one prepared artifact.
     fn attach_prepared_render_facts(&mut self, prepared: &r2ssa::SsaArtifact) {
-        self.call_results = prepared_call_result_facts(prepared);
         self.call_render = prepared_call_render_facts(prepared);
         self.control = prepared_control_facts(prepared);
         self.render = FunctionRenderFacts::from_prepared(prepared);

@@ -324,7 +324,7 @@ fn resolved_call_target_uses_canonical_copied_const_root_when_fact_is_unresolved
 /// on the other path the surplus operand is what the machine passed too.
 #[test]
 fn merged_formats_that_disagree_pass_the_larger_count() {
-    let call = merged_format_call("opened %d", "closed %d as %s");
+    let (_, call) = merged_format_call("opened %d", "closed %d as %s");
     let evidence = call
         .variadic_argument_count_evidence
         .expect("merged literal count");
@@ -341,10 +341,10 @@ fn merged_formats_that_disagree_pass_the_larger_count() {
 /// observation about the call.
 #[test]
 fn a_fixed_callee_takes_only_the_arguments_its_prototype_names() {
-    let call = variadic_format_call(4, false, None, None);
+    let (call, boundary) = variadic_format_call(4, false, None, None);
     assert_eq!(call.argument_values.len(), 2);
-    assert!(!call.variadic);
-    assert_eq!(call.fixed_argument_count, Some(2));
+    assert_eq!(boundary.variadic, Some(false));
+    assert_eq!(boundary.fixed_argument_count, Some(2));
 }
 
 #[test]

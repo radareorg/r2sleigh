@@ -21,7 +21,6 @@ const NAMES: &[&str] = &["stated", "assumed", "cited", "proven", "kept"];
 /// The fields standing when D411 landed, by path: each goes when its owner mints a witness, and
 /// the list only falls.
 const STANDING: &[&str] = &[
-    "r2ssa::semantic::certificates::CallsiteCertificate::arguments_proven",
     "r2ssa::semantic::facts::SourceCallBoundaryFact::arguments_proven",
 ];
 
