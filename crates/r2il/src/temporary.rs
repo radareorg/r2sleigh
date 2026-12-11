@@ -1,31 +1,116 @@
 //! An instruction's temporaries at offsets its own operations decide (ROADMAP D36).
 
-use std::collections::BTreeMap;
-
 use crate::{R2ILOp, SpaceId, Varnode};
 
+/// A sorted map over one instruction's temporaries: inline up to `INLINE` entries, a `Vec` past
+/// them. Sleigh instructions hold about two, where a `BTreeMap` allocates and chases a node (D788).
+#[derive(Debug, Clone)]
+pub struct InstructionMap<K, V> {
+    inline: [(K, V); INLINE],
+    len: usize,
+    spilled: Vec<(K, V)>,
+}
+
+/// The entries an [`InstructionMap`] holds without allocating.
+const INLINE: usize = 16;
+
+impl<K: Ord + Copy + Default, V: Copy + Default> Default for InstructionMap<K, V> {
+    fn default() -> Self {
+        Self {
+            inline: [(K::default(), V::default()); INLINE],
+            len: 0,
+            spilled: Vec::new(),
+        }
+    }
+}
+
+impl<K: Ord + Copy + Default, V: Copy + Default> InstructionMap<K, V> {
+    /// The entries in key order.
+    pub fn entries(&self) -> &[(K, V)] {
+        if self.spilled.is_empty() {
+            &self.inline[..self.len]
+        } else {
+            &self.spilled
+        }
+    }
+
+    /// How many entries have a key below `key`: `O(log n)`.
+    pub fn rank(&self, key: &K) -> usize {
+        self.entries().partition_point(|(at, _)| at < key)
+    }
+
+    pub fn get(&self, key: &K) -> Option<V> {
+        let entries = self.entries();
+        let found = entries.get(self.rank(key))?;
+        (found.0 == *key).then_some(found.1)
+    }
+
+    /// Set `key` to `value`, or keep the value it holds and return it.
+    pub fn get_or_insert(&mut self, key: K, value: impl FnOnce() -> V) -> V {
+        let at = self.rank(&key);
+        if let Some(&(held, existing)) = self.entries().get(at)
+            && held == key
+        {
+            return existing;
+        }
+        let value = value();
+        self.insert_at(at, (key, value));
+        value
+    }
+
+    /// Set `key` to `value`, replacing what it held.
+    pub fn insert(&mut self, key: K, value: V) {
+        let at = self.rank(&key);
+        match self.entries().get(at) {
+            Some(&(held, _)) if held == key => self.entries_mut()[at].1 = value,
+            _ => self.insert_at(at, (key, value)),
+        }
+    }
+
+    fn entries_mut(&mut self) -> &mut [(K, V)] {
+        if self.spilled.is_empty() {
+            &mut self.inline[..self.len]
+        } else {
+            &mut self.spilled
+        }
+    }
+
+    fn insert_at(&mut self, at: usize, entry: (K, V)) {
+        if !self.spilled.is_empty() {
+            self.spilled.insert(at, entry);
+        } else if self.len < INLINE {
+            self.inline.copy_within(at..self.len, at + 1);
+            self.inline[at] = entry;
+            self.len += 1;
+        } else {
+            self.spilled.extend_from_slice(&self.inline);
+            self.spilled.insert(at, entry);
+        }
+    }
+}
+
 /// Lay out one instruction's temporaries by first appearance, each after the last, or refuse overlapping ones
-/// untouched: the offset depends on the operations, never on Sleigh's allocator, which a spec edit renumbers. `O(n log t)`.
+/// untouched: the offset depends on the operations, never on Sleigh's allocator, which a spec edit renumbers. `O(n log t + t²)`, t small.
 pub fn number_temporaries(ops: &mut [R2ILOp]) -> Result<(), TemporariesOverlap> {
-    let mut placed: BTreeMap<(u64, u32), u64> = BTreeMap::new();
+    let mut placed: InstructionMap<(u64, u32), u64> = InstructionMap::default();
     let mut next = 0u64;
     let temporaries = ops
         .iter()
         .flat_map(|op| op.inputs().chain(op.output()))
         .filter(|varnode| varnode.space == SpaceId::Unique);
     for varnode in temporaries {
-        placed
-            .entry((varnode.offset, varnode.size))
-            .or_insert_with(|| {
-                let at = next;
-                next += u64::from(varnode.size.max(1));
-                at
-            });
+        placed.get_or_insert((varnode.offset, varnode.size), || {
+            let at = next;
+            next += u64::from(varnode.size.max(1));
+            at
+        });
     }
-    disjoint(placed.keys())?;
+    disjoint(placed.entries().iter().map(|(key, _)| key))?;
     let place = |varnode: &mut Varnode| {
         if varnode.space == SpaceId::Unique {
-            varnode.offset = placed[&(varnode.offset, varnode.size)];
+            varnode.offset = placed
+                .get(&(varnode.offset, varnode.size))
+                .expect("every temporary was placed");
         }
     };
     for op in ops {
@@ -76,6 +161,29 @@ fn disjoint<'a>(sorted: impl Iterator<Item = &'a (u64, u32)>) -> Result<(), Temp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_instruction_map_keeps_key_order_inline_and_past_it() {
+        let mut map = InstructionMap::<u64, u32>::default();
+        for key in (0..2 * INLINE as u64).rev() {
+            map.insert(key, 1);
+            map.insert(key, key as u32);
+            assert_eq!(map.get(&key), Some(key as u32));
+        }
+        let keys = map
+            .entries()
+            .iter()
+            .map(|(key, _)| *key)
+            .collect::<Vec<_>>();
+        assert_eq!(keys, (0..2 * INLINE as u64).collect::<Vec<_>>());
+        assert!(
+            map.entries()
+                .iter()
+                .all(|(key, value)| *key == u64::from(*value))
+        );
+        assert_eq!(map.get_or_insert(3, || 99), 3);
+        assert_eq!(map.get(&(2 * INLINE as u64)), None);
+    }
 
     fn ops(base: u64) -> Vec<R2ILOp> {
         vec![

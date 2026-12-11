@@ -3,9 +3,7 @@
 //! Opcode dispatch lives in `disasm`; these helpers validate the common operand
 //! shapes used by its translation arms.
 
-use std::collections::BTreeMap;
-
-use r2il::{R2ILOp, SpaceId, Varnode};
+use r2il::{InstructionMap, R2ILOp, SpaceId, Varnode};
 
 use crate::plan::Plan;
 
@@ -212,7 +210,7 @@ pub fn whole_unique_reads(
     next_temp: &mut u64,
 ) -> Result<Vec<R2ILOp>> {
     // Live writes by first byte; they never overlap, so the one before a read is its only holder.
-    let mut live: BTreeMap<u64, u32> = BTreeMap::new();
+    let mut live: InstructionMap<u64, u32> = InstructionMap::default();
     let mut plan = Plan::new();
     for (index, op) in ops.iter().enumerate() {
         let mut pieces: Vec<(Varnode, Varnode, u32)> = Vec::new();
@@ -247,20 +245,25 @@ pub fn whole_unique_reads(
 
 /// The live write holding `read` strictly inside it, and the piece's offset from its low end.
 fn holder_of(
-    live: &BTreeMap<u64, u32>,
+    live: &InstructionMap<u64, u32>,
     read: &Varnode,
     big_endian: bool,
 ) -> Result<Option<(Varnode, u32)>> {
     let read_end = read.offset + u64::from(read.size);
     let straddles = || Err(TranslateError::UniqueStraddles(read.clone()));
-    let before = live.range(..=read.offset).next_back();
-    let Some((&start, &size)) =
-        before.filter(|(start, size)| **start + u64::from(**size) > read.offset)
+    let entries = live.entries();
+    let at = live.rank(&read.offset);
+    let before = match entries.get(at) {
+        Some(&(start, size)) if start == read.offset => Some((start, size)),
+        _ => at.checked_sub(1).map(|below| entries[below]),
+    };
+    let Some((start, size)) =
+        before.filter(|(start, size)| *start + u64::from(*size) > read.offset)
     else {
         // Nothing holds its first byte; a write beginning inside it would be straddled.
-        return match live.range(read.offset..read_end).next() {
-            Some(_) => straddles(),
-            None => Ok(None),
+        return match entries.get(at) {
+            Some(&(start, _)) if start < read_end => straddles(),
+            _ => Ok(None),
         };
     };
     let end = start + u64::from(size);
@@ -362,14 +365,13 @@ fn insert_piece(piece: Varnode, holder: Varnode, shift: u32, next_temp: &mut u64
 }
 
 /// Record a unique write; one overlapping a live write it does not replace exactly refuses.
-fn note_write(live: &mut BTreeMap<u64, u32>, output: &Varnode) -> Result<()> {
+fn note_write(live: &mut InstructionMap<u64, u32>, output: &Varnode) -> Result<()> {
     let end = output.offset + u64::from(output.size);
-    let overlapped = live
-        .range(..end)
-        .next_back()
-        .filter(|&(&start, &size)| start + u64::from(size) > output.offset);
+    let overlapped = (live.rank(&end).checked_sub(1))
+        .map(|below| live.entries()[below])
+        .filter(|&(start, size)| start + u64::from(size) > output.offset);
     match overlapped {
-        Some((&start, &size)) if (start, size) != (output.offset, output.size) => {
+        Some((start, size)) if (start, size) != (output.offset, output.size) => {
             Err(TranslateError::UniqueStraddles(output.clone()))
         }
         _ => {
@@ -658,6 +660,25 @@ mod tests {
 
     fn pieces(ops: Vec<R2ILOp>, big_endian: bool) -> Result<Vec<R2ILOp>> {
         whole_unique_reads(ops, big_endian, &mut 0x1000)
+    }
+
+    /// A read beside a write, abutting it on either side, is no piece of it; one over its start straddles.
+    #[test]
+    fn a_read_abutting_a_write_is_whole_and_one_over_its_start_straddles() {
+        let write = R2ILOp::Copy {
+            dst: Varnode::unique(0x80, 4),
+            src: Varnode::register(0x20, 4),
+        };
+        let read = |offset| R2ILOp::Copy {
+            dst: Varnode::register(0x30, 4),
+            src: Varnode::unique(offset, 4),
+        };
+        for offset in [0x7c, 0x84] {
+            let ops = vec![write.clone(), read(offset)];
+            assert_eq!(pieces(ops.clone(), false).expect("no piece"), ops);
+        }
+        let straddled = pieces(vec![write, read(0x7e)], false);
+        assert!(matches!(straddled, Err(TranslateError::UniqueStraddles(_))));
     }
 
     /// `XMM0_Qb = COPY uniq:0x88[8]` of a 16-byte load at 0x80 is `SUBPIECE(uniq:0x80, 8)` again.
