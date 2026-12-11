@@ -28,7 +28,7 @@ Environment:
   R2SLEIGH_MUTANTS_JOBS     Jobs for cargo mutants, default: 2
   R2SLEIGH_MUTANTS_TIMEOUT  Global cargo mutants timeout seconds, default: 300
   R2SLEIGH_MUTANTS_BASE     diff-mutants' base commit, default: origin/master
-  R2SLEIGH_MUTANTS_SHARD    diff-mutants' slice K/N, default: all of it
+  R2SLEIGH_MUTANTS_SHARD    diff-mutants' slice K/N (K from 0), default: all of it
   R2SLEIGH_MUTANTS_TEST_TOOL  diff-mutants' test runner, cargo or nextest, default: cargo
 EOF
 }

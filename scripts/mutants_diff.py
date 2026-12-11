@@ -39,6 +39,14 @@ def diff(base: str, root: pathlib.Path = ROOT) -> str:
     return out.stdout
 
 
+def shard(text: str) -> str:
+    """`K/N` as cargo-mutants reads it: shards count from 0, so K < N."""
+    k, _, n = text.partition("/")
+    if not (k.isdigit() and n.isdigit() and int(k) < int(n)):
+        raise argparse.ArgumentTypeError(f"shard {text!r} is not K/N with 0 <= K < N")
+    return text
+
+
 def mutants_command(patch: pathlib.Path, args: argparse.Namespace, listing: bool) -> list[str]:
     command = ["cargo", "mutants", "--workspace", "--all-features", "--in-diff", str(patch)]
     if listing:
@@ -54,7 +62,7 @@ def main(argv: list[str] | None = None, root: pathlib.Path = ROOT) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base", required=True, help="the pull request's base commit")
     parser.add_argument("--jobs", type=int, default=1)
-    parser.add_argument("--shard", help="K/N: run the K-th of N slices")
+    parser.add_argument("--shard", type=shard, help="K/N: run the K-th of N slices, K from 0")
     parser.add_argument("--budget", type=int, default=BUDGET)
     parser.add_argument("--timeout", type=int, default=TIMEOUT, help="seconds per mutant's tests")
     parser.add_argument("--test-tool", default="cargo", choices=["cargo", "nextest"])

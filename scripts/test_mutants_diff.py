@@ -4,9 +4,11 @@ PATH stands for cargo-mutants, so what the script asks of it and what it makes o
 
 from __future__ import annotations
 
+import argparse
 import io
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -84,6 +86,19 @@ class MutantsDiffTests(unittest.TestCase):
         patch = (self.root / "out/changed.diff").read_text()
         self.assertIn("+pub fn one() -> u8 { 2 }", patch)
         self.assertNotIn("tests/t.rs", patch)
+
+    def test_shards_count_from_zero(self):
+        self.assertEqual(mutants_diff.shard("0/4"), "0/4")
+        for bad in ("4/4", "1", "a/4", "-1/4"):
+            with self.subTest(bad=bad), self.assertRaises(argparse.ArgumentTypeError):
+                mutants_diff.shard(bad)
+
+    def test_the_ci_matrix_runs_every_shard_once(self):
+        ci = (pathlib.Path(__file__).resolve().parent.parent / ".github/workflows/ci.yml").read_text()
+        job = ci[ci.index("  mutants-diff:"):]
+        shards = re.search(r"shard: \[([^\]]*)\]", job).group(1).split(", ")
+        n = int(shards[0].split("/")[1])
+        self.assertEqual(sorted(mutants_diff.shard(s) for s in shards), [f"{k}/{n}" for k in range(n)])
 
     def test_a_missed_mutant_fails_and_a_timeout_counts_as_caught(self):
         self.change("crates/r2x/src/lib.rs", "pub fn one() -> u8 { 2 }\n")

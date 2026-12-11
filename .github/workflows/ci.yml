@@ -218,7 +218,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/4, 2/4, 3/4, 4/4]
+        # cargo-mutants numbers shards from 0 (k/n, k < n).
+        shard: [0/4, 1/4, 2/4, 3/4]
     env:
       # One shared target with one job: the copies cargo-mutants builds reuse its dependencies.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
