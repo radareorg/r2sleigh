@@ -182,6 +182,47 @@ fn a_tail_jump_to_a_resolved_callee_hands_on_its_slots() {
     assert!(!text.contains("TailTransferNotRendered"), "{text}");
 }
 
+/// `TAIL_PAST_A_FLOOR` with `tail` opening `sub rsp, 8`: the jump leaves a word above the
+/// caller's return address.
+const TAIL_BELOW_THE_ENTRY_FRAME: &[u8] = &[
+    0xe8, 0x0b, 0x00, 0x00, 0x00, // 1000 call 0x1010
+    0x83, 0xc0, 0x01, // 1005 add eax, 1
+    0xc3, // 1008 ret
+    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // 1009 padding
+    0x8b, 0x07, // 1010 mov eax, [rdi]
+    0xc3, // 1012 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1013 padding
+    0x48, 0x83, 0xec, 0x08, // 1020 sub rsp, 8
+    0xbf, 0x05, 0x00, 0x00, 0x00, // 1024 mov edi, 5
+    0xbe, 0x07, 0x00, 0x00, 0x00, // 1029 mov esi, 7
+    0xe9, 0xcd, 0xff, 0xff, 0xff, // 102e jmp 0x1000
+];
+
+/// A jump with the stack pointer off its entry value is no tail call: `f` returns to the word
+/// `tail` left on the stack, not to `tail`'s caller, so the text traps (D796).
+#[test]
+fn a_jump_below_the_entry_frame_is_no_tail_call() {
+    let text = OpenProgram::of(Literal::of_code(
+        TAIL_BELOW_THE_ENTRY_FRAME,
+        &[
+            ("f", BASE, 0x09),
+            ("g", BASE + 0x10, 0x03),
+            ("tail", BASE + 0x20, 0x13),
+        ],
+    ))
+    .rendered(BASE + 0x20)
+    .expect("it renders")
+    .response
+    .output
+    .into_text();
+    assert!(!text.contains("f("), "{text}");
+    assert!(
+        text.contains("the stack pointer is off its entry value"),
+        "{text}"
+    );
+}
+
 /// `caller`: `mov edi, 5; mov esi, 7; call [rip + 0x10]; ret`, the slot at 0x1020 the loader binds
 /// to `puts`, in a segment the program may write.
 const CALL_THROUGH_A_SLOT: &[u8] = &[
@@ -322,6 +363,32 @@ fn a_tail_jump_through_a_sealed_slot_is_a_tail_call_to_its_import() {
     assert!(text.contains("UnresolvedIndirectBranch"), "{text}");
     let header = writable.function_listing(BASE).expect("it lists").header;
     assert_eq!(header.unresolved, Some(1));
+}
+
+/// `caller`: `push rbx; mov edi, 5; jmp [rip + 0x14]`, the slot at 0x1020.
+const PUSH_THEN_TAIL_THROUGH_A_SLOT: &[u8] = &[
+    0x53, // 1000 push rbx
+    0xbf, 0x05, 0x00, 0x00, 0x00, // 1001 mov edi, 5
+    0xff, 0x25, 0x14, 0x00, 0x00, 0x00, // 1006 jmp [rip + 0x14]
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, 0xcc, 0xcc, 0xcc, // 100c padding
+    0, 0, 0, 0, 0, 0, 0, 0, // 1020 the slot
+];
+
+/// A jump through a sealed slot with `rbx` pushed over the return address is no tail call: no
+/// `return puts(5)`, the text traps, and the resolved target leaves the header's count at 0 (D796).
+#[test]
+fn a_jump_through_a_sealed_slot_off_the_entry_frame_is_no_tail_call() {
+    let literal = Literal::of_code(PUSH_THEN_TAIL_THROUGH_A_SLOT, &[("caller", BASE, 0x0c)]);
+    let mut program = OpenProgram::of(slot_bound(literal, "puts", true));
+    let text = (program.rendered(BASE).expect("it renders").response.output).into_text();
+    assert!(!text.contains("puts("), "{text}");
+    assert!(
+        text.contains("the stack pointer is off its entry value"),
+        "{text}"
+    );
+    let header = program.function_listing(BASE).expect("it lists").header;
+    assert_eq!(header.unresolved, Some(0));
 }
 
 /// `f`: `xor eax, eax; ret`; `caller`: `call f; movabs rax, f; call rax; ret`.

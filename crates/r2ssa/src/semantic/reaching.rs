@@ -15,7 +15,8 @@ pub(crate) struct StorageBoundary {
 
 /// One storage's reaching states, solved where asked.
 pub(crate) struct ReachingStorage<'a> {
-    function: &'a SSAFunction,
+    /// The blocks' shape alone, so a static phase may solve one (D289).
+    function: crate::semantic::BuildFacts<'a>,
     graph: &'a SsaGraph,
     storage: CanonicalStorageId,
     /// Each solved block's entry state.
@@ -30,12 +31,12 @@ pub(crate) struct ReachingStorage<'a> {
 
 impl<'a> ReachingStorage<'a> {
     pub(crate) fn new(
-        function: &'a SSAFunction,
+        function: impl Into<crate::semantic::BuildFacts<'a>>,
         graph: &'a SsaGraph,
         storage: CanonicalStorageId,
     ) -> Self {
         Self {
-            function,
+            function: function.into(),
             graph,
             storage,
             entries: BTreeMap::new(),

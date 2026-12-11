@@ -1554,7 +1554,6 @@ pub(crate) fn canonical_stack_source_value(
 }
 
 pub(crate) fn collect_stack_call_argument_values(
-    function: &SSAFunction,
     prep: Option<&crate::DecompilePrepFacts>,
     graph: &SsaGraph,
     objects: &ObjectModel,
@@ -1573,17 +1572,9 @@ pub(crate) fn collect_stack_call_argument_values(
     // instruction finds it. Objects are keyed by their position in a frame, so
     // the boundary is that pointer's position in the same frame: anything
     // below it is this function's own, not an argument.
-    let Some((entering, _)) = call_entering_stack_pointer_offset(
-        super::super::boundaries::CallPosition {
-            function,
-            prep,
-            graph,
-            block_addr,
-            op_index: op_idx,
-            walks: None,
-        },
-        stack_pointer_states,
-    ) else {
+    let Some((entering, _)) =
+        call_entering_stack_pointer_offset(prep, graph, block_addr, op_idx, stack_pointer_states)
+    else {
         return Vec::new();
     };
     let mut by_offset = BTreeMap::<i64, StackCallArgumentCertificate>::new();

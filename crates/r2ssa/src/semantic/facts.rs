@@ -638,6 +638,9 @@ pub struct CallSiteFact {
 pub struct CallSiteFacts {
     pub by_id: BTreeMap<CallSiteId, CallSiteFact>,
     pub by_inst: crate::dense::IdMap<InstId, CallSiteId>,
+    /// Jumps the source names tails that leave with the stack pointer off its entry value: no
+    /// call site, since the callee would return past the caller's return address (D796).
+    pub off_frame_tails: crate::dense::IdSet<InstId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

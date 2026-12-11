@@ -14,9 +14,9 @@ pub(crate) fn collect_call_sites(
     graph: &SsaGraph,
     prep_facts: Option<&DecompilePrepFacts>,
 ) -> CallSiteFacts {
-    let mut by_id = BTreeMap::new();
-    let mut by_inst = crate::dense::IdMap::default();
+    let mut facts = CallSiteFacts::default();
     let mut next_id = 0u32;
+    let mut frames = TailFrames::new(function, graph, prep_facts, &mut facts.off_frame_tails);
 
     for &block_addr in function.block_addrs() {
         let Some(block) = graph.block_id_for_addr(block_addr) else {
@@ -49,7 +49,7 @@ pub(crate) fn collect_call_sites(
             let tail = |identity| tails_through(function, graph, identity, (target, flow.direct));
             let transfer = if flow.call {
                 CallSiteTransfer::Call
-            } else if raw_identity.is_some_and(tail) {
+            } else if raw_identity.is_some_and(tail) && frames.leaves(block_addr, op_idx, inst_id) {
                 CallSiteTransfer::TailCall
             } else {
                 continue;
@@ -70,8 +70,8 @@ pub(crate) fn collect_call_sites(
                 let slot = function.slot_target(raw_identity?);
                 slot.map(CallReach::SealedImportSlot)
             });
-            by_inst.insert(inst_id, id);
-            by_id.insert(
+            facts.by_inst.insert(inst_id, id);
+            facts.by_id.insert(
                 id,
                 CallSiteFact {
                     id,
@@ -100,7 +100,7 @@ pub(crate) fn collect_call_sites(
         }
     }
 
-    CallSiteFacts { by_id, by_inst }
+    facts
 }
 
 /// Whether a jump through `target` is the tail call the source names at `identity`.
@@ -117,6 +117,62 @@ fn tails_through(
     let through =
         named || (!direct && identity.target().space == crate::CanonicalStorageSpace::Ram);
     function.is_tail_call_site(identity) && through
+}
+
+/// Where the stack pointer stands at the tails a body names: one reaching solve, built at the
+/// first tail that asks, and the tails it refuses.
+struct TailFrames<'a, 'r> {
+    function: BuildFacts<'a>,
+    graph: &'a SsaGraph,
+    prep: Option<&'a DecompilePrepFacts>,
+    stack_pointer: Option<Option<ReachingStorage<'a>>>,
+    refused: &'r mut crate::dense::IdSet<InstId>,
+}
+
+impl<'a, 'r> TailFrames<'a, 'r> {
+    fn new(
+        function: BuildFacts<'a>,
+        graph: &'a SsaGraph,
+        prep: Option<&'a DecompilePrepFacts>,
+        refused: &'r mut crate::dense::IdSet<InstId>,
+    ) -> Self {
+        Self {
+            function,
+            graph,
+            prep,
+            stack_pointer: None,
+            refused,
+        }
+    }
+
+    /// Whether the stack pointer stands at its entry value as the jump `inst` finds it: the
+    /// caller's return address is where it was, so the callee returns to this one's caller (D796).
+    fn leaves(&mut self, block_addr: u64, op_index: usize, inst: InstId) -> bool {
+        let (function, graph) = (self.function, self.graph);
+        let states = self.stack_pointer.get_or_insert_with(|| {
+            (function.stack_pointer_carrier()).map(|sp| ReachingStorage::new(function, graph, sp))
+        });
+        let entering = super::shared::call_entering_stack_pointer_offset(
+            self.prep,
+            graph,
+            block_addr,
+            op_index,
+            states.as_mut(),
+        );
+        let entry = StackAddressRoot {
+            base: StackAddressBase::StackPointer,
+            offset: 0,
+        };
+        if entering.is_some_and(|(root, moved)| root == entry && !moved) {
+            return true;
+        }
+        r2il::refusal_evidence!(
+            "tail-call-frame",
+            "jump at ({block_addr:#x}, {op_index}) leaves with the stack pointer at {entering:?}, not its entry value"
+        );
+        self.refused.insert(inst);
+        false
+    }
 }
 
 pub(crate) fn direct_target_from_raw_identity(identity: SourceCallSiteIdentity) -> Option<u64> {

@@ -39,6 +39,8 @@ fn tail_slot_is_a_terminal_callsite_through_either_ssa_shape() {
     through_register.push(R2ILOp::BranchInd { target: pc });
     through_register.stamp_instruction(3, 0x260c);
 
+    // The stack pointer nothing writes stands at its entry value at the jump (D796).
+    let sp = CanonicalStorageId::from_varnode(&Varnode::register(0x108, 8));
     for (block, op_index, instruction) in [(direct_ram, 0, 0x1600), (through_register, 3, 0x260c)] {
         let identity = SourceCallSiteIdentity::new(instruction, target_storage);
         let interface = SourceCallSiteInterface::new(
@@ -55,7 +57,7 @@ fn tail_slot_is_a_terminal_callsite_through_either_ssa_shape() {
             std::slice::from_ref(&block),
             None,
             None,
-            SourceMachineRoles::default(),
+            SourceMachineRoles::new(None, Some(sp)).expect("a stack pointer"),
             None,
             vec![interface],
             vec![identity],

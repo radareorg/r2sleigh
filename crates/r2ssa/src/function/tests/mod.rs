@@ -49,6 +49,70 @@ fn test_switch_selector(function: &SSAFunction, block_addr: u64) -> String {
         .to_owned()
 }
 
+/// A named tail is one only with the stack pointer at its entry value: after `sp -= 8` it is no
+/// call site but a refused tail, and `sp += 8` after that restores the tail (D796).
+#[test]
+fn a_tail_jump_off_the_entry_frame_is_no_call_site() {
+    let sp = Varnode::register(0x108, 8);
+    let target = make_ram(0x5000, 8);
+    let jump = |restored: bool| {
+        let mut block = R2ILBlock::new(0x1000, 12);
+        block.push(R2ILOp::IntSub {
+            dst: sp.clone(),
+            a: sp.clone(),
+            b: Varnode::constant(8, 8),
+        });
+        block.stamp_instruction(0, 0x1000);
+        if restored {
+            block.push(R2ILOp::IntAdd {
+                dst: sp.clone(),
+                a: sp.clone(),
+                b: Varnode::constant(8, 8),
+            });
+            block.stamp_instruction(1, 0x1004);
+        }
+        block.push(R2ILOp::Branch {
+            target: target.clone(),
+        });
+        block.stamp_instruction(block.ops.len() - 1, 0x1008);
+        let identity =
+            SourceCallSiteIdentity::new(0x1008, CanonicalStorageId::from_varnode(&target));
+        let interface = SourceCallSiteInterface::new(
+            b"tail-jump".to_vec(),
+            identity,
+            true,
+            r2source::ConventionId::Aapcs64,
+            [],
+            false,
+            SourceCallResult::Void,
+        )
+        .expect("tail callsite interface");
+        let mut arch = r2il::ArchSpec::new("aarch64");
+        arch.add_register(RegisterDef::new("sp", 0x108, 8));
+        let roles = SourceMachineRoles::new(None, Some(CanonicalStorageId::from_varnode(&sp)))
+            .expect("a stack pointer");
+        let inputs = DecompileInputs {
+            arch: Some(&crate::Arch::new(arch)),
+            machine_roles: roles,
+            call_site_interfaces: vec![interface],
+            tail_call_identities: vec![identity],
+            ..Default::default()
+        };
+        let artifact = SsaArtifact::for_decompile_with(std::slice::from_ref(&block), inputs)
+            .expect("tail branch SSA");
+        let inst = artifact
+            .inst_at(0x1000, block.ops.len() - 1)
+            .expect("the jump");
+        let calls = &artifact.facts().call_sites;
+        (
+            calls.by_inst.get(inst).is_some(),
+            calls.off_frame_tails.contains(inst),
+        )
+    };
+    assert_eq!(jump(false), (false, true));
+    assert_eq!(jump(true), (true, false));
+}
+
 #[test]
 fn tail_jump_is_a_terminal_callsite_without_call_clobbers() {
     // Direct code targets lifted from a real branch retain RAM storage;
@@ -61,6 +125,8 @@ fn tail_jump_is_a_terminal_callsite_without_call_clobbers() {
     });
     block.stamp_instruction(0, 0x1000);
     let identity = SourceCallSiteIdentity::new(0x1000, CanonicalStorageId::from_varnode(&target));
+    // The stack pointer nothing writes stands at its entry value at the jump (D796).
+    let sp = CanonicalStorageId::from_varnode(&Varnode::register(0x108, 8));
     let interface = SourceCallSiteInterface::new(
         b"tail-jump".to_vec(),
         identity,
@@ -75,7 +141,7 @@ fn tail_jump_is_a_terminal_callsite_without_call_clobbers() {
         &[block.clone()],
         None,
         None,
-        SourceMachineRoles::default(),
+        SourceMachineRoles::new(None, Some(sp)).expect("a stack pointer"),
         None,
         vec![interface],
         vec![identity],

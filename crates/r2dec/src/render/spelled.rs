@@ -436,20 +436,31 @@ mod tests {
     /// `void f(void)`: `jmp [SLOT]`, certified a tail call, the slot a sealed import's where
     /// `sealed`; its C as r2dec renders it.
     fn tail_through_a_slot(sealed: bool) -> String {
+        slot_tail(sealed, false).into_text()
+    }
+
+    /// [`tail_through_a_slot`]'s rendering, after `sub rsp, 8` where `pushed`.
+    fn slot_tail(sealed: bool, pushed: bool) -> crate::codegen::RenderedFunction {
         let mut arch = r2il::ArchSpec::new("x86-64");
         arch.addr_size = 8;
         for (name, offset) in [("rax", 0x00), ("rsp", 0x28), ("rip", 0x30)] {
             arch.add_register(r2il::RegisterDef::new(name, offset, 8));
         }
-        let mut block = R2ILBlock::new(0x401000, 6);
+        let mut block = R2ILBlock::new(0x401000, 10);
+        let rsp = Varnode::register(0x28, 8);
+        if pushed {
+            let (a, b) = (rsp.clone(), Varnode::constant(8, 8));
+            block.push_from(R2ILOp::IntSub { dst: rsp, a, b }, 0x401000);
+        }
+        let jump = 0x401000 + if pushed { 4 } else { 0 };
         block.push_from(
             R2ILOp::BranchInd {
                 target: Varnode::ram(SLOT, 8),
             },
-            0x401000,
+            jump,
         );
         let target = CanonicalStorageId::from_varnode(&Varnode::ram(SLOT, 8));
-        let identity = r2ssa::SourceCallSiteIdentity::new(0x401000, target);
+        let identity = r2ssa::SourceCallSiteIdentity::new(jump, target);
         let revision = b"slot-tail".to_vec();
         let interface = r2ssa::SourceFunctionInterface::new_exact(
             revision.clone(),
@@ -500,7 +511,7 @@ mod tests {
         let input = super::super::RenderInput::new(&facts, 64);
         let rendered = super::super::render(&input, &r2ssa::SsaExecutionControl::default())
             .unwrap_or_else(|stop| panic!("it renders: {stop:?}"));
-        rendered.into_parts().0.into_text()
+        rendered.into_parts().0
     }
 
     /// A jump through a slot r2ssa states a sealed import's leaves by the tail path: its call and
@@ -513,5 +524,27 @@ mod tests {
         let text = tail_through_a_slot(false);
         assert!(text.contains("UnresolvedIndirectBranch"), "{text}");
         assert!(!text.contains("return;"), "{text}");
+    }
+
+    /// A sealed slot's jump with the stack pointer off its entry value is no tail call: its gap
+    /// states the frame refusal r2ssa recorded, and no call is written (D796).
+    #[test]
+    fn a_tail_off_the_entry_frame_states_its_refusal() {
+        let rendered = slot_tail(true, true);
+        let text = rendered.text();
+        let refusal = crate::ast::CallRefusal::TailOffEntryFrame;
+        assert!(
+            text.contains("the stack pointer is off its entry value"),
+            "{text}"
+        );
+        assert!(!text.contains("return;"), "{text}");
+        let reasons = (rendered.emission().residuals().iter())
+            .filter_map(|site| match &site.gap {
+                Some(crate::ast::GapKind::TailTransferNotRendered(Some(call))) => Some(call.reason),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(reasons, [refusal], "{text}");
+        assert_eq!(refusal.tag(), "tail-off-entry-frame");
     }
 }

@@ -853,7 +853,7 @@ pub(crate) fn reaching_stack_argument_before_call(
         size_bytes,
     } = argument;
     let Some((entering, transfer_moved_carrier)) =
-        call_entering_stack_pointer_offset(at, stack_pointer)
+        call_entering_stack_pointer_offset(prep, graph, block_addr, call_op_index, stack_pointer)
     else {
         r2il::refusal_evidence!(
             "call-argument-stack-store",
@@ -1276,7 +1276,15 @@ pub(crate) fn convention_call_boundary(
         // nothing is there, and a call that passes arguments would be spelled
         // as one that passes none.
         (graph.block_id_for_addr(block_addr)).ok_or(CallBoundaryRefusal::ArgumentAreaUnseen)?;
-        if call_entering_stack_pointer_offset(at, stack_pointer.as_deref_mut()).is_none() {
+        if call_entering_stack_pointer_offset(
+            at.prep,
+            at.graph,
+            block_addr,
+            op_index,
+            stack_pointer.as_deref_mut(),
+        )
+        .is_none()
+        {
             r2il::refusal_evidence!(
                 "convention-argument-area",
                 "callsite ({block_addr:#x}, {op_index}) cannot see the argument area its convention passes on"

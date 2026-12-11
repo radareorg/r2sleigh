@@ -1148,8 +1148,10 @@ fn a_tail_through_a_slot_reaches_it_only_where_the_source_states_it_sealed() {
             SourceCallResult::Void,
         )
         .expect("an exact call-site interface");
+        let rsp = CanonicalStorageId::from_varnode(&Varnode::register(0x28, 8));
         let inputs = DecompileInputs {
             arch: Some(&crate::Arch::new(arch)),
+            machine_roles: SourceMachineRoles::new(None, Some(rsp)).expect("a stack pointer"),
             call_site_interfaces: vec![call],
             tail_call_identities: vec![identity],
             ..Default::default()

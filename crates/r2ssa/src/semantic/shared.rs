@@ -602,16 +602,12 @@ pub(crate) fn induction_step_for_update(
 /// Where the stack pointer stands as a call finds it, in its frame (entry or realigned), and
 /// whether the transfer moved it; read off one reaching solve (doc/adr-frame-model.md, "P5").
 pub(crate) fn call_entering_stack_pointer_offset(
-    at: super::boundaries::CallPosition<'_>,
+    prep: Option<&DecompilePrepFacts>,
+    graph: &SsaGraph,
+    block_addr: u64,
+    call_op_index: usize,
     stack_pointer: Option<&mut ReachingStorage<'_>>,
 ) -> Option<(StackAddressRoot, bool)> {
-    let super::boundaries::CallPosition {
-        prep,
-        graph,
-        block_addr,
-        op_index: call_op_index,
-        ..
-    } = at;
     let block = graph.block_id_for_addr(block_addr)?;
     let recorded = (graph.op_insts(block))
         .get(call_op_index.checked_add(1)?..)?

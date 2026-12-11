@@ -2083,12 +2083,17 @@ impl<'a> Values<'a> {
         Ok(CExpr::call_at(inst, callee, arguments))
     }
 
-    /// Whether the transfer ending the block at `addr` is a call site r2ssa proves goes somewhere:
-    /// an entry or a sealed import slot, never a slot the program may rebind (D705).
+    /// Whether the transfer ending `addr` is a call site r2ssa proves goes somewhere (an entry or a
+    /// sealed import slot, never a rebindable slot, D705), or a tail it refuses for its frame (D796).
     pub(super) fn tail_site(&self, addr: u64) -> bool {
         self.terminator(addr).is_some_and(|(inst, _)| {
-            calls::call_site(self.artifact, inst).is_some_and(|site| site.reaches.is_some())
+            self.off_frame_tail(inst)
+                || calls::call_site(self.artifact, inst).is_some_and(|site| site.reaches.is_some())
         })
+    }
+
+    fn off_frame_tail(&self, inst: InstId) -> bool {
+        (self.artifact.facts().call_sites.off_frame_tails).contains(inst)
     }
 
     /// The call a tail transfer at `addr` stands for: the refusal of its plan, or no call site.
@@ -2101,9 +2106,13 @@ impl<'a> Values<'a> {
         if let Some(gap) = self.unplanned.get(inst) {
             return Some(gap.clone());
         }
+        let reason = match self.off_frame_tail(inst) {
+            true => CallRefusal::TailOffEntryFrame,
+            false => CallRefusal::NoCallSite,
+        };
         op.jump().is_some().then(|| CallGap {
             callee: calls::gap_callee(self.artifact, resolution, inst),
-            reason: CallRefusal::NoCallSite,
+            reason,
         })
     }
 

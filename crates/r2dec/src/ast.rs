@@ -1544,6 +1544,8 @@ impl std::fmt::Display for GapCallee {
 pub enum CallRefusal {
     Boundary(r2ssa::CallBoundaryRefusal),
     NoCallSite,
+    /// A tail the source names leaves with the stack pointer off its entry value (D796).
+    TailOffEntryFrame,
     NoCertificate,
     NoCallee,
     ResultUnclear,
@@ -1587,6 +1589,7 @@ impl CallRefusal {
                 B::AssignedByType => "assigned-by-type",
             },
             Self::NoCallSite => "no-call-site",
+            Self::TailOffEntryFrame => "tail-off-entry-frame",
             Self::NoCertificate => "no-certificate",
             Self::NoCallee => "no-callee",
             Self::ResultUnclear => "result-unclear",
@@ -1613,6 +1616,7 @@ impl std::fmt::Display for CallRefusal {
         let fixed = match self {
             Self::Boundary(boundary) => return write!(f, "{boundary}"),
             Self::NoCallSite => "r2ssa states no call site here",
+            Self::TailOffEntryFrame => "the stack pointer is off its entry value at the jump",
             Self::NoCertificate => "no callsite certificate",
             Self::NoCallee => "no callee is named",
             Self::ResultUnclear => "its result is unclear",

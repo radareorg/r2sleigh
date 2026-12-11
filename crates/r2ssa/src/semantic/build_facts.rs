@@ -16,6 +16,12 @@ pub struct BuildFacts<'a> {
     context: Option<&'a SourceMachineContext>,
 }
 
+impl<'a> From<&'a SSAFunction> for BuildFacts<'a> {
+    fn from(function: &'a SSAFunction) -> Self {
+        Self::bare(function)
+    }
+}
+
 impl<'a> BuildFacts<'a> {
     /// The function's shape alone, with no source.
     pub const fn bare(function: &'a SSAFunction) -> Self {

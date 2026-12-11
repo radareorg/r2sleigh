@@ -6078,7 +6078,7 @@ mod tests {
             std::slice::from_ref(&block),
             Some(&arch),
             None,
-            SourceMachineRoles::default(),
+            stack_roles(),
             Some(candidate_model().conventions()),
             Vec::new(),
             vec![identity],
@@ -6118,7 +6118,7 @@ mod tests {
             std::slice::from_ref(&block),
             Some(&arch),
             None,
-            SourceMachineRoles::default(),
+            stack_roles(),
             Some(candidate_model().conventions()),
             vec![interface],
             vec![identity],
@@ -6179,6 +6179,11 @@ mod tests {
         blocks
     }
 
+    /// Roles naming a stack pointer nothing writes, so a tail leaves from the entry frame (D796).
+    fn stack_roles() -> SourceMachineRoles {
+        SourceMachineRoles::new(None, Some(register(0x88, 8))).expect("a stack pointer")
+    }
+
     /// The arms with the first test's arm writing x0 and tail-jumping out of the body, to a callee
     /// nothing states keeps x0: a tail `owned_tail_blocks` sets aside.
     fn compare_and_return_arms_beside_a_tail(n: u64) -> (SSAFunction, crate::SourceMachineContext) {
@@ -6199,7 +6204,7 @@ mod tests {
             &blocks,
             Some(&arch()),
             None,
-            SourceMachineRoles::default(),
+            stack_roles(),
             None,
             Vec::new(),
             vec![identity],

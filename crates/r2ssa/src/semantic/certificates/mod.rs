@@ -1120,7 +1120,6 @@ pub(crate) fn collect_prepared_function_certificates(
         .iter()
         .map(|(id, fact)| {
             let stack_argument_values = collect_stack_call_argument_values(
-                function,
                 prep,
                 graph,
                 objects,
