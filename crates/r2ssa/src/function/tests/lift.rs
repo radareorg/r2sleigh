@@ -529,3 +529,54 @@ fn a_callee_that_returns_an_unaffected_register_defines_it_at_the_call() {
         "the store must read what the call returned, not the entry value"
     );
 }
+
+/// A call on one arm defines x0 there: the join merges it with the value the other arm kept.
+#[test]
+fn a_call_on_one_arm_merges_its_clobber_at_the_join() {
+    let arch = make_arm64_alias_arch();
+    let block = |addr, ops| R2ILBlock {
+        addr,
+        size: 4,
+        ops,
+        ..Default::default()
+    };
+    let blocks = vec![
+        block(
+            0x1400,
+            vec![R2ILOp::CBranch {
+                target: make_const(0x1408, 8),
+                cond: make_reg(0x80, 1),
+            }],
+        ),
+        block(
+            0x1404,
+            vec![
+                R2ILOp::Call {
+                    target: make_ram(0x401000, 8),
+                },
+                R2ILOp::Branch {
+                    target: make_const(0x140c, 8),
+                },
+            ],
+        ),
+        block(0x1408, Vec::new()),
+        block(
+            0x140c,
+            vec![
+                R2ILOp::Copy {
+                    dst: make_reg(0x88, 8),
+                    src: make_reg(0x00, 8),
+                },
+                R2ILOp::Return {
+                    target: make_reg(0x88, 8),
+                },
+            ],
+        ),
+    ];
+    let prepared = prepared_preserving(&blocks, &arch, &[]).expect("prepared SSA should build");
+    let join = prepared.named_block(0x140c).expect("the join");
+    let merged = (join.phis().iter())
+        .map(|phi| phi.dst.name())
+        .collect::<Vec<_>>();
+    assert!(merged.contains(&"x0"), "{merged:?}");
+}

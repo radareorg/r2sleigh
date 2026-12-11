@@ -1863,33 +1863,41 @@ fn boundary_component(slot: crate::semantic::CallBoundarySlot) -> SemanticObliga
     }
 }
 
+/// Each instruction's canonical id, the first in instruction order keeping one that recurs: ids
+/// sorted with their position, so a duplicate is a sorted neighbour. `O(N log N)`, no tree.
 fn collect_canonical_instruction_ids(
     graph: &SsaGraph,
 ) -> (
     crate::dense::IdMap<InstId, CanonicalInstructionId>,
     Vec<ObligationInventoryFailure>,
 ) {
-    let mut ids = crate::dense::IdMap::new(graph.insts.len());
-    let mut owners = BTreeMap::<CanonicalInstructionId, InstId>::new();
-    let mut failures = Vec::new();
-    for inst in &graph.insts {
-        let id = match CanonicalInstructionId::of(graph, inst) {
-            Ok(id) => id,
-            Err(failure) => {
-                failures.push(failure);
-                continue;
-            }
-        };
-        let block_addr = id.block_addr;
-        if owners.insert(id, inst.id).is_some() {
-            failures.push(ObligationInventoryFailure {
-                inst: inst.id,
-                block_addr: Some(block_addr),
-                kind: ObligationInventoryFailureKind::DuplicateCanonicalInstruction,
-            });
-            continue;
+    let found = (graph.insts.iter())
+        .map(|inst| CanonicalInstructionId::of(graph, inst))
+        .collect::<Vec<_>>();
+    let mut sorted = (found.iter().enumerate())
+        .filter_map(|(at, id)| Some((*id.as_ref().ok()?, at)))
+        .collect::<Vec<_>>();
+    sorted.sort_unstable();
+    let mut repeated = vec![false; found.len()];
+    for pair in sorted.windows(2) {
+        if pair[0].0 == pair[1].0 {
+            repeated[pair[1].1] = true;
         }
-        ids.insert(inst.id, id);
+    }
+    let mut ids = crate::dense::IdMap::new(graph.insts.len());
+    let mut failures = Vec::new();
+    for ((inst, id), repeated) in graph.insts.iter().zip(found).zip(repeated) {
+        match id {
+            Err(failure) => failures.push(failure),
+            Ok(id) if repeated => failures.push(ObligationInventoryFailure {
+                inst: inst.id,
+                block_addr: Some(id.block_addr),
+                kind: ObligationInventoryFailureKind::DuplicateCanonicalInstruction,
+            }),
+            Ok(id) => {
+                ids.insert(inst.id, id);
+            }
+        }
     }
     (ids, failures)
 }
@@ -4131,6 +4139,29 @@ mod tests {
         assert!(inventory.construction_failures.iter().any(|failure| {
             failure.kind == ObligationInventoryFailureKind::MissingCanonicalPhiStorage
         }));
+    }
+
+    /// A second instruction stating a merge's very site is one canonical instruction: it fails.
+    #[test]
+    fn a_repeated_canonical_instruction_refuses_the_later_one() {
+        let artifact = SsaArtifact::raw(&loop_carrier_fixture(), None).expect("loop artifact");
+        let mut graph = artifact.graph().clone();
+        let phi = (graph.insts.iter())
+            .find(|inst| matches!(inst.payload, InstPayload::Phi { .. }))
+            .cloned()
+            .expect("loop phi");
+        let first = phi.id;
+        let second = InstId(graph.insts.len() as u32);
+        graph.insts.push(GraphInst { id: second, ..phi });
+        let (ids, failures) = collect_canonical_instruction_ids(&graph);
+        assert!(ids.get(first).is_some() && ids.get(second).is_none());
+        let repeated = (failures.iter())
+            .filter(|failure| {
+                failure.kind == ObligationInventoryFailureKind::DuplicateCanonicalInstruction
+            })
+            .map(|failure| failure.inst)
+            .collect::<Vec<_>>();
+        assert_eq!(repeated, [second]);
     }
 
     /// A cycle no natural loop owns has no loop certificate, and that is all:

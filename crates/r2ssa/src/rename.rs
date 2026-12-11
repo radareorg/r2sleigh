@@ -720,9 +720,7 @@ fn rename_block<C: SsaWorkControl + ?Sized>(
         for (phi_idx, phi) in phis.iter().enumerate() {
             control.poll()?;
             let dst = ctx.write_var(&phi.identity);
-            if let Some(storage) = phi.storage {
-                result.storage.record_storage(&dst, storage);
-            }
+            result.storage.record_storage(&dst, phi.identity.storage);
             defined_vars.push(phi.identity.clone());
 
             // Update the precreated placeholder so predecessor-edge propagation can land
@@ -1181,9 +1179,8 @@ fn fill_phi_sources(
         .iter()
         .map(|phi| {
             let source = ctx.read_var(&phi.identity);
-            if let Some(storage) = phi.storage
-                && storage.size == source.size
-            {
+            let storage = phi.identity.storage;
+            if storage.size == source.size {
                 result.storage.record_storage(&source, storage);
             }
             source
