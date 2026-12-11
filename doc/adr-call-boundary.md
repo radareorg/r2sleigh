@@ -1633,3 +1633,27 @@ DecBench O2 and O2-noinline (stripped, 260 `count-from-registers` call gaps on 4
 the call sites in bzip2, minigzip64, find and grep have `table_targets`. They stay residual. The
 equivalence records (`shape_function_pointer`, `table_dispatch`, review.c `dispatch`) grade stripped
 builds: D793 closes the first two; `dispatch(add, argc)` needs every caller's constant target (D792).
+
+## D705 as built (2026-12-11): a jump through a sealed import slot is a tail call
+
+Invariant: a `jmp [slot]` whose slot the loader binds to an import and seals (`stated::sealed_import`: RELRO, BIND_NOW, a read-only Mach-O segment) is a tail call to that import, and nothing downstream reads it as an unresolved transfer.
+
+- Owner, the body walk (`Walk::indirect_branch`, r2engine `body.rs`). It decides the jump once: a halt where the import's "never" is proven (unchanged), else a tail call. It records the slot (`slot_tails`, so `finish` states `TailSealedSlot`, D751), marks the body as returning (the import's return is the function's, as a stop did before), and records no `IndirectBranch` stop. The block is then terminal, not `transfer_unresolved`: the arity skeleton carries no `UnresolvedTransfer` pin, no table round asks about it, and D619's survey count (`unresolved_transfers`) no longer holds it. That last is OR24's proposed answer; the ruling is still open. A slot the program may rebind (`TailSlot`) is unchanged: the walk stops there.
+- r2dec has one tail path (`Spelling::leaves`). It writes every transfer out of the function from the tail certificate, or the `TailTransferNotRendered` gap with the plan's refusal: an edge to another function's entry, and an indirect branch with no successor whose call site r2ssa states goes somewhere (`CallSiteFact::reaches`: an entry or a `SealedImportSlot`). r2dec decides nothing. A `TailSlot` site has no `reaches`, so it keeps its `UnresolvedIndirectBranch` trap and never names the import a rebindable slot happens to hold at load.
+- A noreturn `call [slot]` is already filler: `exit_through` closes the call (`halting`), and `exits_after` gives the bytes after it to S18b's padding check. D705 adds no code there.
+- Cost: one `sealed_import` lookup per indirect branch, `O(log W)` in the loader's writes, as before; r2dec, one `CallSiteFact` lookup per terminal indirect branch.
+
+Measured with the CI shell build (`--profile ci`, `sleigh,oracles`) against origin/r20-d778. Every function is `pddj`'d; a function is a floor where its proof line says "the parameters are a floor".
+
+| | before | after |
+|---|---|---|
+| bash floors (of 1,568) | 796 | 608 |
+| bash own unresolved-transfer pins | 149 | 9 (all `jmp reg`) |
+| bash `CallNotRendered` | 2,272 | 1,827 (−19.6%) |
+| bash residual uses | 6,307 | 5,128 (−18.7%) |
+| bash `UnresolvedIndirectBranch` gaps | 162 | 7 |
+| bash slot tails rendered as a call (of 155) | 2 | 120; the other 35 are `TailTransferNotRendered` with the plan's own refusal (MayHandOn, an undeclared import, a floor callee) |
+| ls (-fno-plt) floors (of 273) | 142 | 78 |
+| ls GOT tails rendered as a tail call (of 48) | 0 | 47 |
+
+ls's 48th site (`0x16625`, `fclose` in `fcn.000165b0`) is stated as a tail call now, but its plan refuses: "no value reaches its declared argument 0", because `rdi` there is a merge of two paths. The gate's ≤ 602 bash floors (the survey's A/B at 459a282d5) is missed by 6. None of the 608 roots at a slot tail: 1,039 reasons name a call (mostly to row-less imports through their slots, and `fcn.0003c420`'s `jmp rdx`), 28 an indirect call, 9 a `jmp reg`, 3 the argument area. The census corpus has no sealed slot tail and stays byte-identical. The only moved goldens are `cxx_try_catch_gcc_x64_O0`'s header count, 12 to 5. That binary is BIND_NOW with RELRO, and seven of its `.plt.sec` stubs jump through sealed slots. The 5 left are `call rax`, `call rdx`, two `jmp rax`, and PLT0's jump through the resolver word, which no import binds.

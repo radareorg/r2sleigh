@@ -48,6 +48,8 @@ pub(super) enum End {
     NoReturn,
     /// A transfer the text cannot make: a gap, which traps.
     Trap(CStmt),
+    /// A tail transfer through a loaded slot: its call and return, or the gap standing for them.
+    Leaves(Vec<CStmt>),
 }
 
 impl Spelled {
@@ -214,9 +216,7 @@ impl<'i> Spelling<'_, 'i> {
             BlockTerminator::IndirectBranch => {
                 let targets = self.input.function().successors(addr);
                 if targets.is_empty() {
-                    // No stated target: control goes where the facts do not say, so the text traps.
-                    let trap = self.trap(addr, GapKind::UnresolvedIndirectBranch);
-                    return (Vec::new(), End::Trap(trap));
+                    return (Vec::new(), self.untargeted(addr));
                 }
                 self.residual_terminator(addr);
                 let selector = self.residual(&super::word(self.input));
@@ -254,6 +254,15 @@ impl<'i> Spelling<'_, 'i> {
         }
     }
 
+    /// An indirect branch with no stated target: a tail whose target r2ssa states leaves by the path
+    /// a direct tail takes (D705); any other goes where the facts do not say, so the text traps.
+    fn untargeted(&self, addr: u64) -> End {
+        if self.values.is_some_and(|values| values.tail_site(addr)) {
+            return End::Leaves(self.leaves(addr));
+        }
+        End::Trap(self.trap(addr, GapKind::UnresolvedIndirectBranch))
+    }
+
     /// The edges of a multiway block: the default first, then the other distinct targets in reverse
     /// postorder, which is the order the cases are written in.
     fn edges(
@@ -287,8 +296,12 @@ impl<'i> Spelling<'_, 'i> {
             }
             return (to, EdgeText::Copies(copies));
         }
-        // An edge out of the function is a tail call D2 writes from its certificate; any other
-        // transfer the text cannot make, so it traps rather than return.
+        (to, EdgeText::Leaves(self.leaves(from)))
+    }
+
+    /// A transfer out of the function at `from`: the tail call D2 writes from its certificate, or
+    /// the gap that stands for one the text cannot make, which traps rather than return.
+    fn leaves(&self, from: u64) -> Vec<CStmt> {
         let tail = (self.values)
             .and_then(|values| values.tail_call(from, &self.ty, self.decided.as_ref()));
         if let Some(stmts) = tail {
@@ -296,12 +309,11 @@ impl<'i> Spelling<'_, 'i> {
                 CStmt::Return(value) => CStmt::Return(self.carry(value)),
                 stmt => stmt,
             });
-            return (to, EdgeText::Leaves(stmts.collect()));
+            return stmts.collect();
         }
         let resolution = self.input.callee_resolution();
         let call = (self.values).and_then(|values| values.tail_gap(from, resolution));
-        let trap = self.trap(from, GapKind::TailTransferNotRendered(call));
-        (to, EdgeText::Leaves(vec![trap]))
+        vec![self.trap(from, GapKind::TailTransferNotRendered(call))]
     }
 
     /// A return hands back what D2 spelled, else a residual of the result type, or nothing for `void`.
@@ -401,4 +413,105 @@ pub(super) fn values_not_rendered(addr: u64, ops: usize) -> CStmt {
         op_idx: 0,
         ops,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use r2il::{R2ILBlock, R2ILOp, Varnode};
+    use r2ssa::{CanonicalStorageId, CanonicalStorageSpace};
+
+    const SLOT: u64 = 0x403ff0;
+
+    fn register(offset: u64) -> CanonicalStorageId {
+        CanonicalStorageId {
+            space: CanonicalStorageSpace::Register,
+            offset,
+            size: 8,
+        }
+    }
+
+    /// `void f(void)`: `jmp [SLOT]`, certified a tail call, the slot a sealed import's where
+    /// `sealed`; its C as r2dec renders it.
+    fn tail_through_a_slot(sealed: bool) -> String {
+        let mut arch = r2il::ArchSpec::new("x86-64");
+        arch.addr_size = 8;
+        for (name, offset) in [("rax", 0x00), ("rsp", 0x28), ("rip", 0x30)] {
+            arch.add_register(r2il::RegisterDef::new(name, offset, 8));
+        }
+        let mut block = R2ILBlock::new(0x401000, 6);
+        block.push_from(
+            R2ILOp::BranchInd {
+                target: Varnode::ram(SLOT, 8),
+            },
+            0x401000,
+        );
+        let target = CanonicalStorageId::from_varnode(&Varnode::ram(SLOT, 8));
+        let identity = r2ssa::SourceCallSiteIdentity::new(0x401000, target);
+        let revision = b"slot-tail".to_vec();
+        let interface = r2ssa::SourceFunctionInterface::new_exact(
+            revision.clone(),
+            r2source::ConventionId::SysVAmd64,
+            [],
+            r2ssa::SourceFunctionReturn::Void,
+            [],
+        )
+        .and_then(|interface| interface.with_return_address_storage(register(0x30)))
+        .and_then(|interface| interface.with_stack_pointer_storage(register(0x28)))
+        .expect("an exact void interface");
+        let call = r2ssa::SourceCallSiteInterface::new(
+            revision,
+            identity,
+            true,
+            r2source::ConventionId::SysVAmd64,
+            [],
+            false,
+            r2ssa::SourceCallResult::Void,
+        )
+        .expect("an exact call-site interface");
+        let conventions = r2source::convention::testing::model(r2ssa::ConventionId::SysVAmd64)
+            .killed([register(0x00)])
+            .preserved([register(0x28), register(0x30)])
+            .conventions();
+        let inputs = r2ssa::DecompileInputs {
+            arch: Some(&r2ssa::Arch::new(arch)),
+            function_interface: Some(interface),
+            conventions: Some(conventions),
+            call_site_interfaces: vec![call],
+            tail_call_identities: vec![identity],
+            ..Default::default()
+        };
+        let sealed = BTreeMap::from_iter(sealed.then_some((identity, SLOT)));
+        let prepared =
+            r2ssa::SsaArtifact::for_decompile_with_sealed_slots(&[block], inputs, sealed)
+                .expect("prepared")
+                .with_name("f");
+        let request = r2types::TypeAnalysisRequest::new(
+            Arc::new(prepared),
+            r2types::ParsedExternalContext::default(),
+        )
+        .expect("a coherent request");
+        let facts = r2types::build_source_owned_type_analysis(request)
+            .expect("facts")
+            .finalize_for_decompile()
+            .expect("sealed facts");
+        let input = super::super::RenderInput::new(&facts, 64);
+        let rendered = super::super::render(&input, &r2ssa::SsaExecutionControl::default())
+            .unwrap_or_else(|stop| panic!("it renders: {stop:?}"));
+        rendered.into_parts().0.into_text()
+    }
+
+    /// A jump through a slot r2ssa states a sealed import's leaves by the tail path: its call and
+    /// return, no trap. The same jump through a slot it states nothing of traps (D705).
+    #[test]
+    fn a_tail_through_a_sealed_slot_leaves_by_the_tail_path_and_any_other_traps() {
+        let text = tail_through_a_slot(true);
+        assert!(!text.contains("UnresolvedIndirectBranch"), "{text}");
+        assert!(text.contains("return;"), "{text}");
+        let text = tail_through_a_slot(false);
+        assert!(text.contains("UnresolvedIndirectBranch"), "{text}");
+        assert!(!text.contains("return;"), "{text}");
+    }
 }

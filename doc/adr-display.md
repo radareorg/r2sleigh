@@ -473,7 +473,8 @@ tests whether a setter's call is the next call line.
   and is `None` where a body is unwalked. The header prints
   `; ? xrefs may be short: N indirect transfers unresolved` (`1 indirect
   transfer`) and drops the line only on `Some(0)`; `axt`'s coverage line
-  reads the same count.
+  reads the same count. A jump through a sealed import slot is a tail call
+  the walk resolves, so it is not counted (D705).
 - D622: `FunctionListing.gaps` states each gap and whether a walked body
   holds any of its bytes (`Holders::holds_any`). Unheld: `;-- ? N bytes in
   no block: A..B`, the unknown mark; held: `;-- N bytes not in this

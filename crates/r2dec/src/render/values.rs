@@ -2083,6 +2083,14 @@ impl<'a> Values<'a> {
         Ok(CExpr::call_at(inst, callee, arguments))
     }
 
+    /// Whether the transfer ending the block at `addr` is a call site r2ssa proves goes somewhere:
+    /// an entry or a sealed import slot, never a slot the program may rebind (D705).
+    pub(super) fn tail_site(&self, addr: u64) -> bool {
+        self.terminator(addr).is_some_and(|(inst, _)| {
+            calls::call_site(self.artifact, inst).is_some_and(|site| site.reaches.is_some())
+        })
+    }
+
     /// The call a tail transfer at `addr` stands for: the refusal of its plan, or no call site.
     pub(super) fn tail_gap(
         &self,

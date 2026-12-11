@@ -21,6 +21,7 @@ placement_mutants = []
 
 [dev-dependencies]
 r2source = { path = "../r2source", features = ["testing"] }
+r2ssa = { path = "../r2ssa", features = ["test-support"] }
 serde_json.workspace = true
 
 [lints]

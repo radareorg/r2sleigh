@@ -221,6 +221,9 @@ impl Writer<'_, '_> {
                 | BlockTerminator::IndirectCall { fallthrough: None },
                 End::NoReturn,
             ) => Vec::new(),
+            (BlockTerminator::IndirectBranch, End::Leaves(stmts)) => (stmts.into_iter())
+                .map(|stmt| self.observe(addr, stmt))
+                .collect(),
             _ => {
                 debug_assert!(false, "the block {addr:#x} ends as it was spelled");
                 vec![self.observe(addr, values_not_rendered(addr, 0))]

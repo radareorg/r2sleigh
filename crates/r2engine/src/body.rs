@@ -1606,24 +1606,8 @@ impl Walk {
             // case rather than two: both go wherever a previous pass proved
             // the dispatch reads, and both stop where nothing did.
             BlockTerminator::IndirectBranch | BlockTerminator::Switch { .. } => {
-                let ops = &instruction.lifted().ops;
-                let at = ops
-                    .iter()
-                    .rposition(|op| matches!(op, r2il::R2ILOp::BranchInd { .. }));
-                let through = at.and_then(|at| r2ssa::loaded_target_slot(instruction.lifted(), at));
-                if let Some(slot) = through.map(|slot| slot.offset)
-                    && crate::stated::sealed_import(program, slot).is_some()
-                {
-                    self.slot_tails.insert(addr, slot);
-                }
-                match self.halts_through(&instruction, &handles_before, program) {
-                    Some((from, never)) => {
-                        self.halting.insert(addr);
-                        self.proven.extend(from.map(|from| (from, addr, None)));
-                        self.nevers.insert(addr, (never, Closer::Branch));
-                    }
-                    None => self.dispatch(addr, next, &mut successors, program),
-                }
+                let held = &handles_before;
+                self.indirect_branch(&instruction, held, &mut successors, program);
             }
             BlockTerminator::Return => self.leaving = true,
             // A trap has nowhere to go, and no statement says the process ends there.
@@ -1648,6 +1632,39 @@ impl Walk {
                 (successors, None)
             }
             None => (successors, Some(instruction)),
+        }
+    }
+
+    /// An indirect branch: a halt where the slot's import never returns, a tail call where it is a
+    /// sealed import's slot (D705), else a dispatch.
+    fn indirect_branch(
+        &mut self,
+        instruction: &Instruction,
+        held: &[Held],
+        successors: &mut Vec<u64>,
+        program: &dyn Program,
+    ) {
+        let (addr, next) = (instruction.lifted().addr, instruction.end());
+        let ops = &instruction.lifted().ops;
+        let at = ops
+            .iter()
+            .rposition(|op| matches!(op, r2il::R2ILOp::BranchInd { .. }));
+        let through = at.and_then(|at| r2ssa::loaded_target_slot(instruction.lifted(), at));
+        let sealed = through
+            .map(|slot| slot.offset)
+            .filter(|slot| crate::stated::sealed_import(program, *slot).is_some());
+        if let Some(slot) = sealed {
+            self.slot_tails.insert(addr, slot);
+        }
+        match self.halts_through(instruction, held, program) {
+            Some((from, never)) => {
+                self.halting.insert(addr);
+                self.proven.extend(from.map(|from| (from, addr, None)));
+                self.nevers.insert(addr, (never, Closer::Branch));
+            }
+            // The import's return is this function's: the transfer is resolved, so it stops nothing.
+            None if sealed.is_some() && !self.returns_after(addr, next) => self.leaving = true,
+            None => self.dispatch(addr, next, successors, program),
         }
     }
 

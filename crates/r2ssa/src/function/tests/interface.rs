@@ -1119,3 +1119,51 @@ fn the_entry_candidates_are_each_storages_caller_values_lanes_included() {
         assert_eq!(placed.is_some(), held.iter().any(|(_, at)| *at == value.id));
     }
 }
+
+/// A certified tail through a slot reaches it only where the source states the slot a sealed
+/// import's, as the trusted path's `TailSealedSlot` does; any other slot reaches nowhere (D705).
+#[cfg(feature = "test-support")]
+#[test]
+fn a_tail_through_a_slot_reaches_it_only_where_the_source_states_it_sealed() {
+    let slot = 0x403ff0;
+    let reaches = |sealed: bool| {
+        let mut block = R2ILBlock::new(0x401000, 6);
+        block.push_from(
+            R2ILOp::BranchInd {
+                target: Varnode::ram(slot, 8),
+            },
+            0x401000,
+        );
+        let target = CanonicalStorageId::from_varnode(&Varnode::ram(slot, 8));
+        let identity = SourceCallSiteIdentity::new(0x401000, target);
+        let mut arch = r2il::ArchSpec::new("x86-64");
+        arch.add_register(r2il::RegisterDef::new("rsp", 0x28, 8));
+        let call = SourceCallSiteInterface::new(
+            b"slot".to_vec(),
+            identity,
+            true,
+            r2source::ConventionId::SysVAmd64,
+            [],
+            false,
+            SourceCallResult::Void,
+        )
+        .expect("an exact call-site interface");
+        let inputs = DecompileInputs {
+            arch: Some(&crate::Arch::new(arch)),
+            call_site_interfaces: vec![call],
+            tail_call_identities: vec![identity],
+            ..Default::default()
+        };
+        let sealed = BTreeMap::from_iter(sealed.then_some((identity, slot)));
+        let prepared = SsaArtifact::for_decompile_with_sealed_slots(&[block], inputs, sealed)
+            .expect("prepared");
+        let calls = &prepared.facts().call_sites;
+        assert_eq!(calls.by_id.len(), 1, "one tail call site");
+        calls.by_id.values().next().and_then(|site| site.reaches)
+    };
+    assert_eq!(
+        reaches(true),
+        Some(crate::CallReach::SealedImportSlot(slot))
+    );
+    assert_eq!(reaches(false), None);
+}

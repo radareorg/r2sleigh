@@ -292,6 +292,38 @@ fn a_call_and_a_tail_jump_through_one_sealed_slot_declare_one_import() {
     );
 }
 
+/// `caller`: `mov edi, 5; jmp [rip + 0x15]`, the slot at 0x1020.
+const TAIL_THROUGH_A_SLOT: &[u8] = &[
+    0xbf, 0x05, 0x00, 0x00, 0x00, // 1000 mov edi, 5
+    0xff, 0x25, 0x15, 0x00, 0x00, 0x00, // 1005 jmp [rip + 0x15]
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 100b padding
+    0, 0, 0, 0, 0, 0, 0, 0, // 1020 the slot
+];
+
+/// A jump through a sealed import slot is a tail call to the import: resolved, so no arity floor
+/// and no unresolved transfer in the header; a slot the program may rebind stays unresolved (D705).
+#[test]
+fn a_tail_jump_through_a_sealed_slot_is_a_tail_call_to_its_import() {
+    let open = |sealed| {
+        let literal = Literal::of_code(TAIL_THROUGH_A_SLOT, &[("caller", BASE, 0x0b)]);
+        OpenProgram::of(slot_bound(literal, "puts", sealed))
+    };
+    let mut sealed = open(true);
+    let text = (sealed.rendered(BASE).expect("it renders").response.output).into_text();
+    assert!(text.contains("puts((const char*)(uint64_t)5U)"), "{text}");
+    assert!(text.contains("return "), "{text}");
+    assert!(!text.contains("floor") && !text.contains("gap"), "{text}");
+    let header = sealed.function_listing(BASE).expect("it lists").header;
+    assert_eq!(header.unresolved, Some(0));
+    let mut writable = open(false);
+    let text = (writable.rendered(BASE).expect("it renders").response.output).into_text();
+    assert!(!text.contains("puts"), "{text}");
+    assert!(text.contains("UnresolvedIndirectBranch"), "{text}");
+    let header = writable.function_listing(BASE).expect("it lists").header;
+    assert_eq!(header.unresolved, Some(1));
+}
+
 /// `f`: `xor eax, eax; ret`; `caller`: `call f; movabs rax, f; call rax; ret`.
 const DIRECT_AND_THROUGH_A_CONSTANT: &[u8] = &[
     0x31, 0xc0, // 1000 xor eax, eax

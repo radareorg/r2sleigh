@@ -1394,7 +1394,7 @@ impl SsaArtifact {
     /// Build decompiler-prepared SSA from the blocks and whatever the source
     /// knows about them.
     pub fn for_decompile_with(blocks: &[R2ILBlock], inputs: DecompileInputs<'_>) -> Option<Self> {
-        Self::decompile_with(blocks, inputs, None)
+        Self::decompile_with(blocks, inputs, None, BTreeMap::new())
     }
 
     /// [`Self::for_decompile_with`], each direct callee accessing what it is handed at the widths
@@ -1405,13 +1405,25 @@ impl SsaArtifact {
         inputs: DecompileInputs<'_>,
         dereferenced: CalleeWidths,
     ) -> Option<Self> {
-        Self::decompile_with(blocks, inputs, Some(dereferenced))
+        Self::decompile_with(blocks, inputs, Some(dereferenced), BTreeMap::new())
+    }
+
+    /// [`Self::for_decompile_with`], each `sealed` site going through the sealed import slot the
+    /// trusted path's `CallSlot`/`TailSealedSlot` would state for it (D705).
+    #[cfg(feature = "test-support")]
+    pub fn for_decompile_with_sealed_slots(
+        blocks: &[R2ILBlock],
+        inputs: DecompileInputs<'_>,
+        sealed: BTreeMap<SourceCallSiteIdentity, u64>,
+    ) -> Option<Self> {
+        Self::decompile_with(blocks, inputs, None, sealed)
     }
 
     fn decompile_with(
         blocks: &[R2ILBlock],
         inputs: DecompileInputs<'_>,
         dereferenced: Option<CalleeWidths>,
+        sealed: BTreeMap<SourceCallSiteIdentity, u64>,
     ) -> Option<Self> {
         let DecompileInputs {
             arch,
@@ -1438,6 +1450,7 @@ impl SsaArtifact {
         if let Some(dereferenced) = dereferenced {
             machine_context.set_callee_dereferenced(dereferenced);
         }
+        machine_context.set_slot_targets(sealed);
         let function = SSAFunction::from_blocks_for_decompile_with_interface_and_control(
             blocks,
             arch,
