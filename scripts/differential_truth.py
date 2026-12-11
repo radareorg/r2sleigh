@@ -42,6 +42,10 @@ Every function is read from its `pddj` answer alone, by the reader the
 equivalence gate and DecBench share (`tests/equiv/r2s_batch.py`). An answer the
 reader cannot read is a failure of the gate (exit 2), never a marker: a gate
 that scores a function it could not read grades a guess.
+
+A baseline records the silent errors, each with its cause, and the correct
+facts. The gate fails on a silent error it does not record and on a recorded
+correct fact that is no longer correct: either moves only by a re-record.
 """
 
 from __future__ import annotations
@@ -294,6 +298,8 @@ class Tally:
 
     # The silent errors, spelled as the baseline records them.
     silent: list[str] = field(default_factory=list)
+    # The correct facts, spelled as the baseline records them: the ratchet `correct` cannot fall under (D786).
+    correct: list[str] = field(default_factory=list)
     # Marked and silent errors by role and bucket.
     wrong: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
     # Return presence, void or value, truth to recovered.
@@ -320,6 +326,7 @@ def score(truth: dict[int, Declared],
             return
         if actual == expected:
             counts["correct"] += 1
+            tally.correct.append(f"{label}: {c_types.spell(expected)!r}")
             return
         word = unstated_sign(expected, actual)
         actual = actual if word else claimed(actual)
@@ -423,7 +430,7 @@ def grade() -> int:
                         help="prefix of readelf, which reads the DWARF (`g` for GNU binutils on macOS)")
     parser.add_argument("--json", type=Path, help="write the report here")
     parser.add_argument("--baseline", type=Path,
-                        help="the silent errors already recorded, each with a cause")
+                        help="the silent errors already recorded, each with a cause, and the correct facts")
     parser.add_argument("--accept-baseline", action="store_true",
                         help="record this run's silent errors, after reading them")
     args = parser.parse_args()
@@ -473,6 +480,7 @@ def grade() -> int:
         "ungradable": ungradable,
         "without_dwarf": sorted(name for addr, name in called.items() if addr not in entries),
         "facts": buckets,
+        "correct": tally.correct,
         "recovery_rate": round(buckets["correct"] / facts, 4),
         "soundness_rate": round(1 - buckets["silently_wrong"] / asserted, 4) if asserted else 1.0,
         "soundness_without_qualifier": (
@@ -524,9 +532,20 @@ def grade() -> int:
         print(f"SILENT ERROR: {fact}", file=sys.stderr)
     for fact in uncaused:
         print(f"NO CAUSE: {fact}", file=sys.stderr)
-    if fixed and not new_silent:
+    # A fall in `correct` is a decision someone records with --accept-baseline, never a silent move (D786).
+    held, now = Counter(recorded.get("correct", [])), Counter(tally.correct if recorded else [])
+    lost, gained = sorted((held - now).elements()), sorted((now - held).elements())
+    for fact in gained:
+        print(f"newly correct: {fact}", file=sys.stderr)
+    for fact in lost:
+        print(f"NO LONGER CORRECT: {fact}", file=sys.stderr)
+    unrecorded = bool(recorded) and "correct" not in recorded
+    if unrecorded:
+        print("NO CORRECT FACTS RECORDED: the baseline predates the ratchet", file=sys.stderr)
+    failed = bool(new_silent or uncaused or lost or unrecorded)
+    if (fixed or gained or unrecorded) and not (new_silent or lost):
         print("re-record the baseline with --accept-baseline", file=sys.stderr)
-    return 1 if new_silent or uncaused else 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

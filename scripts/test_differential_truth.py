@@ -1333,9 +1333,11 @@ class Baseline(unittest.TestCase):
     WRONG = {0x1000: fn("uint64_t fcn_1000(void)")}
     KEY = "f return: expected 'int32_t', said 'uint64_t'"
 
-    def record(self, directory: str, why: dict | None, silent: list[str] | None = None) -> pathlib.Path:
+    def record(self, directory: str, why: dict | None, silent: list[str] | None = None,
+               correct: list[str] | None = None) -> pathlib.Path:
         path = pathlib.Path(directory) / "baseline.json"
-        path.write_text(json.dumps({"silent": [self.KEY] if silent is None else silent, "why": why or {}}))
+        path.write_text(json.dumps({"silent": [self.KEY] if silent is None else silent, "why": why or {},
+                                    "correct": correct or []}))
         return path
 
     def run_with(self, path: pathlib.Path, *extra: str, source=None, stripped=None) -> tuple[int, dict | None, str]:
@@ -1426,6 +1428,56 @@ class Baseline(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(err.count(f"no longer silent: {key}"), 2)
 
+    def test_a_recorded_correct_fact_that_falls_fails(self) -> None:
+        # Seeded: the baseline holds `f return` correct, the run says `uint64_t`; the gate names it and fails.
+        fact = "f return: 'int32_t'"
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.record(directory, {self.KEY: "no sign is proven"}, correct=[fact])
+            code, _, err = self.run_with(path)
+            held = self.run_with(path, stripped={0x1000: fn(RIGHT)})
+        self.assertEqual(code, 1)
+        self.assertIn(f"NO LONGER CORRECT: {fact}", err)
+        self.assertNotIn("re-record", err)
+        self.assertEqual(held[0], 0, held[2])
+        self.assertNotIn("CORRECT", held[2])
+
+    def test_a_fall_is_counted_per_fact_so_a_gain_elsewhere_does_not_hide_it(self) -> None:
+        source = {0x1000: "int32_t f(void)", 0x1010: "int32_t g(void)"}
+        swapped = {0x1000: fn("uint64_t f(void)"), 0x1010: fn("int32_t g(void)", addr=0x1010)}
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.record(directory, {self.KEY: "no sign is proven"}, correct=["f return: 'int32_t'"])
+            code, report, err = self.run_with(path, source=source, stripped=swapped)
+        self.assertEqual(report["facts"]["correct"], 1)
+        self.assertEqual(code, 1)
+        self.assertIn("NO LONGER CORRECT: f return: 'int32_t'", err)
+        self.assertIn("newly correct: g return: 'int32_t'", err)
+        self.assertNotIn("re-record", err)
+
+    def test_a_new_correct_fact_asks_for_a_re_record_and_does_not_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            code, _, err = self.run_with(self.record(directory, {}, silent=[]), stripped={0x1000: fn(RIGHT)})
+        self.assertEqual(code, 0, err)
+        self.assertIn("newly correct: f return: 'int32_t'", err)
+        self.assertIn("re-record the baseline with --accept-baseline", err)
+
+    def test_a_baseline_that_records_no_correct_facts_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "baseline.json"
+            path.write_text(json.dumps({"silent": [], "why": {}}))
+            code, _, err = self.run_with(path, stripped={0x1000: fn(RIGHT)})
+        self.assertEqual(code, 1)
+        self.assertIn("NO CORRECT FACTS RECORDED", err)
+
+    def test_accepting_records_the_correct_facts(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "baseline.json"
+            code, _, err = self.run_with(path, "--accept-baseline", stripped={0x1000: fn(RIGHT)})
+            written = json.loads(path.read_text())
+            again = self.run_with(path, stripped={0x1000: fn(RIGHT)})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(written["correct"], ["f return: 'int32_t'"])
+        self.assertEqual(again[:1] + again[2:], (0, ""))
+
     def test_accepting_does_not_carry_a_cause_that_says_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = self.record(directory, {self.KEY: "TODO"})
@@ -1472,7 +1524,8 @@ class ReportShape(unittest.TestCase):
         code, report, _ = run_main({0x1000: INT}, {0x1000: fn(RIGHT)})
         self.assertEqual(list(report), [
             "functions_in_dwarf", "functions_in_truth", "functions_recovered", "ungradable", "without_dwarf",
-            "facts", "recovery_rate", "soundness_rate", "soundness_without_qualifier", "silent", "silent_buckets",
+            "facts", "correct", "recovery_rate", "soundness_rate", "soundness_without_qualifier", "silent",
+            "silent_buckets",
             "marked_buckets", "marked_sign", "return_presence"])
         self.assertEqual(list(report["return_presence"]), list(dt.PRESENCE))
 
