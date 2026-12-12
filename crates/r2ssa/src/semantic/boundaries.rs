@@ -2068,13 +2068,10 @@ pub(crate) fn collect_source_boundary_facts(
                         if let Some((block_addr, op_index)) = graph.walk_start(inst.id) {
                             for &(storage, index) in &return_slots {
                                 let reached = reaching_source_return_register_in_block(
-                                    function,
-                                    prep,
-                                    graph,
-                                    machine_context,
-                                    block_addr,
-                                    op_index,
+                                    (function, prep, graph, machine_context),
+                                    (block_addr, op_index),
                                     storage,
+                                    &walks,
                                 );
                                 let input = carries_input(machine_context, storage);
                                 match reached {
@@ -2107,14 +2104,11 @@ pub(crate) fn collect_source_boundary_facts(
                     exit_stack_pointer = graph
                         .walk_start(inst.id)
                         .and_then(|(block_addr, op_index)| {
-                            reaching_preserved_abi_value_in_block(
-                                function,
-                                prep,
-                                graph,
-                                machine_context,
-                                block_addr,
-                                op_index,
+                            preserved_in_batch(
+                                (function, prep, graph, machine_context),
+                                (block_addr, op_index),
                                 storage,
+                                &walks,
                             )
                         })
                         .map(|state| match state {
@@ -2888,23 +2882,16 @@ pub(crate) fn exact_return_address_fact(
 /// root's reaching definition; the declared logical width narrows it in the
 /// certificate (doc/adr-register-identity.md).
 pub(crate) fn reaching_source_return_register_in_block(
-    function: &SSAFunction,
-    prep: Option<&crate::DecompilePrepFacts>,
-    graph: &SsaGraph,
-    machine_context: &SourceMachineContext,
-    block_addr: u64,
-    boundary_op_index: usize,
+    body: WalkBody<'_>,
+    at: (u64, usize),
     storage: CanonicalStorageId,
+    walks: &std::cell::RefCell<super::ReachingWalks>,
 ) -> Option<ValueId> {
-    let found = reaching_abi_value_in_block(
-        function,
-        prep,
-        graph,
-        machine_context,
-        block_addr,
-        boundary_op_index,
-        storage,
-    );
+    let found = reaching_abi_value_from(body, at, storage, (true, Some(&mut walks.borrow_mut())))
+        .and_then(|state| match state {
+            ReachingAbiState::PreservedEntry => None,
+            ReachingAbiState::Value(value) => Some(value),
+        });
     if found.is_none() {
         r2il::refusal_evidence!("return-register-unreachable", "carrier={storage:?}");
     }
@@ -3107,6 +3094,29 @@ pub(crate) fn reaching_preserved_abi_value_in_block(
         )
         .then_some(ReachingAbiState::PreservedEntry)
     })
+}
+
+/// `reaching_preserved_abi_value_in_block` with the walk joining the returns' batch `walks`.
+fn preserved_in_batch(
+    body: WalkBody<'_>,
+    at: (u64, usize),
+    storage: CanonicalStorageId,
+    walks: &std::cell::RefCell<super::ReachingWalks>,
+) -> Option<ReachingAbiState> {
+    let (function, _, graph, machine_context) = body;
+    reaching_abi_value_from(body, at, storage, (false, Some(&mut walks.borrow_mut()))).or_else(
+        || {
+            storage_is_untouched_on_all_predecessor_paths(
+                function,
+                graph,
+                at.0,
+                at.1,
+                storage,
+                machine_context.stack_pointer_carrier(),
+            )
+            .then_some(ReachingAbiState::PreservedEntry)
+        },
+    )
 }
 
 pub(crate) fn storage_is_untouched_on_all_predecessor_paths(

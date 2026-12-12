@@ -764,4 +764,5 @@ meet.
   the owner of that membership; the members should name the span, not copy it.
 - `nested_loops`: dominance frontiers, phi placement and the WTO hold `depth² / 2` entries.
 - `stack_slots_diamonds`: liveness and storage spans materialize a set per live block.
-- `shared_result_returns`: D443's per-return sets.
+- `shared_result_returns`: met, D443's per-return sets walk between chain heads
+  (doc/adr-result-side.md, "The per-return sets on chains").

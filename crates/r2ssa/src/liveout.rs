@@ -308,26 +308,70 @@ impl Region {
         let back = (self.continued.iter()).map(|(predecessor, block)| (*block, *predecessor));
         let back = crate::dense::Csr::from_pairs(blocks, back);
         let defined = crate::dense::Csr::from_pairs(blocks, self.recorded.iter().copied());
+        let (rep, mut walked) = Self::chain_heads(found, &back, &defined);
         let mut stamps = crate::dense::IdVec::filled(blocks, 0u32);
-        let mut walked = 0;
         for (stamp, (block, addr)) in
             (1..).zip(returning.iter().filter(|(b, _)| found.contains(*b)))
         {
-            stamps[*block] = stamp;
-            let mut pending = vec![*block];
+            stamps[rep[*block]] = stamp;
+            let mut pending = vec![rep[*block]];
             let here = by_return.entry(*addr).or_default();
             // Each block is stamped once per return, so each walk ends.
             while let Some(block) = pending.pop() {
                 let (values, next) = (defined.get(block), back.get(block));
                 walked += 1 + (values.len() + next.len()) as u64;
                 here.extend(values.iter().copied());
-                let fresh = next.iter().copied().filter(|next| found.contains(*next));
+                let fresh = (next.iter()).filter(|next| found.contains(**next));
+                let fresh = fresh.map(|next| rep[*next]);
                 let fresh =
                     fresh.filter(|next| std::mem::replace(&mut stamps[*next], stamp) != stamp);
                 pending.extend(fresh);
             }
         }
         walked
+    }
+
+    /// Each found block's head: itself, or where it records nothing and goes on to one found
+    /// block, that block's head, which hands back the same values. O(B + E).
+    fn chain_heads(
+        found: &crate::dense::IdSet<BlockId>,
+        back: &crate::dense::Csr<BlockId, BlockId>,
+        defined: &crate::dense::Csr<BlockId, ValueId>,
+    ) -> (crate::dense::IdVec<BlockId, BlockId>, u64) {
+        let mut rep = crate::dense::IdVec::from_fn(back.len(), |block: BlockId| block);
+        let mut settled = crate::dense::IdSet::new(back.len());
+        let (mut visits, mut chain) = (0, Vec::new());
+        // Each block is settled once, so each chain ends; it ends at a head or a settled block.
+        for start in found.iter() {
+            let mut at = start;
+            while settled.insert(at) {
+                chain.push(at);
+                visits += 1 + back.get(at).len() as u64;
+                match Self::passes_on(found, back, defined, at) {
+                    Some(next) => at = next,
+                    None => break,
+                }
+            }
+            let head = rep[at];
+            for block in chain.drain(..) {
+                rep[block] = head;
+            }
+        }
+        (rep, visits)
+    }
+
+    /// The one found block `at` goes on to, where `at` records nothing.
+    fn passes_on(
+        found: &crate::dense::IdSet<BlockId>,
+        back: &crate::dense::Csr<BlockId, BlockId>,
+        defined: &crate::dense::Csr<BlockId, ValueId>,
+        at: BlockId,
+    ) -> Option<BlockId> {
+        let mut next = back.get(at).iter().filter(|next| found.contains(**next));
+        match (defined.get(at).is_empty(), next.next(), next.next()) {
+            (true, Some(only), None) => Some(*only),
+            _ => None,
+        }
     }
 
     fn reach(&mut self, block: BlockId, pending: &mut Vec<BlockId>) {
@@ -779,6 +823,25 @@ mod tests {
         arch.add_register(RegisterDef::new("RCX", 8, 8));
         arch.add_register(RegisterDef::new("RIP", 0x288, 8));
         arch
+    }
+
+    /// A block recording nothing with one found successor takes that block's head; a recording
+    /// block, a merge and a block outside `found` head themselves; each found block visited once.
+    #[test]
+    fn chain_heads_skip_the_blocks_that_only_pass_on() {
+        let found = [0, 1, 2, 3, 4]
+            .map(BlockId)
+            .into_iter()
+            .collect::<crate::dense::IdSet<_>>();
+        let edges = [(1, 0), (2, 1), (3, 1), (3, 2), (4, 3), (5, 4)];
+        let back = crate::dense::Csr::from_pairs(6, edges.map(|(b, p)| (BlockId(b), BlockId(p))));
+        let defined = crate::dense::Csr::from_pairs(6, [(BlockId(0), ValueId(9))]);
+        let (rep, visits) = Region::chain_heads(&found, &back, &defined);
+        let heads = (0..6)
+            .map(|block| rep[BlockId(block)].0)
+            .collect::<Vec<_>>();
+        assert_eq!(heads, [0, 0, 0, 3, 3, 5]);
+        assert_eq!(visits, 10);
     }
 
     #[test]

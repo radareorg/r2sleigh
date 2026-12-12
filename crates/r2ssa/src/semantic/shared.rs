@@ -789,6 +789,7 @@ pub(crate) fn projected_logical_register_storage(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn reaching_abi_value_in_block(
     function: &SSAFunction,
     prep: Option<&crate::DecompilePrepFacts>,

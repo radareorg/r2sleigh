@@ -48,17 +48,15 @@ OPEN = {"rmw_round_trips": ("D457", None),
         "loop_chain": ("D795", None),
         # Frontiers, phi placement and the WTO hold depth^2 / 2 entries (D795).
         "nested_loops": ("D795", None),
-        # FunctionLiveOut's per-return sets walk back to the one write (D443's open part).
-        "shared_result_returns": ("D443", None),
         # Liveness and storage spans materialize a set per live block (D795).
         "stack_slots_diamonds": ("D795", None)}
 # Element visits are exact, so a meter hold pins its growth: a new superlinear term fails even in
-# a file its row owns. shared_result_returns: one write behind n returns, D443's per-return sets.
-SCAN_OPEN = {"shared_result_returns": ("D443", 2.14)}
+# a file its row owns.
+SCAN_OPEN = {}
 HELD_SLACK = 0.01
 # The files whose superlinear sites each open row owns, each walk counted at the code that asked
 # for it; a site elsewhere fails in any dimension.
-OPEN_SITES = {"D443": ("crates/r2ssa/src/semantic/mod.rs",)}
+OPEN_SITES = {}
 START = "_start:\n    call f\n    mov $60, %eax\n    xor %edi, %edi\n    syscall\n"
 
 
