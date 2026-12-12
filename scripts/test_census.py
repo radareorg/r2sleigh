@@ -23,32 +23,12 @@ import census  # noqa: E402
 # A file `contain` reads as a binary: ELF's magic, whatever its name or mode.
 ELF = b"\x7fELF"
 
-# RISC-V `shape_call_chain` before the frame-setup fact: two prologue adds counted, no site.
-HIDDEN = """
-    /* r2dec proof: no individual construct is marked; 142 source obligations: 92 rendered, 33 elided, 0 refused, 15 assumed (frame extent unproven), 2 residual; 39 statements rendered */
-    {
-        return (uint64_t)a0_3;
-    }
-"""
+def sited(residual, sites, marked=None, unaccounted=0):
+    """A `pddj` record whose ledger counts `residual` and lists `sites` residual sites."""
+    return {"verdict": {"marked": sites if marked is None else marked}, "refused": None,
+            "proof": {"residual": residual, "unaccounted": unaccounted},
+            "residuals": [{"site": n + 1} for n in range(sites)]}
 
-SITED = """
-    /* r2dec proof: 2 constructs are marked below; 26 source obligations: 10 rendered, 12 elided, 0 refused, 4 residual; 6 statements rendered */
-    {
-        if (c) {
-            return r2sleigh_residual_u64(1);
-        }
-        r2sleigh_residual_void(2); /* r2dec gap: TailTransferNotRendered at 0x401070 (render::control) */
-    }
-"""
-
-UNACCOUNTED = """
-    /* r2dec proof: no individual construct is marked; 10 source obligations: 8 rendered, 0 elided, 0 refused, 2 unaccounted; 3 statements rendered */
-"""
-
-# rv_O0g `sum_array`: ten private reads r2ssa seeds though nothing observes them, named.
-PENDING = """
-    /* r2dec proof: no individual construct is marked; 53 source obligations: 28 rendered, 15 elided, 0 refused, 10 residual (10 without a site: pending obligation seeding); 13 statements rendered */
-"""
 
 REFUSED = """/* r2sleigh refused sum_array: native effect obligations refused: 0 refused, 10 unaccounted (live-value-producer at 0x11e0:op:24), 0 conflicts */
 """
@@ -56,25 +36,44 @@ REFUSED = """/* r2sleigh refused sum_array: native effect obligations refused: 0
 
 class ResidualSites(unittest.TestCase):
     def test_a_counted_residual_without_a_site_is_a_mismatch(self) -> None:
-        self.assertEqual(census.site_mismatches(HIDDEN), ["2 residual, no site"])
+        # RISC-V `shape_call_chain` before the frame-setup fact: two prologue adds counted, no site.
+        self.assertEqual(census.site_mismatches(sited(2, 0)), ["2 residual, no site"])
 
-    def test_each_site_in_the_text_is_counted(self) -> None:
-        self.assertEqual(census.residual_sites(SITED), (2, 4, 0, 2))
-        self.assertEqual(census.site_mismatches(SITED), [])
+    def test_each_site_the_record_lists_is_counted(self) -> None:
+        self.assertEqual(census.site_mismatches(sited(4, 2)), [])
 
     def test_an_unaccounted_obligation_is_a_mismatch(self) -> None:
-        self.assertEqual(census.site_mismatches(UNACCOUNTED), ["2 unaccounted"])
+        self.assertEqual(census.site_mismatches(sited(0, 0, unaccounted=2)), ["2 unaccounted"])
 
-    def test_a_residual_without_a_site_under_a_named_cause_is_listed_not_failed(self) -> None:
-        self.assertEqual(census.unsited(PENDING), {"pending obligation seeding": 10})
-        self.assertEqual(census.site_mismatches(PENDING), [])
-        unnamed = PENDING.replace("10 residual (10 without", "11 residual (10 without")
-        self.assertEqual(census.site_mismatches(unnamed), ["1 residual, no site"])
+    def test_a_marked_count_the_sites_disagree_with_is_a_mismatch(self) -> None:
+        self.assertEqual(census.site_mismatches(sited(3, 2, marked=3)), ["3 marked, 2 in the text"])
 
-    def test_a_refusal_has_no_proof_line_and_is_listed_with_its_kind(self) -> None:
-        self.assertEqual(census.site_mismatches(REFUSED), [])
-        found = census.REFUSED_UNACCOUNTED.search(REFUSED)
-        self.assertEqual((found[1], found[2], found[3]), ("sum_array", "10", "live-value-producer at 0x11e0:op:24"))
+    def test_a_listing_states_no_verdict_and_is_no_mismatch(self) -> None:
+        refused = {"verdict": None, "refused": {"kind": "effects", "reason": REFUSED}, "proof": {}, "residuals": []}
+        self.assertEqual(census.site_mismatches(refused), [])
+        self.assertEqual(census.site_mismatches(None), [])
+
+    def test_no_proof_prose_is_parsed(self) -> None:
+        # D724: the census reads the typed verdict; no pattern over the proof line is left to drift.
+        source = Path(census.__file__).read_text()
+        self.assertNotIn("r2dec proof:", source)
+        self.assertNotIn("read as residuals", source)
+
+
+class Counters(unittest.TestCase):
+    def test_a_read_owed_to_an_elided_stack_base_is_counted(self) -> None:
+        reads = [{"cause": "never-assigned", "name": "RAX_2", "owed": "elided", "elision": "DeadStackBase"},
+                 {"cause": "never-assigned", "name": "RCX_3", "owed": "call-gap"},
+                 {"cause": "never-assigned", "name": "RDX_1", "owed": "elided", "elision": "UnclaimedCallClobber",
+                  "merge": True},
+                 {"cause": "held", "name": "RBX"}]
+        records = [{"verdict": {"unassigned": reads}}, {"verdict": None}, None]
+        self.assertEqual(census.counted(records), {"certified-elided": 1})
+        self.assertEqual(census.owed(records[0])[2], ("elided", "UnclaimedCallClobber", True))
+        self.assertEqual(len(census.owed(records[0])), 3)
+
+    def test_the_committed_counters_parse(self) -> None:
+        self.assertIn("certified-elided", census.stated_counters())
 
 
 class ExponentFit(unittest.TestCase):
@@ -130,7 +129,9 @@ EXIT_AFTER = EXIT_INLINED.replace("r2sleigh_residual_u64(2)", "rax_2").replace("
 
 
 def record(code, **parts):
+    unassigned = [{"cause": "never-assigned", "name": "RAX_2", "owed": "merge-copy"}]
     base = {"refused": None, "code": code, "proof": {"total": 36, "residual": 8}, "variables": [], "links": [],
+            "verdict": {"marked": 3, "unassigned": unassigned},
             "lines": [{"line": 5, "addrs": [4096]}],
             "residuals": [{"site": 1, "type": "void", "cause": "gap", "gap": "ValuesNotRendered", "callee": None,
                            "reason": None, "line": 5}]}
@@ -138,9 +139,10 @@ def record(code, **parts):
 
 
 class WriteOrders(unittest.TestCase):
-    def test_the_names_read_as_never_assigned_come_from_the_proof_line(self) -> None:
-        self.assertEqual(census.never_assigned(EXIT_INLINED), ["RAX_2"])
-        self.assertEqual(census.never_assigned(HIDDEN), [])
+    def test_the_names_read_as_never_assigned_come_from_the_verdict(self) -> None:
+        self.assertEqual(census.never_assigned(record(EXIT_INLINED)), ["RAX_2"])
+        self.assertEqual(census.never_assigned(record(EXIT_INLINED, verdict={"marked": 3})), [])
+        self.assertEqual(census.never_assigned(record(REFUSED, verdict=None)), [])
 
     def test_statements_are_leaves_without_control_or_site_numbers(self) -> None:
         leaves = census.leaf_statements(EXIT_INLINED)

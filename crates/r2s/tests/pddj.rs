@@ -431,6 +431,24 @@ fn causes(answer: &Value) -> Vec<&str> {
         .collect()
 }
 
+/// Each read of `cause` the verdict states, lowercased, with what it is owed to (D724).
+fn owed<'a>(answer: &'a Value, cause: &str) -> Vec<(String, Option<&'a str>)> {
+    let reads = answer["verdict"]["unassigned"]
+        .as_array()
+        .into_iter()
+        .flatten();
+    reads
+        .filter(|read| read["cause"] == cause)
+        .map(|read| {
+            let name = read["name"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            (name, read["owed"].as_str())
+        })
+        .collect()
+}
+
 /// What the review fixture at -O2 must say where a read has no assignment,
 /// or `None` when it says it.
 ///
@@ -442,8 +460,6 @@ fn causes(answer: &Value) -> Vec<&str> {
 /// has no name for, and no call redefines it.
 fn unassigned_reads_at_o2(definition: &str, answer: &Value) -> Option<String> {
     let code = answer["code"].as_str().unwrap_or_default();
-    // Each read is named as its register's version, in either pipeline's case.
-    let named = code.to_ascii_lowercase();
     // Only the residuals that stand for a read with no assignment.
     let unassigned = ["held-from-entry", "unadmitted-argument", "never-assigned"];
     let causes = causes(answer)
@@ -453,15 +469,15 @@ fn unassigned_reads_at_o2(definition: &str, answer: &Value) -> Option<String> {
     let (expected, said) = if definition == "sext" {
         (
             vec!["held-from-entry"],
-            named.contains("1 held from entry, read as residuals (rax_0)"),
+            owed(answer, "held") == [("rax_0".to_owned(), None)],
         )
     } else {
         (
             // The result of `dispatch` is never assigned, while `avg`'s call decides its double
             // (D573); the thread pointer is held from entry, read at both ends of the check.
             vec!["held-from-entry", "never-assigned", "held-from-entry"],
-            named.contains("1 never assigned, read as residuals (rax_19)")
-                && named.contains("1 held from entry, read as residuals (fs_offset_0)"),
+            owed(answer, "never-assigned") == [("rax_19".to_owned(), Some("call-gap"))]
+                && owed(answer, "held") == [("fs_offset_0".to_owned(), None)],
         )
     };
     (causes != expected || !said).then(|| format!("rv_O2 {definition}: {causes:?}\n{code}"))

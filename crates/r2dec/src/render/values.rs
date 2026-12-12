@@ -85,7 +85,7 @@ pub(super) struct Values<'a> {
     /// By instruction index: a gap stands for its atomic effect beside the value the text assigns.
     effect: RefCell<Vec<bool>>,
     /// The values read as residuals because C has no value for them, which the proof line names.
-    unassigned: RefCell<Vec<super::proof::UnassignedRead>>,
+    unassigned: RefCell<Vec<Unassigned>>,
     /// What the text being spelled reads and absorbs, kept only once a statement or test holding it is.
     pending: RefCell<Attempt>,
     /// The rendered instructions holding an access r2ssa assumes the extent of, in the order the
@@ -122,10 +122,18 @@ pub(super) struct Values<'a> {
 }
 
 /// What a recursive call needs of the function it is in.
+/// A read left unassigned, with the value it reads where one does (D724).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Unassigned {
+    cause: super::proof::UnassignedCause,
+    name: String,
+    value: Option<ValueId>,
+}
+
 /// One statement attempt: the residual reads and absorbed producers its text holds.
 #[derive(Default)]
 struct Attempt {
-    reads: Vec<super::proof::UnassignedRead>,
+    reads: Vec<Unassigned>,
     marks: Vec<InstId>,
     /// The terms whose absorbed producers the text renders.
     discharges: Vec<Discharge>,
@@ -1542,7 +1550,8 @@ impl<'a> Values<'a> {
             r2ssa::CallerSlotSupply::Formal(index) => return self.frame_formal(index, ty),
         };
         let read = crate::prelude::residual(&terms::c_type(ty)?, residual)?;
-        self.unassigned_named(r2ssa::frame_object_name(slot.entry_offset), cause, ty);
+        let name = r2ssa::frame_object_name(slot.entry_offset);
+        self.unassigned_named(name, None, cause, ty);
         Some(read)
     }
 
@@ -1566,12 +1575,15 @@ impl<'a> Values<'a> {
         cause: super::proof::UnassignedCause,
         ty: &MachineType,
     ) {
-        self.unassigned_named(self.graph.var(value).display_name(), cause, ty);
+        let name = self.graph.var(value).display_name();
+        self.unassigned_named(name, Some(value), cause, ty);
     }
 
+    /// `value` is the SSA value read, where one is, which the owed walk starts from (D724).
     fn unassigned_named(
         &self,
         name: String,
+        value: Option<ValueId>,
         cause: super::proof::UnassignedCause,
         ty: &MachineType,
     ) {
@@ -1580,7 +1592,7 @@ impl<'a> Values<'a> {
         {
             symbols.declare(name.clone(), c, SymbolRole::Carrier);
         }
-        (self.pending.borrow_mut().reads).push(super::proof::UnassignedRead { cause, name });
+        (self.pending.borrow_mut().reads).push(Unassigned { cause, name, value });
     }
 
     /// `value` as `reader` reads it, with what its spelling reads and absorbs, kept apart.
@@ -1643,12 +1655,55 @@ impl<'a> Values<'a> {
             .filter_map(|(value, name)| Some((ValueId(value as u32), name.as_ref()?.0)))
     }
 
-    /// The values read as residuals for want of a value, each once, by cause and name.
+    /// The values read as residuals for want of a value, each once, by cause and name, a
+    /// never-assigned one with what it is owed to once the text is final.
     pub(super) fn unassigned(&self) -> Vec<super::proof::UnassignedRead> {
+        use super::proof::UnassignedCause as C;
         let mut reads = self.unassigned.borrow().clone();
         reads.sort();
         reads.dedup();
-        reads
+        // One visited set for every read, emptied of what each walk touched.
+        let mut seen = r2ssa::dense::IdSet::new(self.graph.values.len());
+        let owed = self.owed.borrow();
+        let written = |value: ValueId| owed.get(value.0 as usize) == Some(&0);
+        let definition = |value| self.definition(value);
+        (reads.into_iter())
+            .map(|read| super::proof::UnassignedRead {
+                owed: (read.value)
+                    .filter(|_| matches!(read.cause, C::Unassigned | C::NotDominated))
+                    .map(|value| super::proof::owed_to(value, &written, &definition, &mut seen)),
+                cause: read.cause,
+                name: read.name,
+            })
+            .collect()
+    }
+
+    /// What the owed walk reads of `value`'s definition (D724).
+    fn definition(&self, value: ValueId) -> super::proof::Definition<'_> {
+        use super::proof::{Definition, OwedCause};
+        let Some(inst) = self.graph.def_inst(value) else {
+            return Definition::Entry;
+        };
+        if (self.graph.inst(inst))
+            .is_some_and(|inst| matches!(inst.payload, InstPayload::Phi { .. }))
+        {
+            return Definition::Merge(self.graph.inputs(inst));
+        }
+        let elided = certified_elision(self.artifact, (&self.elisions, &self.dispatch), inst);
+        Definition::Op {
+            unassigned: (elided.map(OwedCause::Elided)).or_else(|| {
+                self.unassigned_result(value, inst)
+                    .then_some(OwedCause::CallGap)
+            }),
+            named: self.is_named(value),
+        }
+    }
+
+    /// Whether `value` is a call's result no described call assigns.
+    #[cfg_attr(test, mutants::skip)] // No r2dec fixture certifies a result without describing its call; r2s's pddj tests pin it.
+    fn unassigned_result(&self, value: ValueId, inst: InstId) -> bool {
+        matches!(self.graph.op(inst), Some(SSAOp::CallDefine { .. }))
+            && !self.results.contains(value)
     }
 
     /// What a block's live instructions write, in order, each with the instruction it stands at; a

@@ -1,13 +1,24 @@
 #!/usr/bin/env python3
 """The census and the release timing: what every function renders, and how long the big ones take.
 
-  census.py run  --r2s R2S --out DIR [BINARY...]   pdd every function into DIR/<binary>.txt
-  census.py diff BASE_DIR HEAD_DIR [--report FILE] summary of moved renderings; the diff to FILE
+  census.py run  --r2s R2S --out DIR [BINARY...]   pdd every function into DIR/<binary>.txt and its
+                                                   pddj record into DIR/<binary>.json
+  census.py diff BASE_DIR HEAD_DIR [--report FILE] summary of moved renderings, with the functions
+                                                   whose typed verdict moved where both sides hold
+                                                   records (a triage column; it blesses nothing);
+                                                   the diff to FILE
   census.py golden --r2s R2S                       write tests/db/census/<binary>, one r2r test per
                                                    function of each committed binary, expectations
                                                    empty for `R2S_BLESS=1` to fill (tests/db/README.md)
-  census.py sites DIR                              each staged function whose proof line counts a
-                                                   residual its text holds no site for; fails on any
+  census.py sites DIR                              each function whose pddj record counts a residual
+                                                   it lists no site for, an unaccounted obligation,
+                                                   or a marked count its sites disagree with; fails
+                                                   on any
+  census.py counters --r2s R2S [--bless] [BINARY...]
+                                                   the census counters (scripts/census_counters.txt)
+                                                   from every function's pddj verdict, one session
+                                                   per binary: fails on a counter that rises, and
+                                                   with --bless writes one that fell
   census.py contain --r2s R2S [--unchecked] [PATH...]
                                                    A1's containment (D730): `aa` then `afi` of every
                                                    function, one session per binary (a directory: its
@@ -174,14 +185,31 @@ def r2s(binary, command, executable):
     return done.stdout + done.stderr
 
 
+# What separates a function's `pdd` text from its `pddj` record in one session's output.
+RECORD = "== pddj"
+
+
+def record_of(text):
+    """The `pddj` record a session printed, or `None` where it printed none."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
 def census_one(executable, binary, out):
     listing = r2s(binary, "afl", executable)
     addresses = [line.split()[0] for line in listing.splitlines() if line.startswith("0x")]
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
-        # `aa` first: each rendering reads its callers, as an analysed session's does.
-        rendered = list(pool.map(lambda a: r2s(binary, f"aa; pdd @ {a}", executable), addresses))
-    text = "".join(f"== {a}\n{body}" for a, body in zip(addresses, rendered))
+        # `aa` first: each rendering reads its callers, as an analysed session's does. The record is
+        # the same rendering's, typed (D724).
+        command = lambda a: f"aa; pdd @ {a}; ?e {RECORD}; pddj @ {a}"
+        rendered = list(pool.map(lambda a: r2s(binary, command(a), executable), addresses))
+    split = [answer.rpartition(f"{RECORD}\n") for answer in rendered]
+    text = "".join(f"== {a}\n{body}" for a, (body, _, _) in zip(addresses, split))
     (out / f"{binary.name}.txt").write_text(text)
+    records = {a: record_of(record) for a, (_, _, record) in zip(addresses, split)}
+    (out / f"{binary.name}.json").write_text(json.dumps(records, indent=1, sort_keys=True))
     return binary.name, len(addresses)
 
 
@@ -220,6 +248,19 @@ def counts(text):
     return (text.count("r2sleigh refused"), len(re.findall(r"r2sleigh_residual_\w+\(", text)))
 
 
+def records_in(path):
+    """The `pddj` records a run wrote beside `path`'s text, by address; `None` where it wrote none."""
+    found = path.with_suffix(".json")
+    return json.loads(found.read_text()) if found.exists() else None
+
+
+def verdict(record):
+    """What a record states of the function beside its text: its verdict, ledger and refusal."""
+    if record is None:
+        return None
+    return {part: record.get(part) for part in ("verdict", "proof", "refused")}
+
+
 def diff(args):
     base, head = Path(args.base), Path(args.head)
     names = sorted({p.name for p in base.glob("*.txt")} | {p.name for p in head.glob("*.txt")})
@@ -233,7 +274,11 @@ def diff(args):
         changed = [f for f in sorted(set(a) | set(b)) if a.get(f) != b.get(f)]
         moved += len(changed)
         (r0, s0), (r1, s1) = counts(before), counts(after)
-        rows.append(f"| {name} | {len(changed)} | {r0} -> {r1} | {s0} -> {s1} |")
+        # Triage only: a typed move says where to read first, and a quiet one blesses nothing.
+        typed = [records_in(base / name), records_in(head / name)]
+        verdicts = "-" if None in typed else sum(
+            verdict(typed[0].get(f)) != verdict(typed[1].get(f)) for f in changed)
+        rows.append(f"| {name} | {len(changed)} | {verdicts} | {r0} -> {r1} | {s0} -> {s1} |")
         for function in changed:
             report.extend(difflib.unified_diff(
                 (a.get(function) or "").splitlines(keepends=True),
@@ -243,69 +288,107 @@ def diff(args):
         print("census: byte-identical")
     else:
         print(f"census: {moved} functions moved\n")
-        print("| binary | functions moved | refused | residuals |\n|---|---|---|---|")
+        print("| binary | functions moved | verdicts moved | refused | residuals |\n|---|---|---|---|---|")
         print("\n".join(rows))
     if args.report:
         Path(args.report).write_text("".join(report))
 
 
-PROOF = re.compile(r"r2dec proof: (?:(no individual construct is marked)|(\d+) constructs? (?:is|are) marked"
-                   r"|rendering produced no statements)(.*?)\*/")
-
-
-def residual_sites(body):
-    """The proof line's marked count, residual and unaccounted columns, and the sites the text holds."""
-    found = PROOF.search(body)
-    if not found:
-        return None
-    marked = int(found.group(2) or 0)
-    column = lambda name: int(m.group(1)) if (m := re.search(rf"(\d+) {name}\b", found.group(3))) else 0
-    sites = len(re.findall(r"r2sleigh_residual_\w+\(", body[found.end():]))
-    return marked, column("residual"), column("unaccounted"), sites
-
-
-def unsited(body):
-    """The proof line's residuals it states have no site, by the cause it names."""
-    return {cause: int(n) for n, cause in re.findall(r"\((\d+) without a site: ([a-z ]+)\)", body)}
-
-
-REFUSED_UNACCOUNTED = re.compile(r"r2sleigh refused (\S+): .*?(\d+) unaccounted \(([^)]*)\)")
-
-
-def site_mismatches(body):
-    """Why a function's proof line counts a residual its text holds no site for; empty when none."""
-    counted = residual_sites(body)
-    if counted is None:
+def site_mismatches(record):
+    """Why a function's record counts a residual it lists no site for; empty when none. A listing
+    states no verdict and is no mismatch."""
+    if record is None or record.get("verdict") is None:
         return []
-    marked, residual, unaccounted, found = counted
-    named = sum(unsited(body).values())
+    proof, marked, sites = record["proof"], record["verdict"]["marked"], len(record["residuals"])
     return [reason for reason, wrong in (
-        (f"{residual - named} residual, no site", residual > named and found == 0),
-        (f"{unaccounted} unaccounted", unaccounted > 0),
-        (f"{marked} marked, {found} in the text", marked != found)) if wrong]
+        (f"{proof['residual']} residual, no site", proof["residual"] > 0 and sites == 0),
+        (f"{proof['unaccounted']} unaccounted", proof["unaccounted"] > 0),
+        (f"{marked} marked, {sites} in the text", marked != sites)) if wrong]
 
 
 def sites(args):
-    """A counted residual needs a site: a residual call or gap marker in the text (ledger.rs, Outcome::Gapped).
-    A residual the proof line names a cause for (`UnsitedReason`), and a refusal, are listed, not failed."""
-    mismatches, refused, named = 0, [], []
-    for path in sorted(Path(args.dir).glob("*.txt")):
-        for address, body in functions(path.read_text()).items():
-            if reasons := site_mismatches(body):
+    """A counted residual needs a site: a residual call or gap marker in the text (ledger.rs,
+    Outcome::Gapped). A refusal for its effect obligations is listed, not failed."""
+    mismatches, refused = 0, []
+    for path in sorted(Path(args.dir).glob("*.json")):
+        for address, record in json.loads(path.read_text()).items():
+            if reasons := site_mismatches(record):
                 mismatches += 1
                 print(f"{path.stem} {address}: {'; '.join(reasons)}")
-            for cause, count in unsited(body).items():
-                named.append(f"{path.stem} {address}: {count} residual, no site: {cause}")
-            if found := REFUSED_UNACCOUNTED.search(body):
-                refused.append(f"{path.stem} {address} {found[1]}: {found[2]} unaccounted ({found[3]})")
-    for line in named:
-        print(f"named cause: {line}")
+            if record and (record.get("refused") or {}).get("kind") == "effects":
+                refused.append(f"{path.stem} {address}: {record['refused']['reason']}")
     for line in refused:
-        print(f"refused, unaccounted: {line}")
-    print(f"sites: {mismatches} mismatches, {len(named)} residuals without a site under a named cause,"
-          f" {len(refused)} refused for unaccounted obligations")
+        print(f"refused, effects: {line}")
+    print(f"sites: {mismatches} mismatches, {len(refused)} refused for their effect obligations")
     if mismatches:
         sys.exit(1)
+
+
+COUNTERS = ROOT / "scripts/census_counters.txt"
+COUNTER = re.compile(r"^(\S+) (\d+)$")
+
+
+def owed(record):
+    """Each never-assigned read a record states, as (what it is owed to, the elision, through a merge)."""
+    unassigned = ((record or {}).get("verdict") or {}).get("unassigned") or []
+    return [(read.get("owed"), read.get("elision"), bool(read.get("merge")))
+            for read in unassigned if read["cause"] == "never-assigned"]
+
+
+def counted(records):
+    """The census counters over every record: falling-only, one a line (D703's file). A read owed
+    to a definition the dead-stack-base certificate elided contradicts the certificate (D724, D725)."""
+    reads = [read for record in records for read in owed(record)]
+    return {"certified-elided": sum(elision == "DeadStackBase" for _, elision, _ in reads)}
+
+
+def stated_counters(path=COUNTERS):
+    entries = {}
+    for number, line in enumerate(Path(path).read_text().splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        found = COUNTER.match(line)
+        if not found:
+            sys.exit(f"{path}:{number}: not `counter count`")
+        entries[found[1]] = int(found[2])
+    return entries
+
+
+def session_records(binary, executable):
+    """Every function's `pddj` record in one analysed session, by address."""
+    listing = r2s(binary, "afl", executable)
+    addresses = [line.split()[0] for line in listing.splitlines() if line.startswith("0x")]
+    script = "".join(f"?e {RECORD}\npddj @ {a}\n" for a in addresses)
+    done = subprocess.run([executable, "-q", str(binary)], input=f"aa\n{script}q\n", capture_output=True,
+                          text=True, errors="replace")
+    parts = done.stdout.split(f"{RECORD}\n")[1:]
+    if len(parts) != len(addresses):
+        sys.exit(f"{binary.name}: {len(addresses)} functions listed, {len(parts)} answered (exit "
+                 f"{done.returncode})")
+    return dict(zip(addresses, map(record_of, parts)))
+
+
+def counters(args):
+    binaries = [Path(b) for b in args.binaries] or corpus(COMMITTED)
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+        found = list(pool.map(lambda binary: session_records(binary, args.r2s), binaries))
+    records = [record for answers in found for record in answers.values()]
+    kinds = collections.Counter(f"{cause or '-'}{'/' + elision if elision else ''}{' via a merge' if merge else ''}"
+                                for record in records for cause, elision, merge in owed(record))
+    print(f"counters: {len(records)} functions in {len(binaries)} binaries")
+    for kind, count in sorted(kinds.items()):
+        print(f"  never-assigned owed to {kind}: {count}")
+    now, held = counted(records), stated_counters(args.counters)
+    risen = [f"{name} {held.get(name, 0)} -> {count}" for name, count in now.items() if count > held.get(name, 0)]
+    for name, count in now.items():
+        print(f"{name}: {count} (held {held.get(name, '-')})")
+    if risen:
+        sys.exit(f"counters rose: {', '.join(risen)}")
+    if args.bless:
+        lines = [line for line in Path(args.counters).read_text().splitlines()
+                 if not COUNTER.match(line)]
+        lines += [f"{name} {count}" for name, count in now.items()]
+        Path(args.counters).write_text("\n".join(lines) + "\n")
 
 
 def causes(path=CAUSES):
@@ -927,7 +1010,6 @@ def heap(args):
 
 
 WRITE_ORDERS = ("natural", "o1", "o2", "o3")
-NEVER_ASSIGNED = re.compile(r"never assigned, read as residuals \(([^)]*)\)")
 RESIDUAL_CALL = re.compile(r"(r2sleigh_residual_\w+)\(\d+\)")
 TRAILING_COMMENT = re.compile(r"\s*/\*.*?\*/\s*$")
 LABEL = re.compile(r"^\w+:(\s*;)?$")
@@ -935,10 +1017,10 @@ CONTROL = ("goto ", "continue;", "break;", "if (", "} else", "else", "for (", "w
            "switch (", "case ", "default:", "/*")
 
 
-def never_assigned(code):
-    """The names the proof line says were read as residuals for want of a value."""
-    found = NEVER_ASSIGNED.search(code)
-    return sorted(name.strip() for name in found[1].split(",")) if found else []
+def never_assigned(record):
+    """The names the verdict states were never assigned."""
+    unassigned = (record.get("verdict") or {}).get("unassigned") or []
+    return sorted(read["name"] for read in unassigned if read["cause"] == "never-assigned")
 
 
 def leaf_statements(code):
@@ -966,7 +1048,7 @@ def fingerprint(record):
     return {
         "refusal": json.dumps(refused, sort_keys=True) if refused else None,
         "proof": record["proof"],
-        "never_assigned": never_assigned(record["code"]),
+        "never_assigned": never_assigned(record),
         "sites": sorted(json.dumps([addrs.get(site["line"], []), site["cause"], site["gap"], site["callee"],
                                     site["reason"], site["type"]]) for site in record["residuals"]),
         "variables": sorted(json.dumps(variable, sort_keys=True) for variable in record["variables"]),
@@ -1106,6 +1188,12 @@ def main():
     p = sub.add_parser("sites")
     p.add_argument("dir")
     p.set_defaults(func=sites)
+    p = sub.add_parser("counters")
+    p.add_argument("--r2s", required=True)
+    p.add_argument("--counters", default=COUNTERS)
+    p.add_argument("--bless", action="store_true")
+    p.add_argument("binaries", nargs="*")
+    p.set_defaults(func=counters)
     p = sub.add_parser("contain")
     p.add_argument("--r2s", required=True)
     p.add_argument("--unchecked", action="store_true")

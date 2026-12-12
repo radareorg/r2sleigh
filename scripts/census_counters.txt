@@ -1,0 +1,5 @@
+# The census sweep's falling-only counters over the committed corpus (ROADMAP D703's file), one
+# `counter count` a line, read by `scripts/census.py counters` and lowered by its --bless.
+# certified-elided: never-assigned reads owed to a definition the dead-stack-base certificate
+# elided (D724); D725 takes it to 0.
+certified-elided 0

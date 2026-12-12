@@ -59,7 +59,7 @@ r2sleigh_result_u64 _init(void)
 {
     uint64_t rax_1;
 
-    /* r2dec proof: 3 constructs are marked below; 22 source obligations: 8 rendered, 10 elided, 0 refused, 4 residual; 5 statements rendered; 1 never assigned, read as residuals (RAX_2); the parameters are a floor: at least 0 (a register past them reaches an indirect call); the result is unproven (Written): 2 unproven-return carried */
+    /* r2dec proof: 3 constructs are marked below; 22 source obligations: 8 rendered, 10 elided, 0 refused, 4 residual; 5 statements rendered; 1 never assigned, read as residuals (RAX_2 owed to a call gap); the parameters are a floor: at least 0 (a register past them reaches an indirect call); the result is unproven (Written): 2 unproven-return carried */
     {
         rax_1 = r2sleigh_load_u64((void*)(uint64_t)0x404fe0U);
         if ((uint8_t)((uint64_t)rax_1 == (uint64_t)0U)) {
@@ -1453,7 +1453,7 @@ r2sleigh_word_u64 shape_function_pointer(r2sleigh_word_u64 arg0, r2sleigh_word_u
     uint32_t tmp_40217a_8_1;
     _Alignas(16) uint8_t frame[104];
 
-    /* r2dec proof: 3 constructs are marked below; 102 source obligations: 45 rendered, 32 elided, 0 refused, 3 compiler-inserted, 22 residual; 25 statements rendered; 1 never assigned, read as residuals (RAX_13); the parameters are a floor: at least 2 (a register past them reaches an indirect call); an indirect call writes no frame slot this function did not expose (assuming frame-isolation); a call reads the result (assuming ub-free) */
+    /* r2dec proof: 3 constructs are marked below; 102 source obligations: 45 rendered, 32 elided, 0 refused, 3 compiler-inserted, 22 residual; 25 statements rendered; 1 never assigned, read as residuals (RAX_13 owed to a call gap); the parameters are a floor: at least 2 (a register past them reaches an indirect call); an indirect call writes no frame slot this function did not expose (assuming frame-isolation); a call reads the result (assuming ub-free) */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)arg0);
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)arg1);
@@ -1608,7 +1608,7 @@ r2sleigh_word_u32 fcn_402206(void)
     uint64_t rax_56;
     _Alignas(16) uint8_t frame[40];
 
-    /* r2dec proof: 3 constructs are marked below; 392 source obligations: 242 rendered, 132 elided, 0 refused, 18 residual; 56 statements rendered; 1 never assigned, read as residuals (RAX_52); 14 callee prototypes supplied by the source; a call reads the result (assuming ub-free) */
+    /* r2dec proof: 3 constructs are marked below; 392 source obligations: 242 rendered, 132 elided, 0 refused, 18 residual; 56 statements rendered; 1 never assigned, read as residuals (RAX_52 owed to a call gap); 14 callee prototypes supplied by the source; a call reads the result (assuming ub-free) */
     /* symbol `main`; C allows that name no other prototype */
     {
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)0x123456789abcdefU);

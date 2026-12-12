@@ -13,7 +13,7 @@ int32_t add(int32_t a, int32_t b)
     }
 }
 
-{"name":"sym.add","addr":4521,"language":"c","definition":"add","signature":"int32_t add(int32_t a, int32_t b)","refused":null,"code":"#include <stdint.h>\n\nint32_t add(int32_t a, int32_t b)\n{\n    /* r2dec proof: no individual construct is marked; 10 source obligations: 3 rendered, 7 elided, 0 refused; 1 statements rendered */\n    {\n        return (int32_t)((uint32_t)b + (uint32_t)a);\n    }\n}\n","proof":{"total":10,"rendered":3,"elided":7,"refused":0,"residual":0,"split":0,"compiler_inserted":0,"assumed":0,"unaccounted":0},"variables":[{"name":"a","type":"int32_t","kind":"param","location":"arg:0"},{"name":"b","type":"int32_t","kind":"param","location":"arg:1"}],"lines":[{"line":7,"addrs":[4544]}],"links":[],"residuals":[],"calls":[]}
+{"name":"sym.add","addr":4521,"language":"c","definition":"add","signature":"int32_t add(int32_t a, int32_t b)","refused":null,"code":"#include <stdint.h>\n\nint32_t add(int32_t a, int32_t b)\n{\n    /* r2dec proof: no individual construct is marked; 10 source obligations: 3 rendered, 7 elided, 0 refused; 1 statements rendered */\n    {\n        return (int32_t)((uint32_t)b + (uint32_t)a);\n    }\n}\n","proof":{"total":10,"rendered":3,"elided":7,"refused":0,"residual":0,"split":0,"compiler_inserted":0,"assumed":0,"unaccounted":0},"verdict":{"marked":0,"arity":{"parameters":2,"floor":null,"unclassed":null},"result":{"state":"proven","cause":null,"second_open":false,"integer_lane_unread":false}},"variables":[{"name":"a","type":"int32_t","kind":"param","location":"arg:0"},{"name":"b","type":"int32_t","kind":"param","location":"arg:1"}],"lines":[{"line":7,"addrs":[4544]}],"links":[],"residuals":[],"calls":[]}
 EOF
 RUN
 

@@ -92,7 +92,7 @@ int32_t ops_log(struct ops* o, const char* s)
 {
     uint64_t tmp_401402_8_1;
 
-    /* r2dec proof: 3 constructs are marked below; 22 source obligations: 5 rendered, 9 elided, 0 refused, 8 residual; 2 statements rendered; 1 never assigned, read as residuals (RAX_2) */
+    /* r2dec proof: 3 constructs are marked below; 22 source obligations: 5 rendered, 9 elided, 0 refused, 8 residual; 2 statements rendered; 1 never assigned, read as residuals (RAX_2 owed to a call gap) */
     {
         tmp_401402_8_1 = r2sleigh_load_u64((void*)((uint64_t)o + (uint64_t)5U * 8U));
         r2sleigh_residual_void(1); /* r2dec gap: CallNotRendered at 0x4013f0:35 covering 1 op (render::values): call to an indirect target: it is handed a vector count: variadic or unprototyped, its argument count unproven */

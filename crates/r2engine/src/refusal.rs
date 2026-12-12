@@ -285,9 +285,48 @@ impl std::fmt::Display for Unrendered {
 
 impl std::error::Error for Unrendered {}
 
+impl Unrendered {
+    /// The record's stable name in a typed response: an analysis record's own kind
+    /// (`NativeRefusal::kind`), else the stage that refused (D724).
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Analysis(refusal) => refusal.kind(),
+            Self::Stopped(_) | Self::TypesStopped(_) | Self::CertificationStopped(_) => "stopped",
+            Self::NoSnapshot => "snapshot",
+            Self::Prepare(_) => "preparation",
+            Self::Interproc(_) => "interprocedural",
+            Self::SourceRejected(_)
+            | Self::CalleesRejected(_)
+            | Self::InterprocRejected(_)
+            | Self::Types(_) => "types",
+            Self::Untrusted | Self::TrustedMismatch | Self::FactsMismatch => "authority",
+            Self::NoRenderTarget | Self::RenderTargetMismatch => "render-target",
+            Self::Certificate(_) => "certificate",
+            Self::Effects { .. } => "effects",
+            Self::Panicked(_) => "panicked",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A listing's kind names the stage that sealed it, never `rendering`, and an analysis record
+    /// keeps its own kind (D724).
+    #[test]
+    fn a_sealing_refusal_is_kinded_by_its_stage() {
+        assert_eq!(Unrendered::Certificate("x".into()).kind(), "certificate");
+        assert_eq!(Unrendered::NoSnapshot.kind(), "snapshot");
+        let cycle = Cycle {
+            query: "survey",
+            key: std::rc::Rc::new(0x1000_u64),
+        };
+        assert_eq!(
+            Unrendered::Analysis(NativeRefusal::from(cycle)).kind(),
+            "cycle"
+        );
+    }
 
     /// A typed cycle is spelled as its `Debug` was before it was typed, query and key both.
     #[test]

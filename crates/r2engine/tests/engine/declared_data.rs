@@ -117,15 +117,16 @@ fn a_copied_stderr_is_refused_while_its_tag_is_undeclared() {
     let text = rendered(program());
     assert!(text.contains("r2sleigh_load_u64((void*)&stderr)"), "{text}");
     assert_untyped(&text, "stderr");
-    // `pddj` names the refused object among the proof line's clauses, as `pdd` counts it.
+    // The verdict `pddj` prints names the refused object, as `pdd` counts it (D724).
     let mut open = OpenProgram::of(program());
-    let clauses = open
-        .rendered(BASE)
-        .expect("it renders")
-        .answer("f", BASE)
-        .clauses;
-    assert_eq!(clauses.refused_types, ["stderr"]);
-    assert!(clauses.unassigned.is_empty());
+    let rendering = open.rendered(BASE).expect("it renders");
+    let clauses = rendering
+        .response
+        .output
+        .proof_clauses()
+        .expect("a C verdict");
+    assert_eq!(clauses.refused_object_types(), ["stderr"]);
+    assert!(clauses.unassigned().is_empty());
 }
 
 /// A 4 byte read of the 8 byte object is no read of the object: its bytes stay a copy.
