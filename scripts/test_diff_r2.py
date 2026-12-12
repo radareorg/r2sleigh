@@ -10,6 +10,7 @@ import contextlib
 import io
 import json
 import pathlib
+import struct
 import sys
 import tempfile
 import time
@@ -617,6 +618,64 @@ class Missed(unittest.TestCase):
         self.assertEqual((tally["r2-only"], tally["r2-judged"]), (0, 0))
         self.assertEqual(diff_r2.unmatched_misses(table), [("afl", "dwarf_go_tree", 0x45C60C)])
 
+
+
+class Frames(unittest.TestCase):
+    def test_an_image_with_no_sections_states_the_fdes_its_eh_frame_header_names(self):
+        # objdump --dwarf=frames on the fixture with its sections: these eight ranges (two under a zPLR CIE).
+        fixture = pathlib.Path(__file__).resolve().parent.parent / "tests/fixtures/cxx_try_catch_gcc_x64_O0"
+        data = bytearray(fixture.read_bytes())
+        data[0x28:0x30] = bytes(8)  # e_shoff
+        data[0x3C:0x40] = bytes(4)  # e_shnum, e_shstrndx
+        stated = [(0x1020, 0x10C0), (0x10C0, 0x10D0), (0x10D0, 0x1160), (0x1160, 0x1186),
+                  (0x124A, 0x1273), (0x1273, 0x12F0), (0x12F0, 0x1407), (0x1407, 0x1427)]
+        self.assertEqual(diff_r2.indexed_frames(bytes(data)), stated)
+
+    def test_an_image_with_no_eh_frame_header_states_none(self):
+        self.assertEqual(diff_r2.indexed_frames(b"MZ"), [])
+
+    @staticmethod
+    def recounted(form, count=None, extra=b""):
+        """The sectionless fixture with its `.eh_frame_hdr` rewritten at the file's end, its FDE count
+        encoded as `form` (`<H` udata2, `<I` udata4, `<Q` udata8); the vaddr, so every datarel row, stays."""
+        data = bytearray(Frames.FIXTURE.read_bytes())
+        data[0x28:0x30] = bytes(8)
+        data[0x3C:0x40] = bytes(4)
+        phoff, = struct.unpack_from("<Q", data, 0x20)
+        phentsize, phnum = struct.unpack_from("<HH", data, 0x36)
+        row = next(phoff + i * phentsize for i in range(phnum)
+                   if struct.unpack_from("<I", data, phoff + i * phentsize)[0] == 0x6474E550)
+        start, = struct.unpack_from("<Q", data, row + 8)
+        version, ptr_enc, _, table_enc = data[start:start + 4]
+        assert (ptr_enc, table_enc) == (0x1B, 0x3B), "pcrel|sdata4 pointer, datarel|sdata4 table"
+        fdes, = struct.unpack_from("<I", data, start + 8)
+        table = bytes(data[start + 12:start + 12 + 8 * fdes])
+        encoding = {"<H": 0x02, "<I": 0x03, "<Q": 0x04}[form]
+        # pcrel: the eh_frame pointer keeps its target although the file offset moves (the vaddr stays).
+        header = bytes([version, ptr_enc, encoding, table_enc]) + data[start + 4:start + 8]
+        moved = len(data)
+        data += header + struct.pack(form, fdes if count is None else count) + table + extra
+        struct.pack_into("<Q", data, row + 8, moved)  # p_offset; p_vaddr, the datarel base, stays
+        return bytes(data)
+
+    FIXTURE = pathlib.Path(__file__).resolve().parent.parent / "tests/fixtures/cxx_try_catch_gcc_x64_O0"
+    STATED = [(0x1020, 0x10C0), (0x10C0, 0x10D0), (0x10D0, 0x1160), (0x1160, 0x1186),
+              (0x124A, 0x1273), (0x1273, 0x12F0), (0x12F0, 0x1407), (0x1407, 0x1427)]
+
+    def test_the_table_starts_after_the_count_whatever_its_width(self):
+        for form in ("<H", "<I", "<Q"):
+            with self.subTest(form=form):
+                self.assertEqual(diff_r2.indexed_frames(self.recounted(form)), self.STATED)
+
+    def test_a_count_past_the_table_states_no_frames_and_raises_nothing(self):
+        # A ninth row past the file's end, or naming an FDE no PT_LOAD holds: the table is refused.
+        for count, extra in ((9, b""), (1 << 20, b""), (9, struct.pack("<ii", 0, 0x7FFFFFF0))):
+            with self.subTest(count=count, extra=extra), tempfile.TemporaryDirectory() as tmp:
+                binary = pathlib.Path(tmp) / "sectionless"
+                binary.write_bytes(self.recounted("<Q", count, extra))
+                with self.assertRaises((ValueError, struct.error)):
+                    diff_r2.indexed_frames(binary.read_bytes())
+                self.assertEqual(diff_r2.frame_descriptions(binary, 10), [])
 
 
 class Sessions(unittest.TestCase):

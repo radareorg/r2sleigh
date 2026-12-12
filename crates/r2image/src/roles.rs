@@ -10,22 +10,26 @@ use object::{SectionKind, elf, macho};
 
 use r2abi::statement::SectionRole;
 
+use crate::unwind::Header;
+
 /// The program headers and segments a section's role is read against.
-pub(crate) struct Located {
+pub(crate) struct Located<'data> {
     /// `PT_INTERP`: the interpreter's path, which is the loader's.
     interpreter: Vec<(u64, u64)>,
-    /// `PT_GNU_EH_FRAME`, and the address its `eh_frame_ptr` names.
+    /// `PT_GNU_EH_FRAME`, the last one's bytes, and the address its `eh_frame_ptr` names.
     unwind: Vec<(u64, u64)>,
+    header: Option<Header<'data>>,
     eh_frame: Option<u64>,
     /// Each Mach-O segment by name: whether the program may write it once dyld is done.
     writable: Vec<(Vec<u8>, bool)>,
 }
 
-impl Located {
-    pub(crate) fn of(file: &object::File<'_>) -> Self {
+impl<'data> Located<'data> {
+    pub(crate) fn of(file: &object::File<'data>) -> Self {
         let mut located = Self {
             interpreter: Vec::new(),
             unwind: Vec::new(),
+            header: None,
             eh_frame: None,
             writable: Vec::new(),
         };
@@ -48,7 +52,12 @@ impl Located {
         located
     }
 
-    fn elf<'data, E: object::read::elf::FileHeader, R: object::ReadRef<'data>>(
+    /// `.eh_frame_hdr` where `PT_GNU_EH_FRAME` maps it.
+    pub(crate) fn header(&self) -> Option<Header<'data>> {
+        self.header
+    }
+
+    fn elf<E: object::read::elf::FileHeader, R: object::ReadRef<'data>>(
         &mut self,
         file: &object::read::elf::ElfFile<'data, E, R>,
     ) {
@@ -61,8 +70,12 @@ impl Located {
                 elf::PT_GNU_EH_FRAME => {
                     self.unwind.push(range);
                     let bytes = header.data(endian, file.data()).unwrap_or_default();
-                    self.eh_frame =
-                        eh_frame_ptr(bytes, range.0, file.is_little_endian(), file.is_64());
+                    let located = Header {
+                        address: range.0,
+                        bytes,
+                    };
+                    self.header = Some(located);
+                    self.eh_frame = located.eh_frame(file.is_little_endian(), file.is_64());
                 }
                 _ => {}
             }
@@ -176,56 +189,18 @@ fn elf_kind(kind: elf::SectionType) -> SectionRole {
     }
 }
 
-/// The address `.eh_frame_hdr`'s `eh_frame_ptr` names, in the encodings a linker writes it in.
-fn eh_frame_ptr(bytes: &[u8], at: u64, little: bool, is_64: bool) -> Option<u64> {
-    const DW_EH_PE_PCREL: u8 = 0x10;
-    const DW_EH_PE_DATAREL: u8 = 0x30;
-    let (version, encoding) = (*bytes.first()?, *bytes.get(1)?);
-    if version != 1 {
-        return None;
-    }
-    let read = |width: usize, signed: bool| -> Option<u64> {
-        let field = bytes.get(4..4 + width)?;
-        let mut value = 0u64;
-        for (index, byte) in field.iter().enumerate() {
-            let shift = match little {
-                true => 8 * index,
-                false => 8 * (width - 1 - index),
-            };
-            value |= u64::from(*byte) << shift;
-        }
-        let bits = 8 * width as u32;
-        Some(match signed && bits < 64 && value >> (bits - 1) & 1 == 1 {
-            true => value | (u64::MAX << bits),
-            false => value,
-        })
-    };
-    let value = match encoding & 0x0f {
-        0x00 => read(if is_64 { 8 } else { 4 }, false)?,
-        0x02 => read(2, false)?,
-        0x03 => read(4, false)?,
-        0x04 => read(8, false)?,
-        0x0a => read(2, true)?,
-        0x0b => read(4, true)?,
-        0x0c => read(8, true)?,
-        _ => return None,
-    };
-    match encoding & 0x70 {
-        0 => Some(value),
-        DW_EH_PE_PCREL => Some(at.wrapping_add(4).wrapping_add(value)),
-        DW_EH_PE_DATAREL => Some(at.wrapping_add(value)),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn an_eh_frame_ptr_is_read_relative_to_its_own_field() {
-        // version 1, pcrel|sdata4, then -0x10 from the field at 0x2004.
-        let bytes = [1, 0x1b, 0x03, 0x3b, 0xf0, 0xff, 0xff, 0xff];
-        assert_eq!(eh_frame_ptr(&bytes, 0x2000, true, true), Some(0x1ff4));
+        // version 1, pcrel|sdata4, then -0x10 from the field at 0x2004; no table.
+        let bytes = [1, 0x1b, 0xff, 0xff, 0xf0, 0xff, 0xff, 0xff];
+        let header = Header {
+            address: 0x2000,
+            bytes: &bytes,
+        };
+        assert_eq!(header.eh_frame(true, true), Some(0x1ff4));
     }
 }
