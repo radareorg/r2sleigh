@@ -4,7 +4,7 @@
 
 use r2ssa::{BlockTransferOp, InstId, MachineType, SSAOp, SsaGraph, ValueId};
 
-use super::{Values, terms};
+use super::Values;
 use crate::ast::{BinaryOp, CExpr, CStmt, CType};
 use crate::prelude::{Helper, ResidualType};
 use crate::symbol::{SymbolId, SymbolRole};
@@ -241,7 +241,7 @@ impl Values<'_> {
             };
             let value = parts.iter().find(|(at, _)| *at == part).map(|(_, v)| v);
             // A read wider than its part would take the next part's bytes too.
-            let (Some(value), Some(ty)) = (value, terms::c_type(&held)) else {
+            let (Some(value), Some(ty)) = (value, self.c_type_of(output)) else {
                 continue;
             };
             if held.width_bits() > bits {

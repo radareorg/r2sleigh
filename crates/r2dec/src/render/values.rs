@@ -38,6 +38,8 @@ pub(super) struct Values<'a> {
     readers: Readers<'a>,
     projection: MachineProjection,
     roots: CanonicalRoots,
+    /// The C type each value is declared and read at, r2types' (D779).
+    types: r2types::CTypeFacts,
     /// By value index: the parameter or local a value is read through.
     names: Vec<Option<(SymbolId, MachineType)>>,
     /// The parameters declared at a type the source states other than their class's C type: a
@@ -858,6 +860,7 @@ impl<'a> Values<'a> {
         let graph = input.graph();
         let inventory = input.obligations();
         let projection = MachineProjection::from_artifact(artifact).ok()?;
+        let types = r2types::CTypeFacts::of(artifact, input.c_type_seeds(), &projection);
         let readers = Readers::new(graph, inventory);
         let roots = canonical_roots(artifact, &projection, &readers)?;
         let (planned, unplanned, results) = plan_calls(input, tags);
@@ -922,6 +925,7 @@ impl<'a> Values<'a> {
             ),
             projection,
             roots,
+            types,
         };
         let (parameters, unclassed) = parameters(input, artifact);
         values.own.params =
@@ -1211,7 +1215,7 @@ impl<'a> Values<'a> {
             let Some(ty) = self.value_type(output) else {
                 continue;
             };
-            let Some(c) = terms::c_type(&ty) else {
+            let Some(c) = self.c_type_of(output) else {
                 continue;
             };
             let name = sanitized(&self.graph.var(output).display_name());
@@ -1309,10 +1313,12 @@ impl<'a> Values<'a> {
         if let Some(canonical) = self.roots.value(value) {
             return Some(self.roots.arena().term(canonical.canonical).ty);
         }
-        Some(MachineType::Integer {
-            width_bits: self.graph.var(value).size * 8,
-            signedness: r2ssa::MachineSignedness::Unsigned,
-        })
+        self.types.entry(value).map(|entry| entry.class)
+    }
+
+    /// The C type `value` is declared and read at: its entry's (D779 S1).
+    fn c_type_of(&self, value: ValueId) -> Option<CType> {
+        self.types.entry(value)?.class_type()
     }
 
     pub(super) fn params(&self) -> Vec<CParam> {
@@ -1331,8 +1337,8 @@ impl<'a> Values<'a> {
     fn spelling<R>(&self, read: impl FnOnce(&Spell<'_>) -> R) -> R {
         let bound = |value: ValueId, ty: &MachineType| match self.names.get(value.0 as usize)? {
             Some((name, held)) => terms::reclass(self.read_name(value, *name, held)?, held, ty),
-            None if self.graph.def_inst(value).is_none() => self.entry_read(value, ty),
-            None => None,
+            // r2ssa states a supply for an entry value alone.
+            None => terms::reclass(self.entry_read(value)?, &self.types.entry(value)?.class, ty),
         };
         let object = |object: ObjectId| self.object(object);
         let global = |at: u64, class: &MachineType, store: bool| self.global(at, class, store);
@@ -1429,10 +1435,7 @@ impl<'a> Values<'a> {
             }
             None => match self.names.get(value.0 as usize)?.as_ref() {
                 Some((name, held)) => self.read_name(value, *name, held),
-                None if self.graph.def_inst(value).is_none() => {
-                    self.entry_read(value, &self.value_type(value)?)
-                }
-                None => None,
+                None => self.entry_read(value),
             },
         }
     }
@@ -1445,7 +1448,7 @@ impl<'a> Values<'a> {
         let scope = || self.artifact.value_defined_before(value, at, usize::MAX);
         if let Err(cause) = variable_or_residual(owed == Some(0), scope) {
             let read = crate::prelude::residual(
-                &terms::c_type(held)?,
+                &self.c_type_of(value)?,
                 crate::prelude::ResidualCause::NeverAssigned,
             );
             if cause == super::proof::UnassignedCause::NotDominated {
@@ -1455,7 +1458,7 @@ impl<'a> Values<'a> {
                     self.graph.var(value).display_name()
                 );
             }
-            self.unassigned_read(value, cause, held);
+            self.unassigned_read(value, cause, &self.types.entry(value)?.class);
             return read;
         }
         let var = CExpr::var(name);
@@ -1495,7 +1498,7 @@ impl<'a> Values<'a> {
     }
 
     /// An entry register no parameter admits, which C cannot read, as r2ssa states what it holds.
-    fn entry_read(&self, value: ValueId, ty: &MachineType) -> Option<CExpr> {
+    fn entry_read(&self, value: ValueId) -> Option<CExpr> {
         use super::proof::UnassignedCause;
         use crate::prelude::ResidualCause;
         use r2ssa::EntryRegisterSupply as Supply;
@@ -1513,8 +1516,9 @@ impl<'a> Values<'a> {
                 (ResidualCause::HeldFromEntry, UnassignedCause::VariadicTail)
             }
         };
-        let read = crate::prelude::residual(&terms::c_type(ty)?, residual)?;
-        self.unassigned_read(value, cause, ty);
+        let entry = self.types.entry(value)?;
+        let read = crate::prelude::residual(&entry.class_type()?, residual)?;
+        self.unassigned_read(value, cause, &entry.class);
         Some(read)
     }
 
@@ -1872,10 +1876,9 @@ impl<'a> Values<'a> {
         self.assign_value(output, name, value)
     }
 
-    /// `name = value`, `value` spelled as C converts it to the type `output` is held at.
+    /// `name = value`, `value` spelled as C converts it to the type `output` is declared at.
     fn assign_value(&self, output: ValueId, name: SymbolId, value: CExpr) -> CStmt {
-        let held = self.names[output.0 as usize].as_ref().map(|(_, held)| held);
-        let value = match held.and_then(terms::c_type) {
+        let value = match self.c_type_of(output) {
             Some(ty) => terms::at_sink(&ty, value),
             None => value,
         };
@@ -2842,7 +2845,7 @@ impl<'a> Values<'a> {
         });
         let mut staged = Vec::new();
         for (inst, output, source, _) in copies {
-            let (Some((source, attempt)), Some((name, ty))) =
+            let (Some((source, attempt)), Some((name, _))) =
                 (source, self.names[output.0 as usize].as_ref())
             else {
                 let gap = self.gapped_copy((inst, output), (from, to), (forward, late));
@@ -2856,7 +2859,7 @@ impl<'a> Values<'a> {
             match clobbers {
                 false => out.push((self.assign_value(output, *name, source), assumed)),
                 true => {
-                    let temp = self.next_carrier(*name, ty);
+                    let temp = self.next_carrier(*name, output);
                     out.push((assign(temp, source), assumed));
                     staged.push((assign(*name, CExpr::var(temp)), AssumedSite::default()));
                 }
@@ -2921,8 +2924,8 @@ impl<'a> Values<'a> {
     }
 
     /// A local `<name>_next` of the merge's type, where a cycle of copies goes through.
-    fn next_carrier(&self, name: SymbolId, ty: &MachineType) -> SymbolId {
-        let c = terms::c_type(ty).expect("a named value has a C type");
+    fn next_carrier(&self, name: SymbolId, merge: ValueId) -> SymbolId {
+        let c = self.c_type_of(merge).expect("a named value has a C type");
         // The name is read before the table is borrowed to declare the temporary.
         let next = format!("{}_next", self.symbols.borrow().name(name));
         let temp = (self.symbols.borrow_mut()).declare(next, c.clone(), SymbolRole::Carrier);
