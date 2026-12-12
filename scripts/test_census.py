@@ -434,7 +434,7 @@ class TimedCases(unittest.TestCase):
     def test_a_missing_binary_fails(self) -> None:
         with tempfile.TemporaryDirectory() as empty:
             args = argparse.Namespace(bins=empty, r2s=["/nonexistent", "/nonexistent"], runs=1,
-                                      count_r2s=None, budget=1.3, rss_budget=1.1, alloc_budget=1.02,
+                                      count_r2s=None, budget=1.3, rss_bound=census.RSS_BOUND, alloc_budget=1.02,
                                       heap_budget=1.05, causes=str(census.CAUSES), base_commit=None,
                                       threads=census.PINNED_W, only=None)
             with self.assertRaises(SystemExit):
@@ -532,7 +532,7 @@ class PinnedWidth(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / "bash").write_bytes(b"")
             args = argparse.Namespace(bins=root, r2s=list(sides), runs=1, count_r2s=None, budget=1.3,
-                                      rss_budget=1.1, alloc_budget=1.02, heap_budget=1.05,
+                                      rss_bound=census.RSS_BOUND, alloc_budget=1.02, heap_budget=1.05,
                                       causes=str(census.CAUSES), base_commit=None, threads=64, only=None)
             out = io.StringIO()
             with mock.patch.object(census, "TIMED", [("bash", "pdf @ 0x1e1d0")]), \
@@ -553,13 +553,17 @@ class PinnedWidth(unittest.TestCase):
         self.assertEqual((status, runs), (0, [("base", 1), ("head", 1), ("head", 64)]))
         self.assertIn("| bash pdf @ 0x1e1d0 | 1 |", table)
         self.assertIn("head alone, ungraded | 64 |", table)
+        # Graded at W = 1, the row is held to W = 1's bound.
+        risen = self.timed({"base": False, "head": True}, lambda side, w: 115.0 if (side, w) == ("head", 1) else 100.0)
+        self.assertEqual(risen[0], 1)
 
     def test_both_sides_at_the_pinned_w_grade_rss_at_one_too(self) -> None:
         status, runs, table = self.timed({"base": True, "head": True}, lambda side, w: 100.0)
         self.assertEqual((status, runs), (0, [("base", 64), ("head", 64), ("base", 1), ("head", 1)]))
         self.assertIn("| bash pdf @ 0x1e1d0 | 64 |", table)
         risen = self.timed({"base": True, "head": True},
-                           lambda side, w: 120.0 if (side, w) == ("head", 1) else 100.0)
+                           lambda side, w: 100.0 * (census.SINGLE_RSS_BOUND + 0.01) if (side, w) == ("head", 1)
+                           else 100.0)
         self.assertEqual(risen[0], 1)
 
     def test_only_selects_a_binarys_cases(self) -> None:
@@ -567,6 +571,74 @@ class PinnedWidth(unittest.TestCase):
         self.assertEqual(census.selected(cases, ["vim"]), [("vim", "afi"), ("vim", "pdd")])
         self.assertEqual(census.selected(cases, None), cases)
         self.assertEqual(census.selected(cases, None, ["vim"]), [("bash", "pdf")])
+
+
+class HeapGates(unittest.TestCase):
+    """D783: the heap peak grades memory; peak RSS, which wobbles at one heap, fails only past its
+    width's bound: RSS_BOUND at the pinned W, SINGLE_RSS_BOUND at W = 1."""
+
+    def timed(self, rss, heap, single=(170.0, 170.0), allocations=(1_000, 1_000)):
+        """`time` over bash's cold case with peak RSS `rss` at the pinned W, `single` at W = 1 and `heap`,
+        each (base, head) MB: the exit status and stderr."""
+        sides = {"base": 0, "head": 1, "base-count": 0, "head-count": 1}
+
+        def measured(binary, command, executable, threads=1):
+            side = sides[executable]
+            counted = executable.endswith("-count")
+            return (1.0, (single if threads == 1 else rss)[side], "same",
+                    allocations[side] if counted else None, heap[side] if counted else None)
+
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "bash").write_bytes(b"")
+            for executable in sides:
+                (Path(root) / executable).write_bytes(b"")
+            args = argparse.Namespace(bins=root, r2s=["base", "head"], runs=1,
+                                      count_r2s=[str(Path(root) / "base-count"), str(Path(root) / "head-count")],
+                                      budget=1.3, rss_bound=census.RSS_BOUND, alloc_budget=1.02, heap_budget=1.05,
+                                      causes=str(census.CAUSES), base_commit=None, threads=64, only=None)
+            sides = {**sides, **{str(Path(root) / name): sides[name] for name in ("base-count", "head-count")}}
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(census, "TIMED", [("bash", "pdf @ 0x1e1d0")]), \
+                    mock.patch.object(census, "states_threads", return_value=True), \
+                    mock.patch.object(census, "measured", measured), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    census.time_cases(args)
+                    status = 0
+                except SystemExit as exit:
+                    status = exit.code
+        self.assertIn(f"fails only past {census.RSS_BOUND}x at the pinned W, {census.SINGLE_RSS_BOUND}x at W = 1",
+                      out.getvalue())
+        return status, err.getvalue()
+
+    def test_a_heap_growth_fails_at_flat_rss(self) -> None:
+        status, err = self.timed(rss=(170.0, 170.0), heap=(120.0, 132.0))
+        self.assertEqual(status, 1)
+        self.assertIn("bash pdf @ 0x1e1d0: heap 120.0 MB -> 132.0 MB (1.1000x, budget 1.05)", err)
+        self.assertNotIn("peak RSS", err)
+
+    def test_453s_rss_wobble_at_the_pinned_w_and_one_heap_passes(self) -> None:
+        # #453: 1.15x then 1.04x of the base's peak RSS at identical heap and allocation counts.
+        for wobble in (1.15, 1.04):
+            self.assertEqual(self.timed(rss=(170.0, 170.0 * wobble), heap=(120.0, 120.0)), (0, ""))
+
+    def test_an_rss_rise_past_the_bound_at_the_pinned_w_fails_at_one_heap(self) -> None:
+        status, err = self.timed(rss=(170.0, 170.0 * (census.RSS_BOUND + 0.01)), heap=(120.0, 120.0))
+        self.assertEqual(status, 1)
+        self.assertIn(f"bound {census.RSS_BOUND}", err)
+        self.assertNotIn("at W = 1", err)
+
+    def test_a_115x_rss_rise_at_w_1_fails_at_one_heap(self) -> None:
+        # W = 1 spreads 1.024 run to run, so the pinned W's looser bound does not reach it.
+        status, err = self.timed(rss=(170.0, 170.0), heap=(120.0, 120.0), single=(200.0, 230.0))
+        self.assertEqual(status, 1)
+        self.assertIn(f"at W = 1: peak RSS 200 MB -> 230 MB (1.15x, bound {census.SINGLE_RSS_BOUND})", err)
+        self.assertEqual(self.timed(rss=(170.0, 170.0), heap=(120.0, 120.0), single=(200.0, 208.0)), (0, ""))
+
+    def test_ci_grades_the_heap_at_105_and_passes_no_rss_flag(self) -> None:
+        ci = (census.ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn("--heap-budget 1.05", ci)
+        self.assertNotIn("--rss-budget", ci)
 
 
 class SessionHeld(unittest.TestCase):

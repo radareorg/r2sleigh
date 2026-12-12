@@ -18,7 +18,7 @@
                                                    set misses a slot its body reads raw or hands on, on
                                                    any panic or failed session, and on a build that
                                                    runs no witness (a release build, D743)
-  census.py time --r2s BASE --r2s HEAD [--runs N] [--budget R] [--rss-budget R] [--threads W]
+  census.py time --r2s BASE --r2s HEAD [--runs N] [--budget R] [--rss-bound R] [--threads W]
                  [--count-r2s BASE --count-r2s HEAD] [--alloc-budget R] [--heap-budget R]
                  [--causes FILE] [--base-commit SHA] [--only NAME]... --bins DIR
                                                    median release time and peak RSS per case at the
@@ -26,7 +26,9 @@
                                                    the W one side alone reaches shown ungraded), peak
                                                    RSS at W = 1 too, and the allocation count and heap peak
                                                    from alloc-count builds at W = 1; fails when HEAD exceeds a
-                                                   budget x BASE, an allocation rise only without
+                                                   budget x BASE (time, allocations, heap) or its peak
+                                                   RSS the looser --rss-bound at the pinned W
+                                                   (SINGLE_RSS_BOUND at W = 1), a counted rise only without
                                                    a cause line for the base commit, or a case's
                                                    binary is missing; a `twin` line times and counts
                                                    its case against the base's `PREFIX; command`
@@ -124,6 +126,10 @@ COUNTED = [*COLD, ("bash", "aa; pdd @ 0x2e630"), ("pumasim", "aa; pdd @ 0x3b6b20
 # The preparation pool's width (D695): counts at W = 1, wall and RSS at the pinned W (ruling OR2).
 THREADS = "anal.threads"
 PINNED_W = 64
+# Peak RSS fails past these x the base: the pinned W's run-to-run spread at one heap, and W = 1's,
+# which spreads 1.024 (D783, adr-memory-model.md "Gates").
+RSS_BOUND = 1.3
+SINGLE_RSS_BOUND = 1.1
 # A counted rise past its budget stands only on a line naming its row and cause for that base
 # commit, with the head/base ratio as printed for a ceiling, so it excuses no later rise (D401, D439).
 CAUSES = ROOT / "scripts/cost_causes.txt"
@@ -405,6 +411,15 @@ def measured(binary, command, executable, threads=1):
             int(heap.group(1)) / (1 << 20) if heap else None)
 
 
+def rss_rise(case, base, head, bound):
+    """Why HEAD's peak RSS fails, or None: above `bound` x BASE. The heap peak is the memory budget;
+    RSS, which wobbles run to run at one heap, only bounds a large rise (D783, doc/adr-memory-model.md)."""
+    if head / base <= bound:
+        return None
+    return (f"{case}: peak RSS {base:.0f} MB -> {head:.0f} MB ({head / base:.2f}x, bound {bound}); "
+            f"the heap budget grades memory, RSS fails only past its bound")
+
+
 def session_held(peaks):
     """Why the head's session holds too much, or None: its peak RSS over SESSION_HELD's bound times
     the cold request's, both read from one build."""
@@ -432,6 +447,8 @@ def selected(cases, only, skip=()):
 def time_cases(args):
     failed, entries, held = [], causes(args.causes), {}
     commit = base_commit(args)
+    print(f"Memory is graded on the heap peak at W = 1 ({args.heap_budget}x the base); peak RSS is reported "
+          f"and fails only past {args.rss_bound}x at the pinned W, {SINGLE_RSS_BOUND}x at W = 1 (D783).\n")
     print("| case | W | base s | head s | ratio | base MB | head MB | ratio | base heap MB | head heap MB "
           "| ratio | allocations | output |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|")
     for name, command, *label in selected(TIMED, args.only):
@@ -479,8 +496,8 @@ def time_cases(args):
                 failed.append(rise)
         if ratio > args.budget:
             failed.append(f"{case}: {ratio:.2f}x the base's time")
-        if rss > args.rss_budget:
-            failed.append(f"{case}: {rss:.2f}x the base's peak RSS")
+        if over := rss_rise(case, peaks["base"], peaks["head"], args.rss_bound if w != 1 else SINGLE_RSS_BOUND):
+            failed.append(over)
         same = digests["base"] == digests["head"]
         if commands["base"] != command:
             case = f"{case} (base: {commands['base'][:-len(command)]}…)"
@@ -492,8 +509,8 @@ def time_cases(args):
             single = {side: measured(binary, commands[side], executable, 1)[1]
                       for side, executable in zip(("base", "head"), args.r2s)}
             grown = single["head"] / single["base"]
-            if grown > args.rss_budget:
-                failed.append(f"{case}: {grown:.2f}x the base's peak RSS at W = 1")
+            if over := rss_rise(f"{case} at W = 1", single["base"], single["head"], SINGLE_RSS_BOUND):
+                failed.append(over)
             print(f"| {case} | 1 | | | | {single['base']:.0f} | {single['head']:.0f} | {grown:.2f} | | | | | |")
         # A side that alone reaches the asked W is shown there, ungraded: no base shares its W.
         for side, executable, width in zip(("base", "head"), args.r2s, widths):
@@ -1099,7 +1116,7 @@ def main():
     p.add_argument("--bins", required=True)
     p.add_argument("--runs", type=int, default=3)
     p.add_argument("--budget", type=float, default=1.25)
-    p.add_argument("--rss-budget", type=float, default=1.3)
+    p.add_argument("--rss-bound", type=float, default=RSS_BOUND, help="peak RSS's bound at the pinned W")
     p.add_argument("--threads", type=int, default=PINNED_W, help="the W wall and peak RSS are read at")
     p.add_argument("--count-r2s", action="append")
     p.add_argument("--alloc-budget", type=float, default=1.02)

@@ -268,6 +268,30 @@ held, 87% decoded lines in `Claimant.line`), whose cold peak alone is
 - Session retention: `census.py time` times one session over pumasim's 50
   functions (its largest and a sample down to its smallest) under the same
   RSS, heap and time budgets.
+- Heap gates, RSS bounds (D783, 2026-12-11). The heap peak at W = 1 is the
+  memory budget (1.05x); peak RSS fails only past `census.py`'s `RSS_BOUND`
+  (1.3x) at the pinned W and `SINGLE_RSS_BOUND` (1.1x) at W = 1, each from
+  its width's measured spread. #453's bash `pdf @ 0x1e1d0` read 1.15 then
+  1.04 of its base's peak RSS at identical heap and allocations, past CI's
+  old 1.1. Measured on the 88-core host at load 80
+  to 340, one `--profile ci` build, MiB:
+
+  | Run | Peak RSS | Heap peak |
+  |---|---|---|
+  | W = 64, 10 runs | 303.8 to 428.3 (1.41) | |
+  | W = 64, 10 runs, `alloc-count` | 345.7 to 417.4 (1.21) | 81.4 to 108.4 (1.33) |
+  | W = 1, 10 runs | 168.4 to 172.6 (1.024) | |
+  | W = 1, 3 runs, `alloc-count` | 166.6 to 169.2 (1.015) | 67,288,082 bytes each |
+
+  The gate reads the largest of 5 runs per side at W = 64: over the 252
+  ways to split the first ten runs into two fives, the worst ratio of the
+  maxima is 1.237, so 1.3 is the smallest round bound above it. W = 1's one
+  run per side spreads 1.024 over ten runs, so W = 1 keeps CI's 1.1, about
+  four times that spread: a 1.15x RSS rise there at an unchanged heap still
+  fails, and the spread points #453's 1.15 to the pinned W. The heap is
+  graded at W = 1 only, where it is exact: at W = 64 it spreads further than
+  RSS. A 30% RSS rise at the pinned W at an unchanged heap (the allocator,
+  libsla's C++ heap, text) still fails.
 - The sweep that found the zero fill: every function over 512 MB in the
   measured binaries is named and judged.
 
