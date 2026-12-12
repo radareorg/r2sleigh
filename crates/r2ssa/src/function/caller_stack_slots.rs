@@ -4,12 +4,55 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::SsaArtifact;
 use crate::ObjectId;
-use crate::semantic::{CallerSlotSupply, CallerStackSlotCertificate, FormalHome};
+use crate::semantic::{
+    CallerSlotSupply, CallerStackSlotCertificate, EntryRegisterSupply, FormalHome,
+};
 
 impl SsaArtifact {
     /// Fill the certificate once the artifact is sealed.
     pub(super) fn seal_caller_stack_slots(&mut self) {
         self.facts.certificates.caller_stack_slots = caller_stack_slots(self);
+    }
+
+    /// What the caller left in the entry register `value` reads, where no parameter admits it;
+    /// `None` for a value with a definition. `O(A + P)` over the argument registers and parameters.
+    pub fn entry_register_supply(&self, value: crate::ValueId) -> Option<EntryRegisterSupply> {
+        use r2source::convention::SlotClass;
+        if self.graph().def_inst(value).is_some() {
+            return None;
+        }
+        let storage = self.graph().entry_storage(value);
+        let context = self.machine_context();
+        let slots = context.convention();
+        let integer_slots =
+            || (slots.into_iter()).flat_map(|slots| slots.arguments(SlotClass::Integer).iter());
+        let is_slot = |storage: &r2source::CanonicalStorageId,
+                       slot: &r2source::CanonicalStorageId| {
+            slot.space == storage.space && slot.offset == storage.offset
+        };
+        let position =
+            storage.and_then(|storage| integer_slots().position(|slot| is_slot(&storage, slot)));
+        // The integer section's own parameters: a float one takes no integer slot.
+        let integers = |interface: &crate::SourceFunctionInterface| {
+            (interface.parameters().iter())
+                .filter_map(r2source::SourceAbiParameterSpec::register_storage)
+                .filter(|storage| integer_slots().any(|slot| is_slot(storage, slot)))
+                .count()
+        };
+        let tail = context.function_interface().is_some_and(|interface| {
+            interface.is_variadic()
+                && (position.is_some_and(|slot| slot >= integers(interface))
+                    || storage
+                        .zip(slots.and_then(|model| model.forms.count_register))
+                        .is_some_and(|(storage, count)| storage.overlaps(count)))
+        });
+        Some(match (tail, position) {
+            (true, position) => EntryRegisterSupply::VariadicTail {
+                argument: position.is_some(),
+            },
+            (false, Some(_)) => EntryRegisterSupply::UnadmittedArgument,
+            (false, None) => EntryRegisterSupply::HeldFromEntry,
+        })
     }
 }
 

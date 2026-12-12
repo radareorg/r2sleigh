@@ -42,6 +42,17 @@ impl<'a> RenderInput<'a> {
         self.facts.report().control()
     }
 
+    /// The operations each certified switch's table dispatch performs, which its `switch` stands for.
+    pub(crate) fn switch_dispatch(&self) -> r2ssa::dense::IdSet<r2ssa::InstId> {
+        let mut dispatch = r2ssa::dense::IdSet::new(self.graph().insts.len());
+        let switches = self
+            .control()
+            .into_iter()
+            .flat_map(|control| control.switches.values());
+        dispatch.extend(switches.flat_map(|switch| switch.dispatch.iter().copied()));
+        dispatch
+    }
+
     /// What the function returns, as the type analysis decided it once.
     pub fn return_type(&self) -> Option<&'a ReturnTypeFact> {
         self.facts.return_type()

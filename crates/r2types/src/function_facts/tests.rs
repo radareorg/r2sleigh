@@ -1701,6 +1701,7 @@ fn function_facts_owns_canonical_control_facts() {
         selector: Some(r2ssa::ValueId(41)),
         cases: vec![(0, 0x402010), (1, 0x402020)],
         default: Some(0x402030),
+        dispatch: vec![r2ssa::InstId(7)],
     };
     let loop_fact = LoopStructureFact {
         loop_id: r2ssa::LoopId(2),

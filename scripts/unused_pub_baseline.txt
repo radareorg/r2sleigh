@@ -681,7 +681,6 @@ crates/r2ssa/src/semantic/certificates/mod.rs CallArgumentCertificate 1
 crates/r2ssa/src/semantic/certificates/mod.rs CallerStackSlotCertificate 1
 crates/r2ssa/src/semantic/certificates/mod.rs LoopCertificate 1
 crates/r2ssa/src/semantic/certificates/mod.rs StackSlotCertificate 1
-crates/r2ssa/src/semantic/certificates/mod.rs SwitchCertificate 1
 crates/r2ssa/src/semantic/certificates/mod.rs SwitchGuardCertificate 1
 crates/r2ssa/src/semantic/certificates/shared.rs MachineReturnControlCertificate 1
 crates/r2ssa/src/semantic/certificates/shared.rs StackReloadSourceCertificate 1
@@ -915,7 +914,6 @@ crates/r2types/src/function_facts/mod.rs set_display_names 1
 crates/r2types/src/function_facts/mod.rs shares_source 1
 crates/r2types/src/function_facts/mod.rs stack_object_declared_name 1
 crates/r2types/src/function_facts/mod.rs string_literal_for_value 1
-crates/r2types/src/function_facts/mod.rs switch_for_block 1
 crates/r2types/src/function_facts/mod.rs user_operation_name 1
 crates/r2types/src/function_facts/mod.rs with_assumption_usage 1
 crates/r2types/src/function_facts/mod.rs with_call_render 1
