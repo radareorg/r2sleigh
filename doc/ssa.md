@@ -129,6 +129,14 @@ is the low bytes of); a zero extension written after the guard is narrowed by
 class, and its reader meets its own range. `ValueRanges::range_at(v, B)` is
 `v`'s range under `B`'s environment.
 
+An environment's set is a persistent treap keyed by class (`values::held`): it
+starts as its parent's and changes the classes its tests narrow, copying one
+path each, and a join or meet with the last value copies only where the two do
+not share a subtree (`join(x, x) = meet(x, x) = x`), so a chain of `d` guards
+costs `O(d log d)`, not `O(d²)`. Whether an environment or an ancestor narrows a
+class, which decides an operand's reader pair, is one span query over the
+environment tree's preorder.
+
 A merge reads each input under its own edge (D244). The phi at `B` takes input
 `v_i` on `P_i -> B`, where `def(v_i)` dominates `P_i`, so on that edge `v_i`
 satisfies what `P_i` assumes and what the edge's own branch tests, whether or

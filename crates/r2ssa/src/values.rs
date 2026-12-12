@@ -19,6 +19,9 @@ use crate::op::SSAOp;
 use crate::strided::StridedInterval;
 use crate::{InstPayload, ValueId};
 
+mod held;
+use held::Held;
+
 /// What every value in one function can be.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ValueRanges {
@@ -226,51 +229,6 @@ impl DenseId for Cell {
 /// No environment: no branch on the way proves anything.
 const NO_ENV: u32 = u32::MAX;
 
-/// What one environment holds: a narrowed range per copy class, sorted by class; a class absent is
-/// not narrowed. A sparse row of the environments' dense index (doc/ssa.md, "Branch assumptions").
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Held(Vec<(ValueId, StridedInterval)>);
-
-impl Held {
-    fn get(&self, class: ValueId) -> Option<&StridedInterval> {
-        let at = self
-            .0
-            .binary_search_by_key(&class, |(class, _)| *class)
-            .ok()?;
-        Some(&self.0[at].1)
-    }
-
-    fn insert(&mut self, class: ValueId, range: StridedInterval) {
-        match self.0.binary_search_by_key(&class, |(class, _)| *class) {
-            Ok(at) => self.0[at].1 = range,
-            Err(at) => self.0.insert(at, (class, range)),
-        }
-    }
-
-    /// What both hold of a class each holds; a class one leaves unnarrowed is unnarrowed.
-    fn join(&self, other: &Self) -> Self {
-        let both = self.0.iter().filter_map(|(class, range)| {
-            let theirs = other.get(*class)?;
-            (theirs.width_bits() == range.width_bits()).then(|| (*class, range.join(theirs)))
-        });
-        Self(both.collect())
-    }
-
-    /// What either holds, met where both do.
-    fn meet(&self, other: &Self) -> Self {
-        let mut met = self.clone();
-        for (class, theirs) in &other.0 {
-            let range = match met.get(*class) {
-                Some(ours) if ours.width_bits() == theirs.width_bits() => ours.meet(theirs),
-                Some(ours) => *ours,
-                None => *theirs,
-            };
-            met.insert(*class, range);
-        }
-        met
-    }
-}
-
 /// A range under what an environment holds of its class.
 fn meet_held(range: StridedInterval, held: Option<&Held>, class: ValueId) -> StridedInterval {
     match held.and_then(|held| held.get(class)) {
@@ -286,6 +244,74 @@ struct Env {
     /// The block its cell is evaluated at the start of.
     block: BlockId,
     tests: Vec<(crate::semantic::CompareProvenance, bool)>,
+}
+
+/// Whether an environment or an ancestor narrows a class: each class's narrowing environments as
+/// preorder spans of the environment tree, `O(E + N)` built, `O(log N)` asked (doc/ssa.md).
+struct Narrowed {
+    /// Each environment's preorder position.
+    enter: Vec<u32>,
+    /// Per class, its narrowing environments by position: the position and the furthest last
+    /// descendant's position of those at or before it.
+    by_class: Csr<ValueId, (u32, u32)>,
+}
+
+impl Narrowed {
+    fn of(envs: &[Env], own: &[Vec<ValueId>]) -> Self {
+        // A parent is pushed before its children, so ids order each parent before its subtree.
+        let mut children = vec![Vec::new(); envs.len()];
+        let mut roots = Vec::new();
+        for (at, env) in envs.iter().enumerate() {
+            match env.parent {
+                NO_ENV => roots.push(at),
+                parent => children[parent as usize].push(at),
+            }
+        }
+        let (mut enter, mut last) = (vec![0u32; envs.len()], vec![0u32; envs.len()]);
+        let mut order = Vec::with_capacity(envs.len());
+        let mut pending = roots.into_iter().rev().collect::<Vec<_>>();
+        while let Some(at) = pending.pop() {
+            enter[at] = order.len() as u32;
+            order.push(at);
+            pending.extend(children[at].iter().rev());
+        }
+        for at in order.iter().rev() {
+            last[*at] = (children[*at].iter()).fold(enter[*at], |far, child| far.max(last[*child]));
+        }
+        let classes = (own.iter().flatten())
+            .map(|class| class.0 as usize + 1)
+            .max()
+            .unwrap_or(0);
+        let mut furthest = vec![0u32; classes];
+        let mut seen = vec![false; classes];
+        let mut spans = Vec::new();
+        for at in &order {
+            for class in &own[*at] {
+                let index = class.0 as usize;
+                furthest[index] = match seen[index] {
+                    true => furthest[index].max(last[*at]),
+                    false => last[*at],
+                };
+                seen[index] = true;
+                spans.push((*class, (enter[*at], furthest[index])));
+            }
+        }
+        Self {
+            enter,
+            by_class: Csr::from_pairs(classes, spans),
+        }
+    }
+
+    /// Whether `env`, or an environment above it, narrows `class`.
+    fn holds(&self, env: u32, class: ValueId) -> bool {
+        let Some(at) = self.enter.get(env as usize).copied() else {
+            return false;
+        };
+        let spans = self.by_class.get(class);
+        // The last narrowing at or before `env` in preorder; an ancestor's span reaches past it.
+        let before = spans.partition_point(|(enter, _)| *enter <= at);
+        before > 0 && spans[before - 1].1 >= at
+    }
 }
 
 /// The guard environments and where they hold.
@@ -568,24 +594,23 @@ impl Solve<'_> {
         cells
     }
 
-    /// Each environment's narrowed copy classes, its parent's included, ascending; and the pairs
-    /// from its tests' definitions and its parent to it.
-    fn env_reads(&self, pairs: &mut Vec<(Cell, Cell)>) -> Vec<Vec<ValueId>> {
+    /// Which classes each environment narrows, its ancestors' included; and the pairs from its
+    /// tests' definitions and its parent to it.
+    fn env_reads(&self, pairs: &mut Vec<(Cell, Cell)>) -> Narrowed {
         let defined = |value: ValueId| self.graph.def_inst(value).map(|inst| Cell(inst.0));
-        let mut narrows_of = Vec::<Vec<ValueId>>::with_capacity(self.guards.envs.len());
+        let mut own = Vec::with_capacity(self.guards.envs.len());
         for (at, env) in self.guards.envs.iter().enumerate() {
             let (reads, mut narrows) = guard_reads(self.graph, self.solved(), env);
             let to = self.pi(at as u32);
             pairs.extend(reads.into_iter().filter_map(defined).map(|from| (from, to)));
             if env.parent != NO_ENV {
                 pairs.push((self.pi(env.parent), to));
-                narrows.extend(narrows_of.get(env.parent as usize).into_iter().flatten());
             }
             narrows.sort_unstable();
             narrows.dedup();
-            narrows_of.push(narrows);
+            own.push(narrows);
         }
-        narrows_of
+        Narrowed::of(&self.guards.envs, &own)
     }
 
     /// Operands, a select's comparison, a reload's first load, an environment's tests and parent:
@@ -593,11 +618,8 @@ impl Solve<'_> {
     fn reader_pairs(&self) -> Vec<(Cell, Cell)> {
         let graph = self.graph;
         let mut pairs = Vec::new();
-        let narrows_of = self.env_reads(&mut pairs);
-        let narrowed = |env: u32, value: ValueId| {
-            (narrows_of.get(env as usize))
-                .is_some_and(|narrows| narrows.binary_search(&class_of(self.class, value)).is_ok())
-        };
+        let narrows = self.env_reads(&mut pairs);
+        let narrowed = |env: u32, value: ValueId| narrows.holds(env, class_of(self.class, value));
         let defined = |value: ValueId| graph.def_inst(value).map(|inst| Cell(inst.0));
         for inst in graph.insts.iter() {
             let Some(output) = inst.output else {
@@ -1238,6 +1260,7 @@ mod tests {
     use crate::SSAVar;
     use crate::cfg::{BasicBlock, BlockTerminator, CFG};
     use crate::function::{PhiNode, SSABlock, SSAFunction};
+    use std::collections::BTreeSet;
 
     fn var(name: &str, version: u32, size: u32) -> SSAVar {
         SSAVar::new(name, version, size)
@@ -1245,6 +1268,53 @@ mod tests {
 
     fn constant(value: u64, size: u32) -> SSAVar {
         SSAVar::constant(value, size)
+    }
+
+    /// An environment narrows a class where it or an ancestor tests it, as the set each
+    /// environment copied from its parent said, on random forests.
+    #[test]
+    fn narrowed_classes_are_the_ancestors_tests() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |bound: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % bound
+        };
+        for _ in 0..300 {
+            let count = 1 + next(40) as usize;
+            let envs = (0..count)
+                .map(|at| Env {
+                    parent: match at == 0 || next(5) == 0 {
+                        true => NO_ENV,
+                        false => next(at as u64) as u32,
+                    },
+                    block: BlockId(0),
+                    tests: Vec::new(),
+                })
+                .collect::<Vec<_>>();
+            let own = (0..count)
+                .map(|_| {
+                    let mut own = (0..next(3))
+                        .map(|_| ValueId(next(12) as u32))
+                        .collect::<Vec<_>>();
+                    own.sort_unstable();
+                    own.dedup();
+                    own
+                })
+                .collect::<Vec<_>>();
+            let narrowed = Narrowed::of(&envs, &own);
+            let above = |at: usize| (envs[at].parent != NO_ENV).then_some(envs[at].parent as usize);
+            for at in 0..envs.len() {
+                let chain = std::iter::successors(Some(at), |at| above(*at));
+                let held = chain
+                    .flat_map(|up| own[up].iter().copied())
+                    .collect::<BTreeSet<_>>();
+                let holds = (0..14).map(|class| narrowed.holds(at as u32, ValueId(class)));
+                let expected = (0..14).map(|class| held.contains(&ValueId(class)));
+                assert!(holds.eq(expected), "{at}");
+            }
+        }
     }
 
     fn solve_over(blocks: &[SSABlock], cfg: CFG) -> (ValueRanges, SsaGraph) {
