@@ -8,6 +8,7 @@ mod arity;
 mod arm;
 mod body;
 mod builds;
+mod c_types;
 mod call_boundary;
 mod call_premises;
 mod call_tables;
