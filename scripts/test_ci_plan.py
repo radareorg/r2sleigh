@@ -156,6 +156,21 @@ def plan_wiring(path: pathlib.Path) -> list[str]:
     return problems
 
 
+APT_UPDATE = re.compile(r"(?:apt-get|\$apt)\b[^\n&;|]*\bupdate\b")
+DROP_MICROSOFT = "sudo rm -f /etc/apt/sources.list.d/microsoft*.list"
+
+
+def apt_without_microsoft_dropped(path: pathlib.Path) -> list[str]:
+    """Every job whose `apt-get update` can reach the runner's Microsoft source, which answers 403."""
+    problems = []
+    for name, job in workflow_jobs(path.read_text(encoding="utf-8")).items():
+        text = job["text"]
+        for update in APT_UPDATE.finditer(text):
+            if DROP_MICROSOFT not in text[:update.start()]:
+                problems.append(f"{name}: {update[0]!r} runs before the Microsoft source is dropped")
+    return problems
+
+
 class Workflow(unittest.TestCase):
     def test_the_equivalence_jobs_read_the_plan(self) -> None:
         self.assertEqual(plan_wiring(CI_YML), [])
@@ -167,6 +182,19 @@ class Workflow(unittest.TestCase):
             broken = pathlib.Path(scratch) / "ci.yml"
             broken.write_text(text, encoding="utf-8")
             self.assertEqual(len(plan_wiring(broken)), len(EQUIVALENCE_JOBS))
+
+    def test_every_apt_update_drops_the_microsoft_source_first(self) -> None:
+        self.assertEqual(apt_without_microsoft_dropped(CI_YML), [])
+
+    def test_an_apt_update_with_the_microsoft_source_is_caught(self) -> None:
+        # Before D754 the iaito job's update failed on packages.microsoft.com's 403.
+        text = CI_YML.read_text(encoding="utf-8")
+        updates = len(APT_UPDATE.findall(text))
+        self.assertGreater(updates, 0)
+        with tempfile.TemporaryDirectory() as scratch:
+            broken = pathlib.Path(scratch) / "ci.yml"
+            broken.write_text(text.replace(DROP_MICROSOFT, "true"), encoding="utf-8")
+            self.assertEqual(len(apt_without_microsoft_dropped(broken)), updates)
 
 
 if __name__ == "__main__":

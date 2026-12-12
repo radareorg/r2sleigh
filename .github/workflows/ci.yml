@@ -115,7 +115,10 @@ jobs:
         run: rustup toolchain install --profile minimal --component rustfmt,clippy
       # r2rewrite's rule proofs link Z3.
       - name: Install Z3
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libz3-dev
+        run: |
+          # The runner's packages.microsoft.com source answers 403, and no job installs from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list
+          sudo apt-get update -qq && sudo apt-get install -y -qq libz3-dev
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
@@ -238,7 +241,10 @@ jobs:
         run: rustup toolchain install --profile minimal
       # r2rewrite's rule proofs link Z3.
       - name: Install Z3
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libz3-dev
+        run: |
+          # The runner's packages.microsoft.com source answers 403, and no job installs from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list
+          sudo apt-get update -qq && sudo apt-get install -y -qq libz3-dev
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: mutants-diff
@@ -311,7 +317,10 @@ jobs:
           rustup toolchain install --profile minimal
       # r2rewrite's rule proofs link Z3, and udeps builds every target.
       - name: Install Z3
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libz3-dev
+        run: |
+          # The runner's packages.microsoft.com source answers 403, and no job installs from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list
+          sudo apt-get update -qq && sudo apt-get install -y -qq libz3-dev
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: udeps
@@ -641,6 +650,8 @@ jobs:
           fail-on-cache-miss: true
       - name: Install Qt 6 and ccache
         run: |
+          # The runner's packages.microsoft.com source answers 403, and no job installs from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends qt6-base-dev qt6-svg-dev libgl-dev ccache
           echo /usr/lib/ccache >> "$GITHUB_PATH"
@@ -860,6 +871,8 @@ jobs:
         run: cargo build --profile ci -p r2s --features sleigh,work-meter
       - name: Install valgrind
         run: |
+          # The runner's packages.microsoft.com source answers 403, and no job installs from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list
           # `sudo timeout` stops apt itself, so a stalled try leaves no apt holding the lock the next waits on.
           opts="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o DPkg::Lock::Timeout=60"
           hosts=(azure.archive.ubuntu.com archive.ubuntu.com mirrors.edge.kernel.org)
@@ -1193,6 +1206,8 @@ jobs:
       - name: Build qemu-user 8.2.2 with plugins
         if: steps.qemu.outputs.cache-hit != 'true'
         run: |
+          # The runner's packages.microsoft.com source answers 403, and no job installs from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list
           apt="sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20"
           for attempt in 1 2 3; do
             timeout -k 10 60 $apt update -qq &&
@@ -1212,6 +1227,8 @@ jobs:
           "$GITHUB_WORKSPACE/qemu/bin/qemu-x86_64" -h | grep -- -plugin
       - name: Download the cross toolchain with its dependencies
         run: |
+          # The runner's packages.microsoft.com source answers 403, and no job installs from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list
           apt="sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20"
           hosts=(azure.archive.ubuntu.com archive.ubuntu.com mirrors.edge.kernel.org)
           for attempt in 1 2 3 4 5 6; do
@@ -1295,6 +1312,8 @@ jobs:
           # The debs come from one runner image; a shard on an older image may lack a
           # dependency the downloader already had, so apt resolves what dpkg cannot.
           if ! sudo dpkg -i debs/*.deb; then
+            # The runner's packages.microsoft.com source answers 403, and no job installs from it.
+            sudo rm -f /etc/apt/sources.list.d/microsoft*.list
             apt="sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20"
             for attempt in 1 2 3; do
               timeout -k 10 60 $apt update -qq && timeout -k 10 180 $apt -f install --no-install-recommends -y && break
@@ -1383,6 +1402,8 @@ jobs:
           # The debs come from one runner image; a shard on an older image may lack a
           # dependency the downloader already had, so apt resolves what dpkg cannot.
           if ! sudo dpkg -i debs/*.deb; then
+            # The runner's packages.microsoft.com source answers 403, and no job installs from it.
+            sudo rm -f /etc/apt/sources.list.d/microsoft*.list
             apt="sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20"
             for attempt in 1 2 3; do
               timeout -k 10 60 $apt update -qq && timeout -k 10 180 $apt -f install --no-install-recommends -y && break
