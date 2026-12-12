@@ -172,6 +172,7 @@ impl Pool {
         let workers = self.workers.get_or_init(|| {
             let builder = rayon::ThreadPoolBuilder::new().num_threads(self.width);
             let builder = builder.stack_size(WORKER_STACK);
+            let builder = builder.start_handler(|_| crate::allocation::worker_started());
             builder.thread_name(|_| "r2s-worker".to_owned()).build()
         });
         workers.as_ref().ok()
@@ -800,6 +801,30 @@ mod tests {
         assert!(ON_WORKER.load(SeqCst) - before >= 35);
         // W = 1 and a one-part batch run here: no task ends on a worker of theirs.
         batch(&Pool::new(1).expect("a pool"));
+        assert_eq!(ELSEWHERE.load(SeqCst), 0);
+    }
+
+    #[test]
+    fn each_worker_tells_the_allocator_it_started_before_its_first_task() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        static ON_WORKER: AtomicUsize = AtomicUsize::new(0);
+        static ELSEWHERE: AtomicUsize = AtomicUsize::new(0);
+        thread_local!(static MARKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        // A worker purges on its own quantum (D782): the mark runs on workers alone, once each.
+        crate::allocation::on_worker_start(|| {
+            MARKED.with(|marked| marked.set(true));
+            let started = rayon::current_thread_index().map_or(&ELSEWHERE, |_| &ON_WORKER);
+            started.fetch_add(1, SeqCst);
+        });
+        let before = ON_WORKER.load(SeqCst);
+        let pool = Pool::new(4).expect("a pool");
+        let marked = pool.runs(4, |part| part, |_| MARKED.with(std::cell::Cell::get));
+        assert_eq!(marked, [true; 4]);
+        // Other tests' pools may start workers too: at least these 4 started.
+        assert!(ON_WORKER.load(SeqCst) - before >= 4);
+        Pool::new(1)
+            .expect("a pool")
+            .runs(2, |part| part, |part| part);
         assert_eq!(ELSEWHERE.load(SeqCst), 0);
     }
 

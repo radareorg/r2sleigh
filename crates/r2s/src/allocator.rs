@@ -9,44 +9,56 @@ static ALLOCATOR: Purging = Purging;
 #[global_allocator]
 static ALLOCATOR: dhat::Alloc = dhat::Alloc;
 
-/// mimalloc, returning freed pages after every [`PURGE_EVERY`] bytes freed, and in the
-/// `alloc-count` build counting each allocation and the live bytes in the engine's counters.
+/// mimalloc, returning freed pages after each quantum a thread frees, and in the `alloc-count`
+/// build counting each allocation and the live bytes in the engine's counters.
 #[cfg(not(feature = "dhat-heap"))]
 struct Purging;
 
-/// Bytes freed between two forced collects: the most a free waits to be returned (D338,
-/// doc/adr-memory-model.md "Deterministic memory").
-#[cfg(not(feature = "dhat-heap"))]
-const PURGE_EVERY: usize = 64 << 20;
+/// Bytes the database thread frees between two forced collects: the most a free waits to be
+/// returned (D338; the quantum is D782's, doc/adr-memory-model.md "Deterministic memory").
+const PURGE_EVERY: usize = 256 << 20;
 
-#[cfg(not(feature = "dhat-heap"))]
+/// A pool worker's quantum: the database thread's would hold up to 41% more RSS at W = 88 (D782).
+const WORKER_PURGE_EVERY: usize = 64 << 20;
+
 thread_local! {
-    /// Bytes this thread freed since its last collect: each thread frees into its own heap, so one
-    /// shared count would be one contended line under the preparation pool (D695).
-    static FREED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Bytes this thread may free before its next collect: each thread frees into its own heap, so
+    /// one shared count would be one contended line under the preparation pool (D695).
+    static LEFT: std::cell::Cell<usize> = const { std::cell::Cell::new(PURGE_EVERY) };
+    /// What [`LEFT`] starts again at: [`PURGE_EVERY`] until the pool starts this thread as a worker.
+    static QUANTUM: std::cell::Cell<usize> = const { std::cell::Cell::new(PURGE_EVERY) };
 }
 
-/// Count `size` bytes freed; collect this thread's heap once [`PURGE_EVERY`] have been, a function
-/// of the thread's allocation sequence alone.
-#[cfg(not(feature = "dhat-heap"))]
+/// Count `size` bytes freed; collect once this thread's quantum has been, a function of the
+/// thread's allocation sequence alone.
+#[cfg(any(test, not(feature = "dhat-heap")))]
 fn freed(size: usize) {
-    let freed = FREED.with(|freed| {
-        let total = freed.get() + size;
-        freed.set(if total < PURGE_EVERY { total } else { 0 });
-        total
-    });
-    if freed >= PURGE_EVERY {
+    let (left, due) = counted(LEFT.get(), size);
+    LEFT.set(left);
+    if due {
         collect();
     }
 }
 
-/// Collect this thread's heap, its freed count started again, and purge every arena (a forced
-/// collect is process-wide); run too as a pool worker's task ends: others' frees count none (D759).
-#[cfg(not(feature = "dhat-heap"))]
+/// The count after `size` bytes freed from `left`, and whether a collect is due.
+#[cfg(any(test, not(feature = "dhat-heap")))]
+fn counted(left: usize, size: usize) -> (usize, bool) {
+    let now = left.saturating_sub(size);
+    (now, now == 0)
+}
+
+/// Collect this thread's heap, its count started again, and purge every arena (a forced collect
+/// is process-wide); run too as a pool worker's task ends: others' frees count none (D759).
 fn collect() {
-    FREED.with(|freed| freed.set(0));
+    LEFT.set(QUANTUM.get());
     // SAFETY: mimalloc's collect takes no pointer and may run between any two calls.
     unsafe { libmimalloc_sys::mi_collect(true) }
+}
+
+/// This thread is a pool worker: it collects on the worker quantum from here on (D782).
+fn worker() {
+    QUANTUM.set(WORKER_PURGE_EVERY);
+    LEFT.set(WORKER_PURGE_EVERY);
 }
 
 // SAFETY: each method hands the layout's size and alignment to mimalloc's aligned entry points.
@@ -99,8 +111,8 @@ pub fn install() {
     INSTALLED.call_once(|| {
         // SAFETY: mimalloc reads its options on every purge decision; no request runs yet.
         unsafe { libmimalloc_sys::mi_option_set(PURGE_DELAY, NEVER) };
-        #[cfg(not(feature = "dhat-heap"))]
         r2engine::allocation::on_task_end(collect);
+        r2engine::allocation::on_worker_start(worker);
     });
 }
 
@@ -155,5 +167,45 @@ pub fn report(_profile: Profile) {
         use r2engine::allocation::{Evidence, allocation_count, peak_bytes};
         eprintln!("r2s: allocations: {}", Evidence(allocation_count()));
         eprintln!("r2s: heap peak: {}", Evidence(peak_bytes()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LEFT, PURGE_EVERY, QUANTUM, WORKER_PURGE_EVERY, counted, freed};
+
+    /// The count is checked as a function: under the real allocator the test's own frees count too.
+    #[test]
+    fn a_thread_collects_once_its_quantum_is_freed() {
+        assert_eq!(counted(PURGE_EVERY, PURGE_EVERY - 1), (1, false));
+        assert_eq!(counted(1, 1), (0, true));
+        assert_eq!(counted(1, 2), (0, true));
+        assert_eq!(counted(5, 0), (5, false));
+    }
+
+    /// A collect starts the count again; nothing allocates between the set and the reads.
+    #[test]
+    fn a_free_counts_down_and_a_collect_starts_the_count_again() {
+        LEFT.set(PURGE_EVERY);
+        freed(PURGE_EVERY - 1);
+        assert_eq!(LEFT.get(), 1);
+        freed(1);
+        assert_eq!(LEFT.get(), QUANTUM.get());
+    }
+
+    #[test]
+    fn a_pool_worker_collects_on_the_worker_quantum() {
+        std::thread::spawn(|| {
+            assert_eq!(QUANTUM.get(), PURGE_EVERY);
+            super::install();
+            r2engine::allocation::worker_started();
+            assert_eq!(QUANTUM.get(), WORKER_PURGE_EVERY);
+            assert_eq!(
+                counted(WORKER_PURGE_EVERY, WORKER_PURGE_EVERY - 1),
+                (1, false)
+            );
+        })
+        .join()
+        .expect("the case holds");
     }
 }
