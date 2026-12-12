@@ -757,6 +757,12 @@ const ENTERS_MIDWAY: &[u8] = &[
     0xe8, 0xf0, 0xff, 0xff, 0xff, 0xc3, // 0x10 caller: call 0x05
 ];
 
+/// `ENTERS_MIDWAY` calling 0x03, inside `mov eax, 1`.
+const ENTERS_INSIDE: &[u8] = &[
+    0xb8, 1, 0, 0, 0, 0xb8, 2, 0, 0, 0, 0xc3, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 0x00 owner
+    0xe8, 0xee, 0xff, 0xff, 0xff, 0xc3, // 0x10 caller: call 0x03
+];
+
 /// A call into a sized `STT_FUNC`'s extent, at one of its instructions, enters that function (ELF
 /// gABI `st_size`; Go's `duffzero`, D506); a size of 0 states no extent.
 #[test]
@@ -768,6 +774,13 @@ fn a_call_into_the_middle_of_a_sized_function_begins_no_function() {
     );
     let found = believed(&mut OpenProgram::of(sized));
     assert_eq!(found, [(owner, Basis::Stated), (caller, Basis::Stated)]);
+    // A call into the middle of one of its instructions enters no instruction of it: a function.
+    let into = Literal::of_code(
+        ENTERS_INSIDE,
+        &[("owner", owner, 11), ("caller", caller, 6)],
+    );
+    let found = believed(&mut OpenProgram::of(into));
+    assert!(found.contains(&(owner + 3, Basis::Called)), "{found:?}");
     let zero = Literal::of_code(ENTERS_MIDWAY, &[("owner", owner, 0), ("caller", caller, 6)]);
     let found = believed(&mut OpenProgram::of(zero));
     assert!(found.contains(&(owner + 5, Basis::Called)), "{found:?}");
