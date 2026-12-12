@@ -1360,12 +1360,7 @@
    "status": "equal"
   },
   "tests/corpus/shapes.c::gcc-O0::main": {
-   "cause": "[D693, P7] The first trap is main's call to shape_function_pointer (fcn_4020d9), which writes three argument registers: a register past the callee's two parameters reaches its indirect call through the table of function pointers, which states no arity, so the callee's arity is a floor of 2 (pdd: 'a register past them reaches an indirect call') and the call is a counted Floor gap. Equal before D693 (run 46569580548, 8398130c); D693's settle decides the floor. Closing fact: an arity the indirect call states (P7).",
-   "compared": "output",
-   "owner": "P7",
-   "reason": "r2sleigh_residual_void gap:CallNotRendered",
-   "site": "crates/r2ssa/src/arity.rs",
-   "status": "residual-trap"
+   "status": "equal"
   },
   "tests/corpus/shapes.c::gcc-O0::mixed_fold": {
    "cause": "[gate-limitation] Gate limitation: an aggregate passed by value. The engine spills RDI/RSI to stack_m24/stack_m16 and reads byte/half/word at offsets 0/2/4 and quad from RSI. That is correct at the register level, so the gate should lift this, once it has a SysV aggregate classifier. Separately, the parameter home split into two frame scalars is the known P4 partition issue, not an equivalence problem here.",

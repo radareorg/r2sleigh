@@ -2741,12 +2741,7 @@
    "status": "equal"
   },
   "tests/gold/review.c::aarch64-gcc-O0::main": {
-   "cause": "[D693, P7] The first trap is main's call to dispatch (fcn_400ca4, bl at 0x400ef8), which writes three argument registers: x0 (add), x1 (argc) and x2, the 7 main set for find (mov w2, 7 at 0x400ed4), which find (fcn_400c14) keeps, its body never writing x2. dispatch writes x0 to x2 before its blr x2 and leaves x3 to x7 untouched, so registers past its two parameters reach an indirect call that states no arity: its arity is a floor of 2 (pdd: 'a register past them reaches an indirect call') and the call is a counted Floor gap. Equal before D693 (run 46569580548, 8398130c); red since run 46641288293 (e4dc6abe), bisected to f029e00f, where exact needs every slot past the count, not only the first, to reach no call its callee leaves unbounded. Closing fact: an arity the indirect call states (P7).",
-   "compared": "output",
-   "owner": "P7",
-   "reason": "r2sleigh_residual_void gap:CallNotRendered",
-   "site": "crates/r2ssa/src/arity.rs",
-   "status": "residual-trap"
+   "status": "equal"
   },
   "tests/gold/review.c::aarch64-gcc-O0::mul_div": {
    "status": "equal"
@@ -2796,12 +2791,7 @@
    "status": "equal"
   },
   "tests/gold/review.c::aarch64-gcc-O1::main": {
-   "cause": "[D693, P7] The first trap is main's call to dispatch (fcn_400a70, bl at 0x400c14), which writes three argument registers: x0 (add), x1 (argc) and x2, the 7 main set for find (mov w2, 7 at 0x400bf0), which find (fcn_400a24) keeps on every path (it writes x3 and x4, never x2). dispatch (mov x2, x0; blr x2) leaves x3 to x7 untouched, so registers past its two parameters reach an indirect call that states no arity: its arity is a floor of 2 (pdd: 'a register past them reaches an indirect call') and the call is a counted Floor gap. Equal before D693 (run 46569580548, 8398130c); red since run 46641288293 (e4dc6abe), bisected to f029e00f, where exact needs every slot past the count, not only the first, to reach no call its callee leaves unbounded. Closing fact: an arity the indirect call states (P7).",
-   "compared": "output",
-   "owner": "P7",
-   "reason": "r2sleigh_residual_void gap:CallNotRendered",
-   "site": "crates/r2ssa/src/arity.rs",
-   "status": "residual-trap"
+   "status": "equal"
   },
   "tests/gold/review.c::aarch64-gcc-O1::mul_div": {
    "status": "equal"

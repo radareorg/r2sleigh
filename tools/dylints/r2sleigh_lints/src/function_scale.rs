@@ -250,11 +250,6 @@ const STANDING_SCANS: &[(&str, &str, usize)] = &[
         1,
     ),
     (
-        "r2ssa::semantic::boundaries::convention_call_boundary",
-        "body_writes",
-        1,
-    ),
-    (
         "r2ssa::semantic::certificates::collect_prepared_function_certificates",
         "dispatch_operations",
         1,

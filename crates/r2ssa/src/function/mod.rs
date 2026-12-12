@@ -1449,15 +1449,21 @@ impl SsaArtifact {
         } = inputs;
         let callees =
             CalleeBoundaries::from_interfaces(arch, &callee_preserved_carriers, &callee_interfaces);
-        let mut machine_context = SourceMachineContext::from_blocks_with_interfaces_and_tail_calls(
-            blocks,
-            arch,
-            function_interface,
-            machine_roles,
-            conventions,
-            call_site_interfaces,
-            tail_call_identities,
-        );
+        let mut machine_context =
+            SourceMachineContext::from_blocks_with_interfaces_tail_calls_and_terminals(
+                blocks,
+                arch,
+                function_interface,
+                machine_roles,
+                conventions,
+                call_site_interfaces,
+                tail_call_identities,
+                &BTreeSet::new(),
+            );
+        // A callee that mints no contract is stated to its calls, as `sealed` states it.
+        let statements = crate::machine_context::CalleeStatement::of(&callee_interfaces);
+        machine_context.set_callee_statements(&statements);
+        machine_context.bind_call_reads();
         machine_context.set_callee_preserved(callees.preserved().clone());
         if let Some(dereferenced) = dereferenced {
             machine_context.set_callee_dereferenced(dereferenced);

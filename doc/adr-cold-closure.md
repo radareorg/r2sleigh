@@ -2274,6 +2274,51 @@ and is no input here.
 - **Glibc pad (OR31).** `allocator::workers` keeps the 64 MiB `M_TOP_PAD` on D719's measure
   (vim and bash 0.3 s slower without it at W = 64); its comment states that reason, not the load.
 
+## D669 as built: a call past a floor that may read nothing it is not passed
+
+- **Rule.** A floor callee's settled statement lists the registers past its count a call may read
+  (`SourceArityFloor::past`, D694: a sound upper bound). One reading of it serves every caller:
+  `SourceFunctionInterface::may_read_past_with` answers none where the parameters bound the reads,
+  the list, or any (`None`) for a variadic tail, an uncited row or a floor that lists nothing;
+  `arity.rs` `may_read_of` and `CalleeStatement::past` both read it. The boundary renders a call to
+  a floor with exactly the floor's arguments only where (a) no slot it wrote past the floor overlaps
+  a register the callee may read (`boundaries.rs` `unread_past`), and (b) no register the callee
+  may read outside the integer slots the count scanned (`xmm`/`v` registers, every argument register
+  where the list is `None`) may hold an argument by the count's own tests (`Unscanned::handed`): a
+  call's leftover ends a count, an arrival is an argument only where it is this function's own
+  parameter, and any other value, or one no walk resolves, is one where the body writes the
+  register other than as a call's clobber (`BodyWrites`, one index per function, which the
+  integer scan's unresolved merges now read too).
+  Anything else keeps the `Floor` refusal (W7), its `written` counting both.
+- **Proof sketch.** Positions below the floor are read whatever reaches them. A register outside
+  the callee's may-read set is read by no execution of it or of a call it hands a slot to (D694's
+  lattice), so dropping it changes no value. A register inside the set that the count never
+  scanned is dropped only where nothing the caller put there can be an argument: (b) is the
+  integer scan's own test applied to it, so the two classes cannot disagree.
+- **The bug this closes.** As first built, (b) was missing: a floor listing `xmm0` (`d` hands it
+  to `call rax`) rendered `d(5, 7)` while the caller wrote `xmm0`, whether the caller wrote the
+  floor's integers or more; member_call gcc-O2 `main` rendered `ops_scale(&o)`, dropping the
+  `(double)argc` the source passes. Pinned on x86-64 and AArch64 by `arity.rs`
+  `a_call_writing_a_float_register_its_floor_may_read_stays_a_gap` and in `boundaries.rs`.
+- **Cost.** `O(extra × listed)` for (a); for (b) one reaching walk per register the callee may read
+  outside the scan (at most `R` per call to a floor), each asking `BodyWrites` in `O(log V)`.
+- **Measured** (CI shell, `sleigh,oracles`, against r20-d776). bash `aa; afi; pdd` over its 1,568
+  functions, counted by gap comment: `arity-floor` call gaps 308 → 253, `CallNotRendered`
+  2,272 → 2,222, residuals 6,307 → 6,158; functions whose own parameters are a floor 800 → 800 (a
+  callee fact this rule does not move). Census: two functions moved, shapes gcc-O0 `main` (now
+  `shape_function_pointer(a, b)` as the source writes it) and member_call gcc-O2 `main` (43 → 47
+  residuals: `ops_release` and `ops_scale` stay gaps, since `main` leaves a written `xmm0` each
+  may hand to its indirect call; `ops_scale` reads it). Equivalence: x86-64 64 → 63 residual
+  traps (shapes gcc-O0 `main`), aarch64 63 → 61 (review.c gcc-O0 and gcc-O1 `main`), 0 differs.
+  Counted instructions (W = 1, median of three): 0pack `pdd @ 0x58e3d0` +0.11%, vim
+  `afi; pdd @ 0x1d52a0` +0.26%, pumasim `pdd @ 0x23fdf0` +0.25%, where 21 calls to
+  `QPushButton::setGeometry` (external) become gaps: the caller leaves a written `xmm0` the
+  callee hands to its virtual call.
+- **Left.** The floors themselves (the gate "floors 836 down"): bash's (796 by the survey's
+  count) are a callee fact, moved by D705, D701 and D242, never here. `dispatch(add, argc)` hands
+  the slot `main` wrote (x86-64 `rdx`, the 7 `find` keeps) to its indirect call: only an arity
+  that call states closes it (P7, D668).
+
 ## What it deletes
 
 - In `resolved.rs`: `arity_owners` (history), `arity_open` (history), the arity half of `member_owned` (history), the count and

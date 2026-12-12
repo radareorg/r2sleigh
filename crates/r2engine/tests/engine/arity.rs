@@ -934,6 +934,149 @@ fn under_aa_a_cycle_through_an_indirect_call_stays_a_floor() {
     assert!(!text.contains("g(5"), "{text}");
 }
 
+/// review.c's `dispatch(fn, a)`, writing `edx` before `call rax`: a floor of two listing `rcx` to
+/// `r9`, never `rdx`; `three` writes `edi` to `edx` before calling it, `four` `ecx` as well.
+const DISPATCH_PAST_A_WRITTEN_SLOT: &[u8] = &[
+    0x48, 0x89, 0xf8, // 1000 mov rax, rdi
+    0x89, 0xf7, // 1003 mov edi, esi
+    0xba, 0x01, 0x00, 0x00, 0x00, // 1005 mov edx, 1
+    0xff, 0xd0, // 100a call rax
+    0xc3, // 100c ret
+    0xcc, 0xcc, 0xcc, // 100d padding
+    0xbf, 0x05, 0x00, 0x00, 0x00, // 1010 mov edi, 5
+    0xbe, 0x07, 0x00, 0x00, 0x00, // 1015 mov esi, 7
+    0xba, 0x09, 0x00, 0x00, 0x00, // 101a mov edx, 9
+    0xe8, 0xdc, 0xff, 0xff, 0xff, // 101f call 0x1000
+    0xc3, // 1024 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1025 padding
+    0xbf, 0x05, 0x00, 0x00, 0x00, // 1030 mov edi, 5
+    0xbe, 0x07, 0x00, 0x00, 0x00, // 1035 mov esi, 7
+    0xba, 0x09, 0x00, 0x00, 0x00, // 103a mov edx, 9
+    0xb9, 0x0b, 0x00, 0x00, 0x00, // 103f mov ecx, 11
+    0xe8, 0xb7, 0xff, 0xff, 0xff, // 1044 call 0x1000
+    0xc3, // 1049 ret
+];
+
+/// A floor lists what a call may read past it (D694): a call writing only unlisted slots past the
+/// floor passes exactly the floor, `d(5, 7)`; one writing a listed slot stays a gap (D669).
+#[test]
+fn a_call_past_a_floor_passes_the_floor_where_the_callee_lists_no_written_slot() {
+    let functions = [
+        ("d", BASE, 0x0d),
+        ("three", BASE + 0x10, 0x15),
+        ("four", BASE + 0x30, 0x1a),
+    ];
+    let three = surveyed(DISPATCH_PAST_A_WRITTEN_SLOT, &functions, BASE + 0x10);
+    assert!(three.contains("d(5, 7)"), "{three}");
+    assert!(!three.contains("a floor), and this call writes"), "{three}");
+    let four = surveyed(DISPATCH_PAST_A_WRITTEN_SLOT, &functions, BASE + 0x30);
+    assert!(
+        four.contains("call to d: its arity is only at least 2 (a floor), and this call writes 4"),
+        "{four}"
+    );
+    assert!(!four.contains("d(5, 7"), "{four}");
+}
+
+/// `d` of `DISPATCH_PAST_A_WRITTEN_SLOT`, handing `xmm0` on to `call rax` unwritten; `fp` writes
+/// `edi`, `esi` and `xmm0` before calling it, `fp_past` `edx` as well.
+const DISPATCH_PAST_A_FLOAT: &[u8] = &[
+    0x48, 0x89, 0xf8, // 1000 mov rax, rdi
+    0x89, 0xf7, // 1003 mov edi, esi
+    0xba, 0x01, 0x00, 0x00, 0x00, // 1005 mov edx, 1
+    0xff, 0xd0, // 100a call rax
+    0xc3, // 100c ret
+    0xcc, 0xcc, 0xcc, // 100d padding
+    0xbf, 0x05, 0x00, 0x00, 0x00, // 1010 mov edi, 5
+    0xbe, 0x07, 0x00, 0x00, 0x00, // 1015 mov esi, 7
+    0x66, 0x0f, 0xef, 0xc0, // 101a pxor xmm0, xmm0
+    0xe8, 0xdd, 0xff, 0xff, 0xff, // 101e call 0x1000
+    0xc3, // 1023 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1024 padding
+    0xbf, 0x05, 0x00, 0x00, 0x00, // 1030 mov edi, 5
+    0xbe, 0x07, 0x00, 0x00, 0x00, // 1035 mov esi, 7
+    0xba, 0x09, 0x00, 0x00, 0x00, // 103a mov edx, 9
+    0x66, 0x0f, 0xef, 0xc0, // 103f pxor xmm0, xmm0
+    0xe8, 0xb8, 0xff, 0xff, 0xff, // 1043 call 0x1000
+    0xc3, // 1048 ret
+];
+
+/// The same shapes on AArch64: `d` (`mov x16, x0; mov w0, w1; mov w2, 1; blr x16`) hands `d0` on
+/// unwritten; `fp` writes `w0`, `w1` and `d0`, `three` `w0` to `w2`, `fp_past` all four.
+const AARCH64_DISPATCH_PAST_A_FLOAT: &[u8] = &[
+    0xfd, 0x7b, 0xbf, 0xa9, // 1000 stp x29, x30, [sp, -16]!
+    0xfd, 0x03, 0x00, 0x91, // 1004 mov x29, sp
+    0xf0, 0x03, 0x00, 0xaa, // 1008 mov x16, x0
+    0xe0, 0x03, 0x01, 0x2a, // 100c mov w0, w1
+    0x22, 0x00, 0x80, 0x52, // 1010 mov w2, 1
+    0x00, 0x02, 0x3f, 0xd6, // 1014 blr x16
+    0xfd, 0x7b, 0xc1, 0xa8, // 1018 ldp x29, x30, [sp], 16
+    0xc0, 0x03, 0x5f, 0xd6, // 101c ret
+    0xfd, 0x7b, 0xbf, 0xa9, // 1020 stp x29, x30, [sp, -16]!
+    0xfd, 0x03, 0x00, 0x91, // 1024 mov x29, sp
+    0xa0, 0x00, 0x80, 0x52, // 1028 mov w0, 5
+    0xe1, 0x00, 0x80, 0x52, // 102c mov w1, 7
+    0xe0, 0x03, 0x67, 0x9e, // 1030 fmov d0, xzr
+    0xf3, 0xff, 0xff, 0x97, // 1034 bl 0x1000
+    0xfd, 0x7b, 0xc1, 0xa8, // 1038 ldp x29, x30, [sp], 16
+    0xc0, 0x03, 0x5f, 0xd6, // 103c ret
+    0xfd, 0x7b, 0xbf, 0xa9, // 1040 stp x29, x30, [sp, -16]!
+    0xfd, 0x03, 0x00, 0x91, // 1044 mov x29, sp
+    0xa0, 0x00, 0x80, 0x52, // 1048 mov w0, 5
+    0xe1, 0x00, 0x80, 0x52, // 104c mov w1, 7
+    0x22, 0x01, 0x80, 0x52, // 1050 mov w2, 9
+    0xeb, 0xff, 0xff, 0x97, // 1054 bl 0x1000
+    0xfd, 0x7b, 0xc1, 0xa8, // 1058 ldp x29, x30, [sp], 16
+    0xc0, 0x03, 0x5f, 0xd6, // 105c ret
+    0xfd, 0x7b, 0xbf, 0xa9, // 1060 stp x29, x30, [sp, -16]!
+    0xfd, 0x03, 0x00, 0x91, // 1064 mov x29, sp
+    0xa0, 0x00, 0x80, 0x52, // 1068 mov w0, 5
+    0xe1, 0x00, 0x80, 0x52, // 106c mov w1, 7
+    0x22, 0x01, 0x80, 0x52, // 1070 mov w2, 9
+    0xe0, 0x03, 0x67, 0x9e, // 1074 fmov d0, xzr
+    0xe2, 0xff, 0xff, 0x97, // 1078 bl 0x1000
+    0xfd, 0x7b, 0xc1, 0xa8, // 107c ldp x29, x30, [sp], 16
+    0xc0, 0x03, 0x5f, 0xd6, // 1080 ret
+];
+
+/// A float register the floor may read is an argument the integer count never sees: a call writing
+/// one stays a gap whether it writes the floor's integers or more, on both arches (D669).
+#[test]
+fn a_call_writing_a_float_register_its_floor_may_read_stays_a_gap() {
+    let x86 = [
+        ("d", BASE, 0x0d),
+        ("fp", BASE + 0x10, 0x14),
+        ("fp_past", BASE + 0x30, 0x19),
+    ];
+    let arm = [
+        ("d", BASE, 0x20),
+        ("fp", BASE + 0x20, 0x20),
+        ("three", BASE + 0x40, 0x20),
+        ("fp_past", BASE + 0x60, 0x24),
+    ];
+    let aarch64 = |root| {
+        let literal = Literal::of_code(AARCH64_DISPATCH_PAST_A_FLOAT, &arm).in_aarch64();
+        let mut open = OpenProgram::of(literal);
+        open.analyse_program().expect("it surveys");
+        let rendered = open.rendered(root).expect("it renders");
+        rendered.response.output.into_text()
+    };
+    let three = aarch64(BASE + 0x40);
+    assert!(three.contains("d(5, 7)"), "{three}");
+    let gaps = [
+        (surveyed(DISPATCH_PAST_A_FLOAT, &x86, BASE + 0x10), 3),
+        (surveyed(DISPATCH_PAST_A_FLOAT, &x86, BASE + 0x30), 4),
+        (aarch64(BASE + 0x20), 3),
+        (aarch64(BASE + 0x60), 4),
+    ];
+    for (text, written) in gaps {
+        let gap = format!(
+            "call to d: its arity is only at least 2 (a floor), and this call writes {written}"
+        );
+        assert!(text.contains(&gap), "{text}");
+        assert!(!text.contains("d(5, 7"), "{text}");
+    }
+}
+
 /// Why the function at `BASE` is only a floor of arity, as recovery states it (ROADMAP D37).
 fn floor_cause(literal: Literal) -> Vec<SourceFloorCause> {
     let mut open = OpenProgram::of(literal);

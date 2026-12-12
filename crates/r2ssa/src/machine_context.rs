@@ -2214,6 +2214,39 @@ mod tests {
         }
     }
 
+    /// A floor callee's statement carries the registers its floor lists past the parameters; a
+    /// variadic one's carries none, since its tail may read any (D669).
+    #[test]
+    fn a_floor_statement_carries_the_registers_its_floor_lists() {
+        use r2source::convention::SlotClass;
+        let slot = r2source::SourceSlot {
+            id: 0,
+            class: SlotClass::Integer,
+            basis: r2source::Basis::Decoded,
+        };
+        let rdi = register_storage(0x38, 8);
+        let rdx = register_storage(0x10, 8);
+        let interface = r2source::SourceFunctionInterface::new(
+            b"callee".to_vec(),
+            r2source::ConventionId::SysVAmd64,
+            [r2source::SourceAbiParameterSpec::new(0, rdi, slot)],
+            r2source::SourceFunctionReturn::Void,
+            Vec::<r2source::SourceStackSlotSpec>::new(),
+        )
+        .expect("an interface");
+        let floor = r2source::SourceArityFloor::of([r2source::SourceFloorCause::HandedOn(
+            r2source::SourceUnprovenCall::Indirect,
+        )])
+        .expect("a floor")
+        .reading_past([rdx]);
+        let floored = interface.with_arity_floor(floor);
+        let variadic = floored.clone().with_variadic_tail();
+        let statements = CalleeStatement::of(&BTreeMap::from([(1, floored), (2, variadic)]));
+        assert_eq!(statements[&1].arity, crate::SourceArity::AtLeast(1));
+        assert_eq!(statements[&1].past.as_deref(), Some(&[rdx][..]));
+        assert_eq!(statements[&2].past, None);
+    }
+
     /// The context of an empty body under `arch`.
     fn context_of(arch: &ArchSpec) -> SourceMachineContext {
         SourceMachineContext::from_blocks(&[], Some(&crate::Arch::from(arch.clone())))
@@ -3919,6 +3952,8 @@ pub(crate) struct CalleeStatement {
     pub(crate) reads: Option<Vec<crate::SourceParameterLocation>>,
     /// Each formal's home at the call, holes included, in parameter order (psABI 3.2.3, D546).
     pub(crate) homes: Option<Box<[crate::SourceParameterLocation]>>,
+    /// Past a floor, the argument registers a call may read; `None` where any may be (D669).
+    pub(crate) past: Option<Box<[CanonicalStorageId]>>,
 }
 
 impl CalleeStatement {
@@ -3972,6 +4007,7 @@ impl CalleeStatement {
                         .unproven_result()
                         .and_then(r2source::SourceUnprovenResult::seed),
                     carriers: interface.result_carriers(),
+                    past: (interface.may_read_past_with(interface.arity_floor())).map(Box::from),
                 },
             )
         });

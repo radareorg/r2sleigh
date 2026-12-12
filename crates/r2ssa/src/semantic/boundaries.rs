@@ -1025,15 +1025,39 @@ pub(crate) fn reaching_stack_slot_value(
     agreed
 }
 
-/// Whether the body writes `slot` anywhere other than as a call's clobber. O(values).
-fn body_writes(graph: &SsaGraph, slot: CanonicalStorageId) -> bool {
-    graph.values.iter().any(|value| {
-        value
-            .canonical_storage
-            .is_some_and(|storage| register_storages_overlap(storage, slot))
-            && graph.written_by_body(value.id)
-            && !value_is_call_clobber(graph, value.id)
-    })
+/// The registers the body writes other than as a call's clobber, indexed at the first question in
+/// `O(values log values)`; each `writes` then costs `O(log values)` plus the overlaps.
+#[derive(Default)]
+pub(crate) struct BodyWrites(std::cell::OnceCell<(BTreeSet<CanonicalStorageId>, u64)>);
+
+impl BodyWrites {
+    fn index(graph: &SsaGraph) -> (BTreeSet<CanonicalStorageId>, u64) {
+        let written = (graph.values.iter())
+            .filter(|value| {
+                graph.written_by_body(value.id) && !value_is_call_clobber(graph, value.id)
+            })
+            .filter_map(|value| value.canonical_storage)
+            .filter(|storage| storage.space == CanonicalStorageSpace::Register)
+            .collect::<BTreeSet<_>>();
+        let widest = (written.iter())
+            .map(|storage| u64::from(storage.size))
+            .max();
+        (written, widest.unwrap_or(0))
+    }
+
+    /// Whether the body of `graph` writes a byte of `slot` anywhere other than as a call's clobber.
+    fn writes(&self, graph: &SsaGraph, slot: CanonicalStorageId) -> bool {
+        let (written, widest) = self.0.get_or_init(|| Self::index(graph));
+        // Only a write starting at most `widest` below the slot and before its end shares a byte.
+        let at = |offset| CanonicalStorageId {
+            space: CanonicalStorageSpace::Register,
+            offset,
+            size: 0,
+        };
+        let below = at(slot.offset.saturating_sub(*widest));
+        let end = at(slot.offset.saturating_add(u64::from(slot.size)));
+        (written.range(below..end)).any(|written| register_storages_overlap(*written, slot))
+    }
 }
 
 /// The merges that can hand a call what this function was handed: the phis an arrival reaches
@@ -1073,7 +1097,7 @@ pub(crate) fn convention_call_boundary(
     op_index: usize,
     stated: Option<&crate::machine_context::CalleeStatement>,
     entry_values: &BTreeMap<CanonicalStorageId, Option<ValueId>>,
-    written_anywhere: &mut BTreeMap<CanonicalStorageId, bool>,
+    body_writes: &BodyWrites,
     arrival_merges: &crate::dense::IdSet<ValueId>,
     mut stack_pointer: Option<&mut ReachingStorage<'_>>,
     walks: Option<&std::cell::RefCell<super::ReachingWalks>>,
@@ -1216,10 +1240,7 @@ pub(crate) fn convention_call_boundary(
             Some(_) | None => {
                 // A merge the walk cannot resolve may hold an argument where the body writes the
                 // register at all; a merge of arrivals and call clobbers holds none.
-                let unseen_write = reaching.is_none()
-                    && *written_anywhere
-                        .entry(*slot)
-                        .or_insert_with(|| body_writes(graph, *slot));
+                let unseen_write = reaching.is_none() && body_writes.writes(graph, *slot);
                 if unseen_write || own_parameter(*slot) {
                     r2il::refusal_evidence!(
                         "convention-arity-unproven",
@@ -1311,18 +1332,16 @@ pub(crate) fn convention_call_boundary(
         }
     }
 
-    // A floor is no call's contract: a slot the count found past it is shown, never proven (W7).
-    let past_floor = arity.is_some() && arguments.len() > at_least;
-    if past_floor && unproven.is_none() {
-        r2il::refusal_evidence!(
-            "convention-arity-floor",
-            "callsite ({block_addr:#x}, {op_index}) calls a callee that takes at least {at_least} arguments; this body wrote {}",
-            arguments.len()
-        );
-        unproven = Some(CallBoundaryRefusal::Floor {
-            floor: position(at_least),
-            written: position(arguments.len()),
-        });
+    // A floor is no call's contract: a slot the count found past it is shown, never proven (W7),
+    // unless the callee may read none of them, nor a register the count never looked at (D669).
+    if arity.is_some() && unproven.is_none() {
+        let unscanned = Unscanned {
+            slots: &slots,
+            past: stated.and_then(|statement| statement.past.as_deref()),
+            own_parameter: &own_parameter,
+        };
+        let handed = unscanned.handed(&at, machine_context, convention, body_writes);
+        unproven = unscanned.floor(&mut arguments, at_least, handed, &at);
     }
     // What the scan found under a convention that assigns by type is shown, never proven (D744).
     unproven = assigned_by_type(convention, (block_addr, op_index)).or(unproven);
@@ -1347,6 +1366,105 @@ fn assigned_by_type(
         convention.id
     );
     Some(CallBoundaryRefusal::AssignedByType)
+}
+
+/// Whether a floor callee that may read only `past` beyond its parameters reads none of `extra`, the
+/// slots a call wrote past them: a register outside the list, never a stack slot. O(extra × past).
+fn unread_past(extra: &[SourceCallArgumentFact], past: Option<&[CanonicalStorageId]>) -> bool {
+    let Some(past) = past else {
+        return false;
+    };
+    let listed = |slot: &CanonicalStorageId| past.iter().any(|read| read.overlaps(*slot));
+    extra.iter().all(|argument| match &argument.slot {
+        CallBoundarySlot::Register { storage, .. } => !listed(storage),
+        CallBoundarySlot::Stack(_) => false,
+    })
+}
+
+/// What a call to a floor leaves unscanned: the `slots` the count read, the registers the callee
+/// may read past its floor (`None`: any), and the count's own tests of a slot (D669).
+struct Unscanned<'a> {
+    slots: &'a [CanonicalStorageId],
+    past: Option<&'a [CanonicalStorageId]>,
+    own_parameter: &'a dyn Fn(CanonicalStorageId) -> bool,
+}
+
+impl Unscanned<'_> {
+    /// How many registers the callee may read outside the scanned slots (every argument register
+    /// where `past` is `None`) may hold an argument, by the count's own tests. O(registers) walks.
+    fn handed(
+        &self,
+        at: &CallPosition<'_>,
+        machine_context: &SourceMachineContext,
+        convention: &r2source::ConventionModel,
+        body_writes: &BodyWrites,
+    ) -> usize {
+        use r2source::convention::SlotClass;
+        let any = (self.past.is_none())
+            .then_some([SlotClass::Integer, SlotClass::Float])
+            .into_iter()
+            .flatten()
+            .flat_map(|class| convention.arguments(class));
+        let may_read = self.past.into_iter().flatten().chain(any);
+        let scanned = |register: &CanonicalStorageId| {
+            (self.slots.iter()).any(|slot| slot.overlaps(*register))
+        };
+        let mut handed = 0;
+        for register in may_read.filter(|register| !scanned(register)).copied() {
+            let reaching = reaching_abi_value_at(at, machine_context, register, false);
+            // As the count reads a slot: a call's leftover ends it, an arrival is a parameter's,
+            // and any other value (or one no walk resolves) is an argument where the body writes it.
+            let may = match reaching {
+                Some(ReachingAbiState::Value(value)) if value_is_call_clobber(at.graph, value) => {
+                    false
+                }
+                Some(ReachingAbiState::PreservedEntry) => (self.own_parameter)(register),
+                Some(ReachingAbiState::Value(_)) | None => {
+                    body_writes.writes(at.graph, register) || (self.own_parameter)(register)
+                }
+            };
+            if may {
+                r2il::refusal_evidence!(
+                    "convention-arity-floor",
+                    "callsite ({:#x}, {}) may hand {register:?} past the scan: {reaching:?}",
+                    at.block_addr,
+                    at.op_index
+                );
+                handed += 1;
+            }
+        }
+        handed
+    }
+
+    /// The call takes exactly the floor where it hands nothing unscanned and wrote no slot past the
+    /// floor the callee may read; else the floor is its refusal, counting both. O(extra × listed).
+    fn floor(
+        &self,
+        arguments: &mut Vec<SourceCallArgumentFact>,
+        at_least: usize,
+        handed: usize,
+        at: &CallPosition<'_>,
+    ) -> Option<CallBoundaryRefusal> {
+        let extra = arguments.get(at_least..).unwrap_or_default();
+        if handed == 0 && unread_past(extra, self.past) {
+            arguments.truncate(at_least);
+            return None;
+        }
+        if handed == 0 && extra.is_empty() {
+            return None;
+        }
+        let written = arguments.len() + handed;
+        r2il::refusal_evidence!(
+            "convention-arity-floor",
+            "callsite ({:#x}, {}) calls a callee that takes at least {at_least} arguments; this body wrote {written}",
+            at.block_addr,
+            at.op_index
+        );
+        Some(CallBoundaryRefusal::Floor {
+            floor: position(at_least),
+            written: position(written),
+        })
+    }
 }
 
 /// A count or slot position as a refusal states it.
@@ -1618,8 +1736,8 @@ pub(crate) fn collect_source_boundary_facts(
     let formals = (facts.parameters.values())
         .filter_map(SourceFormalParameterFact::value)
         .collect::<Vec<_>>();
-    // Whether the body writes each argument register an unseen slot asks of, found once per register.
-    let mut written_anywhere = BTreeMap::new();
+    // Which registers the body writes, indexed once for every slot a count cannot see (D669).
+    let body_writes = BodyWrites::default();
     let arrival_merges = merges_of_arrivals(graph);
     // Each entry carrier's widest read, found once for every boundary that asks (D105).
     let held_widths = std::cell::OnceCell::new();
@@ -1989,7 +2107,7 @@ pub(crate) fn collect_source_boundary_facts(
                 op_index,
                 stated,
                 &entry_values,
-                &mut written_anywhere,
+                &body_writes,
                 &arrival_merges,
                 stack_pointer_states.as_mut(),
                 Some(&walks),
@@ -3283,6 +3401,244 @@ mod tests {
             callee_offset: 8,
         };
         assert_eq!(call_slots(&integer, Some(&homes), 6), Err(5));
+    }
+
+    /// Toy SysV registers: four integer and two float argument slots, `rax` and `xmm0` results.
+    const RAX: u64 = 0;
+    const RDI: u64 = 8;
+    const RSI: u64 = 16;
+    const RDX: u64 = 24;
+    const RCX: u64 = 32;
+    const XMM0: u64 = 64;
+    const XMM1: u64 = 72;
+    const COND: u64 = 80;
+
+    fn reg(offset: u64) -> CanonicalStorageId {
+        CanonicalStorageId::from_varnode(&Varnode::register(offset, 8))
+    }
+
+    fn copy(offset: u64, value: u64) -> R2ILOp {
+        R2ILOp::Copy {
+            dst: Varnode::register(offset, 8),
+            src: Varnode::constant(value, 8),
+        }
+    }
+
+    fn call(target: u64) -> R2ILOp {
+        R2ILOp::Call {
+            target: Varnode {
+                space: SpaceId::Ram,
+                offset: target,
+                size: 8,
+            },
+        }
+    }
+
+    /// The boundary of the last call in `blocks` (to `0x2000`, a floor of `rdi` and `rsi` listing
+    /// `past`, where `floor` holds), in a caller that takes no parameter.
+    fn floor_call(
+        blocks: Vec<(u64, Vec<R2ILOp>)>,
+        floor: bool,
+        past: Option<&[u64]>,
+    ) -> SourceCallBoundaryFact {
+        use r2source::convention::SlotClass;
+        let mut arch = r2il::ArchSpec::new("x86-64");
+        arch.addr_size = 8;
+        let names = ["rax", "rdi", "rsi", "rdx", "rcx", "xmm0", "xmm1", "cond"];
+        let offsets = [RAX, RDI, RSI, RDX, RCX, XMM0, XMM1, COND];
+        for (name, offset) in names.into_iter().zip(offsets) {
+            arch.add_register(r2il::RegisterDef::new(name, offset, 8));
+        }
+        let blocks = (blocks.into_iter())
+            .map(|(addr, ops)| {
+                let mut block = R2ILBlock::new(addr, 4 * ops.len() as u32);
+                for (at, op) in (addr..).step_by(4).zip(ops) {
+                    block.push_from(op, at);
+                }
+                block
+            })
+            .collect::<Vec<_>>();
+        let integer = [RDI, RSI, RDX, RCX].map(reg);
+        let conventions = r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
+            .arguments(SlotClass::Integer, integer)
+            .arguments(SlotClass::Float, [XMM0, XMM1].map(reg))
+            .result(SlotClass::Integer, reg(RAX))
+            .result(SlotClass::Float, reg(XMM0))
+            .killed([RAX, RDI, RSI, RDX, RCX, XMM0, XMM1].map(reg))
+            .conventions();
+        let interface = |name: &[u8], parameters: &[CanonicalStorageId]| {
+            let parameters = (parameters.iter().enumerate()).map(|(index, storage)| {
+                let slot = r2source::SourceSlot {
+                    id: index as u32,
+                    class: SlotClass::Integer,
+                    basis: r2source::Basis::Decoded,
+                };
+                r2source::SourceAbiParameterSpec::new(index as u32, *storage, slot)
+            });
+            r2source::SourceFunctionInterface::new(
+                name.to_vec(),
+                r2source::ConventionId::SysVAmd64,
+                parameters.collect::<Vec<_>>(),
+                r2source::SourceFunctionReturn::Void,
+                Vec::<r2source::SourceStackSlotSpec>::new(),
+            )
+            .expect("an interface")
+        };
+        let handed = r2source::SourceFloorCause::HandedOn(r2source::SourceUnprovenCall::Indirect);
+        let callee = interface(b"callee", &integer[..2]);
+        let callee = match (floor, past) {
+            (false, _) => None,
+            (true, None) => Some(
+                callee.with_arity_floor(r2source::SourceArityFloor::of([handed]).expect("a floor")),
+            ),
+            (true, Some(past)) => Some(
+                callee.with_arity_floor(
+                    (r2source::SourceArityFloor::of([handed]).expect("a floor"))
+                        .reading_past(past.iter().map(|offset| reg(*offset))),
+                ),
+            ),
+        };
+        let artifact = crate::SsaArtifact::for_decompile_with(
+            &blocks,
+            crate::DecompileInputs {
+                arch: Some(&crate::Arch::from(arch)),
+                function_interface: Some(interface(b"caller", &[])),
+                conventions: Some(conventions),
+                callee_interfaces: callee.into_iter().map(|callee| (0x2000, callee)).collect(),
+                ..Default::default()
+            },
+        )
+        .expect("an artifact");
+        let calls = artifact.facts().boundaries.calls.values();
+        calls.last().expect("a call").clone()
+    }
+
+    /// A register a floor may read outside the integer slots the count scans is an argument where
+    /// the body leaves a value in it: written, a result, or an unresolved merge it writes (D669).
+    #[test]
+    fn a_register_a_floor_may_read_past_the_scanned_slots_keeps_the_floor_gap() {
+        let floor = |written| Some(CallBoundaryRefusal::Floor { floor: 2, written });
+        let two = || vec![copy(RDI, 5), copy(RSI, 7)];
+        let gap = |ops: Vec<R2ILOp>, past: Option<&[u64]>| {
+            let ops = ops.into_iter().chain([call(0x2000)]).collect();
+            floor_call(vec![(0x1000, ops)], true, past).refusal
+        };
+        let rendered = |ops: Vec<R2ILOp>, past: Option<&[u64]>| {
+            let ops = ops.into_iter().chain([call(0x2000)]).collect();
+            let boundary = floor_call(vec![(0x1000, ops)], true, past);
+            (boundary.refusal, boundary.arguments.len())
+        };
+        let with = |extra: &[R2ILOp]| two().into_iter().chain(extra.iter().cloned()).collect();
+        // A listed float register written: the call writes three, whatever the integers say.
+        assert_eq!(gap(with(&[copy(XMM1, 0)]), Some(&[XMM1])), floor(3));
+        assert_eq!(gap(with(&[copy(XMM1, 0)]), None), floor(3));
+        assert_eq!(
+            gap(with(&[copy(RDX, 9), copy(XMM1, 0)]), Some(&[XMM1])),
+            floor(4)
+        );
+        // A listed integer written past the floor is one argument, counted once.
+        assert_eq!(gap(with(&[copy(RDX, 9)]), Some(&[RDX])), floor(3));
+        // A listed register at offset zero the body writes is one too, its write found by its bytes.
+        assert_eq!(gap(with(&[copy(RAX, 1)]), Some(&[RAX])), floor(3));
+        // Unlisted, unwritten or no floor at all: the call passes exactly the floor, or its count.
+        assert_eq!(rendered(with(&[copy(RDX, 9)]), Some(&[RCX])), (None, 2));
+        assert_eq!(rendered(two(), None), (None, 2));
+        assert_eq!(rendered(with(&[copy(XMM1, 0)]), Some(&[XMM0])), (None, 2));
+        let unstated = with(&[copy(XMM1, 0), call(0x2000)]);
+        let unstated = floor_call(vec![(0x1000, unstated)], false, None).refusal;
+        assert!(
+            !matches!(unstated, Some(CallBoundaryRefusal::Floor { .. })),
+            "{unstated:?}"
+        );
+        // What an earlier call left ends a count, as it ends the integer scan, written before or not.
+        let ops = [copy(XMM1, 0), call(0x3000)]
+            .into_iter()
+            .chain(two())
+            .chain([call(0x2000)]);
+        let after = floor_call(vec![(0x1000, ops.collect())], true, Some(&[XMM0, XMM1]));
+        assert_eq!(after.refusal, None);
+        // A merge of the arrival with a write the walk cannot resolve is the write's.
+        let branch = R2ILOp::CBranch {
+            target: Varnode::constant(0x1008, 8),
+            cond: Varnode::register(COND, 1),
+        };
+        let merged = vec![
+            (0x1000, vec![branch]),
+            (0x1004, vec![copy(XMM1, 0)]),
+            (0x1008, with(&[call(0x2000)])),
+        ];
+        assert_eq!(floor_call(merged, true, Some(&[XMM1])).refusal, floor(3));
+        // A merge of the arrival with a call's leftover, the body writing the register nowhere, is none.
+        let branch = R2ILOp::CBranch {
+            target: Varnode::constant(0x1008, 8),
+            cond: Varnode::register(COND, 1),
+        };
+        let left = vec![
+            (0x1000, vec![branch]),
+            (0x1004, vec![call(0x3000)]),
+            (0x1008, with(&[call(0x2000)])),
+        ];
+        assert_eq!(floor_call(left, true, Some(&[XMM1])).refusal, None);
+        // Such a merge in a register whose neighbour the body writes is still none: no byte is shared.
+        let adjacent = |past: u64, written: u64| {
+            let branch = R2ILOp::CBranch {
+                target: Varnode::constant(0x100c, 8),
+                cond: Varnode::register(COND, 1),
+            };
+            let blocks = vec![
+                (0x1000, vec![copy(written, 0), branch]),
+                (0x1008, vec![call(0x3000)]),
+                (0x100c, with(&[call(0x2000)])),
+            ];
+            floor_call(blocks, true, Some(&[past])).refusal
+        };
+        assert_eq!(adjacent(XMM0, XMM1), None);
+        assert_eq!(adjacent(XMM1, XMM0), None);
+    }
+
+    /// A slot written past a floor is unread only where no listed register overlaps it, and a
+    /// stack slot or an unlisted floor may always be read (D669).
+    #[test]
+    fn a_slot_past_a_floor_is_unread_only_outside_what_the_floor_lists() {
+        let register = |offset, size| CanonicalStorageId {
+            space: CanonicalStorageSpace::Register,
+            offset,
+            size,
+        };
+        let written = |storage| SourceCallArgumentFact {
+            slot: CallBoundarySlot::Register { index: 2, storage },
+            value: SourceCallArgumentValue::PreservedEntry,
+            lane_of: None,
+        };
+        let (rdx, rcx) = (register(0x10, 8), register(0x08, 8));
+        let edx = written(register(0x10, 4));
+        assert!(unread_past(&[], Some(&[])));
+        assert!(unread_past(std::slice::from_ref(&edx), Some(&[rcx])));
+        assert!(!unread_past(std::slice::from_ref(&edx), Some(&[rdx])));
+        // The byte just past the slot, and the byte just below it, are other registers' bytes.
+        assert!(unread_past(
+            &[written(register(0x10, 8))],
+            Some(&[register(0x18, 1)])
+        ));
+        assert!(unread_past(
+            &[written(register(0x10, 8))],
+            Some(&[register(0x0f, 1)])
+        ));
+        assert!(!unread_past(
+            &[written(register(0x10, 8))],
+            Some(&[register(0x17, 1)])
+        ));
+        assert!(!unread_past(
+            &[written(register(0x17, 1))],
+            Some(&[register(0x10, 8)])
+        ));
+        assert!(!unread_past(std::slice::from_ref(&edx), None));
+        let stacked = SourceCallArgumentFact {
+            slot: CallBoundarySlot::Stack(8),
+            value: SourceCallArgumentValue::PreservedEntry,
+            lane_of: None,
+        };
+        assert!(!unread_past(&[stacked], Some(&[rcx])));
     }
 
     /// The guard's read reaches the count register through six lanes and zero-extensions, past

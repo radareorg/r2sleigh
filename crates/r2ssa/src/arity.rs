@@ -353,14 +353,12 @@ impl CalleeArity {
         ),
         placed: &dyn Fn(crate::CanonicalStorageId) -> Option<Range<usize>>,
     ) -> Option<IdSet<SlotId>> {
-        if self.unplaced || interface.is_variadic() || interface.unbounded_reads().is_some() {
+        if self.unplaced {
             return None;
         }
+        let past = interface.may_read_past_with(floor)?;
         let mut may = self.reads.clone();
-        if self.exact {
-            return Some(may);
-        }
-        for storage in floor?.past()? {
+        for storage in past {
             for at in placed(*storage)? {
                 may.insert(SlotId::from_index(at));
             }

@@ -2261,6 +2261,21 @@ impl SourceFunctionInterface {
         self.unbounded_reads.is_none() && !floor.is_some_and(SourceArityFloor::reads_past)
     }
 
+    /// The argument registers past the parameters a call may read, under `floor`: none where they
+    /// bound its reads, the floor's list; `None` (any) for a tail, an uncited row or no list (D669).
+    pub fn may_read_past_with<'a>(
+        &'a self,
+        floor: Option<&'a SourceArityFloor>,
+    ) -> Option<&'a [CanonicalStorageId]> {
+        if self.is_variadic() || self.unbounded_reads.is_some() {
+            return None;
+        }
+        match floor.filter(|floor| floor.reads_past()) {
+            None => Some(&[]),
+            Some(floor) => floor.past(),
+        }
+    }
+
     /// Why the parameters are a floor, where a slot past them may be read or handed on.
     pub const fn arity_floor(&self) -> Option<&SourceArityFloor> {
         self.arity_floor.as_ref()
@@ -3506,6 +3521,28 @@ mod tests {
         let top = register_storage(u64::MAX - 3, 8);
         assert!(!top.overlaps(rax));
         assert!(top.overlaps(register_storage(u64::MAX, 1)));
+    }
+
+    /// A call reads past the parameters what one helper says: nothing where they bound it, the
+    /// floor's list, and anything for a tail, an uncited row or a floor that lists none (D669).
+    #[test]
+    fn what_a_call_may_read_past_the_parameters_has_one_reading() {
+        let rdx = register_storage(0x10, 8);
+        let plain = exact_return_interface(b"plain", ConventionId::SysVAmd64, []);
+        let handed = || {
+            SourceArityFloor::of([SourceFloorCause::HandedOn(SourceUnprovenCall::Indirect)])
+                .expect("a floor")
+        };
+        let listed = handed().reading_past([rdx]);
+        let homed = SourceArityFloor::of([SourceFloorCause::Homed]).expect("a floor");
+        assert_eq!(plain.may_read_past_with(None), Some(&[][..]));
+        assert_eq!(plain.may_read_past_with(Some(&homed)), Some(&[][..]));
+        assert_eq!(plain.may_read_past_with(Some(&listed)), Some(&[rdx][..]));
+        assert_eq!(plain.may_read_past_with(Some(&handed())), None);
+        let tail = plain.clone().with_variadic_tail();
+        assert_eq!(tail.may_read_past_with(Some(&listed)), None);
+        let row = plain.with_unbounded_reads(SourceUnboundedReads::UncitedRow);
+        assert_eq!(row.may_read_past_with(None), None);
     }
 
     fn exact_return_interface(
