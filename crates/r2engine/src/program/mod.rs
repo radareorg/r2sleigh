@@ -245,6 +245,9 @@ impl Machines {
         // A mangled import states its parameters in its name (doc/adr-call-boundary.md, S13).
         let imports = container.symbols.iter().filter(|symbol| symbol.import);
         rows.read_mangled(imports.map(|symbol| symbol.name.as_ref()));
+        if crate::imports::needs_readline(container) {
+            rows.read_readline();
+        }
         let linkage = crate::imports::Linkage::of(container);
         let rulings = Rulings::of(&assembled, [&go, &go_abi0, &go_unstated], &stated);
         Ok(Self {
@@ -1174,7 +1177,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for HaltingStubs {
         let halting = imports.stubs.iter().filter_map(|(at, stub)| {
             // Only a cited row halts a call (D395).
             let row = target.imports.row(&stub.symbol)?;
-            let citation = r2source::Citation::of(row)?;
+            let citation = target.imports.citation(&stub.symbol, row)?;
             let (index, halt) = row.halts_on?;
             let register = target
                 .convention

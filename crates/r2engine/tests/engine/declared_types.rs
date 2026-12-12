@@ -474,3 +474,32 @@ fn a_name_bound_to_two_structures_names_neither() {
     let (swapped, text) = header(true);
     assert!(swapped.contains("(char* text, int32_t count)"), "{text}");
 }
+
+/// An unversioned import beside other needed libraries binds the one whose cited headers declare
+/// it, and the rendering states the premise; without its soname the call stays undeclared (D701).
+#[test]
+fn an_unversioned_import_binds_the_one_library_whose_headers_declare_it() {
+    let premise = "(assuming header-linkage)";
+    let readline = ["libreadline.so.7", "libc.so.6"];
+    let linked = Literal::plt_wrapped("using_history", &CLOSING).needing(&readline);
+    let text = rendered(linked, PLT_CALLER);
+    assert!(text.contains("using_history();"), "{text}");
+    assert!(text.contains(premise), "{text}");
+    let unlinked = Literal::plt_wrapped("using_history", &CLOSING);
+    let unlinked = rendered(unlinked.needing(&["libedit.so.2", "libc.so.6"]), PLT_CALLER);
+    assert!(!unlinked.contains("using_history();"), "{unlinked}");
+    assert!(!unlinked.contains(premise), "{unlinked}");
+    // The C library alone binds as it did, with no premise.
+    let alone = Literal::plt_wrapped("fclose", &CLOSING).needing(&["libc.so.6"]);
+    assert!(!rendered(alone, PLT_CALLER).contains(premise));
+    // A cited "never" bound beside a library no header states holds under the premise: bionic's
+    // `__stack_chk_fail` beside `libselinux.so` (mtk-su `0x7258`).
+    let canary = Literal::plt_wrapped("__stack_chk_fail", &CLOSING)
+        .running_on(&[PlatformEvidence::Interpreter(Libc::Bionic)])
+        .needing(&["libselinux.so", "libc.so"]);
+    let text = rendered(canary, PLT_CALLER);
+    assert!(
+        text.contains("1 call never returns (assuming header-linkage)"),
+        "{text}"
+    );
+}

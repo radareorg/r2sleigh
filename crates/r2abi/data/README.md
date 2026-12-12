@@ -41,6 +41,9 @@ is a merge that keeps them rather than a copy that drops them.
   `types-posix.sdb.txt` (D406).
 - `types-objc.sdb.txt`: what objc4's `libobjc.A.dylib` exports; read only for an import whose
   two-level namespace ordinal names that dylib.
+- `types-readline.sdb.txt`: GNU readline 7.0's rows, each citing its header line at the tag
+  `readline-7.0` (`cite=file:line@readline-7.0`); read only for an unversioned import that binds
+  `libreadline.so.7` (D701).
 - `uncited-rows.txt`: why each row of `types.sdb.txt` and `types-linux.sdb.txt` is still
   radare2's (see "Cited rows").
 - `void-rows.txt`: the source that states each `ret=void` row returns

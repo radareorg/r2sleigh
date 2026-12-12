@@ -626,6 +626,8 @@ struct Constructed {
     closed_premises: &'static [r2source::Premise],
     /// What each direct callee's parameter list rests on (D592).
     callee_premises: Arc<BTreeMap<u64, r2source::Premises>>,
+    /// What the bindings of the imports it calls rest on (D701).
+    import_premises: r2source::Premises,
     exits: AssumedExits,
     /// The build recovery read, where it recovered the interface: what a restatement reuses.
     reuse: Option<Reuse>,
@@ -876,6 +878,7 @@ impl Constructed {
             arch,
             closed_premises,
             callee_premises,
+            import_premises,
             exits,
             reuse,
             kept: _,
@@ -888,7 +891,9 @@ impl Constructed {
                 function = function.named(presented.to_string());
             }
         }
-        let mut function = function.with_assumed_exits(&exits);
+        let mut function = function
+            .with_assumed_exits(&exits)
+            .assuming(import_premises);
         function.set_callee_premises(callee_premises);
         for premise in closed_premises {
             function = function.assuming_result(*premise);
@@ -2963,6 +2968,7 @@ impl TrustedSsaArtifact {
             exits,
             unstated_imports,
             imports: callee_imports,
+            import_premises,
             conventions: site_conventions,
         } = evidence;
         let callee_statements = crate::machine_context::CalleeStatement::of(callee_interfaces);
@@ -3395,6 +3401,7 @@ impl TrustedSsaArtifact {
             function,
             closed_premises,
             callee_premises: Arc::new(mapping_premises.clone()),
+            import_premises: *import_premises,
             exits: exits.clone(),
             reuse: reuse.map(|(key, provisional, walk)| Reuse {
                 key,
@@ -4416,6 +4423,9 @@ pub struct CalleeEvidence {
     pub unstated_imports: BTreeMap<u64, crate::UnstatedImport>,
     /// The imports called, each a global function the convention's calling sequence binds (D431).
     pub imports: CalleeImports,
+    /// What the bindings of the imports called rest on: `HeaderLinkage` where one binds the one
+    /// needed library whose cited headers declare it (D701).
+    pub import_premises: r2source::Premises,
     /// The convention a call to each callee runs under where the program states it: a bound
     /// import's default, a declaration's own (RULING 1.6, 2.6); every other call runs under `calls`.
     pub conventions: SiteConventions,

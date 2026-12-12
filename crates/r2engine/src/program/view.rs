@@ -577,16 +577,16 @@ pub(super) fn exit_through_in(
     }
 }
 
-/// What the row of the import sealed at `slot` states through `pick`, and the convention it is
-/// called under; `None` where no row binds it or the row states nothing there.
+/// What the row of the import sealed at `slot` states through `pick` (given the import's name), and
+/// the convention it is called under; `None` where no row binds it or the row states nothing there.
 fn import_through_in<T>(
     program: &dyn crate::body::Bytes,
     rows: &crate::native::TargetParts<'_>,
     slot: u64,
-    pick: impl Fn(&r2abi::LibraryRow) -> Option<T>,
+    pick: impl Fn(&str, &r2abi::LibraryRow) -> Option<T>,
 ) -> Option<(T, Arc<r2source::ConventionModel>)> {
     let name = crate::stated::sealed_import(program, slot)?;
-    let picked = rows.imports().bind(name).ok().and_then(pick)?;
+    let picked = (rows.imports().bind(name).ok()).and_then(|row| pick(name, row))?;
     Some((picked, Arc::clone(rows.convention())))
 }
 
@@ -597,7 +597,9 @@ pub(super) fn halts_on_through_in(
     rows: &crate::native::TargetParts<'_>,
     slot: u64,
 ) -> Option<crate::body::Halting> {
-    let cited = |row: &r2abi::LibraryRow| Some((row.halts_on?, r2source::Citation::of(row)?));
+    let cited = |name: &str, row: &r2abi::LibraryRow| {
+        Some((row.halts_on?, rows.imports().citation(name, row)?))
+    };
     let (((index, halt), citation), model) = import_through_in(program, rows, slot, cited)?;
     let register = model.argument(r2abi::SlotClass::Integer, index.into());
     register.map(|register| (register, halt, citation))
@@ -609,7 +611,7 @@ pub(super) fn yields_through_in(
     rows: &crate::native::TargetParts<'_>,
     slot: u64,
 ) -> Option<(r2source::CanonicalStorageId, r2abi::Handle)> {
-    let (handle, model) = import_through_in(program, rows, slot, |row| row.yields)?;
+    let (handle, model) = import_through_in(program, rows, slot, |_, row| row.yields)?;
     let register = model.result_registers(r2abi::SlotClass::Integer).next();
     register.map(|register| (register, handle))
 }

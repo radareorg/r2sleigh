@@ -687,6 +687,11 @@ fn code_past_a_call_no_cited_row_ends_is_in_the_body() {
 /// The switch of [`switch_ending_at`] whose default arm jumps to `arm` at 0x1060 (then `int3`s),
 /// with `body` at 0x1036, and the import `error` at the stub.
 fn switch_arm(arm: &[u8], body: &[u8]) -> OpenProgram<Literal> {
+    switch_arm_needing(arm, body, &["libc.so.6"])
+}
+
+/// [`switch_arm`] with `DT_NEEDED` naming `needed`.
+fn switch_arm_needing(arm: &[u8], body: &[u8], needed: &[&str]) -> OpenProgram<Literal> {
     let mut code = switch_ending_at(common::STUB).to_vec();
     code[0x20..0x28].copy_from_slice(&[0xeb, 0x3e, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc]);
     code[0x60..0x60 + arm.len()].copy_from_slice(arm);
@@ -698,7 +703,8 @@ fn switch_arm(arm: &[u8], body: &[u8]) -> OpenProgram<Literal> {
     ];
     let literal = Literal::of_code(Box::leak(code.into_boxed_slice()), &functions)
         .importing("error")
-        .running_on(GLIBC);
+        .running_on(GLIBC)
+        .needing(needed);
     OpenProgram::of(literal)
 }
 
@@ -736,6 +742,28 @@ fn a_call_to_a_body_that_ends_only_in_a_halting_call_names_its_exit() {
     assert!(text.contains("r2sleigh_result_u32 pick("), "{text}");
     assert!(!text.contains("unproven)"), "{text}");
     assert!(!text.contains("<< 32"), "{text}");
+}
+
+/// Beside a library no cited header states, `error` binds glibc's row under `HeaderLinkage` (D701):
+/// the conditional halt and the wrapper's composed "never" carry that premise to the caller.
+#[test]
+fn a_halting_call_bound_under_header_linkage_carries_the_premise() {
+    let wrap = [0xbf, 1, 0, 0, 0, 0xe8, 0x50, 0, 0, 0];
+    let arm = [0x31, 0xff, 0xe8, 0xcf, 0xff, 0xff, 0xff];
+    let mut open = switch_arm_needing(&arm, &wrap, &["libfoo.so", "libc.so.6"]);
+    assert_eq!(extent(&mut open, BASE).0, BASE + 0x67);
+    let text = open
+        .rendered(BASE)
+        .expect("it renders")
+        .response
+        .output
+        .into_text();
+    assert!(
+        text.contains("1 call never returns (assuming header-linkage)"),
+        "{text}"
+    );
+    let alone = switch_arm_rendered(&arm, &wrap);
+    assert!(!alone.contains("header-linkage"), "{alone}");
 }
 
 /// The same arm ending at a body only the walk finds reaching no return names no exit: the "never"

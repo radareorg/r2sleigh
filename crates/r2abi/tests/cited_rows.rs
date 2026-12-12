@@ -4,7 +4,7 @@
 use r2abi::{CLibrary, Dll, Halt, Handle, LibraryId, LibraryRows, Tail};
 
 /// Each cited table and the fewest rows it holds.
-const CITED: [(&str, usize); 8] = [
+const CITED: [(&str, usize); 9] = [
     ("types-posix.sdb.txt", 525),
     ("types-glibc.sdb.txt", 149),
     ("types-bionic.sdb.txt", 143),
@@ -13,6 +13,7 @@ const CITED: [(&str, usize); 8] = [
     ("types-ucrt.sdb.txt", 1),
     ("types-cxx-cited.sdb.txt", 32),
     ("types-darwin-cited.sdb.txt", 40),
+    ("types-readline.sdb.txt", 84),
 ];
 const UNCITED: [&str; 6] = [
     "types.sdb.txt",
@@ -615,4 +616,62 @@ fn every_object_row_cites_its_header_line() {
             .object("stderr")
             .is_none()
     );
+}
+
+/// A C library's own headers are its scope less the C++ runtime's, which another library ships.
+#[test]
+fn a_c_library_s_headers_are_its_scope_without_the_cxx_runtime() {
+    for library in [
+        CLibrary::Glibc,
+        CLibrary::Bionic,
+        CLibrary::Musl,
+        CLibrary::LibSystem,
+        CLibrary::Ucrt,
+        CLibrary::Unknown,
+    ] {
+        let scope = library
+            .scope()
+            .iter()
+            .filter(|id| **id != LibraryId::CxxRuntime);
+        assert_eq!(
+            library.headers(),
+            scope.copied().collect::<Vec<_>>(),
+            "{library:?}"
+        );
+    }
+    assert_eq!(
+        CLibrary::Glibc.headers(),
+        [LibraryId::Glibc, LibraryId::Portable]
+    );
+}
+
+/// readline 7.0's rows cite a header line at their tag and read every type they spell (D701).
+#[test]
+fn a_readline_row_cites_its_header_line_at_the_tag() {
+    let mut rows = LibraryRows::embedded(CLibrary::Glibc);
+    let readline = |rows: &LibraryRows| rows.rows().any(|row| row.library == LibraryId::Readline);
+    assert!(!readline(&rows), "read only for a program that needs it");
+    rows.read_readline();
+    let readline = rows.rows().filter(|row| row.library == LibraryId::Readline);
+    let mut count = 0;
+    for row in readline {
+        count += 1;
+        let (name, cited) = (&row.linked_name, &row.citation);
+        assert!(cited.starts_with("readline, <readline/"), "{name}: {cited}");
+        assert!(cited.ends_with("@readline-7.0"), "{name}: {cited}");
+        assert_eq!(row.tail, Tail::None, "{name}");
+        let prototype = rows.prototype(row);
+        let types = (prototype.parameters.iter().map(|parameter| parameter.ty))
+            .chain([prototype.return_type]);
+        for ty in types {
+            let read = rows.graph().get(ty);
+            assert!(
+                !matches!(read, Some(r2abi::Type::Refused(_))),
+                "{name}: {read:?}"
+            );
+        }
+    }
+    assert_eq!(count, 84, "bash's readline and history imports");
+    let using_history = rows.row(LibraryId::Readline, "using_history");
+    assert!(using_history.is_some_and(|row| row.citation.contains("history.h:71@")));
 }

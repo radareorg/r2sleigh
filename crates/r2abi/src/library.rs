@@ -45,6 +45,8 @@ pub enum LibraryId {
     CxxRuntime,
     /// Rows read from an import's mangled name: the ABI's statement, whichever library defines it.
     Itanium,
+    /// GNU readline 7.0's headers, bound only through the soname `libreadline.so.7` (D701).
+    Readline,
     /// A Windows DLL's own rows, bound by the DLL a PE import names.
     Dll(Dll),
 }
@@ -270,6 +272,7 @@ const LIBSYSTEM_CITED: &str = include_str!("../data/types-darwin-cited.sdb.txt")
 const OBJC: &str = include_str!("../data/types-objc.sdb.txt");
 const KERNEL32: &str = include_str!("../data/types-kernel32.sdb.txt");
 const UCRT: &str = include_str!("../data/types-ucrt.sdb.txt");
+const READLINE: &str = include_str!("../data/types-readline.sdb.txt");
 /// Whether a mangled member takes `this` where its name leaves it open, by the header declaring it.
 const CXX_OBJECTS: &str = include_str!("../data/cxx-objects.txt");
 /// The type each C library's header declares a data object at, with the line (D653).
@@ -291,7 +294,7 @@ const fn table(library: LibraryId, cited: bool, text: &'static str) -> Embedded 
 }
 
 /// The sources a cited row's comment may name.
-pub const SOURCES: [&str; 13] = [
+pub const SOURCES: [&str; 14] = [
     "ISO C17",
     "POSIX.1-2017",
     "POSIX.1-2024",
@@ -305,6 +308,7 @@ pub const SOURCES: [&str; 13] = [
     "Itanium C++ ABI",
     "macOS SDK",
     "Apple Libc",
+    "readline",
 ];
 
 /// What a row read from a mangled name cites.
@@ -320,6 +324,19 @@ impl CLibrary {
             Self::LibSystem => &[LibraryId::LibSystem, CxxRuntime, Portable],
             Self::Musl => &[LibraryId::Musl, CxxRuntime, Portable],
             Self::Ucrt | Self::Unknown => &[CxxRuntime, Portable],
+        }
+    }
+
+    /// The rows this C library's own headers declare: its scope without the C++ runtime's, which
+    /// another library (libstdc++, libc++abi) ships.
+    pub const fn headers(self) -> &'static [LibraryId] {
+        use LibraryId::Portable;
+        match self {
+            Self::Glibc => &[LibraryId::Glibc, Portable],
+            Self::Bionic => &[LibraryId::Bionic, Portable],
+            Self::LibSystem => &[LibraryId::LibSystem, Portable],
+            Self::Musl => &[LibraryId::Musl, Portable],
+            Self::Ucrt | Self::Unknown => &[Portable],
         }
     }
 }
@@ -410,14 +427,27 @@ impl LibraryRows {
 
     /// One uncited table's rows under `library`, for a test that states its own.
     pub fn parse(library: LibraryId, text: &str) -> Self {
-        let mut rows = Self::default();
+        Self::default().with(library, text)
+    }
+
+    /// These rows and one more uncited table's under `library`, for a test that states its own.
+    #[must_use]
+    pub fn with(mut self, library: LibraryId, text: &str) -> Self {
         let embedded = Embedded {
             library,
             cited: false,
             text: "",
         };
-        rows.read_text(&embedded, text);
-        rows
+        self.read_text(&embedded, text);
+        self
+    }
+
+    /// readline 7.0's rows, read only for a program that needs `libreadline.so.7` (D701), and the
+    /// graph's quotient taken again. O(rows + (N + E) log N).
+    pub fn read_readline(&mut self) {
+        let readline = table(LibraryId::Readline, true, READLINE);
+        self.read_text(&readline, readline.text);
+        self.quotient();
     }
 
     /// A row for each mangled name, where the name states its parameters and, for a member,

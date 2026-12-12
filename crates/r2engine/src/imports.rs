@@ -1,5 +1,5 @@
-//! Which library row an import binds: the library its DLL, dylib ordinal or version need states,
-//! never a bare name and never a body (doc/adr-call-boundary.md, "S20 as built").
+//! Which library row an import binds: what its DLL, dylib ordinal or version need states, or the one
+//! needed library whose cited headers declare it (doc/adr-call-boundary.md, S20 and D701 as built).
 
 use std::collections::BTreeMap;
 
@@ -23,6 +23,55 @@ pub struct Linkage {
     bindings: BTreeMap<Box<str>, Binding>,
     /// What a name no import symbol states binds: an ELF slot's unversioned import, or nothing.
     unlisted: Binding,
+    /// Whose cited headers each `DT_NEEDED` soname is, in `DT_NEEDED` order.
+    needed: Box<[Needed]>,
+}
+
+/// Whose cited headers one `DT_NEEDED` soname is, by the soname its release ships.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Needed {
+    /// A soname only a C library ships: the program's C library's headers.
+    CLibrary,
+    /// glibc's `libdl.so.2`, which glibc's `<dlfcn.h>` declares: the C library's where it is glibc.
+    GlibcDl,
+    /// `libreadline.so.7`, which only readline 7.0 ships; its headers bundle `history.h`.
+    Readline,
+    /// A library no cited headers state.
+    Uncited,
+}
+
+impl Needed {
+    fn of(soname: &str) -> Self {
+        match soname {
+            "libdl.so.2" => Self::GlibcDl,
+            "libreadline.so.7" => Self::Readline,
+            _ if is_c_library(soname) => Self::CLibrary,
+            _ => Self::Uncited,
+        }
+    }
+}
+
+/// A needed library's headers, resolved against the program's C library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Headers {
+    CLibrary,
+    Readline,
+}
+
+/// The rows an import binds, and what the binding rests on beyond the container's statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Scoped {
+    tables: &'static [LibraryId],
+    premises: r2source::Premises,
+}
+
+impl Scoped {
+    fn stated(tables: &'static [LibraryId]) -> Self {
+        Self {
+            tables,
+            premises: r2source::Premises::new(),
+        }
+    }
 }
 
 /// The library one import's identity names.
@@ -34,6 +83,8 @@ enum Binding {
     Versioned(CLibrary),
     /// The program's C library, the one library `DT_NEEDED` names.
     CLibrary,
+    /// An unversioned ELF import beside other needed libraries: the one whose headers declare it.
+    Unversioned,
     /// Why the container states no library whose rows apply.
     Unstated(&'static str),
 }
@@ -58,7 +109,12 @@ impl Linkage {
             true => unversioned(container),
             false => Binding::Unstated("the container states no import of this name"),
         };
-        Self { bindings, unlisted }
+        let needed = container.libraries.iter().map(|soname| Needed::of(soname));
+        Self {
+            bindings,
+            unlisted,
+            needed: needed.collect(),
+        }
     }
 
     /// Every import binds the program's C library at `Declared`: a test's linkage.
@@ -66,6 +122,7 @@ impl Linkage {
         Self {
             bindings: BTreeMap::new(),
             unlisted: Binding::CLibrary,
+            needed: Box::default(),
         }
     }
 }
@@ -112,13 +169,26 @@ fn versioned(container: &Container, library: &str, version: &str) -> Binding {
     }
 }
 
-/// An unversioned ELF import binds only where `DT_NEEDED` names one library, a C library: any
-/// other library could define it.
+/// An unversioned ELF import binds the C library `DT_NEEDED` names alone; beside other libraries,
+/// the one whose cited headers declare it (`Imports::unversioned`). Two C libraries bind nothing.
 fn unversioned(container: &Container) -> Binding {
-    match container.libraries.as_slice() {
+    let libraries = container.libraries.as_slice();
+    match libraries {
         [only] if is_c_library(only) => Binding::CLibrary,
-        _ => Binding::Unstated("it is unversioned and DT_NEEDED names more than its C library"),
+        _ if (libraries.iter())
+            .filter(|soname| is_c_library(soname))
+            .count()
+            > 1 =>
+        {
+            Binding::Unstated("it is unversioned and DT_NEEDED names two C libraries")
+        }
+        _ => Binding::Unversioned,
     }
+}
+
+/// Whether `DT_NEEDED` names `libreadline.so.7`, whose rows are read only then (D701).
+pub(crate) fn needs_readline(container: &Container) -> bool {
+    (container.libraries.iter()).any(|soname| Needed::of(soname) == Needed::Readline)
 }
 
 /// The dylibs a table states, by install name.
@@ -168,6 +238,8 @@ fn versioned_runtime(version: &str) -> bool {
 }
 
 const CXX_RUNTIME: &[LibraryId] = &[LibraryId::CxxRuntime];
+/// readline 7.0's headers, `libreadline.so.7`'s (D701).
+const READLINE: &[LibraryId] = &[LibraryId::Readline];
 /// objc4's own table: `objc_msgSend` and its kin.
 const OBJC: &[LibraryId] = &[LibraryId::Objc];
 const KERNEL32: &[LibraryId] = &[LibraryId::Dll(r2abi::Dll::Kernel32)];
@@ -215,9 +287,27 @@ impl Imports {
     pub fn bind(&self, name: &str) -> Result<&LibraryRow, &'static str> {
         let mangled = || self.rows.row(LibraryId::Itanium, name);
         match self.scope(name) {
-            Ok(scope) => (self.rows.find(scope, name).or_else(mangled))
+            Ok(scope) => (self.rows.find(scope.tables, name).or_else(mangled))
                 .ok_or("no row of the library it binds states this name"),
             Err(why) => mangled().ok_or(why),
+        }
+    }
+
+    /// What the binding of the import `name` rests on beyond the container's statement: none, or
+    /// [`r2source::Premise::HeaderLinkage`] where another needed library could define it (D701).
+    pub fn premises(&self, name: &str) -> r2source::Premises {
+        (self.scope(name)).map_or_else(|_| r2source::Premises::new(), |scope| scope.premises)
+    }
+
+    /// The citation of `row`, the row the import `name` binds, carrying what the binding rests on:
+    /// a row bound under `HeaderLinkage` mints [`r2source::Citation::linked`] (D701).
+    pub fn citation(&self, name: &str, row: &LibraryRow) -> Option<r2source::Citation> {
+        match self
+            .premises(name)
+            .contains(&r2source::Premise::HeaderLinkage)
+        {
+            true => r2source::Citation::linked(row),
+            false => r2source::Citation::of(row),
         }
     }
 
@@ -233,17 +323,68 @@ impl Imports {
             .ok()
     }
 
-    fn scope(&self, name: &str) -> Result<&'static [LibraryId], &'static str> {
+    fn scope(&self, name: &str) -> Result<Scoped, &'static str> {
         let linkage = &self.linkage;
         match linkage.bindings.get(name).unwrap_or(&linkage.unlisted) {
-            Binding::Scope(scope) => Ok(scope),
-            Binding::Versioned(named) if *named == self.library => Ok(named.scope()),
+            Binding::Scope(scope) => Ok(Scoped::stated(scope)),
+            Binding::Versioned(named) if *named == self.library => {
+                Ok(Scoped::stated(named.scope()))
+            }
             Binding::Versioned(_) => {
                 Err("its version names a C library the program does not run on")
             }
-            Binding::CLibrary => Ok(self.library.scope()),
+            Binding::CLibrary => Ok(Scoped::stated(self.library.scope())),
+            Binding::Unversioned => self.unversioned(name),
             Binding::Unstated(why) => Err(why),
         }
+    }
+
+    /// The one needed library whose cited row declares `name` (an uncited row declares nothing), under
+    /// `HeaderLinkage` where another needed library's are not these (D701). O(needed x log rows).
+    fn unversioned(&self, name: &str) -> Result<Scoped, &'static str> {
+        let headers = |needed: Needed| match needed {
+            Needed::CLibrary => Some(Headers::CLibrary),
+            Needed::GlibcDl if self.library == CLibrary::Glibc => Some(Headers::CLibrary),
+            Needed::Readline => Some(Headers::Readline),
+            Needed::GlibcDl | Needed::Uncited => None,
+        };
+        let tables = |headers: Headers| match headers {
+            Headers::CLibrary => self.library.headers(),
+            Headers::Readline => READLINE,
+        };
+        let mut declaring = None;
+        for headers in self
+            .linkage
+            .needed
+            .iter()
+            .filter_map(|needed| headers(*needed))
+        {
+            let cited = self
+                .rows
+                .find(tables(headers), name)
+                .is_some_and(LibraryRow::cited);
+            if !cited || declaring == Some(headers) {
+                continue;
+            }
+            if declaring.is_some() {
+                return Err("two DT_NEEDED libraries' cited headers declare it");
+            }
+            declaring = Some(headers);
+        }
+        let declaring = declaring
+            .ok_or("it is unversioned and no DT_NEEDED library's cited headers declare it")?;
+        let mut premises = r2source::Premises::new();
+        let needed = self.linkage.needed.iter();
+        if needed
+            .map(|needed| headers(*needed))
+            .any(|other| other != Some(declaring))
+        {
+            premises.insert(r2source::Premise::HeaderLinkage);
+        }
+        Ok(Scoped {
+            tables: tables(declaring),
+            premises,
+        })
     }
 }
 
@@ -304,9 +445,8 @@ mod tests {
         assert_eq!(library("printf"), Ok(LibraryId::Portable));
         assert_eq!(library("__cxa_throw"), Ok(LibraryId::CxxRuntime));
         assert!(library("deflate").is_err());
-        // Unversioned beside three libraries: any of them could define it, so no row applies.
+        // Unversioned, and no needed library's cited headers declare it: no row applies.
         assert!(library("compress").is_err());
-        assert!(library("puts").is_err());
         // A version need on a file DT_NEEDED does not name states no library the loader binds.
         let unneeded = elf(
             &["libc.so.6"],
@@ -399,15 +539,27 @@ mod tests {
         assert!(library("objc_retain").is_err(), "libSystem exports none");
     }
 
-    /// With no C library named, or two, an unversioned import binds to nothing.
+    /// With no C library named, or two, an unversioned import binds to nothing; beside other
+    /// libraries it binds the one whose cited headers declare it, under `HeaderLinkage` (D701).
     #[test]
-    fn an_unversioned_import_binds_only_where_one_c_library_is_named() {
+    fn an_unversioned_import_binds_the_one_library_whose_headers_declare_it() {
+        let linked = r2source::Premises::from_iter([r2source::Premise::HeaderLinkage]);
         let none = elf(&["libfoo.so"], vec![import("puts", None)]);
         assert!(imports(&none, CLibrary::Glibc).bind("puts").is_err());
         let beside = elf(&["libz.so.1", "libc.so.6"], vec![import("puts", None)]);
-        assert!(imports(&beside, CLibrary::Glibc).bind("puts").is_err());
+        let beside = imports(&beside, CLibrary::Glibc);
+        assert_eq!(
+            beside.bind("puts").map(|row| row.library),
+            Ok(LibraryId::Portable)
+        );
+        assert_eq!(beside.premises("puts"), linked, "libz could define puts");
+        assert!(
+            beside.bind("deflate").is_err(),
+            "no cited header declares it"
+        );
         let only = elf(&["libc.so.6"], vec![import("puts", None)]);
         assert!(imports(&only, CLibrary::Glibc).bind("puts").is_ok());
+        assert!(imports(&only, CLibrary::Glibc).premises("puts").is_empty());
         let two = elf(&["libc.so.6", "libc.so"], vec![import("puts", None)]);
         assert!(imports(&two, CLibrary::Glibc).bind("puts").is_err());
         let musl = elf(&["libc.musl-x86_64.so.1"], vec![import("puts", None)]);
@@ -418,5 +570,80 @@ mod tests {
             vec![import("printf", Some(("libc.so.6", "GLIBC_2.2.5")))],
         );
         assert!(imports(&crossed, CLibrary::Bionic).bind("printf").is_err());
+    }
+
+    /// bash's linkage: readline's imports bind readline 7.0's rows and the C library's its own,
+    /// each under `HeaderLinkage`; a name both declare binds neither.
+    #[test]
+    fn readline_s_imports_bind_through_its_soname() {
+        let needed = ["libreadline.so.7", "libdl.so.2", "libc.so.6"];
+        let container = elf(&needed, vec![import("using_history", None)]);
+        let mut rows = LibraryRows::embedded(CLibrary::Glibc);
+        assert!(needs_readline(&container));
+        rows.read_readline();
+        let imports = Imports::new(rows.clone(), CLibrary::Glibc, Linkage::of(&container));
+        let library = |name| imports.bind(name).map(|row| row.library);
+        assert_eq!(library("using_history"), Ok(LibraryId::Readline));
+        assert_eq!(library("rl_add_defun"), Ok(LibraryId::Readline));
+        assert_eq!(library("strlen"), Ok(LibraryId::Portable));
+        let linked = r2source::Premises::from_iter([r2source::Premise::HeaderLinkage]);
+        assert_eq!(imports.premises("using_history"), linked);
+        // `libdl.so.2` and `libc.so.6` are glibc's headers alike: one library declares `dlopen`.
+        let glibc = elf(&["libdl.so.2", "libc.so.6"], vec![]);
+        let glibc = Imports::new(rows.clone(), CLibrary::Glibc, Linkage::of(&glibc));
+        assert!(glibc.bind("dlopen").is_ok());
+        assert!(glibc.premises("dlopen").is_empty());
+        // `libdl.so.2` is glibc's: beside musl it is a library whose headers no table states.
+        let musl = elf(&["libdl.so.2", "libc.musl-x86_64.so.1"], vec![]);
+        let musl = Imports::new(
+            LibraryRows::embedded(CLibrary::Musl),
+            CLibrary::Musl,
+            Linkage::of(&musl),
+        );
+        assert!(musl.bind("puts").is_ok());
+        assert_eq!(musl.premises("puts"), linked);
+        // Without its soname, readline's rows bind nothing.
+        let unlinked = elf(&["libedit.so.2", "libc.so.6"], vec![]);
+        assert!(!needs_readline(&unlinked));
+        let unlinked = Imports::new(rows, CLibrary::Glibc, Linkage::of(&unlinked));
+        assert!(unlinked.bind("using_history").is_err());
+        // Two needed libraries' headers declaring one name: neither binds it.
+        let puts =
+            "puts=func\nfunc.puts.args=1\nfunc.puts.arg.0=const char *,s\nfunc.puts.ret=int\n";
+        let rows = LibraryRows::parse(LibraryId::Portable, puts).with(LibraryId::Readline, puts);
+        let both = Imports::new(rows, CLibrary::Glibc, Linkage::of(&container));
+        assert!(both.bind("puts").is_err());
+        assert!(both.premises("puts").is_empty());
+    }
+
+    /// An uncited row is no header's declaration: `ctype_b_loc` is only radare2's, so beside another
+    /// library it binds nothing, while the cited `__ctype_b_loc` binds under `HeaderLinkage` (D701).
+    #[test]
+    fn only_a_cited_row_declares_an_unversioned_import() {
+        let rows = LibraryRows::embedded(CLibrary::Glibc);
+        let uncited = rows.find(CLibrary::Glibc.headers(), "ctype_b_loc");
+        assert!(
+            uncited.is_some_and(|row| !row.cited()),
+            "the premise of this test"
+        );
+        let beside = elf(&["libfoo.so", "libc.so.6"], vec![]);
+        let beside = Imports::new(rows.clone(), CLibrary::Glibc, Linkage::of(&beside));
+        assert!(beside.bind("ctype_b_loc").is_err());
+        assert!(beside.premises("ctype_b_loc").is_empty());
+        let cited = beside.bind("__ctype_b_loc").expect("a cited glibc row");
+        let linked = r2source::Premises::from_iter([r2source::Premise::HeaderLinkage]);
+        assert_eq!(beside.premises("__ctype_b_loc"), linked);
+        // Its citation carries the binding's premise; with the C library alone it carries none.
+        let never = |citation| r2source::Never::cited(citation).premises().clone();
+        let citation = beside.citation("__ctype_b_loc", cited).expect("cited");
+        assert_eq!(never(citation), linked.iter().collect());
+        let alone = elf(&["libc.so.6"], vec![]);
+        let alone = Imports::new(rows.clone(), CLibrary::Glibc, Linkage::of(&alone));
+        assert!(
+            alone.bind("ctype_b_loc").is_ok(),
+            "the C library alone binds as before"
+        );
+        let citation = alone.citation("__ctype_b_loc", cited).expect("cited");
+        assert!(never(citation).is_empty());
     }
 }

@@ -1476,12 +1476,14 @@ pub(crate) fn declared_return(
             .and_then(|name| Citation::runtime(name.text()))
             .map(|citation| Return::Never(Never::cited(citation)));
     };
-    // Only a cited row states a "never" (D485); every other call comes back.
+    // Only a cited row states a "never" (D485), under what its binding rests on (D701).
     let row = imports.row(name.text()).filter(|row| row.noreturn);
-    Some(match row.and_then(Citation::of) {
-        Some(citation) => Return::Never(Never::cited(citation)),
-        None => Return::Comes,
-    })
+    Some(
+        match row.and_then(|row| imports.citation(name.text(), row)) {
+            Some(citation) => Return::Never(Never::cited(citation)),
+            None => Return::Comes,
+        },
+    )
 }
 
 fn render(
@@ -1555,6 +1557,8 @@ fn declare_imports(
         let Some(name) = native.program.import_at(*address) else {
             continue;
         };
+        // Every row the import binds, its declaration, summary and "never", rests on its binding.
+        (callees.import_premises).extend(target.imports.premises(name.text()).iter());
         if let Some(import) = crate::declared::import_call(target) {
             callees.imports.insert(*address, import);
         }
@@ -2272,6 +2276,8 @@ struct Callees {
     unstated: BTreeMap<u64, r2ssa::UnstatedImport>,
     /// The imports called, each a global function its convention's calling sequence binds (D431).
     imports: r2ssa::CalleeImports,
+    /// What the bindings of the imports called rest on (D701).
+    import_premises: r2source::Premises,
     /// The convention each call runs under where the program states it (`site_convention`).
     conventions: r2ssa::SiteConventions,
 }
@@ -2299,6 +2305,7 @@ impl Callees {
             exits,
             unstated_imports: self.unstated.clone(),
             imports: self.imports.clone(),
+            import_premises: self.import_premises,
             conventions: self.conventions.clone(),
         }
     }

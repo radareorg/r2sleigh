@@ -185,6 +185,14 @@ impl Prepared {
         self.ir.set_callee_premises(premises);
     }
 
+    /// The same function, resting on `premises` beside its own (D701).
+    pub(crate) fn assuming(mut self, premises: r2source::Premises) -> Self {
+        for premise in premises.iter() {
+            self.ir.record_premise(premise);
+        }
+        self
+    }
+
     /// The same function, its walk having ended at these calls on a model's word.
     pub(crate) fn with_assumed_exits(mut self, exits: &super::AssumedExits) -> Self {
         self.ir.record_assumed_exits(exits);

@@ -1,0 +1,707 @@
+# Rows that cite GNU readline 7.0's installed headers, at the tag readline-7.0
+# (git.savannah.gnu.org/git/readline.git, d49a9082c0e1), the release whose soname is
+# libreadline.so.7. An unversioned import binds them only through that DT_NEEDED soname
+# (doc/adr-call-boundary.md, "D701 as built"). A typedef the rows spell through is respelled
+# as its header defines it:
+# rltypedefs.h:54 `typedef int rl_command_func_t PARAMS((int, int));`.
+# rltypedefs.h:57 `typedef char *rl_compentry_func_t PARAMS((const char *, int));`.
+# keymaps.h:56 `typedef KEYMAP_ENTRY *Keymap;`.
+# history.h:40 `typedef void *histdata_t;` (`__STDC__`).
+
+# readline 7.0 <readline/readline.h>, readline.h:291: `extern char *readline PARAMS((const char *));`
+readline=func
+func.readline.args=1
+func.readline.arg.0=const char *,
+func.readline.ret=char *
+func.readline.include=readline/readline.h
+func.readline.cite=readline.h:291@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:302: `extern int rl_add_defun PARAMS((const char *, rl_command_func_t *, int));`
+rl_add_defun=func
+func.rl_add_defun.args=3
+func.rl_add_defun.arg.0=const char *,
+func.rl_add_defun.arg.1=int (*)(int, int),
+func.rl_add_defun.arg.2=int,
+func.rl_add_defun.ret=int
+func.rl_add_defun.include=readline/readline.h
+func.rl_add_defun.cite=readline.h:302@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:370: `extern void rl_add_undo PARAMS((enum undo_code, int, int, char *));`
+rl_add_undo=func
+func.rl_add_undo.args=4
+func.rl_add_undo.arg.0=enum undo_code,
+func.rl_add_undo.arg.1=int,
+func.rl_add_undo.arg.2=int,
+func.rl_add_undo.arg.3=char *,
+func.rl_add_undo.ret=void
+func.rl_add_undo.include=readline/readline.h
+func.rl_add_undo.cite=readline.h:370@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:308: `extern int rl_bind_key_if_unbound_in_map PARAMS((int, rl_command_func_t *, Keymap));`
+rl_bind_key_if_unbound_in_map=func
+func.rl_bind_key_if_unbound_in_map.args=3
+func.rl_bind_key_if_unbound_in_map.arg.0=int,
+func.rl_bind_key_if_unbound_in_map.arg.1=int (*)(int, int),
+func.rl_bind_key_if_unbound_in_map.arg.2=KEYMAP_ENTRY *,
+func.rl_bind_key_if_unbound_in_map.ret=int
+func.rl_bind_key_if_unbound_in_map.include=readline/readline.h
+func.rl_bind_key_if_unbound_in_map.cite=readline.h:308@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:304: `extern int rl_bind_key_in_map PARAMS((int, rl_command_func_t *, Keymap));`
+rl_bind_key_in_map=func
+func.rl_bind_key_in_map.args=3
+func.rl_bind_key_in_map.arg.0=int,
+func.rl_bind_key_in_map.arg.1=int (*)(int, int),
+func.rl_bind_key_in_map.arg.2=KEYMAP_ENTRY *,
+func.rl_bind_key_in_map.ret=int
+func.rl_bind_key_in_map.include=readline/readline.h
+func.rl_bind_key_in_map.cite=readline.h:304@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:311: `extern int rl_bind_keyseq PARAMS((const char *, rl_command_func_t *));`
+rl_bind_keyseq=func
+func.rl_bind_keyseq.args=2
+func.rl_bind_keyseq.arg.0=const char *,
+func.rl_bind_keyseq.arg.1=int (*)(int, int),
+func.rl_bind_keyseq.ret=int
+func.rl_bind_keyseq.include=readline/readline.h
+func.rl_bind_keyseq.cite=readline.h:311@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:312: `extern int rl_bind_keyseq_in_map PARAMS((const char *, rl_command_func_t *, Keymap));`
+rl_bind_keyseq_in_map=func
+func.rl_bind_keyseq_in_map.args=3
+func.rl_bind_keyseq_in_map.arg.0=const char *,
+func.rl_bind_keyseq_in_map.arg.1=int (*)(int, int),
+func.rl_bind_keyseq_in_map.arg.2=KEYMAP_ENTRY *,
+func.rl_bind_keyseq_in_map.ret=int
+func.rl_bind_keyseq_in_map.include=readline/readline.h
+func.rl_bind_keyseq_in_map.cite=readline.h:312@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:441: `extern void rl_cleanup_after_signal PARAMS((void));`
+rl_cleanup_after_signal=func
+func.rl_cleanup_after_signal.args=0
+func.rl_cleanup_after_signal.ret=void
+func.rl_cleanup_after_signal.include=readline/readline.h
+func.rl_cleanup_after_signal.cite=readline.h:441@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:382: `extern int rl_clear_visible_line PARAMS((void));`
+rl_clear_visible_line=func
+func.rl_clear_visible_line.args=0
+func.rl_clear_visible_line.ret=int
+func.rl_clear_visible_line.include=readline/readline.h
+func.rl_clear_visible_line.cite=readline.h:382@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:151: `extern int rl_complete PARAMS((int, int));`
+rl_complete=func
+func.rl_complete.args=2
+func.rl_complete.arg.0=int,
+func.rl_complete.arg.1=int,
+func.rl_complete.ret=int
+func.rl_complete.include=readline/readline.h
+func.rl_complete.cite=readline.h:151@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:461: `extern int rl_complete_internal PARAMS((int));`
+rl_complete_internal=func
+func.rl_complete_internal.args=1
+func.rl_complete_internal.arg.0=int,
+func.rl_complete_internal.ret=int
+func.rl_complete_internal.include=readline/readline.h
+func.rl_complete_internal.cite=readline.h:461@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:464: `extern char **rl_completion_matches PARAMS((const char *, rl_compentry_func_t *));`
+rl_completion_matches=func
+func.rl_completion_matches.args=2
+func.rl_completion_matches.arg.0=const char *,
+func.rl_completion_matches.arg.1=char * (*)(const char *, int),
+func.rl_completion_matches.ret=char **
+func.rl_completion_matches.include=readline/readline.h
+func.rl_completion_matches.cite=readline.h:464@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:468: `extern int rl_completion_mode PARAMS((rl_command_func_t *));`
+rl_completion_mode=func
+func.rl_completion_mode.args=1
+func.rl_completion_mode.arg.0=int (*)(int, int),
+func.rl_completion_mode.ret=int
+func.rl_completion_mode.include=readline/readline.h
+func.rl_completion_mode.cite=readline.h:468@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:385: `extern int rl_crlf PARAMS((void));`
+rl_crlf=func
+func.rl_crlf.args=0
+func.rl_crlf.ret=int
+func.rl_crlf.include=readline/readline.h
+func.rl_crlf.cite=readline.h:385@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:406: `extern int rl_delete_text PARAMS((int, int));`
+rl_delete_text=func
+func.rl_delete_text.args=2
+func.rl_delete_text.arg.0=int,
+func.rl_delete_text.arg.1=int,
+func.rl_delete_text.ret=int
+func.rl_delete_text.include=readline/readline.h
+func.rl_delete_text.cite=readline.h:406@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:434: `extern int rl_ding PARAMS((void));`
+rl_ding=func
+func.rl_ding.args=0
+func.rl_ding.ret=int
+func.rl_ding.include=readline/readline.h
+func.rl_ding.cite=readline.h:434@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:466: `extern char *rl_filename_completion_function PARAMS((const char *, int));`
+rl_filename_completion_function=func
+func.rl_filename_completion_function.args=2
+func.rl_filename_completion_function.arg.0=const char *,
+func.rl_filename_completion_function.arg.1=int,
+func.rl_filename_completion_function.ret=char *
+func.rl_filename_completion_function.include=readline/readline.h
+func.rl_filename_completion_function.cite=readline.h:466@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:381: `extern int rl_forced_update_display PARAMS((void));`
+rl_forced_update_display=func
+func.rl_forced_update_display.args=0
+func.rl_forced_update_display.ret=int
+func.rl_forced_update_display.include=readline/readline.h
+func.rl_forced_update_display.cite=readline.h:381@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:94: `extern int rl_forward_word PARAMS((int, int));`
+rl_forward_word=func
+func.rl_forward_word.args=2
+func.rl_forward_word.arg.0=int,
+func.rl_forward_word.arg.1=int,
+func.rl_forward_word.ret=int
+func.rl_forward_word.include=readline/readline.h
+func.rl_forward_word.cite=readline.h:94@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:337: `extern void rl_function_dumper PARAMS((int));`
+rl_function_dumper=func
+func.rl_function_dumper.args=1
+func.rl_function_dumper.arg.0=int,
+func.rl_function_dumper.ret=void
+func.rl_function_dumper.include=readline/readline.h
+func.rl_function_dumper.cite=readline.h:337@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:331: `extern rl_command_func_t *rl_function_of_keyseq PARAMS((const char *, Keymap, int *));`
+rl_function_of_keyseq=func
+func.rl_function_of_keyseq.args=3
+func.rl_function_of_keyseq.arg.0=const char *,
+func.rl_function_of_keyseq.arg.1=KEYMAP_ENTRY *,
+func.rl_function_of_keyseq.arg.2=int *,
+func.rl_function_of_keyseq.ret=int (*)(int, int)
+func.rl_function_of_keyseq.include=readline/readline.h
+func.rl_function_of_keyseq.cite=readline.h:331@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:361: `extern const char **rl_funmap_names PARAMS((void));`
+rl_funmap_names=func
+func.rl_funmap_names.args=0
+func.rl_funmap_names.ret=const char **
+func.rl_funmap_names.include=readline/readline.h
+func.rl_funmap_names.cite=readline.h:361@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:315: `extern int rl_generic_bind PARAMS((int, const char *, char *, Keymap));`
+rl_generic_bind=func
+func.rl_generic_bind.args=4
+func.rl_generic_bind.arg.0=int,
+func.rl_generic_bind.arg.1=const char *,
+func.rl_generic_bind.arg.2=char *,
+func.rl_generic_bind.arg.3=KEYMAP_ENTRY *,
+func.rl_generic_bind.ret=int
+func.rl_generic_bind.include=readline/readline.h
+func.rl_generic_bind.cite=readline.h:315@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:354: `extern Keymap rl_get_keymap PARAMS((void));`
+rl_get_keymap=func
+func.rl_get_keymap.args=0
+func.rl_get_keymap.ret=KEYMAP_ENTRY *
+func.rl_get_keymap.include=readline/readline.h
+func.rl_get_keymap.cite=readline.h:354@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:351: `extern Keymap rl_get_keymap_by_name PARAMS((const char *));`
+rl_get_keymap_by_name=func
+func.rl_get_keymap_by_name.args=1
+func.rl_get_keymap_by_name.arg.0=const char *,
+func.rl_get_keymap_by_name.ret=KEYMAP_ENTRY *
+func.rl_get_keymap_by_name.include=readline/readline.h
+func.rl_get_keymap_by_name.cite=readline.h:351@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:131: `extern int rl_get_previous_history PARAMS((int, int));`
+rl_get_previous_history=func
+func.rl_get_previous_history.args=2
+func.rl_get_previous_history.arg.0=int,
+func.rl_get_previous_history.arg.1=int,
+func.rl_get_previous_history.ret=int
+func.rl_get_previous_history.include=readline/readline.h
+func.rl_get_previous_history.cite=readline.h:131@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:422: `extern char *rl_get_termcap PARAMS((const char *));`
+rl_get_termcap=func
+func.rl_get_termcap.args=1
+func.rl_get_termcap.arg.0=const char *,
+func.rl_get_termcap.ret=char *
+func.rl_get_termcap.include=readline/readline.h
+func.rl_get_termcap.cite=readline.h:422@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:296: `extern int rl_initialize PARAMS((void));`
+rl_initialize=func
+func.rl_initialize.args=0
+func.rl_initialize.ret=int
+func.rl_initialize.include=readline/readline.h
+func.rl_initialize.cite=readline.h:296@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:102: `extern int rl_insert PARAMS((int, int));`
+rl_insert=func
+func.rl_insert.args=2
+func.rl_insert.arg.0=int,
+func.rl_insert.arg.1=int,
+func.rl_insert.ret=int
+func.rl_insert.include=readline/readline.h
+func.rl_insert.cite=readline.h:102@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:405: `extern int rl_insert_text PARAMS((const char *));`
+rl_insert_text=func
+func.rl_insert_text.args=1
+func.rl_insert_text.arg.0=const char *,
+func.rl_insert_text.ret=int
+func.rl_insert_text.include=readline/readline.h
+func.rl_insert_text.cite=readline.h:405@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:335: `extern char **rl_invoking_keyseqs PARAMS((rl_command_func_t *));`
+rl_invoking_keyseqs=func
+func.rl_invoking_keyseqs.args=1
+func.rl_invoking_keyseqs.arg.0=int (*)(int, int),
+func.rl_invoking_keyseqs.ret=char **
+func.rl_invoking_keyseqs.include=readline/readline.h
+func.rl_invoking_keyseqs.cite=readline.h:335@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:407: `extern int rl_kill_text PARAMS((int, int));`
+rl_kill_text=func
+func.rl_kill_text.args=2
+func.rl_kill_text.arg.0=int,
+func.rl_kill_text.arg.1=int,
+func.rl_kill_text.ret=int
+func.rl_kill_text.include=readline/readline.h
+func.rl_kill_text.cite=readline.h:407@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:333: `extern void rl_list_funmap_names PARAMS((void));`
+rl_list_funmap_names=func
+func.rl_list_funmap_names.args=0
+func.rl_list_funmap_names.ret=void
+func.rl_list_funmap_names.include=readline/readline.h
+func.rl_list_funmap_names.cite=readline.h:333@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:338: `extern void rl_macro_dumper PARAMS((int));`
+rl_macro_dumper=func
+func.rl_macro_dumper.args=1
+func.rl_macro_dumper.arg.0=int,
+func.rl_macro_dumper.ret=void
+func.rl_macro_dumper.include=readline/readline.h
+func.rl_macro_dumper.cite=readline.h:338@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:345: `extern Keymap rl_make_bare_keymap PARAMS((void));`
+rl_make_bare_keymap=func
+func.rl_make_bare_keymap.args=0
+func.rl_make_bare_keymap.ret=KEYMAP_ENTRY *
+func.rl_make_bare_keymap.include=readline/readline.h
+func.rl_make_bare_keymap.cite=readline.h:345@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:155: `extern int rl_menu_complete PARAMS((int, int));`
+rl_menu_complete=func
+func.rl_menu_complete.args=2
+func.rl_menu_complete.arg.0=int,
+func.rl_menu_complete.arg.1=int,
+func.rl_menu_complete.ret=int
+func.rl_menu_complete.include=readline/readline.h
+func.rl_menu_complete.cite=readline.h:155@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:330: `extern rl_command_func_t *rl_named_function PARAMS((const char *));`
+rl_named_function=func
+func.rl_named_function.args=1
+func.rl_named_function.arg.0=const char *,
+func.rl_named_function.ret=int (*)(int, int)
+func.rl_named_function.include=readline/readline.h
+func.rl_named_function.cite=readline.h:330@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:105: `extern int rl_newline PARAMS((int, int));`
+rl_newline=func
+func.rl_newline.args=2
+func.rl_newline.arg.0=int,
+func.rl_newline.arg.1=int,
+func.rl_newline.ret=int
+func.rl_newline.include=readline/readline.h
+func.rl_newline.cite=readline.h:105@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:379: `extern int rl_on_new_line PARAMS((void));`
+rl_on_new_line=func
+func.rl_on_new_line.args=0
+func.rl_on_new_line.ret=int
+func.rl_on_new_line.include=readline/readline.h
+func.rl_on_new_line.cite=readline.h:379@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:342: `extern int rl_parse_and_bind PARAMS((char *));`
+rl_parse_and_bind=func
+func.rl_parse_and_bind.args=1
+func.rl_parse_and_bind.arg.0=char *,
+func.rl_parse_and_bind.ret=int
+func.rl_parse_and_bind.include=readline/readline.h
+func.rl_parse_and_bind.cite=readline.h:342@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:367: `extern void rl_push_macro_input PARAMS((char *));`
+rl_push_macro_input=func
+func.rl_push_macro_input.args=1
+func.rl_push_macro_input.arg.0=char *,
+func.rl_push_macro_input.ret=void
+func.rl_push_macro_input.include=readline/readline.h
+func.rl_push_macro_input.cite=readline.h:367@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:341: `extern int rl_read_init_file PARAMS((const char *));`
+rl_read_init_file=func
+func.rl_read_init_file.args=1
+func.rl_read_init_file.arg.0=const char *,
+func.rl_read_init_file.ret=int
+func.rl_read_init_file.include=readline/readline.h
+func.rl_read_init_file.cite=readline.h:341@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:428: `extern int rl_read_key PARAMS((void));`
+rl_read_key=func
+func.rl_read_key.args=0
+func.rl_read_key.ret=int
+func.rl_read_key.include=readline/readline.h
+func.rl_read_key.cite=readline.h:428@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:378: `extern void rl_redisplay PARAMS((void));`
+rl_redisplay=func
+func.rl_redisplay.args=0
+func.rl_redisplay.ret=void
+func.rl_redisplay.include=readline/readline.h
+func.rl_redisplay.cite=readline.h:378@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:397: `extern void rl_redraw_prompt_last_line PARAMS((void));`
+rl_redraw_prompt_last_line=func
+func.rl_redraw_prompt_last_line.args=0
+func.rl_redraw_prompt_last_line.ret=void
+func.rl_redraw_prompt_last_line.include=readline/readline.h
+func.rl_redraw_prompt_last_line.cite=readline.h:397@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:416: `extern int rl_reset_terminal PARAMS((const char *));`
+rl_reset_terminal=func
+func.rl_reset_terminal.args=1
+func.rl_reset_terminal.arg.0=const char *,
+func.rl_reset_terminal.ret=int
+func.rl_reset_terminal.include=readline/readline.h
+func.rl_reset_terminal.cite=readline.h:416@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:353: `extern void rl_set_keymap PARAMS((Keymap));`
+rl_set_keymap=func
+func.rl_set_keymap.args=1
+func.rl_set_keymap.arg.0=KEYMAP_ENTRY *,
+func.rl_set_keymap.ret=void
+func.rl_set_keymap.include=readline/readline.h
+func.rl_set_keymap.cite=readline.h:353@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:418: `extern void rl_set_screen_size PARAMS((int, int));`
+rl_set_screen_size=func
+func.rl_set_screen_size.args=2
+func.rl_set_screen_size.arg.0=int,
+func.rl_set_screen_size.arg.1=int,
+func.rl_set_screen_size.ret=void
+func.rl_set_screen_size.include=readline/readline.h
+func.rl_set_screen_size.cite=readline.h:418@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:104: `extern int rl_tab_insert PARAMS((int, int));`
+rl_tab_insert=func
+func.rl_tab_insert.args=2
+func.rl_tab_insert.arg.0=int,
+func.rl_tab_insert.arg.1=int,
+func.rl_tab_insert.ret=int
+func.rl_tab_insert.include=readline/readline.h
+func.rl_tab_insert.cite=readline.h:104@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:196: `extern int rl_tilde_expand PARAMS((int, int));`
+rl_tilde_expand=func
+func.rl_tilde_expand.args=2
+func.rl_tilde_expand.arg.0=int,
+func.rl_tilde_expand.arg.1=int,
+func.rl_tilde_expand.ret=int
+func.rl_tilde_expand.include=readline/readline.h
+func.rl_tilde_expand.cite=readline.h:196@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:309: `extern int rl_unbind_function_in_map PARAMS((rl_command_func_t *, Keymap));`
+rl_unbind_function_in_map=func
+func.rl_unbind_function_in_map.args=2
+func.rl_unbind_function_in_map.arg.0=int (*)(int, int),
+func.rl_unbind_function_in_map.arg.1=KEYMAP_ENTRY *,
+func.rl_unbind_function_in_map.ret=int
+func.rl_unbind_function_in_map.include=readline/readline.h
+func.rl_unbind_function_in_map.cite=readline.h:309@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:306: `extern int rl_unbind_key_in_map PARAMS((int, Keymap));`
+rl_unbind_key_in_map=func
+func.rl_unbind_key_in_map.args=2
+func.rl_unbind_key_in_map.arg.0=int,
+func.rl_unbind_key_in_map.arg.1=KEYMAP_ENTRY *,
+func.rl_unbind_key_in_map.ret=int
+func.rl_unbind_key_in_map.include=readline/readline.h
+func.rl_unbind_key_in_map.cite=readline.h:306@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:465: `extern char *rl_username_completion_function PARAMS((const char *, int));`
+rl_username_completion_function=func
+func.rl_username_completion_function.args=2
+func.rl_username_completion_function.arg.0=const char *,
+func.rl_username_completion_function.arg.1=int,
+func.rl_username_completion_function.ret=char *
+func.rl_username_completion_function.include=readline/readline.h
+func.rl_username_completion_function.cite=readline.h:465@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:318: `extern int rl_variable_bind PARAMS((const char *, const char *));`
+rl_variable_bind=func
+func.rl_variable_bind.args=2
+func.rl_variable_bind.arg.0=const char *,
+func.rl_variable_bind.arg.1=const char *,
+func.rl_variable_bind.ret=int
+func.rl_variable_bind.include=readline/readline.h
+func.rl_variable_bind.cite=readline.h:318@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:339: `extern void rl_variable_dumper PARAMS((int));`
+rl_variable_dumper=func
+func.rl_variable_dumper.args=1
+func.rl_variable_dumper.arg.0=int,
+func.rl_variable_dumper.ret=void
+func.rl_variable_dumper.include=readline/readline.h
+func.rl_variable_dumper.cite=readline.h:339@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:317: `extern char *rl_variable_value PARAMS((const char *));`
+rl_variable_value=func
+func.rl_variable_value.args=1
+func.rl_variable_value.arg.0=const char *,
+func.rl_variable_value.ret=char *
+func.rl_variable_value.include=readline/readline.h
+func.rl_variable_value.cite=readline.h:317@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:277: `extern int rl_vi_bWord PARAMS((int, int));`
+rl_vi_bWord=func
+func.rl_vi_bWord.args=2
+func.rl_vi_bWord.arg.0=int,
+func.rl_vi_bWord.arg.1=int,
+func.rl_vi_bWord.ret=int
+func.rl_vi_bWord.include=readline/readline.h
+func.rl_vi_bWord.cite=readline.h:277@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:138: `extern int rl_vi_editing_mode PARAMS((int, int));`
+rl_vi_editing_mode=func
+func.rl_vi_editing_mode.args=2
+func.rl_vi_editing_mode.arg.0=int,
+func.rl_vi_editing_mode.arg.1=int,
+func.rl_vi_editing_mode.ret=int
+func.rl_vi_editing_mode.include=readline/readline.h
+func.rl_vi_editing_mode.cite=readline.h:138@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:237: `extern int rl_vi_end_word PARAMS((int, int));`
+rl_vi_end_word=func
+func.rl_vi_end_word.args=2
+func.rl_vi_end_word.arg.0=int,
+func.rl_vi_end_word.arg.1=int,
+func.rl_vi_end_word.ret=int
+func.rl_vi_end_word.include=readline/readline.h
+func.rl_vi_end_word.cite=readline.h:237@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:273: `extern void rl_vi_start_inserting PARAMS((int, int, int));`
+rl_vi_start_inserting=func
+func.rl_vi_start_inserting.args=3
+func.rl_vi_start_inserting.arg.0=int,
+func.rl_vi_start_inserting.arg.1=int,
+func.rl_vi_start_inserting.arg.2=int,
+func.rl_vi_start_inserting.ret=void
+func.rl_vi_start_inserting.include=readline/readline.h
+func.rl_vi_start_inserting.cite=readline.h:273@readline-7.0
+
+# readline 7.0 <readline/readline.h>, readline.h:174: `extern int rl_yank_last_arg PARAMS((int, int));`
+rl_yank_last_arg=func
+func.rl_yank_last_arg.args=2
+func.rl_yank_last_arg.arg.0=int,
+func.rl_yank_last_arg.arg.1=int,
+func.rl_yank_last_arg.ret=int
+func.rl_yank_last_arg.include=readline/readline.h
+func.rl_yank_last_arg.cite=readline.h:174@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:83: `extern void add_history PARAMS((const char *));`
+add_history=func
+func.add_history.args=1
+func.add_history.arg.0=const char *,
+func.add_history.ret=void
+func.add_history.include=readline/history.h
+func.add_history.cite=history.h:83@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:209: `extern int append_history PARAMS((int, const char *));`
+append_history=func
+func.append_history.args=2
+func.append_history.arg.0=int,
+func.append_history.arg.1=const char *,
+func.append_history.ret=int
+func.append_history.include=readline/history.h
+func.append_history.cite=history.h:209@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:111: `extern void clear_history PARAMS((void));`
+clear_history=func
+func.clear_history.args=0
+func.clear_history.ret=void
+func.clear_history.include=readline/history.h
+func.clear_history.cite=history.h:111@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:103: `extern histdata_t free_history_entry PARAMS((HIST_ENTRY *));`
+free_history_entry=func
+func.free_history_entry.args=1
+func.free_history_entry.arg.0=HIST_ENTRY *,
+func.free_history_entry.ret=void *
+func.free_history_entry.include=readline/history.h
+func.free_history_entry.cite=history.h:103@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:228: `extern int history_expand PARAMS((char *, char **));`
+history_expand=func
+func.history_expand.args=2
+func.history_expand.arg.0=char *,
+func.history_expand.arg.1=char **,
+func.history_expand.ret=int
+func.history_expand.include=readline/history.h
+func.history_expand.cite=history.h:228@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:141: `extern HIST_ENTRY *history_get PARAMS((int));`
+history_get=func
+func.history_get.args=1
+func.history_get.arg.0=int,
+func.history_get.ret=HIST_ENTRY *
+func.history_get.include=readline/history.h
+func.history_get.cite=history.h:141@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:145: `extern time_t history_get_time PARAMS((HIST_ENTRY *));`
+history_get_time=func
+func.history_get_time.args=1
+func.history_get_time.arg.0=HIST_ENTRY *,
+func.history_get_time.ret=time_t
+func.history_get_time.include=readline/history.h
+func.history_get_time.cite=history.h:145@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:122: `extern int history_is_stifled PARAMS((void));`
+history_is_stifled=func
+func.history_is_stifled.args=0
+func.history_is_stifled.ret=int
+func.history_is_stifled.include=readline/history.h
+func.history_is_stifled.cite=history.h:122@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:129: `extern HIST_ENTRY **history_list PARAMS((void));`
+history_list=func
+func.history_list.args=0
+func.history_list.ret=HIST_ENTRY **
+func.history_list.include=readline/history.h
+func.history_list.cite=history.h:129@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:154: `extern int history_set_pos PARAMS((int));`
+history_set_pos=func
+func.history_set_pos.args=1
+func.history_set_pos.arg.0=int,
+func.history_set_pos.ret=int
+func.history_set_pos.include=readline/history.h
+func.history_set_pos.cite=history.h:154@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:245: `extern char **history_tokenize PARAMS((const char *));`
+history_tokenize=func
+func.history_tokenize.args=1
+func.history_tokenize.arg.0=const char *,
+func.history_tokenize.ret=char **
+func.history_tokenize.include=readline/history.h
+func.history_tokenize.cite=history.h:245@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:212: `extern int history_truncate_file PARAMS((const char *, int));`
+history_truncate_file=func
+func.history_truncate_file.args=2
+func.history_truncate_file.arg.0=const char *,
+func.history_truncate_file.arg.1=int,
+func.history_truncate_file.ret=int
+func.history_truncate_file.include=readline/history.h
+func.history_truncate_file.cite=history.h:212@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:159: `extern HIST_ENTRY *previous_history PARAMS((void));`
+previous_history=func
+func.previous_history.args=0
+func.previous_history.ret=HIST_ENTRY *
+func.previous_history.include=readline/history.h
+func.previous_history.cite=history.h:159@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:193: `extern int read_history PARAMS((const char *));`
+read_history=func
+func.read_history.args=1
+func.read_history.arg.0=const char *,
+func.read_history.ret=int
+func.read_history.include=readline/history.h
+func.read_history.cite=history.h:193@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:200: `extern int read_history_range PARAMS((const char *, int, int));`
+read_history_range=func
+func.read_history_range.args=3
+func.read_history_range.arg.0=const char *,
+func.read_history_range.arg.1=int,
+func.read_history_range.arg.2=int,
+func.read_history_range.ret=int
+func.read_history_range.include=readline/history.h
+func.read_history_range.cite=history.h:200@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:92: `extern HIST_ENTRY *remove_history PARAMS((int));`
+remove_history=func
+func.remove_history.args=1
+func.remove_history.arg.0=int,
+func.remove_history.ret=HIST_ENTRY *
+func.remove_history.include=readline/history.h
+func.remove_history.cite=history.h:92@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:108: `extern HIST_ENTRY *replace_history_entry PARAMS((int, const char *, histdata_t));`
+replace_history_entry=func
+func.replace_history_entry.args=3
+func.replace_history_entry.arg.0=int,
+func.replace_history_entry.arg.1=const char *,
+func.replace_history_entry.arg.2=void *,
+func.replace_history_entry.ret=HIST_ENTRY *
+func.replace_history_entry.include=readline/history.h
+func.replace_history_entry.cite=history.h:108@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:114: `extern void stifle_history PARAMS((int));`
+stifle_history=func
+func.stifle_history.args=1
+func.stifle_history.arg.0=int,
+func.stifle_history.ret=void
+func.stifle_history.include=readline/history.h
+func.stifle_history.cite=history.h:114@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:119: `extern int unstifle_history PARAMS((void));`
+unstifle_history=func
+func.unstifle_history.args=0
+func.unstifle_history.ret=int
+func.unstifle_history.include=readline/history.h
+func.unstifle_history.cite=history.h:119@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:71: `extern void using_history PARAMS((void));`
+using_history=func
+func.using_history.args=0
+func.using_history.ret=void
+func.using_history.include=readline/history.h
+func.using_history.cite=history.h:71@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:133: `extern int where_history PARAMS((void));`
+where_history=func
+func.where_history.args=0
+func.where_history.ret=int
+func.where_history.include=readline/history.h
+func.where_history.cite=history.h:133@readline-7.0
+
+# readline 7.0 <readline/history.h>, history.h:205: `extern int write_history PARAMS((const char *));`
+write_history=func
+func.write_history.args=1
+func.write_history.arg.0=const char *,
+func.write_history.ret=int
+func.write_history.include=readline/history.h
+func.write_history.cite=history.h:205@readline-7.0
+
+# readline 7.0 <readline/tilde.h>, tilde.h:67: `extern char *tilde_expand PARAMS((const char *));`
+tilde_expand=func
+func.tilde_expand.args=1
+func.tilde_expand.arg.0=const char *,
+func.tilde_expand.ret=char *
+func.tilde_expand.include=readline/tilde.h
+func.tilde_expand.cite=tilde.h:67@readline-7.0

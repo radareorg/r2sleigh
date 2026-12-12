@@ -183,15 +183,19 @@ pub enum Premise {
     /// The code is compiler output: a callee writes its caller's frame only through an address
     /// the caller exposed, and no caller reads a stack parameter home back (D471, a ruling).
     FrameIsolation,
+    /// An unversioned ELF import is defined by the one `DT_NEEDED` library whose cited headers
+    /// declare it: no other library the program needs exports that name (D701, a ruling).
+    HeaderLinkage,
 }
 
 impl Premise {
     /// Every premise, in order.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::ClosedWorld,
         Self::UbFreeSource,
         Self::GoRuntime,
         Self::FrameIsolation,
+        Self::HeaderLinkage,
     ];
 
     /// The premise as answers spell it.
@@ -201,6 +205,7 @@ impl Premise {
             Self::UbFreeSource => "ub-free",
             Self::GoRuntime => "go-runtime",
             Self::FrameIsolation => "frame-isolation",
+            Self::HeaderLinkage => "header-linkage",
         }
     }
 }
@@ -303,6 +308,8 @@ pub struct Citation(Cited);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Cited {
     Row,
+    /// A row an unversioned import binds under [`Premise::HeaderLinkage`].
+    LinkedRow,
     DebugInfo,
     Kernel,
     Runtime,
@@ -312,6 +319,11 @@ impl Citation {
     /// A row that cites its source; radare2's uncited rows mint none (D395).
     pub fn of(row: &r2abi::LibraryRow) -> Option<Self> {
         row.cited().then_some(Self(Cited::Row))
+    }
+
+    /// A cited row the import binds only under [`Premise::HeaderLinkage`] (D701).
+    pub fn linked(row: &r2abi::LibraryRow) -> Option<Self> {
+        row.cited().then_some(Self(Cited::LinkedRow))
     }
 
     /// The debug information's declaration of the function at `entry`, where no other contests it.
@@ -374,6 +386,7 @@ impl Never {
     pub fn cited(citation: Citation) -> Self {
         let premises = match citation.0 {
             Cited::Runtime => BTreeSet::from([Premise::GoRuntime]),
+            Cited::LinkedRow => BTreeSet::from([Premise::HeaderLinkage]),
             Cited::Row | Cited::DebugInfo | Cited::Kernel => BTreeSet::new(),
         };
         Self {
@@ -727,7 +740,31 @@ mod tests {
         );
     }
 
-    /// Every set of premises: `Premise` has 4 variants, so 16 sets.
+    /// A cited row bound under the header linkage states its "never" assuming it; an uncited row
+    /// states none (D701).
+    #[test]
+    fn a_linked_row_s_never_assumes_the_header_linkage() {
+        let rows = r2abi::LibraryRows::embedded(r2abi::CLibrary::Glibc);
+        let abort = rows
+            .row(r2abi::LibraryId::Portable, "abort")
+            .expect("abort's cited row");
+        let linked = Never::cited(Citation::linked(abort).expect("a cited row"));
+        assert_eq!(
+            linked.proves(),
+            Some(&BTreeSet::from([Premise::HeaderLinkage]))
+        );
+        assert_eq!(
+            Never::cited(Citation::of(abort).expect("cited")).proves(),
+            Some(&BTreeSet::new())
+        );
+        let uncited =
+            r2abi::LibraryRows::parse(r2abi::LibraryId::Glibc, "f=func\nfunc.f.ret=void\n");
+        let f = uncited.row(r2abi::LibraryId::Glibc, "f").expect("f");
+        assert!(Citation::linked(f).is_none());
+        assert_eq!(Premise::HeaderLinkage.spelled(), "header-linkage");
+    }
+
+    /// Every set of premises: `Premise` has 5 variants, so 32 sets.
     fn every_premise_set() -> Vec<Premises> {
         (0..1u8 << Premise::ALL.len())
             .map(|bits| {
@@ -743,7 +780,7 @@ mod tests {
     #[test]
     fn the_mark_is_a_space_only_for_a_stated_or_proven_fact_with_no_premise() {
         let sets = every_premise_set();
-        assert_eq!(sets.len(), 16);
+        assert_eq!(sets.len(), 32);
         let strong = |grade| matches!(grade, Grade::Stated | Grade::Proven);
         for basis in Basis::ALL {
             for premises in &sets {

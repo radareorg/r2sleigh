@@ -1555,3 +1555,37 @@ Two facts for the build: `CalleeFacts::derive` (`crates/r2engine/src/lib.rs`) al
 After D546 and D661 (measured at 64254c0cd, whose D660 moved no x86-64 output and is reverted), `scripts/extern_agree.py` on DecBench: 440 of 6,319 pairs differ (443 of 6,323 at the base 5f39d32a6), 11 callees declared two ways (13), 30 `declaration-disagrees` (30); census 3 of 200 (rv_O0g_stripped `fcn_1549` to `fcn_1521`: extern `uint64_t (r2sleigh_word_u64, r2sleigh_word_u64)`, header `r2sleigh_result_u64 (r2sleigh_word_u64, r2sleigh_word_u32)`; syscalls_static_O2 `entry0` to `fcn_401030`: `uint64_t ()` against `r2sleigh_result_u64 ()`; two_units `helper`, the name collision). By the pair's shape: result and parameters 217, tag 105, result 52, parameter type 36, arity 30. D546's argument homes leave the six `fcn_12370` (external) and `fcn_13aa0` (external) sites passing XMM0, so the lane fit no longer refuses them. Two literal red-first candidates (a callee whose header is `r2sleigh_result_u32` read at 64 bits by its caller; the same callee reading EDI) are green at 64254c0cd: in a two-function literal the extern equals the header. The red evidence is the census log above. Build not started in round 18.
 
 The result side, judged under `aa` on the 270 pairs whose result differs: 130 calls discard the value and 138 read it within the header's lane, so one speller changes only their extern text; 2 read a lane the header lacks (grep O2-noinline `0x143dc` carries RAX past `void fcn_10800`; bzip2 O2-noinline `0xe9f4` keeps XMM0 past `fcn_e1a0` (external), whose XMM0 is scratch) and would refuse. The extern's result is the site contract's (`uint64_t` or `double` where nothing reads it), which states more than the callee; the header is the closed decision. Tags differ in both directions, so `FunctionDeclaration` (planned) carries the callee unit's own tag answers.
+
+## D701 as built (2026-12-12): an unversioned import binds per name
+
+Ruling 2026-12-02: an unversioned ELF import binds the one `DT_NEEDED` library whose cited headers
+declare it, and refuses where two do. Before, `imports::unversioned` bound per container: any
+`DT_NEEDED` beside the C library refused every unversioned import (bash's 84 readline imports,
+mtk-su's bionic imports beside `libselinux.so`).
+
+- Each soname maps to whose headers it is (`imports::Needed`): a C library's own soname to the
+  program's C library, glibc's `libdl.so.2` to glibc (`<dlfcn.h>`), `libreadline.so.7` to readline
+  7.0, any other to none. The mapping is by the soname a release ships: only readline 7.0 ships
+  `libreadline.so.7`.
+- The C library's headers are `CLibrary::headers`: its own table and the portable rows, never the
+  C++ runtime's, which libstdc++ or libc++abi ship.
+- `Imports::unversioned` asks each needed library's headers for the name: O(needed x log rows) per
+  lookup, no memo. One declaring it binds its rows; two refuse ("two DT_NEEDED libraries' cited
+  headers declare it"); none refuses. A soname named twice, or `libdl.so.2` beside `libc.so.6`, is
+  one set of headers.
+- The binding rests on `Premise::HeaderLinkage` where another needed library's headers are not the
+  declaring ones, cited or not: a library may export a name its headers do not declare. One C
+  library alone binds as before, with no premise; two C library sonames still refuse.
+- The premise travels with every use of the row: `declare_imports` adds each called import's
+  binding premises to `CalleeEvidence::import_premises`, which the seal records as the function's
+  premises, and a `noreturn` row mints `Citation::linked`, whose "never" assumes it. The proof line
+  says "an unversioned import binds the one needed library whose cited headers declare it
+  (assuming header-linkage)"; `pddj`'s `premises` lists `header-linkage`.
+- readline 7.0's 84 rows (`types-readline.sdb.txt`, `LibraryId::Readline`) are hand-cited from
+  the tag `readline-7.0` (`cite=file:line@readline-7.0`). `LibraryRows::read_readline` reads them,
+  then the graph's quotient, only where `DT_NEEDED` names `libreadline.so.7`
+  (`imports::needs_readline`): read for every program they cost `ls`'s `pdd @ main` 2.18 M
+  instructions (+0.38%), read this way none. A typedef is respelled as its header defines it (`Keymap` as `KEYMAP_ENTRY *`,
+  `rl_command_func_t *` as `int (*)(int, int)`). Each row was checked with
+  `__builtin_types_compatible_p` against the tag's headers (gcc, `-std=gnu11`); D732's generator
+  replaces the hand transcription.

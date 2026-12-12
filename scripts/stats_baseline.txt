@@ -248,7 +248,7 @@ bash pdf @ 0x1e1d0 | arity_contained | 712
 bash pdf @ 0x1e1d0 | arity_unchecked | 0
 bash pdf @ 0x1e1d0 | arity_uncontained | 0
 bash pdf @ 0x1e1d0 | arity_unwitnessed | 0
-bash pdf @ 0x1e1d0 | arity_vacuous | 309
+bash pdf @ 0x1e1d0 | arity_vacuous | 304
 bash pdf @ 0x1e1d0 | call_boundaries.computed | 86
 bash pdf @ 0x1e1d0 | call_boundaries.recomputed | 0
 bash pdf @ 0x1e1d0 | call_boundaries.reused | 0

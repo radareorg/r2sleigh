@@ -16,9 +16,9 @@ fn proof_columns(
     let mut line = String::new();
     if closure.compiler_inserted > 0 {
         // Each decided check passes under its premise: a canary the UB-free source, Go's stack
-        // check the runtime's contract. A closed world is the result's, spelled below.
+        // check the runtime's contract. The others are spelled in their own clauses.
         let premises = (ledger.premises().iter())
-            .filter(|premise| !matches!(premise, Premise::ClosedWorld | Premise::FrameIsolation))
+            .filter(|premise| matches!(premise, Premise::UbFreeSource | Premise::GoRuntime))
             .map(|premise| premise.spelled());
         let _ = write!(
             &mut line,
@@ -89,6 +89,14 @@ type Clauses<'a> = (
 fn note_frame_isolation(detail: &mut String, ledger: Option<&crate::ledger::ObligationLedger>) {
     if ledger.is_some_and(|ledger| ledger.premises().contains(&Premise::FrameIsolation)) {
         detail.push_str("; an indirect call writes no frame slot this function did not expose (assuming frame-isolation)");
+    }
+}
+
+/// The header-linkage clause, where an unversioned import binds the one needed library whose
+/// cited headers declare it (D701).
+fn note_header_linkage(detail: &mut String, ledger: Option<&crate::ledger::ObligationLedger>) {
+    if ledger.is_some_and(|ledger| ledger.premises().contains(&Premise::HeaderLinkage)) {
+        detail.push_str("; an unversioned import binds the one needed library whose cited headers declare it (assuming header-linkage)");
     }
 }
 
@@ -278,6 +286,7 @@ pub(crate) fn note_unproven_constructs(
         );
     }
     note_frame_isolation(&mut detail, ledger);
+    note_header_linkage(&mut detail, ledger);
     note_landing_pads(&mut detail, landing_pads);
     if let Some(premises) = ledger.map(crate::ledger::ObligationLedger::result_premises)
         && !premises.is_empty()
@@ -594,5 +603,36 @@ mod tests {
         let code = codegen.generate_function(&ready);
         assert!(code.contains("void f()"), "{code}");
         assert!(code.contains("parameter 0's C class is unknown"), "{code}");
+    }
+
+    /// Each premise is spelled in its own clause: a canary's UB-free source among the compiler-inserted
+    /// columns, an import's header linkage apart from them (D701).
+    #[test]
+    fn header_linkage_is_its_own_clause_and_no_compiler_inserted_premise() {
+        let mut block = r2il::R2ILBlock::new(0x1000, 4);
+        block.push(r2il::R2ILOp::Return {
+            target: r2il::Varnode::register(0, 8),
+        });
+        let artifact = r2ssa::SsaArtifact::raw(&[block], None).expect("an artifact");
+        let premises = [Premise::UbFreeSource, Premise::HeaderLinkage]
+            .into_iter()
+            .collect();
+        let ledger =
+            crate::ledger::ObligationLedger::over([], artifact.graph()).with_premises(premises);
+        let closure = crate::ledger::LedgerClosure {
+            compiler_inserted: 1,
+            ..Default::default()
+        };
+        let columns = proof_columns(&closure, &ledger);
+        assert_eq!(columns, ", 1 compiler-inserted (assuming ub-free)");
+        let mut detail = String::new();
+        note_header_linkage(&mut detail, Some(&ledger));
+        assert!(
+            detail.ends_with("declare it (assuming header-linkage)"),
+            "{detail}"
+        );
+        let mut none = String::new();
+        note_header_linkage(&mut none, None);
+        assert!(none.is_empty());
     }
 }

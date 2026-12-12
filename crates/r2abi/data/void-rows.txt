@@ -136,3 +136,21 @@ RtlCaptureContext | void | Microsoft winnt.h VOID RtlCaptureContext(PCONTEXT)
 SetLastError | void | Microsoft errhandlingapi.h VOID SetLastError(DWORD)
 endgrent | void | POSIX.1-2017 <grp.h> endgrent (XSI)
 endpwent | void | POSIX.1-2017 (XSI) endpwent, in the user database header
+
+# types-readline.sdb.txt, readline 7.0's installed headers at the tag readline-7.0 (D701).
+add_history | void | readline 7.0 <readline/history.h> history.h:83@readline-7.0: extern void add_history PARAMS((const char *));
+clear_history | void | readline 7.0 <readline/history.h> history.h:111@readline-7.0: extern void clear_history PARAMS((void));
+rl_add_undo | void | readline 7.0 <readline/readline.h> readline.h:370@readline-7.0: extern void rl_add_undo PARAMS((enum undo_code, int, int, char *));
+rl_cleanup_after_signal | void | readline 7.0 <readline/readline.h> readline.h:441@readline-7.0: extern void rl_cleanup_after_signal PARAMS((void));
+rl_function_dumper | void | readline 7.0 <readline/readline.h> readline.h:337@readline-7.0: extern void rl_function_dumper PARAMS((int));
+rl_list_funmap_names | void | readline 7.0 <readline/readline.h> readline.h:333@readline-7.0: extern void rl_list_funmap_names PARAMS((void));
+rl_macro_dumper | void | readline 7.0 <readline/readline.h> readline.h:338@readline-7.0: extern void rl_macro_dumper PARAMS((int));
+rl_push_macro_input | void | readline 7.0 <readline/readline.h> readline.h:367@readline-7.0: extern void rl_push_macro_input PARAMS((char *));
+rl_redisplay | void | readline 7.0 <readline/readline.h> readline.h:378@readline-7.0: extern void rl_redisplay PARAMS((void));
+rl_redraw_prompt_last_line | void | readline 7.0 <readline/readline.h> readline.h:397@readline-7.0: extern void rl_redraw_prompt_last_line PARAMS((void));
+rl_set_keymap | void | readline 7.0 <readline/readline.h> readline.h:353@readline-7.0: extern void rl_set_keymap PARAMS((Keymap));
+rl_set_screen_size | void | readline 7.0 <readline/readline.h> readline.h:418@readline-7.0: extern void rl_set_screen_size PARAMS((int, int));
+rl_variable_dumper | void | readline 7.0 <readline/readline.h> readline.h:339@readline-7.0: extern void rl_variable_dumper PARAMS((int));
+rl_vi_start_inserting | void | readline 7.0 <readline/readline.h> readline.h:273@readline-7.0: extern void rl_vi_start_inserting PARAMS((int, int, int));
+stifle_history | void | readline 7.0 <readline/history.h> history.h:114@readline-7.0: extern void stifle_history PARAMS((int));
+using_history | void | readline 7.0 <readline/history.h> history.h:71@readline-7.0: extern void using_history PARAMS((void));
