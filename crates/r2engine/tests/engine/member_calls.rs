@@ -183,7 +183,8 @@ fn a_member_call_takes_the_members_type_as_its_contract() {
     assert!(!seen.text.contains("r2dec gap"), "{}", seen.text);
 }
 
-/// What the member's type leaves unstated keeps the convention's count from the registers.
+/// What the member's type leaves unstated keeps the convention's count from the registers, which
+/// is no boundary: the third register of the run holds 7, no argument of the member's (D668).
 #[test]
 fn a_member_whose_type_states_no_contract_stays_residual() {
     let refused = [
@@ -212,6 +213,7 @@ fn a_member_whose_type_states_no_contract_stays_residual() {
         let seen = seen(code, shape);
         assert_eq!(seen.row.map(|row| row.map(|_| ())), row, "{index}");
         assert!(!seen.arguments_proven, "{index}");
+        assert_eq!(seen.arguments, 3, "{index}");
         assert_eq!(
             seen.refusal,
             Some(CallBoundaryRefusal::CountFromRegisters),

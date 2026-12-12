@@ -1589,3 +1589,47 @@ mtk-su's bionic imports beside `libselinux.so`).
   `rl_command_func_t *` as `int (*)(int, int)`). Each row was checked with
   `__builtin_types_compatible_p` against the tag's headers (gcc, `-std=gnu11`); D732's generator
   replaces the hand transcription.
+
+## D668 measured: an indirect call's register run is no boundary (2026-12-12)
+
+Question: may an indirect call nothing names (`CountFromRegisters`) state its boundary from the
+convention's argument registers live at the call? Measured at 6ca01158e; answer no. The refusal
+"Indirect calls with no stated type: residual" (Refusals, above) stands.
+
+The strongest form tried: the run is an upper bound on what any conforming callee reads where this
+function's own arity is exact and not variadic, the run ends inside the integer registers, and every
+other location the convention reads (`ConventionModel::call_reads`: vector registers, the hidden
+result pointer) holds a call's clobber outside a result lane or an arrival no parameter takes.
+On the repository census it rendered 5 of 35 sites, and every one invented arguments (each read
+against its source):
+
+| Site | Source | Rendered |
+|---|---|---|
+| rv_O0g `dispatch` `0x1521` | `fn(a, a + 1)` | 4 arguments: rdx and rcx hold the -O0 body's scratch |
+| member_call aarch64 O0g `ops_log` | `o->log("%s", s)`, variadic | 3 arguments, x2 the loaded pointer |
+| member_call aarch64 O0g, O2g `ops_old` | `o->old(o->opaque)` | 2 arguments, x1 the loaded pointer |
+| member_call x64 O0g `ops_make` | `o->make(n)`, a record result | 4 arguments |
+
+DecBench shows the same at -O2: zlib minigzip64 `0x8b93 call qword [rax + 0x40]` is
+`strm->zalloc(strm->opaque, 1, 1 << wbits)`, and rcx holds the shift count, a fourth "argument".
+A written register is evidence that a value is there, never that the callee takes it (Refusals,
+"Caller writes"), and this function's exact arity bounds nothing about its callee's.
+`member_calls.rs` `a_member_whose_type_states_no_contract_stays_residual` is the negative test:
+`MEMBER_CALL` writes rdi, rsi and edx = 7 for a two-pointer member under an exact one-parameter
+caller, and every shape whose type states no contract stays `CountFromRegisters`.
+
+What does state these sites, by owner. Repository census (`census.py run`, 35 sites at 6ca01158e):
+
+| Fact | Sites | Owner | Row |
+|---|---|---|---|
+| `_init`'s `call rax` through `__gmon_start__`'s sealed GOT word, loaded in the block before | 19 | r2ssa call sites, r2engine body walk: the call reaches the import (`CallReach::SealedImportSlot`), so its arguments are the import's to state (D667) | D789 |
+| A function's own DWARF-typed pointer-to-code parameter, or a typed member reached by a frame reload (aarch64 -O0) | 7 | r2engine `declared` (S32's `member_call`), r2ssa `MemberCalls` | D791 |
+| A frame array of constant code addresses (`shapes` `0x402125`, `code_pointer_table` `0x10000046c`) or an image table (`table_targets`) | 2 | r2ssa value sets; a seal-2 contract from the agreeing targets, as S32 mints members | D793 |
+| Untyped members, pointer parameters and globals (member_call x64 O2, rv_O0g_stripped `dispatch`, c_cleanup aarch64 O0 `work` through the global `hook`) | 7 | none: they stay residual | - |
+
+DecBench O2 and O2-noinline (stripped, 260 `count-from-registers` call gaps on 459a282d5's dump: zlib
+202, bzip2 30, findutils 18, grep 6, diffutils 2, gzip 2) are struct members through loaded pointers
+(`z_stream` `zalloc`/`zfree`, bzip2 `bz_stream`): nothing in a stripped build states them, and 0 of
+the call sites in bzip2, minigzip64, find and grep have `table_targets`. They stay residual. The
+equivalence records (`shape_function_pointer`, `table_dispatch`, review.c `dispatch`) grade stripped
+builds: D793 closes the first two; `dispatch(add, argc)` needs every caller's constant target (D792).
