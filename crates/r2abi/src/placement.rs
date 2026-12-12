@@ -164,6 +164,7 @@ impl Placement {
             loader_writes,
             entries,
             sealed,
+            loader_tables,
             security_cookie,
             posture,
             libraries,
@@ -199,6 +200,9 @@ impl Placement {
             loader_writes,
             entries: entries.into_iter().map(|entry| self.entry(entry)).collect(),
             sealed: (sealed.into_iter())
+                .map(|range| self.at(range.start)..self.at(range.end))
+                .collect(),
+            loader_tables: (loader_tables.into_iter())
                 .map(|range| self.at(range.start)..self.at(range.end))
                 .collect(),
             security_cookie: security_cookie.map(|cookie| self.at(cookie)),
@@ -519,6 +523,7 @@ mod tests {
                     },
                 ),
             ],
+            loader_tables: vec![0..0x40, 0x1000..0x1100],
             ..Container::default()
         }
     }
@@ -533,6 +538,8 @@ mod tests {
         assert_eq!(segments, [BIAS, BIAS + 0x1000]);
         let sections: Vec<_> = placed.sections.iter().map(|s| s.vaddr).collect();
         assert_eq!(sections, [BIAS + 0x100, 0]);
+        let tables = [BIAS..BIAS + 0x40, BIAS + 0x1000..BIAS + 0x1100];
+        assert_eq!(placed.loader_tables, tables);
         let symbols: Vec<_> = placed.symbols.iter().map(|s| s.vaddr).collect();
         let unlisted = [BIAS + 0x110, 0x9000];
         assert_eq!(

@@ -1099,6 +1099,7 @@ impl Image {
         );
 
         let sealed = loader::sealed(&file);
+        let loader_tables = loader::tables(&file, &segments, &sections);
         let security_cookie = pe.as_ref().and_then(|pe| pe.security_cookie);
         let posture = posture::read(&file);
         let libraries = language::libraries(&file);
@@ -1232,6 +1233,7 @@ impl Image {
                 loader_writes,
                 entries,
                 sealed,
+                loader_tables,
                 security_cookie,
                 posture,
                 libraries,

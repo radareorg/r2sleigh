@@ -247,6 +247,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Escapes {
         let words = Words {
             stated: &stated,
             takes: &takes,
+            tables: &container.loader_tables,
         };
         stored_words(source, &survey.entries(), &words, &mut escaped);
         escaped.sort_unstable();
@@ -454,11 +455,13 @@ fn exported(format: Format, symbol: &Symbol) -> bool {
         }
 }
 
-/// The mapped words that name no other way in: the loader's slots at `stated` (D237), and each
-/// take's own immediate inside its instruction's bytes (D227), both ascending.
+/// The mapped words that name no other way in: the loader's slots at `stated` (D237), each
+/// take's own immediate inside its instruction's bytes (D227), and the loader's tables (D740).
 struct Words<'a> {
     stated: &'a [u64],
     takes: &'a [Take],
+    /// Every way in these state reaches `Escapes` as an entry, a symbol or a loader write.
+    tables: &'a [std::ops::Range<u64>],
 }
 
 impl Words<'_> {
@@ -470,7 +473,14 @@ impl Words<'_> {
             .take_while(|take| take.target == value);
         in_slot(self.stated, at, pointer)
             || takes.any(|take| take.from <= at && at + width <= take.end)
+            || within(self.tables, &(at..at + width))
     }
+}
+
+/// Whether `bytes` lie wholly inside one of `ranges` (sorted, disjoint): `O(log ranges)`.
+fn within(ranges: &[std::ops::Range<u64>], bytes: &std::ops::Range<u64>) -> bool {
+    let below = ranges.partition_point(|range| range.start <= bytes.start);
+    below > 0 && bytes.end <= ranges[below - 1].end
 }
 
 /// Each of `entries` a mapped word names, pointer-wide or (64-bit) 32 bits, bit 0 cleared as Thumb
@@ -585,6 +595,7 @@ pub(super) mod tests {
         let words = Words {
             stated: &[],
             takes: &[],
+            tables: &[],
         };
         stored_words(&image, &[vaddr], &words, &mut escaped);
         assert!(escaped.contains(&vaddr), "{escaped:?}");

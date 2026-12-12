@@ -134,3 +134,35 @@ fn a_mach_o_section_holds_what_its_type_and_segment_state() {
     let expected = stated.map(|(name, role)| (name.to_owned(), role));
     assert_eq!(roles(limits, &names), expected);
 }
+
+/// `readelf -hlSW rv_O0g`: the file header and 13 program headers in the first `PT_LOAD`, `.interp`
+/// to `.rela.plt` apart from alignment gaps, and `.dynamic`; `.init_array` and `.got` are the program's.
+#[test]
+fn an_elf_states_where_what_only_its_loader_reads_is_mapped() {
+    let rv = r2image::Image::parse(include_bytes!("../../../tests/fixtures/rv_O0g").to_vec())
+        .expect("the fixture parses");
+    let headers = 0x40 + 13 * 56;
+    assert_eq!(headers, 0x318);
+    let tables = [
+        0..0x334,
+        0x338..0x3ac,
+        0x3b0..0x3d4,
+        0x3d8..0x58b,
+        0x58c..0x728,
+        0x3db0..0x3fa0,
+    ];
+    assert_eq!(rv.container().loader_tables, tables);
+}
+
+/// `readelf -hlSW special_sym_with_dot`, a 32-bit ELF: the 52-byte file header and 9 program headers
+/// of 32 bytes (to 0x154), `.interp` to `.rel.plt` apart from alignment gaps, and `.dynamic`.
+#[test]
+fn a_32_bit_elf_states_where_what_only_its_loader_reads_is_mapped() {
+    let arm = r2image::Image::parse(
+        include_bytes!("../../../tests/fixtures/special_sym_with_dot").to_vec(),
+    )
+    .expect("the fixture parses");
+    assert_eq!(0x34 + 9 * 0x20, 0x154);
+    let tables = [0..0x167, 0x168..0x2e1, 0x2e4..0x388, 0x1f08..0x2000];
+    assert_eq!(arm.container().loader_tables, tables);
+}

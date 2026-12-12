@@ -46,6 +46,9 @@ pub struct Container {
     /// done, sorted and disjoint: ELF's `PT_GNU_RELRO`, and a Mach-O segment
     /// flagged `SG_READ_ONLY`, whose fixups dyld applies before sealing it.
     pub sealed: Vec<Range<u64>>,
+    /// Where the image maps what only the loader reads, sorted and disjoint: ELF's file header and
+    /// program header table, and every loaded `SectionRole::LoaderMetadata` section.
+    pub loader_tables: Vec<Range<u64>>,
     /// The `/GS` cookie's address, as a PE's load configuration names it (`SecurityCookie`).
     pub security_cookie: Option<u64>,
     /// How the container says the program is linked and protected.

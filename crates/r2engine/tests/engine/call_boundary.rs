@@ -689,6 +689,30 @@ fn each_way_in() -> Vec<(&'static str, Literal)> {
     ]
 }
 
+/// A word inside the loader's own tables that equals `f`'s entry names no way in; one the
+/// program's data holds still does, a window partly outside the tables included (D740).
+#[test]
+fn a_word_only_the_loader_reads_is_no_way_in() {
+    let stored = |tables: Option<std::ops::Range<u64>>| {
+        let mut program = match tables {
+            Some(range) => ways_in().loader_tables(range),
+            None => ways_in(),
+        };
+        program.write(BASE + 0x30, &0x1000u64.to_le_bytes());
+        analysed(program)
+    };
+    let tabled = stored(Some(BASE + 0x30..BASE + 0x38));
+    assert!(tabled.starts_with("void f("), "{tabled}");
+    // The four bytes at 0x1030 are the table's; the eight are not.
+    for (way, text) in [
+        ("in the data", stored(None)),
+        ("partly in a table", stored(Some(BASE + 0x30..BASE + 0x34))),
+        ("before a table", stored(Some(BASE + 0x31..BASE + 0x40))),
+    ] {
+        assert!(!text.starts_with("void f("), "{way}: {text}");
+    }
+}
+
 /// The program `each_way_in` varies: `f`'s lanes die at its one call, so it is void under `aa`.
 #[test]
 fn every_way_in_is_read_before_a_closed_world_void() {

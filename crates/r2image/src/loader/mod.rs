@@ -123,6 +123,43 @@ pub(crate) fn sealed(file: &object::File<'_>) -> Vec<Range<u64>> {
     }
 }
 
+/// Where the image maps what only the loader reads, sorted and merged: ELF's file header and
+/// program header table, each where one segment's file bytes hold it whole, and the loader's sections.
+pub(crate) fn tables(
+    file: &object::File<'_>,
+    segments: &[r2abi::statement::Segment],
+    sections: &[r2abi::statement::Section],
+) -> Vec<Range<u64>> {
+    use r2abi::statement::SectionRole;
+    let stated = match file {
+        object::File::Elf32(elf) => elf_headers(elf),
+        object::File::Elf64(elf) => elf_headers(elf),
+        _ => Vec::new(),
+    };
+    let tables = (sections.iter())
+        .filter(|section| section.loaded && section.role == SectionRole::LoaderMetadata)
+        .map(|section| written(section.vaddr, section.vsize));
+    return merged(
+        stated
+            .into_iter()
+            .filter_map(|stated| mapped(segments, stated))
+            .chain(tables)
+            .collect(),
+    );
+
+    fn elf_headers<'data, E: object::read::elf::FileHeader, R: object::ReadRef<'data>>(
+        elf: &object::read::elf::ElfFile<'data, E, R>,
+    ) -> Vec<Range<u64>> {
+        let endian = elf.endian();
+        let header = elf.elf_header();
+        let table = u64::from(header.e_phnum(endian)) * u64::from(header.e_phentsize(endian));
+        vec![
+            0..u64::from(header.e_ehsize(endian)),
+            written(header.e_phoff(endian).into(), table),
+        ]
+    }
+}
+
 /// The writes as the program sees them once the loader is done: sorted by place and disjoint.
 ///
 /// Records writing one place are applied in order, so the last one's value
@@ -188,6 +225,16 @@ fn unknown(start: u64, end: u64) -> LoaderWrite {
         kind: WriteKind::Unknown,
         encoding: Encoding::Word,
     }
+}
+
+/// Where the image maps the file bytes `stated`: the address one segment's file bytes hold them whole at.
+fn mapped(segments: &[r2abi::statement::Segment], stated: Range<u64>) -> Option<Range<u64>> {
+    let segment = segments.iter().find(|segment| {
+        stated.start >= segment.file_offset
+            && stated.end <= segment.file_offset.saturating_add(segment.file_size)
+    })?;
+    let start = segment.vaddr + (stated.start - segment.file_offset);
+    Some(written(start, stated.end - stated.start))
 }
 
 /// Sorted, with overlapping and touching ranges made one.
@@ -256,6 +303,26 @@ fn pe_imports(pe: &crate::pe::Read, pointer: u64) -> Vec<LoaderWrite> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_bytes_map_where_the_segment_holding_them_whole_puts_them() {
+        let segment = r2abi::statement::Segment {
+            vaddr: 0x40_1000,
+            vsize: 0x200,
+            file_offset: 0x1000,
+            file_size: 0x100,
+            permissions: r2abi::statement::Permissions::RX,
+            name: None,
+        };
+        let segments = [segment];
+        assert_eq!(
+            mapped(&segments, 0x1040..0x1080),
+            Some(0x40_1040..0x40_1080)
+        );
+        // Past the file bytes (the zero fill is no copy of them), and before the segment.
+        assert_eq!(mapped(&segments, 0x10c0..0x1140), None);
+        assert_eq!(mapped(&segments, 0xfc0..0x1040), None);
+    }
 
     #[test]
     fn touching_and_overlapping_writes_are_one_range() {

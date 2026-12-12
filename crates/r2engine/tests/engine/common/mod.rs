@@ -1193,6 +1193,12 @@ impl Literal {
         self
     }
 
+    /// The same program, stating that only the loader reads this range: a header or one of its tables.
+    pub(crate) fn loader_tables(mut self, range: Range<u64>) -> Self {
+        self.container.loader_tables.push(range);
+        self
+    }
+
     /// The same program, its container stating the dynamic linker that loads it (`PT_INTERP`).
     pub(crate) fn interpreted(mut self) -> Self {
         self.container.posture.interpreter = Some("/lib64/ld-linux-x86-64.so.2".to_owned());
