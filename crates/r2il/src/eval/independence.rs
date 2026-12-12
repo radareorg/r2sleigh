@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use rustc_hash::FxHashMap;
+
 use super::{CARRIED, Operation, Word, apply, mask};
 use crate::{Endianness, Operands, R2ILOp, SpaceId, Varnode};
 
@@ -263,7 +265,8 @@ type Held = BTreeMap<(bool, u64), Word>;
 /// Which bytes hold one value within an instruction: a byte is numbered by what last wrote it (or by
 /// its place), and a copy or truncation hands its source's numbers on. Equal numbers are one value.
 struct Numbers {
-    written: BTreeMap<(bool, u64), u64>,
+    /// By (register, byte); read only by place, never in order.
+    written: FxHashMap<(bool, u64), u64>,
     fresh: u64,
     /// Bumped where an operation may write any register, so no place keeps the number it had.
     generation: u64,
@@ -275,7 +278,7 @@ struct Numbers {
 impl Numbers {
     fn new(endian: Endianness, straight: bool) -> Self {
         Self {
-            written: BTreeMap::new(),
+            written: FxHashMap::default(),
             fresh: 0,
             generation: 0,
             endian,
