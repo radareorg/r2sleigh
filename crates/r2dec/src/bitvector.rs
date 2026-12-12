@@ -35,7 +35,7 @@ use crate::ast::{CAggregateDef, CExpr, CType};
 /// A narrower value is a C integer, and a carrier of any other width is only
 /// ever declared, never taken apart, so nothing is claimed about it.
 pub(crate) const fn is_supported(width_bits: u32) -> bool {
-    matches!(width_bits, 256 | 512)
+    r2ssa::carrier_width_is_supported(width_bits)
 }
 
 /// Whether a value this wide has a representation a rendering can operate
