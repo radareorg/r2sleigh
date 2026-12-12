@@ -960,11 +960,12 @@ pub(crate) fn recovered_scalar_signedness_outranks(
 ) -> bool {
     let scalar = |ty: &CTypeLike| match crate::word_free(ty) {
         CTypeLike::Int { bits, signedness } => Some((*bits, *signedness)),
-        CTypeLike::Typedef { name, ty } => match crate::convert::typedef_target(name, ty, ptr_bits)
-        {
-            Some(CTypeLike::Int { bits, signedness }) => Some((bits, signedness)),
-            _ => None,
-        },
+        CTypeLike::Typedef { name, ty, .. } => {
+            match crate::convert::typedef_target(name, ty, ptr_bits) {
+                Some(CTypeLike::Int { bits, signedness }) => Some((bits, signedness)),
+                _ => None,
+            }
+        }
         _ => None,
     };
     let (Some((existing_bits, existing_signedness)), Some((recovered_bits, recovered_signedness))) =

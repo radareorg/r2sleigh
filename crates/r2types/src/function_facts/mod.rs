@@ -12,6 +12,7 @@ pub fn unread_slot(class: r2source::convention::SlotClass, width_bits: u32) -> O
         _ => return None,
     };
     Some(CTypeLike::Typedef {
+        prelude: Some(crate::PreludeTypedef::UnreadSlot),
         name: format!("r2sleigh_unread_{tag}{width_bits}"),
         ty: Box::new(ty),
     })
@@ -519,7 +520,7 @@ pub fn declaration_type_width_bits(ty: &CTypeLike, ptr_bits: u32) -> Option<u32>
         CTypeLike::BitVector(bits) => Some(*bits),
         // A name is as wide as what it stands for, or, unstated, as C defines it.
         CTypeLike::Const(inner) => declaration_type_width_bits(inner, ptr_bits),
-        CTypeLike::Typedef { name, ty } => {
+        CTypeLike::Typedef { name, ty, .. } => {
             declaration_type_width_bits(ty, ptr_bits).or_else(|| {
                 crate::convert::standard_type(name, ptr_bits).and_then(|ty| ty.bits(ptr_bits))
             })

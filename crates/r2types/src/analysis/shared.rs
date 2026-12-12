@@ -153,7 +153,10 @@ pub(crate) fn interproc_out_param_source(
 /// An inferred type with C's own integer names kept as names, so a declared
 /// `int` or `size_t` is not mistaken for a width the body can refine.
 pub(crate) fn preserving_c_typedefs(ty: &CTypeLike) -> CTypeLike {
-    let CTypeLike::Typedef { name, ty: target } = ty else {
+    let CTypeLike::Typedef {
+        name, ty: target, ..
+    } = ty
+    else {
         return ty.clone();
     };
     match name

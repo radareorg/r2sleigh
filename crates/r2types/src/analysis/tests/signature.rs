@@ -1507,6 +1507,7 @@ fn a_declared_signature_with_unnamed_parameters_keeps_its_arity() {
 #[test]
 fn a_declared_parameter_type_is_never_replaced_by_local_inference() {
     let size = CTypeLike::Typedef {
+        prelude: None,
         name: "size_t".to_owned(),
         ty: Box::new(CTypeLike::Int {
             bits: 64,

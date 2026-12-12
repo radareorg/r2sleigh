@@ -964,6 +964,5 @@ crates/r2types/src/parameter_types.rs SignFact 1
 crates/r2types/src/parameter_types.rs SlotType 1
 crates/r2types/src/parameter_types.rs is_unstated_word 1
 crates/r2types/src/parameter_types.rs of_interface 1
-crates/r2types/src/parameter_types.rs unproven_parameter 1
 crates/r2types/src/solver.rs SolvedTypes 1
 crates/r2types/src/solver.rs solve_constraints 1

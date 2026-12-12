@@ -995,7 +995,7 @@ impl<'a> EvidenceBuilder<'a> {
                     .arena_mut()
                     .unknown_alias(format!("enum {name}")),
             ),
-            CTypeLike::Typedef { name, ty } => match ty.unaliased() {
+            CTypeLike::Typedef { name, ty, .. } => match ty.unaliased() {
                 CTypeLike::Unknown => match crate::convert::standard_type(name, self.ptr_bits) {
                     Some(standard) => self.intern_structural(&standard),
                     None => Some(self.solver.arena_mut().unknown_alias(name.clone())),

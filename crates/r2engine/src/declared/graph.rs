@@ -787,7 +787,7 @@ mod tests {
         assert_eq!(parameter("malloc", 0), CTypeLike::named("size_t", size));
         let list = parameter("vfprintf", 2);
         assert!(
-            matches!(&list, CTypeLike::Typedef { name, ty } if name == "va_list" && ty.is_pointer()),
+            matches!(&list, CTypeLike::Typedef { name, ty, .. } if name == "va_list" && ty.is_pointer()),
             "{list:?}"
         );
     }

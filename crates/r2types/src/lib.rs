@@ -33,8 +33,8 @@ pub use solver::{SolvedTypes, solve_constraints};
 
 pub use context::{ParsedExternalContext, ProgramExtents, sanitize_c_identifier};
 pub use convert::{
-    CTypeLike, bit_vector_tag, c_object_declaration, source_type_like, spellable_c_type_like,
-    spelling_names_a_type, spells_its_structure,
+    CTypeLike, PreludeTypedef, bit_vector_tag, c_object_declaration, source_type_like,
+    spellable_c_type_like, spelling_names_a_type, spells_its_structure,
 };
 pub use data_object::{
     DataObjectTypeFact, DataObjectTypeProvenance, DataObjectTypeRefusal, ProgramDataObjectTypeFacts,
@@ -58,8 +58,7 @@ pub use function_facts::{
 };
 pub use parameter_types::{
     IntegerDecl, ParameterType, ParameterTypes, PointerRefusal, SignFact, SlotType,
-    UNPROVEN_PARAMETER, UNSTATED_WORD, is_unstated_word, is_width_only, unproven_parameter,
-    unstated_word, word_free,
+    is_unstated_word, is_width_only, unproven_parameter, unstated_word, word_free,
 };
 
 pub use model::{Signedness, Type};

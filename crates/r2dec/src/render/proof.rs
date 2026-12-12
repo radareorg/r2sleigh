@@ -311,7 +311,7 @@ pub(crate) fn note_unproven_constructs(
         );
     }
     let text = escape_comment_text(&format!("r2dec proof: {detail}"));
-    func.body.insert(0, CStmt::comment(text));
+    func.proof = Some(text);
 }
 
 /// A premise is its own clause: what the closed world decided of the result (D166, D234), or of

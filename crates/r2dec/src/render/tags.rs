@@ -23,6 +23,8 @@ pub(super) struct Tags {
 }
 
 impl Tags {
+    /// Still reconciled here: members are spelled by `calls::spellable`, a type choice that moves to
+    /// r2types with D779's S2 and D713, and this layout fact with it (ROADMAP D780).
     pub(super) fn of(input: &RenderInput<'_>) -> Self {
         let callees = input.callee_type_graphs().collect::<Vec<_>>();
         let (graph, inferred) = (input.type_graph(), &input.records().definitions);
@@ -581,6 +583,7 @@ mod tests {
     #[test]
     fn a_member_pointing_to_an_opaque_name_is_a_void_pointer() {
         let locale = CType::Pointer(Box::new(CType::Const(Box::new(CType::Typedef {
+            prelude: None,
             name: "locale".to_owned(),
             ty: Box::new(CType::Unknown),
         }))));

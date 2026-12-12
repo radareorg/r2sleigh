@@ -1906,6 +1906,8 @@ pub struct CFunction {
     pub locals: Vec<CLocal>,
     /// Function body.
     pub body: Vec<CStmt>,
+    /// The proof line the body opens with (doc/adr-decompiler-rewrite.md, "The proof line").
+    pub proof: Option<String>,
     /// False when the parameter list was never recovered, as opposed to being
     /// recovered and found empty. An empty list prints as `(void)`, which
     /// asserts the function takes no arguments; a function whose interface is
@@ -2037,7 +2039,7 @@ pub fn c_identifier(name: &str) -> String {
 fn main_may_have(ret: &CType, params: Option<&[CType]>) -> bool {
     fn bare(ty: &CType) -> &CType {
         match ty {
-            r2types::CTypeLike::Typedef { name, ty } if name != "char" => bare(ty),
+            r2types::CTypeLike::Typedef { name, ty, .. } if name != "char" => bare(ty),
             other => other,
         }
     }
@@ -2195,6 +2197,7 @@ impl CFunction {
             params: Vec::new(),
             locals: Vec::new(),
             body: Vec::new(),
+            proof: None,
             params_known: true,
             variadic: false,
             declaration_only: None,
@@ -2770,6 +2773,10 @@ mod tests {
         assert!(!main_may_have(&int, Some(&[int.clone(), strings(int8)])));
         assert!(!main_may_have(&word, Some(&[])));
         assert!(!main_may_have(&int, Some(&[word, strings(char_)])));
+        // A typedef is its target, `int` included; `char` alone stays a name.
+        let named_int = CType::named("int", int.clone());
+        assert!(main_may_have(&named_int, Some(&[])));
+        assert!(!main_may_have(&CType::named("char", int), Some(&[])));
     }
 
     /// An import is spelled the way the linker knows it; a defined symbol is
