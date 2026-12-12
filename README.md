@@ -75,7 +75,7 @@ document (iaito's), `jb` the same document with origins confined to one block,
 |---------|---------|------|
 | `r2s.mode` | `plain` | what an unsuffixed `pd:s` or `pdc` shows: `plain`, `offsets`, `assembly` or `helpers` |
 | `r2s.linear.count` | 3 | the functions `pd:sl` shows, 1 to 32 |
-| `r2s.threads` | every core, or `R2S_THREADS` | the workers callee bodies are read on, 1 to 4096 |
+| `r2s.threads` | every core up to 16, or `R2S_THREADS` | the workers callee bodies are read on, 1 to 4096 |
 
 A startup `-e r2s.mode=...` needs radare2 at or after ee55ec5d75, which reads
 a plugin's keys once plugins load; an older radare2 reports the key unknown.

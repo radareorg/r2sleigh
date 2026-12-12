@@ -114,6 +114,15 @@ pub(crate) const WARM_US: u64 = 1_000;
 /// holding a decoder of the one shared specification (D719). A schedule, never a bound (D696).
 pub const DECODERS: usize = 16;
 
+/// The widest default pool: past it CI's timed cases gain no wall and pay RSS (D784, its sweep in
+/// doc/adr-cold-closure.md "Preparation's default width"). A width asked for is never capped.
+pub const PAYING: usize = 16;
+
+/// The default width on a host reporting `cores`: one where it reports none, at most [`PAYING`].
+pub fn default_width(cores: Option<std::num::NonZeroUsize>) -> usize {
+    cores.map_or(1, |cores| cores.get().min(PAYING))
+}
+
 impl Pool {
     /// A pool of `width` workers, which is a resource and never an analysis bound (D695).
     pub fn new(width: usize) -> Result<Self, crate::Refusal> {
@@ -528,6 +537,14 @@ impl<K: Ord + Clone> Queue<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every core up to the width measured to pay, and no further: a wider host gets no more (D784).
+    #[test]
+    fn the_default_is_every_core_up_to_the_paying_width() {
+        let at = |cores| default_width(std::num::NonZeroUsize::new(cores));
+        let widths = [0, 1, PAYING - 1, PAYING, PAYING + 1, 88, usize::MAX].map(at);
+        assert_eq!(widths, [1, 1, PAYING - 1, PAYING, PAYING, PAYING, PAYING]);
+    }
 
     /// Keys 1..=n, each naming 2k and 2k + 1: the order every gather and finish takes.
     fn traced(width: usize, n: u32) -> (Vec<u32>, Vec<u32>, Vec<u64>) {

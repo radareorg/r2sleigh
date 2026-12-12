@@ -65,7 +65,7 @@ fn on(binary: PathBuf, script: &str) -> Run {
 }
 
 /// `R2S_THREADS` states the session's worker count where set; a value outside 1 to 4096, or no text
-/// at all, refuses the session rather than run on every core (D695).
+/// at all, refuses the session rather than run at the default (D695).
 #[test]
 fn r2s_threads_is_read_where_set_and_refused_where_unreadable() {
     let opened = |threads: &std::ffi::OsStr| {
@@ -83,6 +83,19 @@ fn r2s_threads_is_read_where_set_and_refused_where_unreadable() {
     };
     let (ok, out) = opened("2".as_ref());
     assert!(ok && out.trim() == "2", "{out}");
+    // Unset, it is every core up to the width measured to pay (D784).
+    let done = started(
+        Command::new(env!("CARGO_BIN_EXE_r2s"))
+            .env_remove("R2S_THREADS")
+            .args(["-q", "-c", "e anal.threads"])
+            .arg(fixture()),
+    )
+    .wait_with_output()
+    .expect("the shell is waited for");
+    let width = r2engine::pool::default_width(std::thread::available_parallelism().ok());
+    let width = width.to_string();
+    let out = String::from_utf8_lossy(&done.stdout);
+    assert!(done.status.success() && out.trim() == width, "{out}");
     let (ok, out) = opened("abc".as_ref());
     assert!(!ok && out.contains("takes 1 to 4096, not 'abc'"), "{out}");
     #[cfg(unix)]

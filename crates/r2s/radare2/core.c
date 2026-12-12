@@ -165,7 +165,7 @@ static bool configure(RConfig *config) {
 	}
 	r_config_node_desc (mode, "r2s default decompiler display mode");
 	r_config_node_desc (linear, "Number of functions shown by r2s linear decompilation");
-	r_config_node_desc (threads, "Workers r2s reads callee bodies on, every core by default (R2S_THREADS)");
+	r_config_node_desc (threads, "Workers r2s reads callee bodies on, every core up to a measured cap by default (R2S_THREADS)");
 	size_t i;
 	for (i = 0; i < R_ARRAY_SIZE (display_modes); i++) {
 		r_config_node_add_option (mode, display_modes[i].name);

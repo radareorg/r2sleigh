@@ -21,7 +21,7 @@ pub(crate) struct Key {
 pub(crate) const KEYS: &[Key] = &[
     Key {
         name: "anal.threads",
-        summary: "workers that read callee bodies in parallel, every core by default (r2s only)",
+        summary: "workers that read callee bodies in parallel, every core up to a measured cap by default (r2s only)",
         get: |session| session.program.threads().to_string(),
         set: |session, value| {
             let width = r2s::threads::parse("anal.threads", value)?;
