@@ -1074,14 +1074,19 @@ impl Walk {
                 program,
             ))
         });
-        walk.grow(&self.decoded, &self.unwinds, disasm, program);
+        walk.grow(
+            &|at| self.decoded.contains_key(&at),
+            &self.unwinds,
+            disasm,
+            program,
+        );
     }
 
     /// As the pads' walk, walk every pad `unwinds` or its own calls name that neither it nor the normal
     /// flow decoded, stopping where `normal` decoded. A worklist: each pad is seeded once.
     fn grow(
         &mut self,
-        normal: &BTreeMap<u64, u32>,
+        normal: &dyn Fn(u64) -> bool,
         unwinds: &[(u64, u64)],
         disasm: &Disassembler,
         program: &dyn Program,
@@ -1089,7 +1094,7 @@ impl Walk {
         loop {
             let mut fresh = (unwinds.iter().chain(&self.unwinds))
                 .map(|(_, pad)| pad)
-                .filter(|pad| !normal.contains_key(pad) && !self.seeded.contains(pad))
+                .filter(|pad| !normal(**pad) && !self.seeded.contains(pad))
                 .copied()
                 .collect::<Vec<_>>();
             if fresh.is_empty() {
@@ -1191,7 +1196,7 @@ impl Walk {
     fn run_beside(
         &mut self,
         pending: Vec<u64>,
-        normal: &BTreeMap<u64, u32>,
+        normal: &dyn Fn(u64) -> bool,
         disasm: &Disassembler,
         program: &dyn Program,
     ) {
@@ -1214,7 +1219,7 @@ impl Walk {
         &mut self,
         mut pending: Vec<u64>,
         mut previous: Option<Instruction>,
-        outside: Option<&BTreeMap<u64, u32>>,
+        outside: Option<&dyn Fn(u64) -> bool>,
         reader: Reader,
     ) {
         let Reader { disasm, program } = reader;
@@ -1229,7 +1234,7 @@ impl Walk {
                     None => break,
                 },
             };
-            if self.decoded.contains_key(&addr) || outside.is_some_and(|o| o.contains_key(&addr)) {
+            if self.decoded.contains_key(&addr) || outside.is_some_and(|outside| outside(addr)) {
                 continue;
             }
             let arm = self.arms.contains(&addr) && !self.direct.contains(&addr);
@@ -1754,7 +1759,7 @@ impl Walk {
         let pads = self.pads.take();
         let unwinds = std::mem::take(&mut self.unwinds);
         let (mut body, mut decodes) = self.normal_body();
-        let (held, pad_decodes) = finish_pads(pads, &self.decoded, unwinds);
+        let (held, pad_decodes) = finish_pads(pads, &|at| self.decoded.contains_key(&at), unwinds);
         decodes.extend(pad_decodes);
         decodes.sort_by_key(|decoded| decoded.lift.addr);
         body.pads = held;
@@ -1923,7 +1928,7 @@ impl Walk {
 /// `unwinds` says: an instruction both decoded is the normal flow's. O(pad instructions).
 fn finish_pads(
     pads: Option<Box<Walk>>,
-    normal: &BTreeMap<u64, u32>,
+    normal: &dyn Fn(u64) -> bool,
     mut unwinds: Vec<(u64, u64)>,
 ) -> (Pads, Vec<Decoded>) {
     let Some(mut pads) = pads else {
@@ -1934,8 +1939,7 @@ fn finish_pads(
         };
         return (held, Vec::new());
     };
-    (pads.lifted.iter_mut()).for_each(|lifted| lifted.retain(|addr, _| !normal.contains_key(addr)));
-    pads.decoded.retain(|addr, _| !normal.contains_key(addr));
+    (pads.lifted.iter_mut()).for_each(|lifted| lifted.retain(|addr, _| !normal(*addr)));
     unwinds.extend(std::mem::take(&mut pads.unwinds));
     unwinds.sort_unstable();
     unwinds.dedup();
@@ -1956,8 +1960,9 @@ pub fn pads_beside(
     program: &dyn Program,
 ) -> Pads {
     let normal = (body.blocks.iter())
-        .flat_map(|block| block.lifted().instructions.iter().map(|run| (run.addr, 0)))
-        .collect::<BTreeMap<_, _>>();
+        .flat_map(|block| block.lifted().instructions.iter().map(|run| run.addr))
+        .collect::<BTreeSet<_>>();
+    let normal = |at: u64| normal.contains(&at);
     let unwinds = body.pads.unwinds.clone();
     let link = program.return_address_register();
     let mut walk = Walk::beside(body.entry, dispatched, link, Keep::Lifts, program);
