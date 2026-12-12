@@ -17,6 +17,8 @@ struct GuardLink {
     predicate: PredicateId,
     truth: bool,
     parent: Option<GuardLinkId>,
+    /// The links on its chain, itself included.
+    depth: u32,
 }
 
 impl ControlDomainFacts {
@@ -27,7 +29,8 @@ impl ControlDomainFacts {
 
     /// The branch guards that hold on every path into `block`, innermost first; `None` where the
     /// block has no domain or a path into it is not represented.
-    pub fn branch_guards(
+    #[cfg(test)]
+    pub(crate) fn branch_guards(
         &self,
         block_addr: u64,
     ) -> Option<impl Iterator<Item = (PredicateId, bool)> + '_> {
@@ -42,6 +45,43 @@ impl ControlDomainFacts {
                 },
             ),
         )
+    }
+
+    /// Each block's branch guards below the deepest link all their chains hold, innermost first;
+    /// `None` where one has no complete domain. O(the guards returned + blocks).
+    pub fn branch_guards_apart(&self, blocks: &[u64]) -> Option<Vec<Vec<(PredicateId, bool)>>> {
+        let heads = (blocks.iter())
+            .map(|block| {
+                let domain = self.for_block(*block).filter(|domain| domain.complete)?;
+                Some(domain.branch)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let depth = |link: Option<GuardLinkId>| link.map_or(0, |link| self.link(link).depth);
+        let up = |link: Option<GuardLinkId>| link.and_then(|link| self.link(link).parent);
+        let mut common = heads.first().copied().flatten();
+        for head in heads.iter().skip(1) {
+            let mut other = *head;
+            while depth(other) > depth(common) {
+                other = up(other);
+            }
+            while depth(common) > depth(other) {
+                common = up(common);
+            }
+            while common != other {
+                (common, other) = (up(common), up(other));
+            }
+        }
+        let apart = |head: Option<GuardLinkId>| {
+            std::iter::successors(head, |link| self.link(*link).parent)
+                .take_while(|link| Some(*link) != common)
+                .map(|link| (self.link(link).predicate, self.link(link).truth))
+                .collect()
+        };
+        Some(heads.into_iter().map(apart).collect())
+    }
+
+    fn link(&self, link: GuardLinkId) -> GuardLink {
+        self.links[link.0 as usize]
     }
 
     pub(crate) fn for_block(&self, block_addr: u64) -> Option<&ControlDomain> {
@@ -231,10 +271,13 @@ fn branch_chains(
         };
         let link = match entering {
             Some(ControlGuard::Branch { predicate, truth }) => {
+                let depth =
+                    1 + parent.map_or(0, |parent: GuardLinkId| links[parent.0 as usize].depth);
                 links.push(GuardLink {
                     predicate,
                     truth,
                     parent,
+                    depth,
                 });
                 Some(GuardLinkId(
                     u32::try_from(links.len() - 1).expect("fewer than 2^32 blocks"),

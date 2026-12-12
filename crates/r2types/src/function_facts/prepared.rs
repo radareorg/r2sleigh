@@ -1177,13 +1177,18 @@ pub(crate) fn prepared_guarded_phi_render_fact(
     }
     let merge_block = graph.block(inst.block)?.addr;
     let predicates = prepared.predicates();
+    let froms = (predecessors.iter())
+        .map(|predecessor| Some(graph.block(*predecessor)?.addr))
+        .collect::<Option<Vec<_>>>()?;
+    // A predicate is on a chain once, and every arm holds the guards their chains share with
+    // one truth, so no shared guard chooses between arms: only the guards apart are read.
+    let apart = prepared.control_domains().branch_guards_apart(&froms)?;
     let mut arms = Vec::with_capacity(predecessors.len());
-    for (predecessor, source) in predecessors
-        .iter()
+    for ((predecessor, guards), source) in froms
+        .into_iter()
+        .zip(apart)
         .zip(graph.inputs(inst.id).iter().copied())
     {
-        let predecessor = graph.block(*predecessor)?.addr;
-        let guards = prepared.control_domains().branch_guards(predecessor)?;
         let mut truths = BTreeMap::new();
         let mut conflicts = BTreeSet::new();
         for (predicate, truth) in guards {

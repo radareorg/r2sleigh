@@ -330,6 +330,13 @@ pub(crate) fn header_carriers(
         .collect::<Vec<_>>()
 }
 
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        entity_keyed_map,
+        reason = "the members of one entity (a certificate, carrier, return or component): a few ids each, where a dense index would cost O(values) per entity"
+    )
+)]
 pub(crate) fn loop_carrier_facts(
     body: Body<'_>,
     loop_: NaturalLoop<'_>,
@@ -352,12 +359,10 @@ pub(crate) fn loop_carrier_facts(
         crate::liveout::is_read(graph, live_out, phi)
     });
 
-    // A post-loop phi such as `result = phi(init, update)` denotes the same
-    // mutable carrier after structured control flow. Resolve the transitive
-    // relation through a sorted worklist: every phi edge is reconsidered only
-    // when a newly certified output can change its answer.
-    let mut owners_by_value = crate::dense::IdMap::<ValueId, BTreeSet<usize>>::default();
-    let mut continuing_owners_by_value = crate::dense::IdMap::<ValueId, BTreeSet<usize>>::default();
+    // A post-loop `phi(init, update)` is the same carrier, found by a sorted worklist; ordered
+    // maps of the loop's few values, where a dense map costs O(values) per loop.
+    let mut owners_by_value = BTreeMap::<ValueId, BTreeSet<usize>>::new();
+    let mut continuing_owners_by_value = BTreeMap::<ValueId, BTreeSet<usize>>::new();
     for (carrier_index, carrier) in carriers.iter().enumerate() {
         for value in carrier
             .identity_values
@@ -369,7 +374,8 @@ pub(crate) fn loop_carrier_facts(
             }))
         {
             owners_by_value
-                .get_or_insert_with(value, Default::default)
+                .entry(value)
+                .or_default()
                 .insert(carrier_index);
         }
         for value in carrier
@@ -381,7 +387,8 @@ pub(crate) fn loop_carrier_facts(
             }))
         {
             continuing_owners_by_value
-                .get_or_insert_with(value, Default::default)
+                .entry(value)
+                .or_default()
                 .insert(carrier_index);
         }
     }
@@ -396,8 +403,8 @@ pub(crate) fn loop_carrier_facts(
         })
     };
     let mut pending = owners_by_value
-        .iter()
-        .flat_map(|(value, _)| graph.use_sites(value))
+        .keys()
+        .flat_map(|value| graph.use_sites(*value))
         .map(|site| site.inst)
         .filter(|inst| inner_merge(*inst))
         .collect::<crate::dense::IdWorklist<_>>();
@@ -411,7 +418,7 @@ pub(crate) fn loop_carrier_facts(
         let Some(output) = inst.output else {
             continue;
         };
-        if owners_by_value.contains(output)
+        if owners_by_value.contains_key(&output)
             || predecessors.len() != graph.inputs(inst.id).len()
             || graph.inputs(inst.id).is_empty()
             || graph
@@ -427,13 +434,13 @@ pub(crate) fn loop_carrier_facts(
         let Some(mut candidate_owners) = graph
             .inputs(inst.id)
             .first()
-            .and_then(|input| owners_by_value.get(*input))
+            .and_then(|input| owners_by_value.get(input))
             .cloned()
         else {
             continue;
         };
         for input in graph.inputs(inst.id).iter().skip(1) {
-            let Some(input_owners) = owners_by_value.get(*input) else {
+            let Some(input_owners) = owners_by_value.get(input) else {
                 candidate_owners.clear();
                 break;
             };
@@ -442,7 +449,7 @@ pub(crate) fn loop_carrier_facts(
         candidate_owners.retain(|owner| {
             graph.inputs(inst.id).iter().any(|input| {
                 continuing_owners_by_value
-                    .get(*input)
+                    .get(input)
                     .is_some_and(|owners| owners.contains(owner))
             })
         });
@@ -485,10 +492,12 @@ pub(crate) fn loop_carrier_facts(
             }
         }
         owners_by_value
-            .get_or_insert_with(output, Default::default)
+            .entry(output)
+            .or_default()
             .insert(carrier_index);
         continuing_owners_by_value
-            .get_or_insert_with(output, Default::default)
+            .entry(output)
+            .or_default()
             .insert(carrier_index);
         for site in graph.use_sites(output) {
             if graph

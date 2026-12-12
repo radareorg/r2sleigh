@@ -2515,37 +2515,26 @@ pub(crate) fn loop_carrier_projection_key(
     Some((carrier, span, entry_predecessors, update_predecessors))
 }
 
-#[cfg_attr(
-    dylint_lib = "r2sleigh_lints",
-    allow(
-        entity_keyed_map,
-        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
-    )
-)]
-pub(crate) fn expand_loop_carrier_storage_continuations(
+/// Whether `value` continues a row's storage: a non-constant member of one of its spans.
+pub(crate) fn continued(
     graph: &SsaGraph,
     storage_spans: &StorageSpans,
-    rows: &mut LoopCarrierMemberRoles,
-) -> Option<()> {
-    let spans = rows
-        .keys()
-        .copied()
-        .map(|value| storage_spans.span_of(value))
-        .collect::<Option<BTreeSet<_>>>()?;
-    for span in spans {
-        for value in storage_spans.members(span)? {
-            let graph_value = graph.value(*value)?;
-            if graph_value.var.is_const() {
-                continue;
-            }
-            insert_loop_carrier_member_role(
-                rows,
-                *value,
-                LoopCarrierMemberRole::StorageContinuation,
-            );
-        }
+    spans: &BTreeSet<crate::span::SpanId>,
+    value: ValueId,
+) -> bool {
+    storage_spans
+        .span_of(value)
+        .is_some_and(|span| spans.contains(&span))
+        && graph
+            .value(value)
+            .is_some_and(|value| !value.var.is_const())
+}
+
+/// Queue every reader of `value`; the walk takes only merges after the loop.
+fn queue_readers(value: ValueId, graph: &SsaGraph, pending: &mut crate::dense::IdWorklist<InstId>) {
+    for site in graph.use_sites(value) {
+        pending.insert(site.inst);
     }
-    Some(())
 }
 
 #[cfg_attr(
@@ -2645,14 +2634,14 @@ pub(crate) fn loop_carrier_member_rows(
             .iter()
             .enumerate()
             .map(|(index, carrier)| (carrier.phi, index))
-            .collect::<crate::dense::IdMap<_, _>>();
+            .collect::<BTreeMap<_, _>>();
         for candidate_group in candidates_by_key.values() {
             let Some((leader, leader_candidate)) = candidate_group
                 .iter()
                 .filter_map(|candidate_index| {
                     let candidate = &candidates[*candidate_index];
                     carrier_by_phi
-                        .get(candidate.phi)
+                        .get(&candidate.phi)
                         .copied()
                         .map(|carrier_index| (carrier_index, *candidate_index))
                 })
@@ -2668,14 +2657,14 @@ pub(crate) fn loop_carrier_member_rows(
             let leader_width = candidates[leader_candidate].width;
             for candidate_index in candidate_group {
                 let candidate = &candidates[*candidate_index];
-                if let Some(peer_carrier) = carrier_by_phi.get(candidate.phi).copied() {
+                if let Some(peer_carrier) = carrier_by_phi.get(&candidate.phi).copied() {
                     leader_by_carrier[peer_carrier] = leader;
                 }
                 if candidate.width == leader_width {
                     continue;
                 }
                 insert_loop_carrier_peer_roles(&mut rows[leader], candidate);
-                if let Some(peer_carrier) = carrier_by_phi.get(candidate.phi).copied() {
+                if let Some(peer_carrier) = carrier_by_phi.get(&candidate.phi).copied() {
                     insert_loop_carrier_peer_roles(
                         &mut rows[peer_carrier],
                         &candidates[leader_candidate],
@@ -2685,52 +2674,40 @@ pub(crate) fn loop_carrier_member_rows(
         }
     }
 
-    for row in &mut rows {
-        expand_loop_carrier_storage_continuations(graph, storage_spans, row)?;
-    }
-
+    // A row's storage continuation is every non-constant member of its spans, which the spans
+    // own: read through `continued_role`, never copied into the row (O(loops x span), D795).
+    let row_spans = rows
+        .iter()
+        .map(|row| {
+            row.keys()
+                .map(|value| storage_spans.span_of(*value))
+                .collect::<Option<BTreeSet<_>>>()
+        })
+        .collect::<Option<Vec<_>>>()?;
     let mut roots_by_span = BTreeMap::<crate::span::SpanId, BTreeSet<usize>>::new();
-    for (carrier_index, row) in rows.iter().enumerate() {
-        let root = leader_by_carrier[carrier_index];
-        if root != carrier_index {
+    for (carrier_index, spans) in row_spans.iter().enumerate() {
+        if leader_by_carrier[carrier_index] != carrier_index {
             continue;
         }
-        for value in row.keys() {
+        for span in spans {
             roots_by_span
-                .entry(storage_spans.span_of(*value)?)
+                .entry(*span)
                 .or_default()
-                .insert(root);
+                .insert(carrier_index);
         }
     }
 
-    // Seed the walk with the merges that can match a carrier, not with every
-    // merge outside the loop.
-    //
-    // The body's first act is to look the merge's span up among the carriers'
-    // spans and give up on a miss, and almost every merge in a function misses,
-    // so the ordered set was built with thousands of entries per loop and
-    // emptied again doing nothing. The guards below are the body's own, in its
-    // order, so what is skipped here is exactly what it would have skipped.
-    // Read the carriers' spans' members, not every instruction once per loop.
+    // A merge matches only with a carried input, so the walk seeds with the merges that read a
+    // carried member and queues a merge again when it gains one; a merge reading none is a no-op.
     let mut pending = crate::dense::IdWorklist::default();
-    for span in roots_by_span.keys() {
-        for value in storage_spans.members(*span)? {
-            let Some(inst) = graph.def_inst(*value).and_then(|inst| graph.inst(inst)) else {
-                continue;
-            };
-            let InstPayload::Phi { .. } = &inst.payload else {
-                continue;
-            };
-            let Some(block) = graph.block(inst.block) else {
-                continue;
-            };
-            if block.addr == header
-                || loop_body.contains(&block.addr)
-                || graph.inputs(inst.id).len() < 2
-            {
-                continue;
+    for (root, row) in rows.iter().enumerate() {
+        if leader_by_carrier[root] != root {
+            continue;
+        }
+        for (value, roles) in row {
+            if roles.iter().any(|role| role.is_carried()) {
+                queue_readers(*value, graph, &mut pending);
             }
-            pending.insert(inst.id);
         }
     }
     while let Some(inst_id) = pending.pop_first() {
@@ -2756,12 +2733,11 @@ pub(crate) fn loop_carrier_member_rows(
             // One pass over the inputs, stopping at the first the row does not own.
             let (mut has_carried_state, mut has_other_state) = (false, false);
             for input in graph.inputs(inst.id) {
-                let Some(roles) = row.get(input) else {
+                let roles = row.get(input);
+                if roles.is_none() && !continued(graph, storage_spans, &row_spans[*root], *input) {
                     return false;
-                };
-                let carried = roles.contains(&LoopCarrierMemberRole::LatchUpdate)
-                    || roles.contains(&LoopCarrierMemberRole::UpdateIdentity)
-                    || roles.contains(&LoopCarrierMemberRole::PostLoopMerge);
+                }
+                let carried = roles.is_some_and(|roles| roles.iter().any(|role| role.is_carried()));
                 has_carried_state |= carried;
                 has_other_state |= !carried;
             }
@@ -2790,16 +2766,7 @@ pub(crate) fn loop_carrier_member_rows(
             output,
             LoopCarrierMemberRole::PostLoopMerge,
         ) {
-            for site in graph.use_sites(output) {
-                if graph.inst(site.inst).is_some_and(|use_inst| {
-                    matches!(use_inst.payload, InstPayload::Phi { .. })
-                        && graph.block(use_inst.block).is_some_and(|block| {
-                            block.addr != header && !loop_body.contains(&block.addr)
-                        })
-                }) {
-                    pending.insert(site.inst);
-                }
-            }
+            queue_readers(output, graph, &mut pending);
         }
     }
 

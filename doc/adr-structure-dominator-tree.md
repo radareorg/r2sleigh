@@ -757,12 +757,40 @@ later walk can claim a block of a settled suffix, since every test after a settl
 SCCP's merge scan stops at bottom, and a merge at bottom is not scanned again: bottom absorbs every
 meet.
 
+### Linear `loop_chain`: members, merges' guards, environments
+
+- Carrier members are what their roles name. `loop_carrier_member_rows` copied every non-constant
+  value of each member's storage span into the row as `StorageContinuation`, so each of K loops on
+  one register held the whole span, `O(K · |span|)`, and r2types bound every such value to every
+  carrier. The span owns that run: a row keeps its role facts, and the post-loop merge match reads
+  an input the row does not name as continued where the input is a non-constant member of one of
+  the row's spans, which is what the copied role said. The match needs a carried input, so the
+  walk seeds with the merges that read a carried member (W1's argument: every effective pop is
+  kept). Only `bindings`, which no renderer reads, saw the copied members; the coalescing set
+  never did. `a_carrier_holds_its_roles_not_its_span`.
+- A guarded merge reads only the guards apart. A predicate is one branch block's, and a chain
+  holds an edge out of a block at most once (two links from one block cannot both dominate a
+  block), so the guards every arm's chain shares hold with one truth on every arm and never
+  choose between them; an arm's own branch is not on its chain. `branch_guards_apart` returns
+  each chain below the deepest link all share, by link depth, in the size of what it returns.
+  `guards_apart_are_the_chains_less_their_shared_suffix` checks it and the at-most-once claim on
+  the chain test's random graphs.
+- The value-range environments are persistent (doc/ssa.md, "Branch assumptions"): a chain of d
+  guards copied d sets of up to d classes and sorted each ancestor list. The treap is checked
+  against the old sorted environment (`the_treap_answers_as_the_sorted_environment`), and the
+  ancestor query against the inherited lists (`narrowed_classes_are_the_ancestors_tests`).
+- Per-loop maps keyed by value (carrier owners, carriers by phi) are ordered maps of a loop's few
+  values: a dense map is `O(values)` to build per loop.
+
+Measured (`scaling.py` as CI runs it, N = 256 to 512, callgrind Ir): `loop_chain` 2.762 to 2.195,
+now blocking; `ladder` 2.182, `compare_return_arms` 2.175, `lane_write_returns` 2.171,
+`shared_result_returns` 2.226.
+
 ### Open
 
-- Carrier members (`loop_carrier_member_rows`) hold every value of the carrier's storage span, so
-  `loop_chain` pays `O(K · |span|)` in the rows, the r2types bindings and the projection. The span is
-  the owner of that membership; the members should name the span, not copy it.
-- `nested_loops`: dominance frontiers, phi placement and the WTO hold `depth² / 2` entries.
-- `stack_slots_diamonds`: liveness and storage spans materialize a set per live block.
+- `nested_loops`: loop bodies, natural loops, loop exits, dominance frontiers, phi placement and
+  the WTO hold `depth² / 2` entries, each a set per loop or block.
+- `stack_slots_diamonds`: liveness and storage spans materialize a set per live block, and slot
+  promotion merges a map per block.
 - `shared_result_returns`: met, D443's per-return sets walk between chain heads
   (doc/adr-result-side.md, "The per-return sets on chains").

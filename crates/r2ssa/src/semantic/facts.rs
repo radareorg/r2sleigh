@@ -1210,6 +1210,16 @@ pub enum LoopCarrierMemberRole {
     ProjectedPeer,
 }
 
+impl LoopCarrierMemberRole {
+    /// Whether the role holds the carried state rather than the state entering the loop.
+    pub(crate) const fn is_carried(self) -> bool {
+        matches!(
+            self,
+            Self::LatchUpdate | Self::UpdateIdentity | Self::PostLoopMerge
+        )
+    }
+}
+
 /// One sorted, source-owned member row for a loop carrier.
 ///
 /// A value may have more than one role: for example, an update value is also
@@ -1349,8 +1359,8 @@ pub struct LoopCarrierFact {
     /// Entry-valued predecessor edges that dominate the loop header and can
     /// initialize the coalesced carrier before zero-iteration exits.
     pub dominating_initializers: Vec<LoopCarrierEdgeValue>,
-    /// Complete exact members, sorted by `ValueId` and sealed from the role
-    /// facts above plus post-loop and projected-peer certificates.
+    /// Exact members, sorted by `ValueId` and sealed from the role facts above plus post-loop
+    /// and projected-peer certificates; the rest of their spans' runs are the spans' to state.
     pub members: Vec<LoopCarrierMemberFact>,
 }
 

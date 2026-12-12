@@ -44,9 +44,7 @@ SITE_GROWTH = 3.0
 # It fails once within budget (delete the entry) and, where held, above HELD_SLACK over its growth.
 # rmw_round_trips: memory SSA asks every held location per access, Ir 2.435 at N = 128 (D457).
 OPEN = {"rmw_round_trips": ("D457", None),
-        # Carrier members hold every value of their storage span, O(loops * span) (D795).
-        "loop_chain": ("D795", None),
-        # Frontiers, phi placement and the WTO hold depth^2 / 2 entries (D795).
+        # Loop bodies, frontiers, phi placement and the WTO hold depth^2 / 2 entries (D795).
         "nested_loops": ("D795", None),
         # Liveness and storage spans materialize a set per live block (D795).
         "stack_slots_diamonds": ("D795", None)}

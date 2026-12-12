@@ -1626,6 +1626,129 @@ fn induction_loop_artifact(step_ops: &[R2ILOp]) -> SsaArtifact {
         .expect("induction loop artifact")
 }
 
+/// Two loops in sequence carrying one register: one storage span runs through both.
+fn loop_chain_artifact() -> SsaArtifact {
+    let counter = Varnode::register(40, 8);
+    let step = |addr: u64, by: u64| {
+        let mut block = R2ILBlock::new(addr, 4);
+        block.push(R2ILOp::IntAdd {
+            dst: counter.clone(),
+            a: counter.clone(),
+            b: Varnode::constant(by, 8),
+        });
+        block.push(R2ILOp::CBranch {
+            target: Varnode::ram(addr, 8),
+            cond: Varnode::register(24, 1),
+        });
+        block
+    };
+    let mut entry = R2ILBlock::new(0x7400, 4);
+    entry.push(R2ILOp::Copy {
+        dst: counter.clone(),
+        src: Varnode::constant(0, 8),
+    });
+    let mut exit = R2ILBlock::new(0x740c, 4);
+    exit.push(R2ILOp::Return {
+        target: Varnode::register(16, 8),
+    });
+    let blocks = [entry, step(0x7404, 1), step(0x7408, 2), exit];
+    SsaArtifact::for_decompile(&blocks, Some(&return_boundary_arch())).expect("loop chain")
+}
+
+/// A carrier's members are what its roles name; the rest of its span's run is the span's, so one
+/// loop's row holds no value of the next loop's body by sharing its register (D795).
+#[test]
+fn a_carrier_holds_its_roles_not_its_span() {
+    let artifact = loop_chain_artifact();
+    let graph = artifact.graph();
+    let loops = artifact
+        .facts()
+        .structured
+        .loops
+        .values()
+        .collect::<Vec<_>>();
+    assert_eq!(loops.len(), 2, "{loops:?}");
+    let continuation = BTreeSet::from([crate::LoopCarrierMemberRole::StorageContinuation]);
+    for loop_fact in &loops {
+        assert!(loop_fact.validate_carrier_members(
+            graph,
+            &artifact.recomputed_liveness().1,
+            Some(artifact.machine_context()),
+        ));
+        assert!(!loop_fact.carriers.is_empty(), "{loop_fact:?}");
+        for member in loop_fact
+            .carriers
+            .iter()
+            .flat_map(|carrier| &carrier.members)
+        {
+            let block = (graph.def_inst(member.value))
+                .and_then(|inst| graph.inst(inst))
+                .and_then(|inst| graph.block(inst.block))
+                .map(|block| block.addr);
+            let inside = block.is_some_and(|block| loop_fact.body.contains(&block));
+            assert!(
+                member.roles != continuation || inside,
+                "{member:?} of {loop_fact:?}"
+            );
+        }
+    }
+    // The second loop's header merges the first's result with its own update, which the first
+    // row names only as continuing its span: the first carrier still claims that merge.
+    let second = loops[1]
+        .carriers
+        .first()
+        .expect("the second loop's carrier")
+        .phi;
+    let first = loops[0].carriers.first().expect("the first loop's carrier");
+    let merge = first.members.iter().find(|member| member.value == second);
+    let roles = merge.map(|member| member.roles.clone()).unwrap_or_default();
+    assert_eq!(
+        roles,
+        BTreeSet::from([crate::LoopCarrierMemberRole::PostLoopMerge])
+    );
+}
+
+/// The carried roles are the latch's and the merges after the loop; the rest enter or share it.
+#[test]
+fn carried_roles_are_the_latch_and_post_loop_ones() {
+    use crate::LoopCarrierMemberRole::*;
+    let carried = [
+        HeaderPhi,
+        Entry,
+        LatchUpdate,
+        UpdateIdentity,
+        DominatingInitializer,
+    ]
+    .into_iter()
+    .chain([StorageContinuation, PostLoopMerge, ProjectedPeer])
+    .filter(|role| role.is_carried())
+    .collect::<Vec<_>>();
+    assert_eq!(carried, [LatchUpdate, UpdateIdentity, PostLoopMerge]);
+}
+
+/// A value continues a row where it is a non-constant member of one of the row's spans.
+#[test]
+fn a_value_continues_the_spans_it_is_a_member_of() {
+    let artifact = loop_chain_artifact();
+    let spans = artifact.recomputed_liveness().1;
+    let graph = artifact.graph();
+    let loops = artifact
+        .facts()
+        .structured
+        .loops
+        .values()
+        .collect::<Vec<_>>();
+    let phi = loops[0].carriers[0].phi;
+    let span = spans.span_of(phi).expect("a carrier has a span");
+    assert!(super::continued(
+        graph,
+        &spans,
+        &BTreeSet::from([span]),
+        phi
+    ));
+    assert!(!super::continued(graph, &spans, &BTreeSet::new(), phi));
+}
+
 /// A pre-test counted loop whose comparison and latch are in distinct
 /// blocks, matching the region shape a renderer may turn into `for`.
 fn counted_loop_artifact(condition_reads_counter: bool) -> SsaArtifact {
@@ -3088,4 +3211,79 @@ fn control_domain_chains_equal_the_guard_fixpoint() {
     }
     assert!(guarded > 1000, "the graphs hold guards: {guarded}");
     assert!(cyclic > 10, "the graphs hold irreducible cycles: {cyclic}");
+}
+
+/// The guards apart are each chain less the suffix all share, and no chain holds a predicate twice,
+/// on the graphs the chain test draws: what lets a guarded merge read only the guards apart.
+#[test]
+fn guards_apart_are_the_chains_less_their_shared_suffix() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = |bound: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % bound
+    };
+    let mut parted = 0;
+    for _ in 0..1000 {
+        let count = 2 + next(14);
+        let addr = |index: u64| 0x1000 + 4 * index;
+        let blocks = (0..count)
+            .map(|index| match next(4) {
+                _ if index + 1 == count => R2ILBlock::new(addr(index), 4),
+                0 | 1 => conditional_block(addr(index), index % 3, addr(next(count))),
+                2 => branch_block(addr(index), addr(next(count))),
+                _ => R2ILBlock::new(addr(index), 4),
+            })
+            .collect::<Vec<_>>();
+        let Some(artifact) = SsaArtifact::for_symbolic(&blocks, None) else {
+            continue;
+        };
+        let domains = artifact.control_domains();
+        let addrs = artifact.function().block_addrs().to_vec();
+        let chain =
+            |block: u64| (domains.branch_guards(block)).map(|guards| guards.collect::<Vec<_>>());
+        for block in &addrs {
+            let Some(chain) = chain(*block) else {
+                continue;
+            };
+            let once = chain.iter().map(|(predicate, _)| *predicate);
+            assert_eq!(
+                once.collect::<BTreeSet<_>>().len(),
+                chain.len(),
+                "{block:#x}"
+            );
+        }
+        for _ in 0..4 {
+            let picked = (0..1 + next(3))
+                .map(|_| addrs[next(addrs.len() as u64) as usize])
+                .collect::<Vec<_>>();
+            let chains = picked
+                .iter()
+                .map(|block| chain(*block))
+                .collect::<Option<Vec<_>>>();
+            let Some(chains) = chains else {
+                assert_eq!(domains.branch_guards_apart(&picked), None);
+                continue;
+            };
+            // The longest suffix every chain ends with.
+            let shortest = chains.iter().map(Vec::len).min().unwrap_or(0);
+            let shared = (0..shortest)
+                .take_while(|back| {
+                    let at = |chain: &Vec<_>| chain[chain.len() - 1 - back];
+                    chains.iter().all(|chain| at(chain) == at(&chains[0]))
+                })
+                .count();
+            let expected = (chains.iter())
+                .map(|chain| chain[..chain.len() - shared].to_vec())
+                .collect::<Vec<_>>();
+            parted += usize::from(shared > 0);
+            assert_eq!(
+                domains.branch_guards_apart(&picked),
+                Some(expected),
+                "{picked:x?}"
+            );
+        }
+    }
+    assert!(parted > 100, "the picks share guards: {parted}");
 }
