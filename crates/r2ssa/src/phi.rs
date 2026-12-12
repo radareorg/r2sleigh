@@ -95,8 +95,6 @@ fn is_temporary(identity: &RenameIdentity) -> bool {
 }
 
 pub(crate) type DefinitionSitesByIdentity = BTreeMap<RenameIdentity, BTreeSet<u64>>;
-pub(crate) type CanonicalStorageByIdentity = BTreeMap<RenameIdentity, CanonicalStorageId>;
-pub(crate) type DefinitionCollection = (DefinitionSitesByIdentity, CanonicalStorageByIdentity);
 
 /// Information about phi nodes to be placed in the CFG.
 #[derive(Debug, Clone, Default)]
@@ -110,8 +108,6 @@ pub(crate) struct PhiPlacement {
 pub(crate) struct PhiInfo {
     /// Typed rename identity. The name inside it is retained for presentation.
     pub identity: RenameIdentity,
-    /// Lifted storage identity, independent of register/display names.
-    pub storage: Option<CanonicalStorageId>,
     /// The predecessor blocks that contribute values.
     pub predecessors: Vec<u64>,
 }
@@ -127,7 +123,6 @@ impl PhiPlacement {
         cfg: &CFG,
         domtree: &DomTree,
         defs: &DefinitionSitesByIdentity,
-        storage_by_identity: &CanonicalStorageByIdentity,
         control: &C,
     ) -> Result<Self, SsaExecutionStopReason> {
         control.poll()?;
@@ -152,10 +147,8 @@ impl PhiPlacement {
                 // the body branches back to it, the entry edge is one of them.
                 let preds = cfg.predecessors(phi_block);
                 if preds.len() >= 2 {
-                    let storage = storage_by_identity.get(identity).copied();
                     let phi_info = PhiInfo {
                         identity: identity.clone(),
-                        storage,
                         predecessors: preds,
                     };
                     placement.phis.entry(phi_block).or_default().push(phi_info);
@@ -209,10 +202,9 @@ pub(crate) fn collect_defs_from_cfg_with_names_storage_and_control<C: SsaWorkCon
     reg_names: Option<&RegisterNameMap>,
     families: Option<&RegisterFamilyInfo>,
     control: &C,
-) -> Result<DefinitionCollection, SsaExecutionStopReason> {
+) -> Result<DefinitionSitesByIdentity, SsaExecutionStopReason> {
     control.poll()?;
     let mut defs = DefinitionSitesByIdentity::new();
-    let mut storage_by_identity = CanonicalStorageByIdentity::new();
 
     for addr in cfg.block_addrs() {
         control.poll()?;
@@ -226,21 +218,19 @@ pub(crate) fn collect_defs_from_cfg_with_names_storage_and_control<C: SsaWorkCon
                 if !matches!(varnode.space, r2il::SpaceId::Const) {
                     let identity =
                         RenameIdentity::for_varnode(varnode, reg_names, families, instruction);
-                    defs.entry(identity.clone()).or_default();
-                    storage_by_identity.insert(identity.clone(), identity.storage);
+                    defs.entry(identity).or_default();
                 }
             }
             if let Some(varnode) = op.output() {
                 let identity =
                     RenameIdentity::for_varnode(varnode, reg_names, families, instruction);
-                defs.entry(identity.clone()).or_default().insert(block.addr);
-                storage_by_identity.insert(identity.clone(), identity.storage);
+                defs.entry(identity).or_default().insert(block.addr);
             }
         }
     }
 
     control.poll()?;
-    Ok((defs, storage_by_identity))
+    Ok(defs)
 }
 
 /// The identity a call's clobber of one register defines: the root its reads are renamed under.
@@ -330,7 +320,6 @@ pub(crate) fn add_call_boundary_def_sites(
     reg_names: Option<&RegisterNameMap>,
     families: Option<&RegisterFamilyInfo>,
     defs: &mut DefinitionSitesByIdentity,
-    storage_by_identity: &mut CanonicalStorageByIdentity,
 ) {
     // Only a carrier the body itself mentions. A register that appears
     // nowhere but in the clobber list is read by no statement, so no phi for
@@ -370,7 +359,6 @@ pub(crate) fn add_call_boundary_def_sites(
                     continue;
                 }
                 defs.entry(identity.clone()).or_default().insert(block.addr);
-                storage_by_identity.insert(identity.clone(), identity.storage);
             }
         }
     }

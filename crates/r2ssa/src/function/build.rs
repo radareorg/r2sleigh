@@ -490,13 +490,12 @@ impl SSAFunction {
         let families_ref = families.as_deref();
 
         // Collect variable definitions and sizes
-        let (mut defs, mut storage_by_identity) =
-            collect_defs_from_cfg_with_names_storage_and_control(
-                &cfg,
-                reg_names_ref,
-                families_ref,
-                control,
-            )?;
+        let mut defs = collect_defs_from_cfg_with_names_storage_and_control(
+            &cfg,
+            reg_names_ref,
+            families_ref,
+            control,
+        )?;
 
         // Place phi nodes: at the iterated dominance frontier of each
         // identity's definitions, and, where the convention says what calls
@@ -513,7 +512,6 @@ impl SSAFunction {
                 reg_names_ref,
                 families_ref,
                 &mut defs,
-                &mut storage_by_identity,
             );
             let live_in = crate::phi::live_in_by_block(
                 &cfg,
@@ -524,24 +522,12 @@ impl SSAFunction {
                 },
                 &defs,
             );
-            PhiPlacement::compute_with_storage_and_control(
-                &cfg,
-                &domtree,
-                &defs,
-                &storage_by_identity,
-                control,
-            )?
-            .retain_live(&live_in)
+            PhiPlacement::compute_with_storage_and_control(&cfg, &domtree, &defs, control)?
+                .retain_live(&live_in)
         } else {
             // Without a convention nothing says what a return observes, so
             // every merge a definition reaches is kept.
-            PhiPlacement::compute_with_storage_and_control(
-                &cfg,
-                &domtree,
-                &defs,
-                &storage_by_identity,
-                control,
-            )?
+            PhiPlacement::compute_with_storage_and_control(&cfg, &domtree, &defs, control)?
         };
 
         // Rename variables
@@ -601,7 +587,7 @@ impl SSAFunction {
                 let canonical_storage = phi_placement
                     .get_phis(addr)
                     .get(phi_idx)
-                    .and_then(|phi| phi.storage);
+                    .map(|phi| phi.identity.storage);
                 phis.push(PhiNode {
                     dst,
                     sources: phi_sources,
