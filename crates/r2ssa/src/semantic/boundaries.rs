@@ -1191,8 +1191,15 @@ pub(crate) fn convention_call_boundary(
         }
         written.is_some()
     };
+    let unscanned = Unscanned {
+        slots: &slots,
+        past: stated.and_then(|statement| statement.past.as_deref()),
+        own_parameter: &own_parameter,
+    };
     let mut arguments = Vec::new();
     let mut unproven = None;
+    // A result an earlier call left in the slot that ended the count, which a floor callee may read.
+    let mut left_result = 0;
     for (position, slot) in slots.iter().enumerate() {
         let Ok(index) = u32::try_from(position) else {
             break;
@@ -1214,6 +1221,8 @@ pub(crate) fn convention_call_boundary(
             {
                 if passes_result_on(*slot, position) {
                     unproven = Some(CallBoundaryRefusal::ResultPassedOn { slot: index });
+                } else if arity.is_some() && unscanned.hands_result(convention, *slot) {
+                    left_result = 1;
                 }
                 break;
             }
@@ -1335,12 +1344,7 @@ pub(crate) fn convention_call_boundary(
     // A floor is no call's contract: a slot the count found past it is shown, never proven (W7),
     // unless the callee may read none of them, nor a register the count never looked at (D669).
     if arity.is_some() && unproven.is_none() {
-        let unscanned = Unscanned {
-            slots: &slots,
-            past: stated.and_then(|statement| statement.past.as_deref()),
-            own_parameter: &own_parameter,
-        };
-        let handed = unscanned.handed(&at, machine_context, convention, body_writes);
+        let handed = unscanned.handed(&at, machine_context, convention, body_writes) + left_result;
         unproven = unscanned.floor(&mut arguments, at_least, handed, &at);
     }
     // What the scan found under a convention that assigns by type is shown, never proven (D744).
@@ -1412,11 +1416,11 @@ impl Unscanned<'_> {
         let mut handed = 0;
         for register in may_read.filter(|register| !scanned(register)).copied() {
             let reaching = reaching_abi_value_at(at, machine_context, register, false);
-            // As the count reads a slot: a call's leftover ends it, an arrival is a parameter's,
-            // and any other value (or one no walk resolves) is an argument where the body writes it.
+            // As the count reads a slot: a call's leftover is an argument only as its result, an
+            // arrival a parameter's, any other value (or none resolved) one where the body writes it.
             let may = match reaching {
                 Some(ReachingAbiState::Value(value)) if value_is_call_clobber(at.graph, value) => {
-                    false
+                    self.hands_result(convention, register)
                 }
                 Some(ReachingAbiState::PreservedEntry) => (self.own_parameter)(register),
                 Some(ReachingAbiState::Value(_)) | None => {
@@ -1434,6 +1438,20 @@ impl Unscanned<'_> {
             }
         }
         handed
+    }
+
+    /// Whether a call's leftover in `register` may be the callee's argument: any lane the convention
+    /// returns a result in (SysV `rdx` and `xmm1` too), which the callee may read. O(lanes + past).
+    fn hands_result(
+        &self,
+        convention: &r2source::ConventionModel,
+        register: CanonicalStorageId,
+    ) -> bool {
+        let result = (convention.results.iter()).any(|lane| lane.storage.overlaps(register));
+        let read = self
+            .past
+            .is_none_or(|past| past.iter().any(|read| read.overlaps(register)));
+        result && read
     }
 
     /// The call takes exactly the floor where it hands nothing unscanned and wrote no slot past the
@@ -3441,6 +3459,18 @@ mod tests {
         floor: bool,
         past: Option<&[u64]>,
     ) -> SourceCallBoundaryFact {
+        floor_call_of(blocks, floor, past, 2, &[RAX])
+    }
+
+    /// `floor_call` with a callee of `parameters` integer parameters, under a convention returning
+    /// integers in `integer_results` (`rdi` stands for AArch64's `x0`, both at once).
+    fn floor_call_of(
+        blocks: Vec<(u64, Vec<R2ILOp>)>,
+        floor: bool,
+        past: Option<&[u64]>,
+        parameters: usize,
+        integer_results: &[u64],
+    ) -> SourceCallBoundaryFact {
         use r2source::convention::SlotClass;
         let mut arch = r2il::ArchSpec::new("x86-64");
         arch.addr_size = 8;
@@ -3459,10 +3489,13 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let integer = [RDI, RSI, RDX, RCX].map(reg);
-        let conventions = r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
+        let model = r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
             .arguments(SlotClass::Integer, integer)
-            .arguments(SlotClass::Float, [XMM0, XMM1].map(reg))
-            .result(SlotClass::Integer, reg(RAX))
+            .arguments(SlotClass::Float, [XMM0, XMM1].map(reg));
+        let model = (integer_results.iter()).fold(model, |model, result| {
+            model.result(SlotClass::Integer, reg(*result))
+        });
+        let conventions = model
             .result(SlotClass::Float, reg(XMM0))
             .killed([RAX, RDI, RSI, RDX, RCX, XMM0, XMM1].map(reg))
             .conventions();
@@ -3485,7 +3518,7 @@ mod tests {
             .expect("an interface")
         };
         let handed = r2source::SourceFloorCause::HandedOn(r2source::SourceUnprovenCall::Indirect);
-        let callee = interface(b"callee", &integer[..2]);
+        let callee = interface(b"callee", &integer[..parameters]);
         let callee = match (floor, past) {
             (false, _) => None,
             (true, None) => Some(
@@ -3550,13 +3583,17 @@ mod tests {
             !matches!(unstated, Some(CallBoundaryRefusal::Floor { .. })),
             "{unstated:?}"
         );
-        // What an earlier call left ends a count, as it ends the integer scan, written before or not.
-        let ops = [copy(XMM1, 0), call(0x3000)]
-            .into_iter()
-            .chain(two())
-            .chain([call(0x2000)]);
-        let after = floor_call(vec![(0x1000, ops.collect())], true, Some(&[XMM0, XMM1]));
-        assert_eq!(after.refusal, None);
+        // What an earlier call left is an argument only in a result register, written before or not.
+        let after = |past: &[u64]| {
+            let ops = [copy(XMM1, 0), call(0x3000)]
+                .into_iter()
+                .chain(two())
+                .chain([call(0x2000)]);
+            floor_call(vec![(0x1000, ops.collect())], true, Some(past)).refusal
+        };
+        assert_eq!(after(&[XMM0, XMM1]), floor(3));
+        assert_eq!(after(&[XMM0]), floor(3));
+        assert_eq!(after(&[XMM1]), None);
         // A merge of the arrival with a write the walk cannot resolve is the write's.
         let branch = R2ILOp::CBranch {
             target: Varnode::constant(0x1008, 8),
@@ -3594,6 +3631,41 @@ mod tests {
         };
         assert_eq!(adjacent(XMM0, XMM1), None);
         assert_eq!(adjacent(XMM1, XMM0), None);
+    }
+
+    /// A call's integer result left in the slot a floor-0 count starts at is an argument the callee
+    /// may read, counted once; a leftover the callee reads nowhere is none (AArch64's `x0`, D669).
+    #[test]
+    fn an_integer_result_left_in_an_argument_slot_keeps_a_floor_0_gap() {
+        let left = |past: &[u64]| {
+            let ops = vec![call(0x3000), call(0x2000)];
+            floor_call_of(vec![(0x1000, ops)], true, Some(past), 0, &[RDI])
+        };
+        let read = left(&[RDI]);
+        let written = Some(CallBoundaryRefusal::Floor {
+            floor: 0,
+            written: 1,
+        });
+        assert_eq!(read.refusal, written);
+        let unread = left(&[RSI]);
+        assert_eq!((unread.refusal, unread.arguments.len()), (None, 0));
+        // Under a convention whose integer result is no argument slot, the leftover ends the count.
+        let ops = vec![call(0x3000), call(0x2000)];
+        let rax = floor_call_of(vec![(0x1000, ops)], true, Some(&[RDI]), 0, &[RAX]);
+        assert_eq!((rax.refusal, rax.arguments.len()), (None, 0));
+        // A second result lane is a result too: SysV's `rdx` left where a floor of 2 may read it.
+        let second = |results: &[u64]| {
+            let ops = [call(0x3000), copy(RDI, 5), copy(RSI, 7), call(0x2000)];
+            let boundary =
+                floor_call_of(vec![(0x1000, ops.into())], true, Some(&[RDX]), 2, results);
+            (boundary.refusal, boundary.arguments.len())
+        };
+        let floor = Some(CallBoundaryRefusal::Floor {
+            floor: 2,
+            written: 3,
+        });
+        assert_eq!(second(&[RAX, RDX]), (floor, 2));
+        assert_eq!(second(&[RAX]), (None, 2));
     }
 
     /// A slot written past a floor is unread only where no listed register overlaps it, and a

@@ -2285,8 +2285,9 @@ and is no input here.
   a register the callee may read (`boundaries.rs` `unread_past`), and (b) no register the callee
   may read outside the integer slots the count scanned (`xmm`/`v` registers, every argument register
   where the list is `None`) may hold an argument by the count's own tests (`Unscanned::handed`): a
-  call's leftover ends a count, an arrival is an argument only where it is this function's own
-  parameter, and any other value, or one no walk resolves, is one where the body writes the
+  call's leftover is an argument only in a result register of the convention the callee may read
+  (`Unscanned::hands_result`, which the integer scan asks too: AArch64 `x0`), an arrival only where
+  it is this function's own parameter, and any other value, or one no walk resolves, is one where the body writes the
   register other than as a call's clobber (`BodyWrites`, one index per function, which the
   integer scan's unresolved merges now read too).
   Anything else keeps the `Floor` refusal (W7), its `written` counting both.
@@ -2300,10 +2301,20 @@ and is no input here.
   floor's integers or more; member_call gcc-O2 `main` rendered `ops_scale(&o)`, dropping the
   `(double)argc` the source passes. Pinned on x86-64 and AArch64 by `arity.rs`
   `a_call_writing_a_float_register_its_floor_may_read_stays_a_gap` and in `boundaries.rs`.
+- **The review's second fix.** A result an earlier call left was still counted as garbage: after
+  `call g`, `d(5, 7)` dropped the `g()` in `xmm0`/`d0` that `d(5, 7, g())` passes, and a floor-0
+  callee right after a call returning `x0` rendered `e()`. Pinned by `arity.rs`
+  `a_result_an_earlier_call_left_where_the_floor_may_read_stays_a_gap` (each case fails before) and
+  in `boundaries.rs`, where a non-result leftover (`xmm1`) still ends the count. It moves the
+  census (rv O0g `fcn_1549`'s `fcn_1521`, shapes gcc-O0 `main`'s `shape_function_pointer` and
+  syscalls static O2 `entry0`'s `fcn_401030` back to gaps after a call; two gaps' counts) and
+  equivalence: x86-64 63 → 66 residual traps (shapes clang-O0 and gcc-O0 `main`, review.c gcc-O0
+  `main`), aarch64 61 → 65 (shapes gcc-O0 and gcc-O2 `main`, review.c gcc-O0 and gcc-O1 `main`),
+  0 differs: each a call to a floor right after a call whose float result the floor may read.
 - **Cost.** `O(extra × listed)` for (a); for (b) one reaching walk per register the callee may read
   outside the scan (at most `R` per call to a floor), each asking `BodyWrites` in `O(log V)`.
 - **Measured** (CI shell, `sleigh,oracles`, against r20-d776). bash `aa; afi; pdd` over its 1,568
-  functions, counted by gap comment: `arity-floor` call gaps 308 → 253, `CallNotRendered`
+  functions, counted by gap comment, first build: `arity-floor` call gaps 308 → 253, `CallNotRendered`
   2,272 → 2,222, residuals 6,307 → 6,158; functions whose own parameters are a floor 800 → 800 (a
   callee fact this rule does not move). Census: two functions moved, shapes gcc-O0 `main` (now
   `shape_function_pointer(a, b)` as the source writes it) and member_call gcc-O2 `main` (43 → 47
