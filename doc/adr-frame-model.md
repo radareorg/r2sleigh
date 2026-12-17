@@ -199,7 +199,9 @@ entries` before.
   holding an access the ledger closes `Assumed` ends its line with
   `/* r2dec assumed: frame extent (why) */`, or `N frame extents` for N such
   accesses, `why` naming each `ExtentAssumption` once. The markers on a
-  function sum to the proof line's `assumed` count; the C is unchanged.
+  function sum to the proof line's `assumed` count, a statement the
+  structurer copies (a tail, a joined return) marked at every copy; the C is
+  unchanged.
 - Extent, amended again (2026-10-07, user decision "merge the reach"): an
   escaped address may reach every object from it up to the next slot the
   compiler owns or that holds a register's entry value (a save, the return

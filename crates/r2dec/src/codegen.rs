@@ -1302,12 +1302,9 @@ impl<'c> CodeGenerator<'c> {
 
     /// Emit a statement body (handles braces for single statements).
     fn emit_stmt_body(&mut self, stmt: &CStmt) {
-        if matches!(stmt.unobserved(), CStmt::Block(_)) {
-            self.note_observations(&stmt.observation_ids());
-        }
-        let stmt = stmt.unobserved();
-        match stmt {
+        match stmt.unobserved() {
             CStmt::Block(stmts) => {
+                self.note_observations(&stmt.observation_ids());
                 self.output.push_str("{\n");
                 self.indent_level += 1;
                 self.emit_stmt_sequence(stmts);
@@ -1315,6 +1312,7 @@ impl<'c> CodeGenerator<'c> {
                 self.emit_indent();
                 self.output.push('}');
             }
+            // A lone arm keeps its markers: its line accounts for them, as any statement's does.
             _ => {
                 self.output.push_str("{\n");
                 self.indent_level += 1;
@@ -2145,6 +2143,36 @@ mod tests {
         assert!(after.iter().all(|before| *before == " "), "{text}");
         let rendered = RenderedFunction::new(marked.clone(), CFunction::new("f", CType::Void));
         assert_eq!(rendered.break_points(), marked.breaks);
+    }
+
+    /// A conditional's lone arm is a statement like any other: its line carries its instruction
+    /// and the marker of the frame extent its access assumes (D799).
+    #[test]
+    fn a_lone_arm_keeps_its_instruction_and_its_assumed_extent_marker() {
+        let symbols = test_table();
+        let x = crate::symbol::declare(&symbols, "x");
+        let id = RenderObservationId::from_dense_index;
+        let mut func = CFunction::new("f", CType::u32());
+        let arm = |n: usize| CStmt::observe_one(id(n), CStmt::Return(Some(CExpr::var(x))));
+        func.body = vec![CStmt::if_stmt(CExpr::var(x), arm(0), Some(arm(1)))];
+        func.symbols = func_symbols(&symbols);
+        let one =
+            crate::ledger::AssumedExtents::default().with(r2ssa::ExtentAssumption::EscapedAddress);
+        let mut ready = prepare_function_for_emission(func);
+        let locations = ObservationLocations::new(vec![Some(0x10), Some(0x20)]);
+        ready.seal_observation_markers(
+            &mut ObservationSealAuthority::staged(),
+            locations.assuming(vec![one, Default::default()]),
+        );
+        let emission = CodeGenerator::new(CodeGenConfig::default()).emit(&ready, 64);
+        let text = emission.definition();
+        let returns = text.lines().filter(|line| line.contains("return x;"));
+        let returns = returns.map(str::trim).collect::<Vec<_>>();
+        let marker = "/* r2dec assumed: frame extent (escaped address) */";
+        assert_eq!(
+            returns,
+            [format!("return x; {marker}").as_str(), "return x;"]
+        );
     }
 
     /// A name over an arithmetic type is spelled as its target, through pointers; `char` and a
