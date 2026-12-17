@@ -353,6 +353,7 @@ impl Guards {
         graph: &SsaGraph,
         function: crate::semantic::BuildFacts<'_>,
         predicates: &crate::semantic::PredicateFacts,
+        class: &[ValueId],
     ) -> Self {
         let mut guards = Self {
             envs: Vec::new(),
@@ -363,6 +364,7 @@ impl Guards {
             return guards;
         }
         let block = |addr: u64| graph.block_by_addr.get(&addr).copied();
+        let visible = Visible::of(graph, function.domtree(), class);
         let tests_from = |addr: u64, from: u64| {
             (predicates
                 .block_assumptions
@@ -371,7 +373,8 @@ impl Guards {
                 .flatten())
             .filter(|assumption| assumption.predecessor == from)
             .filter_map(|assumption| {
-                Some((tested(predicates, assumption)?.clone(), assumption.truth))
+                let (compare, branch) = tested(predicates, assumption)?;
+                Some((visible.at(compare, branch), assumption.truth))
             })
             .collect::<Vec<_>>()
         };
@@ -501,7 +504,7 @@ fn solve_counted(
     let reloads = crate::reload::reloads(graph, prep);
     crate::reload::unite_classes(&mut class, &reloads);
     let extended = zero_extended(graph, &class);
-    let guards = Guards::of(graph, function, predicates);
+    let guards = Guards::of(graph, function, predicates, &class);
     let state = (graph.values.iter())
         .map(|value| {
             let width = width_of(value.var.size);
@@ -998,19 +1001,68 @@ const fn mask_of(width_bits: u32) -> u64 {
     }
 }
 
-/// The comparison an edge's branch tests, where its two ways out differ.
+/// The comparison an edge's branch tests, where its two ways out differ, and the branch's block.
 fn tested<'a>(
     predicates: &'a crate::semantic::PredicateFacts,
     assumption: &crate::semantic::BlockAssumption,
-) -> Option<&'a crate::semantic::CompareProvenance> {
+) -> Option<(&'a crate::semantic::CompareProvenance, u64)> {
     let fact = predicates.predicates.get(&assumption.predicate)?;
-    (fact.true_target != fact.false_target)
-        .then(|| {
-            fact.comparison
-                .as_ref()
-                .or(fact.evaluated_comparison.as_ref())
-        })
-        .flatten()
+    let compare = (fact.comparison.as_ref()).or(fact.evaluated_comparison.as_ref())?;
+    (fact.true_target != fact.false_target).then_some((compare, fact.block_addr))
+}
+
+/// Each copy class's members by their definitions' blocks. A comparison names its sides' classes,
+/// and a class's name may be defined off the branch's path; a guard reads a member its branch sees.
+struct Visible<'a> {
+    graph: &'a SsaGraph,
+    domtree: &'a crate::domtree::DomTree,
+    class: &'a [ValueId],
+    members: Csr<ValueId, ValueId>,
+}
+
+impl<'a> Visible<'a> {
+    /// `O(V)`.
+    fn of(graph: &'a SsaGraph, domtree: &'a crate::domtree::DomTree, class: &'a [ValueId]) -> Self {
+        let members = (graph.values.iter()).map(|value| (class_of(class, value.id), value.id));
+        Self {
+            graph,
+            domtree,
+            class,
+            members: Csr::from_pairs(graph.values.len(), members),
+        }
+    }
+
+    /// `compare` with each side a member of its class defined in a block dominating `branch`, the
+    /// deepest: `O(1)` where the side is one, else `O(members)` (doc/ssa.md, "Branch assumptions").
+    fn at(
+        &self,
+        compare: &crate::semantic::CompareProvenance,
+        branch: u64,
+    ) -> crate::semantic::CompareProvenance {
+        let side = |side: ValueId| self.side(side, branch);
+        crate::semantic::CompareProvenance {
+            kind: compare.kind,
+            lhs: side(compare.lhs),
+            rhs: side(compare.rhs),
+        }
+    }
+
+    fn side(&self, side: ValueId, branch: u64) -> ValueId {
+        let defined = |value: ValueId| {
+            let inst = self.graph.inst(self.graph.def_inst(value)?)?;
+            Some(self.graph.blocks[inst.block.0 as usize].addr)
+        };
+        let seen = |at: Option<u64>| at.is_none_or(|at| self.domtree.dominates(at, branch));
+        if seen(defined(side)) {
+            return side;
+        }
+        let depth = |at: Option<u64>| at.map_or(0, |at| self.domtree.depth(at) + 1);
+        let members = self.members.get(class_of(self.class, side)).iter();
+        let found = members.map(|member| (*member, defined(*member)));
+        (found.filter(|(_, at)| seen(*at)))
+            .max_by_key(|(member, at)| (depth(*at), std::cmp::Reverse(*member)))
+            .map_or(side, |(member, _)| member)
+    }
 }
 
 /// Whether every arrival at `block` first takes `predecessor -> block`, so what that edge tests holds there (doc/ssa.md, "Branch assumptions").
@@ -2163,6 +2215,80 @@ mod tests {
         );
         assert_eq!(range_of(&ranges, &graph, &index).bounds(), Some((0, 7)));
         assert_eq!(range_of(&ranges, &graph, &offset).bounds(), Some((0, 56)));
+    }
+
+    /// `__memset_avx2` (ifunc_rel64 0x4301b0): both arms of `cmp rdx, 0x10` test `edx`, and the
+    /// class's name is the other arm's lane; the guard reads the lane its own branch computed (D808).
+    #[test]
+    fn a_guard_reads_the_copy_its_branch_computed_not_its_class_name() {
+        let (entry, other, other_exit, arm, guarded, arm_exit) =
+            (0x1000, 0x1010, 0x1020, 0x1040, 0x1050, 0x1060);
+        let rdx = var("rdx", 0, 8);
+        let (first, second) = (var("edx", 1, 4), var("edx", 2, 4));
+        let (small, other_test, arm_test) =
+            (var("small", 1, 1), var("other", 1, 1), var("tested", 1, 1));
+        let wide = var("rcx", 1, 8);
+        let lane = |dst: &SSAVar| crate::op::SSAOp::Subpiece {
+            dst: dst.clone(),
+            src: rdx.clone(),
+            offset: 0,
+        };
+        let below = |dst: &SSAVar, a: &SSAVar, bound: u64, size: u32| crate::op::SSAOp::IntLess {
+            dst: dst.clone(),
+            a: a.clone(),
+            b: constant(bound, size),
+        };
+        let branch = |to: u64, cond: &SSAVar| crate::op::SSAOp::CBranch {
+            target: constant(to, 8),
+            cond: cond.clone(),
+        };
+        let mut head = SSABlock::new(entry, 16);
+        head.push(below(&small, &rdx, 0x10, 8));
+        head.push(branch(arm, &small));
+        let mut other_block = SSABlock::new(other, 16);
+        other_block.push(lane(&first));
+        other_block.push(below(&other_test, &first, 0x20, 4));
+        other_block.push(branch(other_exit, &other_test));
+        let mut arm_block = SSABlock::new(arm, 16);
+        arm_block.push(lane(&second));
+        arm_block.push(below(&arm_test, &second, 8, 4));
+        arm_block.push(branch(guarded, &arm_test));
+        let mut guarded_block = SSABlock::new(guarded, 16);
+        guarded_block.push(crate::op::SSAOp::IntZExt {
+            dst: wide.clone(),
+            src: second,
+        });
+        let cbranch = |taken, fallthrough| BlockTerminator::ConditionalBranch {
+            true_target: taken,
+            false_target: fallthrough,
+        };
+        let cfg = cfg_of(
+            entry,
+            &[
+                (entry, cbranch(arm, other)),
+                (other, cbranch(other_exit, arm_exit)),
+                (other_exit, BlockTerminator::Return),
+                (arm, cbranch(guarded, arm_exit)),
+                (guarded, BlockTerminator::Return),
+                (arm_exit, BlockTerminator::Return),
+            ],
+        );
+        let blocks = [
+            head,
+            other_block,
+            SSABlock::new(other_exit, 16),
+            arm_block,
+            guarded_block,
+            SSABlock::new(arm_exit, 16),
+        ];
+        let function = SSAFunction::from_exact_test_blocks(&blocks, cfg);
+        let prep = function.prep_facts_for_test();
+        let graph = SsaGraph::from_function(&function);
+        let build = crate::semantic::BuildFacts::bare(&function);
+        let predicates = crate::semantic::collect_predicate_facts(build, Some(&prep), &graph);
+        let ranges = solve_value_ranges(&graph, build, Some(&prep), &predicates);
+        assert_eq!(ranges.refusal(), None);
+        assert_eq!(range_of(&ranges, &graph, &wide).bounds(), Some((0, 7)));
     }
 
     /// `add eax, 0x83; cmp eax, 0x114; ja`: rax is written before the guard, and the guard still bounds it.

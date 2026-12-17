@@ -126,7 +126,11 @@ copy class. Every operand a block reads meets its environment, in the ascent,
 so a guard bounds a loop it dominates as the loop climbs. The environment reads
 only values that dominate `B` (the compared sides and the lane a compared value
 is the low bytes of); a zero extension written after the guard is narrowed by
-class, and its reader meets its own range. `ValueRanges::range_at(v, B)` is
+class, and its reader meets its own range. A predicate names each side by its
+copy class, whose name may be defined on another path (two arms each taking
+`edx` of one `rdx`), so the environment reads the class's member defined
+deepest among `P`'s dominators, which SSA guarantees exists: no environment is
+read before its writer in the order (D808). `ValueRanges::range_at(v, B)` is
 `v`'s range under `B`'s environment.
 
 An environment's set is a persistent treap keyed by class (`values::held`): it
