@@ -4525,6 +4525,16 @@ mod site_models_tests {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AssumedExits {
     pub sites: Vec<ExitSite>,
+    /// The calls the walk went on past though nothing decides they come back, ascending by call
+    /// instruction (D797): their code is kept, and each is spelled with a "may not return" marker.
+    pub unknown: Vec<UnknownReturnSite>,
+}
+
+/// One call nothing decides comes back: its instruction and why nothing does (D797).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnknownReturnSite {
+    pub call: u64,
+    pub why: r2source::ReturnUnknown,
 }
 
 /// One closed call: the block it ends, what says it never comes back, and whether that is the
@@ -4544,6 +4554,15 @@ impl AssumedExits {
             .binary_search_by_key(&block, |site| site.block)
             .ok()?;
         self.sites.get(at)
+    }
+
+    /// Why nothing decides whether the call at instruction `call` comes back, where nothing does.
+    /// `O(log n)`.
+    pub(crate) fn unknown_at(&self, call: u64) -> Option<r2source::ReturnUnknown> {
+        let at = (self.unknown)
+            .binary_search_by_key(&call, |site| site.call)
+            .ok()?;
+        self.unknown.get(at).map(|site| site.why)
     }
 
     /// What every "never" here takes for granted.

@@ -1645,6 +1645,11 @@ impl<'a> Values<'a> {
                 }
                 Err(gap) => self.gap(&mut out, (addr, at), inst.id, gap),
             }
+            if op.is_call()
+                && let Some(marker) = self.may_not_return(inst.id)
+            {
+                out.push((at, marker));
+            }
         }
         out
     }
@@ -1848,6 +1853,27 @@ impl<'a> Values<'a> {
             inst,
             CallRefusal::ResultNotSpelled,
         )
+    }
+
+    /// The marker after a call nothing decides comes back, written or a gap: the callee, and why
+    /// nothing decides (D797).
+    fn may_not_return(&self, inst: InstId) -> Option<CStmt> {
+        let why = calls::may_not_return(self.artifact, inst)?;
+        let callee = match (self.calls.get(inst), self.unplanned.get(inst)) {
+            (
+                Some(calls::CallPlan {
+                    callee: calls::Callee::Named { name, .. },
+                    ..
+                }),
+                _,
+            ) => name.clone(),
+            (_, Some(gap)) => gap.callee.to_string(),
+            _ => "the callee".to_owned(),
+        };
+        Some(CStmt::Comment(format!(
+            "{callee} may not return: {}",
+            why.spelled()
+        )))
     }
 
     /// The gap a call the text states no statement for leaves: its callee and `reason`.

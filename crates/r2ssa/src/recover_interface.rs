@@ -5624,6 +5624,7 @@ mod tests {
                 convention: None,
                 variadic: None,
                 never: None,
+                may_not_return: None,
                 result_kind: None,
                 unstated_lanes: Box::default(),
                 unstated_carrier: None,

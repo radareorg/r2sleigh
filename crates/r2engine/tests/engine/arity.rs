@@ -466,10 +466,10 @@ fn a_call_through_a_writable_noreturn_slot_comes_back_and_a_sealed_one_does_not(
     assert!(!sealed.contains('7'), "{sealed}");
 }
 
-/// A sealed slot bound to gnulib's `xalloc_die`, which no row states (D406): the call comes back,
-/// so the body returns 7 and declares no `noreturn`.
+/// A sealed slot bound to gnulib's `xalloc_die`, which no row states (D406): the body after it is
+/// kept, returns 7 and declares no `noreturn`, and the call carries a "may not return" marker (D797).
 #[test]
-fn a_call_through_a_sealed_slot_to_an_import_no_row_states_comes_back() {
+fn a_call_through_a_sealed_slot_to_an_import_no_row_states_is_kept_and_may_not_return() {
     let slot = BASE + 0x20;
     let literal = Literal::of_code(
         CALL_THROUGH_A_SLOT_THEN_RETURN_SEVEN,
@@ -491,6 +491,10 @@ fn a_call_through_a_sealed_slot_to_an_import_no_row_states_comes_back() {
         .into_text();
     assert!(
         text.contains("call to xalloc_die: the import has no declaration"),
+        "{text}"
+    );
+    assert!(
+        text.contains("/* xalloc_die may not return: no library row states it */"),
         "{text}"
     );
     assert!(text.contains("return r2sleigh_carrier_u32(7);"), "{text}");
@@ -595,6 +599,18 @@ fn an_undeclared_import_is_a_gap_naming_its_missing_declaration() {
         "{text}"
     );
     assert!(!text.contains("_ZN3Foo3barEv(16"), "{text}");
+}
+
+/// A direct call to an import no row states is not "comes back" by default (D797): the code after
+/// it is kept, a marker names the callee and why, and a stated import that returns carries none.
+#[test]
+fn a_call_to_an_import_no_row_states_is_kept_and_may_not_return() {
+    let text = plt_caller("_ZN3Foo3barEv");
+    let marker = "/* _ZN3Foo3barEv may not return: no library row states it */";
+    let (before, after) = text.split_once(marker).expect(&text);
+    assert!(before.contains("call to _ZN3Foo3barEv"), "{text}");
+    assert!(after.contains("return"), "{text}");
+    assert!(!plt_caller("_Znwm").contains("may not return"));
 }
 
 /// glibc declares `__libc_start_main` with seven arguments: `place` puts the seventh in the

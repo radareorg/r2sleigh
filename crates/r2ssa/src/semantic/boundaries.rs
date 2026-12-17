@@ -1638,6 +1638,8 @@ pub(crate) fn collect_source_boundary_facts(
             convention: None,
             variadic: None,
             never: closed_site(function, graph, call_site.at),
+            may_not_return: (call_site.raw_identity)
+                .and_then(|identity| function.assumed_exits().unknown_at(identity.instruction())),
             result_kind: None,
             unstated_lanes: Box::default(),
             unstated_carrier: None,

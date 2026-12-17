@@ -501,6 +501,10 @@ impl<S: Source> crate::body::Program for Snapshot<'_, S> {
         self.answer(callee, foreign)?.never().cloned()
     }
 
+    fn unknown_return(&self, callee: u64, foreign: bool) -> Option<r2source::ReturnUnknown> {
+        self.answer(callee, foreign)?.unknown()
+    }
+
     fn supervisor_halts(&self, _entry: u64, instruction: u64) -> Option<r2source::Citation> {
         match &self.supervisor {
             Supervisor::Unsealed => None,
@@ -517,6 +521,10 @@ impl<S: Source> crate::body::Program for Snapshot<'_, S> {
         super::view::return_through_in(self, &walks.parts, slot)?
             .never()
             .cloned()
+    }
+
+    fn unknown_through(&self, slot: u64) -> Option<r2source::ReturnUnknown> {
+        super::view::return_through_in(self, &self.walks()?.parts, slot)?.unknown()
     }
 
     fn halts_on_through(&self, slot: u64) -> Option<crate::body::Halting> {

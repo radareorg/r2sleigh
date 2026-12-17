@@ -586,6 +586,7 @@ fn exact_tail_return_requires_a_complete_matching_source_boundary() {
         convention: Some(r2ssa::ConventionId::SysVAmd64),
         variadic: Some(false),
         never: None,
+        may_not_return: None,
         result_kind: Some(r2ssa::SourceCallResult::register(storage)),
         unstated_lanes: Box::default(),
         unstated_carrier: None,

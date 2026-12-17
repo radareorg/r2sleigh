@@ -411,6 +411,7 @@ mod tests {
                 never: never.clone(),
                 callee: true,
             }],
+            unknown: Vec::new(),
         };
         let cited =
             r2source::Citation::runtime("runtime.gopanic").expect("the model names gopanic");

@@ -920,6 +920,8 @@ pub struct SourceCallBoundaryFact {
     pub variadic: Option<bool>,
     /// The walk's closed call this is, with what says it never comes back (D384).
     pub never: Option<crate::ExitSite>,
+    /// Why nothing decides this call comes back, where the walk kept the code after it anyway (D797).
+    pub may_not_return: Option<r2source::ReturnUnknown>,
     pub result_kind: Option<SourceCallResult>,
     /// Result lanes the call may change that no contract states (S36), or that a minted contract leaves
     /// `Unproven` (D212): what the call leaves there is a result no one states, never no value.

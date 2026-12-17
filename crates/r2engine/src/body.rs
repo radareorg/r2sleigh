@@ -103,9 +103,20 @@ pub trait Program: Bytes {
         None
     }
 
+    /// Why nothing decides whether a call to `callee` comes back, where `returns` keeps the code
+    /// after it only because nothing says it does not (D797).
+    fn unknown_return(&self, _callee: u64, _foreign: bool) -> Option<r2source::ReturnUnknown> {
+        None
+    }
+
     /// Why `call [slot]` never comes back: the program binds a never-returning import in `slot`.
     /// `None` where nothing says so, and the call comes back.
     fn exit_through(&self, _slot: u64) -> Option<crate::discovery::Never> {
+        None
+    }
+
+    /// Why nothing decides whether `call [slot]` comes back, where the slot seals an import (D797).
+    fn unknown_through(&self, _slot: u64) -> Option<r2source::ReturnUnknown> {
         None
     }
 
@@ -959,6 +970,8 @@ struct Walk {
     gated: BTreeMap<u64, Vec<(u64, u64)>>,
     /// Each closed transfer, by instruction: what says it never comes back, and whose "never" it is.
     nevers: BTreeMap<u64, (Never, Closer)>,
+    /// Each call walked past though nothing decides it comes back, by instruction, and why (D797).
+    unknown: BTreeMap<u64, r2source::ReturnUnknown>,
     /// The instructions that enter the supervisor, as the language's own
     /// user-operation table says.
     supervisor: BTreeSet<u64>,
@@ -1021,6 +1034,7 @@ impl Walk {
             opaque_calls: Vec::new(),
             gated: BTreeMap::new(),
             nevers: BTreeMap::new(),
+            unknown: BTreeMap::new(),
             supervisor: BTreeSet::new(),
             context: None,
             reached: Reached::default(),
@@ -1147,6 +1161,7 @@ impl Walk {
             opaque_calls: Vec::new(),
             gated: BTreeMap::new(),
             nevers: BTreeMap::new(),
+            unknown: BTreeMap::new(),
             supervisor: BTreeSet::new(),
             context: None,
             reached: Reached::default(),
@@ -1558,7 +1573,11 @@ impl Walk {
                         self.proven.push((from, addr, fallthrough));
                         self.nevers.insert(addr, (never, Closer::Site));
                     }
-                    (true, _) => self.continues(fallthrough, &mut successors, program),
+                    (true, _) => {
+                        let why = (!predicated).then(|| program.unknown_return(target, foreign));
+                        self.kept_unknown(addr, why.flatten());
+                        self.continues(fallthrough, &mut successors, program)
+                    }
                     // The bytes after a call not known to return may be the next function's.
                     (false, Some(after)) => {
                         if let Some(never) = program.exit(target, foreign) {
@@ -1599,6 +1618,7 @@ impl Walk {
                     self.halting.insert(addr);
                     self.nevers.insert(addr, (never, Closer::Callee));
                 } else {
+                    self.kept_unknown(addr, through.and_then(|slot| program.unknown_through(slot)));
                     self.continues(fallthrough, &mut successors, program)
                 }
             }
@@ -1756,6 +1776,13 @@ impl Walk {
             .chain(self.opaque_calls.iter().copied())
             .filter(|at| own(*at))
             .count()
+    }
+
+    /// Note the call at `call` walked past though nothing decides it comes back, where so (D797).
+    fn kept_unknown(&mut self, call: u64, why: Option<r2source::ReturnUnknown>) {
+        if let Some(why) = why {
+            self.unknown.insert(call, why);
+        }
     }
 
     /// Hold the fallthrough of a call to `callee` closed until the callee is known to return.
@@ -1925,6 +1952,12 @@ impl Walk {
         }
         exits.sites.sort_unstable_by_key(|site| site.block);
         exits.sites.dedup_by_key(|site| site.block);
+        exits.unknown = (self.unknown.iter())
+            .map(|(call, why)| r2ssa::UnknownReturnSite {
+                call: *call,
+                why: *why,
+            })
+            .collect();
         Body {
             entry,
             blocks,

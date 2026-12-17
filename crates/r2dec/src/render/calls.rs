@@ -406,6 +406,17 @@ pub(super) fn call_site(artifact: &SsaArtifact, inst: InstId) -> Option<&r2ssa::
     calls.by_id.get(calls.by_inst.get(inst)?)
 }
 
+/// Why nothing decides the call at `inst` comes back, as r2ssa states it (D797); a call a proof
+/// closes is never one.
+pub(super) fn may_not_return(
+    artifact: &SsaArtifact,
+    inst: InstId,
+) -> Option<r2source::ReturnUnknown> {
+    let site = artifact.facts().call_sites.by_inst.get(inst)?;
+    let boundary = artifact.facts().boundaries.calls.get(site)?;
+    boundary.may_not_return.filter(|_| boundary.never.is_none())
+}
+
 /// Who the call at `inst` reaches, for the gap it leaves: the name r2types resolves, else its
 /// direct target, else a target computed at run time.
 pub(super) fn gap_callee(

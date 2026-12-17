@@ -827,8 +827,16 @@ impl<S: Source + Sync + 'static> crate::body::Program for OpenProgram<S> {
         crate::body::Program::exit(&self.view(), callee, foreign)
     }
 
+    fn unknown_return(&self, callee: u64, foreign: bool) -> Option<r2source::ReturnUnknown> {
+        crate::body::Program::unknown_return(&self.view(), callee, foreign)
+    }
+
     fn exit_through(&self, slot: u64) -> Option<crate::discovery::Never> {
         self.view().exit_through(slot)
+    }
+
+    fn unknown_through(&self, slot: u64) -> Option<r2source::ReturnUnknown> {
+        self.view().unknown_through(slot)
     }
 
     fn halts_on_through(&self, slot: u64) -> Option<crate::body::Halting> {

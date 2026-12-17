@@ -131,7 +131,7 @@ pub use function::{
     RegisterFamilySlot, RewrittenFunction, SSABlock as FunctionSSABlock, SSAFunction, Sealed,
     SealedBoundary, SiteConventions, SourceRef, SourceSite, SsaArtifact, SsaArtifactAuthority,
     SsaArtifactProvenanceKind, StackAddressBase, StackAddressRoot, TrustedConstruction,
-    TrustedSeal, TrustedSsaArtifact, def_use_graph,
+    TrustedSeal, TrustedSsaArtifact, UnknownReturnSite, def_use_graph,
 };
 pub use graph::{
     BlockId, GraphBlock, GraphInst, GraphValue, InstId, InstPayload, SsaGraph, UseSite, ValueId,

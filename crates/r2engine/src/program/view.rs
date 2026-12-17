@@ -290,6 +290,19 @@ impl<'a, S: Source + Sync + 'static> View<'a, S> {
             .map_or(true, |answer| answer.kept_after())
     }
 
+    /// Why nothing decides whether a call to `callee` comes back, where nothing does (D797).
+    pub(super) fn unknown_return(
+        &self,
+        callee: u64,
+        thumb: bool,
+    ) -> Option<crate::discovery::ReturnUnknown> {
+        let key = self.returns_key(callee, thumb);
+        self.db
+            .get::<super::returns::ComesBack>(&key)
+            .ok()?
+            .unknown()
+    }
+
     /// Why a call to `callee` never comes back, where `ComesBack` says it does not.
     pub(super) fn exit(&self, callee: u64, thumb: bool) -> Option<crate::discovery::Never> {
         let key = self.returns_key(callee, thumb);
@@ -351,12 +364,21 @@ impl<S: Source + Sync + 'static> crate::body::Program for View<'_, S> {
         View::exit(self, callee, self.entered(callee, foreign))
     }
 
+    fn unknown_return(&self, callee: u64, foreign: bool) -> Option<r2source::ReturnUnknown> {
+        View::unknown_return(self, callee, self.entered(callee, foreign))
+    }
+
     /// A call through a slot that is not a kept loader binding is opaque, so it comes back.
     fn exit_through(&self, slot: u64) -> Option<crate::discovery::Never> {
         crate::stated::sealed_import(self, slot)?;
         return_through_in(self, &self.slot_rows()?, slot)?
             .never()
             .cloned()
+    }
+
+    fn unknown_through(&self, slot: u64) -> Option<r2source::ReturnUnknown> {
+        crate::stated::sealed_import(self, slot)?;
+        return_through_in(self, &self.slot_rows()?, slot)?.unknown()
     }
 
     fn halts_on_through(&self, slot: u64) -> Option<crate::body::Halting> {
