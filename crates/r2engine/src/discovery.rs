@@ -657,22 +657,22 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
             .collect()
     }
 
-    /// The returning bodies something decides come back: a walk that reached its own return, or a
-    /// tail into a callee decided to; unknown composes as unknown (D797). A worklist, `O(V + E)`.
+    /// Returning bodies decided to come back (D797): their walk reached a return, or they tail into
+    /// one decided to. Visits each body once, settled ones too, so tail cycles end: `O(V + E)`.
     fn decided(&self) -> BTreeSet<u64> {
         let comes = |callee: &u64| matches!(self.settled(*callee), Some(Return::Comes));
         let mut work = (self.left.iter().copied())
             .filter(|address| matches!(self.walks.get(address), Some(Ok(_))))
             .chain(self.tails.keys().copied().filter(comes))
             .collect::<Vec<_>>();
-        let mut decided = BTreeSet::new();
+        let mut seen = BTreeSet::new();
         while let Some(callee) = work.pop() {
-            let fresh = self.settled(callee).is_some() || decided.insert(callee);
-            let callers = (self.tails.get(&callee).into_iter().flatten()).copied();
-            work.extend(callers.filter(|caller| fresh && !decided.contains(caller)));
+            if seen.insert(callee) {
+                work.extend((self.tails.get(&callee).into_iter().flatten()).copied());
+            }
         }
-        decided.retain(|address| self.returning.contains(address));
-        decided
+        seen.retain(|address| self.settled(*address).is_none() && self.returning.contains(address));
+        seen
     }
 
     /// Why nothing decides a returning body comes back: a refused or unplaceable walk joins so its
@@ -1491,6 +1491,69 @@ mod tests {
             assert_eq!(found.returns[&(0x2000, false)], unread);
             assert_eq!(found.returns[&(0x4000, false)], Return::Comes);
         }
+    }
+
+    /// Two bodies a declaration settles tail into each other, and one also reaches its return: the
+    /// walk deciding which bodies come back visits each once and ends, the declarations standing.
+    #[test]
+    fn a_tail_cycle_among_settled_bodies_ends() {
+        struct Cycle;
+        impl Steps for Cycle {
+            type Walk = ();
+            type Refusal = ();
+            fn walk(
+                &self,
+                address: u64,
+                _thumb: bool,
+                _returns: &dyn Fn(u64, bool) -> bool,
+            ) -> Result<((), Transfers), ()> {
+                let (target, leaves) = match address {
+                    0xa000 => (0xb000, true),
+                    0xb000 => (0xa000, false),
+                    _ => return Err(()),
+                };
+                let tail_calls = vec![target];
+                Ok((
+                    (),
+                    Transfers {
+                        tail_calls,
+                        leaves,
+                        ..Transfers::default()
+                    },
+                ))
+            }
+            fn open(
+                &self,
+                _walk: &mut (),
+                _callee: u64,
+                _returns: &dyn Fn(u64, bool) -> bool,
+            ) -> Result<Transfers, ()> {
+                Ok(Transfers::default())
+            }
+        }
+        impl Walker for Cycle {
+            fn handed(
+                &self,
+                _walk: &(),
+                _returns: &dyn Fn(u64, bool) -> bool,
+            ) -> Result<Vec<(u64, bool)>, ()> {
+                Ok(Vec::new())
+            }
+            fn declared(&self, address: u64) -> Option<Return> {
+                matches!(address, 0xa000 | 0xb000).then(never)
+            }
+        }
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let seeds = [(0xa000, Confidence::of(Basis::Stated), false)];
+            sent.send(functions(&Named, seeds, &Cycle).returns).ok();
+        });
+        let returns = received.recv_timeout(std::time::Duration::from_secs(30));
+        let returns = returns.expect("deciding which bodies come back ends");
+        assert_eq!(
+            returns,
+            BTreeMap::from([((0xa000, false), never()), ((0xb000, false), never())])
+        );
     }
 
     /// A body that never returns only through a call a model settles takes the model's premise for
