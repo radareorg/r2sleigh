@@ -147,6 +147,57 @@ pub enum Outcome {
     Unattributed,
 }
 
+/// The frame-extent assumptions one statement's accesses rest on: the marker that statement
+/// carries in the C, one per statement, counting the obligations the proof line counts (D799).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AssumedExtents {
+    accesses: u32,
+    escaped_address: bool,
+    unbounded_index: bool,
+}
+
+impl AssumedExtents {
+    /// These, and one more access assumed for `why`.
+    #[must_use]
+    pub const fn with(mut self, why: r2ssa::ExtentAssumption) -> Self {
+        self.accesses = self.accesses.saturating_add(1);
+        match why {
+            r2ssa::ExtentAssumption::EscapedAddress => self.escaped_address = true,
+            r2ssa::ExtentAssumption::UnboundedIndex => self.unbounded_index = true,
+        }
+        self
+    }
+
+    /// The accesses of both.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self {
+            accesses: self.accesses.saturating_add(other.accesses),
+            escaped_address: self.escaped_address || other.escaped_address,
+            unbounded_index: self.unbounded_index || other.unbounded_index,
+        }
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.accesses == 0
+    }
+}
+
+impl std::fmt::Display for AssumedExtents {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let why = [
+            (self.escaped_address, "escaped address"),
+            (self.unbounded_index, "unbounded index"),
+        ];
+        let why = why.iter().filter(|(held, _)| *held).map(|(_, why)| *why);
+        let why = why.collect::<Vec<_>>().join(", ");
+        match self.accesses {
+            1 => write!(f, "r2dec assumed: frame extent ({why})"),
+            n => write!(f, "r2dec assumed: {n} frame extents ({why})"),
+        }
+    }
+}
+
 impl Outcome {
     /// Whether a layer has spoken about this obligation.
     pub fn is_decided(self) -> bool {

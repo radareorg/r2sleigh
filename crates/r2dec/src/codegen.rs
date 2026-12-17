@@ -100,6 +100,8 @@ pub(crate) struct EmissionReadyFunction {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ObservationLocations {
     at: Box<[Option<u64>]>,
+    /// By marker: the frame extents its statement's accesses assume (D799); empty if none do.
+    assumed: Box<[crate::ledger::AssumedExtents]>,
 }
 
 impl ObservationLocations {
@@ -107,11 +109,29 @@ impl ObservationLocations {
     pub(crate) fn new(at: Vec<Option<u64>>) -> Self {
         Self {
             at: at.into_boxed_slice(),
+            assumed: Box::default(),
         }
+    }
+
+    /// These markers, each with the frame extents its statement assumes.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "D799's render wiring, the next commit, calls it")
+    )]
+    pub(crate) fn assuming(mut self, assumed: Vec<crate::ledger::AssumedExtents>) -> Self {
+        self.assumed = assumed.into_boxed_slice();
+        self
     }
 
     fn at(&self, id: RenderObservationId) -> Option<u64> {
         self.at.get(id.index() as usize).copied().flatten()
+    }
+
+    fn assumed(&self, id: RenderObservationId) -> crate::ledger::AssumedExtents {
+        self.assumed
+            .get(id.index() as usize)
+            .copied()
+            .unwrap_or_default()
     }
 }
 
@@ -258,6 +278,8 @@ pub struct Emission {
     indent: usize,
     /// The proof line's typed clauses, which its text was spelled from (D621).
     clauses: crate::render::proof::ProofClauses,
+    /// Each break point of the definition, by line then offset, as it was written (D620).
+    breaks: Vec<BreakPoint>,
 }
 
 /// A point a definition's line may break at without changing its bytes: after a binary operator,
@@ -499,6 +521,8 @@ pub(crate) struct CodeGenerator<'c> {
     nesting: u16,
     /// The casts written just before the next one, which continues their run.
     casts: u16,
+    /// By the byte a statement's text begins at: the frame extents its line's marker names (D799).
+    assumed: BTreeMap<usize, crate::ledger::AssumedExtents>,
 }
 
 impl<'c> CodeGenerator<'c> {
@@ -527,6 +551,7 @@ impl<'c> CodeGenerator<'c> {
             breaks: Vec::new(),
             nesting: 0,
             casts: 0,
+            assumed: BTreeMap::new(),
         }
     }
 
@@ -609,6 +634,13 @@ impl<'c> CodeGenerator<'c> {
         let Some(locations) = self.locations.clone() else {
             return;
         };
+        let assumed = (ids.iter().map(|id| locations.assumed(*id)))
+            .fold(crate::ledger::AssumedExtents::default(), |all, one| {
+                all.union(one)
+            });
+        if !assumed.is_empty() {
+            self.assumed.insert(self.output.len(), assumed);
+        }
         let addrs = ids
             .iter()
             .filter_map(|id| locations.at(*id))
@@ -618,6 +650,52 @@ impl<'c> CodeGenerator<'c> {
         }
         let line = self.current_line();
         self.lines.entry(line).or_default().extend(addrs);
+    }
+
+    /// End each line holding a statement that assumes a frame extent with its marker, and move
+    /// every recorded offset past what went in before it: one pass, `O(bytes + spans)`.
+    fn settle_assumed(&mut self) {
+        let mut lines = BTreeMap::<usize, crate::ledger::AssumedExtents>::new();
+        for (at, assumed) in std::mem::take(&mut self.assumed) {
+            let end = self.output[at..]
+                .find('\n')
+                .map_or(self.output.len(), |n| at + n);
+            let line = lines.entry(end).or_default();
+            *line = line.union(assumed);
+        }
+        let (mut marked, mut from) = (String::with_capacity(self.output.len()), 0);
+        let (mut ends, mut before) = (Vec::new(), vec![0]);
+        let (mut comments, mut breaks) = (Vec::new(), Vec::new());
+        for (end, assumed) in lines {
+            let text = format!(" /* {} */", escape_comment_text(&assumed.to_string()));
+            marked.push_str(&self.output[from..end]);
+            let start = marked.len();
+            marked.push_str(&text);
+            comments.push((start + 1..marked.len(), CRole::Comment));
+            // A break after each space, as `emit_comment_breaking` writes a comment's (D620).
+            breaks.extend(text.match_indices(' ').map(|(n, _)| (start + n + 1, 0, 0)));
+            ends.push(end);
+            from = end;
+            before.push(marked.len() - end);
+        }
+        marked.push_str(&self.output[from..]);
+        self.output = marked;
+        let shift = |byte: usize| byte + before[ends.partition_point(|end| *end < byte)];
+        for span in (self.roles.iter_mut().map(|(span, _)| span))
+            .chain(self.references.iter_mut().map(|(span, _)| span))
+        {
+            *span = shift(span.start)..shift(span.end);
+        }
+        for (byte, _, _) in &mut self.breaks {
+            *byte = shift(*byte);
+        }
+        self.counted = shift(self.counted);
+        self.roles = merged(std::mem::take(&mut self.roles), comments, |(span, _)| {
+            span.end
+        });
+        self.breaks = merged(std::mem::take(&mut self.breaks), breaks, |(byte, _, _)| {
+            *byte
+        });
     }
 
     /// Write a residual call: its helper, and the next site number.
@@ -695,7 +773,6 @@ impl<'c> CodeGenerator<'c> {
             depths,
             proof_line: self.proof_line.take().map(|line| line - 1),
             indent: self.config.indent.len(),
-            definition,
             unit: prelude,
             lines,
             residuals,
@@ -705,6 +782,8 @@ impl<'c> CodeGenerator<'c> {
             calls: crate::report::calls(func),
             roles: std::mem::take(&mut self.roles),
             references: std::mem::take(&mut self.references),
+            breaks: break_points(&definition, &std::mem::take(&mut self.breaks)),
+            definition,
             clauses: crate::render::proof::ProofClauses::default(),
         }
     }
@@ -899,6 +978,7 @@ impl<'c> CodeGenerator<'c> {
             self.emit_proof(proof);
         }
         self.emit_stmt_sequence(&func.body);
+        self.settle_assumed();
 
         self.indent_level -= 1;
         self.output.push_str("}\n");
@@ -1787,6 +1867,20 @@ fn operand_precedence_floor(parent: BinaryOp, operand: &CExpr, default: u8) -> u
 }
 
 /// Each break point as its line and byte in `definition`, in print order: one pass, `O(bytes)`.
+/// Two lists each ordered by `key`, as one: `O(a + b)`, `a` first among equal keys.
+fn merged<T>(a: Vec<T>, b: Vec<T>, key: impl Fn(&T) -> usize) -> Vec<T> {
+    let mut b = b.into_iter().peekable();
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    for item in a {
+        while b.peek().is_some_and(|next| key(next) < key(&item)) {
+            out.extend(b.next());
+        }
+        out.push(item);
+    }
+    out.extend(b);
+    out
+}
+
 fn break_points(definition: &str, breaks: &[(usize, u16, u16)]) -> Vec<BreakPoint> {
     let mut points = Vec::with_capacity(breaks.len());
     let (mut line, mut start, mut scanned) = (0u32, 0usize, 0usize);
@@ -1850,19 +1944,10 @@ impl RenderedFunction {
         &self.function
     }
 
-    /// Each break point of the definition, by line then offset, from the tree written again; empty
-    /// where that text is not the definition's bytes. `O(tokens)`; doc/adr-display.md, D620.
+    /// Each break point of the definition, by line then offset, as it was written: the tree alone
+    /// no longer holds the text, whose markers name the ledger's verdicts (D799). doc/adr-display.md, D620.
     pub fn break_points(&self) -> Vec<BreakPoint> {
-        let ready = EmissionReadyFunction {
-            function: self.function.clone(),
-            locations: None,
-        };
-        let mut generator = CodeGenerator::new(CodeGenConfig::default());
-        let definition = generator.generate_function(&ready);
-        match definition == self.emission.definition() {
-            true => break_points(&definition, &generator.breaks),
-            false => Vec::new(),
-        }
+        self.emission.breaks.clone()
     }
 }
 
@@ -1930,6 +2015,130 @@ mod tests {
         let declared = stated.as_declaration_only("declared only");
         let text = codegen.generate_function(&prepare_function_for_emission(declared));
         assert!(text.contains("/* r2dec proof: stated */"), "{text}");
+    }
+
+    /// A statement whose accesses assume a frame extent ends its line with one marker naming why
+    /// (D799); stripped of its markers, the emission is the unmarked one, span for span.
+    #[test]
+    fn an_assumed_extent_is_marked_at_the_end_of_its_statements_line() {
+        let symbols = test_table();
+        let x = crate::symbol::declare(&symbols, "x");
+        let id = RenderObservationId::from_dense_index;
+        let call = |name: &str| {
+            let callee = CExpr::Var(crate::symbol::declare(&symbols, name));
+            CExpr::call(callee, vec![CExpr::int(1), CExpr::var(x)])
+        };
+        let mut func = CFunction::new("f", CType::Void);
+        func.body = vec![
+            CStmt::observe_one(id(0), CStmt::Expr(CExpr::assign(CExpr::var(x), call("g")))),
+            CStmt::observe_one(id(1), CStmt::Expr(call("h"))),
+            CStmt::observe_one(id(2), CStmt::Expr(CExpr::assign(CExpr::var(x), call("k")))),
+            // A gap's comment ends its line: the span ending where a marker goes stays before it.
+            CStmt::observe_one(
+                id(3),
+                CStmt::Gap(crate::ast::GapMarker {
+                    kind: crate::ast::GapKind::EffectNotRendered,
+                    origin: "test".to_owned(),
+                    block_addr: 0x40,
+                    op_idx: 0,
+                    ops: 1,
+                }),
+            ),
+        ];
+        func.symbols = func_symbols(&symbols);
+        let both = crate::ledger::AssumedExtents::default()
+            .with(r2ssa::ExtentAssumption::UnboundedIndex)
+            .with(r2ssa::ExtentAssumption::EscapedAddress);
+        let one =
+            crate::ledger::AssumedExtents::default().with(r2ssa::ExtentAssumption::EscapedAddress);
+        let emit = |assumed: Vec<crate::ledger::AssumedExtents>| {
+            let mut ready = prepare_function_for_emission(func.clone());
+            let at = vec![Some(0x10), Some(0x20), Some(0x30), Some(0x40)];
+            let locations = ObservationLocations::new(at).assuming(assumed);
+            ready.seal_observation_markers(&mut ObservationSealAuthority::staged(), locations);
+            CodeGenerator::new(CodeGenConfig::default()).emit(&ready, 64)
+        };
+        let marked = emit(vec![both, Default::default(), one, one]);
+        let plain = emit(Vec::new());
+        let text = marked.definition();
+        let markers = [
+            " /* r2dec assumed: 2 frame extents (escaped address, unbounded index) */",
+            " /* r2dec assumed: frame extent (escaped address) */",
+        ];
+        let line = |callee: &str| {
+            text.lines()
+                .find(|line| line.contains(callee))
+                .expect("line")
+        };
+        assert!(line("g(").ends_with(&format!(";{}", markers[0])), "{text}");
+        assert!(line("h(").ends_with(';'), "{text}");
+        assert!(line("k(").ends_with(&format!(";{}", markers[1])), "{text}");
+        assert!(
+            line("r2dec gap").ends_with(&format!("*/{}", markers[1])),
+            "{text}"
+        );
+        assert_eq!(
+            text.replace(markers[0], "").replace(markers[1], ""),
+            plain.definition()
+        );
+        // A byte of a marker, its leading space included.
+        let inside = |byte: usize| {
+            let comment = marked.roles().iter().filter(|(span, role)| {
+                *role == CRole::Comment && text[span.clone()].starts_with("/* r2dec assumed:")
+            });
+            comment
+                .into_iter()
+                .any(|(span, _)| (span.start - 1..span.end).contains(&byte))
+        };
+        let comments = marked.roles().iter().filter(|(span, _)| inside(span.start));
+        let comments = comments
+            .map(|(span, _)| &text[span.clone()])
+            .collect::<Vec<_>>();
+        assert_eq!(
+            comments,
+            [markers[0], markers[1], markers[1]].map(|marker| &marker[1..]),
+            "{text}"
+        );
+        type Spans<T> = Vec<(String, T)>;
+        fn spelled(
+            emission: &Emission,
+            kept: &dyn Fn(usize) -> bool,
+        ) -> (Spans<CRole>, Spans<CReference>) {
+            let text =
+                |span: &std::ops::Range<usize>| emission.definition()[span.clone()].to_owned();
+            let roles = emission.roles().iter().filter(|(span, _)| kept(span.start));
+            let roles = roles.map(|(span, role)| (text(span), *role)).collect();
+            let refs = emission
+                .references()
+                .iter()
+                .map(|(span, r)| (text(span), *r))
+                .collect();
+            (roles, refs)
+        }
+        assert_eq!(
+            spelled(&marked, &|byte| !inside(byte)),
+            spelled(&plain, &|_| true)
+        );
+        let starts = text.lines().scan(0, |at, line| {
+            Some(std::mem::replace(at, *at + line.len() + 1))
+        });
+        let starts = starts.collect::<Vec<_>>();
+        let outside = marked
+            .breaks
+            .iter()
+            .filter(|point| !inside(starts[point.line as usize] + point.offset as usize));
+        assert_eq!(outside.copied().collect::<Vec<_>>(), plain.breaks, "{text}");
+        // Inside a marker, a break follows each of its spaces, as a comment's does.
+        let byte = |point: &BreakPoint| starts[point.line as usize] + point.offset as usize;
+        let within = marked.breaks.iter().filter(|point| inside(byte(point)));
+        let after = within
+            .map(|point| &text[byte(point) - 1..byte(point)])
+            .collect::<Vec<_>>();
+        let spaces = markers.map(|marker| marker.matches(' ').count());
+        assert_eq!(after.len(), spaces[0] + 2 * spaces[1], "{text}");
+        assert!(after.iter().all(|before| *before == " "), "{text}");
+        let rendered = RenderedFunction::new(marked.clone(), CFunction::new("f", CType::Void));
+        assert_eq!(rendered.break_points(), marked.breaks);
     }
 
     /// A name over an arithmetic type is spelled as its target, through pointers; `char` and a
