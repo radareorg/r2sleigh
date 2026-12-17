@@ -52,6 +52,13 @@ Invariants
    reverse (`cbin.c`, `r_list_foreach_prev` (external)), so the earlier stays on top: there the plugin reads
    radare2's bytes under the container's permissions, as r2s reads the file's. Only a file out of
    the ELF specification's ascending `p_vaddr` order shows the difference.
+6. **A dropped view returns its pages.** The engine thread collects every 256 MiB it frees (D782),
+   a count that runs on across views, so without more a view's resident set depended on where the
+   views before it left the count: PR #484 failed smoke's reopen gate at 4308 and 4452 kB with no
+   byte kept, where its parent passed at 44. `Session::forget` drops the view and forces the
+   collect: a pass reopening the seven files then grows about 150 kB, 60 kB of it radare2's own
+   with no request answered. Of the gate's remaining 3 MB, most is one file against another (the
+   first pass's last file against the largest), not growth.
 
 Placement
 ---------

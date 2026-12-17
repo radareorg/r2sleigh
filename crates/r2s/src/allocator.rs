@@ -48,8 +48,8 @@ fn counted(left: usize, size: usize) -> (usize, bool) {
 }
 
 /// Collect this thread's heap, its count started again, and purge every arena (a forced collect
-/// is process-wide); run too as a pool worker's task ends: others' frees count none (D759).
-fn collect() {
+/// is process-wide); run too as a pool worker's task ends (D759) and as the plugin drops a view.
+pub(crate) fn collect() {
     LEFT.set(QUANTUM.get());
     // SAFETY: mimalloc's collect takes no pointer and may run between any two calls.
     unsafe { libmimalloc_sys::mi_collect(true) }

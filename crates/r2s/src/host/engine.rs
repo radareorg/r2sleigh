@@ -178,7 +178,7 @@ fn serve(jobs: Receiver<Job>) {
         let result = catch_unwind(AssertUnwindSafe(|| session.run(request, &mut remote)))
             .unwrap_or_else(|_| {
                 // A view a panic left partly refreshed is read whole again.
-                session.loaded = None;
+                session.forget();
                 Err(PANICKED.into())
             });
         // radare2's break is read no more once its call returns.
