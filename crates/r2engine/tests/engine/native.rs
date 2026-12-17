@@ -8581,6 +8581,68 @@ fn accesses_relying_on_an_assumed_extent_are_counted_on_the_proof_line() {
     );
 }
 
+/// The same three accesses: each line holding one ends naming why (D799), the counts sum to the
+/// proof line's, and a line holding none carries no marker.
+#[test]
+fn each_access_relying_on_an_assumed_extent_is_marked_where_it_is_written() {
+    const IN_BOUNDS: &[u8] = &[
+        0x83, 0xe7, 0x0f, // 0x1000 and edi, 0xf
+        0xc6, 0x44, 0x3c, 0xb8, 0x07, // 0x1003 mov byte [rsp+rdi-0x48], 7
+        0xc6, 0x44, 0x34, 0xb8, 0x09, // 0x1008 mov byte [rsp+rsi-0x48], 9
+        0x0f, 0xb6, 0x44, 0x24, 0xbb, // 0x100d movzx eax, byte [rsp-0x45]
+        0xc3, // 0x1012 ret
+    ];
+    let machine = Machine::new("x86-64", "x86-64", 64);
+    let target = machine.target();
+    let program = Fixture {
+        bytes: IN_BOUNDS.to_vec(),
+        name: "in_bounds",
+    };
+    let response = decompile(&target, &program, BASE).expect("decompile");
+    let output = response.output.text();
+    let marked = |line: &str| {
+        let (_, marker) = line.split_once("/* r2dec assumed: ")?;
+        let count = marker
+            .split_once(" frame extents")
+            .map_or(Some(1), |(n, _)| n.parse().ok())?;
+        Some((count, marker.contains("(unbounded index)")))
+    };
+    let markers = output
+        .lines()
+        .filter_map(marked)
+        .collect::<Vec<(u32, bool)>>();
+    assert!(markers.iter().all(|(_, why)| *why), "{output}");
+    assert_eq!(markers.iter().map(|(n, _)| n).sum::<u32>(), 3, "{output}");
+    for line in output.lines().filter(|line| marked(line).is_some()) {
+        assert!(
+            line.trim_end().ends_with("*/") && line.contains(';'),
+            "{line}\n{output}"
+        );
+    }
+    let store = output
+        .lines()
+        .filter(|line| line.contains("r2sleigh_store_u8("));
+    assert!(
+        store.clone().count() == 2 && store.into_iter().all(|line| marked(line).is_some()),
+        "{output}"
+    );
+    // The return reads the loaded byte's variable, not the frame: it states no assumption.
+    let returns = output.lines().filter(|line| line.contains("return "));
+    assert!(
+        returns.into_iter().all(|line| marked(line).is_none()),
+        "{output}"
+    );
+    let stripped = output
+        .lines()
+        .map(|line| line.split(" /* r2dec assumed: ").next().unwrap_or(line));
+    assert!(
+        stripped
+            .into_iter()
+            .all(|line| !line.contains("r2dec assumed")),
+        "{output}"
+    );
+}
+
 /// RISC-V calls as `auipc ra, 0; jalr ra, imm(ra)`: `CALLIND` of a target the block folds. The
 /// first call leaves a stray `a2`, so the callee's body, not each call's writes, says the arity.
 #[cfg(feature = "riscv")]

@@ -294,53 +294,53 @@ r2sleigh_word_u64 shape_variadic(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
 
     /* r2dec proof: no individual construct is marked; 240 source obligations: 141 rendered, 59 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 37 assumed (frame extent unproven); 49 statements rendered; 4 callee prototypes supplied by the source; a call reads the result (assuming ub-free) */
     {
-        r2sleigh_store_u64((void*)(uint64_t)(frame + 40U), (uint64_t)arg0);
-        r2sleigh_store_u64((void*)(uint64_t)(frame + 32U), (uint64_t)arg1);
-        r2sleigh_store_u64((void*)(uint64_t)(frame + 72U), (uint64_t)0U);
-        tmp_4011ad_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 40U));
+        r2sleigh_store_u64((void*)(uint64_t)(frame + 40U), (uint64_t)arg0); /* r2dec assumed: frame extent (escaped address) */
+        r2sleigh_store_u64((void*)(uint64_t)(frame + 32U), (uint64_t)arg1); /* r2dec assumed: frame extent (escaped address) */
+        r2sleigh_store_u64((void*)(uint64_t)(frame + 72U), (uint64_t)0U); /* r2dec assumed: frame extent (escaped address) */
+        tmp_4011ad_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 40U)); /* r2dec assumed: frame extent (escaped address) */
         rax_5 = (uint64_t)(uint32_t)snprintf((char*)(uint64_t)(frame + 80U), 160, "%llu", tmp_4011ad_8_1);
-        r2sleigh_store_u32((void*)(uint64_t)(frame + 56U), (uint32_t)rax_5);
-        tmp_4011db_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 72U));
-        tmp_4011f2_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 56U));
+        r2sleigh_store_u32((void*)(uint64_t)(frame + 56U), (uint32_t)rax_5); /* r2dec assumed: frame extent (escaped address) */
+        tmp_4011db_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 72U)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_4011f2_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 56U)); /* r2dec assumed: frame extent (escaped address) */
         tmp_4011fd_8_1 = r2sleigh_load_u8((void*)(uint64_t)(frame + 80U));
-        r2sleigh_store_u64((void*)(uint64_t)(frame + 72U), (uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)tmp_4011db_8_1 * (uint64_t)128U) + (uint64_t)((uint64_t)tmp_4011db_8_1 * (uint64_t)2U)) + (uint64_t)tmp_4011db_8_1) + (uint64_t)(int32_t)tmp_4011f2_8_1) + (uint64_t)(uint8_t)tmp_4011fd_8_1));
-        tmp_401211_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 32U));
-        tmp_401218_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 40U));
+        r2sleigh_store_u64((void*)(uint64_t)(frame + 72U), (uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)tmp_4011db_8_1 * (uint64_t)128U) + (uint64_t)((uint64_t)tmp_4011db_8_1 * (uint64_t)2U)) + (uint64_t)tmp_4011db_8_1) + (uint64_t)(int32_t)tmp_4011f2_8_1) + (uint64_t)(uint8_t)tmp_4011fd_8_1)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_401211_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 32U)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_401218_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 40U)); /* r2dec assumed: frame extent (escaped address) */
         rax_17 = (uint64_t)(uint32_t)snprintf((char*)(uint64_t)(frame + 80U), 160, "%llu:%llu", tmp_401218_8_1, tmp_401211_8_1);
-        r2sleigh_store_u32((void*)(uint64_t)(frame + 60U), (uint32_t)rax_17);
-        tmp_401249_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 72U));
-        tmp_401260_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 60U));
+        r2sleigh_store_u32((void*)(uint64_t)(frame + 60U), (uint32_t)rax_17); /* r2dec assumed: frame extent (escaped address) */
+        tmp_401249_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 72U)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_401260_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 60U)); /* r2dec assumed: frame extent (escaped address) */
         tmp_40126b_8_1 = r2sleigh_load_u8((void*)((uint64_t)(frame + 80U) + (uint64_t)1U));
-        r2sleigh_store_u64((void*)(uint64_t)(frame + 72U), (uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)tmp_401249_8_1 * (uint64_t)128U) + (uint64_t)((uint64_t)tmp_401249_8_1 * (uint64_t)2U)) + (uint64_t)tmp_401249_8_1) + (uint64_t)(int32_t)tmp_401260_8_1) + (uint64_t)(uint8_t)tmp_40126b_8_1));
-        tmp_40127f_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 40U));
-        tmp_401286_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 32U));
-        tmp_401290_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 32U));
-        tmp_401297_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 40U));
+        r2sleigh_store_u64((void*)(uint64_t)(frame + 72U), (uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)tmp_401249_8_1 * (uint64_t)128U) + (uint64_t)((uint64_t)tmp_401249_8_1 * (uint64_t)2U)) + (uint64_t)tmp_401249_8_1) + (uint64_t)(int32_t)tmp_401260_8_1) + (uint64_t)(uint8_t)tmp_40126b_8_1)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_40127f_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 40U)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_401286_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 32U)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_401290_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 32U)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_401297_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 40U)); /* r2dec assumed: frame extent (escaped address) */
         rax_31 = (uint64_t)(uint32_t)snprintf((char*)(uint64_t)(frame + 80U), 160, "%llu:%llu:%llu", tmp_401297_8_1, tmp_401290_8_1, (uint64_t)((uint64_t)tmp_40127f_8_1 ^ (uint64_t)tmp_401286_8_1));
-        r2sleigh_store_u32((void*)(uint64_t)(frame + 64U), (uint32_t)rax_31);
-        tmp_4012cb_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 72U));
-        tmp_4012e2_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 64U));
+        r2sleigh_store_u32((void*)(uint64_t)(frame + 64U), (uint32_t)rax_31); /* r2dec assumed: frame extent (escaped address) */
+        tmp_4012cb_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 72U)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_4012e2_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 64U)); /* r2dec assumed: frame extent (escaped address) */
         tmp_4012ed_8_1 = r2sleigh_load_u8((void*)((uint64_t)(frame + 80U) + (uint64_t)2U));
-        r2sleigh_store_u64((void*)(uint64_t)(frame + 72U), (uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)tmp_4012cb_8_1 * (uint64_t)128U) + (uint64_t)((uint64_t)tmp_4012cb_8_1 * (uint64_t)2U)) + (uint64_t)tmp_4012cb_8_1) + (uint64_t)(int32_t)tmp_4012e2_8_1) + (uint64_t)(uint8_t)tmp_4012ed_8_1));
-        tmp_401301_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 40U));
-        tmp_401308_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 32U));
+        r2sleigh_store_u64((void*)(uint64_t)(frame + 72U), (uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)tmp_4012cb_8_1 * (uint64_t)128U) + (uint64_t)((uint64_t)tmp_4012cb_8_1 * (uint64_t)2U)) + (uint64_t)tmp_4012cb_8_1) + (uint64_t)(int32_t)tmp_4012e2_8_1) + (uint64_t)(uint8_t)tmp_4012ed_8_1)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_401301_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 40U)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_401308_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 32U)); /* r2dec assumed: frame extent (escaped address) */
         rax_42 = (uint64_t)((uint64_t)tmp_401301_8_1 | (uint64_t)tmp_401308_8_1);
-        tmp_401312_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 40U));
-        tmp_401319_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 32U));
+        tmp_401312_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 40U)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_401319_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 32U)); /* r2dec assumed: frame extent (escaped address) */
         tmp_401320_8_1 = (uint64_t)((uint64_t)tmp_401312_8_1 + (uint64_t)tmp_401319_8_1);
-        tmp_401324_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 40U));
-        tmp_40132b_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 32U));
-        tmp_401335_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 32U));
-        tmp_40133c_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 40U));
-        r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)rax_42);
-        r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)tmp_401320_8_1);
+        tmp_401324_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 40U)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_40132b_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 32U)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_401335_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 32U)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_40133c_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 40U)); /* r2dec assumed: frame extent (escaped address) */
+        r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)rax_42); /* r2dec assumed: frame extent (escaped address) */
+        r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)tmp_401320_8_1); /* r2dec assumed: frame extent (escaped address) */
         rax_48 = (uint64_t)(uint32_t)snprintf((char*)(uint64_t)(frame + 80U), 160, "%llu-%llu-%llu-%llu-%llu", tmp_40133c_8_1, tmp_401335_8_1, (uint64_t)((uint64_t)tmp_401324_8_1 ^ (uint64_t)tmp_40132b_8_1), tmp_401320_8_1, rax_42);
-        r2sleigh_store_u32((void*)(uint64_t)(frame + 68U), (uint32_t)rax_48);
-        tmp_401376_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 72U));
-        tmp_40138d_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 68U));
+        r2sleigh_store_u32((void*)(uint64_t)(frame + 68U), (uint32_t)rax_48); /* r2dec assumed: frame extent (escaped address) */
+        tmp_401376_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 72U)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_40138d_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 68U)); /* r2dec assumed: frame extent (escaped address) */
         tmp_401398_8_1 = r2sleigh_load_u8((void*)((uint64_t)(frame + 80U) + (uint64_t)3U));
-        r2sleigh_store_u64((void*)(uint64_t)(frame + 72U), (uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)tmp_401376_8_1 * (uint64_t)128U) + (uint64_t)((uint64_t)tmp_401376_8_1 * (uint64_t)2U)) + (uint64_t)tmp_401376_8_1) + (uint64_t)(int32_t)tmp_40138d_8_1) + (uint64_t)(uint8_t)tmp_401398_8_1));
-        tmp_4013ac_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 72U));
+        r2sleigh_store_u64((void*)(uint64_t)(frame + 72U), (uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)((uint64_t)tmp_401376_8_1 * (uint64_t)128U) + (uint64_t)((uint64_t)tmp_401376_8_1 * (uint64_t)2U)) + (uint64_t)tmp_401376_8_1) + (uint64_t)(int32_t)tmp_40138d_8_1) + (uint64_t)(uint8_t)tmp_401398_8_1)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_4013ac_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 72U)); /* r2dec assumed: frame extent (escaped address) */
         rax_58 = tmp_4013ac_8_1;
         {
             return (uint64_t)rax_58;
@@ -585,18 +585,18 @@ r2sleigh_word_u64 shape_call_chain(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg
 
     /* r2dec proof: no individual construct is marked; 147 source obligations: 94 rendered, 46 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 4 assumed (frame extent unproven); 30 statements rendered; a call reads the result (assuming ub-free) */
     {
-        r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)arg0);
-        r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)arg1);
+        r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)arg0); /* r2dec assumed: frame extent (escaped address) */
+        r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)arg1); /* r2dec assumed: frame extent (escaped address) */
         r2sleigh_store_u64((void*)(uint64_t)(frame + 40U), (uint64_t)0U);
         r2sleigh_store_u64((void*)((uint64_t)(frame + 40U) + (uint64_t)8U), (uint64_t)0U);
         r2sleigh_store_u64((void*)((uint64_t)(frame + 40U) + (uint64_t)16U), (uint64_t)0U);
-        tmp_4016c3_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 24U));
+        tmp_4016c3_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 24U)); /* r2dec assumed: frame extent (escaped address) */
         shape_stash((r2sleigh_word_u64*)(uint64_t)(frame + 40U), (uint64_t)((uint64_t)tmp_4016c3_8_1 ^ (uint64_t)0x123456789abcdefU));
         tmp_4016d9_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 40U));
         rax_8 = shape_step(tmp_4016d9_8_1);
         r2sleigh_store_u64((void*)((uint64_t)(frame + 40U) + (uint64_t)24U), (uint64_t)rax_8);
         tmp_4016e9_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 40U));
-        tmp_4016ed_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 16U));
+        tmp_4016ed_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 16U)); /* r2dec assumed: frame extent (escaped address) */
         shape_stash((r2sleigh_word_u64*)(uint64_t)((uint64_t)(frame + 40U) + (uint64_t)8U), (uint64_t)((uint64_t)tmp_4016e9_8_1 + (uint64_t)tmp_4016ed_8_1));
         tmp_401703_8_1 = r2sleigh_load_u64((void*)((uint64_t)(frame + 40U) + (uint64_t)8U));
         rax_13 = shape_step(tmp_401703_8_1);
@@ -747,10 +747,10 @@ r2sleigh_word_u64 shape_struct_pointer(r2sleigh_word_u64 arg0, r2sleigh_word_u64
 
     /* r2dec proof: no individual construct is marked; 83 source obligations: 51 rendered, 25 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 4 assumed (frame extent unproven); 20 statements rendered; a call reads the result (assuming ub-free) */
     {
-        r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)arg0);
-        r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)arg1);
-        tmp_4018d9_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 16U));
-        tmp_4018dd_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 24U));
+        r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)arg0); /* r2dec assumed: frame extent (escaped address) */
+        r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)arg1); /* r2dec assumed: frame extent (escaped address) */
+        tmp_4018d9_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 16U)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_4018dd_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 24U)); /* r2dec assumed: frame extent (escaped address) */
         pair_4018e7 = mixed_from(tmp_4018dd_8_1, tmp_4018d9_8_1);
         rax_4 = (uint64_t)pair_4018e7;
         rdx_2 = (uint64_t)((__uint128_t)pair_4018e7 >> 64U);
@@ -1259,15 +1259,15 @@ r2sleigh_word_u64 shape_pointer_to_pointer(r2sleigh_word_u64 arg0, r2sleigh_word
 
     /* r2dec proof: no individual construct is marked; 193 source obligations: 106 rendered, 65 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 19 assumed (frame extent unproven); 51 statements rendered; a call reads the result (assuming ub-free) */
     {
-        r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)arg0);
-        r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)arg1);
-        r2sleigh_store_u64((void*)(uint64_t)(frame + 48U), (uint64_t)r2sleigh_load_u64((void*)(uint64_t)(frame + 24U)));
-        r2sleigh_store_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)8U), (uint64_t)r2sleigh_load_u64((void*)(uint64_t)(frame + 16U)));
-        tmp_401f5f_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 24U));
-        tmp_401f66_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 16U));
+        r2sleigh_store_u64((void*)(uint64_t)(frame + 24U), (uint64_t)arg0); /* r2dec assumed: frame extent (escaped address) */
+        r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)arg1); /* r2dec assumed: frame extent (escaped address) */
+        r2sleigh_store_u64((void*)(uint64_t)(frame + 48U), (uint64_t)r2sleigh_load_u64((void*)(uint64_t)(frame + 24U))); /* r2dec assumed: frame extent (escaped address) */
+        r2sleigh_store_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)8U), (uint64_t)r2sleigh_load_u64((void*)(uint64_t)(frame + 16U))); /* r2dec assumed: frame extent (escaped address) */
+        tmp_401f5f_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 24U)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_401f66_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 16U)); /* r2dec assumed: frame extent (escaped address) */
         r2sleigh_store_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)16U), (uint64_t)((uint64_t)tmp_401f5f_8_1 ^ (uint64_t)tmp_401f66_8_1));
-        tmp_401f71_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 24U));
-        tmp_401f78_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 16U));
+        tmp_401f71_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 24U)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_401f78_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 16U)); /* r2dec assumed: frame extent (escaped address) */
         r2sleigh_store_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)24U), (uint64_t)((uint64_t)tmp_401f78_8_1 + (uint64_t)tmp_401f71_8_1));
         r2sleigh_store_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)48U), (uint64_t)(frame + 48U));
         r2sleigh_store_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)56U), (uint64_t)((uint64_t)(frame + 48U) + (uint64_t)8U));
@@ -1275,17 +1275,17 @@ r2sleigh_word_u64 shape_pointer_to_pointer(r2sleigh_word_u64 arg0, r2sleigh_word
         r2sleigh_store_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)72U), (uint64_t)((uint64_t)(frame + 48U) + (uint64_t)24U));
         r2sleigh_store_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)40U), (uint64_t)((uint64_t)(frame + 48U) + (uint64_t)48U));
         r2sleigh_store_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)32U), (uint64_t)0U);
-        r2sleigh_store_u32((void*)(uint64_t)(frame + 40U), (uint32_t)0U);
+        r2sleigh_store_u32((void*)(uint64_t)(frame + 40U), (uint32_t)0U); /* r2dec assumed: frame extent (escaped address) */
         for (; ; ) {
-            tmp_401fe6_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 40U));
+            tmp_401fe6_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 40U)); /* r2dec assumed: frame extent (escaped address) */
             if ((uint8_t)((uint32_t)tmp_401fe6_8_1 <= (uint32_t)3U)) {
                 tmp_401fbf_8_1 = r2sleigh_load_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)32U));
-                tmp_401fca_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 40U));
+                tmp_401fca_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 40U)); /* r2dec assumed: frame extent (escaped address) */
                 tmp_401fcd_8_1 = r2sleigh_load_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)40U));
                 rax_16 = indirect_load((r2sleigh_word_u64*)tmp_401fcd_8_1, (uint32_t)tmp_401fca_8_1);
                 r2sleigh_store_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)32U), (uint64_t)((uint64_t)((uint64_t)tmp_401fbf_8_1 * (uint64_t)0xf4243U) + (uint64_t)rax_16));
-                tmp_401fe2_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 40U));
-                r2sleigh_store_u32((void*)(uint64_t)(frame + 40U), (uint32_t)((uint32_t)tmp_401fe2_8_1 + (uint32_t)1U));
+                tmp_401fe2_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 40U)); /* r2dec assumed: frame extent (escaped address) */
+                r2sleigh_store_u32((void*)(uint64_t)(frame + 40U), (uint32_t)((uint32_t)tmp_401fe2_8_1 + (uint32_t)1U)); /* r2dec assumed: frame extent (escaped address) */
             } else {
                 break;
             }
@@ -1298,18 +1298,18 @@ r2sleigh_word_u64 shape_pointer_to_pointer(r2sleigh_word_u64 arg0, r2sleigh_word
             tmp_402005_8_1 = r2sleigh_load_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)32U));
             tmp_40200c_8_1 = r2sleigh_load_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)40U));
             indirect_store((r2sleigh_word_u64*)tmp_40200c_8_1, 3, (uint64_t)((uint64_t)tmp_402001_8_1 ^ (uint64_t)tmp_402005_8_1));
-            r2sleigh_store_u32((void*)(uint64_t)(frame + 44U), (uint32_t)0U);
+            r2sleigh_store_u32((void*)(uint64_t)(frame + 44U), (uint32_t)0U); /* r2dec assumed: frame extent (escaped address) */
             for (; ; ) {
-                tmp_402053_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 44U));
+                tmp_402053_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 44U)); /* r2dec assumed: frame extent (escaped address) */
                 if ((uint8_t)((uint32_t)tmp_402053_8_1 <= (uint32_t)3U)) {
-                    tmp_402026_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 44U));
+                    tmp_402026_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 44U)); /* r2dec assumed: frame extent (escaped address) */
                     tmp_402029_8_1 = r2sleigh_load_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)40U));
                     rax_25 = indirect_load((r2sleigh_word_u64*)tmp_402029_8_1, (uint32_t)tmp_402026_8_1);
-                    tmp_40203a_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 44U));
+                    tmp_40203a_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 44U)); /* r2dec assumed: frame extent (escaped address) */
                     tmp_40204b_8_1 = r2sleigh_load_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)32U));
                     r2sleigh_store_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)32U), (uint64_t)((uint64_t)((uint64_t)rax_25 << (uint64_t)(uint8_t)((uint32_t)(uint8_t)((uint32_t)((uint32_t)tmp_40203a_8_1 + (uint32_t)tmp_40203a_8_1) + (uint32_t)tmp_40203a_8_1) & (uint32_t)(uint8_t)63U)) ^ (uint64_t)tmp_40204b_8_1));
-                    tmp_40204f_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 44U));
-                    r2sleigh_store_u32((void*)(uint64_t)(frame + 44U), (uint32_t)((uint32_t)tmp_40204f_8_1 + (uint32_t)1U));
+                    tmp_40204f_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 44U)); /* r2dec assumed: frame extent (escaped address) */
+                    r2sleigh_store_u32((void*)(uint64_t)(frame + 44U), (uint32_t)((uint32_t)tmp_40204f_8_1 + (uint32_t)1U)); /* r2dec assumed: frame extent (escaped address) */
                 } else {
                     break;
                 }

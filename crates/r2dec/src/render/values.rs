@@ -20,11 +20,13 @@ mod transfer;
 
 use super::RenderInput;
 use super::calls::{self, CallPlan};
+use super::spelled::Said;
 use super::terms::{self, MemberCell, Spell};
 use crate::ast::{
     CExpr, CExternDecl, CLocal, CParam, CStmt, CType, CallGap, CallRefusal, GapCallee, GapKind,
     GapMarker,
 };
+use crate::ledger::{AssumedExtents, AssumedSite};
 use crate::prelude::{Helper, ResidualType};
 use crate::symbol::{SymbolId, SymbolRole, SymbolTable};
 
@@ -84,6 +86,10 @@ pub(super) struct Values<'a> {
     unassigned: RefCell<Vec<super::proof::UnassignedRead>>,
     /// What the text being spelled reads and absorbs, kept only once a statement or test holding it is.
     pending: RefCell<Attempt>,
+    /// The rendered instructions holding an access r2ssa assumes the extent of, in the order the
+    /// text kept them, and how many of them the spelling has taken into statements.
+    assumed: RefCell<Vec<InstId>>,
+    assumed_taken: std::cell::Cell<u32>,
     markers: RefCell<Markers>,
     /// The switch dispatch operations r2ssa's certificates own.
     dispatch: r2ssa::dense::IdSet<InstId>,
@@ -152,6 +158,8 @@ struct Bits<'b> {
     graph: &'b SsaGraph,
     bits: &'b mut [bool],
     inst: fn(&SsaGraph, &r2ssa::CanonicalInstructionId) -> Option<InstId>,
+    /// The instructions this sink marked first.
+    fresh: Vec<InstId>,
 }
 
 impl MarkSink for Bits<'_> {
@@ -160,8 +168,10 @@ impl MarkSink for Bits<'_> {
     }
 
     fn mark(&mut self, producer: &r2ssa::CanonicalInstructionId) {
-        if let Some(inst) = (self.inst)(self.graph, producer) {
-            self.bits[inst.0 as usize] = true;
+        if let Some(inst) = (self.inst)(self.graph, producer)
+            && !std::mem::replace(&mut self.bits[inst.0 as usize], true)
+        {
+            self.fresh.push(inst);
         }
     }
 }
@@ -423,6 +433,7 @@ impl<'d> Demand<'d> {
             graph: self.graph,
             bits: &mut self.discharged,
             inst: discharged_inst,
+            fresh: Vec::new(),
         };
         let over = (self.artifact, self.projection);
         (self.roots).mark_discharges(&mut self.marker, over, value, &mut sink);
@@ -886,6 +897,8 @@ impl<'a> Values<'a> {
             effect: RefCell::new(vec![false; graph.insts.len()]),
             unassigned: RefCell::new(Vec::new()),
             pending: RefCell::new(Attempt::default()),
+            assumed: RefCell::default(),
+            assumed_taken: std::cell::Cell::new(0),
             markers: RefCell::new(Markers::of(&roots)),
             dispatch,
             control: input.control(),
@@ -1349,9 +1362,49 @@ impl<'a> Values<'a> {
 
     /// Record `inst` discharged by text already written.
     fn commit(&self, inst: InstId) {
-        if let Some(slot) = self.rendered.borrow_mut().get_mut(inst.0 as usize) {
-            *slot = true;
+        let slot = self
+            .rendered
+            .borrow_mut()
+            .get_mut(inst.0 as usize)
+            .map(|slot| std::mem::replace(slot, true));
+        if slot == Some(false) {
+            self.assume(inst);
         }
+    }
+
+    /// `inst` is rendered for the first time: if r2ssa assumes the extent of an access it holds,
+    /// the kept text's statement marks it where the ledger closes it as assumed (D799).
+    fn assume(&self, inst: InstId) {
+        let mut owed = self.inventory.obligations_for_inst(inst);
+        if owed.any(|o| self.artifact.obligation_extent_assumption(o.id).is_some()) {
+            self.assumed.borrow_mut().push(inst);
+        }
+    }
+
+    /// The instructions the text kept since the last call rendered, for its statement to mark.
+    pub(super) fn take_assumed(&self) -> AssumedSite {
+        let end = u32::try_from(self.assumed.borrow().len()).unwrap_or(u32::MAX);
+        let start = self.assumed_taken.replace(end);
+        AssumedSite { start, end }
+    }
+
+    /// The frame extents `site`'s accesses assume, by the closed ledger: `O(accesses)`.
+    pub(super) fn assumed_extents(
+        &self,
+        site: AssumedSite,
+        ledger: &crate::ledger::ObligationLedger,
+    ) -> AssumedExtents {
+        let assumed = self.assumed.borrow();
+        let insts = assumed
+            .get(site.start as usize..site.end as usize)
+            .unwrap_or_default();
+        let owed = insts
+            .iter()
+            .flat_map(|inst| self.inventory.obligations_for_inst(*inst));
+        let why = owed
+            .filter(|o| ledger.outcome(&o.id) == crate::ledger::Outcome::Assumed)
+            .filter_map(|o| self.artifact.obligation_extent_assumption(o.id));
+        why.fold(AssumedExtents::default(), AssumedExtents::with)
     }
 
     fn mark_discharged(&self, value: ValueId) {
@@ -1557,6 +1610,7 @@ impl<'a> Values<'a> {
             graph: self.graph,
             bits: &mut self.rendered.borrow_mut(),
             inst: discharged_inst,
+            fresh: Vec::new(),
         };
         for discharge in discharges {
             let marker = &mut markers.rendered;
@@ -1565,10 +1619,14 @@ impl<'a> Values<'a> {
                 Discharge::Access(at) => roots.mark_access_discharges(marker, over, at, &mut bits),
             }
         }
+        for inst in std::mem::take(&mut bits.fresh) {
+            self.assume(inst);
+        }
         let mut bits = Bits {
             graph: self.graph,
             bits: &mut self.addressed.borrow_mut(),
             inst: canonical_inst,
+            fresh: Vec::new(),
         };
         for value in addressed {
             roots.mark_addressed(&mut markers.addressed, value, &mut bits);
@@ -1591,8 +1649,8 @@ impl<'a> Values<'a> {
 
     /// What a block's live instructions write, in order, each with the instruction it stands at; a
     /// run that cannot be spelled is one gap.
-    pub(super) fn statements(&self, addr: u64) -> Vec<(u64, CStmt)> {
-        let mut out: Vec<(u64, CStmt)> = Vec::new();
+    pub(super) fn statements(&self, addr: u64) -> Vec<Said> {
+        let mut out: Vec<Said> = Vec::new();
         let Some(block) = self
             .graph
             .block_id_for_addr(addr)
@@ -1640,7 +1698,7 @@ impl<'a> Values<'a> {
                 Ok(stmts) => {
                     for stmt in stmts {
                         self.wrote(inst, &stmt);
-                        out.push((at, stmt));
+                        out.push((at, stmt, self.take_assumed()));
                     }
                 }
                 Err(gap) => self.gap(&mut out, (addr, at), inst.id, gap),
@@ -1648,14 +1706,14 @@ impl<'a> Values<'a> {
             if op.is_call()
                 && let Some(marker) = self.may_not_return(inst.id)
             {
-                out.push((at, marker));
+                out.push((at, marker, AssumedSite::default()));
             }
         }
         out
     }
 
     /// Extend the gap the block's text ends with, or open one at this instruction.
-    fn gap(&self, out: &mut Vec<(u64, CStmt)>, (addr, at): (u64, u64), inst: InstId, gap: Gap) {
+    fn gap(&self, out: &mut Vec<Said>, (addr, at): (u64, u64), inst: InstId, gap: Gap) {
         if let Some(slot) = self.residual.borrow_mut().get_mut(inst.0 as usize) {
             *slot = true;
         }
@@ -1663,22 +1721,16 @@ impl<'a> Values<'a> {
     }
 
     /// The gap for an atomic effect C has no statement of, beside the value its text still assigns.
-    fn effect_gap(&self, out: &mut Vec<(u64, CStmt)>, (addr, at): (u64, u64), inst: InstId) {
+    fn effect_gap(&self, out: &mut Vec<Said>, (addr, at): (u64, u64), inst: InstId) {
         if let Some(slot) = self.effect.borrow_mut().get_mut(inst.0 as usize) {
             *slot = true;
         }
         self.marker(out, (addr, at), inst, GapKind::EffectNotRendered);
     }
 
-    fn marker(
-        &self,
-        out: &mut Vec<(u64, CStmt)>,
-        (addr, at): (u64, u64),
-        inst: InstId,
-        kind: GapKind,
-    ) {
+    fn marker(&self, out: &mut Vec<Said>, (addr, at): (u64, u64), inst: InstId, kind: GapKind) {
         let op_idx = self.graph.op_ordinal(inst).unwrap_or(0);
-        if let Some((_, CStmt::Gap(marker))) = out.last_mut()
+        if let Some((_, CStmt::Gap(marker), _)) = out.last_mut()
             && marker.op_idx + marker.ops == op_idx
             && marker.kind == kind
         {
@@ -1694,6 +1746,7 @@ impl<'a> Values<'a> {
                 op_idx,
                 ops: 1,
             }),
+            AssumedSite::default(),
         ));
     }
 
@@ -2731,7 +2784,7 @@ impl<'a> Values<'a> {
 
     /// The parallel copy into `to`'s merges along the edge from `from`, ordered so no copy reads a
     /// variable an earlier one wrote; a cycle goes through temporaries.
-    pub(super) fn copies(&self, from: u64, to: u64) -> Vec<CStmt> {
+    pub(super) fn copies(&self, from: u64, to: u64) -> Vec<(CStmt, AssumedSite)> {
         let (Some(from_id), Some(to_block)) = (
             self.graph.block_id_for_addr(from),
             self.graph
@@ -2792,18 +2845,20 @@ impl<'a> Values<'a> {
             let (Some((source, attempt)), Some((name, ty))) =
                 (source, self.names[output.0 as usize].as_ref())
             else {
-                out.push(self.gapped_copy((inst, output), (from, to), (forward, late)));
+                let gap = self.gapped_copy((inst, output), (from, to), (forward, late));
+                out.push((gap, AssumedSite::default()));
                 continue;
             };
             let copy = CStmt::Expr(source.clone());
             self.promised((from, to), late);
             self.account_copy(inst, output, attempt, (&copy, forward && !late));
+            let assumed = self.take_assumed();
             match clobbers {
-                false => out.push(self.assign_value(output, *name, source)),
+                false => out.push((self.assign_value(output, *name, source), assumed)),
                 true => {
                     let temp = self.next_carrier(*name, ty);
-                    out.push(assign(temp, source));
-                    staged.push(assign(*name, CExpr::var(temp)));
+                    out.push((assign(temp, source), assumed));
+                    staged.push((assign(*name, CExpr::var(temp)), AssumedSite::default()));
                 }
             }
         }
@@ -3383,6 +3438,7 @@ mod tests {
             graph,
             bits: &mut bits,
             inst: super::discharged_inst,
+            fresh: Vec::new(),
         };
         assert!(!sink.holds(&id) && sink.holds(&span));
         sink.mark(&id);

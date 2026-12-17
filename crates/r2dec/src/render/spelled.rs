@@ -8,6 +8,7 @@ use super::RenderInput;
 use super::values::Values;
 use crate::ast::{CExpr, CStmt, CType, GapKind, GapMarker};
 use crate::control::{DecompileExecutionStop, DecompileWorkControl};
+use crate::ledger::AssumedSite;
 use crate::prelude::ResidualCause;
 
 /// Every placed block's text, taken once by the control that writes it.
@@ -15,10 +16,12 @@ pub(super) struct Spelled {
     blocks: FxHashMap<u64, BlockText>,
 }
 
+/// One statement: the instruction it stands at, its text, and the frame extents its accesses assume.
+pub(super) type Said = (u64, CStmt, AssumedSite);
+
 /// What one block says: its statements, how it ends, and the text on each edge it leaves by.
 pub(super) struct BlockText {
-    /// Each statement with the address of the instruction it stands for.
-    pub(super) statements: Vec<(u64, CStmt)>,
+    pub(super) statements: Vec<Said>,
     pub(super) edges: Edges,
     pub(super) end: End,
 }
@@ -29,27 +32,28 @@ pub(super) struct Edges(Vec<(u64, Option<EdgeText>)>);
 /// The text an edge carries before the target is written.
 pub(super) enum EdgeText {
     /// The parallel copy of the target's merges.
-    Copies(Vec<CStmt>),
+    Copies(Vec<(CStmt, AssumedSite)>),
     /// An edge out of the function: a tail call, or the gap that stands for it.
-    Leaves(Vec<CStmt>),
+    Leaves(Vec<(CStmt, AssumedSite)>),
 }
 
 /// How a block ends, with the operand or statement D2 spelled for it.
 pub(super) enum End {
     /// Plain flow to the one successor, or none.
     Flow,
-    Test(CExpr),
-    Selector(CExpr),
+    Test((CExpr, AssumedSite)),
+    Selector((CExpr, AssumedSite)),
     Return {
         stmt: CStmt,
         at: u64,
+        assumed: AssumedSite,
     },
     /// A call declared never to return: C ends control there.
     NoReturn,
     /// A transfer the text cannot make: a gap, which traps.
     Trap(CStmt),
     /// A tail transfer through a loaded slot: its call and return, or the gap standing for them.
-    Leaves(Vec<CStmt>),
+    Leaves(Vec<(CStmt, AssumedSite)>),
 }
 
 impl Spelled {
@@ -74,7 +78,8 @@ impl Edges {
             taken.is_some(),
             "the edge {from:#x} -> {to:#x} was spelled once"
         );
-        taken.unwrap_or_else(|| EdgeText::Copies(vec![values_not_rendered(from, 0)]))
+        let gap = (values_not_rendered(from, 0), AssumedSite::default());
+        taken.unwrap_or_else(|| EdgeText::Copies(vec![gap]))
     }
 }
 
@@ -82,7 +87,7 @@ impl BlockText {
     /// A block nothing spelled, which is one gap.
     pub(super) fn gap(addr: u64) -> Self {
         Self {
-            statements: vec![(addr, values_not_rendered(addr, 0))],
+            statements: vec![(addr, values_not_rendered(addr, 0), AssumedSite::default())],
             edges: Edges(Vec::new()),
             end: End::Flow,
         }
@@ -164,7 +169,7 @@ impl<'i> Spelling<'_, 'i> {
     }
 
     /// A block's operations as D2 spelled them, or as one gap where D2 rendered no values.
-    fn statements(&self, addr: u64) -> Vec<(u64, CStmt)> {
+    fn statements(&self, addr: u64) -> Vec<Said> {
         if let Some(values) = self.values {
             return values.statements(addr);
         }
@@ -172,7 +177,7 @@ impl<'i> Spelling<'_, 'i> {
         let ops = (graph.block_id_for_addr(addr)).map_or(0, |block| graph.op_insts(block).len());
         match ops {
             0 => Vec::new(),
-            ops => vec![(addr, values_not_rendered(addr, ops))],
+            ops => vec![(addr, values_not_rendered(addr, ops), AssumedSite::default())],
         }
     }
 
@@ -204,14 +209,15 @@ impl<'i> Spelling<'_, 'i> {
                     self.along(addr, *true_target),
                     self.along(addr, *false_target),
                 ];
-                let test = self.operand(addr, Values::condition, &CType::Bool);
-                (edges, End::Test(test))
+                let (test, assumed) = self.operand(addr, Values::condition, &CType::Bool);
+                (edges, End::Test((test, assumed)))
             }
             BlockTerminator::Switch { cases, default } => {
-                let selector = self.operand(addr, Values::selector, &super::word(self.input));
+                let (selector, assumed) =
+                    self.operand(addr, Values::selector, &super::word(self.input));
                 let targets = cases.iter().map(|(_, target)| *target);
                 let edges = self.edges(addr, *default, targets);
-                (edges, End::Selector(selector))
+                (edges, End::Selector((selector, assumed)))
             }
             BlockTerminator::IndirectBranch => {
                 let targets = self.input.function().successors(addr);
@@ -221,15 +227,16 @@ impl<'i> Spelling<'_, 'i> {
                 self.residual_terminator(addr);
                 let selector = self.residual(&super::word(self.input));
                 let edges = self.edges(addr, None, targets.into_iter());
-                (edges, End::Selector(selector))
+                (edges, End::Selector((selector, AssumedSite::default())))
             }
             BlockTerminator::Return => {
                 let stmt = self.return_stmt(addr);
+                let assumed = self.took();
                 // The line accounts for the return instruction, wherever in the block it sits.
                 let at = (self.values)
                     .and_then(|values| values.terminator_address(addr))
                     .unwrap_or(addr);
-                (Vec::new(), End::Return { stmt, at })
+                (Vec::new(), End::Return { stmt, at, assumed })
             }
             BlockTerminator::Call {
                 fallthrough: None, ..
@@ -301,19 +308,27 @@ impl<'i> Spelling<'_, 'i> {
 
     /// A transfer out of the function at `from`: the tail call D2 writes from its certificate, or
     /// the gap that stands for one the text cannot make, which traps rather than return.
-    fn leaves(&self, from: u64) -> Vec<CStmt> {
+    fn leaves(&self, from: u64) -> Vec<(CStmt, AssumedSite)> {
         let tail = (self.values)
             .and_then(|values| values.tail_call(from, &self.ty, self.decided.as_ref()));
         if let Some(stmts) = tail {
+            // The call's line, the first, marks what the transfer assumes.
+            let mut assumed = Some(self.took());
             let stmts = stmts.into_iter().map(|stmt| match stmt {
-                CStmt::Return(value) => CStmt::Return(self.carry(value)),
-                stmt => stmt,
+                CStmt::Return(value) => (CStmt::Return(self.carry(value)), AssumedSite::default()),
+                stmt => (stmt, assumed.take().unwrap_or_default()),
             });
             return stmts.collect();
         }
         let resolution = self.input.callee_resolution();
         let call = (self.values).and_then(|values| values.tail_gap(from, resolution));
-        vec![self.trap(from, GapKind::TailTransferNotRendered(call))]
+        let trap = self.trap(from, GapKind::TailTransferNotRendered(call));
+        vec![(trap, AssumedSite::default())]
+    }
+
+    /// The frame extents the text D2 kept since it was last asked assumes.
+    fn took(&self) -> AssumedSite {
+        self.values.map(Values::take_assumed).unwrap_or_default()
     }
 
     /// A return hands back what D2 spelled, else a residual of the result type, or nothing for `void`.
@@ -361,18 +376,23 @@ impl<'i> Spelling<'_, 'i> {
     }
 
     /// The terminator's operand as D2 spelled it, else a residual of `ty`.
-    fn operand(&self, addr: u64, read: fn(&Values<'i>, u64) -> Option<CExpr>, ty: &CType) -> CExpr {
+    fn operand(
+        &self,
+        addr: u64,
+        read: fn(&Values<'i>, u64) -> Option<CExpr>,
+        ty: &CType,
+    ) -> (CExpr, AssumedSite) {
         match self
             .values
             .and_then(|values| Some((read(values, addr)?, values)))
         {
             Some((expr, values)) => {
                 values.spelled_terminator(addr, &CStmt::Expr(expr.clone()));
-                expr
+                (expr, values.take_assumed())
             }
             None => {
                 self.residual_terminator(addr);
-                self.residual(ty)
+                (self.residual(ty), AssumedSite::default())
             }
         }
     }

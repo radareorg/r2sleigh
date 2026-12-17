@@ -92,6 +92,7 @@ pub fn render(
         labels,
         blocks,
         addresses,
+        assumed,
         ..
     } = written;
     let never_return = values
@@ -101,7 +102,7 @@ pub fn render(
     let distinct_return =
         |addr: u64| (values.as_ref()).is_some_and(|values| values.returns_distinct_merge(addr));
     let evidence = Evidence::new(&never_return, &distinct_return);
-    let mut occurrences = Occurrences::new(blocks, addresses);
+    let mut occurrences = Occurrences::new(blocks, addresses).assuming(assumed);
     let mut body = structured(input, body, &labels, &evidence, &mut occurrences);
     let selections = select(&c, &mut body, &|id| occurrences.block_of(id));
     let role = |stmt: &CStmt| statement_role(stmt, &evidence, &selections);
@@ -135,7 +136,9 @@ pub fn render(
     // Each marker names the instruction its statement was written for, so each line names its own.
     ready.seal_observation_markers(
         &mut crate::codegen::ObservationSealAuthority::staged(),
-        crate::codegen::ObservationLocations::new(occurrences.into_addresses()),
+        occurrences.into_locations(|site| {
+            (values.as_ref()).map_or_else(Default::default, |v| v.assumed_extents(site, &ledger))
+        }),
     );
     let emission = CodeGenerator::new(CodeGenConfig::default())
         .emit(&ready, input.ptr_bits())

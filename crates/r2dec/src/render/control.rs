@@ -9,6 +9,7 @@ use super::RenderInput;
 use super::spelled::{BlockText, EdgeText, Edges, End, Spelled, values_not_rendered};
 use crate::ast::RenderObservationId;
 use crate::ast::{CExpr, CStmt, SwitchCase};
+use crate::ledger::AssumedSite;
 use crate::structure::place::{EdgeShape, Placement};
 
 /// The written body, its labels, and the block and instruction each marked statement stands for.
@@ -19,6 +20,8 @@ pub(super) struct Written {
     pub(super) blocks: Vec<u64>,
     /// By observation index: the instruction, which each emitted line names; none for an edge's copy.
     pub(super) addresses: Vec<Option<u64>>,
+    /// By observation index: the frame extents the statement's accesses assume, which it marks.
+    pub(super) assumed: Vec<AssumedSite>,
     /// Where the work control stopped the writing, if it did.
     pub(super) stopped: Option<crate::control::DecompileExecutionStop>,
 }
@@ -39,6 +42,7 @@ pub(super) fn write(
         labels: BTreeMap::new(),
         blocks: Vec::new(),
         addresses: Vec::new(),
+        assumed: Vec::new(),
     };
     for addr in placement.labelled().iter().copied() {
         writer.label(addr);
@@ -53,6 +57,7 @@ pub(super) fn write(
         labels: writer.labels,
         blocks: writer.blocks,
         addresses: writer.addresses,
+        assumed: writer.assumed,
         stopped: writer.stopped,
     }
 }
@@ -66,6 +71,7 @@ struct Writer<'w, 'i> {
     labels: BTreeMap<u64, String>,
     blocks: Vec<u64>,
     addresses: Vec<Option<u64>>,
+    assumed: Vec<AssumedSite>,
 }
 
 impl Writer<'_, '_> {
@@ -79,24 +85,30 @@ impl Writer<'_, '_> {
 
     /// Mark a statement as the one written for block `addr`, which is what the certificate reads.
     fn observe(&mut self, addr: u64, stmt: CStmt) -> CStmt {
-        self.observe_at(addr, addr, stmt)
+        self.observe_at(addr, addr, (stmt, AssumedSite::default()))
+    }
+
+    /// The same, the statement marked with what its test, operand or call assumes.
+    fn observe_assuming(&mut self, addr: u64, said: (CStmt, AssumedSite)) -> CStmt {
+        self.observe_at(addr, addr, said)
     }
 
     /// The same, naming the instruction at `at` as the one the statement's line accounts for.
-    fn observe_at(&mut self, addr: u64, at: u64, stmt: CStmt) -> CStmt {
-        self.mark(addr, Some(at), stmt)
+    fn observe_at(&mut self, addr: u64, at: u64, said: (CStmt, AssumedSite)) -> CStmt {
+        self.mark(addr, Some(at), said)
     }
 
     /// A copy an edge of block `addr` carries: the block's statement, which no instruction writes.
-    fn observe_copy(&mut self, addr: u64, stmt: CStmt) -> CStmt {
-        self.mark(addr, None, stmt)
+    fn observe_copy(&mut self, addr: u64, said: (CStmt, AssumedSite)) -> CStmt {
+        self.mark(addr, None, said)
     }
 
-    fn mark(&mut self, addr: u64, at: Option<u64>, stmt: CStmt) -> CStmt {
+    fn mark(&mut self, addr: u64, at: Option<u64>, said: (CStmt, AssumedSite)) -> CStmt {
         let id = RenderObservationId::from_dense_index(self.blocks.len());
         self.blocks.push(addr);
         self.addresses.push(at);
-        CStmt::observe_all([id], stmt)
+        self.assumed.push(said.1);
+        CStmt::observe_all([id], said.0)
     }
 
     /// One block at its position: its loop around it when it heads one, then what that loop leaves through.
@@ -135,8 +147,8 @@ impl Writer<'_, '_> {
             stmts.push(CStmt::Label(self.label(addr)));
         }
         let written = stmts.len();
-        for (at, stmt) in std::mem::take(&mut text.statements) {
-            stmts.push(self.observe_at(addr, at, stmt));
+        for (at, stmt, assumed) in std::mem::take(&mut text.statements) {
+            stmts.push(self.observe_at(addr, at, (stmt, assumed)));
         }
         // A block that writes nothing and leaves by plain flow still occurs, which the certificate reads.
         if stmts.len() == written && matches!(text.end, End::Flow) {
@@ -187,11 +199,12 @@ impl Writer<'_, '_> {
                     true_target,
                     false_target,
                 },
-                End::Test(test),
+                End::Test((test, assumed)),
             ) => {
                 let then_body = arm(self.edge(&mut text.edges, addr, true_target));
                 let else_body = arm(self.edge(&mut text.edges, addr, false_target));
-                vec![self.observe(addr, CStmt::if_stmt(test, then_body, Some(else_body)))]
+                let test = CStmt::if_stmt(test, then_body, Some(else_body));
+                vec![self.observe_assuming(addr, (test, assumed))]
             }
             (BlockTerminator::Switch { cases, default }, End::Selector(selector)) => {
                 self.switch(addr, selector, (&cases, default), &mut text.edges)
@@ -202,8 +215,8 @@ impl Writer<'_, '_> {
                     .collect::<Vec<_>>();
                 self.switch(addr, selector, (&cases, None), &mut text.edges)
             }
-            (BlockTerminator::Return, End::Return { stmt, at }) => {
-                vec![self.observe_at(addr, at, stmt)]
+            (BlockTerminator::Return, End::Return { stmt, at, assumed }) => {
+                vec![self.observe_at(addr, at, (stmt, assumed))]
             }
             (
                 BlockTerminator::IndirectBranch
@@ -222,7 +235,7 @@ impl Writer<'_, '_> {
                 End::NoReturn,
             ) => Vec::new(),
             (BlockTerminator::IndirectBranch, End::Leaves(stmts)) => (stmts.into_iter())
-                .map(|stmt| self.observe(addr, stmt))
+                .map(|said| self.observe_assuming(addr, said))
                 .collect(),
             _ => {
                 debug_assert!(false, "the block {addr:#x} ends as it was spelled");
@@ -235,7 +248,7 @@ impl Writer<'_, '_> {
     fn switch(
         &mut self,
         addr: u64,
-        selector: CExpr,
+        selector: (CExpr, AssumedSite),
         (cases, default): (&[(u64, u64)], Option<u64>),
         edges: &mut Edges,
     ) -> Vec<CStmt> {
@@ -265,11 +278,11 @@ impl Writer<'_, '_> {
             });
         }
         let stmt = CStmt::Switch {
-            expr: selector,
+            expr: selector.0,
             cases: switch_cases,
             default: default_body,
         };
-        vec![self.observe(addr, stmt)]
+        vec![self.observe_assuming(addr, (stmt, selector.1))]
     }
 
     /// One edge: its merge copies, then the target written here, a `continue`, a `goto`, or a
@@ -279,7 +292,7 @@ impl Writer<'_, '_> {
             EdgeText::Leaves(stmts) => {
                 return stmts
                     .into_iter()
-                    .map(|stmt| self.observe(from, stmt))
+                    .map(|said| self.observe_assuming(from, said))
                     .collect();
             }
             EdgeText::Copies(copies) => (copies.into_iter())

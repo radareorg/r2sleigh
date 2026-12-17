@@ -113,6 +113,12 @@ impl ObservationLocations {
         }
     }
 
+    /// These markers, each with the frame extents its statement assumes.
+    pub(crate) fn assuming(mut self, assumed: Vec<crate::ledger::AssumedExtents>) -> Self {
+        self.assumed = assumed.into_boxed_slice();
+        self
+    }
+
     fn at(&self, id: RenderObservationId) -> Option<u64> {
         self.at.get(id.index() as usize).copied().flatten()
     }

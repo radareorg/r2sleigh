@@ -147,6 +147,14 @@ pub enum Outcome {
     Unattributed,
 }
 
+/// The instructions one statement rendered first whose accesses r2ssa may render under an assumed
+/// frame extent, as a range of the renderer's list; the closed ledger says which are (D799).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct AssumedSite {
+    pub(crate) start: u32,
+    pub(crate) end: u32,
+}
+
 /// The frame-extent assumptions one statement's accesses rest on: the marker that statement
 /// carries in the C, one per statement, counting the obligations the proof line counts (D799).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -157,8 +165,7 @@ pub(crate) struct AssumedExtents {
 }
 
 impl AssumedExtents {
-    /// These, and one more access assumed for `why`; its producer is `render::values` (D799).
-    #[cfg(test)]
+    /// These, and one more access assumed for `why`.
     #[must_use]
     pub(crate) const fn with(mut self, why: r2ssa::ExtentAssumption) -> Self {
         self.accesses = self.accesses.saturating_add(1);

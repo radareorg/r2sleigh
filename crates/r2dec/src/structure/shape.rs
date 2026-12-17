@@ -9,6 +9,7 @@
 use std::collections::BTreeSet;
 
 use crate::ast::{BinaryOp, CExpr, CStmt, RenderObservationId, SwitchCase};
+use crate::ledger::AssumedSite;
 use crate::symbol::SymbolId;
 
 /// What runs after a statement completes normally.
@@ -43,6 +44,8 @@ struct Scope {
 pub(crate) struct Occurrences {
     blocks: Vec<u64>,
     addresses: Vec<Option<u64>>,
+    /// By marker: the accesses its statement rendered that may assume a frame extent; copies repeat it.
+    assumed: Vec<AssumedSite>,
     /// By marker: the marker the placement wrote that this one stands for (itself, if it is one).
     origins: Vec<u32>,
     written: usize,
@@ -53,11 +56,19 @@ impl Occurrences {
         let written = blocks.len();
         let origins = (0..written as u32).collect();
         Self {
+            assumed: vec![AssumedSite::default(); written],
             blocks,
             addresses,
             origins,
             written,
         }
+    }
+
+    /// These markers, each statement's assumed frame extents beside it.
+    pub(crate) fn assuming(mut self, assumed: Vec<AssumedSite>) -> Self {
+        debug_assert_eq!(assumed.len(), self.written, "one entry per written marker");
+        self.assumed = assumed;
+        self
     }
 
     /// The block a marker was written for.
@@ -66,8 +77,19 @@ impl Occurrences {
     }
 
     /// The instruction each marker's line accounts for, by marker.
+    #[cfg(test)]
     pub(crate) fn into_addresses(self) -> Vec<Option<u64>> {
         self.addresses
+    }
+
+    /// What each marker names for the emitter: its instruction, and the frame extents `extents`
+    /// says its statement's accesses assume.
+    pub(crate) fn into_locations(
+        self,
+        extents: impl Fn(AssumedSite) -> crate::ledger::AssumedExtents,
+    ) -> crate::codegen::ObservationLocations {
+        let assumed = self.assumed.into_iter().map(extents).collect();
+        crate::codegen::ObservationLocations::new(self.addresses).assuming(assumed)
     }
 
     /// `stmt` copied as a new occurrence: each marker in it replaced by one for the same block.
@@ -81,6 +103,7 @@ impl Occurrences {
         let copy = RenderObservationId::from_dense_index(self.blocks.len());
         self.blocks.push(self.blocks[at]);
         self.addresses.push(self.addresses[at]);
+        self.assumed.push(self.assumed[at]);
         self.origins.push(self.origins[at]);
         copy
     }
@@ -94,6 +117,7 @@ impl Occurrences {
     pub(crate) fn retract(&mut self, issued: usize) {
         self.blocks.truncate(issued);
         self.addresses.truncate(issued);
+        self.assumed.truncate(issued);
         self.origins.truncate(issued);
     }
 }
