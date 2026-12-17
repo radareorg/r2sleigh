@@ -155,6 +155,20 @@ impl FramePoints {
         }
     }
 
+    /// One escaped point at `at`, upward only or either way: a test's frame walk.
+    #[cfg(test)]
+    pub(crate) fn escaping(at: i64, upward: bool) -> Self {
+        let extent = if upward {
+            Extent::Upward
+        } else {
+            Extent::Either
+        };
+        Self {
+            escaped: BTreeSet::from([FramePoint { at, extent }]),
+            ..Self::default()
+        }
+    }
+
     fn set_whole(&mut self) {
         self.whole = true;
         self.unplaced = true;
@@ -336,10 +350,22 @@ impl FramePoints {
             })
     }
 
-    /// Whether an escaped or opaque address points into `[lo, hi)`: a compiler slot there is no
-    /// object an index below it spans, so only points inside it name it. `O(points)`.
-    pub(crate) fn names(&self, lo: i64, hi: i64) -> bool {
-        self.unplaced() || self.reaching().any(|point| lo <= point.at && point.at < hi)
+    /// Whether an escaped or opaque address may reach a byte below `hi`, no object bound or save
+    /// between: what proves a canary unwritten (doc/adr-frame-model.md, "D800 as built"). `O(points)`.
+    pub(crate) fn may_reach_below(&self, hi: i64) -> bool {
+        self.unplaced()
+            || (self.writing()).any(|point| point.extent != Extent::Upward || point.at < hi)
+    }
+
+    /// The points an escaped address or an opaque access that may write holds: a load writes none.
+    fn writing(&self) -> impl Iterator<Item = FramePoint> + '_ {
+        let opaque = (self.opaque.iter())
+            .filter(|access| access.writes)
+            .flat_map(|access| match &access.origin {
+                Origin::Points(points) => points.as_slice(),
+                Origin::Unplaced => &[],
+            });
+        self.escaped.iter().chain(opaque).copied()
     }
 
     pub(crate) const fn handed(&self) -> &BTreeSet<i64> {
@@ -362,10 +388,9 @@ impl FramePoints {
     }
 
     /// What a restatement keeps the canary's decision on: whether a point is unplaced, and every
-    /// offset an escaped or opaque address points at (`names`).
-    fn named(&self) -> (bool, BTreeSet<i64>) {
-        let at = self.reaching().map(|point| point.at);
-        (self.unplaced, at.collect())
+    /// point an escaped address or a writing opaque access holds (`may_reach_below`).
+    fn named(&self) -> (bool, BTreeSet<FramePoint>) {
+        (self.unplaced, self.writing().collect())
     }
     /// The places a call's write area covers that a load reads after it (D369), with each call's
     /// base by instruction: what asks a call nothing states to state itself (D376).
@@ -748,7 +773,7 @@ struct HeldRounds {
 pub(crate) struct FrameWalk {
     decided: Decided,
     /// The canary's projection of the decided points (`FramePoints::named`).
-    named: (bool, BTreeSet<i64>),
+    named: (bool, BTreeSet<FramePoint>),
     /// The reloaded formats decided, which the context settles (D432).
     formats: BTreeMap<u64, u64>,
 }
@@ -2872,13 +2897,26 @@ mod tests {
             assert!(two < 3 * one, "cyclic {cyclic}: {one} then {two}");
         }
     }
-    /// A compiler slot is no object an index below it spans: only a point inside it names it.
+    /// No object bound proves a canary unwritten: an index below the slot may reach it (D800); only
+    /// an upward point at or above its end does not.
     #[test]
-    fn an_indexed_point_below_a_slot_does_not_name_it() {
+    fn an_indexed_point_below_a_slot_may_reach_it() {
         let points = escaped(&[(-64, Extent::Upward)]);
-        assert!(!points.names(-16, -8));
-        assert!(points.names(-64, -56));
-        assert!(escaped(&[(-12, Extent::Either)]).names(-16, -8));
+        assert!(points.may_reach_below(-8) && points.may_reach_below(-56));
+        assert!(!points.may_reach_below(-72) && !points.may_reach_below(-64));
+        assert!(escaped(&[(-4, Extent::Either)]).may_reach_below(-8));
+        let opaque = |writes| FramePoints {
+            opaque: vec![OpaqueAccess {
+                op: OpId::from_index(0),
+                origin: Origin::Points(vec![FramePoint {
+                    at: -64,
+                    extent: Extent::Either,
+                }]),
+                writes,
+            }],
+            ..FramePoints::default()
+        };
+        assert!(opaque(true).may_reach_below(-8) && !opaque(false).may_reach_below(-8));
     }
 
     /// An escape reaches out to a save on either side, and upward only from an upward point.
@@ -2902,7 +2940,7 @@ mod tests {
             extent: Extent::Derived,
         });
         assert!(derived.reaches(-200, &none));
-        assert!(FramePoints::whole_frame().names(-16, -8));
+        assert!(FramePoints::whole_frame().may_reach_below(i64::MIN));
         let opaque = FramePoints {
             opaque: vec![OpaqueAccess {
                 op: OpId::from_index(0),

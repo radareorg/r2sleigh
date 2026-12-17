@@ -278,8 +278,8 @@ pub(crate) fn decide(
     }
     let addresses = crate::stack_protector::inserted_addresses(func, &inserted, &[]);
     inserted.extend(addresses.iter());
-    func.record_compiler_inserted(inserted, Default::default());
-    func.record_premise(r2source::Premise::UbFreeSource);
+    let premise = Some(r2source::Premise::UbFreeSource);
+    func.record_compiler_inserted(inserted, Default::default(), premise);
 }
 
 /// Each direct call to a proven check, and the value its cited register hands it: the boundary's

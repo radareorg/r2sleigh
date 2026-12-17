@@ -438,7 +438,7 @@ pub struct PreparedFunctionCertificates {
     pub callsites: BTreeMap<CallSiteId, CallsiteCertificate>,
     /// Every call's return-address store, for the ledgers that ask per op.
     pub call_return_address_stores: crate::dense::IdSet<InstId>,
-    /// The operations a stack-protector check inserted, decided under `Premise::UbFreeSource`.
+    /// The operations a decided compiler-inserted check inserted (`SSAFunction::compiler_inserted`).
     pub compiler_inserted: crate::dense::IdSet<InstId>,
     /// The objects a return control claims (D422).
     pub(crate) return_control_objects: crate::dense::IdSet<ObjectId>,
@@ -1575,7 +1575,7 @@ fn unobserved_compiler_inserted(
         .iter()
         .filter_map(|op| graph.inst_for_op(op))
         .collect::<crate::dense::IdSet<_>>();
-    // A return past a decided check's passing edge reads its difference as 0 (ADR 3.8.4).
+    // A return past a canary check's passing edge reads its difference as 0 (ADR 3.8.4).
     let zero = |certificate: &&ReturnValueCertificate| {
         let block = graph
             .inst(certificate.at)

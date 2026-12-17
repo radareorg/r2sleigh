@@ -71,7 +71,7 @@ D290 as built (2026-11-13, `rd-frame`). One walk states frame escape: `semantic:
 - **Sinks, default deny.** A `CallUse`, a `CallOther`, a stored value no carrying place takes, a register a call reads without a convention, and a place a call's argument area reads (`CallReads::stack`, `handed`) put the points in `escaped`. An access no exact load or store of one place states (an indexed or merged address, a linked, guarded, atomic or block access) goes to `opaque` with its operation. A target, a return or any other consumed use is `whole`. A tail transfer hands on the address each register holds where it runs: the version the nearest definition up the dominator chain states, not every version defined before it (D381, D755). That is the held version only where SSA keeps the merge: SSA's liveness (`phi::live_in_by_block`) reads a call's argument registers and a return's result, but nothing at a tail, so an address one arm alone takes before a tail has no merge there and is not handed on (D757).
 - **Derived.** A value computed from an address by more than offset arithmetic (a mask, an `xor`, a merge of an address with a non-address, a merge or held place that moves again) keeps its points as `Derived`. The seal keeps a derived address in its object (provenance under `UbFreeSource`). Promotion and the canary place it nowhere, as an unknown address. The re-move rule is the widening: a stepped pointer settles in two rounds.
 - **Upward indices (D731).** An `Indexed { from, up }` point is the address `sp + from + i`; `up` states `i >= 0`, so the access reaches only `[from, ∞)`. `up` holds only where the index's top bit is proven clear (`clear_top_bits`): a zero extension adds its fill, a mask keeps the larger count, a logical right shift by `k` adds `k`; a value below `2^(w - z)` shifted left by `k <= z` keeps `z - k`, and a product of factors below `2^(w - za)` and `2^(w - zb)` is below `2^(2w - za - zb)`, so it keeps `za + zb - w` where that is positive. Anything else, or past 32 visits, proves nothing. A second index added to an indexed point keeps `up` only where both are upward, and a constant added or subtracted moves `from` with it, so `from` stays the least address an upward point reaches.
-- **Readers.** Promotion asks `reaches(place, saves)`; the canary decision asks `names(lo, hi)`, where only a point inside the slot names it. The seal maps escaped points with `FrameIndex::containing`, adds the points of each opaque access the object model places in no frame object or in the unknown object (S27's rule), and closes the objects to the compiler slots (saves, a decided canary at its slot's base): nothing proves where the object an escaped address points into ends (`rows[4]` is four objects to the partition and one to the callee that indexes it), and no C object spans a compiler slot. `escaped_incoming` is the escaped offsets at or above 0, and 0 where a run passes a variadic spill the convention row says adjoins the stack arguments (D762).
+- **Readers.** Promotion asks `reaches(place, saves)`; the canary decision asks `may_reach_below(end)`, which no object bound or save separates ("D800 as built"). The seal maps escaped points with `FrameIndex::containing`, adds the points of each opaque access the object model places in no frame object or in the unknown object (S27's rule), and closes the objects to the compiler slots (saves, a decided canary at its slot's base): nothing proves where the object an escaped address points into ends (`rows[4]` is four objects to the partition and one to the callee that indexes it), and no C object spans a compiler slot. `escaped_incoming` is the escaped offsets at or above 0, and 0 where a run passes a variadic spill the convention row says adjoins the stack arguments (D762).
 - **One build.** The spans are read from the points before the object model exists: a run opens at the lowest escaped place, or the start of the place an interior address lies in, and at the points of opaque accesses no stack root places; it closes at the next compiler slot's offset, else at its last place's widest access. Under `whole` runs still open (an escaped object keeps its extent), but a derived point opens none: its offset is where its address was computed from, and nothing keeps it in that place's object (D755). `collect_object_and_memory_facts` builds the model once; `BuildInputs` (history) and `CallAreas` are deleted.
 - **One end per span (D368).** The object builder clips every callee write span and escape run to the frame boundaries once, before the evidenced roots read them, so an object's extent and its callee reach are one end. A reach that still passes every boundary refuses (`frame-callee-reach`) and the object keeps its accesses' extent. aarch64 clang-O1 `shape_pointer_to_pointer` had read an unclipped `2^35` end, overflowed `u32` and dropped the reach. An object's accessed extent ends at its frame ceiling the same way (D761): an index bounded only by its type is MAY evidence, and lab1B `0x80489b7`'s `stack_m33` (external) had stated `u32::MAX` bytes from `i < strlen(buf)`.
 - **A canary inside an object.** One rule, read in the object build before any escape run is seeded: a canary store inside a declared slot, a write span clipped to the frame boundaries, or above the root of a write no extent bounds (to its boundary) is no compiler slot. The escape runs and the seal both read `ObjectModel::interior_canaries` (history).
@@ -160,7 +160,8 @@ entries` before.
   14 functions lose the canary residual and `__stack_chk_fail`; one array
   shrinks to its own 16 bytes. The x86-64 baseline holds 38 canary traps;
   aarch64's guard is a global (`__stack_chk_guard`), which this rule does
-  not read. A consumer refusing the premise is item A's.
+  not read. A consumer refusing the premise is item A's. Superseded by
+  "D800 as built": the check is decided on a proof, not on the premise.
 - P5 (audit P5, #252): a call that moved nothing reads the stack pointer off
   the function's one reaching solve of its carrier (`ReachingStorage`): O(1)
   per call once its block is scanned, O(ops + (B + E) log B) per function,
@@ -470,6 +471,43 @@ The measurements behind ROADMAP's one-line statuses of D731 and D755 (the rows k
   output byte-identical. What stays above 07f2b3eb is the r19-struct2 merge (D734, D743, D744;
   pumasim pdd 1.0024, bash pdf 1.0085) and D755's leftover (pumasim pdd 1.0004, its `debug_assert`
   1.0001 of that), named in `scripts/cost_causes.txt`.
+
+## D800 as built (round 20)
+
+The stack-protector check is decided only where r2ssa proves its canary unwritten; elsewhere it
+renders as code (its reads of the guard, its compare and its `__stack_chk_fail` call) under no
+premise. `Premise::UbFreeSource` no longer licenses it: before, every recognised check was elided
+on the premise alone, so an overflow of a local array into the canary rendered as code that could
+not fail.
+
+The proof, per check (`stack_protector::guard_written`, `canary_unwritten`):
+
+1. **The function writes no guard.** No store of the function addresses the guard word the
+   platform states (`r2abi::guard_row`); one that does keeps every check. `Definitions` folds each
+   store address's root as it does a load's, so a linked guard's copy is found at its absolute
+   address. That the runtime alone writes the word is the cited row's statement, not r2ssa's proof.
+2. **The canary slot has one writer.** Each side read through a slot reads the one exact store
+   that writes any byte of it (`SlotStores::sole_writer`), addressed from the entry stack pointer.
+3. **No other write reaches the slot.** The frame walk's `FramePoints` hold every frame address
+   that escapes to a callee or is accessed other than by an exact load or store. An escaped point
+   or a writing opaque access reaches the slot unless it is `Upward` from at or above the slot's
+   end; an unplaced or derived point reaches it; a read-only opaque access writes nothing. No
+   object bound and no save separates a point from the slot: a C object's extent is what the
+   UB-free premise would assume. Where the walk bounded an indirect call's writes, that rests on
+   `Premise::FrameIsolation`, recorded and spelled as before (D471).
+
+Cost: `O(stores)` for (1) and `O(points)` per slot for (3), over the walk the build already ran;
+a function with no walk (`frame_points` none) proves nothing. The `/GS` check
+(`security_cookie.rs`) and Go's stack bound keep their premises, now recorded per check on
+`SSAFunction::compiler_inserted_premises` and spelled only beside the checks that rest on them.
+
+Tests: `stack_protector::tests::a_store_that_may_reach_the_canary_keeps_the_check` (each clause
+of the proof), `native::a_stack_protector_check_a_store_may_reach_renders` (a callee writing over
+the canary, red on the parent) and `linked_guard::a_canary_whose_guard_the_function_writes_is_kept`.
+
+Goldens at the item (x86-64): 15 checks were elided on the premise alone (14 census functions and
+`cmd/member_calls`); 2 are proven (`slot_eq_guard`, `shape_function_pointer`: nothing writing
+escapes below the canary) and 13 render the check; 0 elide on the premise alone.
 
 ## Consequences
 

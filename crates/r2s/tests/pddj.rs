@@ -437,9 +437,9 @@ fn causes(answer: &Value) -> Vec<&str> {
 /// `sext` merges the byte it sign-extends into the entry value of `rax`, which
 /// the caller never supplied: that read is held from entry. `main` reads
 /// `avg`'s floating-point result in `xmm0` after a call whose prototype claims
-/// no such result, so nothing assigned it. Both canary loads read the one
-/// thread pointer `main` entered with, which C has no name for, and no call
-/// redefines it.
+/// no such result, so nothing assigned it. The canary check renders (D800):
+/// both guard loads read the one thread pointer `main` entered with, which C
+/// has no name for, and no call redefines it.
 fn unassigned_reads_at_o2(definition: &str, answer: &Value) -> Option<String> {
     let code = answer["code"].as_str().unwrap_or_default();
     // Each read is named as its register's version, in either pipeline's case.
@@ -457,11 +457,11 @@ fn unassigned_reads_at_o2(definition: &str, answer: &Value) -> Option<String> {
         )
     } else {
         (
-            // The stack-protector check is compiler-inserted, so the canary's reads are gone; the
-            // result of `dispatch` is never assigned, while `avg`'s call decides its double (D573).
-            vec!["never-assigned"],
+            // The result of `dispatch` is never assigned, while `avg`'s call decides its double
+            // (D573); the thread pointer is held from entry, read at both ends of the check.
+            vec!["held-from-entry", "never-assigned", "held-from-entry"],
             named.contains("1 never assigned, read as residuals (rax_19)")
-                && !code.contains("FS_OFFSET"),
+                && named.contains("1 held from entry, read as residuals (fs_offset_0)"),
         )
     };
     (causes != expected || !said).then(|| format!("rv_O2 {definition}: {causes:?}\n{code}"))

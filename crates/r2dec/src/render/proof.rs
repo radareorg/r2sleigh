@@ -15,17 +15,21 @@ fn proof_columns(
     let split = ledger.split_rendered();
     let mut line = String::new();
     if closure.compiler_inserted > 0 {
-        // Each decided check passes under its premise: a canary the UB-free source, Go's stack
-        // check the runtime's contract. The others are spelled in their own clauses.
-        let premises = (ledger.premises().iter())
-            .filter(|premise| matches!(premise, Premise::UbFreeSource | Premise::GoRuntime))
-            .map(|premise| premise.spelled());
+        // A decided check names its own premise: `/GS` the UB-free source, Go's stack check the
+        // runtime's contract; a canary no store reaches names none (D800).
         let _ = write!(
             &mut line,
-            ", {} compiler-inserted (assuming {})",
-            closure.compiler_inserted,
-            premises.collect::<Vec<_>>().join(", ")
+            ", {} compiler-inserted",
+            closure.compiler_inserted
         );
+        let premises = ledger
+            .inserted_premises()
+            .iter()
+            .map(|premise| premise.spelled());
+        let premises = premises.collect::<Vec<_>>();
+        if !premises.is_empty() {
+            let _ = write!(&mut line, " (assuming {})", premises.join(", "));
+        }
     }
     let (exits, premises) = ledger.exits();
     if exits > 0 {
@@ -795,8 +799,9 @@ mod tests {
         }
     }
 
-    /// Each premise is spelled in its own clause: a canary's UB-free source among the compiler-inserted
-    /// columns, an import's header linkage apart from them (D701).
+    /// Each premise is spelled in its own clause: a check's own premise among the compiler-inserted
+    /// columns, an import's header linkage apart from them (D701); a premise of the function alone
+    /// is no check's (D800).
     #[test]
     fn header_linkage_is_its_own_clause_and_no_compiler_inserted_premise() {
         let mut block = r2il::R2ILBlock::new(0x1000, 4);
@@ -813,6 +818,8 @@ mod tests {
             compiler_inserted: 1,
             ..Default::default()
         };
+        assert_eq!(proof_columns(&closure, &ledger), ", 1 compiler-inserted");
+        let ledger = ledger.with_inserted_premises([Premise::UbFreeSource].into_iter().collect());
         let columns = proof_columns(&closure, &ledger);
         assert_eq!(columns, ", 1 compiler-inserted (assuming ub-free)");
         let mut detail = String::new();

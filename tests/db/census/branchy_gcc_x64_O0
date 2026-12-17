@@ -565,7 +565,7 @@ r2sleigh_word_u32 slot_eq_guard(r2sleigh_word_u32 arg0)
 {
     uint64_t rax_9;
 
-    /* r2dec proof: no individual construct is marked; 21 source obligations: 12 rendered, 7 elided, 0 refused, 2 compiler-inserted (assuming ub-free); 2 statements rendered; a call reads the result (assuming ub-free) */
+    /* r2dec proof: no individual construct is marked; 21 source obligations: 12 rendered, 7 elided, 0 refused, 2 compiler-inserted; 2 statements rendered; a call reads the result (assuming ub-free) */
     {
         rax_9 = (uint8_t)((uint32_t)arg0 != (uint32_t)11U) ? 0 : 1;
         {
@@ -1047,6 +1047,7 @@ struct fcn_401472_arg0;
 
 r2sleigh_word_u32 fcn_401764(void)
 {
+    __attribute__((noreturn)) void __stack_chk_fail(void);
     r2sleigh_word_u32 addr_chain(void);
     r2sleigh_word_u32 affine_probe(r2sleigh_word_u32);
     r2sleigh_word_u32 and_chain(r2sleigh_word_u32, r2sleigh_word_u32);
@@ -1121,11 +1122,14 @@ r2sleigh_word_u32 fcn_401764(void)
     uint32_t tmp_401b17_8_1;
     uint64_t rax_61;
     uint64_t rax_62;
+    uint64_t tmp_401b46_8_1;
+    uint64_t tmp_401b4a_8_1;
     _Alignas(16) uint8_t frame[568];
 
-    /* r2dec proof: no individual construct is marked; 544 source obligations: 359 rendered, 170 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 12 assumed (frame extent unproven); 79 statements rendered; 6 callee prototypes supplied by the source; a call reads the result (assuming ub-free) */
+    /* r2dec proof: 2 constructs are marked below; 559 source obligations: 369 rendered, 175 elided, 0 refused, 12 assumed (frame extent unproven), 3 residual; 84 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 7 callee prototypes supplied by the source; a call reads the result (assuming ub-free) */
     /* symbol `main`; C allows that name no other prototype */
     {
+        r2sleigh_store_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)0x1c8U), (uint64_t)r2sleigh_load_u64((void*)(uint64_t)((uint64_t)r2sleigh_residual_u64(1) + (uint64_t)40U)));
         r2sleigh_store_u64((void*)(uint64_t)(frame + 48U), (uint64_t)0U);
         r2sleigh_store_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)8U), (uint64_t)0U);
         {
@@ -1207,9 +1211,12 @@ r2sleigh_word_u32 fcn_401764(void)
         rax_61 = (uint64_t)typed_compete((int32_t)tmp_401b17_8_1);
         rax_62 = (uint64_t)addr_chain();
         printf("%d %d %d\n", (uint64_t)(uint32_t)rax_62, (uint64_t)(uint32_t)rax_61, (uint64_t)(uint32_t)rax_59);
-        {
-            return 0;
+        tmp_401b46_8_1 = r2sleigh_load_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)0x1c8U));
+        tmp_401b4a_8_1 = r2sleigh_load_u64((void*)(uint64_t)((uint64_t)r2sleigh_residual_u64(2) + (uint64_t)40U));
+        if ((uint8_t)((uint64_t)tmp_401b46_8_1 != (uint64_t)tmp_401b4a_8_1)) {
+            __stack_chk_fail();
         }
+        return 0;
     }
 }
 

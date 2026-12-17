@@ -28,7 +28,7 @@ use r2ssa::{
 pub enum ElisionReason {
     /// Frame setup and teardown the rendered function does not model.
     StackFrame,
-    /// A stack-protector check the compiler inserted, which passes under `Premise::UbFreeSource`.
+    /// A check the compiler inserted that r2ssa decided passes, under the premises it recorded.
     CompilerInserted,
     /// The exact machine control target consumed by a source-certified return.
     ///
@@ -292,8 +292,11 @@ pub struct ObligationLedger {
     /// Obligations of definitions whose values were split out of a shared
     /// variable, so that every rendered read sees the value it stands for.
     split: BTreeSet<u32>,
-    /// The premises the function's decided checks rely on; none where a runtime model decided them.
+    /// The premises the function and its result rest on.
     premises: BTreeSet<r2source::Premise>,
+    /// The premises its decided compiler-inserted checks rest on: none for a proven canary (D800).
+    #[serde(default)]
+    inserted_premises: BTreeSet<r2source::Premise>,
     /// The calls the body ends at on a model's word that the callee never returns, and what that
     /// takes for granted.
     #[serde(default)]
@@ -317,6 +320,8 @@ struct LedgerColumns {
     conflicts: BTreeMap<u32, usize>,
     split: BTreeSet<u32>,
     premises: BTreeSet<r2source::Premise>,
+    #[serde(default)]
+    inserted_premises: BTreeSet<r2source::Premise>,
     #[serde(default)]
     exits: usize,
     #[serde(default)]
@@ -374,6 +379,7 @@ impl TryFrom<LedgerColumns> for ObligationLedger {
             conflicts: columns.conflicts,
             split: columns.split,
             premises: columns.premises,
+            inserted_premises: columns.inserted_premises,
             exits: columns.exits,
             exit_premises: columns.exit_premises,
             unproven_exits: columns.unproven_exits,
@@ -407,6 +413,7 @@ impl ObligationLedger {
             conflicts: BTreeMap::new(),
             split: BTreeSet::new(),
             premises: BTreeSet::new(),
+            inserted_premises: BTreeSet::new(),
             exits: 0,
             exit_premises: BTreeSet::new(),
             unproven_exits: 0,
@@ -422,9 +429,24 @@ impl ObligationLedger {
         Some(self.by_id[at])
     }
 
-    /// The same ledger, stating the premises the function's decided checks rely on.
+    /// The same ledger, stating the premises the function and its result rest on.
     pub fn with_premises(self, premises: BTreeSet<r2source::Premise>) -> Self {
         Self { premises, ..self }
+    }
+
+    /// The same ledger, stating the premises its decided compiler-inserted checks rest on.
+    pub(crate) fn with_inserted_premises(
+        self,
+        inserted_premises: BTreeSet<r2source::Premise>,
+    ) -> Self {
+        Self {
+            inserted_premises,
+            ..self
+        }
+    }
+
+    pub(crate) const fn inserted_premises(&self) -> &BTreeSet<r2source::Premise> {
+        &self.inserted_premises
     }
 
     pub const fn premises(&self) -> &BTreeSet<r2source::Premise> {

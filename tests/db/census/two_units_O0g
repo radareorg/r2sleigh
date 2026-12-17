@@ -313,6 +313,7 @@ CMDS=aa; pdd @ 0x00001203
 EXPECT=<<EOF
 int32_t main(int32_t argc, char** argv)
 {
+    __attribute__((noreturn)) void __stack_chk_fail(void);
     int32_t from_a(int32_t);
     double from_b(const double*, int64_t);
 
@@ -325,12 +326,15 @@ int32_t main(int32_t argc, char** argv)
     double tmp_125e_1b_1;
     uint64_t tmp_125e_13_2;
     uint32_t tmp_lane_1262_6_0_1;
+    uint64_t tmp_1264_8_1;
+    uint64_t tmp_1268_8_1;
     _Alignas(16) uint8_t frame[88];
 
-    /* r2dec proof: 1 construct is marked below; 63 source obligations: 41 rendered, 18 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 1 residual; 14 statements rendered; 2 callee prototypes supplied by the source */
+    /* r2dec proof: 3 constructs are marked below; 78 source obligations: 50 rendered, 23 elided, 0 refused, 1 assumed (frame extent unproven), 4 residual; 19 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 3 callee prototypes supplied by the source */
     {
         r2sleigh_store_u32((void*)(uint64_t)(frame + 28U), (uint32_t)argc);
         r2sleigh_store_u64((void*)(uint64_t)(frame + 16U), (uint64_t)argv);
+        r2sleigh_store_u64((void*)(uint64_t)(frame + 56U), (uint64_t)r2sleigh_load_u64((void*)(uint64_t)((uint64_t)r2sleigh_residual_u64(1) + (uint64_t)40U)));
         r2sleigh_store_u64((void*)(uint64_t)(frame + 32U), (uint64_t)0x3ff0000000000000U);
         tmp_1237_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 28U));
         r2sleigh_store_u64((void*)((uint64_t)(frame + 32U) + (uint64_t)8U), (uint64_t)r2sleigh_float_to_bits_64((double)(int32_t)tmp_1237_8_1));
@@ -341,10 +345,13 @@ int32_t main(int32_t argc, char** argv)
         tmp_125e_12_1 = (uint8_t)((uint32_t)(uint8_t)((double)(int64_t)0xffffffff7fffffffU < r2sleigh_float_from_bits_64(tmp_lane_125e_2_0_1)) & (uint32_t)(uint8_t)(r2sleigh_float_from_bits_64(tmp_lane_125e_2_0_1) < (double)(int64_t)0x80000000U));
         tmp_125e_1b_1 = (double)(int32_t)0U;
         tmp_125e_13_2 = tmp_125e_12_1 ? (uint64_t)tmp_lane_125e_2_0_1 : (uint64_t)r2sleigh_float_to_bits_64(tmp_125e_1b_1);
-        tmp_lane_1262_6_0_1 = (uint32_t)((uint32_t)rax_4 + (uint32_t)((uint32_t)(r2sleigh_float_from_bits_64(tmp_125e_13_2) > -2147483649.0 && r2sleigh_float_from_bits_64(tmp_125e_13_2) < 2147483648.0 ? (int32_t)r2sleigh_float_from_bits_64(tmp_125e_13_2) : r2sleigh_residual_i32(1)) | (uint32_t)((uint32_t)(uint8_t)((uint32_t)tmp_125e_12_1 ^ (uint32_t)(uint8_t)1U) * (uint32_t)0x80000000U)));
-        {
-            return (int32_t)tmp_lane_1262_6_0_1;
+        tmp_lane_1262_6_0_1 = (uint32_t)((uint32_t)rax_4 + (uint32_t)((uint32_t)(r2sleigh_float_from_bits_64(tmp_125e_13_2) > -2147483649.0 && r2sleigh_float_from_bits_64(tmp_125e_13_2) < 2147483648.0 ? (int32_t)r2sleigh_float_from_bits_64(tmp_125e_13_2) : r2sleigh_residual_i32(2)) | (uint32_t)((uint32_t)(uint8_t)((uint32_t)tmp_125e_12_1 ^ (uint32_t)(uint8_t)1U) * (uint32_t)0x80000000U)));
+        tmp_1264_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 56U)); /* r2dec assumed: frame extent (escaped address) */
+        tmp_1268_8_1 = r2sleigh_load_u64((void*)(uint64_t)((uint64_t)r2sleigh_residual_u64(3) + (uint64_t)40U));
+        if ((uint8_t)((uint64_t)tmp_1264_8_1 != (uint64_t)tmp_1268_8_1)) {
+            __stack_chk_fail();
         }
+        return (int32_t)tmp_lane_1262_6_0_1;
     }
 }
 

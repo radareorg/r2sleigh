@@ -129,6 +129,7 @@ NAVIGATION = [
     ("function_name", "sext", 0x144c), ("function_name", "rotl", 0x146d),
     ("function_name", "bit_count", 0x1489), ("function_name", "find", 0x14b5),
     ("function_name", "dispatch", 0x1521), ("function_name", "printf", 0x10a0),
+    ("function_name", "__stack_chk_fail", 0x1090),
 ]
 
 

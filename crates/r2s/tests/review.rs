@@ -126,35 +126,27 @@ fn thread_pointer_versions(text: &str) -> std::collections::BTreeSet<String> {
 }
 
 #[test]
-fn main_s_stack_protector_check_is_compiler_inserted() {
-    // `main` reads the canary through %fs at entry and again before it returns, with a dozen
-    // calls between. Under a UB-free source both reads agree, so the check and the thread
-    // pointer are gone and the proof names the premise (doc/adr-frame-model.md, P4.4).
+fn main_s_stack_protector_check_renders_where_a_callee_may_reach_the_canary() {
+    // `main` hands its arrays to callees below the canary, and no fact bounds their writes, so no
+    // proof says the canary is unwritten: the check renders as code under no premise (D800).
     let run = bounded("pdd @ sym.main");
     assert!(run.ok, "{}", run.out);
-    assert!(thread_pointer_versions(&run.out).is_empty(), "{}", run.out);
-    assert!(!run.out.contains("__stack_chk_fail()"), "{}", run.out);
-    assert!(
-        run.out.contains("compiler-inserted (assuming ub-free)"),
-        "{}",
-        run.out
-    );
+    assert!(!thread_pointer_versions(&run.out).is_empty(), "{}", run.out);
+    assert!(run.out.contains("__stack_chk_fail();"), "{}", run.out);
+    assert!(!run.out.contains("compiler-inserted"), "{}", run.out);
+    assert!(!run.out.contains("assuming ub-free"), "{}", run.out);
 }
 
 #[test]
-fn pddj_names_the_premise_main_s_rendering_assumed() {
+fn pddj_states_no_premise_main_s_rendering_did_not_assume() {
     let run = bounded("pddj @ sym.main");
     assert!(run.ok, "{}", run.out);
     let line = run.out.lines().next().unwrap_or_default();
     let json: serde_json::Value = serde_json::from_str(line).expect("pddj is one line of JSON");
+    assert!(json.get("premises").is_none(), "{}", run.out);
     assert_eq!(
-        json["premises"],
-        serde_json::json!(["ub-free"]),
-        "{}",
-        run.out
-    );
-    assert!(
-        json["proof"]["compiler_inserted"].as_u64() > Some(0),
+        json["proof"]["compiler_inserted"].as_u64(),
+        Some(0),
         "{}",
         run.out
     );

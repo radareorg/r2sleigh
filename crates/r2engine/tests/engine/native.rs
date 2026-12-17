@@ -6425,10 +6425,10 @@ const CANARY_CHECKED: &[u8] = &[
     0xeb, 0xfe, // 1030 jmp 0x1030
 ];
 
-/// Under `Premise::UbFreeSource` the canary still holds the guard, so the check passes: the
-/// rendering reads no thread pointer, calls nothing, and says which premise it assumed.
+/// No frame address escapes, so no store reaches the canary and the check passes: the rendering
+/// reads no thread pointer, calls nothing, and rests on no premise (D800).
 #[test]
-fn a_stack_protector_check_is_compiler_inserted_under_a_ub_free_source() {
+fn a_stack_protector_check_no_store_reaches_is_compiler_inserted() {
     let machine = Machine::on("x86-64", "x86-64", 64, Platform::Linux);
     let program = Halting {
         fixture: Fixture {
@@ -6445,15 +6445,50 @@ fn a_stack_protector_check_is_compiler_inserted_under_a_ub_free_source() {
         "{output}"
     );
     assert!(!output.contains("fcn_1030"), "{output}");
-    assert!(
-        output.contains("compiler-inserted (assuming ub-free)"),
-        "{output}"
-    );
-    // The analysis says what it decided under, whatever the ledger keeps of the check.
-    assert_eq!(
-        response.premises,
-        std::collections::BTreeSet::from([r2source::Premise::UbFreeSource])
-    );
+    assert!(output.contains("compiler-inserted"), "{output}");
+    assert!(!output.contains("assuming ub-free"), "{output}");
+    assert!(response.premises.is_empty(), "{:?}", response.premises);
+}
+
+/// `buf` at `rsp` goes to a callee that writes `[rdi + 8]`, the canary: a store may reach it, so
+/// the check renders, its compare and its call that does not return (D800).
+const CANARY_REACHED_BY_A_CALLEE: &[u8] = &[
+    0x48, 0x83, 0xec, 0x18, // 1000 sub rsp, 0x18
+    0x64, 0x48, 0x8b, 0x04, 0x25, 0x28, 0x00, 0x00, 0x00, // 1004 mov rax, fs:[0x28]
+    0x48, 0x89, 0x44, 0x24, 0x08, // 100d mov [rsp + 8], rax
+    0x48, 0x89, 0xe7, // 1012 mov rdi, rsp
+    0xe8, 0x26, 0x00, 0x00, 0x00, // 1015 call 0x1040
+    0x48, 0x8b, 0x54, 0x24, 0x08, // 101a mov rdx, [rsp + 8]
+    0x64, 0x48, 0x2b, 0x14, 0x25, 0x28, 0x00, 0x00, 0x00, // 101f sub rdx, fs:[0x28]
+    0x75, 0x05, // 1028 jne 0x102f
+    0x48, 0x83, 0xc4, 0x18, // 102a add rsp, 0x18
+    0xc3, // 102e ret
+    0xe8, 0x04, 0x00, 0x00, 0x00, // 102f call 0x1038
+    0x90, 0x90, 0x90, 0x90, // 1034 padding
+    0xeb, 0xfe, // 1038 jmp 0x1038
+    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // 103a padding
+    0x48, 0xc7, 0x47, 0x08, 0x00, 0x00, 0x00, 0x00, // 1040 mov qword [rdi + 8], 0
+    0xc3, // 1048 ret
+    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // 1049 padding
+];
+
+#[test]
+fn a_stack_protector_check_a_store_may_reach_renders() {
+    let machine = Machine::on("x86-64", "x86-64", 64, Platform::Linux);
+    let program = Halting {
+        fixture: Fixture {
+            bytes: CANARY_REACHED_BY_A_CALLEE.to_vec(),
+            name: "canary_reached_by_a_callee",
+        },
+        halts: 0x1038,
+    };
+    let response = decompile(&machine.target(), &program, BASE).expect("decompile");
+    let output = response.output.text();
+    assert!(output.contains("fcn_1038"), "{output}");
+    assert!(!thread_pointer_versions(output).is_empty(), "{output}");
+    assert!(!output.contains("compiler-inserted"), "{output}");
+    assert!(!output.contains("assuming ub-free"), "{output}");
+    assert!(response.premises.is_empty(), "{:?}", response.premises);
 }
 
 /// The guard's address (`fs_base + 0x28`) is the check's too: staged counts no residual for it
@@ -6473,10 +6508,8 @@ fn a_staged_stack_protector_check_owns_the_guard_address() {
     let proof = (output.lines())
         .find(|line| line.contains("r2dec proof:"))
         .unwrap_or_else(|| panic!("a proof line: {output}"));
-    assert!(
-        proof.contains("compiler-inserted (assuming ub-free)"),
-        "{proof}"
-    );
+    assert!(proof.contains("compiler-inserted"), "{proof}");
+    assert!(!proof.contains("assuming ub-free"), "{proof}");
     assert!(
         !proof.contains("residual") && !proof.contains("unaccounted"),
         "{proof}"
@@ -6711,7 +6744,7 @@ const CANARY_INSIDE_A_WRITE: &[u8] = &[
 ];
 
 /// The canary lies inside `clear`'s write, so it ends no escape run: `buf`'s run is one object up
-/// to the local. The declared-slot rule ended it at the canary, and the call had no C (D290).
+/// to the local (D290), and `clear` writes the canary, so the check stays (D800).
 #[test]
 fn a_canary_inside_a_callee_write_ends_no_escape_run() {
     let machine = Machine::on("x86-64", "x86-64", 64, Platform::Linux);
@@ -6724,7 +6757,8 @@ fn a_canary_inside_a_callee_write_ends_no_escape_run() {
     };
     let response = decompile(&machine.target(), &program, BASE).expect("decompile");
     let text = response.output.text();
-    assert!(text.contains("compiler-inserted"), "{text}");
+    assert!(!text.contains("compiler-inserted"), "{text}");
+    assert!(text.contains("fcn_1060"), "{text}");
     assert!(text.contains("fcn_1050((r2sleigh_word_u64*)"), "{text}");
     assert!(text.contains("(uint32_t)5U);"), "{text}");
     assert!(!text.contains("CallNotRendered"), "{text}");
@@ -7511,10 +7545,8 @@ fn a_stack_protector_check_whose_failure_calls_through_a_slot_is_decided() {
         output.contains("return r2sleigh_carrier_u32(0);"),
         "{output}"
     );
-    assert!(
-        output.contains("compiler-inserted (assuming ub-free)"),
-        "{output}"
-    );
+    assert!(output.contains("compiler-inserted"), "{output}");
+    assert!(!output.contains("assuming ub-free"), "{output}");
     // A slot the program says nothing about may come back, and then nothing proves a protector.
     let silent = Fixture {
         bytes: CANARY_CHECKED_THROUGH_A_SLOT.to_vec(),
@@ -9026,10 +9058,15 @@ const EDGE_COPY_GAP: &[u8] = &[
 
 #[test]
 fn a_frame_address_a_vector_loop_walks_is_carried_on_its_edge() {
-    // The protector's failure is `call 0x230`, which the program states never returns.
+    // The protector's failure is `call 0x230`, which the program states never returns; the
+    // unbounded byte index may reach the canary, so the check and its slot stay (D800).
     let text = sited_staged_halting("x86-64", "shape_byte_indexed_buffer", EDGE_COPY_GAP, 0x230);
     assert!(!text.contains("ValuesNotRendered"), "{text}");
-    assert!(text.contains("(frame + 8U) + (uint64_t)8U);"), "{text}");
+    assert!(
+        text.contains("rax_6 = (uint64_t)((uint64_t)(frame + 24U) + (uint64_t)8U);"),
+        "{text}"
+    );
+    assert!(!text.contains("compiler-inserted"), "{text}");
 }
 
 /// A loop around `call r12` passing `&frame[8]` (never stored): the stack pointer the loop carries

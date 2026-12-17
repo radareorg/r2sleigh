@@ -61,7 +61,7 @@ impl Definitions {
         let mut positions = IdMap::new(func.id_limit());
         let mut phi_blocks = IdMap::new(values);
         // What the frame questions ask `constant` of, gathered here so no build rescans the ops.
-        let (mut amounts, mut loads) = (Vec::new(), Vec::new());
+        let (mut amounts, mut accessed) = (Vec::new(), Vec::new());
         for addr in func.block_addrs() {
             let Some(block) = func.get_block(*addr) else {
                 continue;
@@ -77,10 +77,11 @@ impl Definitions {
                 positions.insert(id, (*addr, index));
                 match op {
                     SSAOp::IntAdd { a, b, .. } => amounts.extend([*a, *b]),
-                    SSAOp::IntSub { b, .. } | SSAOp::Store { val: b, .. } => amounts.push(*b),
-                    SSAOp::Load { addr, .. } => loads.push(*addr),
+                    SSAOp::IntSub { b, .. } => amounts.push(*b),
+                    SSAOp::Store { val, .. } => amounts.push(*val),
                     _ => {}
                 }
+                accessed.extend(accessed_address(op));
                 if let Some(dst) = op.dst() {
                     defs.insert(*dst, (id, op.clone()));
                 }
@@ -105,9 +106,10 @@ impl Definitions {
         fold(func, defs, constants, &mut pending, amounts);
         definitions.index_chains(func);
         definitions.solve_merges(func);
-        // What `absolute` is asked, each load address's root, once the merges are solved.
+        // What `absolute` is asked, each load or store address's root (D800's guard store), once
+        // the merges are solved.
         let mut constants = std::mem::take(&mut definitions.constants);
-        let roots = (loads.into_iter()).map(|addr| definitions.affine(func, addr).0);
+        let roots = (accessed.into_iter()).map(|addr| definitions.affine(func, addr).0);
         fold(func, &definitions.defs, &mut constants, &mut pending, roots);
         definitions.constants = constants;
         definitions
@@ -218,7 +220,7 @@ impl Definitions {
     }
 
     /// The constant a value computes to at its width, its bits as an offset, for an add or subtract
-    /// amount, a stored value or a load address's root. `O(1)`.
+    /// amount, a stored value or a load or store address's root. `O(1)`.
     pub(crate) fn constant(&self, func: &SSAFunction, var: VarId) -> Option<i64> {
         let bits = func.var(var).constant_bits();
         let folded = || self.constants.get(var).copied().flatten();
@@ -301,6 +303,14 @@ impl Definitions {
             }
             _ => None,
         }
+    }
+}
+
+/// The address a load or store reads or writes through: its root is asked at build (D800).
+const fn accessed_address(op: &SSAOp<VarId>) -> Option<VarId> {
+    match op {
+        SSAOp::Load { addr, .. } | SSAOp::Store { addr, .. } => Some(*addr),
+        _ => None,
     }
 }
 
@@ -435,6 +445,36 @@ mod tests {
             _ => None,
         });
         let (_, address, _) = defs.load(&func, loaded.expect("load")).expect("a load");
+        assert_eq!(defs.absolute(&func, address), Some(0x1000));
+    }
+
+    /// A store's address rooted at `0x1 << 0xc` is folded at build, as a load's is: D800 asks
+    /// whether it writes the guard.
+    #[test]
+    fn a_store_through_a_folded_root_is_at_its_absolute_address() {
+        let mut arch = ArchSpec::new("aarch64");
+        arch.addr_size = 8;
+        arch.add_register(RegisterDef::new("x0", 0, 8));
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.push(R2ILOp::IntLeft {
+            dst: Varnode::unique(0, 8),
+            a: Varnode::constant(1, 8),
+            b: Varnode::constant(0xc, 4),
+        });
+        block.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0, 8),
+            val: Varnode::register(0, 8),
+        });
+        let func =
+            SSAFunction::from_blocks_raw(&[block], Some(&crate::Arch::from(arch))).expect("ssa");
+        let defs = Definitions::of(&func);
+        let block = func.get_block(0x1000).expect("block");
+        let address = (block.ops().iter()).find_map(|op| match op {
+            SSAOp::Store { addr, .. } => Some(*addr),
+            _ => None,
+        });
+        let address = defs.affine(&func, address.expect("store"));
         assert_eq!(defs.absolute(&func, address), Some(0x1000));
     }
 

@@ -400,7 +400,12 @@
    "status": "residual-trap"
   },
   "tests/corpus/branchy.c::gcc-O0::main": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `main` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/corpus/branchy.c::gcc-O0::mask_probe": {
    "status": "equal"
@@ -512,11 +517,11 @@
    "status": "equal"
   },
   "tests/corpus/branchy.c::gcc-O1::main": {
-   "cause": "paired_sum_diff writes only DL (`sete %dl`) and then reads EDX whole (`and %edx,%eax`), though its result keeps only the low byte; its interface therefore admits EDX as a third parameter, and main passes it RDX, which nothing assigns (never-assigned), so the call's third argument is a residual. Demanded bytes across the call would leave EDX's upper bytes no parameter. Before, this record carried the SSP canary's cause, which no longer describes it.",
+   "cause": "D800: no proof says the canary of `main` is unwritten, so its stack-protector check renders and the first trap is its guard read of the thread pointer, held from entry. Behind it (B, crates/r2ssa/src/demand.rs): paired_sum_diff writes only DL (`sete %dl`) and then reads EDX whole (`and %edx,%eax`), though its result keeps only the low byte; its interface therefore admits EDX as a third parameter, and main passes it RDX, which nothing assigns (never-assigned), so the call's third argument is a residual. Demanded bytes across the call would leave EDX's upper bytes no parameter. Before, this record carried the SSP canary's cause, which no longer describes it.",
    "compared": "output",
-   "owner": "B",
-   "reason": "r2sleigh_residual_u64 never-assigned",
-   "site": "crates/r2ssa/src/demand.rs",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
    "status": "residual-trap"
   },
   "tests/corpus/branchy.c::gcc-O1::mask_probe": {
@@ -626,11 +631,11 @@
    "status": "equal"
   },
   "tests/corpus/branchy.c::gcc-O2::main": {
-   "cause": "paired_sum_diff writes only DL (`sete %dl`) and then reads EDX whole (`and %edx,%eax`), though its result keeps only the low byte; its interface therefore admits EDX as a third parameter, and main passes it RDX, which nothing assigns (never-assigned), so the call's third argument is a residual. Demanded bytes across the call would leave EDX's upper bytes no parameter. Before, this record carried the SSP canary's cause, which no longer describes it.",
+   "cause": "D800: no proof says the canary of `main` is unwritten, so its stack-protector check renders and the first trap is its guard read of the thread pointer, held from entry. Behind it (B, crates/r2ssa/src/demand.rs): paired_sum_diff writes only DL (`sete %dl`) and then reads EDX whole (`and %edx,%eax`), though its result keeps only the low byte; its interface therefore admits EDX as a third parameter, and main passes it RDX, which nothing assigns (never-assigned), so the call's third argument is a residual. Demanded bytes across the call would leave EDX's upper bytes no parameter. Before, this record carried the SSP canary's cause, which no longer describes it.",
    "compared": "output",
-   "owner": "B",
-   "reason": "r2sleigh_residual_u64 never-assigned",
-   "site": "crates/r2ssa/src/demand.rs",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
    "status": "residual-trap"
   },
   "tests/corpus/branchy.c::gcc-O2::mask_probe": {
@@ -1400,10 +1405,20 @@
    "status": "equal"
   },
   "tests/corpus/shapes.c::gcc-O0::shape_byte_indexed_buffer": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `shape_byte_indexed_buffer` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O0::shape_call_chain": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `shape_call_chain` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O0::shape_function_pointer": {
    "cause": "[P7, #264] The function's own indirect call (through its table of function pointers, or a pointer it was passed) states no arity, so the call is a counted residual instead of taking the registers written before it as its arguments. Closing fact: the common prototype of the call's target set (P7's indirect-call arity, SM).",
@@ -1423,7 +1438,12 @@
    "status": "equal"
   },
   "tests/corpus/shapes.c::gcc-O0::shape_pointer_to_pointer": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `shape_pointer_to_pointer` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O0::shape_recurse_direct": {
    "status": "equal"
@@ -1435,7 +1455,12 @@
    "status": "equal"
   },
   "tests/corpus/shapes.c::gcc-O0::shape_stack_buffer": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `shape_stack_buffer` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O0::shape_stash": {
    "status": "equal"
@@ -1444,16 +1469,31 @@
    "status": "equal"
   },
   "tests/corpus/shapes.c::gcc-O0::shape_struct_array": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `shape_struct_array` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O0::shape_struct_pointer": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `shape_struct_pointer` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O0::shape_struct_value": {
    "status": "equal"
   },
   "tests/corpus/shapes.c::gcc-O0::shape_variadic": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `shape_variadic` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O0::shape_variadic_local": {
    "status": "equal"
@@ -1512,15 +1552,20 @@
    "status": "equal"
   },
   "tests/corpus/shapes.c::gcc-O1::shape_byte_indexed_buffer": {
-   "cause": "S27 (FrameReach): the byte buffer is walked through an address the object model places in the unknown object, so its frame now escapes as one array and the buffer's byte store is spelled (base: StoreNotSpelled at the first loop's store; head renders it, residuals 51 to 15 at gcc-O1, 56 to 14 at gcc-O2, 45 to 15 at clang-O1). The trap moves to the read-back term the staged path does not spell yet (TermNotSpelled); D260 owns the frame extent (doc/adr-call-boundary.md, \"S27 as built\").",
+   "cause": "D800: no proof says the canary of `shape_byte_indexed_buffer` is unwritten, so its stack-protector check renders and the first trap is its guard read of the thread pointer, held from entry. Behind it (P4, crates/r2ssa/src/semantic/frame_reach.rs): S27 (FrameReach): the byte buffer is walked through an address the object model places in the unknown object, so its frame now escapes as one array and the buffer's byte store is spelled (base: StoreNotSpelled at the first loop's store; head renders it, residuals 51 to 15 at gcc-O1, 56 to 14 at gcc-O2, 45 to 15 at clang-O1). The trap moves to the read-back term the staged path does not spell yet (TermNotSpelled); D260 owns the frame extent (doc/adr-call-boundary.md, \"S27 as built\").",
    "compared": "output",
    "owner": "P4",
-   "reason": "r2sleigh_residual_void gap:TermNotSpelled",
-   "site": "crates/r2ssa/src/semantic/frame_reach.rs",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
    "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O1::shape_call_chain": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `shape_call_chain` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O1::shape_function_pointer": {
    "cause": "[P7, #264] The function's own indirect call (through its table of function pointers, or a pointer it was passed) states no arity, so the call is a counted residual instead of taking the registers written before it as its arguments. Closing fact: the common prototype of the call's target set (P7's indirect-call arity, SM).",
@@ -1540,7 +1585,12 @@
    "status": "equal"
   },
   "tests/corpus/shapes.c::gcc-O1::shape_pointer_to_pointer": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `shape_pointer_to_pointer` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O1::shape_recurse_direct": {
    "status": "equal"
@@ -1552,7 +1602,12 @@
    "status": "equal"
   },
   "tests/corpus/shapes.c::gcc-O1::shape_stack_buffer": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `shape_stack_buffer` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O1::shape_stash": {
    "status": "equal"
@@ -1561,16 +1616,31 @@
    "status": "equal"
   },
   "tests/corpus/shapes.c::gcc-O1::shape_struct_array": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `shape_struct_array` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O1::shape_struct_pointer": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `shape_struct_pointer` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O1::shape_struct_value": {
    "status": "equal"
   },
   "tests/corpus/shapes.c::gcc-O1::shape_variadic": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `shape_variadic` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O1::shape_variadic_local": {
    "status": "equal"
@@ -1629,15 +1699,20 @@
    "status": "equal"
   },
   "tests/corpus/shapes.c::gcc-O2::shape_byte_indexed_buffer": {
-   "cause": "S27 (FrameReach): the byte buffer is walked through an address the object model places in the unknown object, so its frame now escapes as one array and the buffer's byte store is spelled (base: StoreNotSpelled at the first loop's store; head renders it, residuals 51 to 15 at gcc-O1, 56 to 14 at gcc-O2, 45 to 15 at clang-O1). The trap moves to the read-back term the staged path does not spell yet (TermNotSpelled); D260 owns the frame extent (doc/adr-call-boundary.md, \"S27 as built\").",
+   "cause": "D800: no proof says the canary of `shape_byte_indexed_buffer` is unwritten, so its stack-protector check renders and the first trap is its guard read of the thread pointer, held from entry. Behind it (P4, crates/r2ssa/src/semantic/frame_reach.rs): S27 (FrameReach): the byte buffer is walked through an address the object model places in the unknown object, so its frame now escapes as one array and the buffer's byte store is spelled (base: StoreNotSpelled at the first loop's store; head renders it, residuals 51 to 15 at gcc-O1, 56 to 14 at gcc-O2, 45 to 15 at clang-O1). The trap moves to the read-back term the staged path does not spell yet (TermNotSpelled); D260 owns the frame extent (doc/adr-call-boundary.md, \"S27 as built\").",
    "compared": "output",
    "owner": "P4",
-   "reason": "r2sleigh_residual_void gap:TermNotSpelled",
-   "site": "crates/r2ssa/src/semantic/frame_reach.rs",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
    "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O2::shape_call_chain": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `shape_call_chain` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O2::shape_function_pointer": {
    "cause": "[P7, #264] The function's own indirect call (through its table of function pointers, or a pointer it was passed) states no arity, so the call is a counted residual instead of taking the registers written before it as its arguments. Closing fact: the common prototype of the call's target set (P7's indirect-call arity, SM).",
@@ -1657,7 +1732,12 @@
    "status": "equal"
   },
   "tests/corpus/shapes.c::gcc-O2::shape_pointer_to_pointer": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `shape_pointer_to_pointer` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O2::shape_recurse_direct": {
    "status": "equal"
@@ -1669,7 +1749,12 @@
    "status": "equal"
   },
   "tests/corpus/shapes.c::gcc-O2::shape_stack_buffer": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `shape_stack_buffer` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O2::shape_stash": {
    "status": "equal"
@@ -1681,13 +1766,23 @@
    "status": "equal"
   },
   "tests/corpus/shapes.c::gcc-O2::shape_struct_pointer": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `shape_struct_pointer` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O2::shape_struct_value": {
    "status": "equal"
   },
   "tests/corpus/shapes.c::gcc-O2::shape_variadic": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `shape_variadic` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/corpus/shapes.c::gcc-O2::shape_variadic_local": {
    "status": "equal"
@@ -2477,7 +2572,12 @@
    "status": "equal"
   },
   "tests/gold/manual_limits.c::gcc-O0::main": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `main` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/gold/manual_limits.c::gcc-O0::mem_scan2": {
    "status": "equal"
@@ -2501,7 +2601,12 @@
    "status": "equal"
   },
   "tests/gold/manual_limits.c::gcc-O1::main": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `main` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/gold/manual_limits.c::gcc-O1::mem_scan2": {
    "status": "equal"
@@ -2525,7 +2630,12 @@
    "status": "equal"
   },
   "tests/gold/manual_limits.c::gcc-O2::main": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `main` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/gold/manual_limits.c::gcc-O2::mem_scan2": {
    "status": "equal"
@@ -2755,7 +2865,12 @@
    "status": "equal"
   },
   "tests/gold/review.c::gcc-O0::main": {
-   "status": "equal"
+   "cause": "D800 honest residual: no proof says the canary of `main` is unwritten (a frame address escapes below it), so its stack-protector check renders, and its guard reads name the thread pointer, held from entry, which C cannot name.",
+   "compared": "output",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
+   "status": "residual-trap"
   },
   "tests/gold/review.c::gcc-O0::mul_div": {
    "status": "equal"
@@ -2805,11 +2920,11 @@
    "status": "equal"
   },
   "tests/gold/review.c::gcc-O1::main": {
-   "cause": "D200 removed the XMM0 never-assigned residual (u128) that trapped first; the first trap is now the call to `dispatch`, whose arity is a floor of 2 while the call writes 3 (CallNotRendered, D37; caller writes never raise arity, D166).",
+   "cause": "D800: no proof says the canary of `main` is unwritten, so its stack-protector check renders and the first trap is its guard read of the thread pointer, held from entry. Behind it (P7, crates/r2dec/src/ast.rs): D200 removed the XMM0 never-assigned residual (u128) that trapped first; the first trap is now the call to `dispatch`, whose arity is a floor of 2 while the call writes 3 (CallNotRendered, D37; caller writes never raise arity, D166).",
    "compared": "output",
-   "owner": "P7",
-   "reason": "r2sleigh_residual_void gap:CallNotRendered",
-   "site": "crates/r2dec/src/ast.rs",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
    "status": "residual-trap"
   },
   "tests/gold/review.c::gcc-O1::mul_div": {
@@ -2870,11 +2985,11 @@
    "status": "equal"
   },
   "tests/gold/review.c::gcc-O2::main": {
-   "cause": "S31b (D319) decided avg's double: fact keeps XMM0, so main's read of it after the two calls is avg's result and the never-assigned XMM0 residual (u128) is gone; the first trap is now the call to `dispatch`, whose arity is a floor of 1 while the call writes 3 (CallNotRendered, D37; caller writes never raise arity, D166).",
+   "cause": "D800: no proof says the canary of `main` is unwritten, so its stack-protector check renders and the first trap is its guard read of the thread pointer, held from entry. Behind it (P7, crates/r2dec/src/ast.rs): S31b (D319) decided avg's double: fact keeps XMM0, so main's read of it after the two calls is avg's result and the never-assigned XMM0 residual (u128) is gone; the first trap is now the call to `dispatch`, whose arity is a floor of 1 while the call writes 3 (CallNotRendered, D37; caller writes never raise arity, D166).",
    "compared": "output",
-   "owner": "P7",
-   "reason": "r2sleigh_residual_void gap:CallNotRendered",
-   "site": "crates/r2dec/src/ast.rs",
+   "owner": "P4",
+   "reason": "r2sleigh_residual_u64 held-from-entry",
+   "site": "crates/r2ssa/src/stack_protector.rs",
    "status": "residual-trap"
   },
   "tests/gold/review.c::gcc-O2::mul_div": {

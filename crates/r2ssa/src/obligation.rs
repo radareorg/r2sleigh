@@ -185,8 +185,8 @@ obligation_kinds! {
     /// `nop dword [rax]` is the case that matters, and calling it unknown
     /// refused eight otherwise-complete functions.
     NoNativeSemantics,
-    /// An instruction of a stack-protector failure path a decided check removed
-    /// (`crate::stack_protector`), which the program never reaches under `Premise::UbFreeSource`.
+    /// An instruction of a compiler-inserted failure path a decided check removed: a canary no store
+    /// reaches (`crate::stack_protector`, D800), a `/GS` check under `Premise::UbFreeSource`.
     CompilerInserted,
     LoopCarriedState,
     LiveStateTransition,

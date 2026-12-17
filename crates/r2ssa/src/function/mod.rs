@@ -3586,14 +3586,16 @@ pub struct SSAFunction {
     /// operations, so it is no longer one of the function's memory
     /// operations, and every layer that counts those has to agree.
     promoted_slots: BTreeSet<(u64, usize)>,
-    /// The operations a decided compiler-inserted check is: a canary (under `Premise::UbFreeSource`)
-    /// or a runtime's stack bound (by its model).
+    /// The operations a decided compiler-inserted check is: a canary no store reaches (D800), a `/GS`
+    /// check (under `Premise::UbFreeSource`) or a runtime's stack bound (by its model).
     compiler_inserted: crate::dense::IdSet<crate::arena::OpId>,
     /// The failure blocks a decided compiler-inserted check removed, by address and byte size; their instructions stay owed.
     compiler_inserted_blocks: BTreeMap<u64, u32>,
-    /// Each decided canary check's `reload - guard` and the block its passing edge alone enters.
+    /// What the decided checks rest on: none for a canary no store reaches (D800).
+    compiler_inserted_premises: BTreeSet<r2source::Premise>,
+    /// Each recognised canary check's `reload - guard` and the block its passing edge alone enters.
     passing_differences: Vec<(crate::value_table::VarId, u64)>,
-    /// Every decided canary check's difference, sorted: a write no C expression defines.
+    /// Every recognised canary check's difference, sorted: a write no C expression defines.
     checked_differences: Vec<crate::value_table::VarId>,
     /// The premises a rewrite of this function relied on, whatever later became of what it rewrote.
     premises: BTreeSet<r2source::Premise>,
@@ -4067,6 +4069,7 @@ impl Clone for SSAFunction {
             promoted_slots: self.promoted_slots.clone(),
             compiler_inserted: self.compiler_inserted.clone(),
             compiler_inserted_blocks: self.compiler_inserted_blocks.clone(),
+            compiler_inserted_premises: self.compiler_inserted_premises.clone(),
             passing_differences: self.passing_differences.clone(),
             checked_differences: self.checked_differences.clone(),
             premises: self.premises.clone(),
@@ -4844,13 +4847,24 @@ impl SSAFunction {
         &self.compiler_inserted
     }
 
+    /// Record a decided check's operations and removed blocks, and the premise it rests on, if any.
     pub(crate) fn record_compiler_inserted(
         &mut self,
         ops: crate::dense::IdSet<crate::arena::OpId>,
         blocks: BTreeMap<u64, u32>,
+        premise: Option<r2source::Premise>,
     ) {
         self.compiler_inserted.extend(ops.iter());
         self.compiler_inserted_blocks.extend(blocks);
+        if let Some(premise) = premise {
+            self.compiler_inserted_premises.insert(premise);
+            self.premises.insert(premise);
+        }
+    }
+
+    /// The premises the decided compiler-inserted checks rest on, apart from any the result does.
+    pub const fn compiler_inserted_premises(&self) -> &BTreeSet<r2source::Premise> {
+        &self.compiler_inserted_premises
     }
 
     pub(crate) fn record_passing_differences(

@@ -4518,8 +4518,8 @@ pub(crate) fn storage(arch: &ArchSpec, name: &str) -> Result<CanonicalStorageId,
         .ok_or_else(|| NativeRefusal::UnknownRegister(name.to_owned()))
 }
 
-/// The premises the engine grants every derivation: a UB-free source, so a stack-protector check
-/// passes (doc/adr-frame-model.md, P4.4), and frame isolation (D471, user ruling 2026-11-16).
+/// The premises the engine grants every derivation: a UB-free source (a `/GS` check passes, a read
+/// result exists) and frame isolation (D471, user ruling 2026-11-16).
 pub fn accepted_premises() -> std::collections::BTreeSet<r2source::Premise> {
     std::collections::BTreeSet::from([
         r2source::Premise::UbFreeSource,

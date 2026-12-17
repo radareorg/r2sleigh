@@ -56,6 +56,33 @@ const AT_ITS_COPY: &[u8] = &{
     code
 };
 
+/// [`AT_ITS_COPY`] storing 0 over the guard's copy inside the body (`adrp x9` in place of the frame
+/// record, `str xzr, [x9, #0x80]` in place of `mov w0, #7`): its two reads need not agree.
+const WRITING_ITS_COPY: &[u8] = &{
+    let mut code = [0u8; 0x88];
+    let mut at = 0;
+    while at < code.len() {
+        code[at] = AT_ITS_COPY[at];
+        at += 1;
+    }
+    let edits: [(usize, [u8; 4]); 3] = [
+        (0x04, [0x09, 0x00, 0x00, 0x90]), // adrp x9, 0x1000
+        (0x1c, [0x3f, 0x41, 0x00, 0xf9]), // str xzr, [x9, #0x80]: the guard's copy
+        (0x38, [0x1f, 0x20, 0x03, 0xd5]), // nop
+    ];
+    let mut edit = 0;
+    while edit < edits.len() {
+        let (at, bytes) = edits[edit];
+        let mut byte = 0;
+        while byte < 4 {
+            code[at + byte] = bytes[byte];
+            byte += 1;
+        }
+        edit += 1;
+    }
+    code
+};
+
 const F: u64 = BASE;
 
 fn functions(code: &'static [u8]) -> Literal {
@@ -118,10 +145,8 @@ fn proof(text: &str) -> &str {
 
 fn assert_elided(text: &str) {
     let proof = proof(text);
-    assert!(
-        proof.contains("compiler-inserted (assuming ub-free)"),
-        "{text}"
-    );
+    assert!(proof.contains("compiler-inserted"), "{text}");
+    assert!(!proof.contains("assuming ub-free"), "{text}");
     assert!(
         !proof.contains("residual") && !proof.contains("unaccounted"),
         "{text}"
@@ -146,6 +171,14 @@ fn a_canary_read_through_the_slot_its_import_binds_is_elided() {
 #[test]
 fn a_canary_read_at_its_copy_is_elided() {
     assert_elided(&rendered(copied(AT_ITS_COPY)));
+}
+
+/// The function stores over the guard, so no proof says the two reads agree: the check stays (D800).
+#[test]
+fn a_canary_whose_guard_the_function_writes_is_kept() {
+    let text = rendered(copied(WRITING_ITS_COPY));
+    assert_kept(&text);
+    assert!(text.contains("die"), "{text}");
 }
 
 /// A symbol named `__stack_chk_guard` at the word binds nothing: the loader writes no address there.
@@ -331,7 +364,7 @@ const POINTER_TABLE: &[u8] = &{
 };
 
 /// The canary at `sp + 0x48` lands inside the object at `sp + 0x10`, so it is no compiler slot
-/// ending the escaped run: before, the run stopped there and three table stores were not spelled.
+/// ending the escaped run, and the table's stores may reach it, so the check stays (D800).
 #[test]
 fn a_canary_inside_a_frame_object_does_not_end_its_escape() {
     let functions = [
@@ -349,6 +382,7 @@ fn a_canary_inside_a_frame_object_does_not_end_its_escape() {
         .response
         .output
         .into_text();
-    assert!(text.contains("compiler-inserted"), "{text}");
+    assert!(!text.contains("compiler-inserted"), "{text}");
+    assert!(text.contains("die();"), "{text}");
     assert!(!text.contains("NotSpelled"), "{text}");
 }

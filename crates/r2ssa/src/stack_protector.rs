@@ -1,10 +1,10 @@
-//! The stack-protector check, decided under `Premise::UbFreeSource` (doc/adr-frame-model.md, P4.4).
+//! The stack-protector check, decided where the frame walk proves the canary unwritten
+//! (doc/adr-frame-model.md, "D800 as built"); elsewhere it renders as code, under no premise.
 //!
 //! The guard is the memory the platform states it at (`r2abi::guard_row`): a word addressed from
 //! the entry value of a register the platform reserves, or a global the container binds. A
 //! check compares two reads of it, each direct or through a frame slot written once from one, and
-//! a mismatch leaves for a block that only calls a function that does not return. A UB-free source
-//! writes neither the guard nor outside its own objects, so both reads agree and the check passes.
+//! a mismatch leaves for a block that only calls a function that does not return.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -27,19 +27,18 @@ struct Check {
     pass_is_target: bool,
     fail: u64,
     inserted: IdSet<OpId>,
-    /// The guard read every other read of the check equals under the premise, and those rereads.
+    /// The guard read every other read of the check equals, and those rereads.
     first: VarId,
     rereads: IdMap<OpId, VarId>,
     /// The `reload - guard` (or `^`) the condition tests.
     difference: Option<VarId>,
+    /// The frame slots the first read reaches the compare through: none where both are direct.
+    canary: Vec<(Affine, u32)>,
 }
 
 /// Decide every stack-protector check the function holds; the operations each one inserted are
 /// recorded on the function for the certificate that elides them.
 pub(crate) fn decide(func: &mut SSAFunction, machine: &SourceMachineContext) {
-    if !machine.accepts(r2source::Premise::UbFreeSource) {
-        return;
-    }
     // Only the word the platform states: a thread-local variable read twice is no guard.
     let Some(guard) = Guard::of(machine) else {
         return;
@@ -49,25 +48,36 @@ pub(crate) fn decide(func: &mut SSAFunction, machine: &SourceMachineContext) {
         func.note_exhausted(exhausted);
     }
     let slots = SlotStores::of(func, &defs);
-    let checks = func
-        .block_addrs()
-        .iter()
+    let stack_pointer = machine.stack_pointer_carrier();
+    let recognised = (func.block_addrs().iter())
         .filter_map(|addr| check(func, &defs, &slots, guard, *addr))
         .collect::<Vec<_>>();
+    // Past a check's passing edge its difference is 0, decided or not: the branch states it.
+    let passing = (recognised.iter())
+        .filter_map(|check| {
+            let difference = check.difference?;
+            (func.predecessors(check.pass) == [check.block]).then_some((difference, check.pass))
+        })
+        .collect::<Vec<_>>();
+    let differences = recognised.iter().filter_map(|check| check.difference);
+    let differences = differences.collect::<Vec<_>>();
+    // A check is decided only on the proof (doc/adr-frame-model.md, "D800 as built").
+    let checks = if guard_written(func, &defs, guard) {
+        Vec::new()
+    } else {
+        (recognised.into_iter())
+            .filter(|check| canary_unwritten(func, stack_pointer, &check.canary))
+            .collect::<Vec<_>>()
+    };
     let mut checked = IdSet::default();
     checked.extend(checks.iter().flat_map(|check| check.inserted.iter()));
-    let unchecked = unchecked(
-        func,
-        &defs,
-        guard,
-        machine.stack_pointer_carrier(),
-        &checked,
-    );
+    let unchecked = unchecked(func, &defs, guard, stack_pointer, &checked);
+    func.record_passing_differences(passing);
+    func.record_checked_differences(differences);
     if checks.is_empty() && unchecked.is_empty() {
         return;
     }
     let mut decided = EditPlan::new();
-    let mut passing = Vec::new();
     let mut inserted = IdSet::default();
     for check in &checks {
         let op = if check.pass_is_target {
@@ -92,7 +102,7 @@ pub(crate) fn decide(func: &mut SSAFunction, machine: &SourceMachineContext) {
             pred: check.block,
         });
         inserted.extend(check.inserted.iter());
-        // Under the premise every reread holds what the first read did, so `reload - guard` is zero.
+        // Only the runtime writes the guard, so every reread holds the first read: `reload - guard` is 0.
         for (op, dst) in check.rereads.iter() {
             decided.replace(
                 op,
@@ -101,12 +111,6 @@ pub(crate) fn decide(func: &mut SSAFunction, machine: &SourceMachineContext) {
                     src: check.first,
                 },
             );
-        }
-        // Past the passing edge the difference is 0; read there only where that edge alone enters.
-        if let Some(difference) = check.difference
-            && func.predecessors(check.pass) == [check.block]
-        {
-            passing.push((difference, check.pass));
         }
     }
     inserted.extend(unchecked.iter());
@@ -150,11 +154,39 @@ pub(crate) fn decide(func: &mut SSAFunction, machine: &SourceMachineContext) {
         let addresses = inserted_addresses(func, &inserted, &[]);
         inserted.extend(addresses.iter());
     }
-    func.record_compiler_inserted(inserted, removed);
-    func.record_passing_differences(passing);
-    func.record_checked_differences(checks.iter().filter_map(|check| check.difference));
-    // Every decided check removed its failure edge, which holds only of a UB-free source.
-    func.record_premise(r2source::Premise::UbFreeSource);
+    func.record_compiler_inserted(inserted, removed, None);
+}
+
+/// Whether no write of the function reaches the canary: each slot is one exact store's, at an entry
+/// offset no escaped or opaque frame address may reach from below. O(slots x points).
+fn canary_unwritten(
+    func: &SSAFunction,
+    stack_pointer: Option<crate::CanonicalStorageId>,
+    canary: &[(Affine, u32)],
+) -> bool {
+    canary.iter().all(|((root, offset), width)| {
+        stack_pointer.is_some()
+            && func.var(*root).version == 0
+            && func.storage_of(*root) == stack_pointer
+            && (func.frame_points())
+                .is_some_and(|points| !points.may_reach_below(offset + i64::from(*width)))
+    })
+}
+
+/// Whether a store of the function writes the guard, which only the runtime does. O(ops).
+fn guard_written(func: &SSAFunction, defs: &Definitions, guard: Guard<'_>) -> bool {
+    (func.block_addrs().iter())
+        .filter_map(|addr| func.get_block(*addr))
+        .flat_map(|block| block.sited())
+        .any(|(_, op)| match op {
+            SSAOp::Store { addr, val, .. } => {
+                let address = defs.affine(func, *addr);
+                guard
+                    .read(func, defs, address, func.var(*val).size)
+                    .is_some()
+            }
+            _ => false,
+        })
 }
 
 /// gcc's prologue in a body that never returns: guard reads only unread frame slots hold, and those
@@ -207,16 +239,16 @@ fn unchecked(
             }
         }
     }
-    // The frame's one escape walk names the slot or not (D290); no walk names every slot.
-    let named = |lo: i64, hi: i64| {
+    // The frame's one escape walk may reach the slot or not (D800); no walk reaches every slot.
+    let reached = |end: i64| {
         func.frame_points()
-            .is_none_or(|points| points.names(lo, hi))
+            .is_none_or(|points| points.may_reach_below(end))
     };
     let unread_frame_slot = |addr: VarId, width: u32| {
         let (root, offset) = defs.affine(func, addr);
         let end = offset + i64::from(width);
         entry(root)
-            && !named(offset, end)
+            && !reached(end)
             && (read.get(root).into_iter().flatten()).all(|(lo, hi)| *hi <= offset || end <= *lo)
     };
     let mut inserted = IdSet::default();
@@ -378,12 +410,13 @@ impl SlotStores {
     }
 }
 
-/// One side of a check: the first read of the guard, the operations it took, and the rereads the
-/// premise equates with the first read.
+/// One side of a check: the first read of the guard, the operations it took, the rereads that
+/// equal the first read, and the frame slot it went through.
 struct GuardRead {
     first: (OpId, VarId),
     ops: Vec<OpId>,
     rereads: Vec<(OpId, VarId)>,
+    slot: Option<(Affine, u32)>,
 }
 
 fn guard_read(
@@ -400,6 +433,7 @@ fn guard_read(
             first: (load, loaded),
             ops: vec![load],
             rereads: Vec::new(),
+            slot: None,
         });
     }
     // A reload of a frame slot whose only writer, run before it, stored a direct read of the guard.
@@ -416,6 +450,7 @@ fn guard_read(
         first: (guard_load, first),
         ops: vec![load, store, guard_load],
         rereads: vec![(load, loaded)],
+        slot: Some((address, width)),
     })
 }
 
@@ -606,6 +641,7 @@ fn check(
         first: first.1,
         rereads,
         difference,
+        canary: left.slot.into_iter().chain(right.slot).collect(),
     })
 }
 
@@ -710,6 +746,92 @@ pub(crate) mod tests {
         }
     }
 
+    /// The canary at `rsp - 8` written once from the guard at `fs:[0x28]`, the guard written too when
+    /// `overwrite`: the function, its canary slot and the guard.
+    fn canary(overwrite: bool) -> (SSAFunction, Vec<(Affine, u32)>, r2source::SourceStackGuard) {
+        let mut entry = R2ILBlock::new(0x1000, 0x10);
+        entry.push(add(
+            Varnode::unique(0x10, 8),
+            Varnode::register(FS, 8),
+            0x28,
+        ));
+        entry.push(load(Varnode::register(0, 8), Varnode::unique(0x10, 8)));
+        entry.push(R2ILOp::IntSub {
+            dst: Varnode::unique(0x20, 8),
+            a: Varnode::register(RSP, 8),
+            b: Varnode::constant(8, 8),
+        });
+        entry.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x20, 8),
+            val: Varnode::register(0, 8),
+        });
+        if overwrite {
+            entry.push(R2ILOp::Store {
+                space: SpaceId::Ram,
+                addr: Varnode::unique(0x10, 8),
+                val: Varnode::register(0x38, 8),
+            });
+        }
+        entry.push(R2ILOp::Return {
+            target: Varnode::register(0, 8),
+        });
+        let func = function(&[entry]);
+        let defs = Definitions::of(&func);
+        let slot = (ops(&func).into_iter()).find_map(|(_, op)| match op {
+            SSAOp::Store { addr, .. } => Some(defs.affine(&func, addr)),
+            _ => None,
+        });
+        let guard = r2source::SourceStackGuard {
+            base: storage(FS),
+            offset: 0x28,
+            width: 8,
+        };
+        (func, vec![(slot.expect("the canary store"), 8)], guard)
+    }
+
+    fn storage(offset: u64) -> crate::CanonicalStorageId {
+        crate::CanonicalStorageId {
+            space: crate::CanonicalStorageSpace::Register,
+            offset,
+            size: 8,
+        }
+    }
+
+    /// D800: a canary is unwritten only where no frame address that may write reaches below its
+    /// end; a function that stores over the guard proves no check.
+    #[test]
+    fn a_store_that_may_reach_the_canary_keeps_the_check() {
+        let (mut func, slot, guard) = canary(false);
+        let rsp = Some(storage(RSP));
+        assert!(
+            !canary_unwritten(&func, rsp, &slot),
+            "no frame walk proves nothing"
+        );
+        func.restate_frame_points(crate::semantic::FramePoints::default());
+        assert!(canary_unwritten(&func, rsp, &slot));
+        assert!(!canary_unwritten(&func, None, &slot));
+        assert!(!canary_unwritten(&func, Some(storage(0x38)), &slot));
+        for (at, upward, unwritten) in [
+            (-64, false, false),
+            (-64, true, false),
+            (-4, true, false),
+            (0, true, true),
+        ] {
+            func.restate_frame_points(crate::semantic::FramePoints::escaping(at, upward));
+            assert_eq!(
+                canary_unwritten(&func, rsp, &slot),
+                unwritten,
+                "{at} {upward}"
+            );
+        }
+        let defs = Definitions::of(&func);
+        assert!(!guard_written(&func, &defs, Guard::Slot(&guard)));
+        let (written, _, _) = canary(true);
+        let defs = Definitions::of(&written);
+        assert!(guard_written(&written, &defs, Guard::Slot(&guard)));
+    }
+
     /// The address arithmetic only inserted loads read is taken; arithmetic another reader sees,
     /// or a load not inserted reads, stays.
     #[test]
@@ -812,11 +934,6 @@ pub(crate) mod tests {
             at(|op| matches!(op, SSAOp::Load { .. })),
             at(|op| matches!(op, SSAOp::Store { .. })),
         );
-        let storage = |offset| crate::CanonicalStorageId {
-            space: crate::CanonicalStorageSpace::Register,
-            offset,
-            size: 8,
-        };
         let guard = r2source::SourceStackGuard {
             base: storage(FS),
             offset: 0x28,

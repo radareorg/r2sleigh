@@ -83,8 +83,7 @@ pub(crate) fn decide(func: &mut SSAFunction, machine: &SourceMachineContext) {
     func.apply_edits(decided);
     let addresses = crate::stack_protector::inserted_addresses(func, &inserted, &[]);
     inserted.extend(addresses.iter());
-    func.record_compiler_inserted(inserted, removed);
-    func.record_premise(r2source::Premise::GoRuntime);
+    func.record_compiler_inserted(inserted, removed, Some(r2source::Premise::GoRuntime));
 }
 
 /// Remove each failing block only the decided checks reach, with its edge back to the entry.

@@ -105,20 +105,28 @@ struct ops;
 
 int64_t ops_make(struct ops* o, int32_t n)
 {
+    __attribute__((noreturn)) void __stack_chk_fail(void);
+
     uint64_t tmp_40144e_8_1;
     uint64_t tmp_401451_8_1;
     uint64_t rax_4;
+    uint64_t tmp_40145a_8_1;
+    uint64_t tmp_40145f_8_1;
     _Alignas(16) uint8_t frame[56];
 
-    /* r2dec proof: 1 construct is marked below; 26 source obligations: 9 rendered, 9 elided, 0 refused, 3 compiler-inserted (assuming ub-free), 5 residual; 4 statements rendered; an indirect call writes no frame slot this function did not expose (assuming frame-isolation) */
+    /* r2dec proof: 3 constructs are marked below; 42 source obligations: 21 rendered, 13 elided, 0 refused, 8 residual; 9 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 callee prototype supplied by the source; an indirect call writes no frame slot this function did not expose (assuming frame-isolation) */
     {
+        r2sleigh_store_u64((void*)((uint64_t)(frame + 16U) + (uint64_t)24U), (uint64_t)r2sleigh_load_u64((void*)(uint64_t)((uint64_t)r2sleigh_residual_u64(1) + (uint64_t)40U)));
         tmp_40144e_8_1 = r2sleigh_load_u64((void*)((uint64_t)o + (uint64_t)7U * 8U));
-        r2sleigh_residual_void(1); /* r2dec gap: CallNotRendered at 0x401430:40 covering 1 op (render::values): call to an indirect target: argument slot 1 may hand on what this function was passed */
+        r2sleigh_residual_void(2); /* r2dec gap: CallNotRendered at 0x401430:40 covering 1 op (render::values): call to an indirect target: argument slot 1 may hand on what this function was passed */
         tmp_401451_8_1 = r2sleigh_load_u64((void*)((uint64_t)(frame + 16U) + (uint64_t)8U));
         rax_4 = (uint64_t)((uint64_t)tmp_401451_8_1 + (uint64_t)1U);
-        {
-            return (int64_t)rax_4;
+        tmp_40145a_8_1 = r2sleigh_load_u64((void*)((uint64_t)(frame + 16U) + (uint64_t)24U));
+        tmp_40145f_8_1 = r2sleigh_load_u64((void*)(uint64_t)((uint64_t)r2sleigh_residual_u64(3) + (uint64_t)40U));
+        if ((uint8_t)((uint64_t)tmp_40145a_8_1 != (uint64_t)tmp_40145f_8_1)) {
+            __stack_chk_fail();
         }
+        return (int64_t)rax_4;
     }
 }
 

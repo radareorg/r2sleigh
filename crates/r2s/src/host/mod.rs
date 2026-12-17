@@ -1905,6 +1905,7 @@ mod tests {
             "function_name find 0x100014b5",
             "function_name dispatch 0x10001521",
             "function_name printf 0x100010a0",
+            "function_name __stack_chk_fail 0x10001090",
         ];
         assert_eq!(main, golden);
         let fact = targets(BASE + 0x1362, &mut host);

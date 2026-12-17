@@ -163,8 +163,8 @@ impl RenderRefusalJson {
 /// in for. `split` counts the obligations rendered through a variable the
 /// reaching-values check split out of a shared one, so that every read sees
 /// the value it stands for; they are not also counted as `rendered`.
-/// `compiler_inserted` counts a stack-protector check elided under
-/// `Premise::UbFreeSource`; `assumed` counts accesses to frame objects whose extent is assumed.
+/// `compiler_inserted` counts a decided compiler-inserted check's operations; `assumed` counts
+/// accesses to frame objects whose extent is assumed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub struct RenderProofJson {
     pub total: usize,
@@ -265,8 +265,7 @@ impl RenderedFunctionJson {
         let definition = rendering.definition.clone();
         let language = rendering.language;
         let proof = RenderProofJson::of(response.obligation_ledger.as_ref());
-        // Each decided check states what it rests on in the ledger: a canary the UB-free source, a
-        // runtime's stack bound nothing.
+        // What the function and each decided check rest on, as the ledger states it.
         let premises = response
             .premises
             .iter()
