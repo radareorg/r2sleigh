@@ -426,6 +426,15 @@ pub struct Placed<'a, B, C> {
     pub readers: &'a Csr<C, C>,
 }
 
+/// Why a [`wto_sparse`] solve stopped before it settled, naming where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unsettled<B, C> {
+    /// The component `head` leads ran `limit` times and a cell of its head block still waited.
+    RanPast { head: B, limit: usize },
+    /// `cell` still waited once the walk ended: it reads a writer the order puts after it.
+    ReadBeforeWriter { cell: C },
+}
+
 /// Solve `placed`'s cells, ascending then descending from the cells the ascent left above their
 /// inputs; `height` bounds a head-block cell's moves per phase (doc/adr-fixpoint.md, "Weak topological order").
 pub fn wto_sparse<B: DenseId, C: DenseId>(
@@ -433,13 +442,24 @@ pub fn wto_sparse<B: DenseId, C: DenseId>(
     height: (usize, usize),
     placed: Placed<'_, B, C>,
     mut eval: impl FnMut(C, Step) -> Evaluated,
-) -> Result<Meter, Exhausted> {
+) -> Result<Meter, Unsettled<B, C>> {
     let mut solve = Ranked::of(placed);
     for (descend, height) in [(false, height.0), (true, height.1)] {
-        solve.phase(descend, height, &mut eval).map_err(|why| {
-            r2il::refusal_evidence!("fixpoint", "{pass}: {why}");
-            Exhausted { pass, height }
-        })?;
+        solve
+            .phase(descend, height, &mut eval)
+            .inspect_err(|why| match why {
+                Unsettled::RanPast { head, limit } => {
+                    let head = head.index();
+                    r2il::refusal_evidence!("fixpoint", "{pass}: block {head} ran past {limit}");
+                }
+                Unsettled::ReadBeforeWriter { cell } => {
+                    let cell = cell.index();
+                    r2il::refusal_evidence!(
+                        "fixpoint",
+                        "{pass}: cell {cell} read before its writer"
+                    );
+                }
+            })?;
     }
     Ok(solve.meter)
 }
@@ -493,7 +513,7 @@ impl<'a, B: DenseId, C: DenseId> Ranked<'a, B, C> {
         descend: bool,
         height: usize,
         eval: &mut impl FnMut(C, Step) -> Evaluated,
-    ) -> Result<(), String> {
+    ) -> Result<(), Unsettled<B, C>> {
         let wto = self.placed.wto;
         // A cell outside reach(W') would recompute its slot: meet(x, x) = refine(x, x) = x (Kani).
         self.waiting = match descend {
@@ -520,7 +540,9 @@ impl<'a, B: DenseId, C: DenseId> Ranked<'a, B, C> {
             .waiting
             .next(0, self.ranked.len(), &mut self.meter.probes)
         {
-            Some(_) => Err("a cell was read before its writer".to_string()),
+            Some(at) => Err(Unsettled::ReadBeforeWriter {
+                cell: self.ranked[at],
+            }),
             None => Ok(()),
         }
     }
@@ -533,7 +555,7 @@ impl<'a, B: DenseId, C: DenseId> Ranked<'a, B, C> {
         mut at: usize,
         (descend, height): (bool, usize),
         eval: &mut impl FnMut(C, Step) -> Evaluated,
-    ) -> Result<usize, String> {
+    ) -> Result<usize, Unsettled<B, C>> {
         let wto = self.placed.wto;
         while let Some(&(head, runs)) = open.last()
             && at == wto.end(wto.order()[head]) as usize
@@ -545,7 +567,10 @@ impl<'a, B: DenseId, C: DenseId> Ranked<'a, B, C> {
             }
             let limit = 2 + 2 * height * (hi - lo);
             if runs >= limit {
-                return Err(format!("a component ran past {limit}"));
+                return Err(Unsettled::RanPast {
+                    head: wto.order()[head],
+                    limit,
+                });
             }
             if let Some(last) = open.last_mut() {
                 last.1 += 1;

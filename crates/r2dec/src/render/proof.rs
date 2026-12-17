@@ -285,6 +285,9 @@ pub(crate) fn note_unproven_constructs(
             "; the signature is refused: parameter {index}'s C class is unknown, so the parameters listed are a floor"
         );
     }
+    if let Some(unsolved) = &clauses.unsolved_ranges {
+        detail.push_str(&unsolved.spelled());
+    }
     note_frame_isolation(&mut detail, ledger);
     note_header_linkage(&mut detail, ledger);
     note_landing_pads(&mut detail, landing_pads);
@@ -497,6 +500,60 @@ pub struct ProofClauses {
     unassigned: Vec<(UnassignedCause, Vec<String>)>,
     /// The first formal whose C class is unknown: the signature is refused there (D661).
     unclassed: Option<u32>,
+    /// The value-range solve that did not settle, so no range past a literal is known (D798).
+    unsolved_ranges: Option<UnsolvedRanges>,
+}
+
+/// Where the value-range solve stopped (`r2ssa::RangeRefusal`), by address and SSA name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsolvedRanges {
+    pub refusal: r2ssa::RangeRefusal,
+    /// The address of the block the refusal names.
+    pub at: u64,
+    /// The value it names, as SSA spells it; `None` for a loop head or a guard environment.
+    pub value: Option<String>,
+}
+
+impl UnsolvedRanges {
+    /// The artifact's refusal, located: `O(1)`.
+    pub(crate) fn of(artifact: &r2ssa::SsaArtifact) -> Option<Self> {
+        let graph = artifact.graph();
+        let refusal = artifact.values().refusal()?;
+        let (block, value) = match refusal {
+            r2ssa::RangeRefusal::BoundBroken { head, .. } => (head, None),
+            r2ssa::RangeRefusal::ReadBeforeWriter { block, value } => (block, value),
+        };
+        Some(Self {
+            refusal,
+            at: graph.blocks.get(block.0 as usize)?.addr,
+            value: value
+                .and_then(|value| Some(graph.values.get(value.0 as usize)?.var.display_name())),
+        })
+    }
+
+    /// The kind `pddj` states.
+    pub const fn kind(&self) -> &'static str {
+        match self.refusal {
+            r2ssa::RangeRefusal::BoundBroken { .. } => "bound-broken",
+            r2ssa::RangeRefusal::ReadBeforeWriter { .. } => "read-before-writer",
+        }
+    }
+
+    fn spelled(&self) -> String {
+        let at = self.at;
+        let why = match (self.refusal, &self.value) {
+            (r2ssa::RangeRefusal::BoundBroken { limit, .. }, _) => {
+                format!("the loop at {at:#x} still moved after {limit} runs")
+            }
+            (r2ssa::RangeRefusal::ReadBeforeWriter { .. }, Some(value)) => {
+                format!("{value} at {at:#x} is read before its writer")
+            }
+            (r2ssa::RangeRefusal::ReadBeforeWriter { .. }, None) => {
+                format!("a guard at {at:#x} is read before its writer")
+            }
+        };
+        format!("; value ranges unsolved: {why}, so no range past a literal is known")
+    }
 }
 
 impl ProofClauses {
@@ -505,6 +562,7 @@ impl ProofClauses {
         func: &CFunction,
         unassigned: &[UnassignedRead],
         unclassed: Option<u32>,
+        unsolved_ranges: Option<UnsolvedRanges>,
     ) -> Self {
         let refused_object_types = (func.extern_objects.iter())
             .filter(|object| object.type_fact.is_none() && object.type_refusal.is_some())
@@ -523,7 +581,13 @@ impl ProofClauses {
             refused_object_types,
             unassigned: by_cause,
             unclassed,
+            unsolved_ranges,
         }
+    }
+
+    /// Where the value-range solve stopped, if it did not settle.
+    pub const fn unsolved_ranges(&self) -> Option<&UnsolvedRanges> {
+        self.unsolved_ranges.as_ref()
     }
 
     /// The data objects whose type was refused, by name, in declaration order.
@@ -619,6 +683,7 @@ mod tests {
                 refused_object_types: Vec::new(),
                 unassigned: Vec::new(),
                 unclassed: None,
+                unsolved_ranges: None,
             };
             let parameters = (
                 &clauses,
@@ -651,6 +716,7 @@ mod tests {
             refused_object_types: Vec::new(),
             unassigned: Vec::new(),
             unclassed: Some(0),
+            unsolved_ranges: None,
         };
         let parameters = (
             &clauses,
@@ -666,6 +732,52 @@ mod tests {
         let code = codegen.generate_function(&ready);
         assert!(code.contains("void f()"), "{code}");
         assert!(code.contains("parameter 0's C class is unknown"), "{code}");
+    }
+
+    /// A range solve that did not settle is named on the proof line by where it stopped (D798).
+    #[test]
+    fn an_unsolved_range_solve_is_named_on_the_proof_line() {
+        let mut func = CFunction::new("f", crate::ast::CType::Void);
+        func.body.push(CStmt::Return(None));
+        let unsolved = |refusal, value: Option<&str>| UnsolvedRanges {
+            refusal,
+            at: 0x1010,
+            value: value.map(str::to_owned),
+        };
+        let head = r2ssa::graph::BlockId(1);
+        let cases = [
+            (
+                unsolved(r2ssa::RangeRefusal::BoundBroken { head, limit: 6 }, None),
+                "value ranges unsolved: the loop at 0x1010 still moved after 6 runs",
+            ),
+            (
+                unsolved(
+                    r2ssa::RangeRefusal::ReadBeforeWriter {
+                        block: head,
+                        value: Some(r2ssa::ValueId(3)),
+                    },
+                    Some("rax_2"),
+                ),
+                "value ranges unsolved: rax_2 at 0x1010 is read before its writer",
+            ),
+        ];
+        for (unsolved, spelled) in cases {
+            let mut func = func.clone();
+            let clauses = ProofClauses {
+                unsolved_ranges: Some(unsolved),
+                ..ProofClauses::default()
+            };
+            let parameters = (
+                &clauses,
+                ((false, false), &[][..]),
+                (0, 0, 0),
+                &[][..],
+                &[][..],
+            );
+            note_unproven_constructs(&mut func, None, 0, 0, 0, parameters, None, None, 0);
+            let proof = func.proof.expect("a proof line");
+            assert!(proof.contains(spelled), "{proof}");
+        }
     }
 
     /// Each premise is spelled in its own clause: a canary's UB-free source among the compiler-inserted

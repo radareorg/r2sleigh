@@ -32,6 +32,21 @@ pub struct ValueRanges {
     env_of: Vec<u32>,
     /// What each environment holds once solved; `None` for one the entry never reached.
     envs: Vec<Option<Held>>,
+    /// Why the solve stated no range past the literals, where it did not settle (D798).
+    refusal: Option<RangeRefusal>,
+}
+
+/// Why a value-range solve did not settle, so every value but a literal is unknown (D798).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeRefusal {
+    /// The loop `head` leads was run `limit` times and its head block still moved.
+    BoundBroken { head: BlockId, limit: usize },
+    /// A cell of `block` still waited once the walk ended: it reads a writer placed after it.
+    /// `value` is the instruction's output it computes; `None` for a guard environment.
+    ReadBeforeWriter {
+        block: BlockId,
+        value: Option<ValueId>,
+    },
 }
 
 impl ValueRanges {
@@ -91,6 +106,11 @@ impl ValueRanges {
         self.by_value.is_empty()
     }
 
+    /// Why the solve did not settle; `None` where every range it states is its fixpoint.
+    pub const fn refusal(&self) -> Option<RangeRefusal> {
+        self.refusal
+    }
+
     /// How many values the analysis bounded, out of how many there are.
     ///
     /// The number that says whether this is answering anything: a solver that
@@ -112,7 +132,8 @@ pub fn solve_value_ranges(
     prep: Option<&crate::DecompilePrepFacts>,
     predicates: &crate::semantic::PredicateFacts,
 ) -> ValueRanges {
-    solve_counted(graph, function, prep, predicates).0
+    let bound = (WIDENING_MOVES, REFINING_MOVES);
+    solve_counted(graph, function, prep, predicates, bound).0
 }
 
 /// What one instruction alone makes of the value it leaves in a storage.
@@ -471,6 +492,7 @@ fn solve_counted(
     function: crate::semantic::BuildFacts<'_>,
     prep: Option<&crate::DecompilePrepFacts>,
     predicates: &crate::semantic::PredicateFacts,
+    bound: (usize, usize),
 ) -> (ValueRanges, crate::fixpoint::Meter) {
     // Environments are keyed by copy class: what a branch proves of a value it proves of its copies.
     let mut class = crate::view::class_values(graph, prep.map(|facts| &facts.views));
@@ -512,7 +534,6 @@ fn solve_counted(
         cells: &cells,
         readers: &readers,
     };
-    let bound = (WIDENING_MOVES, REFINING_MOVES);
     let solved = crate::fixpoint::wto_sparse("value ranges", bound, placed, |cell, step| {
         solve.eval(cell, step)
     });
@@ -524,16 +545,43 @@ fn solve_counted(
                 class,
                 env_of: guards.env_of,
                 envs: held,
+                refusal: None,
             };
             (ranges, meter)
         }
-        Err(_) => (unsolved(graph, class), crate::fixpoint::Meter::default()),
+        Err(stop) => {
+            let refusal = refused(graph, &guards, stop);
+            let ranges = unsolved(graph, class, refusal);
+            (ranges, crate::fixpoint::Meter::default())
+        }
     }
 }
 
-/// What a solve that broke its bound states: a literal is its bits, every other value is unknown
-/// (D650). `O(values)`.
-fn unsolved(graph: &SsaGraph, class: Vec<ValueId>) -> ValueRanges {
+/// What the artifact states of a solve that did not settle: where, by block and value. `O(1)`.
+fn refused(
+    graph: &SsaGraph,
+    guards: &Guards,
+    stop: crate::fixpoint::Unsettled<BlockId, Cell>,
+) -> RangeRefusal {
+    use crate::fixpoint::Unsettled;
+    match stop {
+        Unsettled::RanPast { head, limit } => RangeRefusal::BoundBroken { head, limit },
+        Unsettled::ReadBeforeWriter { cell } => match graph.inst(crate::InstId(cell.0)) {
+            Some(inst) => RangeRefusal::ReadBeforeWriter {
+                block: inst.block,
+                value: inst.output,
+            },
+            None => RangeRefusal::ReadBeforeWriter {
+                block: guards.envs[cell.index() - graph.insts.len()].block,
+                value: None,
+            },
+        },
+    }
+}
+
+/// What a solve that did not settle states: a literal is its bits, every other value is unknown
+/// (D650), and why it did not settle (D798). `O(values)`.
+fn unsolved(graph: &SsaGraph, class: Vec<ValueId>, refusal: RangeRefusal) -> ValueRanges {
     let known = (graph.values.iter()).map(|value| {
         let width = width_of(value.var.size);
         match value.var.constant_bits() {
@@ -546,6 +594,7 @@ fn unsolved(graph: &SsaGraph, class: Vec<ValueId>) -> ValueRanges {
         class,
         env_of: Vec::new(),
         envs: Vec::new(),
+        refusal: Some(refusal),
     }
 }
 
@@ -1326,6 +1375,14 @@ mod tests {
         blocks: &[SSABlock],
         cfg: CFG,
     ) -> (ValueRanges, SsaGraph, crate::fixpoint::Meter) {
+        solve_bounded(blocks, cfg, (WIDENING_MOVES, REFINING_MOVES))
+    }
+
+    fn solve_bounded(
+        blocks: &[SSABlock],
+        cfg: CFG,
+        bound: (usize, usize),
+    ) -> (ValueRanges, SsaGraph, crate::fixpoint::Meter) {
         let function = SSAFunction::from_exact_test_blocks(blocks, cfg);
         let graph = SsaGraph::from_function(&function);
         let predicates = crate::semantic::collect_predicate_facts_for_test(&function, &graph);
@@ -1334,6 +1391,7 @@ mod tests {
             crate::semantic::BuildFacts::bare(&function),
             None,
             &predicates,
+            bound,
         );
         (ranges, graph, meter)
     }
@@ -1363,7 +1421,11 @@ mod tests {
         let function = SSAFunction::from_exact_test_blocks(&[block.clone()], straight_line(block));
         let graph = SsaGraph::from_function(&function);
         let class = (graph.values.iter()).map(|value| value.id).collect();
-        let ranges = unsolved(&graph, class);
+        let refusal = RangeRefusal::BoundBroken {
+            head: graph.entry,
+            limit: 2,
+        };
+        let ranges = unsolved(&graph, class, refusal);
         let literal = graph.value_id_for_var(&constant(69, 4)).expect("69");
         let sum = graph.value_id_for_var(&var("sum", 1, 4)).expect("sum");
         assert_eq!(
@@ -1823,6 +1885,16 @@ mod tests {
     /// `i = phi(0, i + 1)` stepped under `i < 8`, after `prefix` straight-line cells: the counter's
     /// `[0, 8]` is the descent's alone, and the prefix's cells are not evaluated again in it.
     fn guarded_counter(prefix: usize) -> (StridedInterval, u64, crate::fixpoint::Meter) {
+        let (ranges, graph, meter, counter) =
+            guarded_counter_under(prefix, (WIDENING_MOVES, REFINING_MOVES));
+        let cells = graph.insts.len() as u64;
+        (range_of(&ranges, &graph, &counter), cells, meter)
+    }
+
+    fn guarded_counter_under(
+        prefix: usize,
+        bound: (usize, usize),
+    ) -> (ValueRanges, SsaGraph, crate::fixpoint::Meter, SSAVar) {
         let (entry, header, body, exit) = (0x1000, 0x1010, 0x1020, 0x1030);
         let (counter, stepped, guard) = (var("i", 1, 4), var("i", 2, 4), var("guard", 1, 1));
         let mut head = SSABlock::new(entry, 16);
@@ -1874,9 +1946,26 @@ mod tests {
             ],
         );
         let blocks = [head, header_block, body_block, SSABlock::new(exit, 16)];
-        let (ranges, graph, meter) = solve_counting(&blocks, cfg);
-        let cells = graph.insts.len() as u64;
-        (range_of(&ranges, &graph, &counter), cells, meter)
+        let (ranges, graph, meter) = solve_bounded(&blocks, cfg, bound);
+        (ranges, graph, meter, counter)
+    }
+
+    /// D798: a solve that breaks its bound states which loop broke it and keeps no range from the
+    /// broken solve; one that settles states no refusal.
+    #[test]
+    fn a_solve_past_its_bound_names_the_loop_and_keeps_no_range() {
+        let (ranges, graph, _, counter) = guarded_counter_under(0, (0, REFINING_MOVES));
+        let header = graph.block_id_for_addr(0x1010).expect("the loop header");
+        assert_eq!(
+            ranges.refusal(),
+            Some(RangeRefusal::BoundBroken {
+                head: header,
+                limit: 2
+            })
+        );
+        assert!(range_of(&ranges, &graph, &counter).is_top());
+        let (settled, ..) = guarded_counter_under(0, (WIDENING_MOVES, REFINING_MOVES));
+        assert_eq!(settled.refusal(), None);
     }
 
     /// D435: the descent starts at the cells the ascent left above what their inputs compute.

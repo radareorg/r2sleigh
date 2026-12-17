@@ -62,6 +62,18 @@ pub struct ProofClausesJson {
     pub refused_types: Vec<String>,
     /// Each cause a read was left unassigned for (`r2dec::UnassignedCause::kind`), with its names.
     pub unassigned: Vec<UnassignedJson>,
+    /// Where the value-range solve stopped without settling (D798).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unsolved_ranges: Option<UnsolvedRangesJson>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnsolvedRangesJson {
+    /// `r2dec::UnsolvedRanges::kind`.
+    pub kind: &'static str,
+    pub addr: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -80,11 +92,20 @@ impl ProofClausesJson {
                     names: names.clone(),
                 })
                 .collect(),
+            unsolved_ranges: clauses
+                .unsolved_ranges()
+                .map(|unsolved| UnsolvedRangesJson {
+                    kind: unsolved.kind(),
+                    addr: unsolved.at,
+                    value: unsolved.value.clone(),
+                }),
         }
     }
 
     fn is_empty(&self) -> bool {
-        self.refused_types.is_empty() && self.unassigned.is_empty()
+        self.refused_types.is_empty()
+            && self.unassigned.is_empty()
+            && self.unsolved_ranges.is_none()
     }
 }
 

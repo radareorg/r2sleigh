@@ -127,7 +127,9 @@ pub fn render(
     let ledger = close_ledger(input, values.as_ref());
     let unassigned = values.as_ref().map(values::Values::unassigned);
     let unclassed = values.as_ref().and_then(values::Values::unclassed);
-    let clauses = proof::ProofClauses::of(&c, unassigned.as_deref().unwrap_or_default(), unclassed);
+    let unsolved = proof::UnsolvedRanges::of(input.artifact());
+    let unassigned = unassigned.as_deref().unwrap_or_default();
+    let clauses = proof::ProofClauses::of(&c, unassigned, unclassed, unsolved);
     open_proof_line(&mut c, input, &ledger, &clauses, &tags);
     let mut ready = ready_with_carriers(c, &tags);
     // Each marker names the instruction its statement was written for, so each line names its own.
