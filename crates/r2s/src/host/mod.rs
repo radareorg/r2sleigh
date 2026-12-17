@@ -198,6 +198,14 @@ struct Session {
 }
 
 impl Session {
+    /// Drop the loaded view and return its pages, so the next view starts at the allocator's
+    /// quantum, not wherever the views before left it (doc/adr-radare2-host.md, D795).
+    fn forget(&mut self) {
+        if self.loaded.take().is_some() {
+            crate::allocator::collect();
+        }
+    }
+
     /// radare2 wrote at these descriptor offsets: the next request reads them again.
     fn wrote(&mut self, offsets: impl IntoIterator<Item = Range<u64>>) {
         self.written.extend(offsets);
@@ -264,12 +272,12 @@ impl Session {
             let written = std::mem::take(&mut self.written);
             let refreshed = loaded.refresh(&written, cached, host);
             if refreshed.is_err() {
-                self.loaded = None;
+                self.forget();
             }
             return refreshed;
         }
         // The old view goes before the new one is read; what radare2 wrote is in the new one.
-        self.loaded = None;
+        self.forget();
         self.written.clear();
         self.loaded = Some(Loaded::read(descriptor, cached, host)?);
         Ok(())
