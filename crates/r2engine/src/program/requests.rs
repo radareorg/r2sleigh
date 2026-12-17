@@ -1556,7 +1556,7 @@ fn pads_walked<S: Source + Sync + 'static>(
     let db = view.db;
     let returns = |callee: u64, thumb: bool| {
         let answer = db.get::<super::returns::ComesBack>(&view.returns_key(callee, thumb));
-        answer.map_or(true, |answer| answer.comes())
+        answer.map_or(true, |answer| answer.kept_after())
     };
     for walk in walks.values_mut() {
         db.poll();

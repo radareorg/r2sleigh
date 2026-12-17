@@ -1504,7 +1504,7 @@ unchanged; `census.py stats` moves one alone read and one frame per cold root.
   halting stubs, the link register, the convention rulings (`Rulings`, now `CalleeConvention`'s one
   owner inside `Machines`) and models, the primary target's parts and the profiles a worker loads
   its decoders from. A worker's `Snapshot` answers `body::Program` from them; the slot questions
-  (`exit_through_in`, `halts_on_through_in`, `yields_through_in`) and `site_convention_in` have one
+  (`return_through_in`, `halts_on_through_in`, `yields_through_in`) and `site_convention_in` have one
   owner each, which the view calls too; `declared_return` takes the rows and an `AloneProgram`.
 - **Spread** (`Pool::spread`, after review). A worker's first task pays its specification load,
   about 0.13 s: the work of about 512 walks or resumes (0.2 to 0.3 ms each), 52 first table reads

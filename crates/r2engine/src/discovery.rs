@@ -28,35 +28,51 @@ use crate::native::Program;
 /// `r2source`'s, the one type every derived fact states its trust in; the
 /// engine's answers carry it, so the shell reads it from here.
 pub use r2source::confidence::{
-    Basis, Citation, Confidence, Fact, Grade, Never, NeverProof, Premise,
+    Basis, Citation, Confidence, Fact, Grade, Never, NeverProof, Premise, ReturnUnknown,
 };
 
-/// Whether control comes back from a call to a function, and why a "never" is believed.
+/// Whether control comes back from a call to a function: a walk or a row decides it comes back,
+/// something states it never does, or nothing decides (D797).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Return {
     Comes,
     Never(Never),
+    Unknown(ReturnUnknown),
 }
 
 impl Return {
+    /// Whether something decides the call comes back.
     pub const fn comes(&self) -> bool {
         matches!(self, Self::Comes)
+    }
+
+    /// Whether the code after a call is kept: everywhere but a "never" (D797).
+    pub(crate) const fn kept_after(&self) -> bool {
+        !matches!(self, Self::Never(_))
     }
 
     /// The "never", where a call does not come back.
     pub const fn never(&self) -> Option<&Never> {
         match self {
-            Self::Comes => None,
             Self::Never(never) => Some(never),
+            Self::Comes | Self::Unknown(_) => None,
         }
     }
 
-    /// What a "never" takes for granted; nothing for a call that comes back.
+    /// Why nothing decides, where nothing does.
+    pub const fn unknown(&self) -> Option<ReturnUnknown> {
+        match self {
+            Self::Unknown(why) => Some(*why),
+            Self::Comes | Self::Never(_) => None,
+        }
+    }
+
+    /// What a "never" takes for granted; nothing for any other answer.
     pub fn premises(&self) -> &BTreeSet<Premise> {
         static NONE: BTreeSet<Premise> = BTreeSet::new();
         match self {
-            Self::Comes => &NONE,
             Self::Never(never) => never.premises(),
+            Self::Comes | Self::Unknown(_) => &NONE,
         }
     }
 }
@@ -149,7 +165,7 @@ impl Oracle<'_> {
         let known = self.known.and_then(|known| known(address, thumb));
         known.or_else(|| declared(address)).map_or_else(
             || self.returning.contains(&address),
-            |answer| answer.comes(),
+            |answer| answer.kept_after(),
         )
     }
 }
@@ -456,6 +472,10 @@ struct Fixpoint<'w, W: Walker> {
     read: BTreeSet<u64>,
     /// Bodies already read for the supervisor calls that halt them.
     halted: BTreeSet<u64>,
+    /// Bodies whose own walk reached a return, not only a tail into another (D797).
+    left: BTreeSet<u64>,
+    /// Who returns what each callee returns: tail callers and bodies that fall into it.
+    tails: BTreeMap<u64, BTreeSet<u64>>,
 }
 
 impl<'w, W: Walker> Fixpoint<'w, W> {
@@ -480,6 +500,8 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
             waiting: BTreeMap::new(),
             read: BTreeSet::new(),
             halted: BTreeSet::new(),
+            left: BTreeSet::new(),
+            tails: BTreeMap::new(),
         }
     }
 
@@ -616,11 +638,13 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
             }
         }
         let mut composed = self.composed();
+        let decided = self.decided();
         addresses
             .map(|address| {
                 let answer = self.settled(address).unwrap_or_else(|| {
                     match self.returning.contains(&address) {
-                        true => Return::Comes,
+                        true if decided.contains(&address) => Return::Comes,
+                        true => Return::Unknown(self.undecided(address)),
                         false => Return::Never(
                             (composed.remove(&address))
                                 .unwrap_or_else(Never::unreached)
@@ -631,6 +655,33 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
                 (address, answer)
             })
             .collect()
+    }
+
+    /// The returning bodies something decides come back: a walk that reached its own return, or a
+    /// tail into a callee decided to; unknown composes as unknown (D797). A worklist, `O(V + E)`.
+    fn decided(&self) -> BTreeSet<u64> {
+        let comes = |callee: &u64| matches!(self.settled(*callee), Some(Return::Comes));
+        let mut work = (self.left.iter().copied())
+            .filter(|address| matches!(self.walks.get(address), Some(Ok(_))))
+            .chain(self.tails.keys().copied().filter(comes))
+            .collect::<Vec<_>>();
+        let mut decided = BTreeSet::new();
+        while let Some(callee) = work.pop() {
+            let fresh = self.settled(callee).is_some() || decided.insert(callee);
+            let callers = (self.tails.get(&callee).into_iter().flatten()).copied();
+            work.extend(callers.filter(|caller| fresh && !decided.contains(caller)));
+        }
+        decided.retain(|address| self.returning.contains(address));
+        decided
+    }
+
+    /// Why nothing decides a returning body comes back: a refused or unplaceable walk joins so its
+    /// callers walk on but decides nothing (D587), and a tail returns what its callee returns.
+    fn undecided(&self, address: u64) -> ReturnUnknown {
+        match self.walks.get(&address) {
+            Some(Ok(_)) => ReturnUnknown::Through,
+            _ => ReturnUnknown::Unread,
+        }
     }
 
     /// One wait of `caller` met: the caller, once none is left.
@@ -764,15 +815,18 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
         }
         for &target in &transfers.tail_calls {
             self.offer(target, Confidence::of(Basis::Reached), entered(target));
+            self.tails.entry(target).or_default().insert(address);
             self.wait(address, target, Wait::TailCall);
         }
         for &callee in &transfers.gated {
             self.wait(address, callee, Wait::Fallthrough);
         }
         for &next in &transfers.falls_into {
+            self.tails.entry(next).or_default().insert(address);
             self.wait(address, next, Wait::TailCall);
         }
         if transfers.leaves {
+            self.left.insert(address);
             self.join(address);
         }
     }
@@ -1281,10 +1335,10 @@ mod tests {
             .collect()
     }
 
-    /// A walk resumed past a call onto bytes it cannot read is refused whole: it states no call, its
-    /// caller's answer is that it comes back, and what it reached before stands (D587).
+    /// A walk resumed past a call onto bytes it cannot read is refused whole: it states no call,
+    /// what it reached before stands (D587), and nothing decides whether it returns (D797).
     #[test]
-    fn a_walk_a_defect_stops_reading_on_is_refused_and_comes_back() {
+    fn a_walk_a_defect_stops_reading_on_is_refused_and_its_return_unknown() {
         let found = found(
             &[
                 (
@@ -1297,7 +1351,9 @@ mod tests {
             &[0x1000],
         );
         assert!(matches!(found.walks.get(&0x1000), Some(Err(()))));
-        assert!(found.returns[&(0x1000, false)].comes());
+        let answer = &found.returns[&(0x1000, false)];
+        assert_eq!(answer.unknown(), Some(ReturnUnknown::Unread));
+        assert!(answer.kept_after());
         assert_eq!(
             seen(&found),
             [(0x1000, Basis::Stated), (0x2000, Basis::Called)]
@@ -1379,6 +1435,7 @@ mod tests {
         );
     }
 
+    /// Its caller walks on past it, but nothing decides it returns (D797).
     #[test]
     fn a_body_that_cannot_be_walked_is_still_a_function_that_may_return() {
         let found = found(&[(0x1000, &[Step::Call(0x2000), Step::Return])], &[0x1000]);
@@ -1387,7 +1444,7 @@ mod tests {
             found.returns,
             BTreeMap::from([
                 ((0x1000, false), Return::Comes),
-                ((0x2000, false), Return::Comes)
+                ((0x2000, false), Return::Unknown(ReturnUnknown::Unread))
             ])
         );
     }
@@ -1413,6 +1470,27 @@ mod tests {
                 ((0x2000, false), Return::Comes)
             ])
         );
+    }
+
+    /// Unknown composes as unknown (D797): a tail into a body nothing decides is undecided, in any
+    /// order, while one that also reaches its own return, or tails into a decided one, comes back.
+    #[test]
+    fn a_tail_into_an_undecided_body_is_undecided() {
+        let bodies: [(u64, &[Step]); 4] = [
+            (0x1000, &[Step::Tail(0x2000)]),
+            (0x3000, &[Step::Tail(0x1000)]),
+            (0x4000, &[Step::Call(0x2000), Step::Tail(0x5000)]),
+            (0x5000, &[Step::Return]),
+        ];
+        let through = Return::Unknown(ReturnUnknown::Through);
+        for seeds in [[0x1000, 0x3000, 0x4000], [0x4000, 0x3000, 0x1000]] {
+            let found = found(&bodies, &seeds);
+            assert_eq!(found.returns[&(0x1000, false)], through);
+            assert_eq!(found.returns[&(0x3000, false)], through);
+            let unread = Return::Unknown(ReturnUnknown::Unread);
+            assert_eq!(found.returns[&(0x2000, false)], unread);
+            assert_eq!(found.returns[&(0x4000, false)], Return::Comes);
+        }
     }
 
     /// A body that never returns only through a call a model settles takes the model's premise for

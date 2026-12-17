@@ -282,21 +282,22 @@ impl<'a, S: Source + Sync + 'static> View<'a, S> {
         (callee, thumb && self.machine_in(true).is_some())
     }
 
-    /// Whether a call to `callee`, Thumb where `thumb`, comes back: false only where the program
-    /// proves it never does, or a runtime model says so under a premise the engine grants.
+    /// Whether the code after a call to `callee`, Thumb where `thumb`, is kept: false only where
+    /// the program proves it never comes back, or a runtime model says so under a granted premise.
     pub(super) fn comes_back(&self, callee: u64, thumb: bool) -> bool {
         self.db
             .get::<super::returns::ComesBack>(&self.returns_key(callee, thumb))
-            .map_or(true, |answer| answer.comes())
+            .map_or(true, |answer| answer.kept_after())
     }
 
     /// Why a call to `callee` never comes back, where `ComesBack` says it does not.
     pub(super) fn exit(&self, callee: u64, thumb: bool) -> Option<crate::discovery::Never> {
         let key = self.returns_key(callee, thumb);
-        match &*self.db.get::<super::returns::ComesBack>(&key).ok()? {
-            crate::discovery::Return::Never(never) => Some(never.clone()),
-            crate::discovery::Return::Comes => None,
-        }
+        self.db
+            .get::<super::returns::ComesBack>(&key)
+            .ok()?
+            .never()
+            .cloned()
     }
 }
 
@@ -353,7 +354,9 @@ impl<S: Source + Sync + 'static> crate::body::Program for View<'_, S> {
     /// A call through a slot that is not a kept loader binding is opaque, so it comes back.
     fn exit_through(&self, slot: u64) -> Option<crate::discovery::Never> {
         crate::stated::sealed_import(self, slot)?;
-        exit_through_in(self, &self.slot_rows()?, slot)
+        return_through_in(self, &self.slot_rows()?, slot)?
+            .never()
+            .cloned()
     }
 
     fn halts_on_through(&self, slot: u64) -> Option<crate::body::Halting> {
@@ -562,19 +565,16 @@ pub(super) fn site_convention_in(
     model(id).filter(|model| model.refused.is_none())
 }
 
-/// Why `call [slot]` never comes back: the import the loader seals in `slot` is declared never to;
-/// `None` where nothing says so, and the call comes back. Both readers ask it here (D696).
-pub(super) fn exit_through_in(
+/// Whether `call [slot]` comes back, as the declaration of the import the loader seals in `slot`
+/// states; `None` where the slot seals none, and the call is opaque. Both readers ask it here (D696).
+pub(super) fn return_through_in(
     program: &dyn crate::native::AloneProgram,
     rows: &crate::native::TargetParts<'_>,
     slot: u64,
-) -> Option<crate::discovery::Never> {
+) -> Option<crate::discovery::Return> {
     crate::stated::sealed_import(program, slot)?;
     let declared = (rows.declarations(), rows.imports());
-    match crate::native::declared_return(declared, program, slot)? {
-        crate::discovery::Return::Never(never) => Some(never),
-        crate::discovery::Return::Comes => None,
-    }
+    crate::native::declared_return(declared, program, slot)
 }
 
 /// What the row of the import sealed at `slot` states through `pick` (given the import's name), and

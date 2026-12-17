@@ -494,7 +494,7 @@ impl<S: Source> crate::body::Program for Snapshot<'_, S> {
 
     fn returns(&self, callee: u64, foreign: bool) -> bool {
         self.answer(callee, foreign)
-            .is_none_or(crate::discovery::Return::comes)
+            .is_none_or(crate::discovery::Return::kept_after)
     }
 
     fn exit(&self, callee: u64, foreign: bool) -> Option<crate::discovery::Never> {
@@ -514,7 +514,9 @@ impl<S: Source> crate::body::Program for Snapshot<'_, S> {
 
     fn exit_through(&self, slot: u64) -> Option<crate::discovery::Never> {
         let walks = self.walks()?;
-        super::view::exit_through_in(self, &walks.parts, slot)
+        super::view::return_through_in(self, &walks.parts, slot)?
+            .never()
+            .cloned()
     }
 
     fn halts_on_through(&self, slot: u64) -> Option<crate::body::Halting> {

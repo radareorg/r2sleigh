@@ -1460,7 +1460,7 @@ pub(crate) fn declared_return(
     program: &dyn AloneProgram,
     address: u64,
 ) -> Option<crate::discovery::Return> {
-    use crate::discovery::{Citation, Never, Return};
+    use crate::discovery::{Citation, Never, Return, ReturnUnknown};
     // `DW_AT_noreturn` is a declaration with no premise (D255); folded bodies declared apart state none.
     let stated = (declarations.function_at(address)).is_some_and(|prototype| prototype.noreturn);
     if let Some(citation) = Citation::debug_info(declarations, address).filter(|_| stated) {
@@ -1476,14 +1476,18 @@ pub(crate) fn declared_return(
             .and_then(|name| Citation::runtime(name.text()))
             .map(|citation| Return::Never(Never::cited(citation)));
     };
-    // Only a cited row states a "never" (D485), under what its binding rests on (D701).
-    let row = imports.row(name.text()).filter(|row| row.noreturn);
-    Some(
-        match row.and_then(|row| imports.citation(name.text(), row)) {
+    // Only a cited row states a "never" (D485), under what its binding rests on (D701); a row
+    // that does not states the import comes back, and with no cited row nothing decides (D797).
+    let Some(row) = imports.row(name.text()) else {
+        return Some(Return::Unknown(ReturnUnknown::Unstated));
+    };
+    Some(match row.noreturn {
+        false => Return::Comes,
+        true => match imports.citation(name.text(), row) {
             Some(citation) => Return::Never(Never::cited(citation)),
-            None => Return::Comes,
+            None => Return::Unknown(ReturnUnknown::Unstated),
         },
-    )
+    })
 }
 
 fn render(

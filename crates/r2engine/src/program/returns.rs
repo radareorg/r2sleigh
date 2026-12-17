@@ -8,7 +8,7 @@ use r2sleigh_lift::Disassembler;
 
 use super::snapshot::Ran;
 use super::{ProgramInputs, Source, View};
-use crate::discovery::{Oracle, Return, Step, Stepped, Steps, Transfers, Walker};
+use crate::discovery::{Oracle, Return, ReturnUnknown, Step, Stepped, Steps, Transfers, Walker};
 use crate::native::{NativeRefusal, NativeTarget};
 use crate::query::db::{ByteReads, Db, Query, Retention};
 
@@ -782,7 +782,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for ComesBack {
         // reading a dispatch whose arm calls an undiscovered function asks this.
         let view = View::new(db, false);
         let Ok(walker) = Walking::new(view.clone(), true) else {
-            return Return::Comes;
+            return Return::Unknown(ReturnUnknown::Unread);
         };
         if let Some(declared) = walker.declared(callee) {
             return declared;
@@ -796,7 +796,8 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for ComesBack {
         let mut found = (found.into_iter())
             .map(|((address, thumb), answer)| (view.returns_key(address, thumb), answer))
             .collect::<BTreeMap<_, _>>();
-        let answer = found.remove(&(callee, thumb)).unwrap_or(Return::Comes);
+        let answer =
+            (found.remove(&(callee, thumb))).unwrap_or(Return::Unknown(ReturnUnknown::Unwalked));
         db.deposit::<ComesBack>(found);
         answer
     }

@@ -372,6 +372,32 @@ impl NeverProof {
     }
 }
 
+/// Why nothing decides whether a call comes back (D797): the code after it is kept and the call
+/// carries a visible "may not return" marker, never a silent "comes back".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ReturnUnknown {
+    /// The callee's body could not be read, so no walk of it decides.
+    Unread,
+    /// An import no library row states: nothing says whether it returns.
+    Unstated,
+    /// No walk reached the callee's entry, so the fixpoint holds no answer for it.
+    Unwalked,
+    /// The callee returns only by a tail into one nothing decides comes back.
+    Through,
+}
+
+impl ReturnUnknown {
+    /// Why, as the marker spells it.
+    pub const fn spelled(self) -> &'static str {
+        match self {
+            Self::Unread => "its body could not be read",
+            Self::Unstated => "no library row states it",
+            Self::Unwalked => "no walk reached it",
+            Self::Through => "it returns only through a tail call nothing decides",
+        }
+    }
+}
+
 /// A call that never comes back: what states it, and what it takes for granted. A proving one is
 /// minted only from a [`Citation`] or from proving ends (D410).
 #[doc = "```compile_fail,E0451\nlet never = r2source::Never { proof: r2source::NeverProof::Declared, premises: Default::default() };\n```"]
