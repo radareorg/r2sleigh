@@ -47,6 +47,8 @@ pub enum RangeRefusal {
         block: BlockId,
         value: Option<ValueId>,
     },
+    /// The solve's walk past `block` was sent where no loop head is, so it was stopped.
+    Stalled { block: BlockId },
 }
 
 impl ValueRanges {
@@ -566,6 +568,7 @@ fn refused(
     use crate::fixpoint::Unsettled;
     match stop {
         Unsettled::RanPast { head, limit } => RangeRefusal::BoundBroken { head, limit },
+        Unsettled::Stalled { block } => RangeRefusal::Stalled { block },
         Unsettled::ReadBeforeWriter { cell } => match graph.inst(crate::InstId(cell.0)) {
             Some(inst) => RangeRefusal::ReadBeforeWriter {
                 block: inst.block,

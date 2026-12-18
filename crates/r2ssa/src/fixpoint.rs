@@ -433,6 +433,8 @@ pub enum Unsettled<B, C> {
     RanPast { head: B, limit: usize },
     /// `cell` still waited once the walk ended: it reads a writer the order puts after it.
     ReadBeforeWriter { cell: C },
+    /// The walk past `block` was sent where no open component's head is: it would not terminate.
+    Stalled { block: B },
 }
 
 /// Solve `placed`'s cells, ascending then descending from the cells the ascent left above their
@@ -457,6 +459,13 @@ pub fn wto_sparse<B: DenseId, C: DenseId>(
                     r2il::refusal_evidence!(
                         "fixpoint",
                         "{pass}: cell {cell} read before its writer"
+                    );
+                }
+                Unsettled::Stalled { block } => {
+                    let block = block.index();
+                    r2il::refusal_evidence!(
+                        "fixpoint",
+                        "{pass}: the walk stalled at block {block}"
                     );
                 }
             })?;
@@ -525,7 +534,15 @@ impl<'a, B: DenseId, C: DenseId> Ranked<'a, B, C> {
         let mut open = Vec::<(usize, usize)>::new();
         let mut at = 0usize;
         loop {
-            at = self.close(&mut open, at, (descend, height), eval)?;
+            let resumed = self.close(&mut open, at, (descend, height), eval)?;
+            // The walk moves back only past the head it reran, a run counted against its limit
+            // (doc/adr-fixpoint.md, "Weak topological order"); any other move would not terminate.
+            if resumed != at && open.last().is_none_or(|(head, _)| resumed != head + 1) {
+                return Err(Unsettled::Stalled {
+                    block: wto.order()[at.saturating_sub(1)],
+                });
+            }
+            at = resumed;
             let Some(block) = wto.order().get(at) else {
                 break;
             };
@@ -806,6 +823,52 @@ mod tests {
                 "{meter:?}"
             );
         }
+    }
+
+    /// `close` resumes past the head it reruns, counting the run, and where it was once every
+    /// component ending there settled; a head still waiting at its limit refuses.
+    #[test]
+    fn close_resumes_past_the_head_it_reruns_or_where_it_was() {
+        use crate::{ValueId, dense::Node};
+        // 0 (1 (2 3 )4 )5: block `i` at position `i`, holding cell `i`.
+        let edges = [(0, 1), (1, 2), (2, 3), (3, 2), (3, 4), (4, 1), (4, 5)];
+        let wto = order_of(6, &edges, &[0, 1, 2, 3, 4, 5]);
+        let cells = Csr::from_pairs(6, (0..6).map(|at| (Node(at), ValueId(at))));
+        let readers = Csr::<ValueId, ValueId>::from_pairs(6, std::iter::empty());
+        let placed = Placed {
+            wto: &wto,
+            cells: &cells,
+            readers: &readers,
+        };
+        let mut solve = Ranked::of(placed);
+        let mut evaluated = Vec::new();
+        let mut eval = |cell: ValueId, _| {
+            evaluated.push(cell.0);
+            Evaluated::default()
+        };
+        let mut open = vec![(1, 1), (2, 1)];
+        solve.waiting.set(2);
+        assert_eq!(solve.close(&mut open, 4, (false, 1), &mut eval), Ok(3));
+        assert_eq!(open, [(1, 1), (2, 2)]);
+        assert_eq!(solve.close(&mut open, 4, (false, 1), &mut eval), Ok(4));
+        assert_eq!(open, [(1, 1)]);
+        solve.waiting.set(1);
+        assert_eq!(solve.close(&mut open, 5, (false, 1), &mut eval), Ok(2));
+        assert_eq!(open, [(1, 2)]);
+        assert_eq!(solve.close(&mut open, 5, (false, 1), &mut eval), Ok(5));
+        assert!(open.is_empty());
+        // A head block of one cell under a height of 1 runs at most 2 + 2 · 1 · 1 = 4 times.
+        let mut open = vec![(2, 4)];
+        solve.waiting.set(2);
+        let refused = solve.close(&mut open, 4, (false, 1), &mut eval);
+        assert_eq!(
+            refused,
+            Err(Unsettled::RanPast {
+                head: Node(2),
+                limit: 4
+            })
+        );
+        assert_eq!(evaluated, [2, 1]);
     }
 
     /// A self-loop is its own component.

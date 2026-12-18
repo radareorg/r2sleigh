@@ -522,6 +522,7 @@ impl UnsolvedRanges {
         let (block, value) = match refusal {
             r2ssa::RangeRefusal::BoundBroken { head, .. } => (head, None),
             r2ssa::RangeRefusal::ReadBeforeWriter { block, value } => (block, value),
+            r2ssa::RangeRefusal::Stalled { block } => (block, None),
         };
         Some(Self {
             refusal,
@@ -536,6 +537,7 @@ impl UnsolvedRanges {
         match self.refusal {
             r2ssa::RangeRefusal::BoundBroken { .. } => "bound-broken",
             r2ssa::RangeRefusal::ReadBeforeWriter { .. } => "read-before-writer",
+            r2ssa::RangeRefusal::Stalled { .. } => "stalled",
         }
     }
 
@@ -550,6 +552,9 @@ impl UnsolvedRanges {
             }
             (r2ssa::RangeRefusal::ReadBeforeWriter { .. }, None) => {
                 format!("a guard at {at:#x} is read before its writer")
+            }
+            (r2ssa::RangeRefusal::Stalled { .. }, _) => {
+                format!("the walk past {at:#x} stalled")
             }
         };
         format!("; value ranges unsolved: {why}, so no range past a literal is known")
@@ -760,10 +765,15 @@ mod tests {
                 ),
                 "value ranges unsolved: rax_2 at 0x1010 is read before its writer",
             ),
+            (
+                unsolved(r2ssa::RangeRefusal::Stalled { block: head }, None),
+                "value ranges unsolved: the walk past 0x1010 stalled",
+            ),
         ];
-        for ((unsolved, spelled), kind) in cases
-            .into_iter()
-            .zip(["bound-broken", "read-before-writer"])
+        for ((unsolved, spelled), kind) in
+            cases
+                .into_iter()
+                .zip(["bound-broken", "read-before-writer", "stalled"])
         {
             assert_eq!(unsolved.kind(), kind);
             let mut func = func.clone();

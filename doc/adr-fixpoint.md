@@ -69,7 +69,12 @@ component repeats at most `2 + 2 · h · |head cells|` times per stabilisation
 for the caller's per-phase move bound `h`, and a cell still waiting at the end
 was read before its writer outside any head; both are `Exhausted`, and value
 ranges then state every value unknown. Work is each cell times the repetitions
-of its enclosing components.
+of its enclosing components. That bound is the termination argument: the walk
+advances one position per block and moves back only to just past the head of
+the innermost open component, which spends one of that component's runs. The
+driver checks each move against it, and any other move is refused as
+`Unsettled::Stalled` rather than walked (D798), so no defect in the closing
+step can spin.
 
 Lemma 1 (every dependency cycle has a phi in the head block of its smallest
 component) needs every source to dominate its reader: an operand, the
