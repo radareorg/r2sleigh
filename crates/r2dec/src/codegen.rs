@@ -2175,6 +2175,24 @@ mod tests {
         );
     }
 
+    /// An arm that is already a block is written as that block, one pair of braces, its statements
+    /// one level in.
+    #[test]
+    fn a_block_arm_is_written_inside_one_pair_of_braces() {
+        let symbols = test_table();
+        let x = crate::symbol::declare(&symbols, "x");
+        let mut func = CFunction::new("f", CType::u32());
+        let ret = || CStmt::Return(Some(CExpr::var(x)));
+        let arm = CStmt::Block(vec![CStmt::Expr(CExpr::var(x)), ret()]);
+        func.body = vec![CStmt::if_stmt(CExpr::var(x), arm, None)];
+        func.symbols = func_symbols(&symbols);
+        let ready = prepare_function_for_emission(func);
+        let emission = CodeGenerator::new(CodeGenConfig::default()).emit(&ready, 64);
+        let text = emission.definition();
+        let arm = "if (x) {\n        x;\n        return x;\n    }\n";
+        assert!(text.contains(arm), "{text}");
+    }
+
     /// A name over an arithmetic type is spelled as its target, through pointers; `char` and a
     /// prelude typedef keep their names, and so does an unproven result's carrier.
     #[test]

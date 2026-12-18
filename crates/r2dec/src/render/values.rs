@@ -3442,8 +3442,12 @@ mod tests {
         };
         assert!(!sink.holds(&id) && sink.holds(&span));
         sink.mark(&id);
+        // The first mark of the add is fresh; a re-mark names no access anew (D799).
+        assert_eq!(sink.fresh, [add]);
         sink.mark(&span);
+        sink.mark(&id);
         assert!(sink.holds(&id));
+        assert_eq!(sink.fresh, [add]);
         let set = (bits.iter().enumerate()).filter_map(|(at, bit)| bit.then_some(at));
         assert_eq!(set.collect::<Vec<_>>(), [add.0 as usize]);
     }

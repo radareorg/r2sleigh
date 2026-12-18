@@ -219,16 +219,9 @@ impl<'i> Spelling<'_, 'i> {
                 let edges = self.edges(addr, *default, targets);
                 (edges, End::Selector((selector, assumed)))
             }
-            BlockTerminator::IndirectBranch => {
-                let targets = self.input.function().successors(addr);
-                if targets.is_empty() {
-                    return (Vec::new(), self.untargeted(addr));
-                }
-                self.residual_terminator(addr);
-                let selector = self.residual(&super::word(self.input));
-                let edges = self.edges(addr, None, targets.into_iter());
-                (edges, End::Selector((selector, AssumedSite::default())))
-            }
+            // No CFG edge leaves an indirect branch (`CFG::add_edges_for_block`): a table's
+            // targets make it a `Switch`, so this one's are unknown.
+            BlockTerminator::IndirectBranch => (Vec::new(), self.untargeted(addr)),
             BlockTerminator::Return => {
                 let stmt = self.return_stmt(addr);
                 let assumed = self.took();

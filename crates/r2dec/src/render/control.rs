@@ -209,12 +209,6 @@ impl Writer<'_, '_> {
             (BlockTerminator::Switch { cases, default }, End::Selector(selector)) => {
                 self.switch(addr, selector, (&cases, default), &mut text.edges)
             }
-            (BlockTerminator::IndirectBranch, End::Selector(selector)) => {
-                let cases = (self.input.function().successors(addr).into_iter())
-                    .map(|target| (target, target))
-                    .collect::<Vec<_>>();
-                self.switch(addr, selector, (&cases, None), &mut text.edges)
-            }
             (BlockTerminator::Return, End::Return { stmt, at, assumed }) => {
                 vec![self.observe_at(addr, at, (stmt, assumed))]
             }

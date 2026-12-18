@@ -618,6 +618,18 @@ fn assumed_frame(shape: &str) -> SsaArtifact {
     let rax = Varnode::register(RAX, 8);
     match shape {
         "return" => prepared(&[after_an_unbounded_store(0x1000, &[frame_load(rax), ret()])]),
+        "sum" => {
+            let word = Varnode::register(R8, 8);
+            let add = R2ILOp::IntAdd {
+                dst: rax,
+                a: word.clone(),
+                b: Varnode::constant(1, 8),
+            };
+            prepared(&[after_an_unbounded_store(
+                0x1000,
+                &[frame_load(word), add, ret()],
+            )])
+        }
         "if" => {
             let test = Varnode::unique(0x40, 1);
             let cond = R2ILOp::CBranch {
@@ -690,5 +702,42 @@ fn a_test_and_a_selector_are_written_after_a_marked_store() {
     let switch = after.split_once("switch (").expect(&text).1;
     for arm in ["case 1:", "case 2:", "default:", "r2sleigh_carrier_u64(33)"] {
         assert!(switch.contains(arm), "{text}");
+    }
+}
+
+/// `if (*(rsp - 0x48)) rax = 1; else rax = 2; return rax;` after the store: each arm reaches the
+/// join through its merge copy.
+fn merged_after_a_store() -> SsaArtifact {
+    let test = Varnode::unique(0x40, 1);
+    let cond = R2ILOp::CBranch {
+        target: Varnode::constant(0x1020, 8),
+        cond: test.clone(),
+    };
+    let head = after_an_unbounded_store(0x1000, &[frame_load(test), cond]);
+    let arm = |addr: u64, value: u64| {
+        let mut block = R2ILBlock::new(addr, 0x10);
+        block.push(R2ILOp::Copy {
+            dst: Varnode::register(RAX, 8),
+            src: Varnode::constant(value, 8),
+        });
+        block.push(R2ILOp::Branch {
+            target: Varnode::constant(0x1030, 8),
+        });
+        block
+    };
+    let mut join = R2ILBlock::new(0x1030, 0x10);
+    join.push(ret());
+    prepared(&[head, arm(0x1010, 1), arm(0x1020, 2), join])
+}
+
+/// Each arm's merge copy is written on the edge into the join, `rax_3 = 2` and `rax_3 = 1`, before
+/// the join's `return` copied into each arm (D799's copies carry their sites).
+#[test]
+fn each_arm_writes_its_merge_copy_before_the_join() {
+    let (text, _) = render(merged_after_a_store());
+    for value in [2, 1] {
+        let arm =
+            format!("rax_3 = {value};\n            return r2sleigh_carrier_u64((uint64_t)rax_3);");
+        assert!(text.contains(&arm), "{text}");
     }
 }
