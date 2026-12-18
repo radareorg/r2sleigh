@@ -1431,6 +1431,73 @@ jobs:
             --baseline tests/gold/scratch_void/ci_baseline_aarch64.json \
             --json "$out/scratch_void.json"
 
+  # ── DWARF truth: r2s graded against the source of real programs ────
+  #
+  # A pinned corpus of C programs built with -g at -O0, -O2 and -O3 for x86-64
+  # and aarch64, stripped, and each fact r2s states graded against the debug
+  # build's DWARF (doc/adr-dwarf-truth.md, ROADMAP D809). Correct may only
+  # rise and silently wrong only fall, per build and fact class. Every pull
+  # request runs the fast tier; the full corpus runs nightly and on request.
+  dwarf-truth:
+    name: DWARF-Truth ${{ matrix.tier == 'fast' && 'Fast Gate' || format('Full {0} {1}', matrix.target, matrix.opt) }}
+    runs-on: ubuntu-24.04
+    needs: [plan, build, aarch64-toolchain]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.aarch64-toolchain.result == 'success' }}
+    strategy:
+      fail-fast: false
+      # The fast tier always; the full corpus, one shard per architecture and level, where the plan is full
+      # (nightly, `workflow_dispatch`, a `full-ci` label, master).
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.full == 'true' && '[{"tier":"fast","target":"","opt":""},{"tier":"full","target":"x86-64","opt":"O0"},{"tier":"full","target":"x86-64","opt":"O2"},{"tier":"full","target":"x86-64","opt":"O3"},{"tier":"full","target":"aarch64","opt":"O0"},{"tier":"full","target":"aarch64","opt":"O2"},{"tier":"full","target":"aarch64","opt":"O3"}]' || '[{"tier":"fast","target":"","opt":""}]') }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: r2s
+          path: target/ci
+      - run: chmod +x target/ci/r2s
+      - uses: actions/download-artifact@v8
+        with:
+          name: aarch64-toolchain
+          path: debs
+      - name: Install the AArch64 cross toolchain
+        run: |
+          if ! sudo dpkg -i debs/*.deb; then
+            # The runner's packages.microsoft.com source answers 403, and no job installs from it.
+            sudo rm -f /etc/apt/sources.list.d/microsoft*.list
+            apt="sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20"
+            for attempt in 1 2 3; do
+              timeout -k 10 60 $apt update -qq && timeout -k 10 180 $apt -f install --no-install-recommends -y && break
+              [ "$attempt" = 3 ] && exit 1
+            done
+          fi
+          aarch64-linux-gnu-gcc --version | head -n 1
+      # The pinned sources and the binaries built from them; a rebuild happens only where a recipe changed.
+      - name: Cache the corpus
+        uses: actions/cache@v6
+        with:
+          path: target/dwarf-truth
+          key: dwarf-truth-${{ matrix.tier }}${{ matrix.target }}${{ matrix.opt }}-${{ hashFiles('tests/dwarf_truth/corpus.json', 'tests/dwarf_truth/build.py') }}-ubuntu-24.04-v1
+          restore-keys: dwarf-truth-${{ matrix.tier }}${{ matrix.target }}${{ matrix.opt }}-
+      - name: The harness's own tests
+        run: python3 -m unittest discover -s tests/dwarf_truth -p 'test_*.py'
+      - name: Grade the stripped corpus against its DWARF
+        run: |
+          set -o pipefail
+          shard=()
+          if [ -n "${{ matrix.target }}" ]; then shard=(--target "${{ matrix.target }}" --opt "${{ matrix.opt }}"); fi
+          python3 tests/dwarf_truth/grade.py --r2s target/ci/r2s --tier ${{ matrix.tier }} --jobs 4 "${shard[@]}" \
+            --baseline tests/dwarf_truth/baseline.json \
+            --json "target/dwarf-truth/report-${{ matrix.tier }}${{ matrix.target }}${{ matrix.opt }}.json" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: dwarf-truth-${{ matrix.tier }}${{ matrix.target }}${{ matrix.opt }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/dwarf-truth/report-${{ matrix.tier }}${{ matrix.target }}${{ matrix.opt }}.json
+          if-no-files-found: ignore
+
   # ── Whole-binary render coverage ────────────────────────────────────
   #
   # The other gates score nine hand-picked functions and check that what they
@@ -1474,7 +1541,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     # kani runs in the full tier only, which a push to master always is (`plan`).
-    needs: [quality, dylint, deps, kani, capture-gate, diff-r2, source-gold, source-gold-aarch64, equivalence-harness, equivalence, equivalence-aarch64, coverage]
+    needs: [quality, dylint, deps, kani, capture-gate, diff-r2, source-gold, source-gold-aarch64, equivalence-harness, equivalence, equivalence-aarch64, dwarf-truth, coverage]
     if: github.ref == 'refs/heads/master'
     steps:
       - uses: actions/checkout@v7

@@ -292,6 +292,17 @@ def claimed(actual: c_types.CType) -> c_types.CType:
     return c_types.CType(c_types.INT, int(word.group(1)) // 8, False)
 
 
+def verdict(expected: c_types.CType, actual: c_types.CType, marked: bool) -> tuple[str, str | None, c_types.CType]:
+    """One stated type against the source's: ``correct``, ``marked`` or ``silent``, the bucket of a wrong one, and the
+    type the engine claims; ``marked`` is whether the function's record tells a reader not to trust it."""
+    if actual == expected:
+        return "correct", None, actual
+    word = unstated_sign(expected, actual)
+    actual = actual if word else claimed(actual)
+    how = "marked" if marked or unproven(actual) or word else "silent"
+    return how, "unstated_sign" if word else c_types.classify(expected, actual), actual
+
+
 @dataclass
 class Tally:
     """What `score` records beyond the four counts."""
@@ -324,16 +335,13 @@ def score(truth: dict[int, Declared],
         if actual is None:
             counts["missing"] += 1
             return
-        if actual == expected:
+        how, kind, actual = verdict(expected, actual, seen.marked)
+        if how == "correct":
             counts["correct"] += 1
             tally.correct.append(f"{label}: {c_types.spell(expected)!r}")
             return
-        word = unstated_sign(expected, actual)
-        actual = actual if word else claimed(actual)
-        marked = seen.marked or unproven(actual) or word
-        how = "marked" if marked else "silent"
+        marked = how == "marked"
         counts["marked_wrong" if marked else "silently_wrong"] += 1
-        kind = "unstated_sign" if word else c_types.classify(expected, actual)
         by_kind = tally.wrong.setdefault(how, {}).setdefault(role, {})
         by_kind[kind] = by_kind.get(kind, 0) + 1
         if not marked:

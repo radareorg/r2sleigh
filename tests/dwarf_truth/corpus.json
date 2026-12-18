@@ -1,0 +1,733 @@
+{
+ "schema": 1,
+ "note": "The DWARF-truth corpus (doc/adr-dwarf-truth.md): each source pinned by its sha256, each program a link of its units.",
+ "levels": [
+  "O0",
+  "O2",
+  "O3"
+ ],
+ "targets": [
+  "x86-64",
+  "aarch64"
+ ],
+ "flags": [
+  "-g",
+  "-no-pie",
+  "-fno-pie",
+  "-w",
+  "-Wl,--emit-relocs"
+ ],
+ "sources": {
+  "zlib": {
+   "url": "https://zlib.net/fossils/zlib-1.3.1.tar.gz",
+   "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
+   "root": "zlib-1.3.1",
+   "format": "tar.gz",
+   "license": "Zlib"
+  },
+  "bzip2": {
+   "url": "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz",
+   "sha256": "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269",
+   "root": "bzip2-1.0.8",
+   "format": "tar.gz",
+   "license": "bzip2-1.0.6"
+  },
+  "lua": {
+   "url": "https://www.lua.org/ftp/lua-5.4.6.tar.gz",
+   "sha256": "7d5ea1b9cb6aa0b59ca3dde1c6adcb57ef83a1ba8e5432c0ecd06bf439b3ad88",
+   "root": "lua-5.4.6",
+   "format": "tar.gz",
+   "license": "MIT"
+  },
+  "sqlite": {
+   "url": "https://www.sqlite.org/2024/sqlite-amalgamation-3450100.zip",
+   "sha256": "5592243caf28b2cdef41e6ab58d25d653dfc53deded8450eb66072c929f030c4",
+   "root": "sqlite-amalgamation-3450100",
+   "format": "zip",
+   "license": "blessing (public domain)"
+  },
+  "cjson": {
+   "url": "https://codeload.github.com/DaveGamble/cJSON/tar.gz/refs/tags/v1.7.18",
+   "sha256": "3aa806844a03442c00769b83e99970be70fbef03735ff898f4811dd03b9f5ee5",
+   "root": "cJSON-1.7.18",
+   "format": "tar.gz",
+   "license": "MIT"
+  },
+  "sbase": {
+   "url": "https://dl.suckless.org/sbase/sbase-0.1.tar.gz",
+   "sha256": "86f6bb67bcc7df3ba7a3f11da72eaeb2cf58c23e9a35a7dbcd316395d934c634",
+   "root": "sbase-0.1",
+   "format": "tar.gz",
+   "license": "MIT"
+  },
+  "md4c": {
+   "url": "https://codeload.github.com/mity/md4c/tar.gz/refs/tags/release-0.5.2",
+   "sha256": "55d0111d48fb11883aaee91465e642b8b640775a4d6993c2d0e7a8092758ef21",
+   "root": "md4c-release-0.5.2",
+   "format": "tar.gz",
+   "license": "MIT"
+  },
+  "tinyexpr": {
+   "url": "https://codeload.github.com/codeplea/tinyexpr/tar.gz/9907207e5def0fabdb60c443517b0d9e9d521393",
+   "sha256": "897e32058491d3a74d79847d3405cb4bd2de877aa8657dafe9916b8fb915f34d",
+   "root": "tinyexpr-9907207e5def0fabdb60c443517b0d9e9d521393",
+   "format": "tar.gz",
+   "license": "Zlib"
+  },
+  "miniz": {
+   "url": "https://codeload.github.com/richgel999/miniz/tar.gz/refs/tags/3.0.2",
+   "sha256": "c4b4c25a4eb81883448ff8924e6dba95c800094a198dc9ce66a292ac2ef8e018",
+   "root": "miniz-3.0.2",
+   "format": "tar.gz",
+   "license": "MIT"
+  },
+  "stb": {
+   "url": "https://codeload.github.com/nothings/stb/tar.gz/f7f20f39fe4f206c6f19e26ebfef7b261ee59ee4",
+   "sha256": "76bbeda8d27488b8520e2c05b722c6f2500530ac41de3240d364a2ad800eb273",
+   "root": "stb-f7f20f39fe4f206c6f19e26ebfef7b261ee59ee4",
+   "format": "tar.gz",
+   "license": "MIT OR Unlicense"
+  },
+  "lz4": {
+   "url": "https://codeload.github.com/lz4/lz4/tar.gz/refs/tags/v1.9.4",
+   "sha256": "0b0e3aa07c8c063ddf40b082bdf7e37a1562bda40a0ff5272957f3e987e0e54b",
+   "root": "lz4-1.9.4",
+   "format": "tar.gz",
+   "license": "BSD-2-Clause"
+  },
+  "libdeflate": {
+   "url": "https://codeload.github.com/ebiggers/libdeflate/tar.gz/refs/tags/v1.19",
+   "sha256": "27bf62d71cd64728ff43a9feb92f2ac2f2bf748986d856133cc1e51992428c25",
+   "root": "libdeflate-1.19",
+   "format": "tar.gz",
+   "license": "MIT"
+  },
+  "linenoise": {
+   "url": "https://codeload.github.com/antirez/linenoise/tar.gz/refs/tags/1.0",
+   "sha256": "f5054a4fe120d43d85427cf58af93e56b9bb80389d507a9bec9b75531a340014",
+   "root": "linenoise-1.0",
+   "format": "tar.gz",
+   "license": "BSD-2-Clause"
+  },
+  "inih": {
+   "url": "https://codeload.github.com/benhoyt/inih/tar.gz/refs/tags/r58",
+   "sha256": "e79216260d5dffe809bda840be48ab0eec7737b2bb9f02d2275c1b46344ea7b7",
+   "root": "inih-r58",
+   "format": "tar.gz",
+   "license": "BSD-3-Clause"
+  },
+  "utf8proc": {
+   "url": "https://codeload.github.com/JuliaStrings/utf8proc/tar.gz/refs/tags/v2.9.0",
+   "sha256": "18c1626e9fc5a2e192311e36b3010bfc698078f692888940f1fa150547abb0c1",
+   "root": "utf8proc-2.9.0",
+   "format": "tar.gz",
+   "license": "MIT"
+  },
+  "mujs": {
+   "url": "https://codeload.github.com/ccxvii/mujs/tar.gz/refs/tags/1.3.4",
+   "sha256": "c015475880f6a382e706169c94371a7dd6cc22078832f6e0865af8289c2ef42b",
+   "root": "mujs-1.3.4",
+   "format": "tar.gz",
+   "license": "ISC"
+  },
+  "sdb": {
+   "url": "https://codeload.github.com/radareorg/sdb/tar.gz/refs/tags/2.0.2",
+   "sha256": "8fc030eb8bb5b8b02af95615317ea5d7c9fbc1a06cbb46703e3fc8a6b428a3ae",
+   "root": "sdb-2.0.2",
+   "format": "tar.gz",
+   "license": "MIT"
+  },
+  "xxhash": {
+   "url": "https://codeload.github.com/Cyan4973/xxHash/tar.gz/refs/tags/v0.8.2",
+   "sha256": "baee0c6afd4f03165de7a4e67988d16f0f2b257b51d0e3cb91909302a26a79c4",
+   "root": "xxHash-0.8.2",
+   "format": "tar.gz",
+   "license": "BSD-2-Clause"
+  },
+  "parson": {
+   "url": "https://codeload.github.com/kgabis/parson/tar.gz/ba29f4eda9ea7703a9f6a9cf2b0532a2605723c3",
+   "sha256": "d311cd3d051965485bff1c89a3980df7ad0ee3f9c0f33c18964d8c1cc32ef2cf",
+   "root": "parson-ba29f4eda9ea7703a9f6a9cf2b0532a2605723c3",
+   "format": "tar.gz",
+   "license": "MIT"
+  },
+  "tinyaes": {
+   "url": "https://codeload.github.com/kokke/tiny-AES-c/tar.gz/refs/tags/v1.0.0",
+   "sha256": "61fd99ac95df30e9ab39d6cdd41e88909b2eaf9b9806f23aa235485ac0bed2fd",
+   "root": "tiny-AES-c-1.0.0",
+   "format": "tar.gz",
+   "license": "Unlicense"
+  },
+  "monocypher": {
+   "url": "https://codeload.github.com/LoupVaillant/Monocypher/tar.gz/refs/tags/4.0.2",
+   "sha256": "bc1ca30b1b2654e4e7daf2492c0d204200e55137f23fda6b7142fd7d523bd6b4",
+   "root": "Monocypher-4.0.2",
+   "format": "tar.gz",
+   "license": "BSD-2-Clause OR CC0-1.0"
+  },
+  "lodepng": {
+   "url": "https://codeload.github.com/lvandeve/lodepng/tar.gz/ed3c5f14b136c936d615ee3b38aaa7e7e642f12c",
+   "sha256": "f9cfc7c35e3b69ff2bc65fcfd71f3fb6ecadaff4a89c599a622046e5ded4d743",
+   "root": "lodepng-ed3c5f14b136c936d615ee3b38aaa7e7e642f12c",
+   "format": "tar.gz",
+   "license": "Zlib"
+  },
+  "picohttpparser": {
+   "url": "https://codeload.github.com/h2o/picohttpparser/tar.gz/f8d0513f1a7a111f2597d643b073935a8afaf9e5",
+   "sha256": "f5bbbd3f2dab84faaa63444c68793c217e83f7963ba5c658e3b03d1c402ebff6",
+   "root": "picohttpparser-f8d0513f1a7a111f2597d643b073935a8afaf9e5",
+   "format": "tar.gz",
+   "license": "MIT"
+  },
+  "zstd": {
+   "url": "https://codeload.github.com/facebook/zstd/tar.gz/refs/tags/v1.5.6",
+   "sha256": "30f35f71c1203369dc979ecde0400ffea93c27391bfd2ac5a9715d2173d92ff7",
+   "root": "zstd-1.5.6",
+   "format": "tar.gz",
+   "license": "BSD-3-Clause"
+  },
+  "jsmn": {
+   "url": "https://codeload.github.com/zserge/jsmn/tar.gz/refs/tags/v1.1.0",
+   "sha256": "5f0913a10657fe7ec8d5794ccf00a01000e3e1f2f1e1f143c34a0f7b47edcb38",
+   "root": "jsmn-1.1.0",
+   "format": "tar.gz",
+   "license": "MIT"
+  }
+ },
+ "programs": [
+  {
+   "name": "zlib",
+   "source": "zlib",
+   "units": [
+    "adler32.c",
+    "compress.c",
+    "crc32.c",
+    "deflate.c",
+    "gzclose.c",
+    "gzlib.c",
+    "gzread.c",
+    "gzwrite.c",
+    "infback.c",
+    "inffast.c",
+    "inflate.c",
+    "inftrees.c",
+    "trees.c",
+    "uncompr.c",
+    "zutil.c",
+    "test/minigzip.c"
+   ],
+   "main": "own",
+   "tier": "fast",
+   "include": [
+    "."
+   ]
+  },
+  {
+   "name": "bzip2",
+   "source": "bzip2",
+   "units": [
+    "blocksort.c",
+    "huffman.c",
+    "crctable.c",
+    "randtable.c",
+    "compress.c",
+    "decompress.c",
+    "bzlib.c",
+    "bzip2.c"
+   ],
+   "main": "own",
+   "tier": "full",
+   "defines": [
+    "_FILE_OFFSET_BITS=64"
+   ]
+  },
+  {
+   "name": "lua",
+   "source": "lua",
+   "units": [
+    "src/l*.c"
+   ],
+   "main": "own",
+   "tier": "full",
+   "include": [
+    "src"
+   ],
+   "defines": [
+    "LUA_USE_POSIX"
+   ],
+   "libs": [
+    "-lm"
+   ],
+   "exclude": [
+    "src/luac.c"
+   ]
+  },
+  {
+   "name": "sqlite",
+   "source": "sqlite",
+   "units": [
+    "sqlite3.c",
+    "shell.c"
+   ],
+   "main": "own",
+   "tier": "full",
+   "defines": [
+    "SQLITE_OMIT_LOAD_EXTENSION",
+    "SQLITE_THREADSAFE=0"
+   ],
+   "libs": [
+    "-lm"
+   ]
+  },
+  {
+   "name": "cjson",
+   "source": "cjson",
+   "units": [
+    "cJSON.c",
+    "cJSON_Utils.c",
+    "test.c"
+   ],
+   "main": "own",
+   "tier": "fast",
+   "libs": [
+    "-lm"
+   ]
+  },
+  {
+   "name": "sbase-cat",
+   "source": "sbase",
+   "units": [
+    "cat.c",
+    "libutil/*.c",
+    "libutf/*.c"
+   ],
+   "main": "own",
+   "tier": "full",
+   "include": [
+    "."
+   ],
+   "defines": [
+    "_DEFAULT_SOURCE",
+    "_BSD_SOURCE",
+    "_XOPEN_SOURCE=700"
+   ],
+   "grade": [
+    "cat.c"
+   ]
+  },
+  {
+   "name": "sbase-cut",
+   "source": "sbase",
+   "units": [
+    "cut.c",
+    "libutil/*.c",
+    "libutf/*.c"
+   ],
+   "main": "own",
+   "tier": "full",
+   "include": [
+    "."
+   ],
+   "defines": [
+    "_DEFAULT_SOURCE",
+    "_BSD_SOURCE",
+    "_XOPEN_SOURCE=700"
+   ],
+   "grade": [
+    "cut.c"
+   ]
+  },
+  {
+   "name": "sbase-od",
+   "source": "sbase",
+   "units": [
+    "od.c",
+    "libutil/*.c",
+    "libutf/*.c"
+   ],
+   "main": "own",
+   "tier": "full",
+   "include": [
+    "."
+   ],
+   "defines": [
+    "_DEFAULT_SOURCE",
+    "_BSD_SOURCE",
+    "_XOPEN_SOURCE=700"
+   ],
+   "grade": [
+    "od.c"
+   ]
+  },
+  {
+   "name": "sbase-sed",
+   "source": "sbase",
+   "units": [
+    "sed.c",
+    "libutil/*.c",
+    "libutf/*.c"
+   ],
+   "main": "own",
+   "tier": "full",
+   "include": [
+    "."
+   ],
+   "defines": [
+    "_DEFAULT_SOURCE",
+    "_BSD_SOURCE",
+    "_XOPEN_SOURCE=700"
+   ],
+   "grade": [
+    "sed.c"
+   ]
+  },
+  {
+   "name": "sbase-sort",
+   "source": "sbase",
+   "units": [
+    "sort.c",
+    "libutil/*.c",
+    "libutf/*.c"
+   ],
+   "main": "own",
+   "tier": "full",
+   "include": [
+    "."
+   ],
+   "defines": [
+    "_DEFAULT_SOURCE",
+    "_BSD_SOURCE",
+    "_XOPEN_SOURCE=700"
+   ],
+   "grade": [
+    "sort.c"
+   ]
+  },
+  {
+   "name": "sbase-tr",
+   "source": "sbase",
+   "units": [
+    "tr.c",
+    "libutil/*.c",
+    "libutf/*.c"
+   ],
+   "main": "own",
+   "tier": "fast",
+   "include": [
+    "."
+   ],
+   "defines": [
+    "_DEFAULT_SOURCE",
+    "_BSD_SOURCE",
+    "_XOPEN_SOURCE=700"
+   ],
+   "grade": [
+    "tr.c"
+   ]
+  },
+  {
+   "name": "sbase-uniq",
+   "source": "sbase",
+   "units": [
+    "uniq.c",
+    "libutil/*.c",
+    "libutf/*.c"
+   ],
+   "main": "own",
+   "tier": "full",
+   "include": [
+    "."
+   ],
+   "defines": [
+    "_DEFAULT_SOURCE",
+    "_BSD_SOURCE",
+    "_XOPEN_SOURCE=700"
+   ],
+   "grade": [
+    "uniq.c"
+   ]
+  },
+  {
+   "name": "sbase-wc",
+   "source": "sbase",
+   "units": [
+    "wc.c",
+    "libutil/*.c",
+    "libutf/*.c"
+   ],
+   "main": "own",
+   "tier": "fast",
+   "include": [
+    "."
+   ],
+   "defines": [
+    "_DEFAULT_SOURCE",
+    "_BSD_SOURCE",
+    "_XOPEN_SOURCE=700"
+   ],
+   "grade": [
+    "wc.c"
+   ]
+  },
+  {
+   "name": "md4c",
+   "source": "md4c",
+   "units": [
+    "src/md4c.c",
+    "src/md4c-html.c",
+    "src/entity.c",
+    "md2html/md2html.c",
+    "md2html/cmdline.c"
+   ],
+   "main": "own",
+   "tier": "full",
+   "include": [
+    "src"
+   ],
+   "defines": [
+    "MD_VERSION_MAJOR=0",
+    "MD_VERSION_MINOR=5",
+    "MD_VERSION_RELEASE=2"
+   ]
+  },
+  {
+   "name": "tinyexpr",
+   "source": "tinyexpr",
+   "units": [
+    "tinyexpr.c",
+    "example.c"
+   ],
+   "main": "own",
+   "tier": "fast",
+   "libs": [
+    "-lm"
+   ]
+  },
+  {
+   "name": "miniz",
+   "source": "miniz",
+   "units": [
+    "miniz.c",
+    "miniz_tdef.c",
+    "miniz_tinfl.c",
+    "miniz_zip.c",
+    "examples/example1.c"
+   ],
+   "main": "own",
+   "tier": "full",
+   "include": [
+    "."
+   ],
+   "generated": {
+    "miniz_export.h": "#define MINIZ_EXPORT\n"
+   }
+  },
+  {
+   "name": "stb_image",
+   "source": "stb",
+   "units": [
+    "stb_image.h"
+   ],
+   "main": "empty",
+   "tier": "full",
+   "defines": [
+    "STB_IMAGE_IMPLEMENTATION"
+   ],
+   "libs": [
+    "-lm"
+   ],
+   "cflags": [
+    "-x",
+    "c"
+   ]
+  },
+  {
+   "name": "lz4",
+   "source": "lz4",
+   "units": [
+    "lib/lz4.c",
+    "lib/lz4hc.c",
+    "lib/lz4frame.c",
+    "lib/xxhash.c"
+   ],
+   "main": "empty",
+   "tier": "full",
+   "include": [
+    "lib"
+   ]
+  },
+  {
+   "name": "libdeflate",
+   "source": "libdeflate",
+   "units": [
+    "lib/*.c",
+    "lib/x86/*.c",
+    "lib/arm/*.c"
+   ],
+   "main": "empty",
+   "tier": "full",
+   "include": [
+    "."
+   ]
+  },
+  {
+   "name": "linenoise",
+   "source": "linenoise",
+   "units": [
+    "linenoise.c",
+    "example.c"
+   ],
+   "main": "own",
+   "tier": "full"
+  },
+  {
+   "name": "inih",
+   "source": "inih",
+   "units": [
+    "ini.c",
+    "examples/ini_example.c"
+   ],
+   "main": "own",
+   "tier": "fast",
+   "include": [
+    "."
+   ]
+  },
+  {
+   "name": "utf8proc",
+   "source": "utf8proc",
+   "units": [
+    "utf8proc.c"
+   ],
+   "main": "empty",
+   "tier": "full"
+  },
+  {
+   "name": "mujs",
+   "source": "mujs",
+   "units": [
+    "one.c",
+    "main.c"
+   ],
+   "main": "own",
+   "tier": "full",
+   "libs": [
+    "-lm"
+   ]
+  },
+  {
+   "name": "sdb",
+   "source": "sdb",
+   "units": [
+    "src/*.c"
+   ],
+   "main": "own",
+   "tier": "full",
+   "include": [
+    "include",
+    "src"
+   ],
+   "exclude": [
+    "src/ht.inc.c",
+    "src/buffer.inc.c"
+   ]
+  },
+  {
+   "name": "xxhash",
+   "source": "xxhash",
+   "units": [
+    "xxhash.c"
+   ],
+   "main": "empty",
+   "tier": "full"
+  },
+  {
+   "name": "parson",
+   "source": "parson",
+   "units": [
+    "parson.c",
+    "tests.c"
+   ],
+   "main": "own",
+   "tier": "full",
+   "defines": [
+    "TESTS_MAIN"
+   ]
+  },
+  {
+   "name": "tinyaes",
+   "source": "tinyaes",
+   "units": [
+    "aes.c",
+    "test.c"
+   ],
+   "main": "own",
+   "tier": "fast",
+   "defines": [
+    "AES256=1"
+   ]
+  },
+  {
+   "name": "monocypher",
+   "source": "monocypher",
+   "units": [
+    "src/monocypher.c"
+   ],
+   "main": "empty",
+   "tier": "full"
+  },
+  {
+   "name": "lodepng",
+   "source": "lodepng",
+   "units": [
+    "lodepng.cpp"
+   ],
+   "main": "empty",
+   "tier": "full",
+   "cflags": [
+    "-x",
+    "c"
+   ]
+  },
+  {
+   "name": "picohttpparser",
+   "source": "picohttpparser",
+   "units": [
+    "picohttpparser.c"
+   ],
+   "main": "empty",
+   "tier": "fast"
+  },
+  {
+   "name": "zstd",
+   "source": "zstd",
+   "units": [
+    "lib/common/*.c",
+    "lib/compress/*.c",
+    "lib/decompress/*.c"
+   ],
+   "main": "empty",
+   "tier": "full",
+   "include": [
+    "lib",
+    "lib/common"
+   ],
+   "defines": [
+    "ZSTD_DISABLE_ASM"
+   ]
+  },
+  {
+   "name": "jsmn",
+   "source": "jsmn",
+   "units": [
+    "jsmn.h"
+   ],
+   "main": "empty",
+   "tier": "full",
+   "cflags": [
+    "-x",
+    "c"
+   ]
+  }
+ ]
+}

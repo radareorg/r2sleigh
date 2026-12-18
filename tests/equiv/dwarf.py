@@ -238,6 +238,9 @@ class Subprogram:
     # The code's length from `DW_AT_high_pc`, 0 where it states none: a COFF
     # symbol carries no size, so a PE's extent is read here.
     size: int = 0
+    # The DIE's offset, and the line DW_AT_decl_line names (0 where none): the DWARF-truth corpus reads both.
+    die: int = 0
+    decl_line: int = 0
 
 
 @dataclass(frozen=True)
@@ -312,6 +315,10 @@ class Dwarf:
             if name in node.attrs:
                 return node, hops > 0
         return die, False
+
+    def stated(self, die: Die, name: str) -> Die:
+        """The DIE that states ``name`` for ``die``: itself, or the first origin that does."""
+        return self._attr_via_origin(die, name)[0]
 
     def subprograms(self) -> list[Subprogram]:
         """Every function with a ``DW_AT_low_pc`` in the binary, in address order."""
@@ -401,6 +408,8 @@ class Dwarf:
             instance=not {"DW_AT_abstract_origin", "DW_AT_specification"}.isdisjoint(die.attrs),
             noreturn=noreturn_die.flag("DW_AT_noreturn"),
             size=_extent(die, low_pc),
+            die=die.offset,
+            decl_line=self.stated(die, "DW_AT_decl_line").number("DW_AT_decl_line") or 0,
         )
 
     def _formals(self, die: Die) -> tuple[list[Parameter], bool]:

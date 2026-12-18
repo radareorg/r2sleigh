@@ -323,6 +323,7 @@ if selected contracts; then
     run python3 scripts/mutants_d730.py --check
     run python3 -m unittest tests/test_no_plugin.py
     run python3 -m unittest discover -s tests/decbench -p 'test_*.py'
+    run python3 -m unittest discover -s tests/dwarf_truth -p 'test_*.py'
 fi
 
 if selected frame; then

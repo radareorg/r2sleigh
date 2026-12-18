@@ -1,0 +1,180 @@
+# ADR: the DWARF-truth corpus
+
+Status: built (D809). The measure every round after 20 is graded by (ruling 2026-12-18).
+
+## Problem
+
+The source-gold gate (`scripts/differential_truth.py`, D70) grades one fact family, the signature, on a handful of
+fixtures and test binaries. The census and certification read what r2s prints and judge it against itself; the
+equivalence gate (`tests/equiv`) runs the rendering, which proves behaviour on the vectors it draws but states
+nothing about whether a local, a struct member or a loop is the source's. None of them answers: how close is r2s's
+C to the C the binary was compiled from, on real programs, per fact?
+
+## Decision
+
+A pinned corpus of real C programs is built with `-g` at `-O0`, `-O2` and `-O3` for x86-64 and aarch64, each build
+is stripped, r2s's `pddj` on the stripped copy is graded against what the debug copy's DWARF (and, for control, the
+preprocessed source) says, and the counts are an up-only ratchet. It reuses, and owns nothing that, the source-gold
+and equivalence gates own:
+
+| Fact | Owner reused |
+|---|---|
+| reading DWARF (`readelf`), placing a function at its entry | `tests/equiv/dwarf.py` (`Dwarf`, `placed`, `function_symbols`) |
+| spelling and comparing C types, the word/carrier typedefs that mark doubt | `scripts/c_types.py`, `differential_truth.verdict` |
+| asking r2s for many functions and reading `pddj` | `tests/equiv/r2s_batch.py` |
+| compilers, sysroots, strip, the toolchain record | `tests/equiv/target.py` (`X86_64`, `AARCH64`) |
+
+### Corpus
+
+`tests/dwarf_truth/corpus.json` pins 25 source archives by sha256 (tarball or git-rev codeload URL) and links 32
+programs from them: zlib (with minigzip), bzip2, lua, the sqlite 3.45.1 amalgamation with its shell, cJSON, eight
+sbase tools (cat, cut, od, sed, sort, tr, uniq, wc: each graded on its own unit, not libutil), md4c with md2html,
+tinyexpr, miniz, stb_image, lz4, libdeflate, linenoise, inih, utf8proc, mujs, sdb (radare2's key-value store, MIT),
+xxHash, parson, tiny-AES-c, Monocypher, lodepng, picohttpparser, zstd (library, no assembly) and jsmn. Every license
+is permissive (recorded per source). A library with no `main` is linked with an empty one and `--gc-sections` is not
+used, so every function stays.
+
+Each build is `gcc -g -O<n> -no-pie -fno-pie -w -Wl,--emit-relocs -ffile-prefix-map=<cache>=/dwarf-truth`, the
+same compiler table `tests/equiv` uses (`gcc` and `aarch64-linux-gnu-gcc` 13.3 on ubuntu-24.04), then
+`strip --strip-all`. `--emit-relocs` keeps the link's relocations in the debug copy only (strip removes them): they
+are the truth of which global an instruction addresses on aarch64, where `adrp`/`add` pairs name no address. The
+prefix map keeps the cache path out of every binary. Sources and binaries are never in git: `build.py` fetches into
+`$DWARF_TRUTH_CACHE` (default `target/dwarf-truth`), verifies the hash, and rebuilds a binary only when its recipe
+(argv and compiler version) changes. CI caches that directory keyed on `corpus.json` and `build.py`.
+
+The baseline records the toolchain (`build.toolchain`, the `--version` line of each compiler) the way
+`tests/equiv/baseline*.json` does, and a run under a different toolchain refuses to grade (exit 2).
+
+### Truth
+
+Read from the debug build, per function placed at a FUNC symbol's start, from gcc's DWARF only (`GNU C`):
+
+- **signature**: the result type, the parameter count, each parameter's type (`DW_TAG_formal_parameter`);
+- **locals**: every `DW_TAG_variable` under the subprogram and its lexical blocks with a frame location, its type,
+  and its slot: `DW_OP_fbreg` against a `DW_OP_call_frame_cfa` frame base, as an offset from the stack pointer at
+  entry (x86-64's CFA is 8 above it; aarch64's is it);
+- **structs**: for a parameter or local that is a pointer to a struct, each member's offset, size and type
+  (`DW_TAG_member`, `DW_AT_data_member_location`), a nested struct flattened into its members at their outer
+  offsets (a layout states scalars, not nesting); arrays and unions stay whole, and a part of one stated inside it
+  is missing, not wrong;
+- **globals referenced**: every data object (an `OBJECT` symbol with a DWARF variable at its address) that an
+  instruction of the function addresses: on x86-64 the disassembler's resolved `# addr` and absolute operands
+  inside a data section, on aarch64 the `R_AARCH64_*` relocations `--emit-relocs` kept. gcc addresses static data
+  through a section anchor plus an offset the truth does not follow, so a reference r2s states that the truth
+  lacks is graded silently wrong only where the function forms no address in that object's section at all;
+- **control**: loop, switch and case counts. DWARF states no loop and no switch: lexical blocks bound scopes, not
+  loops, and line rows cannot tell a `for` from a `goto`. So control is counted on tokens (`tests/dwarf_truth/source.py`)
+  of the unit after the preprocessor under the build's own flags, matched to the DIE by name, file and
+  `DW_AT_decl_line`, and counted the same way on the C r2s prints. A `for`/`while` is a loop (`do` closes with a
+  `while`), `switch` a switch, `case` a case; a `goto` loop is none, on either side. A function that inlines
+  another (`DW_TAG_inlined_subroutine`: zstd's always-inline templates even at -O0) has its control and local
+  count ungraded: its code is no longer its own source's.
+
+### Grading
+
+Each fact is **correct**, **marked** (wrong, and `pddj` lists a residual for the function or spells the type
+through a word/carrier/unproven typedef: `differential_truth.verdict`), **silently_wrong** (wrong and asserted) or
+**missing** (the source has it, r2s states nothing, refused, or found no function there). Ten fact classes:
+
+| Class | Graded where | Correct when |
+|---|---|---|
+| `signature.return` | result void or integer class | type equal, as source-gold |
+| `signature.param_count` | every function | count equal |
+| `signature.param_type` | every parameter integer class | type equal, by position |
+| `locals.count` | -O0 | r2s's local count equals DWARF's |
+| `locals.slot_type` | scalar local with a frame slot | r2s names that slot (`stack_mN`, `stack:` location) with the type |
+| `struct.member` | pointer-to-struct parameter or local | r2s's `struct` at that position lays a member at the offset with the size and type |
+| `globals.referenced` | each object the code addresses | r2s's code names an address inside it; one it names that the code does not is silently wrong |
+| `control.loops`, `.switches`, `.cases` | -O0 | count equal |
+
+Counts of locals and control are graded at `-O0` only: an optimiser unrolls, merges and drops loops and
+variables, so the source's count is not a fact of the `-O2` binary. Type, slot, member and global facts are graded
+at every level, because they stay facts of the code (an `-O2` local in a register has no slot and is not graded).
+
+A function is ungradable, and named under its reason, where source-gold's predicate refuses it (`declared`), or
+where two DIEs share its entry. Every fact is counted per build cell (`<arch>/<opt>/<program>`) and class, and the
+report gives per program, per level, per arch and overall totals.
+
+### Ratchet
+
+`tests/dwarf_truth/baseline.json` records, per cell and class, the four counts. A run fails (exit 1) when any cell
+class has fewer `correct` or more `silently_wrong` facts than recorded. `--accept-baseline` records a run and refuses
+when anything regressed; the one exception is a cell class whose number of graded facts changed (the corpus or
+the harness moved the truth), which is accepted only with `--truth-changed WHY`, and the reason is kept in the
+baseline's `history`. A regression in a class whose truth stood still can never be recorded. Exit 2 is a gate that
+cannot grade: a failed build, a different toolchain, or a cell whose fact count moved without a recorded reason.
+
+## Cost
+
+Measured on the build host (64 cores) with the CI-profile r2s:
+
+- build, cold: about 95 s wall (22 core-minutes) for the 192 builds; warm (recipes unchanged) under 2 s;
+- grade, full corpus: about 290 core-minutes for 192 cells and about 38,800 functions (14 minutes wall at 32
+  jobs on the host); zstd's two -O0 cells and sqlite's six are half of it;
+- grade, fast tier: 8 programs (zlib, cJSON, sbase wc and tr, tinyexpr, inih, tiny-AES-c, picohttpparser at all
+  levels and both arches: 48 cells): 3 minutes 18 seconds wall on 4 pinned cores from an empty cache (fetch,
+  build and grade), 5 core-minutes.
+
+CI runs the fast tier on every pull request (`DWARF-Truth Fast Gate`, expected 4 to 6 minutes on a 4-vCPU runner,
+cold cache included) and the full corpus, sharded into its six
+architecture-and-level cells, nightly, on `workflow_dispatch`, on a `full-ci` label and on master (expected 15 to
+40 minutes per shard, the aarch64 -O0 shard longest). A function's deadline is 600 s, far above any function's time,
+so a deadline is a hang the gate reports, not a slow runner. Complexity: truth reading is O(DIEs) per build; grading is O(facts) after one `pddj` per
+function, batched 64 functions to a process.
+
+## First baseline
+
+Recorded at round-20 `f44ccf910` (the CI shell, `sleigh,oracles`), 192 builds, 38,600 functions rendered, 218
+refused, 12 with no answer (two engine panics, named in the report per build):
+
+| Class | correct | marked | silently_wrong | missing |
+|---|---:|---:|---:|---:|
+| `signature.return` | 605 | 29,158 | 3,037 | 173 |
+| `signature.param_count` | 30,745 | 1,981 | 688 | 174 |
+| `signature.param_type` | 8,021 | 49,559 | 17,647 | 2,090 |
+| `locals.count` | 1,778 | 7,245 | 8,624 | 53 |
+| `locals.slot_type` | 1,774 | 1,321 | 1,840 | 40,500 |
+| `struct.member` | 18,815 | 18,612 | 4,526 | 929,652 |
+| `globals.referenced` | 8,153 | 160 | 4 | 2,195 |
+| `control.loops` | 16,700 | 441 | 482 | 53 |
+| `control.switches` | 16,972 | 373 | 278 | 53 |
+| `control.cases` | 16,769 | 500 | 354 | 53 |
+
+Re-recorded at `r20-d800-overlap` (#496, `d4a5c0d77`) when D809 stacked on it: 192 builds, 33,588 functions graded,
+33,415 rendered, 161 refused, 12 with no answer (the same two panics, D812). Each commit of #491 to #496 was graded on
+its own; only two moved a fact:
+
+| Class | correct | marked | silently_wrong | missing |
+|---|---:|---:|---:|---:|
+| `signature.return` | 605 | 29,274 | 2,922 | 172 |
+| `signature.param_count` | 30,746 | 2,007 | 662 | 173 |
+| `signature.param_type` | 8,023 | 50,814 | 16,393 | 2,087 |
+| `locals.count` | 1,756 | 7,570 | 8,321 | 53 |
+| `locals.slot_type` | 1,774 | 1,327 | 1,834 | 40,500 |
+| `struct.member` | 18,804 | 18,897 | 4,254 | 929,650 |
+| `globals.referenced` | 8,171 | 164 | 0 | 2,177 |
+| `control.loops` | 16,700 | 482 | 441 | 53 |
+| `control.switches` | 16,972 | 385 | 266 | 53 |
+| `control.cases` | 16,769 | 517 | 337 | 53 |
+
+- D800 (a canary check is elided only where no store can reach the guard): the restored check reads the guard, on
+  x86-64 through `fs:0x28`, a value held from entry, so the function's record carries a residual and every fact of it
+  is `marked`; 1,250 parameter types, 271 struct members, 303 local counts, 114 returns
+  and 70 control counts move from `silently_wrong` to `marked`. The restored path changes the local count where it was right
+  (`locals.count` 22 fewer correct, now `marked`), and `globals.referenced` gains 19 correct and loses its 4 silent. x86-64 -O0 bzip2 `BZ2_bzread` (external) reads at both commits:
+  `[]` residuals before, two `held-from-entry` after, its `__stack_chk_fail` call rendered.
+- D808 (a guard environment reads the copy its own branch computed): aarch64 -O3 miniz's `tinfl_decompress` (external) now
+  refuses (an unaccounted phi producer) rather than render, so its facts go `missing` (13 struct members and 2
+  parameter types fewer correct, 4 parameter types fewer silent); aarch64 sqlite and x86-64 -O3 lodepng gain 7
+  correct and 9 marked struct members.
+- D798 and D799 move no fact: D798's refusal evidence fires nowhere in the corpus, and D799's marker is a comment the
+  record's residuals do not carry.
+
+The per-build numbers are `tests/dwarf_truth/baseline.json`; `grade.py` prints them per architecture, level and
+program.
+
+## Validation
+
+`tests/dwarf_truth/test_dwarf_truth.py` tests the shape counter, the reading of r2s's struct layouts and slot names,
+the verdicts and the ratchet without a compiler or r2s; the quality gate runs it. The harness changes no r2s
+behaviour.
