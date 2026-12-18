@@ -113,9 +113,19 @@ fn a_copied_optarg_on_glibc_is_its_declared_object() {
 /// its refusal (ROADMAP D653's open part: r2dec's tags read no data object's graph).
 #[test]
 fn a_copied_stderr_is_refused_while_its_tag_is_undeclared() {
-    let text = rendered(copied(named(READ_8, "stderr", 8), "stderr", 8));
+    let program = || copied(named(READ_8, "stderr", 8), "stderr", 8);
+    let text = rendered(program());
     assert!(text.contains("r2sleigh_load_u64((void*)&stderr)"), "{text}");
     assert_untyped(&text, "stderr");
+    // `pddj` names the refused object among the proof line's clauses, as `pdd` counts it.
+    let mut open = OpenProgram::of(program());
+    let clauses = open
+        .rendered(BASE)
+        .expect("it renders")
+        .answer("f", BASE)
+        .clauses;
+    assert_eq!(clauses.refused_types, ["stderr"]);
+    assert!(clauses.unassigned.is_empty());
 }
 
 /// A 4 byte read of the 8 byte object is no read of the object: its bytes stay a copy.

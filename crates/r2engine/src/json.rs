@@ -64,11 +64,11 @@ pub struct ProofClausesJson {
     pub unassigned: Vec<UnassignedJson>,
     /// Where the value-range solve stopped without settling (D798).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub unsolved_ranges: Option<UnsolvedRangesJson>,
+    pub(crate) unsolved_ranges: Option<UnsolvedRangesJson>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct UnsolvedRangesJson {
+pub(crate) struct UnsolvedRangesJson {
     /// `r2dec::UnsolvedRanges::kind`.
     pub kind: &'static str,
     pub addr: u64,
@@ -613,4 +613,38 @@ pub struct StringJson {
     #[serde(rename = "type")]
     pub kind: &'static str,
     pub string: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The clauses are absent from `pddj` only where none states anything: each alone is kept.
+    #[test]
+    fn the_clauses_are_empty_only_where_each_is() {
+        let unsolved = UnsolvedRangesJson {
+            kind: "bound-broken",
+            addr: 0x1000,
+            value: None,
+        };
+        let each = [
+            ProofClausesJson {
+                refused_types: vec!["stderr".into()],
+                ..ProofClausesJson::default()
+            },
+            ProofClausesJson {
+                unassigned: vec![UnassignedJson {
+                    cause: "unwritten",
+                    names: vec!["rax".into()],
+                }],
+                ..ProofClausesJson::default()
+            },
+            ProofClausesJson {
+                unsolved_ranges: Some(unsolved),
+                ..ProofClausesJson::default()
+            },
+        ];
+        assert!(ProofClausesJson::default().is_empty());
+        assert!(each.iter().all(|clauses| !clauses.is_empty()));
+    }
 }

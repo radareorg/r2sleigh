@@ -761,12 +761,17 @@ mod tests {
                 "value ranges unsolved: rax_2 at 0x1010 is read before its writer",
             ),
         ];
-        for (unsolved, spelled) in cases {
+        for ((unsolved, spelled), kind) in cases
+            .into_iter()
+            .zip(["bound-broken", "read-before-writer"])
+        {
+            assert_eq!(unsolved.kind(), kind);
             let mut func = func.clone();
             let clauses = ProofClauses {
-                unsolved_ranges: Some(unsolved),
+                unsolved_ranges: Some(unsolved.clone()),
                 ..ProofClauses::default()
             };
+            assert_eq!(clauses.unsolved_ranges(), Some(&unsolved));
             let parameters = (
                 &clauses,
                 ((false, false), &[][..]),
