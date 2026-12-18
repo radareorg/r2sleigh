@@ -66,15 +66,6 @@ impl Return {
             Self::Comes | Self::Never(_) => None,
         }
     }
-
-    /// What a "never" takes for granted; nothing for any other answer.
-    pub fn premises(&self) -> &BTreeSet<Premise> {
-        static NONE: BTreeSet<Premise> = BTreeSet::new();
-        match self {
-            Self::Never(never) => never.premises(),
-            Self::Comes | Self::Unknown(_) => &NONE,
-        }
-    }
 }
 
 /// One address discovery believes is a function.
@@ -657,8 +648,8 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
             .collect()
     }
 
-    /// Returning bodies decided to come back (D797): their walk reached a return, or they tail into
-    /// one decided to. Visits each body once, settled ones too, so tail cycles end: `O(V + E)`.
+    /// Bodies decided to come back (D797): a walk that reached a return, or a tail into one decided
+    /// to; `answers` asks only unsettled returning bodies. Each body visited once: `O(V + E)`.
     fn decided(&self) -> BTreeSet<u64> {
         let comes = |callee: &u64| matches!(self.settled(*callee), Some(Return::Comes));
         let mut work = (self.left.iter().copied())
@@ -671,7 +662,6 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
                 work.extend((self.tails.get(&callee).into_iter().flatten()).copied());
             }
         }
-        seen.retain(|address| self.settled(*address).is_none() && self.returning.contains(address));
         seen
     }
 

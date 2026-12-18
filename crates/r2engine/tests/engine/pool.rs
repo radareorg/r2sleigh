@@ -281,3 +281,86 @@ fn a_worker_reads_its_walk_s_lift_and_decodes_nothing() {
         assert_eq!((stats.relifted, stats.defects), (0, 0), "W = {width}");
     }
 }
+
+/// `wrap: mov edi, 1; call exit`, `user: call wrap; call other; ret`, `other: mov eax, 2; ret`.
+const WRAPPED_THEN_CALLS: [u8; 0x96] = {
+    let mut code = [0xcc; 0x96];
+    let runs: [(usize, &[u8]); 5] = [
+        (0x00, &[0xbf, 0x01, 0, 0, 0, 0xe8, 0x86, 0, 0, 0]), // wrap: mov edi, 1; call the stub
+        (0x0a, &[0xe8, 0xf1, 0xff, 0xff, 0xff]),             // user: call wrap
+        (0x0f, &[0xe8, 0x01, 0, 0, 0, 0xc3]),                // call other; ret
+        (0x15, &[0xb8, 0x02, 0, 0, 0, 0xc3]),                // other: mov eax, 2; ret
+        (0x90, &[0xff, 0x25, 0x02, 0, 0, 0]),                // the stub: jmp qword [rip + 2]
+    ];
+    let mut index = 0;
+    while index < runs.len() {
+        let (at, run) = runs[index];
+        let mut offset = 0;
+        while offset < run.len() {
+            code[at + offset] = run[offset];
+            offset += 1;
+        }
+        index += 1;
+    }
+    code
+};
+
+/// `caller: call [rip + 0x1a]; call other; ret`, the slot at 0x1020; `other: mov eax, 7; ret`.
+const SLOT_THEN_CALLS: &[u8] = &[
+    0xff, 0x15, 0x1a, 0, 0, 0, 0xe8, 0x05, 0, 0, 0, 0xc3, 0xcc, 0xcc, 0xcc, 0xcc, // caller
+    0xb8, 0x07, 0, 0, 0, 0xc3, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // other
+    0, 0, 0, 0, 0, 0, 0, 0, // 0x1020: the slot
+];
+
+/// Who refers to `other`, and the extent of the callers that call it after a call that never comes
+/// back, with every body's listing a worker's at width 4.
+fn after_never(literal: Literal, apart: (usize, Apart), other: u64) -> (Vec<Vec<u64>>, u64) {
+    let mut program = OpenProgram::of(literal);
+    program.set_threads(apart.0).expect("the pool starts");
+    program.set_apart(apart.1);
+    let referring = program.references_to(other).expect("it indexes").referring;
+    let caller = program
+        .function_info(BASE + 0xa)
+        .map_or(0, |info| info.max_addr());
+    (
+        referring.into_iter().map(|refer| refer.owners).collect(),
+        caller,
+    )
+}
+
+/// A worker's listing asks its snapshot whether a call comes back (D797): nothing after a call of
+/// `exit` or a sealed `_Exit` slot is listed, so no one calls `other`, at any width.
+#[test]
+fn a_worker_lists_nothing_after_a_call_that_never_comes_back() {
+    let wrapped = || {
+        let functions = [
+            ("wrap", BASE, 10),
+            ("user", BASE + 0xa, 5),
+            ("other", BASE + 0x15, 6),
+        ];
+        Literal::of_code(&WRAPPED_THEN_CALLS, &functions).importing("exit")
+    };
+    let slot = BASE + 0x20;
+    let sealed = || {
+        Literal::of_code(
+            SLOT_THEN_CALLS,
+            &[("caller", BASE, 0xc), ("other", BASE + 0x10, 6)],
+        )
+        .running_on(common::GLIBC)
+        .writable_data_after(slot)
+        .loader_written(common::import_write(slot, 8, "_Exit"))
+        .relocated(common::import_slot(slot, "_Exit"))
+        .sealed(slot..slot + 8)
+    };
+    for apart in [(1, Apart::ByWork), (4, Apart::Everywhere)] {
+        assert_eq!(
+            after_never(wrapped(), apart, BASE + 0x15),
+            (vec![], BASE + 0xf)
+        );
+        assert_eq!(
+            after_never(sealed(), apart, BASE + 0x10).0,
+            Vec::<Vec<u64>>::new()
+        );
+    }
+}

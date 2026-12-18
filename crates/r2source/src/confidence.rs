@@ -703,6 +703,20 @@ mod tests {
         all.iter().flat_map(|a| all.iter().map(move |b| (a, b)))
     }
 
+    /// A "may not return" marker names its reason: each reason spells apart from every other.
+    #[test]
+    fn each_unknown_return_spells_its_own_reason() {
+        let all = [
+            ReturnUnknown::Unread,
+            ReturnUnknown::Unstated,
+            ReturnUnknown::Unwalked,
+            ReturnUnknown::Through,
+        ];
+        let spelled = all.map(ReturnUnknown::spelled);
+        assert!(spelled.iter().all(|why| why.contains(' ')), "{spelled:?}");
+        assert_eq!(spelled.iter().collect::<BTreeSet<_>>().len(), all.len());
+    }
+
     #[test]
     fn the_basis_order_refines_the_grade_order() {
         assert!(Basis::ALL.windows(2).all(|pair| pair[0] < pair[1]));

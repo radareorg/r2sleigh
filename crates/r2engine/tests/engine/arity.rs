@@ -426,7 +426,7 @@ fn a_call_through_a_constant_register_enters_its_callee_as_a_direct_call_does() 
 }
 
 /// `caller`: `call [rip + 0x1a]; mov eax, 7; ret`, the slot at 0x1020 the loader binds to an import.
-const CALL_THROUGH_A_SLOT_THEN_RETURN_SEVEN: &[u8] = &[
+pub(crate) const CALL_THROUGH_A_SLOT_THEN_RETURN_SEVEN: &[u8] = &[
     0xff, 0x15, 0x1a, 0x00, 0x00, 0x00, // 1000 call [rip + 0x1a]
     0xb8, 0x07, 0x00, 0x00, 0x00, // 1006 mov eax, 7
     0xc3, // 100b ret

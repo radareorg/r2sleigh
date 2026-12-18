@@ -309,7 +309,7 @@ fn a_function_reached_only_by_a_call_is_in_the_instruction_set_the_call_enters()
 }
 
 /// `wrap: mov edi, 1; call exit`, then `user: call wrap`, then `next`, which only `other` calls.
-const WRAPPED: [u8; 0xa0] = {
+pub(crate) const WRAPPED: [u8; 0xa0] = {
     let mut code = [0xcc; 0xa0];
     let runs: [(usize, &[u8]); 5] = [
         (0x00, &[0xbf, 0x01, 0, 0, 0, 0xe8, 0x86, 0, 0, 0]), // wrap: mov edi, 1; call the stub
