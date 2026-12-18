@@ -150,16 +150,17 @@ pub enum Outcome {
 /// The frame-extent assumptions one statement's accesses rest on: the marker that statement
 /// carries in the C, one per statement, counting the obligations the proof line counts (D799).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct AssumedExtents {
+pub(crate) struct AssumedExtents {
     accesses: u32,
     escaped_address: bool,
     unbounded_index: bool,
 }
 
 impl AssumedExtents {
-    /// These, and one more access assumed for `why`.
+    /// These, and one more access assumed for `why`; its producer is `render::values` (D799).
+    #[cfg(test)]
     #[must_use]
-    pub const fn with(mut self, why: r2ssa::ExtentAssumption) -> Self {
+    pub(crate) const fn with(mut self, why: r2ssa::ExtentAssumption) -> Self {
         self.accesses = self.accesses.saturating_add(1);
         match why {
             r2ssa::ExtentAssumption::EscapedAddress => self.escaped_address = true,
@@ -170,7 +171,7 @@ impl AssumedExtents {
 
     /// The accesses of both.
     #[must_use]
-    pub const fn union(self, other: Self) -> Self {
+    pub(crate) const fn union(self, other: Self) -> Self {
         Self {
             accesses: self.accesses.saturating_add(other.accesses),
             escaped_address: self.escaped_address || other.escaped_address,
@@ -178,7 +179,7 @@ impl AssumedExtents {
         }
     }
 
-    pub const fn is_empty(self) -> bool {
+    pub(crate) const fn is_empty(self) -> bool {
         self.accesses == 0
     }
 }
