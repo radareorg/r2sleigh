@@ -1049,13 +1049,14 @@ pub(crate) fn later_tables(
     tables
 }
 
-/// A walked body sealed against the convention and its imports' rows, no image callee read
-/// (doc/adr-call-boundary.md, Gb): what its values fold to with no interface deciding them.
+/// A walked body sealed against the convention and its imports' rows (Gb), its asked callees
+/// stated where `asks` says (D376, D812), and whether one it would ask stays unstated.
 pub(crate) fn convention_seal_of(
     target: &NativeTarget<'_>,
     program: &dyn Program,
     walked: &Walk,
-) -> Result<r2ssa::TrustedSeal, NativeRefusal> {
+    asks: crate::program::SealAsks,
+) -> Result<(r2ssa::TrustedSeal, bool), NativeRefusal> {
     let native = Native::over(target, program)?;
     let ptr_bits = crate::engine_effective_ptr_bits(target.arch);
     let mut imports = Callees::default();
@@ -1067,7 +1068,11 @@ pub(crate) fn convention_seal_of(
     // Built through the tables the walk followed, as Ge's whole-body seal reads them (D285).
     let construction =
         native.construct_convention(&walked.root, &imports, restatement, &walked.tables)?;
-    let asked = construction.unstated_rewriting_callees();
+    let mut asked = construction.unstated_rewriting_callees();
+    let unasked = asks == crate::program::SealAsks::None && !asked.is_empty();
+    if unasked {
+        asked.clear();
+    }
     let stated = state_asked(
         (&native, program, target, ptr_bits),
         (body.entry, asked),
@@ -1080,9 +1085,8 @@ pub(crate) fn convention_seal_of(
         }
         false => construction,
     };
-    construction
-        .seal(&native.control)
-        .map_err(NativeRefusal::of_preparation)
+    let sealed = (construction.seal(&native.control)).map_err(NativeRefusal::of_preparation)?;
+    Ok((sealed, unasked))
 }
 
 /// States each unstated callee whose writes kept a loaded place: reads alone (D376), writes composed

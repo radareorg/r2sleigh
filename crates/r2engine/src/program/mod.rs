@@ -32,6 +32,7 @@ use view::View;
 /// A function by its entry and whether it is walked in Thumb: the key of each per-body row.
 type FunctionKey = (u64, bool);
 
+pub(crate) use analysis::SealAsks;
 pub use containing::{Containing, Uncontained};
 pub use fates::World;
 pub use requests::{

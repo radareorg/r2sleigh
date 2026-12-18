@@ -97,10 +97,11 @@ fn a_format_folded_in_its_block_is_read_from_the_lift_that_gave_the_effect() {
     assert_eq!(relifted, 0);
 }
 
-/// The seal's fold, asked once at the lift that gave the effect, stands for the site's format.
+/// The effect's lift is a register effect, which states no callee (D812), so its seal leaves `f`
+/// unstated and the reload unknown; the deep reading lifts once more and its seal folds it.
 #[test]
-fn a_format_only_the_seal_folds_is_read_from_the_lift_that_gave_the_effect() {
+fn a_format_only_the_seal_folds_with_its_callees_stated_lifts_again() {
     let (text, relifted) = rendered_f(&SEALED, b"%d\n\0");
     assert!(text.starts_with("void f("), "{text}");
-    assert_eq!(relifted, 0);
+    assert_eq!(relifted, 1);
 }

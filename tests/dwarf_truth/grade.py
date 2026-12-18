@@ -16,6 +16,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -59,6 +60,18 @@ def shapes_of(debug: Path) -> dict[str, dict[str, source.Shape]]:
     return truths.preprocessed_shapes({unit: pre / name for unit, name in units.items()})
 
 
+PANIC = re.compile(r"panicked at (\S+?):?$", re.MULTILINE)
+
+
+def panicked(answer: r2s_batch.Answer) -> str | None:
+    """Where r2s panicked answering, caught by isolation or not: no input may make `pdd` panic (D812)."""
+    raised = PANIC.search(answer.text)
+    if raised:
+        return raised.group(1)
+    refused = (answer.record or {}).get("refused") or {}
+    return str(refused.get("reason", "")) if refused.get("kind") == "panicked" else None
+
+
 def grade_build(b: corpus.Build, r2s: str, pool: concurrent.futures.Executor) -> dict:
     target = corpus.TARGETS[b.target]
     started = time.monotonic()
@@ -72,9 +85,11 @@ def grade_build(b: corpus.Build, r2s: str, pool: concurrent.futures.Executor) ->
         answers.update(report.by_address())
     tally = Tally()
     starts = [g.address for g in truth.globals]
-    unreadable, outcomes, unanswered = {}, Counter(), {}
+    unreadable, outcomes, unanswered, panics = {}, Counter(), {}, {}
     for entry, fn in sorted(truth.functions.items()):
         answer = answers.get(entry)
+        if answer is not None and (raised := panicked(answer)):
+            panics[fn.name] = raised
         outcome, said, why = graded.said_of(answer, entry in listed)
         outcomes[outcome] += 1
         if outcome.startswith("no answer"):
@@ -93,6 +108,7 @@ def grade_build(b: corpus.Build, r2s: str, pool: concurrent.futures.Executor) ->
         "graded": tally.graded,
         "buckets": dict(sorted(tally.buckets.items())),
         "no_answer": dict(sorted(unanswered.items())),
+        "panics": dict(sorted(panics.items())),
         "slowest": sorted(((round(a.seconds, 1), f"{a.address:#x}") for a in answers.values()), reverse=True)[:3],
         "silent": sorted(tally.silent),
         "silent_facts": sorted(tally.silent_facts),
@@ -242,6 +258,9 @@ def run() -> int:
         print(f"refusing to grade: the baseline was built by {baseline.get('toolchain')}, this run by {tools}",
               file=sys.stderr)
         return 2
+    panics = [f"{key} {name}: {at}" for key, cell in cells.items() for name, at in cell["panics"].items()]
+    for line in panics:
+        print(f"PANIC: {line}", file=sys.stderr)
     # The grading code or corpus changed: no recorded fact can be compared, only re-recorded with the reason.
     changed = bool(baseline) and (baseline.get("schema") != SCHEMA or baseline.get("harness") != harness())
     if changed:
@@ -251,8 +270,8 @@ def run() -> int:
         if not args.truth_changed:
             print("re-record with --truth-changed WHY", file=sys.stderr)
             return 1
-        if set(baseline.get("cells", {})) - set(cells):
-            print("a harness change is recorded from a full run of every cell", file=sys.stderr)
+        if panics or set(baseline.get("cells", {})) - set(cells):
+            print("a harness change is recorded from a full run of every cell, with no panic", file=sys.stderr)
             return 1
         return record(args, baseline, cells, tools, report)
     if args.truth_changed:
@@ -275,9 +294,11 @@ def run() -> int:
         stale = sorted(f"{key} {fact}" for key, fact in ledger if key in cells and (key, fact) not in silent_now)
         for line in stale:
             print(f"STALE JUDGED ENTRY: {line} is not silent: remove it", file=sys.stderr)
+        if panics:
+            print("a panic is never recorded: fix it (D812)", file=sys.stderr)
         # Where the harness stood still, fewer correct is never recorded, and each newly silent fact only by its
         # own judged entry: no count of other facts stands for it (Codex on #498).
-        if moved or unjudged or stale:
+        if panics or moved or unjudged or stale:
             print("refusing to record a baseline that loosens the ratchet", file=sys.stderr)
             return 1
         print(f"{len(accepted)} newly silent facts accepted, each by its judged entry", file=sys.stderr)
@@ -290,7 +311,7 @@ def run() -> int:
         return 2
     if gains and not regressions:
         print("re-record the baseline with --accept-baseline", file=sys.stderr)
-    return 1 if regressions or missing else 0
+    return 1 if regressions or missing or panics else 0
 
 
 def record(args: argparse.Namespace, baseline: dict, cells: dict[str, dict], tools: dict, report: dict) -> int:

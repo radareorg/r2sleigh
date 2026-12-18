@@ -715,6 +715,9 @@ struct Brackets<'b, 'v, S: Source + Sync + 'static> {
     steady: Vec<bool>,
     /// The bodies whose iterates `rise` set since `frontier` last ran.
     touched: Vec<usize>,
+    /// Whether no read body's brackets straddle an area floor (`straddles_area_floor`): T1 holds
+    /// only while `settle` is monotone, so past that no body is stable and the whole reach is read.
+    monotone: bool,
     /// Bodies and edges `frontier` stepped over, across waves: its work meter.
     #[cfg(test)]
     walked: u64,
@@ -737,6 +740,7 @@ impl<'b, 'v, S: Source + Sync + 'static> Brackets<'b, 'v, S> {
             explored: Vec::new(),
             steady: Vec::new(),
             touched: Vec::new(),
+            monotone: true,
             #[cfg(test)]
             walked: 0,
         };
@@ -756,6 +760,16 @@ impl<'b, 'v, S: Source + Sync + 'static> Brackets<'b, 'v, S> {
             brackets.rise(&seeds, false);
             brackets.rise(&seeds, true);
             wave = brackets.frontier(&wave);
+            // A wave holds unread bodies only and reads each, so there are at most V waves (D794).
+            let unread = |at: &usize| matches!(brackets.known[*at], Known::Unread);
+            if let Some(at) = wave.iter().find(|at| !unread(at)) {
+                let key = brackets.keys[*at];
+                db.defect(format_args!(
+                    "arity {:#x}: a wave held read {:#x}",
+                    root.0, key.0
+                ));
+                wave.retain(unread);
+            }
         }
         brackets
     }
@@ -862,7 +876,22 @@ impl<'b, 'v, S: Source + Sync + 'static> Brackets<'b, 'v, S> {
         match &self.known[at] {
             Known::Unread => false,
             Known::Held(_) => true,
-            Known::Read(read) => alike(read.as_deref(), &self.low[at], &self.high[at]),
+            Known::Read(read) => {
+                self.monotone && alike(read.as_deref(), &self.low[at], &self.high[at])
+            }
+        }
+    }
+
+    /// Whether the brackets of the read body at `at` straddle an area floor (D812).
+    fn straddles(&self, at: usize) -> bool {
+        let Known::Read(Some(read)) = &self.known[at] else {
+            return false;
+        };
+        match (read.skeleton.as_ref(), &self.low[at], &self.high[at]) {
+            (Some(skeleton), Some((low, _)), Some((high, _))) => {
+                r2ssa::arity::straddles_area_floor(skeleton, low, high)
+            }
+            _ => false,
         }
     }
 
@@ -870,11 +899,13 @@ impl<'b, 'v, S: Source + Sync + 'static> Brackets<'b, 'v, S> {
     /// with `explored` moved only where `wave` or `rise` moved a body (doc/adr-cold-closure.md).
     fn frontier(&mut self, wave: &[usize]) -> Vec<usize> {
         let (mut settled, mut spreading) = (Vec::new(), wave.to_vec());
-        for at in wave
-            .iter()
-            .copied()
-            .chain(std::mem::take(&mut self.touched))
-        {
+        let mut moved = std::mem::take(&mut self.touched);
+        if self.monotone && (wave.iter().chain(&moved)).any(|at| self.straddles(*at)) {
+            // Once, O(V): every steady body is checked again.
+            self.monotone = false;
+            moved.extend((0..self.keys.len()).filter(|at| self.steady[*at]));
+        }
+        for at in wave.iter().copied().chain(moved) {
             let stable = self.stable(at);
             if std::mem::replace(&mut self.steady[at], stable) != stable {
                 match stable {
@@ -1955,5 +1986,111 @@ mod tests {
         let witnessed = (stats.arity_contained, stats.arity_uncontained);
         assert_eq!(witnessed, (Some(1), Some(0)), "{stats:?}");
         assert_eq!(stats.arity.computed, 0, "no arity query ran: {stats:?}");
+    }
+
+    /// bzip2's `compressStream` to `BZ2_bzWriteClose64` at x86-64 -O2, its shape in
+    /// doc/adr-cold-closure.md, "D812 as built".
+    const AN_AREA_FLOOR_A_CALLEE_WITHDRAWS: &[u8] = &[
+        0xe8, 0x03, 0x00, 0x00, 0x00, // 1000 call 0x1008
+        0x31, 0xc0, // 1005 xor eax, eax
+        0xc3, // 1007 ret
+        0xe8, 0x0b, 0x00, 0x00, 0x00, // 1008 call 0x1018
+        0xe8, 0xae, 0x00, 0x00, 0x00, // 100d call 0x10c0
+        0x31, 0xc0, // 1012 xor eax, eax
+        0xc3, // 1014 ret
+        0xcc, 0xcc, 0xcc, // 1015 padding
+        0x48, 0x83, 0xec, 0x08, // 1018 sub rsp, 0x8
+        0x48, 0xc7, 0x04, 0x24, 0x03, 0x00, 0x00, 0x00, // 101c mov qword [rsp], 0x3
+        0xbf, 0x01, 0x00, 0x00, 0x00, // 1024 mov edi, 0x1
+        0xbe, 0x02, 0x00, 0x00, 0x00, // 1029 mov esi, 0x2
+        0xba, 0x03, 0x00, 0x00, 0x00, // 102e mov edx, 0x3
+        0xb9, 0x04, 0x00, 0x00, 0x00, // 1033 mov ecx, 0x4
+        0x41, 0xb8, 0x05, 0x00, 0x00, 0x00, // 1038 mov r8d, 0x5
+        0x41, 0xb9, 0x06, 0x00, 0x00, 0x00, // 103e mov r9d, 0x6
+        0x66, 0x48, 0x0f, 0x6e, 0xc7, // 1044 movq xmm0, rdi
+        0x66, 0x48, 0x0f, 0x6e, 0xcf, // 1049 movq xmm1, rdi
+        0x66, 0x48, 0x0f, 0x6e, 0xd7, // 104e movq xmm2, rdi
+        0x66, 0x48, 0x0f, 0x6e, 0xdf, // 1053 movq xmm3, rdi
+        0x66, 0x48, 0x0f, 0x6e, 0xe7, // 1058 movq xmm4, rdi
+        0xe8, 0x1e, 0x00, 0x00, 0x00, // 105d call 0x1080
+        0x48, 0x83, 0xc4, 0x08, // 1062 add rsp, 0x8
+        0x31, 0xc0, // 1066 xor eax, eax
+        0xc3, // 1068 ret
+        0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+        0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1069 padding
+        0x48, 0x8b, 0x44, 0x24, 0x08, // 1080 mov rax, [rsp + 8]
+        0x48, 0x85, 0xf6, // 1085 test rsi, rsi
+        0x74, 0x07, // 1088 je 0x1091
+        0x48, 0x89, 0x44, 0x24, 0x08, // 108a mov [rsp + 8], rax
+        0xeb, 0x0f, // 108f jmp 0x10a0
+        0xc7, 0x07, 0x00, 0x00, 0x00, 0x00, // 1091 mov dword [rdi], 0x0
+        0xc3, // 1097 ret
+        0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1098 padding
+        0x48, 0x8b, 0x44, 0x24, 0x08, // 10a0 mov rax, [rsp + 8]
+        0x48, 0x01, 0xf8, // 10a5 add rax, rdi
+        0x48, 0x01, 0xf0, // 10a8 add rax, rsi
+        0x48, 0x01, 0xd0, // 10ab add rax, rdx
+        0x48, 0x01, 0xc8, // 10ae add rax, rcx
+        0x4c, 0x01, 0xc0, // 10b1 add rax, r8
+        0x4c, 0x01, 0xc8, // 10b4 add rax, r9
+        0x48, 0x89, 0x05, 0x3c, 0x01, 0x00, 0x00, // 10b7 mov [rip + 0x13c], rax
+        0xc3, // 10be ret
+        0xcc, // 10bf padding
+        0xe8, 0x0b, 0x00, 0x00, 0x00, // 10c0 call 0x10d0
+        0x31, 0xc0, // 10c5 xor eax, eax
+        0xc3, // 10c7 ret
+        0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 10c8 padding
+        0x31, 0xf6, // 10d0 xor esi, esi
+        0x31, 0xd2, // 10d2 xor edx, edx
+        0x31, 0xc9, // 10d4 xor ecx, ecx
+        0x45, 0x31, 0xc0, // 10d6 xor r8d, r8d
+        0x45, 0x31, 0xc9, // 10d9 xor r9d, r9d
+        0x66, 0x49, 0x0f, 0x6e, 0xc2, // 10dc movq xmm0, r10
+        0x66, 0x49, 0x0f, 0x6e, 0xca, // 10e1 movq xmm1, r10
+        0x66, 0x49, 0x0f, 0x6e, 0xd2, // 10e6 movq xmm2, r10
+        0x66, 0x49, 0x0f, 0x6e, 0xda, // 10eb movq xmm3, r10
+        0x66, 0x49, 0x0f, 0x6e, 0xe2, // 10f0 movq xmm4, r10
+        0x66, 0x49, 0x0f, 0x6e, 0xea, // 10f5 movq xmm5, r10
+        0x66, 0x49, 0x0f, 0x6e, 0xf2, // 10fa movq xmm6, r10
+        0x66, 0x49, 0x0f, 0x6e, 0xfa, // 10ff movq xmm7, r10
+        0xe8, 0x07, 0x00, 0x00, 0x00, // 1104 call 0x1110
+        0x31, 0xc0, // 1109 xor eax, eax
+        0xc3, // 110b ret
+        0xcc, 0xcc, 0xcc, 0xcc, // 110c padding
+        0x89, 0x3d, 0x9a, 0x01, 0x00, 0x00, // 1110 mov dword [rip + 0x19a], edi
+        0xe8, 0x05, 0x00, 0x00, 0x00, // 1116 call 0x1120
+        0x31, 0xc0, // 111b xor eax, eax
+        0xc3, // 111d ret
+        0xcc, 0xcc, // 111e padding
+        0x89, 0xf0, // 1120 mov eax, esi
+        0xc3, // 1122 ret
+    ];
+
+    #[test]
+    fn an_area_floor_a_callee_withdraws_bounds_no_caller() {
+        // `a` floors at `nothing` and fills its section at `top`: past that straddle no body is
+        // stable and the whole reach is read, `y` included (doc/adr-cold-closure.md, D812).
+        const BASE: u64 = 0x1000;
+        let functions = [
+            ("r", 0, 8),
+            ("q", 0x08, 0x0d),
+            ("m", 0x18, 0x51),
+            ("a", 0x80, 0x18),
+            ("b", 0xa0, 0x1f),
+            ("w", 0xc0, 8),
+            ("p", 0xd0, 0x3c),
+            ("x", 0x110, 0x0e),
+            ("y", 0x120, 3),
+        ];
+        let program = text_program(AN_AREA_FLOOR_A_CALLEE_WITHDRAWS.to_vec(), &functions);
+        let view = View::new(&program.db, true);
+        let brackets = Brackets::solve(&program.db, &view, (BASE, false));
+        assert!(!brackets.monotone, "a's brackets straddle its area floor");
+        let read = |known: &Known| matches!(known, Known::Read(Some(_)));
+        assert!(brackets.known.iter().all(read), "every body is read");
+        // Under `oracles`, `Arity` checks each row it returns against `whole` (`agree`).
+        for at in [0, 0x18] {
+            assert!(program.db.get::<Arity>(&(BASE + at, false)).is_ok());
+        }
     }
 }

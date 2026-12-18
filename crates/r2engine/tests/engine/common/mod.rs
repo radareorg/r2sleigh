@@ -1434,3 +1434,23 @@ pub(crate) fn bare(expression: &str) -> &str {
 const TAIL_THROUGH_A_REGISTER: [u8; 16] = [
     0xff, 0xe0, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
 ];
+
+thread_local! {
+    static RAISED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many panics `work` raised on this thread, caught by isolation or not: a caught panic
+/// is still a defect (`r2engine::isolation`), though the C its fallback renders may not move.
+pub(crate) fn panics_raised(work: impl FnOnce()) -> usize {
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            RAISED.with(|raised| raised.set(raised.get() + 1));
+            previous(info);
+        }));
+    });
+    let before = RAISED.with(std::cell::Cell::get);
+    work();
+    RAISED.with(std::cell::Cell::get) - before
+}

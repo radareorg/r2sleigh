@@ -1045,3 +1045,33 @@ Measured (`scaling.py` as CI runs it, N = 256 to 512): `shared_result_returns` I
 - Cost: `return_reach_is_linear_on_a_chain_and_on_many_returns` (`work-meter`) bounds element visits at 2N by 2.05x those at N (N = 500, 1000, 2000) on a chain of partial writes with one return and on N returns behind a chain of N tests; `compute`'s per-return sets on the chain likewise. `the_prepare_stage_demand_is_linear_on_many_returns` bounds `release_undemanded_bytes` under a `RAX` result the same way on N returns behind one AL lane write; with the old `compute` there it read 261,019 to 1,022,019 visits at N = 500 (3.92x).
 - Measured: `scaling.py` `unproven_returns` scans 2.202 at 8de986625 to 2.000, its `SCAN_OPEN` hold and `OPEN_SITES` deleted; Ir 2.203 (budget 2.3). Release, one `RAX` lane, 8de986625 against this: a chain of 8000 partial writes, `compute` 4.03 ms to 3.29 ms and the aggregate (the old `over_every_return` (history), now `ReturnReach::over`) 2.87 ms to 2.36 ms, each about 2x per doubling (the refuted component-union design took 3.03 s here); 8000 tests each to a return that writes nothing behind one entry write, `compute` 7.11 s to 289 ms (the per-return sets; 4x per doubling, the open part) and the aggregate 7.03 ms to 5.97 ms. The census and A1's containment over radare2's ELF bins are unchanged.
 - Release `pdd`, 8de986625 against this (`instructions:u`): 0pack `0x58e3d0` 52.397 G to 52.353 G (-0.08%), pumasim `0x23fdf0` 135.334 G to 135.368 G (+0.03%); output identical.
+
+## D812 as built: a register effect's seal states no callee
+
+The DWARF corpus (D809) found `pdd` panicking on 11 Lua functions at aarch64
+-O2/-O3 (`view.rs:534`, "a statement asks for no other root"). The chain:
+`CalleeReads(g)` asks `RegisterEffects(caller)` for a call it walks; the shallow
+format fold leaves a reloaded format unknown and asks `ConventionSeal(caller)`;
+the seal states the callees whose writes kept the loaded place (D376) from
+their alone reads, and `g` is one of them, so `CalleeReads(g)` reaches itself.
+The broken invariant is `RegisterEffects`' own: no row reads another, and D376's
+"an alone read asks none".
+
+The test's shape (`a_format_seal_below_an_alone_read_asks_no_callee`): `g` calls
+`caller` on a path that never returns, and `caller` reloads its spilled format
+past its call of `g`. `y`'s build asks `g`'s writes, so `g`'s alone read asks
+`caller`'s register effect, whose format fold seals `caller`; that seal asked
+`g` to state itself, which is `g`'s alone read again.
+
+`ConventionSeal` is keyed by `SealAsks`. A shallow reading asks
+`SealAsks::None`: the seal states no callee, so nothing below an alone read
+reads a statement, whatever order the session asks in. Its fold is sound and
+coarser: a callee it would have asked stays unstated, so a place it kept stays
+unknown. `SealedConvention::unasked` says so, and a format the seal then left
+unknown marks the `LaneFlows` projection `unasked`; `SiteFates`, a deep reading,
+does not take such a projection but lifts again and seals with
+`SealAsks::Callees`, so its fates read what they read before (the lane-flow
+test's `f` stays `void`, at one counted relift). The cost is one seal and one
+lift per body whose spilled format crosses an unstated call; a cycle the old
+seal entered is not entered at all, so no answer depends on where a walk
+entered it.

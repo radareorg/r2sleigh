@@ -459,6 +459,13 @@ pub struct Settled {
     pub may_read: IdSet<SlotId>,
 }
 
+/// Whether an arity between `low` and `high` may withdraw the floor an area read behind an unfull
+/// register section gives (rule 4): `settle` is not monotone there, so D794's T1 bounds nothing.
+pub fn straddles_area_floor(skeleton: &AritySkeleton, low: &Settled, high: &Settled) -> bool {
+    let placed = (high.area.as_ref()).is_some_and(|area| !area.slots.is_empty());
+    skeleton.save_area.is_none() && !low.full && high.full && placed
+}
+
 /// The argument-area slots as the body and its callees read them, and whether they stop at
 /// [`HOLE_BUDGET`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2872,6 +2879,35 @@ mod tests {
         assert_eq!(
             causes(&settle(&body, &none)),
             [SourceFloorCause::ArgumentAreaUnplaced]
+        );
+    }
+
+    #[test]
+    fn a_floor_an_unfull_section_gives_is_withdrawn_where_a_callee_fills_it() {
+        // bzip2's `BZ2_bzWriteClose64` at -O2 (D812): the callee rising from `nothing` to read
+        // both registers fills the section and withdraws the floor, so the caller falls.
+        let mut body = skeleton([read(), SlotUse::Unread, SlotUse::Unread, SlotUse::Unread]);
+        body.columns = Box::new([call(Callee::Body(G), &[1])]);
+        body.area = Some(area(&[AreaSlotRead {
+            slot: 0,
+            end: 8,
+            held: AreaHeld::Observed,
+            fed: None,
+            raw: Some(false),
+        }]));
+        let low = settle(&body, &|_| Some(CalleeArity::nothing(4)));
+        assert_eq!(causes(&low), [SourceFloorCause::ArgumentAreaRead]);
+        let high = settle(&body, &|_| Some(stated(&[0, 1], &[], true)));
+        assert_eq!(high.floor, None);
+        let read = |settled: &Settled| {
+            let statement = SettledStatement::of(&body, settled).expect("a statement");
+            let restated = restated(&one_parameter(), &statement).expect("restated");
+            CalleeArity::of(&restated, 4, &|storage| body.slots_of(storage)).may_read
+        };
+        assert_eq!((read(&low), read(&high)), (None, Some(set(&[0, 1]))));
+        assert!(straddles_area_floor(&body, &low, &high));
+        assert!(
+            !straddles_area_floor(&body, &high, &high) && !straddles_area_floor(&body, &low, &low)
         );
     }
 

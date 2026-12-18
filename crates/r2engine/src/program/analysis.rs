@@ -197,13 +197,27 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for LaterTables {
     }
 }
 
-/// One function sealed against the convention and its imports alone, by its entry and whether it
-/// is Thumb (Gb): the format fold reads what a spilled format folds to through a promoted slot.
+/// One function sealed against the convention and its imports, by entry, Thumb and `SealAsks`
+/// (Gb): the format fold reads a spilled format through its promoted slot.
 pub(super) struct ConventionSeal;
+
+/// Whether a convention seal states its asked callees from their alone reads (D376). A shallow
+/// reading asks it from inside `RegisterEffects`, below an alone read, so it asks none (D812).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum SealAsks {
+    None,
+    Callees,
+}
 
 /// A convention seal, or why there is none; compared by identity, as an analysis is.
 #[derive(Clone)]
-pub(super) struct ConventionSealing(pub(super) Result<Arc<r2ssa::TrustedSeal>, NativeRefusal>);
+pub(super) struct ConventionSealing(pub(super) Result<Arc<SealedConvention>, NativeRefusal>);
+
+/// A convention seal, and whether a callee it would ask stays unstated (`SealAsks::None`).
+pub(super) struct SealedConvention {
+    pub(super) seal: r2ssa::TrustedSeal,
+    pub(super) unasked: bool,
+}
 
 impl PartialEq for ConventionSealing {
     fn eq(&self, other: &Self) -> bool {
@@ -212,13 +226,16 @@ impl PartialEq for ConventionSealing {
 }
 
 impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for ConventionSeal {
-    type Key = (u64, bool);
+    type Key = (u64, bool, SealAsks);
     type Value = ConventionSealing;
     const NAME: &'static str = "convention-seal";
     /// A per-function answer that holds a sealed body: the newest only (RULING 1.8).
     const RETENTION: Retention = Retention::Newest;
 
-    fn compute(db: &Db<ProgramInputs<S>>, &(entry, thumb): &(u64, bool)) -> ConventionSealing {
+    fn compute(
+        db: &Db<ProgramInputs<S>>,
+        &(entry, thumb, asks): &(u64, bool, SealAsks),
+    ) -> ConventionSealing {
         let view = View::new(db, true);
         let target = match target(&view, entry, thumb) {
             Ok(target) => target,
@@ -231,12 +248,12 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for ConventionSeal {
             Ok(walk) => walk,
             Err(refusal) => return ConventionSealing(Err(refusal)),
         };
-        let sealed =
-            crate::isolation::isolated(|| crate::native::convention_seal_of(&target, &view, walk));
+        let sealed = crate::isolation::isolated(|| {
+            crate::native::convention_seal_of(&target, &view, walk, asks)
+        });
+        let sealed = sealed.unwrap_or_else(|panicked| Err(panicked.into()));
         ConventionSealing(
-            sealed
-                .unwrap_or_else(|panicked| Err(panicked.into()))
-                .map(Arc::new),
+            sealed.map(|(seal, unasked)| Arc::new(SealedConvention { seal, unasked })),
         )
     }
 }

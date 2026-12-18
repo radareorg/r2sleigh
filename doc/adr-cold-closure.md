@@ -2267,3 +2267,33 @@ shard now frees its old table once no reader can hold it (`name.rs`).
 - ROADMAP: SM's "arity on a cold `pdd`" clause and P6's remainder fold into D694, and D586's
   attribution is run again by D691.
 - With D697, if built: `may_read_unlisted` as a question.
+
+## D812 as built: brackets stop where `settle` is not monotone
+
+T1 (D794 as built) needs `settle` then restate monotone in the bracket order.
+Rule 4 is not: an argument-area read behind an unfull register section floors
+the body (`ArgumentAreaRead`, no register listed past the counts, so a caller
+reads "may read any"), and a callee that rises until it fills the section
+withdraws that floor, so the body's may-read set falls from any to its
+parameters. bzip2's `main` at x86-64 -O2 met it (`arity.rs:154`, "brackets moved
+arity 0x40fde0"): `BZ2_bzWriteClose64` floored at `nothing` and at `top`
+alike, so `compressStream` read the same in both and was taken stable, but in
+the closure's fixpoint the floor was gone and `compressStream` listed fewer
+registers past its counts.
+
+`r2ssa::arity::straddles_area_floor(skeleton, low, high)` names the case: no
+save area, `low` not full, `high` full with area slots placed. `Brackets`
+checks it on the bodies `frontier` checks anyway (the wave and those `rise`
+touched), and the first straddle sets `monotone` false for the rest of the
+solve: no read body is stable, the steady bodies are checked again once
+(`O(V)`), and the reach spreads to every unread body, as `whole` reads it. The
+answer is then the whole closure's, by T1's own argument with nothing pinned.
+The engine test's shape (`AN_AREA_FLOOR_A_CALLEE_WITHDRAWS`): `q` calls `m` and
+`w`; `m` sets the integer arguments, `xmm0` to `xmm4` and a stack argument and
+calls `a`; `a` reads `rsi` and that argument, stores it back and tail-jumps to
+`b`, which reads them all. `w` is `STABLE_OVER_AN_OPEN_CALLEE`'s `p` over its
+open `x`, whose `y` stays unread. With `b` unread, `a` floors at `nothing` (an
+area read behind two registers) and fills its section at `top`.
+`r2ssa::arity::tests::a_floor_an_unfull_section_gives_is_withdrawn_where_a_callee_fills_it`
+pins the non-monotone step; `an_area_floor_a_callee_withdraws_bounds_no_caller`
+pins that the brackets read on past it.

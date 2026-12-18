@@ -229,5 +229,18 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(graded.judge_type("c", "f", int32, None, False).verdict, "missing")
 
 
+class PanicTest(unittest.TestCase):
+    def test_a_panic_is_found_caught_or_not(self) -> None:
+        # D812: lua's panic printed its hook line into pddj; bzip2's came back a `panicked` refusal.
+        Answer = grade.r2s_batch.Answer
+        hook = "thread 'main' (7) panicked at crates/r2engine/src/program/view.rs:534:37:\n{}"
+        self.assertEqual(grade.panicked(Answer(0, "decline", text=hook)), "crates/r2engine/src/program/view.rs:534:37")
+        caught = {"refused": {"kind": "panicked", "reason": "the analysis panicked at arity.rs:154:9"}}
+        self.assertEqual(grade.panicked(Answer(0, "decline", record=caught)), "the analysis panicked at arity.rs:154:9")
+        refused = {"refused": {"kind": "budget", "reason": "too large"}}
+        self.assertIsNone(grade.panicked(Answer(0, "decline", record=refused)))
+        self.assertIsNone(grade.panicked(Answer(0, "output", text="int f(void) { return 0; }")))
+
+
 if __name__ == "__main__":
     unittest.main()

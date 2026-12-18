@@ -1417,6 +1417,8 @@ pub(super) struct Projected {
     callees: Box<[((usize, usize), u64)]>,
     /// Each call to a printf-format import whose format folded to a float-free literal, and its address.
     formats: Box<[((usize, usize), u64)]>,
+    /// A format the seal left unknown with a callee it would ask unstated: a deep reading lifts again.
+    unasked: bool,
     direct: Box<[DirectCall]>,
 }
 
@@ -1424,7 +1426,7 @@ impl Projected {
     /// The site fates over the projection, where the deep effects name the projection's lanes and
     /// count registers; none otherwise, and the body lifts again.
     fn fates(&self, lanes: ResultLanes, effects: &Effects) -> Option<Arc<[AfterCall]>> {
-        if lanes != self.flow.lanes() {
+        if lanes != self.flow.lanes() || self.unasked {
             return None;
         }
         let named = |&((block, op), _): &((usize, usize), u64)| {
@@ -1687,6 +1689,7 @@ impl<'a, S: Source + Sync + 'static> BodyRead<'a, S> {
             flow,
             callees: effects.callees.iter().map(|(at, to)| (*at, *to)).collect(),
             formats: effects.formats.iter().map(|(at, to)| (*at, *to)).collect(),
+            unasked: effects.unasked,
             direct: direct_calls(self.body).collect(),
         })))
     }
@@ -1919,7 +1922,7 @@ impl<S: Source + Sync + 'static> Reading<'_, S> {
     fn effects(&self, body: &Body) -> Effects {
         let mut effects = self.effects_of(callees_of(body));
         if !effects.formatted.is_empty() {
-            effects.formats = self.formatted_sites(body, &effects);
+            (effects.formats, effects.unasked) = self.formatted_sites(body, &effects);
         }
         effects.by_site = effects.formatted_effects();
         effects
@@ -1962,6 +1965,7 @@ impl<S: Source + Sync + 'static> Reading<'_, S> {
             formatted,
             formats: BTreeMap::new(),
             by_site: BTreeMap::new(),
+            unasked: false,
             indirect: CallEffect {
                 takes: LaneBytes::covered_by(self.lanes, &every),
                 counted: None,
@@ -1974,8 +1978,12 @@ impl<S: Source + Sync + 'static> Reading<'_, S> {
 
     /// Each printf-format call whose format folds to a float-free literal, and its address: it takes
     /// no tail vector register (D218). One forward pass per block.
-    fn formatted_sites(&self, body: &Body, effects: &Effects) -> BTreeMap<(usize, usize), u64> {
-        let mut sites = BTreeMap::new();
+    fn formatted_sites(
+        &self,
+        body: &Body,
+        effects: &Effects,
+    ) -> (BTreeMap<(usize, usize), u64>, bool) {
+        let (mut sites, mut unasked) = (BTreeMap::new(), false);
         // Asked once, only where the block fold leaves a format unknown (Gb).
         let mut seal = None;
         for (at, block) in body.blocks.iter().enumerate() {
@@ -1988,23 +1996,28 @@ impl<S: Source + Sync + 'static> Reading<'_, S> {
                 let address = format.and_then(|format| {
                     self.unfloated(&origins, format).or_else(|| {
                         let seal = seal.get_or_insert_with(|| self.convention_seal(body));
-                        let sealed = seal.as_deref()?;
+                        let sealed = seal.as_ref()?;
                         let instruction = block.lifted().instruction_of(op)?;
-                        let address = sealed.folded_before_call(instruction, format.register)?;
-                        self.unfloated_at(address)
+                        let folded = sealed.seal.folded_before_call(instruction, format.register);
+                        unasked |= folded.is_none() && sealed.unasked;
+                        self.unfloated_at(folded?)
                     })
                 });
                 sites.extend(address.map(|address| ((at, op), address)));
                 origins.step_under(operation, Some(&self.call));
             }
         }
-        sites
+        (sites, unasked)
     }
 
     /// The caller sealed against the convention, where it seals: a spilled format reloaded in
     /// another block folds through its promoted slot, and an escaped slot stays in memory (D217).
-    fn convention_seal(&self, body: &Body) -> Option<Arc<r2ssa::TrustedSeal>> {
-        let key = (body.entry, self.view.thumb_at(body.entry));
+    fn convention_seal(&self, body: &Body) -> Option<Arc<super::analysis::SealedConvention>> {
+        let asks = match self.depth {
+            Depth::Deep => super::analysis::SealAsks::Callees,
+            Depth::Shallow => super::analysis::SealAsks::None,
+        };
+        let key = (body.entry, self.view.thumb_at(body.entry), asks);
         let sealing = self.db.get::<super::analysis::ConventionSeal>(&key).ok()?;
         sealing.0.as_ref().ok().cloned()
     }
@@ -2152,6 +2165,8 @@ struct Effects {
     formats: BTreeMap<(usize, usize), u64>,
     /// The calls whose own format states what they take, by block and operation.
     by_site: BTreeMap<(usize, usize), CallEffect>,
+    /// A format the seal left unknown with a callee it would ask unstated (`SealedConvention::unasked`).
+    unasked: bool,
     /// A call whose callee the walk did not read: it may take every result byte and clobbers the lot.
     indirect: CallEffect,
 }

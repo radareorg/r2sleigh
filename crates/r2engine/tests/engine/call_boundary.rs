@@ -2405,3 +2405,61 @@ fn a_site_passes_each_argument_at_its_callee_formal_home() {
         "{text}"
     );
 }
+
+/// lua's `luaG_runerror` and `luaO_pushvfstring` at aarch64 -O2: the cycle through `caller`'s
+/// seal back to `g`'s alone read (doc/adr-result-side.md, "D812 as built").
+#[test]
+fn a_format_seal_below_an_alone_read_asks_no_callee() {
+    const G: u64 = BASE + 0x50;
+    const R: u64 = BASE + 0x68;
+    const Y: u64 = BASE + 0x78;
+    let code = aarch64_with_printf(&[
+        (BASE + 0x10, 0xa9be_7bfd), // stp x29, x30, [sp, #-32]!
+        (BASE + 0x14, 0x9000_0008), // adrp x8, 0x1000
+        (BASE + 0x18, 0x9102_8108), // add x8, x8, #0xa0
+        (BASE + 0x1c, 0xf900_0be8), // str x8, [sp, #16]
+        (BASE + 0x20, 0xd503_201f), // nop
+        (BASE + 0x24, 0x9400_000b), // bl g
+        (BASE + 0x28, 0x1400_0001), // b 0x102c
+        (BASE + 0x2c, 0xf940_0be0), // ldr x0, [sp, #16]
+        (BASE + 0x30, 0x5280_00e1), // mov w1, #7
+        (BASE + 0x34, 0x9400_0017), // bl printf
+        (BASE + 0x38, 0xa8c2_7bfd), // ldp x29, x30, [sp], #32
+        (BASE + 0x3c, 0xd65f_03c0), // ret
+        (G, 0xa9bf_7bfd),           // stp x29, x30, [sp, #-16]!
+        (G + 0x04, 0xb400_0060),    // cbz x0, 0x1060
+        (G + 0x08, 0x97ff_ffee),    // bl caller
+        (G + 0x0c, 0x1400_0000),    // b 0x105c
+        (G + 0x10, 0xa8c1_7bfd),    // ldp x29, x30, [sp], #16
+        (G + 0x14, 0xd65f_03c0),    // ret
+        (R, 0xa9bf_7bfd),           // stp x29, x30, [sp, #-16]!
+        (R + 0x04, 0x9400_0003),    // bl y
+        (R + 0x08, 0xa8c1_7bfd),    // ldp x29, x30, [sp], #16
+        (R + 0x0c, 0xd65f_03c0),    // ret
+        (Y, 0xa9be_7bfd),           // stp x29, x30, [sp, #-32]!
+        (Y + 0x04, 0xf900_0be0),    // str x0, [sp, #16]
+        (Y + 0x08, 0x97ff_fff4),    // bl g
+        (Y + 0x0c, 0xf940_0be0),    // ldr x0, [sp, #16]
+        (Y + 0x10, 0xa8c2_7bfd),    // ldp x29, x30, [sp], #32
+        (Y + 0x14, 0xd65f_03c0),    // ret
+    ]);
+    let functions = [
+        ("caller", BASE + 0x10, 0x30),
+        ("g", G, 0x18),
+        ("r", R, 0x10),
+        ("y", Y, 0x18),
+    ];
+    let program = Literal::of_code(code, &functions)
+        .in_aarch64()
+        .with_data()
+        .importing("printf");
+    let mut open = OpenProgram::of(program);
+    open.source_mut().write(common::TEXT, b"%d\n\0");
+    // Isolation catches the panic and the seal falls back, so the C does not move: count raises.
+    let raised = common::panics_raised(|| {
+        for entry in [R, G, BASE + 0x10] {
+            open.rendered(entry).expect("it renders");
+        }
+    });
+    assert_eq!(raised, 0);
+}

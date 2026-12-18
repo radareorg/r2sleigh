@@ -32127,21 +32127,21 @@
    "facts": {
     "signature.return": {
      "correct": 3,
-     "marked": 449,
-     "silently_wrong": 116,
-     "missing": 8
+     "marked": 455,
+     "silently_wrong": 117,
+     "missing": 1
     },
     "signature.param_count": {
-     "correct": 528,
+     "correct": 535,
      "marked": 1,
      "silently_wrong": 44,
-     "missing": 8
+     "missing": 1
     },
     "signature.param_type": {
-     "correct": 80,
-     "marked": 199,
-     "silently_wrong": 588,
-     "missing": 34
+     "correct": 82,
+     "marked": 201,
+     "silently_wrong": 597,
+     "missing": 21
     },
     "locals.count": {
      "correct": 0,
@@ -32156,16 +32156,16 @@
      "missing": 43
     },
     "struct.member": {
-     "correct": 283,
+     "correct": 291,
      "marked": 0,
-     "silently_wrong": 335,
-     "missing": 9195
+     "silently_wrong": 343,
+     "missing": 9179
     },
     "globals.referenced": {
-     "correct": 38,
+     "correct": 39,
      "marked": 0,
      "silently_wrong": 0,
-     "missing": 14
+     "missing": 13
     },
     "control.loops": {
      "correct": 0,
@@ -32256,7 +32256,9 @@
     "0c7b0536348c",
     "0cbf690e856c",
     "0cf30cbc31b7",
+    "0d101c3f9dea",
     "0d1632eeee97",
+    "0d3513415080",
     "0d436d4beecd",
     "0d5101670f61",
     "0d88d307cabb",
@@ -32425,6 +32427,7 @@
     "3290e4e9e4fe",
     "32b79760a5b0",
     "32efc8704b80",
+    "33853c5b6fb5",
     "33b8e2d0a863",
     "33b8e563e3f4",
     "33dd7bb79ae0",
@@ -32466,6 +32469,7 @@
     "3a159d2faeb0",
     "3a3b24d26e50",
     "3a633a492628",
+    "3a6edfd53764",
     "3a90e6c6662c",
     "3ab128bd45eb",
     "3adbff41bb9c",
@@ -32491,6 +32495,7 @@
     "3fb25f34a25b",
     "4001210fcde2",
     "4070219d8ad4",
+    "407523a54499",
     "40b1b8ad9c20",
     "40c3d6032770",
     "40d41169f4cd",
@@ -32625,6 +32630,7 @@
     "5e11f4b006ec",
     "5e2bf05545fd",
     "5ebe30265e51",
+    "5ee8c00c1122",
     "5f218444699a",
     "5f5714307352",
     "5fa9ff7cc644",
@@ -32660,6 +32666,7 @@
     "65299cf02306",
     "653ff0d15302",
     "65819e6256f0",
+    "65a7ceb3092f",
     "65c5197c7dde",
     "65d493e591d5",
     "6617f643f239",
@@ -32833,6 +32840,7 @@
     "9144cbaf2fd0",
     "91c157006501",
     "920396941c17",
+    "92092228baa7",
     "9269705959a3",
     "92982c224751",
     "935b57a04a3f",
@@ -32864,6 +32872,8 @@
     "9977f2601751",
     "999dc2ba7a0e",
     "99d36e262285",
+    "9a0adb7c2ff3",
+    "9a2c8a102fa1",
     "9a74a642547a",
     "9a7b621c12a1",
     "9afa635e8f69",
@@ -32912,6 +32922,7 @@
     "a3ff83933e54",
     "a4207a1c05fa",
     "a4f98974fd37",
+    "a52afbaec883",
     "a532c11f6ae7",
     "a558e190d750",
     "a5c281a476bd",
@@ -32972,6 +32983,7 @@
     "b0d3b2a60677",
     "b1443f67cc38",
     "b19c7bbfd9fc",
+    "b1cb865fd215",
     "b1d8bfbd288a",
     "b21d79dc7d6a",
     "b270058877ad",
@@ -33060,6 +33072,7 @@
     "c406ebed418b",
     "c43eb3f55f13",
     "c47734534239",
+    "c49a402eec3d",
     "c4eb2fc7c5e0",
     "c53907792060",
     "c580d72459bc",
@@ -33148,6 +33161,7 @@
     "d70432abe05f",
     "d7e3b1726925",
     "d87c26c66a04",
+    "d899a6a229e2",
     "d8b402db30c7",
     "d8c827e59f76",
     "d8fb7675e4db",
@@ -33201,10 +33215,12 @@
     "e116ba394b74",
     "e121625de1bd",
     "e18ba60294c6",
+    "e200ec41a01e",
     "e2032ed198fd",
     "e223f3f93eda",
     "e240f0380889",
     "e2552dd8d7dc",
+    "e2a99d3c8b69",
     "e31a5d12752e",
     "e32e75942f89",
     "e345cead017a",
@@ -33212,6 +33228,7 @@
     "e38fed390d5c",
     "e3a6eca80113",
     "e3d93749d02d",
+    "e41dfd7234e5",
     "e4225559d6fa",
     "e4261277b908",
     "e46ba0a574cb",
@@ -33236,6 +33253,7 @@
     "e8bf74b9032a",
     "e8e5eb41c164",
     "e8fde84b683b",
+    "e93fb3f71712",
     "ea032d3814e5",
     "ea76b0fd1beb",
     "eb0343bebd08",
@@ -46191,21 +46209,21 @@
    "facts": {
     "signature.return": {
      "correct": 3,
-     "marked": 375,
-     "silently_wrong": 95,
-     "missing": 5
+     "marked": 378,
+     "silently_wrong": 96,
+     "missing": 1
     },
     "signature.param_count": {
-     "correct": 434,
+     "correct": 438,
      "marked": 2,
      "silently_wrong": 41,
-     "missing": 5
+     "missing": 1
     },
     "signature.param_type": {
-     "correct": 89,
-     "marked": 116,
-     "silently_wrong": 474,
-     "missing": 33
+     "correct": 91,
+     "marked": 118,
+     "silently_wrong": 479,
+     "missing": 24
     },
     "locals.count": {
      "correct": 0,
@@ -46220,16 +46238,16 @@
      "missing": 28
     },
     "struct.member": {
-     "correct": 255,
+     "correct": 259,
      "marked": 0,
-     "silently_wrong": 324,
-     "missing": 7611
+     "silently_wrong": 326,
+     "missing": 7605
     },
     "globals.referenced": {
-     "correct": 31,
+     "correct": 32,
      "marked": 0,
      "silently_wrong": 0,
-     "missing": 12
+     "missing": 11
     },
     "control.loops": {
      "correct": 0,
@@ -46273,6 +46291,7 @@
     "023c22e2922e",
     "02c44bdb323e",
     "02cbe000bc37",
+    "03191882643a",
     "036d7a706443",
     "03b69cd89f01",
     "03bdd482247a",
@@ -46354,6 +46373,7 @@
     "179315bc0875",
     "17a904ab12fa",
     "18015f0fe4db",
+    "187a5e596cca",
     "18b126e40ec8",
     "18e68d857333",
     "18e7bc40d25c",
@@ -46614,6 +46634,7 @@
     "57fae736982b",
     "58901e918f4f",
     "58ee8b6f6074",
+    "591de15c7d54",
     "5959e8234147",
     "59d009e55ef7",
     "5a38e825ba70",
@@ -46813,6 +46834,7 @@
     "93e3649cf1fd",
     "944237aa9c8a",
     "94aec6953976",
+    "95172275d61b",
     "9561ffbd4739",
     "95723d9b1876",
     "95d6208a73a4",
@@ -46935,6 +46957,7 @@
     "b4803e7f6e34",
     "b48ac9120956",
     "b4a59f29bec4",
+    "b4d4f422a9e7",
     "b5993a1b1582",
     "b5d7ef3e4178",
     "b6019988fc4a",
@@ -47126,6 +47149,7 @@
     "e3a6eca80113",
     "e3b5f979049d",
     "e3d93749d02d",
+    "e41dfd7234e5",
     "e4225559d6fa",
     "e4261277b908",
     "e46ba0a574cb",
@@ -47205,6 +47229,7 @@
     "fa22f88c526f",
     "fa3bdfede942",
     "fa6b1c9c5874",
+    "fb0e0337cdf0",
     "fb5ccf30ac65",
     "fb5e7e6e140f",
     "fbc8da716c3b",
@@ -47214,6 +47239,7 @@
     "fc304b61d63a",
     "fc7f378b28c2",
     "fd26053cdf0d",
+    "fd7b80fa6b08",
     "fde4fc7a0b33",
     "fe10df3809ce",
     "fe3efeafacb4",
@@ -88176,21 +88202,21 @@
    "facts": {
     "signature.return": {
      "correct": 4,
-     "marked": 44,
+     "marked": 45,
      "silently_wrong": 4,
-     "missing": 1
+     "missing": 0
     },
     "signature.param_count": {
-     "correct": 48,
+     "correct": 49,
      "marked": 0,
      "silently_wrong": 4,
-     "missing": 1
+     "missing": 0
     },
     "signature.param_type": {
-     "correct": 23,
+     "correct": 24,
      "marked": 38,
-     "silently_wrong": 60,
-     "missing": 5
+     "silently_wrong": 61,
+     "missing": 3
     },
     "locals.count": {
      "correct": 0,
@@ -88211,10 +88237,10 @@
      "missing": 456
     },
     "globals.referenced": {
-     "correct": 85,
+     "correct": 106,
      "marked": 0,
      "silently_wrong": 0,
-     "missing": 21
+     "missing": 0
     },
     "control.loops": {
      "correct": 0,
@@ -88356,6 +88382,7 @@
     "e07bf96814c5",
     "e2a42f6c5632",
     "e2c20bfd7084",
+    "e41dfd7234e5",
     "e9e1f6ba4775",
     "ebf0e97084e0",
     "efb577c7b87e",
@@ -115017,21 +115044,21 @@
  "total": {
   "signature.return": {
    "correct": 605,
-   "marked": 26084,
-   "silently_wrong": 6112,
-   "missing": 172
+   "marked": 26094,
+   "silently_wrong": 6114,
+   "missing": 160
   },
   "signature.param_count": {
-   "correct": 30746,
+   "correct": 30758,
    "marked": 210,
    "silently_wrong": 2459,
-   "missing": 173
+   "missing": 161
   },
   "signature.param_type": {
-   "correct": 8023,
-   "marked": 20369,
-   "silently_wrong": 46838,
-   "missing": 2087
+   "correct": 8028,
+   "marked": 20373,
+   "silently_wrong": 46853,
+   "missing": 2063
   },
   "locals.count": {
    "correct": 1756,
@@ -115046,16 +115073,16 @@
    "missing": 40500
   },
   "struct.member": {
-   "correct": 18804,
+   "correct": 18816,
    "marked": 18,
-   "silently_wrong": 23133,
-   "missing": 1112648
+   "silently_wrong": 23143,
+   "missing": 1112626
   },
   "globals.referenced": {
-   "correct": 8171,
+   "correct": 8194,
    "marked": 4,
    "silently_wrong": 160,
-   "missing": 2177
+   "missing": 2154
   },
   "control.loops": {
    "correct": 16700,

@@ -1,1 +1,140 @@
-{"facts": []}
+{
+ "note": "Silent facts accepted one at a time (doc/adr-dwarf-truth.md, \"Ratchet\"): each names its cell and fact and the instructions read to judge it.",
+ "facts": [
+  {
+   "cell": "aarch64/O2/lua",
+   "fact": "signature.param_type: luaD_poscall parameter 0",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x410428: the parameter is a pointer, dereferenced at [x0, #192], [x19, #16], [x19, #32]; r2s states a pointer to a layout it recovered (struct fcn_410420_arg0, fields at 0x10, 0x20, 0x30, 0xc0), not the source's struct lua_State: the pointer is right, the pointee is not the source's type (bucket pointee, owner D810)."
+  },
+  {
+   "cell": "aarch64/O2/lua",
+   "fact": "signature.param_type: luaD_poscall parameter 1",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x410440: the parameter is a pointer, dereferenced at [x1, #60] (ldrsh), [x20], [x20, #16]; r2s states a pointer to a layout it recovered (struct fcn_410420_arg1, fields at 0x0, 0x10, 0x3c), not the source's struct CallInfo: the pointer is right, the pointee is not the source's type (bucket pointee, owner D810)."
+  },
+  {
+   "cell": "aarch64/O2/lua",
+   "fact": "signature.param_type: luaD_poscall parameter 2",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x41043c: `mov w22, w2`, then `cmp w21, w22` and `sxtw x3, w22`: the parameter is read only as 32 bits and sign-extended, an int32_t; r2s states r2sleigh_word_u64, a 64-bit word, wider than any read (bucket width_wider, owner r2types parameter width)."
+  },
+  {
+   "cell": "aarch64/O2/lua",
+   "fact": "signature.param_type: luaE_shrinkCI parameter 0",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x420c00: the parameter is a pointer, dereferenced at [x0, #32]; r2s states a pointer to a layout it recovered (struct fcn_420bf0_arg0, fields at 0xc, 0x20), not the source's struct lua_State: the pointer is right, the pointee is not the source's type (bucket pointee, owner D810)."
+  },
+  {
+   "cell": "aarch64/O2/lua",
+   "fact": "signature.param_type: luaH_free parameter 1",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x4259a4: the parameter is a pointer, dereferenced at [x1, #32], [x19, #24], [x19, #16]; r2s states a pointer to a layout it recovered (struct fcn_425990_arg1, fields at 0xb, 0x10, 0x18, 0x20), not the source's struct Table: the pointer is right, the pointee is not the source's type (bucket pointee, owner D810)."
+  },
+  {
+   "cell": "aarch64/O2/lua",
+   "fact": "signature.param_type: lua_callk parameter 0",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x404944: the parameter is a pointer, dereferenced at [x0, #16], [x0, #176], [x19, #32]; r2s states a pointer to a layout it recovered (struct fcn_404934_arg0, fields at 0x10, 0x20, 0xb0), not the source's struct lua_State: the pointer is right, the pointee is not the source's type (bucket pointee, owner D810)."
+  },
+  {
+   "cell": "aarch64/O2/lua",
+   "fact": "signature.param_type: lua_callk parameter 2",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x404950: `mov w20, w2`, then only w20 is used (`mov w2, w20` at 0x40496c): a 32-bit int; r2s states r2sleigh_word_u64, wider than any read (bucket width_wider, owner r2types parameter width)."
+  },
+  {
+   "cell": "aarch64/O2/lua",
+   "fact": "signature.param_type: lua_callk parameter 4",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x404958: `cbz x4, 0x40496c`, and x4 is stored as a pointer into the CallInfo (`str x4, [x5, #32]` at 0x4049b0): a function pointer (lua_KFunction); r2s states r2sleigh_word_u64, a pointer as an integer (bucket pointer_as_integer, owner D810)."
+  },
+  {
+   "cell": "aarch64/O2/lua",
+   "fact": "signature.param_type: main parameter 1",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x401ecc: `mov x20, x1`, handed on as x1 to the call at 0x401f14: argv, char**; r2s states r2sleigh_word_u64*, a pointer to 64-bit words, since this body never dereferences the pointee as char* (bucket pointee, owner D810)."
+  },
+  {
+   "cell": "aarch64/O2/lua",
+   "fact": "signature.return: lookforfunc return",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x419d9c `mov w0, #0x2` and 0x419dbc `mov w0, #0x0` before each `ret`: the result is written as 32 bits, an int; r2s states r2sleigh_word_u64, wider than the write (bucket width_wider, owner r2types result width)."
+  },
+  {
+   "cell": "aarch64/O2/lua",
+   "fact": "struct.member: luaD_poscall parameter 0->ci",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x410594: `ldr x1, [x19, #32]` reads L->ci, then `ldrh w0, [x1, #62]` dereferences it: a pointer; r2s lays its member at 0x20 as void*: a pointer, but not to the source's struct CallInfo (bucket pointee, owner D810)."
+  },
+  {
+   "cell": "aarch64/O2/lua",
+   "fact": "struct.member: luaD_poscall parameter 0->hookmask",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x410428: `ldr w3, [x0, #192]` then `cbz w3`: L->hookmask, a 32-bit int tested only against zero; r2s lays it at 0xc0 as uint32_t: the width is right, the sign is not stated by any read (bucket sign)."
+  },
+  {
+   "cell": "aarch64/O2/lua",
+   "fact": "struct.member: luaD_poscall parameter 1->previous",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. ci->previous at offset 16 is read with `ldr x0, [x20, #16]` (0x410520) and stored as L->ci (`str x0, [x19, #32]` at 0x41052c): a pointer; r2s lays it as uint64_t f_10, a pointer as an integer (bucket pointer_as_integer, owner D810)."
+  },
+  {
+   "cell": "aarch64/O2/lua",
+   "fact": "struct.member: luaE_shrinkCI parameter 0->ci",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x420c00: `ldr x0, [x0, #32]`, then used as a base address: L->ci, a pointer; r2s lays it as uint64_t f_20, a pointer as an integer (bucket pointer_as_integer, owner D810)."
+  },
+  {
+   "cell": "aarch64/O2/lua",
+   "fact": "struct.member: luaH_free parameter 1->array",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x4259d0: `ldr x3, [x19, #16]` handed as the block to the free call at 0x4259dc: t->array, a pointer; r2s lays it as uint64_t f_10 (bucket pointer_as_integer, owner D810)."
+  },
+  {
+   "cell": "aarch64/O2/lua",
+   "fact": "struct.member: luaH_free parameter 1->lastfree",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x4259a4: `ldr x1, [x1, #32]` then `cbz x1`: t->lastfree, a pointer tested for null; r2s lays it as uint64_t f_20 (bucket pointer_as_integer, owner D810)."
+  },
+  {
+   "cell": "aarch64/O2/lua",
+   "fact": "struct.member: luaH_free parameter 1->node",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x4259b8: `ldr x1, [x19, #24]` handed as the block to free: t->node, a pointer; r2s lays it as uint64_t f_18 (bucket pointer_as_integer, owner D810)."
+  },
+  {
+   "cell": "aarch64/O2/lua",
+   "fact": "struct.member: lua_callk parameter 0->ci",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x404988: `ldr x0, [x19, #32]` then `ldr x2, [x0, #8]`: L->ci is dereferenced, a pointer; r2s lays it as uint64_t f_20 (bucket pointer_as_integer, owner D810)."
+  },
+  {
+   "cell": "aarch64/O3/lua",
+   "fact": "signature.param_type: luaC_freeallobjects parameter 0",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x41dbc0: `ldr x19, [x0, #24]` (L->l_G) and x0 is kept as L: a pointer to struct lua_State; r2s states r2sleigh_word_u64*, a pointer to words, the struct not recovered (bucket pointee, owner D810)."
+  },
+  {
+   "cell": "aarch64/O3/lua",
+   "fact": "signature.param_type: lua_pcallk parameter 0",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x405364: the parameter is a pointer, dereferenced at [x19, #16], [x19, #48], [x19, #32], [x19, #168], [x19, #176]; r2s states a pointer to a layout it recovered (struct fcn_405330_arg0, fields at 0xb to 0xb0), not the source's struct lua_State: the pointer is right, the pointee is not the source's type (bucket pointee, owner D810)."
+  },
+  {
+   "cell": "aarch64/O3/lua",
+   "fact": "signature.param_type: lua_pcallk parameter 3",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x40536c: `cbz w3`, then `sbfiz x3, x3, #4, #32` (0x405374): errfunc, read as 32 bits and sign-extended, an int; r2s states r2sleigh_word_u64, wider than any read (bucket width_wider, owner r2types parameter width)."
+  },
+  {
+   "cell": "aarch64/O3/lua",
+   "fact": "signature.param_type: lua_pcallk parameter 5",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x4053a4: `cbz x5`, and x5 is stored beside the context into the CallInfo (`stp x5, x6, [x21, #32]` at 0x40542c): the continuation, a function pointer; r2s states r2sleigh_word_u64, a pointer as an integer (bucket pointer_as_integer, owner D810)."
+  },
+  {
+   "cell": "aarch64/O3/lua",
+   "fact": "signature.param_type: main parameter 1",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x401ecc: `mov x20, x1`, handed on as x1 at 0x401f0c: argv, char**; r2s states r2sleigh_word_u64*, the pointee never dereferenced here (bucket pointee, owner D810)."
+  },
+  {
+   "cell": "aarch64/O3/lua",
+   "fact": "signature.return: lua_pcallk return",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. the result is the w0 of the call at 0x4053cc, returned unchanged at 0x4053f8 (status, int); r2s states r2sleigh_word_u64, wider than the 32-bit value (bucket width_wider, owner r2types result width)."
+  },
+  {
+   "cell": "aarch64/O3/lua",
+   "fact": "struct.member: lua_pcallk parameter 0->ci",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x405420: `ldr x21, [x19, #32]` then `stp x5, x6, [x21, #32]`: L->ci is a base address, a pointer; r2s lays it as uint64_t f_20 (bucket pointer_as_integer, owner D810)."
+  },
+  {
+   "cell": "aarch64/O3/lua",
+   "fact": "struct.member: lua_pcallk parameter 0->errfunc",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x405418: `ldr x6, [x19, #168]`, L->errfunc, a 64-bit ptrdiff_t saved and restored with no signed use in this body; r2s lays it as uint64_t f_a8: the width is right, the sign is stated by no read (bucket sign)."
+  },
+  {
+   "cell": "x86-64/O2/bzip2",
+   "fact": "signature.param_type: main parameter 1",
+   "reason": "D812: the function panicked at #497 and had every fact missing; it now renders. 0x401562: `mov %rsi,%rbx`, then `mov (%rbx),%rsi` (0x401628) and `lea 0x8(%rbx),%r12`: argv, an array of pointers read 8 bytes at a time; r2s states r2sleigh_word_u64*, a pointer to words, the char* pointee not recovered (bucket pointee, owner D810)."
+  }
+ ]
+}
