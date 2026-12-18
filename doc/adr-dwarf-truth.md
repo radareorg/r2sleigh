@@ -43,7 +43,12 @@ prefix map keeps the cache path out of every binary. Sources and binaries are ne
 (argv and compiler version) changes. CI caches that directory keyed on `corpus.json` and `build.py`.
 
 The baseline records the toolchain (`build.toolchain`, the `--version` line of each compiler) the way
-`tests/equiv/baseline*.json` does, and a run under a different toolchain refuses to grade (exit 2).
+`tests/equiv/baseline*.json` does, and a run under a different toolchain refuses to grade (exit 2). The runner
+image's gcc is not that record: ubuntu-24.04 shipped `13.3.0-6ubuntu2~24.04.1` while the archive and the baseline
+held `~24.04.2`. So CI's job installs the release the baseline names (`GCC_13` in `ci.yml`, every x86-64 gcc-13
+package pinned to it, as the aarch64 cross toolchain is pinned for equivalence, D754), and
+`scripts/test_ci_plan.py` fails where the pin and the baseline disagree. A toolchain bump is a deliberate change of
+both, re-recorded under `--truth-changed`; it is never matched by recording under whatever a runner carries.
 
 ### Truth
 
@@ -72,9 +77,9 @@ Read from the debug build, per function placed at a FUNC symbol's start, from gc
 
 ### Grading
 
-Each fact is **correct**, **marked** (wrong, and `pddj` lists a residual for the function or spells the type
-through a word/carrier/unproven typedef: `differential_truth.verdict`), **silently_wrong** (wrong and asserted) or
-**missing** (the source has it, r2s states nothing, refused, or found no function there). Ten fact classes:
+Each fact is **correct**, **marked** (wrong, and r2s states its own doubt about that fact), **silently_wrong**
+(wrong and asserted) or **missing** (the source has it, r2s states nothing, refused, or found no function there).
+Ten fact classes:
 
 | Class | Graded where | Correct when |
 |---|---|---|
@@ -87,6 +92,25 @@ through a word/carrier/unproven typedef: `differential_truth.verdict`), **silent
 | `globals.referenced` | each object the code addresses | r2s's code names an address inside it; one it names that the code does not is silently wrong |
 | `control.loops`, `.switches`, `.cases` | -O0 | count equal |
 
+### Marked
+
+A fact is marked only by r2s's doubt about that fact, never by a residual elsewhere in its function
+(`tests/dwarf_truth/facts.py`, `Doubts`):
+
+| Fact | Marked by |
+|---|---|
+| a type (return, parameter, slot, member) | its spelling: a carrier, hole, unproven or word typedef (`differential_truth.verdict`) |
+| `signature.return` | also an `unproven-return` or `unspecified-above` residual, or an `UnprovenReturn` gap |
+| `signature.param_count` | an `unadmitted-argument` residual or unassigned read, or a `variadic-tail` read |
+| a member r2s lays at the wrong offset | its member spelled through a carrier or hole typedef |
+| a spurious `globals.referenced` | every statement that forms the address is a residual's |
+| `control.*` | a gap that ends control (`GapKind::ends_control`: an unresolved indirect branch, a transfer not followed) |
+| `locals.count` | nothing: r2s states no doubt about how many locals it names |
+
+Before this rule a residual anywhere marked every fact of the function. D800's restored canary check reads the guard
+held from entry, which leaves a `held-from-entry` residual, and that moved about 1,250 parameter types (and members,
+local counts and returns) of the same functions from silently wrong to marked, though nothing about them had changed.
+
 Counts of locals and control are graded at `-O0` only: an optimiser unrolls, merges and drops loops and
 variables, so the source's count is not a fact of the `-O2` binary. Type, slot, member and global facts are graded
 at every level, because they stay facts of the code (an `-O2` local in a register has no slot and is not graded).
@@ -97,12 +121,25 @@ report gives per program, per level, per arch and overall totals.
 
 ### Ratchet
 
-`tests/dwarf_truth/baseline.json` records, per cell and class, the four counts. A run fails (exit 1) when any cell
-class has fewer `correct` or more `silently_wrong` facts than recorded. `--accept-baseline` records a run and refuses
-when anything regressed; the one exception is a cell class whose number of graded facts changed (the corpus or
-the harness moved the truth), which is accepted only with `--truth-changed WHY`, and the reason is kept in the
-baseline's `history`. A regression in a class whose truth stood still can never be recorded. Exit 2 is a gate that
-cannot grade: a failed build, a different toolchain, or a cell whose fact count moved without a recorded reason.
+`tests/dwarf_truth/baseline.json` records, per cell and class, the four counts, the number of facts the truth owns,
+and the identity of each silently wrong fact (a hash of its class and label: function, position or member, never what
+r2s said). A run fails (exit 1) when a cell class has fewer `correct` facts than recorded or a fact is silently wrong
+that the baseline does not hold as silent: a fact, not a count, so a missing fact turning marked cannot hide a
+marked one turning silent.
+
+A fact emitted only because r2s claims it (a spurious global) has no truth behind it and is not in the fact count:
+an engine fix that drops such a claim is a gain, not a moved truth.
+
+The baseline records the `harness`: a hash of the code that forms facts (`facts.py`, `truth.py`, `source.py`,
+`build.py`, `corpus.json`, and the shared `differential_truth.py`, `c_types.py`, `dwarf.py`, `r2s_batch.py`,
+`target.py`). `grade.py` itself, the gate and its reports, is not in it. While the harness stands still, the truth
+cannot move: `--accept-baseline` refuses fewer correct, refuses a fact count that moved, and accepts a newly silent
+fact only through its own entry in `tests/dwarf_truth/judged.json`, which names the cell and the fact and states the
+disassembly read to judge it; an entry whose fact is no longer silent must be removed. There is no aggregate rule:
+a function newly answered (D812) brings its facts in one at a time. When the harness changed, nothing can be
+compared, the gate exits 2, and only a full run re-records it, with `--truth-changed WHY` kept in the baseline's
+`history`. Exit 2 is a gate that cannot grade: a failed build, a different toolchain, a changed harness, or a fact
+count that moved.
 
 ## Cost
 
@@ -158,9 +195,10 @@ its own; only two moved a fact:
 | `control.cases` | 16,769 | 517 | 337 | 53 |
 
 - D800 (a canary check is elided only where no store can reach the guard): the restored check reads the guard, on
-  x86-64 through `fs:0x28`, a value held from entry, so the function's record carries a residual and every fact of it
-  is `marked`; 1,250 parameter types, 271 struct members, 303 local counts, 114 returns
-  and 70 control counts move from `silently_wrong` to `marked`. The restored path changes the local count where it was right
+  x86-64 through `fs:0x28`, a value held from entry, so the function's record carries a residual, and the grader then
+  counted every fact of it `marked`; 1,250 parameter types, 271 struct members, 303 local counts, 114 returns
+  and 70 control counts moved from `silently_wrong` to `marked` with nothing about them changed. That was the
+  grader's defect, not a gain: see "Graded by per-fact doubt" below. The restored path changes the local count where it was right
   (`locals.count` 22 fewer correct, now `marked`), and `globals.referenced` gains 19 correct and loses its 4 silent. x86-64 -O0 bzip2 `BZ2_bzread` (external) reads at both commits:
   `[]` residuals before, two `held-from-entry` after, its `__stack_chk_fail` call rendered.
 - D808 (a guard environment reads the copy its own branch computed): aarch64 -O3 miniz's `tinfl_decompress` (external) now
@@ -170,11 +208,38 @@ its own; only two moved a fact:
 - D798 and D799 move no fact: D798's refusal evidence fires nowhere in the corpus, and D799's marker is a comment the
   record's residuals do not carry.
 
+### Graded by per-fact doubt
+
+Re-recorded on the same binary (the restacked #497, whose old-grader numbers are the table above, unchanged) under
+the rules of "Marked", with every member of an unreported struct local graded and spurious globals out of the fact
+count; 192 builds:
+
+| Class | correct | marked | silently_wrong | missing |
+|---|---:|---:|---:|---:|
+| `signature.return` | 605 | 26,084 | 6,112 | 172 |
+| `signature.param_count` | 30,746 | 210 | 2,459 | 173 |
+| `signature.param_type` | 8,023 | 20,369 | 46,838 | 2,087 |
+| `locals.count` | 1,756 | 0 | 15,891 | 53 |
+| `locals.slot_type` | 1,774 | 0 | 3,161 | 40,500 |
+| `struct.member` | 18,804 | 18 | 23,133 | 1,112,648 |
+| `globals.referenced` | 8,171 | 4 | 160 | 2,177 |
+| `control.loops` | 16,700 | 26 | 897 | 53 |
+| `control.switches` | 16,972 | 68 | 583 | 53 |
+| `control.cases` | 16,769 | 90 | 764 | 53 |
+
+No correct count moves: only what a wrong fact is called. A marked fact now is one r2s doubted itself: a return
+through its carrier typedef or an unproven-return residual, a parameter through its word typedef. A residual
+elsewhere in the function, most often `held-from-entry` (the canary, `FS_OFFSET_0`) or `never-assigned` (a callee's
+unclaimed result), says nothing about a parameter's type, a local count or a struct member, so those are silently
+wrong where they are wrong. `struct.member` missing gains 182,998: the members of struct locals whose slot r2s does
+not report, which were not counted at all.
+
 The per-build numbers are `tests/dwarf_truth/baseline.json`; `grade.py` prints them per architecture, level and
 program.
 
 ## Validation
 
 `tests/dwarf_truth/test_dwarf_truth.py` tests the shape counter, the reading of r2s's struct layouts and slot names,
-the verdicts and the ratchet without a compiler or r2s; the quality gate runs it. The harness changes no r2s
+the verdicts, which doubt marks which fact, the members of an unreported struct local, the spurious-global claim and
+the per-fact ratchet without a compiler or r2s; the quality gate runs it. The harness changes no r2s
 behaviour.

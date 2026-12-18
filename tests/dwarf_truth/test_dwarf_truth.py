@@ -10,8 +10,10 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import facts as graded  # noqa: E402
 import grade  # noqa: E402
 import source  # noqa: E402
+import truth as truths  # noqa: E402
 from truth import c_types  # noqa: E402
 
 PREPROCESSED = '''# 1 "t.c"
@@ -53,60 +55,178 @@ class ShapeTest(unittest.TestCase):
 class LayoutTest(unittest.TestCase):
     def test_members_are_laid_out_naturally_and_padding_states_nothing(self) -> None:
         code = "struct fcn_1_arg0 {\n    uint32_t f_0;\n    uint8_t _pad_4[4];\n    uint64_t f_8;\n};\n"
-        layout = grade.layouts(code)["fcn_1_arg0"]
+        layout = graded.layouts(code)["fcn_1_arg0"]
         self.assertEqual([(offset, size) for offset, size, _ in layout], [(0, 4), (8, 8)])
         self.assertEqual(c_types.spell(layout[1][2]), "uint64_t")
 
     def test_a_struct_with_an_unreadable_member_has_no_layout(self) -> None:
-        self.assertEqual(grade.layouts("struct s {\n    int (*f)(int);\n};\n"), {})
+        self.assertEqual(graded.layouts("struct s {\n    int (*f)(int);\n};\n"), {})
 
 
 class SlotTest(unittest.TestCase):
     def test_frame_object_names_and_stated_locations_give_entry_offsets(self) -> None:
-        self.assertEqual(grade.slot_of("stack_m20_1", "carrier"), -20)
-        self.assertEqual(grade.slot_of("stack_p8", "carrier"), 8)
-        self.assertEqual(grade.slot_of("x", "stack:-0x18"), -24)
-        self.assertIsNone(grade.slot_of("rax_2", "carrier"))
+        self.assertEqual(graded.slot_of("stack_m20_1", "carrier"), -20)
+        self.assertEqual(graded.slot_of("stack_p8", "carrier"), 8)
+        self.assertEqual(graded.slot_of("x", "stack:-0x18"), -24)
+        self.assertIsNone(graded.slot_of("rax_2", "carrier"))
 
 
-def cell(correct: int, silent: int, marked: int = 0, missing: int = 0) -> dict:
-    return {"facts": {"signature.return": {"correct": correct, "marked": marked, "silently_wrong": silent,
-                                           "missing": missing}}}
+def cell(correct: int, silent: list[str], marked: int = 0, missing: int = 0, graded_facts: int | None = None) -> dict:
+    counts = {"correct": correct, "marked": marked, "silently_wrong": len(silent), "missing": missing}
+    total = graded_facts if graded_facts is not None else correct + marked + len(silent) + missing
+    return {"facts": {"signature.return": counts}, "graded": {"signature.return": total},
+            "silent": [f"signature.return: {fact}: said x" for fact in silent], "silent_facts": silent}
 
 
 class RatchetTest(unittest.TestCase):
     def baseline(self) -> dict:
-        return {"cells": {"x86-64/O0/p": cell(5, 2)["facts"]}}
+        return {"cells": {"x86-64/O0/p": grade.recorded(cell(5, ["f return", "g return"], marked=1, missing=1))}}
 
-    def test_fewer_correct_or_more_silent_is_a_regression(self) -> None:
-        regressions, _ = grade.compare(self.baseline(), {"x86-64/O0/p": cell(4, 3, marked=1)})
-        self.assertEqual(len(regressions), 2)
+    def test_fewer_correct_or_a_newly_silent_fact_is_a_regression(self) -> None:
+        regressions, _ = grade.compare(self.baseline(), {"x86-64/O0/p": cell(4, ["f return", "g return", "h return"])})
+        self.assertEqual(regressions, ["x86-64/O0/p signature.return: correct 5 -> 4",
+                                       "x86-64/O0/p newly silent: h return"])
 
-    def test_a_marked_error_trading_a_silent_one_is_a_gain(self) -> None:
-        regressions, gains = grade.compare(self.baseline(), {"x86-64/O0/p": cell(5, 1, marked=1)})
+    def test_a_silent_fact_trading_places_with_another_is_a_regression_whatever_the_counts(self) -> None:
+        # Codex on #498: a missing fact turned marked and a marked one turned silent leave every count but two as
+        # they were; the silent fact is a new one, so it is named.
+        moved = cell(5, ["f return", "h return"], marked=1, missing=1)
+        regressions, gains = grade.compare(self.baseline(), {"x86-64/O0/p": moved})
+        self.assertEqual(regressions, ["x86-64/O0/p newly silent: h return"])
+        self.assertEqual(gains, ["x86-64/O0/p: 1 silent facts no longer silent"])
+
+    def test_a_silent_fact_leaving_is_a_gain(self) -> None:
+        regressions, gains = grade.compare(self.baseline(), {"x86-64/O0/p": cell(5, ["f return"], marked=2)})
         self.assertEqual((regressions, len(gains)), ([], 1))
 
-    def test_a_changed_fact_count_is_the_truth_moving_not_the_engine(self) -> None:
-        self.assertEqual(grade.truth_moved(self.baseline(), {"x86-64/O0/p": cell(5, 2)}), [])
-        self.assertEqual(len(grade.truth_moved(self.baseline(), {"x86-64/O0/p": cell(5, 2, missing=1)})), 1)
+    def test_only_the_truths_own_fact_count_moves_the_truth(self) -> None:
+        traded = cell(5, ["f return"], marked=2, missing=1)
+        self.assertEqual(grade.truth_moved(self.baseline(), {"x86-64/O0/p": traded}), [])
+        # A spurious claim r2s stops making is a fact fewer, not a truth that moved (Codex on #497).
+        fewer_claims = cell(5, ["f return", "g return"], marked=1, missing=1, graded_facts=9)
+        self.assertEqual(grade.truth_moved(self.baseline(), {"x86-64/O0/p": fewer_claims}), [])
+        more = cell(5, ["f return", "g return"], marked=1, missing=2)
+        self.assertEqual(grade.truth_moved(self.baseline(), {"x86-64/O0/p": more}),
+                         ["x86-64/O0/p signature.return: 9 facts -> 10"])
+
+    def test_a_judged_entry_states_its_reason(self) -> None:
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "judged.json"
+            path.write_text(json.dumps({"facts": [{"cell": "c", "fact": "f", "reason": " "}]}))
+            with self.assertRaises(ValueError):
+                grade.judged(path)
+            path.write_text(json.dumps({"facts": [{"cell": "c", "fact": "f", "reason": "0x10: mov eax, 1"}]}))
+            self.assertEqual(grade.judged(path), {("c", "f"): "0x10: mov eax, 1"})
 
     def test_rollups_sum_each_axis_of_the_cell_key(self) -> None:
-        by = grade.rollups({"x86-64/O0/p": cell(5, 2), "aarch64/O0/p": cell(1, 1), "x86-64/O2/q": cell(3, 0)})
+        by = grade.rollups({"x86-64/O0/p": cell(5, ["a", "b"]), "aarch64/O0/p": cell(1, ["a"]),
+                            "x86-64/O2/q": cell(3, [])})
         self.assertEqual(by["target"]["x86-64"]["correct"], 8)
         self.assertEqual(by["opt"]["O0"]["silently_wrong"], 3)
         self.assertEqual(sorted(by["program"]), ["p", "q"])
 
 
+INT = c_types.parse_type("int32_t")
+WIDE = c_types.parse_type("uint64_t")
+
+
+def function(**extra) -> truths.Function:
+    return truths.Function(name="f", entry=0x10, size=16, unit="u.c", decl_line=1, ret=INT, ret_offset=None,
+                           params=[INT], param_offsets=[None], variadic=False, **extra)
+
+
+def said(doubts: graded.Doubts = graded.Doubts(), **extra) -> graded.Said:
+    fields = {"proto": c_types.parse_prototype("uint64_t f(uint64_t a, uint64_t b)"), "doubts": doubts,
+              "locals": [], "globals": {}, "code": "", "body": "", "shape": None, "structs": {}}
+    return graded.Said(**{**fields, **extra})
+
+
+class NoStructs:
+    """A debug build that states no struct: a pointer's members are only what a test patches in."""
+    index: dict = {}
+
+    def strip(self, offset):
+        return None
+
+
+def verdicts(fn: truths.Function, answer: graded.Said | None) -> dict[str, str]:
+    return {fact.ident: fact.verdict for fact in graded.facts(fn, answer, NoStructs(), [], [], False, {})}
+
+
+class MarkedTest(unittest.TestCase):
+    def test_a_residual_marks_only_the_facts_it_doubts(self) -> None:
+        # D800's canary check left a residual in each function it kept; that doubts no parameter's type.
+        record = {"residuals": [{"cause": "never-assigned"}, {"cause": "gap", "gap": "CallNotRendered"}]}
+        self.assertEqual(verdicts(function(), said(graded.doubts_of(record))), {
+            "signature.return: f return": "silently_wrong",
+            "signature.param_count: f parameters": "silently_wrong",
+            "signature.param_type: f parameter 0": "silently_wrong",
+        })
+
+    def test_each_doubt_marks_its_own_fact(self) -> None:
+        record = {"residuals": [{"cause": "unproven-return"}],
+                  "clauses": {"unassigned": [{"cause": "unadmitted-argument", "names": ["rdx"]}]}}
+        self.assertEqual(graded.doubts_of(record), graded.Doubts(result=True, arity=True))
+        self.assertEqual(verdicts(function(), said(graded.doubts_of(record))), {
+            "signature.return: f return": "marked",
+            "signature.param_count: f parameters": "marked",
+            "signature.param_type: f parameter 0": "silently_wrong",
+        })
+        self.assertTrue(graded.doubts_of({"residuals": [{"cause": "gap", "gap": "UnresolvedIndirectBranch"}]}).control)
+
+    def test_a_type_marker_marks_its_own_type(self) -> None:
+        answer = said(proto=c_types.parse_prototype("r2sleigh_result_u32 f(r2sleigh_word_u32 a)"))
+        self.assertEqual(verdicts(function(), answer)["signature.param_type: f parameter 0"], "marked")
+
+
+class MemberTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.real = truths.struct_members
+        truths.struct_members = lambda dwarf, offset: [(0, 4, INT, "a"), (8, 8, WIDE, "b")] if offset else None
+
+    def tearDown(self) -> None:
+        truths.struct_members = self.real
+
+    def test_a_struct_local_whose_slot_r2s_does_not_report_keeps_its_members_as_missing(self) -> None:
+        # Codex on #497: the members were dropped, so reporting the slot later moved the graded fact count.
+        pointer = c_types.parse_type("int32_t*")
+        fn = function(locals=[truths.Local("p", pointer, 0x40, -24)])
+        unreported = {k: v for k, v in verdicts(fn, said()).items() if k.startswith("struct.member")}
+        self.assertEqual(unreported, {"struct.member: f local p->a": "missing", "struct.member: f local p->b": "missing"})
+        layout = {"s": [(0, 4, INT), (8, 8, WIDE)]}
+        reported = said(locals=[("stack_m24", "struct s*", "carrier")], structs=layout)
+        members = {k: v for k, v in verdicts(fn, reported).items() if k.startswith("struct.member")}
+        self.assertEqual(members, {"struct.member: f local p->a": "correct", "struct.member: f local p->b": "correct"})
+
+
+class GlobalTest(unittest.TestCase):
+    def test_a_spurious_reference_is_a_claim_no_truth_counts(self) -> None:
+        objects = [truths.Global("table", 0x5000, 16)]
+        answer = said(globals={0x5000: False})
+        (spurious,) = [f for f in graded.facts(function(), answer, NoStructs(), objects, [0x5000], False, {})
+                       if f.cls == "globals.referenced"]
+        self.assertEqual((spurious.verdict, spurious.claimed), ("silently_wrong", True))
+        tally = graded.Tally()
+        tally.add(spurious)
+        self.assertEqual(tally.graded["globals.referenced"], 0)
+        residual = said(globals={0x5000: True})
+        (marked,) = [f for f in graded.facts(function(), residual, NoStructs(), objects, [0x5000], False, {})
+                     if f.cls == "globals.referenced"]
+        self.assertEqual(marked.verdict, "marked")
+
+
 class VerdictTest(unittest.TestCase):
     def test_types_are_judged_as_source_gold_judges_them(self) -> None:
         int32 = c_types.parse_type("int32_t")
-        self.assertEqual(grade.judge_type("c", "f", int32, int32, False).verdict, "correct")
-        self.assertEqual(grade.judge_type("c", "f", int32, c_types.parse_type("uint64_t"), False).verdict,
+        self.assertEqual(graded.judge_type("c", "f", int32, int32, False).verdict, "correct")
+        self.assertEqual(graded.judge_type("c", "f", int32, c_types.parse_type("uint64_t"), False).verdict,
                          "silently_wrong")
-        self.assertEqual(grade.judge_type("c", "f", int32, c_types.parse_type("uint64_t"), True).verdict, "marked")
-        self.assertEqual(grade.judge_type("c", "f", int32, c_types.parse_type("r2sleigh_word_u32"), False).verdict,
+        self.assertEqual(graded.judge_type("c", "f", int32, c_types.parse_type("uint64_t"), True).verdict, "marked")
+        self.assertEqual(graded.judge_type("c", "f", int32, c_types.parse_type("r2sleigh_word_u32"), False).verdict,
                          "marked")
-        self.assertEqual(grade.judge_type("c", "f", int32, None, False).verdict, "missing")
+        self.assertEqual(graded.judge_type("c", "f", int32, None, False).verdict, "missing")
 
 
 if __name__ == "__main__":
