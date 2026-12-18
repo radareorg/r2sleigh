@@ -790,7 +790,7 @@ pub(crate) mod tests {
         (func, vec![(slot.expect("the canary store"), 8)], guard)
     }
 
-    fn storage(offset: u64) -> crate::CanonicalStorageId {
+    pub(crate) fn storage(offset: u64) -> crate::CanonicalStorageId {
         crate::CanonicalStorageId {
             space: crate::CanonicalStorageSpace::Register,
             offset,
@@ -1055,13 +1055,14 @@ pub(crate) mod tests {
         )
     }
 
-    fn arch() -> crate::Arch {
+    pub(crate) fn arch() -> crate::Arch {
         let mut arch = ArchSpec::new("x86-64");
         arch.addr_size = 8;
         for (name, offset) in [
             ("RAX", 0),
             ("RCX", 8),
             ("RDX", 0x10),
+            ("RBX", 0x18),
             ("RSP", RSP),
             ("FS_OFFSET", FS),
         ] {

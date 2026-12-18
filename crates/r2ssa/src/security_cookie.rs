@@ -697,8 +697,79 @@ fn lane_read(func: &SSAFunction, op: &SSAOp<VarId>, var: VarId, bytes: u64) -> L
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stack_protector::tests::{function, ops};
+    use crate::stack_protector::tests::{RSP, arch, function, ops, storage};
     use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
+
+    /// `rdx = [0x5000] ^ rsp; rcx = rdx ^ rsp; call 0x2000`, decided with or without the premise.
+    fn decided(accepted: bool) -> SSAFunction {
+        let mut block = R2ILBlock::new(0x1000, 0x10);
+        block.push(R2ILOp::Load {
+            dst: Varnode::register(0x10, 8),
+            space: SpaceId::Ram,
+            addr: Varnode::constant(0x5000, 8),
+        });
+        for dst in [0x10, 8] {
+            block.push(R2ILOp::IntXor {
+                dst: Varnode::register(dst, 8),
+                a: Varnode::register(0x10, 8),
+                b: Varnode::register(RSP, 8),
+            });
+        }
+        block.push(R2ILOp::Call {
+            target: Varnode::ram(0x2000, 8),
+        });
+        block.push(R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        });
+        for (index, instruction) in [0x1000, 0x1004, 0x1008, 0x100c, 0x100f]
+            .into_iter()
+            .enumerate()
+        {
+            block.stamp_instruction(index, instruction);
+        }
+        let mut func = function(std::slice::from_ref(&block));
+        let cookie = r2source::SourceSecurityCookie {
+            address: 0x5000,
+            width: 8,
+            argument: storage(8),
+        };
+        let conventions = r2source::convention::testing::model(r2source::ConventionId::Win64)
+            .forms(|forms| forms.security_cookie = Some(cookie))
+            .conventions();
+        let roles = r2source::SourceMachineRoles::new(None, Some(storage(RSP))).expect("roles");
+        let mut machine = SourceMachineContext::from_blocks_with_interfaces(
+            &[block],
+            Some(&arch()),
+            None,
+            roles,
+            Some(conventions),
+            Vec::new(),
+        );
+        if accepted {
+            machine.set_accepted_premises(BTreeSet::from([r2source::Premise::UbFreeSource]));
+        }
+        decide(&mut func, &machine, &BTreeSet::from([0x2000]));
+        func
+    }
+
+    /// The call handed the prologue's saved word is inserted only under `UbFreeSource`, which
+    /// the function then records.
+    #[test]
+    fn a_check_call_handed_the_save_is_inserted_under_its_premise() {
+        let proven = decided(true);
+        let call = (ops(&proven).into_iter()).find(|(_, op)| op.is_call());
+        let (call, _) = call.expect("the call");
+        assert!(
+            proven.compiler_inserted().contains(call),
+            "{:?}",
+            ops(&proven)
+        );
+        let premises = proven.compiler_inserted_premises();
+        assert_eq!(*premises, BTreeSet::from([r2source::Premise::UbFreeSource]));
+        let kept = decided(false);
+        assert!(kept.compiler_inserted().is_empty());
+        assert!(kept.compiler_inserted_premises().is_empty());
+    }
 
     /// Register arithmetic over entry values is derived from them; a load is not.
     #[test]

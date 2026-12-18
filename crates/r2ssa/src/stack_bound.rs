@@ -388,8 +388,96 @@ fn is_value(op: &SSAOp<VarId>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stack_protector::tests::{RSP, function, ops};
-    use r2il::{R2ILBlock, R2ILOp, Varnode};
+    use crate::stack_protector::tests::{RSP, arch, function, ops, storage};
+    use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
+
+    /// `rsp <= [rbx + 0x10]` branching to a call of 0x2000 that jumps back to the entry, decided
+    /// with the runtime's premise accepted or not.
+    fn decided(accepted: bool) -> SSAFunction {
+        let mut entry = R2ILBlock::new(0x1000, 0x10);
+        entry.push(R2ILOp::IntAdd {
+            dst: Varnode::unique(0x10, 8),
+            a: Varnode::register(0x18, 8),
+            b: Varnode::constant(0x10, 8),
+        });
+        entry.push(R2ILOp::Load {
+            dst: Varnode::unique(0x20, 8),
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x10, 8),
+        });
+        entry.push(R2ILOp::IntLessEqual {
+            dst: Varnode::unique(0x30, 1),
+            a: Varnode::register(RSP, 8),
+            b: Varnode::unique(0x20, 8),
+        });
+        entry.push(R2ILOp::CBranch {
+            target: Varnode::ram(0x1020, 8),
+            cond: Varnode::unique(0x30, 1),
+        });
+        let mut pass = R2ILBlock::new(0x1010, 1);
+        pass.push(R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        });
+        let mut grow = R2ILBlock::new(0x1020, 10);
+        grow.push(R2ILOp::Call {
+            target: Varnode::ram(0x2000, 8),
+        });
+        grow.push(R2ILOp::Branch {
+            target: Varnode::ram(0x1000, 8),
+        });
+        let blocks = [entry, pass, grow];
+        let mut declared = crate::cfg::DeclaredSuccessors::entered_at(0x1000);
+        declared.insert(0x1000, [0x1010, 0x1020]);
+        declared.insert(0x1020, [0x1000]);
+        let cfg = crate::cfg::CFG::from_blocks_with_declared_successors(&blocks, Some(&declared));
+        let arch = arch();
+        let mut func = SSAFunction::from_blocks_raw_with_policy_and_control(
+            cfg.expect("cfg"),
+            Some(&arch),
+            None,
+            &[],
+            &crate::control::UncheckedSsaWorkControl,
+        )
+        .expect("ssa");
+        let bound = SourceStackGuard {
+            base: storage(0x18),
+            offset: 0x10,
+            width: 8,
+        };
+        let conventions = r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
+            .reserved([storage(0x18)])
+            .forms(|forms| forms.stack_bound = Some(bound))
+            .conventions();
+        let roles = r2source::SourceMachineRoles::new(None, Some(storage(RSP))).expect("roles");
+        let mut machine = SourceMachineContext::from_blocks_with_interfaces(
+            &blocks,
+            Some(&arch),
+            None,
+            roles,
+            Some(conventions),
+            Vec::new(),
+        );
+        machine.set_reentering_callees(BTreeSet::from([0x2000]));
+        if accepted {
+            machine.set_accepted_premises(BTreeSet::from([r2source::Premise::GoRuntime]));
+        }
+        decide(&mut func, &machine);
+        func
+    }
+
+    /// A check whose failing edge re-enters is decided only under `GoRuntime`, and records it.
+    #[test]
+    fn a_reentering_stack_check_is_decided_under_its_premise() {
+        let proven = decided(true);
+        assert_eq!(proven.successors(0x1000), [0x1010]);
+        assert!(!proven.compiler_inserted().is_empty());
+        let premises = proven.compiler_inserted_premises();
+        assert_eq!(*premises, BTreeSet::from([r2source::Premise::GoRuntime]));
+        let kept = decided(false);
+        assert_eq!(kept.successors(0x1000).len(), 2);
+        assert!(kept.compiler_inserted().is_empty());
+        assert!(kept.compiler_inserted_premises().is_empty());
+    }
 
     /// `cmp (rsp + 0x10), r14`'s address, through a copy; with `extra`, another reader of the sum.
     fn taken_by_check(extra: bool) -> (Vec<OpId>, Vec<OpId>) {
