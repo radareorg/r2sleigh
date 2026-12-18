@@ -312,11 +312,14 @@ impl<'i> Spelling<'_, 'i> {
         let tail = (self.values)
             .and_then(|values| values.tail_call(from, &self.ty, self.decided.as_ref()));
         if let Some(stmts) = tail {
-            // The call's line, the first, marks what the transfer assumes.
+            // The call's line, the first even as `return f(..)`, marks what the transfer assumes.
             let mut assumed = Some(self.took());
-            let stmts = stmts.into_iter().map(|stmt| match stmt {
-                CStmt::Return(value) => (CStmt::Return(self.carry(value)), AssumedSite::default()),
-                stmt => (stmt, assumed.take().unwrap_or_default()),
+            let stmts = stmts.into_iter().map(|stmt| {
+                let stmt = match stmt {
+                    CStmt::Return(value) => CStmt::Return(self.carry(value)),
+                    stmt => stmt,
+                };
+                (stmt, assumed.take().unwrap_or_default())
             });
             return stmts.collect();
         }

@@ -554,3 +554,141 @@ fn a_guard_on_its_own_branch_s_lane_leaves_the_solve_settled() {
     assert!(text.contains("r2dec proof:"), "{text}");
     assert!(!text.contains("value ranges unsolved"), "{text}");
 }
+
+/// `base = rsp - 0x48; *(base + rdi) = 7`, then `end`: the store's unbounded index leaves the
+/// frame's extent assumed, so every access of it is (D799).
+fn after_an_unbounded_store(addr: u64, end: &[R2ILOp]) -> R2ILBlock {
+    let rsp = Varnode::register(RSP, 8);
+    let (base, at) = (Varnode::unique(0x10, 8), Varnode::unique(0x20, 8));
+    let mut block = R2ILBlock::new(addr, 0x10);
+    let minus = Varnode::constant(0xffff_ffff_ffff_ffb8, 8);
+    block.push(R2ILOp::IntAdd {
+        dst: base.clone(),
+        a: rsp,
+        b: minus,
+    });
+    let rdi = Varnode::register(RDI, 8);
+    block.push(R2ILOp::IntAdd {
+        dst: at.clone(),
+        a: base,
+        b: rdi,
+    });
+    let val = Varnode::constant(7, 1);
+    block.push(R2ILOp::Store {
+        space: r2il::SpaceId::Ram,
+        addr: at,
+        val,
+    });
+    for op in end {
+        block.push(op.clone());
+    }
+    block
+}
+
+/// The frame word at `rsp - 0x48` into `dst`.
+fn frame_load(dst: Varnode) -> R2ILOp {
+    R2ILOp::Load {
+        dst,
+        space: r2il::SpaceId::Ram,
+        addr: Varnode::unique(0x10, 8),
+    }
+}
+
+fn ret() -> R2ILOp {
+    R2ILOp::Return {
+        target: Varnode::register(RIP, 8),
+    }
+}
+
+/// `rax = rax_of`, returned.
+fn returning(addr: u64, value: u64) -> R2ILBlock {
+    let mut block = R2ILBlock::new(addr, 0x10);
+    let rax = Varnode::register(RAX, 8);
+    block.push(R2ILOp::Copy {
+        dst: rax,
+        src: Varnode::constant(value, 8),
+    });
+    block.push(ret());
+    block
+}
+
+/// After the store: `return *(rsp - 0x48)`, `if (*(rsp - 0x48))` on its byte, or `switch
+/// (*(rsp - 0x48))`, each reading the assumed frame where its statement or test is written.
+fn assumed_frame(shape: &str) -> SsaArtifact {
+    let rax = Varnode::register(RAX, 8);
+    match shape {
+        "return" => prepared(&[after_an_unbounded_store(0x1000, &[frame_load(rax), ret()])]),
+        "if" => {
+            let test = Varnode::unique(0x40, 1);
+            let cond = R2ILOp::CBranch {
+                target: Varnode::constant(0x1020, 8),
+                cond: test.clone(),
+            };
+            let head = after_an_unbounded_store(0x1000, &[frame_load(test), cond]);
+            prepared(&[head, returning(0x1010, 1), returning(0x1020, 2)])
+        }
+        _ => {
+            let selector = Varnode::unique(0x40, 8);
+            let jump = R2ILOp::BranchInd {
+                target: selector.clone(),
+            };
+            let mut head = after_an_unbounded_store(0x1000, &[frame_load(selector), jump]);
+            let case = |value, target| SwitchCase { value, target };
+            head.set_switch_info(SwitchInfo {
+                switch_addr: 0x1000,
+                default_target: Some(0x1030),
+                cases: vec![case(1, 0x1010), case(2, 0x1020)],
+            });
+            let arms = [
+                returning(0x1010, 11),
+                returning(0x1020, 22),
+                returning(0x1030, 33),
+            ];
+            prepared(&[head, arms[0].clone(), arms[1].clone(), arms[2].clone()])
+        }
+    }
+}
+
+/// Each line holding an access whose frame extent is assumed ends naming why, once per access
+/// the proof line counts (D799); the line computing an address holds no access and no marker.
+#[test]
+fn each_assumed_access_is_marked_on_the_line_holding_it() {
+    let (text, _) = render(assumed_frame("return"));
+    let marker = " /* r2dec assumed: frame extent (unbounded index) */";
+    let marked = text.lines().filter(|line| line.ends_with(marker));
+    let marked = marked.map(str::trim_start).collect::<Vec<_>>();
+    assert_eq!(marked.len(), 2, "{text}");
+    assert!(marked[0].starts_with("r2sleigh_store_u8("), "{text}");
+    assert!(
+        marked[1].starts_with("return r2sleigh_carrier_u64("),
+        "{text}"
+    );
+    assert!(text.contains("2 assumed (frame extent unproven)"), "{text}");
+}
+
+/// A conditional and an indirect jump's switch are written as `if`/`else` and `switch` after the
+/// block's statements, the store marked where it is written (D799).
+#[test]
+fn a_test_and_a_selector_are_written_after_a_marked_store() {
+    let store = "r2sleigh_store_u8((void*)tmp_1000_20_1, (uint8_t)7U); /* r2dec assumed: frame \
+                 extent (unbounded index) */";
+    let (text, _) = render(assumed_frame("if"));
+    let (before, after) = text.split_once(store).expect(&text);
+    assert!(!before.contains("if ("), "{text}");
+    let arms = [
+        "if (",
+        "return r2sleigh_carrier_u64(2);",
+        "} else {",
+        "return r2sleigh_carrier_u64(1);",
+    ];
+    let mut rest = after;
+    for arm in arms {
+        rest = rest.split_once(arm).expect(&text).1;
+    }
+    let (text, _) = render(assumed_frame("switch"));
+    let after = text.split_once(store).expect(&text).1;
+    let switch = after.split_once("switch (").expect(&text).1;
+    for arm in ["case 1:", "case 2:", "default:", "r2sleigh_carrier_u64(33)"] {
+        assert!(switch.contains(arm), "{text}");
+    }
+}

@@ -2515,3 +2515,38 @@ fn the_brackets_read_no_body_past_a_stable_caller() {
     assert_eq!(witnessed, (Some(6 + whole), Some(0)), "{stats:?}");
     assert_eq!(stats.defects, 0, "{stats:?}");
 }
+
+/// AArch64 `f: ldr w0, [x0]; ret` and `tail: sub sp, sp, 0x20; add x3, sp, x0; strb w1, [x3];
+/// ldr x0, [sp]; add sp, sp, 0x20; b f`: the store's unbounded index leaves the frame assumed.
+const TAIL_OF_AN_ASSUMED_LOAD: &[u8] = &[
+    0x00, 0x00, 0x40, 0xb9, 0xc0, 0x03, 0x5f, 0xd6, // 1000 f
+    0x1f, 0x20, 0x03, 0xd5, 0x1f, 0x20, 0x03, 0xd5, // 1008 nop x2
+    0xff, 0x83, 0x00, 0xd1, 0x1f, 0x20, 0x03, 0xd5, // 1010 tail: sub sp; nop
+    0xe3, 0x63, 0x20, 0x8b, 0x61, 0x00, 0x00, 0x39, // 1018
+    0xe0, 0x03, 0x40, 0xf9, 0xff, 0x83, 0x00, 0x91, // 1020
+    0xf6, 0xff, 0xff, 0x17, // 1028 b 0x1000
+];
+
+/// A value-returning tail call that absorbs an assumed frame access into its argument marks it on
+/// its own `return f(..)` line: each assumed access the proof line counts is marked (D799 review).
+#[test]
+fn a_tail_call_returning_a_value_marks_the_assumed_access_it_absorbs() {
+    let functions = [("f", BASE, 0x08), ("tail", BASE + 0x10, 0x1c)];
+    let literal = Literal::of_code(TAIL_OF_AN_ASSUMED_LOAD, &functions).in_aarch64();
+    let text = (OpenProgram::of(literal)
+        .rendered(BASE + 0x10)
+        .expect("it renders")
+        .response)
+        .output
+        .into_text();
+    let marker = "/* r2dec assumed: frame extent (unbounded index) */";
+    let tail = (text.lines())
+        .find(|line| line.contains("return r2sleigh_carrier"))
+        .expect(&text);
+    assert!(
+        tail.contains("f((r2sleigh_word_u32*)r2sleigh_load_u64(") && tail.ends_with(marker),
+        "{text}"
+    );
+    assert!(text.contains("2 assumed (frame extent unproven)"), "{text}");
+    assert_eq!(text.matches(marker).count(), 2, "{text}");
+}
