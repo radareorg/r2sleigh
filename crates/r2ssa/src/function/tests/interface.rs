@@ -1169,3 +1169,45 @@ fn a_tail_through_a_slot_reaches_it_only_where_the_source_states_it_sealed() {
     );
     assert_eq!(reaches(false), None);
 }
+
+/// A call the walk went on past though nothing decides it comes back states why on its boundary,
+/// from the instruction the walk named; a call the walk named nothing of states nothing (D797).
+#[cfg(feature = "test-support")]
+#[test]
+fn a_call_nothing_decides_comes_back_states_why_on_its_boundary() {
+    let mut block = R2ILBlock::new(0x401000, 11);
+    for (at, target) in [(0x401000, 0x2000), (0x401005, 0x3000)] {
+        let target = Varnode::new(SpaceId::Ram, target, 8);
+        block.push_from(R2ILOp::Call { target }, at);
+    }
+    block.push_from(
+        R2ILOp::Return {
+            target: Varnode::register(0x30, 8),
+        },
+        0x40100a,
+    );
+    let mut arch = r2il::ArchSpec::new("x86-64");
+    arch.add_register(r2il::RegisterDef::new("rsp", 0x28, 8));
+    let inputs = DecompileInputs {
+        arch: Some(&crate::Arch::new(arch)),
+        ..Default::default()
+    };
+    let why = r2source::ReturnUnknown::Unread;
+    let exits = AssumedExits {
+        sites: Vec::new(),
+        unknown: vec![crate::UnknownReturnSite {
+            call: 0x401000,
+            why,
+        }],
+    };
+    let prepared =
+        SsaArtifact::for_decompile_with_assumed_exits(&[block], inputs, &exits).expect("prepared");
+    let facts = prepared.facts();
+    let stated = |target: u64| {
+        let call = (facts.call_sites.by_id.values())
+            .find(|call| call.direct_target == Some(target))
+            .expect("call site");
+        facts.boundaries.calls[&call.id].may_not_return
+    };
+    assert_eq!((stated(0x2000), stated(0x3000)), (Some(why), None));
+}

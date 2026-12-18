@@ -493,11 +493,10 @@ fn a_call_through_a_sealed_slot_to_an_import_no_row_states_is_kept_and_may_not_r
         text.contains("call to xalloc_die: the import has no declaration"),
         "{text}"
     );
-    assert!(
-        text.contains("/* xalloc_die may not return: no library row states it */"),
-        "{text}"
-    );
+    let marker = "/* xalloc_die may not return: no library row states it */";
+    assert!(text.contains(marker), "{text}");
     assert!(text.contains("return r2sleigh_carrier_u32(7);"), "{text}");
+    assert!(natively(&open, BASE).contains(marker));
     assert!(!text.contains("noreturn"), "{text}");
 }
 
@@ -563,6 +562,14 @@ fn a_variadic_call_with_no_count_is_a_gap_naming_its_callee() {
     assert!(!text.contains("UnsupportedInstruction"), "{text}");
 }
 
+/// `entry` rendered by the native API over the program itself, not through a query's view.
+fn natively(program: &OpenProgram<Literal>, entry: u64) -> String {
+    use r2engine::native::Program;
+    let target = program.target_at(entry).expect("a machine");
+    let response = r2engine::native::decompile(&target, program, entry).expect("it decompiles");
+    response.output.text().to_owned()
+}
+
 /// `caller` writes `edi` and calls the `.plt` stub bound to `import`, in a program the container
 /// says runs on glibc.
 fn plt_caller(import: &str) -> String {
@@ -611,6 +618,9 @@ fn a_call_to_an_import_no_row_states_is_kept_and_may_not_return() {
     assert!(before.contains("call to _ZN3Foo3barEv"), "{text}");
     assert!(after.contains("return"), "{text}");
     assert!(!plt_caller("_Znwm").contains("may not return"));
+    let glibc = PlatformEvidence::Interpreter(Libc::Glibc);
+    let open = OpenProgram::of(Literal::plt_passing("_ZN3Foo3barEv").running_on(&[glibc]));
+    assert!(natively(&open, common::PLT_CALLER).contains(marker));
 }
 
 /// glibc declares `__libc_start_main` with seven arguments: `place` puts the seventh in the

@@ -487,6 +487,8 @@ impl<S: Source> crate::native::AloneProgram for Snapshot<'_, S> {
     }
 }
 
+// No worker walk is decompiled, only listed or read for tables, so none asks why a call is
+// undecided (`unknown_return`, `unknown_through`): that is the database thread's walk (D797).
 impl<S: Source> crate::body::Program for Snapshot<'_, S> {
     fn is_entry(&self, vaddr: u64) -> bool {
         self.walks().is_some_and(|walks| walks.starts.holds(vaddr))
@@ -499,10 +501,6 @@ impl<S: Source> crate::body::Program for Snapshot<'_, S> {
 
     fn exit(&self, callee: u64, foreign: bool) -> Option<crate::discovery::Never> {
         self.answer(callee, foreign)?.never().cloned()
-    }
-
-    fn unknown_return(&self, callee: u64, foreign: bool) -> Option<r2source::ReturnUnknown> {
-        self.answer(callee, foreign)?.unknown()
     }
 
     fn supervisor_halts(&self, _entry: u64, instruction: u64) -> Option<r2source::Citation> {
@@ -521,10 +519,6 @@ impl<S: Source> crate::body::Program for Snapshot<'_, S> {
         super::view::return_through_in(self, &walks.parts, slot)?
             .never()
             .cloned()
-    }
-
-    fn unknown_through(&self, slot: u64) -> Option<r2source::ReturnUnknown> {
-        super::view::return_through_in(self, &self.walks()?.parts, slot)?.unknown()
     }
 
     fn halts_on_through(&self, slot: u64) -> Option<crate::body::Halting> {

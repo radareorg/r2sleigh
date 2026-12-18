@@ -383,3 +383,84 @@ fn a_switch_binds_the_selector_its_dispatch_reads() {
         "{closure:?}"
     );
 }
+
+/// `call 0x2000; rax = 7; return`, the walk having gone on past the call though nothing decides it
+/// comes back (D797); with `stated`, the call site's interface is exact, so the call is written.
+fn kept_past_a_call(stated: bool) -> SsaArtifact {
+    let mut block = R2ILBlock::new(0x1000, 10);
+    let callee = Varnode::new(r2il::SpaceId::Ram, 0x2000, 8);
+    block.push_from(
+        R2ILOp::Call {
+            target: callee.clone(),
+        },
+        0x1000,
+    );
+    let rax = Varnode::register(RAX, 8);
+    block.push_from(
+        R2ILOp::Copy {
+            dst: rax,
+            src: Varnode::constant(7, 8),
+        },
+        0x1005,
+    );
+    let rip = Varnode::register(RIP, 8);
+    block.push_from(R2ILOp::Return { target: rip }, 0x1009);
+    let identity = r2ssa::SourceCallSiteIdentity::new(
+        0x1000,
+        r2ssa::CanonicalStorageId::from_varnode(&callee),
+    );
+    let call = r2ssa::SourceCallSiteInterface::new(
+        b"staged".to_vec(),
+        identity,
+        true,
+        r2source::ConventionId::SysVAmd64,
+        [],
+        false,
+        r2ssa::SourceCallResult::Void,
+    )
+    .expect("an exact call-site interface");
+    let rsp = register(RSP);
+    let interface = r2ssa::SourceFunctionInterface::new_exact(
+        b"staged".to_vec(),
+        r2source::ConventionId::SysVAmd64,
+        [],
+        r2ssa::SourceFunctionReturn::Register {
+            storage: register(RAX),
+        },
+        std::iter::empty::<r2ssa::SourceStackSlotSpec>(),
+    )
+    .and_then(|interface| interface.with_stack_pointer_storage(rsp))
+    .and_then(|interface| interface.with_return_address_storage(register(RIP)))
+    .expect("an exact interface");
+    let arch = arch();
+    let inputs = r2ssa::DecompileInputs {
+        arch: Some(&arch),
+        function_interface: Some(interface),
+        call_site_interfaces: stated.then_some(call).into_iter().collect(),
+        ..Default::default()
+    };
+    let exits = r2ssa::AssumedExits {
+        sites: Vec::new(),
+        unknown: vec![r2ssa::UnknownReturnSite {
+            call: 0x1000,
+            why: r2source::ReturnUnknown::Unstated,
+        }],
+    };
+    SsaArtifact::for_decompile_with_assumed_exits(&[block], inputs, &exits)
+        .expect("prepared")
+        .with_name("sym.staged")
+}
+
+/// A call r2ssa states nothing decides comes back carries a marker naming the callee and why, both
+/// where the call is written and where it is a gap; the code after it is kept (D797).
+#[test]
+fn a_call_nothing_decides_comes_back_is_marked_written_or_a_gap() {
+    let marker = "fcn_2000();\n        /* fcn_2000 may not return: no library row states it */\n";
+    let (text, _) = render(kept_past_a_call(true));
+    assert!(text.contains(marker), "{text}");
+    assert!(text.contains("return r2sleigh_carrier_u64(7);"), "{text}");
+    let (text, _) = render(kept_past_a_call(false));
+    let (gap, after) = text.split_once("/* fcn_2000 may not return").expect(&text);
+    assert!(gap.contains("CallNotRendered at 0x1000"), "{text}");
+    assert!(after.contains("return r2sleigh_carrier_u64(7);"), "{text}");
+}

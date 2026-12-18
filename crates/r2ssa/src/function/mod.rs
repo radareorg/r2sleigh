@@ -1394,7 +1394,7 @@ impl SsaArtifact {
     /// Build decompiler-prepared SSA from the blocks and whatever the source
     /// knows about them.
     pub fn for_decompile_with(blocks: &[R2ILBlock], inputs: DecompileInputs<'_>) -> Option<Self> {
-        Self::decompile_with(blocks, inputs, None, BTreeMap::new())
+        Self::decompile_with(blocks, inputs, None, BTreeMap::new(), None)
     }
 
     /// [`Self::for_decompile_with`], each direct callee accessing what it is handed at the widths
@@ -1405,7 +1405,7 @@ impl SsaArtifact {
         inputs: DecompileInputs<'_>,
         dereferenced: CalleeWidths,
     ) -> Option<Self> {
-        Self::decompile_with(blocks, inputs, Some(dereferenced), BTreeMap::new())
+        Self::decompile_with(blocks, inputs, Some(dereferenced), BTreeMap::new(), None)
     }
 
     /// [`Self::for_decompile_with`], each `sealed` site going through the sealed import slot the
@@ -1416,7 +1416,18 @@ impl SsaArtifact {
         inputs: DecompileInputs<'_>,
         sealed: BTreeMap<SourceCallSiteIdentity, u64>,
     ) -> Option<Self> {
-        Self::decompile_with(blocks, inputs, None, sealed)
+        Self::decompile_with(blocks, inputs, None, sealed, None)
+    }
+
+    /// [`Self::for_decompile_with`], its walk having ended at, or gone on past, the calls `exits`
+    /// states, as the trusted path records them (D384, D797).
+    #[cfg(feature = "test-support")]
+    pub fn for_decompile_with_assumed_exits(
+        blocks: &[R2ILBlock],
+        inputs: DecompileInputs<'_>,
+        exits: &AssumedExits,
+    ) -> Option<Self> {
+        Self::decompile_with(blocks, inputs, None, BTreeMap::new(), Some(exits))
     }
 
     fn decompile_with(
@@ -1424,6 +1435,7 @@ impl SsaArtifact {
         inputs: DecompileInputs<'_>,
         dereferenced: Option<CalleeWidths>,
         sealed: BTreeMap<SourceCallSiteIdentity, u64>,
+        exits: Option<&AssumedExits>,
     ) -> Option<Self> {
         let DecompileInputs {
             arch,
@@ -1461,6 +1473,10 @@ impl SsaArtifact {
             &UncheckedSsaWorkControl,
         )
         .ok()?;
+        let function = match exits {
+            Some(exits) => function.with_assumed_exits(exits),
+            None => function,
+        };
         Some(
             Self::seal_finished(
                 function,
