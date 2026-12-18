@@ -465,9 +465,9 @@ fn a_call_nothing_decides_comes_back_is_marked_written_or_a_gap() {
     assert!(after.contains("return r2sleigh_carrier_u64(7);"), "{text}");
 }
 
-/// `__memset_avx2`'s shape (D798): both arms of `rdi < 16` take `r8d` from `rdi`, one copy class
-/// named by the first arm's lane, which the second arm's guard reads before its writer.
-fn a_guard_read_before_its_writer() -> SsaArtifact {
+/// `__memset_avx2`'s shape (D798, D808): both arms of `rdi < 16` take `r8d` from `rdi`, one copy
+/// class named by the first arm's lane; the second arm's guard reads its own arm's lane.
+fn a_guard_on_each_arm_s_lane() -> SsaArtifact {
     let rdi = Varnode::register(RDI, 8);
     let lane = Varnode::register(R8, 4);
     let rax = Varnode::register(RAX, 8);
@@ -546,12 +546,11 @@ fn a_guard_read_before_its_writer() -> SsaArtifact {
     ])
 }
 
-/// A value-range solve that does not settle is named on the proof line, where r2ssa states it
-/// stopped (D798): here the guard environment at 0x1050, read before its writer.
+/// The guard reads the lane its own branch computed, so the solve settles (D808): the proof line
+/// names no unsolved ranges, where before it named the guard at 0x1050 read before its writer.
 #[test]
-fn an_unsettled_range_solve_is_named_where_it_stopped() {
-    let (text, _) = render(a_guard_read_before_its_writer());
-    let clause = "value ranges unsolved: a guard at 0x1050 is read before its writer, so no range \
-                  past a literal is known";
-    assert!(text.contains(clause), "{text}");
+fn a_guard_on_its_own_branch_s_lane_leaves_the_solve_settled() {
+    let (text, _) = render(a_guard_on_each_arm_s_lane());
+    assert!(text.contains("r2dec proof:"), "{text}");
+    assert!(!text.contains("value ranges unsolved"), "{text}");
 }

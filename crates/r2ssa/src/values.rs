@@ -2005,104 +2005,44 @@ mod tests {
         (ranges, graph, meter, counter)
     }
 
-    /// `__memset_avx2`'s shape (ifunc_rel64 0x4301b0): the guard at 0x1050 tests the arm's lane
-    /// of `rdx` behind two guards; the other arm reads the class's name. Returns `rcx = zext lane`.
-    fn a_guard_behind_two_guards() -> (SSAFunction, SSAVar) {
-        let (entry, other, other_exit, outer, arm, guarded, arm_exit) =
-            (0x1000, 0x1010, 0x1020, 0x1030, 0x1040, 0x1050, 0x1060);
-        let rdx = var("rdx", 0, 8);
-        let (first, second) = (var("edx", 1, 4), var("edx", 2, 4));
-        let (small, smaller, other_test, arm_test) = (
-            var("small", 1, 1),
-            var("smaller", 1, 1),
-            var("other", 1, 1),
-            var("tested", 1, 1),
-        );
-        let wide = var("rcx", 1, 8);
-        let lane = |dst: &SSAVar| crate::op::SSAOp::Subpiece {
+    /// A side named off the branch's path is read as the deepest member its branch sees: one the
+    /// entry defines is deeper than one nothing defines, an input (D808).
+    #[test]
+    fn a_side_off_the_path_reads_a_member_the_entry_defines_over_an_input() {
+        let (entry, arm, other) = (0x1000, 0x1010, 0x1020);
+        let (input, early, late) = (var("rdx", 0, 8), var("rdx", 1, 8), var("rdx", 2, 8));
+        let copy = |dst: &SSAVar| crate::op::SSAOp::Copy {
             dst: dst.clone(),
-            src: rdx.clone(),
-            offset: 0,
-        };
-        let below = |dst: &SSAVar, a: &SSAVar, bound: u64, size: u32| crate::op::SSAOp::IntLess {
-            dst: dst.clone(),
-            a: a.clone(),
-            b: constant(bound, size),
-        };
-        let branch = |to: u64, cond: &SSAVar| crate::op::SSAOp::CBranch {
-            target: constant(to, 8),
-            cond: cond.clone(),
+            src: input.clone(),
         };
         let mut head = SSABlock::new(entry, 16);
-        head.push(below(&small, &rdx, 0x10, 8));
-        head.push(branch(outer, &small));
-        let mut outer_block = SSABlock::new(outer, 16);
-        outer_block.push(below(&smaller, &rdx, 0xc, 8));
-        outer_block.push(branch(arm, &smaller));
+        head.push(copy(&early));
         let mut other_block = SSABlock::new(other, 16);
-        other_block.push(lane(&first));
-        other_block.push(below(&other_test, &first, 0x20, 4));
-        other_block.push(branch(other_exit, &other_test));
-        let mut arm_block = SSABlock::new(arm, 16);
-        arm_block.push(lane(&second));
-        arm_block.push(below(&arm_test, &second, 8, 4));
-        arm_block.push(branch(guarded, &arm_test));
-        let mut guarded_block = SSABlock::new(guarded, 16);
-        guarded_block.push(crate::op::SSAOp::IntZExt {
-            dst: wide.clone(),
-            src: second,
-        });
-        let cbranch = |taken, fallthrough| BlockTerminator::ConditionalBranch {
-            true_target: taken,
-            false_target: fallthrough,
+        other_block.push(copy(&late));
+        let branch = BlockTerminator::ConditionalBranch {
+            true_target: arm,
+            false_target: other,
         };
         let cfg = cfg_of(
             entry,
             &[
-                (entry, cbranch(outer, other)),
-                (outer, cbranch(arm, arm_exit)),
-                (other, cbranch(other_exit, arm_exit)),
-                (other_exit, BlockTerminator::Return),
-                (arm, cbranch(guarded, arm_exit)),
-                (guarded, BlockTerminator::Return),
-                (arm_exit, BlockTerminator::Return),
+                (entry, branch),
+                (arm, BlockTerminator::Return),
+                (other, BlockTerminator::Return),
             ],
         );
-        let blocks = [
-            head,
-            other_block,
-            SSABlock::new(other_exit, 16),
-            outer_block,
-            arm_block,
-            guarded_block,
-            SSABlock::new(arm_exit, 16),
-        ];
-        (SSAFunction::from_exact_test_blocks(&blocks, cfg), wide)
-    }
-
-    /// The guard at 0x1050 is read before its writer; the refusal names its block, no value,
-    /// past the first two guard environments (D798).
-    #[test]
-    fn a_guard_read_before_its_writer_names_the_guard_s_block() {
-        let (function, wide) = a_guard_behind_two_guards();
-        let guarded = 0x1050;
-        let prep = function.prep_facts_for_test();
+        let blocks = [head, SSABlock::new(arm, 16), other_block];
+        let function = SSAFunction::from_exact_test_blocks(&blocks, cfg);
         let graph = SsaGraph::from_function(&function);
-        let build = crate::semantic::BuildFacts::bare(&function);
-        let predicates = crate::semantic::collect_predicate_facts(build, Some(&prep), &graph);
-        let ranges = solve_value_ranges(&graph, build, Some(&prep), &predicates);
-        let block = (graph.blocks.iter())
-            .find(|block| block.addr == guarded)
-            .expect("guarded");
-        let stopped = RangeRefusal::ReadBeforeWriter {
-            block: block.id,
-            value: None,
-        };
-        assert_eq!(ranges.refusal(), Some(stopped));
-        assert_eq!(
-            range_of(&ranges, &graph, &wide).bounds(),
-            Some((0, u64::MAX))
+        let id = |var: &SSAVar| graph.value_id_for_var(var).expect("a value");
+        let (input, early, late) = (id(&input), id(&early), id(&late));
+        assert!(
+            input < early,
+            "an input that tied would win on its smaller id"
         );
+        let class = vec![late; graph.values.len()];
+        let visible = Visible::of(&graph, function.domtree(), &class);
+        assert_eq!(visible.side(late, arm), early);
     }
 
     /// D798: a solve that breaks its bound states which loop broke it and keeps no range from the
