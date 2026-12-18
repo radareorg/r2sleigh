@@ -948,5 +948,148 @@ pub(crate) mod tests {
             &IdSet::default(),
         );
         assert_eq!(ids(&inserted), [read, store], "{ops:?}");
+        // A frame address that may write below the slot leaves the store a reader may see.
+        func.restate_frame_points(crate::semantic::FramePoints::escaping(-16, true));
+        let reached = unchecked(
+            &func,
+            &defs,
+            Guard::Slot(&guard),
+            Some(storage(RSP)),
+            &IdSet::default(),
+        );
+        assert!(reached.is_empty(), "{ops:?}");
+    }
+
+    /// A canary at `rsp - 8` checked against a call the CFG states never returns, decided with or
+    /// without a frame address escaping below it (D800).
+    fn decided(escaped_below: bool) -> SSAFunction {
+        let mut entry = R2ILBlock::new(0x1000, 0x10);
+        entry.push(add(
+            Varnode::unique(0x10, 8),
+            Varnode::register(FS, 8),
+            0x28,
+        ));
+        entry.push(load(Varnode::register(0, 8), Varnode::unique(0x10, 8)));
+        entry.push(R2ILOp::IntSub {
+            dst: Varnode::unique(0x20, 8),
+            a: Varnode::register(RSP, 8),
+            b: Varnode::constant(8, 8),
+        });
+        entry.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x20, 8),
+            val: Varnode::register(0, 8),
+        });
+        entry.push(load(Varnode::register(0x10, 8), Varnode::unique(0x20, 8)));
+        entry.push(add(
+            Varnode::unique(0x30, 8),
+            Varnode::register(FS, 8),
+            0x28,
+        ));
+        entry.push(load(Varnode::register(8, 8), Varnode::unique(0x30, 8)));
+        entry.push(R2ILOp::IntSub {
+            dst: Varnode::unique(0x40, 8),
+            a: Varnode::register(0x10, 8),
+            b: Varnode::register(8, 8),
+        });
+        entry.push(R2ILOp::IntNotEqual {
+            dst: Varnode::unique(0x50, 1),
+            a: Varnode::unique(0x40, 8),
+            b: Varnode::constant(0, 8),
+        });
+        entry.push(R2ILOp::CBranch {
+            target: Varnode::ram(0x1020, 8),
+            cond: Varnode::unique(0x50, 1),
+        });
+        let mut pass = R2ILBlock::new(0x1010, 1);
+        pass.push(R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        });
+        let mut fail = R2ILBlock::new(0x1020, 5);
+        fail.push(R2ILOp::Call {
+            target: Varnode::ram(0x2000, 8),
+        });
+        let blocks = [entry, pass, fail];
+        let mut declared = crate::cfg::DeclaredSuccessors::entered_at(0x1000);
+        declared.insert(0x1000, [0x1010, 0x1020]);
+        declared.insert(0x1020, []);
+        let cfg = crate::cfg::CFG::from_blocks_with_declared_successors(&blocks, Some(&declared));
+        let arch = arch();
+        let mut func = SSAFunction::from_blocks_raw_with_policy_and_control(
+            cfg.expect("cfg"),
+            Some(&arch),
+            None,
+            &[],
+            &crate::control::UncheckedSsaWorkControl,
+        )
+        .expect("ssa");
+        let points = if escaped_below {
+            crate::semantic::FramePoints::escaping(-16, true)
+        } else {
+            crate::semantic::FramePoints::default()
+        };
+        func.restate_frame_points(points);
+        let machine = guarded_machine(&blocks, &arch);
+        decide(&mut func, &machine);
+        func
+    }
+
+    /// SysV with the guard at `fs:0x28` and `rsp` as the stack pointer.
+    fn guarded_machine(blocks: &[R2ILBlock], arch: &crate::Arch) -> SourceMachineContext {
+        let guard = r2source::SourceStackGuard {
+            base: storage(FS),
+            offset: 0x28,
+            width: 8,
+        };
+        let conventions = r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
+            .forms(|forms| forms.guard = Some(guard))
+            .conventions();
+        let roles = r2source::SourceMachineRoles::new(None, Some(storage(RSP))).expect("roles");
+        SourceMachineContext::from_blocks_with_interfaces(
+            blocks,
+            Some(arch),
+            None,
+            roles,
+            Some(conventions),
+            Vec::new(),
+        )
+    }
+
+    fn arch() -> crate::Arch {
+        let mut arch = ArchSpec::new("x86-64");
+        arch.addr_size = 8;
+        for (name, offset) in [
+            ("RAX", 0),
+            ("RCX", 8),
+            ("RDX", 0x10),
+            ("RSP", RSP),
+            ("FS_OFFSET", FS),
+        ] {
+            arch.add_register(RegisterDef::new(name, offset, 8));
+        }
+        crate::Arch::from(arch)
+    }
+
+    /// D800 through `decide`: a proven canary's check is inserted and its failing edge removed; a
+    /// frame address escaping below the canary keeps the check, its passing difference still 0.
+    #[test]
+    fn decide_elides_only_a_check_whose_canary_nothing_reaches() {
+        let proven = decided(false);
+        let memory = (ops(&proven).into_iter())
+            .filter(|(_, op)| matches!(op, SSAOp::Load { .. } | SSAOp::Store { .. }))
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>();
+        assert_eq!(memory.len(), 2, "{:?}", ops(&proven));
+        assert!(
+            memory
+                .iter()
+                .all(|id| proven.compiler_inserted().contains(*id))
+        );
+        assert_eq!(proven.successors(0x1000), [0x1010]);
+        let kept = decided(true);
+        assert!(kept.compiler_inserted().is_empty());
+        assert_eq!(kept.successors(0x1000).len(), 2);
+        assert_eq!(kept.passing_differences().len(), 1);
+        assert_eq!(kept.passing_differences()[0].1, 0x1010);
     }
 }

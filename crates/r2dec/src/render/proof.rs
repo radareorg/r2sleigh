@@ -799,9 +799,8 @@ mod tests {
         }
     }
 
-    /// Each premise is spelled in its own clause: a check's own premise among the compiler-inserted
-    /// columns, an import's header linkage apart from them (D701); a premise of the function alone
-    /// is no check's (D800).
+    /// Each premise in its own clause: a check's own among the compiler-inserted columns, header
+    /// linkage apart (D701), a premise of the function alone no check's (D800).
     #[test]
     fn header_linkage_is_its_own_clause_and_no_compiler_inserted_premise() {
         let mut block = r2il::R2ILBlock::new(0x1000, 4);

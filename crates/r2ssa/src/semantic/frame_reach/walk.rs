@@ -2919,6 +2919,31 @@ mod tests {
         assert!(opaque(true).may_reach_below(-8) && !opaque(false).may_reach_below(-8));
     }
 
+    /// A restatement keeps the canary's decision only on an equal projection (`FrameWalk::restate`):
+    /// a writing or unplaced point moves it, a load does not.
+    #[test]
+    fn the_canary_projection_moves_with_a_writing_point_only() {
+        let none = FramePoints::default().named();
+        assert_ne!(escaped(&[(-64, Extent::Upward)]).named(), none);
+        let unplaced = FramePoints {
+            unplaced: true,
+            ..FramePoints::default()
+        };
+        assert_ne!(unplaced.named(), none);
+        let load = FramePoints {
+            opaque: vec![OpaqueAccess {
+                op: OpId::from_index(0),
+                origin: Origin::Points(vec![FramePoint {
+                    at: -64,
+                    extent: Extent::Either,
+                }]),
+                writes: false,
+            }],
+            ..FramePoints::default()
+        };
+        assert_eq!(load.named(), none);
+    }
+
     /// An escape reaches out to a save on either side, and upward only from an upward point.
     #[test]
     fn a_save_bounds_what_an_escape_reaches() {
