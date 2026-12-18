@@ -386,3 +386,52 @@ fn a_canary_inside_a_frame_object_does_not_end_its_escape() {
     assert!(text.contains("die();"), "{text}");
     assert!(!text.contains("NotSpelled"), "{text}");
 }
+
+/// gcc -O2 `canary_void` (tests/gold/source_gold/scratch.c) in small: `sp` escapes to `puts` below
+/// the canary, so the check is kept, and its reread leaves the GOT slot's word in `x0`.
+const KEPT_IN_X0: &[u8] = &[
+    0xff, 0x83, 0x00, 0xd1, // 1000 sub sp, sp, #0x20
+    0xfd, 0x7b, 0x01, 0xa9, // 1004 stp x29, x30, [sp, #0x10]
+    0xfd, 0x43, 0x00, 0x91, // 1008 add x29, sp, #0x10
+    0x08, 0x00, 0x00, 0x90, // 100c adrp x8, 0x1000
+    0x08, 0x41, 0x40, 0xf9, // 1010 ldr x8, [x8, #0x80]: the slot
+    0x08, 0x01, 0x40, 0xf9, // 1014 ldr x8, [x8]: the guard
+    0xa8, 0x83, 0x1f, 0xf8, // 1018 stur x8, [x29, #-8]
+    0xe0, 0x03, 0x00, 0x91, // 101c mov x0, sp: below the canary
+    0x0b, 0x00, 0x00, 0x94, // 1020 bl puts
+    0x00, 0x00, 0x00, 0x90, // 1024 adrp x0, 0x1000
+    0x00, 0x40, 0x40, 0xf9, // 1028 ldr x0, [x0, #0x80]: the slot, left in x0
+    0xa9, 0x83, 0x5f, 0xf8, // 102c ldur x9, [x29, #-8]
+    0x01, 0x00, 0x40, 0xf9, // 1030 ldr x1, [x0]: the guard
+    0x3f, 0x00, 0x09, 0xeb, // 1034 cmp x1, x9
+    0x81, 0x00, 0x00, 0x54, // 1038 b.ne 0x1048
+    0xfd, 0x7b, 0x41, 0xa9, // 103c ldp x29, x30, [sp, #0x10]
+    0xff, 0x83, 0x00, 0x91, // 1040 add sp, sp, #0x20
+    0xc0, 0x03, 0x5f, 0xd6, // 1044 ret
+    0x05, 0x00, 0x00, 0x94, // 1048 bl __stack_chk_fail
+    0x50, 0x00, 0x00, 0x58, // 104c puts: ldr x16, 0x1054
+    0x00, 0x02, 0x1f, 0xd6, // 1050 br x16
+    0, 0, 0, 0, 0, 0, 0, 0, // 1054 its slot
+    0x50, 0x00, 0x00, 0x58, // 105c __stack_chk_fail: ldr x16, 0x1064
+    0x00, 0x02, 0x1f, 0xd6, // 1060 br x16
+    0, 0, 0, 0, 0, 0, 0, 0, // 1064 its slot
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // 106c
+    0, 0, 0, 0, 0, 0, 0, 0, // 1080 the word
+];
+
+/// A kept check still writes no C expression's value (doc/adr-scratch-result.md, case 3): the
+/// word its reread leaves in `x0`, which `__stack_chk_fail` reads, defines no result: `f` is void.
+#[test]
+fn a_kept_check_leaves_no_result() {
+    let program = Literal::of_code(KEPT_IN_X0, &[("f", F, 0x4c)])
+        .in_aarch64()
+        .running_on(GLIBC)
+        .importing_through(BASE + 0x4c..BASE + 0x54, BASE + 0x54, "puts")
+        .importing_through(BASE + 0x5c..BASE + 0x64, BASE + 0x64, "__stack_chk_fail")
+        .data_mapped_after(WORD)
+        .loader_written(import_write(WORD, 8, "__stack_chk_guard"));
+    let text = rendered(program);
+    assert_kept(&text);
+    assert!(text.contains("void f("), "{text}");
+    assert!(!proof(&text).contains("unproven"), "{text}");
+}

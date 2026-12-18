@@ -3595,7 +3595,8 @@ pub struct SSAFunction {
     compiler_inserted_premises: BTreeSet<r2source::Premise>,
     /// Each recognised canary check's `reload - guard` and the block its passing edge alone enters.
     passing_differences: Vec<(crate::value_table::VarId, u64)>,
-    /// Every recognised canary check's difference, sorted: a write no C expression defines.
+    /// Every recognised check's difference, and what a kept check's own operations define, sorted:
+    /// writes no C expression defines (doc/adr-scratch-result.md, case 3).
     checked_differences: Vec<crate::value_table::VarId>,
     /// The premises a rewrite of this function relied on, whatever later became of what it rewrote.
     premises: BTreeSet<r2source::Premise>,
@@ -4888,7 +4889,7 @@ impl SSAFunction {
         !self.compiler_inserted.is_empty() || !self.checked_differences.is_empty()
     }
 
-    /// Whether `var` is a decided canary check's difference (doc/adr-scratch-result.md, case 3).
+    /// Whether a recognised canary check wrote `var` (doc/adr-scratch-result.md, case 3).
     pub(crate) fn is_checked_difference(&self, var: crate::value_table::VarId) -> bool {
         self.checked_differences.binary_search(&var).is_ok()
     }

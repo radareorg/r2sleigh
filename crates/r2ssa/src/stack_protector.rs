@@ -62,18 +62,19 @@ pub(crate) fn decide(func: &mut SSAFunction, machine: &SourceMachineContext) {
     let differences = recognised.iter().filter_map(|check| check.difference);
     let differences = differences.collect::<Vec<_>>();
     // A check is decided only on the proof (doc/adr-frame-model.md, "D800 as built").
-    let checks = if guard_written(func, &defs, guard) {
-        Vec::new()
+    let (checks, kept) = if guard_written(func, &defs, guard) {
+        (Vec::new(), recognised)
     } else {
         (recognised.into_iter())
-            .filter(|check| canary_unwritten(func, stack_pointer, &check.canary))
-            .collect::<Vec<_>>()
+            .partition::<Vec<_>, _>(|check| canary_unwritten(func, stack_pointer, &check.canary))
     };
+    // A kept check still renders as code, and what it writes is still no C expression's (case 3).
+    let residue = residue(func, &defs, guard, &kept);
     let mut checked = IdSet::default();
     checked.extend(checks.iter().flat_map(|check| check.inserted.iter()));
     let unchecked = unchecked(func, &defs, guard, stack_pointer, &checked);
     func.record_passing_differences(passing);
-    func.record_checked_differences(differences);
+    func.record_checked_differences(differences.into_iter().chain(residue));
     if checks.is_empty() && unchecked.is_empty() {
         return;
     }
@@ -145,16 +146,46 @@ pub(crate) fn decide(func: &mut SSAFunction, machine: &SourceMachineContext) {
     }
     decided.reorder();
     func.apply_edits(decided);
-    let addresses = inserted_addresses(func, &inserted, &reread_addresses);
+    own_addresses(func, &mut inserted, &words, &reread_addresses);
+    func.record_compiler_inserted(inserted, removed, None);
+}
+
+/// The values the kept checks' own operations define: their guard reads, the word loads only they
+/// and their failure blocks read, and the address arithmetic only those read. O(ops).
+fn residue(func: &SSAFunction, defs: &Definitions, guard: Guard<'_>, kept: &[Check]) -> Vec<VarId> {
+    if kept.is_empty() {
+        return Vec::new();
+    }
+    let mut own = IdSet::default();
+    own.extend(kept.iter().flat_map(|check| check.inserted.iter()));
+    // A failure block only checks enter never returns: what its call reads reaches no return.
+    let checking = |pred: &u64| kept.iter().any(|check| check.block == *pred);
+    let failing = (kept.iter())
+        .filter(|check| func.predecessors(check.fail).iter().all(checking))
+        .filter_map(|check| func.get_block(check.fail));
+    own.extend(failing.flat_map(|block| block.sited().map(|(id, _)| id)));
+    let words = guard_words(func, defs, guard, &own);
+    own_addresses(func, &mut own, &words, &[]);
+    (func.block_addrs().iter())
+        .filter_map(|addr| func.get_block(*addr))
+        .flat_map(|block| block.sited())
+        .filter(|(id, _)| own.contains(*id))
+        .filter_map(|(_, op)| op.dst().copied())
+        .collect()
+}
+
+/// Add to `inserted` the address arithmetic only it reads (from its loads and `from`), and each of
+/// `words` whose value only it reads, with that word's own arithmetic. O(ops).
+fn own_addresses(func: &SSAFunction, inserted: &mut IdSet<OpId>, words: &[OpId], from: &[VarId]) {
+    let addresses = inserted_addresses(func, inserted, from);
     inserted.extend(addresses.iter());
     // A word load is the compiler's once its readers are: the guard reads and their addresses.
-    let words = unread_words(func, &inserted, &words);
+    let words = unread_words(func, inserted, words);
     if !words.is_empty() {
         inserted.extend(words);
-        let addresses = inserted_addresses(func, &inserted, &[]);
+        let addresses = inserted_addresses(func, inserted, &[]);
         inserted.extend(addresses.iter());
     }
-    func.record_compiler_inserted(inserted, removed, None);
 }
 
 /// Whether no write of the function reaches the canary: each slot is one exact store's, at an entry
@@ -1006,6 +1037,10 @@ pub(crate) mod tests {
             target: Varnode::constant(0, 8),
         });
         let mut fail = R2ILBlock::new(0x1020, 5);
+        fail.push(R2ILOp::Copy {
+            dst: Varnode::register(0x18, 8),
+            src: Varnode::constant(0, 8),
+        });
         fail.push(R2ILOp::Call {
             target: Varnode::ram(0x2000, 8),
         });
@@ -1092,5 +1127,19 @@ pub(crate) mod tests {
         assert_eq!(kept.successors(0x1000).len(), 2);
         assert_eq!(kept.passing_differences().len(), 1);
         assert_eq!(kept.passing_differences()[0].1, 0x1010);
+        // A kept check's guard reads, their addresses and its failure block are its residue (case 3).
+        let own = (ops(&kept).into_iter()).filter_map(|(_, op)| match op {
+            SSAOp::Load { dst, .. } | SSAOp::IntAdd { dst, .. } | SSAOp::Copy { dst, .. } => {
+                Some(dst)
+            }
+            _ => None,
+        });
+        let own = own.collect::<Vec<_>>();
+        assert_eq!(own.len(), 6, "{:?}", ops(&kept));
+        assert!(
+            own.iter().all(|var| kept.is_checked_difference(*var)),
+            "{:?}",
+            ops(&kept)
+        );
     }
 }
