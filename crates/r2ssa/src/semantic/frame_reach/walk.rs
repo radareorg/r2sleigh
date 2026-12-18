@@ -353,8 +353,18 @@ impl FramePoints {
     /// Whether an escaped or opaque address may reach a byte below `hi`, no object bound or save
     /// between: what proves a canary unwritten (doc/adr-frame-model.md, "D800 as built"). `O(points)`.
     pub(crate) fn may_reach_below(&self, hi: i64) -> bool {
-        self.unplaced()
-            || (self.writing()).any(|point| point.extent != Extent::Upward || point.at < hi)
+        self.reach_floor().is_none_or(|floor| floor < hi)
+    }
+
+    /// The lowest byte a writing point may reach, `None` for any: `i64::MAX` where none writes.
+    fn reach_floor(&self) -> Option<i64> {
+        if self.unplaced() {
+            return None;
+        }
+        let upward = |floor: i64, point: FramePoint| {
+            (point.extent == Extent::Upward).then(|| floor.min(point.at))
+        };
+        (self.writing()).try_fold(i64::MAX, upward)
     }
 
     /// The points an escaped address or an opaque access that may write holds: a load writes none.
@@ -387,10 +397,9 @@ impl FramePoints {
         &self.formats
     }
 
-    /// What a restatement keeps the canary's decision on: whether a point is unplaced, and every
-    /// point an escaped address or a writing opaque access holds (`may_reach_below`).
-    fn named(&self) -> (bool, BTreeSet<FramePoint>) {
-        (self.unplaced, self.writing().collect())
+    /// What a restatement keeps the canary's decision on: all `may_reach_below` reads.
+    fn named(&self) -> Option<i64> {
+        self.reach_floor()
     }
     /// The places a call's write area covers that a load reads after it (D369), with each call's
     /// base by instruction: what asks a call nothing states to state itself (D376).
@@ -773,7 +782,7 @@ struct HeldRounds {
 pub(crate) struct FrameWalk {
     decided: Decided,
     /// The canary's projection of the decided points (`FramePoints::named`).
-    named: (bool, BTreeSet<FramePoint>),
+    named: Option<i64>,
     /// The reloaded formats decided, which the context settles (D432).
     formats: BTreeMap<u64, u64>,
 }
@@ -2920,7 +2929,7 @@ mod tests {
     }
 
     /// A restatement keeps the canary's decision only on an equal projection (`FrameWalk::restate`):
-    /// a writing or unplaced point moves it, a load does not.
+    /// the lowest byte a writing or unplaced point reaches moves it; a load or a higher point does not.
     #[test]
     fn the_canary_projection_moves_with_a_writing_point_only() {
         let none = FramePoints::default().named();
@@ -2942,6 +2951,10 @@ mod tests {
             ..FramePoints::default()
         };
         assert_eq!(load.named(), none);
+        let lowest = escaped(&[(-64, Extent::Upward), (-32, Extent::Upward)]).named();
+        assert_eq!(lowest, escaped(&[(-64, Extent::Upward)]).named());
+        assert_ne!(lowest, escaped(&[(-64, Extent::Either)]).named());
+        assert_ne!(lowest, escaped(&[(-56, Extent::Upward)]).named());
     }
 
     /// An escape reaches out to a save on either side, and upward only from an upward point.
