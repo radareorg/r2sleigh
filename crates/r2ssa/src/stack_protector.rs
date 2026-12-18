@@ -204,7 +204,8 @@ fn canary_unwritten(
     })
 }
 
-/// Whether a store of the function writes the guard, which only the runtime does. O(ops).
+/// Whether a store of the function writes any byte of the guard, which only the runtime does.
+/// O(ops).
 fn guard_written(func: &SSAFunction, defs: &Definitions, guard: Guard<'_>) -> bool {
     (func.block_addrs().iter())
         .filter_map(|addr| func.get_block(*addr))
@@ -212,9 +213,7 @@ fn guard_written(func: &SSAFunction, defs: &Definitions, guard: Guard<'_>) -> bo
         .any(|(_, op)| match op {
             SSAOp::Store { addr, val, .. } => {
                 let address = defs.affine(func, *addr);
-                guard
-                    .read(func, defs, address, func.var(*val).size)
-                    .is_some()
+                guard.overlaps(func, defs, address, func.var(*val).size)
             }
             _ => false,
         })
@@ -529,6 +528,35 @@ impl<'m> Guard<'m> {
                     && slot_width == guard.slot_width
                     && guard.slots.binary_search(&slot).is_ok())
                 .then_some(Some(word))
+            }
+        }
+    }
+
+    /// Whether `width` bytes at `address` share a byte with the guard, by the base `read` reads it
+    /// from: a partial store is no read of the guard, yet it writes it (D800).
+    fn overlaps(self, func: &SSAFunction, defs: &Definitions, address: Affine, width: u32) -> bool {
+        let (root, offset) = address;
+        let end = offset.saturating_add(i64::from(width));
+        let shares =
+            |start: i64, guard: u32| offset < start.saturating_add(i64::from(guard)) && start < end;
+        match self {
+            Self::Slot(guard) => {
+                func.var(root).version == 0
+                    && func.storage_of(root) == Some(guard.base)
+                    && i64::try_from(guard.offset).is_ok_and(|start| shares(start, guard.width))
+            }
+            Self::Linked(guard) => {
+                let at = defs.absolute(func, address);
+                let copy = guard.copy.zip(at).is_some_and(|(copy, at)| {
+                    at < copy.saturating_add(u64::from(guard.width))
+                        && copy < at.saturating_add(u64::from(width))
+                });
+                copy || (defs.load(func, root)).is_some_and(|(_, slot, slot_width)| {
+                    slot_width == guard.slot_width
+                        && (defs.absolute(func, slot))
+                            .is_some_and(|slot| guard.slots.binary_search(&slot).is_ok())
+                        && shares(0, guard.width)
+                })
             }
         }
     }
@@ -861,6 +889,79 @@ pub(crate) mod tests {
         let (written, _, _) = canary(true);
         let defs = Definitions::of(&written);
         assert!(guard_written(&written, &defs, Guard::Slot(&guard)));
+    }
+
+    /// A store of any byte of the guard writes it, though no read of the guard is that narrow: a
+    /// byte at `fs:[0x29]` inside the word at `fs:[0x28]` keeps every check (Codex, #495).
+    #[test]
+    fn a_store_over_part_of_the_guard_writes_it() {
+        let guard = r2source::SourceStackGuard {
+            base: storage(FS),
+            offset: 0x28,
+            width: 8,
+        };
+        let written = |(base, at, width): (u64, u64, u32)| {
+            let mut entry = R2ILBlock::new(0x1000, 0x10);
+            entry.push(add(
+                Varnode::unique(0x10, 8),
+                Varnode::register(base, 8),
+                at,
+            ));
+            entry.push(R2ILOp::Store {
+                space: SpaceId::Ram,
+                addr: Varnode::unique(0x10, 8),
+                val: Varnode::register(0x38, width),
+            });
+            let func = function(&[entry]);
+            guard_written(&func, &Definitions::of(&func), Guard::Slot(&guard))
+        };
+        for (store, writes) in [
+            ((FS, 0x29, 1), true),
+            ((FS, 0x2f, 1), true),
+            ((FS, 0x24, 8), true),
+            ((FS, 0x20, 8), false),
+            ((FS, 0x30, 4), false),
+            ((RSP, 0x29, 1), false),
+        ] {
+            assert_eq!(written(store), writes, "{store:x?}");
+        }
+        let copy = r2source::SourceLinkedGuard {
+            copy: Some(0x4028),
+            slots: Box::new([0x4000]),
+            slot_width: 8,
+            width: 8,
+        };
+        let linked = |at: u64, width: u32, through: bool| {
+            let mut entry = R2ILBlock::new(0x1000, 0x10);
+            let base = match through {
+                true => {
+                    entry.push(load(Varnode::register(0, 8), Varnode::constant(0x4000, 8)));
+                    Varnode::register(0, 8)
+                }
+                false => Varnode::constant(0, 8),
+            };
+            entry.push(add(Varnode::unique(0x10, 8), base, at));
+            entry.push(R2ILOp::Store {
+                space: SpaceId::Ram,
+                addr: Varnode::unique(0x10, 8),
+                val: Varnode::register(0x38, width),
+            });
+            let func = function(&[entry]);
+            guard_written(&func, &Definitions::of(&func), Guard::Linked(&copy))
+        };
+        for (at, width, through, writes) in [
+            (0x4029, 1, false, true),
+            (0x4020, 8, false, false),
+            (0x4030, 1, false, false),
+            (3, 1, true, true),
+            (8, 1, true, false),
+        ] {
+            assert_eq!(
+                linked(at, width, through),
+                writes,
+                "{at:x} {width} {through}"
+            );
+        }
     }
 
     /// The address arithmetic only inserted loads read is taken; arithmetic another reader sees,
