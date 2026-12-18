@@ -113,16 +113,6 @@ impl ObservationLocations {
         }
     }
 
-    /// These markers, each with the frame extents its statement assumes.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "D799's render wiring, the next commit, calls it")
-    )]
-    pub(crate) fn assuming(mut self, assumed: Vec<crate::ledger::AssumedExtents>) -> Self {
-        self.assumed = assumed.into_boxed_slice();
-        self
-    }
-
     fn at(&self, id: RenderObservationId) -> Option<u64> {
         self.at.get(id.index() as usize).copied().flatten()
     }
@@ -1866,7 +1856,6 @@ fn operand_precedence_floor(parent: BinaryOp, operand: &CExpr, default: u8) -> u
     }
 }
 
-/// Each break point as its line and byte in `definition`, in print order: one pass, `O(bytes)`.
 /// Two lists each ordered by `key`, as one: `O(a + b)`, `a` first among equal keys.
 fn merged<T>(a: Vec<T>, b: Vec<T>, key: impl Fn(&T) -> usize) -> Vec<T> {
     let mut b = b.into_iter().peekable();
@@ -1881,6 +1870,7 @@ fn merged<T>(a: Vec<T>, b: Vec<T>, key: impl Fn(&T) -> usize) -> Vec<T> {
     out
 }
 
+/// Each break point as its line and byte in `definition`, in print order: one pass, `O(bytes)`.
 fn break_points(definition: &str, breaks: &[(usize, u16, u16)]) -> Vec<BreakPoint> {
     let mut points = Vec::with_capacity(breaks.len());
     let (mut line, mut start, mut scanned) = (0u32, 0usize, 0usize);
@@ -1985,6 +1975,13 @@ mod tests {
         std::cell::RefCell::new(crate::symbol::SymbolTable::new())
     }
 
+    /// Two ordered lists merge in key order, and on an equal key the first list's item comes first.
+    #[test]
+    fn a_merge_keeps_key_order_and_puts_the_first_list_first_on_a_tie() {
+        let merged = super::merged(vec![(1, 'a'), (3, 'a')], vec![(0, 'b'), (3, 'b')], |x| x.0);
+        assert_eq!(merged, [(0, 'b'), (1, 'a'), (3, 'a'), (3, 'b')]);
+    }
+
     /// The proof line is the function's stated proof, never a comment that reads like one; with
     /// comments off it is not written, so no line is named.
     #[test]
@@ -2054,7 +2051,10 @@ mod tests {
         let emit = |assumed: Vec<crate::ledger::AssumedExtents>| {
             let mut ready = prepare_function_for_emission(func.clone());
             let at = vec![Some(0x10), Some(0x20), Some(0x30), Some(0x40)];
-            let locations = ObservationLocations::new(at).assuming(assumed);
+            let locations = ObservationLocations {
+                at: at.into_boxed_slice(),
+                assumed: assumed.into_boxed_slice(),
+            };
             ready.seal_observation_markers(&mut ObservationSealAuthority::staged(), locations);
             CodeGenerator::new(CodeGenConfig::default()).emit(&ready, 64)
         };
