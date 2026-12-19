@@ -519,7 +519,8 @@ tests whether a setter's call is the next call line.
   refused data object types by name and each unassigned cause with its names; the proof line is
   spelled from it and `Emission::proof_clauses` carries it, so `pdd` under `asm.rails` prints
   `! 55 data object types refused; ! 16 never assigned` (bash `main`) from the same struct, and
-  `pddj` carries it as `clauses` (D724: as `verdict`, one entry per unassigned read).
+  `pddj` carries it as `clauses` (D724: as `verdict`, one entry per unassigned read; D752:
+  `pd:sj` carries the same `verdict`).
 - D620: r2dec records each point a line may break at (after a binary operator, after an
   argument comma, before `?` and `:`) as `BreakPoint { line, offset, depth }`, `depth` the
   parentheses open there. No rendering holds them: `RenderedFunction::break_points` writes the

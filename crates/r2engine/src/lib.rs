@@ -42,7 +42,7 @@ use json::*;
 pub use json::{
     InfoBinJson, InfoCoreJson, InfoJson, NoteJson, NoteRefusalJson, RenderProofJson,
     RenderRefusalJson, RenderedFunctionJson, RenderedLineJson, RenderedLinkJson,
-    RenderedResidualJson, RenderedVariableJson, StringJson,
+    RenderedResidualJson, RenderedVariableJson, StringJson, VerdictJson,
 };
 /// The allocation counters the shell's counting allocator feeds and its report reads.
 pub use r2il::allocation;
@@ -1191,6 +1191,11 @@ impl EngineRendering {
             Self::Function(rendered) => Some(rendered.emission().proof_clauses()),
             Self::Listing { .. } => None,
         }
+    }
+
+    /// The interface verdict as `pddj` and `pd:sj` carry it, where the C tier wrote one (D724).
+    pub fn verdict(&self) -> Option<VerdictJson> {
+        self.proof_clauses().map(VerdictJson::of)
     }
 
     /// The tree behind the C, for a consumer that walks rather than parses.

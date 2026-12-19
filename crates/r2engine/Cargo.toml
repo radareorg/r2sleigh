@@ -36,6 +36,7 @@ pool_faults = []
 mutants = "0.0.4"
 r2source = { path = "../r2source", features = ["testing"] }
 proptest = "1.12"
+serde_json.workspace = true
 r2dec = { path = "../r2dec", features = ["placement_mutants"] }
 r2ssa = { path = "../r2ssa", features = ["fact_mutants", "oracles"] }
 r2sleigh-lift = { path = "../r2sleigh-lift", default-features = false, features = [

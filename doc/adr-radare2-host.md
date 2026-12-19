@@ -121,6 +121,10 @@ system refused) has one producer, the session, and one speller, `host::said`: `p
 its refusal and a break log them after the answer (`r2s_host_run`'s `aside`, `R_LOG_WARN`), so
 stdout stays the answer alone. Help and an unknown mode ran no request and say none.
 
+A rendered `pd:sj` or `pd:sjb` document also carries `verdict`, the engine's
+`r2engine::VerdictJson` that `pddj` prints, built from the same `r2dec::ProofClauses` the proof
+line is spelled from (D752); a refusal carries none.
+
 Cost
 ----
 

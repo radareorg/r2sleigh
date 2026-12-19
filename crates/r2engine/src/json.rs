@@ -59,7 +59,7 @@ pub struct RenderedFunctionJson {
 /// The interface verdict `pdd`'s proof line spells, `asm.rails` counts and `pd:sj` carries: one
 /// value, `r2dec::ProofClauses` (D621, D724).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct VerdictJson {
+pub struct VerdictJson {
     /// The constructs the body marks as residuals.
     marked: usize,
     arity: ArityJson,

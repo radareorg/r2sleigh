@@ -8,6 +8,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use r2engine::program::{Container, Containing, FunctionGraph, GraphBlock, OpenProgram};
 use r2engine::{
     CReference, CRole, EngineCancellationToken, EngineRendering, RenderRefusalJson, Stopped,
+    VerdictJson,
 };
 use r2image::{Arch, Endian, Image, ImageError, Permissions};
 use serde::Serialize;
@@ -741,16 +742,21 @@ struct CodeMeta<'a> {
     annotations: Vec<Annotation>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     errors: &'a [String],
+    /// The interface verdict `pddj` carries (D724, D752); absent where nothing was rendered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verdict: Option<Box<VerdictJson>>,
 }
 
 /// What a request answers before radare2's channels are chosen.
 #[derive(Debug)]
 enum Body {
     Text(String),
-    /// radare2's `{code, annotations, errors}` document, its `errors` still to be said.
+    /// radare2's `{code, annotations, errors}` document with the engine's `verdict`, its `errors`
+    /// still to be said.
     Document {
         code: String,
         annotations: Vec<Annotation>,
+        verdict: Option<Box<VerdictJson>>,
     },
 }
 
@@ -768,24 +774,33 @@ struct Said {
 fn said(mode: &str, result: Result<Body, Refusal>, notes: Vec<String>) -> Said {
     let mode = Mode::parse(mode).ok();
     let notes = if mode.is_some() { notes } else { Vec::new() };
-    let documented =
-        |code: &str, annotations, errors: Vec<String>| match document(code, annotations, &errors) {
-            Ok(output) => Said {
-                status: 0,
-                output,
-                aside: Vec::new(),
-            },
-            // No document holds them, so what it would have said is logged aside.
-            Err(error) => Said {
-                status: 1,
-                output: error,
-                aside: errors,
-            },
-        };
+    let documented = |code: &str, annotations, verdict, errors: Vec<String>| match document(
+        code,
+        annotations,
+        verdict,
+        &errors,
+    ) {
+        Ok(output) => Said {
+            status: 0,
+            output,
+            aside: Vec::new(),
+        },
+        // No document holds them, so what it would have said is logged aside.
+        Err(error) => Said {
+            status: 1,
+            output: error,
+            aside: errors,
+        },
+    };
     let (status, output) = match result {
-        Ok(Body::Document { code, annotations }) => return documented(&code, annotations, notes),
+        Ok(Body::Document {
+            code,
+            annotations,
+            verdict,
+        }) => return documented(&code, annotations, verdict, notes),
         Err(Refusal::Said(reason)) if mode.is_some_and(Mode::documented) => {
-            return documented("", Vec::new(), [reason].into_iter().chain(notes).collect());
+            let errors = [reason].into_iter().chain(notes).collect();
+            return documented("", Vec::new(), None, errors);
         }
         Ok(Body::Text(text)) => (0, text),
         Err(Refusal::Said(reason)) => (1, reason),
@@ -849,6 +864,7 @@ impl Loaded {
         let documented = |annotations| Body::Document {
             code: text.to_owned(),
             annotations,
+            verdict: rendering.response.output.verdict().map(Box::new),
         };
         match mode {
             Mode::Helpers => Ok(Body::Text(emission.unit().to_owned())),
@@ -1077,11 +1093,17 @@ fn instruction_at(graph: &FunctionGraph, origin: u64) -> Option<&r2engine::query
     block.lines.get(index)
 }
 
-fn document(code: &str, annotations: Vec<Annotation>, errors: &[String]) -> Result<String, String> {
+fn document(
+    code: &str,
+    annotations: Vec<Annotation>,
+    verdict: Option<Box<VerdictJson>>,
+    errors: &[String],
+) -> Result<String, String> {
     let meta = CodeMeta {
         code,
         annotations,
         errors,
+        verdict,
     };
     let mut result = serde_json::to_string(&meta).map_err(|e| e.to_string())?;
     result.push('\n');
@@ -2178,6 +2200,33 @@ mod tests {
             let said = said(spelled, result, vec![note.into()]);
             assert_eq!((said.status, said.aside), (status, Vec::<String>::new()));
         }
+    }
+
+    /// `pd:sj` carries the verdict `pddj` prints (D752): `__do_global_dtors_aux`'s floor, its
+    /// unproven result, its refused objects and a read owed to a call gap; a refusal carries none.
+    #[test]
+    fn the_document_carries_the_engines_typed_verdict() {
+        let document = fixture_asked(0x1189, None);
+        let verdict = serde_json::json!({
+            "marked": 4,
+            "arity": {
+                "parameters": 0,
+                "floor": {"at_least": 0, "causes": [{"HandedOn": {"Floor": 0x10f0}}]},
+                "unclassed": null,
+            },
+            "result": {
+                "state": "unproven",
+                "cause": "Written",
+                "second_open": false,
+                "integer_lane_unread": false,
+            },
+            "refused_types": ["__dso_handle", "__TMC_END__"],
+            "unassigned": [{"cause": "never-assigned", "name": "RAX_2", "owed": "call-gap"}],
+        });
+        assert_eq!(document["verdict"], verdict, "{document}");
+        let said = said("j", Err(Refusal::Said("no".into())), Vec::new());
+        let refused: serde_json::Value = serde_json::from_str(&said.output).expect("JSON");
+        assert!(refused.get("verdict").is_none(), "{refused}");
     }
 
     /// `classify` (0x120a) holds 0x121b: radare2's start agreeing says nothing, and one that

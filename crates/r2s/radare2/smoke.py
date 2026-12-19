@@ -41,6 +41,10 @@ def check_document(document, value, address=5):
     code = document["code"].encode()
     assert any(item.get("offset") == address for item in document["annotations"]), document
     assert any(item["type"] == "syntax_highlight" for item in document["annotations"]), document
+    # The typed verdict says what the proof line spells (D752).
+    result = document["verdict"]["result"]
+    assert "the result is unproven (Written)" in document["code"], document
+    assert (result["state"], result["cause"]) == ("unproven", "Written"), document
     for item in document["annotations"]:
         assert 0 <= item["start"] < item["end"] <= len(code), item
 
