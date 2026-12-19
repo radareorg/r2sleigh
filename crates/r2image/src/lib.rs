@@ -1705,7 +1705,7 @@ fn file_offset_to_vaddr(segments: &[Segment], offset: u64) -> Option<u64> {
         .find(|segment| {
             offset >= segment.file_offset && offset - segment.file_offset < segment.file_size
         })
-        .map(|segment| segment.vaddr + (offset - segment.file_offset))
+        .and_then(|segment| segment.vaddr.checked_add(offset - segment.file_offset))
 }
 
 fn read_pointer(slot: &[u8], endian: Endian) -> u64 {
@@ -1938,6 +1938,28 @@ mod tests {
                 None
             ]
         );
+    }
+
+    #[test]
+    fn a_file_offset_maps_where_its_segment_puts_it_and_past_the_top_nowhere() {
+        let segment = |vaddr, file_offset, file_size| Segment {
+            vaddr,
+            vsize: 0x1000,
+            file_offset,
+            file_size,
+            permissions: Permissions::RX,
+            name: None,
+        };
+        let segments = [
+            segment(0x40_0000, 0x1000, 0),
+            segment(0x40_1000, 0x1000, 0x100),
+            segment(0xffff_ffff_ffff_ff00, 0x2000, 0x200),
+        ];
+        // The empty segment holds no file bytes, so the next one states where 0x1010 lands.
+        assert_eq!(file_offset_to_vaddr(&segments, 0x1010), Some(0x40_1010));
+        assert_eq!(file_offset_to_vaddr(&segments, 0x1100), None);
+        assert_eq!(file_offset_to_vaddr(&segments, 0x20ff), Some(u64::MAX));
+        assert_eq!(file_offset_to_vaddr(&segments, 0x2100), None);
     }
 
     fn image_with(segments: Vec<Segment>, data: Vec<u8>) -> Image {

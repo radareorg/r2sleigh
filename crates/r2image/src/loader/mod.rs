@@ -233,8 +233,11 @@ fn mapped(segments: &[r2abi::statement::Segment], stated: Range<u64>) -> Option<
         stated.start >= segment.file_offset
             && stated.end <= segment.file_offset.saturating_add(segment.file_size)
     })?;
-    let start = segment.vaddr + (stated.start - segment.file_offset);
-    Some(written(start, stated.end - stated.start))
+    // A corrupt segment may place the bytes past the top of the address space: then they map nowhere.
+    let start = segment
+        .vaddr
+        .checked_add(stated.start - segment.file_offset)?;
+    Some(written(start, stated.end.checked_sub(stated.start)?))
 }
 
 /// Sorted, with overlapping and touching ranges made one.
@@ -322,6 +325,29 @@ mod tests {
         // Past the file bytes (the zero fill is no copy of them), and before the segment.
         assert_eq!(mapped(&segments, 0x10c0..0x1140), None);
         assert_eq!(mapped(&segments, 0xfc0..0x1040), None);
+    }
+
+    #[test]
+    fn file_bytes_a_segment_places_past_the_address_space_map_nowhere() {
+        let segment = r2abi::statement::Segment {
+            vaddr: 0xffff_ffff_ffff_ff00,
+            vsize: 0x1000,
+            file_offset: 0,
+            file_size: 0x1000,
+            permissions: r2abi::statement::Permissions::RX,
+            name: None,
+        };
+        let segments = [segment];
+        assert_eq!(mapped(&segments, 0x200..0x238), None);
+        assert_eq!(
+            mapped(&segments, 0..0x40),
+            Some(0xffff_ffff_ffff_ff00..0xffff_ffff_ffff_ff40)
+        );
+        // In the address space at its start, cut off at the top.
+        assert_eq!(
+            mapped(&segments, 0xf0..0x110),
+            Some(0xffff_ffff_ffff_fff0..u64::MAX)
+        );
     }
 
     #[test]
