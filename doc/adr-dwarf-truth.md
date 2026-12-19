@@ -240,9 +240,10 @@ program.
 ## Source-gold's judged list
 
 D802 (ruling 2026-12-17). A source-gold silent error is either r2s's or the grader's. The grader's is a fact the
-machine code cannot state: `tests/gold/source_gold_judged.json` names it and the instructions read to judge it, in
-`judged.json`'s shape, and `differential_truth.py --judged` counts it apart (`judged` in the report, beside `correct`
-and `silent`). Soundness still counts it. An entry with no instruction address in its reason refuses to score, and an
+machine code cannot state: `tests/gold/source_gold_judged.json` names it, its function's entry and the instructions
+read to judge it, and `differential_truth.py --judged` counts it apart (`judged` in the report, beside `correct` and
+`silent`). A verdict is keyed on the entry and the fact: two functions may share a name and a mismatch, and a verdict
+read one of them. Soundness still counts it. An entry with no instruction address in its reason refuses to score, and an
 entry the run no longer sees fails until it is removed. Any other silent error is r2s's and stays in the baseline.
 
 Verdicts on hashes.c at gcc 13.3 -O0, 13 silent errors:

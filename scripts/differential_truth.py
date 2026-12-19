@@ -313,8 +313,8 @@ def verdict(expected: c_types.CType, actual: c_types.CType, marked: bool) -> tup
 class Tally:
     """What `score` records beyond the four counts."""
 
-    # The silent errors, spelled as the baseline records them.
-    silent: list[str] = field(default_factory=list)
+    # The silent errors, each with its function's entry, spelled as the baseline records them.
+    silent: list[tuple[int, str]] = field(default_factory=list)
     # The correct facts, spelled as the baseline records them: the ratchet `correct` cannot fall under (D786).
     correct: list[str] = field(default_factory=list)
     # Marked and silent errors by role and bucket.
@@ -336,7 +336,7 @@ def score(truth: dict[int, Declared],
     counts = {"correct": 0, "missing": 0, "marked_wrong": 0, "silently_wrong": 0}
     tally = tally if tally is not None else Tally()
 
-    def judge(label: str, role: str, expected: c_types.CType, actual: c_types.CType | None, seen: Seen | None) -> None:
+    def judge(addr: int, label: str, role: str, expected: c_types.CType, actual: c_types.CType | None, seen: Seen | None) -> None:
         """One fact. `actual` is None where the engine says nothing, which includes a function it did not render."""
         if actual is None:
             counts["missing"] += 1
@@ -353,7 +353,7 @@ def score(truth: dict[int, Declared],
         if not marked:
             # A silent error has to be nameable, or a gate that catches one
             # tells nobody which fact to go and look at.
-            tally.silent.append(f"{label}: expected {c_types.spell(expected)!r}, said {c_types.spell(actual)!r}")
+            tally.silent.append((addr, f"{label}: expected {c_types.spell(expected)!r}, said {c_types.spell(actual)!r}"))
 
     for addr, source in truth.items():
         seen = recovered.get(addr)
@@ -363,7 +363,7 @@ def score(truth: dict[int, Declared],
             for index, expected in enumerate(source.params)
         ]
         for label, role, expected, actual in facts:
-            judge(f"{source.name} {label}", role, expected, actual, seen)
+            judge(addr, f"{source.name} {label}", role, expected, actual, seen)
         if seen is not None:
             presence(tally, source.ret, seen.proto.ret, seen)
     return counts
@@ -391,23 +391,26 @@ def cause_is_stated(cause: object) -> bool:
 ADDRESS = re.compile(r"\b0x[0-9a-f]+\b")
 
 
-def read_judged(path: Path) -> dict[str, str]:
-    """Each judged fact and its disassembly reason, in `tests/dwarf_truth/judged.json`'s shape (D802)."""
+def read_judged(path: Path) -> dict[tuple[int, str], str]:
+    """Each judged fact, keyed on its function's entry and spelling, and its disassembly reason (D802)."""
     try:
         entries = list(json.loads(path.read_text())["facts"])
     except (OSError, json.JSONDecodeError, KeyError, TypeError) as error:
         raise Unjudgeable(f"{path}: {error!r}") from error
-    judged: dict[str, str] = {}
+    judged: dict[tuple[int, str], str] = {}
     for entry in entries:  # a dict or string in place of the list yields entries that are no dict, refused below
-        fact, reason = (entry.get("fact"), entry.get("reason")) if isinstance(entry, dict) else (None, None)
+        fact, reason, at = (entry.get("fact"), entry.get("reason"), entry.get("entry")) if isinstance(entry, dict) else (None,) * 3
         if not isinstance(fact, str) or not fact:
             raise Unjudgeable(f"{path}: an entry names no fact")
-        if fact in judged:
-            raise Unjudgeable(f"{path}: {fact} is judged twice")
+        # A name is no identity: two functions may share one, so a verdict names the entry it read (D802).
+        if not isinstance(at, str) or not ADDRESS.fullmatch(at):
+            raise Unjudgeable(f"{path}: {fact} names no function entry")
+        if (int(at, 16), fact) in judged:
+            raise Unjudgeable(f"{path}: {fact} at {at} is judged twice")
         # A verdict from the disassembly cites the instructions it read, not only words about them.
         if not cause_is_stated(reason) or not ADDRESS.search(reason):
             raise Unjudgeable(f"{path}: {fact} has no disassembly reason citing an instruction address")
-        judged[fact] = reason
+        judged[int(at, 16), fact] = reason
     return judged
 
 
@@ -515,9 +518,9 @@ def grade() -> int:
     entries = {sub.low_pc for sub in placed}
     buckets = score(truth, recovered, tally)
     # The grader's faults are counted apart; everything else silent is r2s's and stays a silent error.
-    silent = [fact for fact in tally.silent if fact not in judged]
-    seen_judged = [fact for fact in tally.silent if fact in judged]
-    stale = sorted(set(judged) - set(seen_judged))
+    silent = [fact for at, fact in tally.silent if (at, fact) not in judged]
+    seen_judged = [fact for at, fact in tally.silent if (at, fact) in judged]
+    stale = sorted(f"{fact} at {at:#x}" for at, fact in set(judged) - set(tally.silent))
 
     asserted = buckets["correct"] + buckets["silently_wrong"]
     facts = sum(buckets.values())  # a graded function states its result, so a gradable build has a fact
