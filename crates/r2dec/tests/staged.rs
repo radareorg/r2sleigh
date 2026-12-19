@@ -741,3 +741,136 @@ fn each_arm_writes_its_merge_copy_before_the_join() {
         assert!(text.contains(&arm), "{text}");
     }
 }
+
+/// `rax = rdi; rdx = 1; loop { r8 = rax; rax = rdx; rdx = r8; rdi -= 1 } while (rdi); return rax`:
+/// the back edge copies two merges into each other.
+fn swaps_in_a_loop() -> SsaArtifact {
+    let reg = |offset| Varnode::register(offset, 8);
+    let mut entry = R2ILBlock::new(0x5000, 4);
+    entry.push(R2ILOp::Copy {
+        dst: reg(RAX),
+        src: reg(RDI),
+    });
+    entry.push(R2ILOp::Copy {
+        dst: reg(RDX),
+        src: Varnode::constant(1, 8),
+    });
+    let mut body = R2ILBlock::new(0x5004, 4);
+    body.push(R2ILOp::Copy {
+        dst: Varnode::unique(8, 8),
+        src: reg(RAX),
+    });
+    body.push(R2ILOp::Copy {
+        dst: reg(RAX),
+        src: reg(RDX),
+    });
+    body.push(R2ILOp::Copy {
+        dst: reg(RDX),
+        src: Varnode::unique(8, 8),
+    });
+    body.push(R2ILOp::IntSub {
+        dst: reg(RDI),
+        a: reg(RDI),
+        b: Varnode::constant(1, 8),
+    });
+    body.push(R2ILOp::IntNotEqual {
+        dst: Varnode::unique(0, 1),
+        a: reg(RDI),
+        b: Varnode::constant(0, 8),
+    });
+    body.push(R2ILOp::CBranch {
+        target: Varnode::constant(0x5004, 8),
+        cond: Varnode::unique(0, 1),
+    });
+    let mut exit = R2ILBlock::new(0x5008, 4);
+    exit.push(R2ILOp::Return { target: reg(RIP) });
+    prepared(&[entry, body, exit])
+}
+
+/// A cycle of copies on the back edge goes through `_next` temporaries, each a local of its
+/// merge's C type.
+#[test]
+fn a_cycle_of_merge_copies_goes_through_next_carriers() {
+    let (text, closure) = render(swaps_in_a_loop());
+    for line in [
+        "    uint64_t rax_2_next;",
+        "    uint64_t rdx_2_next;",
+        "rdx_2_next = rax_2;",
+        "rax_2 = rax_2_next;",
+        "rdx_2 = rdx_2_next;",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    assert!(closure.is_closed(), "{closure:?}");
+}
+
+/// `repne scasb` over `rdi` for `rdx` bytes: the count reached, which `rax` returns.
+fn scans_for_a_byte() -> SsaArtifact {
+    let mut block = R2ILBlock::new(0x7000, 4);
+    let answer = Varnode::unique(0x100, 9);
+    block.push(R2ILOp::BlockTransfer(Box::new(r2il::BlockTransfer {
+        space: r2il::SpaceId::Ram,
+        kind: r2il::BlockTransferKind::Scan(r2il::BlockStop::Equal),
+        destination: Varnode::register(RDI, 8),
+        source: Varnode::constant(0, 1),
+        count: Varnode::register(RDX, 8),
+        direction: Varnode::constant(0, 1),
+        element_size: 1,
+        answer: Some(answer.clone()),
+    })));
+    block.push(R2ILOp::Subpiece {
+        dst: Varnode::register(RAX, 8),
+        src: answer,
+        offset: 0,
+    });
+    block.push(R2ILOp::Return {
+        target: Varnode::register(RIP, 8),
+    });
+    prepared(&[block])
+}
+
+/// The count a scan reached is assigned, after the walk, to the name that reads it.
+#[test]
+fn a_scans_reached_count_is_assigned_to_its_reader() {
+    let (text, closure) = render(scans_for_a_byte());
+    assert!(text.contains("    uint64_t rax_1;"), "{text}");
+    assert!(text.contains("rax_1 = (uint64_t)reached;"), "{text}");
+    assert!(closure.is_closed(), "{closure:?}");
+}
+
+/// `rax = rcx + rcx; rdx = r8 + rax; rax = rdx` in floats, over entry registers no parameter admits.
+fn adds_unadmitted_floats() -> SsaArtifact {
+    let reg = |offset| Varnode::register(offset, 8);
+    let mut block = R2ILBlock::new(0x9000, 4);
+    block.push(R2ILOp::FloatAdd {
+        dst: reg(RAX),
+        a: reg(RCX),
+        b: reg(RCX),
+    });
+    block.push(R2ILOp::FloatAdd {
+        dst: reg(RDX),
+        a: reg(R8),
+        b: reg(RAX),
+    });
+    block.push(R2ILOp::Copy {
+        dst: reg(RAX),
+        src: reg(RDX),
+    });
+    block.push(R2ILOp::Return { target: reg(RIP) });
+    prepared(&[block])
+}
+
+/// An unadmitted entry register is read at the class its term reads it at: S1 does not move it.
+#[test]
+fn an_unadmitted_entry_register_is_read_at_its_terms_class() {
+    let (text, _) = render(adds_unadmitted_floats());
+    assert!(
+        text.contains("rax_1 = r2sleigh_residual_f64(1) + r2sleigh_residual_f64(2);"),
+        "{text}"
+    );
+    assert!(
+        text.contains("rdx_1 = r2sleigh_residual_f64(3) + rax_1;"),
+        "{text}"
+    );
+    assert!(!text.contains("r2sleigh_float_from_bits_64"), "{text}");
+}

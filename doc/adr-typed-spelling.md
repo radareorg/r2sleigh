@@ -1,7 +1,7 @@
 # ADR: typed spelling, the C-type fact
 
 Status: Accepted (2026-12-11) under the OR23 ruling and the D779 design rulings of the same day, for ROADMAP D779.
-S0 is built (see "S0 as built"); S1 is next.
+S0 and S1 are built (see "S0 as built" and "S1 as built"); S2 is next.
 D700 (cast deletion), D156 (signed locals), D713 (`size_t n` in `afi` and `pdd`) and D350 (one declaration per
 callee) build on the stages below.
 
@@ -288,11 +288,27 @@ reads it yet, so release builds never assemble it.
   4.3% on vim `afi; pdd` and 4.6% on bash `pdf`, and 0pack `0x58e3d0`'s heap 6.2% (CI on #479); a second
   projection is about 85% of that rise. Split at the projection, counted instructions sit at most 0.18% above
   S0-1 (bash `pdf`) and the heap at most 2%.
-- **Not yet.** `RenderInput`'s lookup lands with its first reader, S1. Not seeded: a frame local's DWARF type
+- **Not yet.** Not seeded: a frame local's DWARF type
   (`stack_slot_logical_type`) and the function's DWARF return, and a call result, since `FunctionType` states no
   basis for its return. `apply_decompile_type_override` (tests only) does not rebuild the fact.
 - **Casts per line.** `scripts/casts.py` counts cast chains (a run of adjacent casts once) over every line of a
   census run. It reads 0.7430 (12,761 / 17,174) on the committed corpus at `r20-d778`, against the sweep's 0.7427.
+
+## S1 as built
+
+`Values::new` assembles `CTypeFacts::of` over the projection it already builds, from `RenderInput::c_type_seeds`,
+so the fact is assembled once per spelling attempt, `O(V)`, with no second projection. Every value site reads the
+entry's `class_type`: the `declare` loop's locals, `read_name`'s residuals and the proof line's names,
+`next_carrier`'s `_next` temporary, `assign_value`'s sink and `assign_answer` (`transfer.rs`). `value_type` falls
+back to the entry's class where a value has no term. An entry register no parameter admits (`entry_read`) is still
+read at the class of the term reading it: its entry's class is the width default until r2types states it from the
+value's uses, and reading it there would wrap a float read's residual in a bit reinterpretation.
+
+- **Still the operations'.** A name's held `MachineType` (the class `terms::reclass` and `fit` convert from) is
+  still the term's, which the entry's class equals for every bound value; the stores' cell type and a caller slot's
+  residual (`caller_read`) are the memory access's, not a value's. The formals' class and declaration are S2's.
+- **Measured.** An instrumented build compared each site's old type with the entry's over the committed census
+  (698 functions) and 60 radare2 test binaries (2,650 functions): no site differed, and the census is byte-identical.
 
 ## Risks, and what stays a residual
 

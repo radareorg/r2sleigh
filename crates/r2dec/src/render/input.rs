@@ -98,6 +98,12 @@ impl<'a> RenderInput<'a> {
             .collect()
     }
 
+    /// What the type analysis states of each value's C type, which `CTypeFacts::of` assembles over
+    /// the projection the values stage builds (D779).
+    pub(crate) fn c_type_seeds(&self) -> &'a r2types::CTypeSeeds {
+        &self.facts.report().type_facts().c_type_seeds
+    }
+
     /// The records the parameters' accesses lay out: definitions by tag, and each parameter's.
     pub fn records(&self) -> &'a r2types::Records {
         &self.facts.report().type_facts().records
