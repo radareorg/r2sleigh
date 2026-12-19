@@ -197,6 +197,30 @@ pub fn unproven_parameter(bits: u32) -> CTypeLike {
 /// The unproven parameter typedef's prefix.
 const UNPROVEN_PARAMETER: &str = "r2sleigh_unproven_u";
 
+/// An unproven result's header type: the prelude typedef over its carrier, which claims no C type
+/// (doc/adr-scratch-result.md, "Rendering of Unproven").
+pub fn unproven_result(bits: u32) -> CTypeLike {
+    CTypeLike::Typedef {
+        prelude: Some(crate::PreludeTypedef::ResultCarrier),
+        name: format!("{UNPROVEN_RESULT}{bits}"),
+        ty: Box::new(CTypeLike::uint(bits)),
+    }
+}
+
+/// The unproven result typedef's prefix.
+const UNPROVEN_RESULT: &str = "r2sleigh_result_u";
+
+/// An unsigned integer class as the unstated word over it; any other type as it is (D265).
+pub fn unstated_class(ty: &CTypeLike) -> CTypeLike {
+    match ty {
+        CTypeLike::Int {
+            bits: bits @ (8 | 16 | 32 | 64),
+            signedness: Signedness::Unsigned,
+        } => unstated_word(*bits),
+        ty => ty.clone(),
+    }
+}
+
 /// `ty`, the unstated word as the integer it is: a merge of evidence reads it as a weak scalar.
 pub fn word_free(ty: &CTypeLike) -> &CTypeLike {
     match ty {

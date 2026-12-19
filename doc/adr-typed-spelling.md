@@ -49,7 +49,7 @@ what. Files are under `crates/r2dec/src/`.
 | `render/mod.rs:563-600` `result_type`, `unproven_carrier_bits`, `spell_unproven_carrier`, `word`, `word_type` | the function's own result: declared, else the machine word; the unproven carrier typedef | `ReturnTypeFact` |
 | `render/values.rs:131-149` `Own::of` | the function's own result class for self-calls: unsigned machine word where nothing is decided | `ReturnTypeFact::decided` |
 | `render/values.rs:2474-2527` `returned`, `:2529` `returned_pair`, `:2085-2125` (tail return) | the C type a return converts to, the word where undecided | `ReturnTypeFact`, convention |
-| `prelude.rs:670` `result_carrier` | the `r2sleigh_result_uN` typedef, the one carrier typedef r2dec owns (r2types owns `unstated_word`, `unproven_parameter`, `unread_slot`) | width |
+| `prelude.rs:670` `result_carrier` (history) | the `r2sleigh_result_uN` typedef, the one carrier typedef r2dec owns (r2types owns `unstated_word`, `unproven_parameter`, `unread_slot`) | width |
 | `render/calls.rs:250-300` `at_width`, `render/values.rs:3055-3090` `fit`, `render/terms.rs:706` `reclass`, `:128` `at_sink`, `render/calls.rs:174` `to_declared` | the casts at a width or class change and at a sink | `c_type` of both classes |
 | `render/values.rs:1355,1370,1446,1470,1481,1504,2373,2793`, `render/values/transfer.rs:244` | residual and read casts, stores, `next_carrier`'s `_next` temporary | `c_type` |
 
@@ -97,7 +97,7 @@ it is constant over, and the fallback stated rather than chosen.
   `agreed`/`located_class` decision, moved). A formal's entry value reads the entry built from that row, so there
   is one owner.
 - The result: `ReturnTypeFact` stays the owner. Its unproven carrier becomes `unproven_result` (planned) beside
-  `unproven_parameter`, and `result_carrier` leaves r2dec.
+  `unproven_parameter`, and `result_carrier` (history) leaves r2dec.
 - Callees: D350's declaration keyed by callee in the query database uses the same `CTypeBasis` and states each
   parameter's class. A call site reads it and converts each argument as C converts at a prototype.
 
@@ -225,7 +225,7 @@ By the stage that removes it:
   casts, stores, `transfer.rs:244`) and `value_type`'s fallback, which read the entry instead.
 - S2: `parameters`' class choice, `agreed`, `class_of`, `located_class`, `held_as`, `parameter_type`,
   `unstated_class`, `Own::of`'s word, `result_type`'s word, `word`, `word_type`, `unproven_carrier_bits`, and
-  `result_carrier` (moved to r2types).
+  `result_carrier` (history) (moved to r2types).
 - S3: `arguments`' and `result_class`'s class choices, `tail_result`'s, the pair result's forced unsigned, the
   argument and return type choices in `argument_type`, `return_type`, `extern_decl` and `Prototype::of`, and with
   D350, `decide_prototypes` and `joined`.
@@ -241,7 +241,7 @@ equivalence on x86-64 and aarch64.
 |---|---|---|---|
 | S0 | `CTypeFacts` built in `SolvedFunction` from what r2types already computes, on `FunctionTypeFacts`; `RenderInput` gains a lookup; nothing renders from it. The committed casts-per-line counter, `scripts/casts.py` (planned), calibrated to the sweep's 0.7427 (15,746 casts in 21,201 lines) | census byte-identical; a `crates/r2types/tests/` test over an in-memory program states a `Dwarf`, a `CitedRow`, a `Body` and each `ClassAtWidth` cause; a test that one class has one entry | `O(V + I)` per function |
 | S1 | value and local types read `CTypeEntry::class_type`, the fallback the entry states for every class, so the output does not move while the owner does | census byte-identical; casts per line equal | `O(1)` per value |
-| S2 | formals and the result: the class, the declaration and the carrier come from `ParameterTypes` and `ReturnTypeFact`; `result_carrier` moves to r2types | census byte-identical; a test that `afi` and `pdd` spell one parameter row; `afi` unchanged | `O(P + R)` |
+| S2 | formals and the result: the class, the declaration and the carrier come from `ParameterTypes` and `ReturnTypeFact`; `result_carrier` (history) moves to r2types | census byte-identical; a test that `afi` and `pdd` spell one parameter row; `afi` unchanged | `O(P + R)` |
 | S3 (D350) | call sites read the callee-keyed declaration, and `decide_prototypes` is deleted in the same change (ruling 5) | census judged (merged declarations); `extern_agree.py` callees declared two ways 0 | `O(A)` per call, `O(log C)` per declaration lookup |
 | S4 | the Dylint `r2dec_chooses_c_type` (planned) at deny: no `CTypeLike` scalar built in `crates/r2dec/src/render/` outside the operation-type function and tests. D779 exits here | Dylint baseline 0; the exit bar (AGENTS.md) | none |
 | S5 (D700) | the lemmas L0 to L5, the deletion pass and `CastCheck` (planned) with its Kani harnesses, on S1's types; the r2abi `DataModel` (planned) rows with their citations, which L5 reads; `Premise::ModularSignedConversion` (planned) named on the proof line where `CastCheck` (planned) finds a conversion that relies on it | casts per line below 0.74 on the census sweep; 0 identity casts; proof lines that gain the premise judged in the census; a target without a `DataModel` (planned) row keeps its literal casts; `CastCheck` (planned) failures 0 over the corpus; certification 0 invented | `O(n)` C nodes, twice |

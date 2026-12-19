@@ -2205,7 +2205,7 @@ mod tests {
             align: None,
         };
         let size = CType::named("size_t", CType::u64());
-        let mut func = CFunction::new("f", crate::prelude::result_carrier(64));
+        let mut func = CFunction::new("f", r2types::unproven_result(64));
         func.locals = vec![
             local("a", CType::ptr(size.clone())),
             local("b", CType::named("char", CType::i8())),

@@ -156,7 +156,7 @@ impl Prototype {
             }
         }
         if let Some(bits) = unproven.filter(|bits| crate::prelude::carrier(*bits).is_some()) {
-            prototype.ret = Some(crate::prelude::result_carrier(bits));
+            prototype.ret = Some(r2types::unproven_result(bits));
         }
         match (&prototype.ret, returns) {
             (Some(CType::Void), true) => None,
@@ -301,23 +301,6 @@ fn at_width(
     let above = crate::prelude::residual(&target, ResidualCause::UnspecifiedAbove)?;
     let above = CExpr::binary(BinaryOp::Shl, above, CExpr::IntLit(i64::from(bits)));
     Some(CExpr::binary(BinaryOp::BitOr, low, above))
-}
-
-/// Whether a value of the declared type is exactly what `class` holds: the same kind and width,
-/// so converting between them changes no bit.
-pub(super) fn held_as(declared: &CType, class: &MachineType, ptr_bits: u32) -> bool {
-    let (float, bits) = match declared {
-        CType::Const(inner) => return held_as(inner, class, ptr_bits),
-        CType::Typedef { ty, .. } => return held_as(ty, class, ptr_bits),
-        CType::Pointer(_) | CType::Function { .. } | CType::UnprototypedFunction(_) => {
-            (false, ptr_bits)
-        }
-        CType::Int { bits, .. } => (false, *bits),
-        CType::Bool => (false, 8),
-        CType::Float(bits) => (true, *bits),
-        _ => return false,
-    };
-    matches!(class, MachineType::Float { .. }) == float && class.width_bits() == bits
 }
 
 /// `ty` as C spells it: a standard scalar, a pointer to one, `void`, `char` or a tag `names`
@@ -940,7 +923,7 @@ mod tests {
         assert_eq!(header.ret, Some(CType::uint(64)));
         let unproven = Prototype::of_projection(&signature, 2, true, Some(64), &none);
         let unproven = unproven.expect("spelled");
-        assert_eq!(unproven.ret, Some(crate::prelude::result_carrier(64)));
+        assert_eq!(unproven.ret, Some(r2types::unproven_result(64)));
         assert_eq!(
             Prototype::of_projection(&signature, 1, true, None, &none),
             None

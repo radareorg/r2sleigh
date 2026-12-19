@@ -663,18 +663,6 @@ pub(crate) fn guarded_truncation(x: CExpr, float_bits: u32, int_bits: u32) -> Op
     })
 }
 
-/// The prelude typedef's name for an unproven result's carrier of `bits`.
-const RESULT_TYPEDEF: &str = "r2sleigh_result_u";
-
-/// An unproven result's header type: the prelude typedef over the carrier, which claims no C type.
-pub(crate) fn result_carrier(bits: u32) -> CType {
-    CType::Typedef {
-        prelude: Some(r2types::PreludeTypedef::ResultCarrier),
-        name: format!("{RESULT_TYPEDEF}{bits}"),
-        ty: Box::new(CType::uint(bits)),
-    }
-}
-
 /// A hole's type at a call: r2types' typedef over the argument's class (`r2types::unread_slot`).
 pub(crate) fn unread_slot(class: &CType) -> Option<CType> {
     match class {
@@ -905,10 +893,10 @@ pub(crate) mod tests {
         );
         assert!(is_unread_slot(&unread(Float, 64)));
         assert_eq!(
-            declared(&result_carrier(16)),
+            declared(&r2types::unproven_result(16)),
             "typedef uint16_t r2sleigh_result_u16;\n"
         );
-        assert!(!is_unread_slot(&result_carrier(16)));
+        assert!(!is_unread_slot(&r2types::unproven_result(16)));
         for marked in [r2types::unstated_word(8), r2types::unproven_parameter(64)] {
             assert!(result_typedef(&marked).is_some() && !is_unread_slot(&marked));
         }

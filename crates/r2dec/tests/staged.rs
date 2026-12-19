@@ -62,6 +62,10 @@ fn register(offset: u64) -> r2ssa::CanonicalStorageId {
 
 /// x86-64's registers this file reads, each whole.
 fn arch() -> r2ssa::Arch {
+    r2ssa::Arch::new(spec())
+}
+
+fn spec() -> r2il::ArchSpec {
     let mut arch = r2il::ArchSpec::new("x86-64");
     arch.addr_size = 8;
     arch.set_memory_endianness(r2il::Endianness::Little);
@@ -104,7 +108,7 @@ fn arch() -> r2ssa::Arch {
             },
         },
     });
-    r2ssa::Arch::new(arch)
+    arch
 }
 
 /// `f(rdi)` returning `rax` through `rip`, the return address.
@@ -998,4 +1002,345 @@ fn a_read_of_a_callers_slot_is_a_residual_named_by_its_entry_offset() {
     );
     assert!(text.contains("= r2sleigh_residual_u64(1);"), "{text}");
     assert_eq!(clauses.marked(), 1, "{text}");
+}
+
+/// `render_with_outcomes`, each signature in `callees` the declared prototype of its entry.
+fn render_calling(
+    artifact: SsaArtifact,
+    callees: impl IntoIterator<Item = r2types::SourceOwnedCalleeSignature>,
+) -> (String, Vec<r2dec::ledger::Outcome>) {
+    let request = r2types::TypeAnalysisRequest::new(
+        Arc::new(artifact),
+        r2types::ParsedExternalContext::default(),
+    )
+    .and_then(|request| request.with_source_owned_callee_signatures(callees))
+    .expect("a request");
+    let facts = (r2types::build_source_owned_type_analysis(request).expect("an analysis"))
+        .finalize_for_decompile()
+        .expect("sealed facts");
+    let input = r2dec::render::RenderInput::new(&facts, 64);
+    let rendered = r2dec::render::render(&input, &Unbounded).expect("a rendering");
+    let (function, ledger) = rendered.into_parts();
+    let outcomes = ledger.entries().map(|(_, outcome)| outcome).collect();
+    (function.text().to_owned(), outcomes)
+}
+
+/// An exact interface of one `rdi` parameter returning `returns`, its types `basis`.
+fn one_parameter(
+    returns: r2ssa::SourceFunctionReturn,
+    basis: r2source::Basis,
+) -> r2ssa::SourceFunctionInterface {
+    let rdi = r2ssa::SourceAbiParameterSpec::new(0, register(RDI), r2ssa::SourceSlot::integer(0));
+    r2ssa::SourceFunctionInterface::new_exact(
+        b"staged".to_vec(),
+        r2source::ConventionId::SysVAmd64,
+        [rdi],
+        returns,
+        std::iter::empty::<r2ssa::SourceStackSlotSpec>(),
+    )
+    .map(|interface| interface.with_types(r2source::Confidence::of(basis)))
+    .and_then(|interface| interface.with_stack_pointer_storage(register(RSP)))
+    .and_then(|interface| interface.with_return_address_storage(register(RIP)))
+    .expect("an exact interface")
+}
+
+/// A callee declared with its `int64_t` parameter and no result (D330): its carrier `rax`.
+fn unstated_callee() -> r2ssa::SourceFunctionInterface {
+    let seed = r2source::SourceResultSeed {
+        slot: register(RAX),
+        bits: 64,
+        above: r2source::SourceAbove::Undefined,
+    };
+    let unstated =
+        r2source::SourceUnprovenResult::of([r2source::SourceResultCause::Unstated], Some(seed));
+    one_parameter(
+        r2ssa::SourceFunctionReturn::Unproven,
+        r2source::Basis::Declared,
+    )
+    .with_unproven_result(unstated.expect("a cause"))
+}
+
+/// The declared prototype `callee` states for entry `target`, returning `returns`.
+fn prototype(
+    target: u64,
+    callee: r2ssa::SourceFunctionInterface,
+    returns: r2types::CTypeLike,
+) -> r2types::SourceOwnedCalleeSignature {
+    let signature = r2types::FunctionType {
+        return_type: returns,
+        params: vec![r2types::CTypeLike::Int {
+            bits: 64,
+            signedness: r2types::Signedness::Signed,
+        }],
+        bases: vec![r2source::Basis::Declared],
+        variadic: false,
+    };
+    r2types::SourceOwnedCalleeSignature::declared(target, callee, signature, 64)
+        .expect("a prototype the interface states")
+}
+
+/// [`arch`] with `eax`, its projections in the order the geometry requires.
+fn arch_with_eax() -> r2ssa::Arch {
+    let mut arch = spec();
+    arch.add_register(r2il::RegisterDef::sub("eax", RAX, 4, "rax"));
+    arch.register_projections.push(r2il::RegisterProjection {
+        written: r2il::RegisterStorage {
+            offset: RAX,
+            size: 4,
+        },
+        disposition: r2il::RegisterProjectionDisposition::Bound {
+            carrier: r2il::RegisterStorage {
+                offset: RAX,
+                size: 8,
+            },
+            slice: r2il::RegisterBitSlice {
+                lsb_bit_offset: 0,
+                size_bits: 32,
+            },
+        },
+    });
+    arch.register_projections
+        .sort_by_key(|projection| projection.written);
+    r2ssa::Arch::new(arch)
+}
+
+/// `f(rdi)` (`own`) calling 0x2000 at 0x1000, the site stating `result` and `callee` the callee's
+/// interface: a tail, or a call storing `stored` to 0x2000.
+struct Calling {
+    tail: bool,
+    stored: Option<Varnode>,
+    result: r2ssa::SourceCallResult,
+    callee: Option<r2ssa::SourceFunctionInterface>,
+    own: r2ssa::SourceFunctionInterface,
+}
+
+impl Calling {
+    const TARGET: u64 = 0x2000;
+
+    fn artifact(self) -> SsaArtifact {
+        let mut block = R2ILBlock::new(0x1000, 10);
+        let callee = Varnode::new(r2il::SpaceId::Ram, Self::TARGET, 8);
+        let transfer = match self.tail {
+            true => R2ILOp::Branch {
+                target: callee.clone(),
+            },
+            false => R2ILOp::Call {
+                target: callee.clone(),
+            },
+        };
+        block.push_from(transfer, 0x1000);
+        if !self.tail {
+            if let Some(val) = self.stored {
+                let (addr, space) = (Varnode::constant(0x2000, 8), r2il::SpaceId::Ram);
+                block.push_from(R2ILOp::Store { space, addr, val }, 0x1005);
+            }
+            let target = Varnode::register(RIP, 8);
+            block.push_from(R2ILOp::Return { target }, 0x1009);
+        }
+        let identity = r2ssa::SourceCallSiteIdentity::new(
+            0x1000,
+            r2ssa::CanonicalStorageId::from_varnode(&callee),
+        );
+        let site = r2ssa::SourceCallSiteInterface::new(
+            b"staged".to_vec(),
+            identity,
+            true,
+            r2source::ConventionId::SysVAmd64,
+            [r2ssa::SourceCallArgumentSpec::new(0, register(RDI))],
+            false,
+            self.result,
+        );
+        let site = match self.callee {
+            Some(callee) => site.and_then(|site| site.with_exact_callee_interface(callee)),
+            None => site,
+        };
+        let integer = r2source::convention::SlotClass::Integer;
+        let conventions = r2source::convention::testing::model(r2ssa::ConventionId::SysVAmd64)
+            .arguments(integer, [register(RDI)])
+            .result(integer, register(RAX))
+            .killed([RAX, RDI, RCX, RDX, R8].map(register))
+            .preserved([RSP, RIP].map(register))
+            .conventions();
+        let arch = arch_with_eax();
+        let inputs = r2ssa::DecompileInputs {
+            arch: Some(&arch),
+            function_interface: Some(self.own),
+            conventions: Some(conventions),
+            call_site_interfaces: vec![site.expect("an exact call-site interface")],
+            tail_call_identities: self.tail.then_some(identity).into_iter().collect(),
+            ..Default::default()
+        };
+        SsaArtifact::for_decompile_with(&[block], inputs)
+            .expect("prepared")
+            .with_name("sym.staged")
+    }
+}
+
+/// `f` as its widths alone state it, returning `returns`.
+fn widths_returning(returns: r2ssa::SourceFunctionReturn) -> r2ssa::SourceFunctionInterface {
+    one_parameter(returns, r2source::Basis::CarrierWidth)
+}
+
+/// A callee declared with parameters and no result is called at the carrier typedef where its
+/// result is read at the carrier's own class (D330): the typedef claims no type.
+#[test]
+fn a_declared_callee_s_unstated_result_read_at_its_carrier_is_the_carrier_typedef() {
+    let unstated = r2ssa::SourceCallResult::Unstated {
+        carrier: register(RAX),
+    };
+    let read = Calling {
+        tail: false,
+        stored: Some(Varnode::register(RAX, 8)),
+        result: unstated,
+        callee: Some(unstated_callee()),
+        own: widths_returning(r2ssa::SourceFunctionReturn::Void),
+    };
+    let declared = prototype(
+        Calling::TARGET,
+        unstated_callee(),
+        r2types::CTypeLike::Unknown,
+    );
+    let (text, outcomes) = render_calling(read.artifact(), [declared]);
+    assert!(
+        text.contains("r2sleigh_result_u64 fcn_2000(int64_t);"),
+        "{text}"
+    );
+    assert!(
+        !outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, r2dec::ledger::Outcome::Refused)),
+        "{text}"
+    );
+}
+
+/// A callee whose body leaves no value in any result lane (D458): no contract states its result.
+fn holding_none() -> r2ssa::SourceFunctionInterface {
+    let carriers = r2source::SourceResultCarriers {
+        integer: register(RAX),
+        float: None,
+        second: None,
+        integer_undefined: true,
+        float_second: None,
+        float_unwritten: true,
+    };
+    one_parameter(
+        r2ssa::SourceFunctionReturn::Unproven,
+        r2source::Basis::CarrierWidth,
+    )
+    .with_result_carriers(carriers)
+}
+
+/// A call or tail whose result nothing reads, to a callee no contract states, declares the
+/// carrier typedef, never `void`: only r2ssa states `void` (D307).
+#[test]
+fn an_unread_result_of_an_unstated_callee_is_the_carrier_typedef() {
+    let unread = |tail| Calling {
+        tail,
+        stored: None,
+        result: r2ssa::SourceCallResult::Unstated {
+            carrier: register(RAX),
+        },
+        callee: Some(holding_none()),
+        own: widths_returning(r2ssa::SourceFunctionReturn::Void),
+    };
+    let (text, _) = render_calling(unread(false).artifact(), []);
+    assert!(
+        text.contains("r2sleigh_result_u64 fcn_2000(r2sleigh_word_u64);"),
+        "{text}"
+    );
+    let (text, _) = render_calling(unread(true).artifact(), []);
+    assert!(
+        text.contains("r2sleigh_result_u64 fcn_2000(r2sleigh_word_u64);"),
+        "{text}"
+    );
+    assert!(text.contains("fcn_2000(arg0);\n        return;"), "{text}");
+}
+
+/// `f(p)` storing 1 to `p + 4` and 2 to `p + 8`, its interface laying `p` out as a `struct s`
+/// whose types state only their widths: no declaration types `p`.
+fn stores_through_a_struct_pointer() -> SsaArtifact {
+    let (rdi, at) = (Varnode::register(RDI, 8), Varnode::unique(0x100, 8));
+    let mut block = R2ILBlock::new(0x1000, 10);
+    let offset = Varnode::constant(4, 8);
+    block.push(R2ILOp::IntAdd {
+        dst: at.clone(),
+        a: rdi,
+        b: offset,
+    });
+    let (space, val) = (r2il::SpaceId::Ram, Varnode::constant(1, 4));
+    block.push(R2ILOp::Store {
+        space,
+        addr: at,
+        val,
+    });
+    let (space, val) = (r2il::SpaceId::Ram, Varnode::constant(2, 1));
+    let wide = Varnode::unique(0x200, 8);
+    block.push(R2ILOp::IntAdd {
+        dst: wide.clone(),
+        a: Varnode::register(RDI, 8),
+        b: Varnode::constant(8, 8),
+    });
+    block.push(R2ILOp::Store {
+        space,
+        addr: wide,
+        val,
+    });
+    let target = Varnode::register(RIP, 8);
+    block.push(R2ILOp::Return { target });
+    let int = r2ssa::SourceType::new(1, r2ssa::SourceTypeKind::SignedInteger, 32, 32);
+    let pointer = r2ssa::SourceTypeKind::Pointer {
+        target_type_id: 0,
+        const_target: false,
+    };
+    let types = [
+        r2ssa::SourceType::new(0, r2ssa::SourceTypeKind::Struct { aggregate_id: 0 }, 96, 32),
+        int,
+        r2ssa::SourceType::new(2, pointer, 64, 64),
+        r2ssa::SourceType::new(3, r2ssa::SourceTypeKind::UnsignedInteger, 8, 8),
+    ];
+    let members = [
+        r2ssa::SourceAggregateMember::new(0, 1, 0, 32, "a"),
+        r2ssa::SourceAggregateMember::new(1, 1, 32, 32, "b"),
+        r2ssa::SourceAggregateMember::new(2, 3, 64, 8, "c"),
+    ];
+    let layout = r2ssa::SourceAggregateLayout::new(0, 0, 96, 32, "s", members);
+    let graph = r2ssa::SourceTypeGraph::new(types, [layout]).expect("a struct s");
+    let rdi = r2ssa::SourceAbiParameterSpec::new(0, register(RDI), r2ssa::SourceSlot::integer(0));
+    let full = r2ssa::SourceCarrierProjection::new(r2ssa::SourceCarrierKind::Full, 0, 64);
+    let interface = r2ssa::SourceFunctionInterface::new_exact_with_logical_types(
+        b"staged".to_vec(),
+        r2source::ConventionId::SysVAmd64,
+        [rdi],
+        r2ssa::SourceFunctionReturn::Void,
+        [],
+        [Some(r2ssa::SourceLogicalValue::new(2, full))],
+        None,
+        Some(graph),
+    )
+    .map(|interface| interface.with_types(r2source::Confidence::of(r2source::Basis::CarrierWidth)))
+    .and_then(|interface| interface.with_stack_pointer_storage(register(RSP)))
+    .and_then(|interface| interface.with_return_address_storage(register(RIP)))
+    .expect("an exact interface");
+    let arch = arch();
+    let inputs = r2ssa::DecompileInputs {
+        arch: Some(&arch),
+        function_interface: Some(interface),
+        ..Default::default()
+    };
+    SsaArtifact::for_decompile_with(&[block], inputs)
+        .expect("prepared")
+        .with_name("sym.staged")
+}
+
+/// A parameter no declaration types is spelled through the record its accesses lay out, never
+/// through the layout r2ssa projects from its interface (D359): `f_4`, not `b`.
+#[test]
+fn an_undeclared_parameter_is_spelled_through_its_own_record() {
+    let (text, _) = render(stores_through_a_struct_pointer());
+    assert!(text.contains("uint32_t f_4;"), "{text}");
+    assert!(
+        text.contains("r2sleigh_store_u32((void*)&arg0->f_4, (uint32_t)1U);"),
+        "{text}"
+    );
+    assert!(!text.contains("->b") && !text.contains("->c"), "{text}");
 }

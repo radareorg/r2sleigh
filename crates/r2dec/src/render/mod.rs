@@ -610,7 +610,7 @@ fn unproven_carrier_bits(input: &RenderInput<'_>) -> Option<u32> {
 /// `r2sleigh_result_uN`, which claims no C type (doc/adr-scratch-result.md, "Rendering of Unproven").
 fn spell_unproven_carrier(c: &mut CFunction, input: &RenderInput<'_>) {
     if let Some(bits) = unproven_carrier_bits(input) {
-        c.ret_type = crate::prelude::result_carrier(bits);
+        c.ret_type = r2types::unproven_result(bits);
     }
 }
 

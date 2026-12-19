@@ -91,7 +91,7 @@ impl<'a> Globals<'a> {
         let object = CExpr::DataObject { address, name };
         let whole = declared.filter(|ty| {
             // A `_Bool` store converts any nonzero byte to 1, which the machine does not.
-            calls::held_as(ty, class, self.ptr_bits)
+            r2types::held_as(ty, class, self.ptr_bits)
                 && !(store
                     && (matches!(ty, CType::Const(_)) || matches!(ty.unaliased(), CType::Bool)))
         });

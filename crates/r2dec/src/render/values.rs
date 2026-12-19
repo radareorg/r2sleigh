@@ -228,17 +228,6 @@ fn needed<T>(value: Option<T>, inst: InstId, why: CallRefusal) -> Result<T, Call
     })
 }
 
-/// An integer class as the unstated word over it; any other type as it is.
-fn unstated_class(ty: &CType) -> CType {
-    match ty {
-        CType::Int {
-            bits: bits @ (8 | 16 | 32 | 64),
-            signedness: r2types::Signedness::Unsigned,
-        } => r2types::unstated_word(*bits),
-        ty => ty.clone(),
-    }
-}
-
 /// The declaration a call to a named callee states, `types` its arguments' types, the prototype's
 /// where the plan has one: none for a call through a value.
 fn extern_decl(plan: &CallPlan, mut types: Vec<CType>, ret_type: CType) -> Option<CExternDecl> {
@@ -254,7 +243,7 @@ fn extern_decl(plan: &CallPlan, mut types: Vec<CType>, ret_type: CType) -> Optio
             Some(to) if !crate::prelude::is_unread_slot(ty) => *ty = to,
             Some(_) => {}
             // A class no declaration types states no sign: the header's unstated word (D265).
-            None => *ty = unstated_class(ty),
+            None => *ty = r2types::unstated_class(ty),
         }
     }
     types.truncate(plan.fixed);
@@ -1159,7 +1148,7 @@ impl<'a> Values<'a> {
                 },
             ),
         }
-        .filter(|declared| calls::held_as(declared, ty, self.ptr_bits))
+        .filter(|declared| r2types::held_as(declared, ty, self.ptr_bits))
     }
 
     /// Parameters in their ABI order, then a local per bound value. A parameter the source declares
@@ -1185,7 +1174,9 @@ impl<'a> Values<'a> {
                 });
             // The source's own declaration, so its struct is the node r2ssa projects into (D359).
             let stated = stated.is_some() && hole.is_none() && declared.is_some();
-            let c = hole.or(declared).unwrap_or_else(|| unstated_class(&class));
+            let c = hole
+                .or(declared)
+                .unwrap_or_else(|| r2types::unstated_class(&class));
             let named = crate::ast::c_identifier(&input.parameter_name(index as usize));
             // The body reads the unstated word as its integer; only the header spells the word.
             let name = self.symbols.borrow_mut().declare(
@@ -2107,12 +2098,12 @@ impl<'a> Values<'a> {
         if let Some(bits) = plan.carrier {
             let read = plan.returns().map(terms::c_type);
             let held = read.is_none_or(|ty| ty == Some(CType::uint(bits)));
-            let carrier = held.then(|| crate::prelude::result_carrier(bits));
+            let carrier = held.then(|| r2types::unproven_result(bits));
             return needed(carrier, inst, CallRefusal::ResultNotSpelled);
         }
         let ret = match (plan.returns(), plan.unread) {
             (Some(class), _) => needed(terms::c_type(class), inst, CallRefusal::ResultNotSpelled)?,
-            (None, Some(bits)) if plan.tail.is_none() => crate::prelude::result_carrier(bits),
+            (None, Some(bits)) => r2types::unproven_result(bits),
             (None, _) => CType::Void,
         };
         Ok(plan

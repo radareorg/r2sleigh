@@ -10,6 +10,9 @@ use rustc_hash::FxHashMap;
 
 use crate::{CTypeLike, Signedness};
 
+mod formals;
+pub use formals::held_as;
+
 /// One entry of [`CTypeFacts`], by its position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EntryId(pub u32);
