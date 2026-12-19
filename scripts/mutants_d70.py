@@ -21,6 +21,7 @@ DECBENCH = "cd tests/decbench && python3 -m unittest test_type_causes"
 
 C = "scripts/c_types.py"
 G = "scripts/differential_truth.py"
+V = "scripts/source_verdict.py"
 D = "tests/equiv/dwarf.py"
 B = "tests/equiv/r2s_batch.py"
 T = "tests/decbench/type_causes.py"
@@ -285,7 +286,7 @@ MUTANTS += [
 
 # The gate.
 MUTANTS += [
-    m("ask-stderr-merged", G, "        capture_output=True, text=True, errors=\"replace\", timeout=1800, check=False,", "        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors=\"replace\", timeout=1800, check=False,", (GATE,)),
+    m("ask-stderr-merged", V, "        capture_output=True, text=True, errors=\"replace\", timeout=1800, check=False,", "        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors=\"replace\", timeout=1800, check=False,", (GATE,)),
     m("ask-all-stderr", G, "line + \"\\n\" for line in proc.stderr.splitlines() if line.startswith(r2s_batch.ERROR_PREFIX)", "line + \"\\n\" for line in proc.stderr.splitlines()", (GATE,)),
     m("ask-no-stderr", G, "    return r2s_batch.parse_pddj(address, declines + proc.stdout)", "    return r2s_batch.parse_pddj(address, proc.stdout)", (GATE,)),
     m("ask-no-stdout", G, "    return r2s_batch.parse_pddj(address, declines + proc.stdout)", "    return r2s_batch.parse_pddj(address, declines)", (GATE,)),
@@ -294,15 +295,15 @@ MUTANTS += [
     m("ask-timeout-is-a-refusal", G, 'return r2s_batch.Answer(address, "crash", cause="harness: r2s ran past its deadline")', 'return r2s_batch.Answer(address, "decline", cause="harness: r2s ran past its deadline", refusal="deadline")', (GATE,)),
     m("ask-no-shell-is-uncaught", G, "    except OSError as error:\n        return r2s_batch.Answer", "    except KeyError as error:\n        return r2s_batch.Answer", (GATE,)),
     m("ask-command-address", G, 'f"s {address:#x}; pddj"', 'f"s {address}; pddj"', (GATE,)),
-    m("r2s-quiet-lost", G, '[r2s_bin, "-q", "-c", commands, str(binary)]', '[r2s_bin, "-c", commands, str(binary)]', (GATE,)),
-    m("r2s-deadline-shorter", G, "timeout=1800", "timeout=1", (GATE,)),
-    m("listing-key-error-uncaught", G, "except (json.JSONDecodeError, TypeError, KeyError) as error:", "except (json.JSONDecodeError, TypeError) as error:", (GATE,)),
-    m("listing-type-error-uncaught", G, "except (json.JSONDecodeError, TypeError, KeyError) as error:", "except (json.JSONDecodeError, KeyError) as error:", (GATE,)),
-    m("listing-json-error-uncaught", G, "except (json.JSONDecodeError, TypeError, KeyError) as error:", "except (TypeError, KeyError) as error:", (GATE,)),
-    m("listing-timeout-uncaught", G, "    except (subprocess.TimeoutExpired, OSError) as error:\n        raise Unreadable(binary, \"aflj\"", "    except (OSError,) as error:\n        raise Unreadable(binary, \"aflj\"", (GATE,)),
-    m("listing-oserror-uncaught", G, "    except (subprocess.TimeoutExpired, OSError) as error:\n        raise Unreadable(binary, \"aflj\"", "    except (subprocess.TimeoutExpired,) as error:\n        raise Unreadable(binary, \"aflj\"", (GATE,)),
-    m("listing-address-any", G, "        if not all(isinstance(row[\"addr\"], int) for row in rows):\n            raise TypeError(\"an address that is no number\")\n", "", (GATE,)),
-    m("listing-name-lost", G, "        return {row[\"addr\"]: row[\"name\"] for row in rows}", "        return {row[\"addr\"]: \"\" for row in rows}", (GATE,)),
+    m("r2s-quiet-lost", V, '[r2s_bin, "-q", "-c", commands, str(binary)]', '[r2s_bin, "-c", commands, str(binary)]', (GATE,)),
+    m("r2s-deadline-shorter", V, "timeout=1800", "timeout=1", (GATE,)),
+    m("listing-key-error-uncaught", V, "except (json.JSONDecodeError, TypeError, KeyError) as error:", "except (json.JSONDecodeError, TypeError) as error:", (GATE,)),
+    m("listing-type-error-uncaught", V, "except (json.JSONDecodeError, TypeError, KeyError) as error:", "except (json.JSONDecodeError, KeyError) as error:", (GATE,)),
+    m("listing-json-error-uncaught", V, "except (json.JSONDecodeError, TypeError, KeyError) as error:", "except (TypeError, KeyError) as error:", (GATE,)),
+    m("listing-timeout-uncaught", V, "    except (subprocess.TimeoutExpired, OSError) as error:\n        raise Unreadable(binary, \"aflj\"", "    except (OSError,) as error:\n        raise Unreadable(binary, \"aflj\"", (GATE,)),
+    m("listing-oserror-uncaught", V, "    except (subprocess.TimeoutExpired, OSError) as error:\n        raise Unreadable(binary, \"aflj\"", "    except (subprocess.TimeoutExpired,) as error:\n        raise Unreadable(binary, \"aflj\"", (GATE,)),
+    m("listing-address-any", V, "        if not all(isinstance(row[\"addr\"], int) for row in rows):\n            raise TypeError(\"an address that is no number\")\n", "", (GATE,)),
+    m("listing-name-lost", V, "        return {row[\"addr\"]: row[\"name\"] for row in rows}", "        return {row[\"addr\"]: \"\" for row in rows}", (GATE,)),
     m("dwarf-os-error-uncaught", G, "    except (OSError, RuntimeError) as error:\n        raise Unreadable(binary, \"readelf\"", "    except (RuntimeError,) as error:\n        raise Unreadable(binary, \"readelf\"", (GATE,)),
     m("dwarf-runtime-error-uncaught", G, "    except (OSError, RuntimeError) as error:\n        raise Unreadable(binary, \"readelf\"", "    except (OSError,) as error:\n        raise Unreadable(binary, \"readelf\"", (GATE,)),
     m("dwarf-prefix-ignored", G, "    target = dataclasses.replace(X86_64, binutils_prefix=binutils_prefix)\n    try:\n        code", "    target = X86_64\n    try:\n        code", (GATE,)),
@@ -321,15 +322,15 @@ MUTANTS += [
     m("score-extra-parameter-index", G, "seen.proto.params[index] if seen and index < len(seen.proto.params) else None", "seen.proto.params[index] if seen and index <= len(seen.proto.params) else None", (GATE,)),
     m("score-parameter-index-shifted", G, "seen.proto.params[index] if seen and index < len(seen.proto.params) else None", "seen.proto.params[index - 1] if seen and index < len(seen.proto.params) else None", (GATE,)),
     m("score-return-of-the-parameter", G, "[(\"return\", \"return\", source.ret, seen.proto.ret if seen else None)]", "[(\"return\", \"return\", source.ret, seen.proto.params[0] if seen and seen.proto.params else None)]", (GATE,)),
-    m("judge-equal-is-wrong", G, "    if actual == expected:\n        return \"correct\", None, actual", "    if False:\n        return \"correct\", None, actual", (GATE,)),
+    m("judge-equal-is-wrong", V, "    if actual == expected:\n        return \"correct\", None, actual", "    if False:\n        return \"correct\", None, actual", (GATE,)),
     m("judge-correct-unlisted", G, "            tally.correct.append(f\"{label}: {c_types.spell(expected)!r}\")\n", "", (GATE,)),
-    m("judge-marked-flipped", G, "    how = \"marked\" if marked or unproven(actual) or word else \"silent\"", "    how = \"silent\" if marked or unproven(actual) or word else \"marked\"", (GATE,)),
+    m("judge-marked-flipped", V, "    how = \"marked\" if marked or unproven(actual) or word else \"silent\"", "    how = \"silent\" if marked or unproven(actual) or word else \"marked\"", (GATE,)),
     m("judge-counter-flipped", G, "        counts[\"marked_wrong\" if marked else \"silently_wrong\"] += 1", "        counts[\"silently_wrong\" if marked else \"marked_wrong\"] += 1", (GATE,)),
     m("judge-silent-key-unsorted-kind", G, "        by_kind[kind] = by_kind.get(kind, 0) + 1", "        by_kind[kind] = 1", (GATE,)),
     m("judge-marked-also-silent", G, "        if not marked:\n            # A silent error", "        if True:\n            # A silent error", (GATE,)),
     m("judge-silent-key-expected-first", G, "f\"{label}: expected {c_types.spell(expected)!r}, said {c_types.spell(actual)!r}\"", "f\"{label}: expected {c_types.spell(actual)!r}, said {c_types.spell(expected)!r}\"", (GATE,)),
     m("judge-silent-key-unquoted", G, "f\"{label}: expected {c_types.spell(expected)!r}, said {c_types.spell(actual)!r}\"", "f\"{label}: expected {c_types.spell(expected)}, said {c_types.spell(actual)}\"", (GATE,)),
-    m("judge-bucket-of-the-actual", G, "else c_types.classify(expected, actual)", "else c_types.classify(actual, expected)", (GATE,)),
+    m("judge-bucket-of-the-actual", V, "else c_types.classify(expected, actual)", "else c_types.classify(actual, expected)", (GATE,)),
     m("judge-bucket-of-the-wrong-role", G, "        by_kind = tally.wrong.setdefault(how, {}).setdefault(role, {})", "        by_kind = tally.wrong.setdefault(how, {}).setdefault(\"return\", {})", (GATE,)),
     m("presence-void-key", G, "{'void' if gone[0] else 'value'}_to_", "{'value' if gone[0] else 'void'}_to_", (GATE,)),
     m("presence-void-target-key", G, "_to_{'void' if gone[1] else 'value'}", "_to_{'value' if gone[1] else 'void'}", (GATE,)),
@@ -601,8 +602,8 @@ MUTANTS += [
     m("main-crash-only-some-errors", G, "    except Exception:\n        traceback.print_exc()", "    except RuntimeError:\n        traceback.print_exc()", (GATE,)),
     m("main-crash-swallows-exit", G, "    except Exception:\n        traceback.print_exc()", "    except BaseException:\n        traceback.print_exc()", (GATE,)),
     m("main-verdict-lost", G, "    try:\n        return grade()", "    try:\n        grade()\n        return 0", (GATE,)),
-    m("listing-name-any", G, '        if not all(isinstance(row["name"], str) for row in rows):\n            raise TypeError("a name that is no string")\n', "", (GATE,)),
-    m("listing-name-number-is-fine", G, 'isinstance(row["name"], str)', 'row["name"] is not None', (GATE,)),
+    m("listing-name-any", V, '        if not all(isinstance(row["name"], str) for row in rows):\n            raise TypeError("a name that is no string")\n', "", (GATE,)),
+    m("listing-name-number-is-fine", V, 'isinstance(row["name"], str)', 'row["name"] is not None', (GATE,)),
     # The entry is where a function symbol starts.
     m("read-dwarf-symbols-not-asked", G, "dwarf.placed(function_symbols(binary, target), ", "dwarf.placed({}, ", (GATE,)),
     m("read-dwarf-symbols-of-the-default-target", G, "function_symbols(binary, target)", "function_symbols(binary)", (GATE,)),

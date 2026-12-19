@@ -20,7 +20,7 @@ and equivalence gates own:
 | Fact | Owner reused |
 |---|---|
 | reading DWARF (`readelf`), placing a function at its entry | `tests/equiv/dwarf.py` (`Dwarf`, `placed`, `function_symbols`) |
-| spelling and comparing C types, the word/carrier typedefs that mark doubt | `scripts/c_types.py`, `differential_truth.verdict` |
+| spelling and comparing C types, the word/carrier typedefs that mark doubt | `scripts/c_types.py`, `source_verdict.verdict` |
 | asking r2s for many functions and reading `pddj` | `tests/equiv/r2s_batch.py` |
 | compilers, sysroots, strip, the toolchain record | `tests/equiv/target.py` (`X86_64`, `AARCH64`) |
 
@@ -99,7 +99,7 @@ A fact is marked only by r2s's doubt about that fact, never by a residual elsewh
 
 | Fact | Marked by |
 |---|---|
-| a type (return, parameter, slot, member) | its spelling: a carrier, hole, unproven or word typedef (`differential_truth.verdict`) |
+| a type (return, parameter, slot, member) | its spelling: a carrier, hole, unproven or word typedef (`source_verdict.verdict`) |
 | `signature.return` | also an `unproven-return` or `unspecified-above` residual, or an `UnprovenReturn` gap |
 | `signature.param_count` | an `unadmitted-argument` residual or unassigned read, or a `variadic-tail` read |
 | a member r2s lays at the wrong offset | its member spelled through a carrier or hole typedef |

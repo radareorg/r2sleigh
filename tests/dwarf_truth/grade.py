@@ -31,7 +31,7 @@ import truth as truths  # noqa: E402
 
 sys.path.insert(0, str(corpus.REPO / "scripts"))
 sys.path.insert(0, str(corpus.REPO / "tests" / "equiv"))
-import differential_truth  # noqa: E402
+import source_verdict  # noqa: E402
 import r2s_batch  # noqa: E402
 
 import facts as graded  # noqa: E402
@@ -40,7 +40,7 @@ from facts import CLASSES, VERDICTS, Tally, digest  # noqa: E402
 # 2: the baseline keeps each silent fact's id and the truth-owned fact counts, and the harness it was graded by.
 SCHEMA = 2
 HARNESS = [*(HERE / name for name in ("facts.py", "truth.py", "source.py", "build.py", "corpus.json")),
-           *(corpus.REPO / "scripts" / name for name in ("differential_truth.py", "c_types.py")),
+           *(corpus.REPO / "scripts" / name for name in ("source_verdict.py", "c_types.py")),
            *(corpus.REPO / "tests" / "equiv" / name for name in ("dwarf.py", "r2s_batch.py", "target.py"))]
 # Each r2s process answers at most this many functions, so one large build runs on several cores.
 CHUNK = 64
@@ -51,7 +51,7 @@ FUNCTION_TIMEOUT = 600.0
 
 
 def listing(binary: Path, r2s: str) -> set[int]:
-    return set(differential_truth.listing(binary, r2s))
+    return set(source_verdict.listing(binary, r2s))
 
 
 def shapes_of(debug: Path) -> dict[str, dict[str, source.Shape]]:
@@ -99,7 +99,7 @@ def grade_build(b: corpus.Build, r2s: str, pool: concurrent.futures.Executor) ->
         for fact in graded.facts(fn, said, truth.dwarf, truth.globals, starts, b.opt == "O0", truth.sections):
             tally.add(fact)
     if unreadable:
-        raise differential_truth.Unreadable(b.stripped, "pddj", unreadable)
+        raise source_verdict.Unreadable(b.stripped, "pddj", unreadable)
     return {
         "functions": len(truth.functions),
         "outcomes": dict(sorted(outcomes.items())),

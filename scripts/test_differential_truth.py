@@ -26,6 +26,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "tests" / "equiv"))
 import c_types as ct  # noqa: E402
 import differential_truth as dt  # noqa: E402
+import source_verdict as sv  # noqa: E402
 import dwarf  # noqa: E402
 from test_c_types import GCC, Graph  # noqa: E402
 
@@ -123,7 +124,7 @@ def shell(builds: dict[pathlib.Path, dict[int, Fn]], indent: int | None = None, 
                 out.append(json.dumps(functions[at].record, indent=indent) + "\n" + (after + "\n" if after else ""))
         return completed("".join(out), stderr)
 
-    return mock.patch.object(dt, "r2s", side_effect=run)
+    return mock.patch.object(sv, "r2s", side_effect=run)
 
 
 def run_main(source: dict[int, str] | Source, stripped: dict[int, Fn], *extra: str, listed: set[int] | None = None,
@@ -278,13 +279,13 @@ class Answers(unittest.TestCase):
                 print(sys.argv[1:])
                 print("noise", file=sys.stderr)
             """)
-            proc = dt.r2s(pathlib.Path("some binary"), "aflj; pdd", shell_bin)
+            proc = sv.r2s(pathlib.Path("some binary"), "aflj; pdd", shell_bin)
         self.assertEqual(proc.stdout, "['-q', '-c', 'aflj; pdd', 'some binary']\n")
         self.assertEqual(proc.stderr, "noise\n")
 
     def test_the_shell_is_given_half_an_hour(self) -> None:
         with mock.patch.object(dt.subprocess, "run", return_value=completed()) as run:
-            dt.r2s(pathlib.Path("b"), "aflj", "r2s")
+            sv.r2s(pathlib.Path("b"), "aflj", "r2s")
         self.assertEqual(run.call_args.kwargs["timeout"], 1800)
         self.assertEqual(run.call_args.args[0], ["r2s", "-q", "-c", "aflj", "b"])
 
@@ -299,7 +300,7 @@ class Answers(unittest.TestCase):
                 else:
                     print(json.dumps({record!r}))
             """)
-            self.assertEqual(dt.listing(pathlib.Path("b"), shell_bin), {4096: "fcn.x"})
+            self.assertEqual(sv.listing(pathlib.Path("b"), shell_bin), {4096: "fcn.x"})
             answer = dt.ask(pathlib.Path("b"), 0x1000, shell_bin)
         self.assertEqual(answer.kind, "output")
         self.assertEqual(answer.record["definition"], "fcn_1000")
@@ -334,16 +335,16 @@ class Answers(unittest.TestCase):
                              ("an address that is no number", '[{"addr": "0x10", "name": "x"}]'),
                              ("a name that is no string", '[{"addr": 16, "name": null}]'),
                              ("a name that is a number", '[{"addr": 16, "name": 5}]'), ("empty", "")]:
-            with self.subTest(what=what), mock.patch.object(dt, "r2s", return_value=completed(stdout)):
-                with self.assertRaises(dt.Unreadable) as raised:
-                    dt.listing(pathlib.Path("b"), "r2s")
+            with self.subTest(what=what), mock.patch.object(sv, "r2s", return_value=completed(stdout)):
+                with self.assertRaises(sv.Unreadable) as raised:
+                    sv.listing(pathlib.Path("b"), "r2s")
                 self.assertEqual(raised.exception.command, "aflj")
 
     def test_a_listing_with_no_shell_or_no_answer_in_time_is_unreadable(self) -> None:
         for error in (FileNotFoundError(2, "No such file"), subprocess.TimeoutExpired("r2s", 1800)):
-            with self.subTest(error=error), mock.patch.object(dt, "r2s", side_effect=error):
-                with self.assertRaises(dt.Unreadable) as raised:
-                    dt.listing(pathlib.Path("b"), "r2s")
+            with self.subTest(error=error), mock.patch.object(sv, "r2s", side_effect=error):
+                with self.assertRaises(sv.Unreadable) as raised:
+                    sv.listing(pathlib.Path("b"), "r2s")
                 self.assertIn("r2s did not answer", raised.exception.causes[""])
 
     def test_an_r2s_that_runs_past_its_deadline_fails_the_gate(self) -> None:
@@ -357,7 +358,7 @@ class Answers(unittest.TestCase):
         argv = ["differential_truth.py", "--debug-build", "debug", "--stripped-build", "stripped"]
         with (
             mock.patch.object(sys, "argv", argv),
-            mock.patch.object(dt, "r2s", side_effect=slow),
+            mock.patch.object(sv, "r2s", side_effect=slow),
             mock.patch.object(dt, "read_dwarf", side_effect=source.read),
             mock.patch.object(dt, "build_id", return_value="6b1d"),
             contextlib.redirect_stdout(out),
@@ -373,7 +374,7 @@ class Answers(unittest.TestCase):
         argv = ["differential_truth.py", "--debug-build", "debug", "--stripped-build", "stripped"]
         with (
             mock.patch.object(sys, "argv", argv),
-            mock.patch.object(dt, "r2s", return_value=completed("not a list")),
+            mock.patch.object(sv, "r2s", return_value=completed("not a list")),
             mock.patch.object(dt, "read_dwarf", side_effect=source.read),
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(err),
@@ -917,7 +918,7 @@ class Placement(unittest.TestCase):
         self.assertIn("recovered no function", err)
 
     def test_no_readelf_fails_the_gate_and_names_it(self) -> None:
-        unreadable = dt.Unreadable(DEBUG, "readelf", {"": "[Errno 2] No such file or directory: 'readelf'"})
+        unreadable = sv.Unreadable(DEBUG, "readelf", {"": "[Errno 2] No such file or directory: 'readelf'"})
         out, err = io.StringIO(), io.StringIO()
         argv = ["differential_truth.py", "--debug-build", "debug", "--stripped-build", "stripped"]
         with (
@@ -995,7 +996,7 @@ class ReadingDwarf(unittest.TestCase):
         for error in (FileNotFoundError(2, "No such file or directory", "readelf"), RuntimeError("readelf failed on d")):
             with (self.subTest(error=error), mock.patch.object(dt.Dwarf, "read", side_effect=error),
                   mock.patch.object(dt, "loaded_code", return_value=[range(0x1000, 0x1010)])):
-                with self.assertRaises(dt.Unreadable) as raised:
+                with self.assertRaises(sv.Unreadable) as raised:
                     dt.read_dwarf(pathlib.Path("debug"), "")
                 self.assertEqual(raised.exception.command, "readelf")
                 self.assertIn(str(error), raised.exception.causes[""])
@@ -1007,7 +1008,7 @@ class ReadingDwarf(unittest.TestCase):
             mock.patch.object(dt.Dwarf, "read", return_value=reading),
             mock.patch.object(dt, "function_symbols", return_value={}),
             mock.patch.object(dt, "loaded_code", return_value=[range(0x1000, 0x1010)]),
-            self.assertRaises(dt.Unreadable) as raised,
+            self.assertRaises(sv.Unreadable) as raised,
         ):
             dt.read_dwarf(pathlib.Path("debug"), "")
         self.assertIn("a cycle", raised.exception.causes[""])
@@ -1238,7 +1239,7 @@ class OneProgram(unittest.TestCase):
                 self.assertEqual(dt.build_id(pathlib.Path("debug"), "g"), expected)
             self.assertEqual(run.call_args.args[0], ["greadelf", "--wide", "--notes", "debug"])
         with mock.patch.object(dt.subprocess, "run", side_effect=FileNotFoundError(2, "No such file", "readelf")):
-            with self.assertRaises(dt.Unreadable):
+            with self.assertRaises(sv.Unreadable):
                 dt.build_id(pathlib.Path("debug"), "")
 
 

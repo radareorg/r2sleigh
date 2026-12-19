@@ -1,6 +1,6 @@
 {
  "schema": 2,
- "harness": "967f7e0fa60cbd5053803f54c48ce10a06e14b1ff375a2aaf7df80f03153ff49",
+ "harness": "fe0cddc0b38a4588a48bee1789485643b26e2ea8daccf73d9e02428484040311",
  "toolchain": {
   "gcc aarch64": "aarch64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
   "gcc x86-64": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
@@ -36,7 +36,8 @@
  },
  "history": [
   "sbase's tools are graded on their own unit, not the libutil and libutf each links",
-  "D809 review: a fact is marked only by r2s's doubt about it, a struct local's members are graded whether or not its slot is reported, a spurious global is a claim no truth counts, and each silent fact is recorded by identity"
+  "D809 review: a fact is marked only by r2s's doubt about it, a struct local's members are graded whether or not its slot is reported, a spurious global is a claim no truth counts, and each silent fact is recorded by identity",
+  "D802: source-gold's main and the shared verdict split, the DWARF harness fingerprints scripts/source_verdict.py in place of scripts/differential_truth.py; every cell of a full run grades byte-identically under both harnesses, so no count is re-recorded"
  ],
  "cells": {
   "aarch64/O0/bzip2": {
