@@ -38,6 +38,10 @@
   "soundness_rate": 0.4583,
   "soundness_without_qualifier": 0.6875,
   "silent": [
+    "xxhash32 parameter 0: expected 'const uint8_t*', said 'uint64_t'",
+    "siphash24 parameter 0: expected 'const uint8_t*', said 'uint64_t'"
+  ],
+  "judged": [
     "fnv1a32 parameter 0: expected 'const uint8_t*', said 'uint8_t*'",
     "fnv1a64 parameter 0: expected 'const uint8_t*', said 'uint8_t*'",
     "djb2 parameter 0: expected 'const uint8_t*', said 'uint8_t*'",
@@ -47,8 +51,6 @@
     "crc32_bitwise parameter 0: expected 'const uint8_t*', said 'uint8_t*'",
     "crc32_table parameter 0: expected 'const uint8_t*', said 'uint8_t*'",
     "murmur3_32 parameter 0: expected 'const uint8_t*', said 'void*'",
-    "xxhash32 parameter 0: expected 'const uint8_t*', said 'uint64_t'",
-    "siphash24 parameter 0: expected 'const uint8_t*', said 'uint64_t'",
     "pearson return: expected 'uint8_t', said 'uint32_t'",
     "unaligned_words parameter 0: expected 'const uint8_t*', said 'void*'"
   ],
@@ -92,18 +94,7 @@
     }
   },
   "why": {
-    "fnv1a32 parameter 0: expected 'const uint8_t*', said 'uint8_t*'": "pointee const: a qualifier the machine code does not carry; the pointer and its pointee width are certified",
-    "fnv1a64 parameter 0: expected 'const uint8_t*', said 'uint8_t*'": "pointee const: a qualifier the machine code does not carry; the pointer and its pointee width are certified",
-    "djb2 parameter 0: expected 'const uint8_t*', said 'uint8_t*'": "pointee const: a qualifier the machine code does not carry; the pointer and its pointee width are certified",
-    "sdbm parameter 0: expected 'const uint8_t*', said 'uint8_t*'": "pointee const: a qualifier the machine code does not carry; the pointer and its pointee width are certified",
-    "adler32 parameter 0: expected 'const uint8_t*', said 'uint8_t*'": "pointee const: a qualifier the machine code does not carry; the pointer and its pointee width are certified",
-    "fletcher32 parameter 0: expected 'const uint16_t*', said 'uint16_t*'": "pointee const: a qualifier the machine code does not carry; the pointer and its pointee width are certified",
-    "crc32_bitwise parameter 0: expected 'const uint8_t*', said 'uint8_t*'": "pointee const: a qualifier the machine code does not carry; the pointer and its pointee width are certified",
-    "crc32_table parameter 0: expected 'const uint8_t*', said 'uint8_t*'": "pointee const: a qualifier the machine code does not carry; the pointer and its pointee width are certified",
-    "murmur3_32 parameter 0: expected 'const uint8_t*', said 'void*'": "the parameter is certified a pointer, but its accesses read several widths, so no one pointee is proven",
-    "xxhash32 parameter 0: expected 'const uint8_t*', said 'uint64_t'": "no certified memory access is attributed to this parameter (reads through memcpy or a pointer advanced in a loop), so it keeps its carrier width",
-    "siphash24 parameter 0: expected 'const uint8_t*', said 'uint64_t'": "no certified memory access is attributed to this parameter (reads through memcpy or a pointer advanced in a loop), so it keeps its carrier width",
-    "unaligned_words parameter 0: expected 'const uint8_t*', said 'void*'": "the parameter is certified a pointer, but its accesses read several widths, so no one pointee is proven",
-    "pearson return: expected 'uint8_t', said 'uint32_t'": "D721 R3: the width is what the body writes, 32 bits (movzx eax, byte), its value the byte zero-filled; uint8_t is a narrower source type the callee does not state, and the least width was refuted (doc/adr-result-side.md)"
+    "xxhash32 parameter 0: expected 'const uint8_t*', said 'uint64_t'": "r2s's fault, not judged (D802): p is dereferenced (spilled at 0x177a, reloaded at 0x17e1 and read at 0x17e5 mov eax, DWORD PTR [rax]) and advanced in its slot (0x180d add QWORD PTR [rbp-0x48],0x4); r2ssa address.rs carries at a join only an expression its inputs agree on, so the loop head's p and p plus 4 lose the parameter base and the parameter keeps its carrier width",
+    "siphash24 parameter 0: expected 'const uint8_t*', said 'uint64_t'": "r2s's fault, not judged (D802): in is dereferenced (spilled at 0x19e6, reloaded at 0x1a74 and read at 0x1a78 mov rax, QWORD PTR [rax]) and advanced in its slot (0x1b4b add QWORD PTR [rbp-0x48],0x8); r2ssa address.rs carries at a join only an expression its inputs agree on, so the loop head's in and in plus 8 lose the parameter base and the parameter keeps its carrier width"
   }
 }

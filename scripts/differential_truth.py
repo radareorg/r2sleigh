@@ -46,6 +46,12 @@ that scores a function it could not read grades a guess.
 A baseline records the silent errors, each with its cause, and the correct
 facts. The gate fails on a silent error it does not record and on a recorded
 correct fact that is no longer correct: either moves only by a re-record.
+
+A judged list (`--judged`, D802) holds the silent errors that are the grader's
+fault: the machine code cannot state what the source declared, and each entry
+says so from the disassembly, citing its instructions. A judged error is
+counted apart from the silent errors, which are r2s's; soundness still counts
+both. A judged entry the run no longer sees fails the gate until it is removed.
 """
 
 from __future__ import annotations
@@ -67,50 +73,8 @@ import r2s_batch  # noqa: E402
 from dwarf import Dwarf, Unplaced, function_symbols, loaded_code  # noqa: E402
 from target import X86_64  # noqa: E402
 
-
-def r2s(binary: Path, commands: str, r2s_bin: str) -> subprocess.CompletedProcess:
-    """Ask the shell, and let a refusal answer.
-
-    A refused function is a fact this harness scores rather than an error, so a
-    non-zero exit is read for its output like any other.
-    """
-    return subprocess.run(
-        [r2s_bin, "-q", "-c", commands, str(binary)],
-        capture_output=True, text=True, errors="replace", timeout=1800, check=False,
-    )
-
-
-class Unreadable(Exception):
-    """r2s or readelf gave an answer the gate cannot read, and scoring past it would grade a guess.
-
-    `causes` is in the order the items were read, which is address order for a `pddj`.
-    """
-
-    def __init__(self, binary: Path, command: str, causes: dict[str, str]) -> None:
-        super().__init__(f"no readable `{command}` answer for {len(causes)} item(s) of {binary}")
-        self.binary = binary
-        self.command = command
-        self.causes = causes
-
-
-def listing(binary: Path, r2s_bin: str) -> dict[int, str]:
-    """Every function the engine believes this binary has, by address, with the name it gives it.
-
-    A recorded fact has to be keyed by something that survives a rebuild, and
-    an address does not: the same source compiled on another machine puts the
-    same function somewhere else.
-    """
-    try:
-        rows = json.loads(r2s(binary, "aflj", r2s_bin).stdout)
-        if not all(isinstance(row["addr"], int) for row in rows):
-            raise TypeError("an address that is no number")
-        if not all(isinstance(row["name"], str) for row in rows):
-            raise TypeError("a name that is no string")
-        return {row["addr"]: row["name"] for row in rows}
-    except (subprocess.TimeoutExpired, OSError) as error:
-        raise Unreadable(binary, "aflj", {"": f"r2s did not answer ({error})"}) from error
-    except (json.JSONDecodeError, TypeError, KeyError) as error:
-        raise Unreadable(binary, "aflj", {"": f"not a list of functions ({error})"}) from error
+import source_verdict  # noqa: E402
+from source_verdict import Unreadable, listing, unproven, verdict  # noqa: E402
 
 
 def read_dwarf(binary: Path, binutils_prefix: str) -> tuple[Dwarf, list, list[Unplaced]]:
@@ -150,7 +114,7 @@ def ask(binary: Path, address: int, r2s_bin: str) -> r2s_batch.Answer:
     The `r2s: <message>` lines on stderr are an answer's declines; any other stderr line is not part of it.
     """
     try:
-        proc = r2s(binary, f"s {address:#x}; pddj", r2s_bin)
+        proc = source_verdict.r2s(binary, f"s {address:#x}; pddj", r2s_bin)
     except subprocess.TimeoutExpired:
         return r2s_batch.Answer(address, "crash", cause="harness: r2s ran past its deadline")
     except OSError as error:
@@ -259,56 +223,12 @@ def declared(dwarf: Dwarf, sub) -> Declared:
 
 
 PRESENCE = ("void_to_void", "void_to_value", "value_to_void", "value_to_value")
-# D201's carrier typedef states where the machine leaves a result and claims no C type (doc/adr-scratch-result.md);
-# D165's hole typedef states a slot the body never reads and claims none either (doc/adr-call-boundary.md);
-# D265's word typedef states an integer's width and no sign, alone or as a pointee;
-# D610's unproven parameter typedef states a parameter's carrier, its cause on the proof line.
-UNPROVEN_RESULT = re.compile(r"r2sleigh_result_u\d+|r2sleigh_unread_[uf]\d+|r2sleigh_unproven_u\d+")
-UNSTATED_WORD = re.compile(r"r2sleigh_word_u(\d+)")
-
-
-def unproven(actual: c_types.CType) -> bool:
-    """A type spelled through a carrier or hole typedef: the engine marks it unproven, so it is no silent claim."""
-    return actual.kind == c_types.NAMED and UNPROVEN_RESULT.fullmatch(actual.name) is not None
-
-
-def unstated_sign(expected: c_types.CType, actual: c_types.CType) -> bool:
-    """The word typedef where the source has an integer of its width, at the same pointer depth: only the sign is left
-    unstated, which the word marks."""
-    while expected.kind == actual.kind == c_types.PTR and expected.target is not None and actual.target is not None:
-        expected, actual = expected.target, actual.target
-    word = UNSTATED_WORD.fullmatch(actual.name) if actual.kind == c_types.NAMED else None
-    return word is not None and expected.kind == c_types.INT and expected.width * 8 == int(word.group(1))
-
-
-def claimed(actual: c_types.CType) -> c_types.CType:
-    """The word typedef as the unsigned integer it is: everywhere it does not stand for an unstated sign, it claims that
-    integer, so a pointer or width it gets wrong is graded as any other spelling's."""
-    if actual.kind == c_types.PTR and actual.target is not None:
-        return dataclasses.replace(actual, target=claimed(actual.target))
-    word = UNSTATED_WORD.fullmatch(actual.name) if actual.kind == c_types.NAMED else None
-    if word is None:
-        return actual
-    return c_types.CType(c_types.INT, int(word.group(1)) // 8, False)
-
-
-def verdict(expected: c_types.CType, actual: c_types.CType, marked: bool) -> tuple[str, str | None, c_types.CType]:
-    """One stated type against the source's: ``correct``, ``marked`` or ``silent``, the bucket of a wrong one, and the
-    type the engine claims; ``marked`` is whether the function's record tells a reader not to trust it."""
-    if actual == expected:
-        return "correct", None, actual
-    word = unstated_sign(expected, actual)
-    actual = actual if word else claimed(actual)
-    how = "marked" if marked or unproven(actual) or word else "silent"
-    return how, "unstated_sign" if word else c_types.classify(expected, actual), actual
-
-
 @dataclass
 class Tally:
     """What `score` records beyond the four counts."""
 
-    # The silent errors, spelled as the baseline records them.
-    silent: list[str] = field(default_factory=list)
+    # The silent errors, each with its function's entry, spelled as the baseline records them.
+    silent: list[tuple[int, str]] = field(default_factory=list)
     # The correct facts, spelled as the baseline records them: the ratchet `correct` cannot fall under (D786).
     correct: list[str] = field(default_factory=list)
     # Marked and silent errors by role and bucket.
@@ -330,7 +250,7 @@ def score(truth: dict[int, Declared],
     counts = {"correct": 0, "missing": 0, "marked_wrong": 0, "silently_wrong": 0}
     tally = tally if tally is not None else Tally()
 
-    def judge(label: str, role: str, expected: c_types.CType, actual: c_types.CType | None, seen: Seen | None) -> None:
+    def judge(addr: int, label: str, role: str, expected: c_types.CType, actual: c_types.CType | None, seen: Seen | None) -> None:
         """One fact. `actual` is None where the engine says nothing, which includes a function it did not render."""
         if actual is None:
             counts["missing"] += 1
@@ -347,7 +267,7 @@ def score(truth: dict[int, Declared],
         if not marked:
             # A silent error has to be nameable, or a gate that catches one
             # tells nobody which fact to go and look at.
-            tally.silent.append(f"{label}: expected {c_types.spell(expected)!r}, said {c_types.spell(actual)!r}")
+            tally.silent.append((addr, f"{label}: expected {c_types.spell(expected)!r}, said {c_types.spell(actual)!r}"))
 
     for addr, source in truth.items():
         seen = recovered.get(addr)
@@ -357,7 +277,7 @@ def score(truth: dict[int, Declared],
             for index, expected in enumerate(source.params)
         ]
         for label, role, expected, actual in facts:
-            judge(f"{source.name} {label}", role, expected, actual, seen)
+            judge(addr, f"{source.name} {label}", role, expected, actual, seen)
         if seen is not None:
             presence(tally, source.ret, seen.proto.ret, seen)
     return counts
@@ -380,6 +300,36 @@ def cause_is_stated(cause: object) -> bool:
     """A recorded cause is words about the fact: not a blank, a promise to write one, or a one-word shrug."""
     words = re.findall(r"\w+", cause) if isinstance(cause, str) else []
     return len(words) >= MIN_CAUSE_WORDS and words[0].lower() not in PLACEHOLDERS
+
+
+ADDRESS = re.compile(r"\b0x[0-9a-f]+\b")
+
+
+def read_judged(path: Path) -> dict[tuple[int, str], str]:
+    """Each judged fact, keyed on its function's entry and spelling, and its disassembly reason (D802)."""
+    try:
+        entries = list(json.loads(path.read_text())["facts"])
+    except (OSError, json.JSONDecodeError, KeyError, TypeError) as error:
+        raise Unjudgeable(f"{path}: {error!r}") from error
+    judged: dict[tuple[int, str], str] = {}
+    for entry in entries:  # a dict or string in place of the list yields entries that are no dict, refused below
+        fact, reason, at = (entry.get("fact"), entry.get("reason"), entry.get("entry")) if isinstance(entry, dict) else (None,) * 3
+        if not isinstance(fact, str) or not fact:
+            raise Unjudgeable(f"{path}: an entry names no fact")
+        # A name is no identity: two functions may share one, so a verdict names the entry it read (D802).
+        if not isinstance(at, str) or not ADDRESS.fullmatch(at):
+            raise Unjudgeable(f"{path}: {fact} names no function entry")
+        if (int(at, 16), fact) in judged:
+            raise Unjudgeable(f"{path}: {fact} at {at} is judged twice")
+        # A verdict from the disassembly cites the instructions it read, not only words about them.
+        if not cause_is_stated(reason) or not ADDRESS.search(reason):
+            raise Unjudgeable(f"{path}: {fact} has no disassembly reason citing an instruction address")
+        judged[int(at, 16), fact] = reason
+    return judged
+
+
+class Unjudgeable(Exception):
+    """A judged list the gate cannot read: a refusal, never an empty list."""
 
 
 def ordered(tally: dict[str, dict[str, int]]) -> dict[str, dict[str, int]]:
@@ -441,7 +391,13 @@ def grade() -> int:
                         help="the silent errors already recorded, each with a cause, and the correct facts")
     parser.add_argument("--accept-baseline", action="store_true",
                         help="record this run's silent errors, after reading them")
+    parser.add_argument("--judged", type=Path,
+                        help="the silent errors that are the grader's fault, each with its disassembly reason (D802)")
     args = parser.parse_args()
+    try:
+        judged = read_judged(args.judged) if args.judged else {}
+    except Unjudgeable as error:
+        return refuse(f"the judged list is unreadable: {error}")
 
     try:
         called = listing(args.debug_build, args.r2s)
@@ -475,7 +431,10 @@ def grade() -> int:
     tally = Tally()
     entries = {sub.low_pc for sub in placed}
     buckets = score(truth, recovered, tally)
-    silent = tally.silent
+    # The grader's faults are counted apart; everything else silent is r2s's and stays a silent error.
+    silent = [fact for at, fact in tally.silent if (at, fact) not in judged]
+    seen_judged = [fact for at, fact in tally.silent if (at, fact) in judged]
+    stale = sorted(f"{fact} at {at:#x}" for at, fact in set(judged) - set(tally.silent))
 
     asserted = buckets["correct"] + buckets["silently_wrong"]
     facts = sum(buckets.values())  # a graded function states its result, so a gradable build has a fact
@@ -495,12 +454,18 @@ def grade() -> int:
             round(1 - (buckets["silently_wrong"] - qualifier) / (asserted - qualifier), 4) if asserted > qualifier else 1.0
         ),
         "silent": silent,
+        "judged": seen_judged,
         "silent_buckets": ordered(tally.wrong.get("silent", {})),
         "marked_buckets": ordered(tally.wrong.get("marked", {})),
         "marked_sign": sum(kinds.get("unstated_sign", 0) for kinds in tally.wrong.get("marked", {}).values()),
         "return_presence": tally.presence,
     }
     print(json.dumps(report, indent=2))
+    if args.judged:
+        print(f"correct {len(tally.correct)}, judged {len(seen_judged)} (the grader's), silent {len(silent)} (r2s's)",
+              file=sys.stderr)
+    for fact in stale:
+        print(f"JUDGED BUT NOT SILENT: {fact}: remove it from the judged list", file=sys.stderr)
     if args.json:
         args.json.write_text(json.dumps(report, indent=2) + "\n")
 
@@ -525,7 +490,7 @@ def grade() -> int:
         uncaused = [fact for fact in silent if fact not in why]
         for fact in uncaused:
             print(f"NO CAUSE: {fact}", file=sys.stderr)
-        return 1 if uncaused else 0
+        return 1 if uncaused or stale else 0
 
     # A recorded silent error has a recorded cause, an unrecorded one is the failure this harness exists to catch.
     # The multiset keeps two functions that share a name apart; with no baseline every silent error is new.
@@ -550,7 +515,7 @@ def grade() -> int:
     unrecorded = bool(recorded) and "correct" not in recorded
     if unrecorded:
         print("NO CORRECT FACTS RECORDED: the baseline predates the ratchet", file=sys.stderr)
-    failed = bool(new_silent or uncaused or lost or unrecorded)
+    failed = bool(new_silent or uncaused or lost or unrecorded or stale)
     if (fixed or gained or unrecorded) and not (new_silent or lost):
         print("re-record the baseline with --accept-baseline", file=sys.stderr)
     return 1 if failed else 0

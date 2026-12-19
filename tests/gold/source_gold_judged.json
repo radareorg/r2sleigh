@@ -1,0 +1,60 @@
+{
+ "note": "Source-gold silent errors that are the grader's fault (D802, ruling 2026-12-17; doc/adr-dwarf-truth.md, \"Source-gold's judged list\"): each names the fact, its function's entry and the instructions of tests/corpus/hashes.c at gcc 13.3 -O0 that show the machine code cannot state what the source declared. An error that is r2s's fault never goes here: it stays a silent error in source_gold_baseline.json.",
+ "facts": [
+  {
+   "fact": "fnv1a32 parameter 0: expected 'const uint8_t*', said 'uint8_t*'",
+   "entry": "0x1169",
+   "reason": "p is spilled at 0x1171 and only read (0x1195 movzx eax, BYTE PTR [rax]); no store or call takes it, and a const pointee compiles to the same bytes, so the qualifier is not in the code"
+  },
+  {
+   "fact": "fnv1a64 parameter 0: expected 'const uint8_t*', said 'uint8_t*'",
+   "entry": "0x11be",
+   "reason": "p is spilled at 0x11c6 and only read (0x11f1 movzx eax, BYTE PTR [rax]); no store or call takes it, and a const pointee compiles to the same bytes, so the qualifier is not in the code"
+  },
+  {
+   "fact": "djb2 parameter 0: expected 'const uint8_t*', said 'uint8_t*'",
+   "entry": "0x1226",
+   "reason": "p is spilled at 0x122e and only read (0x1260 movzx eax, BYTE PTR [rax]); no store or call takes it, and a const pointee compiles to the same bytes, so the qualifier is not in the code"
+  },
+  {
+   "fact": "sdbm parameter 0: expected 'const uint8_t*', said 'uint8_t*'",
+   "entry": "0x127f",
+   "reason": "p is spilled at 0x1287 and only read (0x12ab movzx eax, BYTE PTR [rax]); no store or call takes it, and a const pointee compiles to the same bytes, so the qualifier is not in the code"
+  },
+  {
+   "fact": "adler32 parameter 0: expected 'const uint8_t*', said 'uint8_t*'",
+   "entry": "0x12db",
+   "reason": "p is spilled at 0x12e3 and only read (0x130e movzx eax, BYTE PTR [rax]); no store or call takes it, and a const pointee compiles to the same bytes, so the qualifier is not in the code"
+  },
+  {
+   "fact": "fletcher32 parameter 0: expected 'const uint16_t*', said 'uint16_t*'",
+   "entry": "0x1381",
+   "reason": "p is spilled at 0x1389 and only read (0x13bb movzx eax, WORD PTR [rax]); no store or call takes it, and a const pointee compiles to the same bytes, so the qualifier is not in the code"
+  },
+  {
+   "fact": "crc32_bitwise parameter 0: expected 'const uint8_t*', said 'uint8_t*'",
+   "entry": "0x144a",
+   "reason": "p is spilled at 0x1452 and only read (0x1476 movzx eax, BYTE PTR [rax]); no store or call takes it, and a const pointee compiles to the same bytes, so the qualifier is not in the code"
+  },
+  {
+   "fact": "crc32_table parameter 0: expected 'const uint8_t*', said 'uint8_t*'",
+   "entry": "0x152b",
+   "reason": "p is spilled at 0x1533 and only read (0x1557 movzx eax, BYTE PTR [rax]; 0x1574 reads crc_tab, not p); no store or call takes it, so the const qualifier is not in the code"
+  },
+  {
+   "fact": "murmur3_32 parameter 0: expected 'const uint8_t*', said 'void*'",
+   "entry": "0x15b3",
+   "reason": "p is read at two widths, 4 bytes at 0x1616 (mov eax, DWORD PTR [rax], the inlined memcpy) and 1 byte at 0x16c1, 0x16d5 and 0x16e5 (movzx, the tail), so no one pointee is in the code; void* states only the pointer, which is right"
+  },
+  {
+   "fact": "pearson return: expected 'uint8_t', said 'uint32_t'",
+   "entry": "0x1e95",
+   "reason": "the callee writes 32 bits, 0x1ee6 movzx eax, BYTE PTR [rbp-0x9], the byte zero-filled; uint32_t is that value exactly, and the caller's 8-bit read (0x2248 movzx eax, al) does not bound the width (D721 R3, doc/adr-result-side.md)"
+  },
+  {
+   "fact": "unaligned_words parameter 0: expected 'const uint8_t*', said 'void*'",
+   "entry": "0x1f77",
+   "reason": "p is read at two widths, 4 bytes at 0x1fba (mov eax, DWORD PTR [rax], the inlined memcpy) and 1 byte at 0x1fee (movzx, the tail), so no one pointee is in the code; void* states only the pointer, which is right"
+  }
+ ]
+}

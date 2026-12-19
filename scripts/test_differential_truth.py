@@ -26,6 +26,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "tests" / "equiv"))
 import c_types as ct  # noqa: E402
 import differential_truth as dt  # noqa: E402
+import source_verdict as sv  # noqa: E402
 import dwarf  # noqa: E402
 from test_c_types import GCC, Graph  # noqa: E402
 
@@ -123,7 +124,7 @@ def shell(builds: dict[pathlib.Path, dict[int, Fn]], indent: int | None = None, 
                 out.append(json.dumps(functions[at].record, indent=indent) + "\n" + (after + "\n" if after else ""))
         return completed("".join(out), stderr)
 
-    return mock.patch.object(dt, "r2s", side_effect=run)
+    return mock.patch.object(sv, "r2s", side_effect=run)
 
 
 def run_main(source: dict[int, str] | Source, stripped: dict[int, Fn], *extra: str, listed: set[int] | None = None,
@@ -278,13 +279,13 @@ class Answers(unittest.TestCase):
                 print(sys.argv[1:])
                 print("noise", file=sys.stderr)
             """)
-            proc = dt.r2s(pathlib.Path("some binary"), "aflj; pdd", shell_bin)
+            proc = sv.r2s(pathlib.Path("some binary"), "aflj; pdd", shell_bin)
         self.assertEqual(proc.stdout, "['-q', '-c', 'aflj; pdd', 'some binary']\n")
         self.assertEqual(proc.stderr, "noise\n")
 
     def test_the_shell_is_given_half_an_hour(self) -> None:
         with mock.patch.object(dt.subprocess, "run", return_value=completed()) as run:
-            dt.r2s(pathlib.Path("b"), "aflj", "r2s")
+            sv.r2s(pathlib.Path("b"), "aflj", "r2s")
         self.assertEqual(run.call_args.kwargs["timeout"], 1800)
         self.assertEqual(run.call_args.args[0], ["r2s", "-q", "-c", "aflj", "b"])
 
@@ -299,7 +300,7 @@ class Answers(unittest.TestCase):
                 else:
                     print(json.dumps({record!r}))
             """)
-            self.assertEqual(dt.listing(pathlib.Path("b"), shell_bin), {4096: "fcn.x"})
+            self.assertEqual(sv.listing(pathlib.Path("b"), shell_bin), {4096: "fcn.x"})
             answer = dt.ask(pathlib.Path("b"), 0x1000, shell_bin)
         self.assertEqual(answer.kind, "output")
         self.assertEqual(answer.record["definition"], "fcn_1000")
@@ -334,16 +335,16 @@ class Answers(unittest.TestCase):
                              ("an address that is no number", '[{"addr": "0x10", "name": "x"}]'),
                              ("a name that is no string", '[{"addr": 16, "name": null}]'),
                              ("a name that is a number", '[{"addr": 16, "name": 5}]'), ("empty", "")]:
-            with self.subTest(what=what), mock.patch.object(dt, "r2s", return_value=completed(stdout)):
-                with self.assertRaises(dt.Unreadable) as raised:
-                    dt.listing(pathlib.Path("b"), "r2s")
+            with self.subTest(what=what), mock.patch.object(sv, "r2s", return_value=completed(stdout)):
+                with self.assertRaises(sv.Unreadable) as raised:
+                    sv.listing(pathlib.Path("b"), "r2s")
                 self.assertEqual(raised.exception.command, "aflj")
 
     def test_a_listing_with_no_shell_or_no_answer_in_time_is_unreadable(self) -> None:
         for error in (FileNotFoundError(2, "No such file"), subprocess.TimeoutExpired("r2s", 1800)):
-            with self.subTest(error=error), mock.patch.object(dt, "r2s", side_effect=error):
-                with self.assertRaises(dt.Unreadable) as raised:
-                    dt.listing(pathlib.Path("b"), "r2s")
+            with self.subTest(error=error), mock.patch.object(sv, "r2s", side_effect=error):
+                with self.assertRaises(sv.Unreadable) as raised:
+                    sv.listing(pathlib.Path("b"), "r2s")
                 self.assertIn("r2s did not answer", raised.exception.causes[""])
 
     def test_an_r2s_that_runs_past_its_deadline_fails_the_gate(self) -> None:
@@ -357,7 +358,7 @@ class Answers(unittest.TestCase):
         argv = ["differential_truth.py", "--debug-build", "debug", "--stripped-build", "stripped"]
         with (
             mock.patch.object(sys, "argv", argv),
-            mock.patch.object(dt, "r2s", side_effect=slow),
+            mock.patch.object(sv, "r2s", side_effect=slow),
             mock.patch.object(dt, "read_dwarf", side_effect=source.read),
             mock.patch.object(dt, "build_id", return_value="6b1d"),
             contextlib.redirect_stdout(out),
@@ -373,7 +374,7 @@ class Answers(unittest.TestCase):
         argv = ["differential_truth.py", "--debug-build", "debug", "--stripped-build", "stripped"]
         with (
             mock.patch.object(sys, "argv", argv),
-            mock.patch.object(dt, "r2s", return_value=completed("not a list")),
+            mock.patch.object(sv, "r2s", return_value=completed("not a list")),
             mock.patch.object(dt, "read_dwarf", side_effect=source.read),
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(err),
@@ -917,7 +918,7 @@ class Placement(unittest.TestCase):
         self.assertIn("recovered no function", err)
 
     def test_no_readelf_fails_the_gate_and_names_it(self) -> None:
-        unreadable = dt.Unreadable(DEBUG, "readelf", {"": "[Errno 2] No such file or directory: 'readelf'"})
+        unreadable = sv.Unreadable(DEBUG, "readelf", {"": "[Errno 2] No such file or directory: 'readelf'"})
         out, err = io.StringIO(), io.StringIO()
         argv = ["differential_truth.py", "--debug-build", "debug", "--stripped-build", "stripped"]
         with (
@@ -995,7 +996,7 @@ class ReadingDwarf(unittest.TestCase):
         for error in (FileNotFoundError(2, "No such file or directory", "readelf"), RuntimeError("readelf failed on d")):
             with (self.subTest(error=error), mock.patch.object(dt.Dwarf, "read", side_effect=error),
                   mock.patch.object(dt, "loaded_code", return_value=[range(0x1000, 0x1010)])):
-                with self.assertRaises(dt.Unreadable) as raised:
+                with self.assertRaises(sv.Unreadable) as raised:
                     dt.read_dwarf(pathlib.Path("debug"), "")
                 self.assertEqual(raised.exception.command, "readelf")
                 self.assertIn(str(error), raised.exception.causes[""])
@@ -1007,7 +1008,7 @@ class ReadingDwarf(unittest.TestCase):
             mock.patch.object(dt.Dwarf, "read", return_value=reading),
             mock.patch.object(dt, "function_symbols", return_value={}),
             mock.patch.object(dt, "loaded_code", return_value=[range(0x1000, 0x1010)]),
-            self.assertRaises(dt.Unreadable) as raised,
+            self.assertRaises(sv.Unreadable) as raised,
         ):
             dt.read_dwarf(pathlib.Path("debug"), "")
         self.assertIn("a cycle", raised.exception.causes[""])
@@ -1238,7 +1239,7 @@ class OneProgram(unittest.TestCase):
                 self.assertEqual(dt.build_id(pathlib.Path("debug"), "g"), expected)
             self.assertEqual(run.call_args.args[0], ["greadelf", "--wide", "--notes", "debug"])
         with mock.patch.object(dt.subprocess, "run", side_effect=FileNotFoundError(2, "No such file", "readelf")):
-            with self.assertRaises(dt.Unreadable):
+            with self.assertRaises(sv.Unreadable):
                 dt.build_id(pathlib.Path("debug"), "")
 
 
@@ -1519,13 +1520,98 @@ class Baseline(unittest.TestCase):
             self.assertEqual(path.read_text(), json.dumps(report, indent=2) + "\n")
 
 
+class Judged(unittest.TestCase):
+    """A silent error that is the grader's fault is counted apart, by its disassembly reason; no other is (D802)."""
+
+    SOURCE = {0x1000: "int32_t f(void)"}
+    WRONG = {0x1000: fn("uint64_t fcn_1000(void)")}
+    KEY = Baseline.KEY
+    REASON = "0x1000 mov eax, 1: the body writes a 64-bit word"
+    ENTRY = {"entry": "0x1000"}
+
+    def judge(self, directory: str, facts: list) -> pathlib.Path:
+        path = pathlib.Path(directory) / "judged.json"
+        path.write_text(json.dumps({"facts": facts}))
+        return path
+
+    def run_judged(self, facts: list, *extra: str, stripped=None, source=None) -> tuple[int, dict | None, str]:
+        with tempfile.TemporaryDirectory() as directory:
+            baseline = pathlib.Path(directory) / "baseline.json"
+            baseline.write_text(json.dumps({"silent": [], "why": {}, "correct": []}))
+            return run_main(source or self.SOURCE, stripped or self.WRONG, "--baseline", str(baseline),
+                            "--judged", str(self.judge(directory, facts)), *extra)
+
+    def test_a_judged_error_is_counted_apart_and_passes(self) -> None:
+        code, report, err = self.run_judged([{"fact": self.KEY, **self.ENTRY, "reason": self.REASON}])
+        self.assertEqual(code, 0, err)
+        self.assertEqual((report["silent"], report["judged"]), ([], [self.KEY]))
+        self.assertEqual(report["facts"]["silently_wrong"], 1, "soundness still counts a judged error")
+        self.assertIn("correct 0, judged 1 (the grader's), silent 0 (r2s's)", err)
+
+    def test_an_unjudged_silent_error_still_fails(self) -> None:
+        other = "g return: expected 'int32_t', said 'uint64_t'"
+        code, report, err = self.run_judged([{"fact": other, **self.ENTRY, "reason": self.REASON}])
+        self.assertEqual(code, 1)
+        self.assertEqual(report["silent"], [self.KEY])
+        self.assertIn(f"SILENT ERROR: {self.KEY}", err)
+
+    def test_a_judged_entry_no_longer_silent_fails_until_removed(self) -> None:
+        for extra in ((), ("--accept-baseline",)):
+            with self.subTest(extra=extra):
+                code, _, err = self.run_judged([{"fact": self.KEY, **self.ENTRY, "reason": self.REASON}], *extra,
+                                               stripped={0x1000: fn(RIGHT)})
+                self.assertEqual(code, 1)
+                self.assertIn(f"JUDGED BUT NOT SILENT: {self.KEY} at 0x1000", err)
+
+    def test_a_judgement_exempts_only_the_function_at_its_entry(self) -> None:
+        # Two functions named `helper` with the same mismatch: the verdict read one of them, not both.
+        source = {0x1000: "int32_t helper(void)", 0x2000: "int32_t helper(void)"}
+        stripped = {0x1000: fn("uint64_t fcn_1000(void)"), 0x2000: fn("uint64_t fcn_2000(void)", addr=0x2000)}
+        fact = "helper return: expected 'int32_t', said 'uint64_t'"
+        code, report, err = self.run_judged([{"fact": fact, **self.ENTRY, "reason": self.REASON}], stripped=stripped,
+                                            source=source)
+        self.assertEqual(code, 1, err)
+        self.assertEqual((report["silent"], report["judged"]), ([fact], [fact]))
+        self.assertIn(f"SILENT ERROR: {fact}", err)
+
+    def test_a_verdict_without_a_disassembly_reason_refuses_to_score(self) -> None:
+        for facts in ([{"fact": self.KEY, **self.ENTRY, "reason": "the grader is wrong here"}],
+                      [{"fact": self.KEY, **self.ENTRY, "reason": "0x1000"}],
+                      [{"fact": self.KEY}], [{"reason": self.REASON}], [{"fact": "", "reason": self.REASON}],
+                      [{"fact": self.KEY, **self.ENTRY, "reason": self.REASON}] * 2, ["a fact"], {"fact": self.KEY},
+                      [{"fact": self.KEY, "reason": self.REASON}], [{"fact": self.KEY, "entry": 4096, "reason": self.REASON}],
+                      [{"fact": self.KEY, "entry": "f", "reason": self.REASON}]):
+            with self.subTest(facts=facts):
+                code, report, err = self.run_judged(facts)
+                self.assertEqual(code, 2)
+                self.assertIsNone(report)
+                self.assertIn("refusing to score: the judged list is unreadable", err)
+
+    def test_an_unreadable_judged_list_refuses_to_score(self) -> None:
+        for text in ("not json", "{}", "[]", '{"facts": 3}', '{"facts": null}'):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as directory:
+                path = pathlib.Path(directory) / "judged.json"
+                path.write_text(text)
+                code, _, err = run_main(self.SOURCE, self.WRONG, "--judged", str(path))
+                self.assertEqual(code, 2, err)
+        code, _, err = run_main(self.SOURCE, self.WRONG, "--judged", "/nonexistent/judged.json")
+        self.assertEqual(code, 2, err)
+
+    def test_the_committed_list_is_readable_and_names_each_fact_once(self) -> None:
+        path = pathlib.Path(__file__).resolve().parents[1] / "tests" / "gold" / "source_gold_judged.json"
+        judged = dt.read_judged(path)
+        self.assertEqual(len(judged), len(json.loads(path.read_text())["facts"]))
+        recorded = json.loads((path.parent / "source_gold_baseline.json").read_text())
+        self.assertFalse({fact for _, fact in judged} & set(recorded["silent"]), "a fact is judged or silent, never both")
+
+
 class ReportShape(unittest.TestCase):
     def test_the_report_names_what_it_graded(self) -> None:
         code, report, _ = run_main({0x1000: INT}, {0x1000: fn(RIGHT)})
         self.assertEqual(list(report), [
             "functions_in_dwarf", "functions_in_truth", "functions_recovered", "ungradable", "without_dwarf",
             "facts", "correct", "recovery_rate", "soundness_rate", "soundness_without_qualifier", "silent",
-            "silent_buckets",
+            "judged", "silent_buckets",
             "marked_buckets", "marked_sign", "return_presence"])
         self.assertEqual(list(report["return_presence"]), list(dt.PRESENCE))
 

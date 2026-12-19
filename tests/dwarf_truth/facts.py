@@ -22,7 +22,7 @@ from truth import c_types, scalar  # noqa: E402
 
 sys.path.insert(0, str(corpus.REPO / "scripts"))
 sys.path.insert(0, str(corpus.REPO / "tests" / "equiv"))
-import differential_truth  # noqa: E402
+import source_verdict  # noqa: E402
 import r2s_batch  # noqa: E402
 
 CLASSES = (
@@ -240,7 +240,7 @@ def slot_of(name: str, location: str) -> int | None:
 def judge_type(cls: str, label: str, expected: c_types.CType, actual: c_types.CType | None, marked: bool) -> Fact:
     if actual is None:
         return Fact(cls, "missing", label)
-    how, bucket, claimed = differential_truth.verdict(expected, actual, marked)
+    how, bucket, claimed = source_verdict.verdict(expected, actual, marked)
     verdict = {"correct": "correct", "marked": "marked", "silent": "silently_wrong"}[how]
     return Fact(cls, verdict, label, bucket or "",
                 f": expected {c_types.spell(expected)!r}, said {c_types.spell(claimed)!r}")
@@ -280,7 +280,7 @@ def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CTy
             yield Fact("struct.member", "missing", label)
         elif overlap:
             # A member stated through a carrier or hole typedef is r2s's own doubt about that member.
-            doubted = differential_truth.unproven(overlap[0][2])
+            doubted = source_verdict.unproven(overlap[0][2])
             yield Fact("struct.member", "marked" if doubted else "silently_wrong", label, "misplaced",
                        f": expected {size} bytes at {offset}, said {overlap[0][1]} at {overlap[0][0]}")
         else:

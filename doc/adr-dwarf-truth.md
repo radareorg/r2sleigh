@@ -20,7 +20,7 @@ and equivalence gates own:
 | Fact | Owner reused |
 |---|---|
 | reading DWARF (`readelf`), placing a function at its entry | `tests/equiv/dwarf.py` (`Dwarf`, `placed`, `function_symbols`) |
-| spelling and comparing C types, the word/carrier typedefs that mark doubt | `scripts/c_types.py`, `differential_truth.verdict` |
+| spelling and comparing C types, the word/carrier typedefs that mark doubt | `scripts/c_types.py`, `source_verdict.verdict` |
 | asking r2s for many functions and reading `pddj` | `tests/equiv/r2s_batch.py` |
 | compilers, sysroots, strip, the toolchain record | `tests/equiv/target.py` (`X86_64`, `AARCH64`) |
 
@@ -99,7 +99,7 @@ A fact is marked only by r2s's doubt about that fact, never by a residual elsewh
 
 | Fact | Marked by |
 |---|---|
-| a type (return, parameter, slot, member) | its spelling: a carrier, hole, unproven or word typedef (`differential_truth.verdict`) |
+| a type (return, parameter, slot, member) | its spelling: a carrier, hole, unproven or word typedef (`source_verdict.verdict`) |
 | `signature.return` | also an `unproven-return` or `unspecified-above` residual, or an `UnprovenReturn` gap |
 | `signature.param_count` | an `unadmitted-argument` residual or unassigned read, or a `variadic-tail` read |
 | a member r2s lays at the wrong offset | its member spelled through a carrier or hole typedef |
@@ -236,6 +236,28 @@ not report, which were not counted at all.
 
 The per-build numbers are `tests/dwarf_truth/baseline.json`; `grade.py` prints them per architecture, level and
 program.
+
+## Source-gold's judged list
+
+D802 (ruling 2026-12-17). A source-gold silent error is either r2s's or the grader's. The grader's is a fact the
+machine code cannot state: `tests/gold/source_gold_judged.json` names it, its function's entry and the instructions
+read to judge it, and `differential_truth.py --judged` counts it apart (`judged` in the report, beside `correct` and
+`silent`). A verdict is keyed on the entry and the fact: two functions may share a name and a mismatch, and a verdict
+read one of them. Soundness still counts it. An entry with no instruction address in its reason refuses to score, and an
+entry the run no longer sees fails until it is removed. Any other silent error is r2s's and stays in the baseline.
+
+Verdicts on hashes.c at gcc 13.3 -O0, 13 silent errors:
+
+- Grader's, 8: `const` on a read-only pointee (`fnv1a32`, `fnv1a64`, `djb2`, `sdbm`, `adler32`, `fletcher32`,
+  `crc32_bitwise`, `crc32_table`). The body spills the pointer and only loads through it; a `const` pointee compiles to
+  the same bytes, and an unwritten pointer is valid C without it.
+- Grader's, 2: `void*` for `murmur3_32` and `unaligned_words`. The body reads the pointee at 4 bytes (the inlined
+  `memcpy`) and at 1 byte (the tail), so no one pointee is in the code; `void*` states only the pointer.
+- Grader's, 1: `pearson` returns `uint32_t` for `uint8_t`. The callee writes `eax` zero-filled from a byte, which
+  `uint32_t` states exactly; the caller's 8-bit read does not bound the width (D721 R3, adr-result-side.md).
+- r2s's, 2: `xxhash32` `p` and `siphash24` `in` stay `uint64_t`. Each is dereferenced and advanced in its spill slot
+  inside a loop; r2ssa `address.rs` carries at a join only what its inputs agree on, so the loop head loses the
+  parameter base and no access is attributed. These stay silent errors until a loop-advanced pointer keeps its base.
 
 ## Validation
 
