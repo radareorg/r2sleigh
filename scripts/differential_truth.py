@@ -46,6 +46,12 @@ that scores a function it could not read grades a guess.
 A baseline records the silent errors, each with its cause, and the correct
 facts. The gate fails on a silent error it does not record and on a recorded
 correct fact that is no longer correct: either moves only by a re-record.
+
+A judged list (`--judged`, D802) holds the silent errors that are the grader's
+fault: the machine code cannot state what the source declared, and each entry
+says so from the disassembly, citing its instructions. A judged error is
+counted apart from the silent errors, which are r2s's; soundness still counts
+both. A judged entry the run no longer sees fails the gate until it is removed.
 """
 
 from __future__ import annotations
@@ -382,6 +388,33 @@ def cause_is_stated(cause: object) -> bool:
     return len(words) >= MIN_CAUSE_WORDS and words[0].lower() not in PLACEHOLDERS
 
 
+ADDRESS = re.compile(r"\b0x[0-9a-f]+\b")
+
+
+def read_judged(path: Path) -> dict[str, str]:
+    """Each judged fact and its disassembly reason, in `tests/dwarf_truth/judged.json`'s shape (D802)."""
+    try:
+        entries = list(json.loads(path.read_text())["facts"])
+    except (OSError, json.JSONDecodeError, KeyError, TypeError) as error:
+        raise Unjudgeable(f"{path}: {error!r}") from error
+    judged: dict[str, str] = {}
+    for entry in entries:  # a dict or string in place of the list yields entries that are no dict, refused below
+        fact, reason = (entry.get("fact"), entry.get("reason")) if isinstance(entry, dict) else (None, None)
+        if not isinstance(fact, str) or not fact:
+            raise Unjudgeable(f"{path}: an entry names no fact")
+        if fact in judged:
+            raise Unjudgeable(f"{path}: {fact} is judged twice")
+        # A verdict from the disassembly cites the instructions it read, not only words about them.
+        if not cause_is_stated(reason) or not ADDRESS.search(reason):
+            raise Unjudgeable(f"{path}: {fact} has no disassembly reason citing an instruction address")
+        judged[fact] = reason
+    return judged
+
+
+class Unjudgeable(Exception):
+    """A judged list the gate cannot read: a refusal, never an empty list."""
+
+
 def ordered(tally: dict[str, dict[str, int]]) -> dict[str, dict[str, int]]:
     """A tally with its keys sorted, so a report diffs the same on every run."""
     return {role: dict(sorted(kinds.items())) for role, kinds in sorted(tally.items())}
@@ -441,7 +474,13 @@ def grade() -> int:
                         help="the silent errors already recorded, each with a cause, and the correct facts")
     parser.add_argument("--accept-baseline", action="store_true",
                         help="record this run's silent errors, after reading them")
+    parser.add_argument("--judged", type=Path,
+                        help="the silent errors that are the grader's fault, each with its disassembly reason (D802)")
     args = parser.parse_args()
+    try:
+        judged = read_judged(args.judged) if args.judged else {}
+    except Unjudgeable as error:
+        return refuse(f"the judged list is unreadable: {error}")
 
     try:
         called = listing(args.debug_build, args.r2s)
@@ -475,7 +514,10 @@ def grade() -> int:
     tally = Tally()
     entries = {sub.low_pc for sub in placed}
     buckets = score(truth, recovered, tally)
-    silent = tally.silent
+    # The grader's faults are counted apart; everything else silent is r2s's and stays a silent error.
+    silent = [fact for fact in tally.silent if fact not in judged]
+    seen_judged = [fact for fact in tally.silent if fact in judged]
+    stale = sorted(set(judged) - set(seen_judged))
 
     asserted = buckets["correct"] + buckets["silently_wrong"]
     facts = sum(buckets.values())  # a graded function states its result, so a gradable build has a fact
@@ -495,12 +537,18 @@ def grade() -> int:
             round(1 - (buckets["silently_wrong"] - qualifier) / (asserted - qualifier), 4) if asserted > qualifier else 1.0
         ),
         "silent": silent,
+        "judged": seen_judged,
         "silent_buckets": ordered(tally.wrong.get("silent", {})),
         "marked_buckets": ordered(tally.wrong.get("marked", {})),
         "marked_sign": sum(kinds.get("unstated_sign", 0) for kinds in tally.wrong.get("marked", {}).values()),
         "return_presence": tally.presence,
     }
     print(json.dumps(report, indent=2))
+    if args.judged:
+        print(f"correct {len(tally.correct)}, judged {len(seen_judged)} (the grader's), silent {len(silent)} (r2s's)",
+              file=sys.stderr)
+    for fact in stale:
+        print(f"JUDGED BUT NOT SILENT: {fact}: remove it from the judged list", file=sys.stderr)
     if args.json:
         args.json.write_text(json.dumps(report, indent=2) + "\n")
 
@@ -525,7 +573,7 @@ def grade() -> int:
         uncaused = [fact for fact in silent if fact not in why]
         for fact in uncaused:
             print(f"NO CAUSE: {fact}", file=sys.stderr)
-        return 1 if uncaused else 0
+        return 1 if uncaused or stale else 0
 
     # A recorded silent error has a recorded cause, an unrecorded one is the failure this harness exists to catch.
     # The multiset keeps two functions that share a name apart; with no baseline every silent error is new.
@@ -550,7 +598,7 @@ def grade() -> int:
     unrecorded = bool(recorded) and "correct" not in recorded
     if unrecorded:
         print("NO CORRECT FACTS RECORDED: the baseline predates the ratchet", file=sys.stderr)
-    failed = bool(new_silent or uncaused or lost or unrecorded)
+    failed = bool(new_silent or uncaused or lost or unrecorded or stale)
     if (fixed or gained or unrecorded) and not (new_silent or lost):
         print("re-record the baseline with --accept-baseline", file=sys.stderr)
     return 1 if failed else 0

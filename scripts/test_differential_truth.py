@@ -1519,13 +1519,84 @@ class Baseline(unittest.TestCase):
             self.assertEqual(path.read_text(), json.dumps(report, indent=2) + "\n")
 
 
+class Judged(unittest.TestCase):
+    """A silent error that is the grader's fault is counted apart, by its disassembly reason; no other is (D802)."""
+
+    SOURCE = {0x1000: "int32_t f(void)"}
+    WRONG = {0x1000: fn("uint64_t fcn_1000(void)")}
+    KEY = Baseline.KEY
+    REASON = "0x1000 mov eax, 1: the body writes a 64-bit word"
+
+    def judge(self, directory: str, facts: list) -> pathlib.Path:
+        path = pathlib.Path(directory) / "judged.json"
+        path.write_text(json.dumps({"facts": facts}))
+        return path
+
+    def run_judged(self, facts: list, *extra: str, stripped=None) -> tuple[int, dict | None, str]:
+        with tempfile.TemporaryDirectory() as directory:
+            baseline = pathlib.Path(directory) / "baseline.json"
+            baseline.write_text(json.dumps({"silent": [], "why": {}, "correct": []}))
+            return run_main(self.SOURCE, stripped or self.WRONG, "--baseline", str(baseline),
+                            "--judged", str(self.judge(directory, facts)), *extra)
+
+    def test_a_judged_error_is_counted_apart_and_passes(self) -> None:
+        code, report, err = self.run_judged([{"fact": self.KEY, "reason": self.REASON}])
+        self.assertEqual(code, 0, err)
+        self.assertEqual((report["silent"], report["judged"]), ([], [self.KEY]))
+        self.assertEqual(report["facts"]["silently_wrong"], 1, "soundness still counts a judged error")
+        self.assertIn("correct 0, judged 1 (the grader's), silent 0 (r2s's)", err)
+
+    def test_an_unjudged_silent_error_still_fails(self) -> None:
+        other = "g return: expected 'int32_t', said 'uint64_t'"
+        code, report, err = self.run_judged([{"fact": other, "reason": self.REASON}])
+        self.assertEqual(code, 1)
+        self.assertEqual(report["silent"], [self.KEY])
+        self.assertIn(f"SILENT ERROR: {self.KEY}", err)
+
+    def test_a_judged_entry_no_longer_silent_fails_until_removed(self) -> None:
+        for extra in ((), ("--accept-baseline",)):
+            with self.subTest(extra=extra):
+                code, _, err = self.run_judged([{"fact": self.KEY, "reason": self.REASON}], *extra,
+                                               stripped={0x1000: fn(RIGHT)})
+                self.assertEqual(code, 1)
+                self.assertIn(f"JUDGED BUT NOT SILENT: {self.KEY}", err)
+
+    def test_a_verdict_without_a_disassembly_reason_refuses_to_score(self) -> None:
+        for facts in ([{"fact": self.KEY, "reason": "the grader is wrong here"}],
+                      [{"fact": self.KEY, "reason": "0x1000"}],
+                      [{"fact": self.KEY}], [{"reason": self.REASON}], [{"fact": "", "reason": self.REASON}],
+                      [{"fact": self.KEY, "reason": self.REASON}] * 2, ["a fact"], {"fact": self.KEY}):
+            with self.subTest(facts=facts):
+                code, report, err = self.run_judged(facts)
+                self.assertEqual(code, 2)
+                self.assertIsNone(report)
+                self.assertIn("refusing to score: the judged list is unreadable", err)
+
+    def test_an_unreadable_judged_list_refuses_to_score(self) -> None:
+        for text in ("not json", "{}", "[]", '{"facts": 3}', '{"facts": null}'):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as directory:
+                path = pathlib.Path(directory) / "judged.json"
+                path.write_text(text)
+                code, _, err = run_main(self.SOURCE, self.WRONG, "--judged", str(path))
+                self.assertEqual(code, 2, err)
+        code, _, err = run_main(self.SOURCE, self.WRONG, "--judged", "/nonexistent/judged.json")
+        self.assertEqual(code, 2, err)
+
+    def test_the_committed_list_is_readable_and_names_each_fact_once(self) -> None:
+        path = pathlib.Path(__file__).resolve().parents[1] / "tests" / "gold" / "source_gold_judged.json"
+        judged = dt.read_judged(path)
+        self.assertEqual(len(judged), len(json.loads(path.read_text())["facts"]))
+        recorded = json.loads((path.parent / "source_gold_baseline.json").read_text())
+        self.assertFalse(set(judged) & set(recorded["silent"]), "a fact is judged or silent, never both")
+
+
 class ReportShape(unittest.TestCase):
     def test_the_report_names_what_it_graded(self) -> None:
         code, report, _ = run_main({0x1000: INT}, {0x1000: fn(RIGHT)})
         self.assertEqual(list(report), [
             "functions_in_dwarf", "functions_in_truth", "functions_recovered", "ungradable", "without_dwarf",
             "facts", "correct", "recovery_rate", "soundness_rate", "soundness_without_qualifier", "silent",
-            "silent_buckets",
+            "judged", "silent_buckets",
             "marked_buckets", "marked_sign", "return_presence"])
         self.assertEqual(list(report["return_presence"]), list(dt.PRESENCE))
 

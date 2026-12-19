@@ -921,6 +921,7 @@ jobs:
             --stripped-build target/source-gold/stripped \
             --r2s target/ci/r2s \
             --baseline tests/gold/source_gold_baseline.json \
+            --judged tests/gold/source_gold_judged.json \
             --json target/source-gold/report.json
       # Whether a function returns a value at all: static helpers that leave scratch in the
       # result register, results no caller reads, a tail forwarder, an exported function.
