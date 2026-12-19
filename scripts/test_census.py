@@ -51,7 +51,6 @@ class ResidualSites(unittest.TestCase):
     def test_a_listing_states_no_verdict_and_is_no_mismatch(self) -> None:
         refused = {"verdict": None, "refused": {"kind": "effects", "reason": REFUSED}, "proof": {}, "residuals": []}
         self.assertEqual(census.site_mismatches(refused), [])
-        self.assertEqual(census.site_mismatches(None), [])
 
     def test_no_proof_prose_is_parsed(self) -> None:
         # D724: the census reads the typed verdict; no pattern over the proof line is left to drift.
@@ -67,13 +66,50 @@ class Counters(unittest.TestCase):
                  {"cause": "never-assigned", "name": "RDX_1", "owed": "elided", "elision": "UnclaimedCallClobber",
                   "merge": True},
                  {"cause": "held", "name": "RBX"}]
-        records = [{"verdict": {"unassigned": reads}}, {"verdict": None}, None]
+        records = [{"verdict": {"unassigned": reads}}, {"verdict": None}]
         self.assertEqual(census.counted(records), {"certified-elided": 1})
         self.assertEqual(census.owed(records[0])[2], ("elided", "UnclaimedCallClobber", True))
         self.assertEqual(len(census.owed(records[0])), 3)
 
     def test_the_committed_counters_parse(self) -> None:
         self.assertIn("certified-elided", census.stated_counters())
+
+
+def fake_r2s(root, answer, status=0):
+    """An `r2s` that lists one function at 0x1000 for `afl` and answers a session with `answer`."""
+    script = Path(root) / "r2s"
+    script.write_text(f"#!/bin/sh\ncase \"$*\" in *afl*) echo '0x1000 1 8 f'; exit 0;; esac\n"
+                      f"cat >/dev/null\nprintf '%s' '{answer}'\nexit {status}\n")
+    script.chmod(0o755)
+    return str(script)
+
+
+RENDERED = '{"addr": 4096, "refused": null, "proof": {}, "residuals": [], "verdict": {"marked": 0, "unassigned": []}}'
+LISTING = ('{"addr": 4096, "refused": {"kind": "architecture", "reason": "no code"}, "proof": {}, '
+           '"residuals": [], "verdict": null}')
+
+
+class SessionRecords(unittest.TestCase):
+    def test_a_failed_session_refuses_the_run(self) -> None:
+        # Codex on #504: exit 1 after the separator read as a record with no issues, counter 0.
+        with tempfile.TemporaryDirectory() as root:
+            with self.assertRaises(SystemExit) as refused:
+                census.session_records(Path(root) / "bin", fake_r2s(root, census.RECORD + "\n", 1))
+        self.assertIn("exit 1", str(refused.exception.code))
+
+    def test_an_unreadable_record_refuses_the_run(self) -> None:
+        for answer in ("", "r2s: nothing mapped", "null", '{"addr": 4096}', RENDERED.replace("4096", "4097"),
+                       RENDERED.replace('{"marked": 0, "unassigned": []}', "null")):
+            with self.subTest(answer=answer), tempfile.TemporaryDirectory() as root:
+                with self.assertRaises(SystemExit) as refused:
+                    census.session_records(Path(root) / "bin", fake_r2s(root, f"{census.RECORD}\n{answer}"))
+                self.assertIn("unreadable pddj record", str(refused.exception.code))
+
+    def test_a_typed_refusal_and_a_rendering_are_records(self) -> None:
+        for answer in (RENDERED, LISTING):
+            with self.subTest(answer=answer), tempfile.TemporaryDirectory() as root:
+                records = census.session_records(Path(root) / "bin", fake_r2s(root, f"{census.RECORD}\n{answer}"))
+                self.assertEqual(census.counted(records.values()), {"certified-elided": 0})
 
 
 class ExponentFit(unittest.TestCase):

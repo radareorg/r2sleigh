@@ -635,7 +635,9 @@ impl<'c> CodeGenerator<'c> {
                 all.union(one)
             });
         if !assumed.is_empty() {
-            self.assumed.insert(self.output.len(), assumed);
+            // A node and its first child are noted before either writes: both stand at one offset.
+            let at = self.assumed.entry(self.output.len()).or_default();
+            *at = at.union(assumed);
         }
         let addrs = ids
             .iter()
@@ -652,10 +654,9 @@ impl<'c> CodeGenerator<'c> {
     /// every recorded offset past what went in before it: one pass, `O(bytes + spans)`.
     fn settle_assumed(&mut self) {
         let mut lines = BTreeMap::<usize, crate::ledger::AssumedExtents>::new();
-        for (at, assumed) in std::mem::take(&mut self.assumed) {
-            let end = self.output[at..]
-                .find('\n')
-                .map_or(self.output.len(), |n| at + n);
+        let assumed = std::mem::take(&mut self.assumed);
+        let (ends, _) = line_ends(&self.output, assumed.keys().copied());
+        for (end, (_, assumed)) in ends.into_iter().zip(assumed) {
             let line = lines.entry(end).or_default();
             *line = line.union(assumed);
         }
@@ -1969,6 +1970,22 @@ impl<'c> CodeGenerator<'c> {
     }
 }
 
+/// The end of the line holding each of `offsets`, ascending: its `\n`, or the text's end. One
+/// forward scan, so the bytes read (the second result) never pass the text's length.
+fn line_ends(text: &str, offsets: impl IntoIterator<Item = usize>) -> (Vec<usize>, usize) {
+    // `next` is where the line after the last one found starts.
+    let (mut ends, mut scanned, mut next) = (Vec::new(), 0, 0);
+    for at in offsets {
+        if at >= next {
+            let line = text[at..].find('\n').unwrap_or(text.len() - at);
+            scanned += line;
+            next = at + line + 1;
+        }
+        ends.push(next - 1);
+    }
+    (ends, scanned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2016,6 +2033,59 @@ mod tests {
         let declared = stated.as_declaration_only("declared only");
         let text = codegen.generate_function(&prepare_function_for_emission(declared));
         assert!(text.contains("/* r2dec proof: stated */"), "{text}");
+    }
+
+    /// An observed subscript and its observed base are noted at one offset, before `[`: the
+    /// line's marker counts both, not the last noted (D799).
+    #[test]
+    fn assumptions_noted_at_one_offset_are_united() {
+        let symbols = test_table();
+        let id = RenderObservationId::from_dense_index;
+        let base = CExpr::observe_one(id(1), CExpr::var(crate::symbol::declare(&symbols, "a")));
+        let read = CExpr::observe_one(id(0), CExpr::subscript(base, CExpr::int(2)));
+        let mut func = CFunction::new("f", CType::Void);
+        func.body = vec![CStmt::Expr(read)];
+        func.symbols = func_symbols(&symbols);
+        let with = |why| crate::ledger::AssumedExtents::default().with(why);
+        let mut ready = prepare_function_for_emission(func);
+        let locations = ObservationLocations {
+            at: vec![Some(0x10), Some(0x10)].into_boxed_slice(),
+            assumed: vec![
+                with(r2ssa::ExtentAssumption::EscapedAddress),
+                with(r2ssa::ExtentAssumption::UnboundedIndex),
+            ]
+            .into_boxed_slice(),
+        };
+        ready.seal_observation_markers(&mut ObservationSealAuthority::staged(), locations);
+        let text = CodeGenerator::new(CodeGenConfig::default())
+            .emit(&ready, 64)
+            .definition()
+            .to_owned();
+        let marker = " /* r2dec assumed: 2 frame extents (escaped address, unbounded index) */";
+        assert!(
+            (text.lines()).any(|line| line.ends_with(&format!("a[2];{marker}"))),
+            "{text}"
+        );
+    }
+
+    /// Every offset on one long line finds its end, the line read once (D799).
+    #[test]
+    fn line_ends_read_each_byte_at_most_once() {
+        let text = format!("{}\n{}", "x".repeat(4096), "y".repeat(16));
+        let (ends, scanned) = line_ends(&text, [0, 5, 4096, 4097, 4100, text.len()]);
+        assert_eq!(ends, [4096, 4096, 4096, 4113, 4113, 4113]);
+        assert_eq!(
+            scanned,
+            4096 + 16,
+            "each line read once, from its first offset"
+        );
+        let (ends, scanned) = line_ends(&text, (0..=text.len()).step_by(3));
+        assert!((ends.iter()).all(|&end| end == 4096 || end == text.len()));
+        assert!(
+            scanned <= text.len(),
+            "{scanned} bytes read of {}",
+            text.len()
+        );
     }
 
     /// A statement whose accesses assume a frame extent ends its line with one marker naming why

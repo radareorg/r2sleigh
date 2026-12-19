@@ -421,10 +421,13 @@ call assigns (`CallGap`), a definition whose statement was not written (`Unwritt
 content (`EntryValue`), a merge every input of which is assigned yet an edge wrote no copy
 (`MergeCopy`), or an assignment that stands after the read or off its dominating path
 (`Unordered`). A merge still owed a copy answers for its first unassigned input in operand order
-through merges, each merge visited once per walk in one visited set the rendering allocates once
-and each walk empties of what it touched, so a read costs `O(its merge web)` (the merges reachable
-from it and their inputs) and a rendering `O(reads × merge-web size)`; the cause is marked as
-reached through a merge. `scripts/census_counters.txt` holds the census sweep's counters, the
+through merges. Every read of a rendering is answered by one search over the unwritten merges its
+reads reach and one condensation of that web (`r2ssa::dense::Condensation`): a component closes
+after each one it reaches, and answers with the first owed input of its members, ascending, each in
+operand order, an input in another component answering with that component's cause. An acyclic
+web answers as a walk from the read would; the members of a cycle share one answer. A rendering
+costs `O(values + merge-web size)`, not a walk per read; the cause is marked as reached through a
+merge. `scripts/census_counters.txt` holds the census sweep's counters, the
 first of them the reads owed to an elided dead stack base (`certified-elided`), falling only.
 
 ## What the stages read, not derive (D780)

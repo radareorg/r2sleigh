@@ -420,7 +420,6 @@ crates/r2ssa/src/dense.rs IdWorklist 1
 crates/r2ssa/src/dense.rs Visits 2
 crates/r2ssa/src/dense.rs count_visits 1
 crates/r2ssa/src/dense.rs element_visits_on_this_thread 1
-crates/r2ssa/src/dense.rs push_row 1
 crates/r2ssa/src/dense.rs retain_agreeing 1
 crates/r2ssa/src/dense.rs union_with 1
 crates/r2ssa/src/dense.rs unmetered 1

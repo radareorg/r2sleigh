@@ -1645,16 +1645,19 @@ impl<'a> Values<'a> {
         let mut reads = self.unassigned.borrow().clone();
         reads.sort();
         reads.dedup();
-        // One visited set for every read, emptied of what each walk touched.
-        let mut seen = r2ssa::dense::IdSet::new(self.graph.values.len());
+        let owes = |read: &Unassigned| {
+            (read.value).filter(|_| matches!(read.cause, C::Unassigned | C::NotDominated))
+        };
         let owed = self.owed.borrow();
         let written = |value: ValueId| owed.get(value.0 as usize) == Some(&0);
         let definition = |value| self.definition(value);
+        let values: Vec<_> = reads.iter().filter_map(owes).collect();
+        let mut answers =
+            super::proof::owed_to(&values, self.graph.values.len(), &written, &definition)
+                .into_iter();
         (reads.into_iter())
             .map(|read| super::proof::UnassignedRead {
-                owed: (read.value)
-                    .filter(|_| matches!(read.cause, C::Unassigned | C::NotDominated))
-                    .map(|value| super::proof::owed_to(value, &written, &definition, &mut seen)),
+                owed: owes(&read).and_then(|_| answers.next()),
                 cause: read.cause,
                 name: read.name,
             })

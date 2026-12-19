@@ -189,12 +189,24 @@ def r2s(binary, command, executable):
 RECORD = "== pddj"
 
 
-def record_of(text):
-    """The `pddj` record a session printed, or `None` where it printed none."""
+def record_of(text, address, where):
+    """The `pddj` record answered for `address`: a rendering with its verdict, or a typed refusal.
+    Anything else is unreadable and refuses the run, never a record with no issues (D724)."""
     try:
-        return json.loads(text)
+        record = json.loads(text)
     except ValueError:
-        return None
+        record = None
+    refused = record.get("refused") if isinstance(record, dict) else None
+    verdict = record.get("verdict") if isinstance(record, dict) else None
+    readable = (isinstance(record, dict) and record.get("addr") == int(address, 16)
+                and isinstance(record.get("proof"), dict) and isinstance(record.get("residuals"), list)
+                and (isinstance(refused, dict) and isinstance(refused.get("kind"), str)
+                     if refused is not None else isinstance(verdict, dict))
+                and (verdict is None or isinstance(verdict, dict) and isinstance(verdict.get("marked"), int)
+                     and isinstance(verdict.get("unassigned", []), list)))
+    if not readable:
+        sys.exit(f"{where} {address}: an unreadable pddj record: {text[:200]!r}")
+    return record
 
 
 def census_one(executable, binary, out):
@@ -208,7 +220,7 @@ def census_one(executable, binary, out):
     split = [answer.rpartition(f"{RECORD}\n") for answer in rendered]
     text = "".join(f"== {a}\n{body}" for a, (body, _, _) in zip(addresses, split))
     (out / f"{binary.name}.txt").write_text(text)
-    records = {a: record_of(record) for a, (_, _, record) in zip(addresses, split)}
+    records = {a: record_of(record, a, binary.name) for a, (_, _, record) in zip(addresses, split)}
     (out / f"{binary.name}.json").write_text(json.dumps(records, indent=1, sort_keys=True))
     return binary.name, len(addresses)
 
@@ -297,7 +309,7 @@ def diff(args):
 def site_mismatches(record):
     """Why a function's record counts a residual it lists no site for; empty when none. A listing
     states no verdict and is no mismatch."""
-    if record is None or record.get("verdict") is None:
+    if record.get("verdict") is None:
         return []
     proof, marked, sites = record["proof"], record["verdict"]["marked"], len(record["residuals"])
     return [reason for reason, wrong in (
@@ -312,10 +324,11 @@ def sites(args):
     mismatches, refused = 0, []
     for path in sorted(Path(args.dir).glob("*.json")):
         for address, record in json.loads(path.read_text()).items():
+            record = record_of(json.dumps(record), address, path.stem)
             if reasons := site_mismatches(record):
                 mismatches += 1
                 print(f"{path.stem} {address}: {'; '.join(reasons)}")
-            if record and (record.get("refused") or {}).get("kind") == "effects":
+            if (record.get("refused") or {}).get("kind") == "effects":
                 refused.append(f"{path.stem} {address}: {record['refused']['reason']}")
     for line in refused:
         print(f"refused, effects: {line}")
@@ -330,7 +343,7 @@ COUNTER = re.compile(r"^(\S+) (\d+)$")
 
 def owed(record):
     """Each never-assigned read a record states, as (what it is owed to, the elision, through a merge)."""
-    unassigned = ((record or {}).get("verdict") or {}).get("unassigned") or []
+    unassigned = (record.get("verdict") or {}).get("unassigned") or []
     return [(read.get("owed"), read.get("elision"), bool(read.get("merge")))
             for read in unassigned if read["cause"] == "never-assigned"]
 
@@ -362,10 +375,10 @@ def session_records(binary, executable):
     done = subprocess.run([executable, "-q", str(binary)], input=f"aa\n{script}q\n", capture_output=True,
                           text=True, errors="replace")
     parts = done.stdout.split(f"{RECORD}\n")[1:]
-    if len(parts) != len(addresses):
+    if done.returncode or len(parts) != len(addresses):
         sys.exit(f"{binary.name}: {len(addresses)} functions listed, {len(parts)} answered (exit "
-                 f"{done.returncode})")
-    return dict(zip(addresses, map(record_of, parts)))
+                 f"{done.returncode}): {done.stderr.strip()[:200]}")
+    return {address: record_of(part, address, binary.name) for address, part in zip(addresses, parts)}
 
 
 def counters(args):

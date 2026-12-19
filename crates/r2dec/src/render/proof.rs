@@ -532,43 +532,76 @@ pub(crate) enum Definition<'a> {
     },
 }
 
-/// What a never-assigned read of `value` is owed to, in `O(its merge web)`; `seen` is empty on
-/// entry and on return (doc/adr-decompiler-rewrite.md, "The verdict as typed data").
+/// What each never-assigned read of `reads` is owed to, in order, in `O(values + merge web)`: one
+/// condensation of the merges they reach (doc/adr-decompiler-rewrite.md, "The verdict as typed data").
 pub(crate) fn owed_to<'a>(
-    value: r2ssa::ValueId,
+    reads: &[r2ssa::ValueId],
+    values: usize,
     written: &dyn Fn(r2ssa::ValueId) -> bool,
     definition: &dyn Fn(r2ssa::ValueId) -> Definition<'a>,
-    seen: &mut r2ssa::dense::IdSet<r2ssa::ValueId>,
-) -> Owed {
+) -> Vec<Owed> {
+    use r2ssa::dense::{Condensation, Csr, DenseId, IdMap, IdVec, Node};
     let own = |cause| Owed {
         cause,
         merge: false,
     };
-    let inputs = match definition(value) {
-        Definition::Entry => return own(OwedCause::EntryValue),
-        _ if written(value) => return own(OwedCause::Unordered),
-        Definition::Op { unassigned, .. } => return own(unassigned.unwrap_or(OwedCause::Unwritten)),
-        Definition::Merge(inputs) => inputs,
+    // An unwritten merge is a node; its row is each input's step in operand order.
+    let mut node = IdMap::<r2ssa::ValueId, Node>::new(values);
+    let mut pending: Vec<&'a [r2ssa::ValueId]> = Vec::new();
+    let mut enter = |value, inputs, pending: &mut Vec<_>| {
+        *node.get_or_insert_with(value, || {
+            pending.push(inputs);
+            Node::from_index(pending.len() - 1)
+        })
     };
-    let mut touched = vec![value];
-    seen.insert(value);
-    let mut stack: Vec<_> = inputs.iter().rev().copied().collect();
-    let mut found = own(OwedCause::MergeCopy);
-    while let Some(input) = stack.pop() {
-        if !seen.insert(input) {
-            continue;
-        }
-        touched.push(input);
-        match merge_input(definition(input), written(input)) {
-            Err(cause) => {
-                found = Owed { cause, merge: true };
-                break;
+    let roots: Vec<_> = (reads.iter())
+        .map(|&value| match definition(value) {
+            Definition::Entry => Err(own(OwedCause::EntryValue)),
+            _ if written(value) => Err(own(OwedCause::Unordered)),
+            Definition::Op { unassigned, .. } => {
+                Err(own(unassigned.unwrap_or(OwedCause::Unwritten)))
             }
-            Ok(inputs) => stack.extend(inputs.iter().rev().copied()),
-        }
+            Definition::Merge(inputs) => Ok(enter(value, inputs, &mut pending)),
+        })
+        .collect();
+    let mut steps = Csr::<Node, Result<Node, OwedCause>>::with_capacity(0, 0);
+    // Rows are pushed in node order: a node is numbered when it is first reached, after every row before it.
+    while steps.len() < pending.len() {
+        let inputs = pending[steps.len()];
+        let row: Vec<_> = (inputs.iter())
+            .filter_map(
+                |&input| match merge_input(definition(input), written(input)) {
+                    Err(cause) => Some(Err(cause)),
+                    Ok([]) => None,
+                    Ok(inputs) => Some(Ok(enter(input, inputs, &mut pending))),
+                },
+            )
+            .collect();
+        steps.push_row(row);
     }
-    touched.into_iter().for_each(|value| _ = seen.remove(value));
-    found
+    let successors = Csr::from_pairs(
+        steps.len(),
+        (0..steps.len()).map(Node::from_index).flat_map(|from| {
+            (steps.get(from).iter()).filter_map(move |step| step.ok().map(|to| (from, to)))
+        }),
+    );
+    let web = Condensation::of(&successors, []);
+    // Components close after every component they reach: an input elsewhere is answered, one in
+    // this component is not yet (`None`).
+    let mut answer = IdVec::filled(web.len(), None);
+    for (component, members) in web.components() {
+        answer[component] = (members.iter())
+            .flat_map(|&member| steps.get(member))
+            .find_map(|step| step.map_or_else(Some, |input| answer[web.component(input)]));
+    }
+    (roots.into_iter())
+        .map(|root| match root {
+            Err(owed) => owed,
+            Ok(node) => answer[web.component(node)].map_or(own(OwedCause::MergeCopy), |cause| {
+                Owed { cause, merge: true }
+            }),
+        })
+        .collect()
 }
 
 /// What a merge's input owes (`Err`), else the inputs of a merge still owed a copy it stands for.
@@ -865,17 +898,41 @@ mod tests {
             },
         };
         let written = |value: ValueId| written.contains(&value.0);
-        let mut seen = r2ssa::dense::IdSet::new(10);
-        let owed = owed_to(v(read), &written, &definition, &mut seen);
-        assert!(
-            (0..10).all(|id| !seen.contains(v(id))),
-            "the walk empties what it touched"
-        );
-        owed
+        let owed = owed_to(&[v(read)], 10, &written, &definition);
+        assert_eq!(owed.len(), 1);
+        owed[0]
     }
 
     const fn op(unassigned: Option<OwedCause>, named: bool) -> Definition<'static> {
         Definition::Op { unassigned, named }
+    }
+
+    /// A read of each merge of a chain of `n`, the last owed a call gap: one condensation answers
+    /// every read, `O(n)` definitions read in all where a walk per read read `O(n²)` (D724).
+    #[test]
+    fn reads_over_one_merge_chain_read_each_definition_a_bounded_number_of_times() {
+        let n = 256u32;
+        let next: Vec<[ValueId; 1]> = (0..n).map(|id| [v(id + 1)]).collect();
+        let reads = std::cell::Cell::new(0usize);
+        let definition = |value: ValueId| {
+            reads.set(reads.get() + 1);
+            match value.0 {
+                id if id < n => Definition::Merge(&next[id as usize]),
+                _ => op(Some(OwedCause::CallGap), false),
+            }
+        };
+        let chain: Vec<_> = (0..n).map(v).collect();
+        let owed = owed_to(&chain, n as usize + 1, &|_| false, &definition);
+        let gap = Owed {
+            cause: OwedCause::CallGap,
+            merge: true,
+        };
+        assert!(owed.iter().all(|owed| *owed == gap));
+        assert!(
+            reads.get() <= 2 * n as usize + 1,
+            "{} definitions read for {n} reads over {n} merges",
+            reads.get()
+        );
     }
 
     /// Each definition answers for a read of it directly, and a merge for its first input in
