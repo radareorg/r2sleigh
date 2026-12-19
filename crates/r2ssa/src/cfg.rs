@@ -1558,6 +1558,32 @@ mod tests {
         assert_eq!(cfg.predecessors(0x1004), vec![0x1000]);
     }
 
+    /// An indirect branch has no edge, even replacing a two-way one: no edge guard asks about it.
+    #[test]
+    fn an_indirect_branch_keeps_no_edge() {
+        let mut cfg = CFG::new(0x1000);
+        for (addr, terminator) in [
+            (
+                0x1000,
+                BlockTerminator::ConditionalBranch {
+                    true_target: 0x1010,
+                    false_target: 0x1020,
+                },
+            ),
+            (0x1010, BlockTerminator::Return),
+            (0x1020, BlockTerminator::Return),
+        ] {
+            let mut block = BasicBlock::new(addr);
+            block.terminator = terminator;
+            cfg.add_block(block);
+        }
+        cfg.rebuild_edges();
+        assert_eq!(cfg.successors(0x1000), vec![0x1010, 0x1020]);
+        cfg.set_terminator(0x1000, BlockTerminator::IndirectBranch);
+        assert!(cfg.successors(0x1000).is_empty());
+        assert!(cfg.predecessors(0x1010).is_empty() && cfg.predecessors(0x1020).is_empty());
+    }
+
     #[test]
     fn test_successors_are_deterministic_true_then_false() {
         let blocks = vec![

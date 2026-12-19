@@ -3213,6 +3213,45 @@ fn control_domain_chains_equal_the_guard_fixpoint() {
     assert!(cyclic > 10, "the graphs hold irreducible cycles: {cyclic}");
 }
 
+/// Each arm of a stated switch runs under its own case values, the default arm under the default.
+#[test]
+fn a_switch_arm_runs_under_its_case_values() {
+    let mut selector = R2ILBlock::new(0x1080, 4);
+    selector.push(R2ILOp::BranchInd {
+        target: test_reg(8),
+    });
+    selector.set_switch_info(r2il::SwitchInfo {
+        switch_addr: 0x1080,
+        default_target: Some(0x10b0),
+        cases: [(1, 0x1090), (2, 0x10a0), (3, 0x1090)]
+            .map(|(value, target)| r2il::SwitchCase { value, target })
+            .into(),
+    });
+    let arms = [0x1090, 0x10a0, 0x10b0].map(|addr| {
+        let mut block = R2ILBlock::new(addr, 4);
+        block.push(R2ILOp::Return {
+            target: test_reg(16),
+        });
+        block
+    });
+    let blocks = [selector, arms[0].clone(), arms[1].clone(), arms[2].clone()];
+    let artifact = SsaArtifact::raw(&blocks, None).expect("switch artifact");
+    let domains = artifact.control_domains();
+    let arm = |block: u64| {
+        let domain = domains.for_block(block).expect("every block has a domain");
+        assert!(domain.complete, "{block:#x}");
+        domains.guards(domain).collect::<Vec<_>>()
+    };
+    let switch_arm = |case_values: Vec<u64>, includes_default| ControlGuard::SwitchArm {
+        block_addr: 0x1080,
+        case_values,
+        includes_default,
+    };
+    assert_eq!(arm(0x1090), [switch_arm(vec![1, 3], false)]);
+    assert_eq!(arm(0x10a0), [switch_arm(vec![2], false)]);
+    assert_eq!(arm(0x10b0), [switch_arm(vec![], true)]);
+}
+
 /// The guards apart are each chain less the suffix all share, and no chain holds a predicate twice,
 /// on the graphs the chain test draws: what lets a guarded merge read only the guards apart.
 #[test]

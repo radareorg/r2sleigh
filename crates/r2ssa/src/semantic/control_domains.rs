@@ -454,12 +454,15 @@ impl Tested {
     }
 }
 
+/// The guard on a CFG edge and whether it is known. Edges are a function of terminators
+/// (`CFG::rebuild_edges`), so only a conditional's untested predicate leaves one unknown.
 pub(crate) fn control_guard_for_edge(
     function: &SSAFunction,
     tested: &Tested,
     predecessor: u64,
     successor: u64,
 ) -> (Option<ControlGuard>, bool) {
+    debug_assert!(function.successors(predecessor).contains(&successor));
     let Some(block) = function.cfg().get_block(predecessor) else {
         return (None, false);
     };
@@ -469,7 +472,7 @@ pub(crate) fn control_guard_for_edge(
             false_target,
         } => {
             if true_target == false_target {
-                return (None, *true_target == successor);
+                return (None, true);
             }
             let Some(predicate) = tested.at(function, predecessor) else {
                 return (None, false);
@@ -514,9 +517,6 @@ pub(crate) fn control_guard_for_edge(
                 true,
             )
         }
-        BlockTerminator::IndirectBranch if function.successors(predecessor).len() > 1 => {
-            (None, false)
-        }
-        _ => (None, function.successors(predecessor).contains(&successor)),
+        _ => (None, true),
     }
 }
