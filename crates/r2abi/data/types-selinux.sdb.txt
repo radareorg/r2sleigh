@@ -1,0 +1,64 @@
+# Rows that cite libselinux 3.5's headers, at the tag 3.5 (github.com/SELinuxProject/selinux,
+# d6e96c5929a3; libselinux/include/selinux/selinux.h), a release whose soname is
+# libselinux.so.1. A versioned import binds them through its LIBSELINUX_* node on that file, an
+# unversioned one only through that DT_NEEDED soname (doc/adr-call-boundary.md, "D667 as built").
+
+# libselinux 3.5 <selinux/selinux.h>, selinux.h:114: `extern int fgetfilecon(int fd, char ** con);`
+fgetfilecon=func
+func.fgetfilecon.args=2
+func.fgetfilecon.arg.0=int,fd
+func.fgetfilecon.arg.1=char **,con
+func.fgetfilecon.ret=int
+func.fgetfilecon.include=selinux/selinux.h
+func.fgetfilecon.cite=selinux.h:114@3.5
+
+# libselinux 3.5 <selinux/selinux.h>, selinux.h:24: `extern void freecon(char * con);`
+freecon=func
+func.freecon.args=1
+func.freecon.arg.0=char *,con
+func.freecon.ret=void
+func.freecon.include=selinux/selinux.h
+func.freecon.cite=selinux.h:24@3.5
+
+# libselinux 3.5 <selinux/selinux.h>, selinux.h:110: `extern int getfilecon(const char *path, char ** con);`
+getfilecon=func
+func.getfilecon.args=2
+func.getfilecon.arg.0=const char *,path
+func.getfilecon.arg.1=char **,con
+func.getfilecon.ret=int
+func.getfilecon.include=selinux/selinux.h
+func.getfilecon.cite=selinux.h:110@3.5
+
+# libselinux 3.5 <selinux/selinux.h>, selinux.h:12: `extern int is_selinux_enabled(void);`
+is_selinux_enabled=func
+func.is_selinux_enabled.args=0
+func.is_selinux_enabled.ret=int
+func.is_selinux_enabled.include=selinux/selinux.h
+func.is_selinux_enabled.cite=selinux.h:12@3.5
+
+# libselinux 3.5 <selinux/selinux.h>, selinux.h:112: `extern int lgetfilecon(const char *path, char ** con);`
+lgetfilecon=func
+func.lgetfilecon.args=2
+func.lgetfilecon.arg.0=const char *,path
+func.lgetfilecon.arg.1=char **,con
+func.lgetfilecon.ret=int
+func.lgetfilecon.include=selinux/selinux.h
+func.lgetfilecon.cite=selinux.h:112@3.5
+
+# libselinux 3.5 <selinux/selinux.h>, selinux.h:120: `extern int lsetfilecon(const char *path, const char * con);`
+lsetfilecon=func
+func.lsetfilecon.args=2
+func.lsetfilecon.arg.0=const char *,path
+func.lsetfilecon.arg.1=const char *,con
+func.lsetfilecon.ret=int
+func.lsetfilecon.include=selinux/selinux.h
+func.lsetfilecon.cite=selinux.h:120@3.5
+
+# libselinux 3.5 <selinux/selinux.h>, selinux.h:118: `extern int setfilecon(const char *path, const char * con);`
+setfilecon=func
+func.setfilecon.args=2
+func.setfilecon.arg.0=const char *,path
+func.setfilecon.arg.1=const char *,con
+func.setfilecon.ret=int
+func.setfilecon.include=selinux/selinux.h
+func.setfilecon.cite=selinux.h:118@3.5

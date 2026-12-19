@@ -246,9 +246,7 @@ impl Machines {
         // A mangled import states its parameters in its name (doc/adr-call-boundary.md, S13).
         let imports = container.symbols.iter().filter(|symbol| symbol.import);
         rows.read_mangled(imports.map(|symbol| symbol.name.as_ref()));
-        if crate::imports::needs_readline(container) {
-            rows.read_readline();
-        }
+        rows.read_releases(crate::imports::needed_releases(container));
         let linkage = crate::imports::Linkage::of(container);
         let rulings = Rulings::of(&assembled, [&go, &go_abi0, &go_unstated], &stated);
         Ok(Self {

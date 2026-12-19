@@ -45,8 +45,8 @@ pub enum LibraryId {
     CxxRuntime,
     /// Rows read from an import's mangled name: the ABI's statement, whichever library defines it.
     Itanium,
-    /// GNU readline 7.0's headers, bound only through the soname `libreadline.so.7` (D701).
-    Readline,
+    /// A release's own headers, bound only through the soname it ships (D701, D667).
+    Release(Release),
     /// A Windows DLL's own rows, bound by the DLL a PE import names.
     Dll(Dll),
 }
@@ -58,6 +58,57 @@ pub enum Dll {
     /// The Universal C Runtime: `ucrtbase.dll`, its debug build `ucrtbased.dll` (Microsoft, "C
     /// runtime (CRT) and C++ standard library (STL) lib files") and the `api-ms-win-crt-*` sets.
     Ucrt,
+}
+
+/// A library beside the C library whose headers a cited table states at one release that ships its
+/// soname (doc/adr-call-boundary.md, "D667 as built").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Release {
+    /// GNU readline 7.0: `libreadline.so.7`, which only readline 7.0 ships; it bundles `history.h`.
+    Readline,
+    /// zlib 1.2.13's headers, for `libz.so.1`.
+    Zlib,
+    /// Expat 2.5.0's headers, for `libexpat.so.1`.
+    Expat,
+    /// PCRE2 10.42's 8-bit library, `libpcre2-8.so.0`.
+    Pcre2,
+    /// libselinux 3.5, `libselinux.so.1`.
+    Selinux,
+}
+
+impl Release {
+    /// The release whose cited headers a `DT_NEEDED` soname's library is, by the soname.
+    pub fn of_soname(soname: &str) -> Option<Self> {
+        match soname {
+            "libreadline.so.7" => Some(Self::Readline),
+            "libz.so.1" => Some(Self::Zlib),
+            "libexpat.so.1" => Some(Self::Expat),
+            "libpcre2-8.so.0" => Some(Self::Pcre2),
+            "libselinux.so.1" => Some(Self::Selinux),
+            _ => None,
+        }
+    }
+
+    /// This release's one table, as a scope.
+    pub fn scope(self) -> &'static [LibraryId] {
+        match self {
+            Self::Readline => &[LibraryId::Release(Self::Readline)],
+            Self::Zlib => &[LibraryId::Release(Self::Zlib)],
+            Self::Expat => &[LibraryId::Release(Self::Expat)],
+            Self::Pcre2 => &[LibraryId::Release(Self::Pcre2)],
+            Self::Selinux => &[LibraryId::Release(Self::Selinux)],
+        }
+    }
+
+    fn text(self) -> &'static str {
+        match self {
+            Self::Readline => READLINE,
+            Self::Zlib => ZLIB,
+            Self::Expat => EXPAT,
+            Self::Pcre2 => PCRE2,
+            Self::Selinux => SELINUX,
+        }
+    }
 }
 
 impl Dll {
@@ -273,6 +324,10 @@ const OBJC: &str = include_str!("../data/types-objc.sdb.txt");
 const KERNEL32: &str = include_str!("../data/types-kernel32.sdb.txt");
 const UCRT: &str = include_str!("../data/types-ucrt.sdb.txt");
 const READLINE: &str = include_str!("../data/types-readline.sdb.txt");
+const ZLIB: &str = include_str!("../data/types-zlib.sdb.txt");
+const EXPAT: &str = include_str!("../data/types-expat.sdb.txt");
+const PCRE2: &str = include_str!("../data/types-pcre2.sdb.txt");
+const SELINUX: &str = include_str!("../data/types-selinux.sdb.txt");
 /// Whether a mangled member takes `this` where its name leaves it open, by the header declaring it.
 const CXX_OBJECTS: &str = include_str!("../data/cxx-objects.txt");
 /// The type each C library's header declares a data object at, with the line (D653).
@@ -294,7 +349,7 @@ const fn table(library: LibraryId, cited: bool, text: &'static str) -> Embedded 
 }
 
 /// The sources a cited row's comment may name.
-pub const SOURCES: [&str; 14] = [
+pub const SOURCES: [&str; 18] = [
     "ISO C17",
     "POSIX.1-2017",
     "POSIX.1-2024",
@@ -309,6 +364,10 @@ pub const SOURCES: [&str; 14] = [
     "macOS SDK",
     "Apple Libc",
     "readline",
+    "zlib",
+    "Expat",
+    "PCRE2",
+    "libselinux",
 ];
 
 /// What a row read from a mangled name cites.
@@ -442,12 +501,21 @@ impl LibraryRows {
         self
     }
 
-    /// readline 7.0's rows, read only for a program that needs `libreadline.so.7` (D701), and the
-    /// graph's quotient taken again. O(rows + (N + E) log N).
-    pub fn read_readline(&mut self) {
-        let readline = table(LibraryId::Readline, true, READLINE);
-        self.read_text(&readline, readline.text);
-        self.quotient();
+    /// The rows of each release a program needs, read only then (D701), and the graph's quotient
+    /// taken again once. O(rows + (N + E) log N).
+    pub fn read_releases(&mut self, releases: impl IntoIterator<Item = Release>) {
+        let mut read = false;
+        for release in releases {
+            if self.rows.contains_key(&LibraryId::Release(release)) {
+                continue;
+            }
+            let embedded = table(LibraryId::Release(release), true, release.text());
+            self.read_text(&embedded, embedded.text);
+            read = true;
+        }
+        if read {
+            self.quotient();
+        }
     }
 
     /// A row for each mangled name, where the name states its parameters and, for a member,

@@ -1315,3 +1315,59 @@ func.siglongjmp.arg.1=int,val
 func.siglongjmp.ret=void
 func.siglongjmp.include=setjmp.h
 func.siglongjmp.noreturn=true
+
+# The rows below are DecBench's glibc imports that had no row (ROADMAP D667), each read from its
+# header at the tag glibc-2.39 (ef321e23c20e) and citing the line on `.cite=`. regex.h's GNU
+# interface (`__USE_GNU`) spells regex.h:72 `typedef unsigned long int reg_syntax_t;` and, with no
+# `_REGEX_LARGE_OFFSETS` (gnulib's, never glibc's), regex.h:490 `typedef int regoff_t;`.
+# glibc 2.39 posix/regex.h:552 (GNU extension): `extern reg_syntax_t re_set_syntax (reg_syntax_t __syntax);`
+re_set_syntax=func
+func.re_set_syntax.args=1
+func.re_set_syntax.arg.0=unsigned long,syntax
+func.re_set_syntax.ret=unsigned long
+func.re_set_syntax.include=regex.h
+func.re_set_syntax.cite=posix/regex.h:552@glibc-2.39
+
+# glibc 2.39 posix/regex.h:562 (GNU extension): `extern const char *re_compile_pattern (const char *__pattern, size_t __length, struct re_pattern_buffer *__buffer) _Attr_access_ ((__read_only__, 1, 2));`
+re_compile_pattern=func
+func.re_compile_pattern.args=3
+func.re_compile_pattern.arg.0=const char *,pattern
+func.re_compile_pattern.arg.1=size_t,length
+func.re_compile_pattern.arg.2=struct re_pattern_buffer *,buffer
+func.re_compile_pattern.ret=const char *
+func.re_compile_pattern.include=regex.h
+func.re_compile_pattern.cite=posix/regex.h:562@glibc-2.39
+
+# glibc 2.39 posix/regex.h:578 (GNU extension): `extern regoff_t re_search (struct re_pattern_buffer *__buffer, const char *__String, regoff_t __length, regoff_t __start, regoff_t __range, struct re_registers *__regs) _Attr_access_ ((__read_only__, 2, 3));`
+re_search=func
+func.re_search.args=6
+func.re_search.arg.0=struct re_pattern_buffer *,buffer
+func.re_search.arg.1=const char *,string
+func.re_search.arg.2=int,length
+func.re_search.arg.3=int,start
+func.re_search.arg.4=int,range
+func.re_search.arg.5=struct re_registers *,regs
+func.re_search.ret=int
+func.re_search.include=regex.h
+func.re_search.cite=posix/regex.h:578@glibc-2.39
+
+# glibc 2.39 posix/regex.h:599 (GNU extension): `extern regoff_t re_match (struct re_pattern_buffer *__buffer, const char *__String, regoff_t __length, regoff_t __start, struct re_registers *__regs) _Attr_access_ ((__read_only__, 2, 3));`
+re_match=func
+func.re_match.args=5
+func.re_match.arg.0=struct re_pattern_buffer *,buffer
+func.re_match.arg.1=const char *,string
+func.re_match.arg.2=int,length
+func.re_match.arg.3=int,start
+func.re_match.arg.4=struct re_registers *,regs
+func.re_match.ret=int
+func.re_match.include=regex.h
+func.re_match.cite=posix/regex.h:599@glibc-2.39
+
+# glibc 2.39 time/time.h:289 (POSIX.1-2017): `extern int clock_gettime (clockid_t __clock_id, struct timespec *__tp) __THROW __nonnull((2));`
+clock_gettime=func
+func.clock_gettime.args=2
+func.clock_gettime.arg.0=clockid_t,clock_id
+func.clock_gettime.arg.1=struct timespec *,tp
+func.clock_gettime.ret=int
+func.clock_gettime.include=time.h
+func.clock_gettime.cite=time/time.h:289@glibc-2.39

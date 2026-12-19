@@ -1,0 +1,268 @@
+# Rows that cite zlib 1.2.13's headers, at the tag v1.2.13 (github.com/madler/zlib,
+# 04f42ceca40f), a release whose soname is libz.so.1. An unversioned import binds them only
+# through that DT_NEEDED soname, a versioned one through its ZLIB_* node on that file
+# (doc/adr-call-boundary.md, "D667 as built"). A typedef the rows spell through is respelled
+# as its header defines it (zconf.h as ./configure leaves it, `Z_HAVE_UNISTD_H`):
+# zconf.h:397 `typedef unsigned char Byte;`, :399 `typedef unsigned int uInt;`,
+# :400 `typedef unsigned long uLong;`, :406 `typedef Byte FAR Bytef;`, :411 `typedef uLong FAR uLongf;`,
+# :416 `typedef void *voidp;`, :414 `typedef void const *voidpc;`, :493 `#define z_off_t off_t`.
+# zlib.h:86 `typedef struct z_stream_s {...} z_stream;`, :108 `typedef z_stream FAR *z_streamp;`,
+# :1302 `typedef struct gzFile_s *gzFile;`.
+
+# zlib 1.2.13 <zlib.h>, zlib.h:1229: `ZEXTERN int ZEXPORT compress OF((Bytef *dest, uLongf *destLen, const Bytef *source, uLong sourceLen));`
+compress=func
+func.compress.args=4
+func.compress.arg.0=unsigned char *,dest
+func.compress.arg.1=unsigned long *,destLen
+func.compress.arg.2=const unsigned char *,source
+func.compress.arg.3=unsigned long,sourceLen
+func.compress.ret=int
+func.compress.include=zlib.h
+func.compress.cite=zlib.h:1229@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:250: `ZEXTERN int ZEXPORT deflate OF((z_streamp strm, int flush));`
+deflate=func
+func.deflate.args=2
+func.deflate.arg.0=struct z_stream_s *,strm
+func.deflate.arg.1=int,flush
+func.deflate.ret=int
+func.deflate.include=zlib.h
+func.deflate.cite=zlib.h:250@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:363: `ZEXTERN int ZEXPORT deflateEnd OF((z_streamp strm));`
+deflateEnd=func
+func.deflateEnd.args=1
+func.deflateEnd.arg.0=struct z_stream_s *,strm
+func.deflateEnd.ret=int
+func.deflateEnd.include=zlib.h
+func.deflateEnd.cite=zlib.h:363@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:1781: `ZEXTERN int ZEXPORT deflateInit_ OF((z_streamp strm, int level, const char *version, int stream_size));`
+deflateInit_=func
+func.deflateInit_.args=4
+func.deflateInit_.arg.0=struct z_stream_s *,strm
+func.deflateInit_.arg.1=int,level
+func.deflateInit_.arg.2=const char *,version
+func.deflateInit_.arg.3=int,stream_size
+func.deflateInit_.ret=int
+func.deflateInit_.include=zlib.h
+func.deflateInit_.cite=zlib.h:1781@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:705: `ZEXTERN int ZEXPORT deflateParams OF((z_streamp strm, int level, int strategy));`
+deflateParams=func
+func.deflateParams.args=3
+func.deflateParams.arg.0=struct z_stream_s *,strm
+func.deflateParams.arg.1=int,level
+func.deflateParams.arg.2=int,strategy
+func.deflateParams.ret=int
+func.deflateParams.include=zlib.h
+func.deflateParams.cite=zlib.h:705@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:610: `ZEXTERN int ZEXPORT deflateSetDictionary OF((z_streamp strm, const Bytef *dictionary, uInt dictLength));`
+deflateSetDictionary=func
+func.deflateSetDictionary.args=3
+func.deflateSetDictionary.arg.0=struct z_stream_s *,strm
+func.deflateSetDictionary.arg.1=const unsigned char *,dictionary
+func.deflateSetDictionary.arg.2=unsigned int,dictLength
+func.deflateSetDictionary.ret=int
+func.deflateSetDictionary.include=zlib.h
+func.deflateSetDictionary.cite=zlib.h:610@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:1631: `ZEXTERN int ZEXPORT gzclose OF((gzFile file));`
+gzclose=func
+func.gzclose.args=1
+func.gzclose.arg.0=struct gzFile_s *,file
+func.gzclose.ret=int
+func.gzclose.include=zlib.h
+func.gzclose.cite=zlib.h:1631@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:1342: `ZEXTERN gzFile ZEXPORT gzdopen OF((int fd, const char *mode));`
+gzdopen=func
+func.gzdopen.args=2
+func.gzdopen.arg.0=int,fd
+func.gzdopen.arg.1=const char *,mode
+func.gzdopen.ret=struct gzFile_s *
+func.gzdopen.include=zlib.h
+func.gzdopen.cite=zlib.h:1342@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:1656: `ZEXTERN const char * ZEXPORT gzerror OF((gzFile file, int *errnum));`
+gzerror=func
+func.gzerror.args=2
+func.gzerror.arg.0=struct gzFile_s *,file
+func.gzerror.arg.1=int *,errnum
+func.gzerror.ret=const char *
+func.gzerror.include=zlib.h
+func.gzerror.cite=zlib.h:1656@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:1511: `ZEXTERN int ZEXPORT gzgetc OF((gzFile file));`
+gzgetc=func
+func.gzgetc.args=1
+func.gzgetc.arg.0=struct gzFile_s *,file
+func.gzgetc.ret=int
+func.gzgetc.include=zlib.h
+func.gzgetc.cite=zlib.h:1511@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:1491: `ZEXTERN char * ZEXPORT gzgets OF((gzFile file, char *buf, int len));`
+gzgets=func
+func.gzgets.args=3
+func.gzgets.arg.0=struct gzFile_s *,file
+func.gzgets.arg.1=char *,buf
+func.gzgets.arg.2=int,len
+func.gzgets.ret=char *
+func.gzgets.include=zlib.h
+func.gzgets.cite=zlib.h:1491@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:1893: `ZEXTERN gzFile ZEXPORT gzopen OF((const char *, const char *));`
+gzopen=func
+func.gzopen.args=2
+func.gzopen.arg.0=const char *,
+func.gzopen.arg.1=const char *,
+func.gzopen.ret=struct gzFile_s *
+func.gzopen.include=zlib.h
+func.gzopen.cite=zlib.h:1893@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:1468: `ZEXTERN int ZEXPORTVA gzprintf Z_ARG((gzFile file, const char *format, ...));`
+gzprintf=func
+func.gzprintf.args=3
+func.gzprintf.arg.0=struct gzFile_s *,file
+func.gzprintf.arg.1=const char *,format
+func.gzprintf.arg.2=,...
+func.gzprintf.tail=variadic
+func.gzprintf.ret=int
+func.gzprintf.include=zlib.h
+func.gzprintf.cite=zlib.h:1468@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:1505: `ZEXTERN int ZEXPORT gzputc OF((gzFile file, int c));`
+gzputc=func
+func.gzputc.args=2
+func.gzputc.arg.0=struct gzFile_s *,file
+func.gzputc.arg.1=int,c
+func.gzputc.ret=int
+func.gzputc.include=zlib.h
+func.gzputc.cite=zlib.h:1505@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:1483: `ZEXTERN int ZEXPORT gzputs OF((gzFile file, const char *s));`
+gzputs=func
+func.gzputs.args=2
+func.gzputs.arg.0=struct gzFile_s *,file
+func.gzputs.arg.1=const char *,s
+func.gzputs.ret=int
+func.gzputs.include=zlib.h
+func.gzputs.cite=zlib.h:1483@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:1392: `ZEXTERN int ZEXPORT gzread OF((gzFile file, voidp buf, unsigned len));`
+gzread=func
+func.gzread.args=3
+func.gzread.arg.0=struct gzFile_s *,file
+func.gzread.arg.1=void *,buf
+func.gzread.arg.2=unsigned int,len
+func.gzread.ret=int
+func.gzread.include=zlib.h
+func.gzread.cite=zlib.h:1392@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:1894: `ZEXTERN z_off_t ZEXPORT gzseek OF((gzFile, z_off_t, int));`
+gzseek=func
+func.gzseek.args=3
+func.gzseek.arg.0=struct gzFile_s *,
+func.gzseek.arg.1=off_t,
+func.gzseek.arg.2=int,
+func.gzseek.ret=off_t
+func.gzseek.include=zlib.h
+func.gzseek.cite=zlib.h:1894@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:1895: `ZEXTERN z_off_t ZEXPORT gztell OF((gzFile));`
+gztell=func
+func.gztell.args=1
+func.gztell.arg.0=struct gzFile_s *,
+func.gztell.ret=off_t
+func.gztell.include=zlib.h
+func.gztell.cite=zlib.h:1895@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:1520: `ZEXTERN int ZEXPORT gzungetc OF((int c, gzFile file));`
+gzungetc=func
+func.gzungetc.args=2
+func.gzungetc.arg.0=int,c
+func.gzungetc.arg.1=struct gzFile_s *,file
+func.gzungetc.ret=int
+func.gzungetc.include=zlib.h
+func.gzungetc.cite=zlib.h:1520@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:1448: `ZEXTERN int ZEXPORT gzwrite OF((gzFile file, voidpc buf, unsigned len));`
+gzwrite=func
+func.gzwrite.args=3
+func.gzwrite.arg.0=struct gzFile_s *,file
+func.gzwrite.arg.1=const void *,buf
+func.gzwrite.arg.2=unsigned int,len
+func.gzwrite.ret=int
+func.gzwrite.include=zlib.h
+func.gzwrite.cite=zlib.h:1448@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:400: `ZEXTERN int ZEXPORT inflate OF((z_streamp strm, int flush));`
+inflate=func
+func.inflate.args=2
+func.inflate.arg.0=struct z_stream_s *,strm
+func.inflate.arg.1=int,flush
+func.inflate.ret=int
+func.inflate.include=zlib.h
+func.inflate.cite=zlib.h:400@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:520: `ZEXTERN int ZEXPORT inflateEnd OF((z_streamp strm));`
+inflateEnd=func
+func.inflateEnd.args=1
+func.inflateEnd.arg.0=struct z_stream_s *,strm
+func.inflateEnd.ret=int
+func.inflateEnd.include=zlib.h
+func.inflateEnd.cite=zlib.h:520@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:1783: `ZEXTERN int ZEXPORT inflateInit_ OF((z_streamp strm, const char *version, int stream_size));`
+inflateInit_=func
+func.inflateInit_.args=3
+func.inflateInit_.arg.0=struct z_stream_s *,strm
+func.inflateInit_.arg.1=const char *,version
+func.inflateInit_.arg.2=int,stream_size
+func.inflateInit_.ret=int
+func.inflateInit_.include=zlib.h
+func.inflateInit_.cite=zlib.h:1783@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:886: `ZEXTERN int ZEXPORT inflateSetDictionary OF((z_streamp strm, const Bytef *dictionary, uInt dictLength));`
+inflateSetDictionary=func
+func.inflateSetDictionary.args=3
+func.inflateSetDictionary.arg.0=struct z_stream_s *,strm
+func.inflateSetDictionary.arg.1=const unsigned char *,dictionary
+func.inflateSetDictionary.arg.2=unsigned int,dictLength
+func.inflateSetDictionary.ret=int
+func.inflateSetDictionary.include=zlib.h
+func.inflateSetDictionary.cite=zlib.h:886@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:924: `ZEXTERN int ZEXPORT inflateSync OF((z_streamp strm));`
+inflateSync=func
+func.inflateSync.args=1
+func.inflateSync.arg.0=struct z_stream_s *,strm
+func.inflateSync.ret=int
+func.inflateSync.include=zlib.h
+func.inflateSync.cite=zlib.h:924@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:1267: `ZEXTERN int ZEXPORT uncompress OF((Bytef *dest, uLongf *destLen, const Bytef *source, uLong sourceLen));`
+uncompress=func
+func.uncompress.args=4
+func.uncompress.arg.0=unsigned char *,dest
+func.uncompress.arg.1=unsigned long *,destLen
+func.uncompress.arg.2=const unsigned char *,source
+func.uncompress.arg.3=unsigned long,sourceLen
+func.uncompress.ret=int
+func.uncompress.include=zlib.h
+func.uncompress.cite=zlib.h:1267@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:1176: `ZEXTERN uLong ZEXPORT zlibCompileFlags OF((void));`
+zlibCompileFlags=func
+func.zlibCompileFlags.args=0
+func.zlibCompileFlags.ret=unsigned long
+func.zlibCompileFlags.include=zlib.h
+func.zlibCompileFlags.cite=zlib.h:1176@v1.2.13
+
+# zlib 1.2.13 <zlib.h>, zlib.h:220: `ZEXTERN const char * ZEXPORT zlibVersion OF((void));`
+zlibVersion=func
+func.zlibVersion.args=0
+func.zlibVersion.ret=const char *
+func.zlibVersion.include=zlib.h
+func.zlibVersion.cite=zlib.h:220@v1.2.13

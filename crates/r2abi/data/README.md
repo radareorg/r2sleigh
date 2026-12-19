@@ -42,8 +42,12 @@ is a merge that keeps them rather than a copy that drops them.
 - `types-objc.sdb.txt`: what objc4's `libobjc.A.dylib` exports; read only for an import whose
   two-level namespace ordinal names that dylib.
 - `types-readline.sdb.txt`: GNU readline 7.0's rows, each citing its header line at the tag
-  `readline-7.0` (`cite=file:line@readline-7.0`); read only for an unversioned import that binds
+  `readline-7.0` (`cite=file:line@readline-7.0`); read only for a program whose `DT_NEEDED` names
   `libreadline.so.7` (D701).
+- `types-zlib.sdb.txt`, `types-expat.sdb.txt`, `types-pcre2.sdb.txt`, `types-selinux.sdb.txt`:
+  zlib 1.2.13's, Expat 2.5.0's, PCRE2 10.42's (8-bit) and libselinux 3.5's rows, each citing its
+  header line at the release's tag; read only for a program whose `DT_NEEDED` names the soname
+  `r2abi::Release::of_soname` maps to the release (D667).
 - `uncited-rows.txt`: why each row of `types.sdb.txt` and `types-linux.sdb.txt` is still
   radare2's (see "Cited rows").
 - `void-rows.txt`: the source that states each `ret=void` row returns

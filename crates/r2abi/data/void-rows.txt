@@ -154,3 +154,30 @@ rl_variable_dumper | void | readline 7.0 <readline/readline.h> readline.h:339@re
 rl_vi_start_inserting | void | readline 7.0 <readline/readline.h> readline.h:273@readline-7.0: extern void rl_vi_start_inserting PARAMS((int, int, int));
 stifle_history | void | readline 7.0 <readline/history.h> history.h:114@readline-7.0: extern void stifle_history PARAMS((int));
 using_history | void | readline 7.0 <readline/history.h> history.h:71@readline-7.0: extern void using_history PARAMS((void));
+
+# types-expat.sdb.txt, Expat 2.5.0's headers at the tag R_2_5_0 (D667).
+XML_DefaultCurrent | void | Expat 2.5.0 <expat.h> expat.h:653@R_2_5_0: XMLPARSEAPI(void) XML_DefaultCurrent(XML_Parser parser);
+XML_ParserFree | void | Expat 2.5.0 <expat.h> expat.h:990@R_2_5_0: XMLPARSEAPI(void) XML_ParserFree(XML_Parser parser);
+XML_SetCdataSectionHandler | void | Expat 2.5.0 <expat.h> expat.h:567@R_2_5_0: XMLPARSEAPI(void) XML_SetCdataSectionHandler(XML_Parser parser, XML_StartCdataSectionHandler start, XML_EndCdataSectionHandler end);
+XML_SetCharacterDataHandler | void | Expat 2.5.0 <expat.h> expat.h:557@R_2_5_0: XMLPARSEAPI(void) XML_SetCharacterDataHandler(XML_Parser parser, XML_CharacterDataHandler handler);
+XML_SetCommentHandler | void | Expat 2.5.0 <expat.h> expat.h:564@R_2_5_0: XMLPARSEAPI(void) XML_SetCommentHandler(XML_Parser parser, XML_CommentHandler handler);
+XML_SetDefaultHandler | void | Expat 2.5.0 <expat.h> expat.h:584@R_2_5_0: XMLPARSEAPI(void) XML_SetDefaultHandler(XML_Parser parser, XML_DefaultHandler handler);
+XML_SetDoctypeDeclHandler | void | Expat 2.5.0 <expat.h> expat.h:594@R_2_5_0: XMLPARSEAPI(void) XML_SetDoctypeDeclHandler(XML_Parser parser, XML_StartDoctypeDeclHandler start, XML_EndDoctypeDeclHandler end);
+XML_SetElementHandler | void | Expat 2.5.0 <expat.h> expat.h:547@R_2_5_0: XMLPARSEAPI(void) XML_SetElementHandler(XML_Parser parser, XML_StartElementHandler start, XML_EndElementHandler end);
+XML_SetEntityDeclHandler | void | Expat 2.5.0 <expat.h> expat.h:364@R_2_5_0: XMLPARSEAPI(void) XML_SetEntityDeclHandler(XML_Parser parser, XML_EntityDeclHandler handler);
+XML_SetExternalEntityRefHandler | void | Expat 2.5.0 <expat.h> expat.h:629@R_2_5_0: XMLPARSEAPI(void) XML_SetExternalEntityRefHandler(XML_Parser parser, XML_ExternalEntityRefHandler handler);
+XML_SetNamespaceDeclHandler | void | Expat 2.5.0 <expat.h> expat.h:612@R_2_5_0: XMLPARSEAPI(void) XML_SetNamespaceDeclHandler(XML_Parser parser, XML_StartNamespaceDeclHandler start, XML_EndNamespaceDeclHandler end);
+XML_SetNotStandaloneHandler | void | Expat 2.5.0 <expat.h> expat.h:625@R_2_5_0: XMLPARSEAPI(void) XML_SetNotStandaloneHandler(XML_Parser parser, XML_NotStandaloneHandler handler);
+XML_SetNotationDeclHandler | void | Expat 2.5.0 <expat.h> expat.h:609@R_2_5_0: XMLPARSEAPI(void) XML_SetNotationDeclHandler(XML_Parser parser, XML_NotationDeclHandler handler);
+XML_SetProcessingInstructionHandler | void | Expat 2.5.0 <expat.h> expat.h:561@R_2_5_0: XMLPARSEAPI(void) XML_SetProcessingInstructionHandler(XML_Parser parser, XML_ProcessingInstructionHandler handler);
+XML_SetUnknownEncodingHandler | void | Expat 2.5.0 <expat.h> expat.h:644@R_2_5_0: XMLPARSEAPI(void) XML_SetUnknownEncodingHandler(XML_Parser parser, XML_UnknownEncodingHandler handler, void *encodingHandlerData);
+XML_SetUserData | void | Expat 2.5.0 <expat.h> expat.h:674@R_2_5_0: XMLPARSEAPI(void) XML_SetUserData(XML_Parser parser, void *userData);
+XML_UseParserAsHandlerArg | void | Expat 2.5.0 <expat.h> expat.h:693@R_2_5_0: XMLPARSEAPI(void) XML_UseParserAsHandlerArg(XML_Parser parser);
+
+# types-pcre2.sdb.txt, PCRE2 10.42's headers at the tag pcre2-10.42 (D667).
+pcre2_compile_context_free_8 | void | PCRE2 10.42 <pcre2.h> pcre2.h:588@pcre2-10.42: PCRE2_EXP_DECL void PCRE2_CALL_CONVENTION pcre2_compile_context_free(pcre2_compile_context *);
+pcre2_jit_stack_assign_8 | void | PCRE2 10.42 <pcre2.h> pcre2.h:775@pcre2-10.42: PCRE2_EXP_DECL void PCRE2_CALL_CONVENTION pcre2_jit_stack_assign(pcre2_match_context *, pcre2_jit_callback, void *);
+pcre2_jit_stack_free_8 | void | PCRE2 10.42 <pcre2.h> pcre2.h:777@pcre2-10.42: PCRE2_EXP_DECL void PCRE2_CALL_CONVENTION pcre2_jit_stack_free(pcre2_jit_stack *);
+
+# types-selinux.sdb.txt, libselinux 3.5's headers at the tag 3.5 (D667).
+freecon | void | libselinux 3.5 <selinux/selinux.h> selinux.h:24@3.5: extern void freecon(char * con);

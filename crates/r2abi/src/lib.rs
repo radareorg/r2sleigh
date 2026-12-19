@@ -31,7 +31,7 @@ pub use declarations::{DataObject, Declarations};
 pub use effects::{Effect, Effects, Extent};
 pub use library::{
     CLibrary, Dll, FlagBits, FlagTest, FormatKind, Halt, Handle, Kernel, LibraryId, LibraryRow,
-    LibraryRows, ObjectRow, PrototypeId, RowResult, Tail,
+    LibraryRows, ObjectRow, PrototypeId, Release, RowResult, Tail,
 };
 pub use loader::{LoaderCall, ResultRead, loader_call};
 pub use mangled::Passing;

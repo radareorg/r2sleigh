@@ -1,0 +1,325 @@
+# Rows that cite Expat 2.5.0's headers, at the tag R_2_5_0 (github.com/libexpat/libexpat,
+# 654d2de0da85), a release whose soname is libexpat.so.1. An unversioned import binds them
+# only through that DT_NEEDED soname (doc/adr-call-boundary.md, "D667 as built"). A typedef the
+# rows spell through is respelled as its header defines it, with neither `XML_UNICODE` nor
+# `XML_LARGE_SIZE` and with `XML_DTD` (expat_config.h as the release's configure leaves it):
+# expat_external.h:149 `typedef char XML_Char;`, :150 `typedef char XML_LChar;`,
+# :157 `typedef long XML_Index;`, :158 `typedef unsigned long XML_Size;`;
+# expat.h:52 `typedef struct XML_ParserStruct *XML_Parser;`, :54 `typedef unsigned char XML_Bool;`;
+# each `XML_*Handler` is the code pointer its typedef at expat.h:287 to :543 spells.
+
+# Expat 2.5.0 <expat.h>, expat.h:653: `XMLPARSEAPI(void) XML_DefaultCurrent(XML_Parser parser);`
+XML_DefaultCurrent=func
+func.XML_DefaultCurrent.args=1
+func.XML_DefaultCurrent.arg.0=struct XML_ParserStruct *,parser
+func.XML_DefaultCurrent.ret=void
+func.XML_DefaultCurrent.include=expat.h
+func.XML_DefaultCurrent.cite=expat.h:653@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:994: `XMLPARSEAPI(const XML_LChar *) XML_ErrorString(enum XML_Error code);`
+XML_ErrorString=func
+func.XML_ErrorString.args=1
+func.XML_ErrorString.arg.0=enum XML_Error,code
+func.XML_ErrorString.ret=const char *
+func.XML_ErrorString.include=expat.h
+func.XML_ErrorString.cite=expat.h:994@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:998: `XMLPARSEAPI(const XML_LChar *) XML_ExpatVersion(void);`
+XML_ExpatVersion=func
+func.XML_ExpatVersion.args=0
+func.XML_ExpatVersion.ret=const char *
+func.XML_ExpatVersion.include=expat.h
+func.XML_ExpatVersion.cite=expat.h:998@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:871: `XMLPARSEAPI(XML_Parser) XML_ExternalEntityParserCreate(XML_Parser parser, const XML_Char *context, const XML_Char *encoding);`
+XML_ExternalEntityParserCreate=func
+func.XML_ExternalEntityParserCreate.args=3
+func.XML_ExternalEntityParserCreate.arg.0=struct XML_ParserStruct *,parser
+func.XML_ExternalEntityParserCreate.arg.1=const char *,context
+func.XML_ExternalEntityParserCreate.arg.2=const char *,encoding
+func.XML_ExternalEntityParserCreate.ret=struct XML_ParserStruct *
+func.XML_ExternalEntityParserCreate.include=expat.h
+func.XML_ExternalEntityParserCreate.cite=expat.h:871@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:729: `XMLPARSEAPI(const XML_Char *) XML_GetBase(XML_Parser parser);`
+XML_GetBase=func
+func.XML_GetBase.args=1
+func.XML_GetBase.arg.0=struct XML_ParserStruct *,parser
+func.XML_GetBase.ret=const char *
+func.XML_GetBase.include=expat.h
+func.XML_GetBase.cite=expat.h:729@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:785: `XMLPARSEAPI(void *) XML_GetBuffer(XML_Parser parser, int len);`
+XML_GetBuffer=func
+func.XML_GetBuffer.args=2
+func.XML_GetBuffer.arg.0=struct XML_ParserStruct *,parser
+func.XML_GetBuffer.arg.1=int,len
+func.XML_GetBuffer.ret=void *
+func.XML_GetBuffer.include=expat.h
+func.XML_GetBuffer.cite=expat.h:785@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:951: `XMLPARSEAPI(int) XML_GetCurrentByteCount(XML_Parser parser);`
+XML_GetCurrentByteCount=func
+func.XML_GetCurrentByteCount.args=1
+func.XML_GetCurrentByteCount.arg.0=struct XML_ParserStruct *,parser
+func.XML_GetCurrentByteCount.ret=int
+func.XML_GetCurrentByteCount.include=expat.h
+func.XML_GetCurrentByteCount.cite=expat.h:951@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:945: `XMLPARSEAPI(XML_Size) XML_GetCurrentColumnNumber(XML_Parser parser);`
+XML_GetCurrentByteIndex=func
+func.XML_GetCurrentByteIndex.args=1
+func.XML_GetCurrentByteIndex.arg.0=struct XML_ParserStruct *,parser
+func.XML_GetCurrentByteIndex.ret=long
+func.XML_GetCurrentByteIndex.include=expat.h
+func.XML_GetCurrentByteIndex.cite=expat.h:945@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:944: `XMLPARSEAPI(XML_Size) XML_GetCurrentLineNumber(XML_Parser parser);`
+XML_GetCurrentColumnNumber=func
+func.XML_GetCurrentColumnNumber.args=1
+func.XML_GetCurrentColumnNumber.arg.0=struct XML_ParserStruct *,parser
+func.XML_GetCurrentColumnNumber.ret=unsigned long
+func.XML_GetCurrentColumnNumber.include=expat.h
+func.XML_GetCurrentColumnNumber.cite=expat.h:944@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:944: `XMLPARSEAPI(XML_Size) XML_GetCurrentLineNumber(XML_Parser parser);`
+XML_GetCurrentLineNumber=func
+func.XML_GetCurrentLineNumber.args=1
+func.XML_GetCurrentLineNumber.arg.0=struct XML_ParserStruct *,parser
+func.XML_GetCurrentLineNumber.ret=unsigned long
+func.XML_GetCurrentLineNumber.include=expat.h
+func.XML_GetCurrentLineNumber.cite=expat.h:944@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:921: `XMLPARSEAPI(enum XML_Error) XML_GetErrorCode(XML_Parser parser);`
+XML_GetErrorCode=func
+func.XML_GetErrorCode.args=1
+func.XML_GetErrorCode.arg.0=struct XML_ParserStruct *,parser
+func.XML_GetErrorCode.ret=enum XML_Error
+func.XML_GetErrorCode.include=expat.h
+func.XML_GetErrorCode.cite=expat.h:921@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:1038: `XMLPARSEAPI(const XML_Feature *) XML_GetFeatureList(void);`
+XML_GetFeatureList=func
+func.XML_GetFeatureList.args=0
+func.XML_GetFeatureList.ret=const XML_Feature *
+func.XML_GetFeatureList.include=expat.h
+func.XML_GetFeatureList.cite=expat.h:1038@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:747: `XMLPARSEAPI(int) XML_GetIdAttributeIndex(XML_Parser parser);`
+XML_GetIdAttributeIndex=func
+func.XML_GetIdAttributeIndex.args=1
+func.XML_GetIdAttributeIndex.arg.0=struct XML_ParserStruct *,parser
+func.XML_GetIdAttributeIndex.ret=int
+func.XML_GetIdAttributeIndex.include=expat.h
+func.XML_GetIdAttributeIndex.cite=expat.h:747@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:738: `XMLPARSEAPI(int) XML_GetSpecifiedAttributeCount(XML_Parser parser);`
+XML_GetSpecifiedAttributeCount=func
+func.XML_GetSpecifiedAttributeCount.args=1
+func.XML_GetSpecifiedAttributeCount.arg.0=struct XML_ParserStruct *,parser
+func.XML_GetSpecifiedAttributeCount.ret=int
+func.XML_GetSpecifiedAttributeCount.include=expat.h
+func.XML_GetSpecifiedAttributeCount.cite=expat.h:738@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:782: `XMLPARSEAPI(enum XML_Status) XML_Parse(XML_Parser parser, const char *s, int len, int isFinal);`
+XML_Parse=func
+func.XML_Parse.args=4
+func.XML_Parse.arg.0=struct XML_ParserStruct *,parser
+func.XML_Parse.arg.1=const char *,s
+func.XML_Parse.arg.2=int,len
+func.XML_Parse.arg.3=int,isFinal
+func.XML_Parse.ret=enum XML_Status
+func.XML_Parse.include=expat.h
+func.XML_Parse.cite=expat.h:782@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:788: `XMLPARSEAPI(enum XML_Status) XML_ParseBuffer(XML_Parser parser, int len, int isFinal);`
+XML_ParseBuffer=func
+func.XML_ParseBuffer.args=3
+func.XML_ParseBuffer.arg.0=struct XML_ParserStruct *,parser
+func.XML_ParseBuffer.arg.1=int,len
+func.XML_ParseBuffer.arg.2=int,isFinal
+func.XML_ParseBuffer.ret=enum XML_Status
+func.XML_ParseBuffer.include=expat.h
+func.XML_ParseBuffer.cite=expat.h:788@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:230: `XMLPARSEAPI(XML_Parser) XML_ParserCreate(const XML_Char *encoding);`
+XML_ParserCreate=func
+func.XML_ParserCreate.args=1
+func.XML_ParserCreate.arg.0=const char *,encoding
+func.XML_ParserCreate.ret=struct XML_ParserStruct *
+func.XML_ParserCreate.include=expat.h
+func.XML_ParserCreate.cite=expat.h:230@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:255: `XMLPARSEAPI(XML_Parser) XML_ParserCreateNS(const XML_Char *encoding, XML_Char namespaceSeparator);`
+XML_ParserCreateNS=func
+func.XML_ParserCreateNS.args=2
+func.XML_ParserCreateNS.arg.0=const char *,encoding
+func.XML_ParserCreateNS.arg.1=char,namespaceSeparator
+func.XML_ParserCreateNS.ret=struct XML_ParserStruct *
+func.XML_ParserCreateNS.include=expat.h
+func.XML_ParserCreateNS.cite=expat.h:255@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:990: `XMLPARSEAPI(void) XML_ParserFree(XML_Parser parser);`
+XML_ParserFree=func
+func.XML_ParserFree.args=1
+func.XML_ParserFree.arg.0=struct XML_ParserStruct *,parser
+func.XML_ParserFree.ret=void
+func.XML_ParserFree.include=expat.h
+func.XML_ParserFree.cite=expat.h:990@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:726: `XMLPARSEAPI(enum XML_Status) XML_SetBase(XML_Parser parser, const XML_Char *base);`
+XML_SetBase=func
+func.XML_SetBase.args=2
+func.XML_SetBase.arg.0=struct XML_ParserStruct *,parser
+func.XML_SetBase.arg.1=const char *,base
+func.XML_SetBase.ret=enum XML_Status
+func.XML_SetBase.include=expat.h
+func.XML_SetBase.cite=expat.h:726@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:567: `XMLPARSEAPI(void) XML_SetCdataSectionHandler(XML_Parser parser, XML_StartCdataSectionHandler start, XML_EndCdataSectionHandler end);`
+XML_SetCdataSectionHandler=func
+func.XML_SetCdataSectionHandler.args=3
+func.XML_SetCdataSectionHandler.arg.0=struct XML_ParserStruct *,parser
+func.XML_SetCdataSectionHandler.arg.1=void (*)(void *),start
+func.XML_SetCdataSectionHandler.arg.2=void (*)(void *),end
+func.XML_SetCdataSectionHandler.ret=void
+func.XML_SetCdataSectionHandler.include=expat.h
+func.XML_SetCdataSectionHandler.cite=expat.h:567@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:557: `XMLPARSEAPI(void) XML_SetCharacterDataHandler(XML_Parser parser, XML_CharacterDataHandler handler);`
+XML_SetCharacterDataHandler=func
+func.XML_SetCharacterDataHandler.args=2
+func.XML_SetCharacterDataHandler.arg.0=struct XML_ParserStruct *,parser
+func.XML_SetCharacterDataHandler.arg.1=void (*)(void *, const char *, int),handler
+func.XML_SetCharacterDataHandler.ret=void
+func.XML_SetCharacterDataHandler.include=expat.h
+func.XML_SetCharacterDataHandler.cite=expat.h:557@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:564: `XMLPARSEAPI(void) XML_SetCommentHandler(XML_Parser parser, XML_CommentHandler handler);`
+XML_SetCommentHandler=func
+func.XML_SetCommentHandler.args=2
+func.XML_SetCommentHandler.arg.0=struct XML_ParserStruct *,parser
+func.XML_SetCommentHandler.arg.1=void (*)(void *, const char *),handler
+func.XML_SetCommentHandler.ret=void
+func.XML_SetCommentHandler.include=expat.h
+func.XML_SetCommentHandler.cite=expat.h:564@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:584: `XMLPARSEAPI(void) XML_SetDefaultHandler(XML_Parser parser, XML_DefaultHandler handler);`
+XML_SetDefaultHandler=func
+func.XML_SetDefaultHandler.args=2
+func.XML_SetDefaultHandler.arg.0=struct XML_ParserStruct *,parser
+func.XML_SetDefaultHandler.arg.1=void (*)(void *, const char *, int),handler
+func.XML_SetDefaultHandler.ret=void
+func.XML_SetDefaultHandler.include=expat.h
+func.XML_SetDefaultHandler.cite=expat.h:584@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:594: `XMLPARSEAPI(void) XML_SetDoctypeDeclHandler(XML_Parser parser, XML_StartDoctypeDeclHandler start, XML_EndDoctypeDeclHandler end);`
+XML_SetDoctypeDeclHandler=func
+func.XML_SetDoctypeDeclHandler.args=3
+func.XML_SetDoctypeDeclHandler.arg.0=struct XML_ParserStruct *,parser
+func.XML_SetDoctypeDeclHandler.arg.1=void (*)(void *, const char *, const char *, const char *, int),start
+func.XML_SetDoctypeDeclHandler.arg.2=void (*)(void *),end
+func.XML_SetDoctypeDeclHandler.ret=void
+func.XML_SetDoctypeDeclHandler.include=expat.h
+func.XML_SetDoctypeDeclHandler.cite=expat.h:594@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:547: `XMLPARSEAPI(void) XML_SetElementHandler(XML_Parser parser, XML_StartElementHandler start, XML_EndElementHandler end);`
+XML_SetElementHandler=func
+func.XML_SetElementHandler.args=3
+func.XML_SetElementHandler.arg.0=struct XML_ParserStruct *,parser
+func.XML_SetElementHandler.arg.1=void (*)(void *, const char *, const char **),start
+func.XML_SetElementHandler.arg.2=void (*)(void *, const char *),end
+func.XML_SetElementHandler.ret=void
+func.XML_SetElementHandler.include=expat.h
+func.XML_SetElementHandler.cite=expat.h:547@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:364: `XMLPARSEAPI(void) XML_SetEntityDeclHandler(XML_Parser parser, XML_EntityDeclHandler handler);`
+XML_SetEntityDeclHandler=func
+func.XML_SetEntityDeclHandler.args=2
+func.XML_SetEntityDeclHandler.arg.0=struct XML_ParserStruct *,parser
+func.XML_SetEntityDeclHandler.arg.1=void (*)(void *, const char *, int, const char *, int, const char *, const char *, const char *, const char *),handler
+func.XML_SetEntityDeclHandler.ret=void
+func.XML_SetEntityDeclHandler.include=expat.h
+func.XML_SetEntityDeclHandler.cite=expat.h:364@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:629: `XMLPARSEAPI(void) XML_SetExternalEntityRefHandler(XML_Parser parser, XML_ExternalEntityRefHandler handler);`
+XML_SetExternalEntityRefHandler=func
+func.XML_SetExternalEntityRefHandler.args=2
+func.XML_SetExternalEntityRefHandler.arg.0=struct XML_ParserStruct *,parser
+func.XML_SetExternalEntityRefHandler.arg.1=int (*)(struct XML_ParserStruct *, const char *, const char *, const char *, const char *),handler
+func.XML_SetExternalEntityRefHandler.ret=void
+func.XML_SetExternalEntityRefHandler.include=expat.h
+func.XML_SetExternalEntityRefHandler.cite=expat.h:629@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:612: `XMLPARSEAPI(void) XML_SetNamespaceDeclHandler(XML_Parser parser, XML_StartNamespaceDeclHandler start, XML_EndNamespaceDeclHandler end);`
+XML_SetNamespaceDeclHandler=func
+func.XML_SetNamespaceDeclHandler.args=3
+func.XML_SetNamespaceDeclHandler.arg.0=struct XML_ParserStruct *,parser
+func.XML_SetNamespaceDeclHandler.arg.1=void (*)(void *, const char *, const char *),start
+func.XML_SetNamespaceDeclHandler.arg.2=void (*)(void *, const char *),end
+func.XML_SetNamespaceDeclHandler.ret=void
+func.XML_SetNamespaceDeclHandler.include=expat.h
+func.XML_SetNamespaceDeclHandler.cite=expat.h:612@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:609: `XMLPARSEAPI(void) XML_SetNotationDeclHandler(XML_Parser parser, XML_NotationDeclHandler handler);`
+XML_SetNotationDeclHandler=func
+func.XML_SetNotationDeclHandler.args=2
+func.XML_SetNotationDeclHandler.arg.0=struct XML_ParserStruct *,parser
+func.XML_SetNotationDeclHandler.arg.1=void (*)(void *, const char *, const char *, const char *, const char *),handler
+func.XML_SetNotationDeclHandler.ret=void
+func.XML_SetNotationDeclHandler.include=expat.h
+func.XML_SetNotationDeclHandler.cite=expat.h:609@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:625: `XMLPARSEAPI(void) XML_SetNotStandaloneHandler(XML_Parser parser, XML_NotStandaloneHandler handler);`
+XML_SetNotStandaloneHandler=func
+func.XML_SetNotStandaloneHandler.args=2
+func.XML_SetNotStandaloneHandler.arg.0=struct XML_ParserStruct *,parser
+func.XML_SetNotStandaloneHandler.arg.1=int (*)(void *),handler
+func.XML_SetNotStandaloneHandler.ret=void
+func.XML_SetNotStandaloneHandler.include=expat.h
+func.XML_SetNotStandaloneHandler.cite=expat.h:625@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:905: `XMLPARSEAPI(int) XML_SetParamEntityParsing(XML_Parser parser, enum XML_ParamEntityParsing parsing);`
+XML_SetParamEntityParsing=func
+func.XML_SetParamEntityParsing.args=2
+func.XML_SetParamEntityParsing.arg.0=struct XML_ParserStruct *,parser
+func.XML_SetParamEntityParsing.arg.1=enum XML_ParamEntityParsing,parsing
+func.XML_SetParamEntityParsing.ret=int
+func.XML_SetParamEntityParsing.include=expat.h
+func.XML_SetParamEntityParsing.cite=expat.h:905@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:561: `XMLPARSEAPI(void) XML_SetProcessingInstructionHandler(XML_Parser parser, XML_ProcessingInstructionHandler handler);`
+XML_SetProcessingInstructionHandler=func
+func.XML_SetProcessingInstructionHandler.args=2
+func.XML_SetProcessingInstructionHandler.arg.0=struct XML_ParserStruct *,parser
+func.XML_SetProcessingInstructionHandler.arg.1=void (*)(void *, const char *, const char *),handler
+func.XML_SetProcessingInstructionHandler.ret=void
+func.XML_SetProcessingInstructionHandler.include=expat.h
+func.XML_SetProcessingInstructionHandler.cite=expat.h:561@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:644: `XMLPARSEAPI(void) XML_SetUnknownEncodingHandler(XML_Parser parser, XML_UnknownEncodingHandler handler, void *encodingHandlerData);`
+XML_SetUnknownEncodingHandler=func
+func.XML_SetUnknownEncodingHandler.args=3
+func.XML_SetUnknownEncodingHandler.arg.0=struct XML_ParserStruct *,parser
+func.XML_SetUnknownEncodingHandler.arg.1=int (*)(void *, const char *, XML_Encoding *),handler
+func.XML_SetUnknownEncodingHandler.arg.2=void *,encodingHandlerData
+func.XML_SetUnknownEncodingHandler.ret=void
+func.XML_SetUnknownEncodingHandler.include=expat.h
+func.XML_SetUnknownEncodingHandler.cite=expat.h:644@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:674: `XMLPARSEAPI(void) XML_SetUserData(XML_Parser parser, void *userData);`
+XML_SetUserData=func
+func.XML_SetUserData.args=2
+func.XML_SetUserData.arg.0=struct XML_ParserStruct *,parser
+func.XML_SetUserData.arg.1=void *,userData
+func.XML_SetUserData.ret=void
+func.XML_SetUserData.include=expat.h
+func.XML_SetUserData.cite=expat.h:674@R_2_5_0
+
+# Expat 2.5.0 <expat.h>, expat.h:693: `XMLPARSEAPI(void) XML_UseParserAsHandlerArg(XML_Parser parser);`
+XML_UseParserAsHandlerArg=func
+func.XML_UseParserAsHandlerArg.args=1
+func.XML_UseParserAsHandlerArg.arg.0=struct XML_ParserStruct *,parser
+func.XML_UseParserAsHandlerArg.ret=void
+func.XML_UseParserAsHandlerArg.include=expat.h
+func.XML_UseParserAsHandlerArg.cite=expat.h:693@R_2_5_0

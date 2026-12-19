@@ -1,12 +1,12 @@
 //! Each cited row names its header on `.include=`, sits under a comment naming its standard, and
 //! states its tail where it spells `...` (doc/adr-call-boundary.md, S8).
 
-use r2abi::{CLibrary, Dll, Halt, Handle, LibraryId, LibraryRows, Tail};
+use r2abi::{CLibrary, Dll, Halt, Handle, LibraryId, LibraryRows, Release, Tail};
 
 /// Each cited table and the fewest rows it holds.
-const CITED: [(&str, usize); 9] = [
+const CITED: [(&str, usize); 13] = [
     ("types-posix.sdb.txt", 525),
-    ("types-glibc.sdb.txt", 149),
+    ("types-glibc.sdb.txt", 154),
     ("types-bionic.sdb.txt", 143),
     ("types-musl.sdb.txt", 8),
     ("types-kernel32.sdb.txt", 53),
@@ -14,6 +14,10 @@ const CITED: [(&str, usize); 9] = [
     ("types-cxx-cited.sdb.txt", 32),
     ("types-darwin-cited.sdb.txt", 40),
     ("types-readline.sdb.txt", 84),
+    ("types-zlib.sdb.txt", 28),
+    ("types-expat.sdb.txt", 36),
+    ("types-pcre2.sdb.txt", 19),
+    ("types-selinux.sdb.txt", 7),
 ];
 const UNCITED: [&str; 6] = [
     "types.sdb.txt",
@@ -645,33 +649,107 @@ fn a_c_library_s_headers_are_its_scope_without_the_cxx_runtime() {
     );
 }
 
-/// readline 7.0's rows cite a header line at their tag and read every type they spell (D701).
+/// Each release's rows are read only for a program that needs its soname, cite a header line at
+/// the release's tag and read every type they spell (D701, D667).
 #[test]
-fn a_readline_row_cites_its_header_line_at_the_tag() {
-    let mut rows = LibraryRows::embedded(CLibrary::Glibc);
-    let readline = |rows: &LibraryRows| rows.rows().any(|row| row.library == LibraryId::Readline);
-    assert!(!readline(&rows), "read only for a program that needs it");
-    rows.read_readline();
-    let readline = rows.rows().filter(|row| row.library == LibraryId::Readline);
-    let mut count = 0;
-    for row in readline {
-        count += 1;
-        let (name, cited) = (&row.linked_name, &row.citation);
-        assert!(cited.starts_with("readline, <readline/"), "{name}: {cited}");
-        assert!(cited.ends_with("@readline-7.0"), "{name}: {cited}");
-        assert_eq!(row.tail, Tail::None, "{name}");
-        let prototype = rows.prototype(row);
-        let types = (prototype.parameters.iter().map(|parameter| parameter.ty))
-            .chain([prototype.return_type]);
-        for ty in types {
-            let read = rows.graph().get(ty);
-            assert!(
-                !matches!(read, Some(r2abi::Type::Refused(_))),
-                "{name}: {read:?}"
-            );
+fn a_release_row_cites_its_header_line_at_the_tag() {
+    let releases = [
+        (
+            Release::Readline,
+            "readline, <readline/",
+            "@readline-7.0",
+            84,
+        ),
+        (Release::Zlib, "zlib, <zlib.h>", "@v1.2.13", 28),
+        (Release::Expat, "Expat, <expat.h>", "@R_2_5_0", 36),
+        (Release::Pcre2, "PCRE2, <pcre2.h>", "@pcre2-10.42", 19),
+        (
+            Release::Selinux,
+            "libselinux, <selinux/selinux.h>",
+            "@3.5",
+            7,
+        ),
+    ];
+    for (release, source, tag, rows_stated) in releases {
+        let mut rows = LibraryRows::embedded(CLibrary::Glibc);
+        let id = LibraryId::Release(release);
+        let read = |rows: &LibraryRows| rows.rows().filter(|row| row.library == id).count();
+        assert_eq!(
+            read(&rows),
+            0,
+            "{release:?} is read only for a program that needs it"
+        );
+        rows.read_releases([release, release]);
+        assert_eq!(read(&rows), rows_stated, "{release:?}");
+        assert_eq!(Release::of_soname(release_soname(release)), Some(release));
+        assert_eq!(
+            release.scope(),
+            [id],
+            "{release:?} binds its own table alone"
+        );
+        for row in rows.rows().filter(|row| row.library == id) {
+            let (name, cited) = (&row.linked_name, &row.citation);
+            assert!(cited.starts_with(source), "{name}: {cited}");
+            assert!(cited.ends_with(tag), "{name}: {cited}");
+            let variadic = matches!(&**name, "gzprintf");
+            let tail = if variadic { Tail::Variadic } else { Tail::None };
+            assert_eq!(row.tail, tail, "{name}");
+            let prototype = rows.prototype(row);
+            let types = (prototype.parameters.iter().map(|parameter| parameter.ty))
+                .chain([prototype.return_type]);
+            for ty in types {
+                let read = rows.graph().get(ty);
+                assert!(
+                    !matches!(read, Some(r2abi::Type::Refused(_))),
+                    "{name}: {read:?}"
+                );
+            }
         }
     }
-    assert_eq!(count, 84, "bash's readline and history imports");
-    let using_history = rows.row(LibraryId::Readline, "using_history");
+    let mut rows = LibraryRows::embedded(CLibrary::Glibc);
+    rows.read_releases([Release::Readline]);
+    let using_history = rows.row(LibraryId::Release(Release::Readline), "using_history");
     assert!(using_history.is_some_and(|row| row.citation.contains("history.h:71@")));
+    // The 8-bit PCRE2 library links each name with its code-unit suffix.
+    rows.read_releases([Release::Pcre2]);
+    let pcre2 = rows.row(LibraryId::Release(Release::Pcre2), "pcre2_match_8");
+    let pcre2 = pcre2.map(|row| rows.prototype(row).parameters.len());
+    assert_eq!(pcre2, Some(7));
+}
+
+fn release_soname(release: Release) -> &'static str {
+    match release {
+        Release::Readline => "libreadline.so.7",
+        Release::Zlib => "libz.so.1",
+        Release::Expat => "libexpat.so.1",
+        Release::Pcre2 => "libpcre2-8.so.0",
+        Release::Selinux => "libselinux.so.1",
+    }
+}
+
+/// DecBench's glibc imports that had no row cite their header line at glibc-2.39 (D667).
+#[test]
+fn decbench_s_glibc_imports_cite_their_header_line() {
+    let rows = LibraryRows::embedded(CLibrary::Glibc);
+    for (name, arity, line) in [
+        ("re_set_syntax", 1, "posix/regex.h:552@glibc-2.39"),
+        ("re_compile_pattern", 3, "posix/regex.h:562@glibc-2.39"),
+        ("re_search", 6, "posix/regex.h:578@glibc-2.39"),
+        ("re_match", 5, "posix/regex.h:599@glibc-2.39"),
+        ("clock_gettime", 2, "time/time.h:289@glibc-2.39"),
+    ] {
+        let row = rows.row(LibraryId::Glibc, name).expect(name);
+        assert!(row.citation.ends_with(line), "{name}: {}", row.citation);
+        assert_eq!(rows.prototype(row).parameters.len(), arity, "{name}");
+        assert_eq!(row.tail, Tail::None, "{name}");
+        // Each parameter is passed by value as a scalar or a pointer: none is an opaque tag.
+        for parameter in &rows.prototype(row).parameters {
+            let read = rows.graph().resolved(parameter.ty);
+            let scalar = matches!(
+                read,
+                Some(r2abi::Type::Scalar(_) | r2abi::Type::Pointer { .. })
+            );
+            assert!(scalar, "{name}: {read:?}");
+        }
+    }
 }

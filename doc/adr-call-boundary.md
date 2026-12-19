@@ -1581,14 +1581,52 @@ mtk-su's bionic imports beside `libselinux.so`).
   premises, and a `noreturn` row mints `Citation::linked`, whose "never" assumes it. The proof line
   says "an unversioned import binds the one needed library whose cited headers declare it
   (assuming header-linkage)"; `pddj`'s `premises` lists `header-linkage`.
-- readline 7.0's 84 rows (`types-readline.sdb.txt`, `LibraryId::Readline`) are hand-cited from
-  the tag `readline-7.0` (`cite=file:line@readline-7.0`). `LibraryRows::read_readline` reads them,
-  then the graph's quotient, only where `DT_NEEDED` names `libreadline.so.7`
-  (`imports::needs_readline`): read for every program they cost `ls`'s `pdd @ main` 2.18 M
+- readline 7.0's 84 rows (`types-readline.sdb.txt`, `LibraryId::Release(Release::Readline)` since
+  D667) are hand-cited from the tag `readline-7.0` (`cite=file:line@readline-7.0`).
+  `LibraryRows::read_releases` reads them, then the graph's quotient, only where `DT_NEEDED` names
+  `libreadline.so.7` (`imports::needed_releases`): read for every program they cost `ls`'s `pdd @ main` 2.18 M
   instructions (+0.38%), read this way none. A typedef is respelled as its header defines it (`Keymap` as `KEYMAP_ENTRY *`,
   `rl_command_func_t *` as `int (*)(int, int)`). Each row was checked with
   `__builtin_types_compatible_p` against the tag's headers (gcc, `-std=gnu11`); D732's generator
   replaces the hand transcription.
+
+## D667 as built (2026-12-19): DecBench's undeclared imports read from their release's headers
+
+Broken invariant: an import whose library's headers state its prototype refused as
+`ImportUnstated(Undeclared)` because no r2abi table held the header's row. DecBench (built with
+gcc 13.3, `tests/decbench`; O2 and O2-noinline) counted 250 such residuals, 242 of them call
+gaps, over 71 names: zlib, Expat, PCRE2, libselinux and five glibc functions.
+
+- `r2abi::Release` generalizes D701's readline special case: a library beside the C library whose
+  headers one cited table states at one release that ships its soname (`Release::of_soname`:
+  `libreadline.so.7`, `libz.so.1`, `libexpat.so.1`, `libpcre2-8.so.0`, `libselinux.so.1`).
+  `LibraryId::Readline` (history), `read_readline` (history) and `needs_readline` (history) are
+  gone; `Needed::Release` and `LibraryRows::read_releases` (one quotient for every release read)
+  replace them.
+- A soname names one ABI (a library changes it on an incompatible change), so the rows of one
+  release that ships it state what any build linked against it was compiled to call. The
+  premise this adds over D701's is that the binary's build used the release's configuration;
+  each table's header comment names it (`XML_UNICODE` off, `PCRE2_CODE_UNIT_WIDTH` 8).
+- A versioned import whose version need names a release's soname (`gzungetc@ZLIB_1.2.0.2`,
+  `freecon@LIBSELINUX_1.0`) binds that release's table as the container states it, with no
+  premise; an unversioned one binds through `Imports::unversioned` under `HeaderLinkage`, as D701.
+- 90 rows (`types-zlib.sdb.txt` 28 at `v1.2.13`, `types-expat.sdb.txt` 36 at `R_2_5_0`,
+  `types-pcre2.sdb.txt` 19 at `pcre2-10.42`, `types-selinux.sdb.txt` 7 at `3.5`) were read from
+  `clang -Xclang -ast-dump=json` of the tag's header (prototype, parameter names, line); each
+  typedef is respelled as its header defines it, named in the table's opening comment. glibc's
+  `re_set_syntax`, `re_compile_pattern`, `re_search`, `re_match` (`posix/regex.h`, `__USE_GNU`,
+  `regoff_t` `int`) and `clock_gettime` (`time/time.h`) are cited in `types-glibc.sdb.txt`, and
+  glibc's `clockid_t` reads as 32-bit signed (`bits/types.h`, `__S32_TYPE`).
+- `gzprintf` states `...` and no `format` attribute, so its tail stays `variadic` and its two calls
+  stay `variadic-count`. A parameter of enum type is opaque by value (an enum's underlying type is
+  the implementation's, C17 6.7.2.2p4), so `XML_ErrorString`'s two calls stay `arity-floor`.
+
+Measured at head against `r20-dead-control-domains` (`decbench_gaps.py`, 2,757 functions): gap
+residuals 1,327 to 1,072; `import-undeclared` call gaps 242 to 0; no function gains a residual and
+none moves between output and decline; 129 functions' C changes, all in the 12 dumps whose binary
+needs one of these libraries or calls one of the five glibc functions. gzip's `gettime`
+(`0x10d30`: `mov rsi, rdi; xor edi, edi; jmp clock_gettime`) renders
+`return r2sleigh_carrier_u32((uint32_t)clock_gettime(0, arg0));` with `arg0` a `struct timespec*`.
 
 ## D668 measured: an indirect call's register run is no boundary (2026-12-12)
 

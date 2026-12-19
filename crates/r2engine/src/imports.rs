@@ -34,8 +34,8 @@ enum Needed {
     CLibrary,
     /// glibc's `libdl.so.2`, which glibc's `<dlfcn.h>` declares: the C library's where it is glibc.
     GlibcDl,
-    /// `libreadline.so.7`, which only readline 7.0 ships; its headers bundle `history.h`.
-    Readline,
+    /// A soname a cited release ships: that release's headers (D701, D667).
+    Release(r2abi::Release),
     /// A library no cited headers state.
     Uncited,
 }
@@ -44,9 +44,8 @@ impl Needed {
     fn of(soname: &str) -> Self {
         match soname {
             "libdl.so.2" => Self::GlibcDl,
-            "libreadline.so.7" => Self::Readline,
             _ if is_c_library(soname) => Self::CLibrary,
-            _ => Self::Uncited,
+            _ => r2abi::Release::of_soname(soname).map_or(Self::Uncited, Self::Release),
         }
     }
 }
@@ -55,7 +54,7 @@ impl Needed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Headers {
     CLibrary,
-    Readline,
+    Release(r2abi::Release),
 }
 
 /// The rows an import binds, and what the binding rests on beyond the container's statement.
@@ -163,6 +162,9 @@ fn versioned(container: &Container, library: &str, version: &str) -> Binding {
     if versioned_runtime(version) {
         return Binding::Scope(CXX_RUNTIME);
     }
+    if let Some(release) = r2abi::Release::of_soname(library) {
+        return Binding::Scope(release.scope());
+    }
     match versioned_library(library, version) {
         Some(named) => Binding::Versioned(named),
         None => Binding::Unstated("its version names a library no table states"),
@@ -186,9 +188,9 @@ fn unversioned(container: &Container) -> Binding {
     }
 }
 
-/// Whether `DT_NEEDED` names `libreadline.so.7`, whose rows are read only then (D701).
-pub(crate) fn needs_readline(container: &Container) -> bool {
-    (container.libraries.iter()).any(|soname| Needed::of(soname) == Needed::Readline)
+/// The releases whose sonames `DT_NEEDED` names, whose rows are read only then (D701, D667).
+pub(crate) fn needed_releases(container: &Container) -> impl Iterator<Item = r2abi::Release> + '_ {
+    (container.libraries.iter()).filter_map(|soname| r2abi::Release::of_soname(soname))
 }
 
 /// The dylibs a table states, by install name.
@@ -238,8 +240,6 @@ fn versioned_runtime(version: &str) -> bool {
 }
 
 const CXX_RUNTIME: &[LibraryId] = &[LibraryId::CxxRuntime];
-/// readline 7.0's headers, `libreadline.so.7`'s (D701).
-const READLINE: &[LibraryId] = &[LibraryId::Readline];
 /// objc4's own table: `objc_msgSend` and its kin.
 const OBJC: &[LibraryId] = &[LibraryId::Objc];
 const KERNEL32: &[LibraryId] = &[LibraryId::Dll(r2abi::Dll::Kernel32)];
@@ -345,12 +345,12 @@ impl Imports {
         let headers = |needed: Needed| match needed {
             Needed::CLibrary => Some(Headers::CLibrary),
             Needed::GlibcDl if self.library == CLibrary::Glibc => Some(Headers::CLibrary),
-            Needed::Readline => Some(Headers::Readline),
+            Needed::Release(release) => Some(Headers::Release(release)),
             Needed::GlibcDl | Needed::Uncited => None,
         };
         let tables = |headers: Headers| match headers {
             Headers::CLibrary => self.library.headers(),
-            Headers::Readline => READLINE,
+            Headers::Release(release) => release.scope(),
         };
         let mut declaring = None;
         for headers in self
@@ -426,7 +426,8 @@ mod tests {
         )
     }
 
-    /// A versioned import binds to the library its version names, whatever else is linked.
+    /// A versioned import binds to the library its version names, whatever else is linked; a
+    /// release's version node binds that release's rows, read only where its soname is needed.
     #[test]
     fn a_versioned_import_binds_to_the_library_its_version_names() {
         let container = elf(
@@ -437,16 +438,25 @@ mod tests {
                 import("__cxa_throw", Some(("libstdc++.so.6", "CXXABI_1.3"))),
                 import("deflate", Some(("libz.so.1", "ZLIB_1.2.0"))),
                 import("compress", None),
+                import("gzbogus", Some(("libz.so.1", "ZLIB_1.2.0"))),
             ],
         );
-        let imports = imports(&container, CLibrary::Glibc);
+        let mut rows = LibraryRows::embedded(CLibrary::Glibc);
+        rows.read_releases(needed_releases(&container));
+        let imports = Imports::new(rows, CLibrary::Glibc, Linkage::of(&container));
         let library = |name| imports.bind(name).map(|row| row.library);
+        let zlib = LibraryId::Release(r2abi::Release::Zlib);
         assert_eq!(library("__assert_fail"), Ok(LibraryId::Glibc));
         assert_eq!(library("printf"), Ok(LibraryId::Portable));
         assert_eq!(library("__cxa_throw"), Ok(LibraryId::CxxRuntime));
-        assert!(library("deflate").is_err());
-        // Unversioned, and no needed library's cited headers declare it: no row applies.
-        assert!(library("compress").is_err());
+        assert_eq!(library("deflate"), Ok(zlib));
+        assert!(imports.premises("deflate").is_empty());
+        // Unversioned: the one needed library whose cited headers declare it, under HeaderLinkage.
+        assert_eq!(library("compress"), Ok(zlib));
+        let linked = r2source::Premises::from_iter([r2source::Premise::HeaderLinkage]);
+        assert_eq!(imports.premises("compress"), linked);
+        // A release's version on a name its headers do not declare binds nothing.
+        assert!(library("gzbogus").is_err());
         // A version need on a file DT_NEEDED does not name states no library the loader binds.
         let unneeded = elf(
             &["libc.so.6"],
@@ -579,12 +589,12 @@ mod tests {
         let needed = ["libreadline.so.7", "libdl.so.2", "libc.so.6"];
         let container = elf(&needed, vec![import("using_history", None)]);
         let mut rows = LibraryRows::embedded(CLibrary::Glibc);
-        assert!(needs_readline(&container));
-        rows.read_readline();
+        let readline = LibraryId::Release(r2abi::Release::Readline);
+        rows.read_releases(needed_releases(&container));
         let imports = Imports::new(rows.clone(), CLibrary::Glibc, Linkage::of(&container));
         let library = |name| imports.bind(name).map(|row| row.library);
-        assert_eq!(library("using_history"), Ok(LibraryId::Readline));
-        assert_eq!(library("rl_add_defun"), Ok(LibraryId::Readline));
+        assert_eq!(library("using_history"), Ok(readline));
+        assert_eq!(library("rl_add_defun"), Ok(readline));
         assert_eq!(library("strlen"), Ok(LibraryId::Portable));
         let linked = r2source::Premises::from_iter([r2source::Premise::HeaderLinkage]);
         assert_eq!(imports.premises("using_history"), linked);
@@ -604,13 +614,13 @@ mod tests {
         assert_eq!(musl.premises("puts"), linked);
         // Without its soname, readline's rows bind nothing.
         let unlinked = elf(&["libedit.so.2", "libc.so.6"], vec![]);
-        assert!(!needs_readline(&unlinked));
+        assert_eq!(needed_releases(&unlinked).count(), 0);
         let unlinked = Imports::new(rows, CLibrary::Glibc, Linkage::of(&unlinked));
         assert!(unlinked.bind("using_history").is_err());
         // Two needed libraries' headers declaring one name: neither binds it.
         let puts =
             "puts=func\nfunc.puts.args=1\nfunc.puts.arg.0=const char *,s\nfunc.puts.ret=int\n";
-        let rows = LibraryRows::parse(LibraryId::Portable, puts).with(LibraryId::Readline, puts);
+        let rows = LibraryRows::parse(LibraryId::Portable, puts).with(readline, puts);
         let both = Imports::new(rows, CLibrary::Glibc, Linkage::of(&container));
         assert!(both.bind("puts").is_err());
         assert!(both.premises("puts").is_empty());

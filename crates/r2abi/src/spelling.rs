@@ -324,6 +324,8 @@ fn named_scalar(name: &str, library: CLibrary) -> Option<(ScalarKind, Width)> {
             "off64_t" => Some((Signed, Width::Bits(64))),
             "wint_t" | "mode_t" => Some((Unsigned, Width::Bits(32))),
             "wctype_t" | "nfds_t" => Some((Unsigned, Width::Long)),
+            // glibc 2.39 bits/types.h:169 `__clockid_t`: `__S32_TYPE` in typesizes.h (x86, aarch64 read).
+            "clockid_t" => Some((Signed, Width::Bits(32))),
             _ => None,
         }),
         CLibrary::LibSystem => posix(name).or(match name {
