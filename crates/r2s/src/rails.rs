@@ -44,8 +44,8 @@ pub(crate) fn notes(
             let noun = if types == 1 { "type" } else { "types" };
             refused.push((Mark::Refused, format!("{types} data object {noun} refused")));
         }
-        for (cause, names) in clauses.unassigned() {
-            let said = format!("{} {}", names.len(), cause.spelled(names.len()));
+        for (cause, reads) in clauses.unassigned() {
+            let said = format!("{} {}", reads.len(), cause.spelled(reads.len()));
             refused.push((Mark::Refused, said));
         }
     }

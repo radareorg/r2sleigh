@@ -167,7 +167,7 @@ class MarkedTest(unittest.TestCase):
 
     def test_each_doubt_marks_its_own_fact(self) -> None:
         record = {"residuals": [{"cause": "unproven-return"}],
-                  "clauses": {"unassigned": [{"cause": "unadmitted-argument", "names": ["rdx"]}]}}
+                  "verdict": {"unassigned": [{"cause": "unadmitted-argument", "name": "rdx"}]}}
         self.assertEqual(graded.doubts_of(record), graded.Doubts(result=True, arity=True))
         self.assertEqual(verdicts(function(), said(graded.doubts_of(record))), {
             "signature.return: f return": "marked",

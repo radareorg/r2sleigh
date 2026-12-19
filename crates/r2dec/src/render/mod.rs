@@ -126,11 +126,7 @@ pub fn render(
     drop_unmentioned_locals(&mut c);
     crate::ast::respell_nonconforming_main(&mut c, input.function().entry);
     let ledger = close_ledger(input, values.as_ref());
-    let unassigned = values.as_ref().map(values::Values::unassigned);
-    let unclassed = values.as_ref().and_then(values::Values::unclassed);
-    let unsolved = proof::UnsolvedRanges::of(input.artifact());
-    let unassigned = unassigned.as_deref().unwrap_or_default();
-    let clauses = proof::ProofClauses::of(&c, unassigned, unclassed, unsolved);
+    let clauses = verdict(input, &c, values.as_ref());
     open_proof_line(&mut c, input, &ledger, &clauses, &tags);
     let mut ready = ready_with_carriers(c, &tags);
     // Each marker names the instruction its statement was written for, so each line names its own.
@@ -166,10 +162,6 @@ fn open_proof_line(
         0,
         (
             clauses,
-            (
-                (input.open_second_result(), input.integer_lane_unread_only()),
-                &input.body_disputed_lanes(),
-            ),
             {
                 let records = input.records();
                 let laid = records.classes.iter().flatten().count();
@@ -182,12 +174,38 @@ fn open_proof_line(
             &tags.conflicting(),
             &input.unproven_parameters(),
         ),
-        (input.return_type())
-            .filter(|fact| fact.is_unproven())
-            .map(r2types::ReturnTypeFact::unproven_cause),
-        input.arity_floor(),
         input.artifact().landing_pads(),
     );
+}
+
+/// The interface verdict of `c`, whose body and declarations are final (D724).
+fn verdict(
+    input: &RenderInput<'_>,
+    c: &CFunction,
+    values: Option<&values::Values<'_>>,
+) -> proof::ProofClauses {
+    let unassigned = values.map(values::Values::unassigned);
+    let arity = proof::Arity {
+        parameters: c.params.len(),
+        floor: (input.arity_floor()).map(|(count, floor)| (count, floor.causes().to_vec())),
+        unclassed: values.and_then(values::Values::unclassed),
+    };
+    let unassigned = unassigned.as_deref().unwrap_or_default();
+    let unsolved = proof::UnsolvedRanges::of(input.artifact());
+    proof::ProofClauses::of(c, unassigned, arity, result_verdict(input, c), unsolved)
+}
+
+/// The result's verdict as the function's interface and return fact state it.
+fn result_verdict(input: &RenderInput<'_>, c: &CFunction) -> proof::ResultVerdict {
+    let unproven = (input.return_type())
+        .filter(|fact| fact.is_unproven())
+        .map(r2types::ReturnTypeFact::unproven_cause);
+    proof::ResultVerdict {
+        state: proof::ResultState::of(unproven, c.ret_type == crate::ast::CType::Void),
+        second_open: input.open_second_result(),
+        integer_lane_unread: input.integer_lane_unread_only(),
+        disputed: input.body_disputed_lanes(),
+    }
 }
 
 /// D2 over every placed block. A late edge's copy is promised to render; when one gaps, spell again with

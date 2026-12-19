@@ -147,7 +147,7 @@ class Doubts:
 def doubts_of(record: dict) -> Doubts:
     causes = {r.get("cause") for r in record.get("residuals", [])}
     gaps = {r.get("gap") for r in record.get("residuals", [])}
-    unassigned = {u.get("cause") for u in (record.get("clauses") or {}).get("unassigned", [])}
+    unassigned = {u.get("cause") for u in (record.get("verdict") or {}).get("unassigned", [])}
     return Doubts(result=bool(causes & RESULT_CAUSES or gaps & RESULT_GAPS),
                   arity=bool((causes | unassigned) & ARITY_CAUSES),
                   control=bool(gaps & CONTROL_GAPS))

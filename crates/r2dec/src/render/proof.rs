@@ -79,11 +79,10 @@ fn proof_columns(
     line
 }
 
-/// The clauses the proof line adds: unassigned reads, the result's open lane and disputes, the
-/// structures laid out, and the tags stated as two kinds.
+/// The clauses the proof line adds: the verdict, the structures laid out, the tags stated as two
+/// kinds and the parameters spelled at their carrier.
 type Clauses<'a> = (
     &'a ProofClauses,
-    ((bool, bool), &'a [Disputed]),
     (usize, usize, usize),
     &'a [String],
     &'a [(usize, r2types::PointerRefusal)],
@@ -224,19 +223,15 @@ pub(crate) fn note_unproven_constructs(
     radare2_variadic_format_counts: usize,
     radare2_prototypes: usize,
     radare2_local_names: usize,
-    (clauses, ((open_second_result, integer_lane), disputed), laid_out, conflicting, parameters): Clauses<'_>,
-    unproven: Option<Option<r2types::UnprovenCause>>,
-    floor: Option<(usize, &r2source::SourceArityFloor)>,
+    (clauses, laid_out, conflicting, parameters): Clauses<'_>,
     landing_pads: u32,
 ) {
     let rendered_nothing = func.body.is_empty();
-    // Each residual is a construct the rendering says it did not prove, and
-    // it traps where it stands: a residual call, or a marked gap.
-    let residuals = crate::prelude::count_residuals(func);
+    let (unproven, result) = (clauses.result.unproven(), &clauses.result);
     let detail = if rendered_nothing {
         "rendering produced no statements".to_string()
     } else {
-        match residuals {
+        match clauses.marked {
             0 => "no individual construct is marked".to_string(),
             1 => "1 construct is marked below".to_string(),
             n => format!("{n} constructs are marked below"),
@@ -282,13 +277,7 @@ pub(crate) fn note_unproven_constructs(
             "; {radare2_prototypes} {noun} supplied by the source"
         );
     }
-    note_floor(&mut detail, floor);
-    if let Some(index) = clauses.unclassed {
-        let _ = write!(
-            &mut detail,
-            "; the signature is refused: parameter {index}'s C class is unknown, so the parameters listed are a floor"
-        );
-    }
+    note_arity(&mut detail, &clauses.arity);
     if let Some(unsolved) = &clauses.unsolved_ranges {
         detail.push_str(&unsolved.spelled());
     }
@@ -296,16 +285,16 @@ pub(crate) fn note_unproven_constructs(
     note_header_linkage(&mut detail, ledger);
     note_landing_pads(&mut detail, landing_pads);
     if let Some(decision) = ledger.and_then(crate::ledger::ObligationLedger::closed_decision) {
-        note_closed_world(&mut detail, decision, integer_lane);
+        note_closed_world(&mut detail, decision, result.integer_lane_unread);
     }
-    if open_second_result {
+    if result.second_open {
         detail.push_str("; the result's second register is open: no call read decides it");
     }
     if let Some(cause) = unproven {
         note_unproven(&mut detail, func, cause);
     }
     note_unproven_parameters(&mut detail, parameters);
-    note_disputed(&mut detail, disputed);
+    note_disputed(&mut detail, &result.disputed);
     note_layouts(&mut detail, conflicting, laid_out);
     if radare2_local_names > 0 {
         let noun = if radare2_local_names == 1 {
@@ -352,7 +341,7 @@ fn closed_world(result: Option<r2source::SourceClosedResult>, integer_lane: bool
 }
 
 /// A result lane where the body's returns contradict the declaration, and what they leave there.
-type Disputed = (r2source::SourceTypedLane, r2source::SourceBodyLane);
+pub type Disputed = (r2source::SourceTypedLane, r2source::SourceBodyLane);
 
 /// The declaration stays, and each lane its body disputes is named (D331): refusal evidence.
 fn note_disputed(detail: &mut String, disputed: &[Disputed]) {
@@ -395,13 +384,19 @@ fn note_unproven(detail: &mut String, func: &CFunction, cause: Option<r2types::U
 }
 
 /// The header lists what is proven; a floor says more may be passed (D100).
-fn note_floor(detail: &mut String, floor: Option<(usize, &r2source::SourceArityFloor)>) {
-    if let Some((count, floor)) = floor {
-        let causes = floor.causes().iter().map(floor_cause).collect::<Vec<_>>();
+fn note_arity(detail: &mut String, arity: &Arity) {
+    if let Some((count, causes)) = &arity.floor {
+        let causes = causes.iter().map(floor_cause).collect::<Vec<_>>();
         let _ = write!(
             detail,
             "; the parameters are a floor: at least {count} ({})",
             causes.join(", ")
+        );
+    }
+    if let Some(index) = arity.unclassed {
+        let _ = write!(
+            detail,
+            "; the signature is refused: parameter {index}'s C class is unknown, so the parameters listed are a floor"
         );
     }
 }
@@ -474,36 +469,225 @@ impl UnassignedCause {
     }
 }
 
-/// One object whose every read is now a residual, and why.
+/// What a read the rendering left never assigned is owed to, from its SSA definition (D724).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OwedCause {
+    /// A certificate says the definition renders no statement, yet a read needs its value.
+    Elided(crate::ledger::ElisionReason),
+    /// A call's result where no statement assigns it: the call is a gap.
+    CallGap,
+    /// The definition's statement was not written: a gap stands for it.
+    Unwritten,
+    /// No instruction defines it: the content at entry, which no parameter admits.
+    EntryValue,
+    /// A merge each of whose inputs is assigned, owed a copy an edge into it did not write.
+    MergeCopy,
+    /// Assigned, but not where the read stands: later in the text, or off its dominating path.
+    Unordered,
+}
+
+impl OwedCause {
+    /// The cause's stable name in a typed response.
+    pub const fn kind(self) -> &'static str {
+        match self {
+            Self::Elided(_) => "elided",
+            Self::CallGap => "call-gap",
+            Self::Unwritten => "unwritten",
+            Self::EntryValue => "entry-value",
+            Self::MergeCopy => "merge-copy",
+            Self::Unordered => "unordered",
+        }
+    }
+
+    /// The certificate that elided the definition, where one did.
+    pub const fn elision(self) -> Option<crate::ledger::ElisionReason> {
+        match self {
+            Self::Elided(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
+    fn spelled(self) -> String {
+        match self {
+            Self::Elided(reason) => format!("an elided {reason}"),
+            Self::CallGap => "a call gap".into(),
+            Self::Unwritten => "an unwritten definition".into(),
+            Self::EntryValue => "the entry value".into(),
+            Self::MergeCopy => "a merge copy".into(),
+            Self::Unordered => "a definition out of order".into(),
+        }
+    }
+}
+
+/// What the owed walk reads of a value's definition (D724).
+pub(crate) enum Definition<'a> {
+    /// No instruction defines it: the content at entry.
+    Entry,
+    /// A merge of these inputs, in operand order.
+    Merge(&'a [r2ssa::ValueId]),
+    /// An operation: why no statement assigns it, where none does, and whether a name holds it.
+    Op {
+        unassigned: Option<OwedCause>,
+        named: bool,
+    },
+}
+
+/// What a never-assigned read of `value` is owed to, in `O(its merge web)`; `seen` is empty on
+/// entry and on return (doc/adr-decompiler-rewrite.md, "The verdict as typed data").
+pub(crate) fn owed_to<'a>(
+    value: r2ssa::ValueId,
+    written: &dyn Fn(r2ssa::ValueId) -> bool,
+    definition: &dyn Fn(r2ssa::ValueId) -> Definition<'a>,
+    seen: &mut r2ssa::dense::IdSet<r2ssa::ValueId>,
+) -> Owed {
+    let own = |cause| Owed {
+        cause,
+        merge: false,
+    };
+    let inputs = match definition(value) {
+        Definition::Entry => return own(OwedCause::EntryValue),
+        _ if written(value) => return own(OwedCause::Unordered),
+        Definition::Op { unassigned, .. } => return own(unassigned.unwrap_or(OwedCause::Unwritten)),
+        Definition::Merge(inputs) => inputs,
+    };
+    let mut touched = vec![value];
+    seen.insert(value);
+    let mut stack: Vec<_> = inputs.iter().rev().copied().collect();
+    let mut found = own(OwedCause::MergeCopy);
+    while let Some(input) = stack.pop() {
+        if !seen.insert(input) {
+            continue;
+        }
+        touched.push(input);
+        match merge_input(definition(input), written(input)) {
+            Err(cause) => {
+                found = Owed { cause, merge: true };
+                break;
+            }
+            Ok(inputs) => stack.extend(inputs.iter().rev().copied()),
+        }
+    }
+    touched.into_iter().for_each(|value| _ = seen.remove(value));
+    found
+}
+
+/// What a merge's input owes (`Err`), else the inputs of a merge still owed a copy it stands for.
+fn merge_input(definition: Definition<'_>, written: bool) -> Result<&[r2ssa::ValueId], OwedCause> {
+    match definition {
+        Definition::Entry => Err(OwedCause::EntryValue),
+        Definition::Merge(inputs) if !written => Ok(inputs),
+        Definition::Op {
+            unassigned: Some(cause),
+            ..
+        } => Err(cause),
+        Definition::Op { named: true, .. } if !written => Err(OwedCause::Unwritten),
+        Definition::Merge(_) | Definition::Op { .. } => Ok(&[]),
+    }
+}
+
+/// What one never-assigned read is owed to, and whether a merge stands between them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Owed {
+    pub cause: OwedCause,
+    /// The read is of a merge, and `cause` is one of its inputs'.
+    pub merge: bool,
+}
+
+/// One object whose every read is now a residual, why, and for a never-assigned one what it is owed to.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct UnassignedRead {
-    pub(crate) cause: UnassignedCause,
-    pub(crate) name: String,
+pub struct UnassignedRead {
+    pub cause: UnassignedCause,
+    pub name: String,
+    pub owed: Option<Owed>,
+}
+
+impl UnassignedRead {
+    fn spelled(&self) -> String {
+        match self.owed {
+            None => self.name.clone(),
+            Some(Owed { cause, merge }) => {
+                let through = if merge { " through a merge" } else { "" };
+                format!("{} owed to {}{through}", self.name, cause.spelled())
+            }
+        }
+    }
 }
 
 /// Name the objects whose reads became residuals, by why each had no value.
 ///
 /// A count cannot say which reads it excuses, so each is named.
 fn note_unassigned_reads(detail: &mut String, clauses: &ProofClauses) {
-    for (cause, names) in &clauses.unassigned {
+    for (cause, reads) in clauses.unassigned() {
+        let names = reads.iter().map(UnassignedRead::spelled);
         let _ = write!(
             detail,
             "; {} {}, read as residuals ({})",
-            names.len(),
-            cause.spelled(names.len()),
-            names.join(", ")
+            reads.len(),
+            cause.spelled(reads.len()),
+            names.collect::<Vec<_>>().join(", ")
         );
     }
 }
 
-/// The proof line's typed clauses, which its text is spelled from and a typed response
-/// carries (D621): each refused data object type and each unassigned cause, by name. `O(clauses)`.
+/// The parameters as the header lists them: how many, and where they are only a floor, at least
+/// how many and why; `unclassed` is the first formal whose C class is unknown (D661).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Arity {
+    pub parameters: usize,
+    pub floor: Option<(usize, Vec<r2source::SourceFloorCause>)>,
+    pub unclassed: Option<u32>,
+}
+
+/// What the function returns, as its interface states it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ResultState {
+    /// No result: the declaration is `void` and nothing leaves it unproven.
+    #[default]
+    Void,
+    Proven,
+    /// Unproven, for the cause given; `None` where no return is reached.
+    Unproven(Option<r2types::UnprovenCause>),
+}
+
+impl ResultState {
+    /// The state of a result unproven for `unproven`'s cause, else proven unless declared `void`.
+    pub(crate) const fn of(unproven: Option<Option<r2types::UnprovenCause>>, void: bool) -> Self {
+        match unproven {
+            Some(cause) => Self::Unproven(cause),
+            None if void => Self::Void,
+            None => Self::Proven,
+        }
+    }
+}
+
+/// The result's verdict: its state, the second register left open, the integer register alone
+/// decided unread (D440) and the lanes the body disputes (D331).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResultVerdict {
+    pub state: ResultState,
+    pub second_open: bool,
+    pub integer_lane_unread: bool,
+    pub disputed: Vec<Disputed>,
+}
+
+impl ResultVerdict {
+    const fn unproven(&self) -> Option<Option<r2types::UnprovenCause>> {
+        match self.state {
+            ResultState::Unproven(cause) => Some(cause),
+            _ => None,
+        }
+    }
+}
+
+/// The interface verdict the proof line is spelled from and a typed response carries, `O(clauses)`
+/// (doc/adr-decompiler-rewrite.md, "The verdict as typed data").
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProofClauses {
+    marked: usize,
+    arity: Arity,
+    result: ResultVerdict,
     refused_object_types: Vec<String>,
-    unassigned: Vec<(UnassignedCause, Vec<String>)>,
-    /// The first formal whose C class is unknown: the signature is refused there (D661).
-    unclassed: Option<u32>,
+    unassigned: Vec<(UnassignedCause, Vec<UnassignedRead>)>,
     /// The value-range solve that did not settle, so no range past a literal is known (D798).
     unsolved_ranges: Option<UnsolvedRanges>,
 }
@@ -566,32 +750,50 @@ impl UnsolvedRanges {
 }
 
 impl ProofClauses {
-    /// The clauses of `func`, whose data objects are declared, with the reads left unassigned.
+    /// The verdict of `func`, whose body and declarations are final, with the reads left unassigned.
     pub(crate) fn of(
         func: &CFunction,
         unassigned: &[UnassignedRead],
-        unclassed: Option<u32>,
+        arity: Arity,
+        result: ResultVerdict,
         unsolved_ranges: Option<UnsolvedRanges>,
     ) -> Self {
         let refused_object_types = (func.extern_objects.iter())
             .filter(|object| object.type_fact.is_none() && object.type_refusal.is_some())
             .map(|object| object.name.clone())
             .collect();
-        let mut by_cause: Vec<(UnassignedCause, Vec<String>)> = Vec::new();
+        let mut by_cause: Vec<(UnassignedCause, Vec<UnassignedRead>)> = Vec::new();
         let mut reads = unassigned.to_vec();
         reads.sort();
         for read in reads {
             match by_cause.last_mut() {
-                Some((cause, names)) if *cause == read.cause => names.push(read.name),
-                _ => by_cause.push((read.cause, vec![read.name])),
+                Some((cause, names)) if *cause == read.cause => names.push(read),
+                _ => by_cause.push((read.cause, vec![read])),
             }
         }
         Self {
+            // Each residual is a construct the rendering says it did not prove, and it traps where
+            // it stands: a residual call, or a marked gap.
+            marked: crate::prelude::count_residuals(func),
+            arity,
+            result,
             refused_object_types,
             unassigned: by_cause,
-            unclassed,
             unsolved_ranges,
         }
+    }
+
+    /// The constructs marked as residuals in the body.
+    pub const fn marked(&self) -> usize {
+        self.marked
+    }
+
+    pub const fn arity(&self) -> &Arity {
+        &self.arity
+    }
+
+    pub const fn result(&self) -> &ResultVerdict {
+        &self.result
     }
 
     /// Where the value-range solve stopped, if it did not settle.
@@ -604,8 +806,8 @@ impl ProofClauses {
         &self.refused_object_types
     }
 
-    /// Each cause a read was left unassigned for, with the names read, in cause order.
-    pub fn unassigned(&self) -> &[(UnassignedCause, Vec<String>)] {
+    /// Each cause a read was left unassigned for, with the reads, in cause order.
+    pub fn unassigned(&self) -> &[(UnassignedCause, Vec<UnassignedRead>)] {
         &self.unassigned
     }
 }
@@ -646,6 +848,205 @@ fn count_body_statements(stmts: &[CStmt]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use r2ssa::ValueId;
+
+    fn v(id: u32) -> ValueId {
+        ValueId(id)
+    }
+
+    /// The owed walk over a table of definitions: values 0..=9, `written` those listed.
+    fn walk(read: u32, table: &[(u32, Definition<'_>)], written: &[u32]) -> Owed {
+        let definition = |value: ValueId| match table.iter().find(|(id, _)| v(*id) == value) {
+            Some((_, Definition::Entry)) | None => Definition::Entry,
+            Some((_, Definition::Merge(inputs))) => Definition::Merge(inputs),
+            Some((_, Definition::Op { unassigned, named })) => Definition::Op {
+                unassigned: *unassigned,
+                named: *named,
+            },
+        };
+        let written = |value: ValueId| written.contains(&value.0);
+        let mut seen = r2ssa::dense::IdSet::new(10);
+        let owed = owed_to(v(read), &written, &definition, &mut seen);
+        assert!(
+            (0..10).all(|id| !seen.contains(v(id))),
+            "the walk empties what it touched"
+        );
+        owed
+    }
+
+    const fn op(unassigned: Option<OwedCause>, named: bool) -> Definition<'static> {
+        Definition::Op { unassigned, named }
+    }
+
+    /// Each definition answers for a read of it directly, and a merge for its first input in
+    /// operand order that no statement assigns, through merges and around a cycle (D724).
+    #[test]
+    fn a_read_is_owed_to_its_definition_or_a_merges_first_unassigned_input() {
+        let own = |cause| Owed {
+            cause,
+            merge: false,
+        };
+        let merged = |cause| Owed { cause, merge: true };
+        let clobber = OwedCause::Elided(crate::ledger::ElisionReason::UnclaimedCallClobber);
+        assert_eq!(walk(0, &[], &[]), own(OwedCause::EntryValue));
+        assert_eq!(
+            walk(0, &[(0, op(None, true))], &[]),
+            own(OwedCause::Unwritten)
+        );
+        assert_eq!(
+            walk(0, &[(0, op(Some(OwedCause::CallGap), true))], &[]),
+            own(OwedCause::CallGap)
+        );
+        assert_eq!(
+            walk(0, &[(0, op(None, true))], &[0]),
+            own(OwedCause::Unordered)
+        );
+        let inputs = [v(1), v(2)];
+        let table = |first, second| [(0, Definition::Merge(&inputs)), (1, first), (2, second)];
+        assert_eq!(
+            walk(0, &table(op(None, true), op(Some(clobber), false)), &[1]),
+            merged(clobber)
+        );
+        assert_eq!(
+            walk(0, &table(op(None, true), op(None, true)), &[1]),
+            merged(OwedCause::Unwritten)
+        );
+        assert_eq!(
+            walk(0, &table(op(None, false), op(None, true)), &[2]),
+            own(OwedCause::MergeCopy)
+        );
+        assert_eq!(
+            walk(0, &table(op(None, true), op(None, true)), &[1, 2]),
+            own(OwedCause::MergeCopy)
+        );
+        assert_eq!(
+            walk(0, &table(op(None, true), op(None, true)), &[0, 1]),
+            own(OwedCause::Unordered)
+        );
+        assert_eq!(
+            walk(
+                0,
+                &[(0, Definition::Merge(&inputs)), (2, op(None, true))],
+                &[2]
+            ),
+            merged(OwedCause::EntryValue)
+        );
+        // A merge of a merge still owed a copy answers for that merge's inputs; a written one does not.
+        let inner = [v(3), v(0)];
+        let nested = |written: &[u32]| {
+            let table = [
+                (0, Definition::Merge(&inputs)),
+                (1, Definition::Merge(&inner)),
+                (2, op(None, true)),
+                (3, op(Some(OwedCause::CallGap), true)),
+            ];
+            walk(0, &table, written)
+        };
+        assert_eq!(nested(&[2]), merged(OwedCause::CallGap));
+        assert_eq!(nested(&[1, 2]), own(OwedCause::MergeCopy));
+    }
+
+    /// A cause's typed name, its elision, and its words on the proof line.
+    #[test]
+    fn an_owed_cause_names_itself_and_its_elision() {
+        let base = crate::ledger::ElisionReason::DeadStackBase;
+        let causes = [
+            (
+                OwedCause::Elided(base),
+                "elided",
+                "an elided dead-stack-base",
+            ),
+            (OwedCause::CallGap, "call-gap", "a call gap"),
+            (OwedCause::Unwritten, "unwritten", "an unwritten definition"),
+            (OwedCause::EntryValue, "entry-value", "the entry value"),
+            (OwedCause::MergeCopy, "merge-copy", "a merge copy"),
+            (
+                OwedCause::Unordered,
+                "unordered",
+                "a definition out of order",
+            ),
+        ];
+        for (cause, kind, spelled) in causes {
+            assert_eq!((cause.kind(), cause.spelled()), (kind, spelled.to_owned()));
+            assert_eq!(cause.elision(), (kind == "elided").then_some(base));
+        }
+    }
+
+    /// The verdict groups its reads by cause, counts the residuals the body marks, and the proof
+    /// line is spelled from it: each read with what it is owed to, the floor and its causes.
+    #[test]
+    fn the_proof_line_is_spelled_from_the_verdict() {
+        let mut func = CFunction::new("f", crate::ast::CType::Void);
+        let residual = crate::prelude::residual(
+            &crate::ast::CType::Int {
+                bits: 64,
+                signedness: r2types::Signedness::Unsigned,
+            },
+            crate::prelude::ResidualCause::NeverAssigned,
+        );
+        func.body = vec![CStmt::Expr(residual.expect("a residual"))];
+        let read = |cause, name: &str, owed| UnassignedRead {
+            cause,
+            name: name.to_owned(),
+            owed,
+        };
+        let gap = Some(Owed {
+            cause: OwedCause::CallGap,
+            merge: false,
+        });
+        let base = Some(Owed {
+            cause: OwedCause::Elided(crate::ledger::ElisionReason::DeadStackBase),
+            merge: true,
+        });
+        let reads = [
+            read(UnassignedCause::Unassigned, "RAX_2", gap),
+            read(UnassignedCause::Held, "RCX_0", None),
+            read(UnassignedCause::Unassigned, "RDX_1", base),
+        ];
+        let arity = Arity {
+            parameters: 2,
+            floor: Some((2, vec![r2source::SourceFloorCause::UnresolvedTransfer])),
+            unclassed: None,
+        };
+        let clauses = ProofClauses::of(&func, &reads, arity, ResultVerdict::default(), None);
+        assert_eq!(clauses.marked(), 1);
+        let groups = (clauses.unassigned().iter()).map(|(cause, reads)| (*cause, reads.len()));
+        let groups = groups.collect::<Vec<_>>();
+        assert_eq!(
+            groups,
+            [(UnassignedCause::Held, 1), (UnassignedCause::Unassigned, 2)]
+        );
+        note_unproven_constructs(
+            &mut func,
+            None,
+            0,
+            0,
+            0,
+            (&clauses, (0, 0, 0), &[][..], &[][..]),
+            0,
+        );
+        let proof = func.proof.expect("a proof line");
+        let said = [
+            "r2dec proof: 1 construct is marked below",
+            "; 1 held from entry, read as residuals (RCX_0)",
+            "; 2 never assigned, read as residuals (RAX_2 owed to a call gap, RDX_1 owed to an elided dead-stack-base through a merge)",
+            "; the parameters are a floor: at least 2 (a transfer is unresolved)",
+        ];
+        for said in said {
+            assert!(proof.contains(said), "{said}: {proof}");
+        }
+    }
+
+    /// The result state the verdict carries, from the return fact (D724).
+    #[test]
+    fn the_result_state_reads_the_return_fact() {
+        assert_eq!(ResultState::of(None, true), ResultState::Void);
+        assert_eq!(ResultState::of(None, false), ResultState::Proven);
+        assert_eq!(
+            ResultState::of(Some(None), false),
+            ResultState::Unproven(None)
+        );
+    }
 
     /// The clause follows the decision: every Read is read whatever leaves the result unproven, a
     /// forwarding cycle is named, and the integer lane alone says nothing of the result (D440, D721).
@@ -688,21 +1089,11 @@ mod tests {
         let line = |result| {
             let mut func = CFunction::new("f", crate::ast::CType::uint(32));
             func.body.push(CStmt::Break);
-            let clauses = ProofClauses {
-                refused_object_types: Vec::new(),
-                unassigned: Vec::new(),
-                unclassed: None,
-                unsolved_ranges: None,
-            };
-            let parameters = (
-                &clauses,
-                ((false, false), &[][..]),
-                (0, 0, 0),
-                &[][..],
-                &[][..],
-            );
+            let clauses =
+                ProofClauses::of(&func, &[], Arity::default(), ResultVerdict::default(), None);
+            let parameters = (&clauses, (0, 0, 0), &[][..], &[][..]);
             let ledger = ledger(result);
-            note_unproven_constructs(&mut func, Some(&ledger), 0, 0, 0, parameters, None, None, 0);
+            note_unproven_constructs(&mut func, Some(&ledger), 0, 0, 0, parameters, 0);
             func.proof.expect("the proof line")
         };
         let read = line(Closed::Read(SourceReadLanes::Integer));
@@ -721,20 +1112,13 @@ mod tests {
     fn an_unclassed_formal_refuses_the_signature_and_never_spells_void() {
         let mut func = CFunction::new("f", crate::ast::CType::Void);
         func.params_known = false;
-        let clauses = ProofClauses {
-            refused_object_types: Vec::new(),
-            unassigned: Vec::new(),
+        let arity = Arity {
             unclassed: Some(0),
-            unsolved_ranges: None,
+            ..Arity::default()
         };
-        let parameters = (
-            &clauses,
-            ((false, false), &[][..]),
-            (0, 0, 0),
-            &[][..],
-            &[][..],
-        );
-        note_unproven_constructs(&mut func, None, 0, 0, 0, parameters, None, None, 0);
+        let clauses = ProofClauses::of(&func, &[], arity, ResultVerdict::default(), None);
+        let parameters = (&clauses, (0, 0, 0), &[][..], &[][..]);
+        note_unproven_constructs(&mut func, None, 0, 0, 0, parameters, 0);
         let mut codegen =
             crate::codegen::CodeGenerator::new(crate::codegen::CodeGenConfig::default());
         let ready = crate::codegen::prepare_function_for_emission(func);
@@ -781,19 +1165,12 @@ mod tests {
         {
             assert_eq!(unsolved.kind(), kind);
             let mut func = func.clone();
-            let clauses = ProofClauses {
-                unsolved_ranges: Some(unsolved.clone()),
-                ..ProofClauses::default()
-            };
+            let verdict = ResultVerdict::default();
+            let some = Some(unsolved.clone());
+            let clauses = ProofClauses::of(&func, &[], Arity::default(), verdict, some);
             assert_eq!(clauses.unsolved_ranges(), Some(&unsolved));
-            let parameters = (
-                &clauses,
-                ((false, false), &[][..]),
-                (0, 0, 0),
-                &[][..],
-                &[][..],
-            );
-            note_unproven_constructs(&mut func, None, 0, 0, 0, parameters, None, None, 0);
+            let parameters = (&clauses, (0, 0, 0), &[][..], &[][..]);
+            note_unproven_constructs(&mut func, None, 0, 0, 0, parameters, 0);
             let proof = func.proof.expect("a proof line");
             assert!(proof.contains(spelled), "{proof}");
         }

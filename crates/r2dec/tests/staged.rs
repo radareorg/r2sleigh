@@ -109,14 +109,20 @@ fn arch() -> r2ssa::Arch {
 
 /// `f(rdi)` returning `rax` through `rip`, the return address.
 fn prepared(blocks: &[R2ILBlock]) -> SsaArtifact {
+    let rax = r2ssa::SourceFunctionReturn::Register {
+        storage: register(RAX),
+    };
+    prepared_returning(blocks, rax)
+}
+
+/// `f(rdi)` returning `result` through `rip`, the return address.
+fn prepared_returning(blocks: &[R2ILBlock], result: r2ssa::SourceFunctionReturn) -> SsaArtifact {
     let rdi = r2ssa::SourceAbiParameterSpec::new(0, register(RDI), r2ssa::SourceSlot::integer(0));
     let interface = r2ssa::SourceFunctionInterface::new_exact(
         b"staged".to_vec(),
         r2source::ConventionId::SysVAmd64,
         [rdi],
-        r2ssa::SourceFunctionReturn::Register {
-            storage: register(RAX),
-        },
+        result,
         std::iter::empty::<r2ssa::SourceStackSlotSpec>(),
     )
     .and_then(|interface| interface.with_stack_pointer_storage(register(RSP)))
@@ -873,4 +879,123 @@ fn an_unadmitted_entry_register_is_read_at_its_terms_class() {
         "{text}"
     );
     assert!(!text.contains("r2sleigh_float_from_bits_64"), "{text}");
+}
+
+/// The verdict of `artifact`'s rendering, with its text.
+fn verdict(artifact: SsaArtifact) -> (String, r2dec::ProofClauses) {
+    let request = r2types::TypeAnalysisRequest::new(
+        Arc::new(artifact),
+        r2types::ParsedExternalContext::default(),
+    )
+    .expect("a request");
+    let facts = (r2types::build_source_owned_type_analysis(request).expect("an analysis"))
+        .finalize_for_decompile()
+        .expect("sealed facts");
+    let input = r2dec::render::RenderInput::new(&facts, 64);
+    let rendered = r2dec::render::render(&input, &Unbounded).expect("a rendering");
+    let (function, _) = rendered.into_parts();
+    let clauses = function.emission().proof_clauses().clone();
+    (function.text().to_owned(), clauses)
+}
+
+/// Each never-assigned read the verdict states: its name and what it is owed to.
+fn owed(clauses: &r2dec::ProofClauses) -> Vec<(String, Option<r2dec::Owed>)> {
+    (clauses.unassigned().iter())
+        .filter(|(cause, _)| *cause == r2dec::UnassignedCause::Unassigned)
+        .flat_map(|(_, reads)| reads.iter().map(|read| (read.name.clone(), read.owed)))
+        .collect()
+}
+
+/// `call rcx; return rax + 1`: a call no fact describes, whose result the return reads.
+fn reads_a_gapped_call() -> SsaArtifact {
+    let mut block = R2ILBlock::new(0x5000, 4);
+    block.push(R2ILOp::CallInd {
+        target: Varnode::register(RCX, 8),
+    });
+    let mut after = R2ILBlock::new(0x5004, 4);
+    after.push(R2ILOp::IntAdd {
+        dst: Varnode::register(RAX, 8),
+        a: Varnode::register(RAX, 8),
+        b: Varnode::constant(1, 8),
+    });
+    after.push(R2ILOp::Return {
+        target: Varnode::register(RIP, 8),
+    });
+    prepared(&[block, after])
+}
+
+/// What the call left in `rax` no result certificate claims, so a certificate elides its definition;
+/// the return reads it anyway, and the verdict owes the read to that elision (D724).
+#[test]
+fn a_read_of_an_unclaimed_clobber_is_owed_to_its_elision() {
+    let (text, clauses) = verdict(reads_a_gapped_call());
+    let reads = owed(&clauses);
+    let reason = r2dec::ledger::ElisionReason::UnclaimedCallClobber;
+    let elided = r2dec::Owed {
+        cause: r2dec::OwedCause::Elided(reason),
+        merge: false,
+    };
+    assert_eq!(reads.len(), 1, "{text}");
+    assert_eq!(reads[0].1, Some(elided), "{text}");
+    let spelled = format!("({} owed to an elided unclaimed-call-clobber)", reads[0].0);
+    assert!(text.contains(&spelled), "{text}");
+    assert_eq!(
+        clauses.marked(),
+        text.matches("r2sleigh_residual_").count(),
+        "{text}"
+    );
+    assert_eq!(clauses.arity().parameters, 1, "{text}");
+}
+
+/// `*rdi = 0; return`, declared to return nothing: the verdict states a void result (D724).
+#[test]
+fn a_function_declared_to_return_nothing_states_a_void_result() {
+    let mut block = R2ILBlock::new(0x8000, 4);
+    block.push(R2ILOp::Store {
+        space: r2il::SpaceId::Ram,
+        addr: Varnode::register(RDI, 8),
+        val: Varnode::constant(0, 8),
+    });
+    block.push(R2ILOp::Return {
+        target: Varnode::register(RIP, 8),
+    });
+    let artifact = prepared_returning(&[block], r2ssa::SourceFunctionReturn::Void);
+    let (text, clauses) = verdict(artifact);
+    assert_eq!(clauses.result().state, r2dec::ResultState::Void, "{text}");
+    assert_eq!(clauses.marked(), 0, "{text}");
+}
+
+/// `pop rax; return rax`, `_start`'s `pop rsi` (float_moves_zig_x86_64_O2g `0x10014b0`): the
+/// body reads the caller's slot at the entry stack pointer, which no parameter admits.
+#[test]
+fn a_read_of_a_callers_slot_is_a_residual_named_by_its_entry_offset() {
+    let mut block = R2ILBlock::new(0x9000, 4);
+    block.push(R2ILOp::Load {
+        dst: Varnode::unique(0, 8),
+        space: r2il::SpaceId::Ram,
+        addr: Varnode::register(RSP, 8),
+    });
+    block.push(R2ILOp::IntAdd {
+        dst: Varnode::register(RSP, 8),
+        a: Varnode::register(RSP, 8),
+        b: Varnode::constant(8, 8),
+    });
+    block.push(R2ILOp::Copy {
+        dst: Varnode::register(RAX, 8),
+        src: Varnode::unique(0, 8),
+    });
+    block.push(R2ILOp::Return {
+        target: Varnode::register(RIP, 8),
+    });
+    let (text, clauses) = verdict(prepared(&[block]));
+    let reads = (clauses.unassigned().iter())
+        .flat_map(|(cause, reads)| reads.iter().map(move |read| (*cause, read.name.as_str())))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        reads,
+        [(r2dec::UnassignedCause::Held, "stack_p0")],
+        "{text}"
+    );
+    assert!(text.contains("= r2sleigh_residual_u64(1);"), "{text}");
+    assert_eq!(clauses.marked(), 1, "{text}");
 }

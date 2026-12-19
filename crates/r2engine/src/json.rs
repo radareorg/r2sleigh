@@ -38,9 +38,10 @@ pub struct RenderedFunctionJson {
     /// A translation unit that compiles on its own.
     pub code: String,
     pub proof: RenderProofJson,
-    /// The proof line's refusal clauses by name (D621); absent where it states none.
-    #[serde(skip_serializing_if = "ProofClausesJson::is_empty")]
-    pub clauses: ProofClausesJson,
+    /// The interface verdict the proof line is spelled from (D621, D724); absent where nothing
+    /// was rendered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) verdict: Option<VerdictJson>,
     /// The premises the rendering assumed (`Premise::spelled`); empty where it assumed none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub premises: Vec<&'static str>,
@@ -55,16 +56,23 @@ pub struct RenderedFunctionJson {
     pub calls: Vec<RenderedCallJson>,
 }
 
-/// The proof line's clauses `pdd` spells and `asm.rails` counts (D621).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
-pub struct ProofClausesJson {
+/// The interface verdict `pdd`'s proof line spells, `asm.rails` counts and `pd:sj` carries: one
+/// value, `r2dec::ProofClauses` (D621, D724).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct VerdictJson {
+    /// The constructs the body marks as residuals.
+    marked: usize,
+    arity: ArityJson,
+    result: ResultJson,
     /// The data objects whose type was refused.
-    pub refused_types: Vec<String>,
-    /// Each cause a read was left unassigned for (`r2dec::UnassignedCause::kind`), with its names.
-    pub unassigned: Vec<UnassignedJson>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    refused_types: Vec<String>,
+    /// Each read left unassigned, by cause and name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unassigned: Vec<UnassignedJson>,
     /// Where the value-range solve stopped without settling (D798).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) unsolved_ranges: Option<UnsolvedRangesJson>,
+    unsolved_ranges: Option<UnsolvedRangesJson>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -77,20 +85,60 @@ pub(crate) struct UnsolvedRangesJson {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct UnassignedJson {
-    pub cause: &'static str,
-    pub names: Vec<String>,
+pub(crate) struct ArityJson {
+    /// The parameters the header lists.
+    parameters: usize,
+    /// Where they are a floor: at least how many, and every cause.
+    floor: Option<FloorJson>,
+    /// The first formal whose C class is unknown, refusing the signature (D661).
+    unclassed: Option<u32>,
 }
 
-impl ProofClausesJson {
-    fn of(clauses: &r2dec::ProofClauses) -> Self {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct FloorJson {
+    at_least: usize,
+    causes: Vec<r2source::SourceFloorCause>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ResultJson {
+    /// `void`, `proven` or `unproven`.
+    state: &'static str,
+    /// Why an unproven result is (`UnprovenCause::name`); `None` where no return is reached.
+    cause: Option<&'static str>,
+    second_open: bool,
+    integer_lane_unread: bool,
+    /// The lanes whose body contradicts the kept declaration (D331).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    disputed: Vec<r2dec::Disputed>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct UnassignedJson {
+    /// `r2dec::UnassignedCause::kind`.
+    cause: &'static str,
+    name: String,
+    /// What a never-assigned read is owed to (`r2dec::OwedCause::kind`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owed: Option<&'static str>,
+    /// The certificate that elided the definition, for an `elided` one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    elision: Option<r2dec::ledger::ElisionReason>,
+    /// A merge stands between the read and what it is owed to.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    merge: bool,
+}
+
+impl VerdictJson {
+    pub(crate) fn of(clauses: &r2dec::ProofClauses) -> Self {
         Self {
+            marked: clauses.marked(),
+            arity: ArityJson::of(clauses.arity()),
+            result: ResultJson::of(clauses.result()),
             refused_types: clauses.refused_object_types().to_vec(),
             unassigned: (clauses.unassigned().iter())
-                .map(|(cause, names)| UnassignedJson {
-                    cause: cause.kind(),
-                    names: names.clone(),
-                })
+                .flat_map(|(_, reads)| reads)
+                .map(UnassignedJson::of)
                 .collect(),
             unsolved_ranges: clauses
                 .unsolved_ranges()
@@ -101,11 +149,49 @@ impl ProofClausesJson {
                 }),
         }
     }
+}
 
-    fn is_empty(&self) -> bool {
-        self.refused_types.is_empty()
-            && self.unassigned.is_empty()
-            && self.unsolved_ranges.is_none()
+impl ArityJson {
+    fn of(arity: &r2dec::Arity) -> Self {
+        Self {
+            parameters: arity.parameters,
+            floor: (arity.floor.as_ref()).map(|(at_least, causes)| FloorJson {
+                at_least: *at_least,
+                causes: causes.clone(),
+            }),
+            unclassed: arity.unclassed,
+        }
+    }
+}
+
+impl ResultJson {
+    fn of(result: &r2dec::ResultVerdict) -> Self {
+        let (state, cause) = match result.state {
+            r2dec::ResultState::Void => ("void", None),
+            r2dec::ResultState::Proven => ("proven", None),
+            r2dec::ResultState::Unproven(cause) => {
+                ("unproven", cause.map(r2types::UnprovenCause::name))
+            }
+        };
+        Self {
+            state,
+            cause,
+            second_open: result.second_open,
+            integer_lane_unread: result.integer_lane_unread,
+            disputed: result.disputed.clone(),
+        }
+    }
+}
+
+impl UnassignedJson {
+    fn of(read: &r2dec::UnassignedRead) -> Self {
+        Self {
+            cause: read.cause.kind(),
+            name: read.name.clone(),
+            owed: read.owed.map(|owed| owed.cause.kind()),
+            elision: read.owed.and_then(|owed| owed.cause.elision()),
+            merge: read.owed.is_some_and(|owed| owed.merge),
+        }
     }
 }
 
@@ -128,7 +214,8 @@ pub struct RenderedCallJson {
 /// Why a unit defines nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RenderRefusalJson {
-    /// What refused: an analysis record's kind (`NativeRefusal::kind`), or `rendering`.
+    /// What refused: a listing's record kind (`Unrendered::kind`), or `rendering` where the
+    /// renderer wrote no definition.
     pub kind: &'static str,
     pub reason: String,
 }
@@ -140,9 +227,8 @@ impl RenderRefusalJson {
         let EngineRendering::Listing { reason, .. } = &rendering.response.output else {
             return None;
         };
-        let kind = (rendering.refused()).map_or("rendering", crate::native::NativeRefusal::kind);
         Some(Self {
-            kind,
+            kind: reason.kind(),
             reason: reason.to_string(),
         })
     }
@@ -292,7 +378,7 @@ impl RenderedFunctionJson {
                     refused: RenderRefusalJson::of(rendering),
                     code: text.clone(),
                     proof,
-                    clauses: ProofClausesJson::default(),
+                    verdict: None,
                     premises,
                     variables: Vec::new(),
                     lines: Vec::new(),
@@ -318,7 +404,7 @@ impl RenderedFunctionJson {
             refused: refused.map(RenderRefusalJson::rendering),
             code: emission.unit().to_owned(),
             proof,
-            clauses: ProofClausesJson::of(emission.proof_clauses()),
+            verdict: Some(VerdictJson::of(emission.proof_clauses())),
             premises,
             variables: emission.variables().iter().map(variable_json).collect(),
             lines: emission
@@ -618,32 +704,16 @@ pub struct StringJson {
 mod tests {
     use super::*;
 
-    /// The clauses are absent from `pddj` only where none states anything: each alone is kept.
+    /// A verdict that states nothing maps to fields that each state nothing, so `pddj` prints only
+    /// the arity and the result; an unsettled solve is its own field (D724, D798).
     #[test]
-    fn the_clauses_are_empty_only_where_each_is() {
-        let unsolved = UnsolvedRangesJson {
-            kind: "bound-broken",
-            addr: 0x1000,
-            value: None,
-        };
-        let each = [
-            ProofClausesJson {
-                refused_types: vec!["stderr".into()],
-                ..ProofClausesJson::default()
-            },
-            ProofClausesJson {
-                unassigned: vec![UnassignedJson {
-                    cause: "unwritten",
-                    names: vec!["rax".into()],
-                }],
-                ..ProofClausesJson::default()
-            },
-            ProofClausesJson {
-                unsolved_ranges: Some(unsolved),
-                ..ProofClausesJson::default()
-            },
-        ];
-        assert!(ProofClausesJson::default().is_empty());
-        assert!(each.iter().all(|clauses| !clauses.is_empty()));
+    fn an_empty_verdict_states_only_its_arity_and_result() {
+        let empty = VerdictJson::of(&r2dec::ProofClauses::default());
+        assert_eq!(
+            (empty.marked, empty.result.state, empty.result.cause),
+            (0, "void", None)
+        );
+        assert!(empty.refused_types.is_empty() && empty.unassigned.is_empty());
+        assert!(empty.unsolved_ranges.is_none() && empty.arity.floor.is_none());
     }
 }

@@ -405,6 +405,28 @@ The line is a field of the function (`CFunction::proof`), not a comment the
 printer recognises by its words: the printer writes it first in the body and
 states its line, so nothing reads a fact back from the text (D780).
 
+### The verdict as typed data (D724)
+
+The line is spelled from one value, `r2dec::ProofClauses`: the constructs marked, the arity
+(parameters listed, a floor's count and `SourceFloorCause`s, the first unclassed formal), the
+result (void, proven or unproven with its `UnprovenCause`, the open second register, the integer
+lane decided unread, the disputed lanes), the refused data object types, and every read left
+unassigned. `pddj` serializes the same value as `verdict`; no
+consumer reads the prose back, and `census.py` holds no pattern over it.
+
+A never-assigned read names what it is owed to (`OwedCause`), read off its SSA definition once the
+text is final: a certificate elided the definition (`Elided`, with the `ElisionReason`: a read of
+it contradicts the certificate where the reason is `DeadStackBase`), a call's result no described
+call assigns (`CallGap`), a definition whose statement was not written (`Unwritten`), the entry
+content (`EntryValue`), a merge every input of which is assigned yet an edge wrote no copy
+(`MergeCopy`), or an assignment that stands after the read or off its dominating path
+(`Unordered`). A merge still owed a copy answers for its first unassigned input in operand order
+through merges, each merge visited once per walk in one visited set the rendering allocates once
+and each walk empties of what it touched, so a read costs `O(its merge web)` (the merges reachable
+from it and their inputs) and a rendering `O(reads × merge-web size)`; the cause is marked as
+reached through a merge. `scripts/census_counters.txt` holds the census sweep's counters, the
+first of them the reads owed to an elided dead stack base (`certified-elided`), falling only.
+
 ## What the stages read, not derive (D780)
 
 Every elision the ledger names is a fact r2ssa states once the artifact is

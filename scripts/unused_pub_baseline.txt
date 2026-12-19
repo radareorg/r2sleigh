@@ -94,14 +94,12 @@ crates/r2engine/src/discovery.rs round_here 1
 crates/r2engine/src/isolation.rs PanicLocation 1
 crates/r2engine/src/json.rs EnginePhaseTimingJson 1
 crates/r2engine/src/json.rs NoteRefusalJson 1
-crates/r2engine/src/json.rs ProofClausesJson 1
 crates/r2engine/src/json.rs RenderProofJson 1
 crates/r2engine/src/json.rs RenderedCallJson 1
 crates/r2engine/src/json.rs RenderedLineJson 1
 crates/r2engine/src/json.rs RenderedLinkJson 1
 crates/r2engine/src/json.rs RenderedResidualJson 1
 crates/r2engine/src/json.rs RenderedVariableJson 1
-crates/r2engine/src/json.rs UnassignedJson 1
 crates/r2engine/src/lib.rs CalleeFacts 1
 crates/r2engine/src/lib.rs EngineAnalysis 1
 crates/r2engine/src/lib.rs EngineAnalyzeRequest 1

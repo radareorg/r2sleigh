@@ -377,6 +377,9 @@ jobs:
       # A1 (D730): every settled row's may-read set holds each slot its body reads raw; seconds.
       - name: A1 containment over the committed corpus
         run: python3 scripts/census.py contain --r2s target/ci/r2s
+      # The census counters from every function's typed verdict, falling-only (D724, D703's file).
+      - name: Census counters over the committed corpus
+        run: python3 scripts/census.py counters --r2s target/ci/r2s
       - uses: actions/upload-artifact@v7
         with:
           name: r2s

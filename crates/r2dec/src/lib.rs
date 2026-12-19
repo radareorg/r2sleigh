@@ -28,7 +28,10 @@ pub use crate::codegen::{
     BreakPoint, CReference, CReferences, CRole, CRoles, Emission, ResidualSite, SourceLine,
 };
 pub use crate::ledger::{EffectObligationAudit, EffectObligationDisposition};
-pub use crate::render::proof::{ProofClauses, UnassignedCause, UnsolvedRanges};
+pub use crate::render::proof::{
+    Arity, Disputed, Owed, OwedCause, ProofClauses, ResultState, ResultVerdict, UnassignedCause,
+    UnassignedRead, UnsolvedRanges,
+};
 pub use crate::render::rendered_name_of;
 pub use ast::{BinaryOp, CExpr, CFunction, CStmt, CType, UnaryOp};
 pub use codegen::CodeGenConfig;
