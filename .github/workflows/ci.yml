@@ -1227,8 +1227,15 @@ jobs:
               break
             [ "$attempt" = 3 ] && exit 1
           done
-          curl -sSfL --retry 4 -o qemu.tar.xz https://download.qemu.org/qemu-8.2.2.tar.xz
-          echo "847346c1b82c1a54b2c38f6edbd85549edeb17430b7d4d3da12620e2962bc4f3  qemu.tar.xz" | sha256sum -c
+          # Upstream, then an immutable capture of the same bytes; the first that has the pinned sha256 is used.
+          pin="847346c1b82c1a54b2c38f6edbd85549edeb17430b7d4d3da12620e2962bc4f3  qemu.tar.xz"
+          for url in https://download.qemu.org/qemu-8.2.2.tar.xz \
+            https://web.archive.org/web/20250627031657id_/https://download.qemu.org/qemu-8.2.2.tar.xz; do
+            curl -sSfL --retry 4 -o qemu.tar.xz "$url" && echo "$pin" | sha256sum -c && break
+            echo "::warning::$url did not serve the pinned qemu-8.2.2.tar.xz"
+            rm -f qemu.tar.xz
+          done
+          echo "$pin" | sha256sum -c
           tar xf qemu.tar.xz
           mkdir qemu-8.2.2/build && cd qemu-8.2.2/build
           ../configure --prefix="$GITHUB_WORKSPACE/qemu" --target-list=aarch64-linux-user,x86_64-linux-user \
@@ -1449,11 +1456,25 @@ jobs:
           debs: debs
       - name: Install the pinned gcc 13
         uses: ./.github/actions/gcc-13
-      # The pinned sources and the binaries built from them; a rebuild happens only where a recipe changed.
+      - name: The corpus pins
+        id: pins
+        run: |
+          python3 -c 'import hashlib, json; s = json.load(open("tests/dwarf_truth/corpus.json"))["sources"]
+          print("key=" + hashlib.sha256(json.dumps({n: v["sha256"] for n, v in s.items()}, sort_keys=True).encode()).hexdigest())' >> "$GITHUB_OUTPUT"
+      # The verified archives, keyed on the pins alone: a harness or mirror edit downloads nothing again.
+      - name: Cache the pinned archives
+        uses: actions/cache@v6
+        with:
+          path: target/dwarf-truth/archives
+          key: dwarf-truth-archives-${{ matrix.tier }}-${{ steps.pins.outputs.key }}
+          restore-keys: dwarf-truth-archives-${{ matrix.tier }}-
+      # The unpacked sources and the binaries built from them; a rebuild happens only where a recipe changed.
       - name: Cache the corpus
         uses: actions/cache@v6
         with:
-          path: target/dwarf-truth
+          path: |
+            target/dwarf-truth
+            !target/dwarf-truth/archives
           key: dwarf-truth-${{ matrix.tier }}${{ matrix.target }}${{ matrix.opt }}-${{ hashFiles('tests/dwarf_truth/corpus.json', 'tests/dwarf_truth/build.py') }}-ubuntu-24.04-v1
           restore-keys: dwarf-truth-${{ matrix.tier }}${{ matrix.target }}${{ matrix.opt }}-
       - name: The harness's own tests

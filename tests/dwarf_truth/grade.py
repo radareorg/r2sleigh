@@ -176,8 +176,18 @@ def harness() -> str:
     files = sorted(HARNESS)
     joined = hashlib.sha256()
     for path in files:
-        joined.update(path.relative_to(corpus.REPO).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
+        joined.update(path.relative_to(corpus.REPO).as_posix().encode() + b"\0" + fingerprinted(path) + b"\0")
     return joined.hexdigest()
+
+
+def fingerprinted(path: Path) -> bytes:
+    """A file's bytes, except that the corpus's URLs are left out: a source is its pinned sha256, wherever served."""
+    if path != corpus.MANIFEST:
+        return path.read_bytes()
+    data = json.loads(path.read_text())
+    for source in data["sources"].values():
+        del source["urls"]
+    return json.dumps(data, indent=1, sort_keys=True).encode()
 
 
 def judged(path: Path) -> dict[tuple[str, str], str]:

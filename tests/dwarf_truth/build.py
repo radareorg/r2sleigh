@@ -1,10 +1,11 @@
 """Fetch, verify and build the DWARF-truth corpus (doc/adr-dwarf-truth.md).
 
 Every source in ``corpus.json`` is a pinned archive: it is fetched once into the
-cache, refused unless its sha256 is the one recorded, and unpacked into a
-directory of its own. Every program is one compiler invocation over its units
-(``-g``, non-PIE, ``--emit-relocs`` for the global-reference truth), then
-``strip --strip-all`` makes the copy r2s is shown. Binaries live in the cache,
+cache from the first of its URLs that serves the recorded sha256 (``archives``),
+refused if none does, and unpacked into a directory of its own. Every program is
+one compiler invocation over its units (``-g``, non-PIE, ``--emit-relocs`` for
+the global-reference truth), then ``strip --strip-all`` makes the copy r2s is
+shown. Binaries live in the cache,
 never in git; a build is reused while its recipe and compiler are unchanged.
 """
 
@@ -12,14 +13,12 @@ from __future__ import annotations
 
 import concurrent.futures
 import glob
-import hashlib
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tarfile
-import urllib.request
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +27,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO / "tests" / "equiv"))
 
+from archives import ensure  # noqa: E402
 from target import TARGETS, Target  # noqa: E402
 
 MANIFEST = HERE / "corpus.json"
@@ -76,30 +76,13 @@ def toolchain(targets: list[str]) -> dict[str, str]:
     return found
 
 
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def fetch(name: str, source: dict) -> Path:
-    """The unpacked root of one pinned source; an archive whose hash differs is refused, never used."""
+    """The unpacked root of one pinned source; bytes without the pinned hash are refused, never used."""
     root = cache_root() / "src" / f"{name}-{source['sha256'][:12]}"
     if (root / ".verified").exists():
         return root / source["root"]
     archive = cache_root() / "archives" / f"{source['sha256']}.{source['format']}"
-    archive.parent.mkdir(parents=True, exist_ok=True)
-    if not archive.exists() or sha256(archive) != source["sha256"]:
-        partial = archive.with_suffix(".part")
-        with urllib.request.urlopen(source["url"], timeout=300) as response, partial.open("wb") as out:
-            shutil.copyfileobj(response, out)
-        got = sha256(partial)
-        if got != source["sha256"]:
-            partial.unlink()
-            raise RuntimeError(f"{name}: {source['url']} has sha256 {got}, the corpus pins {source['sha256']}")
-        partial.rename(archive)
+    ensure(name, source, archive)
     shutil.rmtree(root, ignore_errors=True)
     root.mkdir(parents=True)
     if source["format"] == "zip":

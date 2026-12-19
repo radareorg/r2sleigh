@@ -1,15 +1,22 @@
-"""The DWARF-truth harness's own tests: the shape counter, r2s's struct layouts, slot names and the ratchet.
+"""The DWARF-truth harness's own tests: the pinned fetch, the shape counter, r2s's struct layouts, slot names, the ratchet.
 
 They run no compiler and no r2s (doc/adr-dwarf-truth.md, "Validation").
 """
 
 from __future__ import annotations
 
+import hashlib
+import io
+import json
 import sys
+import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import archives  # noqa: E402
 import facts as graded  # noqa: E402
 import grade  # noqa: E402
 import source  # noqa: E402
@@ -30,6 +37,66 @@ int classify(int c) { switch (c) { case 1: return 10; case 2: { return "while"[0
 int proto(int);
 int main(void) { /* for while */ return classify(1); }
 '''
+
+
+class FetchTest(unittest.TestCase):
+    GOOD = b"the pinned archive"
+    PIN = hashlib.sha256(GOOD).hexdigest()
+
+    def ensure(self, bodies: dict) -> list[str]:
+        asked: list[str] = []
+
+        def opener(url: str, timeout: float) -> io.BytesIO:
+            asked.append(url)
+            body = bodies[url].pop(0) if isinstance(bodies[url], list) else bodies[url]
+            if isinstance(body, Exception):
+                raise body
+            return io.BytesIO(body)
+
+        source = {"urls": list(bodies), "sha256": self.PIN}
+        archives.ensure("pkg", source, self.archive, opener, pause=lambda _: None)
+        return asked
+
+    def setUp(self) -> None:
+        cache = tempfile.TemporaryDirectory()
+        self.addCleanup(cache.cleanup)
+        self.archive = Path(cache.name) / "archives" / f"{self.PIN}.tar.gz"
+
+    def test_the_first_url_with_the_pinned_bytes_is_used(self) -> None:
+        asked = self.ensure({"https://up/pkg.tgz": b"<html>blocked</html>", "https://mirror/pkg.tgz": self.GOOD})
+        self.assertEqual(asked, ["https://up/pkg.tgz", "https://mirror/pkg.tgz"])
+        self.assertEqual(self.archive.read_bytes(), self.GOOD)
+        self.assertEqual([p.name for p in self.archive.parent.iterdir()], [self.archive.name])
+
+    def test_a_network_error_is_tried_again(self) -> None:
+        asked = self.ensure({"https://up/pkg.tgz": [urllib.error.URLError("reset"), self.GOOD]})
+        self.assertEqual(asked, ["https://up/pkg.tgz"] * 2)
+        self.assertEqual(self.archive.read_bytes(), self.GOOD)
+
+    def test_no_url_with_the_pinned_bytes_is_a_refusal_naming_each(self) -> None:
+        wrong = b"<html>blocked</html>"
+        missing = urllib.error.HTTPError("https://mirror/pkg.tgz", 404, "Not Found", {}, None)  # type: ignore[arg-type]
+        with self.assertRaises(RuntimeError) as refused:
+            self.ensure({"https://up/pkg.tgz": wrong, "https://mirror/pkg.tgz": missing})
+        message = str(refused.exception)
+        self.assertIn(self.PIN, message)
+        self.assertIn(f"https://up/pkg.tgz has sha256 {hashlib.sha256(wrong).hexdigest()}", message)
+        self.assertIn("https://mirror/pkg.tgz failed: HTTP Error 404", message)
+        self.assertEqual(list(self.archive.parent.iterdir()), [])
+
+
+class FingerprintTest(unittest.TestCase):
+    def test_a_mirror_moves_no_fingerprint_and_a_pin_does(self) -> None:
+        def print_of(urls: list[str], pin: str) -> bytes:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "corpus.json"
+                path.write_text(json.dumps({"sources": {"pkg": {"urls": urls, "sha256": pin}}}))
+                with mock.patch.object(grade.corpus, "MANIFEST", path):
+                    return grade.fingerprinted(path)
+
+        upstream = print_of(["https://up/pkg.tgz"], "aa")
+        self.assertEqual(print_of(["https://up/pkg.tgz", "https://mirror/pkg.tgz"], "aa"), upstream)
+        self.assertNotEqual(print_of(["https://up/pkg.tgz"], "bb"), upstream)
 
 
 class ShapeTest(unittest.TestCase):

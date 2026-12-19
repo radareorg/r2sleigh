@@ -19,175 +19,251 @@
  ],
  "sources": {
   "zlib": {
-   "url": "https://zlib.net/fossils/zlib-1.3.1.tar.gz",
+   "urls": [
+    "https://zlib.net/fossils/zlib-1.3.1.tar.gz",
+    "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz",
+    "https://web.archive.org/web/20251220215244id_/https://zlib.net/fossils/zlib-1.3.1.tar.gz"
+   ],
    "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
    "root": "zlib-1.3.1",
    "format": "tar.gz",
    "license": "Zlib"
   },
   "bzip2": {
-   "url": "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz",
+   "urls": [
+    "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz",
+    "https://snapshot.debian.org/file/bf7badf7e248e0ecf465d33c2f5aeec774209227"
+   ],
    "sha256": "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269",
    "root": "bzip2-1.0.8",
    "format": "tar.gz",
    "license": "bzip2-1.0.6"
   },
   "lua": {
-   "url": "https://www.lua.org/ftp/lua-5.4.6.tar.gz",
+   "urls": [
+    "https://www.lua.org/ftp/lua-5.4.6.tar.gz",
+    "https://snapshot.debian.org/file/83f41abf92620dd15f022e6f863807b07e318495"
+   ],
    "sha256": "7d5ea1b9cb6aa0b59ca3dde1c6adcb57ef83a1ba8e5432c0ecd06bf439b3ad88",
    "root": "lua-5.4.6",
    "format": "tar.gz",
    "license": "MIT"
   },
   "sqlite": {
-   "url": "https://www.sqlite.org/2024/sqlite-amalgamation-3450100.zip",
+   "urls": [
+    "https://www.sqlite.org/2024/sqlite-amalgamation-3450100.zip",
+    "https://web.archive.org/web/20261028010605id_/https://www.sqlite.org/2024/sqlite-amalgamation-3450100.zip"
+   ],
    "sha256": "5592243caf28b2cdef41e6ab58d25d653dfc53deded8450eb66072c929f030c4",
    "root": "sqlite-amalgamation-3450100",
    "format": "zip",
    "license": "blessing (public domain)"
   },
   "cjson": {
-   "url": "https://codeload.github.com/DaveGamble/cJSON/tar.gz/refs/tags/v1.7.18",
+   "urls": [
+    "https://codeload.github.com/DaveGamble/cJSON/tar.gz/refs/tags/v1.7.18",
+    "https://snapshot.debian.org/file/3e3408c124a2c885e2724ff88d7f5473cda53038"
+   ],
    "sha256": "3aa806844a03442c00769b83e99970be70fbef03735ff898f4811dd03b9f5ee5",
    "root": "cJSON-1.7.18",
    "format": "tar.gz",
    "license": "MIT"
   },
   "sbase": {
-   "url": "https://dl.suckless.org/sbase/sbase-0.1.tar.gz",
+   "urls": [
+    "https://dl.suckless.org/sbase/sbase-0.1.tar.gz",
+    "https://web.archive.org/web/20250816130728id_/http://dl.suckless.org/sbase/sbase-0.1.tar.gz"
+   ],
    "sha256": "86f6bb67bcc7df3ba7a3f11da72eaeb2cf58c23e9a35a7dbcd316395d934c634",
    "root": "sbase-0.1",
    "format": "tar.gz",
    "license": "MIT"
   },
   "md4c": {
-   "url": "https://codeload.github.com/mity/md4c/tar.gz/refs/tags/release-0.5.2",
+   "urls": [
+    "https://codeload.github.com/mity/md4c/tar.gz/refs/tags/release-0.5.2",
+    "https://snapshot.debian.org/file/90284eafc4eb5768d482fec0f3810bf48b601d23"
+   ],
    "sha256": "55d0111d48fb11883aaee91465e642b8b640775a4d6993c2d0e7a8092758ef21",
    "root": "md4c-release-0.5.2",
    "format": "tar.gz",
    "license": "MIT"
   },
   "tinyexpr": {
-   "url": "https://codeload.github.com/codeplea/tinyexpr/tar.gz/9907207e5def0fabdb60c443517b0d9e9d521393",
+   "urls": [
+    "https://codeload.github.com/codeplea/tinyexpr/tar.gz/9907207e5def0fabdb60c443517b0d9e9d521393",
+    "https://web.archive.org/web/20261219210109id_/https://codeload.github.com/codeplea/tinyexpr/tar.gz/9907207e5def0fabdb60c443517b0d9e9d521393"
+   ],
    "sha256": "897e32058491d3a74d79847d3405cb4bd2de877aa8657dafe9916b8fb915f34d",
    "root": "tinyexpr-9907207e5def0fabdb60c443517b0d9e9d521393",
    "format": "tar.gz",
    "license": "Zlib"
   },
   "miniz": {
-   "url": "https://codeload.github.com/richgel999/miniz/tar.gz/refs/tags/3.0.2",
+   "urls": [
+    "https://codeload.github.com/richgel999/miniz/tar.gz/refs/tags/3.0.2",
+    "https://web.archive.org/web/20240805161207id_/https://codeload.github.com/richgel999/miniz/tar.gz/refs/tags/3.0.2"
+   ],
    "sha256": "c4b4c25a4eb81883448ff8924e6dba95c800094a198dc9ce66a292ac2ef8e018",
    "root": "miniz-3.0.2",
    "format": "tar.gz",
    "license": "MIT"
   },
   "stb": {
-   "url": "https://codeload.github.com/nothings/stb/tar.gz/f7f20f39fe4f206c6f19e26ebfef7b261ee59ee4",
+   "urls": [
+    "https://codeload.github.com/nothings/stb/tar.gz/f7f20f39fe4f206c6f19e26ebfef7b261ee59ee4",
+    "https://web.archive.org/web/20261219210349id_/https://codeload.github.com/nothings/stb/tar.gz/f7f20f39fe4f206c6f19e26ebfef7b261ee59ee4"
+   ],
    "sha256": "76bbeda8d27488b8520e2c05b722c6f2500530ac41de3240d364a2ad800eb273",
    "root": "stb-f7f20f39fe4f206c6f19e26ebfef7b261ee59ee4",
    "format": "tar.gz",
    "license": "MIT OR Unlicense"
   },
   "lz4": {
-   "url": "https://codeload.github.com/lz4/lz4/tar.gz/refs/tags/v1.9.4",
+   "urls": [
+    "https://codeload.github.com/lz4/lz4/tar.gz/refs/tags/v1.9.4",
+    "https://snapshot.debian.org/file/1d262fd78a0dbaa409e764979c6a643d0370f8d1"
+   ],
    "sha256": "0b0e3aa07c8c063ddf40b082bdf7e37a1562bda40a0ff5272957f3e987e0e54b",
    "root": "lz4-1.9.4",
    "format": "tar.gz",
    "license": "BSD-2-Clause"
   },
   "libdeflate": {
-   "url": "https://codeload.github.com/ebiggers/libdeflate/tar.gz/refs/tags/v1.19",
+   "urls": [
+    "https://codeload.github.com/ebiggers/libdeflate/tar.gz/refs/tags/v1.19",
+    "https://snapshot.debian.org/file/189f964ac1bb04e9a0dfec15811154947819f992"
+   ],
    "sha256": "27bf62d71cd64728ff43a9feb92f2ac2f2bf748986d856133cc1e51992428c25",
    "root": "libdeflate-1.19",
    "format": "tar.gz",
    "license": "MIT"
   },
   "linenoise": {
-   "url": "https://codeload.github.com/antirez/linenoise/tar.gz/refs/tags/1.0",
+   "urls": [
+    "https://codeload.github.com/antirez/linenoise/tar.gz/refs/tags/1.0",
+    "https://web.archive.org/web/20261219210045id_/https://codeload.github.com/antirez/linenoise/tar.gz/refs/tags/1.0"
+   ],
    "sha256": "f5054a4fe120d43d85427cf58af93e56b9bb80389d507a9bec9b75531a340014",
    "root": "linenoise-1.0",
    "format": "tar.gz",
    "license": "BSD-2-Clause"
   },
   "inih": {
-   "url": "https://codeload.github.com/benhoyt/inih/tar.gz/refs/tags/r58",
+   "urls": [
+    "https://codeload.github.com/benhoyt/inih/tar.gz/refs/tags/r58",
+    "https://snapshot.debian.org/file/d6c0ce58e46767a2e0ad3f11de903090803dec5f"
+   ],
    "sha256": "e79216260d5dffe809bda840be48ab0eec7737b2bb9f02d2275c1b46344ea7b7",
    "root": "inih-r58",
    "format": "tar.gz",
    "license": "BSD-3-Clause"
   },
   "utf8proc": {
-   "url": "https://codeload.github.com/JuliaStrings/utf8proc/tar.gz/refs/tags/v2.9.0",
+   "urls": [
+    "https://codeload.github.com/JuliaStrings/utf8proc/tar.gz/refs/tags/v2.9.0",
+    "https://snapshot.debian.org/file/9e2f5a4abc78b5ef2e73f54de79316d07e379cf0"
+   ],
    "sha256": "18c1626e9fc5a2e192311e36b3010bfc698078f692888940f1fa150547abb0c1",
    "root": "utf8proc-2.9.0",
    "format": "tar.gz",
    "license": "MIT"
   },
   "mujs": {
-   "url": "https://codeload.github.com/ccxvii/mujs/tar.gz/refs/tags/1.3.4",
+   "urls": [
+    "https://codeload.github.com/ccxvii/mujs/tar.gz/refs/tags/1.3.4",
+    "https://web.archive.org/web/20261219210132id_/https://codeload.github.com/ccxvii/mujs/tar.gz/refs/tags/1.3.4"
+   ],
    "sha256": "c015475880f6a382e706169c94371a7dd6cc22078832f6e0865af8289c2ef42b",
    "root": "mujs-1.3.4",
    "format": "tar.gz",
    "license": "ISC"
   },
   "sdb": {
-   "url": "https://codeload.github.com/radareorg/sdb/tar.gz/refs/tags/2.0.2",
+   "urls": [
+    "https://codeload.github.com/radareorg/sdb/tar.gz/refs/tags/2.0.2",
+    "https://web.archive.org/web/20261219210204id_/https://codeload.github.com/radareorg/sdb/tar.gz/refs/tags/2.0.2"
+   ],
    "sha256": "8fc030eb8bb5b8b02af95615317ea5d7c9fbc1a06cbb46703e3fc8a6b428a3ae",
    "root": "sdb-2.0.2",
    "format": "tar.gz",
    "license": "MIT"
   },
   "xxhash": {
-   "url": "https://codeload.github.com/Cyan4973/xxHash/tar.gz/refs/tags/v0.8.2",
+   "urls": [
+    "https://codeload.github.com/Cyan4973/xxHash/tar.gz/refs/tags/v0.8.2",
+    "https://snapshot.debian.org/file/8df702581ebc48a5e05be0f1ede6e1e9139e4da1"
+   ],
    "sha256": "baee0c6afd4f03165de7a4e67988d16f0f2b257b51d0e3cb91909302a26a79c4",
    "root": "xxHash-0.8.2",
    "format": "tar.gz",
    "license": "BSD-2-Clause"
   },
   "parson": {
-   "url": "https://codeload.github.com/kgabis/parson/tar.gz/ba29f4eda9ea7703a9f6a9cf2b0532a2605723c3",
+   "urls": [
+    "https://codeload.github.com/kgabis/parson/tar.gz/ba29f4eda9ea7703a9f6a9cf2b0532a2605723c3",
+    "https://web.archive.org/web/20261219210121id_/https://codeload.github.com/kgabis/parson/tar.gz/ba29f4eda9ea7703a9f6a9cf2b0532a2605723c3"
+   ],
    "sha256": "d311cd3d051965485bff1c89a3980df7ad0ee3f9c0f33c18964d8c1cc32ef2cf",
    "root": "parson-ba29f4eda9ea7703a9f6a9cf2b0532a2605723c3",
    "format": "tar.gz",
    "license": "MIT"
   },
   "tinyaes": {
-   "url": "https://codeload.github.com/kokke/tiny-AES-c/tar.gz/refs/tags/v1.0.0",
+   "urls": [
+    "https://codeload.github.com/kokke/tiny-AES-c/tar.gz/refs/tags/v1.0.0",
+    "https://web.archive.org/web/20251211145548id_/https://codeload.github.com/kokke/tiny-AES-c/tar.gz/refs/tags/v1.0.0"
+   ],
    "sha256": "61fd99ac95df30e9ab39d6cdd41e88909b2eaf9b9806f23aa235485ac0bed2fd",
    "root": "tiny-AES-c-1.0.0",
    "format": "tar.gz",
    "license": "Unlicense"
   },
   "monocypher": {
-   "url": "https://codeload.github.com/LoupVaillant/Monocypher/tar.gz/refs/tags/4.0.2",
+   "urls": [
+    "https://codeload.github.com/LoupVaillant/Monocypher/tar.gz/refs/tags/4.0.2",
+    "https://web.archive.org/web/20261219210321id_/https://codeload.github.com/LoupVaillant/Monocypher/tar.gz/refs/tags/4.0.2"
+   ],
    "sha256": "bc1ca30b1b2654e4e7daf2492c0d204200e55137f23fda6b7142fd7d523bd6b4",
    "root": "Monocypher-4.0.2",
    "format": "tar.gz",
    "license": "BSD-2-Clause OR CC0-1.0"
   },
   "lodepng": {
-   "url": "https://codeload.github.com/lvandeve/lodepng/tar.gz/ed3c5f14b136c936d615ee3b38aaa7e7e642f12c",
+   "urls": [
+    "https://codeload.github.com/lvandeve/lodepng/tar.gz/ed3c5f14b136c936d615ee3b38aaa7e7e642f12c",
+    "https://web.archive.org/web/20261219210414id_/https://codeload.github.com/lvandeve/lodepng/tar.gz/ed3c5f14b136c936d615ee3b38aaa7e7e642f12c"
+   ],
    "sha256": "f9cfc7c35e3b69ff2bc65fcfd71f3fb6ecadaff4a89c599a622046e5ded4d743",
    "root": "lodepng-ed3c5f14b136c936d615ee3b38aaa7e7e642f12c",
    "format": "tar.gz",
    "license": "Zlib"
   },
   "picohttpparser": {
-   "url": "https://codeload.github.com/h2o/picohttpparser/tar.gz/f8d0513f1a7a111f2597d643b073935a8afaf9e5",
+   "urls": [
+    "https://codeload.github.com/h2o/picohttpparser/tar.gz/f8d0513f1a7a111f2597d643b073935a8afaf9e5",
+    "https://web.archive.org/web/20261219210057id_/https://codeload.github.com/h2o/picohttpparser/tar.gz/f8d0513f1a7a111f2597d643b073935a8afaf9e5"
+   ],
    "sha256": "f5bbbd3f2dab84faaa63444c68793c217e83f7963ba5c658e3b03d1c402ebff6",
    "root": "picohttpparser-f8d0513f1a7a111f2597d643b073935a8afaf9e5",
    "format": "tar.gz",
    "license": "MIT"
   },
   "zstd": {
-   "url": "https://codeload.github.com/facebook/zstd/tar.gz/refs/tags/v1.5.6",
+   "urls": [
+    "https://codeload.github.com/facebook/zstd/tar.gz/refs/tags/v1.5.6",
+    "https://web.archive.org/web/20260217034050id_/https://codeload.github.com/facebook/zstd/tar.gz/refs/tags/v1.5.6"
+   ],
    "sha256": "30f35f71c1203369dc979ecde0400ffea93c27391bfd2ac5a9715d2173d92ff7",
    "root": "zstd-1.5.6",
    "format": "tar.gz",
    "license": "BSD-3-Clause"
   },
   "jsmn": {
-   "url": "https://codeload.github.com/zserge/jsmn/tar.gz/refs/tags/v1.1.0",
+   "urls": [
+    "https://codeload.github.com/zserge/jsmn/tar.gz/refs/tags/v1.1.0",
+    "https://snapshot.debian.org/file/87806f8a5f32c3b7262deab4b9f043dadfd39648"
+   ],
    "sha256": "5f0913a10657fe7ec8d5794ccf00a01000e3e1f2f1e1f143c34a0f7b47edcb38",
    "root": "jsmn-1.1.0",
    "format": "tar.gz",

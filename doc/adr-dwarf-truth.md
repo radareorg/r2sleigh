@@ -26,21 +26,25 @@ and equivalence gates own:
 
 ### Corpus
 
-`tests/dwarf_truth/corpus.json` pins 25 source archives by sha256 (tarball or git-rev codeload URL) and links 32
-programs from them: zlib (with minigzip), bzip2, lua, the sqlite 3.45.1 amalgamation with its shell, cJSON, eight
-sbase tools (cat, cut, od, sed, sort, tr, uniq, wc: each graded on its own unit, not libutil), md4c with md2html,
-tinyexpr, miniz, stb_image, lz4, libdeflate, linenoise, inih, utf8proc, mujs, sdb (radare2's key-value store, MIT),
-xxHash, parson, tiny-AES-c, Monocypher, lodepng, picohttpparser, zstd (library, no assembly) and jsmn. Every license
-is permissive (recorded per source). A library with no `main` is linked with an empty one and `--gc-sections` is not
-used, so every function stays.
+`tests/dwarf_truth/corpus.json` pins 25 source archives by sha256, each with its URLs (the upstream tarball or
+git-rev codeload URL, then an immutable mirror: a GitHub release asset, a snapshot.debian.org file named by its sha1
+or a Wayback capture) and links 32 programs from them: zlib (with minigzip), bzip2, lua, the sqlite 3.45.1
+amalgamation with its shell, cJSON, eight sbase tools (cat, cut, od, sed, sort, tr, uniq, wc: each graded on its own
+unit, not libutil), md4c with md2html, tinyexpr, miniz, stb_image, lz4, libdeflate, linenoise, inih, utf8proc, mujs,
+sdb (radare2's key-value store, MIT), xxHash, parson, tiny-AES-c, Monocypher, lodepng, picohttpparser, zstd
+(library, no assembly) and jsmn. Every license is permissive (recorded per source). A library with no `main` is
+linked with an empty one and `--gc-sections` is not used, so every function stays.
 
-Each build is `gcc -g -O<n> -no-pie -fno-pie -w -Wl,--emit-relocs -ffile-prefix-map=<cache>=/dwarf-truth`, the
-same compiler table `tests/equiv` uses (`gcc` and `aarch64-linux-gnu-gcc` 13.3 on ubuntu-24.04), then
-`strip --strip-all`. `--emit-relocs` keeps the link's relocations in the debug copy only (strip removes them): they
-are the truth of which global an instruction addresses on aarch64, where `adrp`/`add` pairs name no address. The
-prefix map keeps the cache path out of every binary. Sources and binaries are never in git: `build.py` fetches into
-`$DWARF_TRUTH_CACHE` (default `target/dwarf-truth`), verifies the hash, and rebuilds a binary only when its recipe
-(argv and compiler version) changes. CI caches that directory keyed on `corpus.json` and `build.py`.
+Each build is `gcc -g -O<n> -no-pie -fno-pie -w -Wl,--emit-relocs -ffile-prefix-map=<cache>=/dwarf-truth`, the same
+compiler table `tests/equiv` uses (`gcc` and `aarch64-linux-gnu-gcc` 13.3 on ubuntu-24.04), then
+`strip --strip-all`. `--emit-relocs` keeps the link's relocations in the debug copy only (strip removes them): they are the
+truth of which global an instruction addresses on aarch64, where `adrp`/`add` pairs name no address. The prefix map
+keeps the cache path out of every binary. Sources and binaries are never in git: `archives.py` fetches into
+`$DWARF_TRUTH_CACHE` (default `target/dwarf-truth`) from the first URL whose body has the pinned sha256 (each URL
+tried briefly again on a network error, every URL and the hash it served named when none matches), and rebuilds a
+binary only when its recipe (argv and compiler version) changes. A mirror is added only after its bytes were
+downloaded and matched the pin; a pin is never changed to fit a host. CI caches `archives/` keyed on the pins alone
+and the rest of that directory keyed on `corpus.json` and `build.py`, so a harness edit downloads nothing again.
 
 The baseline records the toolchain (`build.toolchain`, the `--version` line of each compiler) the way
 `tests/equiv/baseline*.json` does, and a run under a different toolchain refuses to grade (exit 2). The runner
@@ -133,7 +137,8 @@ an engine fix that drops such a claim is a gain, not a moved truth.
 
 The baseline records the `harness`: a hash of the code that forms facts (`facts.py`, `truth.py`, `source.py`,
 `build.py`, `corpus.json`, and the shared `differential_truth.py`, `c_types.py`, `dwarf.py`, `r2s_batch.py`,
-`target.py`). `grade.py` itself, the gate and its reports, is not in it. While the harness stands still, the truth
+`target.py`). `grade.py` itself, the gate and its reports, is not in it, nor is `archives.py` or the URLs in
+`corpus.json`: a download is accepted only with the pinned sha256, so where it came from cannot move a fact. While the harness stands still, the truth
 cannot move: `--accept-baseline` refuses fewer correct, refuses a fact count that moved, and accepts a newly silent
 fact only through its own entry in `tests/dwarf_truth/judged.json`, which names the cell and the fact and states the
 disassembly read to judge it; an entry whose fact is no longer silent must be removed. There is no aggregate rule:

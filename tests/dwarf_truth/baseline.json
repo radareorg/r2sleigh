@@ -1,6 +1,6 @@
 {
  "schema": 2,
- "harness": "fc974d5576c00e1a7f81e42fa70d0316675f0ab17b220913338cf9339e793497",
+ "harness": "f5be467875b8096a0bc1c91c17fb2f948a6e44a6c53e3bdc3716182c6e4ed213",
  "toolchain": {
   "gcc aarch64": "aarch64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
   "gcc x86-64": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
@@ -38,7 +38,8 @@
   "sbase's tools are graded on their own unit, not the libutil and libutf each links",
   "D809 review: a fact is marked only by r2s's doubt about it, a struct local's members are graded whether or not its slot is reported, a spurious global is a claim no truth counts, and each silent fact is recorded by identity",
   "D802: source-gold's main and the shared verdict split, the DWARF harness fingerprints scripts/source_verdict.py in place of scripts/differential_truth.py; every cell of a full run grades byte-identically under both harnesses, so no count is re-recorded",
-  "D724: the arity doubt is read from pddj's verdict.unassigned, where D724 moved the proof clauses; every cell of a full run grades identically to the base harness on the base r2s, so no count is re-recorded"
+  "D724: the arity doubt is read from pddj's verdict.unassigned, where D724 moved the proof clauses; every cell of a full run grades identically to the base harness on the base r2s, so no count is re-recorded",
+  "the corpus lists mirrors and the download moved to tests/dwarf_truth/archives.py, outside the fingerprint, which reads corpus.json without its URLs; every cell of a full run grades identically under the base and this harness on the base r2s, so no count is re-recorded"
  ],
  "cells": {
   "aarch64/O0/bzip2": {
