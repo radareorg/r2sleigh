@@ -223,14 +223,16 @@ By the stage that removes it:
 
 - S1: `c_type` at every value site (the `declare` loop, `next_carrier`, `read_name`, `entry_read`, the residual
   casts, stores, `transfer.rs:244`) and `value_type`'s fallback, which read the entry instead.
-- S2: `parameters`' class choice, `agreed`, `class_of`, `located_class` (history), `held_as`, `parameter_type`,
-  `unstated_class`, `Own::of`'s word, `result_type`'s word, `word`, `word_type`, `unproven_carrier_bits` (history), and
-  `result_carrier` (history), moved to r2types as `unproven_result`.
+- S2: `parameters`' class choice, `agreed`, `class_of`, `located_class` (history), `held_as`, `unstated_class`,
+  `Own::of`'s word, `result_type`'s own word (it spells `ResultHeader::Word`'s width), `unproven_carrier_bits`
+  (history), and `result_carrier` (history), moved to r2types as `unproven_result`.
 - S3: `arguments`' and `result_class`'s class choices, `tail_result`'s, the pair result's forced unsigned, the
-  argument and return type choices in `argument_type`, `return_type`, `extern_decl` and `Prototype::of`, and with
-  D350, `decide_prototypes` and `joined`.
-- S4: `c_type` itself. The operation types become one function, the one site the Dylint allows.
-- D713 deletes `spellable`'s typedef strip (`render/calls.rs:332-335`) once S2 has its rows spelled.
+  argument and return type choices in `argument_type`, `return_type`, `extern_decl` and `Prototype::of`, the
+  undecided return's word (`Values::returned`'s `word_type`), and with D350, `decide_prototypes` and `joined`.
+- S4: `c_type` itself and `word` (a switch selector's and a gap's type). The operation types become one function,
+  the one site the Dylint allows.
+- D713 deletes `spellable`'s typedef strip (`render/calls.rs:332-335`) once S2 has its rows spelled, and with it
+  `parameter_type`'s tag fallbacks (`spellable`, `untagged_pointer`, `analysed_pointer`).
 
 ## Stages
 
@@ -328,7 +330,10 @@ with them. r2dec's `parameters`, `class_of`, `located_class` (history), `agreed`
   `shapes_gcc_x64_O0` alike (the unproven carriers included); `crates/r2dec/tests/staged.rs` pins a call's, a
   tail's and a self-call's classes, declared and not. Census byte-identical (41 binaries).
 - **Still r2dec's.** Which tags a declaration may name (`calls::spellable` over `render/tags.rs`) is the unit's
-  layout, D713's with D780's `render/tags.rs`; call sites' declarations are S3's.
+  layout, D713's with D780's `render/tags.rs`: `parameter_type` still picks each formal's declaration through
+  `spellable`, `untagged_pointer` and `analysed_pointer`, then r2types' `held_as`. Call sites' declarations and the
+  undecided return's word (`Values::returned`) are S3's; `word`, a switch selector's and a gap's type, is S4's
+  operation-type function. The header's word is r2types': `returned_type` spells `ResultHeader::Word(bits)`.
 
 ## Risks, and what stays a residual
 

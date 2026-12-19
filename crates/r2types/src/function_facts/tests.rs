@@ -2721,9 +2721,13 @@ fn the_formals_and_the_result_are_stated_at_their_classes() {
     let listed = (formals.listed.iter()).map(|formal| (formal.index, formal.class));
     assert_eq!(listed.collect::<Vec<_>>(), [(0, uint(32)), (1, uint(32))]);
     assert_eq!(formals.unclassed, None);
-    let header = unstated.result_header(64);
-    assert_eq!(header.carrier(), Some(64));
-    assert_eq!(header.returned(), Some(&CTypeLike::uint(64)));
+    assert_eq!(
+        unstated.result_header(64),
+        crate::ResultHeader::Carrier {
+            declared: &CTypeLike::uint(64),
+            bits: 64
+        }
+    );
     assert_eq!(unstated.result_class(64), Some(uint(64)));
     let void = sealed(low_half_parameters_reading_the_first(false));
     assert_eq!(

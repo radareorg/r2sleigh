@@ -33,20 +33,12 @@ pub enum ResultHeader<'a> {
     Word(u32),
 }
 
-impl<'a> ResultHeader<'a> {
+impl ResultHeader<'_> {
     /// The unproven result's carrier width, where the header spells one.
     pub const fn carrier(self) -> Option<u32> {
         match self {
             Self::Carrier { bits, .. } => Some(bits),
             Self::Declared(_) | Self::Word(_) => None,
-        }
-    }
-
-    /// The type a return converts to, where one is declared; `None` for the machine word.
-    pub const fn returned(self) -> Option<&'a CTypeLike> {
-        match self {
-            Self::Declared(declared) | Self::Carrier { declared, .. } => Some(declared),
-            Self::Word(_) => None,
         }
     }
 }

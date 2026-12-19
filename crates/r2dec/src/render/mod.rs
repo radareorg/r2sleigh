@@ -590,15 +590,16 @@ fn result_type(input: &RenderInput<'_>, tags: &tags::Tags) -> CType {
     }
 }
 
-/// The type a return converts to: a declared one spelled as a parameter is, else the word.
+/// The type a return converts to: a declared one spelled as a parameter is, else r2types' word.
 fn returned_type(input: &RenderInput<'_>, tags: &tags::Tags) -> CType {
-    input.result_header().returned().map_or_else(
-        || word(input),
-        |declared| {
+    match input.result_header() {
+        r2types::ResultHeader::Word(bits) => word_type(bits),
+        r2types::ResultHeader::Declared(declared)
+        | r2types::ResultHeader::Carrier { declared, .. } => {
             calls::spellable(declared, &|tag, union| tags.names(tag, union))
                 .unwrap_or_else(|| declared.clone())
-        },
-    )
+        }
+    }
 }
 
 /// The machine word, unsigned: a switch selector's type and a gap's residual.
