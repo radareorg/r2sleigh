@@ -198,24 +198,11 @@ struct Own {
 impl Own {
     /// The function's own entry, name and result class; its parameters are declared later.
     fn of(input: &RenderInput<'_>) -> Self {
-        let decided = input
-            .return_type()
-            .and_then(r2types::ReturnTypeFact::decided);
-        let result = match decided {
-            Some(CType::Void) => None,
-            Some(ty) => ty
-                .bits(input.ptr_bits())
-                .and_then(|bits| r2types::passed_class(ty, bits)),
-            None => Some(MachineType::Integer {
-                width_bits: input.ptr_bits(),
-                signedness: r2ssa::MachineSignedness::Unsigned,
-            }),
-        };
         Self {
             entry: input.function().root(),
             name: super::rendered_name_of(input.name(), input.function().cfg().entered_at()),
             params: None,
-            result,
+            result: input.result_class(),
         }
     }
 }
@@ -857,7 +844,8 @@ impl<'a> Values<'a> {
         let graph = input.graph();
         let inventory = input.obligations();
         let projection = MachineProjection::from_artifact(artifact).ok()?;
-        let types = r2types::CTypeFacts::of(artifact, input.c_type_seeds(), &projection);
+        let formals = input.formal_classes();
+        let types = r2types::CTypeFacts::of(artifact, input.c_type_seeds(), &formals, &projection);
         let readers = Readers::new(graph, inventory);
         let roots = canonical_roots(artifact, &projection, &readers)?;
         let (planned, unplanned, results) = plan_calls(input, tags);
@@ -924,11 +912,10 @@ impl<'a> Values<'a> {
             roots,
             types,
         };
-        let (parameters, unclassed) = parameters(input, artifact);
-        values.own.params =
-            (unclassed.is_none()).then(|| parameters.iter().map(|(_, _, class)| *class).collect());
-        values.unclassed = unclassed;
-        values.declare(input, tags, parameters);
+        values.own.params = (formals.unclassed.is_none())
+            .then(|| formals.listed.iter().map(|formal| formal.class).collect());
+        values.unclassed = formals.unclassed;
+        values.declare(input, tags, formals.listed);
         values.prototypes = values.decide_prototypes();
         Some(values)
     }
@@ -1157,10 +1144,15 @@ impl<'a> Values<'a> {
         &mut self,
         input: &RenderInput<'_>,
         tags: &super::tags::Tags,
-        parameters: Vec<(u32, r2ssa::FormalHome, MachineType)>,
+        parameters: Vec<r2types::FormalClass>,
     ) {
         let mut pointing = Vec::new();
-        for (index, home, ty) in parameters {
+        for r2types::FormalClass {
+            index,
+            home,
+            class: ty,
+        } in parameters
+        {
             let class = terms::c_type(&ty).expect("a classed parameter has a C type");
             let stated = input.declared_parameter(index as usize, ty.width_bits());
             let declared = self.parameter_type(input, tags, (index, &ty), stated.as_ref());
@@ -3110,47 +3102,6 @@ fn spells_an_identifier(name: &str) -> bool {
         || (name.starts_with('_') && name[1..].starts_with(|c: char| c.is_ascii_uppercase()))
         || name.starts_with("r2sleigh_");
     !name.starts_with(|c: char| c.is_ascii_digit()) && !reserved && !KEYWORDS.contains(&name)
-}
-
-/// The parameters in ABI order at the class C passes them in (a declared float a float, else an
-/// integer of its width), up to the first whose class is unknown, which it names (C17 6.7.6.3p10).
-fn parameters(
-    input: &RenderInput<'_>,
-    artifact: &SsaArtifact,
-) -> (Vec<(u32, r2ssa::FormalHome, MachineType)>, Option<u32>) {
-    let classed = |parameter: &r2ssa::SourceFormalParameterFact| {
-        let width_bits = parameter.bytes() * 8;
-        let declared = input
-            .parameter_declaration(parameter.index as usize, width_bits)
-            .map(|declared| r2types::passed_class(&declared, width_bits));
-        // A register's class is the convention's; a stack slot carries any, so its declaration
-        // decides and the machine word is the class only where none is declared.
-        let register = parameter.register();
-        let class = match (declared, register) {
-            (Some(None), _) => return None,
-            (Some(Some(declared)), Some((abi_storage, _))) => r2types::agreed_class(
-                Some(declared),
-                r2types::convention_class(artifact, abi_storage, width_bits),
-            )?,
-            (Some(Some(declared)), None) => declared,
-            (None, Some((abi_storage, _))) => {
-                r2types::convention_class(artifact, abi_storage, width_bits)?
-            }
-            (None, None) => {
-                r2types::passed_class(&r2types::CTypeLike::machine_bits(width_bits), width_bits)?
-            }
-        };
-        // A parameter is declared at its value's own width: a lane of it is read by name.
-        (class.width_bits() == width_bits).then_some((parameter.index, parameter.home, class))
-    };
-    let mut listed = Vec::new();
-    for parameter in artifact.facts().boundaries.parameters.values() {
-        match classed(parameter) {
-            Some(formal) => listed.push(formal),
-            None => return (listed, Some(parameter.index)),
-        }
-    }
-    (listed, None)
 }
 
 /// Why a live instruction's statement is a gap: the marker's kind, which says what is missing.

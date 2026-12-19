@@ -11,7 +11,9 @@ use rustc_hash::FxHashMap;
 use crate::{CTypeLike, Signedness};
 
 mod formals;
-pub use formals::{agreed_class, convention_class, held_as, passed_class, storage_class};
+pub use formals::{
+    FormalClass, FormalClasses, ResultHeader, agreed_class, held_as, passed_class, storage_class,
+};
 
 /// One entry of [`CTypeFacts`], by its position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -108,11 +110,12 @@ impl CTypeFacts {
         self.by_value.len()
     }
 
-    /// Join and decide in one pass over the values: `O(V)`. The class is `projection`'s, the one the
-    /// reader already built over `source`, the artifact `seeds` were stated over.
+    /// Join and decide in one pass over the values, `O(V)`, at a listed register formal's class,
+    /// else `projection`'s (the reader's own over `source`, the artifact of `seeds`).
     pub fn of(
         source: &r2ssa::SsaArtifact,
         seeds: &CTypeSeeds,
+        formals: &FormalClasses,
         projection: &r2ssa::MachineProjection,
     ) -> Self {
         let graph = source.graph();
@@ -122,7 +125,16 @@ impl CTypeFacts {
             "seeds of another artifact"
         );
         let width = |value| source.value_var(value).map_or(0, |var| var.size * 8);
+        let mut formal = IdMap::new(graph.values.len());
+        for listed in &formals.listed {
+            if let r2ssa::FormalHome::Register { value, .. } = listed.home {
+                formal.insert(value, listed.class);
+            }
+        }
         let class_of = |value| {
+            if let Some(class) = formal.get(value) {
+                return c_class(*class);
+            }
             let projected = (projection.entity_for_output(graph, value))
                 .and_then(|entity| projection.expr(entity.root()))
                 .map(|expr| *expr.ty());

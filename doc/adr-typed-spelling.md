@@ -1,7 +1,7 @@
 # ADR: typed spelling, the C-type fact
 
 Status: Accepted (2026-12-11) under the OR23 ruling and the D779 design rulings of the same day, for ROADMAP D779.
-S0 and S1 are built (see "S0 as built" and "S1 as built"); S2 is next.
+S0, S1 and S2 are built (see "S0 as built", "S1 as built" and "S2 as built"); S3 is next.
 D700 (cast deletion), D156 (signed locals), D713 (`size_t n` in `afi` and `pdd`) and D350 (one declaration per
 callee) build on the stages below.
 
@@ -46,7 +46,7 @@ what. Files are under `crates/r2dec/src/`.
 | `render/calls.rs:780-817` `result_class`, `:589-605` `tail_result`, `:492-499` (pair result) | the call result's class; a register pair forced unsigned | boundary, obligations, signature |
 | `render/calls.rs:124-160` `Prototype::of`, `of_projection`; `:169` `analysed_pointer`; `:355` `untagged_pointer` | a callee's parameter and result spellings; a pointer with no spellable pointee as `void *` | the callee's `FunctionType` |
 | `render/values.rs:1915-1990` `argument_type`, `return_type`, `declaration`, `decide_prototypes`; `:175-200` `extern_decl`; `:3195` `joined` | the declaration of each named callee, joined over its calls (D350, HACK-5) | the plans, `unstated_class` |
-| `render/mod.rs:563-600` `result_type`, `unproven_carrier_bits`, `spell_unproven_carrier`, `word`, `word_type` | the function's own result: declared, else the machine word; the unproven carrier typedef | `ReturnTypeFact` |
+| `render/mod.rs:563-600` `result_type`, `unproven_carrier_bits` (history), `spell_unproven_carrier` (history), `word`, `word_type` | the function's own result: declared, else the machine word; the unproven carrier typedef | `ReturnTypeFact` |
 | `render/values.rs:131-149` `Own::of` | the function's own result class for self-calls: unsigned machine word where nothing is decided | `ReturnTypeFact::decided` |
 | `render/values.rs:2474-2527` `returned`, `:2529` `returned_pair`, `:2085-2125` (tail return) | the C type a return converts to, the word where undecided | `ReturnTypeFact`, convention |
 | `prelude.rs:670` `result_carrier` (history) | the `r2sleigh_result_uN` typedef, the one carrier typedef r2dec owns (r2types owns `unstated_word`, `unproven_parameter`, `unread_slot`) | width |
@@ -224,8 +224,8 @@ By the stage that removes it:
 - S1: `c_type` at every value site (the `declare` loop, `next_carrier`, `read_name`, `entry_read`, the residual
   casts, stores, `transfer.rs:244`) and `value_type`'s fallback, which read the entry instead.
 - S2: `parameters`' class choice, `agreed`, `class_of`, `located_class` (history), `held_as`, `parameter_type`,
-  `unstated_class`, `Own::of`'s word, `result_type`'s word, `word`, `word_type`, `unproven_carrier_bits`, and
-  `result_carrier` (history) (moved to r2types).
+  `unstated_class`, `Own::of`'s word, `result_type`'s word, `word`, `word_type`, `unproven_carrier_bits` (history), and
+  `result_carrier` (history), moved to r2types as `unproven_result`.
 - S3: `arguments`' and `result_class`'s class choices, `tail_result`'s, the pair result's forced unsigned, the
   argument and return type choices in `argument_type`, `return_type`, `extern_decl` and `Prototype::of`, and with
   D350, `decide_prototypes` and `joined`.
@@ -309,6 +309,26 @@ value's uses, and reading it there would wrap a float read's residual in a bit r
   residual (`caller_read`) are the memory access's, not a value's. The formals' class and declaration are S2's.
 - **Measured.** An instrumented build compared each site's old type with the entry's over the committed census
   (698 functions) and 60 radare2 test binaries (2,650 functions): no site differed, and the census is byte-identical.
+
+## S2 as built
+
+`SourceOwnedFunctionFacts::formal_classes` (`crates/r2types/src/c_types/formals.rs`) states each formal in ABI
+order at the class C passes it in, `O(P)`: a register's the convention's (`convention_class`, or `storage_class` at
+a storage's whole width), its declaration agreeing (`agreed_class`); a stack slot's its declaration's (`passed_class`), else the word's; the list stops at
+the first formal of no known class. `result_class` states the class a call to the function itself reads, and
+`result_header` the definition's result: an unproven result's carrier (`unproven_result`, the typedef that claims
+no C type, moved from r2dec's `prelude.rs`), the declared type, or the word. `held_as` and `unstated_class` moved
+with them. r2dec's `parameters`, `class_of`, `located_class` (history), `agreed`, `held_as`, `unstated_class`,
+`unproven_carrier_bits` (history), `spell_unproven_carrier` (history) and `result_carrier` (history) are deleted;
+`declare`, the self-call and the header read these.
+`CTypeFacts::of` takes the formals, so a register formal's entry is at the class its name is read at.
+
+- **One spelling.** `afi`'s unproven carrier is `result_header`'s, the typedef r2types builds, not a format string
+  of its own; `crates/r2s/tests/signatures.rs` checks that `afi` and `pdd` declare every function with a body of
+  `shapes_gcc_x64_O0` alike (the unproven carriers included); `crates/r2dec/tests/staged.rs` pins a call's, a
+  tail's and a self-call's classes, declared and not. Census byte-identical (41 binaries).
+- **Still r2dec's.** Which tags a declaration may name (`calls::spellable` over `render/tags.rs`) is the unit's
+  layout, D713's with D780's `render/tags.rs`; call sites' declarations are S3's.
 
 ## Risks, and what stays a residual
 

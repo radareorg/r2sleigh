@@ -104,7 +104,7 @@ pub(super) fn spell(
     work: &DecompileWorkControl<'_>,
 ) -> Result<Spelled, DecompileExecutionStop> {
     // The returns convert to the unstated word's integer; only the header spells the word (D265).
-    let ty = super::terms::word_free(&super::result_type(input, tags)).clone();
+    let ty = super::terms::word_free(&super::returned_type(input, tags)).clone();
     // A decided result is the declared one, spelled alike.
     let decided = (input.return_type())
         .and_then(r2types::ReturnTypeFact::decided)
@@ -114,7 +114,7 @@ pub(super) fn spell(
         values,
         ty,
         decided,
-        carried: super::unproven_carrier_bits(input),
+        carried: input.result_header().carrier(),
     };
     let mut blocks = FxHashMap::with_capacity_and_hasher(order.len(), Default::default());
     for addr in order.iter().copied() {

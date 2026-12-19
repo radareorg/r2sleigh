@@ -104,3 +104,48 @@ fn afi_says_noreturn_only_where_the_program_proves_it() {
         "{body}"
     );
 }
+
+/// The definition's header in `pdd`'s output: its first unindented line that closes a parameter
+/// list and is no `afi` row.
+fn definition_header(rendered: &str) -> Option<&str> {
+    rendered.lines().find(|line| {
+        !line.starts_with([' ', '/', '}'])
+            && !line.contains(": ")
+            && line.contains('(')
+            && line.ends_with(')')
+    })
+}
+
+#[test]
+fn afi_and_pdd_spell_one_parameter_row_and_one_result_for_every_function() {
+    // One r2types owner states each formal's class and the result's carrier (D779 S2), so every
+    // function with a body is declared alike by both, the unproven carrier typedef included.
+    let fixture = "shapes_gcc_x64_O0";
+    let listing = r2s_on(fixture, "afl");
+    let addresses = listing
+        .lines()
+        .filter_map(|line| line.split_whitespace().next());
+    let script = addresses
+        .map(|address| format!("afi @ {address}; pdd @ {address}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let (mut compared, mut carriers) = (0, 0);
+    for function in r2s_on(fixture, &script).split("#\naddr: ").skip(1) {
+        let Some(header) = definition_header(function) else {
+            continue;
+        };
+        let signature = function
+            .lines()
+            .find_map(|line| line.strip_prefix("signature: "))
+            .unwrap_or_else(|| panic!("afi states no signature:\n{function}"));
+        let afi = header_types(signature.trim_end_matches(';').trim_end_matches(", ...)"));
+        let pdd = header_types(header.trim_end_matches(", ...)"));
+        assert_eq!(afi, pdd, "{signature}\n{header}");
+        carriers += usize::from(afi.0.starts_with("r2sleigh_result_u"));
+        compared += 1;
+    }
+    assert!(
+        compared >= 30 && carriers >= 5,
+        "{compared} compared, {carriers} carriers"
+    );
+}

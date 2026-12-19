@@ -2698,3 +2698,50 @@ fn a_call_declares_an_unstated_result_as_its_header_or_its_site_reads_it() {
         Some(word(64))
     );
 }
+
+/// The sealed facts of `source`, as the decompiler reads them.
+fn sealed(source: Arc<r2ssa::SsaArtifact>) -> SourceOwnedFunctionFacts {
+    let request = crate::TypeAnalysisRequest::new(source, crate::ParsedExternalContext::default())
+        .expect("a request");
+    (crate::build_source_owned_type_analysis(request).expect("an analysis"))
+        .finalize_for_decompile()
+        .expect("sealed facts")
+}
+
+/// Each formal is listed at the class its interface's carrier states; the definition's result is
+/// the unproven carrier, the decided type or `void`, and a self-call reads its class (D779 S2).
+#[test]
+fn the_formals_and_the_result_are_stated_at_their_classes() {
+    let uint = |width_bits| r2ssa::MachineType::Integer {
+        width_bits,
+        signedness: r2ssa::MachineSignedness::Unsigned,
+    };
+    let unstated = sealed(low_half_parameters_reading_the_first(true));
+    let formals = unstated.formal_classes();
+    let listed = (formals.listed.iter()).map(|formal| (formal.index, formal.class));
+    assert_eq!(listed.collect::<Vec<_>>(), [(0, uint(32)), (1, uint(32))]);
+    assert_eq!(formals.unclassed, None);
+    let header = unstated.result_header(64);
+    assert_eq!(header.carrier(), Some(64));
+    assert_eq!(header.returned(), Some(&CTypeLike::uint(64)));
+    assert_eq!(unstated.result_class(64), Some(uint(64)));
+    let void = sealed(low_half_parameters_reading_the_first(false));
+    assert_eq!(
+        void.result_header(64),
+        crate::ResultHeader::Declared(&CTypeLike::Void)
+    );
+    assert_eq!(void.result_class(64), None);
+    // A proven `int32_t` is declared as itself, not as a carrier of its width.
+    let int32 = CTypeLike::Int {
+        bits: 32,
+        signedness: crate::Signedness::Signed,
+    };
+    let proven = sealed(Arc::new(signed_i32_return_source(true, true)));
+    assert_eq!(
+        proven.result_header(64),
+        crate::ResultHeader::Declared(&int32)
+    );
+    assert_eq!(proven.result_class(64), Some(uint(32)));
+    let written = sealed(Arc::new(signed_i32_return_source(true, false)));
+    assert_eq!(written.result_header(64).carrier(), Some(32));
+}

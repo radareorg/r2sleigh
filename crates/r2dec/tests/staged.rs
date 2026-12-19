@@ -1592,3 +1592,12 @@ fn a_tail_whose_declared_type_disagrees_with_its_register_is_refused() {
     );
     assert!(!text.contains("(double)"), "{text}");
 }
+
+/// A call to the function's own entry is written at the header's types, its result read at the
+/// class r2types states the function returns in (D779 S2).
+#[test]
+fn a_call_to_itself_reads_its_result_at_its_own_class() {
+    let (text, _) = render(calling(0x1000, false));
+    assert!(text.contains("rax_1 = sym_staged(arg0);"), "{text}");
+    assert!(!text.contains("CallNotRendered"), "{text}");
+}

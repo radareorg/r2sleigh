@@ -49,17 +49,17 @@ pub struct FunctionInfo {
 }
 
 /// An unproven result: the register a caller reads it from, and the cause the proof line names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnprovenResult {
     pub carrier: Option<r2ssa::CanonicalStorageId>,
     pub cause: Option<r2types::UnprovenCause>,
-    /// The carrier's width, where the header spells it `r2sleigh_result_uN`.
-    pub bits: Option<u32>,
+    /// The header's carrier typedef, [`r2types::unproven_result`], where C has an integer that wide.
+    pub header: Option<CTypeLike>,
 }
 
 impl UnprovenResult {
     /// The cause as the proof line spells it.
-    pub fn cause_name(self) -> &'static str {
+    pub fn cause_name(&self) -> &'static str {
         crate::query::ResultStanding::cause_name(self.cause)
     }
 }
@@ -145,6 +145,7 @@ impl FunctionInfo {
             .map(|render| render.certified_entities.values().collect::<Vec<_>>())
             .unwrap_or_default();
         let (locals, frame) = locals(artifact, sealed, &entities);
+        let word_bits = (artifact.machine_context().memory_model()).default_address_bits();
         Self {
             entry,
             blocks,
@@ -166,10 +167,8 @@ impl FunctionInfo {
                 .map(|fact| UnprovenResult {
                     carrier: artifact.machine_context().return_value_carrier(),
                     cause: fact.unproven_cause(),
-                    bits: match fact.declared() {
-                        Some(CTypeLike::Int { bits, .. }) => Some(*bits),
-                        _ => None,
-                    },
+                    header: (sealed.result_header(word_bits).carrier())
+                        .map(r2types::unproven_result),
                 }),
             result_premises: match sealed.return_type() {
                 Some(fact) if !fact.is_unproven() => {

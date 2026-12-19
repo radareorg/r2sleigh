@@ -219,8 +219,7 @@ fn spell_function<'a>(
 ) -> Result<(CFunction, Option<values::Values<'a>>, spelled::Spelled), DecompileExecutionStop> {
     let mut forced = r2ssa::dense::IdSet::new(input.graph().values.len());
     loop {
-        let mut c = CFunction::new(name.to_owned(), result_type(input, tags));
-        spell_unproven_carrier(&mut c, input);
+        let c = CFunction::new(name.to_owned(), result_type(input, tags));
         let values = values::Values::new(input, tags, std::rc::Rc::clone(&c.symbols), &forced);
         let spelled = spelled::spell(input, tags, values.as_ref(), order, work)?;
         let broken = values
@@ -582,13 +581,18 @@ fn traps(stmt: &CStmt) -> bool {
         || matches!(stmt, CStmt::Expr(CExpr::Call { func, .. }) if crate::prelude::is_residual_callee(func).is_some())
 }
 
-/// The function's result type: what the analysis decided, spelled as a parameter is where C spells
-/// it, else the machine word.
+/// The function's header result type as r2types states it: an unproven result's carrier as the
+/// typedef that claims no C type, else what a return converts to.
 fn result_type(input: &RenderInput<'_>, tags: &tags::Tags) -> CType {
-    let declared = input
-        .return_type()
-        .and_then(r2types::ReturnTypeFact::declared);
-    declared.map_or_else(
+    match input.result_header().carrier() {
+        Some(bits) => r2types::unproven_result(bits),
+        None => returned_type(input, tags),
+    }
+}
+
+/// The type a return converts to: a declared one spelled as a parameter is, else the word.
+fn returned_type(input: &RenderInput<'_>, tags: &tags::Tags) -> CType {
+    input.result_header().returned().map_or_else(
         || word(input),
         |declared| {
             calls::spellable(declared, &|tag, union| tags.names(tag, union))
@@ -597,24 +601,7 @@ fn result_type(input: &RenderInput<'_>, tags: &tags::Tags) -> CType {
     )
 }
 
-/// The bits of an unproven result's carrier, where it is an integer C names.
-fn unproven_carrier_bits(input: &RenderInput<'_>) -> Option<u32> {
-    let fact = input.return_type().filter(|fact| fact.is_unproven())?;
-    match fact.declared()? {
-        CType::Int { bits, .. } if crate::prelude::carrier(*bits).is_some() => Some(*bits),
-        _ => None,
-    }
-}
-
-/// An unproven result's header states only where the machine leaves a value: the prelude typedef
-/// `r2sleigh_result_uN`, which claims no C type (doc/adr-scratch-result.md, "Rendering of Unproven").
-fn spell_unproven_carrier(c: &mut CFunction, input: &RenderInput<'_>) {
-    if let Some(bits) = unproven_carrier_bits(input) {
-        c.ret_type = r2types::unproven_result(bits);
-    }
-}
-
-/// The machine word, unsigned: the storage a result carrier holds.
+/// The machine word, unsigned: a switch selector's type and a gap's residual.
 fn word(input: &RenderInput<'_>) -> CType {
     word_type(input.ptr_bits())
 }

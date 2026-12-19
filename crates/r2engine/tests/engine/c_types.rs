@@ -23,7 +23,7 @@ fn sealed(literal: Literal, at: u64) -> (String, r2types::SourceOwnedFunctionFac
 fn types(facts: &r2types::SourceOwnedFunctionFacts) -> CTypeFacts {
     let projection = r2ssa::MachineProjection::from_artifact(facts.source()).expect("projected");
     let seeds: &r2types::CTypeSeeds = &facts.report().type_facts().c_type_seeds;
-    CTypeFacts::of(facts.source(), seeds, &projection)
+    CTypeFacts::of(facts.source(), seeds, &facts.formal_classes(), &projection)
 }
 
 /// Every value of the sealed graph reads an entry, and a fallback spells its class's own type.

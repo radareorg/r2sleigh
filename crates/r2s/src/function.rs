@@ -79,7 +79,7 @@ fn row(session: &Session, value: &str, mark: Mark, said: &str) -> String {
 
 /// The unproven result's words: the register a caller reads it from and why (D201).
 fn result(session: &Session, info: &FunctionInfo) -> Option<String> {
-    let unproven = info.unproven?;
+    let unproven = info.unproven.as_ref()?;
     let carrier = (unproven.carrier)
         .and_then(|storage| session.program.spell_storage(info.entry, storage))
         .unwrap_or_else(|| "?".to_owned());
@@ -170,9 +170,12 @@ fn signature(info: &r2engine::program::info::FunctionInfo, name: Option<&str>) -
     let returns = info.returns.as_ref()?;
     let assumed = returns.grade() == r2engine::discovery::Grade::Assumed;
     // An unproven result is spelled as `pdd`'s header spells it: the carrier typedef (D201).
-    let carrier = info.unproven.and_then(|unproven| unproven.bits);
+    let carrier = info
+        .unproven
+        .as_ref()
+        .and_then(|unproven| unproven.header.as_ref());
     let returns = match (&returns.value, assumed) {
-        (Some(_), true) if let Some(bits) = carrier => format!("r2sleigh_result_u{bits}"),
+        (Some(_), true) if let Some(header) = carrier => header.to_string(),
         (Some(returns), false) => returns.to_string(),
         (Some(carrier), true) => format!("/* unproven */ {carrier}"),
         (None, true) => "/* unproven */".to_owned(),

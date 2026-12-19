@@ -1,9 +1,55 @@
-//! The classes C passes a value in, from its declaration and the convention (ROADMAP D779;
+//! Each formal's class and the function's own result, as C passes them (ROADMAP D779;
 //! doc/adr-typed-spelling.md, "S2 as built").
 
 use r2ssa::{MachineSignedness, MachineType};
 
-use crate::CTypeLike;
+use crate::{CTypeLike, ReturnTypeFact, SourceOwnedFunctionFacts};
+
+/// One formal at the class C passes it in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FormalClass {
+    pub index: u32,
+    pub home: r2ssa::FormalHome,
+    pub class: MachineType,
+}
+
+/// The formals in ABI order, up to the first whose class is unknown (C17 6.7.6.3p10).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FormalClasses {
+    pub listed: Vec<FormalClass>,
+    /// The first formal no class is known for: the header lists those before it, a floor.
+    pub unclassed: Option<u32>,
+}
+
+/// How the definition's header spells its result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResultHeader<'a> {
+    /// The decided type, or an unproven result's carrier of no C integer width.
+    Declared(&'a CTypeLike),
+    /// An unproven result's carrier `bits` wide: the header spells [`crate::unproven_result`], a
+    /// return converts to `declared`.
+    Carrier { declared: &'a CTypeLike, bits: u32 },
+    /// Nothing decided: the unsigned machine word this wide.
+    Word(u32),
+}
+
+impl<'a> ResultHeader<'a> {
+    /// The unproven result's carrier width, where the header spells one.
+    pub const fn carrier(self) -> Option<u32> {
+        match self {
+            Self::Carrier { bits, .. } => Some(bits),
+            Self::Declared(_) | Self::Word(_) => None,
+        }
+    }
+
+    /// The type a return converts to, where one is declared; `None` for the machine word.
+    pub const fn returned(self) -> Option<&'a CTypeLike> {
+        match self {
+            Self::Declared(declared) | Self::Carrier { declared, .. } => Some(declared),
+            Self::Word(_) => None,
+        }
+    }
+}
 
 const fn integer(width_bits: u32) -> MachineType {
     MachineType::Integer {
@@ -46,7 +92,7 @@ pub fn storage_class(
 
 /// The class a value `width_bits` wide has in `storage`, the convention's (`ConventionModel::class_of`);
 /// `None` outside every slot.
-pub fn convention_class(
+pub(crate) fn convention_class(
     artifact: &r2ssa::SsaArtifact,
     storage: r2source::CanonicalStorageId,
     width_bits: u32,
@@ -91,6 +137,76 @@ pub fn held_as(declared: &CTypeLike, class: &MachineType, ptr_bits: u32) -> bool
         _ => return false,
     };
     matches!(class, MachineType::Float { .. }) == float && class.width_bits() == bits
+}
+
+impl SourceOwnedFunctionFacts {
+    /// Each formal at its class: a register's the convention's, its declaration agreeing; a stack
+    /// slot's its declaration's, else the machine word's. Listed while each is known. `O(P)`.
+    pub fn formal_classes(&self) -> FormalClasses {
+        let artifact = self.source();
+        let classed = |parameter: &r2ssa::SourceFormalParameterFact| {
+            let width_bits = parameter.bytes() * 8;
+            let declared = (self.parameter_declaration(parameter.index as usize, width_bits))
+                .map(|declared| passed_class(&declared, width_bits));
+            let located = |(storage, _)| convention_class(artifact, storage, width_bits);
+            let class = match (declared, parameter.register()) {
+                (Some(None), _) => return None,
+                (Some(Some(declared)), Some(register)) => {
+                    agreed_class(Some(declared), located(register))?
+                }
+                (Some(Some(declared)), None) => declared,
+                (None, Some(register)) => located(register)?,
+                (None, None) => passed_class(&CTypeLike::machine_bits(width_bits), width_bits)?,
+            };
+            // A formal is declared at its value's own width: a lane of it is read by name.
+            (class.width_bits() == width_bits).then_some(FormalClass {
+                index: parameter.index,
+                home: parameter.home,
+                class,
+            })
+        };
+        let mut formals = FormalClasses::default();
+        for parameter in artifact.facts().boundaries.parameters.values() {
+            match classed(parameter) {
+                Some(formal) => formals.listed.push(formal),
+                None => {
+                    formals.unclassed = Some(parameter.index);
+                    break;
+                }
+            }
+        }
+        formals
+    }
+
+    /// The class the function's own result is returned in, as a call to itself reads it: the
+    /// decided type's, the unsigned machine word's where nothing is decided; `None` for `void`.
+    pub fn result_class(&self, ptr_bits: u32) -> Option<MachineType> {
+        match self.return_type().and_then(ReturnTypeFact::decided) {
+            Some(CTypeLike::Void) => None,
+            Some(ty) => ty.bits(ptr_bits).and_then(|bits| passed_class(ty, bits)),
+            None => Some(integer(ptr_bits)),
+        }
+    }
+
+    /// The definition's result type: an unproven result's carrier as the typedef that claims no C
+    /// type (doc/adr-scratch-result.md, "Rendering of Unproven"), the declared type, else the word.
+    pub fn result_header(&self, ptr_bits: u32) -> ResultHeader<'_> {
+        let fact = self.return_type();
+        let declared = fact.and_then(ReturnTypeFact::declared);
+        match declared {
+            Some(declared @ CTypeLike::Int { bits, .. })
+                if fact.is_some_and(ReturnTypeFact::is_unproven)
+                    && matches!(bits, 8 | 16 | 32 | 64) =>
+            {
+                ResultHeader::Carrier {
+                    declared,
+                    bits: *bits,
+                }
+            }
+            Some(declared) => ResultHeader::Declared(declared),
+            None => ResultHeader::Word(ptr_bits),
+        }
+    }
 }
 
 #[cfg(test)]

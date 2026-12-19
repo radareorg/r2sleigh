@@ -482,7 +482,11 @@ fn called(ty: CTypeLike, basis: Basis, row: Option<crate::SlotType>) -> (ValueId
         .expect("rdi arrives");
     let seeds = super::CTypeSeeds::of(&source, &solved, &rows);
     let projection = r2ssa::MachineProjection::from_artifact(&source).expect("projected");
-    (formal, CTypeFacts::of(&source, &seeds, &projection))
+    let formals = super::FormalClasses::default();
+    (
+        formal,
+        CTypeFacts::of(&source, &seeds, &formals, &projection),
+    )
 }
 
 #[test]

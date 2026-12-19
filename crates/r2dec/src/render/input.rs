@@ -98,6 +98,21 @@ impl<'a> RenderInput<'a> {
             .collect()
     }
 
+    /// Each formal at the class C passes it in, up to the first of no known class (r2types').
+    pub(crate) fn formal_classes(&self) -> r2types::FormalClasses {
+        self.facts.formal_classes()
+    }
+
+    /// The class the function's own result is returned in; `None` for `void`.
+    pub(crate) fn result_class(&self) -> Option<r2ssa::MachineType> {
+        self.facts.result_class(self.ptr_bits)
+    }
+
+    /// How the definition's header spells its result.
+    pub(crate) fn result_header(&self) -> r2types::ResultHeader<'a> {
+        self.facts.result_header(self.ptr_bits)
+    }
+
     /// What the type analysis states of each value's C type, which `CTypeFacts::of` assembles over
     /// the projection the values stage builds (D779).
     pub(crate) fn c_type_seeds(&self) -> &'a r2types::CTypeSeeds {

@@ -36,7 +36,8 @@ fn facts(blocks: &[R2ILBlock]) -> (Arc<SsaArtifact>, CTypeFacts) {
     let analysis = r2types::build_source_owned_type_analysis(request).expect("an analysis");
     let seeds = &analysis.function_facts().type_facts().c_type_seeds;
     let projection = r2ssa::MachineProjection::from_artifact(&source).expect("projected");
-    let types = CTypeFacts::of(&source, seeds, &projection);
+    let formals = r2types::FormalClasses::default();
+    let types = CTypeFacts::of(&source, seeds, &formals, &projection);
     (source, types)
 }
 
