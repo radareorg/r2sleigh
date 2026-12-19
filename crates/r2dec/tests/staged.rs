@@ -837,3 +837,40 @@ fn a_scans_reached_count_is_assigned_to_its_reader() {
     assert!(text.contains("rax_1 = (uint64_t)reached;"), "{text}");
     assert!(closure.is_closed(), "{closure:?}");
 }
+
+/// `rax = rcx + rcx; rdx = r8 + rax; rax = rdx` in floats, over entry registers no parameter admits.
+fn adds_unadmitted_floats() -> SsaArtifact {
+    let reg = |offset| Varnode::register(offset, 8);
+    let mut block = R2ILBlock::new(0x9000, 4);
+    block.push(R2ILOp::FloatAdd {
+        dst: reg(RAX),
+        a: reg(RCX),
+        b: reg(RCX),
+    });
+    block.push(R2ILOp::FloatAdd {
+        dst: reg(RDX),
+        a: reg(R8),
+        b: reg(RAX),
+    });
+    block.push(R2ILOp::Copy {
+        dst: reg(RAX),
+        src: reg(RDX),
+    });
+    block.push(R2ILOp::Return { target: reg(RIP) });
+    prepared(&[block])
+}
+
+/// An unadmitted entry register is read at the class its term reads it at: S1 does not move it.
+#[test]
+fn an_unadmitted_entry_register_is_read_at_its_terms_class() {
+    let (text, _) = render(adds_unadmitted_floats());
+    assert!(
+        text.contains("rax_1 = r2sleigh_residual_f64(1) + r2sleigh_residual_f64(2);"),
+        "{text}"
+    );
+    assert!(
+        text.contains("rdx_1 = r2sleigh_residual_f64(3) + rax_1;"),
+        "{text}"
+    );
+    assert!(!text.contains("r2sleigh_float_from_bits_64"), "{text}");
+}

@@ -1337,8 +1337,9 @@ impl<'a> Values<'a> {
     fn spelling<R>(&self, read: impl FnOnce(&Spell<'_>) -> R) -> R {
         let bound = |value: ValueId, ty: &MachineType| match self.names.get(value.0 as usize)? {
             Some((name, held)) => terms::reclass(self.read_name(value, *name, held)?, held, ty),
-            // r2ssa states a supply for an entry value alone.
-            None => terms::reclass(self.entry_read(value)?, &self.types.entry(value)?.class, ty),
+            // Read at the term's class: an entry's class is the width default until r2types states
+            // it from the value's uses (D779), so S1 does not move the residual.
+            None => self.entry_read(value, ty),
         };
         let object = |object: ObjectId| self.object(object);
         let global = |at: u64, class: &MachineType, store: bool| self.global(at, class, store);
@@ -1435,7 +1436,7 @@ impl<'a> Values<'a> {
             }
             None => match self.names.get(value.0 as usize)?.as_ref() {
                 Some((name, held)) => self.read_name(value, *name, held),
-                None => self.entry_read(value),
+                None => self.entry_read(value, &self.value_type(value)?),
             },
         }
     }
@@ -1498,7 +1499,7 @@ impl<'a> Values<'a> {
     }
 
     /// An entry register no parameter admits, which C cannot read, as r2ssa states what it holds.
-    fn entry_read(&self, value: ValueId) -> Option<CExpr> {
+    fn entry_read(&self, value: ValueId, ty: &MachineType) -> Option<CExpr> {
         use super::proof::UnassignedCause;
         use crate::prelude::ResidualCause;
         use r2ssa::EntryRegisterSupply as Supply;
@@ -1516,9 +1517,8 @@ impl<'a> Values<'a> {
                 (ResidualCause::HeldFromEntry, UnassignedCause::VariadicTail)
             }
         };
-        let entry = self.types.entry(value)?;
-        let read = crate::prelude::residual(&entry.class_type()?, residual)?;
-        self.unassigned_read(value, cause, &entry.class);
+        let read = crate::prelude::residual(&terms::c_type(ty)?, residual)?;
+        self.unassigned_read(value, cause, ty);
         Some(read)
     }
 

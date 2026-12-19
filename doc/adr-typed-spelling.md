@@ -298,10 +298,11 @@ reads it yet, so release builds never assemble it.
 
 `Values::new` assembles `CTypeFacts::of` over the projection it already builds, from `RenderInput::c_type_seeds`,
 so the fact is assembled once per spelling attempt, `O(V)`, with no second projection. Every value site reads the
-entry's `class_type`: the `declare` loop's locals, `read_name`'s and `entry_read`'s residuals and the proof line's
-names, `next_carrier`'s `_next` temporary, `assign_value`'s sink and `assign_answer` (`transfer.rs`). `value_type` falls back to the
-entry's class where a value has no term, and an entry register's residual is read at its entry's class and
-reclassed to the term's, as a name is.
+entry's `class_type`: the `declare` loop's locals, `read_name`'s residuals and the proof line's names,
+`next_carrier`'s `_next` temporary, `assign_value`'s sink and `assign_answer` (`transfer.rs`). `value_type` falls
+back to the entry's class where a value has no term. An entry register no parameter admits (`entry_read`) is still
+read at the class of the term reading it: its entry's class is the width default until r2types states it from the
+value's uses, and reading it there would wrap a float read's residual in a bit reinterpretation.
 
 - **Still the operations'.** A name's held `MachineType` (the class `terms::reclass` and `fit` convert from) is
   still the term's, which the entry's class equals for every bound value; the stores' cell type and a caller slot's
