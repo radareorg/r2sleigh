@@ -45,9 +45,10 @@ prefix map keeps the cache path out of every binary. Sources and binaries are ne
 The baseline records the toolchain (`build.toolchain`, the `--version` line of each compiler) the way
 `tests/equiv/baseline*.json` does, and a run under a different toolchain refuses to grade (exit 2). The runner
 image's gcc is not that record: ubuntu-24.04 shipped `13.3.0-6ubuntu2~24.04.1` while the archive and the baseline
-held `~24.04.2`. So CI's job installs the release the baseline names (`GCC_13` in `ci.yml`, every x86-64 gcc-13
-package pinned to it, as the aarch64 cross toolchain is pinned for equivalence, D754), and
-`scripts/test_ci_plan.py` fails where the pin and the baseline disagree. A toolchain bump is a deliberate change of
+held `~24.04.2`. So every CI job that builds with gcc installs the release the baselines name through one
+action (`GCC_13` in `.github/actions/gcc-13`, every gcc-13 package of the x86-64 compiler and of the aarch64 cross
+toolchain pinned to it; one toolchain everywhere, ruled 2026-12-19, so the equivalence ratchets run on a host with
+that release too), and `scripts/test_ci_plan.py` fails where a job, the pin and a baseline disagree. A toolchain bump is a deliberate change of
 both, re-recorded under `--truth-changed`; it is never matched by recording under whatever a runner carries.
 
 ### Truth

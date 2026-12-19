@@ -1,0 +1,73 @@
+name: gcc 13 at the pinned release
+description: >-
+  Installs the one gcc 13 release every corpus build uses (the release tests/equiv, tests/dwarf_truth and
+  tests/gold record), for x86-64 natively or for aarch64 from the cross packages, and refuses another.
+  The runner image's own gcc (~24.04.1) is not it; the archive alone serves it (doc/adr-dwarf-truth.md, "Decision").
+inputs:
+  target:
+    description: "x86-64 (the native gcc-13) or aarch64 (the aarch64-linux-gnu cross gcc-13)"
+    default: x86-64
+  debs:
+    description: "aarch64: a directory of the cross toolchain's .deb files to install from"
+    default: ""
+  download:
+    description: "aarch64: download the cross toolchain's .deb files into `debs` instead of installing"
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        GCC_13: 13.3.0-6ubuntu2~24.04.2
+        TARGET: ${{ inputs.target }}
+        DEBS: ${{ inputs.debs }}
+        DOWNLOAD: ${{ inputs.download }}
+      run: |
+        set -euo pipefail
+        # The runner's packages.microsoft.com source answers 403, and no job installs from it.
+        sudo rm -f /etc/apt/sources.list.d/microsoft*.list
+        apt="sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20"
+        from_archive() {
+          local hosts=(azure.archive.ubuntu.com archive.ubuntu.com mirrors.edge.kernel.org) attempt host
+          for attempt in 1 2 3 4 5 6; do
+            host=${hosts[$(( (attempt - 1) % 3 ))]}
+            echo "try $attempt from $host"
+            sudo sed -i -E "s#(mirror\+file:/etc/apt/apt-mirrors\.txt|https?://(([a-z]+\.)?(archive|security)\.ubuntu\.com|mirrors\.edge\.kernel\.org)/ubuntu/?)#http://$host/ubuntu/#g" /etc/apt/sources.list.d/*.sources
+            # shellcheck disable=SC2086 # $apt is a command and its options.
+            timeout -k 10 60 $apt update -qq && timeout -k 10 300 $apt "$@" && return 0
+          done
+          return 1
+        }
+        cross="${GCC_13}cross1"
+        case "$TARGET" in
+          x86-64)
+            from_archive install --no-install-recommends --allow-downgrades -y \
+              gcc-13="$GCC_13" gcc-13-base="$GCC_13" cpp-13="$GCC_13" libgcc-13-dev="$GCC_13" \
+              gcc-13-x86-64-linux-gnu="$GCC_13" cpp-13-x86-64-linux-gnu="$GCC_13" \
+              g++-13="$GCC_13" g++-13-x86-64-linux-gnu="$GCC_13" libstdc++-13-dev="$GCC_13"
+            compiler=gcc ;;
+          aarch64)
+            if [ "$DOWNLOAD" = true ]; then
+              sudo rm -f /var/cache/apt/archives/*.deb
+              from_archive install --download-only --reinstall --no-install-recommends -y \
+                gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils binutils-common \
+                binutils-x86-64-linux-gnu libbinutils libctf0 libctf-nobfd0 libgprofng0 \
+                gcc-13-aarch64-linux-gnu="$cross" cpp-13-aarch64-linux-gnu="$cross" \
+                gcc-13-aarch64-linux-gnu-base="$cross" gcc-13-cross-base="$cross" \
+                libgcc-13-dev-arm64-cross="$cross"
+              mkdir -p "$DEBS"
+              cp /var/cache/apt/archives/*.deb "$DEBS"/
+              find "$DEBS" -name '*.deb' | wc -l
+              test -e "$DEBS/gcc-13-aarch64-linux-gnu_${cross}_amd64.deb"
+              exit 0
+            fi
+            # The debs come from one runner image; another image may lack a dependency the downloader already had.
+            if ! sudo dpkg -i "$DEBS"/*.deb; then
+              from_archive -f install --no-install-recommends -y
+            fi
+            compiler=aarch64-linux-gnu-gcc ;;
+          *)
+            echo "gcc-13: no target $TARGET" >&2
+            exit 1 ;;
+        esac
+        "$compiler" --version | head -n 1 | grep -F "(Ubuntu $GCC_13)"

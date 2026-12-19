@@ -172,40 +172,80 @@ def apt_without_microsoft_dropped(path: pathlib.Path) -> list[str]:
     return problems
 
 
-DWARF_BASELINE = HERE.parent / "tests" / "dwarf_truth" / "baseline.json"
+GCC_ACTION = HERE.parent / ".github" / "actions" / "gcc-13" / "action.yml"
 PINNED_GCC = re.compile(r"^\s+GCC_13: (\S+)$", re.MULTILINE)
 PINNED_PACKAGE = re.compile(r"\b([a-z0-9+.-]+)=\"\$GCC_13\"")
+# Every baseline a gcc 13 build is graded against, and the `--version` line it records (one toolchain everywhere, ruled 2026-12-19).
+GCC_BASELINES = {
+    HERE.parent / "tests" / "dwarf_truth" / "baseline.json": ("gcc x86-64", "gcc aarch64"),
+    HERE.parent / "tests" / "equiv" / "baseline.json": ("gcc",),
+    HERE.parent / "tests" / "equiv" / "baseline-aarch64.json": ("gcc",),
+}
+# Every job that compiles with gcc 13, and the targets it compiles for: each installs them through the action.
+GCC_JOBS = {
+    "source-gold": ("x86-64",), "equivalence-harness": ("x86-64",), "equivalence-shard": ("x86-64",),
+    "aarch64-toolchain": ("aarch64",), "equivalence-shard-aarch64": ("aarch64",),
+    "source-gold-aarch64": ("aarch64",), "dwarf-truth": ("aarch64", "x86-64"),
+}
+GCC_STEP = re.compile(r"uses: \./\.github/actions/gcc-13\n(?:        with:\n((?:          .*\n?)+))?")
 
 
-def dwarf_toolchain_drift(path: pathlib.Path, baseline: pathlib.Path) -> list[str]:
-    """Where the DWARF-truth job's x86-64 gcc is not the one its baseline was recorded with: it refuses to grade."""
-    job = workflow_jobs(path.read_text(encoding="utf-8")).get("dwarf-truth", {}).get("text", "")
-    pinned = PINNED_GCC.findall(job)
+def gcc_toolchain_drift(workflow: pathlib.Path, action: pathlib.Path) -> list[str]:
+    """Where a corpus build would not use the one gcc 13 release every baseline records: its gate refuses to grade."""
+    text = action.read_text(encoding="utf-8")
+    pinned = PINNED_GCC.findall(text)
     if len(pinned) != 1:
-        return [f"dwarf-truth pins {len(pinned)} gcc-13 releases, not one"]
-    recorded = json.loads(baseline.read_text(encoding="utf-8"))["toolchain"]["gcc x86-64"]
-    problems = [] if f"(Ubuntu {pinned[0]})" in recorded else [f"dwarf-truth installs {pinned[0]}, the baseline {recorded}"]
-    packages = set(PINNED_PACKAGE.findall(job))
+        return [f"{action.name} pins {len(pinned)} gcc-13 releases, not one"]
+    problems = []
+    for baseline, keys in GCC_BASELINES.items():
+        recorded = json.loads(baseline.read_text(encoding="utf-8"))["toolchain"]
+        for key in keys:
+            if f"(Ubuntu {pinned[0]})" not in recorded[key]:
+                problems.append(f"the action installs {pinned[0]}, {baseline.name} records {recorded[key]}")
+    packages = set(PINNED_PACKAGE.findall(text))
     for package in ("gcc-13", "gcc-13-base", "cpp-13", "gcc-13-x86-64-linux-gnu", "cpp-13-x86-64-linux-gnu"):
         if package not in packages:
-            problems.append(f"dwarf-truth leaves {package} at the runner image's release")
+            problems.append(f"the action leaves {package} at the runner image's release")
+    jobs = workflow_jobs(workflow.read_text(encoding="utf-8"))
+    for name, targets in GCC_JOBS.items():
+        installed = sorted(re.search(r"target: (\S+)", step[1] or "target: x86-64")[1]
+                           for step in GCC_STEP.finditer(jobs.get(name, {}).get("text", "") + "\n"))
+        if installed != sorted(targets):
+            problems.append(f"{name} installs gcc 13 for {installed}, not {sorted(targets)}")
     return problems
 
 
 class Workflow(unittest.TestCase):
-    def test_the_dwarf_truth_job_installs_the_gcc_its_baseline_records(self) -> None:
-        self.assertEqual(dwarf_toolchain_drift(CI_YML, DWARF_BASELINE), [])
+    def test_every_gcc_build_uses_the_release_its_baseline_records(self) -> None:
+        self.assertEqual(gcc_toolchain_drift(CI_YML, GCC_ACTION), [])
 
-    def test_a_dwarf_truth_job_on_the_runner_images_gcc_is_caught(self) -> None:
+    def test_a_build_on_the_runner_images_gcc_is_caught(self) -> None:
         # #497's first CI run: the image's ~24.04.1 against a baseline recorded with ~24.04.2.
-        text = CI_YML.read_text(encoding="utf-8")
+        text = GCC_ACTION.read_text(encoding="utf-8")
+        workflow = CI_YML.read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory() as scratch:
-            broken = pathlib.Path(scratch) / "ci.yml"
-            broken.write_text(PINNED_GCC.sub("          GCC_13: 13.3.0-6ubuntu2~24.04.1", text), encoding="utf-8")
-            self.assertEqual(len(dwarf_toolchain_drift(broken, DWARF_BASELINE)), 1)
-            broken.write_text(text.replace('cpp-13="$GCC_13" ', ""), encoding="utf-8")
-            self.assertEqual(dwarf_toolchain_drift(broken, DWARF_BASELINE),
-                             ["dwarf-truth leaves cpp-13 at the runner image's release"])
+            action, ci = pathlib.Path(scratch) / "action.yml", pathlib.Path(scratch) / "ci.yml"
+            ci.write_text(workflow, encoding="utf-8")
+            action.write_text(PINNED_GCC.sub("        GCC_13: 13.3.0-6ubuntu2~24.04.1", text), encoding="utf-8")
+            self.assertEqual(len(gcc_toolchain_drift(ci, action)), 4)
+            action.write_text(text.replace('cpp-13="$GCC_13" ', ""), encoding="utf-8")
+            self.assertEqual(gcc_toolchain_drift(ci, action),
+                             ["the action leaves cpp-13 at the runner image's release"])
+
+    def test_a_job_on_the_runner_images_gcc_is_caught(self) -> None:
+        # Before 2026-12-19 the equivalence and source-gold jobs built with the image's gcc.
+        step = "      - name: Install the pinned gcc 13\n        uses: ./.github/actions/gcc-13\n"
+        workflow = CI_YML.read_text(encoding="utf-8")
+        self.assertIn(step, workflow)
+        with tempfile.TemporaryDirectory() as scratch:
+            ci = pathlib.Path(scratch) / "ci.yml"
+            ci.write_text(workflow.replace(step, ""), encoding="utf-8")
+            self.assertEqual(gcc_toolchain_drift(ci, GCC_ACTION), [
+                "source-gold installs gcc 13 for [], not ['x86-64']",
+                "equivalence-harness installs gcc 13 for [], not ['x86-64']",
+                "equivalence-shard installs gcc 13 for [], not ['x86-64']",
+                "dwarf-truth installs gcc 13 for ['aarch64'], not ['aarch64', 'x86-64']",
+            ])
 
     def test_the_equivalence_jobs_read_the_plan(self) -> None:
         self.assertEqual(plan_wiring(CI_YML), [])

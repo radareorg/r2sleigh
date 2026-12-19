@@ -913,6 +913,8 @@ jobs:
           name: r2s
           path: target/ci
       - run: chmod +x target/ci/r2s
+      - name: Install the pinned gcc 13
+        uses: ./.github/actions/gcc-13
       - name: Grade the stripped build against the debug build
         run: |
           set -eu
@@ -1082,6 +1084,8 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v7
+      - name: Install the pinned gcc 13
+        uses: ./.github/actions/gcc-13
       - name: The harness's contracts, classifier, ratchet and builds
         run: |
           tests/equiv/bounded.sh 300 \
@@ -1133,6 +1137,8 @@ jobs:
           name: r2s
           path: target/ci
       - run: chmod +x target/ci/r2s
+      - name: Install the pinned gcc 13
+        uses: ./.github/actions/gcc-13
       - name: Print the compilers
         run: |
           gcc --version | head -n 1
@@ -1202,6 +1208,7 @@ jobs:
     if: needs.plan.outputs.equivalence == 'true'
     timeout-minutes: 20
     steps:
+      - uses: actions/checkout@v7
       - name: Cache qemu-user 8.2.2 with plugins
         id: qemu
         uses: actions/cache@v6
@@ -1231,26 +1238,11 @@ jobs:
           "$GITHUB_WORKSPACE/qemu/bin/qemu-aarch64" -h | grep -- -plugin
           "$GITHUB_WORKSPACE/qemu/bin/qemu-x86_64" -h | grep -- -plugin
       - name: Download the cross toolchain with its dependencies
-        run: |
-          # The runner's packages.microsoft.com source answers 403, and no job installs from it.
-          sudo rm -f /etc/apt/sources.list.d/microsoft*.list
-          apt="sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20"
-          hosts=(azure.archive.ubuntu.com archive.ubuntu.com mirrors.edge.kernel.org)
-          for attempt in 1 2 3 4 5 6; do
-            host=${hosts[$(( (attempt - 1) % 3 ))]}
-            echo "try $attempt from $host"
-            sudo sed -i -E "s#(mirror\+file:/etc/apt/apt-mirrors\.txt|https?://(([a-z]+\.)?(archive|security)\.ubuntu\.com|mirrors\.edge\.kernel\.org)/ubuntu/?)#http://$host/ubuntu/#g" /etc/apt/sources.list.d/*.sources
-            timeout -k 10 60 $apt update -qq &&
-              timeout -k 10 90 $apt install --download-only --reinstall --no-install-recommends -y \
-                gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils binutils-common \
-                binutils-x86-64-linux-gnu libbinutils libctf0 libctf-nobfd0 libgprofng0 &&
-              break
-            [ "$attempt" = 6 ] && exit 1
-            echo "try $attempt did not finish; trying again"
-          done
-          mkdir debs
-          cp /var/cache/apt/archives/*.deb debs/
-          find debs -name '*.deb' | wc -l
+        uses: ./.github/actions/gcc-13
+        with:
+          target: aarch64
+          download: true
+          debs: debs
       - uses: actions/upload-artifact@v7
         with:
           name: aarch64-toolchain
@@ -1312,19 +1304,13 @@ jobs:
         with:
           name: aarch64-qemu
           path: qemu
-      - name: Install the AArch64 cross toolchain and qemu-user
+      - name: Install the AArch64 cross toolchain
+        uses: ./.github/actions/gcc-13
+        with:
+          target: aarch64
+          debs: debs
+      - name: Install qemu-user
         run: |
-          # The debs come from one runner image; a shard on an older image may lack a
-          # dependency the downloader already had, so apt resolves what dpkg cannot.
-          if ! sudo dpkg -i debs/*.deb; then
-            # The runner's packages.microsoft.com source answers 403, and no job installs from it.
-            sudo rm -f /etc/apt/sources.list.d/microsoft*.list
-            apt="sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20"
-            for attempt in 1 2 3; do
-              timeout -k 10 60 $apt update -qq && timeout -k 10 180 $apt -f install --no-install-recommends -y && break
-              [ "$attempt" = 3 ] && exit 1
-            done
-          fi
           chmod +x qemu/bin/qemu-aarch64
           ldd qemu/bin/qemu-aarch64
       - name: Print the compilers
@@ -1403,19 +1389,10 @@ jobs:
           name: aarch64-toolchain
           path: debs
       - name: Install the AArch64 cross toolchain
-        run: |
-          # The debs come from one runner image; a shard on an older image may lack a
-          # dependency the downloader already had, so apt resolves what dpkg cannot.
-          if ! sudo dpkg -i debs/*.deb; then
-            # The runner's packages.microsoft.com source answers 403, and no job installs from it.
-            sudo rm -f /etc/apt/sources.list.d/microsoft*.list
-            apt="sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20"
-            for attempt in 1 2 3; do
-              timeout -k 10 60 $apt update -qq && timeout -k 10 180 $apt -f install --no-install-recommends -y && break
-              [ "$attempt" = 3 ] && exit 1
-            done
-          fi
-          aarch64-linux-gnu-gcc --version | head -n 1
+        uses: ./.github/actions/gcc-13
+        with:
+          target: aarch64
+          debs: debs
       - name: Grade what each return leaves in the result register
         run: |
           set -eu
@@ -1466,38 +1443,12 @@ jobs:
           name: aarch64-toolchain
           path: debs
       - name: Install the AArch64 cross toolchain
-        run: |
-          if ! sudo dpkg -i debs/*.deb; then
-            # The runner's packages.microsoft.com source answers 403, and no job installs from it.
-            sudo rm -f /etc/apt/sources.list.d/microsoft*.list
-            apt="sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20"
-            for attempt in 1 2 3; do
-              timeout -k 10 60 $apt update -qq && timeout -k 10 180 $apt -f install --no-install-recommends -y && break
-              [ "$attempt" = 3 ] && exit 1
-            done
-          fi
-          aarch64-linux-gnu-gcc --version | head -n 1
-      # The runner image's gcc (~24.04.1) is not the archive's (~24.04.2), which the baseline records and the
-      # archive alone still serves; the job installs that release (doc/adr-dwarf-truth.md, "Decision").
-      - name: Install the x86-64 compiler the baseline was recorded with
-        env:
-          GCC_13: 13.3.0-6ubuntu2~24.04.2
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft*.list
-          apt="sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20"
-          hosts=(azure.archive.ubuntu.com archive.ubuntu.com mirrors.edge.kernel.org)
-          for attempt in 1 2 3 4 5 6; do
-            host=${hosts[$(( (attempt - 1) % 3 ))]}
-            sudo sed -i -E "s#(mirror\+file:/etc/apt/apt-mirrors\.txt|https?://(([a-z]+\.)?(archive|security)\.ubuntu\.com|mirrors\.edge\.kernel\.org)/ubuntu/?)#http://$host/ubuntu/#g" /etc/apt/sources.list.d/*.sources
-            timeout -k 10 60 $apt update -qq &&
-              timeout -k 10 300 $apt install --no-install-recommends --allow-downgrades -y \
-                gcc-13="$GCC_13" gcc-13-base="$GCC_13" cpp-13="$GCC_13" libgcc-13-dev="$GCC_13" \
-                gcc-13-x86-64-linux-gnu="$GCC_13" cpp-13-x86-64-linux-gnu="$GCC_13" \
-                g++-13="$GCC_13" g++-13-x86-64-linux-gnu="$GCC_13" libstdc++-13-dev="$GCC_13" &&
-              break
-            [ "$attempt" = 6 ] && exit 1
-          done
-          gcc --version | head -n 1 | grep -F "(Ubuntu $GCC_13)"
+        uses: ./.github/actions/gcc-13
+        with:
+          target: aarch64
+          debs: debs
+      - name: Install the pinned gcc 13
+        uses: ./.github/actions/gcc-13
       # The pinned sources and the binaries built from them; a rebuild happens only where a recipe changed.
       - name: Cache the corpus
         uses: actions/cache@v6
