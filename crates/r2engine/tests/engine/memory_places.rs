@@ -216,3 +216,66 @@ fn a_spill_a_call_leaves_alone_stays_the_parameter() {
     assert!(text.contains("&arg0->f_8"), "{text}");
     assert!(text.contains("&arg0->f_10"), "{text}");
 }
+
+/// `f` of [`SPILLED_ACROSS_A_CALL`] reading the slot at two widths, so it stays in memory.
+const MIXED_SPILL_ACROSS_A_CALL: &[u8] = &[
+    0xc3, // 1000 g: ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0x48,
+    0x83, 0xec, 0x18, // 1010 f: sub rsp, 0x18
+    0x48, 0x89, 0x7c, 0x24, 0x08, // 1014 mov [rsp + 8], rdi
+    0xe8, 0xe2, 0xff, 0xff, 0xff, // 1019 call g
+    0x8b, 0x54, 0x24, 0x08, // 101e mov edx, [rsp + 8]
+    0x48, 0x8b, 0x44, 0x24, 0x08, // 1022 mov rax, [rsp + 8]
+    0x0f, 0xb6, 0x48, 0x08, // 1027 movzx ecx, byte [rax + 8]
+    0x03, 0x48, 0x10, // 102b add ecx, [rax + 0x10]
+    0x01, 0xd1, // 102e add ecx, edx
+    0x89, 0xc8, // 1030 mov eax, ecx
+    0x48, 0x83, 0xc4, 0x18, // 1032 add rsp, 0x18
+    0xc3, // 1036 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 1037 padding
+];
+
+/// [`MIXED_SPILL_ACROSS_A_CALL`] handing `g` the address `rsp`, so `g` may write the slot above it.
+const MIXED_SPILL_A_CALL_MAY_WRITE: &[u8] = &[
+    0xc3, // 1000 g: ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0x48,
+    0x83, 0xec, 0x18, // 1010 f: sub rsp, 0x18
+    0x48, 0x89, 0x7c, 0x24, 0x08, // 1014 mov [rsp + 8], rdi
+    0x48, 0x89, 0xe7, // 1019 mov rdi, rsp
+    0xe8, 0xdf, 0xff, 0xff, 0xff, // 101c call g
+    0x8b, 0x54, 0x24, 0x08, // 1021 mov edx, [rsp + 8]
+    0x48, 0x8b, 0x44, 0x24, 0x08, // 1025 mov rax, [rsp + 8]
+    0x0f, 0xb6, 0x48, 0x08, // 102a movzx ecx, byte [rax + 8]
+    0x03, 0x48, 0x10, // 102e add ecx, [rax + 0x10]
+    0x01, 0xd1, // 1031 add ecx, edx
+    0x89, 0xc8, // 1033 mov eax, ecx
+    0x48, 0x83, 0xc4, 0x18, // 1035 add rsp, 0x18
+    0xc3, // 1039 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 103a padding
+];
+
+/// `f` of `code` at `BASE + 0x10`, `len` bytes, with `g` at `BASE`, rendered after `aa`.
+fn rendered_after_g(code: &'static [u8], len: u64) -> String {
+    let program = Literal::of_code(code, &[("g", BASE, 1), ("f", BASE + 0x10, len)]);
+    let mut open = OpenProgram::of(program);
+    open.analyse_program().expect("it surveys");
+    let rendering = open.rendered(BASE + 0x10).expect("it renders");
+    rendering.response.output.into_text()
+}
+
+/// D738: a slot left in memory keeps its spill across a call the frame walk proves leaves it alone.
+#[test]
+fn a_spill_left_in_memory_survives_a_call_that_cannot_write_it() {
+    let text = rendered_after_g(MIXED_SPILL_ACROSS_A_CALL, 0x27);
+    assert!(text.contains("&arg0->f_8"), "{text}");
+    assert!(text.contains("&arg0->f_10"), "{text}");
+}
+
+/// D738: a call handed a frame address below the slot may write it, so the reload keeps no fact.
+#[test]
+fn a_spill_a_call_may_write_keeps_no_fact() {
+    let text = rendered_after_g(MIXED_SPILL_A_CALL_MAY_WRITE, 0x2a);
+    assert!(!text.contains("->f_"), "{text}");
+}

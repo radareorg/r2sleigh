@@ -116,6 +116,9 @@ pub struct FramePoints {
     pub(crate) formats: BTreeMap<u64, u64>,
     /// [`r2source::Premise::FrameIsolation`] bounded an indirect call's write over a loaded place.
     pub(crate) isolated: bool,
+    /// Each accessed place, with its widest access, no call's write reaches a load of and no
+    /// escaped or opaque address reaches: a spill there survives every call (D738).
+    pub(crate) unwritten: BTreeMap<i64, u32>,
 }
 
 /// One call's or tail transfer's area base.
@@ -321,6 +324,13 @@ impl FramePoints {
     /// The frame's typed refusal, where the stack pointer moves by an unstated amount (D355).
     pub const fn dynamic_frame(&self) -> Option<DynamicFrame> {
         self.dynamic
+    }
+
+    /// Whether no call or escaped address may write `width` bytes at entry offset `place` (D738).
+    pub(crate) fn unwritten(&self, place: i64, width: u32) -> bool {
+        self.unwritten
+            .get(&place)
+            .is_some_and(|widest| width <= *widest)
     }
 
     /// Whether an address no offset places escapes or is accessed. O(1).
@@ -785,6 +795,8 @@ pub(crate) struct FrameWalk {
     named: Option<i64>,
     /// The reloaded formats decided, which the context settles (D432).
     formats: BTreeMap<u64, u64>,
+    /// The places calls leave alone, which a kept build's address pass read (D738).
+    unwritten: BTreeMap<i64, u32>,
 }
 
 impl FrameWalk {
@@ -794,6 +806,7 @@ impl FrameWalk {
             decided,
             named: points.named(),
             formats: points.formats.clone(),
+            unwritten: points.unwritten.clone(),
         }
     }
 
@@ -830,16 +843,17 @@ impl FrameWalk {
             }
             last = Some((points, promoted));
         }
-        let (points, promoted) = last?;
+        let (points, _) = last?;
         let points = settle(
             points,
-            &promoted,
+            rounds,
             no_carrier.as_ref(),
             site,
             (evidence, &mut steps),
         );
         control.frame_decided(steps);
-        (points.named() == self.named && points.formats == self.formats).then_some(points)
+        let decided = (points.named(), &points.formats, &points.unwritten);
+        (decided == (self.named, &self.formats, &self.unwritten)).then_some(points)
     }
 }
 
@@ -1048,10 +1062,10 @@ fn reloads(
 }
 
 /// The last round's points settled: the no-carrier round's absorbed, a reentered frame whole, and
-/// the promoted places recorded where a place is fixed.
+/// the promoted and unwritten places recorded where a place is fixed.
 fn settle(
     mut points: FramePoints,
-    promoted: &BTreeMap<i64, u32>,
+    rounds: &[HeldRound],
     no_carrier: Option<&RoundTable>,
     site: &WalkSite,
     (evidence, steps): (&Evidence<'_>, &mut u64),
@@ -1064,10 +1078,31 @@ fn settle(
     if site.reentered && !(points.escaped.is_empty() && points.opaque.is_empty()) {
         points.set_whole();
     }
+    let Some(last) = rounds.last() else {
+        return points;
+    };
     if !points.unplaced() {
-        points.promoted = promoted.keys().copied().collect();
+        points.promoted = last.promoted.keys().copied().collect();
     }
+    points.unwritten = unwritten(&points, &last.table, site);
     points
+}
+
+/// Accessed places no call writes before a load (`rewritten`) and no escaped or opaque point reaches
+/// at any byte of the widest access (D738). `O(places x width x points x log saves)`.
+fn unwritten(points: &FramePoints, last: &RoundTable, site: &WalkSite) -> BTreeMap<i64, u32> {
+    // A reentered entry runs its prologue again: no place is fixed (as `eligible`).
+    if site.reentered {
+        return BTreeMap::new();
+    }
+    let saves = &last.places.saves;
+    let clear = |(place, list): (&i64, &Vec<Access>)| {
+        let widest = list.iter().map(|access| access.width).max()?;
+        let end = place.checked_add(i64::from(widest))?;
+        let reached = (*place..end).any(|byte| points.reaches(byte, saves));
+        (!points.rewritten.contains(place) && !reached).then_some((*place, widest))
+    };
+    last.accesses.iter().filter_map(clear).collect()
 }
 
 /// Each place a variable may stand for, with its one width: no escape reaches it, no call reads
@@ -1114,13 +1149,13 @@ fn walk_at_entry<C: SsaWorkControl + ?Sized>(
     let table = RoundTable::empty(&site, &values);
     let (points, promoted) = decide(&table, &site, evidence, &mut steps);
     let unplaced = points.unplaced();
-    let points = settle(points, &promoted, None, &site, (evidence, &mut steps));
-    control.frame_decided(steps);
     let rounds = vec![HeldRound {
         table,
         promoted: promoted.clone(),
         unplaced,
     }];
+    let points = settle(points, &rounds, None, &site, (evidence, &mut steps));
+    control.frame_decided(steps);
     let held = HeldRounds {
         site,
         rounds,
@@ -1189,7 +1224,7 @@ pub(crate) fn walk<C: SsaWorkControl + ?Sized>(
         }
         let points = settle(
             points,
-            &promoted,
+            &rounds,
             no_carrier.as_ref(),
             &site,
             (&evidence, &mut steps),
@@ -2990,6 +3025,52 @@ mod tests {
         };
         assert!(opaque.unplaced() && opaque.reaches(-8, &none));
         assert!(!FramePoints::default().reaches(-8, &none));
+    }
+
+    /// D738: a place is unwritten up to its widest access while no escaped point reaches it and no
+    /// call's write reaches its load; an unstated call writes every frame byte below the entry.
+    #[test]
+    fn a_place_is_unwritten_only_where_no_call_or_escape_reaches_it() {
+        use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
+        let points = |between: Option<R2ILOp>| {
+            let mut block = R2ILBlock::new(0x1100, 4);
+            for (at, below) in [(0x10, 16), (0x18, 32)] {
+                block.push(R2ILOp::IntSub {
+                    dst: Varnode::unique(at, 8),
+                    a: Varnode::register(16, 8),
+                    b: Varnode::constant(below, 8),
+                });
+            }
+            block.push(R2ILOp::Store {
+                space: SpaceId::Ram,
+                addr: Varnode::unique(0x10, 8),
+                val: Varnode::register(0, 8),
+            });
+            if let Some(op) = between {
+                block.push(op);
+            }
+            block.push(R2ILOp::Load {
+                dst: Varnode::register(0, 8),
+                space: SpaceId::Ram,
+                addr: Varnode::unique(0x10, 8),
+            });
+            block.push(R2ILOp::Return {
+                target: Varnode::register(8, 8),
+            });
+            points_of(&[block])
+        };
+        let alone = points(None);
+        assert!(alone.unwritten(-16, 8) && !alone.unwritten(-16, 16) && !alone.unwritten(-8, 8));
+        let escape = R2ILOp::CallOther {
+            output: None,
+            userop: 0,
+            inputs: vec![Varnode::unique(0x18, 8)],
+        };
+        assert!(!points(Some(escape)).unwritten(-16, 8));
+        let call = R2ILOp::Call {
+            target: Varnode::constant(0x2000, 8),
+        };
+        assert!(!points(Some(call)).unwritten(-16, 8));
     }
 
     /// The extent each frame point an access or escape states has, by entry offset.

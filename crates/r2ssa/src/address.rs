@@ -27,7 +27,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::graph::InstPayload;
 use crate::view::ValueViews;
-use crate::{CanonicalStorageId, SSAOp, SSAVar, SsaGraph, StackAddressRoot, ValueId};
+use crate::{
+    CanonicalStorageId, SSAOp, SSAVar, SsaGraph, StackAddressBase, StackAddressRoot, ValueId,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct AffineAddressTerm {
@@ -286,6 +288,10 @@ struct AddressCollector<'a> {
     load_count: usize,
     /// The stack pointer's storage, whose entry value roots a frame expression.
     stack_pointer: Option<CanonicalStorageId>,
+    /// The frame walk's places no call or escaped address writes, and each stored slot root's entry
+    /// place (`None` where two stores disagree): which slots survive a call (D738).
+    frame: Option<&'a crate::semantic::FramePoints>,
+    entry_places: BTreeMap<StackAddressRoot, Option<i64>>,
 }
 
 /// A value's settled expression: one, or none.
@@ -317,6 +323,7 @@ impl<'a> AddressCollector<'a> {
     fn new(
         function: crate::semantic::BuildFacts<'a>,
         prep: Option<&'a crate::DecompilePrepFacts>,
+        frame: Option<&'a crate::semantic::FramePoints>,
         graph: &'a SsaGraph,
     ) -> Self {
         let mut expressions = crate::dense::IdMap::default();
@@ -369,6 +376,8 @@ impl<'a> AddressCollector<'a> {
             scalar_memo: crate::dense::IdMap::default(),
             scalar_visiting: crate::dense::IdSet::default(),
             stack_out: BTreeMap::new(),
+            entry_places: frame.map_or_else(BTreeMap::new, |_| entry_places(prep, graph)),
+            frame,
             load_count,
             stack_pointer: function.stack_pointer_carrier(),
         }
@@ -577,8 +586,8 @@ impl<'a> AddressCollector<'a> {
             .flat_map(move |block| block.insts.iter().filter_map(move |inst| graph.inst(*inst)))
     }
 
-    /// What an operation writes, taken from the slots: any call, user operation or other write
-    /// may write every slot, since this pass reads no callee (doc/adr-memory-places.md, D731).
+    /// What an operation writes, taken from the slots: a call, user operation or other write keeps
+    /// only the slots the frame walk proves it leaves alone (doc/adr-memory-places.md, D738).
     fn written(&self, payload: &InstPayload, stack: &mut Spills) {
         let InstPayload::Op(op) = payload else {
             return;
@@ -594,7 +603,7 @@ impl<'a> AddressCollector<'a> {
                     || op.is_memory_write()
                     || matches!(op, SSAOp::CallOther { .. }) =>
             {
-                stack.clear();
+                stack.retain(|slot, _| self.unwritten(slot));
             }
             _ => {}
         }
@@ -635,6 +644,13 @@ impl<'a> AddressCollector<'a> {
             self.written(&inst.payload, stack);
         }
         moved
+    }
+
+    /// Whether the frame walk proves no call or escaped address writes `slot`'s bytes. `O(log)`.
+    fn unwritten(&self, slot: &SpillSlotKey) -> bool {
+        let place = self.entry_places.get(&slot.root).copied().flatten();
+        let frame = self.frame.zip(place).filter(|_| slot.space == SpaceId::Ram);
+        frame.is_some_and(|(frame, place)| frame.unwritten(place, slot.width))
     }
 
     /// A definite store replaces what every slot it may overlap held and leaves its slot the
@@ -921,9 +937,40 @@ fn signed_constant(var: &SSAVar) -> Option<i64> {
 pub(crate) fn collect_address_provenance(
     build: crate::semantic::BuildFacts<'_>,
     prep: Option<&crate::DecompilePrepFacts>,
+    frame: Option<&crate::semantic::FramePoints>,
     graph: &SsaGraph,
 ) -> AddressProvenanceFacts {
-    AddressCollector::new(build, prep, graph).collect()
+    AddressCollector::new(build, prep, frame, graph).collect()
+}
+
+/// Each RAM store's slot root with the entry-stack place its address has, `None` where two stores
+/// at one root disagree or one has none. `O(stores x log roots)`.
+fn entry_places(
+    prep: Option<&crate::DecompilePrepFacts>,
+    graph: &SsaGraph,
+) -> BTreeMap<StackAddressRoot, Option<i64>> {
+    let mut places = BTreeMap::new();
+    for inst in &graph.insts {
+        let InstPayload::Op(SSAOp::Store {
+            space: SpaceId::Ram,
+            addr,
+            ..
+        }) = inst.payload
+        else {
+            continue;
+        };
+        let Some(root) = crate::semantic::resolve_stack_root(prep, addr) else {
+            continue;
+        };
+        let entry = crate::semantic::resolve_entry_stack_root(prep, addr);
+        let place = entry.filter(|entry| entry.base == StackAddressBase::StackPointer);
+        let place = place.map(|entry| entry.offset);
+        places
+            .entry(root)
+            .and_modify(|held: &mut Option<i64>| *held = held.filter(|held| Some(*held) == place))
+            .or_insert(place);
+    }
+    places
 }
 
 /// Whether two `(offset, width)` byte intervals share a byte.
@@ -2020,6 +2067,40 @@ mod tests {
             });
         };
         assert_eq!(spill_then(realigned, false), None);
+    }
+
+    /// D738: a narrower read keeps the slot in memory; a user operation handed no frame address
+    /// cannot write it (spilled once or twice), but one handed its address, or an unstated call, may.
+    #[test]
+    fn a_spill_survives_only_what_the_frame_walk_proves_leaves_it_alone() {
+        let narrow = || R2ILOp::Load {
+            dst: Varnode::unique(0x70, 4),
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x10, 8),
+        };
+        let user_op = |inputs| R2ILOp::CallOther {
+            output: None,
+            userop: 0,
+            inputs,
+        };
+        let respill = || R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x10, 8),
+            val: Varnode::register(0, 8),
+        };
+        let then = |ops: Vec<R2ILOp>| {
+            spill_then(|block| ops.into_iter().for_each(|op| block.push(op)), false)
+        };
+        assert_eq!(then(vec![narrow()]), Some(0));
+        assert_eq!(then(vec![narrow(), user_op(Vec::new())]), Some(0));
+        let respilled = then(vec![respill(), narrow(), user_op(Vec::new())]);
+        assert_eq!(respilled, Some(0), "two stores at one place agree on it");
+        let handed = user_op(vec![Varnode::unique(0x10, 8)]);
+        assert_eq!(then(vec![narrow(), handed]), None);
+        let call = R2ILOp::Call {
+            target: Varnode::constant(0x2000, 8),
+        };
+        assert_eq!(then(vec![narrow(), call]), None);
     }
 
     /// D731: an interval end past `i64::MAX` overlaps rather than wraps to disjoint.

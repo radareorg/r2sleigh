@@ -4,6 +4,7 @@ mod interface;
 mod lanes;
 mod lift;
 mod memory;
+mod restate;
 mod stack;
 
 /// The one site the source's call names, over an index of these blocks alone.

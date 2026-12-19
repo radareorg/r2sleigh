@@ -31,7 +31,7 @@ impl StaticPrefix {
                 control.poll()?;
             }};
         }
-        let addresses = collect_address_provenance(build, prep, graph);
+        let addresses = collect_address_provenance(build, prep, function.frame_points(), graph);
         phase!("addresses", graph.insts.len());
         let call_sites = collect_call_sites(build, graph, prep);
         phase!("call_sites", call_sites.by_id.len());
