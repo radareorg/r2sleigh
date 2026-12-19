@@ -66,21 +66,21 @@ func.XML_GetCurrentByteCount.ret=int
 func.XML_GetCurrentByteCount.include=expat.h
 func.XML_GetCurrentByteCount.cite=expat.h:951@R_2_5_0
 
-# Expat 2.5.0 <expat.h>, expat.h:945: `XMLPARSEAPI(XML_Size) XML_GetCurrentColumnNumber(XML_Parser parser);`
+# Expat 2.5.0 <expat.h>, expat.h:946: `XMLPARSEAPI(XML_Index) XML_GetCurrentByteIndex(XML_Parser parser);`
 XML_GetCurrentByteIndex=func
 func.XML_GetCurrentByteIndex.args=1
 func.XML_GetCurrentByteIndex.arg.0=struct XML_ParserStruct *,parser
 func.XML_GetCurrentByteIndex.ret=long
 func.XML_GetCurrentByteIndex.include=expat.h
-func.XML_GetCurrentByteIndex.cite=expat.h:945@R_2_5_0
+func.XML_GetCurrentByteIndex.cite=expat.h:946@R_2_5_0
 
-# Expat 2.5.0 <expat.h>, expat.h:944: `XMLPARSEAPI(XML_Size) XML_GetCurrentLineNumber(XML_Parser parser);`
+# Expat 2.5.0 <expat.h>, expat.h:945: `XMLPARSEAPI(XML_Size) XML_GetCurrentColumnNumber(XML_Parser parser);`
 XML_GetCurrentColumnNumber=func
 func.XML_GetCurrentColumnNumber.args=1
 func.XML_GetCurrentColumnNumber.arg.0=struct XML_ParserStruct *,parser
 func.XML_GetCurrentColumnNumber.ret=unsigned long
 func.XML_GetCurrentColumnNumber.include=expat.h
-func.XML_GetCurrentColumnNumber.cite=expat.h:944@R_2_5_0
+func.XML_GetCurrentColumnNumber.cite=expat.h:945@R_2_5_0
 
 # Expat 2.5.0 <expat.h>, expat.h:944: `XMLPARSEAPI(XML_Size) XML_GetCurrentLineNumber(XML_Parser parser);`
 XML_GetCurrentLineNumber=func

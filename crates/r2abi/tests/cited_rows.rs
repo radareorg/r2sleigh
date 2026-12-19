@@ -727,6 +727,71 @@ fn release_soname(release: Release) -> &'static str {
     }
 }
 
+/// The function a quoted declaration declares: the first lower-case identifier followed by `(`
+/// or by a parameter macro's `((` (`compress OF((`, `readline PARAMS((`).
+fn declared_name(declaration: &str) -> Option<&str> {
+    let mut tokens = Vec::new();
+    let mut rest = declaration;
+    while let Some(first) = rest.chars().next() {
+        let length = if first.is_ascii_alphabetic() || first == '_' {
+            rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len())
+        } else {
+            first.len_utf8()
+        };
+        let (token, after) = rest.split_at(length);
+        if !token.trim().is_empty() {
+            tokens.push(token);
+        }
+        rest = after;
+    }
+    let macro_name = |token: &str| token.bytes().all(|b| b.is_ascii_uppercase() || b == b'_');
+    (0..tokens.len())
+        .map(|at| (tokens[at], &tokens[at + 1..]))
+        .find_map(|(token, next)| {
+            let named = token.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && token.bytes().any(|b| b.is_ascii_lowercase());
+            let called = next.first() == Some(&"(")
+                || (next.len() >= 3 && macro_name(next[0]) && next[1..3] == ["(", "("]);
+            (named && called).then_some(token)
+        })
+}
+
+/// Each release row's comment quotes the header line its `.cite=` names, and that line declares
+/// the row's function (or, for a suffixed linked name, the name its comment says it links) (D667).
+#[test]
+fn a_release_row_quotes_the_declaration_it_cites() {
+    for file in [
+        "types-readline.sdb.txt",
+        "types-zlib.sdb.txt",
+        "types-expat.sdb.txt",
+        "types-pcre2.sdb.txt",
+        "types-selinux.sdb.txt",
+    ] {
+        let text = table(file);
+        for (name, comment, _) in rows(&text) {
+            let key = format!("func.{name}.cite=");
+            let cite = (text.lines().map(str::trim))
+                .find_map(|line| line.strip_prefix(key.as_str()))
+                .unwrap_or_else(|| panic!("{file}: `{name}` cites no line"));
+            let line = cite.split('@').next().unwrap_or(cite);
+            let quoted = comment
+                .split_once(&format!("{line}: `"))
+                .and_then(|(_, after)| after.split_once('`'))
+                .map(|(declaration, _)| declaration)
+                .unwrap_or_else(|| panic!("{file}: `{name}` quotes no `{line}`: {comment}"));
+            let declared = declared_name(quoted)
+                .unwrap_or_else(|| panic!("{file}: `{name}` quotes no declaration: {quoted}"));
+            let linked =
+                comment.contains(&format!("(linked `{name}`")) && name.starts_with(declared);
+            assert!(
+                declared == name || linked,
+                "{file}: `{name}` cites {line}, which declares `{declared}`"
+            );
+        }
+    }
+}
+
 /// DecBench's glibc imports that had no row cite their header line at glibc-2.39 (D667).
 #[test]
 fn decbench_s_glibc_imports_cite_their_header_line() {
