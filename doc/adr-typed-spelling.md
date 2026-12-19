@@ -40,7 +40,7 @@ what. Files are under `crates/r2dec/src/`.
 | `render/values.rs:1150-1180` (`declare`, the loop over bound values) | one local per bound value at `c_type` of its class | `value_type` |
 | `render/values.rs:1248-1259` `value_type` | the class a value is held at: its name's, its term's, else unsigned at its byte width | the graph's width |
 | `render/values.rs:1098-1140` `declare` (parameters), `:1076-1094` `parameter_type`, `:163` `unstated_class` | each formal's declaration: stated, analysed or the unstated word; whether its reads are cast to the class | `RenderInput::declared_parameter`, `parameter_declaration`, the `spellable`, `untagged_pointer`, `analysed_pointer` and `held_as` filters |
-| `render/values.rs:2997-3030` `parameters`, `:2966-2979` `agreed`, `:2918-2940` `class_of`, `:2945-2960` `located_class` | each formal's class: the declaration's against the convention register's; `CTypeLike::machine_bits` where neither (`:3017`); the list cut at the first unknown | `SourceFormalParameterFact`, the convention |
+| `render/values.rs:2997-3030` `parameters`, `:2966-2979` `agreed`, `:2918-2940` `class_of`, `:2945-2960` `located_class` (history) | each formal's class: the declaration's against the convention register's; `CTypeLike::machine_bits` where neither (`:3017`); the list cut at the first unknown | `SourceFormalParameterFact`, the convention |
 | `render/calls.rs:325-339` `spellable` | which declared types C may spell: a typedef other than `char` or a width-only one is stripped to its target (D713's `uint64_t` for `size_t`) | the declaration |
 | `render/calls.rs:739-776` `arguments` | each argument's class: the register's, a declaration agreeing; a stack or variable argument unsigned at its width (`:751-756`) | call certificate, signature |
 | `render/calls.rs:780-817` `result_class`, `:589-605` `tail_result`, `:492-499` (pair result) | the call result's class; a register pair forced unsigned | boundary, obligations, signature |
@@ -94,7 +94,7 @@ it is constant over, and the fallback stated rather than chosen.
   - `spelled`: the `CTypeLike` r2dec declares the local at;
   - `basis`: `CTypeBasis`.
 - Formals: `ParameterTypes` stays the owner of each formal's declaration and gains its class (the
-  `agreed`/`located_class` decision, moved). A formal's entry value reads the entry built from that row, so there
+  `agreed`/`located_class` (history) decision, moved). A formal's entry value reads the entry built from that row, so there
   is one owner.
 - The result: `ReturnTypeFact` stays the owner. Its unproven carrier becomes `unproven_result` (planned) beside
   `unproven_parameter`, and `result_carrier` (history) leaves r2dec.
@@ -223,7 +223,7 @@ By the stage that removes it:
 
 - S1: `c_type` at every value site (the `declare` loop, `next_carrier`, `read_name`, `entry_read`, the residual
   casts, stores, `transfer.rs:244`) and `value_type`'s fallback, which read the entry instead.
-- S2: `parameters`' class choice, `agreed`, `class_of`, `located_class`, `held_as`, `parameter_type`,
+- S2: `parameters`' class choice, `agreed`, `class_of`, `located_class` (history), `held_as`, `parameter_type`,
   `unstated_class`, `Own::of`'s word, `result_type`'s word, `word`, `word_type`, `unproven_carrier_bits`, and
   `result_carrier` (history) (moved to r2types).
 - S3: `arguments`' and `result_class`'s class choices, `tail_result`'s, the pair result's forced unsigned, the

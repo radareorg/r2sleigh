@@ -498,7 +498,6 @@ crates/r2ssa/src/function/mod.rs proved_parameter_home 1
 crates/r2ssa/src/function/mod.rs provenance_kind 1
 crates/r2ssa/src/function/mod.rs raw_with_interface 1
 crates/r2ssa/src/function/mod.rs raw_with_interfaces 1
-crates/r2ssa/src/function/mod.rs record_code_pointer_entries 1
 crates/r2ssa/src/function/mod.rs remove_op 1
 crates/r2ssa/src/function/mod.rs retain_phis 1
 crates/r2ssa/src/function/mod.rs root_slot_for_name 1

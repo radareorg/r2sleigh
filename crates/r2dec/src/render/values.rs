@@ -205,7 +205,7 @@ impl Own {
             Some(CType::Void) => None,
             Some(ty) => ty
                 .bits(input.ptr_bits())
-                .and_then(|bits| class_of(ty, bits)),
+                .and_then(|bits| r2types::passed_class(ty, bits)),
             None => Some(MachineType::Integer {
                 width_bits: input.ptr_bits(),
                 signedness: r2ssa::MachineSignedness::Unsigned,
@@ -2272,10 +2272,13 @@ impl<'a> Values<'a> {
             (r2source::SourceFunctionReturn::Register { storage }, Some((carried, class)))
                 if storage == *carried =>
             {
-                let carrier = located_class(self.artifact, storage, storage.size * 8);
+                let carrier = r2types::storage_class(self.artifact, storage);
                 let own = match decided {
                     Some(CType::Void) => return None,
-                    Some(decided) => agreed(class_of(decided, storage.size * 8), carrier)?,
+                    Some(decided) => r2types::agreed_class(
+                        r2types::passed_class(decided, storage.size * 8),
+                        carrier,
+                    )?,
                     None => match carrier? {
                         class @ MachineType::Integer { .. } => class,
                         _ => return None,
@@ -2679,7 +2682,7 @@ impl<'a> Values<'a> {
                     SemanticObligationComponent::RegisterSlot { storage, .. }
                         if o.id.kind == SemanticObligationKind::ReturnValue =>
                     {
-                        located_class(self.artifact, storage, storage.size * 8)
+                        r2types::storage_class(self.artifact, storage)
                     }
                     _ => None,
                 });
@@ -2689,7 +2692,7 @@ impl<'a> Values<'a> {
             Some(CType::Void) => return Some(None),
             Some(ty) => (
                 ty.clone(),
-                agreed(class_of(ty, held.width_bits()), carrier)?,
+                r2types::agreed_class(r2types::passed_class(ty, held.width_bits()), carrier)?,
             ),
             None => match carrier? {
                 class @ MachineType::Integer { .. } => (super::word_type(self.ptr_bits), class),
@@ -3094,70 +3097,6 @@ impl<'a> Values<'a> {
     }
 }
 
-/// The class C passes a value of declared type `ty` in, held at `width_bits`: a float of its own
-/// width, or an integer for an integer, boolean, pointer or enum. `None` for anything else.
-pub(super) fn class_of(ty: &r2types::CTypeLike, width_bits: u32) -> Option<MachineType> {
-    match ty.unaliased() {
-        // A float may travel as the low lane of a wider vector register.
-        r2types::CTypeLike::Float(bits @ (32 | 64))
-            if *bits <= width_bits && matches!(width_bits, 32 | 64 | 128) =>
-        {
-            Some(MachineType::Float { width_bits: *bits })
-        }
-        r2types::CTypeLike::Int { .. }
-        | r2types::CTypeLike::Bool
-        | r2types::CTypeLike::Pointer(_)
-        | r2types::CTypeLike::Function { .. }
-        | r2types::CTypeLike::UnprototypedFunction(_)
-        | r2types::CTypeLike::Enum(_)
-            if matches!(width_bits, 8 | 16 | 32 | 64) =>
-        {
-            Some(MachineType::Integer {
-                width_bits,
-                signedness: r2ssa::MachineSignedness::Unsigned,
-            })
-        }
-        _ => None,
-    }
-}
-
-/// The type a value `width_bits` wide spells in `storage`, of the class the convention gives it
-/// (`ConventionModel::class_of`); `None` outside every slot.
-pub(super) fn located_class(
-    artifact: &SsaArtifact,
-    storage: r2source::CanonicalStorageId,
-    width_bits: u32,
-) -> Option<MachineType> {
-    let class = artifact.machine_context().convention()?.class_of(storage)?;
-    match class {
-        r2source::convention::SlotClass::Integer if matches!(width_bits, 8 | 16 | 32 | 64) => {
-            Some(MachineType::Integer {
-                width_bits,
-                signedness: r2ssa::MachineSignedness::Unsigned,
-            })
-        }
-        r2source::convention::SlotClass::Float if matches!(width_bits, 32 | 64) => {
-            Some(MachineType::Float { width_bits })
-        }
-        _ => None,
-    }
-}
-
-/// One class from a declared type and the carrier, where either states it and they agree.
-pub(super) fn agreed(
-    declared: Option<MachineType>,
-    carrier: Option<MachineType>,
-) -> Option<MachineType> {
-    // The register says which kind; the declaration, where there is one, says the width within it.
-    let float = |ty: &MachineType| matches!(ty, MachineType::Float { .. });
-    match (declared, carrier) {
-        (Some(declared), Some(carrier)) => (float(&declared) == float(&carrier)
-            && declared.width_bits() <= carrier.width_bits())
-        .then_some(declared),
-        (one, other) => one.or(other),
-    }
-}
-
 /// Whether `name` is an identifier C leaves to the program: no keyword, nothing reserved to the
 /// implementation (C11 7.1.3), and none of the helpers' own prefix.
 fn spells_an_identifier(name: &str) -> bool {
@@ -3183,19 +3122,23 @@ fn parameters(
         let width_bits = parameter.bytes() * 8;
         let declared = input
             .parameter_declaration(parameter.index as usize, width_bits)
-            .map(|declared| class_of(&declared, width_bits));
+            .map(|declared| r2types::passed_class(&declared, width_bits));
         // A register's class is the convention's; a stack slot carries any, so its declaration
         // decides and the machine word is the class only where none is declared.
         let register = parameter.register();
         let class = match (declared, register) {
             (Some(None), _) => return None,
-            (Some(Some(declared)), Some((abi_storage, _))) => agreed(
+            (Some(Some(declared)), Some((abi_storage, _))) => r2types::agreed_class(
                 Some(declared),
-                located_class(artifact, abi_storage, width_bits),
+                r2types::convention_class(artifact, abi_storage, width_bits),
             )?,
             (Some(Some(declared)), None) => declared,
-            (None, Some((abi_storage, _))) => located_class(artifact, abi_storage, width_bits)?,
-            (None, None) => class_of(&r2types::CTypeLike::machine_bits(width_bits), width_bits)?,
+            (None, Some((abi_storage, _))) => {
+                r2types::convention_class(artifact, abi_storage, width_bits)?
+            }
+            (None, None) => {
+                r2types::passed_class(&r2types::CTypeLike::machine_bits(width_bits), width_bits)?
+            }
         };
         // A parameter is declared at its value's own width: a lane of it is read by name.
         (class.width_bits() == width_bits).then_some((parameter.index, parameter.home, class))

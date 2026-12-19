@@ -11,7 +11,7 @@ use rustc_hash::FxHashMap;
 use crate::{CTypeLike, Signedness};
 
 mod formals;
-pub use formals::held_as;
+pub use formals::{agreed_class, convention_class, held_as, passed_class, storage_class};
 
 /// One entry of [`CTypeFacts`], by its position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

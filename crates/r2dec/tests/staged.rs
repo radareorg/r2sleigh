@@ -51,6 +51,7 @@ const RDX: u64 = 0x18;
 const R8: u64 = 0x20;
 const RSP: u64 = 0x28;
 const RIP: u64 = 0x30;
+const XMM0: u64 = 0x1200;
 
 fn register(offset: u64) -> r2ssa::CanonicalStorageId {
     r2ssa::CanonicalStorageId {
@@ -1030,6 +1031,11 @@ fn one_parameter(
     returns: r2ssa::SourceFunctionReturn,
     basis: r2source::Basis,
 ) -> r2ssa::SourceFunctionInterface {
+    untyped(returns).with_types(r2source::Confidence::of(basis))
+}
+
+/// [`one_parameter`] stating no basis for its types.
+fn untyped(returns: r2ssa::SourceFunctionReturn) -> r2ssa::SourceFunctionInterface {
     let rdi = r2ssa::SourceAbiParameterSpec::new(0, register(RDI), r2ssa::SourceSlot::integer(0));
     r2ssa::SourceFunctionInterface::new_exact(
         b"staged".to_vec(),
@@ -1038,7 +1044,6 @@ fn one_parameter(
         returns,
         std::iter::empty::<r2ssa::SourceStackSlotSpec>(),
     )
-    .map(|interface| interface.with_types(r2source::Confidence::of(basis)))
     .and_then(|interface| interface.with_stack_pointer_storage(register(RSP)))
     .and_then(|interface| interface.with_return_address_storage(register(RIP)))
     .expect("an exact interface")
@@ -1099,6 +1104,23 @@ fn arch_with_eax() -> r2ssa::Arch {
             },
         },
     });
+    arch.add_register(r2il::RegisterDef::new("xmm0", XMM0, 16));
+    arch.add_register(r2il::RegisterDef::sub("xmm0_qa", XMM0, 8, "xmm0"));
+    for size in [8, 16] {
+        arch.register_projections.push(r2il::RegisterProjection {
+            written: r2il::RegisterStorage { offset: XMM0, size },
+            disposition: r2il::RegisterProjectionDisposition::Bound {
+                carrier: r2il::RegisterStorage {
+                    offset: XMM0,
+                    size: 16,
+                },
+                slice: r2il::RegisterBitSlice {
+                    lsb_bit_offset: 0,
+                    size_bits: u64::from(size) * 8,
+                },
+            },
+        });
+    }
     arch.register_projections
         .sort_by_key(|projection| projection.written);
     r2ssa::Arch::new(arch)
@@ -1112,14 +1134,21 @@ struct Calling {
     result: r2ssa::SourceCallResult,
     callee: Option<r2ssa::SourceFunctionInterface>,
     own: r2ssa::SourceFunctionInterface,
+    /// Whether a code pointer table names the callee, so its prototype is its identity's.
+    tabled: bool,
 }
 
 impl Calling {
     const TARGET: u64 = 0x2000;
 
     fn artifact(self) -> SsaArtifact {
+        self.artifact_to(Self::TARGET)
+    }
+
+    /// The artifact, its call to `target`.
+    fn artifact_to(self, target: u64) -> SsaArtifact {
         let mut block = R2ILBlock::new(0x1000, 10);
-        let callee = Varnode::new(r2il::SpaceId::Ram, Self::TARGET, 8);
+        let callee = Varnode::new(r2il::SpaceId::Ram, target, 8);
         let transfer = match self.tail {
             true => R2ILOp::Branch {
                 target: callee.clone(),
@@ -1154,11 +1183,24 @@ impl Calling {
             Some(callee) => site.and_then(|site| site.with_exact_callee_interface(callee)),
             None => site,
         };
-        let integer = r2source::convention::SlotClass::Integer;
+        let (integer, float) = (
+            r2source::convention::SlotClass::Integer,
+            r2source::convention::SlotClass::Float,
+        );
+        let xmm0 = r2ssa::CanonicalStorageId {
+            size: 16,
+            ..register(XMM0)
+        };
         let conventions = r2source::convention::testing::model(r2ssa::ConventionId::SysVAmd64)
             .arguments(integer, [register(RDI)])
             .result(integer, register(RAX))
-            .killed([RAX, RDI, RCX, RDX, R8].map(register))
+            .result(float, xmm0)
+            .killed(
+                [RAX, RDI, RCX, RDX, R8]
+                    .map(register)
+                    .into_iter()
+                    .chain([xmm0]),
+            )
             .preserved([RSP, RIP].map(register))
             .conventions();
         let arch = arch_with_eax();
@@ -1170,9 +1212,13 @@ impl Calling {
             tail_call_identities: self.tail.then_some(identity).into_iter().collect(),
             ..Default::default()
         };
-        SsaArtifact::for_decompile_with(&[block], inputs)
+        let mut artifact = SsaArtifact::for_decompile_with(&[block], inputs)
             .expect("prepared")
-            .with_name("sym.staged")
+            .with_name("sym.staged");
+        if self.tabled {
+            artifact.record_code_pointer_entries([(0x3000, target, None)]);
+        }
+        artifact
     }
 }
 
@@ -1194,6 +1240,7 @@ fn a_declared_callee_s_unstated_result_read_at_its_carrier_is_the_carrier_typede
         result: unstated,
         callee: Some(unstated_callee()),
         own: widths_returning(r2ssa::SourceFunctionReturn::Void),
+        tabled: false,
     };
     let declared = prototype(
         Calling::TARGET,
@@ -1242,6 +1289,7 @@ fn an_unread_result_of_an_unstated_callee_is_the_carrier_typedef() {
         },
         callee: Some(holding_none()),
         own: widths_returning(r2ssa::SourceFunctionReturn::Void),
+        tabled: false,
     };
     let (text, _) = render_calling(unread(false).artifact(), []);
     assert!(
@@ -1343,4 +1391,204 @@ fn an_undeclared_parameter_is_spelled_through_its_own_record() {
         "{text}"
     );
     assert!(!text.contains("->b") && !text.contains("->c"), "{text}");
+}
+
+/// `f(rdi)` at 0x1000 calling `target` with `rdi`, the site's result in `rax`: stored to 0x2000
+/// and returned, or, where `tail`, a jump to `target` whose result `f` returns.
+fn calling(target: u64, tail: bool) -> SsaArtifact {
+    let returns = r2ssa::SourceFunctionReturn::Register {
+        storage: register(RAX),
+    };
+    in_rax(tail, untyped(returns)).artifact_to(target)
+}
+
+/// A call to 0x2000 whose site reads all of `rax`, from `f` (`own`): a tail, or a call storing it.
+fn in_rax(tail: bool, own: r2ssa::SourceFunctionInterface) -> Calling {
+    Calling {
+        tail,
+        stored: Some(Varnode::register(RAX, 8)),
+        result: r2ssa::SourceCallResult::Register {
+            storage: register(RAX),
+            width: r2source::SourceResultWidth::whole(register(RAX)),
+        },
+        callee: None,
+        own,
+        tabled: false,
+    }
+}
+
+/// A call passes its argument and reads its result at the classes the convention states for
+/// `rdi` and `rax`; a tail transfer returns the callee's result at the same class.
+#[test]
+fn a_call_passes_and_returns_at_the_convention_s_classes() {
+    let (text, _) = render(calling(0x2000, false));
+    assert!(
+        text.contains("uint64_t fcn_2000(r2sleigh_word_u64);"),
+        "{text}"
+    );
+    assert!(text.contains("rax_1 = fcn_2000(arg0);"), "{text}");
+    assert!(
+        text.contains("return r2sleigh_carrier_u64((uint64_t)rax_1);"),
+        "{text}"
+    );
+    let (text, _) = render(calling(0x2000, true));
+    assert!(
+        text.contains("return r2sleigh_carrier_u64(fcn_2000(arg0));"),
+        "{text}"
+    );
+    // Declared `int32_t f(int64_t)`: the result is returned at `int32_t`'s class in `rax`.
+    let (text, _) = render(in_rax(false, returning_an_int32()).artifact());
+    assert!(
+        text.starts_with("int32_t sym_staged(int64_t arg0)"),
+        "{text}"
+    );
+    assert!(text.contains("return (int32_t)rax_1;"), "{text}");
+    let (text, _) = render(in_rax(true, returning_an_int32()).artifact());
+    assert!(text.contains("return fcn_2000((uint64_t)arg0);"), "{text}");
+}
+
+/// `int32_t f(int64_t)`, or its callee, returning in `rax`: the value its low 32 bits carry.
+fn returning_an_int32() -> r2ssa::SourceFunctionInterface {
+    let kind = r2ssa::SourceTypeKind::SignedInteger;
+    let types = [(0, 32), (1, 64)].map(|(id, bits)| r2ssa::SourceType::new(id, kind, bits, bits));
+    let graph = r2ssa::SourceTypeGraph::new(types, []).expect("an int32_t and an int64_t");
+    let carried = |kind, bits| r2ssa::SourceCarrierProjection::new(kind, 0, bits);
+    let (full, low) = (
+        r2ssa::SourceCarrierKind::Full,
+        r2ssa::SourceCarrierKind::LowBits,
+    );
+    let rdi = r2ssa::SourceAbiParameterSpec::new(0, register(RDI), r2ssa::SourceSlot::integer(0));
+    r2ssa::SourceFunctionInterface::new_exact_with_logical_types(
+        b"staged".to_vec(),
+        r2source::ConventionId::SysVAmd64,
+        [rdi],
+        r2ssa::SourceFunctionReturn::Register {
+            storage: register(RAX),
+        },
+        [],
+        [Some(r2ssa::SourceLogicalValue::new(1, carried(full, 64)))],
+        Some(r2ssa::SourceLogicalValue::new(0, carried(low, 32))),
+        Some(graph),
+    )
+    .map(|interface| interface.with_types(r2source::Confidence::of(r2source::Basis::Declared)))
+    .and_then(|interface| interface.with_stack_pointer_storage(register(RSP)))
+    .and_then(|interface| interface.with_return_address_storage(register(RIP)))
+    .expect("an exact interface")
+}
+
+/// A tail to a callee a code pointer table names returns at the class its prototype declares,
+/// `int32_t` in `rax`'s low half: the call is the function's own result.
+#[test]
+fn a_tail_to_a_declared_callee_returns_at_its_declared_class() {
+    let int32 = r2types::CTypeLike::Int {
+        bits: 32,
+        signedness: r2types::Signedness::Signed,
+    };
+    let width = returning_an_int32()
+        .result_width()
+        .expect("a register result");
+    let tail = Calling {
+        tail: true,
+        stored: None,
+        result: r2ssa::SourceCallResult::Register {
+            storage: register(RAX),
+            width,
+        },
+        callee: Some(returning_an_int32()),
+        own: returning_an_int32(),
+        tabled: true,
+    };
+    let declared = prototype(Calling::TARGET, returning_an_int32(), int32);
+    let (text, _) = render_calling(tail.artifact(), [declared]);
+    assert!(text.contains("int32_t fcn_2000(int64_t);"), "{text}");
+    assert!(text.contains("return (int32_t)fcn_2000(arg0);"), "{text}");
+}
+
+/// A call whose site states its result in `eax`, the low lane of the `rax` it defines, is
+/// declared at that lane's class, `uint32_t`, not the whole register's.
+#[test]
+fn a_call_whose_result_is_a_low_lane_is_declared_at_the_lane() {
+    let eax = r2ssa::CanonicalStorageId {
+        size: 4,
+        ..register(RAX)
+    };
+    let lane = Calling {
+        tail: false,
+        stored: Some(Varnode::register(RAX, 4)),
+        result: r2ssa::SourceCallResult::Register {
+            storage: eax,
+            width: r2source::SourceResultWidth::whole(eax),
+        },
+        callee: None,
+        own: widths_returning(r2ssa::SourceFunctionReturn::Void),
+        tabled: false,
+    };
+    let (text, _) = render_calling(lane.artifact(), []);
+    assert!(
+        text.contains("uint32_t fcn_2000(r2sleigh_word_u64);"),
+        "{text}"
+    );
+    assert!(
+        text.contains("= (uint64_t)(uint32_t)fcn_2000(arg0);"),
+        "{text}"
+    );
+}
+
+/// `double f(int64_t)` returning in `storage`: the value its low 64 bits carry.
+fn returning_a_double(storage: r2ssa::CanonicalStorageId) -> r2ssa::SourceFunctionInterface {
+    let types = [
+        r2ssa::SourceType::new(0, r2ssa::SourceTypeKind::Float, 64, 64),
+        r2ssa::SourceType::new(1, r2ssa::SourceTypeKind::SignedInteger, 64, 64),
+    ];
+    let graph = r2ssa::SourceTypeGraph::new(types, []).expect("a double and an int64_t");
+    let carried = |kind, bits| r2ssa::SourceCarrierProjection::new(kind, 0, bits);
+    let (full, low) = (
+        r2ssa::SourceCarrierKind::Full,
+        r2ssa::SourceCarrierKind::LowBits,
+    );
+    let rdi = r2ssa::SourceAbiParameterSpec::new(0, register(RDI), r2ssa::SourceSlot::integer(0));
+    let low = match storage.size {
+        8 => full,
+        _ => low,
+    };
+    r2ssa::SourceFunctionInterface::new_exact_with_logical_types(
+        b"staged".to_vec(),
+        r2source::ConventionId::SysVAmd64,
+        [rdi],
+        r2ssa::SourceFunctionReturn::Register { storage },
+        [],
+        [Some(r2ssa::SourceLogicalValue::new(1, carried(full, 64)))],
+        Some(r2ssa::SourceLogicalValue::new(0, carried(low, 64))),
+        Some(graph),
+    )
+    .map(|interface| interface.with_types(r2source::Confidence::of(r2source::Basis::Declared)))
+    .and_then(|interface| interface.with_stack_pointer_storage(register(RSP)))
+    .and_then(|interface| interface.with_return_address_storage(register(RIP)))
+    .expect("an exact interface")
+}
+
+/// A tail from a function declared `double` but returning in `rax` is no C: the declared type
+/// disagrees with the class its register holds, so no conversion of the callee's bits is written.
+#[test]
+fn a_tail_whose_declared_type_disagrees_with_its_register_is_refused() {
+    let width = returning_an_int32()
+        .result_width()
+        .expect("a register result");
+    let tail = Calling {
+        tail: true,
+        stored: None,
+        result: r2ssa::SourceCallResult::Register {
+            storage: register(RAX),
+            width,
+        },
+        callee: Some(returning_an_int32()),
+        own: returning_a_double(register(RAX)),
+        tabled: false,
+    };
+    let (text, _) = render_calling(tail.artifact(), []);
+    assert!(
+        text.contains("r2dec gap: TailTransferNotRendered at 0x1000"),
+        "{text}"
+    );
+    assert!(!text.contains("(double)"), "{text}");
 }

@@ -25,7 +25,8 @@ pub(crate) mod solver;
 pub(crate) use facts::{SignatureCertificate, is_generic_signature_type};
 
 pub use c_types::{
-    CTypeBasis, CTypeEntry, CTypeFacts, CTypeSeeds, ClassAtWidthCause, EntryId, class_type, held_as,
+    CTypeBasis, CTypeEntry, CTypeFacts, CTypeSeeds, ClassAtWidthCause, EntryId, agreed_class,
+    class_type, convention_class, held_as, passed_class, storage_class,
 };
 pub use callee::{
     CalleeClass, CalleeIdentity, CalleeIdentityContext, CalleeIdentityKey, CalleeResolutionFacts,

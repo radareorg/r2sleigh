@@ -590,13 +590,13 @@ fn tail_result(
     let Some(r2source::SourceCallResult::Register { storage, .. }) = boundary.result_kind else {
         return None;
     };
-    let carrier = super::values::located_class(artifact, storage, storage.size * 8);
+    let carrier = r2types::storage_class(artifact, storage);
     let declared = match declared {
         Some(r2types::CTypeLike::Void) => return None,
-        Some(ty) => Some(super::values::class_of(ty, storage.size * 8)?),
+        Some(ty) => Some(r2types::passed_class(ty, storage.size * 8)?),
         None => None,
     };
-    Some((storage, super::values::agreed(declared, carrier)?))
+    Some((storage, r2types::agreed_class(declared, carrier)?))
 }
 
 /// Where the certificate places the argument `value`.
@@ -741,7 +741,7 @@ fn arguments(
     // A register says its class; an outgoing stack slot carries the value's integer bits.
     let located = |value: ValueId| match location(certificate, value)? {
         r2ssa::CallArgumentLocation::Register { storage } => {
-            super::values::located_class(artifact, *storage, storage.size * 8)
+            r2types::storage_class(artifact, *storage)
         }
         r2ssa::CallArgumentLocation::Stack { .. }
         | r2ssa::CallArgumentLocation::Variable { .. } => matches!(width(value), 8 | 16 | 32 | 64)
@@ -757,10 +757,10 @@ fn arguments(
         .map(|(position, value)| {
             let declared = signature
                 .and_then(|signature| signature.params.get(position))
-                .map(|ty| super::values::class_of(ty, width(*value)));
+                .map(|ty| r2types::passed_class(ty, width(*value)));
             let class = match declared {
                 Some(None) => return None,
-                Some(declared) => super::values::agreed(declared, located(*value))?,
+                Some(declared) => r2types::agreed_class(declared, located(*value))?,
                 None => located(*value)?,
             };
             let promoted =
@@ -789,7 +789,7 @@ fn result_class(
         .and_then(|boundary| boundary.result_kind)
     {
         Some(r2source::SourceCallResult::Register { storage, .. }) => {
-            super::values::located_class(artifact, storage, storage.size * 8)
+            r2types::storage_class(artifact, storage)
         }
         // Undescribed: the slot the result obligation names, at its own width.
         _ => inventory
@@ -798,17 +798,17 @@ fn result_class(
                 r2ssa::SemanticObligationComponent::RegisterSlot { storage, .. }
                     if o.id.kind == SemanticObligationKind::CallResult =>
                 {
-                    super::values::located_class(artifact, storage, storage.size * 8)
+                    r2types::storage_class(artifact, storage)
                 }
                 _ => None,
             }),
     };
     let declared = match signature.map(|signature| signature.return_type.unaliased()) {
         Some(r2types::CTypeLike::Void) => return None,
-        Some(ty) => Some(super::values::class_of(ty, width(value))?),
+        Some(ty) => Some(r2types::passed_class(ty, width(value))?),
         None => None,
     };
-    super::values::agreed(declared, carrier)
+    r2types::agreed_class(declared, carrier)
 }
 
 #[cfg(test)]
