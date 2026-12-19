@@ -279,6 +279,19 @@ def check_views(run, workdir):
         assert "errors" not in document, (name, result)
 
 
+def reopen_growth(names, resident, passes, limit=4096):
+    """Each file's VmRSS in kB on a reopen pass less its own one pass earlier; a delta at `limit`
+    or over is a leak on reopening that file (ruling 2026-12-18). The first pass is no baseline:
+    a file's first reading precedes what the files after it load once (Sleigh specifications)."""
+    width = len(names)
+    assert passes >= 3 and len(resident) == passes * width, resident
+    deltas = {name: [resident[at * width + index] - resident[(at - 1) * width + index]
+                     for at in range(2, passes)] for index, name in enumerate(names)}
+    leaks = {name: grown for name, grown in deltas.items() if max(grown) >= limit}
+    assert not leaks, f"reopening grew VmRSS by {limit} kB or more over the pass before: {leaks}"
+    return deltas
+
+
 def check_files(run):
     """A long-lived radare2 that opens files again holds nothing new: only the first pass over them
     may grow its resident set (Sleigh specifications, M11's interner entries)."""
@@ -286,19 +299,27 @@ def check_files(run):
     names = ("rv_O0g", "member_call_gcc_x64_O2g", "member_call_gcc_aarch64_O2g",
              "noreturn_guards_gcc_aarch64_O2", "frame_pointer_locals_clang_O0g",
              "atomics_clang_aarch64_O2g", "c_cleanup_gcc_aarch64_O0")
+    # The rule refuses one file's leak that a later, larger file's resident set would hide.
+    try:
+        reopen_growth(("small", "large"), [1000, 9000, 5000, 9000, 9096, 9100], 3)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("reopen_growth missed a 4096 kB leak on reopening one file")
     step = "; ".join(f"o--; o {fixtures / name}; pd:sj @ main; cat /proc/self/status~VmRSS[1]"
                      for name in names)
-    passes = 3
+    passes = 4
     result = run([], "e r2s.threads=1; " + "; ".join([step] * passes), fixtures / names[0])
     answers = documents(result.stdout)
     resident = [int(line) for line in result.stdout.splitlines() if line.isdigit()]
     assert len(answers) == len(resident) == passes * len(names), result
     assert all(answer["code"] and "errors" not in answer for answer in answers), result
     assert answers[len(names):] == answers[:len(names)] * (passes - 1), "a reopened file answered anew"
-    first = resident[len(names) - 1]
-    grown = max(resident[len(names):]) - first
-    assert grown < 4096, f"reopening {len(names)} files {passes - 1} times grew VmRSS by {grown} kB"
-    return {"files_first_pass_kb": first - resident[0], "files_reopened_kb": grown}
+    deltas = reopen_growth(names, resident, passes)
+    print("reopen deltas (kB, passes 3 and 4 each less the one before): "
+          + ", ".join(f"{name} {grown}" for name, grown in deltas.items()))
+    return {"files_first_pass_kb": resident[len(names) - 1] - resident[0],
+            "files_reopened_max_delta_kb": max(max(grown) for grown in deltas.values())}
 
 
 def peak(r2, load, commands, binary):
