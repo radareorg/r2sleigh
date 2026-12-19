@@ -1599,6 +1599,12 @@ impl<V> SSAOp<V> {
         ) || matches!(self, SSAOp::BlockTransfer(transfer) if transfer.kind.writes_memory())
     }
 
+    /// Whether it may write memory its operands do not name, as [`r2il::R2ILOp::writes_unstated`]
+    /// states: `syscall` writes through any address a register holds.
+    pub const fn writes_unstated(&self) -> bool {
+        matches!(self, SSAOp::CallOther { .. } | SSAOp::Unimplemented)
+    }
+
     /// Returns true when removing this operation can change observable behavior.
     ///
     /// Ordinary loads are optional because some consumers can prove that a load

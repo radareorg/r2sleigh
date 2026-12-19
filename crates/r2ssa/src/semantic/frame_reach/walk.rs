@@ -1300,14 +1300,15 @@ impl<'a> Sinks<'a> {
             .iter()
             .any(|block| block.ops().iter().any(SSAOp::is_call));
         let convention = machine.convention().is_some();
+        // `syscall` writes through any address a register holds, whatever the convention says.
+        let unstated = func.all_ops().any(SSAOp::writes_unstated);
         // The stack and frame pointers are the frame's own bases, not addresses handed on.
         let bases = [
             Some(stack_pointer),
             machine.machine_roles().frame_pointer_storage(),
         ];
         let read_by_calls = move |storage: crate::CanonicalStorageId| {
-            calls
-                && !convention
+            (calls && !convention || unstated)
                 && storage.space == crate::CanonicalStorageSpace::Register
                 && !bases.contains(&Some(storage))
         };
@@ -3028,11 +3029,11 @@ mod tests {
     }
 
     /// D738: a place is unwritten up to its widest access while no escaped point reaches it and no
-    /// call's write reaches its load; an unstated call writes every frame byte below the entry.
+    /// call's write reaches its load; a user operation handed nothing, no register holding it, keeps it.
     #[test]
     fn a_place_is_unwritten_only_where_no_call_or_escape_reaches_it() {
         use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
-        let points = |between: Option<R2ILOp>| {
+        let points = |between: Vec<R2ILOp>| {
             let mut block = R2ILBlock::new(0x1100, 4);
             for (at, below) in [(0x10, 16), (0x18, 32)] {
                 block.push(R2ILOp::IntSub {
@@ -3046,7 +3047,7 @@ mod tests {
                 addr: Varnode::unique(0x10, 8),
                 val: Varnode::register(0, 8),
             });
-            if let Some(op) = between {
+            for op in between {
                 block.push(op);
             }
             block.push(R2ILOp::Load {
@@ -3059,18 +3060,83 @@ mod tests {
             });
             points_of(&[block])
         };
-        let alone = points(None);
+        let alone = points(Vec::new());
         assert!(alone.unwritten(-16, 8) && !alone.unwritten(-16, 16) && !alone.unwritten(-8, 8));
         let escape = R2ILOp::CallOther {
             output: None,
             userop: 0,
             inputs: vec![Varnode::unique(0x18, 8)],
         };
-        assert!(!points(Some(escape)).unwritten(-16, 8));
+        assert!(!points(vec![escape]).unwritten(-16, 8));
+        let unstated = R2ILOp::CallOther {
+            output: None,
+            userop: 0,
+            inputs: Vec::new(),
+        };
+        assert!(
+            points(vec![unstated]).unwritten(-16, 8),
+            "no register holds it"
+        );
         let call = R2ILOp::Call {
             target: Varnode::constant(0x2000, 8),
         };
-        assert!(!points(Some(call)).unwritten(-16, 8));
+        assert!(!points(vec![call]).unwritten(-16, 8));
+    }
+
+    /// D738: under a convention a call reads its arguments alone, so a frame address another register
+    /// holds escapes to no call; `syscall` writes through every register, convention or not.
+    #[test]
+    fn a_register_holding_a_frame_address_hands_it_to_a_call_only_where_one_may_read_it() {
+        use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
+        let points = |conventions: Option<crate::Conventions>, user_op: bool| {
+            let mut block = R2ILBlock::new(0x1100, 4);
+            block.push(R2ILOp::IntSub {
+                dst: Varnode::unique(0x10, 8),
+                a: Varnode::register(16, 8),
+                b: Varnode::constant(16, 8),
+            });
+            block.push(R2ILOp::Store {
+                space: SpaceId::Ram,
+                addr: Varnode::unique(0x10, 8),
+                val: Varnode::register(0, 8),
+            });
+            block.push(R2ILOp::Copy {
+                dst: Varnode::register(0x80, 8),
+                src: Varnode::unique(0x10, 8),
+            });
+            block.push(R2ILOp::Load {
+                dst: Varnode::register(0, 8),
+                space: SpaceId::Ram,
+                addr: Varnode::unique(0x10, 8),
+            });
+            block.push(if user_op {
+                R2ILOp::CallOther {
+                    output: None,
+                    userop: 0,
+                    inputs: Vec::new(),
+                }
+            } else {
+                R2ILOp::Call {
+                    target: Varnode::constant(0x2000, 8),
+                }
+            });
+            block.push(R2ILOp::Return {
+                target: Varnode::register(8, 8),
+            });
+            points_under(&[block], conventions).unwritten(-16, 8)
+        };
+        let register = |offset| crate::CanonicalStorageId {
+            space: crate::CanonicalStorageSpace::Register,
+            offset,
+            size: 8,
+        };
+        let under = || crate::testing::conventions_reading([], [], [register(0), register(8)]);
+        assert!(points(under(), false), "no call reads it");
+        assert!(
+            !points(None, false),
+            "with no convention a call reads every register"
+        );
+        assert!(!points(under(), true), "syscall");
     }
 
     /// The extent each frame point an access or escape states has, by entry offset.
@@ -3084,6 +3150,14 @@ mod tests {
     }
 
     fn points_of(blocks: &[r2il::R2ILBlock]) -> FramePoints {
+        points_under(blocks, None)
+    }
+
+    /// [`points_of`] under `conventions`.
+    fn points_under(
+        blocks: &[r2il::R2ILBlock],
+        conventions: Option<crate::Conventions>,
+    ) -> FramePoints {
         use r2il::{ArchSpec, RegisterDef};
         let mut arch = ArchSpec::new("aarch64");
         arch.addr_size = 8;
@@ -3112,12 +3186,10 @@ mod tests {
         )
         .and_then(|interface| interface.with_stack_pointer_storage(register(16)))
         .expect("exact interface");
-        let artifact = crate::SsaArtifact::for_decompile_with_interface(
-            blocks,
-            Some(&crate::Arch::from(arch)),
-            interface,
-        )
-        .expect("artifact");
+        let arch = crate::Arch::from(arch);
+        let artifact =
+            crate::testing::prepared_under(blocks, &arch, Some(interface), Vec::new(), conventions)
+                .expect("artifact");
         artifact
             .function()
             .frame_points()

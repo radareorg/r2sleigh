@@ -598,11 +598,7 @@ impl<'a> AddressCollector<'a> {
             SSAOp::StoreGuarded {
                 space, addr, val, ..
             } => _ = self.overwrite(space, addr, self.graph.var(val).size, stack),
-            ref op
-                if op.is_call()
-                    || op.is_memory_write()
-                    || matches!(op, SSAOp::CallOther { .. }) =>
-            {
+            ref op if op.is_call() || op.is_memory_write() || op.writes_unstated() => {
                 stack.retain(|slot, _| self.unwritten(slot));
             }
             _ => {}
@@ -1960,6 +1956,15 @@ mod tests {
     /// `x0` spilled to entry `sp - 8` in a 16-byte frame, `extra` run, then reloaded into
     /// `unique[0x28]`.
     fn spill_then(extra: impl FnOnce(&mut R2ILBlock), reload_guarded: bool) -> Option<usize> {
+        spill_around(extra, Vec::new(), reload_guarded)
+    }
+
+    /// [`spill_then`], with `after` run past the reload.
+    fn spill_around(
+        extra: impl FnOnce(&mut R2ILBlock),
+        after: Vec<R2ILOp>,
+        reload_guarded: bool,
+    ) -> Option<usize> {
         let arch = aarch64_two_arg_arch();
         let mut block = R2ILBlock::new(0x1100, 4);
         frame_address(&mut block, 0x08, 16);
@@ -1994,6 +1999,7 @@ mod tests {
                 addr,
             }
         });
+        after.into_iter().for_each(|op| block.push(op));
         let interface = spilled_parameter_interface(b"spill-then");
         let artifact = SsaArtifact::for_decompile_with_interface(&[block], Some(&arch), interface)
             .expect("decompile artifact");
@@ -2069,8 +2075,8 @@ mod tests {
         assert_eq!(spill_then(realigned, false), None);
     }
 
-    /// D738: a narrower read keeps the slot in memory; a user operation handed no frame address
-    /// cannot write it (spilled once or twice), but one handed its address, or an unstated call, may.
+    /// D738: a narrower read keeps the slot in memory; a user operation handed no frame address keeps
+    /// it, but one handed its address, or run while a register holds it (`syscall`), may write it.
     #[test]
     fn a_spill_survives_only_what_the_frame_walk_proves_leaves_it_alone() {
         let narrow = || R2ILOp::Load {
@@ -2097,10 +2103,34 @@ mod tests {
         assert_eq!(respilled, Some(0), "two stores at one place agree on it");
         let handed = user_op(vec![Varnode::unique(0x10, 8)]);
         assert_eq!(then(vec![narrow(), handed]), None);
+        let held = R2ILOp::Copy {
+            dst: Varnode::register(8, 8),
+            src: Varnode::unique(0x10, 8),
+        };
+        assert_eq!(then(vec![narrow(), held, user_op(Vec::new())]), None);
         let call = R2ILOp::Call {
             target: Varnode::constant(0x2000, 8),
         };
         assert_eq!(then(vec![narrow(), call]), None);
+        // Only a call or write drops the slots the walk cannot prove: one handed it past the reload.
+        let guarded = R2ILOp::StoreGuarded {
+            space: SpaceId::Ram,
+            addr: Varnode::register(16, 8),
+            val: Varnode::register(0, 8),
+            guard: Varnode::register(8, 1),
+            ordering: r2il::MemoryOrdering::Relaxed,
+        };
+        let later = vec![user_op(vec![Varnode::unique(0x10, 8)])];
+        let before = |block: &mut R2ILBlock| {
+            [narrow(), guarded]
+                .into_iter()
+                .for_each(|op| block.push(op))
+        };
+        assert_eq!(
+            spill_around(before, later, false),
+            Some(0),
+            "a disjoint guarded store"
+        );
     }
 
     /// D731: an interval end past `i64::MAX` overlaps rather than wraps to disjoint.
