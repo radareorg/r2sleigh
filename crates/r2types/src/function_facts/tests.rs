@@ -2514,3 +2514,187 @@ fn recovered_signedness_outranks_a_typedef_of_the_other_sign() {
         CTypeLike::Struct("node".into())
     )));
 }
+
+/// x86-64 `f(a, b)` at 0x402000, each a `uint32_t` in the low half of rdi and rsi, whose body
+/// reads only `a`; its result in rax unstated where `unstated` (as a mangled name's), else void.
+fn low_half_parameters_reading_the_first(unstated: bool) -> Arc<r2ssa::SsaArtifact> {
+    let register = |offset| r2ssa::CanonicalStorageId {
+        space: r2ssa::CanonicalStorageSpace::Register,
+        offset,
+        size: 8,
+    };
+    let low_half = Some(r2ssa::SourceLogicalValue::new(
+        0,
+        r2ssa::SourceCarrierProjection::new(r2ssa::SourceCarrierKind::LowBits, 0, 32),
+    ));
+    let types = r2ssa::SourceTypeGraph::new(
+        [r2ssa::SourceType::new(
+            0,
+            r2ssa::SourceTypeKind::UnsignedInteger,
+            32,
+            32,
+        )],
+        [],
+    )
+    .expect("the parameters' type graph");
+    let interface = r2ssa::SourceFunctionInterface::new_exact_with_logical_types(
+        b"low-half-parameters".to_vec(),
+        r2source::ConventionId::SysVAmd64,
+        [0x10, 0x18].into_iter().zip(0..).map(|(offset, index)| {
+            r2ssa::SourceAbiParameterSpec::new(
+                index,
+                register(offset),
+                r2source::SourceSlot::integer(index),
+            )
+        }),
+        match unstated {
+            true => r2ssa::SourceFunctionReturn::Unproven,
+            false => r2ssa::SourceFunctionReturn::Void,
+        },
+        [],
+        [low_half, low_half],
+        None,
+        Some(types),
+    )
+    .and_then(|interface| interface.with_return_address_storage(register(0x30)))
+    .and_then(|interface| interface.with_stack_pointer_storage(register(0x28)))
+    .expect("an exact interface");
+    let seed = r2source::SourceResultSeed {
+        slot: register(0x00),
+        bits: 64,
+        above: r2source::SourceAbove::Undefined,
+    };
+    let unstated = (unstated.then_some(r2source::SourceResultCause::Unstated))
+        .and_then(|cause| r2source::SourceUnprovenResult::of([cause], Some(seed)));
+    let interface = match unstated {
+        Some(unstated) => interface.with_unproven_result(unstated),
+        None => interface,
+    };
+    let mut block = R2ILBlock::new(0x402000, 4);
+    block.stamp_instruction(0, 0x402000);
+    block.push(R2ILOp::Copy {
+        dst: Varnode::register(0x00, 8),
+        src: Varnode::register(0x10, 8),
+    });
+    block.push(R2ILOp::Return {
+        target: Varnode::register(0x30, 8),
+    });
+    Arc::new(x86_stack_home_under(&[block], Some(interface), Vec::new()).expect("prepared"))
+}
+
+/// A callee's signature for its callers spells every parameter at its interface's carrier, the
+/// one its body never reads too, where the caller would otherwise restate it (D801).
+#[test]
+fn a_callee_signature_spells_an_unread_parameter_at_its_interface_carrier() {
+    let source = low_half_parameters_reading_the_first(false);
+    let request = crate::TypeAnalysisRequest::new(
+        Arc::clone(&source),
+        crate::ParsedExternalContext::default(),
+    )
+    .expect("a request");
+    let analysis = crate::build_source_owned_type_analysis(request).expect("an analysis");
+    let word = crate::unstated_word(32);
+    let expected = crate::FunctionType {
+        return_type: CTypeLike::Void,
+        params: vec![word.clone(), word],
+        bases: vec![r2source::Basis::CarrierWidth; 2],
+        variadic: false,
+    };
+    assert_eq!(
+        analysis.source_owned_callee_signature(),
+        SourceOwnedCalleeSignature::new(&source, expected)
+    );
+}
+
+/// The result `f`'s call at 0x401000 declares, `f` the callee of
+/// `low_half_parameters_reading_the_first(true)` with no site interface or one reading `site`.
+fn declared_result_of_an_unstated_callee(
+    site: Option<r2ssa::SourceCallResult>,
+) -> Option<CTypeLike> {
+    let register = |offset| r2ssa::CanonicalStorageId {
+        space: r2ssa::CanonicalStorageSpace::Register,
+        offset,
+        size: 8,
+    };
+    let callee = low_half_parameters_reading_the_first(true);
+    let unknown = crate::FunctionType {
+        return_type: CTypeLike::Unknown,
+        params: vec![crate::unstated_word(32), crate::unstated_word(32)],
+        bases: vec![r2source::Basis::CarrierWidth; 2],
+        variadic: false,
+    };
+    let signature = SourceOwnedCalleeSignature::new(&callee, unknown)
+        .expect("the callee's signature")
+        .with_unproven_bits(Some(32));
+    let mut block = R2ILBlock::new(0x401000, 4);
+    block.stamp_instruction(0, 0x401000);
+    block.push(R2ILOp::Call {
+        target: Varnode::constant(0x402000, 8),
+    });
+    let prepared = match site {
+        None => x86_stack_home_prepared(&[block]),
+        Some(result) => {
+            let revision = b"caller".to_vec();
+            let caller = r2ssa::SourceFunctionInterface::new_exact(
+                revision.clone(),
+                r2source::ConventionId::SysVAmd64,
+                [],
+                r2ssa::SourceFunctionReturn::Void,
+                [],
+            )
+            .and_then(|interface| interface.with_return_address_storage(register(0x30)))
+            .and_then(|interface| interface.with_stack_pointer_storage(register(0x28)))
+            .expect("the caller's interface");
+            let target = r2ssa::CanonicalStorageId {
+                space: r2ssa::CanonicalStorageSpace::Constant,
+                offset: 0x402000,
+                size: 8,
+            };
+            let arguments = [0x10, 0x18].into_iter().zip(0..);
+            let call = r2ssa::SourceCallSiteInterface::new(
+                revision,
+                r2ssa::SourceCallSiteIdentity::new(0x401000, target),
+                true,
+                r2source::ConventionId::SysVAmd64,
+                arguments
+                    .map(|(at, index)| r2ssa::SourceCallArgumentSpec::new(index, register(at))),
+                false,
+                result,
+            )
+            .and_then(|call| call.with_exact_callee_interface(signature.interface.clone()))
+            .expect("the call's interface");
+            x86_stack_home_under(&[block], Some(caller), vec![call]).expect("prepared")
+        }
+    };
+    let mut facts = FunctionFacts::default();
+    facts.attach_prepared_decompile_evidence(&prepared);
+    FunctionFacts::apply_callsite_callee_signatures(
+        &prepared,
+        &mut facts.callsites,
+        &BTreeMap::from([(0x402000, signature)]),
+    );
+    let callsite = inst_at(&prepared, 0x401000, 0);
+    let declared = (facts.callsites()).and_then(|facts| facts.by_callsite.get(callsite));
+    declared.and_then(|facts| Some(facts.callee_signature.as_ref()?.return_type.clone()))
+}
+
+/// A call declares an unstated callee's result as its header's carrier word where it mints no
+/// site interface, and as the carrier its site reads where it does (D201, D801).
+#[test]
+fn a_call_declares_an_unstated_result_as_its_header_or_its_site_reads_it() {
+    let word = |bits| CTypeLike::Int {
+        bits,
+        signedness: crate::Signedness::Unsigned,
+    };
+    assert_eq!(declared_result_of_an_unstated_callee(None), Some(word(32)));
+    let carrier = r2ssa::CanonicalStorageId {
+        space: r2ssa::CanonicalStorageSpace::Register,
+        offset: 0,
+        size: 8,
+    };
+    let unstated = r2ssa::SourceCallResult::Unstated { carrier };
+    assert_eq!(
+        declared_result_of_an_unstated_callee(Some(unstated)),
+        Some(word(64))
+    );
+}

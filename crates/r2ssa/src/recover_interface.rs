@@ -1879,8 +1879,6 @@ struct Recovery<'a> {
     stated: Stated,
     homes: crate::arity::Homes,
     lanes: r2source::convention::TypedResults,
-    /// Each entry carrier's widest read, found once for every argument that asks (D105).
-    held_widths: std::cell::OnceCell<crate::semantic::HeldLaneWidths>,
 }
 
 /// The result the tails, the lanes and the closed world decide, and what decided it.
@@ -1955,7 +1953,6 @@ impl<'a> Recovery<'a> {
             facts,
             slots,
             stated,
-            held_widths: std::cell::OnceCell::new(),
         }
     }
 
@@ -2747,25 +2744,31 @@ impl<'a> Recovery<'a> {
         (save_area, cursor_count)
     }
 
-    /// The lane the callee of `call` holds of the carrier passed straight to it at `index`: that
-    /// call reads it, as the callee's statement does, where its uses admit the lane's width.
-    fn held(
-        &self,
-        call: crate::CallSiteId,
-        index: u32,
-        storage: CanonicalStorageId,
-        carrier: Option<crate::ValueId>,
-    ) -> Option<CanonicalStorageId> {
-        let crate::semantic::Body { prep, graph, .. } = self.body;
-        let identity = self.facts.call_sites.by_id.get(&call)?.raw_identity?;
-        let context = self.body.machine_context?;
-        let interface = context.call_site_interface(identity)?;
-        let lane = crate::semantic::callee_held_lane(interface, index, storage)?;
-        let views = prep.map(|prep| &prep.views);
-        let widths =
-            (self.held_widths).get_or_init(|| crate::semantic::HeldLaneWidths::of(graph, context));
-        let admitted = |carrier| widths.admits(views, carrier, lane.size);
-        Option::<crate::ValueId>::is_none_or(carrier, admitted).then_some(lane)
+    /// The lane a call's callee holds of the carrier handed it at an index, where nothing beside
+    /// the walked bodies' calls reads the carrier's entry above that lane (`crate::bytes`, D801).
+    fn held<'b>(
+        &'b self,
+        observations: &'b crate::deadphi::ProvenProgramObservations,
+    ) -> impl Fn(
+        crate::CallSiteId,
+        u32,
+        CanonicalStorageId,
+        Option<crate::ValueId>,
+    ) -> Option<CanonicalStorageId>
+    + 'b {
+        move |call, index, storage, carrier| {
+            let identity = self.facts.call_sites.by_id.get(&call)?.raw_identity?;
+            let interface = self.body.machine_context?.call_site_interface(identity)?;
+            let lane = crate::semantic::callee_held_lane(interface, index, storage)?;
+            let views = self.body.prep.map(|prep| &prep.views);
+            let whole = crate::bytes::ByteMask::whole;
+            let above = whole(storage.size).without(whole(lane.size));
+            let admitted = |carrier| {
+                let root = views.map_or(carrier, |views| views.view(carrier).root);
+                observations.proven_unread_bytes(root, above)
+            };
+            Option::<crate::ValueId>::is_none_or(carrier, admitted).then_some(lane)
+        }
     }
 
     /// The entry reads the observations make, the save area a read past it contradicts, and the
@@ -2785,8 +2788,8 @@ impl<'a> Recovery<'a> {
         } = self.body;
         let (facts, slots) = (self.facts, self.slots);
         let (mut save_area, cursor_count) = self.save_area(&observations);
-        let held = |call, index, storage, carrier| self.held(call, index, storage, carrier);
-        let handed = passed_through_entry_storages(&facts.boundaries, graph, held);
+        let beside = self.beside_bodies(returned);
+        let handed = passed_through_entry_storages(&facts.boundaries, graph, self.held(&beside));
         let observed_reads = |saved: Option<&crate::dense::IdSet<crate::ValueId>>| {
             observed_entry_read_storages(graph, &observations, saved)
         };
@@ -2824,7 +2827,7 @@ impl<'a> Recovery<'a> {
             let found = found.expect("the inventory that observed the body is complete");
             observed_entry_read_storages(graph, &found, saved)
         });
-        let own = self.own(returned, &handed, saved);
+        let own = self.own(beside, &handed, saved);
         // A body with no prep facts places no frame address (tests only).
         let escapes_incoming = prep.is_some_and(|prep| {
             let model = machine_context.and_then(crate::SourceMachineContext::convention);
@@ -2854,11 +2857,31 @@ impl<'a> Recovery<'a> {
             .is_some_and(|site| site.direct_target.is_some_and(|target| self.walked(target)))
     }
 
+    /// The observations the body makes beside the walked bodies' calls: theirs are read as their
+    /// statements settle, so neither their arguments nor their unlisted reads observe here.
+    fn beside_bodies(
+        &self,
+        returned: &[(crate::ValueId, crate::bytes::ByteMask)],
+    ) -> crate::deadphi::ProvenProgramObservations {
+        let facts = self.facts;
+        let body_call = |at: crate::InstId| {
+            (facts.call_sites.by_inst.get(at)).is_some_and(|call| self.walked_at(*call))
+        };
+        crate::deadphi::ProvenProgramObservations::find_beside(
+            self.body.graph,
+            returned,
+            facts,
+            self.body.machine_context,
+            &body_call,
+        )
+        .expect("the inventory that observed the body is complete")
+    }
+
     /// The body's own observations, reads, handed carriers and ignored reads beside the walked
     /// bodies' calls; a call's read its certified boundary does not pass is no read (`liveness`).
     fn own(
         &self,
-        returned: &[(crate::ValueId, crate::bytes::ByteMask)],
+        observations: crate::deadphi::ProvenProgramObservations,
         handed: &[(CanonicalStorageId, crate::CallSiteId)],
         saved: Option<&crate::dense::IdSet<crate::ValueId>>,
     ) -> Own {
@@ -2868,17 +2891,6 @@ impl<'a> Recovery<'a> {
             ..
         } = self.body;
         let facts = self.facts;
-        let body_call = |at: crate::InstId| {
-            (facts.call_sites.by_inst.get(at)).is_some_and(|call| self.walked_at(*call))
-        };
-        let observations = crate::deadphi::ProvenProgramObservations::find_beside(
-            graph,
-            returned,
-            facts,
-            machine_context,
-            &body_call,
-        )
-        .expect("the inventory that observed the body is complete");
         let observed = observed_entry_read_storages(graph, &observations, saved);
         let handed = (handed.iter().copied())
             .filter(|(_, call)| !self.walked_at(*call))
@@ -5753,6 +5765,125 @@ mod tests {
 
         assert_eq!(recovered.parameters().len(), 1);
         assert_eq!(recovered.parameters()[0].slot(), register(0, 8));
+    }
+
+    /// `arch()` binding w0 as the low half of x0 and each x register as itself.
+    fn lane_bound_arch() -> crate::Arch {
+        let storage = |offset, size| r2il::RegisterStorage { offset, size };
+        let bound = |written: r2il::RegisterStorage, carrier| r2il::RegisterProjection {
+            written,
+            disposition: r2il::RegisterProjectionDisposition::Bound {
+                carrier,
+                slice: r2il::RegisterBitSlice {
+                    lsb_bit_offset: 0,
+                    size_bits: u64::from(written.size) * 8,
+                },
+            },
+        };
+        let mut spec = arch_spec();
+        let [x0, x1, x2] = [0, 8, 16].map(|offset| storage(offset, 8));
+        spec.register_projections = vec![
+            bound(storage(0, 4), x0),
+            bound(x0, x0),
+            bound(x1, x1),
+            bound(x2, x2),
+        ];
+        crate::Arch::new(spec)
+    }
+
+    /// The parameter `f(x0)` recovers, handing x0 to a callee holding `int` in it and, where
+    /// `whole_beside`, storing x0 whole before the call.
+    fn handed_to_a_callee_holding_its_low_half(whole_beside: bool) -> RecoveredParameter {
+        let arch = lane_bound_arch();
+        let target = Varnode::constant(0x401000, 8);
+        let mut block = R2ILBlock::new(0x1000, 4);
+        if whole_beside {
+            block.push(R2ILOp::Store {
+                space: r2il::SpaceId::Ram,
+                addr: Varnode::constant(0x8000, 8),
+                val: Varnode::register(0, 8),
+            });
+        }
+        block.push(R2ILOp::Call {
+            target: target.clone(),
+        });
+        block.stamp_instruction(block.ops.len() - 1, 0x1000);
+        block.push(R2ILOp::Return {
+            target: Varnode::constant(0, 8),
+        });
+        let blocks = [block];
+        let revision = b"held-low-half".to_vec();
+        let int = SourceLogicalValue::new(
+            0,
+            SourceCarrierProjection::new(SourceCarrierKind::LowBits, 0, 32),
+        );
+        let callee = SourceFunctionInterface::new_exact_with_logical_types(
+            revision.clone(),
+            AAPCS64,
+            [SourceAbiParameterSpec::new(
+                0,
+                register(0, 8),
+                r2source::SourceSlot::integer(0),
+            )],
+            SourceFunctionReturn::Void,
+            [],
+            [Some(int)],
+            None,
+            Some(
+                r2source::SourceTypeGraph::new(
+                    [r2source::SourceType::new(
+                        0,
+                        SourceTypeKind::SignedInteger,
+                        32,
+                        32,
+                    )],
+                    [],
+                )
+                .expect("the callee's type graph"),
+            ),
+        )
+        .expect("the callee's interface");
+        let call_interface = SourceCallSiteInterface::new(
+            revision,
+            SourceCallSiteIdentity::new(0x1000, CanonicalStorageId::from_varnode(&target)),
+            true,
+            AAPCS64,
+            [SourceCallArgumentSpec::new(0, register(0, 8))],
+            false,
+            SourceCallResult::Void,
+        )
+        .and_then(|call| call.with_exact_callee_interface(callee))
+        .expect("the call's interface");
+        let clobbered = [register(0, 8), register(8, 8), register(16, 8)];
+        let machine_context = crate::SourceMachineContext::from_blocks_with_interfaces(
+            &blocks,
+            Some(&arch),
+            None,
+            SourceMachineRoles::default(),
+            Some(candidate_model().killed(clobbered).conventions()),
+            vec![call_interface],
+        );
+        let function = SSAFunction::for_decompile_under(&blocks, Some(&arch), &machine_context)
+            .expect("decompile-normalized ssa");
+        let recovered =
+            recover_in_context(&function, &machine_context).expect("contextual recovery");
+        recovered.parameters()[0]
+    }
+
+    /// A carrier handed straight to a callee that holds its low half is read at that half, unless
+    /// the body reads it whole beside the call; either way its slot is the register (D105, D801).
+    #[test]
+    fn a_carrier_handed_to_a_callee_is_read_at_the_lane_the_callee_holds() {
+        let held = handed_to_a_callee_holding_its_low_half(false);
+        assert_eq!(
+            (held.slot(), held.observed()),
+            (register(0, 8), register(0, 4))
+        );
+        let whole = handed_to_a_callee_holding_its_low_half(true);
+        assert_eq!(
+            (whole.slot(), whole.observed()),
+            (register(0, 8), register(0, 8))
+        );
     }
 
     #[test]

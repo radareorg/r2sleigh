@@ -722,7 +722,7 @@ r2sleigh_word_u32 fcn_1549(int32_t arg0, r2sleigh_word_u64 arg1)
     r2sleigh_word_u32 fcn_146d(r2sleigh_word_u32, r2sleigh_word_u8);
     r2sleigh_word_u32 fcn_1489(r2sleigh_word_u32);
     r2sleigh_word_u32 fcn_14b5(int32_t*, int32_t, int32_t);
-    uint64_t fcn_1521(r2sleigh_word_u64, r2sleigh_word_u64);
+    r2sleigh_result_u64 fcn_1521(r2sleigh_word_u64, r2sleigh_word_u32);
     int32_t printf(const char*, ...);
 
     uint32_t tmp_161e_8_1;
@@ -840,7 +840,7 @@ r2sleigh_word_u32 fcn_1549(int32_t arg0, r2sleigh_word_u64 arg1)
             r2sleigh_store_u32((void*)(uint64_t)(frame + 44U), (uint32_t)((uint32_t)((uint64_t)(uint32_t)((uint32_t)(int16_t)rax_31 + (uint32_t)rax_33) + (uint64_t)rax_34) + (uint32_t)tmp_173e_8_1)); /* r2dec assumed: frame extent (escaped address) */
             rax_38 = (uint64_t)fcn_14b5((int32_t*)(uint64_t)0x4040U, 16, 7);
             tmp_1767_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 28U)); /* r2dec assumed: frame extent (escaped address) */
-            rax_41 = fcn_1521(0x11a9, (uint64_t)(uint32_t)tmp_1767_8_1);
+            rax_41 = fcn_1521(0x11a9, (uint32_t)tmp_1767_8_1);
             tmp_1780_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 44U)); /* r2dec assumed: frame extent (escaped address) */
             r2sleigh_store_u32((void*)(uint64_t)(frame + 44U), (uint32_t)((uint32_t)tmp_1780_8_1 + (uint32_t)((uint32_t)rax_38 + (uint32_t)rax_41))); /* r2dec assumed: frame extent (escaped address) */
             tmp_178a_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 44U)); /* r2dec assumed: frame extent (escaped address) */

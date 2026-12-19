@@ -637,13 +637,15 @@ pub(super) fn float_lane(
 }
 
 /// The header's carrier word, which a call declares where it takes no lane of an unproven result
-/// (its header's `bits`) or takes a group (its integer register): D201, W46.
+/// or states none (its header's `bits`), or takes a group (its integer register): D201, W46, D801.
 fn carrier_word(result: Option<r2ssa::SourceCallResult>, bits: Option<u32>) -> Option<CTypeLike> {
-    let bits = match result? {
-        r2ssa::SourceCallResult::Void => bits?,
-        r2ssa::SourceCallResult::Unproven { integer, .. }
-        | r2ssa::SourceCallResult::Unstated { carrier: integer } => integer.size.checked_mul(8)?,
-        _ => return None,
+    let bits = match result {
+        None | Some(r2ssa::SourceCallResult::Void) => bits?,
+        Some(
+            r2ssa::SourceCallResult::Unproven { integer, .. }
+            | r2ssa::SourceCallResult::Unstated { carrier: integer },
+        ) => integer.size.checked_mul(8)?,
+        Some(_) => return None,
     };
     Some(CTypeLike::Int {
         bits,
@@ -1247,8 +1249,9 @@ impl FunctionFacts {
             };
             let site = source.call_site_interface(arguments.call_site_id);
             let boundary = (source.facts().boundaries.calls).get(&arguments.call_site_id);
-            // A floor callee mints no site interface: its header still states the result (D225).
-            let floor = site.is_none() && !signature.interface.arity().is_exact();
+            // A call that minted no site interface (a floor callee, D225, or one whose result its
+            // caller leaves open) reads the callee's one signature at its certified boundary (D801).
+            let floor = site.is_none();
             let same_interface = floor
                 || site
                     .and_then(r2ssa::SourceCallSiteInterface::exact_callee_interface)

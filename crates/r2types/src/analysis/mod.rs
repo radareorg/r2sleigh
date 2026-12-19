@@ -111,37 +111,24 @@ impl TypeAnalysis {
             );
             return None;
         };
-        let Some(render) = self.function_facts.report().render() else {
+        if self.function_facts.report().render().is_none() {
             r2il::refusal_evidence!("callee-signature", "{entry:#x}: no render facts");
             return None;
-        };
-        // An import's prototype is radare2's: its parameters are what the
-        // interface declares, and no body reads them for an entity to certify.
-        let prototype = interface.is_some_and(r2ssa::SourceFunctionInterface::types_are_declared);
+        }
         let params = signature
             .params
             .iter()
             .enumerate()
             .map(|(slot, parameter)| {
-                let id = r2ssa::SemanticId::parameter(slot)?;
-                let carrier_width = match render.certified_entities.get(&id) {
-                    Some(crate::CertifiedEntity::Parameter { carrier_width, .. }) => *carrier_width,
-                    // The declared type occupies its own projection of the carrier: an int in a 64-bit register is 32 bits.
-                    _ if prototype => match interface?.parameter_logical_value(slot) {
-                        Some(logical) => u32::try_from(logical.carrier().size_bits() / 8).ok()?,
-                        None => {
-                            let spec = interface?.parameters().get(slot)?;
-                            spec.register_storage()
-                                .map(|storage| storage.size)
-                                .or_else(|| spec.location().stack().map(|(_, size)| size))?
-                        }
-                    },
-                    _ => {
-                        r2il::refusal_evidence!(
-                            "callee-signature",
-                            "{entry:#x}: parameter {slot} has no certified entity"
-                        );
-                        return None;
+                // The interface's projection of the carrier, which r2ssa mints the entry value
+                // at and the header reads, whether or not the body reads it (D801).
+                let carrier_width = match interface?.parameter_logical_value(slot) {
+                    Some(logical) => u32::try_from(logical.carrier().size_bits() / 8).ok()?,
+                    None => {
+                        let spec = interface?.parameters().get(slot)?;
+                        spec.register_storage()
+                            .map(|storage| storage.size)
+                            .or_else(|| spec.location().stack().map(|(_, size)| size))?
                     }
                 };
                 let width_bits = carrier_width.checked_mul(8)?;
