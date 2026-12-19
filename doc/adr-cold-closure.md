@@ -1254,8 +1254,9 @@ reaches an indirect call or a pin.
   on the pool (a walk's snapshot of the round's returns, measured and not kept) took pumasim from
   29.3 to 29.4 s and 0pack `0x58e3d0` from 11.4 to 12.6 s, both at 3.3 GB, 856 of 1,365 reads on
   workers.
-- **`anal.threads`** (r2s): `e anal.threads=W` and `R2S_THREADS`, every core by default (OR3). The
-  engine's `OpenProgram` defaults to one worker, so a library user or a test asks for its pool.
+- **`anal.threads`** (r2s): `e anal.threads=W` and `R2S_THREADS`, every core up to 16 by default
+  (OR3, D784). The engine's `OpenProgram` defaults to one worker, so a library user or a test asks
+  for its pool.
 
 Measured on the 64-core Linux host with the final code's release build (680bd1fc; the binary
 built at fac5d720, whose code it is), one process at a time on a quiet host (load 2 to 4); base is
@@ -2204,6 +2205,44 @@ shard now frees its old table once no reader can hold it (`name.rs`).
   every run while its heap peak falls 1.0 MB: resident pages, not live bytes; not bisected.
   The `scaling` measurement reads 55 to 67 ns per held lookup on one thread before, 63 to 99 after
   (three runs each), and 8 threads stay within that range: the locked add, on no shared line.
+
+## Preparation's default width (D784 as built)
+
+OR3 made the default every core. On the 88-core host all but one timed case gain no wall past 16
+workers and pay RSS past it, so the default is every core up to `r2engine::pool::PAYING`
+(16), owned by `r2engine::pool::default_width`; `anal.threads`, `r2s.threads` and `R2S_THREADS`
+still set any width from 1 to 4096 and are never capped. CI's runners report 4 cores, so the
+gates' width does not move.
+
+The sweep (CI profile at 43cd43df9, all fifteen `census.py` `TIMED` cases, three rounds
+interleaved over W, wall minimum and peak RSS maximum in MB, host load 13 to 76): every case
+printed the same bytes at every W, the counting build's included.
+
+| case | W = 1 | W = 4 | W = 8 | W = 16 | W = 32 | W = 64 |
+|---|---|---|---|---|---|---|
+| 0pack `pdd @ 0x58e3d0` | 9.61 s, 298 | 7.92 s, 320 | 7.22 s, 306 | 7.06 s, 333 | 6.95 s, 332 | 7.02 s, 336 |
+| 0pack `pdd @ 0x62ecf0` | 17.36 s, 309 | 13.15 s, 305 | 13.52 s, 323 | 14.44 s, 332 | 14.66 s, 335 | 13.79 s, 340 |
+| pumasim `pdd @ 0x23fdf0` | 30.62 s, 377 | 27.75 s, 390 | 23.37 s, 397 | 22.30 s, 409 | 22.62 s, 417 | 23.40 s, 419 |
+| pumasim `pdd @ 0x4baf30` | 31.06 s, 300 | 24.02 s, 313 | 23.95 s, 320 | 23.12 s, 331 | 23.95 s, 337 | 24.03 s, 349 |
+| vim `afi; pdd @ 0x1d52a0` | 9.04 s, 214 | 5.03 s, 279 | 4.25 s, 285 | 4.36 s, 287 | 4.16 s, 284 | 4.21 s, 268 |
+| bash `pdf @ 0x1e1d0` | 12.70 s, 160 | 9.64 s, 215 | 9.73 s, 256 | 10.60 s, 258 | 10.06 s, 284 | 9.63 s, 262 |
+| pumasim `afl` | 10.07 s, 236 | 4.54 s, 250 | 3.77 s, 282 | 3.42 s, 318 | 3.42 s, 327 | 3.44 s, 337 |
+| 0pack `afl` | 5.95 s, 174 | 3.67 s, 212 | 2.89 s, 216 | 2.63 s, 258 | 2.66 s, 242 | 2.67 s, 255 |
+| pumasim session, 50 `pdd` | 97.69 s, 430 | 84.81 s, 468 | 81.86 s, 479 | 79.45 s, 497 | 84.59 s, 505 | 80.72 s, 513 |
+| pumasim `aa; pdd @ 0x3b6b20` | 11.60 s, 246 | 6.00 s, 249 | 5.39 s, 274 | 5.19 s, 313 | 5.02 s, 348 | 5.14 s, 333 |
+| 0pack `ax` | 14.57 s | 7.52 s | 5.70 s | 5.36 s | 4.62 s | 4.97 s |
+
+bash `aa; pdd @ 0x2e630`, vim `afb`, libarm.so `aa` and ls-focal `aa; afl` are flat from W = 1
+(0.14 to 2.6 s). The RSS of 0pack `ax` and those four read 246 MB at every W and is not used.
+
+Past 16 one case pays: 0pack `ax` is 14% faster at 32 by minimum and 8% by median (4.99 s against
+5.42 s). Elsewhere the best wall past 16 is within 1 s of W = 16, and where it is lower (0pack
+`0x62ecf0`, bash) W = 4 is lower still, which is load, not width, while peak RSS at 32 moves -16 to
++35 MB from 16 (+26 on bash `pdf`, +35 on pumasim `aa; pdd`). Below 16, 8 costs pumasim and 0pack
+`afl` 9% of wall. The earlier sweep to W = 88 (2026-12-12: 0pack `0x58e3d0` 324 to 353 MB, pumasim
+`0x23fdf0` 410 to 426 MB) and the survey (vim 336 MB at 8, 402 MB at 88) show RSS rising past 16 for
+no wall. Heap at W > 1 depends on which worker takes a task (D783), so heap is graded at W = 1 only
+and is no input here.
 
 ## D765 as built: the decoding batches sized for D719's decoder
 

@@ -58,8 +58,8 @@ fn session(literal: Literal, width: usize) -> (String, String) {
     (said, format!("{:?} {work}", program.analysis_stats()))
 }
 
-/// W = 1 and W = 4 give the same bytes and counts, whatever order the workers finish in (invariant
-/// 3); a chain is surveyed a round per link (D696).
+/// W = 1, 4 and the default's [`PAYING`](r2engine::pool::PAYING) give the same bytes and counts,
+/// whatever order the workers finish in (invariant 3, D784); a chain is surveyed a round per link.
 #[test]
 fn every_width_answers_alike_and_counts_alike() {
     let programs: [fn() -> Literal; 5] = [
@@ -71,7 +71,7 @@ fn every_width_answers_alike_and_counts_alike() {
     ];
     for literal in programs {
         let one = session(literal(), 1);
-        for width in [2, 4] {
+        for width in [2, 4, r2engine::pool::PAYING] {
             assert_eq!(session(literal(), width), one, "W = {width}");
         }
     }

@@ -85,8 +85,8 @@ import tempfile
 import time
 from pathlib import Path
 
-# Each job reads on one thread: the jobs fan out over the cores, so r2s's every-core default
-# (ruling OR3) would oversubscribe them. Set R2S_THREADS to run each at another width.
+# Each job reads on one thread: the jobs fan out over the cores, so r2s's default of every core
+# up to 16 (OR3, D784) would oversubscribe them. Set R2S_THREADS to run each at another width.
 os.environ.setdefault("R2S_THREADS", "1")
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -380,7 +380,7 @@ def states_threads(executable, binary):
 
 def invocation(executable, binary, command, threads):
     """The argv of one `r2s -q -c COMMAND BINARY` at W = `threads` and the W it runs at: the key where
-    the build states it, since it defaults to every core (OR3), else no flag and W = 1."""
+    the build states it, since it defaults to many workers (OR3, D784), else no flag and W = 1."""
     if not states_threads(executable, binary):
         return [executable, "-q", "-c", command, str(binary)], 1
     return [executable, "-e", f"{THREADS}={threads}", "-q", "-c", command, str(binary)], threads
