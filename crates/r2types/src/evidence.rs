@@ -593,7 +593,9 @@ impl<'a> EvidenceBuilder<'a> {
                 let Some(declared) = signature.params.get(argument.index) else {
                     continue;
                 };
-                if self.value_is_constant(argument.value) {
+                // The unstated word states no type, so it bounds nothing; an unproven slot's doubt
+                // still bounds the value handed it (D265, D801).
+                if self.value_is_constant(argument.value) || crate::is_unstated_word(declared) {
                     continue;
                 }
                 let node = EvidenceNode::Value(argument.value);
@@ -609,7 +611,9 @@ impl<'a> EvidenceBuilder<'a> {
             };
             // A derived result is some function of the returned value, not the
             // returned value, so the callee's return type does not describe it.
-            if !certificate.relation.is_identity() {
+            if !certificate.relation.is_identity()
+                || crate::is_unstated_word(&signature.return_type)
+            {
                 continue;
             }
             bounds.push((EvidenceNode::Value(value), signature.return_type.clone()));
@@ -2221,6 +2225,113 @@ mod tests {
         assert_eq!(
             handed_on(true),
             Some(eight.join(r2ssa::AccessWidths::OPEN_ONLY))
+        );
+    }
+
+    /// x86-64 `f(p)`, `return g(p)`: the types `g`'s declaration `params -> result` bounds `p`
+    /// and the call's result to.
+    fn bounded_by_callee(params: CTypeLike, result: CTypeLike) -> [Option<CTypeLike>; 2] {
+        use r2il::{ArchSpec, R2ILBlock, R2ILOp, RegisterDef, Varnode};
+        let mut arch = ArchSpec::new("x86-64");
+        for (name, offset) in [("rax", 0x00), ("rdi", 0x10), ("rsp", 0x28), ("rip", 0x30)] {
+            arch.add_register(RegisterDef::new(name, offset, 8));
+        }
+        let mut block = R2ILBlock::new(0x401000, 8);
+        block.stamp_instruction(0, 0x401000);
+        block.push(R2ILOp::Call {
+            target: Varnode::constant(0x402000, 8),
+        });
+        block.stamp_instruction(1, 0x401005);
+        block.push(R2ILOp::Return {
+            target: Varnode::register(0x30, 8),
+        });
+        let revision = b"returns-its-callee".to_vec();
+        let slot = r2source::SourceSlot::integer(0);
+        let function = r2ssa::SourceFunctionInterface::new_exact(
+            revision.clone(),
+            r2source::ConventionId::SysVAmd64,
+            [r2ssa::SourceAbiParameterSpec::new(0, register(0x10), slot)],
+            r2ssa::SourceFunctionReturn::Register {
+                storage: register(0x00),
+            },
+            [],
+        )
+        .and_then(|interface| interface.with_return_address_storage(register(0x30)))
+        .and_then(|interface| interface.with_stack_pointer_storage(register(0x28)))
+        .expect("an exact interface");
+        let target = r2ssa::CanonicalStorageId {
+            space: r2ssa::CanonicalStorageSpace::Constant,
+            offset: 0x402000,
+            size: 8,
+        };
+        let call = r2ssa::SourceCallSiteInterface::new(
+            revision,
+            r2ssa::SourceCallSiteIdentity::new(0x401000, target),
+            true,
+            r2source::ConventionId::SysVAmd64,
+            [r2ssa::SourceCallArgumentSpec::new(0, register(0x10))],
+            false,
+            r2ssa::SourceCallResult::register(register(0x00)),
+        )
+        .expect("an exact call-site interface");
+        let conventions = r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
+            .arguments(r2source::convention::SlotClass::Integer, [register(0x10)])
+            .killed([register(0x00), register(0x10)])
+            .preserved([register(0x28), register(0x30)])
+            .conventions();
+        let source = r2ssa::SsaArtifact::for_decompile_with(
+            &[block],
+            r2ssa::DecompileInputs {
+                arch: Some(&r2ssa::Arch::new(arch)),
+                function_interface: Some(function),
+                conventions: Some(conventions),
+                call_site_interfaces: vec![call],
+                ..Default::default()
+            },
+        )
+        .expect("prepared");
+        let entry = (source.facts().boundaries.parameters.get(&0))
+            .and_then(|parameter| parameter.value())
+            .expect("p's entry value");
+        let call = *(source.certificates().callsites.keys().next()).expect("the call");
+        let (returned, _) = (source.certificates().call_results.iter())
+            .next()
+            .expect("the call's result");
+        let declared = FunctionType {
+            return_type: result,
+            params: vec![params],
+            bases: vec![r2source::Basis::Declared],
+            variadic: false,
+        };
+        let signedness = IdMap::new(source.graph().values.len());
+        let solved = solve_evidence_types(
+            &source,
+            &BTreeMap::from([(call, declared)]),
+            &signedness,
+            64,
+        );
+        [entry, returned].map(|value| solved.value_type(value).cloned())
+    }
+
+    /// A callee's declared argument and result types bound the caller's values; the unstated
+    /// word states no type and bounds neither, and an unproven slot keeps its doubt (D265, D801).
+    #[test]
+    fn a_callee_s_unstated_words_bound_nothing() {
+        let long = CTypeLike::Int {
+            bits: 64,
+            signedness: Signedness::Signed,
+        };
+        assert_eq!(
+            bounded_by_callee(long.clone(), long.clone()),
+            [Some(long.clone()), Some(long)]
+        );
+        let word = crate::unstated_word(64);
+        assert_eq!(bounded_by_callee(word.clone(), word.clone()), [None, None]);
+        // zlib `deflateSetDictionary` hands `dictionary` to `adler32`'s unproven slot (D801).
+        let unproven = crate::unproven_parameter(64);
+        assert_eq!(
+            bounded_by_callee(unproven.clone(), word),
+            [Some(unproven), None]
         );
     }
 }

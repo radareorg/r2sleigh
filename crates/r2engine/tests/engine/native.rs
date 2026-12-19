@@ -9849,8 +9849,8 @@ fn an_exit_that_only_the_loop_reaches_is_written_in_the_loop_with_what_it_goes_o
     );
 }
 
-/// Code whose second function, at `callee`, the first calls and no summary reads, so each call
-/// declares the callee from its own arguments and result.
+/// Code whose second function, at `callee`, the first calls and no summary reads: each call
+/// declares the callee's own signature (D801).
 struct CallsAFunction {
     code: &'static [u8],
     callee: u64,
@@ -9899,7 +9899,7 @@ impl AloneProgram for CallsAFunction {
 impl Program for CallsAFunction {}
 
 /// `release` hands XMM0 back (D208) and its arity is a floor, so its call states no result: its
-/// extern is the carrier, never `void` (S36), and `scan`'s result is unproven in either layout.
+/// extern is its header's, the carrier, never `void` (S36); `scan`'s result is unproven either way.
 #[test]
 fn a_call_to_a_void_callee_leaves_the_exit_returning_it_no_value_in_either_layout() {
     let machine = Machine::new("x86-64", "x86-64", 64);
@@ -9915,8 +9915,12 @@ fn a_call_to_a_void_callee_leaves_the_exit_returning_it_no_value_in_either_layou
         };
         let response = decompile(&target, &program, BASE).expect("decompile");
         let text = response.output.text();
-        let declaration =
-            format!("r2sleigh_result_u64 fcn_{callee:x}(r2sleigh_word_u64, r2sleigh_word_u64);");
+        // The call declares the callee's one signature, its definition's (D801).
+        let declaration = format!("r2sleigh_result_u64 fcn_{callee:x}(r2sleigh_word_u64*, void*);");
+        let definition = decompile(&target, &program, callee).expect("decompile the callee");
+        let header =
+            format!("r2sleigh_result_u64 fcn_{callee:x}(r2sleigh_word_u64* arg0, void* arg1)");
+        assert!(definition.output.text().contains(&header), "{header}");
         assert_eq!(
             text.matches(&declaration).count(),
             1,

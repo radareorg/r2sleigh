@@ -392,3 +392,60 @@ fn the_header_lists_the_formals_afi_states() {
         .collect::<Vec<_>>();
     assert_eq!(listed, declared, "{rendered}");
 }
+
+/// bomb's `func4`, whose calls to itself hand on `esi` and `edx`, read only at 32 bits; then
+/// `caller`: `mov edx, 14; mov esi, 0; mov edi, 5; call func4; ret`.
+const FUNC4: &[u8] = &[
+    0x48, 0x83, 0xec, 0x08, 0x89, 0xd0, 0x29, 0xf0, 0x89, 0xc1, 0xc1, 0xe9, 0x1f, 0x01, 0xc8, 0xd1,
+    0xf8, 0x8d, 0x0c, 0x30, 0x39, 0xf9, 0x7e, 0x0c, 0x8d, 0x51, 0xff, 0xe8, 0xe0, 0xff, 0xff, 0xff,
+    0x01, 0xc0, 0xeb, 0x15, 0xb8, 0x00, 0x00, 0x00, 0x00, 0x39, 0xf9, 0x7d, 0x0c, 0x8d, 0x71, 0x01,
+    0xe8, 0xcb, 0xff, 0xff, 0xff, 0x8d, 0x44, 0x00, 0x01, 0x48, 0x83, 0xc4, 0x08, 0xc3, 0xcc, 0xcc,
+    0xba, 0x0e, 0x00, 0x00, 0x00, // 1040 mov edx, 14
+    0xbe, 0x00, 0x00, 0x00, 0x00, // 1045 mov esi, 0
+    0xbf, 0x05, 0x00, 0x00, 0x00, // 104a mov edi, 5
+    0xe8, 0xac, 0xff, 0xff, 0xff, // 104f call 0x1000
+    0xc3, // 1054 ret
+];
+
+/// The parameter list `text` spells for `func4`, at the first line naming it as `kind` does.
+fn func4_parameters(text: &str, declaration: bool) -> String {
+    let line = (text.lines())
+        .find(|line| line.contains(" func4(") && line.trim_end().ends_with(';') == declaration)
+        .unwrap_or_else(|| panic!("no func4 line: {text}"));
+    let list = &line[line.find("func4(").expect("named") + 6..];
+    let list = &list[..list.find(')').expect("closed")];
+    (list.split(", "))
+        .map(|parameter| {
+            parameter
+                .rsplit_once(" arg")
+                .map_or(parameter, |(ty, _)| ty)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// One signature per callee (D801): the caller declares `func4` as its definition does, at the
+/// lanes its body reads, `u32` for `esi` and `edx`, never `u64` at one site and `u32` at another.
+#[test]
+fn a_caller_declares_a_recursive_callee_as_its_definition_does() {
+    let mut open = OpenProgram::of(Literal::of_code(
+        FUNC4,
+        &[("func4", BASE, 0x3e), ("caller", BASE + 0x40, 0x15)],
+    ));
+    open.analyse_program().expect("it surveys");
+    let mut render = |at| {
+        open.rendered(at)
+            .expect("it renders")
+            .response
+            .output
+            .into_text()
+    };
+    let (definition, caller) = (render(BASE), render(BASE + 0x40));
+    let defined = func4_parameters(&definition, false);
+    assert_eq!(
+        defined,
+        func4_parameters(&caller, true),
+        "{definition}\n{caller}"
+    );
+    assert!(!defined.contains("u64"), "{definition}");
+}
