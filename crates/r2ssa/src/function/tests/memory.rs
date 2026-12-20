@@ -1021,3 +1021,56 @@ fn reads_of_the_same_bytes_under_the_same_memory_are_one_content_in_any_block() 
         "nothing writes the memory between the reads, though they sit in two blocks"
     );
 }
+
+/// `sub rsp, 0x28; mov [rsp + 8], rdi; mov [rsp + 0x10], rsi; lea rdi, [rsp + 8]; mov rcx, rdx;
+/// xor eax, eax; rep stosb; mov rax, [rsp + 0x10]; add rsp, 0x28; ret` under SysV.
+const FILL_BELOW_A_SLOT: &[u8] = &[
+    0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0x7c, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x48, 0x8d,
+    0x7c, 0x24, 0x08, 0x48, 0x89, 0xd1, 0x31, 0xc0, 0xf3, 0xaa, 0x48, 0x8b, 0x44, 0x24, 0x10, 0x48,
+    0x83, 0xc4, 0x28, 0xc3,
+];
+
+/// The fill's extent is `rdx`, so from `rsp + 8` it may reach the slot above it: the escape run
+/// joins both into one object (S27, OPSEM), where reading the fill as placed leaves them two.
+#[test]
+fn a_block_fill_opens_an_escape_run_over_the_slot_above_it() {
+    let machine = r2sleigh_lift::embedded_machine("x86-64").expect("an embedded machine");
+    let (base, mut at, mut blocks) = (0x1000u64, 0x1000u64, Vec::new());
+    while let Some(offset) = usize::try_from(at - base)
+        .ok()
+        .filter(|offset| *offset < FILL_BELOW_A_SLOT.len())
+    {
+        let mut window = FILL_BELOW_A_SLOT[offset..].to_vec();
+        window.resize(window.len().max(16), 0);
+        let block = machine.disasm.lift(&window, at).expect("the bytes lift");
+        at += u64::from(block.size);
+        blocks.push(block);
+    }
+    let rsp = machine.arch.get_register("RSP").expect("RSP");
+    let rsp = CanonicalStorageId::from_varnode(&Varnode::register(rsp.offset, rsp.size));
+    let roles = r2source::SourceMachineRoles::new(None, Some(rsp)).expect("roles");
+    let conventions = r2source::convention::testing::model(r2source::ConventionId::SysVAmd64);
+    let artifact = SsaArtifact::for_decompile_with(
+        &blocks,
+        DecompileInputs {
+            arch: Some(&crate::Arch::new(machine.arch.clone())),
+            machine_roles: roles,
+            conventions: Some(conventions.conventions()),
+            ..Default::default()
+        },
+    )
+    .expect("artifact");
+    let objects = artifact.objects();
+    let object = |offset| {
+        objects.stack_objects.get(&crate::semantic::StackObjectKey {
+            root: StackAddressRoot {
+                base: StackAddressBase::StackPointer,
+                offset,
+            },
+            space: SpaceId::Ram,
+        })
+    };
+    // The run from `rsp + 8` is one object; the slot above it is no object of its own.
+    assert!(object(-0x20).is_some(), "{:?}", objects.stack_objects);
+    assert_eq!(object(-0x18), None, "{:?}", objects.stack_objects);
+}

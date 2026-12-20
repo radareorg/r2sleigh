@@ -805,6 +805,21 @@ mod tests {
             .map(|(_, op)| inert(op))
             .collect::<Vec<_>>();
         assert_eq!(inert, [true, true, false, false, false], "{:?}", ops(&func));
+        // A direct jump keeps control in the check; a call or an indirect jump hands it away.
+        let (target, instruction) = (VarId(0), None);
+        let branch = SSAOp::Branch {
+            target,
+            instruction,
+        };
+        let call = SSAOp::Call {
+            target,
+            instruction,
+        };
+        let indirect = SSAOp::BranchInd {
+            target,
+            instruction,
+        };
+        assert!(super::inert(&branch) && !super::inert(&call) && !super::inert(&indirect));
     }
 
     /// Register arithmetic over entry values is derived from them; a load is not.
