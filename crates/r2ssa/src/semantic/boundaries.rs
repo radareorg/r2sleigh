@@ -3534,20 +3534,28 @@ mod tests {
         parameters: usize,
         integer_results: &[u64],
     ) -> SourceCallBoundaryFact {
-        let artifact = floor_artifact(blocks, floor, past, parameters, integer_results);
+        let case = FloorCase {
+            floor,
+            past,
+            parameters,
+            integer_results,
+            earlier: None,
+        };
+        let artifact = floor_artifact(blocks, case);
         let calls = artifact.facts().boundaries.calls.values();
         calls.last().expect("a call").clone()
     }
 
     /// The artifact `floor_call_of` reads its boundary from.
-    fn floor_artifact(
-        blocks: Vec<(u64, Vec<R2ILOp>)>,
-        floor: bool,
-        past: Option<&[u64]>,
-        parameters: usize,
-        integer_results: &[u64],
-    ) -> crate::SsaArtifact {
+    fn floor_artifact(blocks: Vec<(u64, Vec<R2ILOp>)>, case: FloorCase<'_>) -> crate::SsaArtifact {
         use r2source::convention::SlotClass;
+        let FloorCase {
+            floor,
+            past,
+            parameters,
+            integer_results,
+            earlier,
+        } = case;
         let mut arch = r2il::ArchSpec::new("x86-64");
         arch.addr_size = 8;
         let names = ["rax", "rdi", "rsi", "rdx", "rcx", "xmm0", "xmm1", "cond"];
@@ -3607,17 +3615,38 @@ mod tests {
                 ),
             ),
         };
+        let caller = interface(b"caller", &[]);
+        // The call at 0x1000 to 0x3000 states its result where the case does.
+        let earlier = earlier.map(|result| {
+            let target = CanonicalStorageId::from_varnode(&Varnode::ram(0x3000, 8));
+            let at = r2source::SourceCallSiteIdentity::new(0x1000, target);
+            let model = r2source::ConventionId::SysVAmd64;
+            let revision = caller.revision_identity().to_vec();
+            r2source::SourceCallSiteInterface::new(revision, at, true, model, [], true, result)
+                .expect("the earlier call's interface")
+        });
         crate::SsaArtifact::for_decompile_with(
             &blocks,
             crate::DecompileInputs {
                 arch: Some(&crate::Arch::from(arch)),
-                function_interface: Some(interface(b"caller", &[])),
+                function_interface: Some(caller),
                 conventions: Some(conventions),
+                call_site_interfaces: earlier.into_iter().collect(),
                 callee_interfaces: callee.into_iter().map(|callee| (0x2000, callee)).collect(),
                 ..Default::default()
             },
         )
         .expect("an artifact")
+    }
+
+    /// What `floor_artifact` builds: the callee's floor and what it may read past it, its integer
+    /// parameters, the convention's integer result lanes, and the earlier call's stated result.
+    struct FloorCase<'a> {
+        floor: bool,
+        past: Option<&'a [u64]>,
+        parameters: usize,
+        integer_results: &'a [u64],
+        earlier: Option<SourceCallResult>,
     }
 
     /// A register a floor may read outside the integer slots the count scans is an argument where
@@ -3747,7 +3776,14 @@ mod tests {
     #[test]
     fn each_define_of_a_run_names_its_call_and_nothing_else_does() {
         let ops = vec![call(0x3000), copy(RDI, 5), call(0x2000)];
-        let artifact = floor_artifact(vec![(0x1000, ops)], true, None, 2, &[RAX, RDX]);
+        let case = FloorCase {
+            floor: true,
+            past: None,
+            parameters: 2,
+            integer_results: &[RAX, RDX],
+            earlier: None,
+        };
+        let artifact = floor_artifact(vec![(0x1000, ops)], case);
         let (graph, sites) = (artifact.graph(), artifact.call_sites());
         let entry_values = BTreeMap::new();
         let lookup = FormatForwardingLookup {
@@ -3775,6 +3811,38 @@ mod tests {
             defines >= 4,
             "two calls, each defining more than one lane: {defines}"
         );
+    }
+
+    /// A leftover is an argument only in a lane the earlier call's stated result may occupy: `rdx`
+    /// after a void call or one returning `rax` alone is a clobber, after a pair or no statement not.
+    #[test]
+    fn a_leftover_outside_the_earlier_calls_stated_result_is_no_argument() {
+        let after = |earlier: Option<SourceCallResult>| {
+            let ops = vec![call(0x3000), copy(RDI, 5), copy(RSI, 7), call(0x2000)];
+            let case = FloorCase {
+                floor: true,
+                past: Some(&[RDX]),
+                parameters: 2,
+                integer_results: &[RAX, RDX],
+                earlier,
+            };
+            let artifact = floor_artifact(vec![(0x1000, ops)], case);
+            let calls = artifact.facts().boundaries.calls.values();
+            let boundary = calls.last().expect("a call");
+            (boundary.refusal, boundary.arguments.len())
+        };
+        let gap = Some(CallBoundaryRefusal::Floor {
+            floor: 2,
+            written: 3,
+        });
+        assert_eq!(after(Some(SourceCallResult::Void)), (None, 2));
+        assert_eq!(after(Some(SourceCallResult::register(reg(RAX)))), (None, 2));
+        let pair = SourceCallResult::Pair {
+            low: reg(RAX),
+            high: reg(RDX),
+        };
+        assert_eq!(after(Some(pair)), (gap, 2));
+        assert_eq!(after(None), (gap, 2));
     }
 
     /// A slot written past a floor is unread only where no listed register overlaps it, and a
