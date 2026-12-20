@@ -141,7 +141,8 @@ Reading failures
 - `FACT_DEFAULT` (deny, `fact_default.rs`): a `Default` impl or derive for
   r2source's `Known`, `Account` or `Absence`, or a defaulting `Option` or
   `Result` combinator (`unwrap_or`, `unwrap_or_else`, `unwrap_or_default`,
-  `map_or`, `map_or_else`, `or`, `or_else`, `is_none_or`) that yields one of
+  `map_or`, `map_or_else`, `or`, `or_else`, `is_none_or`), in method or path-call
+  form, that yields one of
   them or reads a value out of `Known::value` or `Known::granted`, directly or
   through immutable `let` bindings, outside tests. A missing fact is `Known::Unknown` with its reason, or a
   `Known::Held` fact under a premise r2engine grants; an index that did not read everything is `Account::Open`,

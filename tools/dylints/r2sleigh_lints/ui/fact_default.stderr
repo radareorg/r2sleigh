@@ -57,14 +57,32 @@ LL |     let _ = copied.map_or(Language::Rust, |l| l);
 error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
   --> $DIR/fact_default.rs:43:13
    |
-LL |     let _ = maybe.unwrap_or(Account::Complete);
-   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL |     let _ = Option::unwrap_or(fact.value().copied(), Language::C);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
   --> $DIR/fact_default.rs:44:13
    |
+LL |     let _ = Option::unwrap_or(Option::map(Known::value(&fact), |l| *l), Language::Rust);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
+  --> $DIR/fact_default.rs:46:13
+   |
+LL |     let _ = maybe.unwrap_or(Account::Complete);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
+  --> $DIR/fact_default.rs:47:13
+   |
 LL |     let _ = also.map_or(Account::Complete, |account| account);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: aborting due to 11 previous errors
+error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
+  --> $DIR/fact_default.rs:48:13
+   |
+LL |     let _ = Option::unwrap_or(None::<Account<Cause>>, Account::Complete);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 14 previous errors
 

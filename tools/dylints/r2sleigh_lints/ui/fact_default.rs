@@ -39,14 +39,19 @@ fn defaults(
     let read = fact.granted();
     let copied = read.copied();
     let _ = copied.map_or(Language::Rust, |l| l);
+    // The path-call form of a combinator is the same forged fact.
+    let _ = Option::unwrap_or(fact.value().copied(), Language::C);
+    let _ = Option::unwrap_or(Option::map(Known::value(&fact), |l| *l), Language::Rust);
     // A defaulted index account claims completeness nothing states.
     let _ = maybe.unwrap_or(Account::Complete);
     let _ = also.map_or(Account::Complete, |account| account);
+    let _ = Option::unwrap_or(None::<Account<Cause>>, Account::Complete);
     // A plain option that never was a fact may default.
     let _ = width.unwrap_or(8);
     let _ = width.map_or(8, |width| width);
     let plain = width;
     let _ = plain.unwrap_or(8);
+    let _ = Option::unwrap_or(width, 8);
     let _ = fact.value().is_some_and(|l| *l == Language::C);
     let _ = Settings::default().width;
 }

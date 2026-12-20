@@ -60,10 +60,10 @@ pub fn check_item(cx: &LateContext<'_>, named: &Named, item: &Item<'_>) {
     }
 }
 
-/// A [`DEFAULTING`] combinator that yields an evidence value, or whose receiver reads a value
-/// out of a `Known` (`value`, `granted`).
+/// A [`DEFAULTING`] combinator, in method or path-call form, that yields an evidence value or
+/// whose receiver reads a value out of a `Known` (`value`, `granted`).
 pub fn check_expr<'tcx>(cx: &LateContext<'tcx>, named: &Named, expr: &'tcx Expr<'tcx>) {
-    let ExprKind::MethodCall(_, receiver, ..) = expr.kind else {
+    let Some(receiver) = receiver(expr) else {
         return;
     };
     let defaults = crate::called(cx, expr).and_then(|called| named.item(called));
@@ -83,7 +83,16 @@ pub fn check_expr<'tcx>(cx: &LateContext<'tcx>, named: &Named, expr: &'tcx Expr<
     }
 }
 
-/// Whether the method-call chain ending at `expr`, through immutable `let` bindings, starts from
+/// The receiver of `expr.m(..)`, or the first argument of `Type::m(receiver, ..)`.
+fn receiver<'tcx>(expr: &'tcx Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
+    match expr.kind {
+        ExprKind::MethodCall(_, receiver, ..) => Some(receiver),
+        ExprKind::Call(_, [receiver, ..]) => Some(receiver),
+        _ => None,
+    }
+}
+
+/// Whether the call chain ending at `expr`, through immutable `let` bindings, starts from
 /// `Known::value` or `Known::granted`.
 fn reads_a_known<'tcx>(cx: &LateContext<'tcx>, named: &Named, mut expr: &'tcx Expr<'tcx>) -> bool {
     loop {
@@ -94,9 +103,9 @@ fn reads_a_known<'tcx>(cx: &LateContext<'tcx>, named: &Named, mut expr: &'tcx Ex
         ) {
             return true;
         }
-        match expr.kind {
-            ExprKind::MethodCall(_, receiver, ..) => expr = receiver,
-            _ => return false,
+        match receiver(expr) {
+            Some(receiver) => expr = receiver,
+            None => return false,
         }
     }
 }
