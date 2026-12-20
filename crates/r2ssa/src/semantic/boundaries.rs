@@ -3530,6 +3530,19 @@ mod tests {
         parameters: usize,
         integer_results: &[u64],
     ) -> SourceCallBoundaryFact {
+        let artifact = floor_artifact(blocks, floor, past, parameters, integer_results);
+        let calls = artifact.facts().boundaries.calls.values();
+        calls.last().expect("a call").clone()
+    }
+
+    /// The artifact `floor_call_of` reads its boundary from.
+    fn floor_artifact(
+        blocks: Vec<(u64, Vec<R2ILOp>)>,
+        floor: bool,
+        past: Option<&[u64]>,
+        parameters: usize,
+        integer_results: &[u64],
+    ) -> crate::SsaArtifact {
         use r2source::convention::SlotClass;
         let mut arch = r2il::ArchSpec::new("x86-64");
         arch.addr_size = 8;
@@ -3590,7 +3603,7 @@ mod tests {
                 ),
             ),
         };
-        let artifact = crate::SsaArtifact::for_decompile_with(
+        crate::SsaArtifact::for_decompile_with(
             &blocks,
             crate::DecompileInputs {
                 arch: Some(&crate::Arch::from(arch)),
@@ -3600,9 +3613,7 @@ mod tests {
                 ..Default::default()
             },
         )
-        .expect("an artifact");
-        let calls = artifact.facts().boundaries.calls.values();
-        calls.last().expect("a call").clone()
+        .expect("an artifact")
     }
 
     /// A register a floor may read outside the integer slots the count scans is an argument where
@@ -3725,6 +3736,35 @@ mod tests {
         });
         assert_eq!(second(&[RAX, RDX]), (floor, 2));
         assert_eq!(second(&[RAX]), (None, 2));
+    }
+
+    /// Every define of a call's run names that call, past the defines before it; a non-define
+    /// names none, even where a call precedes it in the block.
+    #[test]
+    fn each_define_of_a_run_names_its_call_and_nothing_else_does() {
+        let ops = vec![call(0x3000), copy(RDI, 5), call(0x2000)];
+        let artifact = floor_artifact(vec![(0x1000, ops)], true, None, 2, &[RAX, RDX]);
+        let (graph, sites) = (artifact.graph(), artifact.call_sites());
+        let block = graph.block_id_for_addr(0x1000).expect("a block");
+        let insts = graph.op_insts(block);
+        let is_define = |inst: &InstId| matches!(graph.op(*inst), Some(SSAOp::CallDefine { .. }));
+        let mut call = None;
+        let mut defines = 0;
+        for inst in insts {
+            if let Some(site) = sites.by_inst.get(*inst) {
+                call = Some(*site);
+            } else if is_define(inst) {
+                defines += 1;
+                assert_eq!(call_of_define(sites, graph, *inst).ok(), call);
+            } else {
+                let miss = call_of_define(sites, graph, *inst);
+                assert!(matches!(miss, Err(DefineMiss::NotADefine { .. })));
+            }
+        }
+        assert!(
+            defines >= 4,
+            "two calls, each defining more than one lane: {defines}"
+        );
     }
 
     /// A slot written past a floor is unread only where no listed register overlaps it, and a

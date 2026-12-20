@@ -2314,6 +2314,38 @@ fn a_dcgettext_call_reads_exactly_its_three_arguments() {
     assert_eq!(arguments.len(), 3, "{text}");
 }
 
+/// `printf(dcgettext(0, "%d", 5), 7)`: the format is the msgid the translation was handed, read back
+/// from the translation's result to its call, so the count is one trailing argument (D669).
+#[test]
+fn a_translated_format_counts_the_msgid_conversions() {
+    let mut code = vec![0x90u8; 0xb0];
+    code[..0x25].copy_from_slice(&[
+        0x31, 0xff, // 1000 xor edi, edi
+        0x48, 0x8d, 0x35, 0x97, 0x00, 0x00, 0x00, // 1002 lea rsi, [rip + 0x97]: 0x10a0
+        0xba, 0x05, 0x00, 0x00, 0x00, // 1009 mov edx, 5
+        0xe8, 0x6d, 0x00, 0x00, 0x00, // 100e call 0x1080
+        0x48, 0x89, 0xc7, // 1013 mov rdi, rax
+        0xbe, 0x07, 0x00, 0x00, 0x00, // 1016 mov esi, 7
+        0x31, 0xc0, // 101b xor eax, eax
+        0xe8, 0x6e, 0x00, 0x00, 0x00, // 101d call 0x1090
+        0x31, 0xc0, // 1022 xor eax, eax
+        0xc3, // 1024 ret
+    ]);
+    code[0x80..0x86].copy_from_slice(&common::JUMP_STUB);
+    code[0x90..0x96].copy_from_slice(&common::JUMP_STUB);
+    code[0xa0..0xa3].copy_from_slice(b"%d\0");
+    let code = Box::leak(code.into_boxed_slice());
+    let program = Literal::of_code(code, &[("caller", BASE, 0x25)])
+        .importing_through(BASE + 0x80..BASE + 0x86, BASE + 0x88, "dcgettext")
+        .importing("printf")
+        .with_data()
+        .running_on(common::GLIBC);
+    let rendered = OpenProgram::of(program).rendered(BASE).expect("it renders");
+    let text = rendered.response.output.into_text();
+    let arguments = common::call_arguments(&text, "printf").expect("a printf call");
+    assert_eq!(arguments.len(), 2, "{text}");
+}
+
 /// D151's hazard, struct pointer class: a cited prototype naming a struct renders each parameter
 /// with its own type (`strftime`, `utime`), never every one `uint64_t` (D449).
 #[test]
