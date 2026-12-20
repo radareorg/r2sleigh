@@ -33,12 +33,20 @@ fn defaults(
     let _ = fact.value().or(Some(&Language::Rust));
     let _ = fact.value().is_none_or(|l| *l == Language::C);
     let _ = fact.value().ok_or(Cause).unwrap_or(&Language::C);
+    // Binding the read to a local first is the same forged fact.
+    let lang = fact.value();
+    let _ = lang.copied().unwrap_or(Language::C);
+    let read = fact.granted();
+    let copied = read.copied();
+    let _ = copied.map_or(Language::Rust, |l| l);
     // A defaulted index account claims completeness nothing states.
     let _ = maybe.unwrap_or(Account::Complete);
     let _ = also.map_or(Account::Complete, |account| account);
     // A plain option that never was a fact may default.
     let _ = width.unwrap_or(8);
     let _ = width.map_or(8, |width| width);
+    let plain = width;
+    let _ = plain.unwrap_or(8);
     let _ = fact.value().is_some_and(|l| *l == Language::C);
     let _ = Settings::default().width;
 }

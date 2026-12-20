@@ -83,9 +83,11 @@ pub fn check_expr<'tcx>(cx: &LateContext<'tcx>, named: &Named, expr: &'tcx Expr<
     }
 }
 
-/// Whether the method-call chain ending at `expr` starts from `Known::value` or `Known::granted`.
-fn reads_a_known(cx: &LateContext<'_>, named: &Named, mut expr: &Expr<'_>) -> bool {
+/// Whether the method-call chain ending at `expr`, through immutable `let` bindings, starts from
+/// `Known::value` or `Known::granted`.
+fn reads_a_known<'tcx>(cx: &LateContext<'tcx>, named: &Named, mut expr: &'tcx Expr<'tcx>) -> bool {
     loop {
+        expr = clippy_utils::expr_or_init(cx, expr);
         if matches!(
             crate::called(cx, expr).and_then(|called| named.item(called)),
             Some(Known::KnownValue | Known::KnownGranted)
