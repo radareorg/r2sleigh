@@ -738,18 +738,7 @@ fn arguments(
     fixed: usize,
 ) -> Option<Vec<(ValueId, MachineType)>> {
     let width = |value: ValueId| artifact.graph().var(value).size * 8;
-    // A register says its class; an outgoing stack slot carries the value's integer bits.
-    let located = |value: ValueId| match location(certificate, value)? {
-        r2ssa::CallArgumentLocation::Register { storage } => {
-            r2types::storage_class(artifact, *storage)
-        }
-        r2ssa::CallArgumentLocation::Stack { .. }
-        | r2ssa::CallArgumentLocation::Variable { .. } => matches!(width(value), 8 | 16 | 32 | 64)
-            .then(|| MachineType::Integer {
-                width_bits: width(value),
-                signedness: r2ssa::MachineSignedness::Unsigned,
-            }),
-    };
+    let located = |value| r2types::argument_class(artifact, certificate, value);
     certificate
         .argument_values
         .iter()

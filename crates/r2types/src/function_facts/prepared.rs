@@ -195,6 +195,7 @@ pub(crate) fn function_type_matches_source_interface(
     signature: &crate::FunctionType,
     interface: &r2ssa::SourceFunctionInterface,
     ptr_bits: u32,
+    unproven: Option<u32>,
 ) -> bool {
     if ptr_bits == 0 || signature.params.len() != interface.parameters().len() {
         return false;
@@ -226,8 +227,11 @@ pub(crate) fn function_type_matches_source_interface(
         // No return is reached: the header spells the carrier word, and a call leaves nothing.
         (r2ssa::SourceFunctionReturn::Void, CTypeLike::Int { .. }) => interface.no_return_reached(),
         // Typed at each call by the carrier its caller reads (`call_result_type`).
+        // Or declared at the header's carrier word (D201).
         (r2ssa::SourceFunctionReturn::Unproven, CTypeLike::Unknown) => {
-            interface.result_carriers().is_some() || interface.unstated_carrier().is_some()
+            interface.result_carriers().is_some()
+                || interface.unstated_carrier().is_some()
+                || unproven.is_some()
         }
         (r2ssa::SourceFunctionReturn::Register { storage }, ty) => {
             let actual_bits = declaration_type_width_bits(ty, ptr_bits).map(u64::from);
@@ -554,15 +558,16 @@ pub struct SwitchSelectorFact {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallsiteCalleeFacts {
     pub call_site_id: r2ssa::CallSiteId,
-    /// Exact logical signature projected from a callee body in the same
-    /// source-owned capture. Its carrier contract has already been checked
-    /// against this call site by `r2ssa`.
+    /// The callee's one declaration (`FunctionCallsiteFacts::declarations`) where this call reads it.
     pub callee_signature: Option<crate::FunctionType>,
-    /// What that signature's types are read from: a declaration, or a
-    /// recovery of the callee's body.
+    /// What that signature's types are read from: a declaration, or the carriers it was typed at.
     pub callee_signature_types: Option<r2source::Confidence>,
     /// The carrier's bits where the callee's own header is an unproven result.
     pub callee_unproven_bits: Option<u32>,
+    /// The direct callee r2types holds a declaration for (`FunctionCallsiteFacts::declarations`).
+    pub(crate) declaration: Option<u64>,
+    /// Whether this call reads that declaration: its interface, variadic state and result agree.
+    pub(crate) reads_declaration: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -1047,11 +1052,16 @@ pub(crate) fn prepared_callsite_callee_facts(
                 callee_signature: None,
                 callee_signature_types: None,
                 callee_unproven_bits: None,
+                declaration: None,
+                reads_declaration: false,
             };
             (cert.at, facts)
         })
         .collect();
-    FunctionCallsiteFacts { by_callsite }
+    FunctionCallsiteFacts {
+        by_callsite,
+        declarations: BTreeMap::new(),
+    }
 }
 
 pub(crate) fn prepared_call_render_facts(prepared: &r2ssa::SsaArtifact) -> FunctionCallRenderFacts {

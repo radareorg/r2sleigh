@@ -668,7 +668,6 @@ crates/r2ssa/src/recover_interface.rs result_is_return_address 1
 crates/r2ssa/src/recover_interface.rs slot_bytes 1
 crates/r2ssa/src/recover_interface.rs stack_parameters 1
 crates/r2ssa/src/semantic/certificates/call_results.rs CallResultCertificate 1
-crates/r2ssa/src/semantic/certificates/mod.rs CallArgumentCertificate 1
 crates/r2ssa/src/semantic/certificates/mod.rs CallerStackSlotCertificate 1
 crates/r2ssa/src/semantic/certificates/mod.rs LoopCertificate 1
 crates/r2ssa/src/semantic/certificates/mod.rs StackSlotCertificate 1

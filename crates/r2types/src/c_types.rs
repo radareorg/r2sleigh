@@ -11,8 +11,10 @@ use rustc_hash::FxHashMap;
 use crate::{CTypeLike, Signedness};
 
 mod formals;
+pub(crate) use formals::integer;
 pub use formals::{
-    FormalClass, FormalClasses, ResultHeader, agreed_class, held_as, passed_class, storage_class,
+    FormalClass, FormalClasses, ResultHeader, agreed_class, argument_class, held_as, passed_class,
+    storage_class,
 };
 
 /// One entry of [`CTypeFacts`], by its position.

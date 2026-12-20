@@ -86,40 +86,32 @@ impl TypeAnalysis {
         let entry = self.source.function().entry;
         let interface = self.source.machine_context().function_interface();
         let carriers = interface.and_then(r2ssa::SourceFunctionInterface::result_carriers);
-        let Some(signature) = self.signature_for_callers() else {
-            r2il::refusal_evidence!(
-                "callee-signature",
-                "{entry:#x}: no render-authorized signature; certificate={:?}",
-                self.function_facts
-                    .report()
-                    .type_facts()
-                    .signature_certificate
-                    .as_ref()
-                    .map(|c| &c.sources)
-            );
-            return None;
-        };
-        // A result one of two carriers is typed at each call by the carrier its caller reads.
-        let Some(return_type) = signature
-            .ret_type
-            .clone()
-            .or(carriers.map(|_| CTypeLike::Unknown))
-        else {
-            r2il::refusal_evidence!(
-                "callee-signature",
-                "{entry:#x}: the signature has no return type"
-            );
-            return None;
-        };
-        if self.function_facts.report().render().is_none() {
+        let report = self.function_facts.report();
+        if report.render().is_none() {
             r2il::refusal_evidence!("callee-signature", "{entry:#x}: no render facts");
             return None;
         }
-        let params = signature
-            .params
-            .iter()
-            .enumerate()
-            .map(|(slot, parameter)| {
+        let signature = self.signature_for_callers();
+        // A result one of two carriers is typed at each call by the carrier its caller reads;
+        // else every caller declares what the definition's header spells (D350, D801).
+        let ptr_bits = (self.source.machine_context().memory_model()).default_address_bits();
+        let unproven = self.unproven_carrier_bits();
+        let return_type = (signature
+            .as_ref()
+            .and_then(|signature| signature.ret_type.clone()))
+        .or((carriers.is_some() || unproven.is_some()).then_some(CTypeLike::Unknown))
+        .unwrap_or_else(|| {
+            match (report.return_type()).and_then(crate::ReturnTypeFact::declared) {
+                Some(declared) => declared.clone(),
+                None => crate::unstated_word(ptr_bits),
+            }
+        });
+        let slots = match &signature {
+            Some(signature) => signature.params.iter().map(|it| it.ty.is_some()).collect(),
+            None => vec![true; interface?.parameters().len()],
+        };
+        let params = (slots.into_iter().enumerate())
+            .map(|(slot, typed)| {
                 // The interface's projection of the carrier, which r2ssa mints the entry value
                 // at and the header reads, whether or not the body reads it (D801).
                 let carrier_width = match interface?.parameter_logical_value(slot) {
@@ -132,16 +124,14 @@ impl TypeAnalysis {
                     }
                 };
                 let width_bits = carrier_width.checked_mul(8)?;
-                parameter.ty.as_ref()?;
+                typed.then_some(())?;
                 // The header's own fact (D265, D358): an extern spells each slot as it does.
-                let report = self.function_facts.report();
                 Some(
                     crate::function_facts::parameter_fact(&self.source, report, slot, width_bits)
                         .map_or_else(|| CTypeLike::machine_bits(width_bits), |fact| fact.value),
                 )
             })
             .collect::<Option<Vec<_>>>()?;
-        let unproven = self.unproven_carrier_bits();
         // A body's slots bound no caller's type: a callee's derived facts read none of its own
         // callees, so a type reached through one would disagree with its extern (D262).
         let bases = vec![r2source::Basis::CarrierWidth; params.len()];
@@ -155,8 +145,8 @@ impl TypeAnalysis {
                 // to the exact callsite prototype and is attached there.
                 variadic: false,
             },
+            unproven,
         )
-        .map(|signature| signature.with_unproven_bits(unproven))
     }
 
     pub fn type_facts(&self) -> &FunctionTypeFacts {

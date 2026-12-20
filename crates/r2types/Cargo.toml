@@ -13,6 +13,8 @@ r2ssa = { path = "../r2ssa" }
 serde.workspace = true
 
 [dev-dependencies]
+# `#[mutants::skip]` marks code `cargo mutants` must not mutate, with its reason beside it.
+mutants = "0.0.4"
 r2source = { path = "../r2source", features = ["testing"] }
 r2ssa = { path = "../r2ssa", features = ["test-support"] }
 proptest = "1.12"

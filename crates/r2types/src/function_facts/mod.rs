@@ -172,12 +172,35 @@ impl ParamSlotResolver {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FunctionCallsiteFacts {
     pub by_callsite: IdMap<InstId, CallsiteCalleeFacts>,
+    /// Each direct callee's one declaration, keyed by its entry: every call reading it spells
+    /// the same prototype (D350, doc/adr-typed-spelling.md "S3 as built").
+    pub(crate) declarations: BTreeMap<u64, CalleeDeclaration>,
 }
 
 impl FunctionCallsiteFacts {
     pub fn is_empty(&self) -> bool {
         self.by_callsite.is_empty()
     }
+
+    /// The declaration the call at `inst` reads, where its site agrees with it. `O(log C)`.
+    pub(crate) fn declaration(&self, inst: InstId) -> Option<&CalleeDeclaration> {
+        let site = self
+            .by_callsite
+            .get(inst)
+            .filter(|site| site.reads_declaration)?;
+        self.declarations.get(&site.declaration?)
+    }
+}
+
+/// One callee's declaration, a function of the callee alone: its parameters, its result as
+/// the callee states it, whether it is variadic, and what its types are read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CalleeDeclaration {
+    pub(crate) signature: crate::FunctionType,
+    /// A declaration's row, or a recovery of the callee's body.
+    pub(crate) types: r2source::Confidence,
+    /// The carrier's bits where the callee's own header is an unproven result (D201, W46).
+    pub(crate) unproven_bits: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -694,7 +717,221 @@ fn call_result_type(
     (carriers.holds(storage) && matches!(bits, 32 | 64)).then_some(CTypeLike::Float(bits))
 }
 
+/// The operands of a call that reads no declaration of its signed callee, under `R2DEC_TRACE_REFUSAL`.
+#[cfg_attr(test, mutants::skip)] // A diagnostic trace: no fact or output reads it.
+fn trace_unread_declaration(read: bool, target: u64, operands: impl FnOnce() -> String) {
+    if !read {
+        r2il::refusal_evidence!("callee-signature", "call to {target:#x}: {}", operands());
+    }
+}
+
+/// Whether a call that reads its result at `read` reads the declared `declared`: the same type,
+/// or an integer's low part (a pair's first register, the declared width's low bytes).
+fn result_agrees(read: Option<&CTypeLike>, declared: &CTypeLike) -> bool {
+    match (read, declared) {
+        (Some(read), declared) if read == declared => true,
+        (Some(CTypeLike::Int { bits: read, .. }), CTypeLike::Int { bits, .. }) => read < bits,
+        _ => false,
+    }
+}
+
+/// Whether the call at `call_site_id` reads `declaration`, `signature`'s: its interface, variadic
+/// state and result read agree with the callee's.
+fn reads_declaration(
+    source: &r2ssa::SsaArtifact,
+    call_site_id: r2ssa::CallSiteId,
+    signature: &SourceOwnedCalleeSignature,
+    declaration: &CalleeDeclaration,
+    float_slot: Option<r2ssa::CanonicalStorageId>,
+) -> bool {
+    let target = signature.address();
+    let site = source.call_site_interface(call_site_id);
+    let boundary = (source.facts().boundaries.calls).get(&call_site_id);
+    // A call that minted no site interface (a floor callee, D225, or one whose result its
+    // caller leaves open) reads the callee's one signature at its certified boundary (D801).
+    let floor = site.is_none();
+    let same_interface = floor
+        || site
+            .and_then(r2ssa::SourceCallSiteInterface::exact_callee_interface)
+            .is_some_and(|interface| interface == &signature.interface);
+    let site_result = match floor {
+        true => boundary.and_then(|boundary| boundary.result_kind),
+        false => site.map(r2ssa::SourceCallSiteInterface::result),
+    };
+    let variadic = boundary.is_some_and(|boundary| boundary.variadic == Some(true));
+    // An unproven result declares its carrier, whichever lane a call reads (D201).
+    let reads = declaration.unproven_bits.is_some()
+        || site_result.is_none_or(|result| {
+            let read = signature.read_type(result, float_slot);
+            result_agrees(read.as_ref(), &declaration.signature.return_type)
+        });
+    let read = same_interface && variadic == declaration.signature.variadic && reads;
+    trace_unread_declaration(read, target, || {
+        format!(
+            "same_interface={same_interface} variadic={variadic} reads={reads} site={site_result:?}"
+        )
+    });
+    read
+}
+
+/// A callee no signature states is declared from its calls' own carriers, one join per callee: a
+/// call that states another declaration leaves it none (D350).
+fn join_unsigned_declarations(
+    source: &r2ssa::SsaArtifact,
+    declarations: &mut BTreeMap<u64, CalleeDeclaration>,
+    unsigned: Vec<(&mut CallsiteCalleeFacts, u64)>,
+) {
+    let mut joined = BTreeMap::<u64, Option<CalleeDeclaration>>::new();
+    let stated = (unsigned.into_iter())
+        .map(|(arguments, target)| {
+            let declared = site_declaration(source, arguments.call_site_id);
+            let held = joined.entry(target).or_insert_with(|| declared.clone());
+            if *held != declared {
+                *held = None;
+            }
+            (arguments, target, declared)
+        })
+        .collect::<Vec<_>>();
+    for (arguments, target, declared) in stated {
+        let one = joined.get(&target).cloned().flatten();
+        // A call that states none leaves its callee undeclared, not disputed.
+        arguments.declaration = (declared.is_some() || one.is_some()).then_some(target);
+        arguments.reads_declaration = one
+            .as_ref()
+            .is_some_and(|one| declared.as_ref() == Some(one));
+        if let Some(one) = one {
+            declarations.entry(target).or_insert(one);
+        }
+    }
+}
+
+/// The declaration one call states of a callee no signature states: each argument and its result
+/// at the carrier r2ssa states, as the header of a body nobody typed spells it (D265, D307).
+fn site_declaration(
+    source: &r2ssa::SsaArtifact,
+    site: r2ssa::CallSiteId,
+) -> Option<CalleeDeclaration> {
+    let boundary = source.facts().boundaries.calls.get(&site);
+    let certificate = source.certificates().callsites.get(&site);
+    let (boundary, certificate) = (boundary?, certificate?);
+    if boundary.variadic == Some(true) {
+        return None;
+    }
+    let params = (certificate.argument_values.iter())
+        .map(|value| {
+            let class = crate::argument_class(source, certificate, *value)?;
+            Some(crate::unstated_class(&crate::class_type(&class)?))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let result = match source.call_site_interface(site) {
+        Some(site) => site.result(),
+        None => boundary.result_kind?,
+    };
+    let (return_type, unproven_bits) = match result {
+        r2ssa::SourceCallResult::Void => (CTypeLike::Void, None),
+        r2ssa::SourceCallResult::Register { storage, .. } => (
+            crate::class_type(&crate::storage_class(source, storage)?)?,
+            None,
+        ),
+        r2ssa::SourceCallResult::Pair { low, high } => {
+            let bits = (low.size + high.size) * 8;
+            (crate::class_type(&crate::c_types::integer(bits))?, None)
+        }
+        r2ssa::SourceCallResult::Unproven { integer, .. }
+        | r2ssa::SourceCallResult::Unstated { carrier: integer } => {
+            let bits = integer.size * 8;
+            (crate::unproven_result(bits), Some(bits))
+        }
+    };
+    let bases = vec![r2source::Basis::CarrierWidth; params.len()];
+    Some(CalleeDeclaration {
+        signature: crate::FunctionType {
+            return_type,
+            params,
+            bases,
+            variadic: false,
+        },
+        unproven_bits,
+        types: r2source::Confidence::of(r2source::Basis::CarrierWidth),
+    })
+}
+
 impl SourceOwnedCalleeSignature {
+    /// The callee's one declaration: its result typed from its own interface, as every call to
+    /// it reads it; `None` where neither the signature nor a carrier states a result.
+    fn declaration(
+        &self,
+        results: r2source::convention::TypedResults,
+    ) -> Option<CalleeDeclaration> {
+        // The callee's own result, as a call reading the whole of it reads it.
+        let own = match self.interface.return_kind() {
+            r2ssa::SourceFunctionReturn::Register { storage } => {
+                let width = r2source::SourceResultWidth::whole(storage);
+                Some(r2ssa::SourceCallResult::Register { storage, width })
+            }
+            r2ssa::SourceFunctionReturn::Pair { low, high } => {
+                Some(r2ssa::SourceCallResult::Pair { low, high })
+            }
+            r2ssa::SourceFunctionReturn::Void | r2ssa::SourceFunctionReturn::Unproven => None,
+        };
+        let return_type = match (&self.signature.return_type, own) {
+            // A result no declaration states is the integer carrier's word (D201, D330).
+            (CTypeLike::Unknown, _) => {
+                let carriers = self.interface.result_carriers();
+                let integer = carriers
+                    .map(|carriers| carriers.integer)
+                    .or(results.integer);
+                carrier_word(None, self.unproven_bits.or_else(|| Some(integer?.size * 8)))?
+            }
+            (_, Some(result)) => self.read_type(result, results.float)?,
+            (declared, None) => declared.clone(),
+        };
+        let mut signature = self.signature.clone();
+        signature.return_type = return_type;
+        // A declared callee's own prototype states it; a body's interface, as its header does.
+        signature.variadic |= self.interface.is_variadic();
+        Some(CalleeDeclaration {
+            signature,
+            types: self.interface.types().clone(),
+            unproven_bits: self.unproven_bits,
+        })
+    }
+
+    /// The type a call reading `result` takes it at, as the callee's interface states it.
+    fn read_type(
+        &self,
+        result: r2ssa::SourceCallResult,
+        float_slot: Option<r2ssa::CanonicalStorageId>,
+    ) -> Option<CTypeLike> {
+        let pair_callee = matches!(
+            self.interface.return_kind(),
+            r2ssa::SourceFunctionReturn::Pair { .. }
+        );
+        match (result, &self.signature.return_type) {
+            (r2ssa::SourceCallResult::Void, _) => Some(CTypeLike::Void),
+            // A `void` callee whose result a call reads is not that call's declaration.
+            (_, CTypeLike::Void) => None,
+            // A declaration's own type for the value wins (doc/adr-language-profile.md).
+            (
+                r2ssa::SourceCallResult::Pair { .. },
+                declared @ (CTypeLike::Struct(_) | CTypeLike::Union(_)),
+            ) => Some(declared.clone()),
+            (r2ssa::SourceCallResult::Pair { .. }, _) => call_result_type(&self.interface, result),
+            // A call that reads only a pair's first register takes that half alone.
+            (_, _) if pair_callee => call_result_type(&self.interface, result),
+            (_, CTypeLike::Unknown) => carrier_word(Some(result), self.unproven_bits)
+                .or_else(|| call_result_type(&self.interface, result)),
+            // The convention's float register read at a float's width is that float, whatever
+            // carrier-width integer the callee's body spells (doc/adr-resolved-bodies.md).
+            (r2ssa::SourceCallResult::Register { storage, .. }, CTypeLike::Int { bits, .. })
+                if float_lane(float_slot, storage) && *bits == storage.size * 8 =>
+            {
+                Some(CTypeLike::Float(*bits))
+            }
+            (_, declared) => Some(declared.clone()),
+        }
+    }
+
     /// Derive a callee's C signature certificate from the body that owns it.
     ///
     /// The body is read here and not retained. What proves this signature
@@ -705,16 +942,12 @@ impl SourceOwnedCalleeSignature {
     pub(crate) fn new(
         source: &Arc<r2ssa::SsaArtifact>,
         signature: crate::FunctionType,
+        unproven_bits: Option<u32>,
     ) -> Option<Self> {
         let interface = source.machine_context().function_interface()?.clone();
-        let matches = function_type_matches_source_interface(
-            &signature,
-            &interface,
-            source
-                .machine_context()
-                .memory_model()
-                .default_address_bits(),
-        );
+        let ptr_bits = (source.machine_context().memory_model()).default_address_bits();
+        let matches =
+            function_type_matches_source_interface(&signature, &interface, ptr_bits, unproven_bits);
         if !matches {
             r2il::refusal_evidence!(
                 "callee-signature",
@@ -728,15 +961,8 @@ impl SourceOwnedCalleeSignature {
             address: source.function().entry,
             interface,
             signature,
-            unproven_bits: None,
+            unproven_bits,
         })
-    }
-
-    /// The same signature, its result the unproven carrier of `bits` its own header spells.
-    #[must_use]
-    pub(crate) const fn with_unproven_bits(mut self, bits: Option<u32>) -> Self {
-        self.unproven_bits = bits;
-        self
     }
 
     /// A signature the program's own declarations state, for a callee whose
@@ -754,7 +980,7 @@ impl SourceOwnedCalleeSignature {
         signature: crate::FunctionType,
         address_bits: u32,
     ) -> Option<Self> {
-        if !function_type_matches_source_interface(&signature, &interface, address_bits) {
+        if !function_type_matches_source_interface(&signature, &interface, address_bits, None) {
             r2il::refusal_evidence!(
                 "callee-signature",
                 "{address:#x}: the declared signature {signature:?} does not match the interface \
@@ -1137,7 +1363,10 @@ fn callsite_signatures(
 ) -> BTreeMap<r2ssa::CallSiteId, crate::FunctionType> {
     let mut signatures = BTreeMap::new();
     for (callsite, arguments) in &callsites.by_callsite {
-        let Some(signature) = arguments.callee_signature.as_ref().or_else(|| {
+        let declared = callsites
+            .declaration(callsite)
+            .map(|declared| &declared.signature);
+        let Some(signature) = declared.or_else(|| {
             resolution
                 .identity_for_callsite(callsite)
                 .and_then(crate::CalleeIdentity::known_signature)
@@ -1233,100 +1462,68 @@ impl FunctionFacts {
         (!self.callsites.is_empty()).then_some(&self.callsites)
     }
 
-    /// Each direct call site's callee signature, where the callee's own interface is the site's.
+    /// Each direct callee's one declaration (D350), and each call site that reads it: one whose
+    /// interface, variadic state and result read agree with the callee's. `O(S log C)`.
     fn apply_callsite_callee_signatures(
         source: &r2ssa::SsaArtifact,
         callsites: &mut FunctionCallsiteFacts,
         signatures: &BTreeMap<u64, SourceOwnedCalleeSignature>,
     ) {
-        for arguments in callsites.by_callsite.values_mut() {
+        let results = (source.machine_context().convention()).map_or(
+            r2source::convention::TypedResults {
+                integer: None,
+                float: None,
+                second: None,
+            },
+            r2source::ConventionModel::results,
+        );
+        let float_slot = results.float;
+        let FunctionCallsiteFacts {
+            by_callsite,
+            declarations,
+        } = callsites;
+        // A function of `signatures` alone: a second application replaces the first.
+        declarations.clear();
+        let mut unsigned = Vec::new();
+        for arguments in by_callsite.values_mut() {
+            (arguments.declaration, arguments.reads_declaration) = (None, false);
             let certificate = source.certificates().callsites.get(&arguments.call_site_id);
             let Some(target) = certificate.and_then(|certificate| certificate.direct_target) else {
                 continue;
             };
             let Some(signature) = signatures.get(&target) else {
+                unsigned.push((arguments, target));
                 continue;
             };
-            let site = source.call_site_interface(arguments.call_site_id);
-            let boundary = (source.facts().boundaries.calls).get(&arguments.call_site_id);
-            // A call that minted no site interface (a floor callee, D225, or one whose result its
-            // caller leaves open) reads the callee's one signature at its certified boundary (D801).
-            let floor = site.is_none();
-            let same_interface = floor
-                || site
-                    .and_then(r2ssa::SourceCallSiteInterface::exact_callee_interface)
-                    .is_some_and(|interface| interface == &signature.interface);
-            let site_result = match floor {
-                true => boundary.and_then(|boundary| boundary.result_kind),
-                false => site.map(r2ssa::SourceCallSiteInterface::result),
+            let declaration = match declarations.entry(target) {
+                std::collections::btree_map::Entry::Occupied(held) => Some(held.into_mut()),
+                std::collections::btree_map::Entry::Vacant(empty) => signature
+                    .declaration(results)
+                    .map(|declaration| empty.insert(declaration)),
             };
-            // A call that takes a pair takes the type of both halves, whatever the callee's own
-            // signature says of its first register.
-            let float_slot =
-                (source.machine_context().convention()).and_then(|model| model.results().float);
-            let pair_callee = matches!(
-                signature.interface.return_kind(),
-                r2ssa::SourceFunctionReturn::Pair { .. }
-            );
-            let return_type = match (site_result, &signature.signature.return_type) {
-                // A declaration's own type for the value wins (doc/adr-language-profile.md).
-                (
-                    Some(r2ssa::SourceCallResult::Pair { .. }),
-                    declared @ (CTypeLike::Struct(_) | CTypeLike::Union(_)),
-                ) => Some(declared.clone()),
-                (Some(result @ r2ssa::SourceCallResult::Pair { .. }), _) => {
-                    call_result_type(&signature.interface, result)
-                }
-                // A call that reads only a pair's first register takes that half alone.
-                (Some(result), _) if pair_callee => call_result_type(&signature.interface, result),
-                (_, CTypeLike::Unknown) => carrier_word(site_result, signature.unproven_bits)
-                    .or_else(|| {
-                        site_result
-                            .and_then(|result| call_result_type(&signature.interface, result))
-                    }),
-                // The convention's float register read at a float's width is that float, whatever
-                // carrier-width integer the callee's body spells (doc/adr-resolved-bodies.md).
-                (
-                    Some(r2ssa::SourceCallResult::Register { storage, .. }),
-                    CTypeLike::Int { bits, .. },
-                ) if float_lane(float_slot, storage) && *bits == storage.size * 8 => {
-                    Some(CTypeLike::Float(*bits))
-                }
-                (_, declared) => Some(declared.clone()),
+            let Some(declaration) = declaration else {
+                unsigned.push((arguments, target));
+                continue;
             };
-            if same_interface
-                && signature.address() == target
-                && let Some(return_type) = return_type
-            {
-                let mut logical_signature = signature.signature.clone();
-                logical_signature.return_type = return_type;
-                logical_signature.variadic =
-                    boundary.is_some_and(|boundary| boundary.variadic == Some(true));
-                arguments.callee_signature = Some(logical_signature);
-                arguments.callee_signature_types = Some(signature.interface.types().clone());
-                arguments.callee_unproven_bits = signature.unproven_bits;
-            } else {
-                let site = source
-                    .call_site_interface(arguments.call_site_id)
-                    .and_then(r2ssa::SourceCallSiteInterface::exact_callee_interface);
-                r2il::refusal_evidence!(
-                    "callee-signature",
-                    "call to {target:#x}: same_interface={same_interface} signature_address={:#x} site={:?} signature_interface={:?}",
-                    signature.address(),
-                    site.map(|i| (
-                        i.parameters().len(),
-                        i.return_kind(),
-                        i.body_proven_format_parameter(),
-                        i.revision_identity().len()
-                    )),
-                    (
-                        signature.interface.parameters().len(),
-                        signature.interface.return_kind(),
-                        signature.interface.body_proven_format_parameter(),
-                        signature.interface.revision_identity().len()
-                    )
+            arguments.declaration = Some(target);
+            arguments.reads_declaration = signature.address() == target
+                && reads_declaration(
+                    source,
+                    arguments.call_site_id,
+                    signature,
+                    declaration,
+                    float_slot,
                 );
-            }
+        }
+        join_unsigned_declarations(source, declarations, unsigned);
+        // Each call reading its callee's declaration carries it, for r2dec's per-call reads.
+        for arguments in by_callsite.values_mut() {
+            let declared = (arguments.declaration)
+                .filter(|_| arguments.reads_declaration)
+                .and_then(|callee| declarations.get(&callee));
+            arguments.callee_signature = declared.map(|declared| declared.signature.clone());
+            arguments.callee_signature_types = declared.map(|declared| declared.types.clone());
+            arguments.callee_unproven_bits = declared.and_then(|declared| declared.unproven_bits);
         }
     }
 

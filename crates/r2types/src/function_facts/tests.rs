@@ -1133,8 +1133,8 @@ fn an_implicit_call_read_keeps_its_entry_value_as_a_certified_parameter() {
     assert_eq!(
         facts
             .callsites()
-            .and_then(|facts| facts.by_callsite.get(callsite))
-            .and_then(|facts| facts.callee_signature.as_ref()),
+            .and_then(|facts| facts.declaration(callsite))
+            .map(|declared| &declared.signature),
         None,
         "an exact carrier interface does not prove the callee's C signedness"
     );
@@ -1157,7 +1157,7 @@ fn an_implicit_call_read_keeps_its_entry_value_as_a_certified_parameter() {
         variadic: false,
     };
     let source_owned_signature =
-        SourceOwnedCalleeSignature::new(&callee_source, signed_signature.clone())
+        SourceOwnedCalleeSignature::new(&callee_source, signed_signature.clone(), None)
             .expect("logical type fits the exact low-bit carrier");
     FunctionFacts::apply_callsite_callee_signatures(
         &prepared,
@@ -1167,8 +1167,8 @@ fn an_implicit_call_read_keeps_its_entry_value_as_a_certified_parameter() {
     assert_eq!(
         facts
             .callsites()
-            .and_then(|facts| facts.by_callsite.get(callsite))
-            .and_then(|facts| facts.callee_signature.as_ref()),
+            .and_then(|facts| facts.declaration(callsite))
+            .map(|declared| &declared.signature),
         Some(&signed_signature),
         "only the retained callee body may add logical signedness"
     );
@@ -1198,6 +1198,8 @@ fn prepared_decompile_evidence_replaces_detached_source_dependent_rows() {
         callee_signature: None,
         callee_unproven_bits: Some(32),
         callee_signature_types: None,
+        declaration: Some(0x402000),
+        reads_declaration: true,
     };
     let sentinel_render = CallsiteRenderFact {
         callsite,
@@ -1222,6 +1224,7 @@ fn prepared_decompile_evidence_replaces_detached_source_dependent_rows() {
     let mut facts = FunctionFacts::default()
         .with_callsites(FunctionCallsiteFacts {
             by_callsite: r2ssa::dense::IdMap::from_iter([(callsite, sentinel_callsite.clone())]),
+            declarations: BTreeMap::new(),
         })
         .with_call_render(FunctionCallRenderFacts {
             by_callsite: r2ssa::dense::IdMap::from_iter([(callsite, sentinel_render.clone())]),
@@ -2602,58 +2605,150 @@ fn a_callee_signature_spells_an_unread_parameter_at_its_interface_carrier() {
     };
     assert_eq!(
         analysis.source_owned_callee_signature(),
-        SourceOwnedCalleeSignature::new(&source, expected)
+        SourceOwnedCalleeSignature::new(&source, expected, None)
     );
+    // An unproven result with no carriers states its carrier at every call, not a header's type.
+    let source = low_half_parameters_reading_the_first(true);
+    let request = crate::TypeAnalysisRequest::new(
+        Arc::clone(&source),
+        crate::ParsedExternalContext::default(),
+    )
+    .expect("a request");
+    let analysis = crate::build_source_owned_type_analysis(request).expect("an analysis");
+    let signature = analysis
+        .source_owned_callee_signature()
+        .expect("a signature");
+    assert_eq!(signature.signature.return_type, CTypeLike::Unknown);
 }
 
-/// The result `f`'s call at 0x401000 declares, `f` the callee of
-/// `low_half_parameters_reading_the_first(true)` with no site interface or one reading `site`.
-fn declared_result_of_an_unstated_callee(
-    site: Option<r2ssa::SourceCallResult>,
-) -> Option<CTypeLike> {
+/// The result each of `f`'s calls to `low_half_parameters_reading_the_first(true)` declares, one
+/// per `sites` entry at 0x401000 + 5i reading that result (none: no site interface).
+fn declared_results_of_an_unstated_callee(
+    sites: &[Option<r2ssa::SourceCallResult>],
+    signed: bool,
+) -> Vec<Option<CTypeLike>> {
+    (declarations_of_an_unstated_callee(sites, signed).into_iter())
+        .map(|declared| declared.map(|declared| declared.return_type))
+        .collect()
+}
+
+/// The prototype each call `declared_results_of_an_unstated_callee` makes declares.
+fn declarations_of_an_unstated_callee(
+    sites: &[Option<r2ssa::SourceCallResult>],
+    signed: bool,
+) -> Vec<Option<crate::FunctionType>> {
+    let (prepared, facts) = calls_to_an_unstated_callee(sites, UnstatedCallee::signed(signed));
+    (0..sites.len())
+        .map(|call| {
+            let callsite = inst_at(&prepared, 0x401000 + 5 * call as u64, 0);
+            let declared = (facts.callsites()).and_then(|facts| facts.declaration(callsite));
+            declared.map(|declared| declared.signature.clone())
+        })
+        .collect()
+}
+
+/// How `calls_to_an_unstated_callee` states its callee.
+#[derive(Clone, Copy)]
+struct UnstatedCallee {
+    /// The callee's signature is known.
+    signed: bool,
+    /// Each site interface carries the signed callee's interface.
+    exact: bool,
+    /// The signature is variadic.
+    variadic: bool,
+}
+
+impl UnstatedCallee {
+    const fn signed(signed: bool) -> Self {
+        Self {
+            signed,
+            exact: signed,
+            variadic: false,
+        }
+    }
+}
+
+/// `f`'s calls of `declared_results_of_an_unstated_callee` and its facts.
+fn calls_to_an_unstated_callee(
+    sites: &[Option<r2ssa::SourceCallResult>],
+    callee: UnstatedCallee,
+) -> (r2ssa::SsaArtifact, FunctionFacts) {
+    let UnstatedCallee {
+        signed, variadic, ..
+    } = callee;
+    let callee_body = low_half_parameters_reading_the_first(true);
+    let unknown = crate::FunctionType {
+        return_type: CTypeLike::Unknown,
+        params: vec![crate::unstated_word(32), crate::unstated_word(32)],
+        bases: vec![r2source::Basis::CarrierWidth; 2],
+        variadic,
+    };
+    let signature = SourceOwnedCalleeSignature::new(&callee_body, unknown, Some(32))
+        .expect("the callee's signature");
+    let at = |call: usize| 0x401000 + 5 * call as u64;
+    let blocks = (0..sites.len())
+        .map(|call| {
+            let mut block = R2ILBlock::new(at(call), 5);
+            block.stamp_instruction(0, at(call));
+            block.push(R2ILOp::Call {
+                target: Varnode::constant(0x402000, 8),
+            });
+            block
+        })
+        .collect::<Vec<_>>();
+    let prepared = match sites.iter().all(Option::is_none) {
+        true => x86_stack_home_prepared(&blocks),
+        false => prepared_at_site_interfaces(&blocks, sites, &signature, callee),
+    };
+    let mut facts = FunctionFacts::default();
+    facts.attach_prepared_decompile_evidence(&prepared);
+    FunctionFacts::apply_callsite_callee_signatures(
+        &prepared,
+        &mut facts.callsites,
+        &BTreeMap::from_iter(signed.then_some((0x402000, signature))),
+    );
+    (prepared, facts)
+}
+
+/// `blocks` under a caller whose calls mint site interfaces reading `sites`' results.
+fn prepared_at_site_interfaces(
+    blocks: &[R2ILBlock],
+    sites: &[Option<r2ssa::SourceCallResult>],
+    signature: &SourceOwnedCalleeSignature,
+    callee: UnstatedCallee,
+) -> r2ssa::SsaArtifact {
+    let UnstatedCallee { signed, exact, .. } = callee;
     let register = |offset| r2ssa::CanonicalStorageId {
         space: r2ssa::CanonicalStorageSpace::Register,
         offset,
         size: 8,
     };
-    let callee = low_half_parameters_reading_the_first(true);
-    let unknown = crate::FunctionType {
-        return_type: CTypeLike::Unknown,
-        params: vec![crate::unstated_word(32), crate::unstated_word(32)],
-        bases: vec![r2source::Basis::CarrierWidth; 2],
-        variadic: false,
+    let at = |call: usize| 0x401000 + 5 * call as u64;
+    let revision = b"caller".to_vec();
+    let caller = r2ssa::SourceFunctionInterface::new_exact(
+        revision.clone(),
+        r2source::ConventionId::SysVAmd64,
+        [],
+        r2ssa::SourceFunctionReturn::Void,
+        [],
+    )
+    .and_then(|interface| interface.with_return_address_storage(register(0x30)))
+    .and_then(|interface| interface.with_stack_pointer_storage(register(0x28)))
+    .expect("the caller's interface");
+    let target = r2ssa::CanonicalStorageId {
+        space: r2ssa::CanonicalStorageSpace::Constant,
+        offset: 0x402000,
+        size: 8,
     };
-    let signature = SourceOwnedCalleeSignature::new(&callee, unknown)
-        .expect("the callee's signature")
-        .with_unproven_bits(Some(32));
-    let mut block = R2ILBlock::new(0x401000, 4);
-    block.stamp_instruction(0, 0x401000);
-    block.push(R2ILOp::Call {
-        target: Varnode::constant(0x402000, 8),
-    });
-    let prepared = match site {
-        None => x86_stack_home_prepared(&[block]),
-        Some(result) => {
-            let revision = b"caller".to_vec();
-            let caller = r2ssa::SourceFunctionInterface::new_exact(
+    let calls = (sites.iter().enumerate())
+        .filter_map(|(call, site)| Some((call, (*site)?)))
+        .map(|(call, result)| {
+            // The fixture states no convention, so an unsigned callee's register has no class.
+            let passed = if signed { &[0x10, 0x18][..] } else { &[][..] };
+            let arguments = passed.iter().copied().zip(0..);
+            r2ssa::SourceCallSiteInterface::new(
                 revision.clone(),
-                r2source::ConventionId::SysVAmd64,
-                [],
-                r2ssa::SourceFunctionReturn::Void,
-                [],
-            )
-            .and_then(|interface| interface.with_return_address_storage(register(0x30)))
-            .and_then(|interface| interface.with_stack_pointer_storage(register(0x28)))
-            .expect("the caller's interface");
-            let target = r2ssa::CanonicalStorageId {
-                space: r2ssa::CanonicalStorageSpace::Constant,
-                offset: 0x402000,
-                size: 8,
-            };
-            let arguments = [0x10, 0x18].into_iter().zip(0..);
-            let call = r2ssa::SourceCallSiteInterface::new(
-                revision,
-                r2ssa::SourceCallSiteIdentity::new(0x401000, target),
+                r2ssa::SourceCallSiteIdentity::new(at(call), target),
                 true,
                 r2source::ConventionId::SysVAmd64,
                 arguments
@@ -2661,32 +2756,36 @@ fn declared_result_of_an_unstated_callee(
                 false,
                 result,
             )
-            .and_then(|call| call.with_exact_callee_interface(signature.interface.clone()))
-            .expect("the call's interface");
-            x86_stack_home_under(&[block], Some(caller), vec![call]).expect("prepared")
-        }
-    };
-    let mut facts = FunctionFacts::default();
-    facts.attach_prepared_decompile_evidence(&prepared);
-    FunctionFacts::apply_callsite_callee_signatures(
-        &prepared,
-        &mut facts.callsites,
-        &BTreeMap::from([(0x402000, signature)]),
-    );
-    let callsite = inst_at(&prepared, 0x401000, 0);
-    let declared = (facts.callsites()).and_then(|facts| facts.by_callsite.get(callsite));
-    declared.and_then(|facts| Some(facts.callee_signature.as_ref()?.return_type.clone()))
+            .and_then(|call| match exact {
+                true => call.with_exact_callee_interface(signature.interface.clone()),
+                false => Ok(call),
+            })
+            .expect("the call's interface")
+        })
+        .collect();
+    x86_stack_home_under(blocks, Some(caller), calls).expect("prepared")
 }
 
-/// A call declares an unstated callee's result as its header's carrier word where it mints no
-/// site interface, and as the carrier its site reads where it does (D201, D801).
+/// The result `f`'s one call declares (`declared_results_of_an_unstated_callee`).
+fn declared_result_of_an_unstated_callee(
+    site: Option<r2ssa::SourceCallResult>,
+    signed: bool,
+) -> Option<CTypeLike> {
+    declared_results_of_an_unstated_callee(&[site], signed).remove(0)
+}
+
+/// Every call declares an unstated callee's result as its header's carrier word, whether it
+/// mints no site interface or reads a wider carrier: one declaration per callee (D350, D201).
 #[test]
-fn a_call_declares_an_unstated_result_as_its_header_or_its_site_reads_it() {
+fn every_call_declares_an_unstated_result_as_its_header_does() {
     let word = |bits| CTypeLike::Int {
         bits,
         signedness: crate::Signedness::Unsigned,
     };
-    assert_eq!(declared_result_of_an_unstated_callee(None), Some(word(32)));
+    assert_eq!(
+        declared_result_of_an_unstated_callee(None, true),
+        Some(word(32))
+    );
     let carrier = r2ssa::CanonicalStorageId {
         space: r2ssa::CanonicalStorageSpace::Register,
         offset: 0,
@@ -2694,9 +2793,79 @@ fn a_call_declares_an_unstated_result_as_its_header_or_its_site_reads_it() {
     };
     let unstated = r2ssa::SourceCallResult::Unstated { carrier };
     assert_eq!(
-        declared_result_of_an_unstated_callee(Some(unstated)),
-        Some(word(64))
+        declared_result_of_an_unstated_callee(Some(unstated), true),
+        Some(word(32))
     );
+    // No signature: the call's own carrier, as the typedef that claims no type (D307).
+    assert_eq!(
+        declared_result_of_an_unstated_callee(Some(unstated), false),
+        Some(crate::unproven_result(64))
+    );
+}
+
+/// One declaration per callee (D350): two calls to an unsigned callee reading different carriers
+/// leave it none at either, in either order; calls that agree declare it once.
+#[test]
+fn calls_stating_two_declarations_of_one_callee_leave_it_none() {
+    let rax = r2ssa::CanonicalStorageId {
+        space: r2ssa::CanonicalStorageSpace::Register,
+        offset: 0,
+        size: 8,
+    };
+    let eax = r2ssa::CanonicalStorageId { size: 4, ..rax };
+    let wide = r2ssa::SourceCallResult::Unstated { carrier: rax };
+    let narrow = r2ssa::SourceCallResult::Unstated { carrier: eax };
+    for sites in [[Some(wide), Some(narrow)], [Some(narrow), Some(wide)]] {
+        assert_eq!(
+            declared_results_of_an_unstated_callee(&sites, false),
+            vec![None, None]
+        );
+        // Disputed, not undeclared: each call still names the callee r2types holds no declaration of.
+        let (prepared, facts) = calls_to_an_unstated_callee(&sites, UnstatedCallee::signed(false));
+        let callsites = facts.callsites().expect("the calls' facts");
+        for call in 0..2 {
+            let site = callsites
+                .by_callsite
+                .get(inst_at(&prepared, 0x401000 + 5 * call, 0));
+            assert_eq!(site.and_then(|site| site.declaration), Some(0x402000));
+        }
+    }
+    let agreed = declarations_of_an_unstated_callee(&[Some(wide), Some(wide)], false);
+    for declared in agreed {
+        let declared = declared.expect("one declaration");
+        assert_eq!(declared.return_type, crate::unproven_result(64));
+        assert!(declared.params.is_empty() && !declared.variadic);
+    }
+    // A pair's two registers are one integer of both widths (doc/adr-language-profile.md).
+    let rdx = r2ssa::CanonicalStorageId {
+        offset: 0x10,
+        ..rax
+    };
+    let pair = r2ssa::SourceCallResult::Pair {
+        low: rax,
+        high: rdx,
+    };
+    assert_eq!(
+        declared_results_of_an_unstated_callee(&[Some(pair)], false),
+        vec![Some(CTypeLike::uint(128))]
+    );
+}
+
+/// A call reads a declared result where it reads that type or a narrower integer's low part.
+#[test]
+fn a_call_reads_a_declared_result_at_it_or_its_low_part() {
+    let (int32, int64) = (CTypeLike::uint(32), CTypeLike::uint(64));
+    assert!(super::result_agrees(Some(&int64), &int64));
+    assert!(super::result_agrees(Some(&int32), &int64));
+    assert!(!super::result_agrees(Some(&int64), &int32));
+    // The whole declared width at the other signedness is another type, not a low part.
+    let signed = CTypeLike::Int {
+        bits: 32,
+        signedness: crate::Signedness::Signed,
+    };
+    assert!(!super::result_agrees(Some(&signed), &int32));
+    assert!(!super::result_agrees(Some(&CTypeLike::Float(64)), &int64));
+    assert!(!super::result_agrees(None, &int64));
 }
 
 /// The sealed facts of `source`, as the decompiler reads them.
@@ -2748,4 +2917,236 @@ fn the_formals_and_the_result_are_stated_at_their_classes() {
     assert_eq!(proven.result_class(64), Some(uint(32)));
     let written = sealed(Arc::new(signed_i32_return_source(true, false)));
     assert_eq!(written.result_header(64).carrier(), Some(32));
+}
+
+fn register_storage(offset: u64, size: u32) -> r2ssa::CanonicalStorageId {
+    r2ssa::CanonicalStorageId {
+        space: r2ssa::CanonicalStorageSpace::Register,
+        offset,
+        size,
+    }
+}
+
+/// An import's interface: one integer parameter in rdi and `result`.
+fn import_interface(result: r2ssa::SourceFunctionReturn) -> r2ssa::SourceFunctionInterface {
+    let rdi = register_storage(0x10, 8);
+    r2ssa::SourceFunctionInterface::new_exact(
+        b"import".to_vec(),
+        r2source::ConventionId::SysVAmd64,
+        [r2ssa::SourceAbiParameterSpec::new(
+            0,
+            rdi,
+            r2source::SourceSlot::integer(0),
+        )],
+        result,
+        [],
+    )
+    .expect("the import's interface")
+}
+
+fn import_signature(return_type: CTypeLike) -> crate::FunctionType {
+    crate::FunctionType {
+        return_type,
+        params: vec![CTypeLike::Int {
+            bits: 64,
+            signedness: crate::Signedness::Signed,
+        }],
+        bases: vec![r2source::Basis::Declared],
+        variadic: false,
+    }
+}
+
+/// An import's declaration is its signature where its interface agrees, else none: a
+/// declaration that contradicts the machine is refused, not carried (D350).
+#[test]
+fn a_declared_import_states_its_signature_only_where_its_interface_agrees() {
+    let int64 = CTypeLike::Int {
+        bits: 64,
+        signedness: crate::Signedness::Signed,
+    };
+    let rax = register_storage(0x00, 8);
+    let returning = import_interface(r2ssa::SourceFunctionReturn::Register { storage: rax });
+    let declared = SourceOwnedCalleeSignature::declared(
+        0x5000,
+        returning.clone(),
+        import_signature(int64.clone()),
+        64,
+    )
+    .expect("an agreeing declaration");
+    assert_eq!(declared.address(), 0x5000);
+    assert_eq!(declared.signature, import_signature(int64.clone()));
+    let mut arity = import_signature(int64);
+    arity.params.clear();
+    assert_eq!(
+        SourceOwnedCalleeSignature::declared(0x5000, returning, arity, 64),
+        None
+    );
+    // A result the declaration does not state is the carrier the interface seeds (D330).
+    let seed = r2source::SourceResultSeed {
+        slot: rax,
+        bits: 64,
+        above: r2source::SourceAbove::Undefined,
+    };
+    let unstated =
+        r2source::SourceUnprovenResult::of([r2source::SourceResultCause::Unstated], Some(seed))
+            .expect("an unstated result");
+    let seeded =
+        import_interface(r2ssa::SourceFunctionReturn::Unproven).with_unproven_result(unstated);
+    let declared = SourceOwnedCalleeSignature::declared(
+        0x5000,
+        seeded,
+        import_signature(CTypeLike::Unknown),
+        64,
+    )
+    .expect("an unstated declaration");
+    assert_eq!(declared.unproven_bits, Some(64));
+    // With neither a seed nor carriers, an unknown result states nothing.
+    let unproven = import_interface(r2ssa::SourceFunctionReturn::Unproven);
+    assert_eq!(
+        SourceOwnedCalleeSignature::declared(
+            0x5000,
+            unproven,
+            import_signature(CTypeLike::Unknown),
+            64
+        ),
+        None
+    );
+}
+
+/// A callee whose result is one of two carriers declares the integer carrier's word, and a
+/// variadic prototype stays variadic in the declaration every call reads (D201, D350).
+#[test]
+fn a_carrier_result_declares_the_integer_carrier_s_word() {
+    let rax = register_storage(0x00, 8);
+    let carriers = r2source::SourceResultCarriers {
+        integer: rax,
+        float: None,
+        second: None,
+        integer_undefined: false,
+        float_unwritten: false,
+        float_second: None,
+    };
+    let interface =
+        import_interface(r2ssa::SourceFunctionReturn::Unproven).with_result_carriers(carriers);
+    let mut signature = import_signature(CTypeLike::Unknown);
+    signature.variadic = true;
+    let declared = SourceOwnedCalleeSignature::declared(0x5000, interface, signature, 64)
+        .expect("a carrier declaration");
+    assert_eq!(declared.unproven_bits, None);
+    let declaration = declared
+        .declaration(r2source::convention::TypedResults {
+            integer: None,
+            float: None,
+            second: None,
+        })
+        .expect("its declaration");
+    assert_eq!(declaration.signature.return_type, CTypeLike::uint(64));
+    assert!(declaration.signature.variadic);
+}
+
+/// The type a call reads a declared result at: a pair's first register alone, the float register
+/// at a float's width, else the declaration's own type (doc/adr-resolved-bodies.md).
+#[test]
+fn a_call_reads_a_declared_result_at_the_lane_it_takes() {
+    let (rax, rdx) = (register_storage(0x00, 8), register_storage(0x10, 8));
+    let (xmm0, xmm0_low) = (register_storage(0x1200, 16), register_storage(0x1200, 8));
+    let whole = |storage| r2ssa::SourceCallResult::Register {
+        storage,
+        width: r2source::SourceResultWidth::whole(storage),
+    };
+    let int64 = CTypeLike::Int {
+        bits: 64,
+        signedness: crate::Signedness::Signed,
+    };
+    let pair = import_interface(r2ssa::SourceFunctionReturn::Pair {
+        low: rax,
+        high: rdx,
+    });
+    let pair = SourceOwnedCalleeSignature::declared(
+        0x5000,
+        pair,
+        import_signature(CTypeLike::uint(128)),
+        64,
+    )
+    .expect("a pair declaration");
+    assert_eq!(pair.read_type(whole(rax), None), Some(CTypeLike::uint(64)));
+    let register = import_interface(r2ssa::SourceFunctionReturn::Register { storage: rax });
+    let register =
+        SourceOwnedCalleeSignature::declared(0x5000, register, import_signature(int64.clone()), 64)
+            .expect("a register declaration");
+    assert_eq!(
+        register.read_type(whole(rax), Some(xmm0)),
+        Some(int64.clone())
+    );
+    let float = import_interface(r2ssa::SourceFunctionReturn::Register { storage: xmm0_low });
+    let float = SourceOwnedCalleeSignature::declared(0x5000, float, import_signature(int64), 64)
+        .expect("a float-lane declaration");
+    assert_eq!(
+        float.read_type(whole(xmm0_low), Some(xmm0)),
+        Some(CTypeLike::Float(64))
+    );
+}
+
+/// A call whose site interface does not carry the callee's, or that is not variadic as its
+/// declaration is, reads no declaration of it; the solver's prototypes are the declarations each call reads (D350).
+#[test]
+fn a_call_reads_its_callee_s_declaration_only_through_the_callee_s_interface() {
+    let carrier = register_storage(0x00, 8);
+    let unstated = Some(r2ssa::SourceCallResult::Unstated { carrier });
+    let other = UnstatedCallee {
+        exact: false,
+        ..UnstatedCallee::signed(true)
+    };
+    // Nor does a call whose variadic state is not its callee's declaration's.
+    let variadic = UnstatedCallee {
+        variadic: true,
+        ..UnstatedCallee::signed(true)
+    };
+    for callee in [other, variadic] {
+        let (prepared, facts) = calls_to_an_unstated_callee(&[unstated], callee);
+        let callsite = inst_at(&prepared, 0x401000, 0);
+        let callsites = facts.callsites().expect("the call's facts");
+        assert_eq!(callsites.declaration(callsite), None);
+        assert!(facts.callsite_signatures().is_empty());
+    }
+    let (prepared, facts) = calls_to_an_unstated_callee(&[unstated], UnstatedCallee::signed(true));
+    let callsite = inst_at(&prepared, 0x401000, 0);
+    let callsites = facts.callsites().expect("the call's facts");
+    let declared = callsites.declaration(callsite).expect("the declaration");
+    let site = callsites
+        .by_callsite
+        .get(callsite)
+        .expect("the site")
+        .call_site_id;
+    assert_eq!(
+        facts.callsite_signatures(),
+        BTreeMap::from([(site, declared.signature.clone())])
+    );
+}
+
+/// An argument passed in an outgoing slot is its value's integer bits; a value the call does not
+/// pass has no class (D779 S3).
+#[test]
+fn an_argument_is_classed_at_its_own_location() {
+    let (prepared, _) = calls_to_an_unstated_callee(&[None], UnstatedCallee::signed(false));
+    let mut certificate = (prepared.certificates().callsites.values().next())
+        .expect("the call's certificate")
+        .clone();
+    // The call's 8-byte target, passed as if in an outgoing slot the promotion made a variable.
+    let value = certificate.target;
+    let int64 = r2ssa::MachineType::Integer {
+        width_bits: 64,
+        signedness: r2ssa::MachineSignedness::Unsigned,
+    };
+    assert_eq!(crate::argument_class(&prepared, &certificate, value), None);
+    certificate.argument_certificates = vec![r2ssa::CallArgumentCertificate {
+        index: 0,
+        value,
+        location: r2ssa::CallArgumentLocation::Variable { offset: 0 },
+        source_inst: None,
+    }];
+    assert_eq!(
+        crate::argument_class(&prepared, &certificate, value),
+        Some(int64)
+    );
 }

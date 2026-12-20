@@ -1466,6 +1466,7 @@ dependencies = [
 name = "r2types"
 version = "0.1.0"
 dependencies = [
+ "mutants",
  "proptest",
  "r2il",
  "r2source",

@@ -43,7 +43,7 @@ impl ResultHeader<'_> {
     }
 }
 
-const fn integer(width_bits: u32) -> MachineType {
+pub(crate) const fn integer(width_bits: u32) -> MachineType {
     MachineType::Integer {
         width_bits,
         signedness: MachineSignedness::Unsigned,
@@ -80,6 +80,25 @@ pub fn storage_class(
     storage: r2source::CanonicalStorageId,
 ) -> Option<MachineType> {
     convention_class(artifact, storage, storage.size * 8)
+}
+
+/// The class a call passes `value` in: its register's, or an outgoing stack slot's integer bits.
+pub fn argument_class(
+    artifact: &r2ssa::SsaArtifact,
+    certificate: &r2ssa::CallsiteCertificate,
+    value: r2ssa::ValueId,
+) -> Option<MachineType> {
+    let width = artifact.graph().var(value).size * 8;
+    let location = (certificate.argument_certificates.iter())
+        .find(|argument| argument.value == value)
+        .map(|argument| &argument.location);
+    match location? {
+        r2ssa::CallArgumentLocation::Register { storage } => storage_class(artifact, *storage),
+        r2ssa::CallArgumentLocation::Stack { .. }
+        | r2ssa::CallArgumentLocation::Variable { .. } => {
+            matches!(width, 8 | 16 | 32 | 64).then_some(integer(width))
+        }
+    }
 }
 
 /// The class a value `width_bits` wide has in `storage`, the convention's (`ConventionModel::class_of`);
