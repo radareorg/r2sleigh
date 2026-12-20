@@ -2539,6 +2539,12 @@ fn a_definition_is_computed_from_its_operands_and_what_the_frame_held() {
                 a: reg(8, 8),
                 b: reg(32, 8),
             },
+            // One formal read twice is still that formal.
+            R2ILOp::IntAdd {
+                dst: tmp(0x200, 8),
+                a: reg(8, 8),
+                b: reg(8, 8),
+            },
             R2ILOp::IntSub {
                 dst: slot.clone(),
                 a: reg(24, 8),
@@ -2584,8 +2590,10 @@ fn a_definition_is_computed_from_its_operands_and_what_the_frame_held() {
             .unwrap_or_else(|| panic!("the definition in {graph:?}"))
     };
     let sum = defined(|op| matches!(op, SSAOp::IntAdd { a, b, .. } if a != b));
+    let doubled = defined(|op| matches!(op, SSAOp::IntAdd { a, b, .. } if a == b));
     let fetched = defined(|op| matches!(op, SSAOp::Atomic(_)));
     assert_eq!(dependence.bits_of(sum), 0b11);
+    assert_eq!(dependence.bits_of(doubled), 0b01);
     assert_eq!(dependence.bits_of(fetched), 0b11);
 }
 
