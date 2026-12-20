@@ -119,10 +119,11 @@ impl MemoryPlaces {
 
 /// Whether the instruction is a plain load or store.
 fn plain(graph: &SsaGraph, inst: InstId) -> bool {
-    matches!(
-        graph.op(inst),
-        Some(SSAOp::Load { .. } | SSAOp::Store { .. })
-    )
+    graph.op(inst).is_some_and(|op| {
+        (op.semantics().stated_memory())
+            .and_then(crate::MemoryEffect::cell)
+            .is_some_and(|cell| cell.is_plain())
+    })
 }
 
 fn located(terms: &[AffineAddressTerm], offset: i64, width: u32) -> Place {

@@ -1765,7 +1765,8 @@ fn call_arg_observer_does_not_reuse_pre_call_carriers_after_call() {
 #[test]
 fn volatile_or_unknown_effects_clobber_call_carriers_and_observable_state() {
     let arch = windows_x64_arch();
-    // A user operation writes only its named output, so the carrier survives it.
+    // With no output, a user operation writes registers no operand names (`syscall` writes RAX,
+    // a2e6f28dd), so no carrier survives it.
     let cases = [
         (
             "callother",
@@ -1774,7 +1775,7 @@ fn volatile_or_unknown_effects_clobber_call_carriers_and_observable_state() {
                 userop: 7,
                 inputs: Vec::new(),
             },
-            CallArgObservation::Const(7),
+            CallArgObservation::Unknown,
         ),
         (
             "unimplemented",
@@ -2626,5 +2627,60 @@ fn a_block_fill_through_an_argument_is_no_memory_free_summary() {
     assert!(
         reach.get(&0).is_some_and(ArgumentReach::is_unbounded),
         "a fill through rdi reaches as far as its count: {reach:?}"
+    );
+}
+
+/// `memcpy`: `mov rax, rdi; rep movsb; ret`. The move's extent is unplaced memory, but it writes
+/// no register it does not name, so the function still returns its first argument.
+#[test]
+fn a_block_move_keeps_the_returned_argument() {
+    let arch = two_argument_arch();
+    let blocks = [block(
+        0x4700,
+        vec![
+            R2ILOp::Copy {
+                dst: reg(0, 8),
+                src: reg(8, 8),
+            },
+            R2ILOp::BlockTransfer(Box::new(r2il::BlockTransfer {
+                space: SpaceId::Ram,
+                kind: r2il::BlockTransferKind::Move,
+                destination: reg(8, 8),
+                source: reg(32, 8),
+                count: reg(40, 8),
+                direction: c(0, 1),
+                element_size: 1,
+                answer: None,
+            })),
+            R2ILOp::Return { target: reg(16, 8) },
+        ],
+    )];
+    let interface = crate::SourceFunctionInterface::new_exact(
+        b"block-move".to_vec(),
+        r2source::ConventionId::SysVAmd64,
+        [8, 32].into_iter().enumerate().map(|(index, offset)| {
+            crate::SourceAbiParameterSpec::new(
+                index as u32,
+                register_storage(offset),
+                crate::SourceSlot::integer(index as u32),
+            )
+        }),
+        crate::SourceFunctionReturn::Register {
+            storage: register_storage(0),
+        },
+        [],
+    )
+    .and_then(|interface| interface.with_return_address_storage(register_storage(16)))
+    .and_then(|interface| interface.with_stack_pointer_storage(register_storage(24)))
+    .expect("exact function interface");
+    let prepared = SsaArtifact::for_decompile_with_interface(&blocks, Some(&arch), interface)
+        .expect("exact memcpy artifact");
+    let local = collect_local_summary_facts(&prepared, &prepared.abi().expect("exact SysV ABI"));
+    assert_eq!(local.unplaced_reach, u64::MAX, "{local:?}");
+    let summary = initial_summary(InterprocFunctionId(0x4700), None, &local);
+    assert_eq!(
+        summary.return_relation,
+        SummaryReturnRelation::Arg(0),
+        "{local:?}"
     );
 }

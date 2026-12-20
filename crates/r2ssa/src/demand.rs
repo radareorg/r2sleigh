@@ -32,73 +32,16 @@ fn inserted_lane(value: &SSAVar, position: &SSAVar) -> Option<(u32, u64)> {
     Some((first, whole(value.size).checked_shl(first).unwrap_or(0)))
 }
 
-/// Whether an operation reads its inputs whatever becomes of its result
-/// (memory, control, a call, a trap, a user operation), unlike a pure one.
+/// Whether an operation reads its inputs whatever becomes of its result: anything but a pure,
+/// non-faulting operation (memory, control, a call, a trap, a user operation, a division).
 pub(crate) fn has_effect(inst: &GraphInst) -> bool {
-    let op = match &inst.payload {
-        InstPayload::Phi { .. } => return false,
-        InstPayload::Op(op) => op,
-    };
-    !matches!(
-        op,
-        SSAOp::Copy { .. }
-            | SSAOp::IntZExt { .. }
-            | SSAOp::IntSExt { .. }
-            | SSAOp::Subpiece { .. }
-            | SSAOp::Piece { .. }
-            | SSAOp::IntAnd { .. }
-            | SSAOp::IntOr { .. }
-            | SSAOp::IntXor { .. }
-            | SSAOp::Insert(_)
-            | SSAOp::IntAdd { .. }
-            | SSAOp::IntSub { .. }
-            | SSAOp::IntMult { .. }
-            | SSAOp::IntNegate { .. }
-            | SSAOp::IntCarry { .. }
-            | SSAOp::IntSCarry { .. }
-            | SSAOp::IntSBorrow { .. }
-            | SSAOp::IntNot { .. }
-            | SSAOp::IntLeft { .. }
-            | SSAOp::IntRight { .. }
-            | SSAOp::IntSRight { .. }
-            | SSAOp::IntEqual { .. }
-            | SSAOp::IntNotEqual { .. }
-            | SSAOp::IntLess { .. }
-            | SSAOp::IntSLess { .. }
-            | SSAOp::IntLessEqual { .. }
-            | SSAOp::IntSLessEqual { .. }
-            | SSAOp::BoolNot { .. }
-            | SSAOp::BoolAnd { .. }
-            | SSAOp::BoolOr { .. }
-            | SSAOp::BoolXor { .. }
-            | SSAOp::PopCount { .. }
-            | SSAOp::Lzcount { .. }
-            | SSAOp::FloatAdd { .. }
-            | SSAOp::FloatSub { .. }
-            | SSAOp::FloatMult { .. }
-            | SSAOp::FloatDiv { .. }
-            | SSAOp::FloatNeg { .. }
-            | SSAOp::FloatAbs { .. }
-            | SSAOp::FloatSqrt { .. }
-            | SSAOp::FloatCeil { .. }
-            | SSAOp::FloatFloor { .. }
-            | SSAOp::FloatRound { .. }
-            | SSAOp::FloatNaN { .. }
-            | SSAOp::FloatEqual { .. }
-            | SSAOp::FloatNotEqual { .. }
-            | SSAOp::FloatLess { .. }
-            | SSAOp::FloatLessEqual { .. }
-            | SSAOp::Int2Float { .. }
-            | SSAOp::Float2Int { .. }
-            | SSAOp::FloatFloat { .. }
-            | SSAOp::Trunc { .. }
-            | SSAOp::PtrAdd { .. }
-            | SSAOp::PtrSub { .. }
-            | SSAOp::Cast { .. }
-            | SSAOp::Extract { .. }
-            | SSAOp::Select(_)
-            | SSAOp::Nop
-    )
+    match &inst.payload {
+        InstPayload::Phi { .. } => false,
+        InstPayload::Op(op) => {
+            let semantics = op.semantics();
+            !semantics.is_pure() || semantics.faults != crate::Faults::Never
+        }
+    }
 }
 
 /// Whether every way control leaves the function reads registers this

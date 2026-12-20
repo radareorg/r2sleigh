@@ -313,6 +313,18 @@ impl<'a, V> OpSemantics<'a, V> {
         }
     }
 
+    /// Whether memory it cannot place may take or give back its own operands. A callee's are its
+    /// arguments, which its call boundary states; an allocation's operand is a size.
+    pub(crate) fn unplaced_over_operands(&self) -> bool {
+        match self.memory {
+            Known::Unknown(
+                UnplacedEffect::UserOperation { .. } | UnplacedEffect::Unimplemented,
+            ) => true,
+            Known::Unknown(UnplacedEffect::Callee | UnplacedEffect::Allocation)
+            | Known::Held(_) => false,
+        }
+    }
+
     /// Whether memory holds after it what it held before: no write, no ordering, nothing unplaced.
     pub(crate) fn keeps_memory(&self) -> bool {
         match self.stated_memory() {
@@ -465,7 +477,13 @@ impl<V> SSAOp<V> {
             Self::CallRestore { .. } => (RegisterReads::Operands, RegisterWrites::Restored),
             Self::Phi { .. } => (RegisterReads::Merge, RegisterWrites::Output),
             Self::CallUse { .. } => (RegisterReads::Boundary, RegisterWrites::Output),
-            Self::CallOther { .. } => (RegisterReads::Unstated, RegisterWrites::UserOutput),
+            // With no output, what it writes no operand names: `syscall` writes RAX.
+            Self::CallOther { output: None, .. } => {
+                (RegisterReads::Unstated, RegisterWrites::Unstated)
+            }
+            Self::CallOther {
+                output: Some(_), ..
+            } => (RegisterReads::Unstated, RegisterWrites::UserOutput),
             Self::Unimplemented => (RegisterReads::Unstated, RegisterWrites::Unstated),
             // `cpuid` writes its output alone (`r2il::R2ILOp::writes_unstated`).
             Self::CpuId { .. } => (RegisterReads::Unstated, RegisterWrites::Output),

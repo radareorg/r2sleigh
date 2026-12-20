@@ -963,10 +963,10 @@ pub(crate) fn reaching_stack_slot_value(
                 }
                 return Some(src);
             }
-            _ if (op.is_call() || matches!(op, SSAOp::CallOther { .. })) && !query.promoted => {
+            _ if op.semantics().stated_memory().is_none() && !query.promoted => {
                 r2il::refusal_evidence!(
                     "call-argument-stack-store",
-                    "({block_addr:#x}) an earlier call stands between the argument slot at {} and the call",
+                    "({block_addr:#x}) an earlier unplaced effect stands between the argument slot at {} and the call",
                     query.entry_offset
                 );
                 return None;
