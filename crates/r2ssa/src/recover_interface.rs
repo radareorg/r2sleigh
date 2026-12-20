@@ -3821,15 +3821,16 @@ fn dependents_of(
     carried
 }
 
-/// Whether an operation's output may be a value memory gives back, or one an operation of unknown
-/// semantics computes from it.
+/// Whether an operation's output may be a value memory gives back: a read, or an unplaced effect.
 fn from_memory(op: &crate::SSAOp<crate::ValueId>) -> bool {
-    op.is_memory_read() || matches!(op, crate::SSAOp::CallOther { .. })
+    let semantics = op.semantics();
+    semantics.reads_memory() || semantics.unplaced_over_operands()
 }
 
-/// Whether an operation may write what it reads to memory: a store, or one of unknown semantics.
+/// Whether an operation may write what it reads to memory: a write, or an unplaced effect.
 fn to_memory(op: &crate::SSAOp<crate::ValueId>) -> bool {
-    op.is_memory_write() || matches!(op, crate::SSAOp::CallOther { .. })
+    let semantics = op.semantics();
+    semantics.writes_memory() || semantics.unplaced_over_operands()
 }
 
 /// Under shared positions (Microsoft x64), each argument register by the position it names among
