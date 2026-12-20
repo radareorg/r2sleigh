@@ -936,6 +936,75 @@ mod tests {
         assert_eq!(leaf(128, 64), None);
     }
 
+    /// `struct s3 { int a, b, third; } local` at entry SP - 16: a read at SP - 8 projects `third`
+    /// rooted at the frame slot.
+    #[test]
+    fn a_read_inside_a_struct_typed_frame_slot_projects_its_member() {
+        let sp = CanonicalStorageId {
+            space: CanonicalStorageSpace::Register,
+            offset: 32,
+            size: 8,
+        };
+        let members = ["a", "b", "third"].into_iter().enumerate();
+        let members = members.map(|(index, name)| {
+            SourceAggregateMember::new(index as u32, 0, index as u64 * 32, 32, name)
+        });
+        let graph = SourceTypeGraph::new(
+            [
+                SourceType::new(0, SourceTypeKind::SignedInteger, 32, 32),
+                SourceType::new(1, SourceTypeKind::Struct { aggregate_id: 0 }, 96, 32),
+            ],
+            [SourceAggregateLayout::new(0, 1, 96, 32, "s3", members)],
+        )
+        .expect("valid s3 graph");
+        let slot = crate::SourceStackSlotSpec::new_local(
+            crate::StackAddressBase::StackPointer,
+            sp,
+            -16,
+            12,
+        );
+        let interface = SourceFunctionInterface::new_with_logical_types(
+            REVISION.to_vec(),
+            r2source::ConventionId::Aapcs64,
+            [],
+            SourceFunctionReturn::Void,
+            [slot.with_logical_type(1)],
+            [],
+            None,
+            Some(graph),
+        )
+        .and_then(|interface| interface.with_stack_pointer_storage(sp))
+        .expect("valid frame interface");
+        let mut arch = aarch64_arch_spec();
+        arch.add_register(RegisterDef::new("sp", 32, 8));
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.push(R2ILOp::IntSub {
+            dst: Varnode::unique(0x10, 8),
+            a: Varnode::register(32, 8),
+            b: Varnode::constant(8, 8),
+        });
+        block.push(R2ILOp::Load {
+            dst: Varnode::unique(0x20, 4),
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x10, 8),
+        });
+        let artifact = crate::SsaArtifact::for_decompile_with_interface(
+            &[block],
+            Some(&crate::Arch::new(arch)),
+            interface,
+        )
+        .expect("prepared frame artifact");
+        let facts = artifact.aggregate_accesses();
+        let projected = (facts.projections_for_revision(REVISION).into_iter())
+            .flat_map(|projections| projections.values())
+            .map(|projection| {
+                let frame = matches!(projection.root, AggregateRoot::FrameSlot(_));
+                (frame, projection.member_name.to_string())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(projected, [(true, "third".to_string())]);
+    }
+
     /// Nine single-member levels around one `int`: the leaf's path names every level.
     #[test]
     fn a_scalar_nested_at_any_depth_is_named_by_its_whole_path() {
