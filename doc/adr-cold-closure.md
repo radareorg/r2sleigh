@@ -2285,7 +2285,8 @@ and is no input here.
   a register the callee may read (`boundaries.rs` `unread_past`), and (b) no register the callee
   may read outside the integer slots the count scanned (`xmm`/`v` registers, every argument register
   where the list is `None`) may hold an argument by the count's own tests (`Unscanned::handed`): a
-  call's leftover is an argument only in a result register of the convention the callee may read
+  call's leftover is an argument only in a lane the convention returns a result in, any of them
+  (SysV `rax`, `rdx`, `xmm0`, `xmm1`; AAPCS64 `x0`, `x1`, `q0` to `q3`), that the callee may read
   (`Unscanned::hands_result`, which the integer scan asks too: AArch64 `x0`), an arrival only where
   it is this function's own parameter, and any other value, or one no walk resolves, is one where the body writes the
   register other than as a call's clobber (`BodyWrites`, one index per function, which the
