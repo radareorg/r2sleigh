@@ -284,21 +284,7 @@ pub(crate) fn escape_spans(
         .iter()
         .filter_map(|address| offset(*address))
         .collect::<BTreeSet<_>>();
-    // An opaque access no stack root places is in the unknown object: what it points at leaves
-    // (S27), read here from the prep roots since no object exists yet.
-    let unplaced = (points.opaque.iter())
-        .filter(|access| {
-            let op = graph.inst_for_op(access.op).and_then(|inst| graph.op(inst));
-            op.is_some_and(|op| {
-                (access_addresses(op).iter())
-                    .any(|(value, _)| entry_offset(facts, *value).is_none())
-            })
-        })
-        .filter_map(|access| match &access.origin {
-            Origin::Points(points) => Some(points.as_slice()),
-            Origin::Unplaced => None,
-        })
-        .collect::<Vec<_>>();
+    let unplaced = unplaced_points(points, graph, facts);
     let unplaced_accesses = unplaced.iter().copied().flatten();
     // A derived point is where its address was computed from, not where it lies; under `whole`
     // nothing keeps it in that place's object, so it opens no run (D755).
@@ -329,11 +315,7 @@ pub(crate) fn escape_spans(
     }
     // One access that may reach any of several places walks one object over them (D260).
     for places in &unplaced {
-        let (Some(low), Some(high)) = (places.first(), places.last()) else {
-            continue;
-        };
-        let (low, high) = (low.at, high.at);
-        join_spans(&mut spans, &barriers, (low, high));
+        join_spans(&mut spans, &barriers, places);
     }
     r2il::refusal_evidence!(
         "frame-reach",
@@ -343,14 +325,40 @@ pub(crate) fn escape_spans(
     spans
 }
 
-/// Joins the runs holding `low` and `high` into one, unless a compiler slot lies between them.
-fn join_spans(spans: &mut Vec<(i64, i64)>, barriers: &BTreeSet<i64>, (low, high): (i64, i64)) {
-    let holding = |at: i64| {
+/// The points of each opaque access no stack root places: it is in the unknown object, and what
+/// it points at leaves (S27), read from the prep roots since no object exists yet.
+fn unplaced_points<'p>(
+    points: &'p FramePoints,
+    graph: &SsaGraph,
+    facts: &crate::DecompilePrepFacts,
+) -> Vec<&'p [FramePoint]> {
+    (points.opaque.iter())
+        .filter(|access| {
+            let op = graph.inst_for_op(access.op).and_then(|inst| graph.op(inst));
+            op.is_some_and(|op| {
+                (access_addresses(op).iter())
+                    .any(|(value, _)| entry_offset(facts, *value).is_none())
+            })
+        })
+        .filter_map(|access| match &access.origin {
+            Origin::Points(points) => Some(points.as_slice()),
+            Origin::Unplaced => None,
+        })
+        .collect()
+}
+
+/// Joins the runs holding the lowest and highest of `places` into one, unless a compiler slot
+/// lies between them.
+fn join_spans(spans: &mut Vec<(i64, i64)>, barriers: &BTreeSet<i64>, places: &[FramePoint]) {
+    let holding = |point: &FramePoint| {
         spans
             .iter()
-            .position(|(start, end)| *start <= at && at < *end)
+            .position(|(start, end)| *start <= point.at && point.at < *end)
     };
-    let (Some(first), Some(last)) = (holding(low), holding(high)) else {
+    let (Some(first), Some(last)) = (
+        places.first().and_then(holding),
+        places.last().and_then(holding),
+    ) else {
         return;
     };
     let (start, end) = (spans[first].0, spans[last].1);

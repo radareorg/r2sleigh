@@ -2108,14 +2108,18 @@ impl Uses {
                     phis.get_or_insert_with(*source, Vec::new).push(phi.dst);
                 }
             }
+            let block_selects = block.sited().filter_map(|(_, op)| match op {
+                SSAOp::Select(select) => Some(select),
+                _ => None,
+            });
+            for select in block_selects {
+                selects.insert(select.dst, [select.if_true, select.if_false]);
+                phis.get_or_insert_with(select.if_true, Vec::new)
+                    .push(select.dst);
+                phis.get_or_insert_with(select.if_false, Vec::new)
+                    .push(select.dst);
+            }
             for (index, (id, op)) in block.sited().enumerate() {
-                if let SSAOp::Select(select) = op {
-                    let sources = [select.if_true, select.if_false];
-                    selects.insert(select.dst, sources);
-                    for source in sources {
-                        phis.get_or_insert_with(source, Vec::new).push(select.dst);
-                    }
-                }
                 for source in op.sources() {
                     ops.get_or_insert_with(*source, Vec::new)
                         .push((id, *addr, index));
