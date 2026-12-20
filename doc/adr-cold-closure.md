@@ -2312,6 +2312,13 @@ and is no input here.
   equivalence: x86-64 63 → 66 residual traps (shapes clang-O0 and gcc-O0 `main`, review.c gcc-O0
   `main`), aarch64 61 → 65 (shapes gcc-O0 and gcc-O2 `main`, review.c gcc-O0 and gcc-O1 `main`),
   0 differs: each a call to a floor right after a call whose float result the floor may read.
+- **The third fix.** A leftover is the earlier call's result only in a lane that result may
+  occupy: its stated `SourceCallResult` (`Register`, `Pair`) names the lanes, `Void` none, and an
+  unproven or unstated result, or no statement, any (`boundaries.rs` `left_result_in`, through
+  `call_of_define`, the walk the format lookup already took). After `printf`, `int` in `eax`, the
+  `rdx` and `xmm0` it clobbers are no argument, so shapes gcc-O0 `main` writes
+  `shape_function_pointer(a, b)` again; after an unproven `g()` the gap stays. Pinned by `arity.rs`
+  `a_leftover_outside_the_earlier_calls_stated_result_passes_the_floor` (fails before).
 - **Cost.** `O(extra × listed)` for (a); for (b) one reaching walk per register the callee may read
   outside the scan (at most `R` per call to a floor), each asking `BodyWrites` in `O(log V)`.
 - **Measured** (CI shell, `sleigh,oracles`, against r20-d776). bash `aa; afi; pdd` over its 1,568

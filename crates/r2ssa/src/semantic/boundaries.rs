@@ -265,6 +265,38 @@ pub(crate) struct FormatForwardingLookup<'a> {
     pub(crate) entry_values: &'a BTreeMap<CanonicalStorageId, Option<ValueId>>,
 }
 
+/// Why an instruction names no call whose result it defines.
+enum DefineMiss {
+    Unplaced,
+    NotADefine { block_addr: u64, op_index: usize },
+    NoSite { block_addr: u64 },
+}
+
+/// The call whose result `definition` defines: `CallDefine`s follow their call in a run, so the
+/// walk back over the run reaches it; a call answers for itself. O(run).
+fn call_of_define(
+    call_sites: &CallSiteFacts,
+    graph: &SsaGraph,
+    definition: InstId,
+) -> Result<CallSiteId, DefineMiss> {
+    if let Some(call_site) = call_sites.by_inst.get(definition) {
+        return Ok(*call_site);
+    }
+    let (block_addr, op_index) = graph.walk_start(definition).ok_or(DefineMiss::Unplaced)?;
+    let block = graph.inst(definition).ok_or(DefineMiss::Unplaced)?.block;
+    let insts = graph.op_insts(block);
+    let defines = |inst: &InstId| matches!(graph.op(*inst), Some(SSAOp::CallDefine { .. }));
+    if !insts.get(op_index).is_some_and(defines) {
+        return Err(DefineMiss::NotADefine {
+            block_addr,
+            op_index,
+        });
+    }
+    let call = (insts[..op_index].iter().rev()).find(|inst| !defines(inst));
+    let call = call.ok_or(DefineMiss::Unplaced)?;
+    (call_sites.by_inst.get(*call).copied()).ok_or(DefineMiss::NoSite { block_addr })
+}
+
 /// What every step of the format-literal question needs, in one place.
 ///
 /// The walk and the merge take the same four invariants, and threading them
@@ -281,43 +313,35 @@ pub(crate) struct FormatLiteralContext<'a> {
 }
 
 impl FormatForwardingLookup<'_> {
-    /// The call whose result this instruction defines.
-    ///
-    /// `CallDefine` operations follow their call in a run, so walking back
-    /// over that run reaches the call itself. An instruction that is a call
-    /// answers for itself.
+    /// The call whose result this instruction defines, with the evidence of a miss.
     fn call_of_result(&self, graph: &SsaGraph, definition: InstId) -> Option<CallSiteId> {
-        if let Some(call_site) = self.call_sites.by_inst.get(definition) {
-            return Some(*call_site);
+        match call_of_define(self.call_sites, graph, definition) {
+            Ok(site) => Some(site),
+            Err(DefineMiss::NotADefine {
+                block_addr,
+                op_index,
+            }) => {
+                r2il::refusal_evidence!(
+                    "variadic-format-literal",
+                    "{definition:?} at {block_addr:#x}:{op_index} defines the format but the graph spells it {}",
+                    graph
+                        .inst(definition)
+                        .map_or("nothing".to_string(), |inst| format!("{:?}", inst.payload)
+                            .chars()
+                            .take(28)
+                            .collect::<String>())
+                );
+                None
+            }
+            Err(DefineMiss::NoSite { block_addr }) => {
+                r2il::refusal_evidence!(
+                    "variadic-format-literal",
+                    "the call at {block_addr:#x} defining the format correlates to no call site"
+                );
+                None
+            }
+            Err(DefineMiss::Unplaced) => None,
         }
-        let (block_addr, op_index) = graph.walk_start(definition)?;
-        let block = graph.inst(definition)?.block;
-        let insts = graph.op_insts(block);
-        if !matches!(graph.op(*insts.get(op_index)?)?, SSAOp::CallDefine { .. }) {
-            r2il::refusal_evidence!(
-                "variadic-format-literal",
-                "{definition:?} at {block_addr:#x}:{op_index} defines the format but the graph spells it {}",
-                graph
-                    .inst(definition)
-                    .map_or("nothing".to_string(), |inst| format!("{:?}", inst.payload)
-                        .chars()
-                        .take(28)
-                        .collect::<String>())
-            );
-            return None;
-        }
-        let call = insts[..op_index]
-            .iter()
-            .rev()
-            .find(|inst| !matches!(graph.op(**inst), Some(SSAOp::CallDefine { .. })))?;
-        let site = self.call_sites.by_inst.get(*call).copied();
-        if site.is_none() {
-            r2il::refusal_evidence!(
-                "variadic-format-literal",
-                "the call at {block_addr:#x} defining the format correlates to no call site"
-            );
-        }
-        site
     }
 
     /// The msgid a translation call was handed, when `value` is its result.
@@ -1096,6 +1120,7 @@ pub(crate) fn convention_call_boundary(
     block_addr: u64,
     op_index: usize,
     stated: Option<&crate::machine_context::CalleeStatement>,
+    call_sites: &CallSiteFacts,
     entry_values: &BTreeMap<CanonicalStorageId, Option<ValueId>>,
     body_writes: &BodyWrites,
     arrival_merges: &crate::dense::IdSet<ValueId>,
@@ -1195,6 +1220,7 @@ pub(crate) fn convention_call_boundary(
         slots: &slots,
         past: stated.and_then(|statement| statement.past.as_deref()),
         own_parameter: &own_parameter,
+        call_sites,
     };
     let mut arguments = Vec::new();
     let mut unproven = None;
@@ -1221,7 +1247,9 @@ pub(crate) fn convention_call_boundary(
             {
                 if passes_result_on(*slot, position) {
                     unproven = Some(CallBoundaryRefusal::ResultPassedOn { slot: index });
-                } else if arity.is_some() && unscanned.hands_result(convention, *slot) {
+                } else if arity.is_some()
+                    && unscanned.hands_result(graph, machine_context, convention, value, *slot)
+                {
                     left_result = 1;
                 }
                 break;
@@ -1372,6 +1400,32 @@ fn assigned_by_type(
     Some(CallBoundaryRefusal::AssignedByType)
 }
 
+/// Whether the call that left `value` in `register` may have left its result there: a lane its
+/// stated result occupies, any result lane where its result is unproven or unstated. O(run + log n).
+fn left_result_in(
+    call_sites: &CallSiteFacts,
+    graph: &SsaGraph,
+    machine_context: &SourceMachineContext,
+    value: ValueId,
+    register: CanonicalStorageId,
+) -> bool {
+    let site = (graph.def_inst(value)).and_then(|at| call_of_define(call_sites, graph, at).ok());
+    let fact = site.and_then(|site| call_sites.by_id.get(&site));
+    let result = match fact.and_then(|fact| machine_context.call_site_interface(fact.raw_identity?))
+    {
+        Some(interface) => Some(interface.result()),
+        None => (fact.and_then(|fact| machine_context.callee_statement(fact.direct_target?)))
+            .and_then(|statement| statement.result),
+    };
+    match result {
+        Some(SourceCallResult::Void) => false,
+        Some(result @ (SourceCallResult::Register { .. } | SourceCallResult::Pair { .. })) => {
+            result.storages().any(|lane| lane.overlaps(register))
+        }
+        _ => true,
+    }
+}
+
 /// Whether a floor callee that may read only `past` beyond its parameters reads none of `extra`, the
 /// slots a call wrote past them: a register outside the list, never a stack slot. O(extra × past).
 fn unread_past(extra: &[SourceCallArgumentFact], past: Option<&[CanonicalStorageId]>) -> bool {
@@ -1391,6 +1445,7 @@ struct Unscanned<'a> {
     slots: &'a [CanonicalStorageId],
     past: Option<&'a [CanonicalStorageId]>,
     own_parameter: &'a dyn Fn(CanonicalStorageId) -> bool,
+    call_sites: &'a CallSiteFacts,
 }
 
 impl Unscanned<'_> {
@@ -1420,7 +1475,7 @@ impl Unscanned<'_> {
             // arrival a parameter's, any other value (or none resolved) one where the body writes it.
             let may = match reaching {
                 Some(ReachingAbiState::Value(value)) if value_is_call_clobber(at.graph, value) => {
-                    self.hands_result(convention, register)
+                    self.hands_result(at.graph, machine_context, convention, value, register)
                 }
                 Some(ReachingAbiState::PreservedEntry) => (self.own_parameter)(register),
                 Some(ReachingAbiState::Value(_)) | None => {
@@ -1440,18 +1495,21 @@ impl Unscanned<'_> {
         handed
     }
 
-    /// Whether a call's leftover in `register` may be the callee's argument: any lane the convention
-    /// returns a result in (SysV `rdx` and `xmm1` too), which the callee may read. O(lanes + past).
+    /// Whether a call's leftover `value` in `register` may be the callee's argument: a lane the
+    /// convention returns in that the earlier call's result may occupy, which the callee may read.
     fn hands_result(
         &self,
+        graph: &SsaGraph,
+        machine_context: &SourceMachineContext,
         convention: &r2source::ConventionModel,
+        value: ValueId,
         register: CanonicalStorageId,
     ) -> bool {
         let result = (convention.results.iter()).any(|lane| lane.storage.overlaps(register));
         let read = self
             .past
             .is_none_or(|past| past.iter().any(|read| read.overlaps(register)));
-        result && read
+        result && read && left_result_in(self.call_sites, graph, machine_context, value, register)
     }
 
     /// The call takes exactly the floor where it hands nothing unscanned and wrote no slot past the
@@ -2124,6 +2182,7 @@ pub(crate) fn collect_source_boundary_facts(
                 block_addr,
                 op_index,
                 stated,
+                call_sites,
                 &entry_values,
                 &body_writes,
                 &arrival_merges,

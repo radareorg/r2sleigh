@@ -2972,3 +2972,50 @@ fn a_tail_call_returning_a_value_marks_the_assumed_access_it_absorbs() {
     assert!(text.contains("2 assumed (frame extent unproven)"), "{text}");
     assert_eq!(text.matches(marker).count(), 2, "{text}");
 }
+
+/// `r` returns `eax` alone and `v` nothing; `left_r` and `left_v` call one, then `d_rdx` of
+/// `X86_RESULT_LANES`, a floor of two that may read `rdx`.
+const X86_STATED_RESULT_LEFT: &[u8] = &[
+    0xb8, 0x01, 0x00, 0x00, 0x00, // 1000 mov eax, 1
+    0x31, 0xd2, // 1005 xor edx, edx
+    0xc3, // 1007 ret
+    0x31, 0xd2, // 1008 xor edx, edx
+    0xc3, // 100a ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 100b padding
+    0x48, 0x89, 0xf8, // 1020 mov rax, rdi
+    0x89, 0xf7, // 1023 mov edi, esi
+    0x66, 0x0f, 0xef, 0xc0, // 1025 pxor xmm0, xmm0
+    0x66, 0x0f, 0xef, 0xc9, // 1029 pxor xmm1, xmm1
+    0xff, 0xd0, // 102d call rax
+    0xc3, // 102f ret
+    0xe8, 0xcb, 0xff, 0xff, 0xff, // 1030 call 0x1000
+    0xbf, 0x05, 0x00, 0x00, 0x00, // 1035 mov edi, 5
+    0xbe, 0x07, 0x00, 0x00, 0x00, // 103a mov esi, 7
+    0xe8, 0xdc, 0xff, 0xff, 0xff, // 103f call 0x1020
+    0xc3, // 1044 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 1045 padding
+    0xe8, 0xb3, 0xff, 0xff, 0xff, // 1050 call 0x1008
+    0xbf, 0x05, 0x00, 0x00, 0x00, // 1055 mov edi, 5
+    0xbe, 0x07, 0x00, 0x00, 0x00, // 105a mov esi, 7
+    0xe8, 0xbc, 0xff, 0xff, 0xff, // 105f call 0x1020
+    0xc3, // 1064 ret
+];
+
+/// A leftover is a result only in a lane the earlier call's stated result occupies: `rdx` after
+/// `r()`, returning `eax`, or after void `v()` is a clobber, so `d_rdx(5, 7)` renders (D669).
+#[test]
+fn a_leftover_outside_the_earlier_calls_stated_result_passes_the_floor() {
+    let functions = [
+        ("r", BASE, 0x08),
+        ("v", BASE + 0x08, 0x03),
+        ("d_rdx", BASE + 0x20, 0x10),
+        ("left_r", BASE + 0x30, 0x15),
+        ("left_v", BASE + 0x50, 0x15),
+    ];
+    for root in [BASE + 0x30, BASE + 0x50] {
+        let text = surveyed(X86_STATED_RESULT_LEFT, &functions, root);
+        assert!(text.contains("d_rdx(5, 7);"), "{text}");
+        assert!(!text.contains("a floor), and this call writes"), "{text}");
+    }
+}
