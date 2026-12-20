@@ -2109,19 +2109,14 @@ impl Uses {
                 }
             }
             for (index, (id, op)) in block.sited().enumerate() {
-                let merged = match op {
-                    SSAOp::Select(select) => {
-                        let sources = [select.if_true, select.if_false];
-                        selects.insert(select.dst, sources);
-                        for source in sources {
-                            phis.get_or_insert_with(source, Vec::new).push(select.dst);
-                        }
-                        Some(sources)
+                if let SSAOp::Select(select) = op {
+                    let sources = [select.if_true, select.if_false];
+                    selects.insert(select.dst, sources);
+                    for source in sources {
+                        phis.get_or_insert_with(source, Vec::new).push(select.dst);
                     }
-                    _ => None,
-                };
-                let read = |source: &&VarId| merged.is_none_or(|merged| !merged.contains(source));
-                for source in op.sources().filter(read) {
+                }
+                for source in op.sources() {
                     ops.get_or_insert_with(*source, Vec::new)
                         .push((id, *addr, index));
                 }

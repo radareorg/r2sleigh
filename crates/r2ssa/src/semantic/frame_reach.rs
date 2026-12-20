@@ -354,7 +354,8 @@ fn join_spans(spans: &mut Vec<(i64, i64)>, barriers: &BTreeSet<i64>, (low, high)
         return;
     };
     let (start, end) = (spans[first].0, spans[last].1);
-    if first == last || barriers.range(start + 1..end).next().is_some() {
+    // A run never holds a barrier, so one run joins to itself.
+    if barriers.range(start..end).next().is_some() {
         return;
     }
     spans.splice(first..=last, [(start, end)]);

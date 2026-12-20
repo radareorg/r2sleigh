@@ -9,7 +9,7 @@ use r2il::SpaceId;
 /// `p = a & 1 ? other : &total; return p[i]` at `0x1000`, `index` computing `rsi` and `load` reading
 /// the byte: the artifact and the address of its byte load through the select.
 fn selected_byte_load(
-    other: [u8; 5],
+    other: &[u8],
     index: &[u8],
     load: [u8; 4],
 ) -> (TrustedSsaArtifact, crate::graph::ValueId) {
@@ -18,7 +18,7 @@ fn selected_byte_load(
         0x0f, 0x1f, 0x44, 0x00, 0x00, // nop: `buf` is accessed only through `p`
         0x48, 0x8d, 0x44, 0x24, 0xb0, // lea rax, [rsp - 0x50]
     ];
-    bytes.extend(other); // rcx: `lea rcx, [rsp - 0x48]`, or another address
+    bytes.extend(other); // ends setting rcx: `lea rcx, [rsp - 0x48]`, or another address
     bytes.extend([
         0x40, 0xf6, 0xc7, 0x01, // test dil, 1
         0x48, 0x0f, 0x45, 0xc1, // cmovne rax, rcx
@@ -65,7 +65,7 @@ const READ_SWAPPED: [u8; 4] = [0x0f, 0xb6, 0x04, 0x06];
 const BUF: [u8; 5] = [0x48, 0x8d, 0x4c, 0x24, 0xb8];
 
 /// The kind of the object the byte load's address lies in, beside whether it is indexed.
-fn placed(other: [u8; 5], index: &[u8], load: [u8; 4]) -> (Option<ObjectKind>, bool, bool) {
+fn placed(other: &[u8], index: &[u8], load: [u8; 4]) -> (Option<ObjectKind>, bool, bool) {
     let (artifact, address) = selected_byte_load(other, index, load);
     let objects = artifact.artifact().objects();
     let object = objects.object_for_value(address, SpaceId::Ram);
@@ -81,7 +81,7 @@ fn placed(other: [u8; 5], index: &[u8], load: [u8; 4]) -> (Option<ObjectKind>, b
 #[test]
 fn a_select_of_two_frame_addresses_plus_an_index_lies_in_one_frame_object() {
     for read in [READ, READ_SWAPPED] {
-        let (kind, indexed, displaced) = placed(BUF, &[0x83, 0xe6, 0x07], read); // and esi, 7
+        let (kind, indexed, displaced) = placed(&BUF, &[0x83, 0xe6, 0x07], read); // and esi, 7
         let frame = matches!(
             kind,
             Some(
@@ -96,7 +96,7 @@ fn a_select_of_two_frame_addresses_plus_an_index_lies_in_one_frame_object() {
 /// The select plus another frame address is that address's own indexed place, not the select's.
 #[test]
 fn a_select_of_two_frame_addresses_plus_a_frame_address_is_not_the_select_s_object() {
-    let (kind, _, _) = placed(BUF, &[0x48, 0x8d, 0x74, 0x24, 0xc0], READ); // lea rsi, [rsp - 0x40]
+    let (kind, _, _) = placed(&BUF, &[0x48, 0x8d, 0x74, 0x24, 0xc0], READ); // lea rsi, [rsp - 0x40]
     assert!(
         matches!(kind, Some(ObjectKind::StackSlot { offset: -64, .. })),
         "{kind:?}"
@@ -106,10 +106,46 @@ fn a_select_of_two_frame_addresses_plus_a_frame_address_is_not_the_select_s_obje
 /// A select of a frame address and a global's is in neither object: it is placed nowhere in the frame.
 #[test]
 fn a_select_of_a_frame_and_a_global_address_lies_in_no_frame_object() {
-    let (kind, indexed, _) = placed([0xb9, 0x00, 0x40, 0x00, 0x00], &[0x83, 0xe6, 0x07], READ); // mov ecx, 0x4000
+    let (kind, indexed, _) = placed(&[0xb9, 0x00, 0x40, 0x00, 0x00], &[0x83, 0xe6, 0x07], READ); // mov ecx, 0x4000
     let frame = matches!(
         kind,
         Some(ObjectKind::StackSlot { .. } | ObjectKind::FrameObject { .. })
     );
     assert!(!frame && !indexed, "{kind:?}");
+}
+
+/// A select of places either side of a save joins no runs: the run above it stays one object.
+#[test]
+fn a_select_of_frame_addresses_either_side_of_a_save_joins_no_runs() {
+    let other = [
+        0x48, 0xc7, 0x44, 0x24, 0xc8, 0, 0, 0, 0, // mov qword [rsp - 0x38], 0
+        0x48, 0xc7, 0x44, 0x24, 0xc0, 0, 0, 0, 0, // mov qword [rsp - 0x40], 0
+        0x48, 0x89, 0x5c, 0x24, 0xb8, // mov [rsp - 0x48], rbx: the save between the arms
+        0x48, 0x8d, 0x4c, 0x24, 0xc0, // lea rcx, [rsp - 0x40]
+    ];
+    let (artifact, address) = selected_byte_load(&other, &[0x83, 0xe6, 0x07], READ); // and esi, 7
+    let objects = artifact.artifact().objects();
+    let frame = (objects.objects.values())
+        .filter_map(|fact| match fact.kind {
+            ObjectKind::StackSlot { offset, .. } | ObjectKind::FrameObject { offset, .. } => {
+                Some(offset)
+            }
+            _ => None,
+        })
+        .filter(|offset| *offset < 0)
+        .collect::<Vec<_>>();
+    // `buf`, the save, and one object over the run from `rsp - 0x40` to `rsp - 0x30`.
+    assert_eq!(frame, [-80, -72, -64]);
+    let placed = objects.object_for_value(address, SpaceId::Ram);
+    let kind = placed
+        .and_then(|object| objects.object(object))
+        .map(|fact| &fact.kind);
+    let in_frame = matches!(
+        kind,
+        Some(ObjectKind::StackSlot { .. } | ObjectKind::FrameObject { .. })
+    );
+    assert!(
+        !in_frame && !objects.address_is_indexed(address),
+        "{kind:?}"
+    );
 }
