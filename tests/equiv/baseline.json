@@ -1159,12 +1159,7 @@
    "status": "equal"
   },
   "tests/corpus/shapes.c::clang-O1::shape_byte_indexed_buffer": {
-   "cause": "S27 (FrameReach): the byte buffer is walked through an address the object model places in the unknown object, so its frame now escapes as one array and the buffer's byte store is spelled (base: StoreNotSpelled at the first loop's store; head renders it, residuals 51 to 15 at gcc-O1, 56 to 14 at gcc-O2, 45 to 15 at clang-O1). The trap moves to the read-back term the staged path does not spell yet (TermNotSpelled); D260 owns the frame extent (doc/adr-call-boundary.md, \"S27 as built\").",
-   "compared": "output",
-   "owner": "P4",
-   "reason": "r2sleigh_residual_void gap:TermNotSpelled",
-   "site": "crates/r2ssa/src/semantic/frame_reach.rs",
-   "status": "residual-trap"
+   "status": "equal"
   },
   "tests/corpus/shapes.c::clang-O1::shape_call_chain": {
    "status": "equal"
@@ -1552,7 +1547,7 @@
    "status": "equal"
   },
   "tests/corpus/shapes.c::gcc-O1::shape_byte_indexed_buffer": {
-   "cause": "D800: no proof says the canary of `shape_byte_indexed_buffer` is unwritten, so its stack-protector check renders and the first trap is its guard read of the thread pointer, held from entry. Behind it (P4, crates/r2ssa/src/semantic/frame_reach.rs): S27 (FrameReach): the byte buffer is walked through an address the object model places in the unknown object, so its frame now escapes as one array and the buffer's byte store is spelled (base: StoreNotSpelled at the first loop's store; head renders it, residuals 51 to 15 at gcc-O1, 56 to 14 at gcc-O2, 45 to 15 at clang-O1). The trap moves to the read-back term the staged path does not spell yet (TermNotSpelled); D260 owns the frame extent (doc/adr-call-boundary.md, \"S27 as built\").",
+   "cause": "D800: no proof says the canary of `shape_byte_indexed_buffer` is unwritten, so its stack-protector check renders and the first trap is its guard read of the thread pointer, held from entry. The buffer's read-back through the select of `buf` and `&total` is spelled (D260: one frame object over both places).",
    "compared": "output",
    "owner": "P4",
    "reason": "r2sleigh_residual_u64 held-from-entry",
@@ -1699,7 +1694,7 @@
    "status": "equal"
   },
   "tests/corpus/shapes.c::gcc-O2::shape_byte_indexed_buffer": {
-   "cause": "D800: no proof says the canary of `shape_byte_indexed_buffer` is unwritten, so its stack-protector check renders and the first trap is its guard read of the thread pointer, held from entry. Behind it (P4, crates/r2ssa/src/semantic/frame_reach.rs): S27 (FrameReach): the byte buffer is walked through an address the object model places in the unknown object, so its frame now escapes as one array and the buffer's byte store is spelled (base: StoreNotSpelled at the first loop's store; head renders it, residuals 51 to 15 at gcc-O1, 56 to 14 at gcc-O2, 45 to 15 at clang-O1). The trap moves to the read-back term the staged path does not spell yet (TermNotSpelled); D260 owns the frame extent (doc/adr-call-boundary.md, \"S27 as built\").",
+   "cause": "D800: no proof says the canary of `shape_byte_indexed_buffer` is unwritten, so its stack-protector check renders and the first trap is its guard read of the thread pointer, held from entry. The buffer's read-back through the select of `buf` and `&total` is spelled (D260: one frame object over both places).",
    "compared": "output",
    "owner": "P4",
    "reason": "r2sleigh_residual_u64 held-from-entry",

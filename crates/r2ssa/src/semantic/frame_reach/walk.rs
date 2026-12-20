@@ -2089,6 +2089,8 @@ struct Walker<'a> {
 struct Uses {
     ops: IdMap<VarId, Vec<(OpId, u64, usize)>>,
     phis: IdMap<VarId, Vec<VarId>>,
+    /// Each select's two data operands: a select is a merge of them, as a phi is (D260).
+    selects: IdMap<VarId, [VarId; 2]>,
 }
 
 impl Uses {
@@ -2096,6 +2098,7 @@ impl Uses {
     fn of(func: &SSAFunction) -> Self {
         let mut ops = IdMap::<VarId, Vec<(OpId, u64, usize)>>::new(func.values().len());
         let mut phis = IdMap::<VarId, Vec<VarId>>::new(func.values().len());
+        let mut selects = IdMap::<VarId, [VarId; 2]>::new(func.values().len());
         for addr in func.block_addrs() {
             let Some(block) = func.get_block(*addr) else {
                 continue;
@@ -2106,13 +2109,25 @@ impl Uses {
                 }
             }
             for (index, (id, op)) in block.sited().enumerate() {
-                for source in op.sources() {
+                let merged = match op {
+                    SSAOp::Select(select) => {
+                        let sources = [select.if_true, select.if_false];
+                        selects.insert(select.dst, sources);
+                        for source in sources {
+                            phis.get_or_insert_with(source, Vec::new).push(select.dst);
+                        }
+                        Some(sources)
+                    }
+                    _ => None,
+                };
+                let read = |source: &&VarId| merged.is_none_or(|merged| !merged.contains(source));
+                for source in op.sources().filter(read) {
                     ops.get_or_insert_with(*source, Vec::new)
                         .push((id, *addr, index));
                 }
             }
         }
-        Self { ops, phis }
+        Self { ops, phis, selects }
     }
 }
 
@@ -2276,10 +2291,18 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// A merge's sources: a phi's, or a select's two data operands.
+    fn merge_sources(&self, merge: VarId) -> &[VarId] {
+        match self.uses.selects.get(merge) {
+            Some(sources) => sources,
+            None => self.defs.phi_sources(merge),
+        }
+    }
+
     /// The join of a merge's sources, once every one is a frame address.
     fn merged_sources(&self, phi: VarId) -> Option<Value> {
         let mut joined = None::<Value>;
-        for source in self.defs.phi_sources(phi) {
+        for source in self.merge_sources(phi) {
             let value = self.values.get(*source)?;
             joined = Some(joined.map_or_else(|| value.clone(), |known| known.join(value)));
         }
@@ -2288,7 +2311,7 @@ impl<'a> Walker<'a> {
 
     /// The join of a merge's sources that are frame addresses.
     fn known_sources(&self, phi: VarId) -> Value {
-        (self.defs.phi_sources(phi).iter())
+        (self.merge_sources(phi).iter())
             .filter_map(|source| self.values.get(*source))
             .fold(Value::Points(BTreeSet::new()), |joined, value| {
                 joined.join(value)
@@ -2358,6 +2381,8 @@ impl<'a> Walker<'a> {
             }
             // A truth value or a count: the address is only tested, and nothing of it is carried.
             SSAOp::CBranch { target, .. } if *target != var => {}
+            // Only a select's condition is read here (its arms are a merge, `Uses`): it is tested.
+            SSAOp::Select(_) => {}
             _ if op.value_use() == r2il::ValueUse::Tests => {}
             // Masked, mixed or narrowed, it points into what the address did, at no exact place
             // (the seal's provenance rule): its own uses decide what it reaches.

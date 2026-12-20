@@ -60,35 +60,45 @@ fn amd64(embedded: &r2sleigh_lift::EmbeddedMachine) -> r2source::native::NativeM
 
 /// `f` of [`SPILLED`] captured on an amd64 machine and lifted.
 fn lifted() -> (r2sleigh_lift::TrustedLiftedFunction, crate::Arch) {
-    use r2source::native::{NativeBlock, NativeCall, NativeFunction};
+    use r2source::native::{NativeBlock, NativeCall};
+    let blocks = vec![
+        NativeBlock {
+            address: 0x1010,
+            bytes: SPILLED[0x10..0x1e].to_vec(),
+            successors: vec![(r2source::AdvisorySuccessorKind::Fallthrough, 0x101e)],
+            switch: None,
+            unresolved: false,
+        },
+        NativeBlock {
+            address: 0x101e,
+            bytes: SPILLED[0x1e..].to_vec(),
+            successors: Vec::new(),
+            switch: None,
+            unresolved: false,
+        },
+    ];
+    let calls = vec![NativeCall {
+        instruction: 0x1019,
+        target: 0x1000,
+        name: None,
+        transfer: r2source::AdvisoryCallTransfer::Call,
+        linkage: r2source::AdvisoryCalleeLinkage::Internal,
+    }];
+    captured(blocks, calls)
+}
+
+/// A function of `blocks` (the first its entry) captured on an amd64 machine and lifted.
+pub(super) fn captured(
+    blocks: Vec<r2source::native::NativeBlock>,
+    calls: Vec<r2source::native::NativeCall>,
+) -> (r2sleigh_lift::TrustedLiftedFunction, crate::Arch) {
     let embedded = r2sleigh_lift::embedded_machine("x86-64").expect("an x86-64 machine");
     let machine = amd64(&embedded);
-    let function = NativeFunction {
-        address: 0x1010,
+    let function = r2source::native::NativeFunction {
+        address: blocks[0].address,
         name: "sym.f".to_owned(),
-        blocks: vec![
-            NativeBlock {
-                address: 0x1010,
-                bytes: SPILLED[0x10..0x1e].to_vec(),
-                successors: vec![(r2source::AdvisorySuccessorKind::Fallthrough, 0x101e)],
-                switch: None,
-                unresolved: false,
-            },
-            NativeBlock {
-                address: 0x101e,
-                bytes: SPILLED[0x1e..].to_vec(),
-                successors: Vec::new(),
-                switch: None,
-                unresolved: false,
-            },
-        ],
-        calls: vec![NativeCall {
-            instruction: 0x1019,
-            target: 0x1000,
-            name: None,
-            transfer: r2source::AdvisoryCallTransfer::Call,
-            linkage: r2source::AdvisoryCalleeLinkage::Internal,
-        }],
+        blocks,
+        calls,
         string_literals: Vec::new(),
         immutable_literals: Vec::new(),
         read_only: Vec::new(),

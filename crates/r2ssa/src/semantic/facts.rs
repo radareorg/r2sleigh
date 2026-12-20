@@ -2293,6 +2293,8 @@ impl<'a> ObjectModelBuilder<'a> {
                         self.ensure_stack_object(root)
                     }
                 }
+            } else if let Some(object) = self.selected_object(graph, value_id) {
+                object
             } else if let Some(expression) = self.addresses.parameter_expression(value_id) {
                 self.ensure_parameter_object(expression.parameter)
             } else if let Some(expression) = self.addresses.pointee_expression(value_id) {
@@ -2309,6 +2311,39 @@ impl<'a> ObjectModelBuilder<'a> {
         };
         self.value_objects.insert(key, object);
         object
+    }
+
+    /// The frame object a select of two of its addresses plus an index lies in, at an offset no
+    /// index measures from its base (D260). O(1) per address.
+    fn selected_object(&mut self, graph: &SsaGraph, value_id: ValueId) -> Option<ObjectId> {
+        let def = |id: ValueId| match &graph.inst(graph.def_inst(id)?)?.payload {
+            crate::InstPayload::Op(op) => Some(op.clone()),
+            crate::InstPayload::Phi { .. } => None,
+        };
+        let crate::SSAOp::IntAdd { a, b, .. } = def(value_id)? else {
+            return None;
+        };
+        let select = |id: ValueId| match def(id)? {
+            crate::SSAOp::Select(select) => Some([select.if_true, select.if_false]),
+            _ => None,
+        };
+        // A frame-address index was placed by its own root before this rule runs.
+        let (arms, index) = match (select(a), select(b)) {
+            (Some(arms), None) => (arms, b),
+            (None, Some(arms)) => (arms, a),
+            _ => return None,
+        };
+        let [one, two] = arms.map(|arm| self.object_for_address_value(graph, arm, SpaceId::Ram));
+        let frame = matches!(
+            self.objects.get(&one).map(|fact| &fact.kind),
+            Some(ObjectKind::StackSlot { .. } | ObjectKind::FrameObject { .. })
+        );
+        if one != two || !frame {
+            return None;
+        }
+        self.indexed_addresses.insert(value_id, index);
+        self.displaced_indexed_addresses.insert(value_id);
+        Some(one)
     }
 
     /// The object an address displaced from another stack address names:

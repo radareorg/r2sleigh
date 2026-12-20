@@ -361,3 +361,29 @@ fn a_slot_across_a_syscall_is_no_variable() {
     let text = rendered_after_g(SPILL_ACROSS_A_SYSCALL, 0x27);
     assert!(!text.contains("->f_"), "{text}");
 }
+
+/// `p = a & 1 ? &buf : &total; return p[i & 7];`: `cmovne` selects one of two frame addresses.
+const SELECTED_FRAME_ADDRESS: &[u8] = &[
+    0x48, 0xc7, 0x44, 0x24, 0xb0, 0x00, 0x00, 0x00, 0x00, // 1000 mov qword [rsp - 0x50], 0
+    0x0f, 0x1f, 0x44, 0x00, 0x00, // 1009 nop: `buf` is accessed only through `p`
+    0x48, 0x8d, 0x44, 0x24, 0xb0, // 100e lea rax, [rsp - 0x50]
+    0x48, 0x8d, 0x4c, 0x24, 0xb8, // 1013 lea rcx, [rsp - 0x48]
+    0x40, 0xf6, 0xc7, 0x01, // 1018 test dil, 1
+    0x48, 0x0f, 0x45, 0xc1, // 101c cmovne rax, rcx
+    0x83, 0xe6, 0x07, // 1020 and esi, 7
+    0x0f, 0xb6, 0x04, 0x30, // 1023 movzx eax, byte [rax + rsi]
+    0xc3, // 1027 ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+];
+
+/// D260: a select of two frame addresses is a merge of both places, one frame object over them,
+/// so the byte read through it is spelled (it was `TermNotSpelled`, the address in no object).
+#[test]
+fn a_read_through_a_select_of_two_frame_addresses_is_spelled() {
+    let text = rendered(SELECTED_FRAME_ADDRESS, 0x28);
+    assert!(!text.contains("r2dec gap"), "{text}");
+    let read = (text.lines())
+        .find(|line| line.contains("r2sleigh_load_u8("))
+        .unwrap_or_else(|| panic!("no byte read: {text}"));
+    assert!(read.contains(" ? ") && read.contains("frame"), "{text}");
+}
