@@ -2544,10 +2544,11 @@ fn a_definition_is_computed_from_its_operands_and_what_the_frame_held() {
                 a: reg(24, 8),
                 b: c(8, 8),
             },
+            // The sum, so the frame's word and the operand share `rsi`.
             R2ILOp::Store {
                 space: SpaceId::Ram,
                 addr: slot.clone(),
-                val: reg(8, 8),
+                val: reg(0, 8),
             },
             R2ILOp::Atomic(Box::new(r2il::AtomicAccess {
                 dst: reg(40, 8),
@@ -2655,8 +2656,21 @@ fn a_block_move_keeps_the_returned_argument() {
             R2ILOp::Return { target: reg(16, 8) },
         ],
     )];
+    let prepared = two_argument_artifact(&blocks, &arch, b"block-move");
+    let local = collect_local_summary_facts(&prepared, &prepared.abi().expect("exact SysV ABI"));
+    assert_eq!(local.unplaced_reach, u64::MAX, "{local:?}");
+    let summary = initial_summary(InterprocFunctionId(0x4700), None, &local);
+    assert_eq!(
+        summary.return_relation,
+        SummaryReturnRelation::Arg(0),
+        "{local:?}"
+    );
+}
+
+/// An exact SysV interface over `rdi` and `rsi` returning `rax`.
+fn two_argument_artifact(blocks: &[R2ILBlock], arch: &crate::Arch, name: &[u8]) -> SsaArtifact {
     let interface = crate::SourceFunctionInterface::new_exact(
-        b"block-move".to_vec(),
+        name.to_vec(),
         r2source::ConventionId::SysVAmd64,
         [8, 32].into_iter().enumerate().map(|(index, offset)| {
             crate::SourceAbiParameterSpec::new(
@@ -2673,14 +2687,41 @@ fn a_block_move_keeps_the_returned_argument() {
     .and_then(|interface| interface.with_return_address_storage(register_storage(16)))
     .and_then(|interface| interface.with_stack_pointer_storage(register_storage(24)))
     .expect("exact function interface");
-    let prepared = SsaArtifact::for_decompile_with_interface(&blocks, Some(&arch), interface)
-        .expect("exact memcpy artifact");
-    let local = collect_local_summary_facts(&prepared, &prepared.abi().expect("exact SysV ABI"));
-    assert_eq!(local.unplaced_reach, u64::MAX, "{local:?}");
-    let summary = initial_summary(InterprocFunctionId(0x4700), None, &local);
-    assert_eq!(
-        summary.return_relation,
-        SummaryReturnRelation::Arg(0),
-        "{local:?}"
-    );
+    SsaArtifact::for_decompile_with_interface(blocks, Some(arch), interface)
+        .expect("exact two-argument artifact")
+}
+
+/// `*(rdi & rsi) = rdi`: the unplaced address reaches both formals and opens both widths, and
+/// the stored formal has escaped through it; a user operation handed `rdi` reaches it too.
+#[test]
+fn an_unplaced_store_and_a_user_operation_reach_what_they_are_handed() {
+    let arch = two_argument_arch();
+    let store = vec![
+        R2ILOp::IntAnd {
+            dst: reg(0x100, 8),
+            a: reg(8, 8),
+            b: reg(32, 8),
+        },
+        R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: reg(0x100, 8),
+            val: reg(8, 8),
+        },
+        R2ILOp::Return { target: reg(16, 8) },
+    ];
+    let user = vec![
+        R2ILOp::CallOther {
+            output: None,
+            userop: 7,
+            inputs: vec![reg(8, 8)],
+        },
+        R2ILOp::Return { target: reg(16, 8) },
+    ];
+    let reach = |ops: Vec<R2ILOp>| {
+        let prepared = two_argument_artifact(&[block(0x4800, ops)], &arch, b"reach");
+        let local = collect_local_summary_facts(&prepared, &prepared.abi().expect("exact ABI"));
+        (local.unplaced_reach, local.widths_open)
+    };
+    assert_eq!(reach(store), (0b11, 0b11));
+    assert_eq!(reach(user), (0b01, 0b01));
 }

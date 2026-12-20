@@ -560,3 +560,30 @@ fn the_uncited_row_binds_an_uncited_declaration() {
         "the row does not bind:\n{text}"
     );
 }
+
+/// `f: sub rsp, 0x28`, both arguments kept at `[rsp + 8]` and `[rsp + 0x10]`, then
+/// `rep stosb` from `rsp + 8` for `rdx` bytes before the second is read back.
+const FILL_BELOW_A_SLOT: &[u8] = &[
+    0x48, 0x83, 0xec, 0x28, // 1000 sub rsp, 0x28
+    0x48, 0x89, 0x7c, 0x24, 0x08, // 1004 mov [rsp + 8], rdi
+    0x48, 0x89, 0x74, 0x24, 0x10, // 1009 mov [rsp + 0x10], rsi
+    0x48, 0x8d, 0x7c, 0x24, 0x08, // 100e lea rdi, [rsp + 8]
+    0x48, 0x89, 0xd1, // 1013 mov rcx, rdx
+    0x31, 0xc0, // 1016 xor eax, eax
+    0xf3, 0xaa, // 1018 rep stosb
+    0x48, 0x8b, 0x44, 0x24, 0x10, // 101a mov rax, [rsp + 0x10]
+    0x48, 0x83, 0xc4, 0x28, // 101f add rsp, 0x28
+    0xc3, // 1023 ret
+];
+
+/// The fill's extent is `rdx`, so from where it starts it may reach the slot above: the two
+/// slots are one object, never two locals the fill leaves apart (S27, OPSEM).
+#[test]
+fn a_fill_from_below_a_slot_joins_it_to_the_filled_object() {
+    let mut open = OpenProgram::of(Literal::of_code(FILL_BELOW_A_SLOT, &[("f", BASE, 0x24)]));
+    let info = open.function_info(BASE).expect("it is described");
+    let offsets = (info.locals.iter())
+        .map(|local| local.offset)
+        .collect::<Vec<_>>();
+    assert!(!offsets.contains(&-0x18), "{:?}", info.locals);
+}

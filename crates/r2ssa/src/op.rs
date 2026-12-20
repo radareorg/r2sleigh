@@ -1574,11 +1574,6 @@ impl<V> SSAOp<V> {
         self.semantics().reads_memory()
     }
 
-    /// Returns true if this operation writes to memory.
-    pub fn is_memory_write(&self) -> bool {
-        self.semantics().writes_memory()
-    }
-
     /// Whether it may write memory its operands do not name, as [`r2il::R2ILOp::writes_unstated`]
     /// states: `syscall` writes through any address a register holds; see [`OpSemantics`].
     pub fn writes_unstated(&self) -> bool {
