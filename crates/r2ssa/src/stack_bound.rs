@@ -357,6 +357,19 @@ mod tests {
     use crate::stack_protector::tests::{RSP, arch, function, ops, storage};
     use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
 
+    /// A sum or a copy only computes a value; a division may fault and a load reads memory.
+    #[test]
+    fn only_a_pure_operation_that_cannot_fault_is_a_value() {
+        let (a, b, dst) = (VarId(0), VarId(1), VarId(2));
+        assert!(is_value(&SSAOp::IntAdd { dst, a, b }) && is_value(&SSAOp::Copy { dst, src: a }));
+        assert!(!is_value(&SSAOp::IntDiv { dst, a, b }));
+        assert!(!is_value(&SSAOp::Load {
+            dst,
+            space: SpaceId::Ram,
+            addr: a
+        }));
+    }
+
     /// `rsp <= [rbx + 0x10]` branching to a call of 0x2000 that jumps back to the entry, decided
     /// with the runtime's premise accepted or not.
     fn decided(accepted: bool) -> SSAFunction {

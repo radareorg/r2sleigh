@@ -968,19 +968,16 @@ impl SemanticObligationInventory {
                     access.id
                 );
             }
-            if r2il::refusal_evidence::traces("access-instruction")
-                && let Some(inst) = graph.inst(access.id.inst)
-                && !matches!(&inst.payload, InstPayload::Op(op)
-                    if op.semantics().stated_memory().and_then(crate::MemoryEffect::cell).is_some())
-            {
-                r2il::refusal_evidence!(
-                    "access-instruction",
-                    "{:?} is a memory access filed on {:?}, which is {:?}",
-                    access.id,
-                    inst.id,
-                    inst.payload
-                );
-            }
+            // The structured accesses are the table's cells (`semantic/structured.rs`).
+            debug_assert!(
+                graph
+                    .inst(access.id.inst)
+                    .is_none_or(|inst| matches!(&inst.payload,
+                    InstPayload::Op(op) if op.semantics().stated_memory()
+                        .and_then(crate::MemoryEffect::cell).is_some())),
+                "{:?} is a memory access filed on no cell",
+                access.id
+            );
             // Reading a slot no outside pointer can name is no observable effect: the load owes
             // its value only while something reads it (seeded after the liveness walk below).
             let private_read = !access.is_write

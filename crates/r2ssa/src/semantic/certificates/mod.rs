@@ -1649,3 +1649,58 @@ fn observed_values(
     }
     observed
 }
+
+#[cfg(test)]
+mod observed_tests {
+    use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
+
+    /// A store and a user operation observe what they read; a sum only its readers do, and
+    /// a silent operation observes nothing.
+    #[test]
+    fn an_effect_observes_its_operands_and_a_value_only_its_readers() {
+        let mut block = R2ILBlock::new(0x1000, 4);
+        let (a, b, sum, other) = (0, 8, 0x10, 0x18);
+        block.push(R2ILOp::IntAdd {
+            dst: Varnode::register(sum, 8),
+            a: Varnode::register(a, 8),
+            b: Varnode::register(b, 8),
+        });
+        block.push(R2ILOp::IntAdd {
+            dst: Varnode::register(other, 8),
+            a: Varnode::register(b, 8),
+            b: Varnode::register(b, 8),
+        });
+        block.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: Varnode::register(sum, 8),
+            val: Varnode::register(sum, 8),
+        });
+        block.push(R2ILOp::CallOther {
+            output: Some(Varnode::register(0x20, 8)),
+            userop: 7,
+            inputs: vec![Varnode::register(0x28, 8)],
+        });
+        let function = crate::SSAFunction::from_blocks_raw(&[block], None).expect("it builds");
+        let graph = crate::graph::SsaGraph::from_function(&function);
+        let named = |name: &str, version: u32| {
+            (graph.values.iter())
+                .find(|value| value.var.name() == name && value.var.version == version)
+                .map(|value| value.id)
+                .expect(name)
+        };
+        let observed = |silent: &crate::dense::IdSet<_>| {
+            let seen = super::observed_values(&graph, &[], silent);
+            [("reg:0", 0), ("reg:10", 1), ("reg:18", 1), ("reg:28", 0)]
+                .map(|(name, version)| seen[named(name, version).0 as usize])
+        };
+        let none = crate::dense::IdSet::new(graph.insts.len());
+        assert_eq!(observed(&none), [true, true, false, true]);
+        let mut silent = none.clone();
+        (graph.insts.iter())
+            .filter(|inst| matches!(graph.op(inst.id), Some(crate::SSAOp::Store { .. })))
+            .for_each(|inst| {
+                silent.insert(inst.id);
+            });
+        assert_eq!(observed(&silent), [false, false, false, true]);
+    }
+}

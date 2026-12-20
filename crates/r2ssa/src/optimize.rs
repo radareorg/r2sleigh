@@ -272,6 +272,7 @@ fn update_lattice(
 }
 
 /// What SCCP gives no value: anything but an operation computed from its operands alone.
+#[cfg_attr(test, mutants::skip)] // `eval_const_op` folds none of these either; it spares the walk.
 pub(super) fn opaque(op: &Op) -> bool {
     !op.semantics().is_pure()
 }
@@ -3542,6 +3543,14 @@ mod chain_tests {
             settled_suffixes(&func, &mut places, &order[..3], &apart, &[0, 1, 2]),
             vec![0x1008, 0x1004]
         );
+    }
+
+    /// A round in which no pass changes the function ends the loop.
+    #[test]
+    fn the_optimizer_stops_once_no_pass_changes_the_function() {
+        let mut func = chain(0x1040, 0x1040);
+        let stats = optimize_function(&mut func, &OptimizationConfig::default());
+        assert_eq!((stats.chains_fused, stats.iterations), (0, 1), "{stats:?}");
     }
 
     #[test]

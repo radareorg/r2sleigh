@@ -361,3 +361,61 @@ fn expression_eligible(env: &ExpressionRenderEnv<'_>, inst: &crate::graph::Graph
         }
     }
 }
+
+#[cfg(test)]
+mod eligible_tests {
+    use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
+
+    use super::*;
+
+    /// A sum of renderable values renders; a load only where certified, a user operation never.
+    #[test]
+    fn a_pure_operation_or_a_certified_read_stands_inside_an_expression() {
+        let mut block = R2ILBlock::new(0x1000, 4);
+        let reg = |offset| Varnode::register(offset, 8);
+        block.push(R2ILOp::IntAdd {
+            dst: reg(0x10),
+            a: reg(0),
+            b: reg(8),
+        });
+        block.push(R2ILOp::Load {
+            dst: reg(0x18),
+            space: SpaceId::Ram,
+            addr: reg(0),
+        });
+        block.push(R2ILOp::CallOther {
+            output: Some(reg(0x20)),
+            userop: 7,
+            inputs: vec![reg(0)],
+        });
+        let function = crate::SSAFunction::from_blocks_raw(&[block], None).expect("it builds");
+        let graph = SsaGraph::from_function(&function);
+        let named = |name: &str, version: u32| {
+            (graph.values.iter())
+                .find(|value| value.var.name() == name && value.var.version == version)
+                .map(|value| value.id)
+                .expect(name)
+        };
+        let mut renderable = crate::dense::IdSet::new(graph.values.len());
+        renderable.insert(named("reg:0", 0));
+        renderable.insert(named("reg:8", 0));
+        let reads_memory = crate::dense::IdSet::new(graph.values.len());
+        let renders = |certified: &crate::dense::IdSet<InstId>| {
+            let env = ExpressionRenderEnv {
+                prep: None,
+                graph: &graph,
+                certified_memory_read_insts: certified,
+                reads_memory: &reads_memory,
+            };
+            let loop_phi = named("reg:8", 0);
+            [("reg:10", 1), ("reg:18", 1), ("reg:20", 1)].map(|(name, version)| {
+                value_renderable_modulo_loop_phi(&env, named(name, version), loop_phi, &renderable)
+            })
+        };
+        let mut certified = crate::dense::IdSet::new(graph.insts.len());
+        assert_eq!(renders(&certified), [true, false, false]);
+        let load = graph.def_inst(named("reg:18", 1)).expect("the load");
+        certified.insert(load);
+        assert_eq!(renders(&certified), [true, true, false]);
+    }
+}
