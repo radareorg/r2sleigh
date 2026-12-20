@@ -3601,30 +3601,10 @@ mod tests {
             )
             .expect("an interface")
         };
-        let handed = r2source::SourceFloorCause::HandedOn(r2source::SourceUnprovenCall::Indirect);
         let callee = interface(b"callee", &integer[..parameters]);
-        let callee = match (floor, past) {
-            (false, _) => None,
-            (true, None) => Some(
-                callee.with_arity_floor(r2source::SourceArityFloor::of([handed]).expect("a floor")),
-            ),
-            (true, Some(past)) => Some(
-                callee.with_arity_floor(
-                    (r2source::SourceArityFloor::of([handed]).expect("a floor"))
-                        .reading_past(past.iter().map(|offset| reg(*offset))),
-                ),
-            ),
-        };
+        let callee = floor.then(|| callee.with_arity_floor(handed_floor(past)));
         let caller = interface(b"caller", &[]);
-        // The call at 0x1000 to 0x3000 states its result where the case does.
-        let earlier = earlier.map(|result| {
-            let target = CanonicalStorageId::from_varnode(&Varnode::ram(0x3000, 8));
-            let at = r2source::SourceCallSiteIdentity::new(0x1000, target);
-            let model = r2source::ConventionId::SysVAmd64;
-            let revision = caller.revision_identity().to_vec();
-            r2source::SourceCallSiteInterface::new(revision, at, true, model, [], true, result)
-                .expect("the earlier call's interface")
-        });
+        let earlier = earlier.map(|result| earlier_call(&caller, result));
         crate::SsaArtifact::for_decompile_with(
             &blocks,
             crate::DecompileInputs {
@@ -3637,6 +3617,29 @@ mod tests {
             },
         )
         .expect("an artifact")
+    }
+
+    /// A floor handed on through an indirect call, reading `past` beyond it where it is given.
+    fn handed_floor(past: Option<&[u64]>) -> r2source::SourceArityFloor {
+        let handed = r2source::SourceFloorCause::HandedOn(r2source::SourceUnprovenCall::Indirect);
+        let floor = r2source::SourceArityFloor::of([handed]).expect("a floor");
+        match past {
+            None => floor,
+            Some(past) => floor.reading_past(past.iter().map(|offset| reg(*offset))),
+        }
+    }
+
+    /// The call at 0x1000 to 0x3000, stating `result`.
+    fn earlier_call(
+        caller: &r2source::SourceFunctionInterface,
+        result: SourceCallResult,
+    ) -> r2source::SourceCallSiteInterface {
+        let target = CanonicalStorageId::from_varnode(&Varnode::ram(0x3000, 8));
+        let at = r2source::SourceCallSiteIdentity::new(0x1000, target);
+        let model = r2source::ConventionId::SysVAmd64;
+        let revision = caller.revision_identity().to_vec();
+        r2source::SourceCallSiteInterface::new(revision, at, true, model, [], true, result)
+            .expect("the earlier call's interface")
     }
 
     /// What `floor_artifact` builds: the callee's floor and what it may read past it, its integer
