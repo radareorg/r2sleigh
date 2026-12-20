@@ -3314,6 +3314,36 @@ mod tests {
     use super::super::proof::UnassignedCause;
     use r2rewrite::MarkSink;
 
+    /// A local's assignment states an operation only where its output is its whole effect: a sum
+    /// or a plain load, not a user operation's result or a store, which has no output.
+    #[test]
+    fn only_an_output_that_is_the_whole_effect_is_a_value() {
+        use r2ssa::SSAOp;
+        use r2ssa::ValueId as V;
+        let sum = SSAOp::IntAdd {
+            dst: V(2),
+            a: V(0),
+            b: V(1),
+        };
+        let load = SSAOp::Load {
+            dst: V(2),
+            space: r2il::SpaceId::Ram,
+            addr: V(0),
+        };
+        let store = SSAOp::Store {
+            space: r2il::SpaceId::Ram,
+            addr: V(0),
+            val: V(1),
+        };
+        let user = SSAOp::CallOther {
+            output: Some(V(2)),
+            userop: 7,
+            inputs: vec![V(0)],
+        };
+        assert!(super::writes_value(&sum) && super::writes_value(&load));
+        assert!(!super::writes_value(&store) && !super::writes_value(&user));
+    }
+
     /// Binding discharges a value's whole absorbed chain, not only its own producer (D787).
     #[test]
     fn a_discharged_value_discharges_the_producers_its_term_absorbed() {

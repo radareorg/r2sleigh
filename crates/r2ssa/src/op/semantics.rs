@@ -581,7 +581,161 @@ mod tests {
         });
         let semantics = user.semantics();
         assert!(semantics.stated_memory().is_none() && !semantics.keeps_memory());
+        // With no output, what it writes no operand names (`syscall` writes RAX).
+        assert_eq!(semantics.registers.writes, RegisterWrites::Unstated);
         assert_eq!(semantics.memory.grade(), r2source::Grade::Unknown);
+    }
+
+    /// Which ops keep memory, are pure, and may reach memory through their own operands.
+    #[test]
+    fn each_op_keeps_memory_is_pure_or_reaches_through_its_operands_as_stated() {
+        let (dst, addr, val) = (
+            Varnode::register(0, 8),
+            Varnode::register(8, 8),
+            Varnode::register(16, 8),
+        );
+        let ops = [
+            (
+                R2ILOp::IntAdd {
+                    dst: dst.clone(),
+                    a: addr.clone(),
+                    b: val.clone(),
+                },
+                true,
+                true,
+                false,
+            ),
+            (
+                R2ILOp::Load {
+                    dst: dst.clone(),
+                    space: SpaceId::Ram,
+                    addr: addr.clone(),
+                },
+                true,
+                false,
+                false,
+            ),
+            (
+                R2ILOp::Store {
+                    space: SpaceId::Ram,
+                    addr: addr.clone(),
+                    val: val.clone(),
+                },
+                false,
+                false,
+                false,
+            ),
+            (
+                R2ILOp::LoadLinked {
+                    dst: dst.clone(),
+                    space: SpaceId::Ram,
+                    addr: addr.clone(),
+                    ordering: MemoryOrdering::Acquire,
+                },
+                false,
+                false,
+                false,
+            ),
+            (
+                R2ILOp::CallOther {
+                    output: None,
+                    userop: 7,
+                    inputs: vec![addr.clone()],
+                },
+                false,
+                false,
+                true,
+            ),
+            (R2ILOp::Unimplemented, false, false, true),
+            (
+                R2ILOp::Call {
+                    target: Varnode::constant(0x2000, 8),
+                },
+                false,
+                false,
+                false,
+            ),
+            (R2ILOp::New { dst, src: val }, false, false, false),
+        ];
+        for (op, keeps, pure, unplaced) in ops {
+            let ssa = ssa_of(op.clone());
+            let semantics = ssa.semantics();
+            let stated = (semantics.keeps_memory(), semantics.is_pure());
+            assert_eq!(stated, (keeps, pure), "{op:?}");
+            assert_eq!(semantics.unplaced_over_operands(), unplaced, "{op:?}");
+        }
+    }
+
+    /// An output is an op's whole effect for a sum, a restore and a plain load; not for a call's
+    /// result, `cpuid`'s unnamed reads, a branch or a store.
+    #[test]
+    fn an_output_is_the_whole_effect_only_of_a_pure_op_a_restore_or_a_plain_load() {
+        use crate::ValueId as V;
+        let (a, b, dst) = (V(0), V(1), V(2));
+        let cases = [
+            (SSAOp::IntAdd { dst, a, b }, true),
+            (SSAOp::CallRestore { dst, src: a }, true),
+            (
+                SSAOp::Load {
+                    dst,
+                    space: SpaceId::Ram,
+                    addr: a,
+                },
+                true,
+            ),
+            (SSAOp::CallDefine { dst }, false),
+            (SSAOp::CpuId { dst }, false),
+            (
+                SSAOp::Branch {
+                    target: a,
+                    instruction: None,
+                },
+                false,
+            ),
+            (
+                SSAOp::Store {
+                    space: SpaceId::Ram,
+                    addr: a,
+                    val: b,
+                },
+                false,
+            ),
+        ];
+        for (op, expected) in cases {
+            assert_eq!(op.semantics().output_is_effect(), expected, "{op:?}");
+        }
+    }
+
+    /// A plain load is observable only where memory reads are kept; a store or a linked load is.
+    #[test]
+    fn a_plain_load_alone_is_observable_only_where_reads_are_kept() {
+        let (dst, addr) = (Varnode::register(0, 8), Varnode::register(8, 8));
+        let load = ssa_of(R2ILOp::Load {
+            dst: dst.clone(),
+            space: SpaceId::Ram,
+            addr: addr.clone(),
+        });
+        let observable = |op: &SSAOp<crate::SSAVar>| {
+            let semantics = op.semantics();
+            (
+                semantics.is_observable(false),
+                semantics.is_observable(true),
+            )
+        };
+        assert_eq!(observable(&load), (false, true));
+        let linked = ssa_of(R2ILOp::LoadLinked {
+            dst,
+            space: SpaceId::Ram,
+            addr: addr.clone(),
+            ordering: MemoryOrdering::Acquire,
+        });
+        assert_eq!(observable(&linked), (true, true));
+        let store = ssa_of(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr,
+            val: Varnode::register(16, 8),
+        });
+        assert_eq!(observable(&store), (true, true));
     }
 
     /// The table names the memory r2il states for every access: same kind, space and address.
@@ -640,6 +794,8 @@ mod tests {
                 .flat_map(MemoryEffect::addresses)
                 .count();
             assert_eq!(addresses, op.memory_accesses().count(), "{op:?}");
+            let space = op.memory_accesses().next().map(|access| access.space);
+            assert_eq!(ssa.memory_space(), space, "{op:?}");
         }
     }
 }

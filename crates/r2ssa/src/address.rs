@@ -2058,6 +2058,42 @@ mod tests {
         assert_eq!(spill_then(|_| {}, true), None);
     }
 
+    /// A guarded load writes nothing, so the slot keeps the spill; a block from the slot that writes
+    /// memory may overwrite it, and one that only compares may not.
+    #[test]
+    fn only_an_access_that_writes_kills_a_spill_slot() {
+        let guarded_load = |block: &mut R2ILBlock| {
+            block.push(R2ILOp::LoadGuarded {
+                dst: Varnode::unique(0x70, 8),
+                space: SpaceId::Ram,
+                addr: Varnode::unique(0x10, 8),
+                guard: Varnode::register(8, 1),
+                ordering: r2il::MemoryOrdering::Relaxed,
+            });
+        };
+        assert_eq!(spill_then(guarded_load, false), Some(0));
+        let transfer = |kind| {
+            move |block: &mut R2ILBlock| {
+                block.push(R2ILOp::BlockTransfer(Box::new(r2il::BlockTransfer {
+                    space: SpaceId::Ram,
+                    kind,
+                    destination: Varnode::unique(0x10, 8),
+                    source: Varnode::register(0, 8),
+                    count: Varnode::register(8, 8),
+                    direction: Varnode::constant(0, 1),
+                    element_size: 1,
+                    answer: None,
+                })));
+            }
+        };
+        assert_eq!(
+            spill_then(transfer(r2il::BlockTransferKind::Fill), false),
+            None
+        );
+        let compare = r2il::BlockTransferKind::Compare(r2il::BlockStop::Unequal);
+        assert_eq!(spill_then(transfer(compare), false), Some(0));
+    }
+
     /// D731: a store through an address no root places, or placed from another base, may
     /// overlap the slot.
     #[test]

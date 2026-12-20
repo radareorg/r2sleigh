@@ -608,6 +608,52 @@ fn an_escaped_frame_address_keeps_the_places_around_it_in_memory() {
     assert_eq!(sites, BTreeSet::new(), "both slots stay in memory");
 }
 
+/// `sp -= 32; [sp + 16] = r2; fill [sp + 8 ..) with r1 bytes; load [sp + 16]`: the fill's
+/// extent is data dependent, so the slot above where it starts stays in memory.
+#[test]
+fn a_block_fill_below_a_slot_keeps_it_in_memory() {
+    let sp = make_reg(0, 8);
+    let at = |dst: u64, offset: u64| R2ILOp::IntAdd {
+        dst: make_unique(dst, 8),
+        a: sp.clone(),
+        b: make_const(offset, 8),
+    };
+    let sites = promotion_fixture(vec![
+        R2ILOp::IntSub {
+            dst: sp.clone(),
+            a: sp.clone(),
+            b: make_const(32, 8),
+        },
+        at(0x100, 16),
+        R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: make_unique(0x100, 8),
+            val: make_reg(24, 8),
+        },
+        at(0x108, 8),
+        R2ILOp::BlockTransfer(Box::new(r2il::BlockTransfer {
+            space: SpaceId::Ram,
+            kind: r2il::BlockTransferKind::Fill,
+            destination: make_unique(0x108, 8),
+            source: make_const(0, 1),
+            count: make_reg(16, 8),
+            direction: make_const(0, 1),
+            element_size: 1,
+            answer: None,
+        })),
+        at(0x110, 16),
+        R2ILOp::Load {
+            dst: make_reg(16, 8),
+            space: SpaceId::Ram,
+            addr: make_unique(0x110, 8),
+        },
+        R2ILOp::Return {
+            target: make_reg(8, 8),
+        },
+    ]);
+    assert_eq!(sites, BTreeSet::new(), "the slot stays in memory");
+}
+
 #[test]
 fn a_slot_read_back_past_an_unstated_call_stays_in_memory() {
     // sp -= 16; r2 = 7; [sp] = r2; sp -= 8; [sp] = return address; call; load [sp].
@@ -690,12 +736,9 @@ fn a_slot_read_back_past_an_unstated_call_stays_in_memory() {
     );
 }
 
-#[test]
-fn a_declared_stack_argument_is_the_store_the_call_finds_above_its_stack_pointer() {
-    // sp -= 8; [sp] = rdi        -- the caller materialises an argument
-    // sp -= 8; [sp] = ret; call  -- the call instruction spends its slot
-    // The prototype says argument 0 sits at +0 from the stack pointer as
-    // the call finds it, which is the slot the first store filled.
+/// `sp -= 8; [sp] = rdi; <between>; sp -= 8; [sp] = ret; call`, under a prototype that puts
+/// argument 0 at +0 from the stack pointer the call finds: the slot the first store filled.
+fn stack_argument_artifact(between: Option<R2ILOp>) -> SsaArtifact {
     let mut arch = ArchSpec::new("x86-64");
     arch.addr_size = 8;
     arch.add_register(RegisterDef::new("rax", 0, 8));
@@ -720,6 +763,15 @@ fn a_declared_stack_argument_is_the_store_the_call_finds_above_its_stack_pointer
             addr: sp.clone(),
             val: make_reg(8, 8),
         },
+    ];
+    let mut ops = ops;
+    let mut stamps = vec![0x1000u64, 0x1000];
+    if let Some(op) = between {
+        ops.push(op);
+        stamps.push(0x1004);
+    }
+    stamps.extend([0x1008, 0x1008, 0x1008, 0x100d]);
+    ops.extend([
         R2ILOp::IntSub {
             dst: sp.clone(),
             a: sp.clone(),
@@ -736,12 +788,9 @@ fn a_declared_stack_argument_is_the_store_the_call_finds_above_its_stack_pointer
         R2ILOp::Return {
             target: make_reg(16, 8),
         },
-    ];
+    ]);
     let mut op_metadata = r2il::InstructionRuns::default();
-    for (index, instruction_addr) in [0x1000u64, 0x1000, 0x1008, 0x1008, 0x1008, 0x100d]
-        .into_iter()
-        .enumerate()
-    {
+    for (index, instruction_addr) in stamps.into_iter().enumerate() {
         op_metadata.stamp(index, instruction_addr);
     }
     let block = R2ILBlock {
@@ -779,7 +828,7 @@ fn a_declared_stack_argument_is_the_store_the_call_finds_above_its_stack_pointer
         SourceCallResult::Void,
     )
     .expect("callsite interface");
-    let artifact = SsaArtifact::for_decompile_with(
+    SsaArtifact::for_decompile_with(
         &[block],
         DecompileInputs {
             arch: Some(&crate::Arch::from(arch.clone())),
@@ -790,7 +839,26 @@ fn a_declared_stack_argument_is_the_store_the_call_finds_above_its_stack_pointer
             ..Default::default()
         },
     )
-    .expect("artifact");
+    .expect("artifact")
+}
+
+/// The stack boundary of the call to 0x2000.
+fn stack_boundary_of(artifact: &SsaArtifact) -> crate::semantic::SourceCallBoundaryFact {
+    let facts = artifact.facts();
+    let call = (facts.call_sites.by_id.values())
+        .find(|call| call.direct_target == Some(0x2000))
+        .expect("call site");
+    facts
+        .boundaries
+        .calls
+        .get(&call.id)
+        .expect("boundary")
+        .clone()
+}
+
+#[test]
+fn a_declared_stack_argument_is_the_store_the_call_finds_above_its_stack_pointer() {
+    let artifact = stack_argument_artifact(None);
     let facts = artifact.facts();
     let call = facts
         .call_sites
@@ -831,6 +899,24 @@ fn a_declared_stack_argument_is_the_store_the_call_finds_above_its_stack_pointer
         "{:?}",
         certificate.argument_certificates
     );
+}
+
+/// A user operation between the store and the call may write the slot through what it is
+/// handed, so the store is no longer what the call reads.
+#[test]
+fn an_unplaced_effect_between_the_store_and_the_call_hides_the_stack_argument() {
+    let user = R2ILOp::CallOther {
+        output: Some(make_reg(0, 8)),
+        userop: 7,
+        inputs: vec![make_reg(32, 8)],
+    };
+    let boundary = stack_boundary_of(&stack_argument_artifact(Some(user)));
+    assert!(
+        boundary.arguments.is_empty() && !boundary.complete,
+        "{boundary:?}"
+    );
+    let unreached = crate::semantic::CallBoundaryRefusal::DeclaredArgumentUnreached { index: 0 };
+    assert_eq!(boundary.refusal, Some(unreached), "{boundary:?}");
 }
 
 #[test]
