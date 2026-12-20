@@ -2337,10 +2337,10 @@ fn collect_local_summary_facts_with_obligation_authority(
             }
             let cell = match effect {
                 MemoryEffect::Cell(cell) => *cell,
-                // A block's extent is data dependent: until D823 bounds it, it may reach anything.
+                // A block's extent is data dependent: until D823 bounds it, it may reach any memory,
+                // but it writes only its named registers, so the return observations stand.
                 MemoryEffect::Block(_) => {
                     mark_unplaced_effect(&mut out);
-                    has_volatile_or_unknown_effects = true;
                     continue;
                 }
                 MemoryEffect::Order(OrderEffect::Fence(ordering)) => {
@@ -2420,7 +2420,7 @@ fn record_cell_effects(
     }
 }
 
-/// An operation whose effect nothing describes could read or write through any register.
+/// An effect no place states could read or write memory through any value it reaches.
 fn mark_unplaced_effect(out: &mut LocalSummaryFacts) {
     out.unplaced_reach = u64::MAX;
     out.widths_open = u64::MAX;
@@ -2438,8 +2438,10 @@ fn apply_call_carrier_transfer(
     state: &mut CallCarrierMap,
     op: &SSAOp<ValueId>,
 ) {
-    // A user operation writes only its named output.
-    let clobbers_every_carrier = op.is_call() || op.semantics().is_undescribed();
+    let semantics = op.semantics();
+    let clobbers_every_carrier = op.is_call()
+        || semantics.is_undescribed()
+        || semantics.registers.writes == crate::RegisterWrites::Unstated;
     if clobbers_every_carrier {
         state
             .values_mut()

@@ -271,21 +271,17 @@ fn update_lattice(
     false
 }
 
+/// What SCCP gives no value: anything but an operation computed from its operands alone.
+pub(super) fn opaque(op: &Op) -> bool {
+    !op.semantics().is_pure()
+}
+
 fn evaluate_op_sccp(
     op: &Op,
     values: &Minting<'_>,
     lattice: &IdVec<VarId, LatticeValue>,
 ) -> LatticeValue {
-    if op.is_call()
-        || matches!(
-            op,
-            SSAOp::Load { .. }
-                | SSAOp::Store { .. }
-                | SSAOp::CallOther { .. }
-                | SSAOp::CpuId { .. }
-                | SSAOp::New { .. }
-        )
-    {
+    if opaque(op) {
         return LatticeValue::Bottom;
     }
 
@@ -529,14 +525,7 @@ fn after_unmodelled_effects(func: &SSAFunction) -> FxHashSet<u64> {
     let mut pending = func
         .blocks()
         .iter()
-        .filter(|block| {
-            (block.ops().iter()).any(|op| {
-                matches!(
-                    op,
-                    SSAOp::CallOther { output: None, .. } | SSAOp::Unimplemented
-                )
-            })
-        })
+        .filter(|block| (block.ops().iter()).any(writes_unstated))
         .map(|block| block.addr)
         .collect::<Vec<_>>();
     while let Some(addr) = pending.pop() {
@@ -545,6 +534,11 @@ fn after_unmodelled_effects(func: &SSAFunction) -> FxHashSet<u64> {
         }
     }
     reached
+}
+
+/// Whether it writes registers no operand names, so no SSA definition holds what they hold after.
+pub(super) fn writes_unstated(op: &Op) -> bool {
+    op.semantics().registers.writes == crate::RegisterWrites::Unstated
 }
 
 /// Wegman and Zadeck's sparse conditional constants over the function's
@@ -1243,21 +1237,11 @@ fn fuse_compare_chains_in_function(func: &mut SSAFunction, stats: &mut Optimizat
             return None;
         }
         let (last, body) = block.ops().split_last()?;
+        // The fused head runs the link on every case path, so nothing in it may fault.
         let pure = body.iter().all(|op| {
-            op.dst().is_some()
-                && !matches!(
-                    op,
-                    SSAOp::Load { .. }
-                        | SSAOp::LoadLinked { .. }
-                        | SSAOp::LoadGuarded { .. }
-                        | SSAOp::Atomic(_)
-                        | SSAOp::IndivisibleAccess
-                        | SSAOp::CallOther { .. }
-                        | SSAOp::CallDefine { .. }
-                        | SSAOp::CallRestore { .. }
-                        | SSAOp::StoreConditional { .. }
-                )
-        }) || body.iter().all(|op| matches!(op, SSAOp::Nop));
+            let semantics = op.semantics();
+            semantics.is_pure() && semantics.faults == crate::Faults::Never
+        });
         pure.then(|| last.clone())
     };
     // Each block's test and link, read once: a refused chain is walked again from each of its
@@ -3557,6 +3541,57 @@ mod chain_tests {
         assert_eq!(
             settled_suffixes(&func, &mut places, &order[..3], &apart, &[0, 1, 2]),
             vec![0x1008, 0x1004]
+        );
+    }
+
+    #[test]
+    fn a_link_that_may_fault_is_not_hoisted_into_the_fused_head() {
+        // `if (x == 1) A; else { q = 10 / z; if (x == 2) B; ... }`: fused, the head would divide
+        // by `z` on the path `x == 1`, which never did.
+        let mut head = vec![R2ILOp::IntAnd {
+            dst: r(8, 8),
+            a: r(0, 8),
+            b: c(3, 8),
+        }];
+        head.extend(test(1, 0x1030, false));
+        let mut divides = vec![R2ILOp::IntDiv {
+            dst: r(24, 8),
+            a: c(10, 8),
+            b: r(1, 8),
+        }];
+        divides.extend(test(2, 0x1020, false));
+        let quotient = vec![
+            R2ILOp::IntAdd {
+                dst: r(16, 8),
+                a: r(16, 8),
+                b: r(24, 8),
+            },
+            R2ILOp::Branch {
+                target: c(0x1030, 8),
+            },
+        ];
+        let blocks = vec![
+            block(0x1000, head),
+            block(0x1004, divides),
+            block(0x1008, test(3, 0x1040, true)),
+            block(0x100c, body(3, 0x1020)),
+            block(0x1020, quotient),
+            block(0x1030, body(1, 0x1040)),
+            block(0x1040, vec![R2ILOp::Return { target: r(16, 8) }]),
+        ];
+        let mut func =
+            SSAFunction::from_blocks_raw_no_arch(&blocks).expect("raw SSA function should build");
+        optimize_function(&mut func, &OptimizationConfig::default());
+        let head = func.cfg().get_block(0x1000).expect("head");
+        assert!(
+            matches!(head.terminator, BlockTerminator::ConditionalBranch { .. }),
+            "{:?}",
+            head.terminator
+        );
+        assert!(
+            (func.named_block(0x1000).expect("head").ops().iter())
+                .all(|op| !matches!(op, SSAOp::IntDiv { .. })),
+            "the division stays on the path that performs it"
         );
     }
 
