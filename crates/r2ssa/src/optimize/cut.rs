@@ -4,7 +4,7 @@
 use r2abi::statement::LoadBase;
 use r2il::Operands;
 
-use super::{Op, eval_const_op};
+use super::{Op, eval_const_op, opaque, writes_unstated};
 use crate::dense::IdVec;
 use crate::frame_address::Definitions;
 use crate::value_table::{Minting, VarId};
@@ -24,15 +24,6 @@ struct Values<'f> {
     defs: &'f Definitions,
     minting: Minting<'f>,
     state: IdVec<VarId, State>,
-}
-
-/// What SCCP gives no value: memory, a call, an operation whose effect no model states.
-fn opaque(op: &Op) -> bool {
-    op.is_call()
-        || matches!(
-            op,
-            SSAOp::Load { .. } | SSAOp::CallOther { .. } | SSAOp::CpuId { .. } | SSAOp::New { .. }
-        )
 }
 
 /// The operands SCCP evaluates `op` from: none where it is opaque.
@@ -217,14 +208,7 @@ pub(crate) fn cut(
         return cut;
     }
     // SCCP's `after_unmodelled_effects`: an effect no model states may write what a condition read.
-    let unmodelled = (func.blocks().iter()).any(|block| {
-        (block.ops().iter()).any(|op| {
-            matches!(
-                op,
-                SSAOp::CallOther { output: None, .. } | SSAOp::Unimplemented
-            )
-        })
-    });
+    let unmodelled = (func.blocks().iter()).any(|block| block.ops().iter().any(writes_unstated));
     if unmodelled {
         r2il::refusal_evidence!("decided-cut", "{:#x}: an unmodelled effect", func.entry);
         return kept;

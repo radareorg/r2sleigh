@@ -970,18 +970,8 @@ impl SemanticObligationInventory {
             }
             if r2il::refusal_evidence::traces("access-instruction")
                 && let Some(inst) = graph.inst(access.id.inst)
-                && !matches!(
-                    inst.payload,
-                    InstPayload::Op(
-                        crate::SSAOp::Load { .. }
-                            | crate::SSAOp::Store { .. }
-                            | crate::SSAOp::LoadLinked { .. }
-                            | crate::SSAOp::StoreConditional { .. }
-                            | crate::SSAOp::LoadGuarded { .. }
-                            | crate::SSAOp::StoreGuarded { .. }
-                            | crate::SSAOp::Atomic(_)
-                    )
-                )
+                && !matches!(&inst.payload, InstPayload::Op(op)
+                    if op.semantics().stated_memory().and_then(crate::MemoryEffect::cell).is_some())
             {
                 r2il::refusal_evidence!(
                     "access-instruction",
