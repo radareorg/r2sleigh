@@ -381,6 +381,38 @@ fn a_cookie_compare_that_also_tests_another_argument_is_no_check() {
     assert!(text.contains("check("), "{text}");
 }
 
+/// [`GUARDED`] whose returning arm first does `lock xadd [rdx], eax`: the check writes memory it
+/// was handed, so it is no compiler-only check (ROADMAP OPSEM, audit S5).
+const ATOMIC_ARM: &[u8] = &{
+    let mut code = [0u8; 0xa8];
+    let mut at = 0;
+    while at < code.len() {
+        code[at] = GUARDED[at];
+        at += 1;
+    }
+    let tail = [
+        0x75, 0x06, // 1007 jne 0x100f
+        0xf0, 0x0f, 0xc1, 0x02, // 1009 lock xadd [rdx], eax
+        0xc3, // 100d ret
+        0xcc, // 100e padding
+        0xe8, 0x7c, 0x00, 0x00, 0x00, // 100f call 0x1090: ExitProcess
+    ];
+    let mut at = 0;
+    while at < tail.len() {
+        code[0x07 + at] = tail[at];
+        at += 1;
+    }
+    code
+};
+
+/// An atomic write on the returning arm is an effect of the check's own, so its call is kept.
+#[test]
+fn a_cookie_compare_whose_returning_arm_writes_atomically_is_no_check() {
+    let mut open = program(ATOMIC_ARM, "check", Some(TEXT));
+    let text = rendered(&mut open, CALLER);
+    assert!(text.contains("check("), "{text}");
+}
+
 /// [`GUARDED`] with `mov al, [rdx]; movzx eax, al` in place of `mov eax, 7`: the low byte replaces
 /// the save's in RAX, and only that byte is read (testapp `0x140006138`'s `movsx rax, al`, D230).
 const LANE_OVER_THE_SAVE: &[u8] = &{

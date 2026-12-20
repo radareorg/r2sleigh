@@ -523,8 +523,8 @@ impl SSAFunction {
             self.stack_pointer_carrier(),
             function_interface.and_then(SourceFunctionInterface::frame_pointer_storage),
         ];
-        let writes_no_frame_carrier = |output: &Option<VarId>| {
-            output.as_ref().is_none_or(|dst| {
+        let writes_no_frame_carrier = |output: Option<&VarId>| {
+            output.is_none_or(|dst| {
                 self.canonical_storage_for_var(self.var(*dst))
                     .is_none_or(|storage| {
                         !frame_carriers.iter().flatten().any(|carrier| {
@@ -533,16 +533,25 @@ impl SSAFunction {
                     })
             })
         };
+        // A call boundary's carriers hold only if restored; a user operation writes only its output.
         let entry_stack_roots_are_stable = self.blocks().iter().all(|block| {
-            block.ops().iter().all(|op| match op {
-                op if op.is_call()
-                    || matches!(op, SSAOp::CallDefine { .. } | SSAOp::CallRestore { .. }) =>
-                {
-                    call_carriers_are_restored
+            block.ops().iter().all(|op| {
+                let semantics = op.semantics();
+                match semantics.memory {
+                    r2source::Known::Unknown(crate::UnplacedEffect::UserOperation { .. }) => {
+                        writes_no_frame_carrier(op.dst())
+                    }
+                    _ if semantics.is_undescribed() => false,
+                    _ if op.is_call()
+                        || matches!(
+                            semantics.registers.writes,
+                            crate::RegisterWrites::CallResult | crate::RegisterWrites::Restored
+                        ) =>
+                    {
+                        call_carriers_are_restored
+                    }
+                    _ => true,
                 }
-                SSAOp::CallOther { output, .. } => writes_no_frame_carrier(output),
-                SSAOp::Unimplemented | SSAOp::CpuId { .. } | SSAOp::New { .. } => false,
-                _ => true,
             })
         });
         // Identity first: every stack-root question below names a value by its

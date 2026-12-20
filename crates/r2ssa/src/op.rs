@@ -595,6 +595,13 @@ pub struct OpTransfer<'a, V> {
     pub instruction: Option<u64>,
 }
 
+impl<V> Clone for OpTransfer<'_, V> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<V> Copy for OpTransfer<'_, V> {}
+
 /// The value operations that read one operand, `src`; `unary_operation!(src)` binds it.
 macro_rules! unary_operation {
     ($($field:ident),*) => {
@@ -625,13 +632,26 @@ macro_rules! unary_operation {
 /// The value operations that read two operands, `a` and `b`; `binary_operation!(a, b)` binds them.
 macro_rules! binary_operation {
     ($($field:ident),*) => {
-        SSAOp::IntAdd { $($field,)* .. }
-            | SSAOp::IntSub { $($field,)* .. }
-            | SSAOp::IntMult { $($field,)* .. }
-            | SSAOp::IntDiv { $($field,)* .. }
+        dividing_operation!($($field),*) | total_binary_operation!($($field),*)
+    };
+}
+
+/// The binary operations that fault on a zero divisor.
+macro_rules! dividing_operation {
+    ($($field:ident),*) => {
+        SSAOp::IntDiv { $($field,)* .. }
             | SSAOp::IntSDiv { $($field,)* .. }
             | SSAOp::IntRem { $($field,)* .. }
             | SSAOp::IntSRem { $($field,)* .. }
+    };
+}
+
+/// The binary operations defined on every operand.
+macro_rules! total_binary_operation {
+    ($($field:ident),*) => {
+        SSAOp::IntAdd { $($field,)* .. }
+            | SSAOp::IntSub { $($field,)* .. }
+            | SSAOp::IntMult { $($field,)* .. }
             | SSAOp::IntCarry { $($field,)* .. }
             | SSAOp::IntSCarry { $($field,)* .. }
             | SSAOp::IntSBorrow { $($field,)* .. }
@@ -661,12 +681,11 @@ macro_rules! binary_operation {
     };
 }
 
-/// The operations that compute a value from their operands and touch nothing else.
+/// The operations that compute a value from their operands, on every operand, and touch nothing else.
 macro_rules! value_operation {
     () => {
         unary_operation!()
-            | binary_operation!()
-            | SSAOp::Phi { .. }
+            | total_binary_operation!()
             | SSAOp::Piece { .. }
             | SSAOp::PtrAdd { .. }
             | SSAOp::PtrSub { .. }
@@ -697,12 +716,17 @@ macro_rules! memory_operation {
 /// The operations that end a block's straight line: transfers, the return, the switch and the trap.
 macro_rules! control_operation {
     () => {
+        branch_operation!() | SSAOp::Call { .. } | SSAOp::CallInd { .. }
+    };
+}
+
+/// The control operations that do not call: branches, the switch, the return and the trap.
+macro_rules! branch_operation {
+    () => {
         SSAOp::Branch { .. }
             | SSAOp::CBranch { .. }
             | SSAOp::BranchInd { .. }
             | SSAOp::Switch { .. }
-            | SSAOp::Call { .. }
-            | SSAOp::CallInd { .. }
             | SSAOp::Return { .. }
             | SSAOp::Breakpoint
     };
@@ -726,6 +750,12 @@ macro_rules! state_operation {
     };
 }
 
+mod semantics;
+pub(crate) use semantics::{
+    CellAccess, Discipline, MemoryEffect, OrderEffect, RegisterWrites, UnplacedEffect,
+};
+pub use semantics::{ControlEffect, Faults, OpSemantics, RegisterEffect, RegisterReads};
+
 impl<V> SSAOp<V> {
     /// Where this operation sends control, where it names a place to send it.
     ///
@@ -733,39 +763,13 @@ impl<V> SSAOp<V> {
     /// call before them is. Every operation is named, so one added to the enum fails to compile
     /// until it joins a class (ROADMAP D41).
     pub fn transfer(&self) -> Option<OpTransfer<'_, V>> {
-        let (target, direct, call, conditional, instruction) = match self {
-            SSAOp::Branch {
-                target,
-                instruction,
-            } => (target, true, false, false, *instruction),
-            SSAOp::CBranch { target, .. } => (target, true, false, true, None),
-            SSAOp::BranchInd {
-                target,
-                instruction,
-            } => (target, false, false, false, *instruction),
-            SSAOp::Call {
-                target,
-                instruction,
-            } => (target, true, true, false, *instruction),
-            SSAOp::CallInd {
-                target,
-                instruction,
-            } => (target, false, true, false, *instruction),
-            SSAOp::Switch { .. }
-            | SSAOp::Return { .. }
-            | SSAOp::Breakpoint
-            | memory_operation!()
-            | call_boundary_operation!()
-            | state_operation!()
-            | value_operation!() => return None,
-        };
-        Some(OpTransfer {
-            target,
-            direct,
-            call,
-            conditional,
-            instruction,
-        })
+        match self.semantics().control {
+            ControlEffect::Transfer(transfer) => Some(transfer),
+            ControlEffect::Falls
+            | ControlEffect::Switch { .. }
+            | ControlEffect::Return { .. }
+            | ControlEffect::Trap => None,
+        }
     }
 
     /// This operation's transfer, when control leaves for it and neither comes back nor may fall
@@ -1304,17 +1308,11 @@ impl<V> SSAOp<V> {
     }
 
     /// Exact address space touched by a memory operation.
-    pub const fn memory_space(&self) -> Option<SpaceId> {
-        match self {
-            Self::Load { space, .. }
-            | Self::Store { space, .. }
-            | Self::LoadLinked { space, .. }
-            | Self::StoreConditional { space, .. }
-            | Self::LoadGuarded { space, .. }
-            | Self::StoreGuarded { space, .. } => Some(*space),
-            Self::Atomic(access) => Some(access.space),
-            Self::BlockTransfer(transfer) => Some(transfer.space),
-            _ => None,
+    pub fn memory_space(&self) -> Option<SpaceId> {
+        match self.semantics().stated_memory()? {
+            MemoryEffect::Cell(cell) => Some(cell.space),
+            MemoryEffect::Block(block) => Some(block.space),
+            MemoryEffect::None | MemoryEffect::Order(_) => None,
         }
     }
 
@@ -1568,78 +1566,29 @@ impl<V> SSAOp<V> {
 
     /// Returns true if this operation is a control flow operation.
     pub fn is_control_flow(&self) -> bool {
-        match self {
-            control_operation!() => true,
-            memory_operation!()
-            | call_boundary_operation!()
-            | state_operation!()
-            | value_operation!() => false,
-        }
+        !matches!(self.semantics().control, ControlEffect::Falls)
     }
 
     /// Returns true if this operation reads from memory.
     pub fn is_memory_read(&self) -> bool {
-        matches!(
-            self,
-            SSAOp::Load { .. }
-                | SSAOp::LoadLinked { .. }
-                | SSAOp::LoadGuarded { .. }
-                | SSAOp::Atomic(_)
-        ) || matches!(self, SSAOp::BlockTransfer(transfer) if transfer.kind.reads_memory())
+        self.semantics().reads_memory()
     }
 
     /// Returns true if this operation writes to memory.
     pub fn is_memory_write(&self) -> bool {
-        matches!(
-            self,
-            SSAOp::Store { .. }
-                | SSAOp::StoreConditional { .. }
-                | SSAOp::StoreGuarded { .. }
-                | SSAOp::Atomic(_)
-        ) || matches!(self, SSAOp::BlockTransfer(transfer) if transfer.kind.writes_memory())
+        self.semantics().writes_memory()
     }
 
     /// Whether it may write memory its operands do not name, as [`r2il::R2ILOp::writes_unstated`]
-    /// states: `syscall` writes through any address a register holds.
-    pub const fn writes_unstated(&self) -> bool {
-        matches!(self, SSAOp::CallOther { .. } | SSAOp::Unimplemented)
+    /// states: `syscall` writes through any address a register holds; see [`OpSemantics`].
+    pub fn writes_unstated(&self) -> bool {
+        self.semantics().writes_unstated()
     }
 
-    /// Returns true when removing this operation can change observable behavior.
-    ///
-    /// Ordinary loads are optional because some consumers can prove that a load
-    /// reads only compiler-owned stack plumbing. Atomic and guarded loads remain
-    /// observable regardless of that policy.
+    /// Returns true when removing this operation can change observable behavior; see
+    /// [`OpSemantics::is_observable`].
     pub fn has_observable_effects(&self, preserve_memory_reads: bool) -> bool {
-        if self.is_control_flow() || self.is_memory_write() {
-            return true;
-        }
-        // A block operation reads a whole extent, and how far it reached is data dependent.
-        if matches!(
-            self,
-            SSAOp::Fence { .. }
-                | SSAOp::ClearExclusive
-                | SSAOp::IndivisibleAccess
-                | SSAOp::LoadLinked { .. }
-                | SSAOp::LoadGuarded { .. }
-                | SSAOp::BlockTransfer(_)
-        ) {
-            return true;
-        }
-        if preserve_memory_reads && self.is_memory_read() {
-            return true;
-        }
-        matches!(
-            self,
-            SSAOp::CallOther { .. }
-                | SSAOp::Breakpoint
-                | SSAOp::Unimplemented
-                | SSAOp::CpuId { .. }
-                | SSAOp::New { .. }
-                // The read a call boundary makes. Removing it would delete
-                // the only statement that keeps an argument's producer live.
-                | SSAOp::CallUse { .. }
-        )
+        self.semantics().is_observable(preserve_memory_reads)
     }
 }
 

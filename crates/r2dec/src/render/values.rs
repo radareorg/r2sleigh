@@ -3267,27 +3267,7 @@ fn reads_beside_effect(op: &SSAOp<ValueId>) -> bool {
 
 /// Whether an operation's effect is its output alone, so a local assigned its term states it.
 fn writes_value(op: &SSAOp<ValueId>) -> bool {
-    !op.is_call()
-        && !matches!(
-            op,
-            SSAOp::Store { .. }
-                | SSAOp::CallDefine { .. }
-                | SSAOp::CallUse { .. }
-                | SSAOp::CallOther { .. }
-                | SSAOp::Fence { .. }
-                | SSAOp::LoadLinked { .. }
-                | SSAOp::LoadGuarded { .. }
-                | SSAOp::StoreConditional { .. }
-                | SSAOp::StoreGuarded { .. }
-                | SSAOp::Atomic(_)
-                | SSAOp::IndivisibleAccess
-                | SSAOp::BlockTransfer(_)
-                | SSAOp::Breakpoint
-                | SSAOp::Unimplemented
-                | SSAOp::CpuId { .. }
-                | SSAOp::New { .. }
-        )
-        && op.dst().is_some()
+    op.semantics().output_is_effect() && op.dst().is_some()
 }
 
 /// Whether a bound name reads as its variable: its writes are all spelled (`assigned`) and its

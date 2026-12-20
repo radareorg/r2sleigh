@@ -2088,208 +2088,129 @@ fn seed_direct_obligations(
     duplicate_seeds: &mut BTreeSet<(InstId, SemanticObligationKind, SemanticObligationComponent)>,
     unsupported: &mut crate::dense::IdSet<InstId>,
 ) {
+    use crate::{ControlEffect, Discipline, Faults, MemoryEffect, RegisterReads, UnplacedEffect};
     use SemanticObligationComponent as Component;
     use SemanticObligationKind as Kind;
 
-    match op {
-        SSAOp::Load { .. } | SSAOp::Store { .. } => {}
-        // A block operation is not a structured access, so it owns what it reads and writes over its extent.
-        SSAOp::BlockTransfer(transfer) => {
-            if transfer.kind.writes_memory() {
-                seed_instruction(
-                    inst.id,
-                    Kind::ObservableMemoryWrite,
-                    Component::Whole,
-                    required,
-                );
+    let semantics = op.semantics();
+    // A branch's predicate is its last input.
+    let last_input = || graph.inputs(inst.id).last().copied();
+    let (mut ordering, mut atomic, mut predicate) = (None, false, None);
+    let mut unmodelled = semantics.registers.reads == RegisterReads::Unstated;
+    match &semantics.memory {
+        r2source::Known::Held(fact) => match fact.value {
+            MemoryEffect::None => {}
+            // A block operation is not a structured access, so it owns what it reads and writes
+            // over its extent.
+            MemoryEffect::Block(transfer) => {
+                if transfer.kind.writes_memory() {
+                    seed_instruction(
+                        inst.id,
+                        Kind::ObservableMemoryWrite,
+                        Component::Whole,
+                        required,
+                    );
+                }
+                if transfer.kind.reads_memory() {
+                    seed_instruction(
+                        inst.id,
+                        Kind::ObservableMemoryRead,
+                        Component::Whole,
+                        required,
+                    );
+                }
             }
-            if transfer.kind.reads_memory() {
-                seed_instruction(
-                    inst.id,
-                    Kind::ObservableMemoryRead,
-                    Component::Whole,
-                    required,
-                );
+            MemoryEffect::Order(crate::OrderEffect::Fence(order)) => ordering = Some(order),
+            // The monitor it clears is no value C holds, so it owes its atomic effect whole; an
+            // untyped indivisible access owes its atomicity, which no plain access beside it states.
+            MemoryEffect::Order(
+                crate::OrderEffect::ClearExclusive | crate::OrderEffect::Indivisible,
+            ) => {
+                atomic = true;
             }
-        }
-        SSAOp::Fence { ordering } => seed_instruction(
-            inst.id,
-            Kind::MemoryOrdering,
-            Component::MemoryOrdering((*ordering).into()),
-            required,
-        ),
-        // The monitor it clears is no value C holds, so it owes its atomic effect whole; an
-        // untyped indivisible access owes its atomicity, which no plain access beside it states.
-        SSAOp::ClearExclusive | SSAOp::IndivisibleAccess => {
-            seed_instruction(inst.id, Kind::Atomicity, Component::Whole, required);
-        }
-        SSAOp::LoadLinked { ordering, .. } | SSAOp::LoadGuarded { ordering, .. } => {
-            seed_instruction(
-                inst.id,
-                Kind::MemoryOrdering,
-                Component::MemoryOrdering((*ordering).into()),
-                required,
-            );
-            if matches!(op, SSAOp::LoadLinked { .. }) {
-                seed_instruction(inst.id, Kind::Atomicity, Component::Whole, required);
-            } else if let Some(guard) = graph.inputs(inst.id).last().copied() {
-                seed_instruction_with_inputs(
-                    inst.id,
-                    Kind::ControlPredicate,
-                    Component::PredicateOperand,
-                    vec![guard],
-                    required,
-                    explicit_inputs,
-                    duplicate_seeds,
-                );
-            }
-        }
-        SSAOp::StoreConditional { ordering, .. } | SSAOp::StoreGuarded { ordering, .. } => {
-            seed_instruction(
-                inst.id,
-                Kind::MemoryOrdering,
-                Component::MemoryOrdering((*ordering).into()),
-                required,
-            );
-            if matches!(op, SSAOp::StoreConditional { .. }) {
-                seed_instruction(inst.id, Kind::Atomicity, Component::Whole, required);
-            } else if let Some(guard) = graph.inputs(inst.id).last().copied() {
-                seed_instruction_with_inputs(
-                    inst.id,
-                    Kind::ControlPredicate,
-                    Component::PredicateOperand,
-                    vec![guard],
-                    required,
-                    explicit_inputs,
-                    duplicate_seeds,
-                );
-            }
-        }
-        SSAOp::Atomic(access) => {
-            seed_instruction(inst.id, Kind::Atomicity, Component::Whole, required);
-            seed_instruction(
-                inst.id,
-                Kind::MemoryOrdering,
-                Component::MemoryOrdering(access.ordering.into()),
-                required,
-            );
-        }
-        SSAOp::Call { .. } | SSAOp::CallInd { .. } => {
+            MemoryEffect::Cell(cell) => match cell.discipline {
+                Discipline::Plain => {}
+                Discipline::Linked(order)
+                | Discipline::Conditional {
+                    ordering: order, ..
+                } => {
+                    (ordering, atomic) = (Some(order), true);
+                }
+                Discipline::Guarded {
+                    guard,
+                    ordering: order,
+                } => {
+                    ordering = Some(order);
+                    predicate = Some((Some(*guard), Component::PredicateOperand));
+                }
+                // An atomic's ordering is seeded, never refused (r2il `AtomicAccess` states one).
+                Discipline::Atomic(access) => {
+                    seed_instruction(inst.id, Kind::Atomicity, Component::Whole, required);
+                    let component = Component::MemoryOrdering(access.ordering.into());
+                    seed_instruction(inst.id, Kind::MemoryOrdering, component, required);
+                }
+            },
+        },
+        r2source::Known::Unknown(UnplacedEffect::Callee) => {
             seed_instruction(inst.id, Kind::Call, Component::Whole, required);
         }
-        SSAOp::Return { .. } => seed_instruction(inst.id, Kind::Return, Component::Whole, required),
-        SSAOp::CBranch { .. } | SSAOp::Switch { .. } => {
-            let predicate = graph.inputs(inst.id).last().copied().into_iter().collect();
-            seed_instruction_with_inputs(
-                inst.id,
-                Kind::ControlPredicate,
-                Component::Whole,
-                predicate,
-                required,
-                explicit_inputs,
-                duplicate_seeds,
-            );
-            seed_instruction(inst.id, Kind::ControlTransfer, Component::Whole, required);
-        }
-        SSAOp::Branch { .. } | SSAOp::BranchInd { .. } => {
-            seed_instruction(inst.id, Kind::ControlTransfer, Component::Whole, required);
-        }
-        SSAOp::IntDiv { .. }
-        | SSAOp::IntSDiv { .. }
-        | SSAOp::IntRem { .. }
-        | SSAOp::IntSRem { .. } => {
-            seed_instruction(inst.id, Kind::Trap, Component::Whole, required)
-        }
-        SSAOp::Breakpoint => seed_instruction(inst.id, Kind::Trap, Component::Whole, required),
-        SSAOp::CallOther { .. }
-        | SSAOp::Unimplemented
-        | SSAOp::CpuId { .. }
-        | SSAOp::New { .. } => {
-            unsupported.insert(inst.id);
-            seed_because(inst.id, UNKNOWN, SeedReason::Unmodelled, required);
-        }
-        SSAOp::Phi { .. }
-        | SSAOp::Copy { .. }
-        | SSAOp::IntAdd { .. }
-        | SSAOp::IntSub { .. }
-        | SSAOp::IntMult { .. }
-        | SSAOp::IntNegate { .. }
-        | SSAOp::IntCarry { .. }
-        | SSAOp::IntSCarry { .. }
-        | SSAOp::IntSBorrow { .. }
-        | SSAOp::IntAnd { .. }
-        | SSAOp::IntOr { .. }
-        | SSAOp::IntXor { .. }
-        | SSAOp::IntNot { .. }
-        | SSAOp::IntLeft { .. }
-        | SSAOp::IntRight { .. }
-        | SSAOp::IntSRight { .. }
-        | SSAOp::IntEqual { .. }
-        | SSAOp::IntNotEqual { .. }
-        | SSAOp::IntLess { .. }
-        | SSAOp::IntSLess { .. }
-        | SSAOp::IntLessEqual { .. }
-        | SSAOp::IntSLessEqual { .. }
-        | SSAOp::IntZExt { .. }
-        | SSAOp::IntSExt { .. }
-        | SSAOp::BoolNot { .. }
-        | SSAOp::BoolAnd { .. }
-        | SSAOp::BoolOr { .. }
-        | SSAOp::BoolXor { .. }
-        | SSAOp::Piece { .. }
-        | SSAOp::Subpiece { .. }
-        | SSAOp::PopCount { .. }
-        | SSAOp::Lzcount { .. }
-        | SSAOp::FloatAdd { .. }
-        | SSAOp::FloatSub { .. }
-        | SSAOp::FloatMult { .. }
-        | SSAOp::FloatDiv { .. }
-        | SSAOp::FloatNeg { .. }
-        | SSAOp::FloatAbs { .. }
-        | SSAOp::FloatSqrt { .. }
-        | SSAOp::FloatCeil { .. }
-        | SSAOp::FloatFloor { .. }
-        | SSAOp::FloatRound { .. }
-        | SSAOp::FloatNaN { .. }
-        | SSAOp::FloatEqual { .. }
-        | SSAOp::FloatNotEqual { .. }
-        | SSAOp::FloatLess { .. }
-        | SSAOp::FloatLessEqual { .. }
-        | SSAOp::Int2Float { .. }
-        | SSAOp::Float2Int { .. }
-        | SSAOp::FloatFloat { .. }
-        | SSAOp::Trunc { .. }
-        | SSAOp::CallDefine { .. }
-        | SSAOp::CallRestore { .. }
-        | SSAOp::CallUse { .. }
-        | SSAOp::Nop
-        | SSAOp::PtrAdd { .. }
-        | SSAOp::PtrSub { .. }
-        | SSAOp::SegmentOp { .. }
-        | SSAOp::Cast { .. }
-        | SSAOp::Extract { .. }
-        | SSAOp::Insert { .. }
-        | SSAOp::Select { .. } => {}
+        r2source::Known::Unknown(
+            UnplacedEffect::UserOperation { .. }
+            | UnplacedEffect::Allocation
+            | UnplacedEffect::Unimplemented,
+        ) => unmodelled = true,
     }
-    if matches!(
-        op,
-        SSAOp::Fence {
-            ordering: r2il::MemoryOrdering::Unknown
-        } | SSAOp::LoadLinked {
-            ordering: r2il::MemoryOrdering::Unknown,
-            ..
-        } | SSAOp::StoreConditional {
-            ordering: r2il::MemoryOrdering::Unknown,
-            ..
-        } | SSAOp::LoadGuarded {
-            ordering: r2il::MemoryOrdering::Unknown,
-            ..
-        } | SSAOp::StoreGuarded {
-            ordering: r2il::MemoryOrdering::Unknown,
-            ..
+    if atomic {
+        seed_instruction(inst.id, Kind::Atomicity, Component::Whole, required);
+    }
+    if let Some(order) = ordering {
+        let component = Component::MemoryOrdering(order.into());
+        seed_instruction(inst.id, Kind::MemoryOrdering, component, required);
+        if order == r2il::MemoryOrdering::Unknown {
+            unsupported.insert(inst.id);
         }
-    ) {
+    }
+    let transfers = match semantics.control {
+        ControlEffect::Transfer(transfer) => {
+            if transfer.conditional {
+                predicate = Some((last_input(), Component::Whole));
+            }
+            !transfer.call
+        }
+        ControlEffect::Switch { .. } => {
+            predicate = Some((last_input(), Component::Whole));
+            true
+        }
+        ControlEffect::Falls | ControlEffect::Return { .. } | ControlEffect::Trap => false,
+    };
+    if let Some((guard, component)) = predicate {
+        let inputs = guard.into_iter().collect();
+        seed_instruction_with_inputs(
+            inst.id,
+            Kind::ControlPredicate,
+            component,
+            inputs,
+            required,
+            explicit_inputs,
+            duplicate_seeds,
+        );
+    }
+    if transfers {
+        seed_instruction(inst.id, Kind::ControlTransfer, Component::Whole, required);
+    }
+    match semantics.control {
+        ControlEffect::Falls | ControlEffect::Transfer(_) | ControlEffect::Switch { .. } => {}
+        ControlEffect::Return { .. } => {
+            seed_instruction(inst.id, Kind::Return, Component::Whole, required);
+        }
+        ControlEffect::Trap => seed_instruction(inst.id, Kind::Trap, Component::Whole, required),
+    }
+    if semantics.faults == Faults::OnZeroDivisor {
+        seed_instruction(inst.id, Kind::Trap, Component::Whole, required);
+    }
+    if unmodelled {
         unsupported.insert(inst.id);
+        seed_because(inst.id, UNKNOWN, SeedReason::Unmodelled, required);
     }
 }
 

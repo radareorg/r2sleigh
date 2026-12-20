@@ -2637,17 +2637,14 @@ impl<'a> Walker<'a> {
     }
 }
 
-/// The addresses an access other than a plain load or store reads.
+/// The addresses an access other than a plain load or store reads (`r2ssa::OpSemantics`).
 fn memory_addresses(op: &SSAOp<VarId>) -> Option<Vec<VarId>> {
-    match op {
-        SSAOp::LoadLinked { addr, .. }
-        | SSAOp::StoreConditional { addr, .. }
-        | SSAOp::LoadGuarded { addr, .. }
-        | SSAOp::StoreGuarded { addr, .. } => Some(vec![*addr]),
-        SSAOp::Atomic(access) => Some(vec![access.addr]),
-        SSAOp::BlockTransfer(transfer) => Some(vec![transfer.destination, transfer.source]),
-        _ => None,
-    }
+    let semantics = op.semantics();
+    let addresses = (semantics.stated_memory().into_iter())
+        .flat_map(|effect| effect.addresses())
+        .map(|(addr, _)| *addr)
+        .collect::<Vec<_>>();
+    (!addresses.is_empty()).then_some(addresses)
 }
 
 /// Whether a store is a call pushing its return address, which the callee refunds.
