@@ -640,7 +640,7 @@ mod tests {
                 R2ILOp::CallOther {
                     output: None,
                     userop: 7,
-                    inputs: vec![addr.clone()],
+                    inputs: vec![addr],
                 },
                 false,
                 false,
@@ -736,6 +736,17 @@ mod tests {
             val: Varnode::register(16, 8),
         });
         assert_eq!(observable(&store), (true, true));
+        // A call boundary's read alone keeps it, as a transfer alone does.
+        let boundary = SSAOp::CallUse {
+            src: crate::ValueId(0),
+            storage: r2source::CanonicalStorageId::from_varnode(&Varnode::register(8, 8)),
+        };
+        assert!(boundary.semantics().is_observable(false));
+        let branch = SSAOp::Branch {
+            target: crate::ValueId(0),
+            instruction: None,
+        };
+        assert!(branch.semantics().is_observable(false));
     }
 
     /// The table names the memory r2il states for every access: same kind, space and address.
