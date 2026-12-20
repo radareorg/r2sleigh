@@ -195,189 +195,87 @@ pub(crate) fn collect_structured_memory_access_facts(
             };
             let op = &graph.named_op(op);
             let mut ordinal = 0u32;
-            match op {
-                SSAOp::Load { dst, addr, space }
-                | SSAOp::LoadLinked {
-                    dst, addr, space, ..
-                }
-                | SSAOp::LoadGuarded {
-                    dst, addr, space, ..
-                } => {
-                    if let Some(address) = graph.value_id_for_var(addr) {
-                        insert_raw_memory_subeffect(
-                            EffectSink {
-                                facts: &mut access_facts,
-                                ordinal: &mut ordinal,
-                            },
-                            memory,
-                            objects,
-                            inst,
-                            RawAccess {
-                                address,
-                                space: *space,
-                                value: graph.value_id_for_var(dst),
-                                is_write: false,
-                                width: dst.size,
-                            },
-                        );
-                    }
-                }
-                SSAOp::Store { addr, val, space }
-                | SSAOp::StoreGuarded {
-                    addr, val, space, ..
-                } => {
-                    if let Some(address) = graph.value_id_for_var(addr) {
-                        let value = graph.value_id_for_var(val);
-                        // A store of a constant across several declared members
-                        // is those members' assignments, and each one is an
-                        // access of its own for everything downstream.
-                        let run = matches!(op, SSAOp::Store { .. })
-                            .then(|| {
-                                member_run_store(
-                                    graph,
-                                    objects,
-                                    memory,
-                                    machine_context,
-                                    declared_slots,
-                                    inst,
-                                    RawAccess {
-                                        address,
-                                        space: *space,
-                                        value,
-                                        is_write: true,
-                                        width: val.size,
-                                    },
-                                )
-                            })
-                            .flatten();
-                        match run {
-                            Some(run) => {
-                                for member in &run.members {
-                                    insert_raw_member_subeffect(
-                                        EffectSink {
-                                            facts: &mut access_facts,
-                                            ordinal: &mut ordinal,
-                                        },
-                                        memory,
-                                        objects,
-                                        inst,
-                                        RawAccess {
-                                            address,
-                                            space: *space,
-                                            value,
-                                            is_write: true,
-                                            width: val.size,
-                                        },
-                                        run.object,
-                                        member,
-                                    );
-                                }
-                                member_run_stores.insert(inst, run);
-                            }
-                            None => insert_raw_memory_subeffect(
-                                EffectSink {
-                                    facts: &mut access_facts,
-                                    ordinal: &mut ordinal,
-                                },
-                                memory,
-                                objects,
-                                inst,
-                                RawAccess {
-                                    address,
-                                    space: *space,
-                                    value,
-                                    is_write: true,
-                                    width: val.size,
-                                },
-                            ),
-                        }
-                    }
-                }
-                SSAOp::StoreConditional {
-                    addr, val, space, ..
-                } => {
-                    if let Some(address) = graph.value_id_for_var(addr) {
-                        insert_raw_memory_subeffect(
-                            EffectSink {
-                                facts: &mut access_facts,
-                                ordinal: &mut ordinal,
-                            },
-                            memory,
-                            objects,
-                            inst,
-                            RawAccess {
-                                address,
-                                space: *space,
-                                value: None,
-                                is_write: false,
-                                width: val.size,
-                            },
-                        );
-                        insert_raw_memory_subeffect(
-                            EffectSink {
-                                facts: &mut access_facts,
-                                ordinal: &mut ordinal,
-                            },
-                            memory,
-                            objects,
-                            inst,
-                            RawAccess {
-                                address,
-                                space: *space,
-                                value: graph.value_id_for_var(val),
-                                is_write: true,
-                                width: val.size,
-                            },
-                        );
-                    }
-                }
-                SSAOp::Atomic(access) => {
-                    let (dst, addr, space) = (&access.dst, &access.addr, access.space);
-                    // Only a swap always writes a value it names; a compare-and-exchange may write nothing.
-                    let written = match &access.update {
-                        crate::op::AtomicUpdateOp::Fetch {
-                            op: r2il::AtomicFetchOp::Swap,
-                            operand,
-                        } => graph.value_id_for_var(operand),
-                        _ => None,
-                    };
-                    if let Some(address) = graph.value_id_for_var(addr) {
-                        insert_raw_memory_subeffect(
-                            EffectSink {
-                                facts: &mut access_facts,
-                                ordinal: &mut ordinal,
-                            },
-                            memory,
-                            objects,
-                            inst,
-                            RawAccess {
-                                address,
-                                space,
-                                value: graph.value_id_for_var(dst),
-                                is_write: false,
-                                width: dst.size,
-                            },
-                        );
-                        insert_raw_memory_subeffect(
-                            EffectSink {
-                                facts: &mut access_facts,
-                                ordinal: &mut ordinal,
-                            },
-                            memory,
-                            objects,
-                            inst,
-                            RawAccess {
-                                address,
-                                space,
-                                value: written,
-                                is_write: true,
-                                width: dst.size,
-                            },
-                        );
-                    }
-                }
-                _ => {}
+            let semantics = op.semantics();
+            let cell = match semantics.stated_memory() {
+                Some(crate::MemoryEffect::Cell(cell)) => *cell,
+                // A block's open span is D823's to record; an order or no effect has no cell.
+                Some(
+                    crate::MemoryEffect::None
+                    | crate::MemoryEffect::Order(_)
+                    | crate::MemoryEffect::Block(_),
+                )
+                | None => continue,
+            };
+            let Some(address) = graph.value_id_for_var(cell.addr) else {
+                continue;
+            };
+            let side = |value: Option<&&SSAVar>, is_write| RawAccess {
+                address,
+                space: cell.space,
+                value: value.and_then(|value| graph.value_id_for_var(value)),
+                is_write,
+                width: cell.width.size,
+            };
+            // A conditional write may leave the cell, so its old content is read too.
+            if cell.uses_old() {
+                insert_raw_memory_subeffect(
+                    EffectSink {
+                        facts: &mut access_facts,
+                        ordinal: &mut ordinal,
+                    },
+                    memory,
+                    objects,
+                    inst,
+                    side(cell.read.exactly(), false),
+                );
             }
+            if !cell.write.happens() {
+                continue;
+            }
+            let write = side(cell.write.exactly(), true);
+            // A plain store of a constant across several declared members is those members'
+            // assignments, and each one is an access of its own for everything downstream.
+            let run = (cell.is_plain())
+                .then(|| {
+                    member_run_store(
+                        graph,
+                        objects,
+                        memory,
+                        machine_context,
+                        declared_slots,
+                        inst,
+                        write,
+                    )
+                })
+                .flatten();
+            let Some(run) = run else {
+                insert_raw_memory_subeffect(
+                    EffectSink {
+                        facts: &mut access_facts,
+                        ordinal: &mut ordinal,
+                    },
+                    memory,
+                    objects,
+                    inst,
+                    write,
+                );
+                continue;
+            };
+            for member in &run.members {
+                insert_raw_member_subeffect(
+                    EffectSink {
+                        facts: &mut access_facts,
+                        ordinal: &mut ordinal,
+                    },
+                    memory,
+                    objects,
+                    inst,
+                    write,
+                    run.object,
+                    member,
+                );
+            }
+            member_run_stores.insert(inst, run);
         }
     }
     (access_facts, member_run_stores)

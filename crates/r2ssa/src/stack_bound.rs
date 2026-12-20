@@ -345,44 +345,10 @@ fn reenters(
         })
 }
 
-/// Whether an operation only computes a value: no memory, no control, no trap.
+/// Whether an operation only computes a value: no memory, no control, no fault.
 fn is_value(op: &SSAOp<VarId>) -> bool {
-    matches!(
-        op,
-        SSAOp::Copy { .. }
-            | SSAOp::IntAdd { .. }
-            | SSAOp::IntSub { .. }
-            | SSAOp::IntMult { .. }
-            | SSAOp::IntNegate { .. }
-            | SSAOp::IntCarry { .. }
-            | SSAOp::IntSCarry { .. }
-            | SSAOp::IntSBorrow { .. }
-            | SSAOp::IntAnd { .. }
-            | SSAOp::IntOr { .. }
-            | SSAOp::IntXor { .. }
-            | SSAOp::IntNot { .. }
-            | SSAOp::IntLeft { .. }
-            | SSAOp::IntRight { .. }
-            | SSAOp::IntSRight { .. }
-            | SSAOp::IntEqual { .. }
-            | SSAOp::IntNotEqual { .. }
-            | SSAOp::IntLess { .. }
-            | SSAOp::IntSLess { .. }
-            | SSAOp::IntLessEqual { .. }
-            | SSAOp::IntSLessEqual { .. }
-            | SSAOp::IntZExt { .. }
-            | SSAOp::IntSExt { .. }
-            | SSAOp::BoolNot { .. }
-            | SSAOp::BoolAnd { .. }
-            | SSAOp::BoolOr { .. }
-            | SSAOp::BoolXor { .. }
-            | SSAOp::Piece { .. }
-            | SSAOp::Subpiece { .. }
-            | SSAOp::Trunc { .. }
-            | SSAOp::PtrAdd { .. }
-            | SSAOp::PtrSub { .. }
-            | SSAOp::Cast { .. }
-    )
+    let semantics = op.semantics();
+    semantics.is_pure() && semantics.faults == crate::Faults::Never
 }
 
 #[cfg(test)]

@@ -42,76 +42,44 @@ pub(crate) fn collect_access_summaries(
             let op = &graph.named_op(op);
             let mut uses = Vec::new();
             let mut defs = Vec::new();
-            match op {
-                SSAOp::Load { dst, addr, space }
-                | SSAOp::LoadLinked {
-                    dst, addr, space, ..
-                }
-                | SSAOp::LoadGuarded {
-                    dst, addr, space, ..
-                } => {
-                    uses.push(memory_location_for_addr(
-                        prep_facts,
-                        addresses,
-                        object_model,
-                        graph,
-                        addr,
-                        *space,
-                        dst.size,
-                    ));
-                }
-                SSAOp::Store { addr, val, space }
-                | SSAOp::StoreGuarded {
-                    addr, val, space, ..
-                } => {
-                    defs.push(memory_location_for_addr(
-                        prep_facts,
-                        addresses,
-                        object_model,
-                        graph,
-                        addr,
-                        *space,
-                        val.size,
-                    ));
-                }
-                SSAOp::StoreConditional {
-                    addr, val, space, ..
-                } => {
-                    let location = memory_location_for_addr(
-                        prep_facts,
-                        addresses,
-                        object_model,
-                        graph,
-                        addr,
-                        *space,
-                        val.size,
-                    );
-                    uses.push(location.clone());
-                    defs.push(location);
-                }
-                SSAOp::Atomic(access) => {
-                    let location = memory_location_for_addr(
-                        prep_facts,
-                        addresses,
-                        object_model,
-                        graph,
-                        access.addr,
-                        access.space,
-                        access.dst.size,
-                    );
-                    uses.push(location.clone());
-                    defs.push(location);
-                }
-                // Every call may read and write whatever has escaped, whether or
-                // not a call site certifies it: a call the site facts do not
-                // know is no less a call. Leaving it out made two reads of an
-                // escaped object on either side of it one memory version.
-                op if op.is_call() => {
+            match &op.semantics().memory {
+                r2source::Known::Held(fact) => match fact.value {
+                    crate::MemoryEffect::Cell(cell) => {
+                        let location = memory_location_for_addr(
+                            prep_facts,
+                            addresses,
+                            object_model,
+                            graph,
+                            cell.addr,
+                            cell.space,
+                            cell.width.size,
+                        );
+                        if cell.uses_old() {
+                            uses.push(location.clone());
+                        }
+                        if cell.write.happens() {
+                            defs.push(location);
+                        }
+                    }
+                    // A block's open span is D824's to version; an ordering touches no cell.
+                    crate::MemoryEffect::Block(_)
+                    | crate::MemoryEffect::Order(_)
+                    | crate::MemoryEffect::None => {}
+                },
+                // Every call may read and write whatever has escaped, whether or not a call site
+                // certifies it: leaving one out made two reads around it one memory version.
+                r2source::Known::Unknown(crate::UnplacedEffect::Callee) => {
                     let locations = call_locations(object_model, inst_id);
                     uses.extend(locations.iter().cloned());
                     defs.extend(locations);
                 }
-                _ => {}
+                // What a user operation, an allocation or an unknown instruction touches is
+                // D824's to version.
+                r2source::Known::Unknown(
+                    crate::UnplacedEffect::UserOperation { .. }
+                    | crate::UnplacedEffect::Allocation
+                    | crate::UnplacedEffect::Unimplemented,
+                ) => {}
             }
             if !uses.is_empty() || !defs.is_empty() {
                 summaries.insert(inst_id, AccessSummary { uses, defs });
