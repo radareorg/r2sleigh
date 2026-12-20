@@ -1695,7 +1695,7 @@ mod observed_tests {
         };
         let none = crate::dense::IdSet::new(graph.insts.len());
         assert_eq!(observed(&none), [true, true, false, true]);
-        let mut silent = none.clone();
+        let mut silent = none;
         (graph.insts.iter())
             .filter(|inst| matches!(graph.op(inst.id), Some(crate::SSAOp::Store { .. })))
             .for_each(|inst| {
