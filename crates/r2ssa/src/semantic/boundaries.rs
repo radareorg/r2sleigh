@@ -3742,13 +3742,18 @@ mod tests {
         assert_eq!(second(&[RAX]), (None, 2));
     }
 
-    /// Every define of a call's run names that call, past the defines before it; a non-define
-    /// names none, even where a call precedes it in the block.
+    /// Every define of a call's run names that call, past the defines before it, and the format
+    /// lookup reads the same call; a non-define names none, even where a call precedes it.
     #[test]
     fn each_define_of_a_run_names_its_call_and_nothing_else_does() {
         let ops = vec![call(0x3000), copy(RDI, 5), call(0x2000)];
         let artifact = floor_artifact(vec![(0x1000, ops)], true, None, 2, &[RAX, RDX]);
         let (graph, sites) = (artifact.graph(), artifact.call_sites());
+        let entry_values = BTreeMap::new();
+        let lookup = FormatForwardingLookup {
+            call_sites: sites,
+            entry_values: &entry_values,
+        };
         let block = graph.block_id_for_addr(0x1000).expect("a block");
         let insts = graph.op_insts(block);
         let is_define = |inst: &InstId| matches!(graph.op(*inst), Some(SSAOp::CallDefine { .. }));
@@ -3760,6 +3765,7 @@ mod tests {
             } else if is_define(inst) {
                 defines += 1;
                 assert_eq!(call_of_define(sites, graph, *inst).ok(), call);
+                assert_eq!(lookup.call_of_result(graph, *inst), call);
             } else {
                 let miss = call_of_define(sites, graph, *inst);
                 assert!(matches!(miss, Err(DefineMiss::NotADefine { .. })));
