@@ -1302,6 +1302,12 @@ fn entry_stack_roots_use_call_preservation_but_refuse_unknown_effects() {
             },
         ),
         (
+            "call under a convention that preserves nothing",
+            R2ILOp::Call {
+                target: make_const(0x5000, 8),
+            },
+        ),
+        (
             "user operation",
             R2ILOp::CallOther {
                 output: None,
@@ -1357,7 +1363,7 @@ fn entry_stack_roots_use_call_preservation_but_refuse_unknown_effects() {
             &crate::Arch::from(arch.clone()),
             Some(interface.clone()),
             Vec::new(),
-            [sp_storage],
+            (name == "call").then_some(sp_storage),
         )
         .unwrap_or_else(|| panic!("{name} artifact must build"));
         let facts = artifact.decompile_prep_facts();

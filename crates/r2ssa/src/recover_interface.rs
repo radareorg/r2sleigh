@@ -5270,6 +5270,58 @@ mod tests {
 
     const AAPCS64: r2source::ConventionId = r2source::ConventionId::Aapcs64;
 
+    /// Memory gives back a load's value or a user operation's, and takes a store's operands or a
+    /// user operation's; a call's are its boundary's to state, and a sum touches none (D694).
+    #[test]
+    fn memory_takes_and_gives_back_what_the_table_places() {
+        use crate::{SSAOp, ValueId as V};
+        let (ram, user) = (SpaceId::Ram, vec![V(0)]);
+        let cases = [
+            (
+                SSAOp::Load {
+                    dst: V(2),
+                    space: ram,
+                    addr: V(0),
+                },
+                (true, false),
+            ),
+            (
+                SSAOp::Store {
+                    space: ram,
+                    addr: V(0),
+                    val: V(1),
+                },
+                (false, true),
+            ),
+            (
+                SSAOp::CallOther {
+                    output: Some(V(2)),
+                    userop: 7,
+                    inputs: user,
+                },
+                (true, true),
+            ),
+            (
+                SSAOp::Call {
+                    target: V(0),
+                    instruction: None,
+                },
+                (false, false),
+            ),
+            (
+                SSAOp::IntAdd {
+                    dst: V(2),
+                    a: V(0),
+                    b: V(1),
+                },
+                (false, false),
+            ),
+        ];
+        for (op, expected) in cases {
+            assert_eq!((from_memory(&op), to_memory(&op)), expected, "{op:?}");
+        }
+    }
+
     fn arch() -> crate::Arch {
         crate::Arch::new(arch_spec())
     }

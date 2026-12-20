@@ -772,6 +772,41 @@ mod tests {
         assert!(kept.compiler_inserted_premises().is_empty());
     }
 
+    /// Register arithmetic and a plain load are inert; a store, `cpuid`'s unnamed reads and a user
+    /// operation's unplaced effect are not.
+    #[test]
+    fn only_register_arithmetic_and_a_plain_load_are_inert() {
+        let mut block = R2ILBlock::new(0x1000, 0x10);
+        block.push(R2ILOp::IntXor {
+            dst: Varnode::register(0, 8),
+            a: Varnode::register(8, 8),
+            b: Varnode::register(0x30, 8),
+        });
+        block.push(R2ILOp::Load {
+            dst: Varnode::register(0x10, 8),
+            space: SpaceId::Ram,
+            addr: Varnode::register(0x38, 8),
+        });
+        block.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: Varnode::register(0x38, 8),
+            val: Varnode::register(0, 8),
+        });
+        block.push(R2ILOp::CpuId {
+            dst: Varnode::register(0x18, 8),
+        });
+        block.push(R2ILOp::CallOther {
+            output: Some(Varnode::register(0x20, 8)),
+            userop: 7,
+            inputs: vec![Varnode::register(0, 8)],
+        });
+        let func = function(&[block]);
+        let inert = (ops(&func).iter())
+            .map(|(_, op)| inert(op))
+            .collect::<Vec<_>>();
+        assert_eq!(inert, [true, true, false, false, false], "{:?}", ops(&func));
+    }
+
     /// Register arithmetic over entry values is derived from them; a load is not.
     #[test]
     fn a_load_is_no_derivation_from_its_address() {
