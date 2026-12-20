@@ -6,6 +6,7 @@ use crate::common;
 use common::{BASE, Literal};
 use r2abi::StatedConvention;
 use r2engine::program::OpenProgram;
+use r2engine::program::info::ArgumentHome;
 
 /// `ms_abi long diff(long a, long b) { return a - b; }` at clang `-O1`, then SysV `twice(a, b)
 /// { return diff(b, a) * 2; }`: r2image's `dwarf_ms_abi.c` with the call's arguments swapped.
@@ -109,7 +110,9 @@ fn arriving(open: &mut OpenProgram<Literal>) -> Vec<String> {
     let target = r2engine::native::Program::target_at(open, BASE).expect("a machine");
     (info.arguments.iter())
         .map(|argument| {
-            let storage = argument.storage.expect("a register");
+            let ArgumentHome::Register(storage) = argument.home else {
+                panic!("a register: {argument:?}");
+            };
             let named = target.arch.registers.iter().find(|register| {
                 register.offset == storage.offset && register.size == storage.size
             });

@@ -2023,15 +2023,6 @@ reason = "class E, definitional, the converse of `inside`: r2s's object base whe
 
 [[judged]]
 command = "afv"
-binaries = "*"
-corpus = "elf"
-lacking = "r2s"
-r2s = '^<missing> above formals=[1-9]\d*$'
-verdict = "unfilled"
-reason = "class F: r2s states a stack formal by position with no offset (`arg r2sleigh_word_u32 arg6`), so the gate cannot place it; radare2 states the slot. bfile_o 0x8000bb1 string_scan_range: r2s arg6, arg7 unplaced, radare2 arg_10h @ rbp+0x10 and arg_18h @ rbp+0x18 (entry.sp+0x8, +0x10). r2ssa's FormalHome::Frame holds the offset; afv does not spell it. Owner ROADMAP D507"
-
-[[judged]]
-command = "afv"
 binaries = ["pumasim", "rust"]
 corpus = "elf"
 function = '^(0x00003240|0x004d2400) '

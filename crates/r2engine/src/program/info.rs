@@ -77,13 +77,22 @@ pub struct Block {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Argument {
     pub slot: u32,
-    /// The storage it arrives in, where the entry value names one.
-    pub storage: Option<r2ssa::CanonicalStorageId>,
+    /// Where it arrives: r2ssa's `FormalHome`, without the SSA ids it is found by.
+    pub home: ArgumentHome,
     /// Its type, and what that rests on: the interface's types, the body's solve, or only the
     /// width of the carrier it arrives in.
     pub ty: Fact<CTypeLike>,
     /// Its one name (r2types `FunctionFacts::parameter_name`).
     pub name: String,
+}
+
+/// Where a parameter arrives at entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArgumentHome {
+    /// The declared lane of an entry register.
+    Register(r2ssa::CanonicalStorageId),
+    /// A caller's argument-area slot at this offset from the entry stack pointer.
+    Frame { offset: i64 },
 }
 
 /// One stack object in the function's own frame, frame management excluded.
@@ -281,7 +290,12 @@ fn arguments(artifact: &r2ssa::SsaArtifact, sealed: &SourceOwnedFunctionFacts) -
             let slot = formal.index as usize;
             Argument {
                 slot: formal.index,
-                storage: formal.register().map(|(_, lane)| lane),
+                home: match formal.home {
+                    r2ssa::FormalHome::Register { graph_storage, .. } => {
+                        ArgumentHome::Register(graph_storage)
+                    }
+                    r2ssa::FormalHome::Frame { offset, .. } => ArgumentHome::Frame { offset },
+                },
                 name: sealed.report().parameter_name(slot),
                 ty: (sealed.parameter_declaration_fact(slot, width_bits))
                     .unwrap_or_else(|| carrier_typed(width_bits)),

@@ -4,7 +4,7 @@
 use crate::common;
 
 use common::{BASE, GLIBC, Literal};
-use r2engine::program::info::Fate;
+use r2engine::program::info::{ArgumentHome, Fate};
 use r2engine::program::{Libc, OpenProgram, PlatformEvidence};
 use r2ssa::body_boundary::{SlotId, SlotUse};
 use r2ssa::{SourceFloorCause, SourceUnprovenCall};
@@ -2854,7 +2854,10 @@ fn vfp_slots_read(at: u64, (read, unread): (&[usize], &[usize]), double: u64) {
         }
     }
     let info = open.function_info(at).expect("it is described");
-    let wide = (info.arguments.iter()).filter_map(|argument| argument.storage);
+    let wide = (info.arguments.iter()).filter_map(|argument| match argument.home {
+        ArgumentHome::Register(lane) => Some(lane),
+        ArgumentHome::Frame { .. } => None,
+    });
     let wide = wide
         .filter(|storage| storage.size == 8)
         .map(|storage| storage.offset);

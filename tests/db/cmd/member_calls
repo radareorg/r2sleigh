@@ -82,6 +82,38 @@ double ops_scale(struct ops* o, double x)
 EOF
 RUN
 
+NAME=x86-64 O2: afv places a stack formal at its entry offset, where the convention puts it (D507)
+FILE=tests/fixtures/member_call_gcc_x64_O2g
+CMDS=afv @ sym.wide
+EXPECT=<<EOF
+arg int64_t a @ rdi
+arg int64_t b @ rsi
+arg int64_t c @ rdx
+arg int64_t d @ rcx
+arg int64_t e @ r8
+arg int64_t f @ r9
+arg int64_t g @ entry.sp+0x8
+arg int64_t h @ entry.sp+0x10
+arg int64_t i @ entry.sp+0x18
+EOF
+RUN
+
+NAME=aarch64 O2: the ninth formal is the caller's first stack slot (D507)
+FILE=tests/fixtures/member_call_gcc_aarch64_O2g
+CMDS=afv @ sym.wide
+EXPECT=<<EOF
+arg int64_t a @ x0
+arg int64_t b @ x1
+arg int64_t c @ x2
+arg int64_t d @ x3
+arg int64_t e @ x4
+arg int64_t f @ x5
+arg int64_t g @ x6
+arg int64_t h @ x7
+arg int64_t i @ entry.sp+0x0
+EOF
+RUN
+
 NAME=x86-64 O2: variadic and record result stay residual, a loaded member's slot is placed (D348)
 FILE=tests/fixtures/member_call_gcc_x64_O2g
 CMDS=pdd @ sym.ops_log; pdd @ sym.ops_make; pdd @ sym.ops_virtual

@@ -3,7 +3,7 @@
 //! Every field is one the engine proved; radare2's fields with nothing behind
 //! them here are left out, so a diff reports a missing line, not a wrong one.
 
-use r2engine::program::info::{Argument, FunctionInfo, Local};
+use r2engine::program::info::{Argument, ArgumentHome, FunctionInfo, Local};
 use r2engine::query::Mark;
 
 use crate::commands::parse_number;
@@ -231,13 +231,13 @@ fn spell_offset(offset: i64) -> String {
     format!("{sign}{:#x}", offset.unsigned_abs())
 }
 
-/// `arg <type> <name> @ <register>`.
+/// `arg <type> <name> @ <register>`, or `@ entry.sp+<offset>` for a stack formal (D507).
 fn spell_argument(session: &Session, entry: u64, argument: &Argument) -> String {
-    let at = argument
-        .storage
-        .and_then(|storage| session.program.spell_storage(entry, storage))
-        .map(|register| format!(" @ {register}"))
-        .unwrap_or_default();
+    let at = match argument.home {
+        ArgumentHome::Register(lane) => session.program.spell_storage(entry, lane),
+        ArgumentHome::Frame { offset } => Some(format!("entry.sp{}", spell_offset(offset))),
+    };
+    let at = at.map(|place| format!(" @ {place}")).unwrap_or_default();
     format!("arg {} {}{at}", argument.ty.value, argument.name)
 }
 
