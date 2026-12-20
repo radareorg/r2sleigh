@@ -1248,7 +1248,7 @@ pub(crate) fn convention_call_boundary(
                 if passes_result_on(*slot, position) {
                     unproven = Some(CallBoundaryRefusal::ResultPassedOn { slot: index });
                 } else if arity.is_some()
-                    && unscanned.hands_result(graph, machine_context, convention, value, *slot)
+                    && unscanned.hands_result(&at, machine_context, value, *slot)
                 {
                     left_result = 1;
                 }
@@ -1475,7 +1475,7 @@ impl Unscanned<'_> {
             // arrival a parameter's, any other value (or none resolved) one where the body writes it.
             let may = match reaching {
                 Some(ReachingAbiState::Value(value)) if value_is_call_clobber(at.graph, value) => {
-                    self.hands_result(at.graph, machine_context, convention, value, register)
+                    self.hands_result(at, machine_context, value, register)
                 }
                 Some(ReachingAbiState::PreservedEntry) => (self.own_parameter)(register),
                 Some(ReachingAbiState::Value(_)) | None => {
@@ -1499,17 +1499,21 @@ impl Unscanned<'_> {
     /// convention returns in that the earlier call's result may occupy, which the callee may read.
     fn hands_result(
         &self,
-        graph: &SsaGraph,
+        at: &CallPosition<'_>,
         machine_context: &SourceMachineContext,
-        convention: &r2source::ConventionModel,
         value: ValueId,
         register: CanonicalStorageId,
     ) -> bool {
-        let result = (convention.results.iter()).any(|lane| lane.storage.overlaps(register));
+        let lanes = machine_context
+            .convention()
+            .map(|convention| &convention.results[..]);
+        let result = (lanes.into_iter().flatten()).any(|lane| lane.storage.overlaps(register));
         let read = self
             .past
             .is_none_or(|past| past.iter().any(|read| read.overlaps(register)));
-        result && read && left_result_in(self.call_sites, graph, machine_context, value, register)
+        result
+            && read
+            && left_result_in(self.call_sites, at.graph, machine_context, value, register)
     }
 
     /// The call takes exactly the floor where it hands nothing unscanned and wrote no slot past the
