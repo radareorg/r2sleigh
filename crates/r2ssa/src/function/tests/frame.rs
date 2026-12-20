@@ -149,3 +149,19 @@ fn a_select_of_frame_addresses_either_side_of_a_save_joins_no_runs() {
         "{kind:?}"
     );
 }
+
+/// A read through a select of two frame addresses reads each at its place, so a slot a save
+/// separates from both stays a variable; an unplaced read would keep every slot in memory.
+#[test]
+fn a_read_through_a_select_of_frame_addresses_leaves_a_slot_below_a_save_promotable() {
+    let other = [
+        0x48, 0x89, 0x5c, 0x24, 0xa8, // mov [rsp - 0x58], rbx: the save
+        0x48, 0x89, 0x54, 0x24, 0xa0, // mov [rsp - 0x60], rdx
+        0x48, 0x8b, 0x54, 0x24, 0xa0, // mov rdx, [rsp - 0x60]
+        0x48, 0x8d, 0x4c, 0x24, 0xb8, // lea rcx, [rsp - 0x48]
+    ];
+    let read = [0x0f, 0xb6, 0x40, 0x00]; // movzx eax, byte [rax + 0]
+    let (artifact, _) = selected_byte_load(&other, &[], read);
+    let promoted = artifact.artifact().function().promoted_slots();
+    assert_eq!(promoted.len(), 2, "{promoted:?}");
+}
