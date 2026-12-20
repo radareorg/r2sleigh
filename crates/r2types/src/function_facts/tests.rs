@@ -1196,9 +1196,6 @@ fn prepared_decompile_evidence_replaces_detached_source_dependent_rows() {
     let sentinel_value = r2ssa::ValueId(0xfeed);
     let sentinel_callsite = CallsiteCalleeFacts {
         call_site_id: r2ssa::CallSiteId(0xbeef),
-        callee_signature: None,
-        callee_unproven_bits: Some(32),
-        callee_signature_types: None,
         declaration: Some(0x402000),
         reads_declaration: true,
     };
@@ -3208,4 +3205,31 @@ fn an_argument_is_classed_at_its_own_location() {
         crate::argument_class(&prepared, &certificate, value),
         Some(int64)
     );
+}
+
+/// Each call's site and whether r2types declares its callee, as r2dec reads them per call.
+#[test]
+fn each_call_names_its_site_and_whether_its_callee_is_declared() {
+    let carrier = register_storage(0x00, 8);
+    let unstated = Some(r2ssa::SourceCallResult::Unstated { carrier });
+    let sites = [unstated, unstated];
+    let (prepared, facts) = calls_to_an_unstated_callee(&sites, UnstatedCallee::signed(true));
+    let callsites = facts.callsites().expect("the calls' facts");
+    let listed = callsites.call_sites().collect::<Vec<_>>();
+    let insts = listed.iter().map(|(inst, _)| *inst).collect::<Vec<_>>();
+    assert_eq!(
+        insts,
+        [
+            inst_at(&prepared, 0x401000, 0),
+            inst_at(&prepared, 0x401005, 0)
+        ]
+    );
+    for (inst, site) in listed {
+        assert_eq!(callsites.call_site(inst), Some(site));
+        assert!(callsites.declares_callee(inst));
+    }
+    // A call no signature and no site interface states declares nothing of its callee.
+    let (prepared, facts) = calls_to_an_unstated_callee(&[None], UnstatedCallee::signed(false));
+    let callsites = facts.callsites().expect("the call's facts");
+    assert!(!callsites.declares_callee(inst_at(&prepared, 0x401000, 0)));
 }

@@ -54,7 +54,7 @@ pub use facts::{
 pub(crate) use function_facts::exact_source_return_type;
 pub use function_facts::{
     AggregateDefinition, AggregateDefinitions, ArrayAccessRenderFact, BranchPredicateFact,
-    CallsiteCalleeFacts, CallsiteRenderDisposition, CallsiteRenderFact, CertifiedEntity,
+    CalleeDeclaration, CallsiteRenderDisposition, CallsiteRenderFact, CertifiedEntity,
     ControlBlockAssumptionFact, FunctionCallRenderFacts, FunctionCallsiteFacts,
     FunctionControlFacts, FunctionFacts, FunctionRenderFacts, ImportStub, InterprocSummaryView,
     MemoryAccessRenderFact, PredicateComparisonFact, ReturnTypeEvidence, ReturnTypeFact,

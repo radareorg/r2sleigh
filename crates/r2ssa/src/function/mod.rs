@@ -1848,6 +1848,15 @@ impl SsaArtifact {
         self.machine_context.set_code_pointer_entries(recorded);
     }
 
+    /// [`Self::for_decompile_with`]'s artifact naming the data object at `address` `name`, as a
+    /// trusted capture's data symbols do.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn with_data_symbol(mut self, address: u64, name: impl Into<String>) -> Self {
+        self.spellings.display_names.insert_symbol(address, name);
+        self
+    }
+
     /// The source's own prototype text for this function, where it had one.
     pub fn source_signature(&self) -> Option<&r2source::SourceSignaturePresentation> {
         match &self.provenance {

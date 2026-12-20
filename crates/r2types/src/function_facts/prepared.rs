@@ -556,14 +556,8 @@ pub struct SwitchSelectorFact {
 /// What r2types states of one call site's callee. The call's own facts (arity, variadic state,
 /// arguments, completeness) are r2ssa's alone, read off the artifact (D776).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CallsiteCalleeFacts {
-    pub call_site_id: r2ssa::CallSiteId,
-    /// The callee's one declaration (`FunctionCallsiteFacts::declarations`) where this call reads it.
-    pub callee_signature: Option<crate::FunctionType>,
-    /// What that signature's types are read from: a declaration, or the carriers it was typed at.
-    pub callee_signature_types: Option<r2source::Confidence>,
-    /// The carrier's bits where the callee's own header is an unproven result.
-    pub callee_unproven_bits: Option<u32>,
+pub(crate) struct CallsiteCalleeFacts {
+    pub(crate) call_site_id: r2ssa::CallSiteId,
     /// The direct callee r2types holds a declaration for (`FunctionCallsiteFacts::declarations`).
     pub(crate) declaration: Option<u64>,
     /// Whether this call reads that declaration: its interface, variadic state and result agree.
@@ -1049,9 +1043,6 @@ pub(crate) fn prepared_callsite_callee_facts(
         .map(|cert| {
             let facts = CallsiteCalleeFacts {
                 call_site_id: cert.call_site,
-                callee_signature: None,
-                callee_signature_types: None,
-                callee_unproven_bits: None,
                 declaration: None,
                 reads_declaration: false,
             };

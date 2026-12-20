@@ -1010,12 +1010,18 @@ fn render_calling(
     artifact: SsaArtifact,
     callees: impl IntoIterator<Item = r2types::SourceOwnedCalleeSignature>,
 ) -> (String, Vec<r2dec::ledger::Outcome>) {
-    let request = r2types::TypeAnalysisRequest::new(
-        Arc::new(artifact),
-        r2types::ParsedExternalContext::default(),
-    )
-    .and_then(|request| request.with_source_owned_callee_signatures(callees))
-    .expect("a request");
+    render_calling_in(artifact, r2types::ParsedExternalContext::default(), callees)
+}
+
+/// [`render_calling`] under `context`: the names and library rows it states of each callee.
+fn render_calling_in(
+    artifact: SsaArtifact,
+    context: r2types::ParsedExternalContext,
+    callees: impl IntoIterator<Item = r2types::SourceOwnedCalleeSignature>,
+) -> (String, Vec<r2dec::ledger::Outcome>) {
+    let request = r2types::TypeAnalysisRequest::new(Arc::new(artifact), context)
+        .and_then(|request| request.with_source_owned_callee_signatures(callees))
+        .expect("a request");
     let facts = (r2types::build_source_owned_type_analysis(request).expect("an analysis"))
         .finalize_for_decompile()
         .expect("sealed facts");
@@ -1147,76 +1153,97 @@ impl Calling {
 
     /// The artifact, its call to `target`.
     fn artifact_to(self, target: u64) -> SsaArtifact {
-        let mut block = R2ILBlock::new(0x1000, 10);
-        let callee = Varnode::new(r2il::SpaceId::Ram, target, 8);
-        let transfer = match self.tail {
-            true => R2ILOp::Branch {
-                target: callee.clone(),
-            },
-            false => R2ILOp::Call {
-                target: callee.clone(),
-            },
-        };
-        block.push_from(transfer, 0x1000);
+        self.artifact_calling(&[target], &[RDI], false)
+    }
+
+    /// The artifact, calling each of `targets` at 0x1000 + 5i, each passing `passed` and, where
+    /// `variadic`, a variadic tail.
+    fn artifact_calling(self, targets: &[u64], passed: &[u64], variadic: bool) -> SsaArtifact {
+        let calls = (targets.iter()).map(|target| (*target, self.callee.clone(), passed.len()));
+        let calls = calls.collect::<Vec<_>>();
+        self.artifact_calling_each(&calls, passed, variadic)
+    }
+
+    /// [`Self::artifact_calling`], each call's site carrying its own callee interface and passing
+    /// the first `n` of `passed`.
+    fn artifact_calling_each(
+        self,
+        calls: &[(u64, Option<r2ssa::SourceFunctionInterface>, usize)],
+        passed: &[u64],
+        variadic: bool,
+    ) -> SsaArtifact {
+        let targets = calls.iter().map(|(target, ..)| *target).collect::<Vec<_>>();
+        let at = |call: usize| 0x1000 + 5 * call as u64;
+        let end = at(targets.len());
+        let size = u32::try_from(end - 0x1000 + 5).expect("a short block");
+        let mut block = R2ILBlock::new(0x1000, size);
+        let callees = (targets.iter()).map(|target| Varnode::new(r2il::SpaceId::Ram, *target, 8));
+        let callees = callees.collect::<Vec<_>>();
+        for (call, callee) in callees.iter().enumerate() {
+            let transfer = match self.tail {
+                true => R2ILOp::Branch {
+                    target: callee.clone(),
+                },
+                false => R2ILOp::Call {
+                    target: callee.clone(),
+                },
+            };
+            block.push_from(transfer, at(call));
+        }
         if !self.tail {
             if let Some(val) = self.stored {
                 let (addr, space) = (Varnode::constant(0x2000, 8), r2il::SpaceId::Ram);
-                block.push_from(R2ILOp::Store { space, addr, val }, 0x1005);
+                block.push_from(R2ILOp::Store { space, addr, val }, end);
             }
             let target = Varnode::register(RIP, 8);
-            block.push_from(R2ILOp::Return { target }, 0x1009);
+            block.push_from(R2ILOp::Return { target }, end + 4);
         }
-        let identity = r2ssa::SourceCallSiteIdentity::new(
-            0x1000,
-            r2ssa::CanonicalStorageId::from_varnode(&callee),
-        );
-        let site = r2ssa::SourceCallSiteInterface::new(
-            b"staged".to_vec(),
-            identity,
-            true,
-            r2source::ConventionId::SysVAmd64,
-            [r2ssa::SourceCallArgumentSpec::new(0, register(RDI))],
-            false,
-            self.result,
-        );
-        let site = match self.callee {
-            Some(callee) => site.and_then(|site| site.with_exact_callee_interface(callee)),
-            None => site,
+        let identities = (callees.iter().enumerate())
+            .map(|(call, callee)| {
+                let target = r2ssa::CanonicalStorageId::from_varnode(callee);
+                r2ssa::SourceCallSiteIdentity::new(at(call), target)
+            })
+            .collect::<Vec<_>>();
+        let arguments = |n: usize| {
+            (passed[..n].iter().zip(0..))
+                .map(|(at, index)| r2ssa::SourceCallArgumentSpec::new(index, register(*at)))
         };
-        let (integer, float) = (
-            r2source::convention::SlotClass::Integer,
-            r2source::convention::SlotClass::Float,
-        );
-        let xmm0 = r2ssa::CanonicalStorageId {
-            size: 16,
-            ..register(XMM0)
-        };
-        let conventions = r2source::convention::testing::model(r2ssa::ConventionId::SysVAmd64)
-            .arguments(integer, [register(RDI)])
-            .result(integer, register(RAX))
-            .result(float, xmm0)
-            .killed(
-                [RAX, RDI, RCX, RDX, R8]
-                    .map(register)
-                    .into_iter()
-                    .chain([xmm0]),
-            )
-            .preserved([RSP, RIP].map(register))
-            .conventions();
+        let sites = (identities.iter().zip(calls))
+            .map(|(identity, (_, callee, n))| {
+                let site = r2ssa::SourceCallSiteInterface::new(
+                    b"staged".to_vec(),
+                    *identity,
+                    true,
+                    r2source::ConventionId::SysVAmd64,
+                    arguments(*n),
+                    variadic,
+                    self.result,
+                );
+                match callee {
+                    Some(callee) => {
+                        site.and_then(|site| site.with_exact_callee_interface(callee.clone()))
+                    }
+                    None => site,
+                }
+                .expect("an exact call-site interface")
+            })
+            .collect();
         let arch = arch_with_eax();
         let inputs = r2ssa::DecompileInputs {
             arch: Some(&arch),
             function_interface: Some(self.own),
-            conventions: Some(conventions),
-            call_site_interfaces: vec![site.expect("an exact call-site interface")],
-            tail_call_identities: self.tail.then_some(identity).into_iter().collect(),
+            conventions: Some(sysv_passing_in(passed)),
+            call_site_interfaces: sites,
+            tail_call_identities: (identities.into_iter()).filter(|_| self.tail).collect(),
             ..Default::default()
         };
         let mut artifact = SsaArtifact::for_decompile_with(&[block], inputs)
             .expect("prepared")
             .with_name("sym.staged");
         if self.tabled {
-            artifact.record_code_pointer_entries([(0x3000, target, None)]);
+            for target in &targets {
+                artifact.record_code_pointer_entries([(0x3000, *target, None)]);
+            }
         }
         artifact
     }
@@ -1600,4 +1627,348 @@ fn a_call_to_itself_reads_its_result_at_its_own_class() {
     let (text, _) = render(calling(0x1000, false));
     assert!(text.contains("rax_1 = sym_staged(arg0);"), "{text}");
     assert!(!text.contains("CallNotRendered"), "{text}");
+}
+
+/// SysV x86-64 passing integers in `passed`, its results in rax and xmm0.
+fn sysv_passing_in(passed: &[u64]) -> r2source::Conventions {
+    let (integer, float) = (
+        r2source::convention::SlotClass::Integer,
+        r2source::convention::SlotClass::Float,
+    );
+    let xmm0 = r2ssa::CanonicalStorageId {
+        size: 16,
+        ..register(XMM0)
+    };
+    r2source::convention::testing::model(r2ssa::ConventionId::SysVAmd64)
+        .arguments(integer, passed.iter().copied().map(register))
+        .result(integer, register(RAX))
+        .result(float, xmm0)
+        .killed(
+            [RAX, RDI, RCX, RDX, R8]
+                .map(register)
+                .into_iter()
+                .chain([xmm0]),
+        )
+        .preserved([RSP, RIP].map(register))
+        .conventions()
+}
+
+/// A context naming each `(entry, name, row)`: an import whose library row, if any, is `row`.
+fn naming(
+    callees: &[(u64, &str, Option<r2types::FunctionType>)],
+) -> r2types::ParsedExternalContext {
+    let facts = callees.iter().map(|(entry, name, row)| {
+        let mut fact = r2types::CalleeFact::named(
+            *entry,
+            Some((*name).to_owned()),
+            r2types::CalleeLinkage::Imported,
+        );
+        fact.signature.clone_from(row);
+        (*entry, fact)
+    });
+    r2types::ParsedExternalContext {
+        callee_facts: facts.collect(),
+        ..Default::default()
+    }
+}
+
+/// A call to `target` whose result, in `at`, it stores: `callee` its site's callee interface.
+fn storing(callee: Option<r2ssa::SourceFunctionInterface>, at: u64) -> Calling {
+    let storage = register(at);
+    Calling {
+        tail: false,
+        stored: Some(Varnode::register(at, 8)),
+        result: r2ssa::SourceCallResult::Register {
+            storage,
+            width: r2source::SourceResultWidth::whole(storage),
+        },
+        callee,
+        own: widths_returning(r2ssa::SourceFunctionReturn::Void),
+        tabled: false,
+    }
+}
+
+/// [`storing`] the unstated result of [`unstated_callee`], whose interface its site carries.
+fn storing_unstated(callee: Option<r2ssa::SourceFunctionInterface>) -> Calling {
+    Calling {
+        result: r2ssa::SourceCallResult::Unstated {
+            carrier: register(RAX),
+        },
+        callee,
+        ..storing(None, RAX)
+    }
+}
+
+const DISAGREES: &str = "the call disagrees with its callee's declaration";
+
+/// Every call to one callee spells its one declaration (D350); calls of one name reaching two
+/// callees state two declarations, so all refuse, in either order.
+#[test]
+fn calls_of_one_name_declare_one_callee_and_two_callees_refuse() {
+    let declared = prototype(
+        Calling::TARGET,
+        unstated_callee(),
+        r2types::CTypeLike::Unknown,
+    );
+    let twice = storing_unstated(Some(unstated_callee()));
+    let (text, _) = render_calling(
+        twice.artifact_calling(&[0x2000, 0x2000], &[RDI], false),
+        [declared],
+    );
+    assert_eq!(
+        text.matches("r2sleigh_result_u64 fcn_2000(int64_t);")
+            .count(),
+        1,
+        "{text}"
+    );
+    assert_eq!(
+        text.matches("= fcn_2000(").count() + text.matches(" fcn_2000(arg0);").count(),
+        2,
+        "{text}"
+    );
+    assert!(
+        text.contains("2 callee prototypes supplied by the source"),
+        "{text}"
+    );
+    for (first, second) in [(0x2000, 0x3000), (0x3000, 0x2000)] {
+        let context = naming(&[(first, "helper", None), (second, "helper", None)]);
+        let calls = storing_unstated(Some(holding_none()));
+        let artifact = calls.artifact_calling(&[first, second], &[RDI], false);
+        let (text, _) = render_calling_in(artifact, context, []);
+        assert_eq!(
+            text.matches(&format!("call to helper: {DISAGREES}"))
+                .count(),
+            2,
+            "{text}"
+        );
+        assert!(!text.contains("helper("), "{text}");
+    }
+}
+
+/// A call whose site does not carry the declared callee's interface reads no declaration of it, so
+/// it is refused rather than declared at a second prototype.
+#[test]
+fn a_call_that_does_not_read_its_callee_s_declaration_is_refused() {
+    let declared = prototype(
+        Calling::TARGET,
+        unstated_callee(),
+        r2types::CTypeLike::Unknown,
+    );
+    let (text, _) = render_calling(storing_unstated(None).artifact(), [declared]);
+    assert!(
+        text.contains(&format!("call to fcn_2000: {DISAGREES}")),
+        "{text}"
+    );
+    assert!(!text.contains("fcn_2000("), "{text}");
+}
+
+/// `int64_t f(int64_t)`, as a library row states it.
+fn int64_of_int64() -> r2types::FunctionType {
+    let int64 = r2types::CTypeLike::Int {
+        bits: 64,
+        signedness: r2types::Signedness::Signed,
+    };
+    r2types::FunctionType {
+        return_type: int64.clone(),
+        params: vec![int64],
+        bases: vec![r2source::Basis::Declared],
+        variadic: false,
+    }
+}
+
+/// A library row declares a callee r2types knows only from its body's carriers, or not at all
+/// (a register no convention classes is passed); a declaration r2types states outranks the row.
+#[test]
+fn a_library_row_declares_a_callee_no_declaration_states() {
+    let row = || naming(&[(Calling::TARGET, "labs", Some(int64_of_int64()))]);
+    let projected = storing(Some(holding_none()), RAX).artifact();
+    let (text, _) = render_calling_in(projected, row(), []);
+    assert!(text.contains("int64_t labs(int64_t);"), "{text}");
+    assert!(!text.contains("supplied by the source"), "{text}");
+    let unclassed = storing(None, RAX).artifact_calling(&[Calling::TARGET], &[RCX], false);
+    let (text, _) = render_calling_in(unclassed, row(), []);
+    assert!(text.contains("int64_t labs(int64_t);"), "{text}");
+    let declared = prototype(
+        Calling::TARGET,
+        unstated_callee(),
+        r2types::CTypeLike::Unknown,
+    );
+    let read = storing_unstated(Some(unstated_callee())).artifact();
+    let (text, _) = render_calling_in(read, row(), [declared]);
+    assert!(
+        text.contains("r2sleigh_result_u64 labs(int64_t);"),
+        "{text}"
+    );
+    assert!(
+        text.contains("1 callee prototype supplied by the source"),
+        "{text}"
+    );
+}
+
+/// `int64_t f(T *)`, `T` `pointee`, declared at `basis` by an interface of one parameter.
+fn pointer_taking(
+    pointee: &str,
+    interface: r2ssa::SourceFunctionInterface,
+) -> r2types::SourceOwnedCalleeSignature {
+    let mut signature = int64_of_int64();
+    let pointee = r2types::CTypeLike::Struct(pointee.to_owned());
+    signature.params = vec![r2types::CTypeLike::Pointer(Box::new(pointee))];
+    r2types::SourceOwnedCalleeSignature::declared(Calling::TARGET, interface, signature, 64)
+        .expect("a pointer-taking declaration")
+}
+
+/// A declared pointer is spelled where its callee's graph lays out its tag, forward-declared as its
+/// header does (W46); a tag nothing states, or two callees state apart, is refused.
+#[test]
+fn a_declared_pointer_is_spelled_only_where_its_tag_is_stated() {
+    let rax = r2ssa::SourceFunctionReturn::Register {
+        storage: register(RAX),
+    };
+    let laid_out = taking_a_struct_pointer();
+    let (text, _) = render_calling(
+        storing(Some(laid_out.clone()), RAX).artifact(),
+        [pointer_taking("s", laid_out)],
+    );
+    assert!(text.contains("int64_t fcn_2000(struct s*);"), "{text}");
+    let projected = one_parameter(rax, r2source::Basis::CarrierWidth);
+    let (text, _) = render_calling(
+        storing(Some(projected.clone()), RAX).artifact(),
+        [pointer_taking("opaque", projected)],
+    );
+    assert!(text.contains("struct opaque;"), "{text}");
+    assert!(text.contains("int64_t fcn_2000(struct opaque*);"), "{text}");
+    let declared = one_parameter(rax, r2source::Basis::Declared);
+    let (text, _) = render_calling(
+        storing(Some(declared.clone()), RAX).artifact(),
+        [pointer_taking("opaque", declared)],
+    );
+    let unspelled = "call to fcn_2000: its callee's declaration has no C spelling here";
+    assert!(text.contains(unspelled), "{text}");
+    assert!(!text.contains("opaque"), "{text}");
+    // Two callees laying `s` out as a struct and as a union: no one declaration of `s` is C.
+    let union = taking_a_tag_pointer(r2ssa::SourceTypeKind::Union { aggregate_id: 0 });
+    let mut signature = int64_of_int64();
+    let pointee = r2types::CTypeLike::Union("s".to_owned());
+    signature.params = vec![r2types::CTypeLike::Pointer(Box::new(pointee))];
+    let as_union =
+        r2types::SourceOwnedCalleeSignature::declared(0x3000, union.clone(), signature, 64)
+            .expect("a union-taking declaration");
+    let calls = [
+        (Calling::TARGET, Some(taking_a_struct_pointer()), 1),
+        (0x3000, Some(union), 1),
+    ];
+    let artifact = storing(None, RAX).artifact_calling_each(&calls, &[RDI], false);
+    let (text, _) = render_calling(
+        artifact,
+        [pointer_taking("s", taking_a_struct_pointer()), as_union],
+    );
+    assert!(text.contains(unspelled), "{text}");
+    assert!(text.contains(&unspelled.replace("2000", "3000")), "{text}");
+    assert!(
+        !text.contains("struct s") && !text.contains("union s"),
+        "{text}"
+    );
+}
+
+/// `int64_t f(struct s *)`, its graph laying out `struct s { int32_t a; }`, its types declared.
+fn taking_a_struct_pointer() -> r2ssa::SourceFunctionInterface {
+    taking_a_tag_pointer(r2ssa::SourceTypeKind::Struct { aggregate_id: 0 })
+}
+
+/// [`taking_a_struct_pointer`], `s` laid out as `tag`, a struct or a union.
+fn taking_a_tag_pointer(tag: r2ssa::SourceTypeKind) -> r2ssa::SourceFunctionInterface {
+    let pointer = r2ssa::SourceTypeKind::Pointer {
+        target_type_id: 0,
+        const_target: false,
+    };
+    let types = [
+        r2ssa::SourceType::new(0, tag, 32, 32),
+        r2ssa::SourceType::new(1, r2ssa::SourceTypeKind::SignedInteger, 32, 32),
+        r2ssa::SourceType::new(2, pointer, 64, 64),
+        r2ssa::SourceType::new(3, r2ssa::SourceTypeKind::SignedInteger, 64, 64),
+    ];
+    let members = [r2ssa::SourceAggregateMember::new(0, 1, 0, 32, "a")];
+    let layout = r2ssa::SourceAggregateLayout::new(0, 0, 32, 32, "s", members);
+    let graph = r2ssa::SourceTypeGraph::new(types, [layout]).expect("a struct s");
+    let rdi = r2ssa::SourceAbiParameterSpec::new(0, register(RDI), r2ssa::SourceSlot::integer(0));
+    let full = r2ssa::SourceCarrierProjection::new(r2ssa::SourceCarrierKind::Full, 0, 64);
+    r2ssa::SourceFunctionInterface::new_exact_with_logical_types(
+        b"staged".to_vec(),
+        r2source::ConventionId::SysVAmd64,
+        [rdi],
+        r2ssa::SourceFunctionReturn::Register {
+            storage: register(RAX),
+        },
+        [],
+        [Some(r2ssa::SourceLogicalValue::new(2, full))],
+        Some(r2ssa::SourceLogicalValue::new(3, full)),
+        Some(graph),
+    )
+    .map(|interface| interface.with_types(r2source::Confidence::of(r2source::Basis::Declared)))
+    .and_then(|interface| interface.with_stack_pointer_storage(register(RSP)))
+    .and_then(|interface| interface.with_return_address_storage(register(RIP)))
+    .expect("an exact interface")
+}
+
+/// A data object's name is no global where the function or a callee it declares has it.
+#[test]
+fn a_data_symbol_is_no_global_where_the_function_or_a_callee_has_its_name() {
+    let render = |name| {
+        let calls = storing(Some(holding_none()), RAX).artifact_calling(&[0x3000], &[RDI], false);
+        let context = naming(&[(0x3000, "helper", Some(int64_of_int64()))]);
+        render_calling_in(calls.with_data_symbol(0x2000, name), context, []).0
+    };
+    let text = render("obj.counter");
+    assert!(
+        text.contains("r2sleigh_store_u64((void*)&counter,"),
+        "{text}"
+    );
+    for taken in ["obj.helper", "sym_staged"] {
+        let text = render(taken);
+        assert!(
+            text.contains("r2sleigh_store_u64((void*)(uint64_t)0x2000U,"),
+            "{text}"
+        );
+    }
+}
+
+/// A slot the callee ignores is declared at its typed residual whatever the declaration types it,
+/// and every other parameter at the declaration's type.
+#[test]
+fn an_ignored_slot_is_declared_at_its_typed_residual() {
+    let hole = r2ssa::SourceSlot {
+        basis: r2source::Basis::Convention,
+        ..r2ssa::SourceSlot::integer(0)
+    };
+    let rdi = r2ssa::SourceAbiParameterSpec::new(0, register(RDI), hole);
+    let rsi = r2ssa::SourceAbiParameterSpec::new(1, register(RCX), r2ssa::SourceSlot::integer(1));
+    let interface = r2ssa::SourceFunctionInterface::new_exact(
+        b"staged".to_vec(),
+        r2source::ConventionId::SysVAmd64,
+        [rdi, rsi],
+        r2ssa::SourceFunctionReturn::Register {
+            storage: register(RAX),
+        },
+        [],
+    )
+    .map(|interface| interface.with_types(r2source::Confidence::of(r2source::Basis::Declared)))
+    .and_then(|interface| interface.with_stack_pointer_storage(register(RSP)))
+    .and_then(|interface| interface.with_return_address_storage(register(RIP)))
+    .expect("an exact interface");
+    let mut signature = int64_of_int64();
+    signature.params.push(signature.params[0].clone());
+    signature.bases.push(r2source::Basis::Declared);
+    let declared = r2types::SourceOwnedCalleeSignature::declared(
+        Calling::TARGET,
+        interface.clone(),
+        signature,
+        64,
+    );
+    let calls =
+        storing(Some(interface), RAX).artifact_calling(&[Calling::TARGET], &[RDI, RCX], false);
+    let (text, _) = render_calling(calls, declared);
+    assert!(
+        text.contains("int64_t fcn_2000(r2sleigh_unread_u64, int64_t);"),
+        "{text}"
+    );
 }

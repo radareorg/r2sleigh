@@ -132,10 +132,7 @@ impl<'a> RenderInput<'a> {
 
     /// The types the callee of the call at `inst` declares, as its own interface's graph states them.
     pub fn callee_type_graph(&self, inst: r2ssa::InstId) -> Option<&'a r2ssa::SourceTypeGraph> {
-        let site = (self.facts.report().callsites())?
-            .by_callsite
-            .get(inst)?
-            .call_site_id;
+        let site = self.facts.report().callsites()?.call_site(inst)?;
         (self.facts.source().call_site_interface(site))?
             .exact_callee_interface()?
             .type_graph()
@@ -145,9 +142,9 @@ impl<'a> RenderInput<'a> {
     pub fn callee_type_graphs(&self) -> impl Iterator<Item = &'a r2ssa::SourceTypeGraph> + '_ {
         let sites = (self.facts.report().callsites()).into_iter();
         sites
-            .flat_map(|callsites| callsites.by_callsite.values())
-            .filter_map(|facts| {
-                (self.facts.source().call_site_interface(facts.call_site_id))?
+            .flat_map(r2types::FunctionCallsiteFacts::call_sites)
+            .filter_map(|(_, site)| {
+                (self.facts.source().call_site_interface(site))?
                     .exact_callee_interface()?
                     .type_graph()
             })
@@ -194,63 +191,40 @@ impl<'a> RenderInput<'a> {
 
     /// How many call sites take a prototype the source declares (a library table's or the binary's).
     pub fn declared_call_prototypes(&self) -> usize {
-        self.facts
-            .report()
-            .callsites()
-            .into_iter()
-            .flat_map(|facts| facts.by_callsite.values())
-            .filter(|fact| {
-                fact.callee_signature_types
-                    .as_ref()
-                    .is_some_and(|types| types.grade() <= r2source::Grade::Declared)
-            })
+        let Some(callsites) = self.facts.report().callsites() else {
+            return 0;
+        };
+        (callsites.call_sites())
+            .filter_map(|(inst, _)| callsites.declaration(inst))
+            .filter(|declared| declared.types.grade() <= r2source::Grade::Declared)
             .count()
     }
 
-    /// The prototype the call at `inst` calls its callee with, where the source states, proves or
-    /// declares its types; a reading nothing proves is no declaration.
-    pub fn declared_callee_signature(
+    /// The declaration r2types states for the callee of the call at `inst` (D350), and whether this
+    /// call reads it; `None` where r2types declares no such callee.
+    pub(crate) fn callee_declaration(
+        &self,
+        inst: r2ssa::InstId,
+    ) -> Option<Option<&'a r2types::CalleeDeclaration>> {
+        let callsites = self.facts.report().callsites()?;
+        callsites
+            .declares_callee(inst)
+            .then(|| callsites.declaration(inst))
+    }
+
+    /// The prototype a library row or the binary states for the callee of the call at `inst`.
+    pub(crate) fn declared_identity_signature(
         &self,
         inst: r2ssa::InstId,
     ) -> Option<&'a r2types::FunctionType> {
-        let graded = (self.facts.report().callsites())
-            .and_then(|callsites| callsites.by_callsite.get(inst))
-            .filter(|facts| {
-                (facts.callee_signature_types.as_ref())
-                    .is_some_and(|types| types.grade() <= r2source::Grade::Declared)
-            })
-            .and_then(|facts| facts.callee_signature.as_ref());
-        let identity = (self.callee_resolution())
+        (self.callee_resolution())
             .and_then(|resolution| resolution.identity_for_callsite(inst))
             .filter(|identity| {
                 identity
                     .signature_source
                     .is_some_and(|s| s.is_declaration())
             })
-            .and_then(|identity| identity.signature.as_ref());
-        graded.or(identity)
-    }
-
-    /// The carrier's bits where the callee of the call at `inst` states no result (D201, D330).
-    pub fn callee_unproven_bits(&self, inst: r2ssa::InstId) -> Option<u32> {
-        (self.facts.report().callsites())
-            .and_then(|callsites| callsites.by_callsite.get(inst))
-            .and_then(|facts| facts.callee_unproven_bits)
-    }
-
-    /// The callee's own projection for the call at `inst`, from a callee body the capture holds,
-    /// whose carriers r2ssa matched to the call site: its header's types, and its unproven carrier.
-    pub fn callee_projection(
-        &self,
-        inst: r2ssa::InstId,
-    ) -> Option<(&'a r2types::FunctionType, Option<u32>)> {
-        let facts = (self.facts.report().callsites())
-            .and_then(|callsites| callsites.by_callsite.get(inst))
-            .filter(|facts| {
-                (facts.callee_signature_types.as_ref())
-                    .is_some_and(|types| types.basis == r2source::Basis::CarrierWidth)
-            })?;
-        Some((facts.callee_signature.as_ref()?, facts.callee_unproven_bits))
+            .and_then(|identity| identity.signature.as_ref())
     }
 
     /// The text at each address the capture proves holds it: static data the program never writes,

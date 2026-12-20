@@ -58,7 +58,38 @@ pub(super) struct CallPlan {
     pub(super) holes: Vec<bool>,
 }
 
+/// What a call's extern declaration is written from besides its callee's name (`extern_decl`):
+/// calls of one name with equal spellings declare it alike.
+#[derive(Debug, PartialEq)]
+pub(super) struct Spelling<'p> {
+    address: Option<crate::ast::CalleeAddress>,
+    variadic: bool,
+    noreturn: bool,
+    carrier: Option<u32>,
+    declared: &'p Prototype,
+    /// The class each ignored fixed slot passes at, whose typed residual the declaration spells.
+    holes: Vec<Option<&'p MachineType>>,
+}
+
 impl CallPlan {
+    /// The call's [`Spelling`]: none for a call through a value or one without a prototype.
+    pub(super) fn spelling(&self) -> Option<Spelling<'_>> {
+        let Callee::Named { address, .. } = &self.callee else {
+            return None;
+        };
+        let holes = (self.arguments.iter().enumerate().take(self.fixed))
+            .map(|(position, (_, class))| self.ignored(position).then_some(class))
+            .collect();
+        Some(Spelling {
+            address: *address,
+            variadic: self.variadic,
+            noreturn: self.noreturn,
+            carrier: self.carrier,
+            declared: self.declared.as_ref()?,
+            holes,
+        })
+    }
+
     /// Whether the argument at `position` is a slot the callee ignores.
     pub(super) fn ignored(&self, position: usize) -> bool {
         self.holes.get(position).copied().unwrap_or(false)
@@ -140,11 +171,10 @@ impl Prototype {
     }
 
     /// The callee's projection as its own header spells it: its types, its unproven result as the
-    /// carrier typedef, and a result exactly where the call defines one.
+    /// carrier typedef.
     pub(super) fn of_projection(
         signature: &r2types::FunctionType,
         fixed: usize,
-        returns: bool,
         unproven: Option<u32>,
         names: &dyn Fn(&str, bool) -> bool,
     ) -> Option<Self> {
@@ -158,10 +188,7 @@ impl Prototype {
         if let Some(bits) = unproven.filter(|bits| crate::prelude::carrier(*bits).is_some()) {
             prototype.ret = Some(r2types::unproven_result(bits));
         }
-        match (&prototype.ret, returns) {
-            (Some(CType::Void), true) => None,
-            _ => Some(prototype),
-        }
+        Some(prototype)
     }
 }
 
@@ -309,7 +336,7 @@ pub(super) fn spellable(ty: &CType, names: &dyn Fn(&str, bool) -> bool) -> Optio
     match ty {
         CType::Void | CType::Bool | CType::Float(32 | 64) => Some(ty.clone()),
         CType::Int {
-            bits: 8 | 16 | 32 | 64,
+            bits: 8 | 16 | 32 | 64 | 128,
             signedness: r2types::Signedness::Signed | r2types::Signedness::Unsigned,
         } => Some(ty.clone()),
         CType::Typedef { name, .. } if name == "char" || r2types::is_width_only(ty) => {
@@ -826,6 +853,54 @@ mod tests {
         );
     }
 
+    /// A variadic call to `logf(int64_t, ...)` passing `passed` words, `holes` its ignored slots.
+    fn calling_logf(passed: usize, holes: Vec<bool>) -> CallPlan {
+        let word = MachineType::Integer {
+            width_bits: 64,
+            signedness: r2ssa::MachineSignedness::Unsigned,
+        };
+        CallPlan {
+            callee: Callee::Named {
+                name: "logf".to_owned(),
+                kind: ExternalKind::Function,
+                address: None,
+            },
+            arguments: (0..passed as u32).map(|at| (ValueId(at), word)).collect(),
+            stacked: vec![false; passed],
+            fixed: 1,
+            variadic: true,
+            result: None,
+            width: None,
+            unread: None,
+            carrier: None,
+            ends: false,
+            noreturn: false,
+            tail: None,
+            declared: Some(Prototype {
+                params: vec![Some(CType::i64())],
+                ret: Some(CType::i64()),
+            }),
+            holes,
+        }
+    }
+
+    /// A call's spelling is its fixed parameters': variadic tails of any length spell one
+    /// declaration, an ignored fixed slot another (`plan_calls` joins on it).
+    #[test]
+    fn a_spelling_is_its_fixed_parameters_whatever_the_tail() {
+        let (one, three) = (
+            calling_logf(1, vec![false]),
+            calling_logf(3, vec![false; 3]),
+        );
+        assert_eq!(one.spelling(), three.spelling());
+        assert!(one.spelling().is_some());
+        let ignored = calling_logf(1, vec![true]);
+        assert_ne!(one.spelling(), ignored.spelling());
+        let mut through = calling_logf(1, vec![false]);
+        through.callee = Callee::Through(ValueId(0));
+        assert_eq!(through.spelling(), None);
+    }
+
     fn spelled(expr: &CExpr) -> String {
         crate::codegen::CodeGenerator::new(crate::codegen::CodeGenConfig::default())
             .generate_expr(expr)
@@ -907,22 +982,20 @@ mod tests {
             variadic: false,
         };
         let none = |_: &str, _: bool| false;
-        let header = Prototype::of_projection(&signature, 2, true, None, &none).expect("spelled");
+        let header = Prototype::of_projection(&signature, 2, None, &none).expect("spelled");
         assert_eq!(header.params, vec![Some(int32), Some(CType::Float(64))]);
         assert_eq!(header.ret, Some(CType::uint(64)));
-        let unproven = Prototype::of_projection(&signature, 2, true, Some(64), &none);
+        let unproven = Prototype::of_projection(&signature, 2, Some(64), &none);
         let unproven = unproven.expect("spelled");
         assert_eq!(unproven.ret, Some(r2types::unproven_result(64)));
-        assert_eq!(
-            Prototype::of_projection(&signature, 1, true, None, &none),
-            None
-        );
+        assert_eq!(Prototype::of_projection(&signature, 1, None, &none), None);
+        // A `void` callee declares `void` at every call; a call reading a result refuses (D350).
         let void = r2types::FunctionType {
             return_type: CType::Void,
             ..signature
         };
-        assert_eq!(Prototype::of_projection(&void, 2, true, None, &none), None);
-        assert!(Prototype::of_projection(&void, 2, false, None, &none).is_some());
+        let void = Prototype::of_projection(&void, 2, None, &none).expect("spelled");
+        assert_eq!(void.ret, Some(CType::Void));
     }
 
     /// A tag is spelled behind a pointer only where the unit names it, through a typedef too, and

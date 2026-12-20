@@ -1,7 +1,7 @@
 # ADR: typed spelling, the C-type fact
 
 Status: Accepted (2026-12-11) under the OR23 ruling and the D779 design rulings of the same day, for ROADMAP D779.
-S0, S1 and S2 are built (see "S0 as built", "S1 as built" and "S2 as built"); S3 is next.
+S0 to S3 are built (see "S0 as built" to "S3 as built"); S4 is next.
 D700 (cast deletion), D156 (signed locals), D713 (`size_t n` in `afi` and `pdd`) and D350 (one declaration per
 callee) build on the stages below.
 
@@ -45,7 +45,7 @@ what. Files are under `crates/r2dec/src/`.
 | `render/calls.rs:739-776` `arguments` | each argument's class: the register's, a declaration agreeing; a stack or variable argument unsigned at its width (`:751-756`) | call certificate, signature |
 | `render/calls.rs:780-817` `result_class`, `:589-605` `tail_result`, `:492-499` (pair result) | the call result's class; a register pair forced unsigned | boundary, obligations, signature |
 | `render/calls.rs:124-160` `Prototype::of`, `of_projection`; `:169` `analysed_pointer`; `:355` `untagged_pointer` | a callee's parameter and result spellings; a pointer with no spellable pointee as `void *` | the callee's `FunctionType` |
-| `render/values.rs:1915-1990` `argument_type`, `return_type`, `declaration`, `decide_prototypes`; `:175-200` `extern_decl`; `:3195` `joined` | the declaration of each named callee, joined over its calls (D350, HACK-5) | the plans, `unstated_class` |
+| `render/values.rs:1915-1990` `argument_type`, `return_type`, `declaration`, `decide_prototypes` (history); `:175-200` `extern_decl`; `:3195` `joined` | the declaration of each named callee, joined over its calls (D350, HACK-5) | the plans, `unstated_class` |
 | `render/mod.rs:563-600` `result_type`, `unproven_carrier_bits` (history), `spell_unproven_carrier` (history), `word`, `word_type` | the function's own result: declared, else the machine word; the unproven carrier typedef | `ReturnTypeFact` |
 | `render/values.rs:131-149` `Own::of` | the function's own result class for self-calls: unsigned machine word where nothing is decided | `ReturnTypeFact::decided` |
 | `render/values.rs:2474-2527` `returned`, `:2529` `returned_pair`, `:2085-2125` (tail return) | the C type a return converts to, the word where undecided | `ReturnTypeFact`, convention |
@@ -228,7 +228,7 @@ By the stage that removes it:
   (history), and `result_carrier` (history), moved to r2types as `unproven_result`.
 - S3: `arguments`' and `result_class`'s class choices, `tail_result`'s, the pair result's forced unsigned, the
   argument and return type choices in `argument_type`, `return_type`, `extern_decl` and `Prototype::of`, the
-  undecided return's word (`Values::returned`'s `word_type`), and with D350, `decide_prototypes` and `joined`.
+  undecided return's word (`Values::returned`'s `word_type`), and with D350, `decide_prototypes` (history) and `joined`.
 - S4: `c_type` itself and `word` (a switch selector's and a gap's type). The operation types become one function,
   the one site the Dylint allows.
 - D713 deletes `spellable`'s typedef strip (`render/calls.rs:332-335`) once S2 has its rows spelled, and with it
@@ -244,7 +244,7 @@ equivalence on x86-64 and aarch64.
 | S0 | `CTypeFacts` built in `SolvedFunction` from what r2types already computes, on `FunctionTypeFacts`; `RenderInput` gains a lookup; nothing renders from it. The committed casts-per-line counter, `scripts/casts.py` (planned), calibrated to the sweep's 0.7427 (15,746 casts in 21,201 lines) | census byte-identical; a `crates/r2types/tests/` test over an in-memory program states a `Dwarf`, a `CitedRow`, a `Body` and each `ClassAtWidth` cause; a test that one class has one entry | `O(V + I)` per function |
 | S1 | value and local types read `CTypeEntry::class_type`, the fallback the entry states for every class, so the output does not move while the owner does | census byte-identical; casts per line equal | `O(1)` per value |
 | S2 | formals and the result: the class, the declaration and the carrier come from `ParameterTypes` and `ReturnTypeFact`; `result_carrier` (history) moves to r2types | census byte-identical; a test that `afi` and `pdd` spell one parameter row; `afi` unchanged | `O(P + R)` |
-| S3 (D350) | call sites read the callee-keyed declaration, and `decide_prototypes` is deleted in the same change (ruling 5) | census judged (merged declarations); `extern_agree.py` callees declared two ways 0 | `O(A)` per call, `O(log C)` per declaration lookup |
+| S3 (D350) | call sites read the callee-keyed declaration, and `decide_prototypes` (history) is deleted in the same change (ruling 5) | census judged (merged declarations); `extern_agree.py` callees declared two ways 0 | `O(A)` per call, `O(log C)` per declaration lookup |
 | S4 | the Dylint `r2dec_chooses_c_type` (planned) at deny: no `CTypeLike` scalar built in `crates/r2dec/src/render/` outside the operation-type function and tests. D779 exits here | Dylint baseline 0; the exit bar (AGENTS.md) | none |
 | S5 (D700) | the lemmas L0 to L5, the deletion pass and `CastCheck` (planned) with its Kani harnesses, on S1's types; the r2abi `DataModel` (planned) rows with their citations, which L5 reads; `Premise::ModularSignedConversion` (planned) named on the proof line where `CastCheck` (planned) finds a conversion that relies on it | casts per line below 0.74 on the census sweep; 0 identity casts; proof lines that gain the premise judged in the census; a target without a `DataModel` (planned) row keeps its literal casts; `CastCheck` (planned) failures 0 over the corpus; certification 0 invented | `O(n)` C nodes, twice |
 | S6 (D156) | entries spell `spelled` instead of `class_type`: signed and DWARF-typed locals, and without DWARF, locals signed on `Body` evidence (ruling 2) | the DWARF-graded signedness count rises on bzip2 -O0 and gzip -O2; casts per line not above S5's; census judged line by line | `O(1)` per value |
@@ -335,6 +335,36 @@ with them. r2dec's `parameters`, `class_of`, `located_class` (history), `agreed`
   undecided return's word (`Values::returned`) are S3's; `word`, a switch selector's and a gap's type, is S4's
   operation-type function. The header's word is r2types': `returned_type` spells `ResultHeader::Word(bits)`.
 
+## S3 as built
+
+`FunctionCallsiteFacts::declarations` (`crates/r2types/src/function_facts/mod.rs`) holds each direct
+callee's one `CalleeDeclaration`, keyed by callee address: its parameters, its result typed from the
+callee's own interface (a pair or float lane by its carriers, an unstated result as the header's carrier
+word), whether it is variadic, its unproven carrier and its types' `Confidence`. A function of the callee
+alone, so every call to it reads the same one, `O(S log C)` per function for `S` sites and `C` callees.
+
+- **Which calls read it.** A site reads the declaration where its interface is the callee's, its
+  variadic state is the declaration's and the result it reads agrees (`result_agrees`); a call that
+  does not is refused `DeclarationDisagrees`, never re-declared at its own types.
+- **A callee no signature states.** Each call states the declaration its carriers give
+  (`site_declaration`: each argument at `argument_class`, its result at the site's carrier, an unstated
+  one as `unproven_result`), and the calls are joined per callee: two that differ leave the callee none,
+  so both refuse, in any order (test `calls_stating_two_declarations_of_one_callee_leave_it_none`).
+- **The callee's own header.** `source_owned_callee_signature` falls back to the header's own facts where
+  no render-authorized signature exists: the declared result else the word, an unproven carrier as the
+  typedef `ResultHeader::Carrier` spells, so callers declare what the definition spells.
+- **Deleted from r2dec:** `decide_prototypes` (history), `joined` (history), `declaration` (history)
+  and the per-site copy of the callee's signature; `declare` in `render/values.rs` reads
+  `RenderInput::callee_declaration` and spells it, refusing `DeclarationNotSpelled` where C cannot. A
+  `void` callee whose result a statement reads is `DeclarationDisagrees`; one whose result nothing reads
+  is called as `void`.
+- **One name, one extern.** `plan_calls` joins each named call's `calls::Spelling` (everything
+  `extern_decl` writes but the name) per name; calls of one name that differ, two static callees or a
+  tag one unit lays out, all refuse `DeclarationDisagrees` before any is written, so no block order picks
+  one (tests in `crates/r2dec/tests/staged.rs`).
+- **Still r2dec's (S4):** `argument_type` and `return_type`, each argument's and result's class type at the
+  call (the extern takes the declaration's types), and `Prototype::of`'s spelling filters.
+
 ## Risks, and what stays a residual
 
 - **Pointer arithmetic is excluded,** as in the draft's section 5.2. A pointer-typed name is read as its class
@@ -369,6 +399,6 @@ The user ruled on the design's six questions, and the sections above state them.
 4. The two's-complement (modulo 2^N) conversion to a signed type is a typed premise,
    `Premise::ModularSignedConversion` (planned), named on the proof line of every function whose spelling relies on
    it. It lands at S5.
-5. S3 is D350: the call sites' types come from the fact, and `decide_prototypes` is deleted in the same change.
+5. S3 is D350: the call sites' types come from the fact, and `decide_prototypes` (history) is deleted in the same change.
 6. Each target's data model (LP64, LLP64, ILP32), which L5's literal suffixes read, comes from a cited r2abi row,
    `DataModel` (planned). It lands at S5.

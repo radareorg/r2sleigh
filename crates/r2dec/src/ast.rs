@@ -1561,6 +1561,8 @@ pub enum CallRefusal {
     TargetNotSpelled,
     CalleeShadowed,
     DeclarationDisagrees,
+    DeclarationNotSpelled,
+    Undeclared,
     ResultNotSpelled,
     SelfCallNotSpelled,
 }
@@ -1605,6 +1607,8 @@ impl CallRefusal {
             Self::TargetNotSpelled => "target-not-spelled",
             Self::CalleeShadowed => "callee-shadowed",
             Self::DeclarationDisagrees => "declaration-disagrees",
+            Self::DeclarationNotSpelled => "declaration-not-spelled",
+            Self::Undeclared => "undeclared",
             Self::ResultNotSpelled => "result-not-spelled",
             Self::SelfCallNotSpelled => "self-call-not-spelled",
         }
@@ -1631,7 +1635,9 @@ impl std::fmt::Display for CallRefusal {
             Self::FloatOnStack => "a float argument passes on the stack",
             Self::TargetNotSpelled => "its target has no C spelling",
             Self::CalleeShadowed => "a variable holds the callee's name",
-            Self::DeclarationDisagrees => "another call disagrees with its declaration",
+            Self::DeclarationDisagrees => "the call disagrees with its callee's declaration",
+            Self::DeclarationNotSpelled => "its callee's declaration has no C spelling here",
+            Self::Undeclared => "no declaration of its callee is stated",
             Self::ResultNotSpelled => "its result is not assigned",
             Self::SelfCallNotSpelled => "the call to itself disagrees with the definition",
         };

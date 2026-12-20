@@ -2,7 +2,8 @@
 //! they are built"). Every value is its own local, so a term is valid wherever its producer dominates.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use r2rewrite::{
@@ -104,9 +105,8 @@ pub(super) struct Values<'a> {
     unplanned: r2ssa::dense::IdMap<InstId, CallGap>,
     /// The values a described call's statement assigns.
     results: r2ssa::dense::IdSet<ValueId>,
-    /// Each named callee's one declaration where every call stating one states it; `None` where
-    /// two disagree, so every call to it refuses (D350).
-    prototypes: BTreeMap<String, Option<CExternDecl>>,
+    /// The names of the callees the planned calls declare, which no global may take.
+    callees: BTreeSet<String>,
     /// The declarations of the calls written, which the function declares.
     externs: RefCell<BTreeMap<String, CExternDecl>>,
     /// The text the capture proves at each address, which a passed constant address is.
@@ -215,22 +215,16 @@ fn needed<T>(value: Option<T>, inst: InstId, why: CallRefusal) -> Result<T, Call
     })
 }
 
-/// The declaration a call to a named callee states, `types` its arguments' types, the prototype's
-/// where the plan has one: none for a call through a value.
+/// The declaration a call to a named callee states: its prototype's types, a slot the callee
+/// ignores at its typed residual (`types`); none without a prototype (`declare`).
 fn extern_decl(plan: &CallPlan, mut types: Vec<CType>, ret_type: CType) -> Option<CExternDecl> {
     let calls::Callee::Named { name, address, .. } = &plan.callee else {
         return None;
     };
-    let declared = plan
-        .declared
-        .as_ref()
-        .map_or(&[][..], |declared| &declared.params[..]);
-    for (at, ty) in types.iter_mut().enumerate() {
-        match declared.get(at).cloned().flatten() {
-            Some(to) if !crate::prelude::is_unread_slot(ty) => *ty = to,
-            Some(_) => {}
-            // A class no declaration types states no sign: the header's unstated word (D265).
-            None => *ty = r2types::unstated_class(ty),
+    let declared = plan.declared.as_ref()?;
+    for (ty, to) in types.iter_mut().zip(&declared.params) {
+        if !crate::prelude::is_unread_slot(ty) {
+            *ty = to.clone()?;
         }
     }
     types.truncate(plan.fixed);
@@ -649,34 +643,102 @@ fn plan_calls(
             }
             None => continue,
         };
-        if matches!(plan.callee, calls::Callee::Named { .. }) {
-            let signature = input.declared_callee_signature(inst.id);
-            let callee = input.callee_type_graph(inst.id);
-            let declares = |tag: &str, is_union| tags.declares(tag, is_union, callee);
-            plan.declared = signature
-                .and_then(|signature| calls::Prototype::of(signature, plan.fixed, &declares));
-            // A declaration that states no result names its carrier, whatever its types spell.
-            plan.carrier = (signature.and(input.callee_unproven_bits(inst.id)))
-                .filter(|bits| crate::prelude::carrier(*bits).is_some());
-            if let Some(signature) = signature {
-                classed_evidence(inst.id, signature, plan.declared.as_ref());
-            }
-            // No declaration: the callee's own projection, as its header spells it (W46).
-            if signature.is_none() {
-                let (fixed, returns) = (plan.fixed, plan.result.is_some());
-                let projected = input.callee_projection(inst.id);
-                let admits = |tag: &str, is_union| tags.admits(tag, is_union, callee);
-                plan.declared = projected.and_then(|(signature, unproven)| {
-                    calls::Prototype::of_projection(signature, fixed, returns, unproven, &admits)
-                });
-            }
-        }
-        for result in plan.result.iter().flat_map(calls::CallResult::values) {
-            results.insert(result);
+        let own = Some(crate::ast::CalleeAddress::Entry(input.function().root()));
+        if let calls::Callee::Named { address, .. } = &plan.callee
+            && *address != own
+            && let Err(reason) = declare(input, tags, inst.id, &mut plan)
+        {
+            let callee = calls::gap_callee(artifact, input.callee_resolution(), inst.id);
+            unplanned.insert(inst.id, CallGap { callee, reason });
+            continue;
         }
         planned.insert(inst.id, plan);
     }
+    // Calls of one name whose declarations differ (two callees, or a tag one unit names) all
+    // refuse, so no order picks one; `O(calls log callees)`.
+    let mut spelled = BTreeMap::<&str, Option<calls::Spelling<'_>>>::new();
+    for (_, plan) in planned.iter() {
+        // A self-call declares nothing: it is the definition (`recursive_call`).
+        if let (calls::Callee::Named { name, .. }, Some(spelling)) = (&plan.callee, plan.spelling())
+        {
+            match spelled.entry(name.as_str()) {
+                Entry::Vacant(empty) => {
+                    empty.insert(Some(spelling));
+                }
+                Entry::Occupied(mut held) if held.get().as_ref() != Some(&spelling) => {
+                    held.insert(None);
+                }
+                Entry::Occupied(_) => {}
+            }
+        }
+    }
+    let disputed = (planned.iter())
+        .filter(|(_, plan)| match &plan.callee {
+            calls::Callee::Named { name, .. } => spelled.get(name.as_str()) == Some(&None),
+            calls::Callee::Through(_) => false,
+        })
+        .map(|(inst, _)| inst)
+        .collect::<Vec<_>>();
+    for inst in disputed {
+        planned.remove(inst);
+        let callee = calls::gap_callee(artifact, input.callee_resolution(), inst);
+        let reason = CallRefusal::DeclarationDisagrees;
+        unplanned.insert(inst, CallGap { callee, reason });
+    }
+    for (_, plan) in planned.iter() {
+        for result in plan.result.iter().flat_map(calls::CallResult::values) {
+            results.insert(result);
+        }
+    }
     (planned, unplanned, results)
+}
+
+/// A named call's prototype: its callee's one r2types declaration (D350), else a library row's; a
+/// call not reading it, or C cannot spell, is refused, so every call declares it alike. `O(P)`.
+fn declare(
+    input: &RenderInput<'_>,
+    tags: &super::tags::Tags,
+    inst: InstId,
+    plan: &mut CallPlan,
+) -> Result<(), CallRefusal> {
+    let callee = input.callee_type_graph(inst);
+    let declares = |tag: &str, is_union| tags.declares(tag, is_union, callee);
+    let admits = |tag: &str, is_union| tags.admits(tag, is_union, callee);
+    let fixed = plan.fixed;
+    let stated = |declaration: &r2types::CalleeDeclaration| {
+        declaration.types.grade() <= r2source::Grade::Declared
+    };
+    let (signature, declared) = match input.callee_declaration(inst) {
+        Some(None) => return Err(CallRefusal::DeclarationDisagrees),
+        Some(Some(declaration)) if stated(declaration) => {
+            let signature = &declaration.signature;
+            plan.carrier =
+                (declaration.unproven_bits).filter(|bits| crate::prelude::carrier(*bits).is_some());
+            (signature, calls::Prototype::of(signature, fixed, &declares))
+        }
+        // The callee's own projection, as its header spells it (W46).
+        Some(Some(declaration)) if input.declared_identity_signature(inst).is_none() => {
+            let (signature, unproven) = (&declaration.signature, declaration.unproven_bits);
+            let projected = calls::Prototype::of_projection(signature, fixed, unproven, &admits);
+            (signature, projected)
+        }
+        _ => match input.declared_identity_signature(inst) {
+            Some(signature) => (signature, calls::Prototype::of(signature, fixed, &declares)),
+            None => return Err(CallRefusal::Undeclared),
+        },
+    };
+    // A call passing other than the declaration's parameters is not a call to that declaration.
+    if signature.params.len() != fixed {
+        return Err(CallRefusal::DeclarationDisagrees);
+    }
+    classed_evidence(inst, signature, declared.as_ref());
+    let complete = declared.as_ref().is_some_and(|declared| {
+        declared.ret.is_some() && declared.params.iter().all(Option::is_some)
+    });
+    plan.declared = declared;
+    complete
+        .then_some(())
+        .ok_or(CallRefusal::DeclarationNotSpelled)
 }
 
 /// Evidence for each parameter `signature` declares that the call passes at its class.
@@ -851,6 +913,12 @@ impl<'a> Values<'a> {
         let (planned, unplanned, results) = plan_calls(input, tags);
         let elisions = crate::certified::Elisions::of(artifact);
         let dispatch = input.switch_dispatch();
+        let callees = (planned.iter())
+            .filter_map(|(_, plan)| match &plan.callee {
+                calls::Callee::Named { name, .. } => Some(name.clone()),
+                calls::Callee::Through(_) => None,
+            })
+            .collect();
         let bound = Demand::new(artifact, &readers, &projection, &roots).bind_all(
             input,
             &planned,
@@ -894,7 +962,7 @@ impl<'a> Values<'a> {
             calls: planned,
             unplanned,
             results,
-            prototypes: BTreeMap::new(),
+            callees,
             externs: RefCell::new(BTreeMap::new()),
             strings: input.string_literals(),
             globals: super::globals::Globals::of(input),
@@ -916,7 +984,6 @@ impl<'a> Values<'a> {
             .then(|| formals.listed.iter().map(|formal| formal.class).collect());
         values.unclassed = formals.unclassed;
         values.declare(input, tags, formals.listed);
-        values.prototypes = values.decide_prototypes();
         Some(values)
     }
 
@@ -1944,6 +2011,12 @@ impl<'a> Values<'a> {
             let call = self.recursive_call(inst, plan).map(|stmt| vec![stmt]);
             return needed(call, inst, CallRefusal::SelfCallNotSpelled);
         }
+        // A result read from a callee its declaration says is `void` is no value of that call.
+        let declared_void = (plan.declared.as_ref()).is_some_and(|it| it.ret == Some(CType::Void));
+        let read = plan.result.iter().flat_map(calls::CallResult::values);
+        if declared_void && read.into_iter().any(|value| self.is_named(value)) {
+            return needed(None, inst, CallRefusal::DeclarationDisagrees);
+        }
         let call = self.call_expr(inst, plan)?;
         needed(
             self.assign_call(inst, plan, call),
@@ -2108,42 +2181,8 @@ impl<'a> Values<'a> {
             .unwrap_or(ret))
     }
 
-    /// What the call at `inst` declares of its named callee, a function of its plan alone: the same
-    /// whichever block is written first. `Ok(None)` for a call through a value.
-    fn declaration(
-        &self,
-        inst: InstId,
-        plan: &CallPlan,
-    ) -> Result<Option<CExternDecl>, CallRefusal> {
-        let calls::Callee::Named { .. } = &plan.callee else {
-            return Ok(None);
-        };
-        let mut types = Vec::with_capacity(plan.arguments.len());
-        for (position, ((argument, class), stacked)) in
-            plan.arguments.iter().zip(&plan.stacked).enumerate()
-        {
-            let ty = self.argument_type(inst, *argument, class, *stacked)?.1;
-            types.push(match plan.ignored(position) {
-                true => needed(
-                    crate::prelude::unread_slot(&ty),
-                    inst,
-                    CallRefusal::ArgumentType,
-                )?,
-                false => ty,
-            });
-        }
-        let ret_type = self.return_type(inst, plan)?;
-        Ok(extern_decl(plan, types, ret_type))
-    }
-
-    /// Each named callee's declaration, joined over the calls that state one (D350).
-    fn decide_prototypes(&self) -> BTreeMap<String, Option<CExternDecl>> {
-        let stated = self.calls.iter();
-        joined(stated.filter_map(|(inst, plan)| self.declaration(inst, plan).ok().flatten()))
-    }
-
-    /// The call's expression: a named callee is declared as `prototypes` has it, one reached
-    /// through a value is cast to the function type it is called at.
+    /// The call's expression: a named callee is declared at its prototype, one reached through a
+    /// value is cast to the function type it is called at.
     fn call_expr(&self, inst: InstId, plan: &CallPlan) -> Result<CExpr, CallRefusal> {
         let (mut arguments, mut types) = self.passed(inst, plan)?;
         let texts = (plan.arguments.iter())
@@ -2188,17 +2227,15 @@ impl<'a> Values<'a> {
         if (self.symbols.try_borrow()).map_or(true, |symbols| symbols.by_name(name).is_some()) {
             return needed(None, inst, CallRefusal::CalleeShadowed);
         }
-        // One declaration describes every call to a callee, so calls that disagree cannot both be C.
-        let declaration = extern_decl(plan, types, ret_type);
-        match (declaration, self.prototypes.get(name)) {
-            (Some(declaration), Some(Some(decided))) if declaration == *decided => {
-                self.externs
-                    .borrow_mut()
-                    .entry(name.clone())
-                    .or_insert(declaration);
-            }
-            _ => return needed(None, inst, CallRefusal::DeclarationDisagrees),
-        }
+        let declaration = needed(
+            extern_decl(plan, types, ret_type),
+            inst,
+            CallRefusal::Undeclared,
+        )?;
+        // One name's calls write one declaration: `plan_calls` refused those whose spellings differ.
+        (self.externs.borrow_mut())
+            .entry(name.clone())
+            .or_insert(declaration);
         let callee = CExpr::External {
             name: name.clone(),
             kind,
@@ -2513,7 +2550,7 @@ impl<'a> Values<'a> {
     fn global(&self, at: u64, class: &MachineType, store: bool) -> Option<super::globals::Named> {
         self.globals.at(at, class, store, |name| {
             name == self.own.name
-                || self.prototypes.contains_key(name)
+                || self.callees.contains(name)
                 || (self.symbols.try_borrow())
                     .map_or(true, |symbols| symbols.by_name(name).is_some())
         })
@@ -3268,26 +3305,6 @@ fn variable_or_residual(
     }
 }
 
-/// Each name's declaration over `stated`: a join over none, one and disagreeing in which
-/// disagreeing absorbs, so no call order chooses one (D350). O(calls log callees).
-fn joined(stated: impl IntoIterator<Item = CExternDecl>) -> BTreeMap<String, Option<CExternDecl>> {
-    let mut decided = BTreeMap::<String, Option<CExternDecl>>::new();
-    for declaration in stated {
-        match decided.get_mut(&declaration.name) {
-            None => {
-                decided.insert(declaration.name.clone(), Some(declaration));
-            }
-            Some(held) => {
-                if held.as_ref().is_some_and(|held| *held != declaration) {
-                    *held = None;
-                }
-            }
-        }
-    }
-    decided
-}
-
-/// The member `record` names at `(offset, width)`, unless the record refused that span.
 fn member_name(
     records: &r2types::Records,
     record: &r2types::ParameterRecord,
@@ -3423,29 +3440,5 @@ mod tests {
         for name in ["double", "char", "__x", "_Value", "r2sleigh_load_u8", "2x"] {
             assert!(!super::spells_an_identifier(name), "{name}");
         }
-    }
-
-    /// Two calls stating different declarations of one callee leave it none in either order, and
-    /// every call to it refuses; calls that agree declare it (D350).
-    #[test]
-    fn disagreeing_declarations_decide_none_in_any_order() {
-        use crate::ast::{CExternDecl, CType};
-        let declared = |ret: CType| CExternDecl {
-            name: "f".to_owned(),
-            ret_type: ret,
-            params: Some(Vec::new()),
-            variadic: false,
-            noreturn: false,
-            address: Some(crate::ast::CalleeAddress::Entry(0x1000)),
-        };
-        let (void, word) = (declared(CType::Void), declared(CType::uint(64)));
-        for order in [[void.clone(), word.clone()], [word.clone(), void.clone()]] {
-            assert_eq!(super::joined(order).get("f"), Some(&None));
-        }
-        let agreed = super::joined([word.clone(), word.clone()]);
-        assert_eq!(agreed.get("f"), Some(&Some(word)));
-        // A third call that agrees with either one does not undo the disagreement.
-        let three = super::joined([void.clone(), declared(CType::uint(64)), void]);
-        assert_eq!(three.get("f"), Some(&None));
     }
 }

@@ -56215,9 +56215,9 @@
      "missing": 1
     },
     "struct.member": {
-     "correct": 170,
+     "correct": 171,
      "marked": 0,
-     "silently_wrong": 155,
+     "silently_wrong": 154,
      "missing": 1551
     },
     "globals.referenced": {
@@ -56468,7 +56468,6 @@
     "a7733b46ea27",
     "a7e545b7ad1c",
     "a81b8633e691",
-    "a84ce745d7fc",
     "a8c1733b6a0b",
     "a92e7a509a7b",
     "a9725b7c53d8",
@@ -100311,9 +100310,9 @@
      "missing": 5
     },
     "struct.member": {
-     "correct": 146,
+     "correct": 147,
      "marked": 0,
-     "silently_wrong": 153,
+     "silently_wrong": 152,
      "missing": 1954
     },
     "globals.referenced": {
@@ -100563,7 +100562,6 @@
     "a5a22ad804a9",
     "a7733b46ea27",
     "a81b8633e691",
-    "a84ce745d7fc",
     "a8c1733b6a0b",
     "a8c55fba4734",
     "a92e7a509a7b",
@@ -115076,9 +115074,9 @@
    "missing": 40500
   },
   "struct.member": {
-   "correct": 18816,
+   "correct": 18818,
    "marked": 18,
-   "silently_wrong": 23143,
+   "silently_wrong": 23141,
    "missing": 1112626
   },
   "globals.referenced": {

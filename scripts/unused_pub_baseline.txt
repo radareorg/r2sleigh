@@ -62,12 +62,10 @@ crates/r2dec/src/prelude.rs FlagOp 1
 crates/r2dec/src/prelude.rs ResidualType 1
 crates/r2dec/src/prelude.rs float_from_bits 1
 crates/r2dec/src/prelude.rs float_to_bits 1
-crates/r2dec/src/render/input.rs callee_projection 1
 crates/r2dec/src/render/input.rs callee_type_graph 1
 crates/r2dec/src/render/input.rs callee_type_graphs 1
 crates/r2dec/src/render/input.rs data_object_types 1
 crates/r2dec/src/render/input.rs declared_call_prototypes 1
-crates/r2dec/src/render/input.rs declared_callee_signature 1
 crates/r2dec/src/render/input.rs declared_parameter 1
 crates/r2dec/src/render/input.rs integer_lane_unread_only 1
 crates/r2dec/src/render/input.rs open_second_result 1
@@ -836,10 +834,8 @@ crates/r2types/src/facts.rs CalleeAllocationEffect 1
 crates/r2types/src/facts.rs CalleeAtomicEffect 1
 crates/r2types/src/facts.rs CalleeAtomicOp 1
 crates/r2types/src/facts.rs CalleeAtomicOrdering 1
-crates/r2types/src/facts.rs CalleeFact 1
 crates/r2types/src/facts.rs CalleeLifetimeEffect 1
 crates/r2types/src/facts.rs CalleeLifetimeOp 1
-crates/r2types/src/facts.rs CalleeLinkage 1
 crates/r2types/src/facts.rs CalleeMemoryEffect 1
 crates/r2types/src/facts.rs CalleeMemoryEffectKind 1
 crates/r2types/src/facts.rs CalleeMemoryLocation 1
@@ -871,7 +867,6 @@ crates/r2types/src/facts.rs from_signature 1
 crates/r2types/src/facts.rs has_source_identity 1
 crates/r2types/src/facts.rs render_authorized_signature 1
 crates/r2types/src/function_facts/mod.rs FunctionCallRenderFacts 1
-crates/r2types/src/function_facts/mod.rs FunctionCallsiteFacts 1
 crates/r2types/src/function_facts/mod.rs __test_render_facts_mut 1
 crates/r2types/src/function_facts/mod.rs __test_set_summary_rollup 1
 crates/r2types/src/function_facts/mod.rs __test_type_facts_mut 1

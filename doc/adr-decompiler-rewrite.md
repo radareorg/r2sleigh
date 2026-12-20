@@ -346,7 +346,7 @@ Cost: one pass over the frame objects, `O(objects)`.
 ## D4's callee declarations
 
 C declares a callee once, so every call to it in a function states one prototype. That prototype is
-a fact of the function, not of the order its blocks are written in: `Values::decide_prototypes`
+a fact of the function, not of the order its blocks are written in: `Values::decide_prototypes` (history)
 takes, per named callee, the declaration of its first call in address order (block, then place in
 the block) among the calls whose plan states one, `O(calls log callees)`, before any block is written.
 A call that states another is `DeclarationDisagrees` wherever it is written, and the declarations

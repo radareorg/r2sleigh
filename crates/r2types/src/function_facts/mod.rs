@@ -171,10 +171,10 @@ impl ParamSlotResolver {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FunctionCallsiteFacts {
-    pub by_callsite: IdMap<InstId, CallsiteCalleeFacts>,
+    pub(crate) by_callsite: IdMap<InstId, CallsiteCalleeFacts>,
     /// Each direct callee's one declaration, keyed by its entry: every call reading it spells
     /// the same prototype (D350, doc/adr-typed-spelling.md "S3 as built").
-    pub(crate) declarations: BTreeMap<u64, CalleeDeclaration>,
+    pub declarations: BTreeMap<u64, CalleeDeclaration>,
 }
 
 impl FunctionCallsiteFacts {
@@ -183,24 +183,41 @@ impl FunctionCallsiteFacts {
     }
 
     /// The declaration the call at `inst` reads, where its site agrees with it. `O(log C)`.
-    pub(crate) fn declaration(&self, inst: InstId) -> Option<&CalleeDeclaration> {
+    pub fn declaration(&self, inst: InstId) -> Option<&CalleeDeclaration> {
         let site = self
             .by_callsite
             .get(inst)
             .filter(|site| site.reads_declaration)?;
         self.declarations.get(&site.declaration?)
     }
+
+    /// The call site r2ssa states at `inst`. `O(1)`.
+    pub fn call_site(&self, inst: InstId) -> Option<r2ssa::CallSiteId> {
+        Some(self.by_callsite.get(inst)?.call_site_id)
+    }
+
+    /// Each call's instruction and call site, in instruction order.
+    pub fn call_sites(&self) -> impl Iterator<Item = (InstId, r2ssa::CallSiteId)> + '_ {
+        (self.by_callsite.iter()).map(|(inst, site)| (inst, site.call_site_id))
+    }
+
+    /// Whether r2types declares the callee of the call at `inst`, whether or not the call reads it.
+    pub fn declares_callee(&self, inst: InstId) -> bool {
+        self.by_callsite
+            .get(inst)
+            .is_some_and(|site| site.declaration.is_some())
+    }
 }
 
 /// One callee's declaration, a function of the callee alone: its parameters, its result as
 /// the callee states it, whether it is variadic, and what its types are read from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CalleeDeclaration {
-    pub(crate) signature: crate::FunctionType,
+pub struct CalleeDeclaration {
+    pub signature: crate::FunctionType,
     /// A declaration's row, or a recovery of the callee's body.
-    pub(crate) types: r2source::Confidence,
+    pub types: r2source::Confidence,
     /// The carrier's bits where the callee's own header is an unproven result (D201, W46).
-    pub(crate) unproven_bits: Option<u32>,
+    pub unproven_bits: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1532,15 +1549,6 @@ impl FunctionFacts {
                 );
         }
         join_unsigned_declarations(source, declarations, unsigned);
-        // Each call reading its callee's declaration carries it, for r2dec's per-call reads.
-        for arguments in by_callsite.values_mut() {
-            let declared = (arguments.declaration)
-                .filter(|_| arguments.reads_declaration)
-                .and_then(|callee| declarations.get(&callee));
-            arguments.callee_signature = declared.map(|declared| declared.signature.clone());
-            arguments.callee_signature_types = declared.map(|declared| declared.types.clone());
-            arguments.callee_unproven_bits = declared.and_then(|declared| declared.unproven_bits);
-        }
     }
 
     pub fn with_call_render(mut self, call_render: FunctionCallRenderFacts) -> Self {

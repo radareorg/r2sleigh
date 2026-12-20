@@ -91,7 +91,9 @@ class AnalysisFailed(Exception):
 
 # Each refusal's tag and the texts `CallRefusal` spells it with (r2dec `ast.rs`).
 REFUSALS = {
-    "declaration-disagrees": ("another call disagrees with its declaration",),
+    "declaration-disagrees": ("the call disagrees with its callee's declaration",),
+    "declaration-not-spelled": ("its callee's declaration has no C spelling here",),
+    "undeclared": ("no declaration of its callee is stated",),
 }
 
 

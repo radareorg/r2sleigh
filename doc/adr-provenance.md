@@ -54,7 +54,7 @@ It replaces about 45 ad hoc flags, scores and source enums.
   type.
 - C1, types (09bfbeb4): `SourceFunctionInterface::types` (debug info, a
   library prototype, a recovery's carrier widths, else convention) replaces
-  the two type booleans; `callee_signature_types` replaces
+  the two type booleans; `callee_signature_types` (history) replaces
   `callee_signature_from_source_types` (history).
 - C1, format parameter (f0d3d9af): one `format_parameter: Option<Fact<u32>>`.
   A declaration's carries the types' basis; a body proof is `Certified` and
