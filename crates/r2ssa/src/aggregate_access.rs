@@ -585,6 +585,7 @@ fn frame_target<'g>(
     let (byte_offset, variable) = match sources.objects.address_is_indexed(access.address) {
         false => (u64::try_from(access.object_offset?).ok()?, None),
         true => {
+            // The form is entry-SP-relative; a proven frame pointer's slots are restated there (D362).
             if certificate.base != crate::StackAddressBase::StackPointer {
                 return None;
             }

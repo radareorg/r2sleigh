@@ -125,6 +125,18 @@ const FRAME_ARRAY_UNBOUNDED: &[u8] = &[
     0xc3, // 1012 ret
 ];
 
+/// [`FRAME_ARRAY_INDEX`] at -O0: `arr` declared at rbp - 0x30, read through the frame pointer.
+const FRAME_POINTER_ARRAY_INDEX: &[u8] = &[
+    0x55, // 1000 push rbp
+    0x48, 0x89, 0xe5, // 1001 mov rbp, rsp
+    0x48, 0x83, 0xec, 0x30, // 1004 sub rsp, 0x30
+    0x83, 0xe7, 0x03, // 1008 and edi, 3
+    0x48, 0x8d, 0x04, 0x7f, // 100b lea rax, [rdi + rdi*2]
+    0x8b, 0x44, 0x85, 0xd8, // 100f mov eax, [rbp + rax*4 - 0x28]
+    0xc9, // 1013 leave
+    0xc3, // 1014 ret
+];
+
 /// Where `GLOBAL_MEMBER_CALL`'s `g_ops` lies, after its code.
 const G_OPS: u64 = BASE + 0x20;
 
@@ -538,9 +550,9 @@ fn a_bounded_index_into_an_array_member_projects_its_element() {
     assert_eq!(roots(PAST_THE_END), []);
 }
 
-/// `third(unsigned i)` declaring `struct s3 { int a, b, third; } arr[4]` at CFA - 0x40.
-fn frame_array(code: &'static [u8]) -> OpenProgram<Literal> {
-    use r2abi::{FrameBase, Local, Parameter, Prototype, Scalar, ScalarKind, Width};
+/// `third(unsigned i)` declaring `struct s3 { int a, b, third; } arr[4]` at `frame`'s offset.
+fn frame_array(code: &'static [u8], frame: (r2abi::FrameBase, i64)) -> OpenProgram<Literal> {
+    use r2abi::{Local, Parameter, Prototype, Scalar, ScalarKind, Width};
     let types = types();
     let mut graph = types.graph;
     let unsigned = graph.add(Type::Scalar(Scalar {
@@ -569,11 +581,11 @@ fn frame_array(code: &'static [u8]) -> OpenProgram<Literal> {
         parameters: vec![Parameter::new(unsigned, "unsigned int", Some("i"))],
         returns: "int".into(),
         return_type: types.int,
-        frame_base: Some(FrameBase::CallFrameCfa),
+        frame_base: Some(frame.0),
         locals: vec![Local {
             name: "arr".to_owned(),
             spelling: None,
-            frame_offset: -0x40,
+            frame_offset: frame.1,
             size_bytes: Some(48),
             ty: four,
             scopes: Vec::new(),
@@ -585,13 +597,19 @@ fn frame_array(code: &'static [u8]) -> OpenProgram<Literal> {
     program(code, declarations)
 }
 
-/// D362: `arr[i & 3].third` in a declared frame array projects `third` through a bounded index;
-/// an unbounded index projects nothing.
+/// D362: `arr[i & 3].third` in a declared frame array projects `third` through a bounded index,
+/// measured from the CFA or the frame pointer; an unbounded index projects nothing.
 #[test]
 fn a_bounded_index_into_a_frame_struct_array_projects_its_member() {
-    let mut open = frame_array(FRAME_ARRAY_INDEX);
-    assert_eq!(projected(&mut open), [("[].third".to_string(), "frame")]);
-    assert_eq!(projected(&mut frame_array(FRAME_ARRAY_UNBOUNDED)), []);
+    use r2abi::FrameBase;
+    let cfa = (FrameBase::CallFrameCfa, -0x40);
+    let member = [("[].third".to_string(), "frame")];
+    assert_eq!(projected(&mut frame_array(FRAME_ARRAY_INDEX, cfa)), member);
+    assert_eq!(projected(&mut frame_array(FRAME_ARRAY_UNBOUNDED, cfa)), []);
+    // DWARF register 6 is rbp: the prologue proves its distance, so the slot is restated from rsp.
+    let rbp = (FrameBase::Register(6), -0x30);
+    let open = &mut frame_array(FRAME_POINTER_ARRAY_INDEX, rbp);
+    assert_eq!(projected(open), member);
 }
 
 /// D348 default-deny: a merged base, a read no member covers, and a load through `void *` root
