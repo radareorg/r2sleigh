@@ -207,6 +207,18 @@ from a parameter called `format`.
 A pointer's own qualifiers (`restrict`, a `const` after the star) are not part of a
 prototype's type, so the rows leave them out.
 
+## Configured typedefs
+
+A release's typedef whose width is a build option of that release, which neither its soname nor
+its linked name states, is no cited width: `configured.<typedef>=signed|unsigned` in its table
+makes it `Width::Configured`, which `CDataModel::bits` states only where `long` is 64 bits, the
+one data model where each option's types (`long`, `long long`, a 64-bit `time_t`) coincide.
+Elsewhere the row's parameter or result is unproven. Expat's `XML_Size` and `XML_Index`
+(`XML_LARGE_SIZE`) and readline's `time_t` (`_TIME_BITS`, musl 1.2) are configured. A width the
+linked name states is not: glibc and musl link the 64-bit `time_t` interfaces as `__time64` and
+the like, glibc and bionic the 64-bit `off_t` ones as `lseek64`, zlib `gzseek64`, PCRE2 its code
+unit as the `_8` suffix; `wchar_t` and `long` are the target's data model (`r2abi::CDataModel`).
+
 ## Mangled names
 
 An import whose name is an Itanium C++ ABI mangling states its parameter types

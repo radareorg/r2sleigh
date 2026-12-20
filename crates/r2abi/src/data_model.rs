@@ -59,6 +59,7 @@ impl CDataModel {
             Width::LongDouble => self.long_double_bits,
             Width::WideChar => self.wide_char.map(|(_, bits)| bits),
             Width::KernelMode => self.kernel_mode_bits,
+            Width::Configured => (self.long_bits == 64).then_some(64),
         }
     }
 

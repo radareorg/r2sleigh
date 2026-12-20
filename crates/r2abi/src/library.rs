@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::prototypes::{Parameter, Prototype, Spelled};
-use crate::types::TypeGraph;
+use crate::types::{ScalarKind, TypeGraph};
 
 /// The C library a program runs against: it picks the rows, the type names and the data model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -595,15 +595,22 @@ impl LibraryRows {
     }
 
     fn read_text(&mut self, embedded: &Embedded, text: &str) {
-        for (name, declared) in Table::read(text).functions {
-            let row = self.typed(&name, declared, embedded);
+        let table = Table::read(text);
+        let reading = self.reading.clone().configured(table.configured);
+        for (name, declared) in table.functions {
+            let row = self.typed(&name, declared, embedded, &reading);
             (self.rows.entry(embedded.library).or_default()).insert(name.into(), row);
         }
     }
 
-    /// One row's spellings, read into this table's graph.
-    fn typed(&mut self, name: &str, declared: Declared, embedded: &Embedded) -> LibraryRow {
-        let reading = &self.reading;
+    /// One row's spellings, read into this table's graph against its table's `reading`.
+    fn typed(
+        &mut self,
+        name: &str,
+        declared: Declared,
+        embedded: &Embedded,
+        reading: &crate::spelling::Reading,
+    ) -> LibraryRow {
         let mut read = |spelling: &str| crate::spelling::read(spelling, &mut self.graph, reading);
         let returns = declared.returns.unwrap_or_else(|| "void".to_owned());
         let return_type = read(&returns);
@@ -828,6 +835,8 @@ impl CxxObjects {
 #[derive(Debug, Default)]
 struct Table {
     functions: BTreeMap<String, Declared>,
+    /// `configured.<typedef>=signed|unsigned` (`data/README.md`, "Configured typedefs").
+    configured: BTreeMap<String, ScalarKind>,
 }
 
 impl Table {
@@ -849,6 +858,15 @@ impl Table {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
+            if let Some(typedef) = key.strip_prefix("configured.") {
+                let kind = match value.trim() {
+                    "signed" => ScalarKind::Signed,
+                    "unsigned" => ScalarKind::Unsigned,
+                    _ => continue,
+                };
+                table.configured.insert(typedef.to_owned(), kind);
+                continue;
+            }
             if value == "func" {
                 let source = SOURCES.into_iter().find(|source| comment.contains(source));
                 table.declare(key).source = source;

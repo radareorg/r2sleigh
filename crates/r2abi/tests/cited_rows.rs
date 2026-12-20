@@ -818,3 +818,43 @@ fn decbench_s_glibc_imports_cite_their_header_line() {
         }
     }
 }
+
+/// A typedef whose width a build option the soname does not state decides is stated only where
+/// `long` is 64 bits (data/README.md, "Configured typedefs").
+#[test]
+fn a_configured_typedef_is_stated_only_where_every_configuration_agrees() {
+    use r2abi::CDataModel;
+    let mut rows = LibraryRows::embedded(CLibrary::Glibc);
+    rows.read_releases([Release::Expat, Release::Readline]);
+    let returned = |release, name: &str, model: &CDataModel| {
+        let row = rows.row(LibraryId::Release(release), name).expect(name);
+        let prototype = rows.prototype(row);
+        let spelled = rows.graph().spelled(prototype.return_type).expect(name);
+        let bits = rows.graph().size_bits(prototype.return_type, model);
+        (spelled.as_type().to_owned(), bits)
+    };
+    let i386 = CDataModel::of("x86", 32, CLibrary::Glibc).expect("SysV i386");
+    let arm = CDataModel::of("arm", 32, CLibrary::Glibc).expect("AAPCS32");
+    let x86_64 = CDataModel::of("x86-64", 64, CLibrary::Glibc).expect("SysV x86-64");
+    let aarch64 = CDataModel::of("arm", 64, CLibrary::Glibc).expect("AAPCS64");
+    let configured = [
+        (Release::Expat, "XML_GetCurrentLineNumber", "XML_Size"),
+        (Release::Expat, "XML_GetCurrentColumnNumber", "XML_Size"),
+        (Release::Expat, "XML_GetCurrentByteIndex", "XML_Index"),
+        (Release::Readline, "history_get_time", "time_t"),
+    ];
+    for (release, name, typedef) in configured {
+        for model in [i386, arm] {
+            assert_eq!(returned(release, name, model), (typedef.to_owned(), None));
+        }
+        for model in [x86_64, aarch64] {
+            assert_eq!(
+                returned(release, name, model),
+                (typedef.to_owned(), Some(64))
+            );
+        }
+    }
+    // A row spelling no configured typedef keeps its width on every data model.
+    let count = returned(Release::Expat, "XML_GetSpecifiedAttributeCount", i386);
+    assert_eq!(count, ("int".to_owned(), Some(32)));
+}

@@ -142,8 +142,22 @@ fn base_type(words: &[&str], graph: &mut TypeGraph, reading: &Reading) -> Result
     })
 }
 
+/// A release's own typedef, its width a build option's: it wins over the C library's name.
+fn configured(words: &[&str], graph: &mut TypeGraph, reading: &Reading) -> Option<TypeId> {
+    let [name] = words else { return None };
+    let kind = reading.configured.get(*name).copied()?;
+    let target = graph.add(scalar(kind, Width::Configured, Some((*name).to_owned())));
+    Some(graph.add(Type::Typedef {
+        name: (*name).to_owned(),
+        target,
+    }))
+}
+
 fn unqualified(words: &[&str], graph: &mut TypeGraph, reading: &Reading) -> Result<TypeId, String> {
     let library = reading.library;
+    if let Some(configured) = configured(words, graph, reading) {
+        return Ok(configured);
+    }
     if let [name] = words
         && let Some((kind, width)) = named_scalar(name, library)
     {
@@ -397,6 +411,8 @@ const HANDLES: &str = include_str!("../data/handles.txt");
 pub(crate) struct Reading {
     pub(crate) library: CLibrary,
     handles: BTreeMap<&'static str, &'static str>,
+    /// The table's own `configured.<typedef>` rows: each typedef's sign, its width [`Width::Configured`].
+    configured: BTreeMap<String, ScalarKind>,
 }
 
 impl Reading {
@@ -406,7 +422,17 @@ impl Reading {
             .filter(|(of, ..)| *of == library)
             .map(|(_, name, tag)| (name, tag))
             .collect();
-        Self { library, handles }
+        let configured = BTreeMap::new();
+        Self {
+            library,
+            handles,
+            configured,
+        }
+    }
+
+    /// The same reading with one table's configured typedefs (`data/README.md`, "Configured typedefs").
+    pub(crate) fn configured(self, configured: BTreeMap<String, ScalarKind>) -> Self {
+        Self { configured, ..self }
     }
 }
 

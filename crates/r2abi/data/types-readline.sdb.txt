@@ -7,6 +7,10 @@
 # rltypedefs.h:57 `typedef char *rl_compentry_func_t PARAMS((const char *, int));`.
 # keymaps.h:56 `typedef KEYMAP_ENTRY *Keymap;`.
 # history.h:40 `typedef void *histdata_t;` (`__STDC__`).
+# `time_t` is the C library's as readline was built: glibc's `_TIME_BITS=64` (2.34) and musl 1.2
+# make it 64 bits on a 32-bit target with this soname and symbol, so it stays configured
+# (data/README.md, "Configured typedefs"), stated only where `long` is 64 bits.
+configured.time_t=signed
 
 # readline 7.0 <readline/readline.h>, readline.h:291: `extern char *readline PARAMS((const char *));`
 readline=func

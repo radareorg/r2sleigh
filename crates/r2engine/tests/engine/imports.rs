@@ -457,3 +457,36 @@ fn an_ibt_layout_no_section_states_names_no_stub() {
     let named = program.imports().stubs.clone();
     assert!(named.is_empty(), "{named:x?}");
 }
+
+/// Expat's position getters' `XML_LARGE_SIZE` width: no width on i386, never a cited `unsigned
+/// long`; 64 on x86-64, where both configurations agree (r2abi data/README.md, "Configured typedefs").
+#[test]
+fn a_configured_return_is_proven_only_where_every_configuration_agrees() {
+    let needed = ["libexpat.so.1", "libc.so.6"];
+    let getters = [
+        ("XML_GetCurrentLineNumber", "XML_Size"),
+        ("XML_GetCurrentColumnNumber", "XML_Size"),
+        ("XML_GetCurrentByteIndex", "XML_Index"),
+    ];
+    for (import, typedef) in getters {
+        let lp64 = Literal::plt_importing(import).running_on(common::GLIBC);
+        let i386 = Literal::plt_importing_i386(import).running_on(common::GLIBC);
+        for (literal, bits) in [(lp64, Some(64)), (i386, None)] {
+            let mut program = OpenProgram::of(literal.needing(&needed));
+            program.function_info(PLT_CALLER).expect("it is described");
+            let target =
+                r2engine::native::Program::target_at(&program, PLT_CALLER).expect("a machine");
+            let row = target.imports.bind(import).expect("libexpat.so.1's row");
+            let returns = target.imports.rows().prototype(row).return_type;
+            let graph = target.imports.rows().graph();
+            let spelled = graph.spelled(returns).expect("a spelling");
+            let model = target.data_model.expect("a cited data model");
+            assert_eq!(
+                (spelled.as_type(), graph.size_bits(returns, model)),
+                (typedef, bits),
+                "{import} at {} bits",
+                model.pointer_bits
+            );
+        }
+    }
+}

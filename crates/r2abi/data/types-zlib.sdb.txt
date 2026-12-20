@@ -6,6 +6,9 @@
 # zconf.h:397 `typedef unsigned char Byte;`, :399 `typedef unsigned int uInt;`,
 # :400 `typedef unsigned long uLong;`, :406 `typedef Byte FAR Bytef;`, :411 `typedef uLong FAR uLongf;`,
 # :416 `typedef void *voidp;`, :414 `typedef void const *voidpc;`, :493 `#define z_off_t off_t`.
+# That `off_t` is the C library's without `_FILE_OFFSET_BITS`: configure:519 defines
+# `_LARGEFILE64_SOURCE` wherever `off64_t` is, gzguts.h:11 then undefines `_FILE_OFFSET_BITS`,
+# and the 64-bit offset is the linked name `gzseek64` (zlib.h:1857), so no build option moves it.
 # zlib.h:86 `typedef struct z_stream_s {...} z_stream;`, :108 `typedef z_stream FAR *z_streamp;`,
 # :1302 `typedef struct gzFile_s *gzFile;`.
 

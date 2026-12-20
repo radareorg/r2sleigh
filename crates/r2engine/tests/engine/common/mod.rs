@@ -173,6 +173,18 @@ const PLT: [u8; 0x26] = [
     0xc3, // ret
 ];
 
+/// [`PLT`] as i386 links it without PIC, its jumps through absolute words: the same addresses.
+const PLT_I386: [u8; 0x26] = [
+    0xff, 0x35, 0xf8, 0x1f, 0x00, 0x00, // push dword [0x1ff8]
+    0xff, 0x25, 0xfc, 0x1f, 0x00, 0x00, // jmp dword [0x1ffc]
+    0x00, 0x00, 0x00, 0x00, // the pad
+    0xff, 0x25, 0x00, 0x20, 0x00, 0x00, // jmp dword [0x2000], the slot
+    0x68, 0x00, 0x00, 0x00, 0x00, // push 0
+    0xe9, 0xe0, 0xff, 0xff, 0xff, // jmp PLT0
+    0xe8, 0xeb, 0xff, 0xff, 0xff, // call stub
+    0xc3, // ret
+];
+
 /// [`PLT`] with a caller that passes one register: `mov edi, 16; call stub; ret`.
 const PLT_PASSING: [u8; 0x2b] = [
     0xff, 0x35, 0xea, 0x0f, 0x00, 0x00, // push qword [rip + 0xfea]
@@ -760,6 +772,25 @@ impl Literal {
                 encoding: r2engine::program::Encoding::Word,
             },
             import_write(PLT_SLOT, 8, import),
+        ];
+        program
+    }
+
+    /// [`Self::plt_importing`] as 32-bit x86: four-byte words, the resolver's two below the slot.
+    pub(crate) fn plt_importing_i386(import: &str) -> Self {
+        let mut program = Self::plt_importing(import).in_i386();
+        program.code = &PLT_I386;
+        let mut slot = import_slot(PLT_SLOT, import);
+        slot.width = 4;
+        program.container.relocations = vec![slot];
+        program.container.loader_writes = vec![
+            LoaderWrite {
+                place: PLT_SLOT - 8,
+                width: 8,
+                kind: WriteKind::Unknown,
+                encoding: r2engine::program::Encoding::Word,
+            },
+            import_write(PLT_SLOT, 4, import),
         ];
         program
     }

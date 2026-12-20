@@ -49,6 +49,9 @@ pub enum Width {
     WideChar,
     /// The Linux kernel's `__kernel_mode_t`, bionic's `mode_t`: the target's [`CDataModel`] states it.
     KernelMode,
+    /// `long` or 64 bits, as a build option of the library the binary does not state decides
+    /// (`data/README.md`, "Configured typedefs"): stated only where `long` is 64 bits and both agree.
+    Configured,
 }
 
 /// What one scalar's bits mean.
@@ -791,7 +794,12 @@ fn scalar_spelling(scalar: &Scalar) -> String {
 fn bits_of(width: Width) -> u32 {
     match width {
         Width::Bits(bits) => bits,
-        Width::Long | Width::Pointer | Width::LongDouble | Width::WideChar | Width::KernelMode => 0,
+        Width::Long
+        | Width::Pointer
+        | Width::LongDouble
+        | Width::WideChar
+        | Width::KernelMode
+        | Width::Configured => 0,
     }
 }
 
@@ -805,6 +813,20 @@ mod tests {
             width: Width::Bits(32),
             name: Some("int".to_owned()),
         }))
+    }
+
+    /// A scalar no declaration names is spelled by its fixed width.
+    #[test]
+    fn an_unnamed_scalar_is_spelled_by_its_width() {
+        let unnamed = |kind, width| {
+            scalar_spelling(&Scalar {
+                kind,
+                width,
+                name: None,
+            })
+        };
+        assert_eq!(unnamed(ScalarKind::Signed, Width::Bits(32)), "int32_t");
+        assert_eq!(unnamed(ScalarKind::Unsigned, Width::Bits(16)), "uint16_t");
     }
 
     #[test]
