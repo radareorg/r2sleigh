@@ -1,0 +1,3 @@
+# A mutant is caught at its first failing test; waiting on the rest only spends the timeout.
+[profile.default]
+fail-fast = { max-fail = 1, terminate = "immediate" }
