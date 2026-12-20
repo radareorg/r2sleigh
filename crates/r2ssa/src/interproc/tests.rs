@@ -2586,3 +2586,45 @@ fn a_definition_is_computed_from_its_operands_and_what_the_frame_held() {
     assert_eq!(dependence.bits_of(sum), 0b11);
     assert_eq!(dependence.bits_of(fetched), 0b11);
 }
+
+/// `clr2`: `rep stosb` through `rdi` is the callee's only access. Its extent is data dependent,
+/// so the summary may not say it touches no memory (ROADMAP OPSEM, audit S4).
+#[test]
+fn a_block_fill_through_an_argument_is_no_memory_free_summary() {
+    let arch = two_argument_arch();
+    let blocks = [block(
+        0x4600,
+        vec![
+            R2ILOp::BlockTransfer(Box::new(r2il::BlockTransfer {
+                space: SpaceId::Ram,
+                kind: r2il::BlockTransferKind::Fill,
+                destination: reg(8, 8),
+                source: c(0, 1),
+                count: reg(32, 8),
+                direction: c(0, 1),
+                element_size: 1,
+                answer: None,
+            })),
+            R2ILOp::Return { target: reg(16, 8) },
+        ],
+    )];
+    let prepared = exact_untyped_artifact(
+        &blocks,
+        &arch,
+        b"block-fill",
+        r2source::ConventionId::SysVAmd64,
+        &[8, 32],
+        16,
+        24,
+    );
+    let local = collect_local_summary_facts(&prepared, &prepared.abi().expect("exact SysV ABI"));
+    assert!(
+        local.has_unknown_calls && local.unplaced_reach == u64::MAX,
+        "{local:?}"
+    );
+    let reach = touch_reach(&prepared);
+    assert!(
+        reach.get(&0).is_some_and(ArgumentReach::is_unbounded),
+        "a fill through rdi reaches as far as its count: {reach:?}"
+    );
+}

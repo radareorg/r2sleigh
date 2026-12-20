@@ -592,27 +592,31 @@ impl<'a> AddressCollector<'a> {
         let InstPayload::Op(op) = payload else {
             return;
         };
-        match *op {
-            SSAOp::Store { space, addr, val } => self.store(space, addr, val, stack),
-            // It may not happen: it states no slot's value, only replaces what it may overlap.
-            SSAOp::StoreGuarded {
-                space, addr, val, ..
+        let semantics = op.semantics();
+        match semantics.stated_memory() {
+            Some(crate::MemoryEffect::Cell(cell)) if cell.write.happens() => {
+                // A guarded, conditional or computed write states no slot's value, only replaces
+                // what it may overlap.
+                match cell.write.exactly().filter(|_| cell.is_plain()) {
+                    Some(val) => self.store(cell.space, *cell.addr, *val, stack),
+                    None => {
+                        let width = self.graph.var(*cell.width).size;
+                        _ = self.overwrite(cell.space, *cell.addr, width, stack);
+                    }
+                }
             }
-            | SSAOp::StoreConditional {
-                space, addr, val, ..
-            } => _ = self.overwrite(space, addr, self.graph.var(val).size, stack),
-            SSAOp::Atomic(ref access) => {
-                let width = self.graph.var(access.dst).size;
-                _ = self.overwrite(access.space, access.addr, width, stack);
+            // A write its operands bound by no width may reach any slot of its space.
+            Some(crate::MemoryEffect::Block(block)) if block.kind.writes_memory() => {
+                stack.retain(|slot, _| slot.space != block.space);
             }
-            // A write its operands bound by no width, such as a block transfer, may reach any slot.
-            ref op if op.is_memory_write() => {
-                stack.retain(|slot, _| Some(slot.space) != op.memory_space());
-            }
-            ref op if op.is_call() || op.writes_unstated() => {
-                stack.retain(|slot, _| self.unwritten(slot));
-            }
-            _ => {}
+            Some(
+                crate::MemoryEffect::Cell(_)
+                | crate::MemoryEffect::Block(_)
+                | crate::MemoryEffect::None
+                | crate::MemoryEffect::Order(_),
+            ) => {}
+            // An effect the op cannot place keeps only the slots the frame walk proves unwritten.
+            None => stack.retain(|slot, _| self.unwritten(slot)),
         }
     }
 

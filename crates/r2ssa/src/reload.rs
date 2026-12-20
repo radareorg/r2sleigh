@@ -360,19 +360,7 @@ impl Rereads<'_> {
 
 /// Whether the operation may write memory the frame holds, or leave what a load reads unstated.
 fn clobbers(op: &SSAOp<ValueId>) -> bool {
-    op.is_memory_write()
-        || op.is_call()
-        || matches!(
-            op,
-            SSAOp::CallOther { .. }
-                | SSAOp::Fence { .. }
-                | SSAOp::ClearExclusive
-                | SSAOp::IndivisibleAccess
-                | SSAOp::BlockTransfer(_)
-                | SSAOp::Unimplemented
-                | SSAOp::LoadLinked { .. }
-                | SSAOp::LoadGuarded { .. }
-        )
+    !op.semantics().keeps_memory()
 }
 
 #[cfg(test)]

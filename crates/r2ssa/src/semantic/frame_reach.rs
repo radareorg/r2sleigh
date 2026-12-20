@@ -217,21 +217,20 @@ fn leaving(
     (leaving, whole)
 }
 
-/// The addresses a memory access reads, with their spaces.
+/// The addresses a memory access reads or writes through, with their spaces, where they place it:
+/// a block's extent is data dependent, so no address places it and it states none here.
 fn access_addresses(op: &SSAOp<ValueId>) -> Vec<(ValueId, SpaceId)> {
-    match op {
-        SSAOp::Load { addr, space, .. }
-        | SSAOp::Store { addr, space, .. }
-        | SSAOp::LoadLinked { addr, space, .. }
-        | SSAOp::StoreConditional { addr, space, .. }
-        | SSAOp::LoadGuarded { addr, space, .. }
-        | SSAOp::StoreGuarded { addr, space, .. } => vec![(*addr, *space)],
-        SSAOp::Atomic(access) => vec![(access.addr, access.space)],
-        SSAOp::BlockTransfer(transfer) => vec![
-            (transfer.destination, transfer.space),
-            (transfer.source, transfer.space),
-        ],
-        _ => Vec::new(),
+    let semantics = op.semantics();
+    match semantics.stated_memory() {
+        Some(effect @ crate::MemoryEffect::Cell(_)) => (effect.addresses())
+            .map(|(addr, space)| (*addr, space))
+            .collect(),
+        Some(
+            crate::MemoryEffect::Block(_)
+            | crate::MemoryEffect::None
+            | crate::MemoryEffect::Order(_),
+        )
+        | None => Vec::new(),
     }
 }
 
@@ -264,10 +263,11 @@ pub(crate) fn escape_spans(
         crate::graph::InstPayload::Op(op) => Some(op),
         crate::graph::InstPayload::Phi { .. } => None,
     }) {
-        let (address, accessed) = match op {
-            SSAOp::Load { dst, addr, .. } => (*addr, *dst),
-            SSAOp::Store { addr, val, .. } => (*addr, *val),
-            _ => continue,
+        let semantics = op.semantics();
+        let cell = semantics.stated_memory().and_then(crate::MemoryEffect::cell);
+        let Some((address, accessed)) = cell.filter(|cell| cell.is_plain()).map(|c| (*c.addr, *c.width))
+        else {
+            continue;
         };
         if let (Some(at), Some(value)) = (offset(address), graph.value(accessed)) {
             let width = widths.entry(at).or_default();

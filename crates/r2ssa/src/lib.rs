@@ -192,7 +192,13 @@ pub use obligation::{
     SemanticObligationInventory, SemanticObligationKind, SemanticSourceSite, SpelledInstruction,
     SpelledObligation, ValueReaders,
 };
-pub use op::{AtomicOp, AtomicUpdateOp, BlockTransferOp, InsertOp, OpTransfer, SSAOp, SelectOp};
+pub use op::{
+    AtomicOp, AtomicUpdateOp, BlockTransferOp, ControlEffect, Faults, InsertOp, OpSemantics,
+    OpTransfer, RegisterEffect, RegisterReads, SSAOp, SelectOp,
+};
+pub(crate) use op::{
+    CellAccess, Discipline, MemoryEffect, OrderEffect, RegisterWrites, UnplacedEffect,
+};
 pub use optimize::{DecompilePrepConfig, OptimizationConfig, OptimizationStats, SccpMode};
 pub use r2sleigh_lift::{
     GENUINE_LIFT_PROVENANCE_SCHEMA_VERSION, GenuineLiftedFunction, GenuineLiftedFunctionAuthority,

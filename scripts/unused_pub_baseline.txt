@@ -208,7 +208,6 @@ crates/r2il/src/metadata.rs PointerHint 1
 crates/r2il/src/metadata.rs StorageClass 1
 crates/r2il/src/opcode.rs operands_mut 1
 crates/r2il/src/opcode.rs set_op_metadata 1
-crates/r2il/src/opcode.rs source_is_address 1
 crates/r2il/src/temporary.rs TemporariesOverlap 1
 crates/r2il/src/validate.rs ValidationError 1
 crates/r2il/src/validate.rs ValidationIssue 1

@@ -204,18 +204,26 @@ fn canary_unwritten(
     })
 }
 
-/// Whether a store of the function writes any byte of the guard, which only the runtime does.
-/// O(ops).
+/// Whether the function may write any byte of the guard, which only the runtime does (a callee
+/// counts as the runtime): a cell written over it, a block write or an unplaced effect. O(ops).
 fn guard_written(func: &SSAFunction, defs: &Definitions, guard: Guard<'_>) -> bool {
+    use crate::{MemoryEffect, UnplacedEffect};
     (func.block_addrs().iter())
         .filter_map(|addr| func.get_block(*addr))
         .flat_map(|block| block.sited())
-        .any(|(_, op)| match op {
-            SSAOp::Store { addr, val, .. } => {
-                let address = defs.affine(func, *addr);
-                guard.overlaps(func, defs, address, func.var(*val).size)
-            }
-            _ => false,
+        .any(|(_, op)| match &op.semantics().memory {
+            r2source::Known::Held(fact) => match fact.value {
+                MemoryEffect::Cell(cell) if cell.write.happens() => {
+                    let address = defs.affine(func, *cell.addr);
+                    guard.overlaps(func, defs, address, func.var(*cell.width).size)
+                }
+                MemoryEffect::Block(block) => block.kind.writes_memory(),
+                MemoryEffect::Cell(_) | MemoryEffect::None | MemoryEffect::Order(_) => false,
+            },
+            r2source::Known::Unknown(UnplacedEffect::Callee | UnplacedEffect::Allocation) => false,
+            r2source::Known::Unknown(
+                UnplacedEffect::UserOperation { .. } | UnplacedEffect::Unimplemented,
+            ) => true,
         })
 }
 
