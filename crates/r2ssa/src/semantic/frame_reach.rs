@@ -179,7 +179,11 @@ fn leaving(
     graph: &SsaGraph,
     model: &ObjectModel,
 ) -> (BTreeSet<FramePoint>, bool) {
-    let mut leaving = points.escaped.clone();
+    // A point only `syscall` may write through leaves its object, yet opens no run (D738).
+    let mut leaving = (points.escaped.iter())
+        .chain(&points.unstated)
+        .copied()
+        .collect::<BTreeSet<_>>();
     let mut whole = points.whole;
     let unknown = model.escaped_unknown_object(SpaceId::Ram);
     let placed = |value: ValueId, space: SpaceId| {

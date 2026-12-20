@@ -597,8 +597,19 @@ impl<'a> AddressCollector<'a> {
             // It may not happen: it states no slot's value, only replaces what it may overlap.
             SSAOp::StoreGuarded {
                 space, addr, val, ..
+            }
+            | SSAOp::StoreConditional {
+                space, addr, val, ..
             } => _ = self.overwrite(space, addr, self.graph.var(val).size, stack),
-            ref op if op.is_call() || op.is_memory_write() || op.writes_unstated() => {
+            SSAOp::Atomic(ref access) => {
+                let width = self.graph.var(access.dst).size;
+                _ = self.overwrite(access.space, access.addr, width, stack);
+            }
+            // A write its operands bound by no width, such as a block transfer, may reach any slot.
+            ref op if op.is_memory_write() => {
+                stack.retain(|slot, _| Some(slot.space) != op.memory_space());
+            }
+            ref op if op.is_call() || op.writes_unstated() => {
                 stack.retain(|slot, _| self.unwritten(slot));
             }
             _ => {}
@@ -1956,18 +1967,19 @@ mod tests {
     /// `x0` spilled to entry `sp - 8` in a 16-byte frame, `extra` run, then reloaded into
     /// `unique[0x28]`.
     fn spill_then(extra: impl FnOnce(&mut R2ILBlock), reload_guarded: bool) -> Option<usize> {
-        spill_around(extra, Vec::new(), reload_guarded)
+        spill_around(extra, Vec::new(), reload_guarded, 16)
     }
 
-    /// [`spill_then`], with `after` run past the reload.
+    /// [`spill_then`] with the slot at entry offset `8 - below`, and `after` run past the reload.
     fn spill_around(
         extra: impl FnOnce(&mut R2ILBlock),
         after: Vec<R2ILOp>,
         reload_guarded: bool,
+        below: u64,
     ) -> Option<usize> {
         let arch = aarch64_two_arg_arch();
         let mut block = R2ILBlock::new(0x1100, 4);
-        frame_address(&mut block, 0x08, 16);
+        frame_address(&mut block, 0x08, below);
         block.push(R2ILOp::Copy {
             dst: Varnode::register(16, 8),
             src: Varnode::unique(0x08, 8),
@@ -2127,10 +2139,106 @@ mod tests {
                 .for_each(|op| block.push(op))
         };
         assert_eq!(
-            spill_around(before, later, false),
+            spill_around(before, later, false, 16),
             Some(0),
             "a disjoint guarded store"
         );
+    }
+
+    /// D738: an atomic write through an incoming pointer the frame walk never follows may alias the
+    /// slot, so the reload past it keeps no spill; one through a disjoint frame address keeps it.
+    #[test]
+    fn a_spill_does_not_survive_an_atomic_write_through_an_unplaced_pointer() {
+        let swap = |addr| {
+            R2ILOp::Atomic(Box::new(r2il::AtomicAccess {
+                dst: Varnode::unique(0x78, 8),
+                space: SpaceId::Ram,
+                addr,
+                update: r2il::AtomicUpdate::Fetch {
+                    op: r2il::AtomicFetchOp::Swap,
+                    operand: Varnode::register(0, 8),
+                },
+                ordering: r2il::MemoryOrdering::SeqCst,
+            }))
+        };
+        let narrow = || R2ILOp::Load {
+            dst: Varnode::unique(0x70, 4),
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x10, 8),
+        };
+        let then = |ops: Vec<R2ILOp>| {
+            spill_then(|block| ops.into_iter().for_each(|op| block.push(op)), false)
+        };
+        let aliasing = swap(Varnode::register(8, 8));
+        assert_eq!(then(vec![narrow(), aliasing]), None);
+        assert_eq!(
+            then(vec![narrow(), swap(Varnode::register(16, 8))]),
+            Some(0)
+        );
+    }
+
+    /// D738: a writing block transfer bounds no width its operands state, so it keeps no spill; a
+    /// scan only reads, and keeps it.
+    #[test]
+    fn a_spill_does_not_survive_a_writing_block_transfer() {
+        let transfer = |kind| {
+            R2ILOp::BlockTransfer(Box::new(r2il::BlockTransfer {
+                space: SpaceId::Ram,
+                kind,
+                destination: Varnode::register(8, 8),
+                source: Varnode::register(0, 8),
+                count: Varnode::constant(4, 8),
+                direction: Varnode::constant(0, 1),
+                element_size: 1,
+                answer: None,
+            }))
+        };
+        // A narrower read keeps the slot in memory, where the reload reads it.
+        let narrow = || R2ILOp::Load {
+            dst: Varnode::unique(0x70, 4),
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x10, 8),
+        };
+        let then = |op: R2ILOp| {
+            spill_then(
+                |block| [narrow(), op].into_iter().for_each(|op| block.push(op)),
+                false,
+            )
+        };
+        assert_eq!(then(transfer(r2il::BlockTransferKind::Fill)), None);
+        let scan = r2il::BlockTransferKind::Scan(r2il::BlockStop::Equal);
+        assert_eq!(then(transfer(scan)), Some(0));
+    }
+
+    /// D738: a slot at or above the entry stack pointer is the caller's, which an address held
+    /// before entry may name, so a call or user operation the frame walk clears may still write it.
+    #[test]
+    fn a_spill_in_the_callers_area_does_not_survive_a_call() {
+        let narrow = R2ILOp::Load {
+            dst: Varnode::unique(0x70, 4),
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x10, 8),
+        };
+        let user_op = R2ILOp::CallOther {
+            output: None,
+            userop: 0,
+            inputs: Vec::new(),
+        };
+        let at = |below, op: &R2ILOp| {
+            let ops = [narrow.clone(), op.clone()];
+            spill_around(
+                |block| ops.into_iter().for_each(|op| block.push(op)),
+                Vec::new(),
+                false,
+                below,
+            )
+        };
+        assert_eq!(
+            at(16, &user_op),
+            Some(0),
+            "its own frame, below the entry stack pointer"
+        );
+        assert_eq!(at(0, &user_op), None);
     }
 
     /// D731: an interval end past `i64::MAX` overlaps rather than wraps to disjoint.

@@ -119,6 +119,9 @@ pub struct FramePoints {
     /// Each accessed place, with its widest access, no call's write reaches a load of and no
     /// escaped or opaque address reaches: a spill there survives every call (D738).
     pub(crate) unwritten: BTreeMap<i64, u32>,
+    /// The points registers hold where a user operation may write through any register: their
+    /// objects escape, but no call is handed them, so they open no escape run (D738).
+    pub(crate) unstated: BTreeSet<FramePoint>,
 }
 
 /// One call's or tail transfer's area base.
@@ -201,6 +204,28 @@ impl FramePoints {
         }
     }
 
+    /// An address a register holds where `syscall` may write through it: its object escapes, but
+    /// no call is handed it, so it opens no escape run.
+    fn unstated_reach(&mut self, value: &Value) {
+        match value {
+            Value::Points(points) => {
+                for point in points {
+                    let reach = match point {
+                        Point::Derived(_) => point.frame_point(),
+                        _ => FramePoint {
+                            at: point.frame_point().at,
+                            extent: Extent::Either,
+                        },
+                    };
+                    self.unplaced |= reach.extent == Extent::Derived;
+                    self.unstated.insert(reach);
+                }
+            }
+            // An address no point places is reached as an escaped one: every place may be.
+            Value::Top => self.set_whole(),
+        }
+    }
+
     /// An address handed to a callee that reaches only upward through it.
     fn escape_up(&mut self, value: &Value) {
         match value {
@@ -228,6 +253,7 @@ impl FramePoints {
         self.handed.extend(other.handed);
         self.rewritten.extend(other.rewritten);
         self.isolated |= other.isolated;
+        self.unstated.extend(other.unstated);
         self.dynamic = self.dynamic.into_iter().chain(other.dynamic).min();
         self.incoming_stores = merged(
             self.incoming_stores
@@ -344,7 +370,10 @@ impl FramePoints {
             Origin::Points(points) => points.as_slice(),
             Origin::Unplaced => &[],
         });
-        self.escaped.iter().chain(opaque).copied()
+        (self.escaped.iter())
+            .chain(&self.unstated)
+            .chain(opaque)
+            .copied()
     }
 
     /// Whether an escaped or opaque address may reach `place`, crossing no save of `saves`.
@@ -385,7 +414,10 @@ impl FramePoints {
                 Origin::Points(points) => points.as_slice(),
                 Origin::Unplaced => &[],
             });
-        self.escaped.iter().chain(opaque).copied()
+        (self.escaped.iter())
+            .chain(&self.unstated)
+            .chain(opaque)
+            .copied()
     }
 
     pub(crate) const fn handed(&self) -> &BTreeSet<i64> {
@@ -1075,7 +1107,12 @@ fn settle(
     if let Some(table) = no_carrier {
         points.absorb(decide_points(table, site, (evidence, steps)));
     }
-    if site.reentered && !(points.escaped.is_empty() && points.opaque.is_empty()) {
+    let reached = [
+        points.escaped.is_empty(),
+        points.unstated.is_empty(),
+        points.opaque.is_empty(),
+    ];
+    if site.reentered && !reached.iter().all(|empty| *empty) {
         points.set_whole();
     }
     let Some(last) = rounds.last() else {
@@ -1088,8 +1125,8 @@ fn settle(
     points
 }
 
-/// Accessed places no call writes before a load (`rewritten`) and no escaped or opaque point reaches
-/// at any byte of the widest access (D738). `O(places x width x points x log saves)`.
+/// Accessed places below the entry pointer no call writes before a load and no escaped or opaque
+/// point reaches (doc/adr-memory-places.md, D738). `O(places x width x points x log saves)`.
 fn unwritten(points: &FramePoints, last: &RoundTable, site: &WalkSite) -> BTreeMap<i64, u32> {
     // A reentered entry runs its prologue again: no place is fixed (as `eligible`).
     if site.reentered {
@@ -1098,7 +1135,9 @@ fn unwritten(points: &FramePoints, last: &RoundTable, site: &WalkSite) -> BTreeM
     let saves = &last.places.saves;
     let clear = |(place, list): (&i64, &Vec<Access>)| {
         let widest = list.iter().map(|access| access.width).max()?;
-        let end = place.checked_add(i64::from(widest))?;
+        let end = place
+            .checked_add(i64::from(widest))
+            .filter(|end| *end <= 0)?;
         let reached = (*place..end).any(|byte| points.reaches(byte, saves));
         (!points.rewritten.contains(place) && !reached).then_some((*place, widest))
     };
@@ -1279,8 +1318,11 @@ type CalleeAt<'a> = Box<dyn Fn(u64, usize, crate::CanonicalStorageId) -> Option<
 /// Where a frame address leaves through a call.
 struct Sinks<'a> {
     calls_refund_stack: bool,
-    /// The registers a call may read where no `CallUse` says which: none under a convention.
+    /// The registers a call may read where no `CallUse` says which, none under a convention, or a
+    /// user operation such as `syscall` may write through.
     read_by_calls: Box<dyn Fn(crate::CanonicalStorageId) -> bool + 'a>,
+    /// Whether a call is handed what `read_by_calls` names, or only `syscall` writes through it.
+    handed: bool,
     /// The (callee, position) the `CallUse` at this block and index hands its register to, by the
     /// site's model; the decision reads the callee's reach there.
     callee_at: CalleeAt<'a>,
@@ -1307,8 +1349,9 @@ impl<'a> Sinks<'a> {
             Some(stack_pointer),
             machine.machine_roles().frame_pointer_storage(),
         ];
+        let handed = calls && !convention;
         let read_by_calls = move |storage: crate::CanonicalStorageId| {
-            (calls && !convention || unstated)
+            (handed || unstated)
                 && storage.space == crate::CanonicalStorageSpace::Register
                 && !bases.contains(&Some(storage))
         };
@@ -1333,6 +1376,7 @@ impl<'a> Sinks<'a> {
             calls_refund_stack,
             bases,
             read_by_calls: Box::new(read_by_calls),
+            handed,
             callee_at: Box::new(callee_at),
         }
     }
@@ -2195,7 +2239,10 @@ impl<'a> Walker<'a> {
             && (self.func.storage_of(var))
                 .is_some_and(|storage| (self.sinks.read_by_calls)(storage))
         {
-            self.escape(&value);
+            match self.sinks.handed {
+                true => self.escape(&value),
+                false => self.points.unstated_reach(&value),
+            }
         }
         for dst in self.uses.phis.get(var).cloned().unwrap_or_default() {
             let (root, offset) = self.defs.affine(self.func, dst);
@@ -3084,7 +3131,7 @@ mod tests {
     }
 
     /// D738: under a convention a call reads its arguments alone, so a frame address another register
-    /// holds escapes to no call; `syscall` writes through every register, convention or not.
+    /// holds escapes to no call; `syscall` may write through every register, yet no call is handed it.
     #[test]
     fn a_register_holding_a_frame_address_hands_it_to_a_call_only_where_one_may_read_it() {
         use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
@@ -3123,7 +3170,8 @@ mod tests {
             block.push(R2ILOp::Return {
                 target: Varnode::register(8, 8),
             });
-            points_under(&[block], conventions).unwritten(-16, 8)
+            let points = points_under(&[block], conventions);
+            (points.unwritten(-16, 8), points.escaped.is_empty())
         };
         let register = |offset| crate::CanonicalStorageId {
             space: crate::CanonicalStorageSpace::Register,
@@ -3131,12 +3179,75 @@ mod tests {
             size: 8,
         };
         let under = || crate::testing::conventions_reading([], [], [register(0), register(8)]);
-        assert!(points(under(), false), "no call reads it");
-        assert!(
-            !points(None, false),
+        assert_eq!(points(under(), false), (true, true), "no call reads it");
+        assert_eq!(
+            points(None, false),
+            (false, false),
             "with no convention a call reads every register"
         );
-        assert!(!points(under(), true), "syscall");
+        assert_eq!(points(under(), true), (false, true), "syscall");
+    }
+
+    /// D738: a frame address a register holds, derived by more than offset arithmetic, places
+    /// nothing `syscall` may write through: the frame is unplaced, as an escaped one leaves it.
+    #[test]
+    fn a_derived_frame_address_syscall_may_write_through_unplaces_the_frame() {
+        use r2il::{R2ILBlock, R2ILOp, Varnode};
+        let mut block = R2ILBlock::new(0x1100, 4);
+        block.push(R2ILOp::IntSub {
+            dst: Varnode::unique(0x10, 8),
+            a: Varnode::register(16, 8),
+            b: Varnode::constant(16, 8),
+        });
+        block.push(R2ILOp::IntAnd {
+            dst: Varnode::register(0x80, 8),
+            a: Varnode::unique(0x10, 8),
+            b: Varnode::constant(!0xf, 8),
+        });
+        block.push(R2ILOp::CallOther {
+            output: None,
+            userop: 0,
+            inputs: Vec::new(),
+        });
+        block.push(R2ILOp::Return {
+            target: Varnode::register(8, 8),
+        });
+        let points = points_under(&[block], None);
+        assert!(points.escaped.is_empty(), "no call is handed it");
+        assert!(!points.unstated.is_empty());
+        assert!(points.unplaced());
+    }
+
+    /// D738: an entry something branches back to fixes no place, so a frame address `syscall` may
+    /// write through there reaches the whole frame, as an escaped one does.
+    #[test]
+    fn a_reentered_entry_syscall_may_write_through_is_the_whole_frame() {
+        use r2il::{R2ILBlock, R2ILOp, Varnode};
+        let points = |reentered: bool| {
+            let mut entry = R2ILBlock::new(0x1100, 4);
+            entry.push(R2ILOp::IntSub {
+                dst: Varnode::register(0x80, 8),
+                a: Varnode::register(16, 8),
+                b: Varnode::constant(16, 8),
+            });
+            entry.push(R2ILOp::CallOther {
+                output: None,
+                userop: 0,
+                inputs: Vec::new(),
+            });
+            entry.push(R2ILOp::CBranch {
+                target: Varnode::ram(if reentered { 0x1100 } else { 0x1104 }, 8),
+                cond: Varnode::register(0, 1),
+            });
+            let mut exit = R2ILBlock::new(0x1104, 4);
+            exit.push(R2ILOp::Return {
+                target: Varnode::register(8, 8),
+            });
+            points_under(&[entry, exit], None)
+        };
+        assert!(!points(false).whole);
+        let reentered = points(true);
+        assert!(reentered.escaped.is_empty() && reentered.whole);
     }
 
     /// The extent each frame point an access or escape states has, by entry offset.
