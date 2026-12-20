@@ -136,6 +136,20 @@ Reading failures
   predicate (r2dec's "is this output a projection") allows the lint with its
   reason.
 
+## Round 20 lints (D836)
+
+- `FACT_DEFAULT` (deny, `fact_default.rs`): a `Default` impl or derive for
+  r2source's `Known`, `Account` or `Absence`, or an `unwrap_or`,
+  `unwrap_or_else` or `unwrap_or_default` that yields one of them or reads a
+  value out of `Known::value` or `Known::granted`, outside tests. A missing
+  fact is `Known::Unknown` with its reason, or `Known::Assumed` under a premise
+  r2engine grants; an index that did not read everything is `Account::Open`,
+  so its missing entry is no proven absence
+  ([audit](survey-2026-12-20-confident-defaults.md), "Structural cause"). The
+  lint covers the contract itself: a boundary fact is in scope once its owner
+  states it as a `Known`, which is each later row's conversion (D823 to D840).
+  No baseline.
+
 ## Lints (D699)
 
 - A predicate reads what rustc resolved: a value's type, a variant, a method's

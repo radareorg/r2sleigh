@@ -1,0 +1,35 @@
+// Every item the lints name in r2source, at r2source's own paths (D836's evidence contract).
+
+pub mod display_names {
+    pub struct DisplayNames;
+}
+
+pub mod confidence {
+    pub enum Known<T, R> {
+        Stated { value: T },
+        Unknown(R),
+    }
+
+    impl<T, R> Known<T, R> {
+        pub fn value(&self) -> Option<&T> {
+            match self {
+                Self::Stated { value } => Some(value),
+                Self::Unknown(_) => None,
+            }
+        }
+
+        pub fn granted(&self) -> Option<&T> {
+            self.value()
+        }
+    }
+
+    pub enum Account<C> {
+        Complete,
+        Open(C),
+    }
+
+    pub enum Absence<C> {
+        Proven,
+        Unknown(C),
+    }
+}

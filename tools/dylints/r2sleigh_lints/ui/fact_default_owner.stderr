@@ -1,0 +1,20 @@
+error: a default evidence value claims a basis nothing states; mint it from its evidence
+  --> $DIR/fact_default_owner.rs:27:14
+   |
+LL |     #[derive(Default)]
+   |              ^^^^^^^
+   |
+   = note: `#[deny(fact_default)]` on by default
+
+error: a default evidence value claims a basis nothing states; mint it from its evidence
+  --> $DIR/fact_default_owner.rs:39:5
+   |
+LL | /     impl<C> Default for Absence<C> {
+LL | |         fn default() -> Self {
+LL | |             Self::Proven
+LL | |         }
+LL | |     }
+   | |_____^
+
+error: aborting due to 2 previous errors
+

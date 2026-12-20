@@ -29,6 +29,8 @@ pub enum Grade {
     Read,
     /// A convention's default, with no evidence about this program at all.
     Assumed,
+    /// Asked, and nothing answers: only a [`Known::Unknown`] grades so, never a basis.
+    Unknown,
 }
 
 impl Grade {
@@ -41,6 +43,7 @@ impl Grade {
             Self::Declared => "declared",
             Self::Read => "read",
             Self::Assumed => "assumed",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -186,16 +189,25 @@ pub enum Premise {
     /// An unversioned ELF import is defined by the one `DT_NEEDED` library whose cited headers
     /// declare it: no other library the program needs exports that name (D701, a ruling).
     HeaderLinkage,
+    /// The program runs on Linux, though no note or interpreter in the container says so (D829).
+    LinuxKernel,
+    /// `long` and pointers are 64 bits wide, though no row states the target's data model (D832).
+    LP64DataModel,
+    /// The program was compiled from C, though nothing in the container names its language (D837).
+    SourceLanguageC,
 }
 
 impl Premise {
     /// Every premise, in order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::ClosedWorld,
         Self::UbFreeSource,
         Self::GoRuntime,
         Self::FrameIsolation,
         Self::HeaderLinkage,
+        Self::LinuxKernel,
+        Self::LP64DataModel,
+        Self::SourceLanguageC,
     ];
 
     /// The premise as answers spell it.
@@ -206,6 +218,9 @@ impl Premise {
             Self::GoRuntime => "go-runtime",
             Self::FrameIsolation => "frame-isolation",
             Self::HeaderLinkage => "header-linkage",
+            Self::LinuxKernel => "linux-kernel",
+            Self::LP64DataModel => "lp64",
+            Self::SourceLanguageC => "c-source",
         }
     }
 }
@@ -214,6 +229,9 @@ impl Premise {
 /// sorted sequence it holds.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Premises(u8);
+
+// Eight premises fill the byte: a ninth widens `Premises` before it compiles.
+const _: () = assert!(Premise::ALL.len() <= u8::BITS as usize);
 
 impl Premises {
     pub const fn new() -> Self {
@@ -586,6 +604,7 @@ impl Confidence {
             Grade::Declared => Mark::Declared,
             Grade::Read => Mark::Read,
             Grade::Assumed => Mark::Assumed,
+            Grade::Unknown => Mark::Unknown,
         }
     }
 
@@ -670,6 +689,106 @@ impl From<Basis> for Confidence {
     fn from(basis: Basis) -> Self {
         Self::of(basis)
     }
+}
+
+/// A fact with the evidence it rests on, or its producer's reason it has none (D836): no
+/// `Default`, no `From<T>`, so a missing fact never reads as a value.
+#[doc = "```compile_fail,E0599\nlet _ = r2source::Known::<u8, ()>::default();\n```"]
+#[doc = "```compile_fail,E0277\nlet _: r2source::Known<u8, ()> = 1u8.into();\n```"]
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
+pub enum Known<T, R> {
+    /// Held on its basis alone: the container, debug information, a cited row, a certificate.
+    Stated { value: T, basis: Basis },
+    /// Held on its basis only where every premise is granted, as a convention's default is.
+    Assumed {
+        value: T,
+        basis: Basis,
+        premises: Premises,
+    },
+    /// No answer, and why.
+    Unknown(R),
+}
+
+impl<T, R> Known<T, R> {
+    /// The value, where its basis alone holds it.
+    pub const fn value(&self) -> Option<&T> {
+        match self {
+            Self::Stated { value, .. } => Some(value),
+            Self::Assumed { .. } | Self::Unknown(_) => None,
+        }
+    }
+
+    /// The value, where its basis holds it under premises `granted` covers (r2engine grants them).
+    pub fn granted(&self, granted: &Premises) -> Option<&T> {
+        match self {
+            Self::Stated { value, .. } => Some(value),
+            Self::Assumed {
+                value, premises, ..
+            } => premises.is_subset(granted).then_some(value),
+            Self::Unknown(_) => None,
+        }
+    }
+
+    /// How strongly the fact is known: its basis's grade, and an unknown one weakest.
+    pub const fn grade(&self) -> Grade {
+        match self {
+            Self::Stated { basis, .. } | Self::Assumed { basis, .. } => basis.grade(),
+            Self::Unknown(_) => Grade::Unknown,
+        }
+    }
+
+    /// The same fact, also resting on `premise`.
+    pub fn assuming(self, premise: Premise) -> Self {
+        match self {
+            Self::Stated { value, basis } => Self::Assumed {
+                value,
+                basis,
+                premises: Premises::from_iter([premise]),
+            },
+            Self::Assumed {
+                value,
+                basis,
+                mut premises,
+            } => {
+                premises.insert(premise);
+                Self::Assumed {
+                    value,
+                    basis,
+                    premises,
+                }
+            }
+            Self::Unknown(reason) => Self::Unknown(reason),
+        }
+    }
+}
+
+/// Whether an index lists every entry its producer could find (D836): `Open` names what was not
+/// read, so a missing entry is a proven absence only in a `Complete` index. No `Default`.
+#[doc = "```compile_fail,E0599\nlet _ = r2source::Account::<()>::default();\n```"]
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
+pub enum Account<C> {
+    Complete,
+    Open(C),
+}
+
+impl<C> Account<C> {
+    /// What an entry the index does not list means.
+    pub const fn absent(&self) -> Absence<&C> {
+        match self {
+            Self::Complete => Absence::Proven,
+            Self::Open(cause) => Absence::Unknown(cause),
+        }
+    }
+}
+
+/// What a missing entry means: absent, or unknown for the cause that left its index open.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+pub enum Absence<C> {
+    Proven,
+    Unknown(C),
 }
 
 #[cfg(test)]
@@ -804,9 +923,9 @@ mod tests {
         assert_eq!(Premise::HeaderLinkage.spelled(), "header-linkage");
     }
 
-    /// Every set of premises: `Premise` has 5 variants, so 32 sets.
+    /// Every set of premises: `Premise` has 8 variants, so 256 sets.
     fn every_premise_set() -> Vec<Premises> {
-        (0..1u8 << Premise::ALL.len())
+        (0..1u16 << Premise::ALL.len())
             .map(|bits| {
                 let held = Premise::ALL.iter().enumerate();
                 let held = held.filter(|(index, _)| bits & (1 << index) != 0);
@@ -820,7 +939,7 @@ mod tests {
     #[test]
     fn the_mark_is_a_space_only_for_a_stated_or_proven_fact_with_no_premise() {
         let sets = every_premise_set();
-        assert_eq!(sets.len(), 32);
+        assert_eq!(sets.len(), 256);
         let strong = |grade| matches!(grade, Grade::Stated | Grade::Proven);
         for basis in Basis::ALL {
             for premises in &sets {
@@ -891,5 +1010,102 @@ mod never_tests {
             Never::unreached().assuming([Premise::ClosedWorld]).proves(),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod known_tests {
+    use super::{Absence, Account, Basis, Grade, Known, Premise, Premises};
+
+    /// A default is a fact only under a premise r2engine grants; unknown answers nothing (D836).
+    #[test]
+    fn an_assumed_fact_answers_only_under_its_granted_premises() {
+        let stated = Known::<u8, ()>::Stated {
+            value: 8,
+            basis: Basis::Stated,
+        };
+        let assumed = stated.clone().assuming(Premise::LP64DataModel);
+        assert_eq!(stated.value(), Some(&8));
+        assert_eq!(assumed.value(), None);
+        assert_eq!(assumed.granted(&Premises::new()), None);
+        let lp64 = Premises::from_iter([Premise::LP64DataModel]);
+        assert_eq!(assumed.granted(&lp64), Some(&8));
+        let both = assumed.assuming(Premise::LinuxKernel);
+        assert_eq!(both.granted(&lp64), None);
+        let unknown = Known::<u8, &str>::Unknown("no row");
+        assert_eq!(unknown.granted(&Premises::from_iter(Premise::ALL)), None);
+        assert_eq!(unknown.grade(), Grade::Unknown);
+        assert!(
+            Basis::ALL
+                .iter()
+                .all(|basis| basis.grade() < Grade::Unknown)
+        );
+    }
+
+    /// Each grade is spelled apart, an unknown one included (`afi`'s JSON reads it).
+    #[test]
+    fn each_grade_spells_its_own_word() {
+        let grades = [
+            Grade::Stated,
+            Grade::Proven,
+            Grade::Bounded,
+            Grade::Declared,
+            Grade::Read,
+            Grade::Assumed,
+            Grade::Unknown,
+        ];
+        let spelled = grades.map(Grade::spelled);
+        assert_eq!(spelled.last(), Some(&"unknown"));
+        let distinct: std::collections::BTreeSet<_> = spelled.iter().collect();
+        assert_eq!(distinct.len(), spelled.len());
+        assert!(spelled.iter().all(|word| !word.is_empty()));
+    }
+
+    /// A missing entry is a proven absence only in a complete index (D836).
+    #[test]
+    fn an_open_index_proves_no_absence() {
+        assert_eq!(Account::<&str>::Complete.absent(), Absence::Proven);
+        assert_eq!(
+            Account::Open("rep stos").absent(),
+            Absence::Unknown(&"rep stos")
+        );
+    }
+}
+
+#[cfg(kani)]
+#[cfg_attr(test, mutants::skip)] // Kani proves it; no `cargo test` build compiles it.
+mod kani_proofs {
+    use super::{Basis, Grade, Known, Premises};
+
+    fn any_basis() -> Basis {
+        let index: usize = kani::any();
+        kani::assume(index < Basis::ALL.len());
+        Basis::ALL[index]
+    }
+
+    fn any_premises() -> Premises {
+        Premises(kani::any())
+    }
+
+    /// `grade()` never rises as a fact weakens Stated -> Assumed -> Unknown, and an answer
+    /// granted fewer premises is never more (D836).
+    #[kani::proof]
+    fn grade_is_monotone_as_a_fact_weakens() {
+        let basis = any_basis();
+        let premises = any_premises();
+        let stated = Known::<u8, ()>::Stated { value: 0, basis };
+        let assumed = Known::<u8, ()>::Assumed {
+            value: 0,
+            basis,
+            premises,
+        };
+        let unknown = Known::<u8, ()>::Unknown(());
+        assert!(stated.grade() <= assumed.grade());
+        assert!(assumed.grade() <= unknown.grade());
+        assert!(unknown.grade() == Grade::Unknown);
+        let (granted, more) = (any_premises(), any_premises());
+        if granted.is_subset(&more) && assumed.granted(&granted).is_some() {
+            assert!(assumed.granted(&more).is_some());
+        }
     }
 }
