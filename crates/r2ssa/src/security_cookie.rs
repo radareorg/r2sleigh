@@ -99,7 +99,7 @@ fn derived_only_from(defs: &Definitions, var: VarId, leaf: impl Fn(VarId) -> boo
             continue;
         }
         match defs.op(var) {
-            Some((_, op)) if inert(op) && !matches!(op, SSAOp::Load { .. }) => {
+            Some((_, op)) if inert(op) && !op.is_memory_read() => {
                 work.extend(op.sources().copied());
             }
             _ => return false,
@@ -212,18 +212,19 @@ fn ends_without_return(func: &SSAFunction, addr: u64) -> bool {
     )
 }
 
-/// An operation with no effect but on registers: no store, call, user operation or unknown.
+/// An operation with no effect but on its named registers, or a plain load; control at most a
+/// direct jump, a return or a switch (`r2ssa::OpSemantics`). O(1).
 fn inert(op: &SSAOp<VarId>) -> bool {
-    !(op.is_call()
-        || matches!(
-            op,
-            SSAOp::Store { .. }
-                | SSAOp::StoreGuarded { .. }
-                | SSAOp::StoreConditional { .. }
-                | SSAOp::CallOther { .. }
-                | SSAOp::Unimplemented
-        )
-        || op.transfer().is_some_and(|transfer| !transfer.direct))
+    use crate::{ControlEffect, RegisterReads, RegisterWrites};
+    let semantics = op.semantics();
+    let control = match semantics.control {
+        ControlEffect::Falls | ControlEffect::Return { .. } | ControlEffect::Switch { .. } => true,
+        ControlEffect::Transfer(transfer) => transfer.direct && !transfer.call,
+        ControlEffect::Trap => false,
+    };
+    let registers = semantics.registers.reads != RegisterReads::Unstated
+        && semantics.registers.writes != RegisterWrites::Unstated;
+    control && registers && semantics.keeps_memory()
 }
 
 /// Record compiler-inserted each call to a proven check handed the prologue's saved

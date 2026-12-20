@@ -2142,19 +2142,12 @@ impl<'a> ObjectModelBuilder<'a> {
             let crate::InstPayload::Op(op) = &inst.payload else {
                 continue;
             };
-            match *op {
-                SSAOp::Load { addr, space, .. }
-                | SSAOp::Store { addr, space, .. }
-                | SSAOp::LoadLinked { addr, space, .. }
-                | SSAOp::StoreConditional { addr, space, .. }
-                | SSAOp::LoadGuarded { addr, space, .. }
-                | SSAOp::StoreGuarded { addr, space, .. } => {
-                    let _ = self.object_for_address_value(graph, addr, space);
-                }
-                SSAOp::Atomic(ref access) => {
-                    let _ = self.object_for_address_value(graph, access.addr, access.space);
-                }
-                _ => {}
+            let semantics = op.semantics();
+            if let Some(cell) = semantics
+                .stated_memory()
+                .and_then(crate::MemoryEffect::cell)
+            {
+                let _ = self.object_for_address_value(graph, *cell.addr, cell.space);
             }
         }
 

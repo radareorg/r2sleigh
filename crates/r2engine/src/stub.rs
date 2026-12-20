@@ -160,9 +160,19 @@ fn effect(payload: &r2ssa::InstPayload) -> bool {
     let r2ssa::InstPayload::Op(op) = payload else {
         return false;
     };
-    match op {
-        op if op.is_call() => true,
-        r2ssa::SSAOp::CallUse { .. } => false,
-        _ => !op.is_control_flow() && op.has_observable_effects(false),
+    observed(&op.semantics())
+}
+
+/// [`effect`] read off the op's row of `r2ssa`'s op-semantics table.
+fn observed(semantics: &r2ssa::OpSemantics<'_, r2ssa::ValueId>) -> bool {
+    match semantics.control {
+        r2ssa::ControlEffect::Transfer(transfer) => transfer.call,
+        r2ssa::ControlEffect::Falls => {
+            semantics.registers.reads != r2ssa::RegisterReads::Boundary
+                && semantics.is_observable(false)
+        }
+        r2ssa::ControlEffect::Switch { .. }
+        | r2ssa::ControlEffect::Return { .. }
+        | r2ssa::ControlEffect::Trap => false,
     }
 }

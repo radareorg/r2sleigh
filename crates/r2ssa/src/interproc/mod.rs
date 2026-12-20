@@ -18,9 +18,12 @@ use serde::{Deserialize, Serialize};
 use crate::abi::Formals;
 use crate::function::SsaArtifact;
 use crate::graph::{InstPayload, UseSite, ValueId};
-use crate::op::{AtomicUpdateOp, SSAOp};
+use crate::op::{
+    AtomicUpdateOp, ControlEffect, Discipline, MemoryEffect, OrderEffect, SSAOp, UnplacedEffect,
+};
 use crate::semantic::ObjectKind;
 use crate::{CallSiteId, SSAVar};
+use r2source::Known;
 
 /// The serialized interprocedural report schema: 1 is unversioned, 2 stamps the set and each
 /// function, 3 adds `SummaryAtomicOp::ReadModifyWrite`.
@@ -2290,147 +2293,27 @@ fn collect_local_summary_facts_with_obligation_authority(
                 continue;
             };
             let op = &graph.named_op(op);
-            match op {
-                SSAOp::Load { addr, dst, space }
-                | SSAOp::LoadLinked {
-                    addr, dst, space, ..
-                }
-                | SSAOp::LoadGuarded {
-                    addr, dst, space, ..
-                } => {
-                    if memory_access_is_local_stack(prepared, addr, *space) {
-                        continue;
-                    }
-                    let location =
-                        classify_memory_access_location(prepared, abi, addr, *space, dst.size);
-                    let (reach, unstated) = unplaced(&location, addr);
-                    out.unplaced_reach |= reach;
-                    out.widths_open |= unstated;
-                    mark_location_access(&mut out, location, dst.size, (true, false));
-                    out.memory_effects.insert(SummaryMemoryEffect {
-                        kind: SummaryMemoryEffectKind::Read,
-                        location,
-                    });
-                    if let SSAOp::LoadLinked { ordering, .. } = op {
-                        out.atomic_effects.insert(SummaryAtomicEffect {
-                            op: SummaryAtomicOp::LoadLinked,
-                            location,
-                            ordering: summary_atomic_ordering(*ordering),
-                        });
-                    }
-                }
-                SSAOp::Atomic(access) => {
-                    let (addr, space) = (&access.addr, access.space);
-                    if memory_access_is_local_stack(prepared, addr, space) {
-                        continue;
-                    }
-                    let location = classify_memory_access_location(
-                        prepared,
-                        abi,
-                        addr,
-                        space,
-                        access.dst.size,
-                    );
-                    let ((reach, unstated), stored) =
-                        (unplaced(&location, addr), bits_of_var(access.stored()));
-                    out.unplaced_reach |= reach | stored;
-                    out.widths_open |= unstated | stored;
-                    mark_location_access(&mut out, location, access.dst.size, (true, true));
-                    out.memory_effects.insert(SummaryMemoryEffect {
-                        kind: SummaryMemoryEffectKind::Read,
-                        location,
-                    });
-                    out.memory_effects.insert(SummaryMemoryEffect {
-                        kind: SummaryMemoryEffectKind::Write,
-                        location,
-                    });
-                    out.atomic_effects.insert(SummaryAtomicEffect {
-                        op: match access.update {
-                            AtomicUpdateOp::Fetch { .. } => SummaryAtomicOp::ReadModifyWrite,
-                            AtomicUpdateOp::CompareExchange { .. } => {
-                                SummaryAtomicOp::CompareExchange
-                            }
-                        },
-                        location,
-                        ordering: summary_atomic_ordering(access.ordering),
-                    });
-                }
-                SSAOp::StoreConditional {
-                    addr, val, space, ..
-                } => {
-                    if memory_access_is_local_stack(prepared, addr, *space) {
-                        continue;
-                    }
-                    let location =
-                        classify_memory_access_location(prepared, abi, addr, *space, val.size);
-                    let ((reach, unstated), stored) = (unplaced(&location, addr), bits_of_var(val));
-                    out.unplaced_reach |= reach | stored;
-                    out.widths_open |= unstated | stored;
-                    mark_location_access(&mut out, location, val.size, (true, true));
-                    out.memory_effects.insert(SummaryMemoryEffect {
-                        kind: SummaryMemoryEffectKind::Read,
-                        location,
-                    });
-                    out.memory_effects.insert(SummaryMemoryEffect {
-                        kind: SummaryMemoryEffectKind::Write,
-                        location,
-                    });
-                    out.atomic_effects.insert(SummaryAtomicEffect {
-                        op: SummaryAtomicOp::StoreConditional,
-                        location,
-                        ordering: if let SSAOp::StoreConditional { ordering, .. } = op {
-                            summary_atomic_ordering(*ordering)
-                        } else {
-                            SummaryAtomicOrdering::Unknown
-                        },
-                    });
-                }
-                SSAOp::Fence { ordering } => {
-                    out.atomic_effects.insert(SummaryAtomicEffect {
-                        op: SummaryAtomicOp::Fence,
-                        location: unknown_location(),
-                        ordering: summary_atomic_ordering(*ordering),
-                    });
-                }
-                SSAOp::Store { addr, val, space }
-                | SSAOp::StoreGuarded {
-                    addr, val, space, ..
-                } => {
-                    if memory_access_is_local_stack(prepared, addr, *space) {
-                        continue;
-                    }
-                    let location =
-                        classify_memory_access_location(prepared, abi, addr, *space, val.size);
-                    // A formal's pointer stored where this function does not
-                    // own the memory has escaped: whatever reads it later can
-                    // reach its object.
-                    let ((reach, unstated), stored) = (unplaced(&location, addr), bits_of_var(val));
-                    out.unplaced_reach |= reach | stored;
-                    out.widths_open |= unstated | stored;
-                    mark_location_access(&mut out, location, val.size, (false, true));
-                    out.memory_effects.insert(SummaryMemoryEffect {
-                        kind: SummaryMemoryEffectKind::Write,
-                        location,
-                    });
-                }
-                SSAOp::Return { target } => {
-                    out.return_observations.push(classify_return_target(
-                        prepared,
-                        op_id,
-                        target,
-                        &out.call_observations,
-                    ));
-                }
-                SSAOp::CallOther { inputs, .. } => {
+            let semantics = op.semantics();
+            if let ControlEffect::Return { target } = semantics.control {
+                out.return_observations.push(classify_return_target(
+                    prepared,
+                    op_id,
+                    target,
+                    &out.call_observations,
+                ));
+            }
+            let effect = match &semantics.memory {
+                Known::Held(fact) => &fact.value,
+                // A call's effects are its callee's, summarized from the call sites above.
+                Known::Unknown(UnplacedEffect::Callee) => continue,
+                Known::Unknown(UnplacedEffect::UserOperation { inputs }) => {
                     has_volatile_or_unknown_effects = true;
-                    let reached = inputs
-                        .iter()
+                    let reached = (inputs.iter())
                         .map(|input| bits_of_var(input))
                         .fold(0, |left, right| left | right);
                     out.unplaced_reach |= reached;
                     out.widths_open |= reached;
-                    let args = inputs
-                        .iter()
+                    let args = (inputs.iter())
                         .map(|input| classify_var_operand(prepared, input))
                         .collect::<Vec<_>>();
                     mark_unknown_call_effects(
@@ -2439,22 +2322,50 @@ fn collect_local_summary_facts_with_obligation_authority(
                         &mut out.memory_effects,
                         Some(&args),
                     );
+                    continue;
                 }
-                op if has_volatile_or_unknown_effect(op) => {
+                Known::Unknown(UnplacedEffect::Allocation | UnplacedEffect::Unimplemented) => {
+                    mark_unplaced_effect(&mut out);
                     has_volatile_or_unknown_effects = true;
-                    // An operation whose effect nothing describes could read
-                    // or write through any register.
-                    out.unplaced_reach = u64::MAX;
-                    out.widths_open = u64::MAX;
-                    mark_unknown_call_effects(
-                        &mut out.has_unknown_calls,
-                        &mut out.arg_effects,
-                        &mut out.memory_effects,
-                        None,
-                    );
+                    continue;
                 }
-                _ => {}
+            };
+            if semantics.is_undescribed() {
+                mark_unplaced_effect(&mut out);
+                has_volatile_or_unknown_effects = true;
+                continue;
             }
+            let cell = match effect {
+                MemoryEffect::Cell(cell) => *cell,
+                // A block's extent is data dependent: until D823 bounds it, it may reach anything.
+                MemoryEffect::Block(_) => {
+                    mark_unplaced_effect(&mut out);
+                    has_volatile_or_unknown_effects = true;
+                    continue;
+                }
+                MemoryEffect::Order(OrderEffect::Fence(ordering)) => {
+                    out.atomic_effects.insert(SummaryAtomicEffect {
+                        op: SummaryAtomicOp::Fence,
+                        location: unknown_location(),
+                        ordering: summary_atomic_ordering(*ordering),
+                    });
+                    continue;
+                }
+                MemoryEffect::Order(OrderEffect::ClearExclusive | OrderEffect::Indivisible)
+                | MemoryEffect::None => continue,
+            };
+            let (addr, space, width) = (*cell.addr, cell.space, cell.width.size);
+            if memory_access_is_local_stack(prepared, addr, space) {
+                continue;
+            }
+            let location = classify_memory_access_location(prepared, abi, addr, space, width);
+            // A formal's pointer stored where this function does not own the memory has
+            // escaped: whatever reads it later can reach its object.
+            let stored = cell.write.operand().map_or(0, |value| bits_of_var(value));
+            let (reach, unstated) = unplaced(&location, addr);
+            out.unplaced_reach |= reach | stored;
+            out.widths_open |= unstated | stored;
+            record_cell_effects(&mut out, &cell, location);
         }
     }
 
@@ -2467,13 +2378,58 @@ fn collect_local_summary_facts_with_obligation_authority(
     out
 }
 
-/// The operations obligation collection marks `VolatileOrUnknownEffect`; only a
-/// user operation keeps the call carriers, writing nothing but its named output.
-fn has_volatile_or_unknown_effect<V>(op: &SSAOp<V>) -> bool {
-    matches!(
-        op,
-        SSAOp::CallOther { .. } | SSAOp::Unimplemented | SSAOp::CpuId { .. } | SSAOp::New { .. }
-    )
+/// What one cell access outside the function's own stack adds to the summary at `location`: its
+/// effects and, for a disciplined access, its atomic effect.
+fn record_cell_effects(
+    out: &mut LocalSummaryFacts,
+    cell: &crate::CellAccess<'_, &SSAVar>,
+    location: SummaryMemoryLocation,
+) {
+    let width = cell.width.size;
+    let (reads, writes) = (cell.uses_old(), cell.write.happens());
+    mark_location_access(out, location, width, (reads, writes));
+    for (happens, kind) in [
+        (reads, SummaryMemoryEffectKind::Read),
+        (writes, SummaryMemoryEffectKind::Write),
+    ] {
+        if happens {
+            out.memory_effects
+                .insert(SummaryMemoryEffect { kind, location });
+        }
+    }
+    let atomic = match cell.discipline {
+        Discipline::Linked(ordering) => Some((SummaryAtomicOp::LoadLinked, ordering)),
+        Discipline::Conditional { ordering, .. } => {
+            Some((SummaryAtomicOp::StoreConditional, ordering))
+        }
+        Discipline::Atomic(access) => Some((
+            match access.update {
+                AtomicUpdateOp::Fetch { .. } => SummaryAtomicOp::ReadModifyWrite,
+                AtomicUpdateOp::CompareExchange { .. } => SummaryAtomicOp::CompareExchange,
+            },
+            access.ordering,
+        )),
+        Discipline::Plain | Discipline::Guarded { .. } => None,
+    };
+    if let Some((op, ordering)) = atomic {
+        out.atomic_effects.insert(SummaryAtomicEffect {
+            op,
+            location,
+            ordering: summary_atomic_ordering(ordering),
+        });
+    }
+}
+
+/// An operation whose effect nothing describes could read or write through any register.
+fn mark_unplaced_effect(out: &mut LocalSummaryFacts) {
+    out.unplaced_reach = u64::MAX;
+    out.widths_open = u64::MAX;
+    mark_unknown_call_effects(
+        &mut out.has_unknown_calls,
+        &mut out.arg_effects,
+        &mut out.memory_effects,
+        None,
+    );
 }
 
 fn apply_call_carrier_transfer(
@@ -2483,8 +2439,7 @@ fn apply_call_carrier_transfer(
     op: &SSAOp<ValueId>,
 ) {
     // A user operation writes only its named output.
-    let clobbers_every_carrier = !matches!(op, SSAOp::CallOther { .. })
-        && (op.is_call() || has_volatile_or_unknown_effect(op));
+    let clobbers_every_carrier = op.is_call() || op.semantics().is_undescribed();
     if clobbers_every_carrier {
         state
             .values_mut()

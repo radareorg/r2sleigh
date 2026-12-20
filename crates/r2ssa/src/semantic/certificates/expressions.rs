@@ -172,7 +172,7 @@ pub(crate) fn expression_inst_is_renderable(
     match &inst.payload {
         InstPayload::Phi { .. } => true,
         InstPayload::Op(op) => {
-            expression_op_is_pure(op)
+            op.semantics().is_pure()
                 || (op.is_memory_read() && certified_memory_read_insts.contains(inst.id))
         }
     }
@@ -356,75 +356,8 @@ fn expression_eligible(env: &ExpressionRenderEnv<'_>, inst: &crate::graph::Graph
     match &inst.payload {
         InstPayload::Phi { .. } => expression_phi_is_renderable(env, inst),
         InstPayload::Op(op) => {
-            expression_op_is_pure(op)
+            op.semantics().is_pure()
                 || (op.is_memory_read() && env.certified_memory_read_insts.contains(inst.id))
         }
     }
-}
-
-pub(crate) fn expression_op_is_pure<V>(op: &SSAOp<V>) -> bool {
-    matches!(
-        op,
-        SSAOp::Copy { .. }
-            | SSAOp::IntAdd { .. }
-            | SSAOp::IntSub { .. }
-            | SSAOp::IntMult { .. }
-            | SSAOp::IntDiv { .. }
-            | SSAOp::IntSDiv { .. }
-            | SSAOp::IntRem { .. }
-            | SSAOp::IntSRem { .. }
-            | SSAOp::IntNegate { .. }
-            | SSAOp::IntCarry { .. }
-            | SSAOp::IntSCarry { .. }
-            | SSAOp::IntSBorrow { .. }
-            | SSAOp::IntAnd { .. }
-            | SSAOp::IntOr { .. }
-            | SSAOp::IntXor { .. }
-            | SSAOp::IntNot { .. }
-            | SSAOp::IntLeft { .. }
-            | SSAOp::IntRight { .. }
-            | SSAOp::IntSRight { .. }
-            | SSAOp::IntEqual { .. }
-            | SSAOp::IntNotEqual { .. }
-            | SSAOp::IntLess { .. }
-            | SSAOp::IntSLess { .. }
-            | SSAOp::IntLessEqual { .. }
-            | SSAOp::IntSLessEqual { .. }
-            | SSAOp::IntZExt { .. }
-            | SSAOp::IntSExt { .. }
-            | SSAOp::BoolNot { .. }
-            | SSAOp::BoolAnd { .. }
-            | SSAOp::BoolOr { .. }
-            | SSAOp::BoolXor { .. }
-            | SSAOp::Piece { .. }
-            | SSAOp::Subpiece { .. }
-            | SSAOp::PopCount { .. }
-            | SSAOp::Lzcount { .. }
-            | SSAOp::FloatAdd { .. }
-            | SSAOp::FloatSub { .. }
-            | SSAOp::FloatMult { .. }
-            | SSAOp::FloatDiv { .. }
-            | SSAOp::FloatNeg { .. }
-            | SSAOp::FloatAbs { .. }
-            | SSAOp::FloatSqrt { .. }
-            | SSAOp::FloatCeil { .. }
-            | SSAOp::FloatFloor { .. }
-            | SSAOp::FloatRound { .. }
-            | SSAOp::FloatNaN { .. }
-            | SSAOp::FloatEqual { .. }
-            | SSAOp::FloatNotEqual { .. }
-            | SSAOp::FloatLess { .. }
-            | SSAOp::FloatLessEqual { .. }
-            | SSAOp::Int2Float { .. }
-            | SSAOp::Float2Int { .. }
-            | SSAOp::FloatFloat { .. }
-            | SSAOp::Trunc { .. }
-            | SSAOp::PtrAdd { .. }
-            | SSAOp::PtrSub { .. }
-            | SSAOp::SegmentOp { .. }
-            | SSAOp::Cast { .. }
-            | SSAOp::Extract { .. }
-            | SSAOp::Insert { .. }
-            | SSAOp::Select { .. }
-    )
 }

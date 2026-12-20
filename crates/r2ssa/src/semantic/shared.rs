@@ -2098,19 +2098,13 @@ pub(crate) fn evidenced_stack_roots(
         });
     }
     for (_, op) in ops() {
-        let addr = match *op {
-            SSAOp::Load { addr, space, .. }
-            | SSAOp::Store { addr, space, .. }
-            | SSAOp::LoadLinked { addr, space, .. }
-            | SSAOp::StoreConditional { addr, space, .. }
-            | SSAOp::LoadGuarded { addr, space, .. }
-            | SSAOp::StoreGuarded { addr, space, .. }
-                if space == SpaceId::Ram =>
-            {
-                addr
-            }
-            SSAOp::Atomic(ref access) if access.space == SpaceId::Ram => access.addr,
-            _ => continue,
+        let semantics = op.semantics();
+        let cell = semantics
+            .stated_memory()
+            .and_then(crate::MemoryEffect::cell);
+        let Some(addr) = cell.and_then(|cell| (cell.space == SpaceId::Ram).then_some(*cell.addr))
+        else {
+            continue;
         };
         if let Some(root) = exact_root(addr) {
             roots.insert(root);

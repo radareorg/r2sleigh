@@ -48,7 +48,7 @@ use r2il::SpaceId;
 use crate::abi::Formals;
 use crate::function::SsaArtifact;
 use crate::graph::{InstId, ValueId};
-use crate::op::SSAOp;
+use crate::op::{MemoryEffect, RegisterWrites, SSAOp};
 use crate::semantic::{
     MemoryLocation, ObjectKind, ObjectModel, ReachingStorageState, RelativeMemoryAddress,
     SourceCallArgumentValue, memory_locations_may_alias,
@@ -288,21 +288,21 @@ impl FormalDependence {
 
     /// The bits an operation's output is computed from.
     fn op_bits(&self, prepared: &SsaArtifact, op: &SSAOp<ValueId>, last_call: u64) -> u64 {
-        match op {
-            SSAOp::Load { dst, .. }
-            | SSAOp::LoadLinked { dst, .. }
-            | SSAOp::LoadGuarded { dst, .. } => self.reloaded_bits(prepared, *dst),
-            SSAOp::CallDefine { .. } => last_call,
-            SSAOp::Atomic(access) => {
-                self.reloaded_bits(prepared, access.dst)
-                    | op.sources()
-                        .map(|source| self.bits_of(*source))
-                        .fold(0, |left, right| left | right)
-            }
-            op => op
-                .sources()
+        let semantics = op.semantics();
+        if semantics.registers.writes == RegisterWrites::CallResult {
+            return last_call;
+        }
+        let operands = || {
+            (op.sources())
                 .map(|source| self.bits_of(*source))
-                .fold(0, |left, right| left | right),
+                .fold(0, |left, right| left | right)
+        };
+        // A value read from memory is what was stored there; an atomic's also folds its operands.
+        let cell = semantics.stated_memory().and_then(MemoryEffect::cell);
+        match cell.and_then(|cell| Some((cell.read.exactly()?, cell.write.happens()))) {
+            Some((dst, false)) => self.reloaded_bits(prepared, *dst),
+            Some((dst, true)) => self.reloaded_bits(prepared, *dst) | operands(),
+            None => operands(),
         }
     }
 
@@ -361,29 +361,12 @@ impl FrameTraffic {
                 let Some(op) = graph.op(inst) else {
                     continue;
                 };
-                let (addr, space, loaded, stored) = match op {
-                    SSAOp::Load { dst, addr, space }
-                    | SSAOp::LoadLinked {
-                        dst, addr, space, ..
-                    }
-                    | SSAOp::LoadGuarded {
-                        dst, addr, space, ..
-                    } => (addr, *space, Some(dst), None),
-                    SSAOp::Store { addr, val, space }
-                    | SSAOp::StoreGuarded {
-                        addr, val, space, ..
-                    }
-                    | SSAOp::StoreConditional {
-                        addr, val, space, ..
-                    } => (addr, *space, None, Some(val)),
-                    SSAOp::Atomic(access) => (
-                        &access.addr,
-                        access.space,
-                        Some(&access.dst),
-                        Some(access.stored()),
-                    ),
-                    _ => continue,
+                // A block's open span is D823's to place; no other effect has a cell.
+                let Some(cell) = op.semantics().stated_memory().and_then(MemoryEffect::cell) else {
+                    continue;
                 };
+                let (addr, space) = (cell.addr, cell.space);
+                let (loaded, stored) = (cell.read.exactly(), cell.write.operand());
                 let is_frame = (objects.object_for_value(*addr, space))
                     .is_some_and(|object| is_frame_object(objects, object));
                 if !is_frame {
