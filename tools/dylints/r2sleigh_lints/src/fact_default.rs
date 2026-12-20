@@ -8,8 +8,8 @@ use rustc_lint::LateContext;
 use crate::named::{Known, Named};
 
 rustc_lint::declare_lint!(
-    /// A `Default` for an evidence type, or an `unwrap_or` whose value is one or is read out of a
-    /// `Known`, states a fact no evidence holds (D836).
+    /// A `Default` for an evidence type, or an `unwrap_or`, `map_or`, `or` or kin whose value is
+    /// one or is read out of a `Known`, states a fact no evidence holds (D836).
     pub FACT_DEFAULT,
     Deny,
     "a missing fact is Unknown with its reason or Assumed under a premise, never a default value"
@@ -17,6 +17,25 @@ rustc_lint::declare_lint!(
 
 /// The evidence types: each states what holds a fact, so a default of one is a forged basis.
 const EVIDENCE: [Known; 3] = [Known::FactKnown, Known::FactAccount, Known::FactAbsence];
+
+/// Every `Option` or `Result` combinator that answers a missing value with one the caller supplies.
+const DEFAULTING: [Known; 15] = [
+    Known::OptionUnwrapOr,
+    Known::OptionUnwrapOrElse,
+    Known::OptionUnwrapOrDefault,
+    Known::OptionMapOr,
+    Known::OptionMapOrElse,
+    Known::OptionOr,
+    Known::OptionOrElse,
+    Known::OptionIsNoneOr,
+    Known::ResultUnwrapOr,
+    Known::ResultUnwrapOrElse,
+    Known::ResultUnwrapOrDefault,
+    Known::ResultMapOr,
+    Known::ResultMapOrElse,
+    Known::ResultOr,
+    Known::ResultOrElse,
+];
 
 /// An `impl Default` (derived or written) for an evidence type.
 pub fn check_item(cx: &LateContext<'_>, named: &Named, item: &Item<'_>) {
@@ -41,17 +60,15 @@ pub fn check_item(cx: &LateContext<'_>, named: &Named, item: &Item<'_>) {
     }
 }
 
-/// An `unwrap_or`, `unwrap_or_else` or `unwrap_or_default` that yields an evidence value, or
-/// whose receiver reads a value out of a `Known` (`value`, `granted`).
+/// A [`DEFAULTING`] combinator that yields an evidence value, or whose receiver reads a value
+/// out of a `Known` (`value`, `granted`).
 pub fn check_expr<'tcx>(cx: &LateContext<'tcx>, named: &Named, expr: &'tcx Expr<'tcx>) {
     let ExprKind::MethodCall(_, receiver, ..) = expr.kind else {
         return;
     };
     let defaults = crate::called(cx, expr).and_then(|called| named.item(called));
-    if !matches!(
-        defaults,
-        Some(Known::OptionUnwrapOr | Known::OptionUnwrapOrElse | Known::OptionUnwrapOrDefault)
-    ) || clippy_utils::is_in_test(cx.tcx, expr.hir_id)
+    if !defaults.is_some_and(|called| DEFAULTING.contains(&called))
+        || clippy_utils::is_in_test(cx.tcx, expr.hir_id)
     {
         return;
     }

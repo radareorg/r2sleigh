@@ -594,6 +594,15 @@ impl Confidence {
         self.basis.grade()
     }
 
+    /// How strongly the fact holds with no premise granted: a premise caps it at assumed (D836).
+    pub(crate) fn ungranted_grade(&self) -> Grade {
+        if self.premises.is_empty() {
+            self.grade()
+        } else {
+            self.grade().max(Grade::Assumed)
+        }
+    }
+
     /// The cell a reader sees: a premise marks a stated or proven fact, and a weaker grade
     /// keeps its own mark whatever it assumes.
     pub fn mark(&self) -> Mark {
@@ -698,66 +707,67 @@ impl From<Basis> for Confidence {
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
 pub enum Known<T, R> {
-    /// Held on its basis alone: the container, debug information, a cited row, a certificate.
-    Stated { value: T, basis: Basis },
-    /// Held on its basis only where every premise is granted, as a convention's default is.
-    Assumed {
-        value: T,
-        basis: Basis,
-        premises: Premises,
-    },
+    /// A value with its basis and premises: [`Fact`] is the one owner of why it is believed.
+    Held(Fact<T>),
     /// No answer, and why.
     Unknown(R),
 }
 
 impl<T, R> Known<T, R> {
-    /// The value, where its basis alone holds it.
-    pub const fn value(&self) -> Option<&T> {
+    /// Held on `basis` alone: the container, debug information, a cited row, a certificate.
+    pub fn stated(value: T, basis: Basis) -> Self {
+        Self::Held(Fact::new(value, basis))
+    }
+
+    /// Held on `basis` only where `premise` is granted, as a convention's default is.
+    pub fn assumed(value: T, basis: Basis, premise: Premise) -> Self {
+        Self::Held(Fact::new(value, Confidence::of(basis).assuming(premise)))
+    }
+
+    /// The value, where it holds granting nothing: no premise, and a basis above a convention.
+    pub fn value(&self) -> Option<&T> {
         match self {
-            Self::Stated { value, .. } => Some(value),
-            Self::Assumed { .. } | Self::Unknown(_) => None,
+            Self::Held(fact) if fact.confidence.ungranted_grade() < Grade::Assumed => {
+                Some(&fact.value)
+            }
+            Self::Held(_) | Self::Unknown(_) => None,
         }
     }
 
-    /// The value, where its basis holds it under premises `granted` covers (r2engine grants them).
+    /// The value, where it holds once `granted` (r2engine grants them) covers its named premises;
+    /// a convention basis with no premise names nothing to grant, so it never answers.
     pub fn granted(&self, granted: &Premises) -> Option<&T> {
         match self {
-            Self::Stated { value, .. } => Some(value),
-            Self::Assumed {
-                value, premises, ..
-            } => premises.is_subset(granted).then_some(value),
-            Self::Unknown(_) => None,
+            Self::Held(fact) if !fact.confidence.premises.is_empty() => {
+                (fact.confidence.premises.is_subset(granted)).then_some(&fact.value)
+            }
+            Self::Held(_) | Self::Unknown(_) => self.value(),
         }
     }
 
-    /// How strongly the fact is known: its basis's grade, and an unknown one weakest.
-    pub const fn grade(&self) -> Grade {
+    /// How strongly the fact is known granting nothing: a premise grades it assumed at best.
+    pub fn grade(&self) -> Grade {
         match self {
-            Self::Stated { basis, .. } | Self::Assumed { basis, .. } => basis.grade(),
+            Self::Held(fact) => fact.confidence.ungranted_grade(),
             Self::Unknown(_) => Grade::Unknown,
+        }
+    }
+
+    /// The cell a reader sees, an unknown fact's included.
+    pub fn mark(&self) -> Mark {
+        match self {
+            Self::Held(fact) => fact.confidence.mark(),
+            Self::Unknown(_) => Mark::Unknown,
         }
     }
 
     /// The same fact, also resting on `premise`.
     pub fn assuming(self, premise: Premise) -> Self {
         match self {
-            Self::Stated { value, basis } => Self::Assumed {
-                value,
-                basis,
-                premises: Premises::from_iter([premise]),
-            },
-            Self::Assumed {
-                value,
-                basis,
-                mut premises,
-            } => {
-                premises.insert(premise);
-                Self::Assumed {
-                    value,
-                    basis,
-                    premises,
-                }
-            }
+            Self::Held(fact) => Self::Held(Fact {
+                value: fact.value,
+                confidence: fact.confidence.assuming(premise),
+            }),
             Self::Unknown(reason) => Self::Unknown(reason),
         }
     }
@@ -1015,15 +1025,12 @@ mod never_tests {
 
 #[cfg(test)]
 mod known_tests {
-    use super::{Absence, Account, Basis, Grade, Known, Premise, Premises};
+    use super::{Absence, Account, Basis, Grade, Known, Mark, Premise, Premises};
 
     /// A default is a fact only under a premise r2engine grants; unknown answers nothing (D836).
     #[test]
     fn an_assumed_fact_answers_only_under_its_granted_premises() {
-        let stated = Known::<u8, ()>::Stated {
-            value: 8,
-            basis: Basis::Stated,
-        };
+        let stated = Known::<u8, ()>::stated(8, Basis::Stated);
         let assumed = stated.clone().assuming(Premise::LP64DataModel);
         assert_eq!(stated.value(), Some(&8));
         assert_eq!(assumed.value(), None);
@@ -1040,6 +1047,33 @@ mod known_tests {
                 .iter()
                 .all(|basis| basis.grade() < Grade::Unknown)
         );
+    }
+
+    /// A convention's default names its premise or answers nothing: it is never a held value.
+    #[test]
+    fn a_convention_basis_is_no_stated_value() {
+        let default = Known::<u8, ()>::stated(8, Basis::Convention);
+        assert_eq!(default.value(), None);
+        assert_eq!(default.granted(&Premises::from_iter(Premise::ALL)), None);
+        assert_eq!(default.grade(), Grade::Assumed);
+        let lp64 = Known::<u8, ()>::assumed(8, Basis::Convention, Premise::LP64DataModel);
+        assert_eq!(lp64.value(), None);
+        let granted = Premises::from_iter([Premise::LP64DataModel]);
+        assert_eq!(lp64.granted(&granted), Some(&8));
+    }
+
+    /// A premise grades a fact assumed whatever its basis, so `grade() <= Declared` grants nothing.
+    #[test]
+    fn a_premise_grades_a_stated_basis_assumed() {
+        let assumed = Known::<u8, ()>::assumed(8, Basis::Stated, Premise::LP64DataModel);
+        assert_eq!(assumed.grade(), Grade::Assumed);
+        assert!(assumed.grade() > Grade::Declared);
+        assert_eq!(assumed.mark(), Mark::Premise);
+        for basis in Basis::ALL {
+            let held = Known::<u8, ()>::stated(0, basis);
+            assert_eq!(held.value().is_some(), held.grade() < Grade::Assumed);
+            assert_eq!(held.granted(&Premises::new()), held.value());
+        }
     }
 
     /// Each grade is spelled apart, an unknown one included (`afi`'s JSON reads it).
@@ -1075,7 +1109,7 @@ mod known_tests {
 #[cfg(kani)]
 #[cfg_attr(test, mutants::skip)] // Kani proves it; no `cargo test` build compiles it.
 mod kani_proofs {
-    use super::{Basis, Grade, Known, Premises};
+    use super::{Basis, Grade, Known, Premise, Premises};
 
     fn any_basis() -> Basis {
         let index: usize = kani::any();
@@ -1087,22 +1121,29 @@ mod kani_proofs {
         Premises(kani::any())
     }
 
-    /// `grade()` never rises as a fact weakens Stated -> Assumed -> Unknown, and an answer
-    /// granted fewer premises is never more (D836).
+    fn any_premise() -> Premise {
+        let index: usize = kani::any();
+        kani::assume(index < Premise::ALL.len());
+        Premise::ALL[index]
+    }
+
+    /// `grade()` falls as a fact weakens Stated -> Assumed -> Unknown, strictly where the basis
+    /// is above a convention; a value answers granting nothing exactly above Assumed (D836).
     #[kani::proof]
     fn grade_is_monotone_as_a_fact_weakens() {
         let basis = any_basis();
-        let premises = any_premises();
-        let stated = Known::<u8, ()>::Stated { value: 0, basis };
-        let assumed = Known::<u8, ()>::Assumed {
-            value: 0,
-            basis,
-            premises,
-        };
+        let stated = Known::<u8, ()>::stated(0, basis);
+        let assumed = Known::<u8, ()>::assumed(0, basis, any_premise());
         let unknown = Known::<u8, ()>::Unknown(());
         assert!(stated.grade() <= assumed.grade());
-        assert!(assumed.grade() <= unknown.grade());
+        assert!(assumed.grade() >= Grade::Assumed);
+        if basis.grade() < Grade::Assumed {
+            assert!(stated.grade() < assumed.grade());
+        }
+        assert!(assumed.grade() < unknown.grade());
         assert!(unknown.grade() == Grade::Unknown);
+        assert!(assumed.value().is_none() && unknown.value().is_none());
+        assert!(stated.value().is_some() == (stated.grade() < Grade::Assumed));
         let (granted, more) = (any_premises(), any_premises());
         if granted.is_subset(&more) && assumed.granted(&granted).is_some() {
             assert!(assumed.granted(&more).is_some());

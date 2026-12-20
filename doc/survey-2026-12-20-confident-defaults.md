@@ -76,19 +76,19 @@ There is one contract, which three enforcement layers check. It is designed as t
 
 ```text
 r2source::Known<T, R>   (no Default, no From<T>, no unwrap_or)
-  = Stated  { value: T, basis: Basis }            // the container, debug info, a cited row, a certificate
-  | Assumed { value: T, premise: Premise }        // a convention default, visible as a premise
+  = Held    (Fact<T>)                            // basis and premises live in Fact's Confidence, one owner
   | Unknown (R)                                   // R: the producer's refusal reason type
-  value(&self) -> Option<&T>                      // Stated only
-  granted(&self, &Premises) -> Option<&T>         // Stated, or Assumed with the premise granted
-  grade(&self) -> Grade                           // derived, as today
+  stated(value, basis) / assumed(value, basis, premise)
+  value(&self) -> Option<&T>                      // no premise, basis above Convention
+  granted(&self, &Premises) -> Option<&T>         // premises named and all granted
+  grade(&self) -> Grade                           // Assumed at best under a premise; Unknown for Unknown
 
 r2source::Account<K>    an index with its own completeness
   = Complete | Open(OpenCause)
   absent(k) -> Absence::Proven | Absence::Unknown(OpenCause)
 ```
 
-- `Known` is the ADR's `Proof` generalized: `TypeFact { ty, proof }` becomes `Known<SolvedType, TypeRefusal>`, with `Proven{basis, witness}` as `Stated` plus a witness. **Nothing is built twice.** D817 and D821 adopt `Known` rather than define a private `Proof`, and `PointerRefusal` folds into `TypeRefusal` as the ADR already plans.
+- `Known` is the ADR's `Proof` generalized: `TypeFact { ty, proof }` becomes `Known<SolvedType, TypeRefusal>`, with `Proven{basis, witness}` as a `Held` fact whose value carries the witness. **Nothing is built twice.** D817 and D821 adopt `Known` rather than define a private `Proof`, and `PointerRefusal` folds into `TypeRefusal` as the ADR already plans.
 - `Premise` gains `LinuxKernel` (I2), `LP64DataModel` (E1) and `SourceLanguageC` (I4). An assumed default is then something a consumer can refuse: the same mechanism as `HeaderLinkage` (D701), with no new policy owner. Granting a premise stays r2engine's job (route and refusal policy).
 - `Account` goes on the indexes that pattern 1 abuses:
   - `StructuredDataflowFacts.memory_accesses`: `Open(OpaqueAccess{inst})` per object that a BlockTransfer, a CallOther or an escaped call may reach;

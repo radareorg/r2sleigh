@@ -18,17 +18,31 @@ struct Settings {
     width: u8,
 }
 
-fn defaults(fact: Known<Language, Cause>, maybe: Option<Account<Cause>>, width: Option<u8>) {
+fn defaults(
+    fact: Known<Language, Cause>,
+    maybe: Option<Account<Cause>>,
+    also: Option<Account<Cause>>,
+    width: Option<u8>,
+) {
     // A value read out of a `Known` and defaulted is a fact no evidence holds.
     let _ = fact.value().copied().unwrap_or(Language::C);
     let _ = fact.granted().copied().unwrap_or_else(|| Language::Rust);
+    // The same default spelled with another combinator is the same forged fact.
+    let _ = fact.value().map_or(Language::C, |l| *l);
+    let _ = fact.value().copied().map_or_else(|| Language::C, |l| l);
+    let _ = fact.value().or(Some(&Language::Rust));
+    let _ = fact.value().is_none_or(|l| *l == Language::C);
+    let _ = fact.value().ok_or(Cause).unwrap_or(&Language::C);
     // A defaulted index account claims completeness nothing states.
     let _ = maybe.unwrap_or(Account::Complete);
+    let _ = also.map_or(Account::Complete, |account| account);
     // A plain option that never was a fact may default.
     let _ = width.unwrap_or(8);
+    let _ = width.map_or(8, |width| width);
+    let _ = fact.value().is_some_and(|l| *l == Language::C);
     let _ = Settings::default().width;
 }
 
 fn main() {
-    defaults(Known::Unknown(Cause), None, None);
+    defaults(Known::Unknown(Cause), None, None, None);
 }

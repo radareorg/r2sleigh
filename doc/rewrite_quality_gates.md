@@ -139,11 +139,12 @@ Reading failures
 ## Round 20 lints (D836)
 
 - `FACT_DEFAULT` (deny, `fact_default.rs`): a `Default` impl or derive for
-  r2source's `Known`, `Account` or `Absence`, or an `unwrap_or`,
-  `unwrap_or_else` or `unwrap_or_default` that yields one of them or reads a
-  value out of `Known::value` or `Known::granted`, outside tests. A missing
-  fact is `Known::Unknown` with its reason, or `Known::Assumed` under a premise
-  r2engine grants; an index that did not read everything is `Account::Open`,
+  r2source's `Known`, `Account` or `Absence`, or a defaulting `Option` or
+  `Result` combinator (`unwrap_or`, `unwrap_or_else`, `unwrap_or_default`,
+  `map_or`, `map_or_else`, `or`, `or_else`, `is_none_or`) that yields one of
+  them or reads a value out of `Known::value` or `Known::granted`, outside
+  tests. A missing fact is `Known::Unknown` with its reason, or a
+  `Known::Held` fact under a premise r2engine grants; an index that did not read everything is `Account::Open`,
   so its missing entry is no proven absence
   ([audit](survey-2026-12-20-confident-defaults.md), "Structural cause"). The
   lint covers the contract itself: a boundary fact is in scope once its owner
