@@ -1273,7 +1273,12 @@ impl CallFacts {
         resolved.extend(code_pointer_callees.clone());
         let resolution = prepared_callee_resolution_facts(source, names, resolved);
         let mut callsites = prepared_callsite_callee_facts(source);
-        FunctionFacts::apply_callsite_callee_signatures(source, &mut callsites, callee_signatures);
+        FunctionFacts::apply_callsite_callee_signatures(
+            source,
+            &mut callsites,
+            callee_signatures,
+            &resolution,
+        );
         Self {
             code_pointer_callees,
             resolution,
@@ -1468,6 +1473,7 @@ impl FunctionFacts {
         source: &r2ssa::SsaArtifact,
         callsites: &mut FunctionCallsiteFacts,
         signatures: &BTreeMap<u64, SourceOwnedCalleeSignature>,
+        resolution: &CalleeResolutionFacts,
     ) {
         let results = (source.machine_context().convention()).map_or(
             r2source::convention::TypedResults {
@@ -1482,8 +1488,16 @@ impl FunctionFacts {
             by_callsite,
             declarations,
         } = callsites;
-        // A function of `signatures` alone: a second application replaces the first.
+        // A function of `signatures` and `resolution` alone: a second application replaces the first.
         declarations.clear();
+        // A signature the context states wins over a carrier join and over a body's projection.
+        let stated = |target: u64| {
+            (resolution.identity_for_direct_addr(target))
+                .is_some_and(crate::CalleeIdentity::has_known_signature)
+        };
+        let declares = |target: u64, declaration: &CalleeDeclaration| {
+            !stated(target) || declaration.types.grade() <= r2source::Grade::Declared
+        };
         let mut unsigned = Vec::new();
         for arguments in by_callsite.values_mut() {
             (arguments.declaration, arguments.reads_declaration) = (None, false);
@@ -1491,18 +1505,20 @@ impl FunctionFacts {
             let Some(target) = certificate.and_then(|certificate| certificate.direct_target) else {
                 continue;
             };
-            let Some(signature) = signatures.get(&target) else {
-                unsigned.push((arguments, target));
-                continue;
-            };
-            let declaration = match declarations.entry(target) {
-                std::collections::btree_map::Entry::Occupied(held) => Some(held.into_mut()),
-                std::collections::btree_map::Entry::Vacant(empty) => signature
-                    .declaration(results)
-                    .map(|declaration| empty.insert(declaration)),
-            };
-            let Some(declaration) = declaration else {
-                unsigned.push((arguments, target));
+            let held = signatures.get(&target).and_then(|signature| {
+                let declaration = match declarations.entry(target) {
+                    std::collections::btree_map::Entry::Occupied(held) => Some(held.into_mut()),
+                    std::collections::btree_map::Entry::Vacant(empty) => signature
+                        .declaration(results)
+                        .filter(|declaration| declares(target, declaration))
+                        .map(|declaration| empty.insert(declaration)),
+                };
+                declaration.map(|declaration| (signature, declaration))
+            });
+            let Some((signature, declaration)) = held else {
+                if !stated(target) {
+                    unsigned.push((arguments, target));
+                }
                 continue;
             };
             arguments.declaration = Some(target);

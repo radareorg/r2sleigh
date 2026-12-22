@@ -1163,6 +1163,7 @@ fn an_implicit_call_read_keeps_its_entry_value_as_a_certified_parameter() {
         &prepared,
         &mut facts.callsites,
         &BTreeMap::from([(0x402000, source_owned_signature)]),
+        &CalleeResolutionFacts::default(),
     );
     assert_eq!(
         facts
@@ -2676,15 +2677,7 @@ fn calls_to_an_unstated_callee(
     let UnstatedCallee {
         signed, variadic, ..
     } = callee;
-    let callee_body = low_half_parameters_reading_the_first(true);
-    let unknown = crate::FunctionType {
-        return_type: CTypeLike::Unknown,
-        params: vec![crate::unstated_word(32), crate::unstated_word(32)],
-        bases: vec![r2source::Basis::CarrierWidth; 2],
-        variadic,
-    };
-    let signature = SourceOwnedCalleeSignature::new(&callee_body, unknown, Some(32))
-        .expect("the callee's signature");
+    let signature = unstated_callee_signature(variadic);
     let at = |call: usize| 0x401000 + 5 * call as u64;
     let blocks = (0..sites.len())
         .map(|call| {
@@ -2706,8 +2699,22 @@ fn calls_to_an_unstated_callee(
         &prepared,
         &mut facts.callsites,
         &BTreeMap::from_iter(signed.then_some((0x402000, signature))),
+        &CalleeResolutionFacts::default(),
     );
     (prepared, facts)
+}
+
+/// The signature `calls_to_an_unstated_callee` states its signed callee by: its body's carriers.
+fn unstated_callee_signature(variadic: bool) -> SourceOwnedCalleeSignature {
+    let callee_body = low_half_parameters_reading_the_first(true);
+    let unknown = crate::FunctionType {
+        return_type: CTypeLike::Unknown,
+        params: vec![crate::unstated_word(32), crate::unstated_word(32)],
+        bases: vec![r2source::Basis::CarrierWidth; 2],
+        variadic,
+    };
+    SourceOwnedCalleeSignature::new(&callee_body, unknown, Some(32))
+        .expect("the callee's signature")
 }
 
 /// `blocks` under a caller whose calls mint site interfaces reading `sites`' results.
@@ -2849,6 +2856,58 @@ fn calls_stating_two_declarations_of_one_callee_leave_it_none() {
         declared_results_of_an_unstated_callee(&[Some(pair)], false),
         vec![Some(CTypeLike::uint(128))]
     );
+}
+
+/// A signature the context supplies wins over what only carriers state: no carrier join or body
+/// projection replaces a stated pointer parameter in the solve's prototypes (D350).
+#[test]
+fn a_supplied_callee_signature_is_never_replaced_by_a_carrier_declaration() {
+    let rax = r2ssa::CanonicalStorageId {
+        space: r2ssa::CanonicalStorageSpace::Register,
+        offset: 0,
+        size: 8,
+    };
+    let unstated = r2ssa::SourceCallResult::Unstated { carrier: rax };
+    let supplied = crate::FunctionType {
+        return_type: CTypeLike::Pointer(Box::new(CTypeLike::Void)),
+        params: vec![CTypeLike::Pointer(Box::new(CTypeLike::uint(8)))],
+        bases: vec![r2source::Basis::Declared],
+        variadic: false,
+    };
+    // No body states the callee, then a body whose projection only its carriers state.
+    for signed in [false, true] {
+        let (prepared, facts) =
+            calls_to_an_unstated_callee(&[Some(unstated)], UnstatedCallee::signed(signed));
+        let callsite = inst_at(&prepared, 0x401000, 0);
+        if signed {
+            let projected = facts
+                .callsites()
+                .and_then(|facts| facts.declaration(callsite));
+            assert!(projected.is_some_and(|d| d.types.grade() > r2source::Grade::Declared));
+        }
+        let mut fact = CalleeFact::named(
+            0x402000,
+            Some("sym.helper".to_string()),
+            CalleeLinkage::Internal,
+        );
+        fact.signature = Some(supplied.clone());
+        let bodies =
+            BTreeMap::from_iter(signed.then(|| (0x402000, unstated_callee_signature(false))));
+        let calls = CallFacts::project(
+            &prepared,
+            &crate::DisplayNames::default(),
+            &BTreeMap::from([(0x402000, fact)]),
+            &bodies,
+        );
+        let call_site_id = calls.callsites.by_callsite[callsite].call_site_id;
+        let signatures = super::callsite_signatures(&calls.callsites, &calls.resolution);
+        assert_eq!(
+            signatures.get(&call_site_id),
+            Some(&supplied),
+            "signed: {signed}"
+        );
+        assert!(calls.callsites.declaration(callsite).is_none());
+    }
 }
 
 /// A call reads a declared result where it reads that type or a narrower integer's low part.
