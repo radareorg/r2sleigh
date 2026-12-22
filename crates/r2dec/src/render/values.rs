@@ -716,8 +716,9 @@ fn declare(
                 (declaration.unproven_bits).filter(|bits| crate::prelude::carrier(*bits).is_some());
             (signature, calls::Prototype::of(signature, fixed, &declares))
         }
-        // The callee's own projection, as its header spells it (W46).
-        Some(Some(declaration)) if input.declared_identity_signature(inst).is_none() => {
+        // The callee's own projection, as its header spells it (W46); r2types declares none
+        // where a library row or the binary states the callee.
+        Some(Some(declaration)) => {
             let (signature, unproven) = (&declaration.signature, declaration.unproven_bits);
             let projected = calls::Prototype::of_projection(signature, fixed, unproven, &admits);
             (signature, projected)
