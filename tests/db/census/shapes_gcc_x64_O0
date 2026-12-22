@@ -656,7 +656,7 @@ struct fcn_4017ac_arg0 {
     uint8_t f_0;
     uint8_t _pad_1[1];
     uint16_t f_2;
-    int32_t f_4;
+    uint32_t f_4;
     uint64_t f_8;
 };
 

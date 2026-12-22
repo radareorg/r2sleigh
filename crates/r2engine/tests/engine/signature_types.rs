@@ -64,6 +64,22 @@ fn an_added_parameter_states_no_sign() {
     );
 }
 
+/// `unsigned mul(unsigned a, unsigned b) { return a * b; }`: `imul` sign-extends its factors, but
+/// only the product's low half is read, and those bytes are the same however the factors extend.
+const MULTIPLIES: &[u8] = &[
+    0x89, 0xf8, // 1000 mov eax, edi
+    0x0f, 0xaf, 0xc6, // 1002 imul eax, esi
+    0xc3, // 1005 ret
+    0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // padding
+];
+
+#[test]
+fn a_multiplied_parameter_states_no_sign() {
+    let (text, types) = header_and_types(MULTIPLIES);
+    assert_eq!(types, [word(32), word(32)], "{text}");
+    assert!(!text.contains("int32_t arg"), "{text}");
+}
+
 /// `and edi, 1; mov [rsi], edi`: the mask demands one byte of `edi` and reads all four.
 const MASKED: &[u8] = &[
     0x83, 0xe7, 0x01, // 1000 and edi, 1
