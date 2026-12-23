@@ -122,7 +122,7 @@ each member r2s's `struct` states is compared at its offset:
 | every stated member equals DWARF's member at that offset, in size and type (a pointer member to a recovered tag by the same rule) | correct |
 | a stated member disagrees: another type or size, one member over two of DWARF's, an integer where DWARF has a pointer, or bytes DWARF states as padding or past its size | silently wrong (marked where the fact's own doubt marks it) |
 | no member disagrees, but one is not shown right: inside a union or an array of aggregates, a pointer to an incomplete type, or wholly in bytes DWARF leaves unstated: past a scalar pointee, the bytes a bit-field's bits lie in, or from a struct's last, flexible (zero-size) member on | marked |
-| DWARF states no layout for the pointee (a union, `void`, a declaration, a bit-field of no stated size), or r2s's `struct` cannot be read | marked |
+| DWARF states no layout for the pointee (a union, `void`, a declaration, a member or bit-field of no stated size), or r2s's `struct` cannot be read | marked |
 
 An array DIE (a member's) is graded as the pointer it decays to; a recovered tag met again inside its own members is
 taken as matching, so a recursive record is judged by its other members. The unstated bytes are local: a bit-field or
