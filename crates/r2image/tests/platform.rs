@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use r2image::{Image, Libc, PlatformEvidence};
+use r2image::{Image, Libc, PlatformEvidence, System};
 
 fn evidence(bytes: &[u8]) -> BTreeSet<PlatformEvidence> {
     Image::parse(bytes.to_vec())
@@ -24,6 +24,7 @@ fn an_elf_names_its_c_library_by_its_dynamic_linker_and_its_start_files_notes() 
         BTreeSet::from([
             PlatformEvidence::Interpreter(Libc::Glibc),
             PlatformEvidence::Note(Libc::Glibc),
+            PlatformEvidence::OsNote(System::Linux),
         ])
     );
     // `/system/bin/linker64`, and bionic's `.note.android.ident`.
@@ -37,6 +38,27 @@ fn an_elf_names_its_c_library_by_its_dynamic_linker_and_its_start_files_notes() 
     assert_eq!(
         evidence(include_bytes!("../../../tests/fixtures/manual_limits_O0")),
         BTreeSet::new()
+    );
+}
+
+/// `readelf -n`: NetBSD's and FreeBSD's identification notes each name their system (D829).
+#[test]
+fn an_elf_names_its_system_by_netbsds_and_freebsds_notes() {
+    assert_eq!(
+        evidence(include_bytes!("data/bsd_idents.elf")),
+        BTreeSet::from([
+            PlatformEvidence::OsNote(System::FreeBsd),
+            PlatformEvidence::OsNote(System::NetBsd),
+        ])
+    );
+}
+
+/// `readelf -n`: OpenBSD's identification note names its system, which no C library note does (D829).
+#[test]
+fn an_elf_names_its_system_by_a_bsd_identification_note() {
+    assert_eq!(
+        evidence(include_bytes!("data/openbsd_ident.elf")),
+        BTreeSet::from([PlatformEvidence::OsNote(System::OpenBsd)])
     );
 }
 

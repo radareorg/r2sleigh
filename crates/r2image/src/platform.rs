@@ -13,10 +13,12 @@ use object::Endian as _;
 use object::elf;
 use object::read::elf::{ElfFile, FileHeader, ProgramHeader};
 
-use crate::{Libc, PlatformEvidence};
+use crate::{Libc, PlatformEvidence, System};
 
 /// Bionic's identification note: `Android`, type 1, the API level it targets.
 const NT_ANDROID_TYPE_IDENT: elf::NoteType = elf::NoteType(1);
+/// The type of NetBSD's, OpenBSD's and FreeBSD's identification note (`NT_*_IDENT`, `NT_FREEBSD_ABI_TAG`).
+const NT_BSD_IDENT: elf::NoteType = elf::NoteType(1);
 
 /// Everything this file states about its C library.
 pub(crate) fn evidence(file: &object::File<'_>) -> BTreeSet<PlatformEvidence> {
@@ -47,21 +49,22 @@ fn of<'data, E: FileHeader, R: object::ReadRef<'data>>(
             continue;
         };
         while let Ok(Some(note)) = notes.next() {
-            let libc = match (note.name(), note.n_type(endian)) {
-                (b"Android", NT_ANDROID_TYPE_IDENT) => Some(Libc::Bionic),
+            let (libc, system) = match (note.name(), note.n_type(endian)) {
+                (b"Android", NT_ANDROID_TYPE_IDENT) => (Some(Libc::Bionic), None),
                 // glibc's start files state the kernel ABI its build targets;
                 // the first word is the OS, and zero is Linux.
-                (elf::ELF_NOTE_GNU, elf::NT_GNU_ABI_TAG) => note
-                    .desc()
-                    .first_chunk::<4>()
-                    .map(|os| endian.read_u32(*os))
-                    .filter(|os| *os == elf::ELF_NOTE_OS_LINUX)
-                    .map(|_| Libc::Glibc),
-                _ => None,
+                (elf::ELF_NOTE_GNU, elf::NT_GNU_ABI_TAG) => {
+                    let os = (note.desc().first_chunk::<4>()).map(|os| endian.read_u32(*os));
+                    let linux = os == Some(elf::ELF_NOTE_OS_LINUX);
+                    (linux.then_some(Libc::Glibc), os.map(abi_tag_system))
+                }
+                (b"NetBSD", NT_BSD_IDENT) => (None, Some(System::NetBsd)),
+                (b"OpenBSD", NT_BSD_IDENT) => (None, Some(System::OpenBsd)),
+                (b"FreeBSD", NT_BSD_IDENT) => (None, Some(System::FreeBsd)),
+                _ => (None, None),
             };
-            if let Some(libc) = libc {
-                found.insert(PlatformEvidence::Note(libc));
-            }
+            found.extend(libc.map(PlatformEvidence::Note));
+            found.extend(system.map(PlatformEvidence::OsNote));
         }
     }
     found
@@ -83,6 +86,17 @@ fn interpreter(path: &[u8]) -> Option<Libc> {
         Some(Libc::Bionic)
     } else {
         None
+    }
+}
+
+/// The system an `NT_GNU_ABI_TAG` note's OS word names (glibc's `csu/abi-note.c`, binutils' `elf/common.h`).
+fn abi_tag_system(os: u32) -> System {
+    match os {
+        elf::ELF_NOTE_OS_LINUX => System::Linux,
+        elf::ELF_NOTE_OS_GNU => System::Hurd,
+        elf::ELF_NOTE_OS_SOLARIS2 => System::Solaris,
+        elf::ELF_NOTE_OS_FREEBSD => System::FreeBsd,
+        other => System::Other(other),
     }
 }
 
