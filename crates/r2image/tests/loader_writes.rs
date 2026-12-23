@@ -72,6 +72,47 @@ fn a_relative_word_holds_its_addend_however_high_the_image_is_linked() {
     );
 }
 
+/// A shared object shaped like libc.so.6 (`PT_INTERP` and `DT_SONAME`): naming an interpreter
+/// does not make it the executable, so its own definitions stay preemptible (ROADMAP D828).
+#[test]
+fn an_interpreter_does_not_make_a_library_with_a_soname_the_executable() {
+    // `readelf -r loader_values_libc_shaped.so`: R_X86_64_GLOB_DAT against `ptr_to_global`
+    // at 0x4020 and R_X86_64_64 against `shared_global` at 0x4014, both defined here.
+    let library =
+        r2image::Image::parse(include_bytes!("data/loader_values_libc_shaped.so").to_vec())
+            .expect("the fixture parses");
+    assert_eq!(
+        at(&library, 0x3fd8),
+        Some(r2image::WriteKind::Preemptible {
+            symbol: "ptr_to_global".to_owned(),
+            default: 0x4020
+        })
+    );
+    assert_eq!(
+        at(&library, 0x4020),
+        Some(r2image::WriteKind::Preemptible {
+            symbol: "shared_global".to_owned(),
+            default: 0x4014
+        })
+    );
+}
+
+/// The same shared object with `PT_INTERP` and no `DT_SONAME` is the executable: nothing loads
+/// it by name, so its own definitions are the addresses its slots hold (ROADMAP D828).
+#[test]
+fn an_interpreter_without_a_soname_is_the_executable() {
+    let image = r2image::Image::parse(include_bytes!("data/loader_values_interp.so").to_vec())
+        .expect("the fixture parses");
+    assert_eq!(
+        at(&image, 0x3fd8),
+        Some(r2image::WriteKind::Absolute(0x4020))
+    );
+    assert_eq!(
+        at(&image, 0x4020),
+        Some(r2image::WriteKind::Absolute(0x4014))
+    );
+}
+
 #[test]
 fn a_librarys_default_visibility_definition_is_its_own_only_until_another_image_interposes() {
     // `readelf -r loader_values.so`: R_X86_64_64 against `shared_global`,

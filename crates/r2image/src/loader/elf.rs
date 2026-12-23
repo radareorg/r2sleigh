@@ -133,16 +133,20 @@ struct Elf<'f, 'data, E: FileHeader, R: object::ReadRef<'data>> {
     endian: E::Endian,
     pointer: u64,
     dynamic: &'data [E::Dyn],
+    /// Whether `dynamic` was read to its terminating entry, so a tag it lacks is absent.
+    dynamic_read: bool,
 }
 
 impl<'f, 'data, E: FileHeader, R: object::ReadRef<'data>> Elf<'f, 'data, E, R> {
     fn of(file: &'f ElfFile<'data, E, R>, pointer: u64) -> Self {
         let endian = file.endian();
+        let dynamic = dynamic_entries(file);
         Self {
             file,
             endian,
             pointer,
-            dynamic: dynamic_entries(file).unwrap_or_default(),
+            dynamic: dynamic.map_or(&[], |(entries, _)| entries),
+            dynamic_read: dynamic.is_some_and(|(_, terminated)| terminated),
         }
     }
 
@@ -251,42 +255,42 @@ impl<'f, 'data, E: FileHeader, R: object::ReadRef<'data>> Elf<'f, 'data, E, R> {
                 };
                 let value = defined.wrapping_add(offset);
                 match self.binds_locally(symbol) {
-                    true => WriteKind::Absolute(value),
-                    false => WriteKind::Preemptible {
+                    Some(true) => WriteKind::Absolute(value),
+                    Some(false) => WriteKind::Preemptible {
                         symbol: symbol.name.to_string(),
                         default: value,
                     },
+                    None => WriteKind::Unknown,
                 }
             }
         }
     }
 
-    /// Whether a definition this image makes is the one every reference in it binds to.
-    ///
-    /// The executable is first in every lookup scope, so nothing replaces its
-    /// definitions; a hidden, internal or protected symbol, or a local one, is
-    /// never exported to be replaced; and `DT_SYMBOLIC` binds a library's own
-    /// references to its own definitions.
-    fn binds_locally(&self, symbol: &RelocationSymbol) -> bool {
+    /// Whether a definition this image makes is the one every reference in it binds to: `None`
+    /// where a dynamic tag the answer needs was not read ([`binds_alone`], ROADMAP D828).
+    fn binds_locally(&self, symbol: &RelocationSymbol) -> Option<bool> {
         let endian = self.endian;
         let header = self.file.elf_header();
-        let executable = header.e_type(endian) == elf::ET_EXEC
-            || self
-                .tag(elf::DT_FLAGS_1)
-                .is_some_and(|flags| elf::DynamicFlags1(flags).contains(elf::DF_1_PIE))
-            || self
-                .file
-                .elf_program_headers()
-                .iter()
-                .any(|header| header.p_type(endian) == elf::PT_INTERP);
-        let symbolic = self.tag(elf::DT_SYMBOLIC).is_some()
-            || self
-                .tag(elf::DT_FLAGS)
-                .is_some_and(|flags| elf::DynamicFlags(flags).contains(elf::DF_SYMBOLIC));
-        executable
-            || symbolic
-            || symbol.binding == Binding::Local
-            || symbol.visibility != Visibility::Default
+        let lookup = |wanted| match (self.tag(wanted), self.dynamic_read) {
+            (Some(value), _) => Some(Some(value)),
+            (None, true) => Some(None),
+            (None, false) => None,
+        };
+        let symbolic_flag = lookup(elf::DT_FLAGS).map(|flags| {
+            flags.is_some_and(|flags| elf::DynamicFlags(flags).contains(elf::DF_SYMBOLIC))
+        });
+        let symbolic_tag = lookup(elf::DT_SYMBOLIC).map(|tag| tag.is_some());
+        binds_alone(Evidence {
+            executable_type: header.e_type(endian) == elf::ET_EXEC,
+            interpreter: (self.file.elf_program_headers().iter())
+                .any(|header| header.p_type(endian) == elf::PT_INTERP),
+            pie: lookup(elf::DT_FLAGS_1).map(|flags| {
+                flags.is_some_and(|flags| elf::DynamicFlags1(flags).contains(elf::DF_1_PIE))
+            }),
+            soname: lookup(elf::DT_SONAME).map(|value| value.is_some()),
+            symbolic: either(symbolic_tag, symbolic_flag),
+            unexported: unexported(symbol.binding, symbol.visibility),
+        })
     }
 
     /// The word the file holds at a loaded address, in the image's byte order.
@@ -1190,7 +1194,7 @@ fn hooks_of<'data, E: FileHeader, R: object::ReadRef<'data>>(
     );
     // `d_val` is the second of an entry's two words.
     let size = std::mem::size_of::<E::Dyn>() as u64;
-    let entries = dynamic_entries(file).unwrap_or_default();
+    let entries = dynamic_entries(file).map_or(&[][..], |(entries, _)| entries);
     let named = entries.iter().enumerate().filter_map(|(at, entry)| {
         let kind = match entry.tag(endian) {
             elf::DT_INIT => EntryKind::InitHook,
@@ -1207,10 +1211,60 @@ fn hooks_of<'data, E: FileHeader, R: object::ReadRef<'data>>(
     named.collect()
 }
 
-/// The dynamic table's entries, read through `PT_DYNAMIC` to the terminating one.
+/// What decides whether an image's own definition binds its own references: each dynamic fact
+/// `Some(present)` where the table was read to its end, `None` where it was not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Evidence {
+    executable_type: bool,
+    interpreter: bool,
+    pie: Option<bool>,
+    soname: Option<bool>,
+    symbolic: Option<bool>,
+    /// A local symbol, or one hidden, internal or protected: never exported to be replaced.
+    unexported: bool,
+}
+
+/// Local on positive evidence of the executable, `DT_SYMBOLIC` or an unexported symbol; preemptible
+/// only where each is known false; `None` otherwise (ROADMAP D828, formal-evidence row I1).
+fn binds_alone(evidence: Evidence) -> Option<bool> {
+    let Evidence {
+        executable_type,
+        interpreter,
+        pie,
+        soname,
+        symbolic,
+        unexported,
+    } = evidence;
+    let executable = executable_type || pie == Some(true) || (interpreter && soname == Some(false));
+    let library = pie == Some(false) && (!interpreter || soname == Some(true));
+    match (
+        executable || unexported || symbolic == Some(true),
+        library && symbolic == Some(false),
+    ) {
+        (true, _) => Some(true),
+        (false, true) => Some(false),
+        (false, false) => None,
+    }
+}
+
+/// Whether either of two statements of one fact holds: known false only where both are read false.
+fn either(one: Option<bool>, other: Option<bool>) -> Option<bool> {
+    match (one, other) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    }
+}
+
+/// A local symbol, or one hidden, internal or protected: no other image can replace it.
+fn unexported(binding: Binding, visibility: Visibility) -> bool {
+    binding == Binding::Local || visibility != Visibility::Default
+}
+
+/// The dynamic table's entries, read through `PT_DYNAMIC`, and whether they reach the terminating one.
 fn dynamic_entries<'data, E: FileHeader, R: object::ReadRef<'data>>(
     file: &ElfFile<'data, E, R>,
-) -> Option<&'data [E::Dyn]> {
+) -> Option<(&'data [E::Dyn], bool)> {
     let (endian, data) = (file.endian(), file.data());
     let mut headers = file.elf_program_headers().iter();
     let header = headers.find(|header| header.p_type(endian) == elf::PT_DYNAMIC)?;
@@ -1225,7 +1279,7 @@ fn dynamic_entries<'data, E: FileHeader, R: object::ReadRef<'data>>(
     let end = entries
         .iter()
         .position(|entry| entry.d_tag(endian) == elf::DT_NULL);
-    Some(&entries[..end.unwrap_or(entries.len())])
+    Some((&entries[..end.unwrap_or(entries.len())], end.is_some()))
 }
 
 /// How many bytes one record writes: a copy writes the whole object it names.
@@ -1706,6 +1760,132 @@ pub(crate) fn machine(file: &object::File<'_>) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every [`Evidence`]: the domain is finite, so [`binds_alone`]'s laws are checked whole.
+    fn every_evidence() -> Vec<Evidence> {
+        let bools = [false, true];
+        let lookups = [None, Some(false), Some(true)];
+        let mut all = Vec::new();
+        for (executable_type, interpreter, unexported) in bools
+            .iter()
+            .flat_map(|a| bools.iter().flat_map(move |b| bools.map(|c| (*a, *b, c))))
+        {
+            for (pie, soname, symbolic) in lookups.iter().flat_map(|a| {
+                lookups
+                    .iter()
+                    .flat_map(move |b| lookups.map(|c| (*a, *b, c)))
+            }) {
+                all.push(Evidence {
+                    executable_type,
+                    interpreter,
+                    pie,
+                    soname,
+                    symbolic,
+                    unexported,
+                });
+            }
+        }
+        all
+    }
+
+    /// Forgetting one dynamic fact never turns one stated binding into the other (D828): it
+    /// keeps the answer or leaves it unknown.
+    #[test]
+    fn forgetting_a_dynamic_tag_never_flips_a_binding() {
+        for evidence in every_evidence() {
+            let forgotten = [
+                Evidence {
+                    pie: None,
+                    ..evidence
+                },
+                Evidence {
+                    soname: None,
+                    ..evidence
+                },
+                Evidence {
+                    symbolic: None,
+                    ..evidence
+                },
+            ];
+            for after in forgotten.map(binds_alone) {
+                assert!(
+                    after.is_none() || after == binds_alone(evidence),
+                    "{evidence:?}"
+                );
+            }
+        }
+    }
+
+    /// libc.so.6 names an interpreter and states a DT_SONAME: a library, not the executable.
+    #[test]
+    fn an_interpreter_with_a_soname_is_a_library() {
+        let libc = Evidence {
+            executable_type: false,
+            interpreter: true,
+            pie: Some(false),
+            soname: Some(true),
+            symbolic: Some(false),
+            unexported: false,
+        };
+        assert_eq!(binds_alone(libc), Some(false));
+        assert_eq!(
+            binds_alone(Evidence {
+                soname: Some(false),
+                ..libc
+            }),
+            Some(true)
+        );
+        assert_eq!(
+            binds_alone(Evidence {
+                soname: None,
+                ..libc
+            }),
+            None
+        );
+        assert_eq!(
+            binds_alone(Evidence {
+                pie: Some(true),
+                ..libc
+            }),
+            Some(true)
+        );
+        let symbolic = Evidence {
+            symbolic: Some(true),
+            ..libc
+        };
+        assert_eq!(binds_alone(symbolic), Some(true));
+        assert_eq!(
+            binds_alone(Evidence {
+                unexported: true,
+                ..libc
+            }),
+            Some(true)
+        );
+    }
+
+    /// `DT_SYMBOLIC` and `DF_SYMBOLIC` state one fact: either set states it, and only both
+    /// read and clear deny it.
+    #[test]
+    fn symbolic_binding_is_either_statement_of_it() {
+        let read = [None, Some(false), Some(true)];
+        for (tag, flag) in read.iter().flat_map(|tag| read.map(|flag| (*tag, flag))) {
+            let expected = match (tag, flag) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), Some(false)) => Some(false),
+                _ => None,
+            };
+            assert_eq!(either(tag, flag), expected, "{tag:?} {flag:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_global_default_visibility_symbol_is_exported() {
+        assert!(!unexported(Binding::Global, Visibility::Default));
+        assert!(!unexported(Binding::Weak, Visibility::Default));
+        assert!(unexported(Binding::Local, Visibility::Default));
+        assert!(unexported(Binding::Global, Visibility::Hidden));
+        assert!(unexported(Binding::Global, Visibility::Protected));
+    }
 
     #[test]
     fn an_aps2_stream_steps_by_its_group_delta_or_by_each_relocation_own() {
