@@ -102,6 +102,7 @@ pub(crate) fn variadic_callsite_argument_count(
             .is_none_or(|early| *early == consumed),
         "the call's block and its values fold its format to different texts"
     );
+    unclassed(&consumed, format_argument_index)?;
     // A floating operand travels in the floating sequence, which this recovery walks only where
     // it shares positions with the integer one (Microsoft x64) or the tail is on the stack.
     if consumed.any_floating && !floating_tail_placed(machine_context) {
@@ -411,6 +412,25 @@ fn variadic_tail_on_stack(machine_context: &SourceMachineContext) -> bool {
         .is_some_and(|model| model.forms.variadic_on_stack)
 }
 
+/// A tail whose operands' classes the format does not all state refuses its count, as the
+/// counted read does (D826): one predicate, `PrintfConsumedArguments::classable`.
+fn unclassed(
+    consumed: &r2abi::format::PrintfConsumedArguments,
+    format_argument_index: usize,
+) -> Result<(), VariadicCallsiteArgumentCountRefusal> {
+    if consumed.classable() {
+        return Ok(());
+    }
+    r2il::refusal_evidence!(
+        "variadic-format-literal",
+        "format argument {format_argument_index} leaves a tail operand's class unstated (long double {}, gapped {}, {} operands)",
+        consumed.long_double,
+        consumed.gapped,
+        consumed.count
+    );
+    Err(VariadicCallsiteArgumentCountRefusal::UnclassedOperand)
+}
+
 /// Whether the convention places a floating tail operand: on the stack, or at a shared position.
 fn floating_tail_placed(machine_context: &SourceMachineContext) -> bool {
     variadic_tail_on_stack(machine_context)
@@ -450,6 +470,7 @@ pub(crate) fn merged_format_literal_argument_count(
         };
         let consumed = r2abi::format::printf_consumed_arguments(format)
             .map_err(|_| VariadicCallsiteArgumentCountRefusal::InvalidFormatString)?;
+        unclassed(&consumed, format_argument_index)?;
         if consumed.any_floating && !floating_tail_placed(machine_context) {
             r2il::refusal_evidence!(
                 "variadic-format-literal",
@@ -3500,6 +3521,27 @@ mod tests {
     use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
 
     use super::*;
+
+    /// The count refuses a tail the format leaves unclassed, by the one predicate (D826).
+    #[test]
+    fn a_count_refuses_a_tail_the_format_leaves_unclassed() {
+        let check = |format| {
+            unclassed(
+                &r2abi::format::printf_consumed_arguments(format).expect("a format"),
+                0,
+            )
+        };
+        assert_eq!(check("%d"), Ok(()));
+        let refusal = check("%2$d").expect_err("gapped");
+        assert_eq!(
+            refusal,
+            VariadicCallsiteArgumentCountRefusal::UnclassedOperand
+        );
+        assert_eq!(
+            (refusal.kind(), refusal.spelled()),
+            ("unclassed_operand", "a tail operand's class is unstated")
+        );
+    }
 
     /// A floor callee's `double` sixth formal is read at XMM0, and R9 comes after it (D546).
     #[test]

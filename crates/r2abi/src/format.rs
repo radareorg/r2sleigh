@@ -135,6 +135,17 @@ pub struct PrintfConsumedArguments {
     pub gapped: bool,
 }
 
+/// The most tail operands whose classes [`PrintfConsumedArguments::floating`] records.
+pub const CLASSED_OPERANDS: usize = 64;
+
+impl PrintfConsumedArguments {
+    /// Whether every tail operand's class is stated (D826): a `long double`, an operand no
+    /// positional conversion reads, or one past [`CLASSED_OPERANDS`] has no stated slot.
+    pub const fn classable(&self) -> bool {
+        !self.long_double && !self.gapped && self.count <= CLASSED_OPERANDS
+    }
+}
+
 /// Count the arguments a complete format consumes: `%%` none, a `*` width or precision one, and
 /// a conversion one; positional operands only where every consuming operand is positional.
 pub fn printf_consumed_arguments(
@@ -257,7 +268,19 @@ pub fn printf_consumed_arguments(
 
 #[cfg(test)]
 mod tests {
-    use super::{PrintfFormatRefusal, printf_consumed_arguments};
+    use super::{CLASSED_OPERANDS, PrintfFormatRefusal, printf_consumed_arguments};
+
+    /// A tail is classable only with no `long double`, no positional gap and at most
+    /// [`CLASSED_OPERANDS`] operands (D826).
+    #[test]
+    fn a_tail_is_classable_only_where_every_operand_has_a_class() {
+        let classable = |format: &str| printf_consumed_arguments(format).map(|c| c.classable());
+        assert_eq!(classable("%d %f"), Ok(true));
+        assert_eq!(classable("%Lf"), Ok(false));
+        assert_eq!(classable("%2$d"), Ok(false));
+        assert_eq!(classable(&"%d".repeat(CLASSED_OPERANDS)), Ok(true));
+        assert_eq!(classable(&"%d".repeat(CLASSED_OPERANDS + 1)), Ok(false));
+    }
 
     fn printf_consumed_argument_count(format: &str) -> Result<usize, PrintfFormatRefusal> {
         printf_consumed_arguments(format).map(|consumed| consumed.count)
