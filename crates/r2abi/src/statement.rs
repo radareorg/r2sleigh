@@ -43,6 +43,9 @@ pub struct Container {
     /// writing one place are composed in the order the loader applies them.
     /// What the file holds at any of these bytes is not what the program reads.
     pub loader_writes: Vec<LoaderWrite>,
+    /// Each table the container states the loader applies that could not be read, by its name
+    /// (`DT_RELA`), in the order read: while one is listed, `loader_writes` is open (I8, D840).
+    pub unread_loader_tables: Vec<&'static str>,
     pub entries: Vec<Entry>,
     /// Ranges of writable segments the loader makes read-only once it is
     /// done, sorted and disjoint: ELF's `PT_GNU_RELRO`, and a Mach-O segment
@@ -265,7 +268,8 @@ impl Container {
         write_at(&self.loader_writes, place)
     }
 
-    /// How long the bytes of `range` keep what the loader leaves there. `O(log S)`.
+    /// How long the bytes of `range` keep what the loader leaves there; a word no stated write
+    /// reaches is the file's only while every stated table was read (D840). `O(log S)`.
     pub fn permanence(&self, range: &Range<u64>) -> Permanence {
         if range.start >= range.end {
             return Permanence::ReadOnly;
@@ -287,7 +291,8 @@ impl Container {
                     .posture
                     .interpreter
                     .as_deref()
-                    .is_some_and(|path| !path.is_empty()) =>
+                    .is_some_and(|path| !path.is_empty())
+                    && self.unread_loader_tables.is_empty() =>
             {
                 Permanence::SealedByInterpreter
             }
@@ -674,6 +679,8 @@ pub enum SymbolVersion {
     },
     /// A version this image defines (`.gnu.version_d`), for a symbol it exports.
     Defined { version: std::sync::Arc<str> },
+    /// The version tables are stated but cannot be read, so nothing says what it binds (I9, D840).
+    Unreadable,
 }
 
 /// Where each symbol table states a symbol, by its index there; 32 bits each keep `Symbol` at
@@ -1120,14 +1127,6 @@ mod tests {
         assert_eq!(container.written_ranges(), [0x10..0x20, 0x40..0x48]);
     }
 
-    /// D837: a language nothing states is spelled apart from C; radare2's `c` is its spelling of C.
-    #[test]
-    fn an_unknown_language_is_not_spelled_c() {
-        assert_eq!(SourceLanguage::default(), SourceLanguage::Unknown);
-        assert_eq!(SourceLanguage::Unknown.spelled(), "unknown");
-        assert_eq!(SourceLanguage::C.spelled(), "c");
-    }
-
     /// D838: two sources of Go releases meet to what both admit; a contradiction is no answer.
     #[test]
     fn go_versions_meet_to_what_both_admit() {
@@ -1144,6 +1143,32 @@ mod tests {
             span((1, 23), None).meet(span((1, 20), None)),
             Some(span((1, 23), None))
         );
+    }
+
+    /// D837: a language nothing states is spelled apart from C; radare2's `c` is its spelling of C.
+    #[test]
+    fn an_unknown_language_is_not_spelled_c() {
+        assert_eq!(SourceLanguage::default(), SourceLanguage::Unknown);
+        assert_eq!(SourceLanguage::Unknown.spelled(), "unknown");
+        assert_eq!(SourceLanguage::C.spelled(), "c");
+    }
+
+    /// D840 (I8): while a stated loader table went unread, RELRO is not the interpreter's to seal.
+    #[test]
+    fn an_unread_loader_table_leaves_relro_unsealed() {
+        let relro = 0x2000..0x2010;
+        let container = |unread: Vec<&'static str>| Container {
+            sealed: vec![relro.clone()],
+            unread_loader_tables: unread,
+            posture: Posture {
+                interpreter: Some("/lib/ld.so".to_owned()),
+                ..Posture::default()
+            },
+            ..Container::default()
+        };
+        let of = |unread| container(unread).permanence(&(0x2000..0x2008));
+        assert_eq!(of(vec![]), Permanence::SealedByInterpreter);
+        assert_eq!(of(vec!["DT_RELA"]), Permanence::Sealed);
     }
 
     #[test]

@@ -23,15 +23,26 @@ use r2abi::statement::{
 
 use super::written;
 
+/// What the loader applies to one ELF image, as `read` finds it.
+pub(super) struct Applied {
+    pub relocations: Vec<Relocation>,
+    pub writes: Vec<LoaderWrite>,
+    pub ranges: Vec<Range<u64>>,
+    /// Each stated table no reading reached (D840).
+    pub unread: Vec<&'static str>,
+}
+
 /// Every relocation record the dynamic loader, or a static binary's own start-up, applies, in the order it applies them; what each writes; and the words the psABI reserves, which it writes with no record.
-pub(super) fn read(
-    file: &object::File<'_>,
-    pointer: u64,
-) -> (Vec<Relocation>, Vec<LoaderWrite>, Vec<Range<u64>>) {
+pub(super) fn read(file: &object::File<'_>, pointer: u64) -> Applied {
     match file {
         object::File::Elf32(file) => Elf::of(file, pointer).read(),
         object::File::Elf64(file) => Elf::of(file, pointer).read(),
-        _ => (Vec::new(), Vec::new(), Vec::new()),
+        _ => Applied {
+            relocations: Vec::new(),
+            writes: Vec::new(),
+            ranges: Vec::new(),
+            unread: Vec::new(),
+        },
     }
 }
 
@@ -99,6 +110,19 @@ enum Form {
     Crel,
 }
 
+impl Form {
+    /// The section type a table of this form is.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Rel => "SHT_REL",
+            Self::Rela => "SHT_RELA",
+            Self::Relr => "SHT_RELR",
+            Self::Packed { .. } => "SHT_ANDROID_REL",
+            Self::Crel => "SHT_CREL",
+        }
+    }
+}
+
 /// Where a table's symbol indices point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Symbols {
@@ -135,25 +159,49 @@ struct Elf<'f, 'data, E: FileHeader, R: object::ReadRef<'data>> {
     dynamic: &'data [E::Dyn],
     /// Whether `dynamic` was read to its terminating entry, so a tag it lacks is absent.
     dynamic_read: bool,
+    /// A `PT_DYNAMIC` is stated and its entries cannot be read (D840).
+    dynamic_unread: bool,
 }
 
 impl<'f, 'data, E: FileHeader, R: object::ReadRef<'data>> Elf<'f, 'data, E, R> {
     fn of(file: &'f ElfFile<'data, E, R>, pointer: u64) -> Self {
         let endian = file.endian();
         let dynamic = dynamic_entries(file);
+        let stated = (file.elf_program_headers().iter())
+            .any(|header| header.p_type(endian) == elf::PT_DYNAMIC);
         Self {
             file,
             endian,
             pointer,
             dynamic: dynamic.map_or(&[], |(entries, _)| entries),
             dynamic_read: dynamic.is_some_and(|(_, terminated)| terminated),
+            dynamic_unread: stated && dynamic.is_none(),
         }
     }
 
     /// Every record once, in application order, and every range written.
-    fn read(&self) -> (Vec<Relocation>, Vec<LoaderWrite>, Vec<Range<u64>>) {
-        let mut views = self.tabled();
-        views.extend(self.sectioned());
+    fn read(&self) -> Applied {
+        let (mut views, mut unread) = self.tabled();
+        let sectioned = self.sectioned();
+        // A table the program headers do not place is read where a section header places it.
+        unread.retain(|(_, address)| {
+            !(sectioned.iter()).any(|(view, at)| *at == Some(*address) && view.size > 0)
+        });
+        let mut unread: Vec<&'static str> = unread.into_iter().map(|(tag, _)| tag).collect();
+        views.extend(sectioned.into_iter().map(|(view, _)| view));
+        unread.extend(
+            (views.iter())
+                .filter(|view| {
+                    self.file
+                        .data()
+                        .read_bytes_at(view.offset, view.size)
+                        .is_err()
+                })
+                .map(|view| view.form.name()),
+        );
+        if self.dynamic_unread {
+            unread.insert(0, "PT_DYNAMIC");
+        }
         // A record is where its bytes are; the first view to reach it -- the
         // loader's own, where it has one -- says when it is applied.
         let mut seen: BTreeSet<Record> = BTreeSet::new();
@@ -186,7 +234,12 @@ impl<'f, 'data, E: FileHeader, R: object::ReadRef<'data>> Elf<'f, 'data, E, R> {
             None => (Vec::new(), Vec::new()),
         };
         stated.extend(writes);
-        (relocations, stated, ranges)
+        Applied {
+            relocations,
+            writes: stated,
+            ranges,
+            unread,
+        }
     }
 
     /// One `Reserved` word per pointer of `range`.
@@ -386,50 +439,68 @@ impl<'f, 'data, E: FileHeader, R: object::ReadRef<'data>> Elf<'f, 'data, E, R> {
         stated.collect()
     }
 
-    /// The tables the dynamic table names, as the loader reads them: through the program headers, whatever sections remain.
-    fn tabled(&self) -> Vec<View> {
+    /// The tables the dynamic table names, as the loader reads them: through the program headers,
+    /// whatever sections remain; and each it names that they do not place, with its address.
+    fn tabled(&self) -> (Vec<View>, Vec<(&'static str, u64)>) {
         let plt_rela = self.tag(elf::DT_PLTREL) == u64::try_from(elf::DT_RELA.0).ok();
         let tables = [
-            (DT_RELR, DT_RELRSZ, Form::Relr, 0),
-            (DT_ANDROID_RELR, DT_ANDROID_RELRSZ, Form::Relr, 0),
-            (elf::DT_RELA, elf::DT_RELASZ, Form::Rela, 1),
-            (elf::DT_REL, elf::DT_RELSZ, Form::Rel, 1),
+            ("DT_RELR", DT_RELR, DT_RELRSZ, Form::Relr, 0),
             (
+                "DT_ANDROID_RELR",
+                DT_ANDROID_RELR,
+                DT_ANDROID_RELRSZ,
+                Form::Relr,
+                0,
+            ),
+            ("DT_RELA", elf::DT_RELA, elf::DT_RELASZ, Form::Rela, 1),
+            ("DT_REL", elf::DT_REL, elf::DT_RELSZ, Form::Rel, 1),
+            (
+                "DT_ANDROID_RELA",
                 DT_ANDROID_RELA,
                 DT_ANDROID_RELASZ,
                 Form::Packed { addend: true },
                 1,
             ),
             (
+                "DT_ANDROID_REL",
                 DT_ANDROID_REL,
                 DT_ANDROID_RELSZ,
                 Form::Packed { addend: false },
                 1,
             ),
             (
+                "DT_JMPREL",
                 elf::DT_JMPREL,
                 elf::DT_PLTRELSZ,
                 if plt_rela { Form::Rela } else { Form::Rel },
                 2,
             ),
         ];
-        tables
-            .into_iter()
-            .filter_map(|(address, size, form, phase)| {
-                let (address, size) = (self.tag(address)?, self.tag(size)?);
-                Some(View {
-                    offset: self.offset_of(address, size)?,
+        let (mut views, mut unread) = (Vec::new(), Vec::new());
+        for (name, address, size, form, phase) in tables {
+            let Some(address) = self.tag(address) else {
+                continue;
+            };
+            // A table whose size or bytes no program header states is stated and unread.
+            let size = self.tag(size);
+            match size.map(|size| (size, self.offset_of(address, size))) {
+                Some((size, Some(offset))) => views.push(View {
+                    offset,
                     size,
                     form,
                     phase,
                     symbols: Symbols::Dynamic,
-                })
-            })
-            .collect()
+                }),
+                Some((0, None)) => {}
+                Some((_, None)) | None => unread.push((name, address)),
+            }
+        }
+        (views, unread)
     }
 
-    /// Every loaded relocation section: what a static binary's start-up applies, and the same tables again where the dynamic table names them.
-    fn sectioned(&self) -> Vec<View> {
+    /// Every loaded relocation section, with the address it states: what a static binary's
+    /// start-up applies, and the same tables again where the dynamic table names them.
+    fn sectioned(&self) -> Vec<(View, Option<u64>)> {
         let endian = self.endian;
         let table = self.file.elf_section_table();
         let mut views = Vec::new();
@@ -446,7 +517,7 @@ impl<'f, 'data, E: FileHeader, R: object::ReadRef<'data>> Elf<'f, 'data, E, R> {
                 continue;
             }
             let link = header.sh_link(endian);
-            views.push(View {
+            let view = View {
                 offset: header.sh_offset(endian).into(),
                 size: header.sh_size(endian).into(),
                 form,
@@ -455,7 +526,8 @@ impl<'f, 'data, E: FileHeader, R: object::ReadRef<'data>> Elf<'f, 'data, E, R> {
                     0 => Symbols::None,
                     link => Symbols::Section(object::SectionIndex(link as usize)),
                 },
-            });
+            };
+            views.push((view, Some(header.sh_addr(endian).into())));
         }
         views
     }
@@ -1269,17 +1341,19 @@ fn dynamic_entries<'data, E: FileHeader, R: object::ReadRef<'data>>(
     let mut headers = file.elf_program_headers().iter();
     let header = headers.find(|header| header.p_type(endian) == elf::PT_DYNAMIC)?;
     let offset: u64 = header.p_offset(endian).into();
-    let length = data
-        .len()
-        .ok()?
-        .saturating_sub(offset)
-        .min(header.p_filesz(endian).into());
+    let stated: u64 = header.p_filesz(endian).into();
+    let length = data.len().ok()?.saturating_sub(offset).min(stated);
     let entries = whole::<E::Dyn>(data.read_bytes_at(offset, length).ok()?);
-    // The loader reads to the terminating entry, whatever size the header claims.
+    // The loader reads to the terminating entry, whatever size the header claims; a table the
+    // file ends inside before one is unread (D840).
     let end = entries
         .iter()
         .position(|entry| entry.d_tag(endian) == elf::DT_NULL);
-    Some((&entries[..end.unwrap_or(entries.len())], end.is_some()))
+    match end {
+        Some(end) => Some((&entries[..end], true)),
+        None if length < stated => None,
+        None => Some((entries, false)),
+    }
 }
 
 /// How many bytes one record writes: a copy writes the whole object it names.

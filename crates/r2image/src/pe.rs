@@ -54,6 +54,8 @@ pub(crate) struct Read {
     pub exports: Vec<Exported>,
     /// Each import address table and each word a base relocation rewrites.
     pub written: Vec<Range<u64>>,
+    /// The loader's directories stated and not read to their end (D840).
+    pub unread: Vec<&'static str>,
     /// The `/GS` cookie's address, as the load configuration names it.
     pub security_cookie: Option<u64>,
 }
@@ -234,17 +236,11 @@ fn read_of<'data, Pe: ImageNtHeaders, R: ReadRef<'data>>(
     };
     let pointer = if file.is_64() { 8 } else { 4 };
     let (imports, mut written) = imports_of(&layout, data, &directory, pointer);
+    let mut unread = Vec::new();
     if let Some((rva, size)) = directory(pe::IMAGE_DIRECTORY_ENTRY_BASERELOC)
-        && let Some(bytes) = layout.bytes(data, rva)
+        && !based(&layout, data, rva, size, &mut written)
     {
-        let bytes = &bytes[..bytes.len().min(size as usize)];
-        let mut blocks = object::read::pe::RelocationBlockIterator::new(bytes);
-        while let Ok(Some(block)) = blocks.next() {
-            for relocation in block {
-                let start = layout.at(u64::from(relocation.virtual_address));
-                written.push(start..start.saturating_add(based_width(relocation.typ)));
-            }
-        }
+        unread.push("IMAGE_DIRECTORY_ENTRY_BASERELOC");
     }
     let security_cookie = security_cookie(&layout, data, &directory, pointer);
     let optional = file.nt_headers().optional_header();
@@ -262,7 +258,26 @@ fn read_of<'data, Pe: ImageNtHeaders, R: ReadRef<'data>>(
         entry,
         imports,
         written,
+        unread,
         security_cookie,
+    }
+}
+
+/// Each word the base relocation directory at `rva`, `size` bytes, rewrites, into `written`; whether the
+/// directory was read to its end (D840).
+fn based(layout: &Layout, data: &[u8], rva: u64, size: u64, written: &mut Vec<Range<u64>>) -> bool {
+    let bytes = layout.bytes(data, rva).unwrap_or(&[]);
+    let held = bytes.get(..usize::try_from(size).unwrap_or(usize::MAX));
+    let mut blocks = object::read::pe::RelocationBlockIterator::new(held.unwrap_or(bytes));
+    loop {
+        match blocks.next() {
+            Ok(Some(block)) => written.extend(block.map(|relocation| {
+                let start = layout.at(u64::from(relocation.virtual_address));
+                start..start.saturating_add(based_width(relocation.typ))
+            })),
+            Ok(None) => return held.is_some(),
+            Err(_) => return false,
+        }
     }
 }
 

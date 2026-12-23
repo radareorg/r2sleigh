@@ -10,6 +10,7 @@ pe_flat.exe         SectionAlignment 4 and no sections: the file is mapped as it
 pe_export_wrap.dll  a PE32 export at RVA 0xffffffff above base 0x1000000, which wraps to 0xffffff
 pe_export_ordinals.dll  two ordinal-only exports, NumberOfNames 0 beside a stale AddressOfNames and no ordinal table
 pe_delay_vc6.exe    a VC6 delay-load descriptor (dlattrRva clear), whose fields are addresses
+pe_basereloc.exe    one base relocation block: IMAGE_REL_BASED_HIGHLOW at RVA 0x1010 (D840)
 """
 
 import pathlib
@@ -159,6 +160,13 @@ def delay_vc6():
     return pe32([(b".data", data, 0x100, 0x200, 0x200, DATA, bytes(body))], entry=0, directories={13: (data, 0x40)})
 
 
+def basereloc():
+    # One block for the page at 0x1000, 12 bytes: its header, a HIGHLOW at 0x10, an ABSOLUTE pad.
+    body = bytearray(0x100)
+    struct.pack_into("<IIHH", body, 0x80, 0x1000, 12, 0x3010, 0)
+    return pe32([(b".data", 0x1000, 0x100, 0x200, 0x200, DATA, bytes(body))], entry=0, directories={5: (0x1080, 12)})
+
+
 if __name__ == "__main__":
     here = pathlib.Path(__file__).parent
     for name, build in [
@@ -171,6 +179,7 @@ if __name__ == "__main__":
         ("pe_export_wrap.dll", export_wrap),
         ("pe_export_ordinals.dll", export_ordinals),
         ("pe_delay_vc6.exe", delay_vc6),
+        ("pe_basereloc.exe", basereloc),
     ]:
         (here / name).write_bytes(build())
         print("wrote", name)

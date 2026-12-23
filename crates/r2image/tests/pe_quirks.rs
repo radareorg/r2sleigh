@@ -96,3 +96,23 @@ fn a_vc6_delay_descriptor_states_addresses() {
     assert_eq!(later.vaddr, 0x401080);
     assert_eq!(later.library.as_deref(), Some("late.dll"));
 }
+
+/// D840 (I8): a base relocation directory read to its end states each word it rewrites; one that
+/// runs past the bytes the file holds is unread, so no word of the image is the file's alone.
+#[test]
+fn a_base_relocation_directory_read_short_is_unread() {
+    let bytes = include_bytes!("data/pe_basereloc.exe");
+    let read = image(bytes);
+    assert!(read.container().unread_loader_tables.is_empty());
+    let written = read.container().written_ranges();
+    assert!(
+        written.iter().any(|range| range.contains(&0x401010)),
+        "{written:x?}"
+    );
+    let mut short = bytes.to_vec();
+    // The directory's size (optional header 0x58, directory 5 at +96+40): past the section.
+    short[0xe4..0xe8].copy_from_slice(&0x1000u32.to_le_bytes());
+    let short = image(&short);
+    let unread = &short.container().unread_loader_tables;
+    assert_eq!(unread, &["IMAGE_DIRECTORY_ENTRY_BASERELOC"]);
+}
