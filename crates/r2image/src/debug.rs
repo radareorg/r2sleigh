@@ -213,7 +213,7 @@ impl<'d, 'a> Units<'d, 'a> {
             .units
             .get(unit)
             .map_or(64, |unit| u32::from(unit.header.address_size()) * 8);
-        CDataModel::unix(bits)
+        CDataModel::unstated(bits)
     }
 }
 

@@ -893,7 +893,7 @@ mod tests {
                 ],
             }),
         );
-        let model = CDataModel::unix(64);
+        let model = CDataModel::unstated(64);
         assert_eq!(graph.size_bits(node, &model), Some(128));
         assert_eq!(graph.size_bits(next, &model), Some(64));
         assert_eq!(
@@ -910,7 +910,7 @@ mod tests {
             tag: "FILE".to_owned(),
         });
         let pointer = graph.add(Type::Pointer { target: file });
-        let model = CDataModel::unix(64);
+        let model = CDataModel::unstated(64);
         assert_eq!(graph.size_bits(file, &model), None);
         assert_eq!(graph.size_bits(pointer, &model), Some(64));
         assert_eq!(
@@ -1090,7 +1090,7 @@ mod tests {
                 target: loop_,
             },
         );
-        assert_eq!(graph.size_bits(loop_, &CDataModel::unix(64)), None);
+        assert_eq!(graph.size_bits(loop_, &CDataModel::unstated(64)), None);
         assert_eq!(
             graph.spelled(loop_).map(|s| s.resolved),
             Some(None),

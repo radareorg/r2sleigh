@@ -237,7 +237,7 @@ fn x86_64_declared(import: &str) -> String {
 }
 
 /// A row's `wchar_t` and `char` take the target's sign (AAPCS64 glibc unsigned, SysV x86-64
-/// signed); with no C library, nothing states `wchar_t` and its pointer passes as `void*` (D263).
+/// signed); with no C library no data model states `size_t`, so neither row is placed (D832).
 #[test]
 fn a_rows_wchar_t_and_char_are_the_targets() {
     assert_eq!(
@@ -253,10 +253,12 @@ fn a_rows_wchar_t_and_char_are_the_targets() {
         "uint64_t wcslen(const int32_t*);"
     );
     assert_eq!(x86_64_declared("strlen"), "uint64_t strlen(const char*);");
-    assert_eq!(
-        [a64_declared("wcslen", false), a64_declared("strlen", false)],
-        ["uint64_t wcslen(void*);", "uint64_t strlen(const char*);"]
-    );
+    for import in ["wcslen", "strlen"] {
+        let text = a64_declared(import, false);
+        let refused = format!("call to {import}: no declaration of its callee is stated");
+        assert!(text.contains(&refused), "{text}");
+        assert!(!text.contains(&format!(" {import}(")), "{text}");
+    }
 }
 
 /// `movsd xmm0, [rsp + 8]; movsd [rdi], xmm0; ret`: the ninth double stored through the pointer.

@@ -118,7 +118,8 @@ impl ConventionId {
             (Some("x86"), 64, _) => Some(Self::SysVAmd64),
             (Some("x86"), 32, _) => Some(Self::I386Cdecl),
             (Some("arm"), 64, Kernel::Darwin) => Some(Self::AppleArm64),
-            (Some("arm"), 64, _) => Some(Self::Aapcs64),
+            // Windows ARM64 departs from AAPCS64 (variadic floats in GPRs, no save area): no row yet.
+            (Some("arm"), 64, Kernel::Linux | Kernel::Unknown) => Some(Self::Aapcs64),
             (Some("arm"), 32, _) => Some(Self::Aapcs32),
             (Some("riscv"), 64, _) => Some(Self::RiscVLp64),
             _ => None,
@@ -1048,6 +1049,10 @@ mod tests {
         assert_eq!(arm64(Kernel::Darwin).row().save_area, None);
         assert_eq!(x64(Kernel::Windows).row().save_area, None);
         assert_eq!(arm64(Kernel::Darwin).radare2_name(), "arm64");
+        assert_eq!(
+            ConventionId::default_for("aarch64", 64, Kernel::Windows),
+            None
+        );
         assert!(ConventionId::default_for("mips", 32, Kernel::Linux).is_none());
     }
 

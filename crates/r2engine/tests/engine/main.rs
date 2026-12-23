@@ -16,6 +16,7 @@ mod chain_switch;
 mod containing;
 mod control;
 mod conventions;
+mod data_model;
 mod declared_data;
 mod declared_types;
 mod default_deny;

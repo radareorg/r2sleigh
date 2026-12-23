@@ -99,11 +99,13 @@ pub(crate) struct Restatement {
     pub(crate) member_calls: Vec<r2source::SourceCallSiteInterface>,
 }
 
-/// The target's C data model, or the Unix one at its pointer width where none is listed.
+/// The target's cited C data model; where no row lists the target, its address width alone, so
+/// a `long` or `size_t` has no width and its placement refuses (D832).
 fn model_of(target: &NativeTarget<'_>) -> CDataModel {
-    (target.data_model.copied()).unwrap_or(CDataModel::unix(crate::engine_effective_ptr_bits(
-        target.arch,
-    )))
+    match target.data_model {
+        Some(model) => *model,
+        None => CDataModel::unstated(crate::engine_effective_ptr_bits(target.arch)),
+    }
 }
 
 /// The witness a direct call to an import carries (D431): an import runs under the program's own

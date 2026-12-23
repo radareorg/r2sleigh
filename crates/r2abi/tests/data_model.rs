@@ -19,10 +19,18 @@ const TARGETS: &[(&str, &str, u32, CLibrary)] = &[
     ("arm-linux-gnueabihf", "arm", 32, CLibrary::Glibc),
     ("armv7a-linux-androideabi", "arm", 32, CLibrary::Bionic),
     ("riscv64-linux-gnu", "riscv64", 64, CLibrary::Glibc),
+    ("aarch64-pc-windows-msvc", "aarch64", 64, CLibrary::Ucrt),
+    ("i686-pc-windows-msvc", "x86", 32, CLibrary::Ucrt),
+    ("thumbv7-pc-windows-msvc", "arm", 32, CLibrary::Ucrt),
+    ("x86_64-linux-musl", "x86-64", 64, CLibrary::Musl),
+    ("i386-linux-musl", "x86", 32, CLibrary::Musl),
+    ("aarch64-linux-musl", "aarch64", 64, CLibrary::Musl),
+    ("arm-linux-musleabihf", "arm", 32, CLibrary::Musl),
+    ("riscv64-linux-musl", "riscv64", 64, CLibrary::Musl),
 ];
 
-/// `clang -target T -dM -E -x c /dev/null` (Apple clang 21.0.0): `__CHAR_UNSIGNED__`, `__WCHAR_TYPE__`,
-/// `__SIZEOF_WCHAR_T__`, `__SIZEOF_LONG__` and `__SIZEOF_POINTER__`.
+/// `clang -target T -dM -E -x c /dev/null` (Apple clang 21.0.0; Windows and musl, Ubuntu clang 18): its
+/// `__CHAR_UNSIGNED__`, `__WCHAR_TYPE__`, `__SIZEOF_WCHAR_T__`, `__SIZEOF_LONG__`, `__SIZEOF_POINTER__`.
 const RECORDED: &[(&str, bool, &str, u32, u32, u32)] = &[
     ("x86_64-linux-gnu", false, "int", 4, 8, 8),
     ("x86_64-linux-android", false, "int", 4, 8, 8),
@@ -36,6 +44,14 @@ const RECORDED: &[(&str, bool, &str, u32, u32, u32)] = &[
     ("arm-linux-gnueabihf", true, "unsigned int", 4, 4, 4),
     ("armv7a-linux-androideabi", true, "unsigned int", 4, 4, 4),
     ("riscv64-linux-gnu", true, "int", 4, 8, 8),
+    ("aarch64-pc-windows-msvc", false, "unsigned short", 2, 4, 8),
+    ("i686-pc-windows-msvc", false, "unsigned short", 2, 4, 4),
+    ("thumbv7-pc-windows-msvc", false, "unsigned short", 2, 4, 4),
+    ("x86_64-linux-musl", false, "int", 4, 8, 8),
+    ("i386-linux-musl", false, "int", 4, 4, 4),
+    ("aarch64-linux-musl", true, "unsigned int", 4, 8, 8),
+    ("arm-linux-musleabihf", true, "unsigned int", 4, 4, 4),
+    ("riscv64-linux-musl", true, "int", 4, 8, 8),
 ];
 
 /// The compiler's model, read from its predefined macros.
@@ -82,7 +98,7 @@ impl Defined {
         Self {
             plain_char: row.plain_char.expect("a row states char's sign"),
             wide_char: row.wide_char.expect("a row states wchar_t"),
-            long_bits: row.long_bits,
+            long_bits: row.long_bits.expect("a row states long"),
             pointer_bits: row.pointer_bits,
         }
     }
@@ -149,10 +165,12 @@ fn every_row_agrees_with_the_compiler_here() {
 fn a_target_no_row_lists_states_no_sign() {
     assert_eq!(CDataModel::of("x86-64", 64, CLibrary::Unknown), None);
     assert_eq!(CDataModel::of("mips", 32, CLibrary::Glibc), None);
-    let unlisted = CDataModel::unix(64);
+    let unlisted = CDataModel::unstated(64);
     assert_eq!(unlisted.kind(ScalarKind::PlainChar), None);
     assert_eq!(unlisted.kind(ScalarKind::WideChar), None);
     assert_eq!(unlisted.bits(Width::WideChar), None);
+    assert_eq!(unlisted.bits(Width::Long), None);
+    assert_eq!(unlisted.bits(Width::Pointer), None);
     assert_eq!(
         unlisted.kind(ScalarKind::Unsigned),
         Some(ScalarKind::Unsigned)

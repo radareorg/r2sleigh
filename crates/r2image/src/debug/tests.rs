@@ -70,7 +70,7 @@ fn local<'a>(prototype: &'a Prototype, name: &str) -> &'a Local {
         .unwrap_or_else(|| panic!("no local {name}"))
 }
 
-const LP64: CDataModel = CDataModel::unix(64);
+const ADDRESS_64: CDataModel = CDataModel::unstated(64);
 
 #[test]
 fn a_declared_signature_is_read_with_its_own_spellings() {
@@ -173,7 +173,7 @@ fn a_local_array_and_a_local_struct_are_declared_whole() {
         graph.get(record.members[1].ty),
         Some(&Type::Pointer { target: node })
     );
-    assert_eq!(graph.size_bits(record.members[2].ty, &LP64), Some(64));
+    assert_eq!(graph.size_bits(record.members[2].ty, &ADDRESS_64), Some(64));
 }
 
 /// A parameter the compiler keeps in the frame states where, and that is the
@@ -334,7 +334,7 @@ fn a_bit_field_a_flexible_array_a_union_and_an_enum_keep_their_layouts() {
         Some(Type::Enum { tag: Some(tag), .. }) if tag == "colour"
     ));
     assert_eq!(
-        graph.size_bits(read_flags.parameters[2].ty, &LP64),
+        graph.size_bits(read_flags.parameters[2].ty, &ADDRESS_64),
         Some(32)
     );
 }

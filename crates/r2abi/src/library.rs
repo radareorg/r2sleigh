@@ -1109,7 +1109,7 @@ mod tests {
     fn the_cxx_runtime_is_declared_as_its_mangling_and_the_abi_state() {
         let rows = LibraryRows::embedded(CLibrary::Unknown);
         let graph = rows.graph();
-        let model = crate::CDataModel::unix(64);
+        let model = *crate::CDataModel::of("x86-64", 64, CLibrary::Glibc).expect("SysV x86-64");
         let row = |name: &str| rows.row(LibraryId::CxxRuntime, name).expect(name);
         let size = |name: &str| {
             let prototype = rows.prototype(row(name));
@@ -1231,7 +1231,7 @@ mod tests {
         let rows = LibraryRows::embedded(CLibrary::Glibc);
         let graph = rows.graph();
         let fwrite = prototype(&rows, CLibrary::Glibc, "fwrite");
-        let model = crate::CDataModel::unix(64);
+        let model = *crate::CDataModel::of("x86-64", 64, CLibrary::Glibc).expect("SysV x86-64");
         assert_eq!(graph.size_bits(fwrite.return_type, &model), Some(64));
         let stream = fwrite.parameters.last().expect("a stream");
         let Some(Type::Pointer { target }) = graph.resolved(stream.ty) else {

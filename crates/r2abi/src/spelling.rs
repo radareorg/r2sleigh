@@ -493,7 +493,7 @@ mod tests {
             graph.get(*target),
             Some(Type::Opaque { keyword: Keyword::Typedef, tag }) if tag == "FILE"
         ));
-        assert_eq!(graph.size_bits(file, &CDataModel::unix(64)), Some(64));
+        assert_eq!(graph.size_bits(file, &CDataModel::unstated(64)), Some(64));
     }
 
     /// The handle row: `FILE` names glibc's tag and keeps its name over it.
@@ -512,7 +512,7 @@ mod tests {
             graph.get(*target),
             Some(Type::Opaque { keyword: Keyword::Struct, tag }) if tag == "_IO_FILE"
         ));
-        assert_eq!(graph.size_bits(file, &CDataModel::unix(64)), Some(64));
+        assert_eq!(graph.size_bits(file, &CDataModel::unstated(64)), Some(64));
         assert_eq!(
             graph.spelled(file).map(|s| s.declared).as_deref(),
             Some("FILE *")
@@ -537,12 +537,20 @@ mod tests {
     fn a_platform_name_for_an_integer_has_the_width_the_target_gives_it() {
         let mut graph = TypeGraph::new();
         let size = read("size_t", &mut graph, &Reading::of(CLibrary::Unknown));
-        assert_eq!(graph.size_bits(size, &CDataModel::unix(64)), Some(64));
-        assert_eq!(graph.size_bits(size, &CDataModel::unix(32)), Some(32));
+        let lp64 = CDataModel::of("x86-64", 64, CLibrary::Glibc).expect("SysV x86-64");
+        let ilp32 = CDataModel::of("x86", 32, CLibrary::Glibc).expect("SysV i386");
+        let llp64 = CDataModel::of("aarch64", 64, CLibrary::Ucrt).expect("Windows ARM64");
+        assert_eq!(graph.size_bits(size, lp64), Some(64));
+        assert_eq!(graph.size_bits(size, ilp32), Some(32));
+        assert_eq!(graph.size_bits(size, llp64), Some(64));
         let long = read("unsigned long", &mut graph, &Reading::of(CLibrary::Unknown));
-        assert_eq!(graph.size_bits(long, &CDataModel::unix(32)), Some(32));
+        assert_eq!(graph.size_bits(long, ilp32), Some(32));
+        assert_eq!(graph.size_bits(long, llp64), Some(32));
+        // A target no row lists states neither (D832): its address width is no `long`.
+        assert_eq!(graph.size_bits(size, &CDataModel::unstated(64)), None);
+        assert_eq!(graph.size_bits(long, &CDataModel::unstated(64)), None);
         let mode = read("mode_t", &mut graph, &Reading::of(CLibrary::LibSystem));
-        assert_eq!(graph.size_bits(mode, &CDataModel::unix(64)), Some(16));
+        assert_eq!(graph.size_bits(mode, &CDataModel::unstated(64)), Some(16));
     }
 
     #[test]

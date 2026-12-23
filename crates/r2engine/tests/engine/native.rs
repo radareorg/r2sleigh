@@ -98,6 +98,10 @@ struct Machine {
     conventions: BTreeMap<&'static str, Under>,
     imports: Imports,
     declarations: r2abi::Declarations,
+    /// The architecture family and address width the data model is read for.
+    family: (String, u32),
+    /// The platform's cited C data model, as the engine reads it (`CDataModel::of`).
+    data_model: Option<&'static r2abi::CDataModel>,
 }
 
 /// One convention's model and the specification it reads.
@@ -115,10 +119,10 @@ impl Machine {
     fn on(sleigh: &str, family: &str, bits: u32, platform: Platform) -> Self {
         let embedded =
             Embedded::new(r2sleigh_lift::embedded_machine(sleigh).expect("embedded machine"));
+        // A platform r2abi states no convention for (Windows on arm64, D832) has no model.
         let under = |platform: Platform, specification: &str| {
             let compiler = LanguageProfile::parse(specification).expect("parses");
-            let id =
-                ConventionId::default_for(family, bits, platform.kernel()).expect("a convention");
+            let id = ConventionId::default_for(family, bits, platform.kernel())?;
             let (kernel, library) = (platform.kernel(), platform.library());
             let model = convention_model(
                 &embedded.arch,
@@ -127,10 +131,10 @@ impl Machine {
                 &compiler,
                 id.row(),
             );
-            Under {
+            Some(Under {
                 convention: std::sync::Arc::new(model.expect("the convention's model")),
                 compiler,
-            }
+            })
         };
         // A Mach-O runs under the language's Apple compiler where it names one, as the engine picks it.
         let toolchain = match platform {
@@ -139,14 +143,13 @@ impl Machine {
                 .unwrap_or(embedded.compiler_spec),
             _ => embedded.compiler_spec,
         };
-        let default = under(platform, toolchain);
+        let default = under(platform, toolchain).expect("a convention");
         let name = default.convention.id.radare2_name();
         let mut conventions = BTreeMap::from([(name, default)]);
-        if let Some(windows) = embedded.compiler_spec_of("windows") {
-            let ms = under(Platform::Windows, windows);
-            if ms.convention.id.radare2_name() != name {
-                conventions.insert(ms.convention.id.radare2_name(), ms);
-            }
+        let windows = embedded.compiler_spec_of("windows");
+        let ms = windows.and_then(|windows| under(Platform::Windows, windows));
+        if let Some(ms) = ms.filter(|ms| ms.convention.id.radare2_name() != name) {
+            conventions.insert(ms.convention.id.radare2_name(), ms);
         }
         Self {
             embedded,
@@ -158,7 +161,18 @@ impl Machine {
                 Linkage::one_c_library(),
             ),
             declarations: r2abi::Declarations::default(),
+            family: (family.to_owned(), bits),
+            data_model: r2abi::CDataModel::of(family, bits, platform.library()),
         }
+    }
+
+    /// The machine reading glibc's rows, `extra` mangled names among them, under glibc's data model.
+    fn glibc<const N: usize>(&mut self, extra: [&str; N]) {
+        let mut rows = LibraryRows::embedded(CLibrary::Glibc);
+        rows.read_mangled(extra);
+        self.imports = Imports::new(rows, CLibrary::Glibc, Linkage::one_c_library());
+        let (family, bits) = &self.family;
+        self.data_model = r2abi::CDataModel::of(family, *bits, CLibrary::Glibc);
     }
 
     /// The machine under its default convention.
@@ -181,7 +195,7 @@ impl Machine {
             dwarf: &self.embedded.dwarf,
             imports: &self.imports,
             declarations: &self.declarations,
-            data_model: None,
+            data_model: self.data_model,
             premises: r2engine::native::accepted_premises(),
         }
     }
@@ -712,7 +726,7 @@ fn a_staged_return_line_names_the_return_instruction() {
 /// takes the declared slot's type (D262), so the argument passes with no cast.
 #[test]
 fn a_staged_call_passes_a_declared_import_its_declared_types() {
-    let machine = Machine::new("x86-64", "x86-64", 64);
+    let machine = Machine::on("x86-64", "x86-64", 64, Platform::Linux);
     let target = machine.target();
     let response = decompile(&target, &Importing, BASE).expect("decompile");
     let text = response.output.text();
@@ -801,7 +815,7 @@ impl Program for Texts {}
 /// bytes it does not state as text as the number it is.
 #[test]
 fn a_staged_call_passes_a_proven_string_as_a_literal() {
-    let machine = Machine::new("x86-64", "x86-64", 64);
+    let machine = Machine::on("x86-64", "x86-64", 64, Platform::Linux);
     let target = machine.target();
     let response = decompile(&target, &Texts, BASE).expect("decompile");
     let text = response.output.text();
@@ -885,7 +899,7 @@ impl Program for PagedText {}
 /// preparation, the first sealed and never collected: the call still passes it as a literal.
 #[test]
 fn an_aarch64_page_and_offset_pass_the_text_they_fold_to() {
-    let machine = Machine::new("aarch64", "aarch64", 64);
+    let machine = Machine::on("aarch64", "aarch64", 64, Platform::Linux);
     let target = machine.target();
     let response = decompile(&target, &PagedText, BASE).expect("decompile");
     let text = response.output.text();
@@ -976,7 +990,7 @@ fn text_bytes_passed_where_no_declaration_takes_characters_stay_an_address() {
 
 #[test]
 fn a_declared_prototype_gives_an_import_its_arguments() {
-    let machine = Machine::new("x86-64", "x86-64", 64);
+    let machine = Machine::on("x86-64", "x86-64", 64, Platform::Linux);
     let target = machine.target();
     let response = decompile(&target, &Importing, BASE).expect("decompile");
 
@@ -1056,9 +1070,7 @@ fn a_mangled_import_takes_the_parameters_its_name_states() {
     let base = decompile(&target, &MangledImporting, BASE).expect("decompile");
     let base = base.output.text().to_owned();
     assert!(base.contains("the import has no declaration"), "{base}");
-    let mut rows = LibraryRows::embedded(CLibrary::Glibc);
-    rows.read_mangled(["_ZNSo9_M_insertImEERSoT_"]);
-    machine.imports = Imports::new(rows, CLibrary::Glibc, Linkage::one_c_library());
+    machine.glibc(["_ZNSo9_M_insertImEERSoT_"]);
     let target = machine.target();
     let response = decompile(&target, &MangledImporting, BASE).expect("decompile");
     let text = response.output.text();
@@ -1144,9 +1156,7 @@ impl Program for CallsImport {}
 /// The rendered caller of `name` under rows read from its mangled name.
 fn rendered_calling(bytes: &'static [u8], name: &'static str) -> String {
     let mut machine = Machine::new("x86-64", "x86-64", 64);
-    let mut rows = LibraryRows::embedded(CLibrary::Glibc);
-    rows.read_mangled([name]);
-    machine.imports = Imports::new(rows, CLibrary::Glibc, Linkage::one_c_library());
+    machine.glibc([name]);
     let target = machine.target();
     let program = CallsImport { bytes, name };
     let response = decompile(&target, &program, BASE).expect("decompile");
@@ -1262,9 +1272,7 @@ const AARCH64_CALLS_AN_IMPORT: &[u8] = &[
 #[test]
 fn an_aarch64_mangled_import_places_its_parameters_and_declares_the_carrier() {
     let mut machine = Machine::on("aarch64", "aarch64", 64, Platform::Linux);
-    let mut rows = LibraryRows::embedded(CLibrary::Glibc);
-    rows.read_mangled(["_Z3fooi"]);
-    machine.imports = Imports::new(rows, CLibrary::Glibc, Linkage::one_c_library());
+    machine.glibc(["_Z3fooi"]);
     let program = CallsImport {
         bytes: AARCH64_CALLS_AN_IMPORT,
         name: "_Z3fooi",

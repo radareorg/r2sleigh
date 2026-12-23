@@ -636,7 +636,7 @@ mod tests {
         });
         let parameter = graph.add(Type::Pointer { target: constant });
 
-        let mut interned = Interned::new(&graph, CDataModel::unix(64));
+        let mut interned = Interned::new(&graph, CDataModel::unstated(64));
         let value = interned.value(parameter, 8).expect("a pointer is placed");
         let local = interned.object(int).expect("an int is placed");
         let placed = interned.finish().expect("the graph states");
@@ -695,7 +695,7 @@ mod tests {
             members: vec![],
         }));
         let pointer = graph.add(Type::Pointer { target: anonymous });
-        let mut interned = Interned::new(&graph, CDataModel::unix(64));
+        let mut interned = Interned::new(&graph, CDataModel::unstated(64));
         let pointer = interned.value(pointer, 8).expect("the pointer is placed");
         assert!(interned.object(anonymous).is_none());
         let int = interned.value(int, 8).expect("the int is placed");
@@ -745,11 +745,11 @@ mod tests {
         let parameter = rows.prototype(strlen).parameters[0].ty;
         let aarch64 = *CDataModel::of("aarch64", 64, CLibrary::Glibc).expect("AAPCS64 glibc");
         let x86_64 = *CDataModel::of("x86-64", 64, CLibrary::Glibc).expect("SysV glibc");
-        let unix = CDataModel::unix(64);
+        let unstated = CDataModel::unstated(64);
         let of = |model| converted(rows.graph(), parameter, model);
         assert_eq!(of(aarch64), char_pointer(Signedness::Unsigned));
         assert_eq!(of(x86_64), char_pointer(Signedness::Signed));
-        assert_eq!(of(unix), char_pointer(Signedness::Unknown));
+        assert_eq!(of(unstated), char_pointer(Signedness::Unknown));
         let mut graph = TypeGraph::new();
         let stated = graph.add(Type::Scalar(Scalar {
             kind: ScalarKind::Signed,
@@ -822,7 +822,7 @@ mod tests {
         let parameter = graph.add(Type::Pointer { target: record });
         let named = CTypeLike::named("node", CTypeLike::Struct("node".to_owned()));
         assert_eq!(
-            converted(&graph, parameter, CDataModel::unix(64)),
+            converted(&graph, parameter, CDataModel::unstated(64)),
             CTypeLike::Pointer(Box::new(named))
         );
     }
@@ -847,7 +847,7 @@ mod tests {
             name: "T".to_owned(),
             target: double,
         });
-        let mut interned = Interned::new(&graph, CDataModel::unix(64));
+        let mut interned = Interned::new(&graph, CDataModel::unstated(64));
         let (first, second) = (interned.node(scoped), interned.node(outer));
         assert_ne!(first, second, "the second `T` is not the first's node");
         assert_eq!(
@@ -894,7 +894,7 @@ mod tests {
             graph.add(Type::Pointer { target: code })
         };
         let (through_scoped, through_outer) = (code(&mut graph, scoped), code(&mut graph, outer));
-        let mut interned = Interned::new(&graph, CDataModel::unix(64));
+        let mut interned = Interned::new(&graph, CDataModel::unstated(64));
         interned.node(scoped);
         let target = |interned: &mut Interned<'_>, pointer| {
             let id = interned.node(pointer).expect("a pointer");
