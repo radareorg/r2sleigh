@@ -45,12 +45,20 @@ pub(super) fn read(file: &object::File<'_>, data: &[u8]) -> Read {
     )
 }
 
+/// The segments whose chained starts were not read: every one, or those the image's starts list.
+enum Unread {
+    All,
+    Segments(Vec<usize>),
+}
+
 /// One segment as its load command places it.
 struct Segment {
     vmaddr: u64,
     fileoff: u64,
     filesize: u64,
     writable: bool,
+    /// `SG_READ_ONLY`: written by dyld's fixups, then sealed.
+    sealed: bool,
 }
 
 /// One section as its load command states it: its type, and where it indexes the indirect symbol table.
@@ -73,8 +81,8 @@ struct Macho<'d> {
     /// In load-command order, which is how the opcode streams number them.
     segments: Vec<Segment>,
     sections: Vec<Section>,
-    /// `LC_DYLD_CHAINED_FIXUPS`, and its file offset.
-    chained: Option<(&'d [u8], u64)>,
+    /// `LC_DYLD_CHAINED_FIXUPS`, and its file offset; `Some(None)` where the command's span is unreadable.
+    chained: Option<Option<(&'d [u8], u64)>>,
     /// `LC_DYLD_INFO`: the rebase stream, then the bind, weak bind and lazy bind streams, each with its file offset.
     opcodes: Vec<(&'d [u8], u64, Stream)>,
     /// `LC_DYSYMTAB`'s external and local relocations, each with its file offset.
@@ -179,6 +187,7 @@ impl<'d> Macho<'d> {
             fileoff: segment.fileoff(endian).into(),
             filesize: segment.filesize(endian).into(),
             writable: segment.initprot(endian).contains(macho::VM_PROT_WRITE),
+            sealed: segment.flags(endian).contains(macho::SG_READ_ONLY),
         });
         for section in segment.sections(endian, sections).unwrap_or_default() {
             let (first_indirect, stride) = reserved(section);
@@ -217,7 +226,8 @@ impl<'d> Macho<'d> {
                     linkedit.dataoff.get(endian),
                     u64::from(linkedit.datasize.get(endian)),
                 );
-                self.chained = span(data, offset, size).map(|bytes| (bytes, u64::from(offset)));
+                self.chained =
+                    Some(span(data, offset, size).map(|bytes| (bytes, u64::from(offset))));
             }
             LoadCommandVariant::DyldInfo(info) => {
                 let stream = |offset: &object::U32<_>, size: &object::U32<_>, kind| {
@@ -268,9 +278,12 @@ impl<'d> Macho<'d> {
 
     fn read(&self) -> Read {
         let mut found = Found::default();
-        if let Some((fixups, offset)) = self.chained {
-            self.chains(fixups, offset, &mut found);
-        }
+        let unread = match self.chained {
+            None => Unread::Segments(Vec::new()),
+            Some(None) => Unread::All,
+            Some(Some((fixups, offset))) => self.chains(fixups, offset, &mut found),
+        };
+        found.ranges.extend(self.unread_segments(unread));
         for (stream, offset, kind) in &self.opcodes {
             self.stream(stream, *offset, *kind, &mut found);
         }
@@ -469,52 +482,76 @@ impl<'d> Macho<'d> {
         found
     }
 
-    /// Every fixup of every chain `dyld_chained_fixups_header` starts.
-    fn chains(&self, fixups: &[u8], base: u64, found: &mut Found) {
+    /// Every fixup of every chain `dyld_chained_fixups_header` starts, and the segments whose
+    /// starts it could not read.
+    fn chains(&self, fixups: &[u8], base: u64, found: &mut Found) -> Unread {
         let (Some(starts), Some(header)) = (self.u32(fixups, 4), self.header()) else {
-            return;
+            return Unread::All;
         };
         let imports = self.chained_imports(fixups, base);
-        let Some(image) = usize::try_from(starts)
+        let image = usize::try_from(starts)
             .ok()
-            .and_then(|starts| fixups.get(starts..))
+            .and_then(|starts| fixups.get(starts..));
+        let Some((image, count)) = image.and_then(|image| Some((image, self.u32(image, 0)?)))
         else {
-            return;
+            return Unread::All;
         };
-        let count = self.u32(image, 0).unwrap_or(0);
+        let mut unread = Vec::new();
         for index in 0..count as usize {
-            let offset = self.u32(image, 4 + 4 * index).unwrap_or(0) as usize;
-            if let Some(segment) = image.get(offset..).filter(|_| offset != 0) {
-                self.segment_chains(segment, header, &imports, found);
+            let read = match self.u32(image, 4 + 4 * index).map(|offset| offset as usize) {
+                Some(0) => true,
+                Some(offset) => (image.get(offset..))
+                    .is_some_and(|segment| self.segment_chains(segment, header, &imports, found)),
+                None => false,
+            };
+            if !read {
+                unread.push(index);
             }
         }
+        Unread::Segments(unread)
     }
 
-    /// The chains of one `dyld_chained_starts_in_segment`, one per page it lists.
+    /// The file-backed bytes of the segments `unread` names, which dyld may write through unread
+    /// fixups; every writable or `SG_READ_ONLY` one for [`Unread::All`] (ROADMAP D830).
+    fn unread_segments(&self, unread: Unread) -> Vec<Range<u64>> {
+        let covered = |(index, segment): &(usize, &Segment)| match &unread {
+            Unread::All => segment.writable || segment.sealed,
+            Unread::Segments(indexes) => indexes.contains(index),
+        };
+        (self.segments.iter().enumerate())
+            .filter(covered)
+            .map(|(_, segment)| written(segment.vmaddr, segment.filesize))
+            .collect()
+    }
+
+    /// The chains of one `dyld_chained_starts_in_segment`, one per page it lists; `false` where
+    /// its own fields cannot be read. An unreadable page start leaves that page written.
     fn segment_chains(
         &self,
         starts: &[u8],
         header: u64,
         imports: &[(String, bool, i64)],
         found: &mut Found,
-    ) {
+    ) -> bool {
         let (Some(page_size), Some(format), Some(offset), Some(pages)) = (
             self.u16(starts, 4),
             self.u16(starts, 6),
             self.u64(starts, 8),
             self.u16(starts, 20),
         ) else {
-            return;
+            return false;
         };
         let size = u64::from(page_size);
         for page in 0..usize::from(pages) {
-            let Some(start) = self
-                .u16(starts, 22 + 2 * page)
-                .filter(|start| *start != 0xffff)
-            else {
-                continue;
-            };
             let base = header.wrapping_add(offset).wrapping_add(page as u64 * size);
+            let start = match self.u16(starts, 22 + 2 * page) {
+                Some(0xffff) => continue,
+                Some(start) => start,
+                None => {
+                    found.ranges.push(written(base, size));
+                    continue;
+                }
+            };
             let Some(chain) = Chain::of(format) else {
                 // A pointer format this reader does not decode: every byte of the page may be written.
                 found.ranges.push(written(base, size));
@@ -526,6 +563,7 @@ impl<'d> Macho<'d> {
                 self.chain(chain, at..base.saturating_add(size), chained, found);
             }
         }
+        true
     }
 
     /// Where a page's chains begin: one offset, or a list the high bit points into.
@@ -1166,12 +1204,14 @@ mod tests {
                     fileoff: 0,
                     filesize: 0,
                     writable: false,
+                    sealed: false,
                 },
                 Segment {
                     vmaddr: 0x4000,
                     fileoff: 0x4000,
                     filesize: 0x100,
                     writable: true,
+                    sealed: false,
                 },
             ],
             sections: Vec::new(),
@@ -1181,6 +1221,52 @@ mod tests {
             indirect: None,
             symtab: None,
         }
+    }
+
+    /// Unreadable fixups leave written what dyld may write through them (ROADMAP D830): every
+    /// writable or sealed segment when nothing is read, else the segments whose starts are unread.
+    #[test]
+    fn unread_fixups_leave_their_segments_written() {
+        let mut macho = macho(&[]);
+        let segment = |vmaddr, writable, sealed| Segment {
+            vmaddr,
+            fileoff: vmaddr,
+            filesize: 0x100,
+            writable,
+            sealed,
+        };
+        macho.segments = vec![
+            segment(0x1000, false, false),
+            segment(0x2000, true, true),
+            segment(0x3000, true, false),
+            segment(0x4000, false, true),
+        ];
+        let all = [0x2000..0x2100, 0x3000..0x3100, 0x4000..0x4100];
+        assert_eq!(macho.unread_segments(Unread::All), all);
+        assert_eq!(
+            macho.unread_segments(Unread::Segments(vec![0, 2])),
+            [0x1000..0x1100, 0x3000..0x3100]
+        );
+    }
+
+    /// A page whose start cannot be read is written whole, at its own place in the segment.
+    #[test]
+    fn a_page_start_past_the_starts_leaves_that_page_written() {
+        let macho = macho(&[]);
+        // dyld_chained_starts_in_segment: page_size 0x4000, format 6 (64-bit offset), segment
+        // offset 0x8000, three pages; page 0 has no fixups and the other starts are cut off.
+        let mut starts = vec![0u8; 24];
+        starts[4..6].copy_from_slice(&0x4000u16.to_le_bytes());
+        starts[6..8].copy_from_slice(&6u16.to_le_bytes());
+        starts[8..16].copy_from_slice(&0x8000u64.to_le_bytes());
+        starts[20..22].copy_from_slice(&3u16.to_le_bytes());
+        starts[22..24].copy_from_slice(&0xffffu16.to_le_bytes());
+        let mut found = Found::default();
+        assert!(macho.segment_chains(&starts, 0x1_0000_0000, &[], &mut found));
+        assert_eq!(
+            found.ranges,
+            [0x1_0000_c000..0x1_0001_0000, 0x1_0001_0000..0x1_0001_4000]
+        );
     }
 
     #[test]

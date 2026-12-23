@@ -27,6 +27,24 @@ fn a_chained_fixup_is_a_write_whatever_its_file_word_says() {
     );
 }
 
+/// `manual_limits_O0` with `starts_offset` (file 0x8004) or `dataoff` (file 960) out of range: dyld
+/// still writes `__DATA_CONST`, so all of it is written and none is a stated word (ROADMAP D830).
+#[test]
+fn chained_fixups_that_cannot_be_read_leave_their_segments_written() {
+    let limits = include_bytes!("../../../tests/fixtures/manual_limits_O0");
+    for (at, word) in [(0x8004usize, 0xffff_fff0u32), (960, 0xffff_ff00)] {
+        let mut broken = limits.to_vec();
+        broken[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        assert_eq!(writes(&broken), [(0x1_0000_4000, 0x1_0000_8000)], "{at:#x}");
+        let image = r2image::Image::parse(broken).expect("the fixture parses");
+        let stated = image.container().loader_write_at(0x1_0000_4020);
+        assert_eq!(
+            stated.map(|write| &write.kind),
+            Some(&r2image::WriteKind::Unknown)
+        );
+    }
+}
+
 /// Two `GLOB_DAT` slots, then the link map and resolver words no relocation names, then one `JUMP_SLOT`.
 #[test]
 fn an_elf_writes_its_relocated_slots_and_the_table_words_its_abi_reserves() {
