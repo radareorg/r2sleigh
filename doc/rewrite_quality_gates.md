@@ -139,9 +139,12 @@ Reading failures
 ## Round 20 lints (D836)
 
 - `FACT_DEFAULT` (deny, `fact_default.rs`): a `Default` impl or derive for
-  r2source's `Known`, `Account` or `Absence`, or a defaulting `Option` or
+  a type that holds r2source's `Known`, `Held`, `Account`, `Absence` or
+  `ProvenAbsent` (itself, a generic argument, or a field of the crate's own types),
+  or a defaulting `Option` or
   `Result` combinator (`unwrap_or`, `unwrap_or_else`, `unwrap_or_default`,
-  `map_or`, `map_or_else`, `or`, `or_else`, `is_none_or`), in method or path-call
+  `map_or`, `map_or_else`, `or`, `or_else`, `is_none_or`, `is_some_and`,
+  `is_ok_and`), in method or path-call
   form, that yields one of
   them or reads a value out of `Known::value` or `Known::granted`, directly or
   through immutable `let` bindings, outside tests. A missing fact is `Known::Unknown` with its reason, or a

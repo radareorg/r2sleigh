@@ -31,6 +31,10 @@ pub mod confidence {
         Open(C),
     }
 
+    pub struct Held<T>(T);
+
+    pub struct ProvenAbsent;
+
     pub enum Absence<C> {
         Proven,
         Unknown(C),

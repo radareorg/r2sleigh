@@ -1,4 +1,5 @@
 // aux-build:r2source.rs
+#![allow(dead_code)]
 
 extern crate r2source;
 
@@ -12,10 +13,31 @@ enum Language {
 
 struct Cause;
 
-// A wrapper of the contract may default: it is not the contract.
+// A type that holds no evidence may default: it is not the contract.
 #[derive(Default)]
 struct Settings {
     width: u8,
+}
+
+// A type that holds a fact, however deep, may not: its default mints the fact's answer.
+#[derive(Default)]
+struct ProofClauses {
+    arity: Option<Known<u8, Cause>>,
+}
+
+#[derive(Default)]
+struct Clauses {
+    each: Vec<(u8, Proofs)>,
+}
+
+struct Proofs {
+    accounts: Box<[Account<Cause>]>,
+}
+
+impl Default for Proofs {
+    fn default() -> Self {
+        Self { accounts: Box::new([]) }
+    }
 }
 
 fn defaults(
@@ -46,13 +68,16 @@ fn defaults(
     let _ = maybe.unwrap_or(Account::Complete);
     let _ = also.map_or(Account::Complete, |account| account);
     let _ = Option::unwrap_or(None::<Account<Cause>>, Account::Complete);
+    // A decision over an unknown is a default too: `is_some_and` answers `false` for it.
+    let _ = fact.value().is_some_and(|l| *l == Language::C);
+    let _ = fact.value().ok_or(Cause).is_ok_and(|l| *l == Language::C);
     // A plain option that never was a fact may default.
     let _ = width.unwrap_or(8);
     let _ = width.map_or(8, |width| width);
     let plain = width;
     let _ = plain.unwrap_or(8);
     let _ = Option::unwrap_or(width, 8);
-    let _ = fact.value().is_some_and(|l| *l == Language::C);
+    let _ = width.is_some_and(|width| width == 8);
     let _ = Settings::default().width;
 }
 
