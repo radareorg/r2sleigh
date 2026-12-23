@@ -273,7 +273,7 @@ pub struct Emission {
     /// The bytes one level of indentation takes.
     indent: usize,
     /// The proof line's typed clauses, which its text was spelled from (D621).
-    clauses: crate::render::proof::ProofClauses,
+    clauses: Option<crate::render::proof::ProofClauses>,
     /// Each break point of the definition, by line then offset, as it was written (D620).
     breaks: Vec<BreakPoint>,
 }
@@ -308,13 +308,17 @@ impl Emission {
         self.proof_line
     }
 
-    /// The proof line's typed clauses: what a typed reader counts where the text is not read.
-    pub const fn proof_clauses(&self) -> &crate::render::proof::ProofClauses {
-        &self.clauses
+    /// The proof line's typed clauses: what a typed reader counts where the text is not read; none
+    /// where no body was rendered, such as an import stub's declaration (D833).
+    pub const fn proof_clauses(&self) -> Option<&crate::render::proof::ProofClauses> {
+        self.clauses.as_ref()
     }
 
     pub(crate) fn with_clauses(self, clauses: crate::render::proof::ProofClauses) -> Self {
-        Self { clauses, ..self }
+        Self {
+            clauses: Some(clauses),
+            ..self
+        }
     }
 
     /// Each line of the definition's instructions, ascending, past the unit's prelude: `O(lines)`.
@@ -781,7 +785,7 @@ impl<'c> CodeGenerator<'c> {
             references: std::mem::take(&mut self.references),
             breaks: break_points(&definition, &std::mem::take(&mut self.breaks)),
             definition,
-            clauses: crate::render::proof::ProofClauses::default(),
+            clauses: None,
         }
     }
 

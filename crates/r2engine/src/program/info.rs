@@ -179,12 +179,9 @@ impl FunctionInfo {
                     header: (sealed.result_header(word_bits).carrier())
                         .map(r2types::unproven_result),
                 }),
-            result_premises: match sealed.return_type() {
-                Some(fact) if !fact.is_unproven() => {
-                    (artifact.function().result_premises().iter().copied()).collect()
-                }
-                _ => Vec::new(),
-            },
+            result_premises: (sealed.return_type())
+                .and_then(|fact| fact.standing(artifact))
+                .map_or_else(Vec::new, |standing| standing.premises()),
             locals,
             frame,
             noreturn,

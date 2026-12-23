@@ -57,9 +57,9 @@ pub use function_facts::{
     CalleeDeclaration, CallsiteRenderDisposition, CallsiteRenderFact, CertifiedEntity,
     ControlBlockAssumptionFact, FunctionCallRenderFacts, FunctionCallsiteFacts,
     FunctionControlFacts, FunctionFacts, FunctionRenderFacts, ImportStub, InterprocSummaryView,
-    MemoryAccessRenderFact, PredicateComparisonFact, ReturnTypeEvidence, ReturnTypeFact,
-    ReturnTypeRefusal, ReturnValueRenderFact, SourceOwnedCalleeSignature, SourceOwnedFunctionFacts,
-    UnprovenCause, admissible_declaration_type, admit_declaration_type,
+    MemoryAccessRenderFact, PredicateComparisonFact, ResultStanding, ReturnTypeEvidence,
+    ReturnTypeFact, ReturnTypeRefusal, ReturnValueRenderFact, SourceOwnedCalleeSignature,
+    SourceOwnedFunctionFacts, UnprovenCause, admissible_declaration_type, admit_declaration_type,
     declaration_type_width_bits, unread_slot,
 };
 pub use parameter_types::{

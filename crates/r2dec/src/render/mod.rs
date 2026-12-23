@@ -192,16 +192,13 @@ fn verdict(
     };
     let unassigned = unassigned.as_deref().unwrap_or_default();
     let unsolved = proof::UnsolvedRanges::of(input.artifact());
-    proof::ProofClauses::of(c, unassigned, arity, result_verdict(input, c), unsolved)
+    proof::ProofClauses::of(c, unassigned, arity, result_verdict(input), unsolved)
 }
 
 /// The result's verdict as the function's interface and return fact state it.
-fn result_verdict(input: &RenderInput<'_>, c: &CFunction) -> proof::ResultVerdict {
-    let unproven = (input.return_type())
-        .filter(|fact| fact.is_unproven())
-        .map(r2types::ReturnTypeFact::unproven_cause);
+fn result_verdict(input: &RenderInput<'_>) -> proof::ResultVerdict {
     proof::ResultVerdict {
-        state: proof::ResultState::of(unproven, c.ret_type == crate::ast::CType::Void),
+        state: proof::ResultState::of(input.return_type(), input.artifact()),
         second_open: input.open_second_result(),
         integer_lane_unread: input.integer_lane_unread_only(),
         disputed: input.body_disputed_lanes(),

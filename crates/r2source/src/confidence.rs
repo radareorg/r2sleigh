@@ -612,7 +612,7 @@ impl Confidence {
     }
 
     /// How strongly the fact holds with no premise granted: a premise caps it at assumed (D836).
-    pub(crate) fn ungranted_grade(&self) -> Grade {
+    pub fn ungranted_grade(&self) -> Grade {
         if self.premises.is_empty() {
             self.grade()
         } else {

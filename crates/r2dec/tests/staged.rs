@@ -899,7 +899,11 @@ fn verdict(artifact: SsaArtifact) -> (String, r2dec::ProofClauses) {
     let input = r2dec::render::RenderInput::new(&facts, 64);
     let rendered = r2dec::render::render(&input, &Unbounded).expect("a rendering");
     let (function, _) = rendered.into_parts();
-    let clauses = function.emission().proof_clauses().clone();
+    let clauses = function
+        .emission()
+        .proof_clauses()
+        .expect("a body's verdict")
+        .clone();
     (function.text().to_owned(), clauses)
 }
 
@@ -966,7 +970,10 @@ fn a_function_declared_to_return_nothing_states_a_void_result() {
     });
     let artifact = prepared_returning(&[block], r2ssa::SourceFunctionReturn::Void);
     let (text, clauses) = verdict(artifact);
-    assert_eq!(clauses.result().state, r2dec::ResultState::Void, "{text}");
+    assert!(
+        matches!(clauses.result().state, r2dec::ResultState::Void(_)),
+        "{text}"
+    );
     assert_eq!(clauses.marked(), 0, "{text}");
 }
 
@@ -2006,6 +2013,82 @@ fn a_parameter_handed_only_to_an_unproven_slot_is_unproven_with_its_cause() {
     );
     assert!(
         text.contains("parameter 0 is unproven (HandedUnproven)"),
+        "{text}"
+    );
+}
+
+/// A tail no call-site interface reads is `Refused`: the header is the carrier typedef, never a
+/// plain word, and the verdict `refused` at grade unknown, never proven (D833, the audit's D3).
+#[test]
+fn a_refused_tail_call_result_is_the_carrier_typedef_with_a_refused_verdict() {
+    let callee = Varnode::new(r2il::SpaceId::Ram, Calling::TARGET, 8);
+    let mut block = R2ILBlock::new(0x1000, 5);
+    block.push_from(
+        R2ILOp::Branch {
+            target: callee.clone(),
+        },
+        0x1000,
+    );
+    let identity = r2ssa::SourceCallSiteIdentity::new(
+        0x1000,
+        r2ssa::CanonicalStorageId::from_varnode(&callee),
+    );
+    let rax = r2ssa::SourceFunctionReturn::Register {
+        storage: register(RAX),
+    };
+    let own = widths_returning(rax).with_closed_result(r2source::SourceClosedDecision {
+        result: Some(r2source::SourceClosedResult::Read(
+            r2source::SourceReadLanes::Float { bytes: 8 },
+        )),
+        integer_unread: false,
+        through_slot: false,
+    });
+    let arch = arch_with_eax();
+    let inputs = r2ssa::DecompileInputs {
+        arch: Some(&arch),
+        function_interface: Some(own),
+        conventions: Some(sysv_passing_in(&[RDI])),
+        tail_call_identities: vec![identity],
+        ..Default::default()
+    };
+    let artifact = SsaArtifact::for_decompile_with(&[block], inputs)
+        .expect("prepared")
+        .with_name("sym.staged");
+    let request = r2types::TypeAnalysisRequest::new(
+        Arc::new(artifact),
+        r2types::ParsedExternalContext::default(),
+    )
+    .expect("a request");
+    let facts = (r2types::build_source_owned_type_analysis(request).expect("an analysis"))
+        .finalize_for_decompile()
+        .expect("sealed facts");
+    let refused = r2types::ReturnTypeRefusal::UnreadTailCall;
+    let fact = facts.return_type();
+    let stated = match fact {
+        Some(r2types::ReturnTypeFact::Refused { refusal, .. }) => Some(*refusal),
+        _ => None,
+    };
+    assert_eq!(stated, Some(refused), "{fact:?}");
+    let input = r2dec::render::RenderInput::new(&facts, 64);
+    let rendered = r2dec::render::render(&input, &Unbounded).expect("a rendering");
+    let (function, _) = rendered.into_parts();
+    let clauses = function
+        .emission()
+        .proof_clauses()
+        .expect("a body's verdict");
+    let text = function.text();
+    assert!(
+        text.starts_with("r2sleigh_result_u64 sym_staged("),
+        "{text}"
+    );
+    assert_eq!(
+        clauses.result().state,
+        r2dec::ResultState::Refused(refused),
+        "{text}"
+    );
+    assert_eq!(clauses.result().state.grade(), r2source::Grade::Unknown);
+    assert!(
+        text.contains("the result is refused (UnreadTailCall)"),
         "{text}"
     );
 }

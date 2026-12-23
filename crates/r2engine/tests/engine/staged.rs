@@ -141,17 +141,18 @@ fn an_effect_before_the_jump_keeps_a_stub_a_body() {
     assert!(!text.contains("import stub at"), "{text}");
 }
 
-/// A stub is one jump through the slot the loader fills with `_Exit`. r2engine's route decides it
-/// once, and the rendering is the import's declaration, never a body forwarding through it.
+/// A stub jumps through the slot the loader fills with `_Exit`: it renders the import's
+/// declaration, never a body, and states no verdict, never `void` with no parameters (D833).
 #[test]
 fn an_import_stub_is_its_import_s_declaration() {
     let mut program = OpenProgram::of(Literal::plt());
-    let text = program
+    let output = program
         .rendered(PLT_STUB)
         .expect("it renders")
         .response
-        .output
-        .into_text();
+        .output;
+    assert_eq!(output.proof_clauses(), None, "a stub has no verdict");
+    let text = output.into_text();
     assert!(
         text.contains(&format!("import stub at {PLT_STUB:#x}")) && text.contains("`_Exit`"),
         "{text}"

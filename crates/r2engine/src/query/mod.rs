@@ -20,7 +20,6 @@ pub mod proved;
 pub mod records;
 pub mod references;
 pub mod replay;
-pub mod result;
 
 pub use decode::{instructions, listing};
 
@@ -95,6 +94,8 @@ pub use r2ssa::dense::{element_visits as scans, element_visits_by_site as scan_s
 pub use r2ssa::{CallBoundaryRefusal, UnstatedImport, VariadicCallsiteArgumentCountRefusal};
 /// The call-read work counted in a `work-meter` build (D436, D432).
 pub use r2ssa::{CallReadsMeter, call_reads_built};
+/// What a `ret` line says of the result: the one standing `afi` reads, r2types' (D584).
+pub use r2types::ResultStanding;
 pub use records::{
     Annotation, AnnotationKind, Answered, ArgumentSlot, CallArgument, Callee, Decoders,
     Instruction, Line, Listing, Memory, Operand, Parameters, Register, Registers, Semantics,
@@ -103,7 +104,6 @@ pub use records::{
 pub use references::{
     Claim, Coverage, Gap, Reference, References, ReferencesTo, Referring, Role, Unread,
 };
-pub use result::ResultStanding;
 
 /// How much work a request permits.
 ///

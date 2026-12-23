@@ -293,6 +293,7 @@ pub(crate) fn note_unproven_constructs(
     if let Some(cause) = unproven {
         note_unproven(&mut detail, func, cause);
     }
+    note_unclaimed_result(&mut detail, &result.state);
     note_unproven_parameters(&mut detail, parameters);
     note_disputed(&mut detail, &result.disputed);
     note_layouts(&mut detail, conflicting, laid_out);
@@ -380,6 +381,22 @@ fn note_unproven(detail: &mut String, func: &CFunction, cause: Option<r2types::U
     );
     if residual > 0 {
         let _ = write!(detail, ", {residual} unproven-return residual");
+    }
+}
+
+/// A result no type may be claimed for, or no return fact states, is named, never read as proven
+/// (D833).
+fn note_unclaimed_result(detail: &mut String, state: &ResultState) {
+    match state {
+        ResultState::Refused(refusal) => {
+            let refusal = r2types::ResultStanding::refusal_name(*refusal);
+            let _ = write!(
+                detail,
+                "; the result is refused ({refusal}): no type is claimed"
+            );
+        }
+        ResultState::Unstated => detail.push_str("; no return fact states the result"),
+        ResultState::Void(_) | ResultState::Decided(_) | ResultState::Unproven(_) => {}
     }
 }
 
@@ -662,40 +679,74 @@ fn note_unassigned_reads(detail: &mut String, clauses: &ProofClauses) {
     }
 }
 
-/// The parameters as the header lists them: how many, and where they are only a floor, at least
-/// how many and why; `unclassed` is the first formal whose C class is unknown (D661).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The parameters as the header lists them: how many, a floor's count and causes, the first
+/// formal no C class is known for (D661); no `Default`, a count is only what a rendering states.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Arity {
     pub parameters: usize,
     pub floor: Option<(usize, Vec<r2source::SourceFloorCause>)>,
     pub unclassed: Option<u32>,
 }
 
-/// What the function returns, as its interface states it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// What the function returns, as r2types' sealed return fact stands (`r2types::ResultStanding`).
+/// No `Default`: a result nothing stated is `Unstated`, never `void` or decided (D833).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResultState {
-    /// No result: the declaration is `void` and nothing leaves it unproven.
-    #[default]
-    Void,
-    Proven,
+    /// `void` is decided, on this confidence.
+    Void(r2source::Confidence),
+    /// A type is decided, on this confidence.
+    Decided(r2source::Confidence),
     /// Unproven, for the cause given; `None` where no return is reached.
     Unproven(Option<r2types::UnprovenCause>),
+    /// No type may be claimed (`r2types::ReturnTypeFact::Refused`).
+    Refused(r2types::ReturnTypeRefusal),
+    /// No sealed return fact answers, or a decided one states no basis.
+    Unstated,
 }
 
 impl ResultState {
-    /// The state of a result unproven for `unproven`'s cause, else proven unless declared `void`.
-    pub(crate) const fn of(unproven: Option<Option<r2types::UnprovenCause>>, void: bool) -> Self {
-        match unproven {
-            Some(cause) => Self::Unproven(cause),
-            None if void => Self::Void,
-            None => Self::Proven,
+    /// The state of the sealed return `fact`, read through its one standing.
+    pub(crate) fn of(
+        fact: Option<&r2types::ReturnTypeFact>,
+        artifact: &r2ssa::SsaArtifact,
+    ) -> Self {
+        let Some(fact) = fact else {
+            return Self::Unstated;
+        };
+        match fact.standing(artifact) {
+            Some(r2types::ResultStanding::Decided(confidence))
+                if fact.decided() == Some(&r2types::CTypeLike::Void) =>
+            {
+                Self::Void(confidence)
+            }
+            Some(r2types::ResultStanding::Decided(confidence)) => Self::Decided(confidence),
+            Some(r2types::ResultStanding::Unproven(cause)) => Self::Unproven(cause),
+            Some(r2types::ResultStanding::Refused(refusal)) => Self::Refused(refusal),
+            None => Self::Unstated,
         }
+    }
+
+    /// The confidence a decided result rests on; none where nothing is decided.
+    pub const fn confidence(&self) -> Option<&r2source::Confidence> {
+        match self {
+            Self::Void(confidence) | Self::Decided(confidence) => Some(confidence),
+            Self::Unproven(_) | Self::Refused(_) | Self::Unstated => None,
+        }
+    }
+
+    /// How strongly the result is known: a decided one's grade with no premise granted, else
+    /// unknown (D833).
+    pub fn grade(&self) -> r2source::Grade {
+        self.confidence().map_or(
+            r2source::Grade::Unknown,
+            r2source::Confidence::ungranted_grade,
+        )
     }
 }
 
 /// The result's verdict: its state, the second register left open, the integer register alone
 /// decided unread (D440) and the lanes the body disputes (D331).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultVerdict {
     pub state: ResultState,
     pub second_open: bool,
@@ -705,16 +756,19 @@ pub struct ResultVerdict {
 
 impl ResultVerdict {
     const fn unproven(&self) -> Option<Option<r2types::UnprovenCause>> {
-        match self.state {
-            ResultState::Unproven(cause) => Some(cause),
-            _ => None,
+        match &self.state {
+            ResultState::Unproven(cause) => Some(*cause),
+            ResultState::Void(_)
+            | ResultState::Decided(_)
+            | ResultState::Refused(_)
+            | ResultState::Unstated => None,
         }
     }
 }
 
-/// The interface verdict the proof line is spelled from and a typed response carries, `O(clauses)`
-/// (doc/adr-decompiler-rewrite.md, "The verdict as typed data").
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The interface verdict the proof line and a typed response read, `O(clauses)`; no `Default`, a
+/// unit with no body has none (doc/adr-decompiler-rewrite.md, "The verdict as typed data"; D833).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProofClauses {
     marked: usize,
     arity: Arity,
@@ -1065,7 +1119,7 @@ mod tests {
             floor: Some((2, vec![r2source::SourceFloorCause::UnresolvedTransfer])),
             unclassed: None,
         };
-        let clauses = ProofClauses::of(&func, &reads, arity, ResultVerdict::default(), None);
+        let clauses = ProofClauses::of(&func, &reads, arity, void_result(), None);
         assert_eq!(clauses.marked(), 1);
         let groups = (clauses.unassigned().iter()).map(|(cause, reads)| (*cause, reads.len()));
         let groups = groups.collect::<Vec<_>>();
@@ -1094,15 +1148,65 @@ mod tests {
         }
     }
 
-    /// The result state the verdict carries, from the return fact (D724).
+    /// A test's verdict stating no parameters.
+    const fn no_parameters() -> Arity {
+        Arity {
+            parameters: 0,
+            floor: None,
+            unclassed: None,
+        }
+    }
+
+    /// A test's verdict of a `void` the boundary certified.
+    fn void_result() -> ResultVerdict {
+        ResultVerdict {
+            state: ResultState::Void(r2source::Basis::Certified.into()),
+            second_open: false,
+            integer_lane_unread: false,
+            disputed: Vec::new(),
+        }
+    }
+
+    /// The result state reads the sealed fact's standing: none sealed is unstated, never `void`; a
+    /// refusal and an unproven result grade unknown, never proven (D724, D833).
     #[test]
     fn the_result_state_reads_the_return_fact() {
-        assert_eq!(ResultState::of(None, true), ResultState::Void);
-        assert_eq!(ResultState::of(None, false), ResultState::Proven);
-        assert_eq!(
-            ResultState::of(Some(None), false),
-            ResultState::Unproven(None)
-        );
+        let mut block = r2il::R2ILBlock::new(0x1000, 1);
+        block.push(r2il::R2ILOp::Return {
+            target: r2il::Varnode::register(0x40, 8),
+        });
+        let artifact = r2ssa::SsaArtifact::raw(&[block], None).expect("an artifact");
+        assert_eq!(ResultState::of(None, &artifact), ResultState::Unstated);
+        let unproven = r2types::ReturnTypeFact::Unproven {
+            carrier: None,
+            cause: None,
+            spelled: false,
+        };
+        let state = ResultState::of(Some(&unproven), &artifact);
+        assert_eq!(state, ResultState::Unproven(None));
+        let refusal = r2types::ReturnTypeRefusal::UntypedReturn;
+        let refused = r2types::ReturnTypeFact::Refused {
+            refusal,
+            carrier: Some(r2types::CTypeLike::uint(64)),
+        };
+        let refused = ResultState::of(Some(&refused), &artifact);
+        assert_eq!(refused, ResultState::Refused(refusal));
+        for state in [ResultState::Unstated, state, refused] {
+            assert_eq!(state.grade(), r2source::Grade::Unknown, "{state:?}");
+        }
+        let void = r2types::ReturnTypeFact::Decided {
+            ty: r2types::CTypeLike::Void,
+            by: r2types::ReturnTypeEvidence::VoidBoundary,
+        };
+        let void = ResultState::of(Some(&void), &artifact);
+        assert_eq!(void, ResultState::Void(r2source::Basis::Certified.into()));
+        assert_eq!(void.grade(), r2source::Grade::Proven);
+        let solved = r2types::ReturnTypeFact::Decided {
+            ty: r2types::CTypeLike::uint(64),
+            by: r2types::ReturnTypeEvidence::Exits,
+        };
+        let solved = ResultState::of(Some(&solved), &artifact);
+        assert_eq!(solved, ResultState::Decided(r2source::Basis::Solved.into()));
     }
 
     /// The clause follows the decision: every Read is read whatever leaves the result unproven, a
@@ -1146,8 +1250,7 @@ mod tests {
         let line = |result| {
             let mut func = CFunction::new("f", crate::ast::CType::uint(32));
             func.body.push(CStmt::Break);
-            let clauses =
-                ProofClauses::of(&func, &[], Arity::default(), ResultVerdict::default(), None);
+            let clauses = ProofClauses::of(&func, &[], no_parameters(), void_result(), None);
             let parameters = (&clauses, (0, 0, 0), &[][..], &[][..]);
             let ledger = ledger(result);
             note_unproven_constructs(&mut func, Some(&ledger), 0, 0, 0, parameters, 0);
@@ -1171,9 +1274,9 @@ mod tests {
         func.params_known = false;
         let arity = Arity {
             unclassed: Some(0),
-            ..Arity::default()
+            ..no_parameters()
         };
-        let clauses = ProofClauses::of(&func, &[], arity, ResultVerdict::default(), None);
+        let clauses = ProofClauses::of(&func, &[], arity, void_result(), None);
         let parameters = (&clauses, (0, 0, 0), &[][..], &[][..]);
         note_unproven_constructs(&mut func, None, 0, 0, 0, parameters, 0);
         let mut codegen =
@@ -1222,9 +1325,9 @@ mod tests {
         {
             assert_eq!(unsolved.kind(), kind);
             let mut func = func.clone();
-            let verdict = ResultVerdict::default();
+            let verdict = void_result();
             let some = Some(unsolved.clone());
-            let clauses = ProofClauses::of(&func, &[], Arity::default(), verdict, some);
+            let clauses = ProofClauses::of(&func, &[], no_parameters(), verdict, some);
             assert_eq!(clauses.unsolved_ranges(), Some(&unsolved));
             let parameters = (&clauses, (0, 0, 0), &[][..], &[][..]);
             note_unproven_constructs(&mut func, None, 0, 0, 0, parameters, 0);

@@ -2217,6 +2217,7 @@ mod tests {
             "result": {
                 "state": "unproven",
                 "cause": "Written",
+                "grade": "unknown",
                 "second_open": false,
                 "integer_lane_unread": false,
             },

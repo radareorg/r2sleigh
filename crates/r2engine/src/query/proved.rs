@@ -9,9 +9,9 @@ use r2ssa::{
 };
 
 use super::records::{AnnotationKind, Answered, ArgumentSlot, CallArgument, Operand, Trips};
-use super::result::ResultStanding;
 use crate::native::Prepared;
 use r2source::confidence::{Basis, Confidence, Fact, NeverProof};
+use r2types::ResultStanding;
 
 /// A prepared function, with every claim its certificates anchor at an instruction, by the line it is on.
 pub struct Proved<'a> {
@@ -200,7 +200,7 @@ impl Anchored {
         if fact.decided() == Some(&r2types::CTypeLike::Void) {
             return;
         }
-        let Some(standing) = ResultStanding::of(fact, artifact) else {
+        let Some(standing) = fact.standing(artifact) else {
             return;
         };
         let graph = artifact.graph();

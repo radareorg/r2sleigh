@@ -1188,7 +1188,7 @@ impl EngineRendering {
     /// The proof line's typed clauses, where the C tier wrote one (D621).
     pub fn proof_clauses(&self) -> Option<&r2dec::ProofClauses> {
         match self {
-            Self::Function(rendered) => Some(rendered.emission().proof_clauses()),
+            Self::Function(rendered) => rendered.emission().proof_clauses(),
             Self::Listing { .. } => None,
         }
     }

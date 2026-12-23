@@ -26,7 +26,7 @@ pub struct FormalClasses {
 pub enum ResultHeader<'a> {
     /// The decided type, or an unproven result's carrier of no C integer width.
     Declared(&'a CTypeLike),
-    /// An unproven result's carrier `bits` wide: the header spells [`crate::unproven_result`], a
+    /// An unproven or refused carrier `bits` wide: the header spells [`crate::unproven_result`], a
     /// return converts to `declared`.
     Carrier { declared: &'a CTypeLike, bits: u32 },
     /// Nothing decided: the unsigned machine word this wide.
@@ -189,24 +189,27 @@ impl SourceOwnedFunctionFacts {
         formals
     }
 
-    /// The class the function's own result is returned in, as a call to itself reads it: the
-    /// decided type's, the unsigned machine word's where nothing is decided; `None` for `void`.
+    /// The class a call to itself reads the result in: the decided type's, else the unsigned word;
+    /// `None` for `void` and for a refused result, which has no class (D833).
     pub fn result_class(&self, ptr_bits: u32) -> Option<MachineType> {
-        match self.return_type().and_then(ReturnTypeFact::decided) {
-            Some(CTypeLike::Void) => None,
-            Some(ty) => ty.bits(ptr_bits).and_then(|bits| passed_class(ty, bits)),
-            None => Some(integer(ptr_bits)),
+        match self.return_type() {
+            Some(ReturnTypeFact::Refused { .. }) => None,
+            fact => match fact.and_then(ReturnTypeFact::decided) {
+                Some(CTypeLike::Void) => None,
+                Some(ty) => ty.bits(ptr_bits).and_then(|bits| passed_class(ty, bits)),
+                None => Some(integer(ptr_bits)),
+            },
         }
     }
 
-    /// The definition's result type: an unproven result's carrier as the typedef that claims no C
-    /// type (doc/adr-scratch-result.md, "Rendering of Unproven"), the declared type, else the word.
+    /// The header's result type: an unproven or refused result's carrier typedef, claiming no C
+    /// type (doc/adr-scratch-result.md, "Rendering of Unproven"; D833), else declared, else the word.
     pub fn result_header(&self, ptr_bits: u32) -> ResultHeader<'_> {
         let fact = self.return_type();
         let declared = fact.and_then(ReturnTypeFact::declared);
         match declared {
             Some(declared @ CTypeLike::Int { bits, .. })
-                if fact.is_some_and(ReturnTypeFact::is_unproven)
+                if fact.is_some_and(|fact| fact.decided().is_none())
                     && matches!(bits, 8 | 16 | 32 | 64) =>
             {
                 ResultHeader::Carrier {

@@ -102,10 +102,18 @@ pub(crate) struct FloorJson {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ResultJson {
-    /// `void`, `proven` or `unproven`.
+    /// `void`, `decided`, `unproven`, `refused` or `unstated` (`r2dec::ResultState`).
     state: &'static str,
-    /// Why an unproven result is (`UnprovenCause::name`); `None` where no return is reached.
+    /// Why an unproven result is (`UnprovenCause::name`), or why a refused one is; `None` where no
+    /// return is reached.
     cause: Option<&'static str>,
+    /// `ResultState::grade`: a decided result's grade with no premise granted, else `unknown`.
+    grade: &'static str,
+    /// What a decided result rests on, and what it takes for granted (D833).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    basis: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    premises: Vec<&'static str>,
     second_open: bool,
     integer_lane_unread: bool,
     /// The lanes whose body contradicts the kept declaration (D331).
@@ -166,16 +174,27 @@ impl ArityJson {
 
 impl ResultJson {
     fn of(result: &r2dec::ResultVerdict) -> Self {
-        let (state, cause) = match result.state {
-            r2dec::ResultState::Void => ("void", None),
-            r2dec::ResultState::Proven => ("proven", None),
-            r2dec::ResultState::Unproven(cause) => {
-                ("unproven", cause.map(r2types::UnprovenCause::name))
-            }
+        use r2dec::ResultState as State;
+        let (state, cause) = match &result.state {
+            State::Void(_) => ("void", None),
+            State::Decided(_) => ("decided", None),
+            State::Unproven(cause) => ("unproven", cause.map(r2types::UnprovenCause::name)),
+            State::Refused(refusal) => (
+                "refused",
+                Some(r2types::ResultStanding::refusal_name(*refusal)),
+            ),
+            State::Unstated => ("unstated", None),
         };
+        let confidence = result.state.confidence();
         Self {
             state,
             cause,
+            grade: result.state.grade().spelled(),
+            basis: confidence.map(|confidence| confidence.basis.spelled()),
+            premises: (confidence.iter())
+                .flat_map(|confidence| confidence.premises.iter())
+                .map(r2source::Premise::spelled)
+                .collect(),
             second_open: result.second_open,
             integer_lane_unread: result.integer_lane_unread,
             disputed: result.disputed.clone(),
@@ -404,7 +423,7 @@ impl RenderedFunctionJson {
             refused: refused.map(RenderRefusalJson::rendering),
             code: emission.unit().to_owned(),
             proof,
-            verdict: Some(VerdictJson::of(emission.proof_clauses())),
+            verdict: emission.proof_clauses().map(VerdictJson::of),
             premises,
             variables: emission.variables().iter().map(variable_json).collect(),
             lines: emission
@@ -698,22 +717,4 @@ pub struct StringJson {
     #[serde(rename = "type")]
     pub kind: &'static str,
     pub string: String,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A verdict that states nothing maps to fields that each state nothing, so `pddj` prints only
-    /// the arity and the result; an unsettled solve is its own field (D724, D798).
-    #[test]
-    fn an_empty_verdict_states_only_its_arity_and_result() {
-        let empty = VerdictJson::of(&r2dec::ProofClauses::default());
-        assert_eq!(
-            (empty.marked, empty.result.state, empty.result.cause),
-            (0, "void", None)
-        );
-        assert!(empty.refused_types.is_empty() && empty.unassigned.is_empty());
-        assert!(empty.unsolved_ranges.is_none() && empty.arity.floor.is_none());
-    }
 }

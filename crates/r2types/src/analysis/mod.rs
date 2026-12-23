@@ -69,10 +69,11 @@ impl TypeAnalysis {
             .then(|| std::borrow::Cow::Owned(crate::FunctionSignatureSpec::default()))
     }
 
-    /// The header's own unproven carrier, which every caller's extern spells as the header does.
+    /// The header's own unproven or refused carrier, which every caller's extern spells as the
+    /// header does.
     fn unproven_carrier_bits(&self) -> Option<u32> {
         let fact = self.function_facts.report().return_type()?;
-        match fact.declared().filter(|_| fact.is_unproven())? {
+        match fact.declared().filter(|_| fact.decided().is_none())? {
             CTypeLike::Int { bits, .. } => Some(*bits),
             _ => None,
         }

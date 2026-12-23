@@ -26,7 +26,12 @@ pub enum ReturnTypeFact {
         /// Whether the returns spell their values through the carrier: r2ssa states a register.
         spelled: bool,
     },
-    Refused(ReturnTypeRefusal),
+    /// No type may be claimed (D833): the header declares the convention's carrier, as for an
+    /// unproven result, and no reader takes it for a decided type.
+    Refused {
+        refusal: ReturnTypeRefusal,
+        carrier: Option<CTypeLike>,
+    },
 }
 
 /// Why a result is unproven, as the proof line and `afi` name it (doc/adr-scratch-result.md,
@@ -124,12 +129,64 @@ enum Exit {
     Constant(u64),
 }
 
+/// The result's standing as the sealed return fact states it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResultStanding {
+    /// A type is decided, on this confidence.
+    Decided(r2source::Confidence),
+    /// No exit is proven to hand a value back, and why, as `afi` names it.
+    Unproven(Option<UnprovenCause>),
+    /// No type may be claimed.
+    Refused(ReturnTypeRefusal),
+}
+
+impl ResultStanding {
+    /// How strongly the result's type is known: a decided one's confidence, else unknown.
+    pub fn grade(&self) -> r2source::Grade {
+        match self {
+            Self::Decided(confidence) => confidence.ungranted_grade(),
+            Self::Unproven(_) | Self::Refused(_) => r2source::Grade::Unknown,
+        }
+    }
+
+    /// What a decided result takes for granted (D592); nothing for any other standing.
+    pub fn premises(&self) -> Vec<r2source::Premise> {
+        match self {
+            Self::Decided(confidence) => confidence.premises.iter().collect(),
+            Self::Unproven(_) | Self::Refused(_) => Vec::new(),
+        }
+    }
+
+    /// Why the result is unproven, in `afi`'s words.
+    pub fn cause_name(cause: Option<UnprovenCause>) -> &'static str {
+        cause.map_or("no return reached", UnprovenCause::name)
+    }
+
+    /// Why no type may be claimed.
+    pub const fn refusal_name(refusal: ReturnTypeRefusal) -> &'static str {
+        match refusal {
+            ReturnTypeRefusal::UntypedReturn => "UntypedReturn",
+            ReturnTypeRefusal::UnreadTailCall => "UnreadTailCall",
+            ReturnTypeRefusal::UntypedTailCall => "UntypedTailCall",
+            ReturnTypeRefusal::Disagreement => "Disagreement",
+        }
+    }
+}
+
+/// The unsigned integer `bits` wide, else the convention's result storage word, where C has one.
+fn carrier_word(source: &r2ssa::SsaArtifact, bits: Option<u32>) -> Option<CTypeLike> {
+    let context = source.machine_context();
+    bits.or_else(|| (context.return_value_carrier()).map(|storage| storage.size.saturating_mul(8)))
+        .filter(|bits| CTypeLike::is_integer_width(*bits))
+        .map(CTypeLike::uint)
+}
+
 impl ReturnTypeFact {
     /// The type, where one is decided.
     pub const fn decided(&self) -> Option<&CTypeLike> {
         match self {
             Self::Decided { ty, .. } => Some(ty),
-            Self::Unproven { .. } | Self::Refused(_) => None,
+            Self::Unproven { .. } | Self::Refused { .. } => None,
         }
     }
 
@@ -141,8 +198,7 @@ impl ReturnTypeFact {
     pub const fn declared(&self) -> Option<&CTypeLike> {
         match self {
             Self::Decided { ty, .. } => Some(ty),
-            Self::Unproven { carrier, .. } => carrier.as_ref(),
-            Self::Refused(_) => None,
+            Self::Unproven { carrier, .. } | Self::Refused { carrier, .. } => carrier.as_ref(),
         }
     }
 
@@ -161,7 +217,7 @@ impl ReturnTypeFact {
                 spelled: true,
                 ..
             } => carrier.as_ref(),
-            Self::Unproven { .. } | Self::Refused(_) => None,
+            Self::Unproven { .. } | Self::Refused { .. } => None,
         }
     }
 
@@ -169,7 +225,7 @@ impl ReturnTypeFact {
     pub const fn unproven_cause(&self) -> Option<UnprovenCause> {
         match self {
             Self::Unproven { cause, .. } => *cause,
-            Self::Decided { .. } | Self::Refused(_) => None,
+            Self::Decided { .. } | Self::Refused { .. } => None,
         }
     }
 
@@ -193,18 +249,28 @@ impl ReturnTypeFact {
         cause: Option<UnprovenCause>,
         spelled: bool,
     ) -> Self {
-        let context = source.machine_context();
-        let carrier = bits
-            .or_else(|| {
-                (context.return_value_carrier()).map(|storage| storage.size.saturating_mul(8))
-            })
-            .filter(|bits| CTypeLike::is_integer_width(*bits))
-            .map(CTypeLike::uint);
         Self::Unproven {
-            carrier,
+            carrier: carrier_word(source, bits),
             cause,
             spelled,
         }
+    }
+
+    /// How the fact stands, the one reading `afi` and the verdict share: decided on its confidence,
+    /// unproven, or refused; `None` where a decided type states no basis (D584, D833).
+    pub fn standing(&self, artifact: &r2ssa::SsaArtifact) -> Option<ResultStanding> {
+        Some(match self {
+            // A decision the closed world made rests on its premises, as the result's own (D592).
+            Self::Decided { .. } => {
+                let premises = artifact.function().result_premises().iter().copied();
+                ResultStanding::Decided(r2source::Confidence {
+                    basis: self.basis(artifact)?,
+                    premises: premises.collect(),
+                })
+            }
+            Self::Unproven { cause, .. } => ResultStanding::Unproven(*cause),
+            Self::Refused { refusal, .. } => ResultStanding::Refused(*refusal),
+        })
     }
 
     /// What this return type rests on (doc/adr-provenance.md, C2); none where it is refused. A type
@@ -227,7 +293,7 @@ impl ReturnTypeFact {
             },
             // The convention's result slot, which no exit is proven to fill.
             Self::Unproven { .. } => Basis::Convention,
-            Self::Refused(_) => return None,
+            Self::Refused { .. } => return None,
         })
     }
 
@@ -309,7 +375,10 @@ impl ReturnTypeFact {
         match agreed(exits(source, signatures, evidence)) {
             Ok(Some(ty)) => Self::decided_by(ty, ReturnTypeEvidence::Exits),
             Ok(None) => Self::unproven(source),
-            Err(refusal) => Self::Refused(refusal),
+            Err(refusal) => Self::Refused {
+                refusal,
+                carrier: carrier_word(source, None),
+            },
         }
     }
 
@@ -550,6 +619,79 @@ fn holds(ty: &CTypeLike, value: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A body with one `ret`.
+    fn returning() -> r2ssa::SsaArtifact {
+        let mut block = r2il::R2ILBlock::new(0x1000, 1);
+        block.push(r2il::R2ILOp::Return {
+            target: r2il::Varnode::register(0x40, 8),
+        });
+        r2ssa::SsaArtifact::raw(&[block], None).expect("an artifact")
+    }
+
+    /// The one standing `afi` and the verdict read: a decided result on its basis and its premises,
+    /// an unproven or refused one on neither, so no refusal reads as proven (D584, D833).
+    #[test]
+    fn a_standing_carries_a_decided_results_premises_and_nothing_else() {
+        let premised = returning();
+        let solved = ReturnTypeFact::Decided {
+            ty: int(64),
+            by: ReturnTypeEvidence::Exits,
+        };
+        let standing = solved.standing(&premised).expect("a decided basis");
+        let confidence = r2source::Confidence::of(r2source::Basis::Solved);
+        assert_eq!(standing, ResultStanding::Decided(confidence.clone()));
+        let closed = r2source::Premise::ClosedWorld;
+        let assumed = ResultStanding::Decided(confidence.assuming(closed));
+        assert_eq!(assumed.grade(), r2source::Grade::Assumed);
+        assert_eq!(assumed.premises(), [closed]);
+        let cause = Some(UnprovenCause::Written);
+        let unproven = ReturnTypeFact::Unproven {
+            carrier: Some(int(64)),
+            cause,
+            spelled: true,
+        };
+        assert_eq!(unproven.unproven_cause(), cause);
+        let unproven = unproven.standing(&premised).expect("an unproven standing");
+        assert_eq!(unproven, ResultStanding::Unproven(cause));
+        let refusal = ReturnTypeRefusal::UnreadTailCall;
+        let refused = ReturnTypeFact::Refused {
+            refusal,
+            carrier: Some(int(64)),
+        };
+        assert_eq!(refused.unproven_cause(), None);
+        let refused = refused.standing(&premised).expect("a refused standing");
+        assert_eq!(refused, ResultStanding::Refused(refusal));
+        for standing in [unproven, refused] {
+            assert!(standing.premises().is_empty(), "{standing:?}");
+            assert_eq!(standing.grade(), r2source::Grade::Unknown, "{standing:?}");
+        }
+    }
+
+    /// `afi` and the listing spell a standing in these words (D584).
+    #[test]
+    fn a_standing_is_spelled_in_afis_words() {
+        assert_eq!(ResultStanding::cause_name(None), "no return reached");
+        let written = Some(UnprovenCause::Written);
+        assert_eq!(
+            ResultStanding::cause_name(written),
+            UnprovenCause::Written.name()
+        );
+        let names = [
+            ReturnTypeRefusal::UntypedReturn,
+            ReturnTypeRefusal::UnreadTailCall,
+            ReturnTypeRefusal::UntypedTailCall,
+            ReturnTypeRefusal::Disagreement,
+        ]
+        .map(ResultStanding::refusal_name);
+        let spelled = [
+            "UntypedReturn",
+            "UnreadTailCall",
+            "UntypedTailCall",
+            "Disagreement",
+        ];
+        assert_eq!(names, spelled);
+    }
 
     fn int(bits: u32) -> CTypeLike {
         CTypeLike::uint(bits)

@@ -931,7 +931,6 @@ crates/r2types/src/function_facts/prepared.rs out_param_indices 1
 crates/r2types/src/function_facts/prepared.rs pointer_param_indices 1
 crates/r2types/src/function_facts/prepared.rs return_fact 1
 crates/r2types/src/function_facts/prepared.rs root_summary 1
-crates/r2types/src/function_facts/returns.rs ReturnTypeEvidence 1
 crates/r2types/src/function_facts/returns.rs signature_type 1
 crates/r2types/src/model.rs StructField 1
 crates/r2types/src/model.rs StructShape 1

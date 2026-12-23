@@ -140,7 +140,9 @@ fn formal_sign(
 mod tests;
 
 pub use prepared::*;
-pub use returns::{ReturnTypeEvidence, ReturnTypeFact, ReturnTypeRefusal, UnprovenCause};
+pub use returns::{
+    ResultStanding, ReturnTypeEvidence, ReturnTypeFact, ReturnTypeRefusal, UnprovenCause,
+};
 
 use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
