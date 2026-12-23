@@ -10,6 +10,10 @@ r2abi = { path = "../r2abi" }
 r2il = { path = "../r2il" }
 serde.workspace = true
 
+[dev-dependencies]
+# `#[mutants::skip]` marks code `cargo mutants` must not mutate, with its reason beside it.
+mutants = "0.0.4"
+
 [features]
 # A model builder for downstream tests (`convention::testing`).
 testing = []

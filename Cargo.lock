@@ -1440,6 +1440,7 @@ dependencies = [
 name = "r2source"
 version = "0.1.0"
 dependencies = [
+ "mutants",
  "r2abi",
  "r2il",
  "serde",

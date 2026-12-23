@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::{Containing, OpenProgram, ProgramInputs, Source, Uncontained, View};
-use crate::discovery::{Basis, Confidence, Discovered};
+use crate::discovery::{Basis, Confidence, Discovered, Evidenced};
 use crate::isolation::isolated;
 use crate::native::{NativeRefusal, Prepared};
 use crate::query::db::{Db, Query, Retention};
@@ -1872,12 +1872,10 @@ impl ModeMap {
 }
 
 /// Where the program states a function begins, and whether it states the code there is Thumb.
-fn stated_functions<S: Source + Sync + 'static>(
-    view: &View<'_, S>,
-) -> Vec<(u64, Confidence, bool)> {
+fn stated_functions<S: Source + Sync + 'static>(view: &View<'_, S>) -> Vec<(u64, Evidenced, bool)> {
     let stated = view.stated_starts().iter();
     stated
-        .map(|(vaddr, thumb)| (vaddr, Confidence::of(Basis::Stated), thumb))
+        .map(|(vaddr, thumb)| (vaddr, Evidenced::STATED, thumb))
         .collect()
 }
 

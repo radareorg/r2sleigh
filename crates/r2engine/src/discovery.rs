@@ -28,8 +28,41 @@ use crate::native::Program;
 /// `r2source`'s, the one type every derived fact states its trust in; the
 /// engine's answers carry it, so the shell reads it from here.
 pub use r2source::confidence::{
-    Basis, Citation, Confidence, Fact, Grade, Never, NeverProof, Premise, ReturnUnknown,
+    Basis, Citation, Confidence, Evidenced, Fact, Grade, Never, NeverProof, Premise, ReturnUnknown,
 };
+use r2source::confidence::{Evidence, Known, NoClass, Reason, Statement};
+
+/// Every record that offers an address as a function: one statement slot per basis, each a
+/// stated record, so it is held on the strongest and no record outranks another by `Ord` (D843).
+type Offers = Evidence<Evidenced, NoClass, (), Unoffered>;
+
+/// Why an address is not believed: nothing offered it. Offers state only that it is one, so they
+/// never conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Unoffered {
+    Unread,
+    Conflict,
+}
+
+impl Reason for Unoffered {
+    fn conflict() -> Self {
+        Self::Conflict
+    }
+    fn unread() -> Self {
+        Self::Unread
+    }
+    fn combine(self, other: Self) -> Self {
+        self.max(other)
+    }
+}
+
+/// What the offers rest on, where any offered the address.
+fn believed(offers: &Offers) -> Option<Confidence> {
+    match offers.known() {
+        Known::Held(held) => Some(held.confidence().clone()),
+        Known::Unknown(_) => None,
+    }
+}
 
 /// Whether control comes back from a call to a function: a walk or a row decides it comes back,
 /// something states it never does, or nothing decides (D797).
@@ -366,13 +399,13 @@ pub struct Discovery<T, E> {
 )]
 pub fn functions<W: Walker>(
     program: &dyn Program,
-    seeds: impl IntoIterator<Item = (u64, Confidence, bool)>,
+    seeds: impl IntoIterator<Item = (u64, Evidenced, bool)>,
     walker: &W,
 ) -> Discovery<W::Walk, W::Refusal> {
     let places = |address| program.places_function(address);
     let mut fixpoint = Fixpoint::new(walker, None, &places, None);
-    for (address, confidence, thumb) in seeds {
-        fixpoint.offer(address, confidence, thumb);
+    for (address, basis, thumb) in seeds {
+        fixpoint.offer(address, basis, thumb);
     }
     fixpoint.run();
     // Each body is read through its dispatch tables once its callees are decided; the arms may reach more functions.
@@ -397,14 +430,17 @@ pub fn functions<W: Walker>(
             .believed
             .into_iter()
             .filter(|(address, _)| !alternates.contains(address))
-            .map(|(address, (confidence, thumb))| Discovered {
+            .filter_map(|(address, (offers, thumb))| Some((address, believed(&offers)?, thumb)))
+            .map(|(address, confidence, thumb)| Discovered {
                 address,
                 confidence,
                 thumb,
                 name: (program.name_at(address)).map(|name| name.text().to_owned()),
             })
             .collect(),
-        placeless: fixpoint.placeless,
+        placeless: (fixpoint.placeless.iter())
+            .filter_map(|(address, offers)| Some((*address, believed(offers)?)))
+            .collect(),
         returns,
         walks: fixpoint.walks,
     }
@@ -421,7 +457,7 @@ pub fn returns<W: Walker>(
     // Asking whether one function returns lists no functions, so every address is placed.
     let anywhere = |_| true;
     let mut fixpoint = Fixpoint::new(walker, Some(known), &anywhere, Some(seed));
-    fixpoint.offer(seed, Confidence::of(Basis::Called), thumb);
+    fixpoint.offer(seed, Evidenced::CALLED, thumb);
     fixpoint.pending.push(seed);
     fixpoint.run();
     fixpoint.keyed(fixpoint.answers(fixpoint.walks.keys().copied()))
@@ -446,9 +482,9 @@ struct Fixpoint<'w, W: Walker> {
     places: &'w dyn Fn(u64) -> bool,
     /// The one function whose return is asked, where discovery is not walking every believed body.
     seed: Option<u64>,
-    believed: BTreeMap<u64, (Confidence, bool)>,
-    /// Addresses offered that `places` refuses, with the strongest reason offered.
-    placeless: BTreeMap<u64, Confidence>,
+    believed: BTreeMap<u64, (Offers, bool)>,
+    /// Addresses offered that `places` refuses, with every record that offered each.
+    placeless: BTreeMap<u64, Offers>,
     pending: Vec<u64>,
     walks: BTreeMap<u64, Result<W::Walk, W::Refusal>>,
     /// The functions shown to return so far.
@@ -507,7 +543,11 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
             let steps = self.steps();
             if !steps.is_empty() {
                 self.take(steps);
-            } else if !self.hand_on() && !self.halt_on() {
+                continue;
+            }
+            // Progress is read off the state, never off a pass's own answer.
+            self.hand_on();
+            if self.pending.is_empty() && self.joined.is_empty() && !self.halt_on() {
                 return;
             }
         }
@@ -750,8 +790,10 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
     /// Entries only a call or a jump offers that lie past the start of a stated extent, at an
     /// instruction its function's walk decoded. Read once the fixpoint is done, so in any order.
     fn alternates(&self) -> BTreeSet<u64> {
-        let offered = (self.believed.iter())
-            .filter(|(_, (held, _))| matches!(held.basis, Basis::Called | Basis::Reached));
+        let offered = (self.believed.iter()).filter(|(_, (offers, _))| {
+            believed(offers)
+                .is_some_and(|held| matches!(held.basis, Basis::Called | Basis::Reached))
+        });
         let enters = |address: u64| {
             let owner = self.walker.within(address)?;
             let Some(Ok(walk)) = self.walks.get(&owner) else {
@@ -770,26 +812,26 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
             .comes_back(declared, address, self.thumb(address))
     }
 
-    /// Believe an address for a reason, keeping the stronger one; the first reason decides the instruction set.
-    fn offer(&mut self, address: u64, confidence: Confidence, thumb: bool) {
+    /// Believe an address on the record `basis` names, in that record's slot; the first offer
+    /// decides the instruction set. `O(log n)`.
+    fn offer(&mut self, address: u64, basis: Evidenced, thumb: bool) {
+        let statement = Statement::Holds((), basis);
         if !(self.places)(address) {
-            match self.placeless.get_mut(&address) {
-                Some(held) if confidence < *held => *held = confidence,
-                Some(_) => {}
-                None => _ = self.placeless.insert(address, confidence),
-            }
+            let offers = self
+                .placeless
+                .entry(address)
+                .or_insert_with(Offers::of_classes);
+            offers.state(basis, statement);
             // As with a body that cannot be walked, nothing proves a call to it never returns.
             self.join(address);
             return;
         }
         match self.believed.get_mut(&address) {
-            Some((held, _)) => {
-                if confidence < *held {
-                    *held = confidence;
-                }
-            }
+            Some((offers, _)) => offers.state(basis, statement),
             None => {
-                self.believed.insert(address, (confidence, thumb));
+                let mut offers = Offers::of_classes();
+                offers.state(basis, statement);
+                self.believed.insert(address, (offers, thumb));
                 if self.seed.is_none() {
                     self.pending.push(address);
                 }
@@ -801,10 +843,10 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
         // A transfer that states no instruction set keeps this body's.
         let entered = |target: u64| transfers.entered_in.get(&target).copied().unwrap_or(thumb);
         for &target in &transfers.calls {
-            self.offer(target, Confidence::of(Basis::Called), entered(target));
+            self.offer(target, Evidenced::CALLED, entered(target));
         }
         for &target in &transfers.tail_calls {
-            self.offer(target, Confidence::of(Basis::Reached), entered(target));
+            self.offer(target, Evidenced::REACHED, entered(target));
             self.tails.entry(target).or_default().insert(address);
             self.wait(address, target, Wait::TailCall);
         }
@@ -891,10 +933,11 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
         moved
     }
 
-    /// Read each body, final once every callee is walked, for the functions it hands on; answer whether any need walking.
-    fn hand_on(&mut self) -> bool {
+    /// Read each body not yet read, final once every callee is walked, for the functions it hands
+    /// on; each one offered is pending, each refused one joined.
+    fn hand_on(&mut self) {
         if self.seed.is_some() {
-            return false;
+            return;
         }
         let (walker, oracle) = (self.walker, self.oracle());
         let returns = |callee, thumb| oracle.comes_back(|at| walker.declared(at), callee, thumb);
@@ -906,21 +949,13 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
             .map(|(address, walk)| (address, walker.handed(walk, &returns)))
             .collect::<Vec<_>>();
         self.read.extend(self.walks.keys().copied());
-        let mut refused = false;
         for (address, handed) in unread {
-            let handed = match handed {
-                Ok(handed) => handed,
-                Err(refusal) => {
-                    self.refuse(address, refusal);
-                    refused = true;
-                    continue;
-                }
-            };
-            for (target, thumb) in handed {
-                self.offer(target, Confidence::of(Basis::Handed), thumb);
+            match handed {
+                Ok(handed) => (handed.into_iter())
+                    .for_each(|(target, thumb)| self.offer(target, Evidenced::HANDED, thumb)),
+                Err(refusal) => self.refuse(address, refusal),
             }
         }
-        refused || !self.pending.is_empty()
     }
 }
 
@@ -1284,7 +1319,7 @@ mod tests {
         ];
         let seeds = [0x1000, 0x6000];
         let forward = found(&bodies, &seeds);
-        let stated = seeds.map(|seed| (seed, Confidence::of(Basis::Stated), false));
+        let stated = seeds.map(|seed| (seed, Evidenced::STATED, false));
         let reversed = functions(&Named, stated, &Reversed(Bodies::of(&bodies)));
         assert_eq!(outcome(&reversed), outcome(&forward));
         // `0x2000` was resumed past `0x3000`, itself resumed past `0x4000`, to its return; `0x1000`
@@ -1312,9 +1347,7 @@ mod tests {
     }
 
     fn found(bodies: &[(u64, &[Step])], seeds: &[u64]) -> Discovery<At, ()> {
-        let seeds = seeds
-            .iter()
-            .map(|seed| (*seed, Confidence::of(Basis::Stated), false));
+        let seeds = seeds.iter().map(|seed| (*seed, Evidenced::STATED, false));
         functions(&Named, seeds, &Bodies::of(bodies))
     }
 
@@ -1535,7 +1568,7 @@ mod tests {
         }
         let (sent, received) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let seeds = [(0xa000, Confidence::of(Basis::Stated), false)];
+            let seeds = [(0xa000, Evidenced::STATED, false)];
             sent.send(functions(&Named, seeds, &Cycle).returns).ok();
         });
         let returns = received.recv_timeout(std::time::Duration::from_secs(30));

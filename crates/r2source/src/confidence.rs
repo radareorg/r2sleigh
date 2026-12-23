@@ -10,6 +10,10 @@
 
 use std::collections::BTreeSet;
 
+mod evidence;
+
+pub use evidence::{Evidence, EvidenceClass, NoClass, Statement};
+
 /// How strongly a fact is known, strongest first.
 ///
 /// One scale for every fact, so a consumer states the least grade it acts on
@@ -751,6 +755,26 @@ impl Evidenced {
     pub const fn basis(self) -> Basis {
         self.0
     }
+
+    pub const STATED: Self = Self(Basis::Stated);
+    pub const CALLED: Self = Self(Basis::Called);
+    pub const REACHED: Self = Self(Basis::Reached);
+    pub const HANDED: Self = Self(Basis::Handed);
+}
+
+// `Convention` is last, so the evidenced bases are the slots `0..COUNT`.
+const _: () = assert!(Basis::Convention as usize == Basis::ALL.len() - 1);
+
+/// A statement slot per evidenced basis: what one kind of record says, overwritten only by
+/// the same kind (Rule F).
+impl EvidenceClass for Evidenced {
+    type Slots<X> = [X; Basis::ALL.len() - 1];
+    fn slots<X>(mut each: impl FnMut() -> X) -> Self::Slots<X> {
+        std::array::from_fn(|_| each())
+    }
+    fn slot(self) -> usize {
+        self.0 as usize
+    }
 }
 
 /// A held value with its basis and premises. Private fields: the only reads of the value are
@@ -844,6 +868,126 @@ impl<T, R> Known<T, R> {
             Self::Held(held) => Self::held(held.value, held.confidence.assuming(premise)),
             Self::Unknown(reason) => Self::Unknown(reason),
         }
+    }
+}
+
+/// Why a fact is unknown (spec §1.5, "Reasons"): `combine` is associative, commutative and
+/// idempotent, so the order sources arrive in cannot show.
+pub trait Reason: Clone + Eq {
+    /// Two held sources disagree.
+    fn conflict() -> Self;
+    /// No source of a slot has spoken (Rule F).
+    fn unread() -> Self;
+    /// Why, where both operands are unknown.
+    #[must_use]
+    fn combine(self, other: Self) -> Self;
+}
+
+/// The combinators of ruling R2: each held result rests on the weakest basis and the union of
+/// the premises of the inputs it read (law LU), and none chooses "the better" warrant.
+impl<T, R> Known<T, R> {
+    /// The same warrant on a value computed from this one.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Known<U, R> {
+        match self {
+            Self::Held(held) => Known::held(f(held.value), held.confidence),
+            Self::Unknown(reason) => Known::Unknown(reason),
+        }
+    }
+
+    /// A fact computed from this one, resting on both warrants: never on less than what
+    /// selected it (LM2).
+    pub fn and_then<U>(self, f: impl FnOnce(T) -> Known<U, R>) -> Known<U, R> {
+        match self {
+            Self::Held(held) => match f(held.value) {
+                Known::Held(then) => Known::held(then.value, then.confidence.and(&held.confidence)),
+                Known::Unknown(reason) => Known::Unknown(reason),
+            },
+            Self::Unknown(reason) => Known::Unknown(reason),
+        }
+    }
+
+    /// Both facts on both warrants; the leftmost unknown's reason otherwise (LA1).
+    pub fn zip<U>(self, other: Known<U, R>) -> Known<(T, U), R> {
+        self.and_then(|value| other.map(|then| (value, then)))
+    }
+}
+
+impl<T: Eq, R: Reason> Known<T, R> {
+    /// Agreement: the value both hold, resting on both; a conflict where they differ, and
+    /// strict in an unknown.
+    pub fn meet(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Held(a), Self::Held(b)) if a.value != b.value => Self::Unknown(R::conflict()),
+            (Self::Held(a), Self::Held(b)) => Self::held(a.value, a.confidence.and(&b.confidence)),
+            (Self::Unknown(r), Self::Unknown(s)) => Self::Unknown(r.combine(s)),
+            (Self::Unknown(r), Self::Held(_)) | (Self::Held(_), Self::Unknown(r)) => {
+                Self::Unknown(r)
+            }
+        }
+    }
+}
+
+/// Bochvar's strict connectives and McCarthy's left-sequential ones (spec §1.8): nothing
+/// decides past an unknown operand it reads (law N8).
+impl<R: Reason> Known<bool, R> {
+    fn strict(self, other: Self, f: impl FnOnce(bool, bool) -> bool) -> Self {
+        match (self, other) {
+            (Self::Held(a), Self::Held(b)) => {
+                Self::held(f(a.value, b.value), a.confidence.and(&b.confidence))
+            }
+            (Self::Unknown(r), Self::Unknown(s)) => Self::Unknown(r.combine(s)),
+            (Self::Unknown(r), Self::Held(_)) | (Self::Held(_), Self::Unknown(r)) => {
+                Self::Unknown(r)
+            }
+        }
+    }
+
+    /// Both held, `a && b` on both warrants.
+    pub fn and(self, other: Self) -> Self {
+        self.strict(other, |a, b| a && b)
+    }
+
+    /// Both held, `a || b` on both warrants.
+    pub fn or(self, other: Self) -> Self {
+        self.strict(other, |a, b| a || b)
+    }
+
+    /// A held `false` decides on its own warrant and `then` is not read; a held `true` is
+    /// `then` on both warrants.
+    pub fn and_seq(self, then: impl FnOnce() -> Self) -> Self {
+        self.and_then(|value| {
+            if value {
+                then()
+            } else {
+                Self::stated_bool(false)
+            }
+        })
+    }
+
+    /// A held `true` decides on its own warrant and `then` is not read; a held `false` is
+    /// `then` on both warrants.
+    pub fn or_seq(self, then: impl FnOnce() -> Self) -> Self {
+        self.and_then(|value| {
+            if value {
+                Self::stated_bool(true)
+            } else {
+                then()
+            }
+        })
+    }
+
+    /// The unit of `and_then`: a value on the top warrant, so it adds nothing (spec N1).
+    fn stated_bool(value: bool) -> Self {
+        Self::held(value, Confidence::of(Basis::Stated))
+    }
+}
+
+/// The other value on the same warrant.
+impl<R> std::ops::Not for Known<bool, R> {
+    type Output = Self;
+
+    fn not(self) -> Self {
+        self.map(|value| !value)
     }
 }
 
@@ -1254,28 +1398,28 @@ mod known_tests {
 #[cfg(kani)]
 #[cfg_attr(test, mutants::skip)] // Kani proves it; no `cargo test` build compiles it.
 mod kani_proofs {
-    use super::{Basis, Confidence, Evidenced, Grade, Known, Premise, Premises};
+    use super::{Basis, Confidence, Evidenced, Grade, Known, Premise, Premises, Reason};
 
-    fn any_basis() -> Basis {
+    pub(super) fn any_basis() -> Basis {
         let index: usize = kani::any();
         kani::assume(index < Basis::ALL.len());
         Basis::ALL[index]
     }
 
     /// Any of the `2^|Premise::ALL|` sets, over the whole `u16` word.
-    fn any_premises() -> Premises {
+    pub(super) fn any_premises() -> Premises {
         let bits: u16 = kani::any();
         kani::assume(u32::from(bits) < 1 << Premise::ALL.len());
         Premises(bits)
     }
 
-    fn any_premise() -> Premise {
+    pub(super) fn any_premise() -> Premise {
         let index: usize = kani::any();
         kani::assume(index < Premise::ALL.len());
         Premise::ALL[index]
     }
 
-    fn any_confidence() -> Confidence {
+    pub(super) fn any_confidence() -> Confidence {
         Confidence {
             basis: any_basis(),
             premises: any_premises(),
@@ -1340,5 +1484,237 @@ mod kani_proofs {
         if warrant(&a) && warrant(&b) {
             assert!(warrant(&a.and(&b)));
         }
+    }
+
+    /// A reason monoid for the proofs: the least cause wins, so `combine` is a semilattice.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    pub(super) enum Why {
+        Budget,
+        Unreadable,
+        Unread,
+        Conflict,
+    }
+
+    impl Reason for Why {
+        fn conflict() -> Self {
+            Self::Conflict
+        }
+        fn unread() -> Self {
+            Self::Unread
+        }
+        fn combine(self, other: Self) -> Self {
+            self.min(other)
+        }
+    }
+
+    fn any_why() -> Why {
+        match kani::any::<u8>() % 4 {
+            0 => Why::Budget,
+            1 => Why::Unreadable,
+            2 => Why::Unread,
+            _ => Why::Conflict,
+        }
+    }
+
+    /// Any fact the constructors can hold: every basis and premise set but the bare convention.
+    pub(super) fn any_known() -> Known<bool, Why> {
+        if kani::any() {
+            let confidence = any_confidence();
+            kani::assume(confidence.basis != Basis::Convention || !confidence.premises.is_empty());
+            Known::held(kani::any(), confidence)
+        } else {
+            Known::Unknown(any_why())
+        }
+    }
+
+    /// The claim order: unknown below every held fact; a held one below another of its value
+    /// on a basis no stronger and on every premise the other rests on.
+    pub(super) fn below(lo: &Known<bool, Why>, hi: &Known<bool, Why>) -> bool {
+        match (lo, hi) {
+            (Known::Unknown(_), _) => true,
+            (Known::Held(_), Known::Unknown(_)) => false,
+            (Known::Held(lo), Known::Held(hi)) => {
+                lo.value == hi.value
+                    && hi.confidence.basis <= lo.confidence.basis
+                    && hi.confidence.premises.is_subset(&lo.confidence.premises)
+            }
+        }
+    }
+
+    pub(super) fn view(known: &Known<bool, Why>, granted: Premises) -> Option<bool> {
+        known.granted(&granted).copied()
+    }
+
+    /// `lo`'s view is no stronger than `hi`'s: nothing, or the same value.
+    pub(super) fn view_le(lo: Option<bool>, hi: Option<bool>) -> bool {
+        lo.is_none() || lo == hi
+    }
+
+    pub(super) fn premises_of<T>(known: &Known<T, Why>) -> Option<Premises> {
+        match known {
+            Known::Held(held) => Some(held.confidence.premises),
+            Known::Unknown(_) => None,
+        }
+    }
+
+    /// R2's law LU: a held result rests on exactly the union of its inputs' premises.
+    #[kani::proof]
+    fn a_combined_fact_carries_the_union_of_its_inputs_premises() {
+        let (a, b) = (any_known(), any_known());
+        let both = premises_of(&a)
+            .zip(premises_of(&b))
+            .map(|(p, q)| p.union(q));
+        let union =
+            |combined: Known<bool, Why>| premises_of(&combined).is_none_or(|p| Some(p) == both);
+        assert!(union(a.clone().and(b.clone())));
+        assert!(union(a.clone().or(b.clone())));
+        assert!(union(a.clone().meet(b.clone())));
+        let zipped = a.clone().zip(b);
+        assert!(premises_of(&zipped).is_none() || premises_of(&zipped) == both);
+        assert!(premises_of(&!a.clone()) == premises_of(&a));
+    }
+
+    /// LU for the sequential connectives: the union is over the inputs actually read.
+    #[kani::proof]
+    fn a_sequential_fact_carries_the_union_of_the_inputs_it_read() {
+        let (a, b) = (any_known(), any_known());
+        let both = premises_of(&a)
+            .zip(premises_of(&b))
+            .map(|(p, q)| p.union(q));
+        let decides = |value| matches!(&a, Known::Held(held) if held.value == value);
+        if let Some(premises) = premises_of(&a.clone().and_seq(|| b.clone())) {
+            let read = if decides(false) {
+                premises_of(&a)
+            } else {
+                both
+            };
+            assert!(Some(premises) == read);
+        }
+        if let Some(premises) = premises_of(&a.clone().or_seq(|| b.clone())) {
+            let read = if decides(true) { premises_of(&a) } else { both };
+            assert!(Some(premises) == read);
+        }
+    }
+
+    /// Mono-V: strengthening one input never takes a value away under any grant.
+    #[kani::proof]
+    fn every_combinator_is_monotone_in_every_granted_view() {
+        let (lo, hi, b) = (any_known(), any_known(), any_known());
+        kani::assume(below(&lo, &hi));
+        let g = any_premises();
+        let le = |f: &dyn Fn(Known<bool, Why>) -> Known<bool, Why>| {
+            view_le(view(&f(lo.clone()), g), view(&f(hi.clone()), g))
+        };
+        assert!(le(&|k| k.and(b.clone())));
+        assert!(le(&|k| b.clone().and(k)));
+        assert!(le(&|k| k.or(b.clone())));
+        assert!(le(&|k| b.clone().or(k)));
+        assert!(le(&|k| k.meet(b.clone())));
+        assert!(le(&|k| b.clone().meet(k)));
+        assert!(le(&|k| !k));
+    }
+
+    /// The left-sequential connectives are monotone in each argument in every granted view.
+    #[kani::proof]
+    fn the_left_sequential_and_is_monotone_in_every_granted_view() {
+        let (lo, hi, b) = (any_known(), any_known(), any_known());
+        kani::assume(below(&lo, &hi));
+        let g = any_premises();
+        let le = |f: &dyn Fn(Known<bool, Why>) -> Known<bool, Why>| {
+            view_le(view(&f(lo.clone()), g), view(&f(hi.clone()), g))
+        };
+        assert!(le(&|k| k.and_seq(|| b.clone())));
+        assert!(le(&|k| b.clone().and_seq(|| k)));
+        assert!(le(&|k| k.or_seq(|| b.clone())));
+        assert!(le(&|k| b.clone().or_seq(|| k)));
+    }
+
+    /// Kleene's strong `and` with union where both are held: the shape R2 rules out (N8).
+    fn and_short_circuit(a: Known<bool, Why>, b: Known<bool, Why>) -> Known<bool, Why> {
+        match (&a, &b) {
+            (Known::Held(held), Known::Unknown(_)) | (Known::Unknown(_), Known::Held(held))
+                if !held.value =>
+            {
+                Known::held(false, held.confidence.clone())
+            }
+            _ => a.and(b),
+        }
+    }
+
+    /// Why the connectives are strict: the short circuit is not monotone once premises union.
+    #[kani::proof]
+    #[kani::should_panic]
+    fn a_short_circuit_over_an_unknown_is_not_monotone() {
+        let (lo, hi, b) = (any_known(), any_known(), any_known());
+        kani::assume(below(&lo, &hi));
+        let g = any_premises();
+        let lower = view(&and_short_circuit(b.clone(), lo), g);
+        assert!(view_le(lower, view(&and_short_circuit(b, hi), g)));
+    }
+
+    /// LS: where every premise of the result is granted, so are the inputs', and the value is
+    /// the connective of theirs.
+    #[kani::proof]
+    fn a_granted_result_has_granted_inputs() {
+        let (a, b) = (any_known(), any_known());
+        let g = any_premises();
+        let inputs = view(&a, g).zip(view(&b, g));
+        if let Some(value) = view(&a.clone().and(b.clone()), g) {
+            assert!(Some(value) == inputs.map(|(x, y)| x && y));
+        }
+        if let Some(value) = view(&a.or(b), g) {
+            assert!(Some(value) == inputs.map(|(x, y)| x || y));
+        }
+    }
+}
+
+#[cfg(test)]
+mod combinator_tests {
+    use super::{Basis, Known, Premise, Premises, Reason};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Why {
+        Budget,
+        Unread,
+        Conflict,
+    }
+
+    impl Reason for Why {
+        fn conflict() -> Self {
+            Self::Conflict
+        }
+        fn unread() -> Self {
+            Self::Unread
+        }
+        fn combine(self, other: Self) -> Self {
+            self.min(other)
+        }
+    }
+
+    fn assumed(value: bool, premise: Premise) -> Known<bool, Why> {
+        Known::assumed(value, Basis::Stated, premise)
+    }
+
+    /// Law LU: a combined fact is read only under every premise of the inputs it read, and none
+    /// decides past an unknown operand (N8).
+    #[test]
+    fn a_combined_fact_rests_on_the_union_of_what_it_read() {
+        let (p, q) = (
+            assumed(true, Premise::LP64DataModel),
+            assumed(false, Premise::LinuxKernel),
+        );
+        let both = Premises::from_iter([Premise::LP64DataModel, Premise::LinuxKernel]);
+        let one = Premises::from_iter([Premise::LP64DataModel]);
+        assert_eq!(p.clone().or(q.clone()).granted(&both), Some(&true));
+        assert_eq!(p.clone().or(q.clone()).granted(&one), None);
+        assert_eq!(p.clone().and(q.clone()).granted(&both), Some(&false));
+        assert_eq!(
+            p.clone().zip(q.clone()).granted(&both),
+            Some(&(true, false))
+        );
+        assert_eq!(p.clone().meet(q.clone()), Known::Unknown(Why::Conflict));
+        assert_eq!((!p).granted(&one), Some(&false));
+        let unknown = Known::<bool, Why>::Unknown(Why::Budget);
+        assert_eq!(q.and(unknown), Known::Unknown(Why::Budget));
     }
 }
