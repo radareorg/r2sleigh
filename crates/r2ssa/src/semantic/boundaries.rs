@@ -1216,7 +1216,7 @@ pub(crate) fn convention_call_boundary(
         }
         written.is_some()
     };
-    let unscanned = Unscanned {
+    let mut unscanned = Unscanned {
         slots: &slots,
         past: stated.and_then(|statement| statement.past.as_deref()),
         own_parameter: &own_parameter,
@@ -1226,10 +1226,13 @@ pub(crate) fn convention_call_boundary(
     let mut unproven = None;
     // A result an earlier call left in the slot that ended the count, which a floor callee may read.
     let mut left_result = 0;
+    // The slots the count examined, the one that ended it included: `handed` tests the rest.
+    let mut visited = 0;
     for (position, slot) in slots.iter().enumerate() {
         let Ok(index) = u32::try_from(position) else {
             break;
         };
+        visited = position + 1;
         // A call whose signature nothing knows takes its arity from the registers this body provably
         // wrote before it, and at least the `at_least` its callee's own body reads, whoever wrote them.
         let reaching = reaching_abi_value_at(
@@ -1372,6 +1375,9 @@ pub(crate) fn convention_call_boundary(
     // A floor is no call's contract: a slot the count found past it is shown, never proven (W7),
     // unless the callee may read none of them, nor a register the count never looked at (D669).
     if arity.is_some() && unproven.is_none() {
+        // TEMPORARY HACK: a slot past where the count stopped is tested, not taken as scanned (D669,
+        // #520). Proper fix: L18 BOUNDARY's per-slot readout (shared-analyses.md §6.3).
+        unscanned.slots = slots.get(..visited).unwrap_or(&slots);
         let handed = unscanned.handed(&at, machine_context, convention, body_writes) + left_result;
         unproven = unscanned.floor(&mut arguments, at_least, handed, &at);
     }
@@ -3846,6 +3852,38 @@ mod tests {
         };
         assert_eq!(after(Some(pair)), (gap, 2));
         assert_eq!(after(None), (gap, 2));
+    }
+
+    /// A register the count stopped before, which a floor may read past it, is examined as one
+    /// outside the slots: `rdx` holding an earlier pair's high half keeps the gap (D669, L0).
+    #[test]
+    fn a_slot_past_where_the_count_stopped_that_a_floor_may_read_keeps_the_gap() {
+        let after = |earlier: SourceCallResult| {
+            let ops = vec![call(0x3000), copy(RDI, 5), call(0x2000)];
+            let case = FloorCase {
+                floor: true,
+                past: Some(&[RDX]),
+                parameters: 0,
+                integer_results: &[RAX, RDX],
+                earlier: Some(earlier),
+            };
+            let artifact = floor_artifact(vec![(0x1000, ops)], case);
+            let calls = artifact.facts().boundaries.calls.values();
+            let boundary = calls.last().expect("a call");
+            (boundary.refusal, boundary.arguments.len())
+        };
+        // `rsi` is the pair's leftover and ends the count; `rdx`, never reached, holds its result.
+        let pair = SourceCallResult::Pair {
+            low: reg(RAX),
+            high: reg(RDX),
+        };
+        let gap = Some(CallBoundaryRefusal::Floor {
+            floor: 0,
+            written: 2,
+        });
+        assert_eq!(after(pair), (gap, 1));
+        // The positive twin: an earlier result in `rax` alone leaves `rdx` a clobber, so exactly 0.
+        assert_eq!(after(SourceCallResult::register(reg(RAX))), (None, 0));
     }
 
     /// A slot written past a floor is unread only where no listed register overlaps it, and a

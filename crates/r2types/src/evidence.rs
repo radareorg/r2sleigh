@@ -198,22 +198,40 @@ fn handed_dereferenced(
     identities: &r2ssa::dense::IdVec<r2ssa::ValueId, Option<r2ssa::ValueId>>,
 ) -> IdMap<r2ssa::ValueId, r2ssa::AccessWidths> {
     let mut handed = IdMap::<r2ssa::ValueId, r2ssa::AccessWidths>::new(source.graph().values.len());
+    let boundaries = &source.facts().boundaries.calls;
     for certificate in source.certificates().callsites.values() {
+        // A call whose arguments are unproven still hands on what its boundary found in its
+        // registers (D669); `unstated` below opens those widths, so an access stays unproven.
+        let unproven = (certificate.argument_certificates.is_empty())
+            .then(|| boundaries.get(&certificate.call_site))
+            .flatten()
+            .filter(|boundary| !boundary.arguments_complete);
+        let certified = (certificate.argument_certificates.iter()).map(|argument| {
+            let storage = match argument.location {
+                r2ssa::CallArgumentLocation::Register { storage } => Some(storage),
+                _ => None,
+            };
+            (argument.value, storage)
+        });
+        let found = (unproven.into_iter())
+            .flat_map(|boundary| boundary.arguments.iter())
+            .filter_map(|argument| match (argument.slot, argument.value) {
+                (
+                    r2ssa::CallBoundarySlot::Register { storage, .. },
+                    r2ssa::SourceCallArgumentValue::Value(value),
+                ) => Some((value, Some(storage))),
+                _ => None,
+            });
         // Most arguments are no entry value: the site's numbering is read only for one that is.
         let mut site = None;
-        for argument in &certificate.argument_certificates {
-            let Some(entry) = identities.get(argument.value).copied().flatten() else {
+        for (value, storage) in certified.chain(found) {
+            let Some(entry) = identities.get(value).copied().flatten() else {
                 continue;
             };
             let (registers, stated) = *site.get_or_insert_with(|| site_of(source, certificate));
             // A callee no read body states, or a place its summary does not number, may access
             // through it at any width.
-            let position = match argument.location {
-                r2ssa::CallArgumentLocation::Register { storage } => {
-                    registers.iter().position(|slot| *slot == storage)
-                }
-                _ => None,
-            };
+            let position = storage.and_then(|storage| registers.iter().position(|s| *s == storage));
             let widths = match (stated, position) {
                 (Some(stated), Some(position)) => match stated.at(position) {
                     Some(widths) => widths,
@@ -231,10 +249,10 @@ fn handed_dereferenced(
     }
     // A call whose arguments are not all stated, or one no certificate states, may be handed any
     // parameter: each may then be accessed at a width nothing states.
-    let (certificates, boundaries) = (&source.certificates().callsites, &source.facts().boundaries);
+    let certificates = &source.certificates().callsites;
     let unstated = (source.facts().call_sites.by_id.keys()).any(|site| {
         !certificates.contains_key(site)
-            || !(boundaries.calls.get(site)).is_some_and(|boundary| boundary.arguments_complete)
+            || !(boundaries.get(site)).is_some_and(|boundary| boundary.arguments_complete)
     });
     let parameters = source.facts().boundaries.parameters.values();
     let entries = parameters
@@ -2173,17 +2191,34 @@ mod tests {
     /// x86-64 `f(p)`: `call 0x402000` loading 8 bytes through rdi, then `call 0x403000`, variadic
     /// with no count, where `unstated_call` (D610, D776); no `ret`, whose effect opens every width.
     fn handed_on(unstated_call: bool) -> Option<r2ssa::AccessWidths> {
+        handed_through(false, unstated_call)
+    }
+
+    /// `handed_on`, where `first_unproven` makes the loading callee's arity a floor (D669).
+    fn handed_through(first_unproven: bool, unstated_call: bool) -> Option<r2ssa::AccessWidths> {
         use r2il::{ArchSpec, R2ILBlock, R2ILOp, RegisterDef, Varnode};
         let mut arch = ArchSpec::new("x86-64");
         for (name, offset) in [("rax", 0x00), ("rdi", 0x10), ("rsp", 0x28), ("rip", 0x30)] {
             arch.add_register(RegisterDef::new(name, offset, 8));
         }
         let mut block = R2ILBlock::new(0x401000, 8);
-        block.stamp_instruction(0, 0x401000);
+        if first_unproven {
+            // `mov rdi, rdi`: a body write, which the count shows past the floor.
+            block.stamp_instruction(0, 0x401000);
+            block.push(R2ILOp::Copy {
+                dst: Varnode::register(0x10, 8),
+                src: Varnode::register(0x10, 8),
+            });
+        }
+        block.stamp_instruction(block.ops.len(), 0x401000);
         block.push(R2ILOp::Call {
             target: Varnode::constant(0x402000, 8),
         });
-        let mut calls = vec![(0x401000, 0x402000, false)];
+        // The loading callee's arity is only a floor of 0 it may read past: `p` is shown, unproven.
+        let mut calls = (!first_unproven)
+            .then_some((0x401000, 0x402000, false))
+            .into_iter()
+            .collect::<Vec<_>>();
         if unstated_call {
             block.stamp_instruction(1, 0x401005);
             block.push(R2ILOp::Call {
@@ -2192,6 +2227,19 @@ mod tests {
             calls.push((0x401005, 0x403000, true));
         }
         let (function_interface, call_site_interfaces) = handed_on_interfaces(calls);
+        let floor = r2source::SourceFloorCause::HandedOn(r2source::SourceUnprovenCall::Indirect);
+        let floor = r2source::SourceArityFloor::of([floor]).expect("a floor");
+        let callee = r2ssa::SourceFunctionInterface::new(
+            b"loads".to_vec(),
+            r2source::ConventionId::SysVAmd64,
+            Vec::<r2ssa::SourceAbiParameterSpec>::new(),
+            r2ssa::SourceFunctionReturn::Void,
+            Vec::<r2source::SourceStackSlotSpec>::new(),
+        )
+        .expect("an interface")
+        .with_arity_floor(floor);
+        let callee_interfaces =
+            (first_unproven.then_some((0x402000, callee)).into_iter()).collect();
         let conventions = r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
             .arguments(r2source::convention::SlotClass::Integer, [register(0x10)])
             .preserved([0x00, 0x10, 0x28, 0x30].map(register))
@@ -2204,6 +2252,7 @@ mod tests {
                 function_interface: Some(function_interface),
                 conventions: Some(conventions),
                 call_site_interfaces,
+                callee_interfaces,
                 ..Default::default()
             },
             std::sync::Arc::new(BTreeMap::from([(0x402000, loads)])),
@@ -2226,6 +2275,15 @@ mod tests {
             handed_on(true),
             Some(eight.join(r2ssa::AccessWidths::OPEN_ONLY))
         );
+    }
+
+    /// A parameter handed to a callee that loads 8 bytes through it, by a call whose arguments are
+    /// unproven, is still handed: the access stays open, never a silent integer (D669, L0).
+    #[test]
+    fn a_parameter_handed_by_an_unproven_call_keeps_its_callees_widths_open() {
+        let eight = r2ssa::AccessWidths::of(8);
+        let open = Some(eight.join(r2ssa::AccessWidths::OPEN_ONLY));
+        assert_eq!(handed_through(true, false), open);
     }
 
     /// x86-64 `f(p)`, `return g(p)`: the types `g`'s declaration `params -> result` bounds `p`

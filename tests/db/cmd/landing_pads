@@ -65,8 +65,8 @@ EXPECT=<<EOF
 │           0x00001318      488d45d4       lea rax, [rbp - 0x2c]
 │           0x0000131c      488945d8       mov qword [rbp - 0x28], rax
 │           0x00001320      8b45cc         mov eax, dword [rbp - 0x34]
-│           0x00001323      89c7           mov edi, eax                ; * a1
-│           0x00001325      e849ffffff     call risky(int)             ; * (rdi)
+│           0x00001323      89c7           mov edi, eax
+│           0x00001325      e849ffffff     call risky(int)             ; ! args: its arity is only at least 1 (a floor), and this call writes 2
 │           0x0000132a      8b55d4         mov edx, dword [rbp - 0x2c]
 │           0x0000132d      8d1c10         lea ebx, [rax + rdx]
 │           0x00001330      488d45d8       lea rax, [rbp - 0x28]
@@ -217,31 +217,30 @@ CMDS=pdd @ sym._Z7guardedi
 EXPECT=<<EOF
 r2sleigh_result_u32 _Z7guardedi(r2sleigh_word_u32 arg0)
 {
-    r2sleigh_word_u32 _Z5riskyi(int32_t);
     r2sleigh_result_u64 _ZN5GuardD1Ev(r2sleigh_word_u64*);
     __attribute__((noreturn)) void __stack_chk_fail(void);
 
     uint32_t tmp_1320_8_1;
-    uint64_t rax_5;
     uint32_t tmp_132a_8_1;
     uint32_t tmp_lane_132d_2_0_1;
     uint64_t tmp_133e_8_1;
     uint64_t tmp_1342_8_1;
     _Alignas(16) uint8_t frame[88];
 
-    /* r2dec proof: 2 constructs are marked below; 69 source obligations: 35 rendered, 29 elided, 0 refused, 2 assumed (frame extent unproven), 3 residual; 14 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 callee prototype supplied by the source; the parameters are a floor: at least 1 (a register past them reaches the call to 0x1273); 1 landing pad not rendered: exceptional flow, a store read only there may be elided; the result's second register is open: no call read decides it; the result is unproven (Written): 1 unproven-return carried */
+    /* r2dec proof: 5 constructs are marked below; 71 source obligations: 29 rendered, 29 elided, 0 refused, 2 assumed (frame extent unproven), 11 residual; 13 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 never assigned, read as residuals (RAX_5 owed to a call gap); 1 callee prototype supplied by the source; the parameters are a floor: at least 1 (a register past them reaches the call to 0x1273); 1 landing pad not rendered: exceptional flow, a store read only there may be elided; the result's second register is open: no call read decides it; the result is unproven (Written): 1 unproven-return carried */
     {
         r2sleigh_store_u32((void*)(uint64_t)(frame + 28U), (uint32_t)arg0); /* r2dec assumed: frame extent (escaped address) */
         r2sleigh_store_u64((void*)((uint64_t)(frame + 36U) + (uint64_t)20U), (uint64_t)r2sleigh_load_u64((void*)(uint64_t)((uint64_t)r2sleigh_residual_u64(1) + (uint64_t)40U)));
         r2sleigh_store_u32((void*)(uint64_t)(frame + 36U), (uint32_t)0U);
         r2sleigh_store_u64((void*)((uint64_t)(frame + 36U) + (uint64_t)4U), (uint64_t)(frame + 36U));
         tmp_1320_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 28U)); /* r2dec assumed: frame extent (escaped address) */
-        rax_5 = (uint64_t)_Z5riskyi((int32_t)tmp_1320_8_1);
+        r2sleigh_residual_void(2); /* r2dec gap: CallNotRendered at 0x12f0:64 covering 1 op (render::values): call to _Z5riskyi: its arity is only at least 1 (a floor), and this call writes 2 */
+        r2sleigh_residual_void(3); /* r2dec gap: ValueNotComputed at 0x12f0:69 covering 1 op (render::values) */
         tmp_132a_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 36U));
-        tmp_lane_132d_2_0_1 = (uint32_t)((uint64_t)rax_5 + (uint64_t)(uint32_t)tmp_132a_8_1);
+        tmp_lane_132d_2_0_1 = (uint32_t)((uint64_t)r2sleigh_residual_u64(4) + (uint64_t)(uint32_t)tmp_132a_8_1);
         _ZN5GuardD1Ev((r2sleigh_word_u64*)(uint64_t)((uint64_t)(frame + 36U) + (uint64_t)4U));
         tmp_133e_8_1 = r2sleigh_load_u64((void*)((uint64_t)(frame + 36U) + (uint64_t)20U));
-        tmp_1342_8_1 = r2sleigh_load_u64((void*)(uint64_t)((uint64_t)r2sleigh_residual_u64(2) + (uint64_t)40U));
+        tmp_1342_8_1 = r2sleigh_load_u64((void*)(uint64_t)((uint64_t)r2sleigh_residual_u64(5) + (uint64_t)40U));
         if ((uint8_t)((uint64_t)tmp_133e_8_1 != (uint64_t)tmp_1342_8_1)) {
             {
                 __stack_chk_fail();
