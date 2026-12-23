@@ -168,10 +168,15 @@ def newly_silent(base_cells: dict[str, dict], cells: dict[str, dict]) -> list[st
     return out
 
 
-def silent_gate(reports: dict[str, dict], require_base: bool) -> list[str]:
-    """Every failure of the silent-facts gate over these reports: a newly silent fact, or a report that cannot say."""
+def silent_gate(reports: dict[str, dict], require_base: bool, expect: dict[str, str] | None = None) -> list[str]:
+    """Every failure of the silent-facts gate over these reports: a newly silent fact, or a report that cannot say.
+    ``expect`` names the head and base commits this run graded; a report recording others is stale and fails."""
     failures = []
     for name, report in sorted(reports.items()):
+        stale = sorted(side for side, sha in (expect or {}).items() if report.get("graded", {}).get(side) != sha)
+        if stale:
+            failures.append(f"{name}: graded {report.get('graded')}, not this run's {expect} ({', '.join(stale)})")
+            continue
         base = report.get("base")
         if base is None:
             if require_base:
@@ -256,9 +261,17 @@ def run() -> int:
                         help="grade nothing: fail on a newly silent fact in these --json reports")
     parser.add_argument("--require-base", action="store_true",
                         help="with --silent-gate: a report graded without --base-r2s fails")
+    parser.add_argument("--head-sha", help="record the commit --r2s was built from in the report")
+    parser.add_argument("--base-sha", help="record the commit --base-r2s was built from in the report")
+    parser.add_argument("--expect-head", help="with --silent-gate: a report not recording this --head-sha fails")
+    parser.add_argument("--expect-base", help="with --silent-gate: a report not recording this --base-sha fails")
     args = parser.parse_args()
     if args.silent_gate:
-        return gate_reports(args.silent_gate, args.require_base)
+        expect = {side: sha for side, sha in (("head", args.expect_head), ("base", args.expect_base)) if sha}
+        return gate_reports(args.silent_gate, args.require_base, expect)
+    if args.json:
+        # A report left from an earlier run (a restored cache) must not survive a run that writes none.
+        args.json.unlink(missing_ok=True)
     data = corpus.manifest()
     levels = args.opt or data["levels"]
     builds, tools = corpus.build_all(args.tier, args.target or data["targets"], levels, args.program, args.jobs)
@@ -279,6 +292,9 @@ def run() -> int:
         "by": rollups(cells),
         "cells": cells,
     }
+    graded = {side: sha for side, sha in (("head", args.head_sha), ("base", args.base_r2s and args.base_sha)) if sha}
+    if graded:
+        report["graded"] = graded
     vs_base: list[str] = []
     if args.base_r2s:
         # A build the base cannot read holds no silent fact there: every one this run states in it is new.
@@ -314,9 +330,9 @@ def grade_all(builds: list[corpus.Build], r2s: str, jobs: int, label: str,
     return dict(sorted(cells.items()))
 
 
-def gate_reports(paths: list[Path], require_base: bool) -> int:
+def gate_reports(paths: list[Path], require_base: bool, expect: dict[str, str]) -> int:
     reports = {path.name: json.loads(path.read_text()) for path in paths}
-    failures = silent_gate(reports, require_base)
+    failures = silent_gate(reports, require_base, expect)
     for line in failures:
         print(f"SILENT: {line}", file=sys.stderr)
     graded = sum(len(r.get("base", {}).get("cells", {})) for r in reports.values())

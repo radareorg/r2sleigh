@@ -5,6 +5,7 @@ They run no compiler and no r2s (doc/adr-dwarf-truth.md, "Validation").
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
@@ -243,6 +244,31 @@ class SilentGateTest(unittest.TestCase):
         self.assertEqual(run.returncode, 1)
         self.assertIn("no base was graded", run.stderr)
         self.assertEqual(self.gate(unbased).returncode, 0)
+
+    def test_a_report_from_another_run_fails_however_clean(self) -> None:
+        # A stale report (a restored cache) with 0 newly silent facts must not pass for this run's head and base.
+        clean = self.report(cell(5, []), cell(5, []))
+        expect = ("--require-base", "--expect-head", "h1", "--expect-base", "b1")
+        for graded, ok in (({"head": "h1", "base": "b1"}, 0), ({"head": "h0", "base": "b1"}, 1),
+                           ({"head": "h1", "base": "b0"}, 1), (None, 1)):
+            report = dict(clean, graded=graded) if graded else clean
+            run = self.gate({"report-fast.json": report}, *expect)
+            self.assertEqual(run.returncode, ok, (graded, run.stderr))
+            if ok:
+                self.assertIn("not this run's", run.stderr)
+
+    def test_grading_removes_the_report_it_would_write_before_it_grades(self) -> None:
+        # A run that dies before writing (an unreadable head) leaves no earlier report behind to be uploaded.
+        with tempfile.TemporaryDirectory() as scratch:
+            stale = Path(scratch) / "report-fast.json"
+            stale.write_text(json.dumps(self.report(cell(5, []), cell(5, []))))
+            def dies(*_args):
+                raise RuntimeError("the head's pddj is unparsable")
+            argv = ["grade.py", "--r2s", "r2s", "--base-r2s", "base", "--json", str(stale)]
+            with mock.patch.object(grade.corpus, "build_all", dies), mock.patch.object(sys, "argv", argv), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(grade.main(), 2)
+            self.assertFalse(stale.exists())
 
     def test_a_judged_entry_does_not_excuse_a_fact_newly_silent_against_the_base(self) -> None:
         self.assertEqual(grade.silent_gate({"r": self.report(cell(5, ["luaD_poscall parameter 0"]), cell(5, []))}, True),

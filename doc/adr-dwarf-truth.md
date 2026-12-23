@@ -140,6 +140,9 @@ count ratchet may drop and be named in the PR body; this check may not. No basel
 `judged.json` entry admits such a fact. A fast report graded with no base fails it (`--require-base`). A build
 the base cannot read holds no silent fact there. `scripts/differential_truth.py --base-r2s` does the same for
 source-gold. The fast tier grades its corpus twice; the base's shell builds beside the head's.
+The report records the commits it graded (`--head-sha`, `--base-sha`), and the gate refuses one naming other
+commits than its run's (`--expect-head`, `--expect-base`). Grading deletes the report first, and CI never
+caches it, so a run that dies before writing leaves no earlier, clean report to stand in for it.
 
 A fact emitted only because r2s claims it (a spurious global) has no truth behind it and is not in the fact count:
 an engine fix that drops such a claim is a gain, not a moved truth.

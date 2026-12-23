@@ -1529,26 +1529,31 @@ jobs:
           key: dwarf-truth-archives-${{ matrix.tier }}-${{ steps.pins.outputs.key }}
           restore-keys: dwarf-truth-archives-${{ matrix.tier }}-
       # The unpacked sources and the binaries built from them; a rebuild happens only where a recipe changed.
+      # Never a report: one restored from another run would be uploaded as this run's.
       - name: Cache the corpus
         uses: actions/cache@v6
         with:
           path: |
             target/dwarf-truth
             !target/dwarf-truth/archives
+            !target/dwarf-truth/report-*.json
           key: dwarf-truth-${{ matrix.tier }}${{ matrix.target }}${{ matrix.opt }}-${{ hashFiles('tests/dwarf_truth/corpus.json', 'tests/dwarf_truth/build.py') }}-ubuntu-24.04-v1
           restore-keys: dwarf-truth-${{ matrix.tier }}${{ matrix.target }}${{ matrix.opt }}-
       - name: The harness's own tests
         run: python3 -m unittest discover -s tests/dwarf_truth -p 'test_*.py'
       - name: Grade the stripped corpus against its DWARF
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          REPORT: target/dwarf-truth/report-${{ matrix.tier }}${{ matrix.target }}${{ matrix.opt }}.json
         run: |
           set -o pipefail
-          shard=()
-          if [ -n "${{ matrix.target }}" ]; then shard=(--target "${{ matrix.target }}" --opt "${{ matrix.opt }}"); fi
-          if [ -f target/base/r2s ]; then chmod +x target/base/r2s; shard+=(--base-r2s target/base/r2s); fi
+          rm -f "$REPORT"
+          shard=(--head-sha "$GITHUB_SHA")
+          if [ -n "${{ matrix.target }}" ]; then shard+=(--target "${{ matrix.target }}" --opt "${{ matrix.opt }}"); fi
+          if [ -f target/base/r2s ]; then chmod +x target/base/r2s; shard+=(--base-r2s target/base/r2s --base-sha "$BASE"); fi
           python3 tests/dwarf_truth/grade.py --r2s target/ci/r2s --tier ${{ matrix.tier }} --jobs 4 "${shard[@]}" \
             --baseline tests/dwarf_truth/baseline.json \
-            --json "target/dwarf-truth/report-${{ matrix.tier }}${{ matrix.target }}${{ matrix.opt }}.json" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+            --json "$REPORT" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
@@ -1574,11 +1579,14 @@ jobs:
         with:
           name: dwarf-truth-fast-${{ github.run_id }}-${{ github.run_attempt }}
           path: target/dwarf-truth
+      # A report recording other commits than this run's head and base is stale and fails.
       - name: No fact newly silent against the base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
           set -o pipefail
-          python3 tests/dwarf_truth/grade.py --silent-gate target/dwarf-truth/report-fast.json --require-base 2>&1 \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 tests/dwarf_truth/grade.py --silent-gate target/dwarf-truth/report-fast.json --require-base \
+            --expect-head "$GITHUB_SHA" --expect-base "$BASE" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
 
   # ── Whole-binary render coverage ────────────────────────────────────
   #

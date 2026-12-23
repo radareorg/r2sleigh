@@ -238,6 +238,17 @@ def silent_gate_wiring(text: str) -> list[str]:
             problems.append(f"{job} does not grade the base's shell")
     if "pull_request" not in jobs.get("base-shell", {}).get("if", ""):
         problems.append("base-shell does not run on a pull request")
+    # A stale report (a restored cache, a run that died before writing) must not pass for this run's.
+    if "--expect-head" not in gate["text"] or "--expect-base" not in gate["text"]:
+        problems.append("silent-facts does not require the report to name this run's head and base")
+    truth = jobs["dwarf-truth"]["text"]
+    if "--head-sha" not in truth or "--base-sha" not in truth:
+        problems.append("dwarf-truth does not record the head and base it graded")
+    if "!target/dwarf-truth/report-*.json" not in truth:
+        problems.append("dwarf-truth caches its report")
+    grading = truth[truth.find("- name: Grade the stripped corpus"):]
+    if not re.search(r'rm -f "\$REPORT"[\s\S]*grade\.py[\s\S]*--json "\$REPORT"', grading):
+        problems.append("dwarf-truth does not remove its report before grading")
     return problems
 
 
@@ -250,6 +261,13 @@ class Workflow(unittest.TestCase):
         self.assertIn("which the merge queue reads as report-only", silent_gate_wiring(renamed)[0])
         self.assertIn("silent-facts does not run grade.py --silent-gate --require-base",
                       silent_gate_wiring(text.replace(" --require-base", "")))
+        # Trusting whatever report the gate is handed, or keeping one from another run, is caught.
+        self.assertIn("silent-facts does not require the report to name this run's head and base",
+                      silent_gate_wiring(text.replace("--expect-head", "--head")))
+        self.assertIn("dwarf-truth caches its report",
+                      silent_gate_wiring(text.replace("            !target/dwarf-truth/report-*.json\n", "")))
+        self.assertIn("dwarf-truth does not remove its report before grading",
+                      silent_gate_wiring(text.replace('rm -f "$REPORT"\n', "")))
 
     def test_every_gcc_build_uses_the_release_its_baseline_records(self) -> None:
         self.assertEqual(gcc_toolchain_drift(CI_YML, GCC_ACTION), [])
