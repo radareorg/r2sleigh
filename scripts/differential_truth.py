@@ -77,7 +77,7 @@ from dwarf import Dwarf, Unplaced, function_symbols, loaded_code  # noqa: E402
 from target import X86_64  # noqa: E402
 
 import source_verdict  # noqa: E402
-from source_verdict import Unreadable, listing, unproven, verdict  # noqa: E402
+from source_verdict import Unreadable, listing, unproven, unstated_sign, verdict  # noqa: E402
 
 
 def read_dwarf(binary: Path, binutils_prefix: str) -> tuple[Dwarf, list, list[Unplaced]]:
@@ -232,6 +232,8 @@ class Tally:
 
     # The silent errors, each with its function's entry, spelled as the baseline records them.
     silent: list[tuple[int, str]] = field(default_factory=list)
+    # Each silent error's fact and the type stated before `claimed` read it, by entry and label: what `new_vs_base` compares.
+    stated: dict[tuple[int, str], tuple[str, c_types.CType]] = field(default_factory=dict)
     # The correct facts, spelled as the baseline records them: the ratchet `correct` cannot fall under (D786).
     correct: list[str] = field(default_factory=list)
     # Marked and silent errors by role and bucket.
@@ -258,7 +260,7 @@ def score(truth: dict[int, Declared],
         if actual is None:
             counts["missing"] += 1
             return
-        how, kind, actual = verdict(expected, actual, seen.marked)
+        how, kind, claim = verdict(expected, actual, seen.marked)
         if how == "correct":
             counts["correct"] += 1
             tally.correct.append(f"{label}: {c_types.spell(expected)!r}")
@@ -270,7 +272,9 @@ def score(truth: dict[int, Declared],
         if not marked:
             # A silent error has to be nameable, or a gate that catches one
             # tells nobody which fact to go and look at.
-            tally.silent.append((addr, f"{label}: expected {c_types.spell(expected)!r}, said {c_types.spell(actual)!r}"))
+            fact = f"{label}: expected {c_types.spell(expected)!r}, said {c_types.spell(claim)!r}"
+            tally.silent.append((addr, fact))
+            tally.stated[(addr, label)] = (fact, actual)
 
     for addr, source in truth.items():
         seen = recovered.get(addr)
@@ -433,7 +437,8 @@ def grade() -> int:
         if len(causes) > 10:
             print(f"... and {len(causes) - 10} more", file=sys.stderr)
         return refuse(str(unreadable))
-    base_silent = silent_at_base(args, truth, judged) if args.base_r2s else None
+    base = silent_at_base(args, truth) if args.base_r2s else None
+    base_silent = [fact for at, fact in base.silent if (at, fact) not in judged] if base is not None else None
     tally = Tally()
     entries = {sub.low_pc for sub in placed}
     buckets = score(truth, recovered, tally)
@@ -474,8 +479,7 @@ def grade() -> int:
               file=sys.stderr)
     for fact in stale:
         print(f"JUDGED BUT NOT SILENT: {fact}: remove it from the judged list", file=sys.stderr)
-    # The multiset keeps two functions that share a name apart.
-    vs_base = sorted((Counter(silent) - Counter(base_silent)).elements()) if base_silent is not None else []
+    vs_base = new_vs_base(tally, base, judged) if base is not None else []
     for fact in vs_base:
         print(f"NEWLY SILENT VS BASE: {fact}", file=sys.stderr)
     if args.json:
@@ -483,19 +487,32 @@ def grade() -> int:
     return max(ratchet(args, report, tally, silent, stale), 1 if vs_base else 0)
 
 
-def silent_at_base(args: argparse.Namespace, truth: dict[int, Declared], judged) -> list[str]:
+def silent_at_base(args: argparse.Namespace, truth: dict[int, Declared]) -> Tally:
     """The silent errors the base's shell makes on the same stripped build, graded against the same truth.
 
     A build the base cannot read holds no silent error there, so every one the head states is new."""
+    tally = Tally()
     try:
         stripped = listing(args.stripped_build, args.base_r2s)
         recovered = signatures(args.stripped_build, [addr for addr in sorted(truth) if addr in stripped], args.base_r2s)
     except Unreadable as unreadable:
         print(f"the base's shell cannot read the build: {unreadable}", file=sys.stderr)
-        return []
-    tally = Tally()
+        return tally
     score(truth, recovered, tally)
-    return [fact for at, fact in tally.silent if (at, fact) not in judged]
+    return tally
+
+
+def new_vs_base(head: Tally, base: Tally, judged) -> list[str]:
+    """The head's silent errors the base does not make, as a multiset so two functions that share a name stay apart.
+
+    A head answer that is the base's with only its sign dropped into the word typedef states less, so it is not new."""
+    dropped = [key for key, (fact, stated) in head.stated.items()
+               if key in base.stated and (key[0], fact) not in judged and unstated_sign(base.stated[key][1], stated)]
+    ours = Counter(fact for at, fact in head.silent if (at, fact) not in judged)
+    theirs = Counter(fact for at, fact in base.silent if (at, fact) not in judged)
+    ours -= Counter(head.stated[key][0] for key in dropped)
+    theirs -= Counter(base.stated[key][0] for key in dropped)
+    return sorted((ours - theirs).elements())
 
 
 def ratchet(args: argparse.Namespace, report: dict, tally: Tally, silent: list[str], stale: list[str]) -> int:

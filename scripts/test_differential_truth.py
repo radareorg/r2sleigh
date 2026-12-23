@@ -1425,6 +1425,33 @@ class Baseline(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(report["base_silent"], [self.KEY])
 
+    def test_the_bases_answer_with_only_its_sign_dropped_is_not_new(self) -> None:
+        # C5: `mov eax,esi; imul eax,edi` states no sign; the word still claims a wrong width, so it stays silent.
+        source = {0x1000: "void f(int16_t a)"}
+        word = "f parameter 0: expected 'int16_t', said 'uint32_t'"
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.record(directory, {word: "the word claims 32 bits"}, silent=[word], correct=["f return: 'void'"])
+            code, report, err = self.run_with(path, "--base-r2s", BASE_R2S, source=source,
+                                              stripped={0x1000: fn("void fcn_1000(r2sleigh_word_u32 arg0)")},
+                                              base={0x1000: fn("void fcn_1000(int32_t arg0)")})
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(report["silent"], [word])
+        self.assertEqual(report["base_silent"], ["f parameter 0: expected 'int16_t', said 'int32_t'"])
+
+    def test_a_word_of_another_width_or_depth_than_the_bases_answer_is_new(self) -> None:
+        source = {0x1000: "void f(int16_t a)"}
+        for base, said in (("int64_t arg0", "uint32_t"), ("int32_t* arg0", "uint32_t"),
+                           ("int32_t arg0", "uint32_t*")):
+            with self.subTest(base=base), tempfile.TemporaryDirectory() as directory:
+                word = f"f parameter 0: expected 'int16_t', said '{said}'"
+                stated = "r2sleigh_word_u32*" if said.endswith("*") else "r2sleigh_word_u32"
+                path = self.record(directory, {word: "the word claims 32 bits"}, silent=[word], correct=["f return: 'void'"])
+                code, _, err = self.run_with(path, "--base-r2s", BASE_R2S, source=source,
+                                             stripped={0x1000: fn(f"void fcn_1000({stated} arg0)")},
+                                             base={0x1000: fn(f"void fcn_1000({base})")})
+                self.assertEqual(code, 1)
+                self.assertIn(f"NEWLY SILENT VS BASE: {word}", err)
+
     def test_a_base_that_cannot_read_the_build_holds_no_silent_error(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = self.record(directory, {self.KEY: "no sign is proven"})
