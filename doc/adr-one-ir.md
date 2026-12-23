@@ -148,7 +148,7 @@ hash probes and `O(V log V)` to number. The engine search it replaced kept
 
 Deleted: `view::strongly_connected_components` (history) (value views and unstructured
 cycle blocks read the condensation), `resolved::Search` (resolved components
-and component forwarding), and interproc's Kosaraju (`compute_summary_sccs`).
+and component forwarding), and interproc's Kosaraju (`compute_summary_sccs` (history), now `fixpoint::components`).
 Readers to come: relift order (component and finish rank), callee summaries,
 the WTO (D415) and the rescans' no-kill union (R3).
 

@@ -89,15 +89,12 @@ fn summary_sccs_handle_deep_chains_and_cycles_deterministically() {
         );
     }
 
-    let chain_sccs = compute_summary_sccs(&locals);
-    let chain_order = chain_sccs
-        .iter()
-        .map(|component| {
-            assert_eq!(component.len(), 1);
-            component[0].0
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(chain_order, (0..FUNCTION_COUNT).rev().collect::<Vec<_>>());
+    let shape = |locals: &BTreeMap<_, _>| {
+        let (_, callees) = summary_graph(locals);
+        let run = crate::fixpoint::components("shape", &callees, &mut (), |_, _| 1, |_, _| false);
+        (run.components, run.largest)
+    };
+    assert_eq!(shape(&locals), (FUNCTION_COUNT as usize, 1));
 
     locals
         .get_mut(&InterprocFunctionId(FUNCTION_COUNT - 1))
@@ -105,13 +102,27 @@ fn summary_sccs_handle_deep_chains_and_cycles_deterministically() {
         .1
         .direct_callees
         .insert(0);
-    let cycle_sccs = compute_summary_sccs(&locals);
-    assert_eq!(cycle_sccs.len(), 1);
+    assert_eq!(shape(&locals), (1, FUNCTION_COUNT as usize));
+}
+
+/// A cycle whose summaries hold at their first derivation settles in one evaluation each.
+#[test]
+fn a_summary_cycle_settles_once_its_members_hold() {
+    let locals = (0..2u64)
+        .map(|at| {
+            let local = empty_local_summary(BTreeSet::from([1 - at]));
+            (InterprocFunctionId(at), (None, local))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let current = (locals.iter())
+        .map(|(id, (name, local))| (*id, initial_summary(*id, name.clone(), local)))
+        .collect();
+    let set = solve_interproc_summary_set_from_locals(locals, current, None, 2);
+    assert!(set.diagnostics.converged);
+    assert_eq!(set.diagnostics.iterations, 2);
     assert_eq!(
-        cycle_sccs[0],
-        (0..FUNCTION_COUNT)
-            .map(InterprocFunctionId)
-            .collect::<Vec<_>>()
+        (set.diagnostics.scc_count, set.diagnostics.max_scc_size),
+        (1, 2)
     );
 }
 
