@@ -561,27 +561,28 @@ impl Reader<'_, '_, '_> {
         }
     }
 
-    /// A dimension's element count, where it is a constant.
+    /// A dimension's element count, where it is a constant. A bound stated as anything but a
+    /// constant (an expression, a variable's reference) refuses the count, never defaults (I7).
     fn count(&mut self, subrange: Die) -> Option<u64> {
-        if let Some(count) = self.udata(subrange, gimli::DW_AT_count) {
-            return Some(count);
+        if let Some(count) = self.bound(subrange, gimli::DW_AT_count) {
+            return u64::try_from(count?).ok();
         }
-        let upper = self.attr(subrange, gimli::DW_AT_upper_bound)?.1;
-        let lower = match self.udata(subrange, gimli::DW_AT_lower_bound) {
-            Some(lower) => lower,
-            None => self.units.default_lower_bound(subrange)?,
+        let upper = self.bound(subrange, gimli::DW_AT_upper_bound)??;
+        let lower = match self.bound(subrange, gimli::DW_AT_lower_bound) {
+            Some(lower) => lower?,
+            None => i64::try_from(self.units.default_lower_bound(subrange)?).ok()?,
         };
-        // A GNU zero-length array states its upper bound as minus one.
-        let upper = match upper {
-            AttributeValue::Sdata(value) => value,
-            other => i64::try_from(other.udata_value()?).ok()?,
-        };
-        u64::try_from(
-            upper
-                .checked_add(1)?
-                .checked_sub(i64::try_from(lower).ok()?)?,
-        )
-        .ok()
+        u64::try_from(upper.checked_sub(lower)?.checked_add(1)?).ok()
+    }
+
+    /// A subrange bound: `None` where the entry states none, `Some(None)` where it states one
+    /// that is not a constant. Signed, as a GNU zero-length array's upper bound is minus one.
+    fn bound(&mut self, subrange: Die, name: DwAt) -> Option<Option<i64>> {
+        let (_, value) = self.attr(subrange, name)?;
+        Some(match value {
+            AttributeValue::Sdata(value) => Some(value),
+            other => other.udata_value().and_then(|it| i64::try_from(it).ok()),
+        })
     }
 
     /// A subprogram's or subroutine type's `DW_AT_calling_convention`; none is `Normal`.
