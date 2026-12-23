@@ -220,6 +220,10 @@ REPORT_ONLY = re.compile(r"DWARF-Truth|Equivalence|Native Capture Certification 
                          r"Scaling Bench|Whole-Binary Render Coverage")
 
 
+NEGATED_GUARD = re.compile(r"^ +! .*$", re.M)
+SHAPES_GUARD = 'if grep -q "^NEWLY SILENT VS BASE" "target/source-gold/${shape}.err"; then exit 1; fi'
+
+
 def silent_gate_wiring(text: str) -> list[str]:
     """Every way the newly-silent gate (D847) stops being a hard check against the PR's base."""
     jobs, problems = workflow_jobs(text), []
@@ -249,6 +253,11 @@ def silent_gate_wiring(text: str) -> list[str]:
     grading = truth[truth.find("- name: Grade the stripped corpus"):]
     if not re.search(r'rm -f "\$REPORT"[\s\S]*grade\.py[\s\S]*--json "\$REPORT"', grading):
         problems.append("dwarf-truth does not remove its report before grading")
+    # bash exempts a `!`-negated command from errexit: as a guard it checks nothing unless it is a step's last word.
+    for line in NEGATED_GUARD.findall(text):
+        problems.append(f"a `!` guard that errexit ignores: {line.strip()}")
+    if SHAPES_GUARD not in jobs["source-gold"]["text"]:
+        problems.append("source-gold does not stop on a shape's newly silent fact")
     return problems
 
 
@@ -268,6 +277,26 @@ class Workflow(unittest.TestCase):
                       silent_gate_wiring(text.replace("            !target/dwarf-truth/report-*.json\n", "")))
         self.assertIn("dwarf-truth does not remove its report before grading",
                       silent_gate_wiring(text.replace('rm -f "$REPORT"\n', "")))
+        # 6672aabf9's guard: under `set -eu` in the shapes loop, a silent fact in any shape but the last passed.
+        negated = text.replace(SHAPES_GUARD, '! grep -q "^NEWLY SILENT VS BASE" "target/source-gold/${shape}.err"')
+        self.assertIn('a `!` guard that errexit ignores: ! grep -q "^NEWLY SILENT VS BASE" '
+                      '"target/source-gold/${shape}.err"', silent_gate_wiring(negated))
+        self.assertIn("source-gold does not stop on a shape's newly silent fact", silent_gate_wiring(negated))
+
+    def test_a_newly_silent_fact_in_any_shape_fails_the_step(self) -> None:
+        # The step's own guard, run as bash runs it: the seeded silent fact is in the first shape, not the last.
+        text = CI_YML.read_text(encoding="utf-8")
+        self.assertIn(SHAPES_GUARD, text)
+        for guard, fails in ((SHAPES_GUARD, True),
+                             ('! grep -q "^NEWLY SILENT VS BASE" "target/source-gold/${shape}.err"', False)):
+            with tempfile.TemporaryDirectory() as scratch, self.subTest(guard=guard):
+                gold = pathlib.Path(scratch) / "target" / "source-gold"
+                gold.mkdir(parents=True)
+                (gold / "cold.err").write_text("NEWLY SILENT VS BASE: cold.c f: result\n", encoding="utf-8")
+                (gold / "statics.err").write_text("DWARF-Truth: 3 facts, 0 silent\n", encoding="utf-8")
+                script = f"set -eu\nfor shape in cold statics; do\n{guard}\ndone\n"
+                status = subprocess.run(["bash", "-c", script], cwd=scratch).returncode
+                self.assertEqual(status != 0, fails)
 
     def test_every_gcc_build_uses_the_release_its_baseline_records(self) -> None:
         self.assertEqual(gcc_toolchain_drift(CI_YML, GCC_ACTION), [])

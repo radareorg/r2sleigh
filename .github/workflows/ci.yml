@@ -1048,7 +1048,8 @@ jobs:
             echo "$shape: exit $status"
             test "$status" -le 1
             # Exit 1 is a silent error the base makes too; one it does not make stops the line (D847).
-            ! grep -q "^NEWLY SILENT VS BASE" "target/source-gold/${shape}.err"
+            # Not `! grep`: bash exempts a negated command from errexit, so only the last shape would count.
+            if grep -q "^NEWLY SILENT VS BASE" "target/source-gold/${shape}.err"; then exit 1; fi
           done
       # -Wl,-x drops the FUNC symbols of static functions whose code stays loaded (fdat.c: in a section without X):
       # they count in the floor ungraded, so under a third is gradable. Exit 2 is the answer; 0 or 1 grades a sliver.
