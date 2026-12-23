@@ -209,11 +209,8 @@ fn condition_carrier_op<V: Copy>(op: &SSAOp<V>, facts: &impl Fn(V) -> (u32, bool
     )
 }
 
-/// The scalar signedness of a prepared function's values: its live graph
-/// operations, with each extension that states no sign set aside (the
-/// architecture's own zero extension; a sign extension read only in its
-/// source's bytes, such as `imul`'s factors when only the product's low half
-/// is read), plus its merges and the same-width `aliases`.
+/// The scalar signedness of a prepared function's live operations, merges and same-width `aliases`, each extension
+/// that states no sign set aside (`infer_scalar_signedness`).
 pub(crate) fn scalar_signedness_of(
     source: &r2ssa::SsaArtifact,
     aliases: impl IntoIterator<Item = (ValueId, ValueId)>,
@@ -482,9 +479,8 @@ mod tests {
         assert_eq!(masks, [0, 0b1, 0b11, 0xf, 0xff, u64::MAX]);
     }
 
-    /// `rax = SEXT(edi) * SEXT(esi)`, read whole as the result, or only in its low half
-    /// (`ZEXT(SUBPIECE(product, 0))`, the architecture's own extension), or through a
-    /// narrower zero extension that is no convention's.
+    /// `rax = SEXT(edi) * SEXT(esi)`, read whole, in its low half by the architecture's own zero extension, or
+    /// through a narrower zero extension that is no convention's.
     fn multiplied(read: &str) -> (SsaArtifact, [ValueId; 2]) {
         let mut arch = r2il::ArchSpec::new("x86-64");
         for (name, offset, size) in [("RAX", 0, 8), ("RIP", 8, 8), ("RSP", 16, 8)] {
@@ -575,7 +571,7 @@ mod tests {
             factors.map(|factor| inferred.get(factor).cloned())
         };
         let signed = Some(BTreeSet::from([ScalarSignednessEvidence::Signed]));
-        assert_eq!(evidence("whole"), [signed.clone(), signed.clone()]);
+        assert_eq!(evidence("whole"), [signed.clone(), signed]);
         assert_eq!(evidence("low half"), [None, None]);
         assert_eq!(evidence("low quarter"), [None, None]);
     }
