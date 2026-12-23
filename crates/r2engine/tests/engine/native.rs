@@ -1080,6 +1080,30 @@ fn a_mangled_import_takes_the_parameters_its_name_states() {
     assert_eq!(arguments.len(), 2, "{text}");
 }
 
+/// A mangled name states parameters only, never whether the function comes back: a call to an
+/// import only its mangled name's row binds is kept with the "may not return" marker (D831, D797).
+#[test]
+fn a_call_to_a_mangled_only_import_may_not_return() {
+    use r2engine::program::{Libc, OpenProgram, PlatformEvidence};
+    let insert = "_ZNSo9_M_insertImEERSoT_";
+    let glibc = PlatformEvidence::Interpreter(Libc::Glibc);
+    let literal = common::Literal::plt_passing(insert).naming_import(insert);
+    let open = OpenProgram::of(literal.running_on(&[glibc]));
+    let target = open.target_at(common::PLT_CALLER).expect("a machine");
+    let response = decompile(&target, &open, common::PLT_CALLER).expect("it decompiles");
+    let text = response.output.text();
+    assert!(
+        common::call_arguments(text, insert).is_some(),
+        "its row binds: {text}"
+    );
+    let marker = format!("/* {insert} may not return: no library row states it */");
+    let (_, after) = text.split_once(&marker).expect(text);
+    assert!(
+        after.contains("return"),
+        "the code after the call stays: {text}"
+    );
+}
+
 /// `sub rsp, 0x28; mov rdi, rsp; mov esi, 7; call 0x1020; add rsp, 0x28; ret`: what GCC emits
 /// for `Big foo(int)`, the hidden result pointer in RDI and the `int` in ESI.
 const HIDDEN_RESULT_CALL: &[u8] = &[

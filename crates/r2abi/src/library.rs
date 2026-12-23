@@ -230,8 +230,8 @@ pub struct LibraryRow {
     pub passing: crate::mangled::Passing,
     /// Whether the row states what the function returns.
     pub result: RowResult,
-    /// Whether a cited source states the function never returns; an uncited row states false (D485).
-    pub noreturn: bool,
+    /// Whether the function comes back, where a cited table states it (D485, D831).
+    pub noreturn: RowNoreturn,
     /// A parameter that, holding this value, makes the call not return.
     pub halts_on: Option<(u8, Halt)>,
     /// The handle the result always is.
@@ -256,6 +256,23 @@ pub enum RowResult {
     Stated,
     /// The row is read from a mangled name, which states parameters only.
     Unstated,
+}
+
+/// Whether a row states that its function never comes back (D831): only a cited table does, so a
+/// mangled name's row and an uncited table's are `Unstated`, never a silent "comes back".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowNoreturn {
+    /// A cited table states it: `true` where its source says the function never returns.
+    Stated(bool),
+    /// Nothing the row is read from says whether the function returns.
+    Unstated,
+}
+
+impl RowNoreturn {
+    /// Whether the row states the function never comes back.
+    pub const fn never(self) -> bool {
+        matches!(self, Self::Stated(true))
+    }
 }
 
 /// A handle a Microsoft row names by what it refers to, not by its value.
@@ -586,7 +603,7 @@ impl LibraryRows {
             },
             passing: mangled.passing,
             result: RowResult::Unstated,
-            noreturn: false,
+            noreturn: RowNoreturn::Unstated,
             halts_on: None,
             yields: None,
             citation: citation.into(),
@@ -662,8 +679,11 @@ impl LibraryRows {
             tail,
             passing: crate::mangled::Passing::Stated,
             result: RowResult::Stated,
-            // An uncited table states no noreturn: its rows cite nothing that says so (D485).
-            noreturn: declared.noreturn && embedded.cited,
+            // An uncited table states no noreturn: its rows cite nothing that says so (D485, D831).
+            noreturn: match embedded.cited {
+                true => RowNoreturn::Stated(declared.noreturn),
+                false => RowNoreturn::Unstated,
+            },
             halts_on: declared.halts_on,
             yields: declared.yields,
             citation: citation.into(),
@@ -1020,7 +1040,7 @@ mod tests {
         let text = "f=func\nfunc.f.args=0\nfunc.f.noreturn=true\nfunc.f.ret=void\n";
         let rows = LibraryRows::parse(LibraryId::Glibc, text);
         let row = rows.row(LibraryId::Glibc, "f").expect("f");
-        assert!(!row.noreturn);
+        assert_eq!(row.noreturn, RowNoreturn::Unstated);
     }
 
     /// A row of an uncited table is `Unstated` whatever it spells; the cited one states its tail.
@@ -1123,7 +1143,10 @@ mod tests {
         assert_eq!(size("_Znaj"), (Some(32), "void *".to_owned()));
         let sized = row("_ZdlPvm");
         assert_eq!(
-            (rows.prototype(sized).parameters.len(), sized.noreturn),
+            (
+                rows.prototype(sized).parameters.len(),
+                sized.noreturn.never()
+            ),
             (2, false)
         );
         let atexit = rows.prototype(row("__cxa_atexit"));
@@ -1140,9 +1163,10 @@ mod tests {
             "_ZSt9terminatev",
             "_ZSt19__throw_logic_errorPKc",
         ] {
-            assert!(row(name).noreturn, "{name}");
+            assert!(row(name).noreturn.never(), "{name}");
         }
-        assert!(!row("__cxa_begin_catch").noreturn);
+        // An uncited row states neither "never" nor "comes back" (D831).
+        assert_eq!(row("__cxa_begin_catch").noreturn, RowNoreturn::Unstated);
         let format = rows.prototype(row("_ZSt24__throw_out_of_range_fmtPKcz"));
         assert_eq!((format.parameters.len(), format.variadic), (1, true));
         let tables = [CXX, CXX_CITED].map(|text| LibraryRows::parse(LibraryId::CxxRuntime, text));

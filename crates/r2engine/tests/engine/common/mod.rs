@@ -1071,6 +1071,16 @@ impl Literal {
         self
     }
 
+    /// The same program with its symbol table naming `import` as an import, as `.dynsym` does.
+    pub(crate) fn naming_import(mut self, import: &str) -> Self {
+        self.container.symbols.push(Symbol {
+            name: import.into(),
+            import: true,
+            ..Symbol::default()
+        });
+        self
+    }
+
     /// The same program with an import: a linkage stub, and the slot it reads.
     pub(crate) fn importing(self, import: &str) -> Self {
         self.importing_through(STUB..STUB + 6, SLOT, import)

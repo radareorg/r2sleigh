@@ -1480,17 +1480,19 @@ pub(crate) fn declared_return(
             .and_then(|name| Citation::runtime(name.text()))
             .map(|citation| Return::Never(Never::cited(citation)));
     };
-    // Only a cited row states a "never" (D485), under what its binding rests on (D701); a row
-    // that does not states the import comes back, and with no cited row nothing decides (D797).
+    // Only a cited table states either way (D485, D831), under what its binding rests on (D701);
+    // a mangled name's row, an uncited one, or none leaves the call undecided (D797).
+    let unstated = Return::Unknown(ReturnUnknown::Unstated);
     let Some(row) = imports.row(name.text()) else {
-        return Some(Return::Unknown(ReturnUnknown::Unstated));
+        return Some(unstated);
     };
     Some(match row.noreturn {
-        false => Return::Comes,
-        true => match imports.citation(name.text(), row) {
+        r2abi::RowNoreturn::Stated(false) => Return::Comes,
+        r2abi::RowNoreturn::Stated(true) => match imports.citation(name.text(), row) {
             Some(citation) => Return::Never(Never::cited(citation)),
-            None => Return::Unknown(ReturnUnknown::Unstated),
+            None => unstated,
         },
+        r2abi::RowNoreturn::Unstated => unstated,
     })
 }
 
