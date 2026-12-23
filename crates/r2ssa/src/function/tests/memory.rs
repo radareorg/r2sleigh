@@ -1053,7 +1053,7 @@ fn a_block_fill_opens_an_escape_run_over_the_slot_above_it() {
     let artifact = SsaArtifact::for_decompile_with(
         &blocks,
         DecompileInputs {
-            arch: Some(&crate::Arch::new(machine.arch.clone())),
+            arch: Some(&crate::Arch::new(std::sync::Arc::clone(&machine.arch))),
             machine_roles: roles,
             conventions: Some(conventions.conventions()),
             ..Default::default()

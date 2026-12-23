@@ -167,6 +167,8 @@ fn effect(payload: &r2ssa::InstPayload) -> bool {
 fn observed(semantics: &r2ssa::OpSemantics<'_, r2ssa::ValueId>) -> bool {
     match semantics.control {
         r2ssa::ControlEffect::Transfer(transfer) => transfer.call,
+        // A user operation or an unknown instruction may do anything, so it is an effect.
+        r2ssa::ControlEffect::Unlisted => true,
         r2ssa::ControlEffect::Falls => {
             semantics.registers.reads != r2ssa::RegisterReads::Boundary
                 && semantics.is_observable(false)

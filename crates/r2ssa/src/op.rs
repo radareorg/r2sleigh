@@ -766,6 +766,7 @@ impl<V> SSAOp<V> {
         match self.semantics().control {
             ControlEffect::Transfer(transfer) => Some(transfer),
             ControlEffect::Falls
+            | ControlEffect::Unlisted
             | ControlEffect::Switch { .. }
             | ControlEffect::Return { .. }
             | ControlEffect::Trap => None,
@@ -1564,14 +1565,21 @@ impl<V> SSAOp<V> {
         }
     }
 
-    /// Returns true if this operation is a control flow operation.
+    /// Whether it states where control goes other than the next op; an `Unlisted` op states
+    /// nothing, so a reader that needs every edge asks the control column itself.
     pub fn is_control_flow(&self) -> bool {
-        !matches!(self.semantics().control, ControlEffect::Falls)
+        match self.semantics().control {
+            ControlEffect::Transfer(_)
+            | ControlEffect::Switch { .. }
+            | ControlEffect::Return { .. }
+            | ControlEffect::Trap => true,
+            ControlEffect::Falls | ControlEffect::Unlisted => false,
+        }
     }
 
     /// Returns true if this operation reads from memory.
     pub fn is_memory_read(&self) -> bool {
-        self.semantics().reads_memory()
+        self.semantics().states_read()
     }
 
     /// Whether it may write memory its operands do not name, as [`r2il::R2ILOp::writes_unstated`]
