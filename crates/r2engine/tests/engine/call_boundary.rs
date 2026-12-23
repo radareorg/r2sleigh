@@ -671,6 +671,8 @@ fn each_way_in() -> Vec<(&'static str, Literal)> {
     // 1021 mov eax, 1; 1026 ret: code in no function, which may call or name anything.
     unaccounted.write(BASE + 0x21, &[0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3]);
     let foreign = ways_in().in_language(r2engine::program::SourceLanguage::ObjectiveC);
+    // D837: a language nothing states may be one whose tables hold offsets.
+    let unstated = ways_in().in_language(r2engine::program::SourceLanguage::Unknown);
     // 1012 lost, inside `caller`'s call: `ff ff` decodes to nothing, so no walk reads its body.
     let unwalked = ways_in().stating("lost", BASE + 0x12);
     vec![
@@ -685,6 +687,7 @@ fn each_way_in() -> Vec<(&'static str, Literal)> {
         ("an unknown loader write", unknown),
         ("code no body holds", unaccounted),
         ("a language whose tables hold offsets", foreign),
+        ("a language nothing states", unstated),
         ("a body no walk reads", unwalked),
     ]
 }
