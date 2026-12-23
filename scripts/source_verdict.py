@@ -188,20 +188,21 @@ def layouts(code: str) -> dict[str, list[tuple[int, int, c_types.CType]]]:
     return out
 
 
-def _bit_field_bytes(dwarf, member, base: int) -> tuple[int, int | None]:
-    """The bytes a bit-field's bits lie in (DWARF 4's data bit offset), else its stated storage unit (DWARF 2's)."""
+def _bit_field_bytes(dwarf, member, base: int) -> tuple[int, int] | None:
+    """The bytes a bit-field's bits lie in (DWARF 4's data bit offset), else its stated storage unit (DWARF 2's);
+    None where DWARF states neither, so no byte range is known."""
     if member.bit_offset is not None:
         first = base * 8 + member.bit_offset
         return first // 8, -(-(first + member.bit_size) // 8)
     unit = member.byte_size or dwarf.type(member.type_offset).size
-    return (base + member.offset, base + member.offset + unit) if unit else (base + member.offset, None)
+    return (base + member.offset, base + member.offset + unit) if unit else None
 
 
 def members_of(dwarf, struct: int, base: int = 0, prefix: str = "", depth: int = 0) -> tuple[list, list] | None:
     """``([(offset, size, type DIE, name)], unstated)`` of a defined struct, a nested struct's members in place of it
     at their offsets in the outer one; arrays and unions stay whole. ``unstated`` is each ``[start, end)`` of bytes a
-    left-out member holds that DWARF does not lay out: a bit-field's, or from a member of no size on (end None). None
-    where DWARF cannot say."""
+    left-out member holds that DWARF does not lay out: a bit-field's, or from a last member of no size on (end None,
+    clamped to a nested struct's extent unless that is the outer tail). None where DWARF cannot say."""
     if depth > 8:
         return None
     try:
@@ -209,13 +210,18 @@ def members_of(dwarf, struct: int, base: int = 0, prefix: str = "", depth: int =
     except ValueError:
         return None
     out, unstated = [], []
-    for member in members:
+    for index, member in enumerate(members):
+        last = index == len(members) - 1
         if member.bit_size is not None:
-            unstated.append(_bit_field_bytes(dwarf, member, base))
+            bits = _bit_field_bytes(dwarf, member, base)
+            if bits is None:
+                return None
+            unstated.append(bits)
             continue
         size = dwarf.type(member.type_offset).size or 0
         if size <= 0:
-            unstated.append((base + member.offset, None))  # a flexible array: the only bytes past the struct's size
+            if last:  # a flexible array: the only bytes past the struct's size; one not last states no byte
+                unstated.append((base + member.offset, None))
             continue
         inner = dwarf.strip(member.type_offset)
         die = dwarf.index.get(inner) if inner is not None else None
@@ -225,7 +231,8 @@ def members_of(dwarf, struct: int, base: int = 0, prefix: str = "", depth: int =
             if nested is None:
                 return None
             out += nested[0]
-            unstated += nested[1]
+            end = base + member.offset + size
+            unstated += [(start, stop if stop is not None or last else end) for start, stop in nested[1]]
             continue
         out.append((base + member.offset, size, member.type_offset, name))
     return out, unstated

@@ -1,6 +1,6 @@
 {
  "schema": 2,
- "harness": "f9ad4b1ab3e73bbffbbbb85156be43aa465324ea724358e278fd30fff0b66b73",
+ "harness": "101ed107db46084d257d6ca7d481bf21fc3eb5eb66b969657f39bd1178e5f718",
  "toolchain": {
   "gcc aarch64": "aarch64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
   "gcc x86-64": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
@@ -41,7 +41,8 @@
   "D724: the arity doubt is read from pddj's verdict.unassigned, where D724 moved the proof clauses; every cell of a full run grades identically to the base harness on the base r2s, so no count is re-recorded",
   "the corpus lists mirrors and the download moved to tests/dwarf_truth/archives.py, outside the fingerprint, which reads corpus.json without its URLs; every cell of a full run grades identically under the base and this harness on the base r2s, so no count is re-recorded",
   "GRADER (ruling 2026-12-23): a pointer to an r2types recovered tag (fcn_<entry>_arg<slot>, fcn_<entry>_at_<address>) is graded by the pointee's DWARF layout, correct only where every stated member matches, silent where one disagrees, marked otherwise (scripts/source_verdict.py, shared with source-gold); the truth-owned counts are unchanged in every cell, and only the moves this harness makes against the base harness on one r2s (round-20 927619cb5) are applied: 97 cells, signature.param_type +368 correct +904 marked -1272 silent, struct.member +23 correct +2 marked -25 silent",
-  "GRADER review: the bytes DWARF leaves unstated are local (a bit-field's own bytes, a flexible member's tail), so a recovered member over padding or past the size stays silent beside an unrelated bit-field; a full run of every cell under the parent and this harness on one r2s (round-20 ceb521bb6) moves 0 cells"
+  "GRADER review: the bytes DWARF leaves unstated are local (a bit-field's own bytes, a flexible member's tail), so a recovered member over padding or past the size stays silent beside an unrelated bit-field; a full run of every cell under the parent and this harness on one r2s (round-20 ceb521bb6) moves 0 cells",
+  "GRADER review: a zero-size member not last states no byte, a nested flexible tail stops at its member's end unless it is the outer tail, a bit-field of no stated size refuses the layout; a full run of every cell under the parent (470662be7) and this harness on one r2s (round-20 ceb521bb6) moves 0 cells"
  ],
  "cells": {
   "aarch64/O0/bzip2": {

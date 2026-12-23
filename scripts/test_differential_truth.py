@@ -759,6 +759,15 @@ class RecoveredTag(unittest.TestCase):
         self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "uint32_t f_4", pointer=unit), "marked")
         self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "uint64_t f_4", pointer=unit), "silent")
 
+    def test_a_member_from_a_storage_unit_into_a_packed_member_is_silent(self) -> None:
+        # `struct { unsigned a:8; char c; }` as DWARF 2 states it: a's 4-byte unit holds c at byte 1.
+        packed = self.graph.record("k", 4, [("a", 0, self.U32), ("c", 1, ct.parse_type("char"))])
+        struct = self.graph.index[self.graph.index[packed].ref("DW_AT_type")]
+        struct.children[0].attrs.update({"DW_AT_bit_size": "8", "DW_AT_bit_offset": "24"})
+        struct.children[0].forms.update({"DW_AT_bit_size": "data1", "DW_AT_bit_offset": "data1"})
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t f_0", pointer=packed), "marked")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint16_t f_0", pointer=packed), "silent")
+
     def test_past_the_size_of_a_struct_with_a_bit_field_is_silent(self) -> None:
         flagged = self.graph.record("f", 8, [("flag", 0, self.U32, 1), ("n", 4, self.I32)])
         self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t _pad_0[4]", "int32_t f_4", "uint64_t f_8",
@@ -772,9 +781,47 @@ class RecoveredTag(unittest.TestCase):
         padded = self.graph.record("p", 16, [("c", 0, ct.parse_type("int8_t")), ("n", 4, self.I32),
                                             ("data", 8, ct.parse_type("uint64_t[]"))])
         self.assertEqual(self.judge("struct fcn_10_arg0*", "int8_t f_0", "uint8_t f_1", pointer=padded), "silent")
+        # A zero-size member that is not the last states no byte: what follows it is padding or past the size.
         headed = self.graph.record("h", 8, [("z", 0, ct.parse_type("uint8_t[]")), ("n", 4, self.I32)])
-        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint32_t f_0", "int32_t f_4", pointer=headed), "marked")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint32_t f_0", "int32_t f_4", pointer=headed), "silent")
         self.assertEqual(self.judge("struct fcn_10_arg0*", "uint64_t f_0", pointer=headed), "silent")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t _pad_0[4]", "int32_t f_4", pointer=headed), "correct")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t _pad_0[4]", "int32_t f_4", "uint64_t f_8",
+                                    pointer=headed), "silent")
+        middle = self.graph.record("m2", 8, [("c", 0, ct.parse_type("uint8_t")), ("z", 1, ct.parse_type("uint8_t[]")),
+                                             ("n", 4, self.I32)])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t f_0", "uint16_t f_2", "int32_t f_4",
+                                    pointer=middle), "silent")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t f_0", "uint8_t _pad_1[3]", "int32_t f_4",
+                                    "uint64_t f_8", pointer=middle), "silent")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t f_0", "uint8_t _pad_1[3]", "int32_t f_4",
+                                    pointer=middle), "correct")
+
+    def test_a_nested_flexible_tail_runs_only_to_the_nested_size(self) -> None:
+        U8 = ct.parse_type("uint8_t")
+        inner = self.graph.index[self.graph.record("g", 8, [("n", 0, self.I32), ("c", 4, U8),
+                                                            ("z", 5, ct.parse_type("uint8_t[]"))])].ref("DW_AT_type")
+        head = ("int32_t f_0", "uint8_t f_4", "uint8_t f_5")
+        before = self.graph.record("o", 16, [("g", 0, inner), ("d", 8, U8), ("t", 12, self.I32)])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", *head, pointer=before), "marked")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", *head, "uint8_t _pad_6[2]", "uint8_t f_8", "uint8_t f_9",
+                                    pointer=before), "silent")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", *head, "uint8_t _pad_6[2]", "uint8_t f_8",
+                                    "uint8_t _pad_9[3]", "int32_t f_c", "uint64_t f_10", pointer=before), "silent")
+        tail = self.graph.record("q", 16, [("t", 0, self.U64), ("g", 8, inner)])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint64_t f_0", "int32_t f_8", "uint8_t f_c",
+                                    "uint8_t _pad_d[3]", "uint64_t f_10", pointer=tail), "marked")
+
+    def test_a_bit_field_of_no_known_size_refuses_the_layout(self) -> None:
+        sizeless = self.graph.die("DW_TAG_base_type", name="w", encoding="7\t(unsigned)")
+        unit = self.graph.record("u", 8, [("n", 0, self.I32), ("w", 4, sizeless)])
+        struct = self.graph.index[self.graph.index[unit].ref("DW_AT_type")]
+        struct.children[1].attrs.update({"DW_AT_bit_size": "5"})
+        struct.children[1].forms.update({"DW_AT_bit_size": "data1"})
+        dw = self.graph.dwarf()
+        self.assertIsNone(sv.members_of(dw, self.graph.index[unit].ref("DW_AT_type")))
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "uint32_t f_4", "uint64_t f_8",
+                                    pointer=unit), "marked")
 
     def test_an_unmarked_spelling_is_graded_as_any_other(self) -> None:
         self.assertEqual(self.judge("struct node2*", "int32_t f_0", "uint64_t f_8"), "silent")
