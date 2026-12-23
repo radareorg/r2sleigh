@@ -45,10 +45,10 @@ pub(super) fn read(file: &object::File<'_>, data: &[u8]) -> Read {
     )
 }
 
-/// The segments whose chained starts were not read: every one, or those the image's starts list.
+/// The segments whose chained starts were not read: every one, or a flag per segment index.
 enum Unread {
     All,
-    Segments(Vec<usize>),
+    Segments(Vec<bool>),
 }
 
 /// One segment as its load command places it.
@@ -496,17 +496,16 @@ impl<'d> Macho<'d> {
         else {
             return Unread::All;
         };
-        let mut unread = Vec::new();
-        for index in 0..count as usize {
-            let read = match self.u32(image, 4 + 4 * index).map(|offset| offset as usize) {
-                Some(0) => true,
-                Some(offset) => (image.get(offset..))
+        // An index at or past the image's segments names no bytes, so a hostile count is not walked.
+        let count = (count as usize).min(self.segments.len());
+        let mut unread = vec![false; self.segments.len()];
+        for (index, unread) in unread.iter_mut().enumerate().take(count) {
+            *unread = match self.u32(image, 4 + 4 * index).map(|offset| offset as usize) {
+                Some(0) => false,
+                Some(offset) => !(image.get(offset..))
                     .is_some_and(|segment| self.segment_chains(segment, header, &imports, found)),
-                None => false,
+                None => true,
             };
-            if !read {
-                unread.push(index);
-            }
         }
         Unread::Segments(unread)
     }
@@ -516,7 +515,7 @@ impl<'d> Macho<'d> {
     fn unread_segments(&self, unread: Unread) -> Vec<Range<u64>> {
         let covered = |(index, segment): &(usize, &Segment)| match &unread {
             Unread::All => segment.writable || segment.sealed,
-            Unread::Segments(indexes) => indexes.contains(index),
+            Unread::Segments(unread) => unread.get(*index).copied().unwrap_or(false),
         };
         (self.segments.iter().enumerate())
             .filter(covered)
@@ -1244,7 +1243,7 @@ mod tests {
         let all = [0x2000..0x2100, 0x3000..0x3100, 0x4000..0x4100];
         assert_eq!(macho.unread_segments(Unread::All), all);
         assert_eq!(
-            macho.unread_segments(Unread::Segments(vec![0, 2])),
+            macho.unread_segments(Unread::Segments(vec![true, false, true, false])),
             [0x1000..0x1100, 0x3000..0x3100]
         );
     }

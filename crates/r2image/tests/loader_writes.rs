@@ -45,6 +45,19 @@ fn chained_fixups_that_cannot_be_read_leave_their_segments_written() {
     }
 }
 
+/// `manual_limits_O0` whose starts claim `u32::MAX` segments (file 0x8020): an index past the
+/// image's segments names no bytes, so parse ends and the written words stay (ROADMAP D830).
+#[test]
+fn a_starts_table_claiming_more_segments_than_the_image_has_reads_the_ones_it_has() {
+    let limits = include_bytes!("../../../tests/fixtures/manual_limits_O0");
+    let mut hostile = limits.to_vec();
+    hostile[0x8020..0x8024].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(writes(&hostile), writes(limits));
+    let image = r2image::Image::parse(hostile).expect("the fixture parses");
+    let stated = image.container().loader_write_at(0x1_0000_4020);
+    assert!(stated.is_some_and(|write| write.kind != r2image::WriteKind::Unknown));
+}
+
 /// Two `GLOB_DAT` slots, then the link map and resolver words no relocation names, then one `JUMP_SLOT`.
 #[test]
 fn an_elf_writes_its_relocated_slots_and_the_table_words_its_abi_reserves() {
