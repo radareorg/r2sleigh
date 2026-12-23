@@ -432,3 +432,57 @@ fn an_ms_abi_function_states_its_convention() {
     assert_eq!(only(&found, "diff").convention, StatedConvention::LlvmWin64);
     assert_eq!(only(&found, "twice").convention, StatedConvention::Normal);
 }
+
+/// One synthetic DWARF 4 unit of `language` (none where `None`) holding `a(10)`: a subrange that
+/// states its upper bound and no lower one. The count the reader reads for it.
+fn counted(language: Option<u16>) -> Option<u64> {
+    let mut abbrev = vec![0x01, 0x11, 0x01];
+    abbrev.extend(match language {
+        Some(_) => [0x13, 0x05].as_slice(),
+        None => [].as_slice(),
+    });
+    abbrev.extend([0x00, 0x00, 0x02, 0x21, 0x00, 0x2f, 0x0b, 0x00, 0x00, 0x00]);
+    let mut dies = vec![0x01];
+    dies.extend(language.map(u16::to_le_bytes).unwrap_or_default());
+    let subrange = 11 + dies.len();
+    dies.extend([0x02, 10, 0x00]);
+    let mut info = u32::try_from(7 + dies.len())
+        .expect("small")
+        .to_le_bytes()
+        .to_vec();
+    info.extend([0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08]);
+    info.extend(dies);
+    let endian = gimli::RunTimeEndian::Little;
+    let load = |id: gimli::SectionId| -> Result<Slice<'_>, ()> {
+        let data: &[u8] = match id {
+            gimli::SectionId::DebugInfo => &info,
+            gimli::SectionId::DebugAbbrev => &abbrev,
+            _ => &[],
+        };
+        Ok(gimli::EndianSlice::new(data, endian))
+    };
+    let dwarf = gimli::Dwarf::load(load).expect("the synthetic sections");
+    let units = Units::load(&dwarf);
+    assert_eq!(units.units.len(), 1, "the synthetic unit parses");
+    let die = Die {
+        unit: 0,
+        offset: subrange,
+    };
+    assert!(
+        units.entry(die).is_some(),
+        "the subrange is where it was written"
+    );
+    Reader::new(&units, endian).count(die)
+}
+
+/// D839 (I7): a subrange with no lower bound starts at its unit's language's (DWARF 5 Table
+/// 7.17), never at 0 by default; an unlisted language or a unit that states none refuses.
+#[test]
+fn a_subrange_s_lower_bound_is_its_language_s() {
+    assert_eq!(counted(Some(gimli::DW_LANG_Fortran90.0)), Some(10));
+    assert_eq!(counted(Some(gimli::DW_LANG_Ada2012.0)), Some(10));
+    assert_eq!(counted(Some(gimli::DW_LANG_C11.0)), Some(11));
+    assert_eq!(counted(Some(gimli::DW_LANG_C17.0)), Some(11));
+    assert_eq!(counted(Some(gimli::DW_LANG_Mips_Assembler.0)), None);
+    assert_eq!(counted(None), None);
+}

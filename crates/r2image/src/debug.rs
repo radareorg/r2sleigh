@@ -68,6 +68,8 @@ struct Die {
 struct Units<'d, 'a> {
     dwarf: &'d gimli::Dwarf<Slice<'a>>,
     units: Vec<gimli::Unit<Slice<'a>>>,
+    /// Each unit's `DW_AT_language`, by its index in `units`.
+    languages: Vec<Option<gimli::DwLang>>,
     /// Where each `.debug_info` unit begins, in order, for `DW_FORM_ref_addr`.
     info: Vec<(usize, usize)>,
     /// The type each type unit defines, by its signature, for
@@ -80,6 +82,7 @@ impl<'d, 'a> Units<'d, 'a> {
         let mut loaded = Self {
             dwarf,
             units: Vec::new(),
+            languages: Vec::new(),
             info: Vec::new(),
             signatures: BTreeMap::new(),
         };
@@ -121,7 +124,38 @@ impl<'d, 'a> Units<'d, 'a> {
                 },
             );
         }
+        let language = {
+            let mut entries = unit.entries();
+            match entries.next_dfs().ok().flatten() {
+                Some(root) => match root.attr_value(gimli::DW_AT_language) {
+                    Some(AttributeValue::Language(language)) => Some(language),
+                    _ => None,
+                },
+                None => None,
+            }
+        };
+        self.languages.push(language);
         self.units.push(unit);
+    }
+
+    /// The lower bound a subrange in `die`'s unit has where it states none (DWARF 5 §5.13, Table
+    /// 7.17, and the DWARF language registry's later rows); `None` for an unlisted language (I7).
+    fn default_lower_bound(&self, die: Die) -> Option<u64> {
+        let language = (*self.languages.get(die.unit)?)?;
+        let registry = match language {
+            gimli::DW_LANG_Kotlin
+            | gimli::DW_LANG_Zig
+            | gimli::DW_LANG_Crystal
+            | gimli::DW_LANG_C_plus_plus_17
+            | gimli::DW_LANG_C_plus_plus_20
+            | gimli::DW_LANG_C17 => Some(0),
+            gimli::DW_LANG_Fortran18 | gimli::DW_LANG_Ada2005 | gimli::DW_LANG_Ada2012 => Some(1),
+            _ => None,
+        };
+        let table = language
+            .default_lower_bound()
+            .and_then(|it| u64::try_from(it).ok());
+        table.or(registry)
     }
 
     fn entry(&self, die: Die) -> Option<Entry<'a>> {
@@ -533,7 +567,10 @@ impl Reader<'_, '_, '_> {
             return Some(count);
         }
         let upper = self.attr(subrange, gimli::DW_AT_upper_bound)?.1;
-        let lower = self.udata(subrange, gimli::DW_AT_lower_bound).unwrap_or(0);
+        let lower = match self.udata(subrange, gimli::DW_AT_lower_bound) {
+            Some(lower) => lower,
+            None => self.units.default_lower_bound(subrange)?,
+        };
         // A GNU zero-length array states its upper bound as minus one.
         let upper = match upper {
             AttributeValue::Sdata(value) => value,
