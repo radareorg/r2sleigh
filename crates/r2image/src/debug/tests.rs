@@ -433,19 +433,25 @@ fn an_ms_abi_function_states_its_convention() {
     assert_eq!(only(&found, "twice").convention, StatedConvention::Normal);
 }
 
-/// One synthetic DWARF 4 unit of `language` (none where `None`) holding `a(10)`: a subrange that
-/// states its upper bound and no lower one. The count the reader reads for it.
-fn counted(language: Option<u16>) -> Option<u64> {
+/// The count read from a synthetic DWARF 4 unit of `language` holding one subrange: upper bound
+/// `upper` and, where `lower` names one, a lower bound of that form and those bytes.
+fn counted(language: Option<u16>, lower: Option<(u8, &[u8])>, upper: u8) -> Option<u64> {
     let mut abbrev = vec![0x01, 0x11, 0x01];
     abbrev.extend(match language {
         Some(_) => [0x13, 0x05].as_slice(),
         None => [].as_slice(),
     });
-    abbrev.extend([0x00, 0x00, 0x02, 0x21, 0x00, 0x2f, 0x0b, 0x00, 0x00, 0x00]);
+    abbrev.extend([0x00, 0x00, 0x02, 0x21, 0x00]);
+    if let Some((form, _)) = lower {
+        abbrev.extend([0x22, form]);
+    }
+    abbrev.extend([0x2f, 0x0b, 0x00, 0x00, 0x00]);
     let mut dies = vec![0x01];
     dies.extend(language.map(u16::to_le_bytes).unwrap_or_default());
     let subrange = 11 + dies.len();
-    dies.extend([0x02, 10, 0x00]);
+    dies.push(0x02);
+    dies.extend(lower.map(|(_, bytes)| bytes).unwrap_or_default());
+    dies.extend([upper, 0x00]);
     let mut info = u32::try_from(7 + dies.len())
         .expect("small")
         .to_le_bytes()
@@ -479,10 +485,28 @@ fn counted(language: Option<u16>) -> Option<u64> {
 /// 7.17), never at 0 by default; an unlisted language or a unit that states none refuses.
 #[test]
 fn a_subrange_s_lower_bound_is_its_language_s() {
-    assert_eq!(counted(Some(gimli::DW_LANG_Fortran90.0)), Some(10));
-    assert_eq!(counted(Some(gimli::DW_LANG_Ada2012.0)), Some(10));
-    assert_eq!(counted(Some(gimli::DW_LANG_C11.0)), Some(11));
-    assert_eq!(counted(Some(gimli::DW_LANG_C17.0)), Some(11));
-    assert_eq!(counted(Some(gimli::DW_LANG_Mips_Assembler.0)), None);
+    let counted = |language: Option<gimli::DwLang>| counted(language.map(|it| it.0), None, 10);
+    assert_eq!(counted(Some(gimli::DW_LANG_Fortran90)), Some(10));
+    assert_eq!(counted(Some(gimli::DW_LANG_Ada2012)), Some(10));
+    assert_eq!(counted(Some(gimli::DW_LANG_C11)), Some(11));
+    assert_eq!(counted(Some(gimli::DW_LANG_C17)), Some(11));
+    assert_eq!(counted(Some(gimli::DW_LANG_Mips_Assembler)), None);
     assert_eq!(counted(None), None);
+}
+
+/// D839 (I7): a stated lower bound is read as a signed constant, and one that is no constant
+/// refuses the count; neither falls back to the language's default.
+#[test]
+fn a_stated_lower_bound_is_read_or_refuses() {
+    let fortran = Some(gimli::DW_LANG_Fortran90.0);
+    // `a(-5:5)`: DW_FORM_sdata -5.
+    assert_eq!(counted(fortran, Some((0x0d, &[0x7b])), 5), Some(11));
+    // `a(2:10)`: DW_FORM_data1 2.
+    assert_eq!(counted(fortran, Some((0x0b, &[0x02])), 10), Some(9));
+    // `a(n:10)`: an exprloc (DW_OP_fbreg -16) or a reference to `n`'s entry.
+    assert_eq!(
+        counted(fortran, Some((0x18, &[0x02, 0x91, 0x70])), 10),
+        None
+    );
+    assert_eq!(counted(fortran, Some((0x13, &[11, 0, 0, 0])), 10), None);
 }
