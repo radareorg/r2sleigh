@@ -22,11 +22,7 @@ pub(crate) fn read(file: &object::File<'_>, symbols: &[Symbol]) -> Languages {
     let little = file.endianness() == object::Endianness::Little;
     let pclntab = go_pclntab(file, symbols);
     let laid_out = pclntab.and_then(|(_, table)| pclntab_versions(table, little));
-    // Each source bounds the releases; where they contradict, neither is believed.
-    let go_versions = match (built, laid_out) {
-        (Some(built), Some(laid_out)) => built.meet(laid_out),
-        (one, None) | (None, one) => one,
-    };
+    let go_versions = abi_versions(built, laid_out);
     // A pclntab is Go's only where its header is one `debug/gosym` reads.
     let go_assembly = (laid_out.and(pclntab)).and_then(|(at, table)| go_assembly(file, at, table));
     // Build information or a pclntab found where Go's own readers look states Go, named or not,
@@ -183,12 +179,36 @@ fn go_buildinfo<'d>(file: &'d object::File<'_>) -> Option<&'d [u8]> {
     info.starts_with(MAGIC).then_some(info)
 }
 
-/// The releases a build information blob admits, inline from Go 1.18 (flag 2), else through
+/// What build information says of the toolchain's ABI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Built {
+    /// The releases the version admits.
+    Release(GoVersions),
+    /// A `GOEXPERIMENT` that sets a register-ABI experiment, or a version too long to read: the
+    /// release does not decide the ABI (`cmd/link` appends ` X:` and the experiments it sets).
+    AbiUndecided,
+}
+
+/// The releases whose ABI the container's evidence decides (D838): each source bounds them, and
+/// where they contradict, or build information sets a register-ABI experiment, none decides.
+fn abi_versions(built: Option<Built>, laid_out: Option<GoVersions>) -> Option<GoVersions> {
+    match (built, laid_out) {
+        (Some(Built::AbiUndecided), _) => None,
+        (Some(Built::Release(built)), Some(laid_out)) => built.meet(laid_out),
+        (Some(Built::Release(one)), None) => Some(one),
+        (None, laid_out) => laid_out,
+    }
+}
+
+/// The longest `runtime.buildVersion` read through memory; a longer one is `AbiUndecided`.
+const VERSION_BYTES: usize = 1024;
+
+/// What a build information blob states, inline from Go 1.18 (flag 2), else through
 /// `runtime.buildVersion`; a `devel goX.Y-…` toolchain precedes X.Y, so is at least X.(Y-1).
 fn buildinfo_version<'m>(
     info: &[u8],
     read: &dyn Fn(u64, usize) -> Option<&'m [u8]>,
-) -> Option<GoVersions> {
+) -> Option<Built> {
     let header = info.get(..32)?;
     if !header.starts_with(b"\xff Go buildinf:") {
         return None;
@@ -199,18 +219,34 @@ fn buildinfo_version<'m>(
     }
     let little = flags & 1 == 0;
     let text: &[u8] = if flags & 2 != 0 {
-        // A uvarint length; a version is shorter than 128 bytes, so one byte.
-        let length = usize::from(*info.get(32).filter(|length| **length < 0x80)?);
-        info.get(33..33 + length)?
+        let (length, at) = uvarint(info.get(32..)?)?;
+        let start = 32 + at;
+        info.get(start..start.checked_add(usize::try_from(length).ok()?)?)?
     } else {
         let string = read(read_word(&header[16..16 + word], little), 2 * word)?;
         let (start, length) = (
             read_word(&string[..word], little),
             read_word(&string[word..], little),
         );
-        read(start, usize::try_from(length).ok()?.min(32))?
+        let length = usize::try_from(length).ok()?;
+        if length > VERSION_BYTES {
+            return Some(Built::AbiUndecided);
+        }
+        read(start, length)?
     };
     let text = std::str::from_utf8(text).ok()?;
+    let (text, experiments) = match text.split_once(" X:") {
+        Some((text, experiments)) => (text, experiments),
+        None => (text, ""),
+    };
+    let register_abi = |name: &str| {
+        name.strip_prefix("no")
+            .unwrap_or(name)
+            .starts_with("regabi")
+    };
+    if experiments.split(',').any(register_abi) {
+        return Some(Built::AbiUndecided);
+    }
     let (devel, text) = match text.strip_prefix("devel ") {
         Some(rest) => (true, rest),
         None => (false, text),
@@ -222,13 +258,25 @@ fn buildinfo_version<'m>(
         .find(|c: char| !c.is_ascii_digit())
         .unwrap_or(minor.len());
     let minor: u32 = minor[..digits].parse().ok()?;
-    Some(match devel {
+    Some(Built::Release(match devel {
         false => GoVersions::exactly((major, minor)),
         true => GoVersions {
             from: (major, minor.checked_sub(1)?),
             through: None,
         },
-    })
+    }))
+}
+
+/// A uvarint (Go's `encoding/binary`) and the bytes it took; `None` past ten bytes or the end.
+fn uvarint(bytes: &[u8]) -> Option<(u64, usize)> {
+    let mut value = 0u64;
+    for (index, byte) in bytes.iter().take(10).enumerate() {
+        value |= u64::from(byte & 0x7f) << (7 * index);
+        if byte & 0x80 == 0 {
+            return Some((value, index + 1));
+        }
+    }
+    None
 }
 
 /// A word of 4 or 8 bytes in the stated byte order.
@@ -859,7 +907,7 @@ mod tests {
         let none = |_: u64, _: usize| None;
         assert_eq!(
             buildinfo_version(&inline, &none),
-            Some(GoVersions::exactly((1, 18)))
+            Some(Built::Release(GoVersions::exactly((1, 18))))
         );
 
         let mut pointed = b"\xff Go buildinf:\x08\x00".to_vec();
@@ -875,13 +923,66 @@ mod tests {
         };
         assert_eq!(
             buildinfo_version(&pointed, &memory),
-            Some(GoVersions::exactly((1, 14)))
+            Some(Built::Release(GoVersions::exactly((1, 14))))
         );
 
         // A word size the format never states is refused, not read past the header.
         let mut wide = b"\xff Go buildinf:\x10\x00".to_vec();
         wide.resize(32, 0);
         assert_eq!(buildinfo_version(&wide, &memory), None);
+    }
+
+    /// D838 (I6): a `GOEXPERIMENT` that sets a register-ABI experiment leaves the ABI undecided,
+    /// whatever the release or the pclntab's layout; any other experiment keeps the release's.
+    #[test]
+    fn a_register_abi_experiment_leaves_the_go_abi_unstated() {
+        use r2abi::{ConventionId, Kernel};
+        let inline = |version: &str| {
+            let mut info = b"\xff Go buildinf:\x08\x02".to_vec();
+            info.resize(32, 0);
+            info.push(u8::try_from(version.len()).expect("short"));
+            info.extend(version.as_bytes());
+            buildinfo_version(&info, &|_, _| None)
+        };
+        let go = |built, laid_out| {
+            ConventionId::go("x86", 64, Kernel::Linux, abi_versions(built, laid_out))
+        };
+        let noregabi = inline("go1.17 X:noregabiwrappers,noregabiargs");
+        assert_eq!(noregabi, Some(Built::AbiUndecided));
+        assert_eq!(go(noregabi, None), Some(ConventionId::GoAmd64Unstated));
+        let layout = pclntab_versions(&[0xf0, 0xff, 0xff, 0xff, 0, 0, 1, 8], true);
+        assert_eq!(go(noregabi, layout), Some(ConventionId::GoAmd64Unstated));
+        let boring = inline("go1.17 X:boringcrypto");
+        assert_eq!(boring, Some(Built::Release(GoVersions::exactly((1, 17)))));
+        assert_eq!(go(boring, None), Some(ConventionId::GoAmd64));
+        // A version past one uvarint byte is read whole, not refused.
+        let mut long = b"\xff Go buildinf:\x08\x02".to_vec();
+        long.resize(32, 0);
+        let version = format!("go1.17 X:{}noregabiargs", "fieldtrack,".repeat(12));
+        long.extend([
+            0x80 | u8::try_from(version.len() & 0x7f).expect("seven bits"),
+            u8::try_from(version.len() >> 7).expect("short"),
+        ]);
+        long.extend(version.as_bytes());
+        assert_eq!(
+            buildinfo_version(&long, &|_, _| None),
+            Some(Built::AbiUndecided)
+        );
+        // A pointed version is read whole up to 1 KiB; a longer one decides no ABI.
+        let mut pointed = b"\xff Go buildinf:\x08\x00".to_vec();
+        pointed.extend(0x1000u64.to_le_bytes());
+        pointed.resize(32, 0);
+        let padded = format!("go1.17{}", " ".repeat(VERSION_BYTES - 6));
+        let at = |length: u64| {
+            let string = [0x2000u64.to_le_bytes(), length.to_le_bytes()].concat();
+            let memory = |vaddr: u64, len: usize| match vaddr {
+                0x1000 => string.get(..len),
+                _ => padded.as_bytes().get(..len),
+            };
+            buildinfo_version(&pointed, &memory)
+        };
+        assert_eq!(at(1024), Some(Built::Release(GoVersions::exactly((1, 17)))));
+        assert_eq!(at(1025), Some(Built::AbiUndecided));
     }
 
     /// D838 (I6): a Go ABI comes only from a stated version or a floor. A `devel` toolchain and a
@@ -894,7 +995,7 @@ mod tests {
         devel.resize(32, 0);
         devel.push(22);
         devel.extend(b"devel go1.23-abc012345");
-        let devel = buildinfo_version(&devel, &|_, _| None);
+        let devel = abi_versions(buildinfo_version(&devel, &|_, _| None), None);
         assert_eq!(go(devel), Some(ConventionId::GoAmd64));
         let header = |magic: [u8; 4]| [magic.as_slice(), &[0, 0, 1, 8]].concat();
         let magic = header(0xffff_fff1u32.to_le_bytes());
