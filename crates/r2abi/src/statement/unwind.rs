@@ -49,7 +49,7 @@ pub enum LsdaRefusal {
     /// A record that starts before the end of the one above it: the personality's scan stops at
     /// the first record past the call, so it would not read the table as a lookup does.
     Unordered,
-    /// A landing pad outside every frame of the image.
+    /// A landing pad outside every `.eh_frame` frame of the image.
     PadOutsideFrames,
 }
 
@@ -79,6 +79,9 @@ pub enum UnwindGap {
     /// No frame read covers the call, but an entry of the image's call-frame information did not
     /// read, and it may be the one that does.
     EntryUnread,
+    /// The call lies where `.eh_frame` frames' extents conflict: which one the unwinder reads
+    /// is unstated.
+    Overlap,
 }
 
 impl Unwind<'_> {
@@ -188,7 +191,7 @@ mod tests {
         }
         frames.insert(frame(0x1000, stray));
         frames.entry_unread();
-        frames.seal_pads();
+        frames.seal();
         assert_eq!(frames.at(0).map(|frame| frame.lsda.rows().len()), Some(2));
         let refused = LsdaRead::Refused(LsdaRefusal::PadOutsideFrames);
         assert_eq!(frames.at(0x1000).map(|frame| &frame.lsda), Some(&refused));
@@ -220,6 +223,135 @@ mod tests {
             moved.at(0x1010).map(|frame| &frame.lsda),
             Some(&LsdaRead::DebugFrame)
         );
+    }
+
+    /// A `.debug_frame` frame starting inside an `.eh_frame` one hides neither its unwinding nor
+    /// its pad, in either insertion order.
+    #[test]
+    fn a_debug_frame_inside_a_runtime_frame_keeps_its_pad() {
+        use crate::frames::{FrameEntry, UnwindFrame, UnwindFrames};
+        let frame = |start, end, lsda| UnwindFrame {
+            start,
+            end,
+            saves: Default::default(),
+            entry: FrameEntry::Called,
+            lsda,
+        };
+        let row = LandingPadRow {
+            call_site: 0x1088..0x1098,
+            landing_pad: Some(0x10f0),
+            action: 0,
+        };
+        let gxx = LsdaRead::Read {
+            personality: &PERSONALITIES[1],
+            rows: Box::new([row]),
+        };
+        let runtime = frame(0x1000, 0x1100, gxx);
+        let debug = frame(0x1080, 0x10a0, LsdaRead::DebugFrame);
+        for order in [[&runtime, &debug], [&debug, &runtime]] {
+            let mut frames = UnwindFrames::default();
+            order
+                .into_iter()
+                .for_each(|frame| frames.insert(frame.clone()));
+            frames.seal();
+            assert_eq!(frames.unwind(0x1090).pad(), Some(0x10f0));
+            assert_eq!(frames.at(0x1000), Some(&runtime));
+            assert_eq!(frames.at(0x1080), Some(&debug));
+        }
+    }
+
+    /// Where `.eh_frame` frames conflict, a call's unwinding is unread, never the nearest start's.
+    #[test]
+    fn conflicting_runtime_frames_leave_their_extent_unread() {
+        use crate::frames::{FrameEntry, UnwindFrame, UnwindFrames};
+        let frame = |start, end| UnwindFrame {
+            start,
+            end,
+            saves: Default::default(),
+            entry: FrameEntry::Called,
+            lsda: LsdaRead::None,
+        };
+        let mut frames = UnwindFrames::default();
+        [frame(0, 0x100), frame(0x10, 0x20), frame(0x200, 0x300)]
+            .into_iter()
+            .for_each(|f| frames.insert(f));
+        frames.insert(frame(0x400, 0x410));
+        frames.insert(frame(0x400, 0x420));
+        frames.seal();
+        let overlap = Unwind::Unread(UnwindGap::Overlap);
+        assert_eq!(frames.unwind(0x50), overlap);
+        assert_eq!(frames.unwind(0x15), overlap);
+        assert_eq!(frames.unwind(0x418), overlap);
+        assert_eq!(frames.unwind(0x250), Unwind::Resumes);
+        assert_eq!(frames.unwind(0x100), Unwind::Unframed);
+        let moved = frames.moved(|address| address + 0x1000);
+        assert_eq!(moved.unwind(0x1050), overlap);
+        assert_eq!(moved.unwind(0x1250), Unwind::Resumes);
+    }
+
+    /// Every set of up to three `.eh_frame` frames and one `.debug_frame` frame on a small grid
+    /// answers as a direct reading does: a frame meeting another leaves its extent unread; else
+    /// the one covering frame states it; else unframed.
+    #[test]
+    fn unwind_agrees_with_a_direct_reading_on_every_small_layout() {
+        use crate::frames::{FrameEntry, UnwindFrame, UnwindFrames};
+        let frame = |(start, end): (u64, u64), lsda| UnwindFrame {
+            start,
+            end,
+            saves: Default::default(),
+            entry: FrameEntry::Called,
+            lsda,
+        };
+        let extents = (0..6u64)
+            .flat_map(|start| (1..4).map(move |len| (start, start + len)))
+            .collect::<Vec<_>>();
+        let meets = |a: (u64, u64), b: (u64, u64)| a.0 < b.1 && b.0 < a.1;
+        let mut layouts = vec![vec![]];
+        for _ in 0..3 {
+            let longer = (layouts.iter())
+                .flat_map(|layout: &Vec<(u64, u64)>| {
+                    extents
+                        .iter()
+                        .map(move |&e| [layout.clone(), vec![e]].concat())
+                })
+                .collect::<Vec<_>>();
+            layouts.extend(longer);
+        }
+        layouts.sort();
+        layouts.dedup();
+        for layout in &layouts {
+            for debug in [None, Some((2, 5))] {
+                let mut frames = UnwindFrames::default();
+                for &extent in layout {
+                    frames.insert(frame(extent, LsdaRead::None));
+                }
+                if let Some(extent) = debug {
+                    frames.insert(frame(extent, LsdaRead::DebugFrame));
+                }
+                frames.seal();
+                // A connected set of intersecting frames covers its union, so a frame conflicts
+                // exactly when it meets another.
+                let conflicted = (0..layout.len())
+                    .map(|i| (0..layout.len()).any(|j| i != j && meets(layout[i], layout[j])))
+                    .collect::<Vec<_>>();
+                for address in 0..10 {
+                    let holds = |e: &(u64, u64)| e.0 <= address && address < e.1;
+                    let expected = if (layout.iter().zip(&conflicted)).any(|(e, c)| *c && holds(e))
+                    {
+                        Unwind::Unread(UnwindGap::Overlap)
+                    } else if layout.iter().any(holds) {
+                        Unwind::Resumes
+                    } else {
+                        Unwind::Unframed
+                    };
+                    assert_eq!(
+                        frames.unwind(address),
+                        expected,
+                        "{layout:?} {debug:?} {address}"
+                    );
+                }
+            }
+        }
     }
 
     /// An address no frame covers is unframed only while every entry of the CFI read.

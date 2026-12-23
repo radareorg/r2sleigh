@@ -1023,7 +1023,7 @@ impl Literal {
             entry: r2abi::frames::FrameEntry::Called,
             lsda,
         });
-        self.container.unwind.seal_pads();
+        self.container.unwind.seal();
         self
     }
 

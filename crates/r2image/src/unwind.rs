@@ -233,7 +233,7 @@ pub(crate) fn read(
         reading.section(&debug_frame, &bases, at, Unwinder::Debugger);
     }
     let mut frames = reading.frames;
-    frames.seal_pads();
+    frames.seal();
     frames
 }
 
@@ -563,8 +563,7 @@ mod tests {
             }
         }
         let first = frames.frames().next().expect("a frame");
-        assert_eq!(frames.covering(first.start), Some(first));
-        assert_eq!(frames.covering(first.end), frames.at(first.end));
+        assert_eq!(frames.unwind(first.start), first.lsda.unwind(first.start));
         assert!(
             frames
                 .frames()

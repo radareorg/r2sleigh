@@ -124,12 +124,15 @@ As built:
   `Unread(gap)` where the table, the personality or an entry of the call-frame information did not
   read. Only an `.eh_frame` frame answers the first three: no runtime unwinder reads `.debug_frame`,
   so a call it alone covers is answered as one no frame covers (`Unframed`, or `Unread(EntryUnread)`
-  when an `.eh_frame` entry did not read).
+  when an `.eh_frame` entry did not read). `.eh_frame` frames are indexed apart, so a
+  `.debug_frame` frame starting inside one never hides it; where `.eh_frame` frames' extents
+  conflict (two meet, or two share a start), `seal` marks their union and a call there is
+  `Unread(Overlap)`, never the nearest start's answer. Lookup O(log F); `seal` O(F + R log F).
 - r2image `lsda.rs` reads one table, O(table bytes), failing closed per frame: an encoding outside
   the list (an application or indirect bit on a call-site field included), a record past the
   stated length (`Length`), a range outside its frame, a record out of order (`Unordered`: the
   personality's scan stops past the ip, so a sorted copy would not be what it reads), and, once
-  every frame is read, a pad outside every frame are refused with the reason kept. A proptest in
+  every frame is read, a pad outside every `.eh_frame` frame are refused with the reason kept. A proptest in
   `lsda.rs` is its fuzz target: any bytes read or refuse, every encoding round-trips, and no
   truncation reads. The personality is the
   import the loader writes at the CIE's indirect pointer (`DW.ref.__gxx_personality_v0`); an import's
