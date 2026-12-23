@@ -431,7 +431,7 @@ impl Placement {
         let Languages {
             program,
             ranges,
-            go_version,
+            go_versions,
             go_assembly,
         } = languages;
         let mut ranges: Vec<_> = (ranges.into_iter())
@@ -441,7 +441,7 @@ impl Placement {
         Languages {
             program,
             ranges,
-            go_version,
+            go_versions,
             go_assembly: go_assembly
                 .map(|entries| entries.into_iter().map(|e| self.at(e)).collect()),
         }
@@ -524,6 +524,11 @@ mod tests {
                 ),
             ],
             loader_tables: vec![0..0x40, 0x1000..0x1100],
+            languages: Languages {
+                program: crate::statement::SourceLanguage::Go,
+                go_versions: Some(crate::statement::GoVersions::exactly((1, 21))),
+                ..Languages::default()
+            },
             ..Container::default()
         }
     }
@@ -540,6 +545,9 @@ mod tests {
         assert_eq!(sections, [BIAS + 0x100, 0]);
         let tables = [BIAS..BIAS + 0x40, BIAS + 0x1000..BIAS + 0x1100];
         assert_eq!(placed.loader_tables, tables);
+        // The Go releases the container admits are not places.
+        let go_1_21 = Some(crate::statement::GoVersions::exactly((1, 21)));
+        assert_eq!(placed.languages.go_versions, go_1_21);
         let symbols: Vec<_> = placed.symbols.iter().map(|s| s.vaddr).collect();
         let unlisted = [BIAS + 0x110, 0x9000];
         assert_eq!(

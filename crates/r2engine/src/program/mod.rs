@@ -213,7 +213,7 @@ impl Machines {
                 .iter()
                 .any(|(_, language)| *language == SourceLanguage::Go);
         let convention = written_in_go
-            .then(|| r2abi::ConventionId::go(&arch, bits, psabi, languages.go_version));
+            .then(|| r2abi::ConventionId::go(&arch, bits, psabi, languages.go_versions));
         let abi0 = r2abi::ConventionId::go_abi0(&arch, bits);
         let go = convention.map(|convention| {
             convention

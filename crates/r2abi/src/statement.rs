@@ -155,6 +155,37 @@ impl SourceLanguage {
     }
 }
 
+/// The Go toolchain releases, `(major, minor)`, that the container's evidence admits, inclusive:
+/// one where build information states it, a span where a pclntab's layout or a `devel` build does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GoVersions {
+    pub from: (u32, u32),
+    /// `None` where nothing bounds it above.
+    pub through: Option<(u32, u32)>,
+}
+
+impl GoVersions {
+    /// The one release build information names.
+    pub const fn exactly(version: (u32, u32)) -> Self {
+        Self {
+            from: version,
+            through: Some(version),
+        }
+    }
+
+    /// The releases both admit; `None` where they contradict each other.
+    pub fn meet(self, other: Self) -> Option<Self> {
+        let from = self.from.max(other.from);
+        let through = match (self.through, other.through) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (one, None) | (None, one) => one,
+        };
+        through
+            .is_none_or(|through| from <= through)
+            .then_some(Self { from, through })
+    }
+}
+
 /// The program's language, and the ranges whose own language a compile unit or a symbol states.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Languages {
@@ -163,9 +194,9 @@ pub struct Languages {
     pub program: SourceLanguage,
     /// Sorted by start and disjoint.
     pub ranges: Vec<(Range<u64>, SourceLanguage)>,
-    /// The Go toolchain's major and minor version, where `.go.buildinfo` states it: which
-    /// convention its functions use (register-based ABIInternal from 1.17 on x86-64).
-    pub go_version: Option<(u32, u32)>,
+    /// The Go toolchain versions the container admits (D838): `.go.buildinfo`'s version, met with
+    /// the span its pclntab's layout was written in; `None` where neither states one.
+    pub go_versions: Option<GoVersions>,
     /// The entries of the functions Go's pclntab marks as assembly (`funcFlag_ASM`, from Go 1.18),
     /// which keep ABI0 beside ABIInternal; `None` where no table states it per function.
     pub go_assembly: Option<BTreeSet<u64>>,
@@ -1095,6 +1126,24 @@ mod tests {
         assert_eq!(SourceLanguage::default(), SourceLanguage::Unknown);
         assert_eq!(SourceLanguage::Unknown.spelled(), "unknown");
         assert_eq!(SourceLanguage::C.spelled(), "c");
+    }
+
+    /// D838: two sources of Go releases meet to what both admit; a contradiction is no answer.
+    #[test]
+    fn go_versions_meet_to_what_both_admit() {
+        let span = |from, through| GoVersions { from, through };
+        let exactly = GoVersions::exactly((1, 18));
+        assert_eq!(exactly, span((1, 18), Some((1, 18))));
+        assert_eq!(exactly.meet(span((1, 18), Some((1, 19)))), Some(exactly));
+        assert_eq!(
+            span((1, 20), None).meet(span((1, 2), Some((1, 22)))),
+            Some(span((1, 20), Some((1, 22))))
+        );
+        assert_eq!(span((1, 16), Some((1, 17))).meet(span((1, 20), None)), None);
+        assert_eq!(
+            span((1, 23), None).meet(span((1, 20), None)),
+            Some(span((1, 23), None))
+        );
     }
 
     #[test]

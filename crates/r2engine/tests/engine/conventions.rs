@@ -578,7 +578,7 @@ fn selectable(sleigh: &str, bits: u32) -> std::collections::BTreeSet<ConventionI
     let picks = KERNELS.into_iter().flat_map(|kernel| {
         [
             ConventionId::default_for(sleigh, bits, kernel),
-            go(kernel, Some((1, 22))),
+            go(kernel, Some(r2abi::statement::GoVersions::exactly((1, 22)))),
             go(kernel, None),
             ConventionId::go_abi0(sleigh, bits),
             ConventionId::go_unstated(sleigh, bits),
