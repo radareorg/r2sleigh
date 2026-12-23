@@ -46,6 +46,9 @@ that scores a function it could not read grades a guess.
 A baseline records the silent errors, each with its cause, and the correct
 facts. The gate fails on a silent error it does not record and on a recorded
 correct fact that is no longer correct: either moves only by a re-record.
+With `--base-r2s`, the base's shell is graded on the same builds and a silent
+error it did not make fails the gate whatever the baseline holds (ruling
+2026-12-23): no re-record admits one.
 
 A judged list (`--judged`, D802) holds the silent errors that are the grader's
 fault: the machine code cannot state what the source declared, and each entry
@@ -393,6 +396,8 @@ def grade() -> int:
                         help="record this run's silent errors, after reading them")
     parser.add_argument("--judged", type=Path,
                         help="the silent errors that are the grader's fault, each with its disassembly reason (D802)")
+    parser.add_argument("--base-r2s",
+                        help="the PR base's shell: fail on a silent error it does not make, whatever the baseline says")
     args = parser.parse_args()
     try:
         judged = read_judged(args.judged) if args.judged else {}
@@ -428,6 +433,7 @@ def grade() -> int:
         if len(causes) > 10:
             print(f"... and {len(causes) - 10} more", file=sys.stderr)
         return refuse(str(unreadable))
+    base_silent = silent_at_base(args, truth, judged) if args.base_r2s else None
     tally = Tally()
     entries = {sub.low_pc for sub in placed}
     buckets = score(truth, recovered, tally)
@@ -460,15 +466,40 @@ def grade() -> int:
         "marked_sign": sum(kinds.get("unstated_sign", 0) for kinds in tally.wrong.get("marked", {}).values()),
         "return_presence": tally.presence,
     }
+    if base_silent is not None:
+        report["base_silent"] = base_silent
     print(json.dumps(report, indent=2))
     if args.judged:
         print(f"correct {len(tally.correct)}, judged {len(seen_judged)} (the grader's), silent {len(silent)} (r2s's)",
               file=sys.stderr)
     for fact in stale:
         print(f"JUDGED BUT NOT SILENT: {fact}: remove it from the judged list", file=sys.stderr)
+    # The multiset keeps two functions that share a name apart.
+    vs_base = sorted((Counter(silent) - Counter(base_silent)).elements()) if base_silent is not None else []
+    for fact in vs_base:
+        print(f"NEWLY SILENT VS BASE: {fact}", file=sys.stderr)
     if args.json:
         args.json.write_text(json.dumps(report, indent=2) + "\n")
+    return max(ratchet(args, report, tally, silent, stale), 1 if vs_base else 0)
 
+
+def silent_at_base(args: argparse.Namespace, truth: dict[int, Declared], judged) -> list[str]:
+    """The silent errors the base's shell makes on the same stripped build, graded against the same truth.
+
+    A build the base cannot read holds no silent error there, so every one the head states is new."""
+    try:
+        stripped = listing(args.stripped_build, args.base_r2s)
+        recovered = signatures(args.stripped_build, [addr for addr in sorted(truth) if addr in stripped], args.base_r2s)
+    except Unreadable as unreadable:
+        print(f"the base's shell cannot read the build: {unreadable}", file=sys.stderr)
+        return []
+    tally = Tally()
+    score(truth, recovered, tally)
+    return [fact for at, fact in tally.silent if (at, fact) not in judged]
+
+
+def ratchet(args: argparse.Namespace, report: dict, tally: Tally, silent: list[str], stale: list[str]) -> int:
+    """The committed baseline's verdict: a silent error it does not record, a recorded cause gone, a correct fact lost."""
     recorded = (
         json.loads(args.baseline.read_text())
         if args.baseline and args.baseline.exists()
@@ -481,7 +512,8 @@ def grade() -> int:
         why = {fact: cause for fact, cause in recorded.get("why", {}).items() if cause_is_stated(cause)}
         args.baseline.write_text(
             json.dumps(
-                {**report, "why": {fact: why[fact] for fact in silent if fact in why}},
+                {**{k: v for k, v in report.items() if k != "base_silent"},
+                 "why": {fact: why[fact] for fact in silent if fact in why}},
                 indent=2,
             )
             + "\n"

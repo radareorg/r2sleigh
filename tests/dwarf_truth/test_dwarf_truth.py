@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -196,6 +197,58 @@ class RatchetTest(unittest.TestCase):
 
 
 INT = c_types.parse_type("int32_t")
+class SilentGateTest(unittest.TestCase):
+    """The hard gate (ruling 2026-12-23): no fact newly silent against the PR base, whatever the counts do."""
+
+    KEY = "x86-64/O2/p"
+
+    def report(self, head: dict, base: dict | None) -> dict:
+        out = {"cells": {self.KEY: head}}
+        if base is not None:
+            out["base"] = {"cells": {self.KEY: {"silent_facts": base["silent_facts"]}}}
+        return out
+
+    def gate(self, reports: dict[str, dict], *flags: str) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as scratch:
+            paths = []
+            for name, report in reports.items():
+                paths.append(Path(scratch) / name)
+                paths[-1].write_text(json.dumps(report))
+            return subprocess.run([sys.executable, str(Path(grade.__file__)), "--silent-gate", *map(str, paths), *flags],
+                                  capture_output=True, text=True)
+
+    def test_a_seeded_silent_fact_fails_the_gate(self) -> None:
+        base, head = cell(5, ["f return"]), cell(5, ["f return", "h return"])
+        run = self.gate({"report-fast.json": self.report(head, base)}, "--require-base")
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("SILENT: report-fast.json: x86-64/O2/p newly silent: h return", run.stderr)
+
+    def test_a_count_drop_with_no_new_silent_fact_passes_the_gate_and_stays_a_ratchet_regression(self) -> None:
+        base, head = cell(5, ["f return"]), cell(3, ["f return"], missing=2)
+        self.assertEqual(self.gate({"report-fast.json": self.report(head, base)}, "--require-base").returncode, 0)
+        regressions, _ = grade.compare({"cells": {self.KEY: grade.recorded(base)}}, {self.KEY: head})
+        self.assertEqual(regressions, ["x86-64/O2/p signature.return: correct 5 -> 3"])
+
+    def test_the_base_is_compared_fact_by_fact_not_through_the_committed_baseline(self) -> None:
+        # The base carries "g return" as round debt: it is not this PR's; a second "h return" is.
+        base, head = cell(5, ["g return", "h return"]), cell(5, ["g return", "h return", "h return"])
+        self.assertEqual(grade.newly_silent({self.KEY: base}, {self.KEY: head}), ["x86-64/O2/p newly silent: h return"])
+        self.assertEqual(grade.newly_silent({self.KEY: head}, {self.KEY: base}), [])
+        # A cell the base could not read holds no silent fact: every one stated there is new.
+        self.assertEqual(grade.newly_silent({}, {self.KEY: cell(1, ["f return"])}), ["x86-64/O2/p newly silent: f return"])
+
+    def test_a_report_with_no_base_fails_where_a_base_is_required(self) -> None:
+        unbased = {"report-fast.json": self.report(cell(5, []), None)}
+        run = self.gate(unbased, "--require-base")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("no base was graded", run.stderr)
+        self.assertEqual(self.gate(unbased).returncode, 0)
+
+    def test_a_judged_entry_does_not_excuse_a_fact_newly_silent_against_the_base(self) -> None:
+        self.assertEqual(grade.silent_gate({"r": self.report(cell(5, ["luaD_poscall parameter 0"]), cell(5, []))}, True),
+                         ["r: x86-64/O2/p newly silent: luaD_poscall parameter 0"])
+
+
 WIDE = c_types.parse_type("uint64_t")
 
 

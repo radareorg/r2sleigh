@@ -215,7 +215,42 @@ def gcc_toolchain_drift(workflow: pathlib.Path, action: pathlib.Path) -> list[st
     return problems
 
 
+# The merge queue's report-only checks (the survey's merge_queue.sh REPORT_ONLY): a hard gate's name matches none.
+REPORT_ONLY = re.compile(r"DWARF-Truth|Equivalence|Native Capture Certification Gate|Timing vs Base|Counted Instructions|"
+                         r"Scaling Bench|Whole-Binary Render Coverage")
+
+
+def silent_gate_wiring(text: str) -> list[str]:
+    """Every way the newly-silent gate (D847) stops being a hard check against the PR's base."""
+    jobs, problems = workflow_jobs(text), []
+    gate = jobs.get("silent-facts")
+    if gate is None:
+        return ["no silent-facts job"]
+    name = re.search(r"^    name:\s*(.*)$", gate["text"], re.M)
+    if not name or REPORT_ONLY.search(name[1]):
+        problems.append(f"silent-facts is named {name and name[1]!r}, which the merge queue reads as report-only")
+    if "continue-on-error" in gate["text"]:
+        problems.append("silent-facts continues on error")
+    if "--silent-gate" not in gate["text"] or "--require-base" not in gate["text"]:
+        problems.append("silent-facts does not run grade.py --silent-gate --require-base")
+    for job in ("dwarf-truth", "source-gold"):
+        if "--base-r2s" not in jobs[job]["text"] and "base.outputs.args" not in jobs[job]["text"]:
+            problems.append(f"{job} does not grade the base's shell")
+    if "pull_request" not in jobs.get("base-shell", {}).get("if", ""):
+        problems.append("base-shell does not run on a pull request")
+    return problems
+
+
 class Workflow(unittest.TestCase):
+    def test_a_newly_silent_fact_is_a_hard_check_against_the_base(self) -> None:
+        text = CI_YML.read_text(encoding="utf-8")
+        self.assertEqual(silent_gate_wiring(text), [])
+        # Folding the gate back under a report-only name, or dropping the base, is caught.
+        renamed = text.replace("name: Silent Facts vs Base", "name: DWARF-Truth Silent Facts")
+        self.assertIn("which the merge queue reads as report-only", silent_gate_wiring(renamed)[0])
+        self.assertIn("silent-facts does not run grade.py --silent-gate --require-base",
+                      silent_gate_wiring(text.replace(" --require-base", "")))
+
     def test_every_gcc_build_uses_the_release_its_baseline_records(self) -> None:
         self.assertEqual(gcc_toolchain_drift(CI_YML, GCC_ACTION), [])
 

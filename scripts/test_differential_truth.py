@@ -107,11 +107,12 @@ def completed(stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess
     return subprocess.CompletedProcess([], 0, stdout, stderr)
 
 
-def shell(builds: dict[pathlib.Path, dict[int, Fn]], indent: int | None = None, after: str = "", stderr: str = ""):
-    """A stand-in for r2s that answers `aflj`, `s` and `pddj` as r2s prints them."""
+def shell(builds: dict[pathlib.Path, dict[int, Fn]], indent: int | None = None, after: str = "", stderr: str = "",
+          base: dict[int, Fn] | None = None):
+    """A stand-in for r2s that answers `aflj`, `s` and `pddj` as r2s prints them; `base` is what `BASE_R2S` says."""
 
-    def run(binary: pathlib.Path, commands: str, _r2s: str, **_: object):
-        functions = builds[binary]
+    def run(binary: pathlib.Path, commands: str, r2s: str, **_: object):
+        functions = base if r2s == BASE_R2S and binary == STRIPPED and base is not None else builds[binary]
         at, out = 0, []
         for verb in (verb.strip() for verb in commands.split(";")):
             if verb == "aflj":
@@ -154,6 +155,7 @@ def graded(source: dict[int, str], stripped: dict[int, Fn]) -> dict:
     return run_main(source, stripped)[1]
 
 
+BASE_R2S = "base/r2s"
 INT = "int32_t f(void)"
 SIZE_T = "uint64_t fcn_1000(void)"
 RIGHT = "int32_t fcn_1000(void)"
@@ -1341,8 +1343,9 @@ class Baseline(unittest.TestCase):
                                     "correct": correct or []}))
         return path
 
-    def run_with(self, path: pathlib.Path, *extra: str, source=None, stripped=None) -> tuple[int, dict | None, str]:
-        return run_main(source or self.SOURCE, stripped or self.WRONG, "--baseline", str(path), *extra)
+    def run_with(self, path: pathlib.Path, *extra: str, source=None, stripped=None,
+                 **options: object) -> tuple[int, dict | None, str]:
+        return run_main(source or self.SOURCE, stripped or self.WRONG, "--baseline", str(path), *extra, **options)
 
     def test_a_recorded_error_with_a_cause_passes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1405,6 +1408,29 @@ class Baseline(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(f"NO CAUSE: {gone}", err)
         self.assertIn(f"no longer silent: {gone}", err)
+
+    def test_a_silent_error_the_base_does_not_make_fails_though_the_baseline_records_it(self) -> None:
+        # Ruling 2026-12-23: a PR that re-records its baseline with a cause cannot admit a silent error.
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.record(directory, {self.KEY: "a cause the PR wrote"})
+            code, report, err = self.run_with(path, "--base-r2s", BASE_R2S, base={0x1000: fn(RIGHT)})
+        self.assertEqual(code, 1)
+        self.assertIn(f"NEWLY SILENT VS BASE: {self.KEY}", err)
+        self.assertEqual(report["base_silent"], [])
+
+    def test_a_silent_error_the_base_makes_too_is_the_baselines_to_judge(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.record(directory, {self.KEY: "no sign is proven"})
+            code, report, err = self.run_with(path, "--base-r2s", BASE_R2S, base=self.WRONG)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(report["base_silent"], [self.KEY])
+
+    def test_a_base_that_cannot_read_the_build_holds_no_silent_error(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.record(directory, {self.KEY: "no sign is proven"})
+            code, _, err = self.run_with(path, "--base-r2s", BASE_R2S, base={0x1000: Fn("fcn.00001000", {})})
+        self.assertEqual(code, 1)
+        self.assertIn(f"NEWLY SILENT VS BASE: {self.KEY}", err)
 
     def test_a_baseline_that_does_not_exist_gates_on_zero(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

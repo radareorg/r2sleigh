@@ -2,6 +2,7 @@
 """Grade r2s on the stripped DWARF-truth corpus against what its debug build says (doc/adr-dwarf-truth.md).
 
     grade.py --r2s R2S --tier fast|full [--json OUT] [--baseline B] [--accept-baseline [--truth-changed WHY]]
+    grade.py --r2s R2S --base-r2s BASE ... --json OUT; grade.py --silent-gate OUT... [--require-base]
 
 Every fact (``facts.py``) lands in one of the four classes the source-gold gate uses: ``correct``, ``marked`` (wrong,
 and r2s states its doubt about that fact), ``silently_wrong`` (wrong and asserted), ``missing`` (the source has it,
@@ -156,6 +157,30 @@ def compare(baseline: dict, cells: dict[str, dict]) -> tuple[list[str], list[str
     return regressions, gains
 
 
+def newly_silent(base_cells: dict[str, dict], cells: dict[str, dict]) -> list[str]:
+    """Each fact this run states silently that the base's r2s, graded by this harness on the same builds, did not:
+    a multiset per cell, so no count and no judged entry stands for one (ruling 2026-12-23, doc/adr-dwarf-truth.md)."""
+    out = []
+    for key, cell in sorted(cells.items()):
+        held = Counter(base_cells.get(key, {}).get("silent_facts", ()))
+        for fact, count in sorted((Counter(cell["silent_facts"]) - held).items()):
+            out.extend(f"{key} newly silent: {fact}" for _ in range(count))
+    return out
+
+
+def silent_gate(reports: dict[str, dict], require_base: bool) -> list[str]:
+    """Every failure of the silent-facts gate over these reports: a newly silent fact, or a report that cannot say."""
+    failures = []
+    for name, report in sorted(reports.items()):
+        base = report.get("base")
+        if base is None:
+            if require_base:
+                failures.append(f"{name}: no base was graded, so no fact can be shown not newly silent")
+            continue
+        failures.extend(f"{name}: {line}" for line in newly_silent(base["cells"], report["cells"]))
+    return failures
+
+
 def truth_moved(baseline: dict, cells: dict[str, dict]) -> list[str]:
     """Cells whose truth-owned fact count differs from the baseline's: the corpus or the harness changed. A fact
     emitted only for what r2s claims (``Fact.claimed``) is not counted, so no engine change moves this."""
@@ -226,7 +251,14 @@ def run() -> int:
                         help="with --accept-baseline: the silent facts accepted one at a time, each with its reason")
     parser.add_argument("--truth-changed", metavar="WHY",
                         help="with --accept-baseline: the harness or corpus changed what is graded, and why")
+    parser.add_argument("--base-r2s", help="also grade this shell, the PR base's, on the same builds (fast tier)")
+    parser.add_argument("--silent-gate", type=Path, nargs="+", metavar="REPORT",
+                        help="grade nothing: fail on a newly silent fact in these --json reports")
+    parser.add_argument("--require-base", action="store_true",
+                        help="with --silent-gate: a report graded without --base-r2s fails")
     args = parser.parse_args()
+    if args.silent_gate:
+        return gate_reports(args.silent_gate, args.require_base)
     data = corpus.manifest()
     levels = args.opt or data["levels"]
     builds, tools = corpus.build_all(args.tier, args.target or data["targets"], levels, args.program, args.jobs)
@@ -236,16 +268,7 @@ def run() -> int:
     if failed:
         return 2
     started = time.monotonic()
-    cells: dict[str, dict] = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs // 4)) as outer:
-            done = {outer.submit(grade_build, b, args.r2s, pool): b for b in builds}
-            for future in concurrent.futures.as_completed(done):
-                b = done[future]
-                cells[b.key] = future.result()
-                print(f"graded {b.key}: {cells[b.key]['functions']} functions, {cells[b.key]['seconds']}s",
-                      file=sys.stderr)
-    cells = dict(sorted(cells.items()))
+    cells = grade_all(builds, args.r2s, args.jobs, "")
     report = {
         "schema": SCHEMA,
         "tier": args.tier,
@@ -256,10 +279,54 @@ def run() -> int:
         "by": rollups(cells),
         "cells": cells,
     }
+    vs_base: list[str] = []
+    if args.base_r2s:
+        # A build the base cannot read holds no silent fact there: every one this run states in it is new.
+        base_cells = grade_all(builds, args.base_r2s, args.jobs, "base ", unreadable_is_empty=True)
+        report["base"] = {"cells": {key: {"silent_facts": cell["silent_facts"]} for key, cell in base_cells.items()}}
+        vs_base = newly_silent(report["base"]["cells"], cells)
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(report, indent=1) + "\n")
     summary(report)
+    for line in vs_base:
+        print(f"NEWLY SILENT VS BASE: {line}", file=sys.stderr)
+    return max(ratchet(args, report, cells, tools), 1 if vs_base else 0)
+
+
+def grade_all(builds: list[corpus.Build], r2s: str, jobs: int, label: str,
+              unreadable_is_empty: bool = False) -> dict[str, dict]:
+    cells: dict[str, dict] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, jobs // 4)) as outer:
+            done = {outer.submit(grade_build, b, r2s, pool): b for b in builds}
+            for future in concurrent.futures.as_completed(done):
+                b = done[future]
+                try:
+                    cells[b.key] = future.result()
+                except source_verdict.Unreadable as unreadable:
+                    if not unreadable_is_empty:
+                        raise
+                    print(f"{label}{b.key} unreadable: {unreadable}", file=sys.stderr)
+                    cells[b.key] = {"functions": 0, "seconds": 0, "silent_facts": []}
+                print(f"graded {label}{b.key}: {cells[b.key]['functions']} functions, {cells[b.key]['seconds']}s",
+                      file=sys.stderr)
+    return dict(sorted(cells.items()))
+
+
+def gate_reports(paths: list[Path], require_base: bool) -> int:
+    reports = {path.name: json.loads(path.read_text()) for path in paths}
+    failures = silent_gate(reports, require_base)
+    for line in failures:
+        print(f"SILENT: {line}", file=sys.stderr)
+    graded = sum(len(r.get("base", {}).get("cells", {})) for r in reports.values())
+    print(f"{len(failures)} silent-gate failures over {len(reports)} reports ({graded} cells graded at the base)",
+          file=sys.stderr)
+    return 1 if failures else 0
+
+
+def ratchet(args: argparse.Namespace, report: dict, cells: dict[str, dict], tools: dict) -> int:
+    """The committed baseline's ratchet: fewer correct or a fact newly silent against it (report-only on a round)."""
     if not args.baseline:
         return 0
     baseline = json.loads(args.baseline.read_text()) if args.baseline.exists() else {}

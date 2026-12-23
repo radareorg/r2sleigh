@@ -411,6 +411,44 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  # ── The base's gate shell ──────────────────────────────────────────
+  #
+  # The base commit built as `build` builds the head, for the silent-fact gates
+  # (ruling 2026-12-23): a fact the head states silently and the base does not
+  # fails, whatever a committed baseline or judged list holds. No base where a
+  # schedule, a manual run or a new branch's push has none.
+  base-shell:
+    name: Build the base shell
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000')
+    env:
+      BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install the toolchain the repository pins
+        run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-shell
+          save-if: false
+      - name: Build the base
+        run: |
+          set -eu
+          git worktree add -q "$RUNNER_TEMP/base-src" "$BASE"
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
+            cargo build --profile ci -p r2s --features sleigh,oracles \
+            --manifest-path "$RUNNER_TEMP/base-src/Cargo.toml"
+          echo "base $BASE" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: r2s-gate-base
+          path: target/ci/r2s
+          retention-days: 1
+          if-no-files-found: error
+
   # ── Native certification gate ───────────────────────────────────────
   #
   # Every named function is rendered and the proof is read: a rendering may not
@@ -904,7 +942,9 @@ jobs:
   source-gold:
     name: Source-Gold Correctness Gate
     runs-on: ubuntu-24.04
-    needs: build
+    needs: [build, base-shell]
+    # A base that did not build fails its own job; the gate still grades the head against its baseline.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -913,6 +953,15 @@ jobs:
           name: r2s
           path: target/ci
       - run: chmod +x target/ci/r2s
+      - uses: actions/download-artifact@v8
+        if: needs.base-shell.result == 'success'
+        with:
+          name: r2s-gate-base
+          path: target/base
+      - name: The base's shell, where there is a base
+        id: base
+        run: |
+          if [ -f target/base/r2s ]; then chmod +x target/base/r2s; echo "args=--base-r2s target/base/r2s" >> "$GITHUB_OUTPUT"; fi
       - name: Install the pinned gcc 13
         uses: ./.github/actions/gcc-13
       - name: Grade the stripped build against the debug build
@@ -925,6 +974,7 @@ jobs:
             --debug-build target/source-gold/debug \
             --stripped-build target/source-gold/stripped \
             --r2s target/ci/r2s \
+            ${{ steps.base.outputs.args }} \
             --baseline tests/gold/source_gold_baseline.json \
             --judged tests/gold/source_gold_judged.json \
             --json target/source-gold/report.json
@@ -941,6 +991,7 @@ jobs:
             --debug-build target/source-gold/returns_debug \
             --stripped-build target/source-gold/returns_stripped \
             --r2s target/ci/r2s \
+            ${{ steps.base.outputs.args }} \
             --baseline tests/gold/source_gold/returns_baseline.json \
             --json target/source-gold/returns.json
       # D203: a source-value function renders `void` only where tests/gold/scratch_void/known.txt names it, and a
@@ -991,9 +1042,13 @@ jobs:
               --debug-build "target/source-gold/${shape}_debug" \
               --stripped-build "target/source-gold/${shape}_stripped" \
               --r2s target/ci/r2s \
-              --json "target/source-gold/${shape}.json" > /dev/null || status=$?
+              ${{ steps.base.outputs.args }} \
+              --json "target/source-gold/${shape}.json" > /dev/null 2> "target/source-gold/${shape}.err" || status=$?
+            cat "target/source-gold/${shape}.err"
             echo "$shape: exit $status"
             test "$status" -le 1
+            # Exit 1 is a silent error the base makes too; one it does not make stops the line (D847).
+            ! grep -q "^NEWLY SILENT VS BASE" "target/source-gold/${shape}.err"
           done
       # -Wl,-x drops the FUNC symbols of static functions whose code stays loaded (fdat.c: in a section without X):
       # they count in the floor ungraded, so under a third is gradable. Exit 2 is the answer; 0 or 1 grades a sliver.
@@ -1429,7 +1484,7 @@ jobs:
   dwarf-truth:
     name: DWARF-Truth ${{ matrix.tier == 'fast' && 'Fast Gate' || format('Full {0} {1}', matrix.target, matrix.opt) }}
     runs-on: ubuntu-24.04
-    needs: [plan, build, aarch64-toolchain]
+    needs: [plan, build, base-shell, aarch64-toolchain]
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.aarch64-toolchain.result == 'success' }}
     strategy:
       fail-fast: false
@@ -1445,6 +1500,11 @@ jobs:
           name: r2s
           path: target/ci
       - run: chmod +x target/ci/r2s
+      - uses: actions/download-artifact@v8
+        if: matrix.tier == 'fast' && needs.base-shell.result == 'success'
+        with:
+          name: r2s-gate-base
+          path: target/base
       - uses: actions/download-artifact@v8
         with:
           name: aarch64-toolchain
@@ -1484,6 +1544,7 @@ jobs:
           set -o pipefail
           shard=()
           if [ -n "${{ matrix.target }}" ]; then shard=(--target "${{ matrix.target }}" --opt "${{ matrix.opt }}"); fi
+          if [ -f target/base/r2s ]; then chmod +x target/base/r2s; shard+=(--base-r2s target/base/r2s); fi
           python3 tests/dwarf_truth/grade.py --r2s target/ci/r2s --tier ${{ matrix.tier }} --jobs 4 "${shard[@]}" \
             --baseline tests/dwarf_truth/baseline.json \
             --json "target/dwarf-truth/report-${{ matrix.tier }}${{ matrix.target }}${{ matrix.opt }}.json" \
@@ -1494,6 +1555,30 @@ jobs:
           name: dwarf-truth-${{ matrix.tier }}${{ matrix.target }}${{ matrix.opt }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: target/dwarf-truth/report-${{ matrix.tier }}${{ matrix.target }}${{ matrix.opt }}.json
           if-no-files-found: ignore
+
+  # ── No fact newly silent against the base ─────────────────────────
+  #
+  # Stop the line (ruling 2026-12-23): DWARF-Truth's counts may drop inside a
+  # round, a fact r2s states wrongly and asserts that the base did not may not.
+  # Its own job, so a report-only count drop cannot hide it or be hidden by it;
+  # a fast report graded without the base fails it.
+  silent-facts:
+    name: Silent Facts vs Base
+    runs-on: ubuntu-24.04
+    needs: [base-shell, dwarf-truth]
+    if: ${{ !cancelled() && needs.base-shell.result != 'skipped' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: dwarf-truth-fast-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/dwarf-truth
+      - name: No fact newly silent against the base
+        run: |
+          set -o pipefail
+          python3 tests/dwarf_truth/grade.py --silent-gate target/dwarf-truth/report-fast.json --require-base 2>&1 \
+            | tee -a "$GITHUB_STEP_SUMMARY"
 
   # ── Whole-binary render coverage ────────────────────────────────────
   #
