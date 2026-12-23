@@ -823,6 +823,31 @@ class RecoveredTag(unittest.TestCase):
         self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "uint32_t f_4", "uint64_t f_8",
                                     pointer=unit), "marked")
 
+    def test_a_member_of_no_stated_size_refuses_the_layout(self) -> None:
+        # A size DWARF does not state is no zero size: `w`'s bytes are not padding, so no member is judged.
+        sizeless = self.graph.die("DW_TAG_base_type", name="w", encoding="7\t(unsigned)")
+        unit = self.graph.record("u", 12, [("n", 0, self.I32), ("w", 4, sizeless), ("m", 8, self.I32)])
+        self.assertIsNone(sv.members_of(self.graph.dwarf(), self.graph.index[unit].ref("DW_AT_type")))
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "uint32_t f_4", "int32_t f_8",
+                                    pointer=unit), "marked")
+        declared = self.graph.die("DW_TAG_structure_type", name="opaque", declaration="1")
+        opaque = self.graph.record("o", 12, [("n", 0, self.I32), ("o", 4, declared), ("m", 8, self.I32)])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "uint32_t f_4", pointer=opaque), "marked")
+
+    def test_a_stated_zero_size_is_zero_and_a_stated_size_is_kept(self) -> None:
+        empty = self.graph.die("DW_TAG_structure_type", name="e", size=0)
+        zero = self.graph.record("z0", 8, [("e", 0, empty), ("n", 4, self.I32)])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint32_t f_0", "int32_t f_4", pointer=zero), "silent")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t _pad_0[4]", "int32_t f_4", pointer=zero), "correct")
+        bound = self.graph.child("DW_TAG_subrange_type", count=0)
+        none = self.graph.die("DW_TAG_array_type", (bound,), type=self.graph.write(self.I32))
+        counted = self.graph.record("z1", 8, [("a", 0, none), ("n", 4, self.I32)])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint32_t f_0", "int32_t f_4", pointer=counted), "silent")
+        # An enum of a stated byte size and no underlying type is a 4-byte member, not an unknown one.
+        enum = self.graph.die("DW_TAG_enumeration_type", name="k", size=4)
+        kinded = self.graph.record("k", 8, [("k", 0, enum), ("n", 4, self.I32)])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint64_t f_0", pointer=kinded), "silent")
+
     def test_an_unmarked_spelling_is_graded_as_any_other(self) -> None:
         self.assertEqual(self.judge("struct node2*", "int32_t f_0", "uint64_t f_8"), "silent")
         self.assertEqual(self.judge("void*"), "silent")

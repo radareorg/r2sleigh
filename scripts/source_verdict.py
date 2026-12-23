@@ -198,11 +198,37 @@ def _bit_field_bytes(dwarf, member, base: int) -> tuple[int, int] | None:
     return (base + member.offset, base + member.offset + unit) if unit else None
 
 
+def stated_size(dwarf, type_offset: int | None) -> int | None:
+    """The bytes a member's type holds: `dwarf.type`'s size, else its stated byte size, 0 only where DWARF states zero
+    (a byte size of 0, an array of no bound or of zero elements, or of zero-size elements); None where it states none."""
+    size = dwarf.type(type_offset).size
+    if size:
+        return size
+    base = dwarf.strip(type_offset)
+    die = dwarf.index.get(base) if base is not None else None
+    if die is None or die.flag("DW_AT_declaration") or "DW_AT_signature" in die.attrs:
+        return None
+    if "DW_AT_byte_size" in die.attrs:
+        return die.number("DW_AT_byte_size")
+    if die.tag != "DW_TAG_array_type":
+        return None
+    bound = next((child for child in die.children if child.tag == "DW_TAG_subrange_type"), None)
+    count = None if bound is None else bound.number("DW_AT_count")
+    if count is None and bound is not None and bound.number("DW_AT_upper_bound") is not None:
+        count = bound.number("DW_AT_upper_bound") + 1
+    if bound is not None and count is None and ("DW_AT_count" in bound.attrs or "DW_AT_upper_bound" in bound.attrs):
+        return None  # a bound that is no constant (a VLA)
+    if not count:
+        return 0  # a flexible or zero-length array
+    return 0 if stated_size(dwarf, die.ref("DW_AT_type")) == 0 else None
+
+
 def members_of(dwarf, struct: int, base: int = 0, prefix: str = "", depth: int = 0) -> tuple[list, list] | None:
     """``([(offset, size, type DIE, name)], unstated)`` of a defined struct, a nested struct's members in place of it
     at their offsets in the outer one; arrays and unions stay whole. ``unstated`` is each ``[start, end)`` of bytes a
-    left-out member holds that DWARF does not lay out: a bit-field's, or from a last member of no size on (end None,
-    clamped to a nested struct's extent unless that is the outer tail). None where DWARF cannot say."""
+    left-out member holds that DWARF does not lay out: a bit-field's, or from a last member DWARF states as zero-size on
+    (end None, clamped to a nested struct's extent unless that is the outer tail). None where DWARF cannot say, or
+    states no size for a member."""
     if depth > 8:
         return None
     try:
@@ -218,8 +244,10 @@ def members_of(dwarf, struct: int, base: int = 0, prefix: str = "", depth: int =
                 return None
             unstated.append(bits)
             continue
-        size = dwarf.type(member.type_offset).size or 0
-        if size <= 0:
+        size = stated_size(dwarf, member.type_offset)
+        if size is None:
+            return None  # a member of no stated size: no byte past its offset is known, as for a bit-field
+        if size == 0:
             if last:  # a flexible array: the only bytes past the struct's size; one not last states no byte
                 unstated.append((base + member.offset, None))
             continue

@@ -312,6 +312,8 @@ MUTANTS += [
     m("recovered-nested-unstated-lost", V, "            unstated += [(start, stop if stop is not None or last else end) for start, stop in nested[1]]", "            pass", (GATE,)),
     m("recovered-nested-tail-unclamped", V, "(start, stop if stop is not None or last else end)", "(start, stop)", (GATE,)),
     m("recovered-nested-tail-always-clamped", V, "(start, stop if stop is not None or last else end)", "(start, stop if stop is not None else end)", (GATE,)),
+    m("recovered-sizeless-member-zero-size", V, "        size = stated_size(dwarf, member.type_offset)\n", "        size = stated_size(dwarf, member.type_offset) or 0\n", (GATE,)),
+    m("recovered-flexible-array-sizeless", V, "        return 0  # a flexible or zero-length array", "        return None  # a flexible or zero-length array", (GATE,)),
     m("recovered-sizeless-bit-field-unbounded", V, "            if bits is None:\n                return None\n            unstated.append(bits)", "            unstated.append(bits or (base + member.offset, None))", (GATE,)),
     m("recovered-unstated-gap-ignored", V, "        if start > reached:\n            break", "        if False:\n            break", (GATE,)),
     m("recovered-unstated-end-ignored", V, '        reached = max(reached, float("inf") if end is None else end)', '        reached = float("inf")', (GATE,)),
