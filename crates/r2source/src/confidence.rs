@@ -195,11 +195,17 @@ pub enum Premise {
     LP64DataModel,
     /// The program was compiled from C, though nothing in the container names its language (D837).
     SourceLanguageC,
+    /// Accesses by different agents to overlapping bytes, one a write and one plain, are ordered by
+    /// the program's lifted synchronising operations (ruling R1, formal-evidence-opsem.md).
+    DataRaceFree,
+    /// The binary was compiled from a typed source whose uses determine its types: the type
+    /// solver's premise (ruling R4, formal-evidence-opsem.md).
+    TypedSource,
 }
 
 impl Premise {
     /// Every premise, in order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::ClosedWorld,
         Self::UbFreeSource,
         Self::GoRuntime,
@@ -208,6 +214,8 @@ impl Premise {
         Self::LinuxKernel,
         Self::LP64DataModel,
         Self::SourceLanguageC,
+        Self::DataRaceFree,
+        Self::TypedSource,
     ];
 
     /// The premise as answers spell it.
@@ -221,25 +229,27 @@ impl Premise {
             Self::LinuxKernel => "linux-kernel",
             Self::LP64DataModel => "lp64",
             Self::SourceLanguageC => "c-source",
+            Self::DataRaceFree => "data-race-free",
+            Self::TypedSource => "typed-source",
         }
     }
 }
 
-/// A set of premises: one bit per [`Premise`], so a confidence costs two bytes, ordered as the
-/// sorted sequence it holds.
+/// A set of premises: one bit per [`Premise`], so a set stays `Copy` and compares in `O(1)`,
+/// ordered as the sorted sequence it holds.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct Premises(u8);
+pub struct Premises(u16);
 
-// Eight premises fill the byte: a ninth widens `Premises` before it compiles.
-const _: () = assert!(Premise::ALL.len() <= u8::BITS as usize);
+// Sixteen premises fill the word: a seventeenth widens `Premises` before it compiles.
+const _: () = assert!(Premise::ALL.len() <= u16::BITS as usize);
 
 impl Premises {
     pub const fn new() -> Self {
         Self(0)
     }
 
-    const fn bit(premise: Premise) -> u8 {
-        1 << premise as u8
+    const fn bit(premise: Premise) -> u16 {
+        1 << premise as u16
     }
 
     /// Whether `premise` was not already held.
@@ -286,6 +296,13 @@ impl Ord for Premises {
 impl PartialOrd for Premises {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
+    }
+}
+
+impl Premises {
+    /// Every premise either set holds: one `or`, so `Confidence::and` is `O(1)`.
+    const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
     }
 }
 
@@ -622,7 +639,7 @@ impl Confidence {
     #[must_use]
     pub fn and(mut self, other: &Self) -> Self {
         self.basis = self.basis.max(other.basis);
-        self.premises.extend(other.premises.iter());
+        self.premises = self.premises.union(other.premises);
         self
     }
 }
@@ -700,55 +717,108 @@ impl From<Basis> for Confidence {
     }
 }
 
-/// A fact with the evidence it rests on, or its producer's reason it has none (D836): no
-/// `Default`, no `From<T>`, so a missing fact never reads as a value.
+/// A basis that is evidence about this program: every [`Basis`] but `Convention`, so a value
+/// [`Known::stated`] holds always answers [`Known::value`] (D836 G1).
+#[doc = "```compile_fail,E0308\nlet _ = r2source::Known::<u8, ()>::stated(8, r2source::Basis::Convention);\n```"]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+pub struct Evidenced(Basis);
+
+impl Evidenced {
+    /// `basis` as evidence, or `None` for a convention, which states nothing about the program.
+    pub const fn of(basis: Basis) -> Option<Self> {
+        match basis {
+            Basis::Stated
+            | Basis::DebugInfo
+            | Basis::Decoded
+            | Basis::Called
+            | Basis::Folded
+            | Basis::Certified
+            | Basis::Solved
+            | Basis::Handed
+            | Basis::Declared
+            | Basis::Dereferenced
+            | Basis::Reached
+            | Basis::CarrierWidth => Some(Self(basis)),
+            Basis::Convention => None,
+        }
+    }
+
+    pub const fn basis(self) -> Basis {
+        self.0
+    }
+}
+
+/// A held value with its basis and premises. Private fields: the only reads of the value are
+/// the gates [`Known::value`] and [`Known::granted`] (D836 G2).
+#[doc = "```compile_fail,E0451\nlet _ = r2source::Held { value: 8u8, confidence: r2source::Basis::Stated.into() };\n```"]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
+pub struct Held<T> {
+    value: T,
+    confidence: Confidence,
+}
+
+impl<T> Held<T> {
+    /// Why the value is believed; never the bare convention (no premise on a `Convention` basis).
+    pub const fn confidence(&self) -> &Confidence {
+        &self.confidence
+    }
+}
+
+/// A fact with its warrant, or its producer's reason it has none (D836): no `Default`, no `From`.
+/// Ordered `Unknown` below every held fact, held ones by [`Confidence`], whose `and` is the meet.
 #[doc = "```compile_fail,E0599\nlet _ = r2source::Known::<u8, ()>::default();\n```"]
 #[doc = "```compile_fail,E0277\nlet _: r2source::Known<u8, ()> = 1u8.into();\n```"]
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
 pub enum Known<T, R> {
-    /// A value with its basis and premises: [`Fact`] is the one owner of why it is believed.
-    Held(Fact<T>),
+    /// A value with its warrant, read only through the gates.
+    Held(Held<T>),
     /// No answer, and why.
     Unknown(R),
 }
 
 impl<T, R> Known<T, R> {
     /// Held on `basis` alone: the container, debug information, a cited row, a certificate.
-    pub fn stated(value: T, basis: Basis) -> Self {
-        Self::Held(Fact::new(value, basis))
+    pub fn stated(value: T, basis: Evidenced) -> Self {
+        Self::held(value, Confidence::of(basis.basis()))
     }
 
     /// Held on `basis` only where `premise` is granted, as a convention's default is.
     pub fn assumed(value: T, basis: Basis, premise: Premise) -> Self {
-        Self::Held(Fact::new(value, Confidence::of(basis).assuming(premise)))
+        Self::held(value, Confidence::of(basis).assuming(premise))
+    }
+
+    const fn held(value: T, confidence: Confidence) -> Self {
+        Self::Held(Held { value, confidence })
     }
 
     /// The value, where it holds granting nothing: no premise, and a basis above a convention.
     pub fn value(&self) -> Option<&T> {
         match self {
-            Self::Held(fact) if fact.confidence.ungranted_grade() < Grade::Assumed => {
-                Some(&fact.value)
+            Self::Held(held) if held.confidence.ungranted_grade() < Grade::Assumed => {
+                Some(&held.value)
             }
             Self::Held(_) | Self::Unknown(_) => None,
         }
     }
 
-    /// The value, where it holds once `granted` (r2engine grants them) covers its named premises;
-    /// a convention basis with no premise names nothing to grant, so it never answers.
+    /// The value, where `granted` (r2engine grants them) covers its named premises; no held fact
+    /// is the bare convention, so with no premise this is [`Known::value`].
     pub fn granted(&self, granted: &Premises) -> Option<&T> {
         match self {
-            Self::Held(fact) if !fact.confidence.premises.is_empty() => {
-                (fact.confidence.premises.is_subset(granted)).then_some(&fact.value)
-            }
-            Self::Held(_) | Self::Unknown(_) => self.value(),
+            Self::Held(held) => held
+                .confidence
+                .premises
+                .is_subset(granted)
+                .then_some(&held.value),
+            Self::Unknown(_) => None,
         }
     }
 
     /// How strongly the fact is known granting nothing: a premise grades it assumed at best.
     pub fn grade(&self) -> Grade {
         match self {
-            Self::Held(fact) => fact.confidence.ungranted_grade(),
+            Self::Held(held) => held.confidence.ungranted_grade(),
             Self::Unknown(_) => Grade::Unknown,
         }
     }
@@ -756,7 +826,7 @@ impl<T, R> Known<T, R> {
     /// The cell a reader sees, an unknown fact's included.
     pub fn mark(&self) -> Mark {
         match self {
-            Self::Held(fact) => fact.confidence.mark(),
+            Self::Held(held) => held.confidence.mark(),
             Self::Unknown(_) => Mark::Unknown,
         }
     }
@@ -764,40 +834,62 @@ impl<T, R> Known<T, R> {
     /// The same fact, also resting on `premise`.
     pub fn assuming(self, premise: Premise) -> Self {
         match self {
-            Self::Held(fact) => Self::Held(Fact {
-                value: fact.value,
-                confidence: fact.confidence.assuming(premise),
-            }),
+            Self::Held(held) => Self::held(held.value, held.confidence.assuming(premise)),
             Self::Unknown(reason) => Self::Unknown(reason),
         }
     }
 }
 
-/// Whether an index lists every entry its producer could find (D836): `Open` names what was not
-/// read, so a missing entry is a proven absence only in a `Complete` index. No `Default`.
+/// Who may seal an [`Account`]: one variant per index, added with the lemma that its producer
+/// lists every entry of its kind (ROADMAP D836). No index seals yet, so none is listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+pub enum Owner {}
+
+/// Whether an index lists every entry its producer could find (D836): opaque and no `Default`, so
+/// only [`Account::sealed`] by an [`Owner`] makes a missing entry a proven absence (G3).
 #[doc = "```compile_fail,E0599\nlet _ = r2source::Account::<()>::default();\n```"]
+#[doc = "```compile_fail,E0599\nlet _ = r2source::Account::<()>::Complete;\n```"]
+#[doc = "```compile_fail,E0423\nlet _ = r2source::ProvenAbsent(());\n```"]
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
-pub enum Account<C> {
-    Complete,
+pub struct Account<C>(Repr<C>);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
+enum Repr<C> {
+    Sealed,
     Open(C),
 }
 
 impl<C> Account<C> {
+    /// An index that may miss an entry, for `cause`.
+    pub const fn open(cause: C) -> Self {
+        Self(Repr::Open(cause))
+    }
+
+    /// An index `owner` proves complete; the proof is `owner`'s, stated where it seals.
+    pub const fn sealed(owner: Owner) -> Self {
+        let _: Owner = owner;
+        Self(Repr::Sealed)
+    }
+
     /// What an entry the index does not list means.
     pub const fn absent(&self) -> Absence<&C> {
-        match self {
-            Self::Complete => Absence::Proven,
-            Self::Open(cause) => Absence::Unknown(cause),
+        match &self.0 {
+            Repr::Sealed => Absence::Proven(ProvenAbsent(())),
+            Repr::Open(cause) => Absence::Unknown(cause),
         }
     }
 }
+
+/// A proof that an entry is absent: minted only by [`Account::absent`] on a sealed account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+pub struct ProvenAbsent(());
 
 /// What a missing entry means: absent, or unknown for the cause that left its index open.
 #[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 pub enum Absence<C> {
-    Proven,
+    Proven(ProvenAbsent),
     Unknown(C),
 }
 
@@ -933,7 +1025,7 @@ mod tests {
         assert_eq!(Premise::HeaderLinkage.spelled(), "header-linkage");
     }
 
-    /// Every set of premises: `Premise` has 8 variants, so 256 sets.
+    /// Every set of premises: `Premise` has 10 variants, so 1024 sets.
     fn every_premise_set() -> Vec<Premises> {
         (0..1u16 << Premise::ALL.len())
             .map(|bits| {
@@ -949,7 +1041,7 @@ mod tests {
     #[test]
     fn the_mark_is_a_space_only_for_a_stated_or_proven_fact_with_no_premise() {
         let sets = every_premise_set();
-        assert_eq!(sets.len(), 256);
+        assert_eq!(sets.len(), 1 << Premise::ALL.len());
         let strong = |grade| matches!(grade, Grade::Stated | Grade::Proven);
         for basis in Basis::ALL {
             for premises in &sets {
@@ -1025,12 +1117,19 @@ mod never_tests {
 
 #[cfg(test)]
 mod known_tests {
-    use super::{Absence, Account, Basis, Grade, Known, Mark, Premise, Premises};
+    use super::{
+        Absence, Account, Basis, Evidenced, Grade, Known, Mark, Premise, Premises, ProvenAbsent,
+        Repr,
+    };
+
+    fn stated(basis: Basis) -> Evidenced {
+        Evidenced::of(basis).expect("a basis above a convention")
+    }
 
     /// A default is a fact only under a premise r2engine grants; unknown answers nothing (D836).
     #[test]
     fn an_assumed_fact_answers_only_under_its_granted_premises() {
-        let stated = Known::<u8, ()>::stated(8, Basis::Stated);
+        let stated = Known::<u8, ()>::stated(8, stated(Basis::Stated));
         let assumed = stated.clone().assuming(Premise::LP64DataModel);
         assert_eq!(stated.value(), Some(&8));
         assert_eq!(assumed.value(), None);
@@ -1040,6 +1139,7 @@ mod known_tests {
         let both = assumed.assuming(Premise::LinuxKernel);
         assert_eq!(both.granted(&lp64), None);
         let unknown = Known::<u8, &str>::Unknown("no row");
+        assert_eq!(unknown.value(), None);
         assert_eq!(unknown.granted(&Premises::from_iter(Premise::ALL)), None);
         assert_eq!(unknown.grade(), Grade::Unknown);
         assert!(
@@ -1049,13 +1149,14 @@ mod known_tests {
         );
     }
 
-    /// A convention's default names its premise or answers nothing: it is never a held value.
+    /// A convention is no evidence, so it is held only under a premise it names (D836 G1).
     #[test]
     fn a_convention_basis_is_no_stated_value() {
-        let default = Known::<u8, ()>::stated(8, Basis::Convention);
-        assert_eq!(default.value(), None);
-        assert_eq!(default.granted(&Premises::from_iter(Premise::ALL)), None);
-        assert_eq!(default.grade(), Grade::Assumed);
+        assert_eq!(Evidenced::of(Basis::Convention), None);
+        for basis in Basis::ALL {
+            let evidenced = Evidenced::of(basis).map(Evidenced::basis);
+            assert_eq!(evidenced, (basis != Basis::Convention).then_some(basis));
+        }
         let lp64 = Known::<u8, ()>::assumed(8, Basis::Convention, Premise::LP64DataModel);
         assert_eq!(lp64.value(), None);
         let granted = Premises::from_iter([Premise::LP64DataModel]);
@@ -1069,10 +1170,42 @@ mod known_tests {
         assert_eq!(assumed.grade(), Grade::Assumed);
         assert!(assumed.grade() > Grade::Declared);
         assert_eq!(assumed.mark(), Mark::Premise);
-        for basis in Basis::ALL {
+        for basis in Basis::ALL.into_iter().filter_map(Evidenced::of) {
             let held = Known::<u8, ()>::stated(0, basis);
-            assert_eq!(held.value().is_some(), held.grade() < Grade::Assumed);
+            assert!(held.value().is_some() && held.grade() < Grade::Assumed);
             assert_eq!(held.granted(&Premises::new()), held.value());
+        }
+    }
+
+    /// No constructor holds the bare convention, and each held value is read only through a
+    /// gate: every stated fact answers `value()`, every assumed one only `granted` (D836 G1, G2).
+    #[test]
+    fn every_held_fact_answers_exactly_its_gates() {
+        let all = Premises::from_iter(Premise::ALL);
+        let bare = |known: &Known<u8, ()>| {
+            let Known::Held(held) = known else {
+                return false;
+            };
+            held.confidence().basis == Basis::Convention && held.confidence().premises.is_empty()
+        };
+        let stated = |basis| Evidenced::of(basis).map(|basis| Known::<u8, ()>::stated(1, basis));
+        for stated in Basis::ALL.into_iter().filter_map(stated) {
+            assert!(!bare(&stated));
+            assert_eq!((stated.value(), stated.granted(&all)), (Some(&1), Some(&1)));
+        }
+        let pairs = Basis::ALL
+            .into_iter()
+            .flat_map(|b| Premise::ALL.map(move |p| (b, p)));
+        for (basis, premise) in pairs {
+            let assumed = Known::<u8, ()>::assumed(1, basis, premise);
+            let derived = stated(basis).map(|stated| stated.assuming(premise));
+            let others: Premises = Premise::ALL.into_iter().filter(|p| *p != premise).collect();
+            for known in [Some(assumed), derived].into_iter().flatten() {
+                assert!(!bare(&known));
+                let only = Premises::from_iter([premise]);
+                assert_eq!((known.value(), known.granted(&only)), (None, Some(&1)));
+                assert_eq!(known.granted(&others), None);
+            }
         }
     }
 
@@ -1095,12 +1228,13 @@ mod known_tests {
         assert!(spelled.iter().all(|word| !word.is_empty()));
     }
 
-    /// A missing entry is a proven absence only in a complete index (D836).
+    /// A missing entry is a proven absence only in a sealed index (D836).
     #[test]
     fn an_open_index_proves_no_absence() {
-        assert_eq!(Account::<&str>::Complete.absent(), Absence::Proven);
+        let sealed = Account::<&str>(Repr::Sealed);
+        assert_eq!(sealed.absent(), Absence::Proven(ProvenAbsent(())));
         assert_eq!(
-            Account::Open("rep stos").absent(),
+            Account::open("rep stos").absent(),
             Absence::Unknown(&"rep stos")
         );
     }
@@ -1109,7 +1243,7 @@ mod known_tests {
 #[cfg(kani)]
 #[cfg_attr(test, mutants::skip)] // Kani proves it; no `cargo test` build compiles it.
 mod kani_proofs {
-    use super::{Basis, Grade, Known, Premise, Premises};
+    use super::{Basis, Confidence, Evidenced, Grade, Known, Premise, Premises};
 
     fn any_basis() -> Basis {
         let index: usize = kani::any();
@@ -1117,8 +1251,11 @@ mod kani_proofs {
         Basis::ALL[index]
     }
 
+    /// Any of the `2^|Premise::ALL|` sets, over the whole `u16` word.
     fn any_premises() -> Premises {
-        Premises(kani::any())
+        let bits: u16 = kani::any();
+        kani::assume(u32::from(bits) < 1 << Premise::ALL.len());
+        Premises(bits)
     }
 
     fn any_premise() -> Premise {
@@ -1127,26 +1264,70 @@ mod kani_proofs {
         Premise::ALL[index]
     }
 
+    fn any_confidence() -> Confidence {
+        Confidence {
+            basis: any_basis(),
+            premises: any_premises(),
+        }
+    }
+
     /// `grade()` falls as a fact weakens Stated -> Assumed -> Unknown, strictly where the basis
     /// is above a convention; a value answers granting nothing exactly above Assumed (D836).
     #[kani::proof]
     fn grade_is_monotone_as_a_fact_weakens() {
         let basis = any_basis();
-        let stated = Known::<u8, ()>::stated(0, basis);
         let assumed = Known::<u8, ()>::assumed(0, basis, any_premise());
         let unknown = Known::<u8, ()>::Unknown(());
-        assert!(stated.grade() <= assumed.grade());
-        assert!(assumed.grade() >= Grade::Assumed);
-        if basis.grade() < Grade::Assumed {
+        if let Some(evidenced) = Evidenced::of(basis) {
+            let stated = Known::<u8, ()>::stated(0, evidenced);
             assert!(stated.grade() < assumed.grade());
+            assert!(stated.value().is_some() && stated.grade() < Grade::Assumed);
         }
+        assert!(assumed.grade() >= Grade::Assumed);
         assert!(assumed.grade() < unknown.grade());
         assert!(unknown.grade() == Grade::Unknown);
         assert!(assumed.value().is_none() && unknown.value().is_none());
-        assert!(stated.value().is_some() == (stated.grade() < Grade::Assumed));
         let (granted, more) = (any_premises(), any_premises());
         if granted.is_subset(&more) && assumed.granted(&granted).is_some() {
             assert!(assumed.granted(&more).is_some());
+        }
+    }
+
+    /// Lemma 1: `Confidence::and` is the meet of the claim order, the weaker basis and the
+    /// union of premises, over every basis and every set of premises.
+    #[kani::proof]
+    fn and_is_the_meet_of_the_claim_order() {
+        let (a, b, c) = (any_confidence(), any_confidence(), any_confidence());
+        let ab = a.clone().and(&b);
+        assert!(ab == b.clone().and(&a));
+        assert!(a.clone().and(&a) == a);
+        assert!(ab.clone().and(&c) == a.clone().and(&b.clone().and(&c)));
+        assert!(ab.basis == a.basis.max(b.basis));
+        assert!(ab.premises.is_superset(&a.premises) && ab.premises.is_superset(&b.premises));
+        let p = any_premise();
+        assert!(ab.premises.contains(&p) == (a.premises.contains(&p) || b.premises.contains(&p)));
+    }
+
+    /// Lemma 3: no constructor or `assuming` holds the bare convention, and `and` keeps it out.
+    #[kani::proof]
+    fn only_the_bare_convention_is_no_warrant_and_and_keeps_it_out() {
+        let bare = |known: &Known<u8, ()>| match known {
+            Known::Held(held) => {
+                let confidence = held.confidence();
+                confidence.basis == Basis::Convention && confidence.premises.is_empty()
+            }
+            Known::Unknown(()) => false,
+        };
+        let basis = any_basis();
+        let assumed = Known::<u8, ()>::assumed(0, basis, any_premise());
+        assert!(!bare(&assumed) && !bare(&assumed.assuming(any_premise())));
+        if let Some(evidenced) = Evidenced::of(basis) {
+            assert!(!bare(&Known::<u8, ()>::stated(0, evidenced)));
+        }
+        let (a, b) = (any_confidence(), any_confidence());
+        let warrant = |c: &Confidence| c.basis != Basis::Convention || !c.premises.is_empty();
+        if warrant(&a) && warrant(&b) {
+            assert!(warrant(&a.and(&b)));
         }
     }
 }

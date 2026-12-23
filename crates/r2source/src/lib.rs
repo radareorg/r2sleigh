@@ -18,8 +18,8 @@ pub mod display_names;
 pub mod native;
 pub mod negative;
 pub use confidence::{
-    Absence, Account, Basis, Citation, Confidence, Fact, Grade, Known, Mark, Never, NeverProof,
-    Premise, Premises, ReturnUnknown,
+    Absence, Account, Basis, Citation, Confidence, Evidenced, Fact, Grade, Held, Known, Mark,
+    Never, NeverProof, Owner, Premise, Premises, ProvenAbsent, ReturnUnknown,
 };
 pub use convention::{CallRegisterEffect, ConventionId, ConventionModel, Conventions};
 pub use display_names::{

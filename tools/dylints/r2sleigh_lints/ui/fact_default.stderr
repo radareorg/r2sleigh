@@ -1,88 +1,122 @@
-error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
-  --> $DIR/fact_default.rs:28:13
+error: a default evidence value claims a basis nothing states; mint it from its evidence
+  --> $DIR/fact_default.rs:23:10
    |
-LL |     let _ = fact.value().copied().unwrap_or(Language::C);
-   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL | #[derive(Default)]
+   |          ^^^^^^^
    |
    = note: `#[deny(fact_default)]` on by default
 
+error: a default evidence value claims a basis nothing states; mint it from its evidence
+  --> $DIR/fact_default.rs:28:10
+   |
+LL | #[derive(Default)]
+   |          ^^^^^^^
+
+error: a default evidence value claims a basis nothing states; mint it from its evidence
+  --> $DIR/fact_default.rs:37:1
+   |
+LL | / impl Default for Proofs {
+LL | |     fn default() -> Self {
+LL | |         Self { accounts: Box::new([]) }
+LL | |     }
+LL | | }
+   | |_^
+
 error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
-  --> $DIR/fact_default.rs:29:13
+  --> $DIR/fact_default.rs:50:13
+   |
+LL |     let _ = fact.value().copied().unwrap_or(Language::C);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
+  --> $DIR/fact_default.rs:51:13
    |
 LL |     let _ = fact.granted().copied().unwrap_or_else(|| Language::Rust);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
-  --> $DIR/fact_default.rs:31:13
+  --> $DIR/fact_default.rs:53:13
    |
 LL |     let _ = fact.value().map_or(Language::C, |l| *l);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
-  --> $DIR/fact_default.rs:32:13
+  --> $DIR/fact_default.rs:54:13
    |
 LL |     let _ = fact.value().copied().map_or_else(|| Language::C, |l| l);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
-  --> $DIR/fact_default.rs:33:13
+  --> $DIR/fact_default.rs:55:13
    |
 LL |     let _ = fact.value().or(Some(&Language::Rust));
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
-  --> $DIR/fact_default.rs:34:13
+  --> $DIR/fact_default.rs:56:13
    |
 LL |     let _ = fact.value().is_none_or(|l| *l == Language::C);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
-  --> $DIR/fact_default.rs:35:13
+  --> $DIR/fact_default.rs:57:13
    |
 LL |     let _ = fact.value().ok_or(Cause).unwrap_or(&Language::C);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
-  --> $DIR/fact_default.rs:38:13
+  --> $DIR/fact_default.rs:60:13
    |
 LL |     let _ = lang.copied().unwrap_or(Language::C);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
-  --> $DIR/fact_default.rs:41:13
+  --> $DIR/fact_default.rs:63:13
    |
 LL |     let _ = copied.map_or(Language::Rust, |l| l);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
-  --> $DIR/fact_default.rs:43:13
+  --> $DIR/fact_default.rs:65:13
    |
 LL |     let _ = Option::unwrap_or(fact.value().copied(), Language::C);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
-  --> $DIR/fact_default.rs:44:13
+  --> $DIR/fact_default.rs:66:13
    |
 LL |     let _ = Option::unwrap_or(Option::map(Known::value(&fact), |l| *l), Language::Rust);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
-  --> $DIR/fact_default.rs:46:13
+  --> $DIR/fact_default.rs:68:13
    |
 LL |     let _ = maybe.unwrap_or(Account::Complete);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
-  --> $DIR/fact_default.rs:47:13
+  --> $DIR/fact_default.rs:69:13
    |
 LL |     let _ = also.map_or(Account::Complete, |account| account);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
-  --> $DIR/fact_default.rs:48:13
+  --> $DIR/fact_default.rs:70:13
    |
 LL |     let _ = Option::unwrap_or(None::<Account<Cause>>, Account::Complete);
    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-error: aborting due to 14 previous errors
+error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
+  --> $DIR/fact_default.rs:72:13
+   |
+LL |     let _ = fact.value().is_some_and(|l| *l == Language::C);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this default turns a missing fact into a value; keep the `Known` and let its consumer refuse
+  --> $DIR/fact_default.rs:73:13
+   |
+LL |     let _ = fact.value().ok_or(Cause).is_ok_and(|l| *l == Language::C);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: aborting due to 19 previous errors
 

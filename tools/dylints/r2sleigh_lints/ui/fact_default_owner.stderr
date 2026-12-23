@@ -7,7 +7,7 @@ LL |     #[derive(Default)]
    = note: `#[deny(fact_default)]` on by default
 
 error: a default evidence value claims a basis nothing states; mint it from its evidence
-  --> $DIR/fact_default_owner.rs:39:5
+  --> $DIR/fact_default_owner.rs:43:5
    |
 LL | /     impl<C> Default for Absence<C> {
 LL | |         fn default() -> Self {
