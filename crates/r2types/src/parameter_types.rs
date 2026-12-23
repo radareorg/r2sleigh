@@ -17,6 +17,10 @@ pub enum PointerRefusal {
     /// Callees handed it whole access through it at more than one width, or at one no integer
     /// spells: a pointer whose pointee no access states (D610).
     PointeeWidths,
+    /// Its evidence class met only callee slots or results that prove no type (D862).
+    HandedUnproven,
+    /// Its evidence class holds two types no one type is below (D862).
+    ClassConflict,
 }
 
 impl PointerRefusal {
@@ -26,6 +30,8 @@ impl PointerRefusal {
             Self::IntegerBound => "IntegerBound",
             Self::NotPointerWide => "NotPointerWide",
             Self::PointeeWidths => "PointeeWidths",
+            Self::HandedUnproven => "HandedUnproven",
+            Self::ClassConflict => "ClassConflict",
         }
     }
 }
@@ -243,6 +249,27 @@ pub fn is_width_only(ty: &CTypeLike) -> bool {
     )
 }
 
+/// The width a typedef doubts: an unproven parameter's or result's carrier, which claims no type
+/// and so bounds none, a top of its width (D862).
+pub(crate) fn doubted_width(ty: &CTypeLike) -> Option<u32> {
+    match ty {
+        CTypeLike::Typedef { ty: inner, .. }
+            if matches!(
+                ty.prelude(),
+                Some(
+                    crate::PreludeTypedef::UnprovenParameter | crate::PreludeTypedef::ResultCarrier
+                )
+            ) =>
+        {
+            match inner.as_ref() {
+                CTypeLike::Int { bits, .. } => Some(*bits),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// One slot's row: its type, and why a declared pointer did not reach it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParameterType {
@@ -325,5 +352,35 @@ impl ParameterTypes {
     /// How many formals the table is over.
     pub fn formals(&self) -> usize {
         self.formals.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only an unproven parameter or result doubts a width; the unstated word and a named integer
+    /// state one (D862, D265); each refusal is named as it is spelled.
+    #[test]
+    fn only_an_unproven_carrier_doubts_its_width() {
+        assert_eq!(doubted_width(&unproven_parameter(64)), Some(64));
+        assert_eq!(doubted_width(&unproven_result(32)), Some(32));
+        let size_t = CTypeLike::Typedef {
+            name: "size_t".into(),
+            ty: Box::new(CTypeLike::uint(64)),
+            prelude: None,
+        };
+        for stated in [unstated_word(64), size_t, CTypeLike::uint(64)] {
+            assert_eq!(doubted_width(&stated), None, "{stated:?}");
+        }
+        for refusal in [
+            PointerRefusal::IntegerBound,
+            PointerRefusal::NotPointerWide,
+            PointerRefusal::PointeeWidths,
+            PointerRefusal::HandedUnproven,
+            PointerRefusal::ClassConflict,
+        ] {
+            assert_eq!(refusal.name(), format!("{refusal:?}"));
+        }
     }
 }

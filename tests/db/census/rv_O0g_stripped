@@ -378,7 +378,7 @@ NAME=0x000012a8
 FILE=tests/fixtures/rv_O0g_stripped
 CMDS=aa; pdd @ 0x000012a8
 EXPECT=<<EOF
-r2sleigh_word_u64 fcn_12a8(r2sleigh_word_u64 arg0, int64_t arg1)
+r2sleigh_word_u64 fcn_12a8(r2sleigh_unproven_u64 arg0, int64_t arg1)
 {
     uint64_t rax_4;
     __uint128_t tmp_12d4_0_1;
@@ -401,7 +401,7 @@ r2sleigh_word_u64 fcn_12a8(r2sleigh_word_u64 arg0, int64_t arg1)
     uint64_t rdx_5;
     uint64_t rax_10;
 
-    /* r2dec proof: 2 constructs are marked below; 41 source obligations: 31 rendered, 7 elided, 0 refused, 3 residual; 26 statements rendered; a call reads the result (assuming ub-free) */
+    /* r2dec proof: 2 constructs are marked below; 41 source obligations: 31 rendered, 7 elided, 0 refused, 3 residual; 26 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (ClassConflict) */
     {
         if ((uint8_t)((uint64_t)arg1 != (uint64_t)0U)) {
             rax_4 = (uint64_t)((uint64_t)((uint64_t)arg0 * (uint64_t)8U) - (uint64_t)arg0);
@@ -713,7 +713,7 @@ r2sleigh_word_u32 fcn_1549(int32_t arg0, r2sleigh_word_u64 arg1)
     r2sleigh_word_u32 fcn_11c1(r2sleigh_word_u32*, int32_t);
     r2sleigh_word_u32 fcn_120a(uint32_t);
     r2sleigh_word_u32 fcn_1277(r2sleigh_word_u64);
-    r2sleigh_word_u64 fcn_12a8(r2sleigh_word_u64, int64_t);
+    r2sleigh_word_u64 fcn_12a8(r2sleigh_unproven_u64, int64_t);
     double fcn_12ef(r2sleigh_word_u64*, int32_t);
     r2sleigh_word_u32 fcn_1362(int32_t);
     r2sleigh_result_u32 fcn_1391(r2sleigh_word_u32);

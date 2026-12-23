@@ -2130,6 +2130,7 @@ impl FunctionFacts {
                 let sign = formal_sign(source, &solved.signedness, index, &ty);
                 crate::SlotType::of(&ty, basis, sign)
             };
+            let doubt = entry.and_then(|entry| evidence.class_doubt(entry));
             let row = match (declared, certified) {
                 // A declared `void *` says less than the pointee a certified access reads.
                 (Some(crate::DeclaredBound::Pointer(pointer, by)), certified)
@@ -2145,7 +2146,10 @@ impl FunctionFacts {
                         _ => crate::PointerRefusal::NotPointerWide,
                     };
                     r2il::refusal_evidence!("declared-pointer", "parameter {index}: {refused:?}");
-                    crate::ParameterType::refused(integer(basis), refused)
+                    unless_doubted(
+                        crate::ParameterType::refused(integer(basis), refused),
+                        doubt,
+                    )
                 }
                 (_, Some(pointer)) if pointer_wide => crate::ParameterType::stated(
                     crate::SlotType::Pointer(pointer.clone(), r2source::Basis::Dereferenced),
@@ -2155,11 +2159,11 @@ impl FunctionFacts {
                         "exact-source-signature",
                         "parameter {index}: {pointer:?} is no pointer at {ty:?}'s width"
                     );
-                    crate::ParameterType::stated(integer(basis))
+                    unless_doubted(crate::ParameterType::stated(integer(basis)), doubt)
                 }
                 (_, None) => match handed.filter(|_| pointer_wide) {
                     Some(widths) => handed_pointer(widths, ptr_bits),
-                    None => crate::ParameterType::stated(integer(basis)),
+                    None => unless_doubted(crate::ParameterType::stated(integer(basis)), doubt),
                 },
             };
             let ty = row.ty.spelled();
@@ -2307,10 +2311,9 @@ impl FunctionFacts {
             let Ok(index) = usize::try_from(*slot) else {
                 continue;
             };
-            let Some(candidate) = parameter
-                .value()
-                .and_then(|value| recovered.value_type(value))
-            else {
+            let Some((candidate, doubt)) = parameter.value().and_then(|value| {
+                Some((recovered.value_type(value)?, recovered.class_doubt(value)))
+            }) else {
                 continue;
             };
             let Some(param) = signature.params.get_mut(index) else {
@@ -2323,15 +2326,26 @@ impl FunctionFacts {
                         || recovered_scalar_signedness_outranks(existing, candidate, ptr_bits)
                 }
             };
+            // A doubted class's row names its cause even where the signature already spells it.
+            let doubted = doubt.filter(|_| param.ty.as_ref() == Some(candidate));
             if replace {
                 param.ty = Some(candidate.clone());
                 changed = true;
-                let sign = crate::SignFact::Unstated;
-                let row = crate::SlotType::of(candidate, r2source::Basis::Solved, sign);
-                self.types
-                    .parameter_types
-                    .set(index, crate::ParameterType::stated(row));
             }
+            let row = match doubt.filter(|_| replace).or(doubted) {
+                Some(doubt) => {
+                    let carrier =
+                        crate::SlotType::Carrier(candidate.clone(), r2source::Basis::Solved);
+                    crate::ParameterType::refused(carrier, doubt.refusal())
+                }
+                None if replace => {
+                    let sign = crate::SignFact::Unstated;
+                    let row = crate::SlotType::of(candidate, r2source::Basis::Solved, sign);
+                    crate::ParameterType::stated(row)
+                }
+                None => continue,
+            };
+            self.types.parameter_types.set(index, row);
         }
         if changed {
             self.types
@@ -2342,6 +2356,27 @@ impl FunctionFacts {
     pub fn prepared_interproc_summary(&self) -> Option<&r2ssa::PreparedInterprocSummarySet> {
         self.interproc_summary.as_ref()
     }
+}
+
+/// `row`, else its carrier unproven where it would spell the unstated word and its evidence class
+/// holds only doubt or met at bottom: the word would claim an integer nothing states (D862). O(1).
+fn unless_doubted(
+    row: crate::ParameterType,
+    doubt: Option<crate::evidence::ClassDoubt>,
+) -> crate::ParameterType {
+    let (crate::SlotType::Integer(integer), Some(doubt)) = (&row.ty, doubt) else {
+        return row;
+    };
+    if !matches!(
+        integer.sign,
+        crate::SignFact::Unstated | crate::SignFact::Conflict
+    ) {
+        return row;
+    }
+    let refused = row.refused.unwrap_or(doubt.refusal());
+    r2il::refusal_evidence!("unproven-parameter", "{refused:?} at {} bits", integer.bits);
+    let carrier = crate::unproven_parameter(u32::from(integer.bits));
+    crate::ParameterType::refused(crate::SlotType::Carrier(carrier, integer.width), refused)
 }
 
 /// A parameter handed whole to callees that load or store through it (D610): a pointer to the

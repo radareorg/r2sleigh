@@ -59,6 +59,48 @@ pub struct EvidenceTypes {
     classes: IdMap<r2ssa::ValueId, u32>,
     /// Each argument a callee slot types on a basis that states a C type, in call-site order.
     stated: Vec<(r2ssa::ValueId, CTypeLike, r2source::Basis)>,
+    /// Each value whose class states no type its carrier could claim, and why (D862).
+    doubts: IdMap<r2ssa::ValueId, ClassDoubt>,
+}
+
+/// Why a value's class reads as its unproven carrier: the lattice's top at the carrier's width
+/// (doubt) met nothing below it, or its bounds met at bottom (D862).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClassDoubt {
+    /// Only callee slots or results that prove no type bound it.
+    Handed,
+    /// Two of its bounds have no common type.
+    Conflict,
+}
+
+impl ClassDoubt {
+    /// A class's reading where its solved type is no type: `conflict` where its bounds met at
+    /// bottom, else doubt where an unproven slot met it, else nothing was learned.
+    fn of(conflict: bool, doubted: bool) -> Option<Self> {
+        match (conflict, doubted) {
+            (true, _) => Some(Self::Conflict),
+            (false, true) => Some(Self::Handed),
+            (false, false) => None,
+        }
+    }
+
+    /// The type a `bits`-wide value of the class spells: doubt's spelling where it is that wide,
+    /// else its carrier unproven; a conflict types nothing.
+    fn spelled(self, held: Option<CTypeLike>, bits: u32) -> Option<CTypeLike> {
+        if self != Self::Handed || !CTypeLike::is_integer_width(bits) {
+            return None;
+        }
+        let held = held.filter(|held| crate::parameter_types::doubted_width(held) == Some(bits));
+        Some(held.unwrap_or_else(|| crate::unproven_parameter(bits)))
+    }
+
+    /// The parameter row's refusal this reading names.
+    pub(crate) const fn refusal(self) -> crate::PointerRefusal {
+        match self {
+            Self::Handed => crate::PointerRefusal::HandedUnproven,
+            Self::Conflict => crate::PointerRefusal::ClassConflict,
+        }
+    }
 }
 
 /// What names a record class: its lowest parameter slot, else its lowest access, as its
@@ -366,6 +408,11 @@ impl EvidenceTypes {
         self.value_types.get(value)
     }
 
+    /// Why `value`'s class reads as its unproven carrier, where it does (D862). O(1).
+    pub(crate) fn class_doubt(&self, value: r2ssa::ValueId) -> Option<ClassDoubt> {
+        self.doubts.get(value).copied()
+    }
+
     /// The equality class the solve put `value` in: one variable to the solver (copies, merges,
     /// a scalar cell's loads and stores).
     pub(crate) fn class_of(&self, value: r2ssa::ValueId) -> Option<u32> {
@@ -453,6 +500,9 @@ struct EvidenceBuilder<'a> {
     asserted: FxHashSet<(EvidenceNode, TypeId)>,
     /// Each callee slot bound with the basis its callee states it on.
     callee_slots: Vec<(EvidenceNode, CTypeLike, r2source::Basis)>,
+    /// Each node an unproven callee slot or result was handed, with its spelling: doubt, which
+    /// bounds nothing (D862).
+    doubted: Vec<(EvidenceNode, CTypeLike)>,
     /// Whether each access, by position, is a field of a parameter or a field-based pointer.
     based: Vec<bool>,
 }
@@ -466,6 +516,7 @@ impl<'a> EvidenceBuilder<'a> {
             spellings: Vec::new(),
             asserted: FxHashSet::default(),
             callee_slots: Vec::new(),
+            doubted: Vec::new(),
             based: Vec::new(),
         }
     }
@@ -503,6 +554,34 @@ impl<'a> EvidenceBuilder<'a> {
 
     fn equate_nodes(&mut self, a: EvidenceNode, b: EvidenceNode) {
         self.solver.equal(&a, &b);
+    }
+
+    /// The bound `signature`'s slot states for `argument`, recorded with its basis. The unstated
+    /// word bounds nothing; doubt, the top of its width, bounds nothing but marks (D265, D862).
+    fn slot_bound(
+        &mut self,
+        signature: &FunctionType,
+        argument: &r2ssa::CallArgumentCertificate,
+    ) -> Option<(EvidenceNode, CTypeLike)> {
+        let declared = signature.params.get(argument.index)?;
+        if self.value_is_constant(argument.value) || crate::is_unstated_word(declared) {
+            return None;
+        }
+        let node = EvidenceNode::Value(argument.value);
+        if crate::parameter_types::doubted_width(declared).is_some() {
+            self.doubt(node, declared);
+            return None;
+        }
+        let basis = signature.bases.get(argument.index);
+        (self.callee_slots).extend(basis.map(|basis| (node, declared.clone(), *basis)));
+        Some((node, declared.clone()))
+    }
+
+    /// `node` met a slot or result that proves no type: seen, so its class exists, and bound by
+    /// nothing.
+    fn doubt(&mut self, node: EvidenceNode, spelling: &CTypeLike) {
+        self.solver.class_seeing(&node);
+        self.doubted.push((node, spelling.clone()));
     }
 
     /// Record an upper bound, and report whether it was not already recorded.
@@ -608,18 +687,7 @@ impl<'a> EvidenceBuilder<'a> {
                 continue;
             };
             for argument in &certificate.argument_certificates {
-                let Some(declared) = signature.params.get(argument.index) else {
-                    continue;
-                };
-                // The unstated word states no type, so it bounds nothing; an unproven slot's doubt
-                // still bounds the value handed it (D265, D801).
-                if self.value_is_constant(argument.value) || crate::is_unstated_word(declared) {
-                    continue;
-                }
-                let node = EvidenceNode::Value(argument.value);
-                let basis = signature.bases.get(argument.index);
-                (self.callee_slots).extend(basis.map(|basis| (node, declared.clone(), *basis)));
-                bounds.push((EvidenceNode::Value(argument.value), declared.clone()));
+                bounds.extend(self.slot_bound(signature, argument));
             }
         }
 
@@ -632,6 +700,10 @@ impl<'a> EvidenceBuilder<'a> {
             if !certificate.relation.is_identity()
                 || crate::is_unstated_word(&signature.return_type)
             {
+                continue;
+            }
+            if crate::parameter_types::doubted_width(&signature.return_type).is_some() {
+                self.doubt(EvidenceNode::Value(value), &signature.return_type);
                 continue;
             }
             bounds.push((EvidenceNode::Value(value), signature.return_type.clone()));
@@ -1250,8 +1322,48 @@ impl<'a> EvidenceBuilder<'a> {
                 types.value_types.insert(value, resolved);
             }
         }
+        self.read_doubts(&mut types);
         self.read_records(&mut types);
         types
+    }
+
+    /// Each value whose class solved to no type: doubt alone, its spelling at the value's width; a
+    /// meet at bottom, the conflict, typed nothing (D862). O(V alpha(V) + doubts).
+    fn read_doubts(&mut self, types: &mut EvidenceTypes) {
+        let mut doubted = FxHashMap::<usize, Option<CTypeLike>>::default();
+        for (node, spelling) in std::mem::take(&mut self.doubted) {
+            let Some(root) = self.solver.class_of(&node) else {
+                continue;
+            };
+            // Two spellings of doubt agree on no one name, so the class reads the parameter's.
+            (doubted.entry(root))
+                .and_modify(|held| *held = held.take().filter(|held| *held == spelling))
+                .or_insert(Some(spelling));
+        }
+        let values = self.source.graph().values.len();
+        types.doubts = IdMap::new(values);
+        for index in 0..values {
+            let value = r2ssa::ValueId(index as u32);
+            let node = EvidenceNode::Value(value);
+            let Some(root) = self.solver.class_of(&node) else {
+                continue;
+            };
+            if types.value_types.get(value).is_some() {
+                continue;
+            }
+            let solved = self.solver.type_of(&node);
+            let conflict = solved.is_some_and(|ty| type_is_conflict(self.solver.arena(), ty));
+            let held = doubted.get(&root);
+            let Some(doubt) = ClassDoubt::of(conflict, held.is_some()) else {
+                continue;
+            };
+            types.doubts.insert(value, doubt);
+            let bits = self.value_size(value).map(|bytes| bytes * 8);
+            let spelled = bits.and_then(|bits| doubt.spelled(held.cloned().flatten(), bits));
+            if let Some(spelled) = spelled {
+                types.value_types.insert(value, spelled);
+            }
+        }
     }
 
     /// Each value the solve saw, with its class renumbered densely by first value. O(V alpha(V)).
@@ -1368,6 +1480,15 @@ fn structural_type_like(arena: &TypeArena, ty: TypeId) -> CTypeLike {
     }
 }
 
+/// Whether a solved type is two conclusions that cannot both hold: `Bottom`, or a pointer to it.
+fn type_is_conflict(arena: &TypeArena, ty: TypeId) -> bool {
+    match arena.get(ty) {
+        Type::Bottom => true,
+        Type::Ptr(inner) => matches!(arena.get(*inner), Type::Bottom),
+        _ => false,
+    }
+}
+
 /// Whether a solved type carries no conclusion, at the top level or inside.
 ///
 /// `Top` is "nothing was learned" and `Bottom` is "two things were learned that
@@ -1450,6 +1571,36 @@ fn pointee_type_for_width(width: u32) -> Option<CTypeLike> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Doubt reads its own spelling at its width, else the carrier unproven; a conflict, a width no
+    /// integer spells, and a solve that met at no bottom read nothing (D862).
+    #[test]
+    fn a_doubted_class_reads_its_doubt_and_a_conflict_reads_nothing() {
+        let result = crate::unproven_result(64);
+        let handed = ClassDoubt::Handed;
+        assert_eq!(
+            handed.spelled(Some(result.clone()), 64),
+            Some(result.clone())
+        );
+        let wide = Some(crate::unproven_parameter(64));
+        assert_eq!(
+            handed.spelled(Some(result), 32),
+            Some(crate::unproven_parameter(32))
+        );
+        assert_eq!(handed.spelled(None, 64), wide);
+        assert_eq!(handed.spelled(None, 12), None);
+        assert_eq!(ClassDoubt::Conflict.spelled(wide, 64), None);
+        let mut arena = TypeArena::default();
+        let (bottom, top) = (arena.bottom(), arena.top());
+        let (int, to_bottom) = (arena.int(64, Signedness::Unsigned), arena.ptr(bottom));
+        let to_int = arena.ptr(int);
+        assert!(type_is_conflict(&arena, bottom) && type_is_conflict(&arena, to_bottom));
+        assert!(
+            ![top, int, to_int]
+                .iter()
+                .any(|ty| type_is_conflict(&arena, *ty))
+        );
+    }
 
     /// `A *`, `B *`, then `A *` again is `void *`; `void *` refines to a typed pointee (D262).
     #[test]

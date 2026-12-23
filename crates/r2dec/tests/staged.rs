@@ -1972,3 +1972,40 @@ fn an_ignored_slot_is_declared_at_its_typed_residual() {
         "{text}"
     );
 }
+
+/// A parameter handed only to a callee slot that proves no type is unproven, its cause on the
+/// proof line; the doubt bounds it at no integer (D862).
+#[test]
+fn a_parameter_handed_only_to_an_unproven_slot_is_unproven_with_its_cause() {
+    let signature = r2types::FunctionType {
+        return_type: r2types::CTypeLike::Void,
+        params: vec![r2types::unproven_parameter(64)],
+        bases: vec![r2source::Basis::CarrierWidth],
+        variadic: false,
+    };
+    let callee = widths_returning(r2ssa::SourceFunctionReturn::Void);
+    let declared = r2types::SourceOwnedCalleeSignature::declared(
+        Calling::TARGET,
+        callee.clone(),
+        signature,
+        64,
+    )
+    .expect("a prototype the interface states");
+    let handed = Calling {
+        tail: false,
+        stored: None,
+        result: r2ssa::SourceCallResult::Void,
+        callee: Some(callee),
+        own: widths_returning(r2ssa::SourceFunctionReturn::Void),
+        tabled: false,
+    };
+    let (text, _) = render_calling(handed.artifact(), [declared]);
+    assert!(
+        text.contains("sym_staged(r2sleigh_unproven_u64 arg0)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("parameter 0 is unproven (HandedUnproven)"),
+        "{text}"
+    );
+}

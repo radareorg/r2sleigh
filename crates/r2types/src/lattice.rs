@@ -666,6 +666,17 @@ mod tests {
             proptest::prop_assert!(TypeLattice::is_subtype(&arena, below, ab));
         }
 
+        /// `Top` is the identity of `meet`: an unproven slot's doubt, which bounds nothing, leaves
+        /// every class's type as it was (D862).
+        #[test]
+        fn top_is_the_identity_of_meet(a in shape()) {
+            let mut arena = TypeArena::default();
+            let a = intern(&mut arena, &a);
+            let top = arena.top();
+            let met = TypeLattice::meet(&mut arena, a, top);
+            proptest::prop_assert!(equivalent(&arena, met, a));
+        }
+
         /// Any type below two types is below their meet: the meet is the greatest such.
         #[test]
         fn a_common_lower_bound_is_below_the_meet(

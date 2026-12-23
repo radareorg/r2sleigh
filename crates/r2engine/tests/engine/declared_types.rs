@@ -203,7 +203,7 @@ fn header_parameters(text: &str, name: &str) -> Vec<(String, String)> {
     common::parameters(header)
 }
 
-/// Default deny (D262): a value a declaration also types as no pointer keeps its width; two
+/// Default deny (D262): a value a declaration also types as no pointer is unproven (D862); two
 /// declared pointees meet at `void *`; a slot only a recovered width bounds stays that width.
 #[test]
 fn a_declared_pointer_types_a_parameter_only_where_no_declaration_disputes_it() {
@@ -211,7 +211,11 @@ fn a_declared_pointer_types_a_parameter_only_where_no_declaration_disputes_it() 
     let parameters = header_parameters(&memset, &format!("fcn_{PLT_CALLER:x}"));
     assert_eq!(
         parameters.first().map(|p| p.0.as_str()),
-        Some("r2sleigh_word_u64"),
+        Some("r2sleigh_unproven_u64"),
+        "{memset}"
+    );
+    assert!(
+        memset.contains("parameter 0 is unproven (IntegerBound)"),
         "{memset}"
     );
     let fputs = on(Libc::Glibc, "fputs", &FPUTS_SELF);

@@ -141,7 +141,7 @@ r2sleigh_word_u32 fcn_10c0(int32_t arg0, r2sleigh_word_u64* arg1)
     r2sleigh_result_u64 fill(r2sleigh_word_u32);
     r2sleigh_word_u64 find(int32_t*, int32_t, int32_t);
     r2sleigh_word_u32 list_len(r2sleigh_word_u64);
-    r2sleigh_word_u64 mul_div(r2sleigh_word_u64, int64_t);
+    r2sleigh_word_u64 mul_div(r2sleigh_unproven_u64, int64_t);
     r2sleigh_word_u32 rotl(r2sleigh_word_u32, r2sleigh_word_u8);
     r2sleigh_word_u32 sext(int8_t);
     r2sleigh_word_u32 sum_array(r2sleigh_word_u64, int32_t);
@@ -497,7 +497,7 @@ NAME=0x00001400
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x00001400
 EXPECT=<<EOF
-r2sleigh_word_u64 mul_div(r2sleigh_word_u64 arg0, int64_t arg1)
+r2sleigh_word_u64 mul_div(r2sleigh_unproven_u64 arg0, int64_t arg1)
 {
     uint64_t rax_3;
     __uint128_t tmp_1416_0_1;
@@ -520,7 +520,7 @@ r2sleigh_word_u64 mul_div(r2sleigh_word_u64 arg0, int64_t arg1)
     uint64_t rdx_4;
     uint64_t rax_8;
 
-    /* r2dec proof: 2 constructs are marked below; 38 source obligations: 31 rendered, 4 elided, 0 refused, 3 residual; 26 statements rendered; a call reads the result (assuming ub-free) */
+    /* r2dec proof: 2 constructs are marked below; 38 source obligations: 31 rendered, 4 elided, 0 refused, 3 residual; 26 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (ClassConflict) */
     {
         if ((uint8_t)((uint64_t)arg1 == (uint64_t)0U)) {
             rax_8 = 0;

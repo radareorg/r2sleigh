@@ -1070,7 +1070,7 @@ NAME=0x00401cf8
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401cf8
 EXPECT=<<EOF
-r2sleigh_word_u64 shape_signed_divmod(r2sleigh_word_u64 arg0, int64_t arg1)
+r2sleigh_word_u64 shape_signed_divmod(r2sleigh_unproven_u64 arg0, int64_t arg1)
 {
     uint64_t stack_m48_1;
     uint64_t stack_m48_2;
@@ -1107,7 +1107,7 @@ r2sleigh_word_u64 shape_signed_divmod(r2sleigh_word_u64 arg0, int64_t arg1)
     uint64_t tmp_401de6_8_2;
     uint64_t rax_28;
 
-    /* r2dec proof: 4 constructs are marked below; 119 source obligations: 106 rendered, 7 elided, 0 refused, 6 residual; 43 statements rendered; a call reads the result (assuming ub-free) */
+    /* r2dec proof: 4 constructs are marked below; 119 source obligations: 106 rendered, 7 elided, 0 refused, 6 residual; 43 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (ClassConflict) */
     {
         stack_m48_1 = (uint8_t)((uint64_t)arg1 != (uint64_t)0U) ? (uint64_t)arg1 : (uint64_t)-0x7;
         {
@@ -1560,7 +1560,7 @@ r2sleigh_word_u32 fcn_402206(void)
     r2sleigh_word_u64 shape_pointer_to_pointer(r2sleigh_word_u64, r2sleigh_word_u64);
     r2sleigh_word_u64 shape_recurse_direct(r2sleigh_word_u32, r2sleigh_word_u64);
     r2sleigh_word_u64 shape_recurse_mutual(r2sleigh_word_u32, r2sleigh_word_u64);
-    r2sleigh_word_u64 shape_signed_divmod(r2sleigh_word_u64, int64_t);
+    r2sleigh_word_u64 shape_signed_divmod(r2sleigh_unproven_u64, int64_t);
     r2sleigh_word_u64 shape_stack_buffer(r2sleigh_word_u64, r2sleigh_word_u8);
     r2sleigh_word_u64 shape_struct_array(r2sleigh_word_u32, r2sleigh_word_u32);
     r2sleigh_word_u64 shape_struct_pointer(r2sleigh_word_u64, r2sleigh_word_u64);

@@ -84,18 +84,13 @@ impl<'a> RenderInput<'a> {
     /// Each formal whose row is spelled at its carrier, and why (D610).
     pub fn unproven_parameters(&self) -> Vec<(usize, r2types::PointerRefusal)> {
         let rows = &self.facts.report().type_facts().parameter_types;
-        let refused = |index| {
-            rows.row(index)
-                .and_then(|row| row.refused)
-                .map(|why| (index, why))
+        let unproven = |index| {
+            let row = rows.row(index)?;
+            let carrier =
+                row.ty.spelled().prelude() == Some(r2types::PreludeTypedef::UnprovenParameter);
+            row.refused.filter(|_| carrier).map(|why| (index, why))
         };
-        let unproven = |(_, why): &(usize, r2types::PointerRefusal)| {
-            matches!(why, r2types::PointerRefusal::PointeeWidths)
-        };
-        (0..rows.formals())
-            .filter_map(refused)
-            .filter(unproven)
-            .collect()
+        (0..rows.formals()).filter_map(unproven).collect()
     }
 
     /// Each formal at the class C passes it in, up to the first of no known class (r2types').

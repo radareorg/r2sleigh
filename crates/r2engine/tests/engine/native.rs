@@ -3979,6 +3979,8 @@ fn run_rendered(name: &str, units: &[&Rendered], harness: &str) {
              typedef uint32_t r2sleigh_result_u32; typedef uint64_t r2sleigh_result_u64;\n\
              typedef uint8_t r2sleigh_word_u8; typedef uint16_t r2sleigh_word_u16;\n\
              typedef uint32_t r2sleigh_word_u32; typedef uint64_t r2sleigh_word_u64;\n\
+             typedef uint8_t r2sleigh_unproven_u8; typedef uint16_t r2sleigh_unproven_u16;\n\
+             typedef uint32_t r2sleigh_unproven_u32; typedef uint64_t r2sleigh_unproven_u64;\n\
              {prototypes}\n{harness}\n"
         ),
     )

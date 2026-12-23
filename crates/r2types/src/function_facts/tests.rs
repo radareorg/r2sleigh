@@ -3233,3 +3233,256 @@ fn each_call_names_its_site_and_whether_its_callee_is_declared() {
     let callsites = facts.callsites().expect("the call's facts");
     assert!(!callsites.declares_callee(inst_at(&prepared, 0x401000, 0)));
 }
+
+/// The 8-byte register at `offset`.
+fn reg8(offset: u64) -> r2ssa::CanonicalStorageId {
+    r2ssa::CanonicalStorageId {
+        space: r2ssa::CanonicalStorageSpace::Register,
+        offset,
+        size: 8,
+    }
+}
+
+/// x86-64 `f(p) { g(p); h(p); }`, `g` and `h` stating `slots` of their one parameter: `p`'s row
+/// and solved type (D862).
+fn handed_to_two_callees(slots: [(CTypeLike, r2source::Basis); 2]) -> Handed {
+    let revision = b"handed-to-two-callees".to_vec();
+    let call = |at: u64, target: u64| {
+        let target = r2ssa::CanonicalStorageId {
+            space: r2ssa::CanonicalStorageSpace::Constant,
+            offset: target,
+            size: 8,
+        };
+        r2ssa::SourceCallSiteInterface::new(
+            revision.clone(),
+            r2ssa::SourceCallSiteIdentity::new(at, target),
+            true,
+            r2source::ConventionId::SysVAmd64,
+            [r2ssa::SourceCallArgumentSpec::new(0, reg8(0x10))],
+            false,
+            r2ssa::SourceCallResult::Void,
+        )
+        .expect("an exact call-site interface")
+    };
+    let conventions = r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
+        .arguments(r2source::convention::SlotClass::Integer, [reg8(0x10)])
+        .killed([reg8(0x00), reg8(0x10)])
+        .preserved([reg8(0x20), reg8(0x28), reg8(0x30)])
+        .conventions();
+    let source = r2ssa::SsaArtifact::for_decompile_with(
+        &[handed_twice_block()],
+        r2ssa::DecompileInputs {
+            arch: Some(&x86_stack_home_arch()),
+            function_interface: Some(handed_parameter_interface(&revision)),
+            conventions: Some(conventions),
+            call_site_interfaces: vec![call(0x401004, 0x402000), call(0x40100c, 0x403000)],
+            ..Default::default()
+        },
+    )
+    .expect("prepared");
+    solved_against(&source, slots)
+}
+
+/// `rbp = rdi; call 0x402000; rdi = rbp; call 0x403000; ret`.
+fn handed_twice_block() -> R2ILBlock {
+    let (rdi, rbp) = (Varnode::register(0x10, 8), Varnode::register(0x20, 8));
+    let mut block = R2ILBlock::new(0x401000, 16);
+    let ops = [
+        (
+            0x401000,
+            R2ILOp::Copy {
+                dst: rbp.clone(),
+                src: rdi.clone(),
+            },
+        ),
+        (
+            0x401004,
+            R2ILOp::Call {
+                target: Varnode::constant(0x402000, 8),
+            },
+        ),
+        (0x401009, R2ILOp::Copy { dst: rdi, src: rbp }),
+        (
+            0x40100c,
+            R2ILOp::Call {
+                target: Varnode::constant(0x403000, 8),
+            },
+        ),
+        (
+            0x401011,
+            R2ILOp::Return {
+                target: Varnode::register(0x30, 8),
+            },
+        ),
+    ];
+    for (index, (at, op)) in ops.into_iter().enumerate() {
+        block.stamp_instruction(index, at);
+        block.push(op);
+    }
+    block
+}
+
+/// The exact interface of `f(p)`, `p` a 64-bit carrier in `rdi` no declaration types.
+fn handed_parameter_interface(revision: &[u8]) -> r2ssa::SourceFunctionInterface {
+    let carrier = r2ssa::SourceTypeGraph::new(
+        [r2ssa::SourceType::new(
+            0,
+            r2ssa::SourceTypeKind::UnsignedInteger,
+            64,
+            64,
+        )],
+        [],
+    )
+    .expect("the carrier's type graph");
+    let whole = Some(r2ssa::SourceLogicalValue::new(
+        0,
+        r2ssa::SourceCarrierProjection::new(r2ssa::SourceCarrierKind::Full, 0, 64),
+    ));
+    r2ssa::SourceFunctionInterface::new_exact_with_logical_types(
+        revision.to_vec(),
+        r2source::ConventionId::SysVAmd64,
+        [r2ssa::SourceAbiParameterSpec::new(
+            0,
+            reg8(0x10),
+            r2source::SourceSlot::integer(0),
+        )],
+        r2ssa::SourceFunctionReturn::Void,
+        [],
+        [whole],
+        None,
+        Some(carrier),
+    )
+    .and_then(|interface| interface.with_return_address_storage(reg8(0x30)))
+    .and_then(|interface| interface.with_stack_pointer_storage(reg8(0x28)))
+    .expect("an exact interface")
+}
+
+/// `source`'s parameter 0 row and solved type, its two calls' callees stating `slots`.
+fn solved_against(source: &r2ssa::SsaArtifact, slots: [(CTypeLike, r2source::Basis); 2]) -> Handed {
+    let sites = source.certificates().callsites.keys().copied();
+    let signatures = (sites.zip(slots))
+        .map(|(site, (ty, basis))| {
+            let signature = crate::FunctionType {
+                return_type: CTypeLike::Void,
+                params: vec![ty],
+                bases: vec![basis],
+                variadic: false,
+            };
+            (site, signature)
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(signatures.len(), 2, "both calls certified");
+    let solved = SolvedFunction::of(source, &signatures, 64);
+    let entry = (source.facts().boundaries.parameters.get(&0))
+        .and_then(|parameter| parameter.value())
+        .expect("p's entry value");
+    let mut facts = FunctionFacts::default();
+    assert!(facts.apply_exact_source_signature(source, &solved));
+    let row = facts
+        .types
+        .parameter_types
+        .row(0)
+        .cloned()
+        .expect("p's row");
+    let ty = solved.evidence.value_type(entry).cloned();
+    let recovered = [None, ty.clone()].map(|existing| recovered_row(source, &solved, existing));
+    Handed { row, ty, recovered }
+}
+
+/// What [`handed_to_two_callees`] reads of `p`: its exact row, its solved type, and the rows the
+/// recovered path gives it where the signature spells nothing and where it spells `ty`.
+struct Handed {
+    row: crate::ParameterType,
+    ty: Option<CTypeLike>,
+    recovered: [Option<crate::ParameterType>; 2],
+}
+
+/// The row the recovered path gives parameter 0 where the signature already spells `existing`.
+fn recovered_row(
+    source: &r2ssa::SsaArtifact,
+    solved: &SolvedFunction,
+    existing: Option<CTypeLike>,
+) -> Option<crate::ParameterType> {
+    let signature = crate::FunctionSignatureSpec {
+        ret_type: Some(CTypeLike::Void),
+        params: vec![crate::FunctionParamSpec {
+            name: None,
+            ty: existing,
+        }],
+        basis: crate::SignatureBasis::Declared,
+    };
+    let mut facts = FunctionFacts::new(FunctionTypeFacts {
+        merged_signature: Some(signature),
+        ..FunctionTypeFacts::default()
+    });
+    facts.apply_recovered_evidence_types(source, &solved.evidence, 64);
+    facts.types.parameter_types.row(0).cloned()
+}
+
+/// An unproven slot is the top of its width: a pointer survives it, alone it spells unproven, and
+/// a meet at bottom spells unproven too, never the unstated word (D862, D265).
+#[test]
+fn an_unproven_slot_bounds_its_argument_as_doubt_of_its_width() {
+    use crate::PointerRefusal::{ClassConflict, HandedUnproven, IntegerBound};
+    use r2source::Basis::{CarrierWidth, Declared};
+    let pointer = CTypeLike::Pointer(Box::new(CTypeLike::Struct("node".into())));
+    let unproven = crate::unproven_parameter(64);
+    let long = CTypeLike::int(64);
+    let spelled = |row: &crate::ParameterType| (row.ty.spelled(), row.refused);
+    // mujs `Math_abs` hands `J` to `js_tonumber`'s unproven slot and `js_pushnumber`'s pointer.
+    let handed = handed_to_two_callees([
+        (unproven.clone(), CarrierWidth),
+        (pointer.clone(), Declared),
+    ]);
+    assert_eq!(handed.ty, Some(pointer.clone()));
+    assert_eq!(
+        handed.row.ty,
+        crate::SlotType::Pointer(pointer.clone(), Declared)
+    );
+    assert_eq!(handed.row.refused, None);
+    let [unspelled, spelled_already] = handed.recovered;
+    assert_eq!(
+        unspelled.as_ref().map(spelled),
+        Some((pointer.clone(), None))
+    );
+    assert_eq!(spelled_already, None, "a spelled pointer is not restated");
+    // Doubt alone: the carrier unproven, the cause named on every path, never the unstated word.
+    let handed = handed_to_two_callees([
+        (unproven.clone(), CarrierWidth),
+        (unproven.clone(), CarrierWidth),
+    ]);
+    assert_eq!(handed.ty, Some(unproven.clone()));
+    assert_eq!(
+        spelled(&handed.row),
+        (unproven.clone(), Some(HandedUnproven))
+    );
+    for row in handed.recovered {
+        assert_eq!(
+            row.as_ref().map(spelled),
+            Some((unproven.clone(), Some(HandedUnproven)))
+        );
+    }
+    // Two doubts of one spelling keep it; two spellings agree on none, so read the parameter's.
+    let result = crate::unproven_result(64);
+    let handed = handed_to_two_callees([
+        (result.clone(), CarrierWidth),
+        (result.clone(), CarrierWidth),
+    ]);
+    assert_eq!(handed.ty, Some(result.clone()));
+    let handed = handed_to_two_callees([(result, CarrierWidth), (unproven.clone(), CarrierWidth)]);
+    assert_eq!(handed.ty, Some(unproven.clone()));
+    // A pointer and a signed integer have no common type: neither, and no integer. Declared, the
+    // integer slot is the cause; read from callee bodies, the class's conflict is.
+    let handed = handed_to_two_callees([(pointer.clone(), Declared), (long.clone(), Declared)]);
+    assert_eq!(handed.ty, None);
+    assert_eq!(spelled(&handed.row), (unproven.clone(), Some(IntegerBound)));
+    let handed = handed_to_two_callees([(pointer, CarrierWidth), (long, CarrierWidth)]);
+    assert_eq!(handed.ty, None);
+    assert_eq!(spelled(&handed.row), (unproven, Some(ClassConflict)));
+    // The unstated word still bounds nothing and refuses nothing (D265).
+    let word = crate::unstated_word(64);
+    let handed =
+        handed_to_two_callees([(word.clone(), CarrierWidth), (word.clone(), CarrierWidth)]);
+    assert_eq!(handed.ty, None);
+    assert_eq!(spelled(&handed.row), (word, None));
+}
