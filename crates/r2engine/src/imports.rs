@@ -135,6 +135,9 @@ fn binding(container: &Container, symbol: &Symbol) -> Binding {
                 versioned(container, library, version)
             }
             Some(SymbolVersion::Defined { .. }) | None => unversioned(container),
+            Some(SymbolVersion::Unreadable) => {
+                Binding::Unstated("its version tables are stated and cannot be read")
+            }
         },
         // A PE import names its DLL (doc/adr-call-boundary.md, S13).
         Format::Pe => match library.and_then(r2abi::Dll::of) {
@@ -467,6 +470,20 @@ mod tests {
                 .bind("printf")
                 .is_err()
         );
+    }
+
+    /// D840 (I9): an import whose version tables cannot be read binds nothing, even beside the
+    /// lone C library `DT_NEEDED` names, where an unversioned one binds it.
+    #[test]
+    fn an_import_whose_versions_cannot_be_read_binds_nothing() {
+        let unversioned = elf(&["libc.so.6"], vec![import("puts", None)]);
+        assert!(imports(&unversioned, CLibrary::Glibc).bind("puts").is_ok());
+        let unreadable = Symbol {
+            version: Some(SymbolVersion::Unreadable),
+            ..import("puts", None)
+        };
+        let unreadable = elf(&["libc.so.6"], vec![unreadable]);
+        assert!(imports(&unreadable, CLibrary::Glibc).bind("puts").is_err());
     }
 
     /// A PE import binds the table of the DLL it names; a DLL no cited table states binds nothing.
