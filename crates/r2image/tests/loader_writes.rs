@@ -163,7 +163,7 @@ fn what_the_loader_seals_after_it_is_done_is_stated_beside_what_it_never_lets_th
 
 /// `fortified_glibc.elf` (PIE, `PT_INTERP`, RELRO over its GOT), with `edit` applied to its bytes
 /// and `retag` to each `PT_DYNAMIC` entry's value by its tag.
-fn malformed(edit: impl Fn(&mut Vec<u8>), retag: impl Fn(u64, &mut [u8; 8])) -> r2image::Image {
+fn malformed(edit: impl Fn(&mut [u8]), retag: impl Fn(u64, &mut [u8; 8])) -> r2image::Image {
     let mut bytes = include_bytes!("data/fortified_glibc.elf").to_vec();
     edit(&mut bytes);
     // `readelf -l`: PT_DYNAMIC at file offset 0x2dc8, 0x1f0 bytes of 16-byte entries.
@@ -176,15 +176,15 @@ fn malformed(edit: impl Fn(&mut Vec<u8>), retag: impl Fn(u64, &mut [u8; 8])) -> 
 }
 
 /// `e_shoff`, `e_shnum` and `e_shstrndx` cleared: no section header remains to read a table from.
-fn unsectioned(bytes: &mut Vec<u8>) {
+fn unsectioned(bytes: &mut [u8]) {
     bytes[0x28..0x30].fill(0);
     bytes[0x3c..0x40].fill(0);
 }
 
 /// `readelf -S`: `.rela.dyn` is section 9 of the table at 14040, 64 bytes each; `field` is its
 /// offset in the header (0x18 `sh_offset`, 0x20 `sh_size`).
-fn rela_dyn(field: usize, value: u64) -> impl Fn(&mut Vec<u8>) {
-    move |bytes: &mut Vec<u8>| {
+fn rela_dyn(field: usize, value: u64) -> impl Fn(&mut [u8]) {
+    move |bytes: &mut [u8]| {
         let at = 14040 + 9 * 64 + field;
         bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
     }
