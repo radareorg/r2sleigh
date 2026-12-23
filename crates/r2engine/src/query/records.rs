@@ -274,13 +274,45 @@ impl std::fmt::Display for Unexpressed {
     }
 }
 
-/// The registers one instruction reads and writes.
+/// The registers one instruction reads and writes, each list with whether it is all of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Registers {
     /// Those whose value on entry it reads, in the order its operations first read them.
     pub reads: Vec<Register>,
     /// Those it writes, in the order its operations first write them.
     pub writes: Vec<Register>,
+    /// Sealed where every operation names what it reads; open where one reads registers it does not name.
+    pub(crate) reads_account: r2source::Account<UnstatedOperands>,
+    /// Sealed where every operation names what it writes; open where one writes registers it does not name.
+    pub(crate) writes_account: r2source::Account<UnstatedOperands>,
+}
+
+impl Registers {
+    /// The sides whose list may miss a register, `reads` then `writes`, as `ao` names them.
+    pub fn unlisted(&self) -> impl Iterator<Item = &'static str> + '_ {
+        [
+            ("reads", &self.reads_account),
+            ("writes", &self.writes_account),
+        ]
+        .into_iter()
+        .filter(|(_, account)| matches!(account.absent(), r2source::Absence::Unknown(_)))
+        .map(|(side, _)| side)
+    }
+}
+
+/// Why an instruction's register list may miss a register: an operation touches registers its
+/// operands do not name (`syscall`, `cpuid`), [`r2il::Listed::Unlisted`] (D834).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+pub(crate) struct UnstatedOperands;
+
+impl UnstatedOperands {
+    /// The account one side's [`r2il::Listed`] states.
+    pub(crate) const fn account(listed: r2il::Listed) -> r2source::Account<Self> {
+        match listed {
+            r2il::Listed::Operands => r2source::Account::sealed(r2source::Owner::LiftedOperands),
+            r2il::Listed::Unlisted => r2source::Account::open(Self),
+        }
+    }
 }
 
 /// A register-space range, and its name as the listing spells it where the specification names it.

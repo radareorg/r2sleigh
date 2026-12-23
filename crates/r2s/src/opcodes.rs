@@ -17,9 +17,12 @@ pub(crate) fn text(session: &mut Session, argument: &str) -> Result<String, Stri
         out.push_str(&format!("bytes: {}\n", one.bytes));
         out.push_str(&format!("size: {}\n", one.size));
         match &one.registers {
-            Ok((reads, writes)) => {
+            Ok((reads, writes, unlisted)) => {
                 out.push_str(&listed("reads", reads));
                 out.push_str(&listed("writes", writes));
+                if !unlisted.is_empty() {
+                    out.push_str(&format!("unlisted: {}\n", unlisted.join(" ")));
+                }
             }
             Err(refused) => out.push_str(&format!("refused: {refused}\n")),
         }
@@ -81,9 +84,12 @@ pub(crate) fn json(session: &mut Session, argument: &str) -> Result<String, Stri
                 "size": one.size,
             });
             match one.registers {
-                Ok((reads, writes)) => {
+                Ok((reads, writes, unlisted)) => {
                     row["reads"] = reads.into();
                     row["writes"] = writes.into();
+                    if !unlisted.is_empty() {
+                        row["unlisted"] = unlisted.into();
+                    }
                 }
                 Err(refused) => row["refused"] = refused.into(),
             }
@@ -173,13 +179,16 @@ struct Spelled {
     mnemonic: String,
     bytes: String,
     size: usize,
-    /// The registers it reads and writes, or why they are not stated.
-    registers: Result<(Vec<String>, Vec<String>), String>,
+    /// The registers it reads and writes and the sides an operation leaves unlisted, or why none is stated.
+    registers: Result<Accesses, String>,
     /// Its operations as `pdil` prints them, absent where it did not lift.
     il: Option<Vec<String>>,
     /// The line's notes at the verb's grade: each one's painted `M text` and its typed fields.
     notes: Vec<(String, NoteJson)>,
 }
+
+/// The registers read, those written, and the sides (`reads`, `writes`) whose list may miss one.
+type Accesses = (Vec<String>, Vec<String>, Vec<String>);
 
 /// Where a verb reads an instruction's notes (doc/adr-display.md, "Round 16 as built").
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -269,7 +278,10 @@ fn spelled(one: &Instruction, names: &r2engine::names::NameDb) -> Spelled {
             semantics
                 .registers
                 .as_ref()
-                .map(|registers| (named(&registers.reads), named(&registers.writes)))
+                .map(|registers| {
+                    let unlisted = registers.unlisted().map(str::to_owned).collect();
+                    (named(&registers.reads), named(&registers.writes), unlisted)
+                })
                 .map_err(ToString::to_string),
             Some(semantics.operations.clone()),
         ),

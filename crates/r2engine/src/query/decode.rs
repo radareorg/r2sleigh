@@ -9,7 +9,7 @@ use r2sleigh_lift::Continuation;
 
 use super::records::{
     Answered, Instruction, Line, Listing, Register, Registers, Semantics, Stop, Unexpressed,
-    Unlifted,
+    Unlifted, UnstatedOperands,
 };
 use super::{Answer, Completion, Work};
 
@@ -184,6 +184,8 @@ fn stated(lift: &r2il::R2ILBlock, machine: crate::machine::Decoder<'_>) -> Seman
             .map(|accesses| Registers {
                 reads: named(accesses.reads),
                 writes: named(accesses.writes),
+                reads_account: UnstatedOperands::account(accesses.reads_listed),
+                writes_account: UnstatedOperands::account(accesses.writes_listed),
             })
             .ok_or(Unexpressed::Unimplemented),
         operations: crate::native::spelled_operations(machine.arch, &lift.ops),

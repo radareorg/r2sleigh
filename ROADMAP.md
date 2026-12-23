@@ -495,7 +495,7 @@ r2il
 | Row | Owner | Fact | Gate | Status |
 |-----|-------|------|------|--------|
 | **L** | r2ssa; r2il | Layering: L5 r2ssa's IR and facts layers as modules with a Dylint boundary; L6 trust types move to r2il, only r2sleigh-lift mints them, so r2ssa leaves the C++ chain (audit D9, B5; D17) | r2ssa builds without `libsla-sys` | open; round 24 |
-| D834 | r2il `access.rs`; r2engine `records.rs` `Unexpressed` | An op with unstated operands leaves its access list `Account::Open`, and it is spelled so (D2, [audit](doc/survey-2026-12-20-confident-defaults.md)) | tests/db golden: `ao` on `0f05` is marked incomplete or unexpressed | open; round 20 |
+| D834 | r2il `access.rs`; r2engine `records.rs` `Unexpressed` | An op with unstated operands leaves its access list `Account::Open`, and it is spelled so (D2, [audit](doc/survey-2026-12-20-confident-defaults.md)) | tests/db golden: `ao` on `0f05` is marked incomplete or unexpressed | built: `r2il::RegisterAccesses` marks each side `Listed::{Operands, Unlisted}` from the opcode table's `reads_unstated`/`writes_unstated`; r2engine `Registers` carries `reads_account`/`writes_account: Account<UnstatedOperands>`, sealed only by `Owner::LiftedOperands` in `records.rs` (the first `Owner`; `crates/r2s/tests/architecture.rs` holds it to that one place); `ao` prints `unlisted: reads writes` and `aoj` an `unlisted` array, golden on `0f05` in `tests/db/cmd/opcodes`; round 20 |
 
 r2sleigh-lift
 -------------

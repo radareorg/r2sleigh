@@ -146,6 +146,27 @@ fn how_far_a_derived_fact_is_trusted_has_one_definition() {
     );
 }
 
+/// Each `r2source::Owner` seals its one index where its completeness lemma is stated, and
+/// nowhere else (ROADMAP D836, D834): a second sealer would mint proven absences unproven.
+#[test]
+fn an_account_owner_seals_in_one_place() {
+    let owners = [("Owner::LiftedOperands", "records.rs")];
+    let crates = fs::read_dir(root().join("crates")).expect("the crates directory exists");
+    let mut sealing = Vec::new();
+    for krate in crates.map(|entry| entry.expect("the entry is readable").path()) {
+        let wanted: Vec<&str> = owners.iter().map(|(owner, _)| *owner).collect();
+        sealing.extend(mentions(&krate.join("src"), &wanted));
+    }
+    for (owner, home) in owners {
+        let at: Vec<&String> = sealing.iter().filter(|line| line.contains(owner)).collect();
+        assert!(
+            at.len() == 1 && at[0].starts_with(home),
+            "{owner} seals outside {home}:\n{}",
+            sealing.join("\n")
+        );
+    }
+}
+
 #[test]
 fn the_shell_depends_on_the_engine_and_the_container_only() {
     // Asked of the resolved dependency graph rather than of the manifest text.

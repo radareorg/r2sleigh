@@ -194,6 +194,30 @@ il:
 EOF
 RUN
 
+NAME=x86-64: syscall touches registers it does not name, so both lists are unlisted
+FILE=tests/fixtures/syscalls_static_O2
+CMDS=<<EOF
+ao 1 @ 0x401009
+aoj 1 @ 0x401009
+EOF
+EXPECT=<<EOF
+address: 0x401009
+opcode: syscall
+disasm: syscall
+mnemonic: syscall
+bytes: 0f05
+size: 2
+reads: rflags
+writes: rcx r11
+unlisted: reads writes
+il:
+    0: RCX = COPY 0x40100b:8
+    1: R11 = COPY rflags
+    2: CALLOTHER(syscall)
+[{"addr":4198409,"bytes":"0f05","disasm":"syscall","il":["RCX = COPY 0x40100b:8","R11 = COPY rflags","CALLOTHER(syscall)"],"mnemonic":"syscall","notes":[],"opcode":"syscall","reads":["rflags"],"size":2,"unlisted":["reads","writes"],"writes":["rcx","r11"]}]
+EOF
+RUN
+
 NAME=bytes that are not an instruction
 FILE=tests/coverage/pinned/hashes_gcc_x64_O2
 CMDS=<<EOF

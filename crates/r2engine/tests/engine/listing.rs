@@ -1065,3 +1065,27 @@ fn no_function_is_the_request_s_refusal_and_a_body_not_code_is_a_record() {
     assert!(listed.lines.value.is_empty(), "{:?}", listed.lines.value);
     assert!(listed.refused.is_some());
 }
+
+/// `syscall` reads and writes registers its operands do not name, so `ao`'s lists for it are
+/// unlisted on both sides; an ordinary `ret` names everything it touches (ROADMAP D834).
+#[test]
+fn an_instruction_with_unstated_operands_leaves_its_register_lists_unlisted() {
+    // 0x1000 syscall; 0x1002 ret.
+    let code: &'static [u8] = &[0x0f, 0x05, 0xc3];
+    let mut program = OpenProgram::of(Literal::of_code(code, &[("f", BASE, 3)]));
+    let listed = program.instructions(Listing {
+        start: BASE,
+        stop: Stop::After(2),
+    });
+    let unlisted: Vec<Vec<&str>> = (listed.expect("it lists").value.iter())
+        .map(|one| {
+            let semantics = one.semantics.as_ref().expect("it lifts");
+            let registers = semantics
+                .registers
+                .as_ref()
+                .expect("it states its registers");
+            registers.unlisted().collect()
+        })
+        .collect();
+    assert_eq!(unlisted, [vec!["reads", "writes"], vec![]]);
+}

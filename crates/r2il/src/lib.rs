@@ -45,7 +45,7 @@ pub mod validate;
 pub mod varnode;
 
 // Re-export main types at crate root
-pub use access::{RegisterAccesses, join_tiles, register_accesses};
+pub use access::{Listed, RegisterAccesses, join_tiles, register_accesses};
 pub use endianness::Endianness;
 pub use memory::{AtomicKind, MemoryOrdering, MemoryPermissions, MemoryRange};
 pub use metadata::{

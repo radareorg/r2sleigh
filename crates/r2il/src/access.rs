@@ -7,14 +7,37 @@ use crate::varnode::Varnode;
 
 /// The registers an instruction reads on entry and the registers it writes,
 /// each a register-space range in the order the operations first touch it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegisterAccesses {
     pub reads: Vec<Varnode>,
     pub writes: Vec<Varnode>,
+    /// Whether `reads` is every register read, or an operation reads ones it does not name.
+    pub reads_listed: Listed,
+    /// Whether `writes` is every register written, or an operation writes ones it does not name.
+    pub writes_listed: Listed,
 }
 
-/// What `ops`, one instruction's operations in order, read on entry and write (`None` if one is `Unimplemented`);
-/// past a local branch nothing is killed or dropped, and a `hidden` register is scratch, never a write.
+/// Whether one side's list is every register the operations touch on that side (D834):
+/// [`R2ILOp::reads_unstated`] and [`R2ILOp::writes_unstated`] state it per operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listed {
+    /// Every operation names what it touches in its operands, so the list holds all of it.
+    Operands,
+    /// An operation touches registers its operands do not name (`syscall`, `cpuid`).
+    Unlisted,
+}
+
+impl Listed {
+    fn of(unstated: bool) -> Self {
+        match unstated {
+            true => Self::Unlisted,
+            false => Self::Operands,
+        }
+    }
+}
+
+/// What `ops`, one instruction's operations in order, read on entry and write (`None` if one is `Unimplemented`),
+/// each side [`Listed`]; past a local branch nothing is killed, and a `hidden` register is scratch, never a write.
 pub fn register_accesses(
     ops: &[R2ILOp],
     hidden: impl Fn(&Varnode) -> bool,
@@ -29,7 +52,12 @@ pub fn register_accesses(
         true => effective(ops, scratch),
         false => vec![true; ops.len()],
     };
-    let mut accesses = RegisterAccesses::default();
+    let mut accesses = RegisterAccesses {
+        reads: Vec::new(),
+        writes: Vec::new(),
+        reads_listed: Listed::of(ops.iter().any(R2ILOp::reads_unstated)),
+        writes_listed: Listed::of(ops.iter().any(R2ILOp::writes_unstated)),
+    };
     let mut killed: Vec<(u64, u64)> = Vec::new();
     for op in ops
         .iter()
@@ -388,10 +416,40 @@ mod tests {
             a: reg(0x0, 8),
             b: reg(0x0, 8),
         }];
-        assert_eq!(
-            register_accesses(&ops, |_| false).unwrap(),
-            RegisterAccesses::default()
-        );
+        let accesses = register_accesses(&ops, |_| false).unwrap();
+        assert_eq!((accesses.reads, accesses.writes), (vec![], vec![]));
+        assert_eq!(accesses.reads_listed, Listed::Operands);
+    }
+
+    #[test]
+    fn a_user_operation_leaves_both_lists_unlisted() {
+        // syscall: one CallOther whose operands name only the code; it reads RAX and writes RCX/R11.
+        let ops = [
+            R2ILOp::Copy {
+                dst: reg(0x80, 8),
+                src: reg(0x10, 8),
+            },
+            R2ILOp::CallOther {
+                output: None,
+                userop: 5,
+                inputs: vec![Varnode::new(SpaceId::Const, 5, 4)],
+            },
+        ];
+        let accesses = register_accesses(&ops, |_| false).unwrap();
+        assert_eq!(accesses.reads, vec![reg(0x10, 8)]);
+        assert_eq!(accesses.writes, vec![reg(0x80, 8)]);
+        assert_eq!(accesses.reads_listed, Listed::Unlisted);
+        assert_eq!(accesses.writes_listed, Listed::Unlisted);
+    }
+
+    #[test]
+    fn cpuid_reads_what_it_does_not_name_and_writes_only_its_output() {
+        let ops = [R2ILOp::CpuId {
+            dst: unique(0x200, 8),
+        }];
+        let accesses = register_accesses(&ops, |_| false).unwrap();
+        assert_eq!(accesses.reads_listed, Listed::Unlisted);
+        assert_eq!(accesses.writes_listed, Listed::Operands);
     }
 
     #[test]

@@ -841,9 +841,13 @@ impl<T, R> Known<T, R> {
 }
 
 /// Who may seal an [`Account`]: one variant per index, added with the lemma that its producer
-/// lists every entry of its kind (ROADMAP D836). No index seals yet, so none is listed.
+/// lists every entry of its kind (ROADMAP D836).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
-pub enum Owner {}
+pub enum Owner {
+    /// One instruction's register reads or writes (`r2il::register_accesses`): every operation
+    /// `r2il::Listed::Operands` marks names each register it touches in its operands (D834).
+    LiftedOperands,
+}
 
 /// Whether an index lists every entry its producer could find (D836): opaque and no `Default`, so
 /// only [`Account::sealed`] by an [`Owner`] makes a missing entry a proven absence (G3).
