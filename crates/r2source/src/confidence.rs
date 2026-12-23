@@ -351,6 +351,8 @@ enum Cited {
     LinkedRow,
     DebugInfo,
     Kernel,
+    /// A kernel document read under [`Premise::LinuxKernel`]: no note names the system (D829).
+    AssumedKernel,
     Runtime,
 }
 
@@ -372,14 +374,30 @@ impl Citation {
     }
 
     /// The document stating that interrupt `vector` never comes back under `kernel` (D229).
-    pub fn interrupt(kernel: r2abi::Kernel, arch: &str, vector: u64) -> Option<Self> {
-        r2abi::syscalls::interrupt_never_returns(kernel, arch, vector).map(|_| Self(Cited::Kernel))
+    pub fn interrupt<R>(kernel: &Known<r2abi::Kernel, R>, arch: &str, vector: u64) -> Option<Self> {
+        let (kernel, cited) = Self::kernel(kernel)?;
+        r2abi::syscalls::interrupt_never_returns(kernel, arch, vector).map(|_| Self(cited))
     }
 
     /// The kernel source stating system call `number` never comes back under `kernel` (D505).
-    pub fn syscall(kernel: r2abi::Kernel, arch: &str, bits: u32, number: u64) -> Option<Self> {
-        r2abi::syscalls::syscall_never_returns(kernel, arch, bits, number)
-            .map(|_| Self(Cited::Kernel))
+    pub fn syscall<R>(
+        kernel: &Known<r2abi::Kernel, R>,
+        arch: &str,
+        bits: u32,
+        number: u64,
+    ) -> Option<Self> {
+        let (kernel, cited) = Self::kernel(kernel)?;
+        r2abi::syscalls::syscall_never_returns(kernel, arch, bits, number).map(|_| Self(cited))
+    }
+
+    /// A kernel the container states cites its document; one held only under
+    /// [`Premise::LinuxKernel`] cites it under that premise, never as `Cited::Kernel` (D829).
+    fn kernel<R>(kernel: &Known<r2abi::Kernel, R>) -> Option<(r2abi::Kernel, Cited)> {
+        if let Some(stated) = kernel.value() {
+            return Some((*stated, Cited::Kernel));
+        }
+        let assumed = Premises::from_iter([Premise::LinuxKernel]);
+        (kernel.granted(&assumed)).map(|linux| (*linux, Cited::AssumedKernel))
     }
 
     /// The Go runtime model naming `name` among the routines its compiler ends a block at; what it
@@ -452,6 +470,7 @@ impl Never {
         let premises = match citation.0 {
             Cited::Runtime => BTreeSet::from([Premise::GoRuntime]),
             Cited::LinkedRow => BTreeSet::from([Premise::HeaderLinkage]),
+            Cited::AssumedKernel => BTreeSet::from([Premise::LinuxKernel]),
             Cited::Row | Cited::DebugInfo | Cited::Kernel => BTreeSet::new(),
         };
         Self {
@@ -1051,6 +1070,26 @@ pub enum Absence<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A kernel the container states cites its document bare; one held under `LinuxKernel`
+    /// cites it under that premise; none held cites nothing (D829).
+    #[test]
+    fn a_kernel_citation_carries_the_premise_its_kernel_is_held_under() {
+        let premises =
+            |citation: Option<Citation>| citation.map(|c| Never::cited(c).premises().clone());
+        let stated = Known::<_, ()>::stated(r2abi::Kernel::Linux, Evidenced::STATED);
+        let assumed =
+            Known::<_, ()>::assumed(r2abi::Kernel::Linux, Basis::Stated, Premise::LinuxKernel);
+        let unknown = Known::<r2abi::Kernel, ()>::Unknown(());
+        let exit = |kernel| premises(Citation::syscall(kernel, "x86-64", 64, 60));
+        assert_eq!(exit(&stated), Some(BTreeSet::new()));
+        assert_eq!(exit(&assumed), Some(BTreeSet::from([Premise::LinuxKernel])));
+        assert_eq!(exit(&unknown), None);
+        let windows = Known::<_, ()>::stated(r2abi::Kernel::Windows, Evidenced::STATED);
+        let fastfail = |kernel| premises(Citation::interrupt(kernel, "x86-64", 0x29));
+        assert_eq!(fastfail(&windows), Some(BTreeSet::new()));
+        assert_eq!(fastfail(&unknown), None);
+    }
 
     /// Every confidence over every basis and set of premises: the domain is
     /// finite, so these laws are checked whole rather than sampled.

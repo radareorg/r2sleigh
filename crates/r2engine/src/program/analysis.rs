@@ -292,7 +292,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for SupervisorHalts {
             let walk = crate::body::Lifting::start(entry, target.decoder().ok()?, &view).ok()?;
             let none = walk.supervisor_calls().is_empty();
             let body = walk.into_body();
-            (!none).then(|| crate::native::supervisor_halts(&target, &view, kernel, arch, body))
+            (!none).then(|| crate::native::supervisor_halts(&target, &view, &kernel, arch, body))
         });
         Halting(Arc::new(read.ok().flatten().unwrap_or_default()))
     }

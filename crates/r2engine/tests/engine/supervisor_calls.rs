@@ -50,3 +50,25 @@ fn a_system_call_is_still_named_by_its_number() {
         [(BASE + 4, Some(93), Some("exit"))]
     );
 }
+
+/// x86-64 `mov eax, 60; syscall; hlt`: Linux's `exit`, the OpenBSD note fixture's `quit` (D829).
+const EXITS: &[u8] = &[0xb8, 0x3c, 0x00, 0x00, 0x00, 0x0f, 0x05, 0xf4];
+
+fn quit_on(evidence: &[r2engine::program::PlatformEvidence]) -> Option<r2engine::discovery::Never> {
+    let literal = Literal::of_code(EXITS, &[("quit", BASE, 8)]).running_on(evidence);
+    let mut program = OpenProgram::of(literal);
+    program.function_info(BASE).expect("described").noreturn
+}
+
+/// Linux's `exit` proves `quit` never comes back only where the container names Linux: an OpenBSD
+/// note leaves no kernel, and no note at all reads Linux under its visible premise (D829).
+#[test]
+fn a_system_call_proves_noreturn_only_on_the_kernel_the_container_names() {
+    use r2engine::discovery::Premise;
+    use r2engine::program::{PlatformEvidence::OsNote, System};
+    let proves =
+        |never: Option<r2engine::discovery::Never>| never.and_then(|n| n.proves().cloned());
+    assert_eq!(proves(quit_on(&[OsNote(System::OpenBsd)])), None);
+    assert_eq!(proves(quit_on(&[OsNote(System::Linux)])), Some([].into()));
+    assert_eq!(proves(quit_on(&[])), Some([Premise::LinuxKernel].into()));
+}
