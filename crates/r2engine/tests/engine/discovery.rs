@@ -837,7 +837,11 @@ const ANY_NUMBER: &[u8] = &[
 fn a_supervisor_call_whose_proven_number_never_returns_ends_the_body_and_its_callers() {
     let (quit, caller) = (BASE, BASE + 0xe);
     let functions = [("quit", quit, 14), ("caller", caller, 11)];
-    let literal = || Literal::of_code(EXITS_GROUP, &functions);
+    // glibc's dynamic linker names Linux, whose row the citation is (D829).
+    let linux = [r2engine::program::PlatformEvidence::Interpreter(
+        r2engine::program::Libc::Glibc,
+    )];
+    let literal = || Literal::of_code(EXITS_GROUP, &functions).running_on(&linux);
     for mut program in [OpenProgram::of(literal()), {
         let mut warm = OpenProgram::of(literal());
         believed(&mut warm);

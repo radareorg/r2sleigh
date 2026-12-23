@@ -196,7 +196,7 @@ impl Machines {
             .map(|machine| machine.map(Machine::new))
             .transpose()
             .map_err(|error| Unassembled::NoSpecification(error.to_string()))?;
-        let psabi = kernel(container);
+        let psabi = assumed_kernel(container);
         let bits = container.arch.bits;
         let unstated = |go| Unassembled::NoConvention {
             architecture: arch.clone(),
@@ -335,7 +335,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Convention {
         let model = crate::native::convention_model(
             arch,
             bits,
-            (kernel(container), library, guards),
+            (assumed_kernel(container), library, guards),
             &assembled.compiler,
             id.row(),
         );
@@ -962,6 +962,8 @@ fn c_library(container: &Container) -> r2abi::CLibrary {
             // GNU/Linux; zero, which states nothing, is never stated.
             PlatformEvidence::OsAbi(ELFOSABI_GNU) => {}
             PlatformEvidence::OsAbi(_) => return CLibrary::Unknown,
+            // The system, not the library: `kernel` reads it.
+            PlatformEvidence::OsNote(_) => {}
         }
     }
     let mut named = named.into_iter();
@@ -985,28 +987,59 @@ fn needs_glibc(container: &Container) -> bool {
     needed && versioned
 }
 
-/// Which kernel a program's system calls go to, as its container states it.
-///
-/// A kernel question, not a C library one: a static ELF names no library and
-/// still traps into Linux. Mach-O runs on Darwin's. An ELF runs on Linux
-/// unless its `EI_OSABI` names another system; one that states nothing is
-/// Linux's convention, which is what every Linux toolchain writes.
-pub(super) fn kernel(container: &Container) -> r2abi::Kernel {
+/// Which kernel a program's system calls go to: Linux only where the container names it, else
+/// unknown or held under [`r2source::Premise::LinuxKernel`] (D829). O(evidence).
+pub(crate) fn kernel(container: &Container) -> r2source::Known<r2abi::Kernel, KernelUnstated> {
     use r2abi::Kernel;
-    match container.format {
-        Format::MachO => Kernel::Darwin,
-        Format::Pe => Kernel::Windows,
-        Format::Elf => {
-            let other = container.platform.iter().any(
-                |evidence| matches!(evidence, PlatformEvidence::OsAbi(abi) if *abi != ELFOSABI_GNU),
-            );
-            match other {
-                true => Kernel::Unknown,
-                false => Kernel::Linux,
+    use r2abi::statement::System;
+    use r2source::Known;
+    let linux = match container.format {
+        Format::MachO => return Known::stated(Kernel::Darwin, r2source::Evidenced::STATED),
+        Format::Pe => return Known::stated(Kernel::Windows, r2source::Evidenced::STATED),
+        Format::Elf => Kernel::Linux,
+        _ => return Known::Unknown(KernelUnstated::Format),
+    };
+    let mut named = false;
+    for evidence in &container.platform {
+        match *evidence {
+            PlatformEvidence::OsAbi(ELFOSABI_GNU) | PlatformEvidence::OsNote(System::Linux) => {
+                named = true;
+            }
+            PlatformEvidence::Interpreter(_) | PlatformEvidence::Note(_) => named = true,
+            PlatformEvidence::OsAbi(_) | PlatformEvidence::OsNote(_) => {
+                return Known::Unknown(KernelUnstated::OtherSystem);
             }
         }
-        _ => Kernel::Unknown,
     }
+    match named {
+        true => Known::stated(linux, r2source::Evidenced::STATED),
+        false => Known::assumed(
+            linux,
+            r2source::Basis::Stated,
+            r2source::Premise::LinuxKernel,
+        ),
+    }
+}
+
+/// The kernel a convention's default and a system call's name are read for: [`kernel`], granting
+/// its Linux premise, since neither is a proof (D829); `Unknown` where no kernel is held.
+pub(super) fn assumed_kernel(container: &Container) -> r2abi::Kernel {
+    let granted = r2source::Premises::from_iter([r2source::Premise::LinuxKernel]);
+    let kernel = kernel(container);
+    // r2abi spells a kernel no evidence names `Unknown`: no syscall table or default reads it.
+    let Some(held) = kernel.granted(&granted) else {
+        return r2abi::Kernel::Unknown;
+    };
+    *held
+}
+
+/// Why no kernel is held for a program (D829).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KernelUnstated {
+    /// A note or the OS ABI byte names a system no syscall table is read for.
+    OtherSystem,
+    /// The container format states no kernel.
+    Format,
 }
 
 /// `EI_OSABI` for GNU/Linux, which glibc and bionic both run on.
@@ -1218,5 +1251,52 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for Names {
             &source.container().loader_writes,
         );
         std::sync::Arc::new(names)
+    }
+}
+
+#[cfg(test)]
+mod kernel_tests {
+    use super::*;
+    use r2abi::Kernel;
+    use r2abi::statement::System;
+
+    fn of(
+        format: Format,
+        platform: &[PlatformEvidence],
+    ) -> r2source::Known<Kernel, KernelUnstated> {
+        let container = Container {
+            format,
+            platform: platform.iter().copied().collect(),
+            ..Container::default()
+        };
+        kernel(&container)
+    }
+
+    /// The container names the kernel; an ELF that names none holds Linux only under its
+    /// premise, and one naming another system holds none (D829).
+    #[test]
+    fn a_kernel_is_what_the_container_names() {
+        let linux = r2source::Premises::from_iter([r2source::Premise::LinuxKernel]);
+        assert_eq!(of(Format::MachO, &[]).value(), Some(&Kernel::Darwin));
+        assert_eq!(of(Format::Pe, &[]).value(), Some(&Kernel::Windows));
+        let noted = [PlatformEvidence::OsNote(System::Linux)];
+        assert_eq!(of(Format::Elf, &noted).value(), Some(&Kernel::Linux));
+        let interpreted = [PlatformEvidence::Interpreter(r2abi::statement::Libc::Musl)];
+        assert_eq!(of(Format::Elf, &interpreted).value(), Some(&Kernel::Linux));
+        let gnu = [PlatformEvidence::OsAbi(ELFOSABI_GNU)];
+        assert_eq!(of(Format::Elf, &gnu).value(), Some(&Kernel::Linux));
+        let bare = of(Format::Elf, &[]);
+        assert_eq!(
+            (bare.value(), bare.granted(&linux)),
+            (None, Some(&Kernel::Linux))
+        );
+        let openbsd = [PlatformEvidence::OsNote(System::OpenBsd)];
+        let other = of(Format::Elf, &openbsd);
+        assert_eq!(other, r2source::Known::Unknown(KernelUnstated::OtherSystem));
+        let netbsd_abi = [PlatformEvidence::OsAbi(2)];
+        assert_eq!(
+            of(Format::Elf, &netbsd_abi),
+            r2source::Known::Unknown(KernelUnstated::OtherSystem)
+        );
     }
 }

@@ -317,6 +317,22 @@ pub enum PlatformEvidence {
     Note(Libc),
     /// `e_ident[EI_OSABI]`, where it is not zero, which states nothing.
     OsAbi(u8),
+    /// A note naming the system the program was built for (D829): glibc's ABI tag, or a BSD's
+    /// identification note.
+    OsNote(System),
+}
+
+/// An operating system an ELF note names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum System {
+    Linux,
+    Hurd,
+    Solaris,
+    FreeBsd,
+    NetBsd,
+    OpenBsd,
+    /// An ABI tag's OS word no system is listed for.
+    Other(u32),
 }
 
 /// The container format the bytes were parsed as.

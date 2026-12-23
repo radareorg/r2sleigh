@@ -539,7 +539,7 @@ impl<S: Source> crate::body::Program for Snapshot<'_, S> {
     }
 
     fn interrupt_halts(&self, arch: &str, vector: u64) -> Option<r2source::Citation> {
-        r2source::Citation::interrupt(super::kernel(self.container()), arch, vector)
+        r2source::Citation::interrupt(&super::kernel(self.container()), arch, vector)
     }
 
     fn yields_through(&self, slot: u64) -> Option<(CanonicalStorageId, r2abi::Handle)> {
@@ -611,6 +611,38 @@ mod tests {
             }
             7
         })
+    }
+
+    /// A worker reads `__fastfail` against the kernel its container states: a PE's, never an
+    /// ELF's (D229, D829).
+    #[test]
+    fn a_worker_reads_an_interrupt_against_the_containers_kernel() {
+        use crate::body::Program;
+        let halts = |format| {
+            let container = Container {
+                format,
+                ..Container::default()
+            };
+            let image = super::super::reads::tests::Image {
+                vaddr: 0,
+                bytes: Vec::new(),
+                container,
+            };
+            let extents = r2types::ProgramExtents::default();
+            let tables = Tables {
+                source: &image,
+                extents: &extents,
+                static_data: &extents,
+                code: None,
+                slots: &BTreeMap::new(),
+                names: Arc::default(),
+                linkage: Arc::default(),
+                control: crate::EngineExecutionControl::default(),
+            };
+            Snapshot::new(&tables, Gathered::default()).interrupt_halts("x86-64", 0x29)
+        };
+        assert!(halts(r2abi::statement::Format::Pe).is_some());
+        assert!(halts(r2abi::statement::Format::Elf).is_none());
     }
 
     /// Every worker path's one protocol (D763): a read whole, a missed question or the `Missed`
