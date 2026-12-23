@@ -220,7 +220,7 @@ fn inert(op: &SSAOp<VarId>) -> bool {
     let control = match semantics.control {
         ControlEffect::Falls | ControlEffect::Return { .. } | ControlEffect::Switch { .. } => true,
         ControlEffect::Transfer(transfer) => transfer.direct && !transfer.call,
-        ControlEffect::Trap => false,
+        ControlEffect::Trap | ControlEffect::Unlisted => false,
     };
     let registers = semantics.registers.reads != RegisterReads::Unstated
         && semantics.registers.writes != RegisterWrites::Unstated;

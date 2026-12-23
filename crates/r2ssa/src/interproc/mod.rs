@@ -23,7 +23,6 @@ use crate::op::{
 };
 use crate::semantic::ObjectKind;
 use crate::{CallSiteId, SSAVar};
-use r2source::Known;
 
 /// The serialized interprocedural report schema: 1 is unversioned, 2 stamps the set and each
 /// function, 3 adds `SummaryAtomicOp::ReadModifyWrite`.
@@ -2302,11 +2301,11 @@ fn collect_local_summary_facts_with_obligation_authority(
                     &out.call_observations,
                 ));
             }
-            let effect = match &semantics.memory {
-                Known::Held(fact) => &fact.value,
+            let effect = match semantics.placed() {
+                Ok(effect) => effect,
                 // A call's effects are its callee's, summarized from the call sites above.
-                Known::Unknown(UnplacedEffect::Callee) => continue,
-                Known::Unknown(UnplacedEffect::UserOperation { inputs }) => {
+                Err(Some(UnplacedEffect::Callee)) => continue,
+                Err(Some(UnplacedEffect::UserOperation { inputs })) => {
                     has_volatile_or_unknown_effects = true;
                     let reached = (inputs.iter())
                         .map(|input| bits_of_var(input))
@@ -2324,7 +2323,7 @@ fn collect_local_summary_facts_with_obligation_authority(
                     );
                     continue;
                 }
-                Known::Unknown(UnplacedEffect::Allocation | UnplacedEffect::Unimplemented) => {
+                Err(Some(UnplacedEffect::Allocation | UnplacedEffect::Unimplemented) | None) => {
                     mark_unplaced_effect(&mut out);
                     has_volatile_or_unknown_effects = true;
                     continue;

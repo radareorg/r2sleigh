@@ -1,0 +1,12 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 9fc554d88ef08a907242c549b441d709be25818a8365d9650ae823958587f4fb # shrinks to index = 76, knobs = Knobs { sizes: [1, 1, 1, 1, 1, 0], space: Ram, ordering: Relaxed, fetch: Add, kind: Move, result: false, output: false, userop: 0 }
+cc 0ecf549e96f825ee3769b2336081aa777e56e4526d69447401508f2d88e32ddc # shrinks to index = 0, knobs = Knobs { sizes: [1, 2, 1, 1, 1, 0], space: Ram, ordering: Relaxed, fetch: Add, kind: Move, result: false, output: false, userop: 0 }
+cc 66cd13547601b80606949efabe35ea96a0feb362391f6e9002b115ec579ad8de # shrinks to index = 76, knobs = Knobs { sizes: [1, 1, 1, 1, 1, 0], space: Ram, ordering: Relaxed, fetch: Add, kind: Move, result: false, output: false, userop: 0 }
+cc a461bd4aafbf20217322136febcfd4ca66504dcd21b2cbdc3e6e9313997b134f # shrinks to index = 30, knobs = Knobs { sizes: [1, 16, 1, 1, 1, 0], space: Ram, ordering: Relaxed, fetch: Add, kind: Move, result: false, output: false, userop: 0 }
+cc 33b3a79c669500bf765ad3098e0d04071d9255fe11fb4d9b2835ced239d4f4ae # shrinks to index = 8, knobs = Knobs { sizes: [1, 1, 1, 1, 1, 0], space: Ram, ordering: Relaxed, fetch: Add, kind: Move, result: false, output: false, userop: 0 }
+cc 88da8cb16f0870545c5f7932a6d2d748b4a8429c9b3c05af8e44e87d70500552 # shrinks to index = 71, knobs = Knobs { sizes: [1, 1, 1, 1, 1, 0], space: Ram, ordering: Relaxed, fetch: Add, kind: Move, result: false, output: false, userop: 0 }

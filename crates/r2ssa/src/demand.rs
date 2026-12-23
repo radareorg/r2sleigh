@@ -37,10 +37,7 @@ fn inserted_lane(value: &SSAVar, position: &SSAVar) -> Option<(u32, u64)> {
 pub(crate) fn has_effect(inst: &GraphInst) -> bool {
     match &inst.payload {
         InstPayload::Phi { .. } => false,
-        InstPayload::Op(op) => {
-            let semantics = op.semantics();
-            !semantics.is_pure() || semantics.faults != crate::Faults::Never
-        }
+        InstPayload::Op(op) => !op.semantics().is_pure(),
     }
 }
 
