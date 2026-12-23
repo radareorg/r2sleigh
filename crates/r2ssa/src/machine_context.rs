@@ -2150,8 +2150,7 @@ fn counted_reads(
     let callee = interface.exact_callee_interface()?;
     let integers = model.arguments(SlotClass::Integer);
     let wide = integers.first().is_some_and(|first| first.size == 8);
-    let unclassed = tail.long_double || tail.gapped || tail.count > 64;
-    if !wide || model.forms.variadic_on_stack || unclassed {
+    if !wide || model.forms.variadic_on_stack || !tail.classable() {
         return None;
     }
     let floats = model.arguments(SlotClass::Float);
@@ -2285,6 +2284,66 @@ mod tests {
         assert_eq!(statements[&1].arity, crate::SourceArity::AtLeast(1));
         assert_eq!(statements[&1].past.as_deref(), Some(&[rdx][..]));
         assert_eq!(statements[&2].past, None);
+    }
+
+    /// `printf(format, ...)` under SysV x64: a classable tail reads its operands and AL; a tail
+    /// the format leaves unclassed, or a convention whose tail is on the stack, reads none (D826).
+    #[test]
+    fn a_counted_printf_reads_only_a_classable_tail_in_registers() {
+        use r2source::convention::SlotClass;
+        let ints = [0x38, 0x30, 0x10, 0x8, 0x80, 0x88].map(|offset| register_storage(offset, 8));
+        let floats = [0x1200, 0x1240].map(|offset| register_storage(offset, 16));
+        let al = register_storage(0, 1);
+        let model = |on_stack: bool| {
+            r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
+                .arguments(SlotClass::Integer, ints)
+                .arguments(SlotClass::Float, floats)
+                .stack(8, 8)
+                .forms(|forms| {
+                    forms.count_register = Some(al);
+                    forms.variadic_on_stack = on_stack;
+                })
+                .build()
+        };
+        let slot = r2source::SourceSlot {
+            id: 0,
+            class: SlotClass::Integer,
+            basis: r2source::Basis::Decoded,
+        };
+        let callee = r2source::SourceFunctionInterface::new(
+            b"printf".to_vec(),
+            r2source::ConventionId::SysVAmd64,
+            [r2source::SourceAbiParameterSpec::new(0, ints[0], slot)],
+            r2source::SourceFunctionReturn::Void,
+            Vec::<r2source::SourceStackSlotSpec>::new(),
+        )
+        .expect("an interface")
+        .with_variadic_tail();
+        let target = CanonicalStorageId {
+            space: CanonicalStorageSpace::Ram,
+            offset: 0x2000,
+            size: 8,
+        };
+        let site = SourceCallSiteInterface::new(
+            b"caller".to_vec(),
+            SourceCallSiteIdentity::new(0x1000, target),
+            true,
+            r2source::ConventionId::SysVAmd64,
+            [r2source::SourceCallArgumentSpec::new(0, ints[0])],
+            true,
+            r2source::SourceCallResult::Void,
+        )
+        .and_then(|site| site.with_exact_callee_interface(callee))
+        .expect("a call site");
+        let reads = |format, on_stack| {
+            let tail = r2abi::format::printf_consumed_arguments(format).expect("a format");
+            counted_reads(&site, &model(on_stack), &tail)
+        };
+        let counted = reads("%d %d", false).expect("a classable tail is counted");
+        assert_eq!(counted.registers(), &ints[..3]);
+        assert_eq!(counted.count_register(), Some(al));
+        assert!(reads("%2$d", false).is_none());
+        assert!(reads("%d %d", true).is_none());
     }
 
     /// The context of an empty body under `arch`.
