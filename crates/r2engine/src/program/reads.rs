@@ -18,11 +18,13 @@ pub(super) fn only_called<S: Source + Sync + 'static>(
     calls: u32,
 ) -> bool {
     let language = db.inputs().source.container().languages.at(callee);
-    // Swift, Objective-C, Go and .NET reach functions through tables of relative offsets no word holds.
+    // Swift, Objective-C, Go and .NET reach functions through tables of relative offsets no word
+    // holds, and a language nothing states may be any of them (I4, D837).
     if !matches!(
         language,
         SourceLanguage::C | SourceLanguage::Cpp | SourceLanguage::Rust
     ) {
+        r2il::refusal_evidence!("closed-world", "{callee:#x}: its language is {language:?}");
         return false;
     }
     let Ok(escapes) = db.get::<Escapes>(&()) else {
