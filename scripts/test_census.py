@@ -11,6 +11,7 @@ import collections
 import contextlib
 import hashlib
 import io
+import json
 import sys
 import tempfile
 import unittest
@@ -110,6 +111,97 @@ class SessionRecords(unittest.TestCase):
             with self.subTest(answer=answer), tempfile.TemporaryDirectory() as root:
                 records = census.session_records(Path(root) / "bin", fake_r2s(root, f"{census.RECORD}\n{answer}"))
                 self.assertEqual(census.counted(records.values()), {"certified-elided": 0})
+
+
+def floored(address, at_least, *causes):
+    """A rendered `pddj` record whose arity is a floor of `at_least` for `causes`."""
+    return {"addr": address, "refused": None, "proof": {}, "residuals": [],
+            "verdict": {"marked": 0, "arity": {"parameters": at_least, "unclassed": None,
+                                               "floor": {"at_least": at_least, "causes": list(causes)}}}}
+
+
+def exact(address, parameters):
+    return {"addr": address, "refused": None, "proof": {}, "residuals": [],
+            "verdict": {"marked": 0, "arity": {"parameters": parameters, "floor": None, "unclassed": None}}}
+
+
+def handed(entry):
+    return {"HandedOn": {"Floor": entry}}
+
+
+class Floors(unittest.TestCase):
+    def records(self):
+        # 0x10 -> 0x20 -> 0x30 (a jump the walk did not follow); 0x40 <-> 0x50, a hand-on cycle alone;
+        # 0x60 hands on to 0x70, a variadic body exact by its own record; 0x80 is refused.
+        return {f"{r['addr']:#010x}": r for r in (
+            floored(0x10, 1, handed(0x20)), floored(0x20, 1, handed(0x30), {"HandedOn": "Indirect"}),
+            floored(0x30, 2, "UnresolvedTransfer"), floored(0x40, 0, handed(0x50)),
+            floored(0x50, 0, handed(0x40)), floored(0x60, 1, handed(0x70), {"Unplaced": "Aggregate"}),
+            exact(0x70, 1), {"addr": 0x80, "refused": {"kind": "effects"}, "proof": {}, "residuals": [],
+                             "verdict": None})}
+
+    def test_a_floor_roots_where_its_hand_on_chain_meets_another_cause(self) -> None:
+        rows = census.floor_rows(self.records())
+        self.assertEqual(rows["root UnresolvedTransfer"], 3)
+        self.assertEqual(rows["root HandedOn/Indirect"], 2)
+        self.assertEqual(rows["root HandedOn/Floor:exact"], 1)
+        self.assertEqual(rows["root Unplaced/Aggregate"], 1)
+        self.assertEqual(rows["reach 0x30"], 3)
+        self.assertEqual(rows["reach 0x20"], 2)
+
+    def test_a_hand_on_cycle_alone_is_rootless(self) -> None:
+        self.assertEqual(census.floor_rows(self.records())["rootless"], 2)
+
+    def test_the_rows_count_each_arity_once_in_a_stated_order(self) -> None:
+        rows = census.floor_rows(self.records())
+        self.assertEqual(list(rows)[:7], ["functions", "exact", "floor", "unclassed", "at-least",
+                                          "refused effects", "cause HandedOn/Floor"])
+        self.assertEqual((rows["functions"], rows["exact"], rows["floor"], rows["at-least"]), (8, 1, 6, 5))
+        self.assertEqual(rows["cause HandedOn/Floor"], 5)
+
+    def table(self, root, binary):
+        table = Path(root) / "floors.txt"
+        sha = hashlib.sha256(binary.read_bytes()).hexdigest()
+        table.write_text(f"# the table\nbinary bin {binary.name} {sha}\n")
+        return table
+
+    def run_floors(self, root, table, bless=False):
+        answer = f"{census.RECORD}\n" + json.dumps(floored(0x1000, 1, "UnresolvedTransfer"))
+        args = argparse.Namespace(r2s=fake_r2s(root, answer), bins=root, table=table, bless=bless)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            census.floors(args)
+        return out.getvalue()
+
+    def test_a_blessed_table_equals_its_rerun_and_a_moved_row_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            binary = Path(root) / "bin.elf"
+            binary.write_bytes(ELF)
+            table = self.table(root, binary)
+            with self.assertRaises(SystemExit):
+                self.run_floors(root, table)
+            self.run_floors(root, table, bless=True)
+            self.assertIn("bin floor 1\nbin unclassed 0\n", table.read_text())
+            self.assertTrue(table.read_text().startswith("# the table\n"))
+            self.assertNotIn("moved", self.run_floors(root, table))
+            table.write_text(table.read_text().replace("bin floor 1", "bin floor 0"))
+            with self.assertRaises(SystemExit) as moved:
+                self.run_floors(root, table)
+            self.assertIn("1 rows moved", str(moved.exception.code))
+
+    def test_other_bytes_than_the_table_states_refuse_the_run(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            binary = Path(root) / "bin.elf"
+            binary.write_bytes(ELF)
+            table = self.table(root, binary)
+            binary.write_bytes(ELF + b"\0")
+            with self.assertRaises(SystemExit) as refused:
+                self.run_floors(root, table, bless=True)
+            self.assertIn("is not the bin the table states", str(refused.exception.code))
+
+    def test_the_committed_table_parses_and_states_the_survey_corpus(self) -> None:
+        binaries, rows = census.stated_floors(census.FLOORS)
+        self.assertIn("bash", binaries)
+        self.assertEqual(set(rows), set(binaries))
 
 
 class ExponentFit(unittest.TestCase):

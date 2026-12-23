@@ -1,0 +1,440 @@
+# Arity's floors over the survey corpus (ROADMAP D736, lanes plan L9), measured before VALUE (L10)
+# deletes arity's rules; `scripts/census.py floors` reruns it and fails on any moved row.
+# `binary NAME PATH SHA256`: the file under radare2-testbins' elf/ at CI's TESTBINS_REF. Then `NAME ROW COUNT`:
+# functions, exact and floor arities, `at-least` (the floors' sum), refusals by kind, `cause K` (floors
+# carrying a cause of kind K), `root K` (floors whose HandedOn(Floor) chain reaches a floor carrying K),
+# `rootless` (floors reaching only a hand-on cycle) and `reach E` (the largest roots, by floors reaching E).
+binary bash bash d40975d5365e60e71990a657290d01ffc008202fcf5ca85314d87807724a99fc
+bash functions 1568
+bash exact 1012
+bash floor 551
+bash unclassed 0
+bash at-least 750
+bash refused certificate 1
+bash refused effects 4
+bash cause ArgumentAreaEscapes 2
+bash cause ArgumentAreaUnplaced 1
+bash cause HandedOn/Floor 478
+bash cause HandedOn/Indirect 28
+bash cause HandedOn/Stated 41
+bash cause HandedOn/Unstated 44
+bash cause UnresolvedTransfer 9
+bash rootless 0
+bash root ArgumentAreaEscapes 2
+bash root ArgumentAreaUnplaced 4
+bash root HandedOn/Floor:exact 77
+bash root HandedOn/Floor:refused 52
+bash root HandedOn/Indirect 258
+bash root HandedOn/Stated 114
+bash root HandedOn/Unstated 233
+bash root UnresolvedTransfer 320
+bash reach 0x3c420 303
+bash reach 0x62720 180
+bash reach 0x815c0 127
+bash reach 0x48010 114
+bash reach 0x4c960 113
+bash reach 0x480a0 112
+bash reach 0x451d0 66
+bash reach 0x5f610 61
+bash reach 0x52300 49
+bash reach 0x53080 48
+binary pigz pigz bcb7dbfc19698bfde15f7bd6bd72d00c686c153e637f63edc97a8c2152dd5154
+pigz functions 222
+pigz exact 110
+pigz floor 7
+pigz unclassed 0
+pigz at-least 6
+pigz refused effects 10
+pigz refused rendering 95
+pigz cause ArgumentAreaEscapes 1
+pigz cause HandedOn/Floor 3
+pigz cause HandedOn/Indirect 1
+pigz cause UnresolvedTransfer 2
+pigz rootless 0
+pigz root ArgumentAreaEscapes 1
+pigz root HandedOn/Indirect 2
+pigz root UnresolvedTransfer 4
+pigz reach 0x402000 2
+pigz reach 0x4035e0 2
+pigz reach 0x403610 2
+pigz reach 0x4035a0 1
+binary bomb bomb 8849e033691d51426c0c91a76eeb0c346eddd37e8fdf21cd93acd16669f1b461
+bomb functions 65
+bomb exact 24
+bomb floor 14
+bomb unclassed 0
+bomb at-least 6
+bomb refused rendering 27
+bomb cause ArgumentAreaEscapes 1
+bomb cause HandedOn/Floor 6
+bomb cause HandedOn/Indirect 1
+bomb cause HandedOn/Unstated 4
+bomb cause UnresolvedTransfer 2
+bomb rootless 0
+bomb root ArgumentAreaEscapes 1
+bomb root HandedOn/Indirect 3
+bomb root HandedOn/Unstated 6
+bomb root UnresolvedTransfer 4
+bomb reach 0x400cbc 3
+bomb reach 0x40145c 3
+bomb reach 0x400ce0 2
+bomb reach 0x400d10 2
+bomb reach 0x400c90 1
+bomb reach 0x400f43 1
+bomb reach 0x40100c 1
+bomb reach 0x4015c4 1
+binary vim vim 9a7180dbee96b582bb41b9d2a44bfb9181b6561f8174b348c37ab7f66fee22ed
+vim functions 4701
+vim exact 1873
+vim floor 2618
+vim unclassed 0
+vim at-least 4899
+vim refused effects 5
+vim refused rendering 205
+vim cause ArgumentAreaEscapes 3
+vim cause ArgumentAreaRead 1
+vim cause ArgumentAreaUnplaced 3
+vim cause HandedOn/Floor 2234
+vim cause HandedOn/Indirect 527
+vim cause HandedOn/Stated 43
+vim cause HandedOn/Unstated 173
+vim cause Homed 12
+vim cause UnresolvedTransfer 133
+vim rootless 0
+vim root ArgumentAreaEscapes 5
+vim root ArgumentAreaRead 2
+vim root ArgumentAreaUnplaced 1329
+vim root HandedOn/Floor:exact 1630
+vim root HandedOn/Floor:refused 1332
+vim root HandedOn/Indirect 2210
+vim root HandedOn/Stated 1397
+vim root HandedOn/Unstated 1613
+vim root Homed 1369
+vim root UnresolvedTransfer 1535
+vim reach 0x21e140 1594
+vim reach 0x1136a0 1573
+vim reach 0x11ead0 1405
+vim reach 0x11d830 1386
+vim reach 0x1c4330 1374
+vim reach 0x177370 1370
+vim reach 0x222150 1363
+vim reach 0x177490 1362
+vim reach 0x1c43a0 1362
+vim reach 0x177730 1359
+binary 0pack 0pack 6fb075bec32b2822a2d9ea1f58f78cdb9c66b47cb94c908381383003f433e880
+0pack functions 8699
+0pack exact 3839
+0pack floor 4435
+0pack unclassed 0
+0pack at-least 8241
+0pack refused certificate 151
+0pack refused effects 12
+0pack refused rendering 262
+0pack cause ArgumentAreaEscapes 55
+0pack cause ArgumentAreaRead 6
+0pack cause ArgumentAreaUnplaced 12
+0pack cause HandedOn/Floor 2555
+0pack cause HandedOn/Indirect 700
+0pack cause HandedOn/Stated 2126
+0pack cause HandedOn/Unstated 579
+0pack cause RegisterRead 1
+0pack cause Unplaced/Aggregate 5
+0pack cause Unplaced/Float 3
+0pack cause Unplaced/Unsized 19
+0pack cause UnresolvedTransfer 267
+0pack rootless 0
+0pack root ArgumentAreaEscapes 153
+0pack root ArgumentAreaRead 12
+0pack root ArgumentAreaUnplaced 12
+0pack root HandedOn/Floor:exact 465
+0pack root HandedOn/Floor:refused 220
+0pack root HandedOn/Indirect 1482
+0pack root HandedOn/Stated 3095
+0pack root HandedOn/Unstated 1229
+0pack root RegisterRead 1
+0pack root Unplaced/Aggregate 5
+0pack root Unplaced/Float 5
+0pack root Unplaced/Unsized 40
+0pack root UnresolvedTransfer 994
+0pack reach 0x5eac10 503
+0pack reach 0x4af550 495
+0pack reach 0x5eaea0 492
+0pack reach 0x6002c0 472
+0pack reach 0x6003d0 471
+0pack reach 0x5fd840 468
+0pack reach 0x5f7670 466
+0pack reach 0x4de150 461
+0pack reach 0x5f8290 460
+0pack reach 0x5f8490 460
+binary pumasim pumasim 446d5a77b7aa3cd2139b22492919ebfa2fbcb3205208e12c5a5ed2a3454b13c2
+pumasim functions 15298
+pumasim exact 4043
+pumasim floor 10693
+pumasim unclassed 0
+pumasim at-least 21814
+pumasim refused certificate 22
+pumasim refused effects 17
+pumasim refused preparation 1
+pumasim refused rendering 522
+pumasim cause ArgumentAreaEscapes 56
+pumasim cause ArgumentAreaRead 9
+pumasim cause ArgumentAreaUnplaced 28
+pumasim cause HandedOn/Floor 8552
+pumasim cause HandedOn/Indirect 2163
+pumasim cause HandedOn/Stated 1909
+pumasim cause HandedOn/Unstated 442
+pumasim cause Homed 7
+pumasim cause UnresolvedTransfer 617
+pumasim rootless 0
+pumasim root ArgumentAreaEscapes 220
+pumasim root ArgumentAreaRead 12
+pumasim root ArgumentAreaUnplaced 40
+pumasim root HandedOn/Floor:exact 467
+pumasim root HandedOn/Floor:refused 248
+pumasim root HandedOn/Indirect 6710
+pumasim root HandedOn/Stated 8361
+pumasim root HandedOn/Unstated 2240
+pumasim root Homed 32
+pumasim root UnresolvedTransfer 2476
+pumasim reach 0x3f0010 2767
+pumasim reach 0x3e15c0 2548
+pumasim reach 0x3ef2b0 2052
+pumasim reach 0x3dc590 1920
+pumasim reach 0x3efcb0 1827
+pumasim reach 0x3f0070 1819
+pumasim reach 0x3effb0 1657
+pumasim reach 0x2deca0 1603
+pumasim reach 0x3f5f50 1514
+pumasim reach 0x3f6020 1381
+binary mtk-su mtk-su 40df2a7ed6800c89b25880e8830916634f94b586fffa5eef4772d1075c29c704
+mtk-su functions 66
+mtk-su exact 8
+mtk-su floor 8
+mtk-su unclassed 0
+mtk-su at-least 20
+mtk-su refused rendering 50
+mtk-su cause ArgumentAreaEscapes 1
+mtk-su cause HandedOn/Floor 3
+mtk-su cause HandedOn/Indirect 3
+mtk-su cause HandedOn/Unstated 1
+mtk-su cause UnresolvedTransfer 2
+mtk-su rootless 0
+mtk-su root ArgumentAreaEscapes 1
+mtk-su root HandedOn/Indirect 6
+mtk-su root HandedOn/Unstated 1
+mtk-su root UnresolvedTransfer 4
+mtk-su reach 0x7470 4
+mtk-su reach 0x76cc 3
+mtk-su reach 0x90f0 3
+mtk-su reach 0x1660 1
+mtk-su reach 0x8fc8 1
+binary libarm64.so libarm64.so 2e5ad4ee1125d97a0dde2fb445da9a622d33664b69c070bf117a2778f11df0a3
+libarm64.so functions 116
+libarm64.so exact 62
+libarm64.so floor 39
+libarm64.so unclassed 0
+libarm64.so at-least 99
+libarm64.so refused certificate 7
+libarm64.so refused rendering 8
+libarm64.so cause HandedOn/Floor 25
+libarm64.so cause HandedOn/Indirect 1
+libarm64.so cause HandedOn/Unstated 23
+libarm64.so cause UnresolvedTransfer 2
+libarm64.so rootless 0
+libarm64.so root HandedOn/Floor:exact 9
+libarm64.so root HandedOn/Floor:refused 7
+libarm64.so root HandedOn/Indirect 1
+libarm64.so root HandedOn/Unstated 29
+libarm64.so root UnresolvedTransfer 2
+libarm64.so reach 0x9650 9
+libarm64.so reach 0x6010 5
+libarm64.so reach 0x6554 5
+libarm64.so reach 0x7d60 5
+libarm64.so reach 0x81b4 4
+libarm64.so reach 0x5584 3
+libarm64.so reach 0x71d8 3
+libarm64.so reach 0xd0e0 3
+libarm64.so reach 0xe008 3
+libarm64.so reach 0x6788 2
+binary echo echo e13c88dadf12cfc1b99668dcaa11fb5c1e867126bb6ca0a492be3b01a5c3209a
+echo functions 20
+echo exact 4
+echo floor 6
+echo unclassed 0
+echo at-least 6
+echo refused rendering 10
+echo cause ArgumentAreaEscapes 1
+echo cause HandedOn/Floor 2
+echo cause HandedOn/Indirect 2
+echo cause UnresolvedTransfer 2
+echo rootless 0
+echo root ArgumentAreaEscapes 1
+echo root HandedOn/Indirect 3
+echo root UnresolvedTransfer 3
+echo reach 0x770 2
+echo reach 0x870 2
+echo reach 0x840 1
+echo reach 0x940 1
+binary ls ls 15fa1384580e3bf7b1e2b3354cfb149e5eb5ea8b23cc29ed78166b67a2c70b00
+ls functions 273
+ls exact 194
+ls floor 77
+ls unclassed 0
+ls at-least 214
+ls refused effects 2
+ls cause ArgumentAreaEscapes 1
+ls cause ArgumentAreaRead 1
+ls cause ArgumentAreaUnplaced 1
+ls cause HandedOn/Floor 59
+ls cause HandedOn/Indirect 9
+ls cause HandedOn/Stated 4
+ls cause HandedOn/Unstated 2
+ls cause Homed 2
+ls cause UnresolvedTransfer 6
+ls rootless 28
+ls root ArgumentAreaEscapes 1
+ls root ArgumentAreaRead 9
+ls root ArgumentAreaUnplaced 1
+ls root HandedOn/Floor:refused 1
+ls root HandedOn/Indirect 24
+ls root HandedOn/Stated 11
+ls root HandedOn/Unstated 2
+ls root Homed 13
+ls root UnresolvedTransfer 21
+ls reach 0xde80 11
+ls reach 0x15bb0 11
+ls reach 0xf1b0 9
+ls reach 0x15bd0 9
+ls reach 0xf270 8
+ls reach 0x15cc0 7
+ls reach 0xdeb0 4
+ls reach 0xe3f0 4
+ls reach 0x15650 4
+ls reach 0xe8c0 3
+binary ls-focal ls-focal 1e39354a6e481dac48375bfebb126fd96aed4e23bab3c53ed6ecf1c5e4d5736d
+ls-focal functions 387
+ls-focal exact 203
+ls-focal floor 74
+ls-focal unclassed 0
+ls-focal at-least 201
+ls-focal refused effects 1
+ls-focal refused rendering 109
+ls-focal cause ArgumentAreaEscapes 2
+ls-focal cause ArgumentAreaRead 1
+ls-focal cause ArgumentAreaUnplaced 1
+ls-focal cause HandedOn/Floor 58
+ls-focal cause HandedOn/Indirect 9
+ls-focal cause HandedOn/Stated 5
+ls-focal cause HandedOn/Unstated 1
+ls-focal cause Homed 2
+ls-focal cause UnresolvedTransfer 6
+ls-focal rootless 0
+ls-focal root ArgumentAreaEscapes 10
+ls-focal root ArgumentAreaRead 10
+ls-focal root ArgumentAreaUnplaced 1
+ls-focal root HandedOn/Floor:refused 2
+ls-focal root HandedOn/Indirect 25
+ls-focal root HandedOn/Stated 12
+ls-focal root HandedOn/Unstated 1
+ls-focal root Homed 14
+ls-focal root UnresolvedTransfer 48
+ls-focal reach 0x13470 28
+ls-focal reach 0xebd0 12
+ls-focal reach 0x169b0 12
+ls-focal reach 0xfee0 10
+ls-focal reach 0x169d0 10
+ls-focal reach 0xffa0 9
+ls-focal reach 0x16ac0 8
+ls-focal reach 0xec00 5
+ls-focal reach 0xf260 5
+ls-focal reach 0xf680 4
+binary ls-toybox ls-toybox 4adf0c5102e3f100506e08a5843dbbf45bfc769eb170cf13111d1c7cd14fd838
+ls-toybox functions 1148
+ls-toybox exact 438
+ls-toybox floor 381
+ls-toybox unclassed 0
+ls-toybox at-least 390
+ls-toybox refused effects 8
+ls-toybox refused rendering 321
+ls-toybox cause ArgumentAreaEscapes 2
+ls-toybox cause HandedOn/Floor 312
+ls-toybox cause HandedOn/Indirect 24
+ls-toybox cause HandedOn/Stated 96
+ls-toybox cause HandedOn/Unstated 51
+ls-toybox cause UnresolvedTransfer 2
+ls-toybox rootless 0
+ls-toybox root ArgumentAreaEscapes 3
+ls-toybox root HandedOn/Floor:exact 250
+ls-toybox root HandedOn/Floor:refused 2
+ls-toybox root HandedOn/Indirect 121
+ls-toybox root HandedOn/Stated 155
+ls-toybox root HandedOn/Unstated 68
+ls-toybox root UnresolvedTransfer 34
+ls-toybox reach 0x30e3c 119
+ls-toybox reach 0x30da8 85
+ls-toybox reach 0x30eb4 44
+ls-toybox reach 0x30f44 41
+ls-toybox reach 0x33e7c 38
+ls-toybox reach 0x2f8b4 34
+ls-toybox reach 0x32220 33
+ls-toybox reach 0x37fcc 23
+ls-toybox reach 0x368b4 19
+ls-toybox reach 0x30d20 17
+binary dwarf5-crash dwarf/dwarf5-crash e5ddecd53c53843ffd497383c027174f217dc1a22ea4ed846cc122cabdd2a6c8
+dwarf5-crash functions 11
+dwarf5-crash exact 3
+dwarf5-crash floor 6
+dwarf5-crash unclassed 0
+dwarf5-crash at-least 3
+dwarf5-crash refused rendering 2
+dwarf5-crash cause ArgumentAreaEscapes 1
+dwarf5-crash cause HandedOn/Floor 2
+dwarf5-crash cause HandedOn/Indirect 1
+dwarf5-crash cause UnresolvedTransfer 2
+dwarf5-crash rootless 0
+dwarf5-crash root ArgumentAreaEscapes 1
+dwarf5-crash root HandedOn/Indirect 1
+dwarf5-crash root UnresolvedTransfer 4
+dwarf5-crash reach 0x10a0 2
+dwarf5-crash reach 0x10d0 2
+dwarf5-crash reach 0x1000 1
+dwarf5-crash reach 0x1070 1
+binary rust_full analysis/rust_full 3e15518602e65e182df6a5f9f83e2e31e1d2c483eaaa82d2ba2314e1ce4fe018
+rust_full functions 551
+rust_full exact 165
+rust_full floor 312
+rust_full unclassed 0
+rust_full at-least 815
+rust_full refused rendering 74
+rust_full cause ArgumentAreaEscapes 3
+rust_full cause ArgumentAreaRead 2
+rust_full cause ArgumentAreaUnplaced 1
+rust_full cause HandedOn/Floor 241
+rust_full cause HandedOn/Indirect 65
+rust_full cause HandedOn/Stated 3
+rust_full cause HandedOn/Unstated 46
+rust_full cause Homed 1
+rust_full cause Unplaced/Aggregate 1
+rust_full cause Unplaced/Unsized 1
+rust_full cause UnresolvedTransfer 12
+rust_full rootless 0
+rust_full root ArgumentAreaEscapes 134
+rust_full root ArgumentAreaRead 6
+rust_full root ArgumentAreaUnplaced 48
+rust_full root HandedOn/Indirect 254
+rust_full root HandedOn/Stated 21
+rust_full root HandedOn/Unstated 116
+rust_full root Homed 1
+rust_full root Unplaced/Aggregate 1
+rust_full root Unplaced/Unsized 1
+rust_full root UnresolvedTransfer 26
+rust_full reach 0x1be30 177
+rust_full reach 0x13620 132
+rust_full reach 0xe290 68
+rust_full reach 0xe340 49
+rust_full reach 0x4790 48
+rust_full reach 0x1c1c0 19
+rust_full reach 0x8380 18
+rust_full reach 0x8a90 13
+rust_full reach 0xf685 13
+rust_full reach 0xef62 12

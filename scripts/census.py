@@ -19,6 +19,9 @@
                                                    from every function's pddj verdict, one session
                                                    per binary: fails on a counter that rises, and
                                                    with --bless writes one that fell
+  census.py floors --r2s R2S --bins DIR [--table FILE] [--bless]
+                                                   arity's floors over the survey corpus against
+                                                   scripts/census_floors.txt (D736); a moved row fails
   census.py contain --r2s R2S [--unchecked] [PATH...]
                                                    A1's containment (D730): `aa` then `afi` of every
                                                    function, one session per binary (a directory: its
@@ -367,10 +370,15 @@ def stated_counters(path=COUNTERS):
     return entries
 
 
-def session_records(binary, executable):
-    """Every function's `pddj` record in one analysed session, by address."""
-    listing = r2s(binary, "afl", executable)
-    addresses = [line.split()[0] for line in listing.splitlines() if line.startswith("0x")]
+def listed(binary, executable):
+    """The entries `afl` lists, in its order."""
+    return [line.split()[0] for line in r2s(binary, "afl", executable).splitlines() if line.startswith("0x")]
+
+
+def session_records(binary, executable, addresses=None):
+    """The `pddj` record of each of `addresses` (every function `afl` lists where none) in one analysed
+    session, by address."""
+    addresses = listed(binary, executable) if addresses is None else addresses
     script = "".join(f"?e {RECORD}\npddj @ {a}\n" for a in addresses)
     done = subprocess.run([executable, "-q", str(binary)], input=f"aa\n{script}q\n", capture_output=True,
                           text=True, errors="replace")
@@ -402,6 +410,170 @@ def counters(args):
                  if not COUNTER.match(line)]
         lines += [f"{name} {count}" for name, count in now.items()]
         Path(args.counters).write_text("\n".join(lines) + "\n")
+
+
+FLOORS = ROOT / "scripts/census_floors.txt"
+# The survey corpus, as radare2-testbins holds it at CI's TESTBINS_REF (`binary NAME PATH SHA256`).
+FLOOR_BINARY = re.compile(r"^binary (\S+) (\S+) ([0-9a-f]{64})$")
+FLOOR_ROW = re.compile(r"^(\S+) (\S+(?: \S+)?) (\d+)$")
+# A session's `aa` is paid once per shard: shards this size keep pumasim's listing to minutes.
+FLOOR_SHARD = 256
+# The floors past which a root's reach is listed by entry, largest first.
+FLOOR_ROOTS = 10
+
+
+def cause_kind(cause):
+    """`UnresolvedTransfer`, or a variant and its first payload's variant: `HandedOn/Floor`."""
+    if isinstance(cause, str):
+        return cause
+    (outer, inner), = cause.items()
+    if isinstance(inner, dict):
+        inner = next(iter(inner))
+    return f"{outer}/{inner}" if isinstance(inner, str) else outer
+
+
+def floor_roots(floors, others):
+    """Each floor's roots, as `(entry, kind)`: every floor it or its `HandedOn(Floor)` chain reaches
+    that carries a cause of another kind; a hand-on to an entry with no floor roots there as
+    `HandedOn/Floor:<exact|refused|unlisted>`, what `others` states of it. Tarjan's condensation,
+    then one union per edge in reverse topological order: O(F + E) visits, O(F * R) set work."""
+    edges = {f: sorted({c["HandedOn"]["Floor"] for c in causes if cause_kind(c) == "HandedOn/Floor"})
+             for f, causes in floors.items()}
+    own = {f: {(f, cause_kind(c)) for c in causes if cause_kind(c) != "HandedOn/Floor"}
+           for f, causes in floors.items()}
+    index, low, on, stack, roots = {}, {}, set(), [], {}
+    for start in sorted(floors):
+        if start in index:
+            continue
+        work = [(start, 0)]
+        while work:
+            node, at = work.pop()
+            if at == 0:
+                index[node] = low[node] = len(index)
+                stack.append(node)
+                on.add(node)
+            successors = [s for s in edges[node] if s in floors]
+            if at < len(successors):
+                work.append((node, at + 1))
+                successor = successors[at]
+                if successor not in index:
+                    work.append((successor, 0))
+                elif successor in on:
+                    low[node] = min(low[node], index[successor])
+                continue
+            for successor in successors:
+                if successor in on:
+                    low[node] = min(low[node], low[successor])
+            if low[node] == index[node]:
+                component = set()
+                while True:
+                    member = stack.pop()
+                    on.discard(member)
+                    component.add(member)
+                    if member == node:
+                        break
+                # Tarjan closes a component after every one it reaches: its successors' roots stand.
+                held = set()
+                for member in sorted(component):
+                    held |= own[member]
+                    held |= {(s, f"HandedOn/Floor:{others.get(s, 'unlisted')}") for s in edges[member]
+                             if s not in floors}
+                    held |= {r for s in edges[member] if s in floors and s not in component for r in roots[s]}
+                for member in component:
+                    roots[member] = held
+    return roots
+
+
+def floor_rows(records):
+    """One binary's arity table: functions, exact, floor, the sum of the floors' `at least`, each
+    refusal kind, each cause kind by the floors carrying it, each root kind by the floors whose
+    hand-on chain reaches it, the floors that reach no root (a hand-on cycle alone), and the
+    largest roots by reach."""
+    rows = collections.Counter(functions=len(records), exact=0, floor=0, unclassed=0)
+    rows["at-least"] = 0
+    floors, others = {}, {}
+    for address, record in sorted(records.items(), key=lambda item: int(item[0], 16)):
+        if record.get("refused"):
+            rows[f"refused {record['refused']['kind']}"] += 1
+            others[int(address, 16)] = "refused"
+            continue
+        arity = record["verdict"]["arity"]
+        rows["unclassed"] += arity.get("unclassed") is not None
+        if arity.get("floor") is None:
+            rows["exact"] += 1
+            others[int(address, 16)] = "exact"
+            continue
+        rows["floor"] += 1
+        rows["at-least"] += arity["floor"]["at_least"]
+        floors[int(address, 16)] = arity["floor"]["causes"]
+    carried = collections.Counter(kind for causes in floors.values() for kind in {cause_kind(c) for c in causes})
+    roots = floor_roots(floors, others)
+    rooted = collections.Counter(kind for held in roots.values() for kind in {kind for _, kind in held})
+    rows = {**{row: rows[row] for row in ("functions", "exact", "floor", "unclassed", "at-least")},
+            **{row: count for row, count in sorted(rows.items()) if row.startswith("refused ")},
+            **{f"cause {kind}": count for kind, count in sorted(carried.items())},
+            "rootless": sum(not held for held in roots.values()),
+            **{f"root {kind}": count for kind, count in sorted(rooted.items())}}
+    reach = collections.Counter(entry for held in roots.values() for entry in {e for e, _ in held})
+    for entry, count in sorted(reach.items(), key=lambda item: (-item[1], item[0]))[:FLOOR_ROOTS]:
+        rows[f"reach {entry:#x}"] = count
+    return rows
+
+
+def stated_floors(path):
+    """The committed table: each binary's path and sha256, and its rows, in the file's order."""
+    binaries, rows = {}, {}
+    for number, line in enumerate(Path(path).read_text().splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        if found := FLOOR_BINARY.match(line):
+            binaries[found[1]] = (found[2], found[3])
+        elif (found := FLOOR_ROW.match(line)) and found[1] in binaries:
+            rows.setdefault(found[1], {})[found[2]] = int(found[3])
+        else:
+            sys.exit(f"{path}:{number}: neither `binary NAME PATH SHA256` nor `NAME ROW COUNT` of a stated binary")
+    return binaries, rows
+
+
+def floors(args):
+    """Arity's floors over the survey corpus against the committed table (ROADMAP D736): any moved
+    row fails, the binaries' bytes are checked first, and --bless writes the rows measured."""
+    binaries, held = stated_floors(args.table)
+    paths = {}
+    for name, (relative, sha) in binaries.items():
+        path = Path(args.bins) / relative
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != sha:
+            sys.exit(f"floors: {path} is not the {name} the table states ({sha[:12]})")
+        paths[name] = path
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+        listings = dict(zip(paths, pool.map(lambda name: listed(paths[name], args.r2s), paths)))
+        shards = [(name, listing[at:at + FLOOR_SHARD]) for name, listing in listings.items()
+                  for at in range(0, len(listing), FLOOR_SHARD)]
+        answered = list(pool.map(lambda shard: session_records(paths[shard[0]], args.r2s, shard[1]), shards))
+    records = {name: {} for name in paths}
+    for (name, _), answers in zip(shards, answered):
+        records[name].update(answers)
+    now = {name: floor_rows(records[name]) for name in paths}
+    moved = []
+    for name in paths:
+        for row in sorted(set(now[name]) | set(held.get(name, {}))):
+            was, is_ = held.get(name, {}).get(row), now[name].get(row)
+            if was != is_:
+                moved.append(f"{name} {row}: {'-' if was is None else was} -> {'-' if is_ is None else is_}")
+    for name in paths:
+        print(f"{name}: {now[name]['functions']} functions, {now[name]['exact']} exact, "
+              f"{now[name]['floor']} floors (at least {now[name]['at-least']} in all)")
+    print("".join(f"  moved: {line}\n" for line in moved), end="")
+    if args.bless:
+        kept = [line for line in Path(args.table).read_text().splitlines()
+                if not line.strip() or line.startswith("#")]
+        body = []
+        for name, (relative, sha) in binaries.items():
+            body.append(f"binary {name} {relative} {sha}")
+            body += [f"{name} {row} {count}" for row, count in now[name].items()]
+        Path(args.table).write_text("\n".join([*kept, *body]) + "\n")
+    elif moved:
+        sys.exit(f"floors: {len(moved)} rows moved from {args.table}; judge each, then --bless")
 
 
 def causes(path=CAUSES):
@@ -1207,6 +1379,12 @@ def main():
     p.add_argument("--bless", action="store_true")
     p.add_argument("binaries", nargs="*")
     p.set_defaults(func=counters)
+    p = sub.add_parser("floors")
+    p.add_argument("--r2s", required=True)
+    p.add_argument("--bins", required=True)
+    p.add_argument("--table", default=FLOORS)
+    p.add_argument("--bless", action="store_true")
+    p.set_defaults(func=floors)
     p = sub.add_parser("contain")
     p.add_argument("--r2s", required=True)
     p.add_argument("--unchecked", action="store_true")
