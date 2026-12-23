@@ -1147,11 +1147,16 @@ impl Literal {
     }
 
     /// The same program with a data section, where a write can put a string.
-    pub(crate) fn with_data(mut self) -> Self {
+    pub(crate) fn with_data(self) -> Self {
+        self.with_data_of(8)
+    }
+
+    /// [`Self::with_data`] with `vsize` bytes of data at `TEXT`.
+    pub(crate) fn with_data_of(mut self, vsize: u64) -> Self {
         self.container.sections.push(Section {
             name: ".data".to_owned(),
             vaddr: TEXT,
-            vsize: 8,
+            vsize,
             role: SectionRole::Data,
             loaded: true,
             ..Section::default()
