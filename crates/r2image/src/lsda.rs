@@ -8,9 +8,8 @@ use r2abi::statement::unwind::{LandingPadRow, LsdaRefusal};
 /// `DW_EH_PE_omit` (GCC `libgcc/unwind-pe.h`).
 const OMIT: u8 = 0xff;
 
-/// The records of the table at `at` (its bytes `bytes`) for the frame covering `frame`, in an
-/// image of `pointer`-byte pointers: absolute, in table order, which must be sorted and disjoint.
-/// O(table bytes).
+/// The table at `at` (bytes `bytes`) of the frame `frame`, `pointer`-byte pointers: its records,
+/// absolute, in table order, which must be sorted and disjoint. O(table bytes).
 pub(crate) fn call_sites(
     bytes: &[u8],
     at: u64,
@@ -383,8 +382,9 @@ mod tests {
         /// table is refused: a short table is never read as one with fewer pads.
         #[test]
         fn a_table_reads_as_written_and_no_prefix_reads(
-            (format, records, little, pointer) in table(),
+            written in table(),
         ) {
+            let (format, records, little, pointer) = written;
             let start = 0x40_0000;
             let (bytes, rows, span) = encode(format, &records, start, little, pointer);
             let frame = start..start + span + 1;

@@ -1,6 +1,5 @@
-//! What a frame's language-specific data area states (ROADMAP D845): r2image parses the call-site
-//! table under its personality's cited row and infers nothing (doc/adr-radare2-function-walk.md,
-//! "Unwind edges as built").
+//! What a frame's LSDA states (D845): r2image parses the call-site table under its personality's
+//! cited row and infers nothing (doc/adr-radare2-function-walk.md, "Unwind edges as built").
 
 use std::ops::Range;
 
@@ -154,6 +153,46 @@ mod tests {
         assert!(truncated.rows().is_empty());
         let unstated = LsdaRead::PersonalityUnstated.unwind(0x14);
         assert_eq!(unstated, Unwind::Unread(UnwindGap::PersonalityUnstated));
+    }
+
+    /// Only a record with a pad names one; only a read table has rows.
+    #[test]
+    fn a_pad_is_named_only_by_a_record_with_one() {
+        let read = table(1);
+        assert_eq!(read.unwind(0x14).pad(), Some(0x40));
+        assert_eq!(read.unwind(0x30).pad(), None);
+        assert_eq!(read.rows().len(), 2);
+        assert!(LsdaRead::Refused(LsdaRefusal::Length).rows().is_empty());
+    }
+
+    /// A pad outside every frame refuses its table; one inside keeps it, and placing the image
+    /// moves every row and keeps an unread entry's gap.
+    #[test]
+    fn a_stray_pad_refuses_its_table_and_placement_moves_every_row() {
+        use crate::frames::{FrameEntry, UnwindFrame, UnwindFrames};
+        let frame = |start, lsda| UnwindFrame {
+            start,
+            end: start + 0x100,
+            saves: Default::default(),
+            entry: FrameEntry::Called,
+            lsda,
+        };
+        let mut frames = UnwindFrames::default();
+        frames.insert(frame(0, table(1)));
+        let mut stray = table(1);
+        if let LsdaRead::Read { rows, .. } = &mut stray {
+            rows[1].landing_pad = Some(0x9000);
+        }
+        frames.insert(frame(0x1000, stray));
+        frames.entry_unread();
+        frames.seal_pads();
+        assert_eq!(frames.at(0).map(|frame| frame.lsda.rows().len()), Some(2));
+        let refused = LsdaRead::Refused(LsdaRefusal::PadOutsideFrames);
+        assert_eq!(frames.at(0x1000).map(|frame| &frame.lsda), Some(&refused));
+        let moved = frames.moved(|address| address + 0x40_0000);
+        assert_eq!(moved.unwind(0x40_0014).pad(), Some(0x40_0040));
+        let gap = Unwind::Unread(UnwindGap::EntryUnread);
+        assert_eq!(moved.unwind(0x50_0000), gap);
     }
 
     /// An address no frame covers is unframed only while every entry of the CFI read.

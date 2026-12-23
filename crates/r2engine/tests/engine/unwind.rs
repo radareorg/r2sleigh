@@ -179,3 +179,17 @@ fn a_pads_bytes_and_opaque_call_join_the_surveyed_body() {
     assert_eq!(surveyed(None), (9, Some(0)));
     assert_eq!(surveyed(read()), (9 + 5, Some(1)));
 }
+
+/// A worker's walk reads a call's pad from the same statement the database thread does (D845).
+#[test]
+#[cfg(feature = "pool_faults")]
+fn a_worker_s_walk_joins_the_pad_the_lsda_states() {
+    let functions = [("outer", BASE, 0xe), ("callee", CALLEE, 6)];
+    let literal = Literal::of_code(UNWINDING_OPAQUE, &functions);
+    let literal = literal.unwinding_to(BASE..BASE + 0xe, read().expect("a table"));
+    let mut program = OpenProgram::of(literal);
+    program.set_threads(4).expect("the pool starts");
+    program.set_apart(r2engine::pool::Apart::Everywhere);
+    let extent = program.function_extents().expect("surveyed")[&BASE];
+    assert_eq!(extent.bytes, 9 + 5);
+}
