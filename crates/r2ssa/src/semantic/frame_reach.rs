@@ -263,10 +263,13 @@ pub(crate) fn escape_spans(
         crate::graph::InstPayload::Op(op) => Some(op),
         crate::graph::InstPayload::Phi { .. } => None,
     }) {
+        // Any cell access shows where a place starts and how wide it is: an atomic, linked or
+        // guarded one names its place as a plain one does (WIP-1).
         let semantics = op.semantics();
-        let cell = semantics.stated_memory().and_then(crate::MemoryEffect::cell);
-        let Some((address, accessed)) = cell.filter(|cell| cell.is_plain()).map(|c| (*c.addr, *c.width))
-        else {
+        let cell = semantics
+            .stated_memory()
+            .and_then(crate::MemoryEffect::cell);
+        let Some((address, accessed)) = cell.map(|c| (*c.addr, *c.width)) else {
             continue;
         };
         if let (Some(at), Some(value)) = (offset(address), graph.value(accessed)) {
@@ -335,9 +338,11 @@ fn unplaced_points<'p>(
     (points.opaque.iter())
         .filter(|access| {
             let op = graph.inst_for_op(access.op).and_then(|inst| graph.op(inst));
+            // An access no address places (a block, whose extent is data dependent) is unplaced.
             op.is_some_and(|op| {
-                (access_addresses(op).iter())
-                    .any(|(value, _)| entry_offset(facts, *value).is_none())
+                let addresses = access_addresses(op);
+                addresses.is_empty()
+                    || (addresses.iter()).any(|(value, _)| entry_offset(facts, *value).is_none())
             })
         })
         .filter_map(|access| match &access.origin {

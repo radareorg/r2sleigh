@@ -42,8 +42,8 @@ pub(crate) fn collect_access_summaries(
             let op = &graph.named_op(op);
             let mut uses = Vec::new();
             let mut defs = Vec::new();
-            match &op.semantics().memory {
-                r2source::Known::Held(fact) => match fact.value {
+            match op.semantics().placed() {
+                Ok(effect) => match *effect {
                     crate::MemoryEffect::Cell(cell) => {
                         let location = memory_location_for_addr(
                             prep_facts,
@@ -68,17 +68,20 @@ pub(crate) fn collect_access_summaries(
                 },
                 // Every call may read and write whatever has escaped, whether or not a call site
                 // certifies it: leaving one out made two reads around it one memory version.
-                r2source::Known::Unknown(crate::UnplacedEffect::Callee) => {
+                Err(Some(crate::UnplacedEffect::Callee)) => {
                     let locations = call_locations(object_model, inst_id);
                     uses.extend(locations.iter().cloned());
                     defs.extend(locations);
                 }
                 // What a user operation, an allocation or an unknown instruction touches is
                 // D824's to version.
-                r2source::Known::Unknown(
-                    crate::UnplacedEffect::UserOperation { .. }
-                    | crate::UnplacedEffect::Allocation
-                    | crate::UnplacedEffect::Unimplemented,
+                Err(
+                    Some(
+                        crate::UnplacedEffect::UserOperation { .. }
+                        | crate::UnplacedEffect::Allocation
+                        | crate::UnplacedEffect::Unimplemented,
+                    )
+                    | None,
                 ) => {}
             }
             if !uses.is_empty() || !defs.is_empty() {

@@ -347,8 +347,7 @@ fn reenters(
 
 /// Whether an operation only computes a value: no memory, no control, no fault.
 fn is_value(op: &SSAOp<VarId>) -> bool {
-    let semantics = op.semantics();
-    semantics.is_pure() && semantics.faults == crate::Faults::Never
+    op.semantics().is_pure()
 }
 
 #[cfg(test)]

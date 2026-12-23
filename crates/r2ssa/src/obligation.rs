@@ -2084,8 +2084,8 @@ fn seed_direct_obligations(
     let last_input = || graph.inputs(inst.id).last().copied();
     let (mut ordering, mut atomic, mut predicate) = (None, false, None);
     let mut unmodelled = semantics.registers.reads == RegisterReads::Unstated;
-    match &semantics.memory {
-        r2source::Known::Held(fact) => match fact.value {
+    match semantics.placed() {
+        Ok(effect) => match *effect {
             MemoryEffect::None => {}
             // A block operation is not a structured access, so it owns what it reads and writes
             // over its extent.
@@ -2138,13 +2138,16 @@ fn seed_direct_obligations(
                 }
             },
         },
-        r2source::Known::Unknown(UnplacedEffect::Callee) => {
+        Err(Some(UnplacedEffect::Callee)) => {
             seed_instruction(inst.id, Kind::Call, Component::Whole, required);
         }
-        r2source::Known::Unknown(
-            UnplacedEffect::UserOperation { .. }
-            | UnplacedEffect::Allocation
-            | UnplacedEffect::Unimplemented,
+        Err(
+            Some(
+                UnplacedEffect::UserOperation { .. }
+                | UnplacedEffect::Allocation
+                | UnplacedEffect::Unimplemented,
+            )
+            | None,
         ) => unmodelled = true,
     }
     if atomic {
@@ -2168,6 +2171,10 @@ fn seed_direct_obligations(
             predicate = Some((last_input(), Component::Whole));
             true
         }
+        ControlEffect::Unlisted => {
+            unmodelled = true;
+            false
+        }
         ControlEffect::Falls | ControlEffect::Return { .. } | ControlEffect::Trap => false,
     };
     if let Some((guard, component)) = predicate {
@@ -2186,14 +2193,20 @@ fn seed_direct_obligations(
         seed_instruction(inst.id, Kind::ControlTransfer, Component::Whole, required);
     }
     match semantics.control {
-        ControlEffect::Falls | ControlEffect::Transfer(_) | ControlEffect::Switch { .. } => {}
+        ControlEffect::Falls
+        | ControlEffect::Unlisted
+        | ControlEffect::Transfer(_)
+        | ControlEffect::Switch { .. } => {}
         ControlEffect::Return { .. } => {
             seed_instruction(inst.id, Kind::Return, Component::Whole, required);
         }
         ControlEffect::Trap => seed_instruction(inst.id, Kind::Trap, Component::Whole, required),
     }
-    if semantics.faults == Faults::OnZeroDivisor {
-        seed_instruction(inst.id, Kind::Trap, Component::Whole, required);
+    // An access's fault is its access's, which C's dereference keeps; an unstated one is owed by
+    // the call or the unmodelled op seeded above.
+    match semantics.faults {
+        Faults::OnZeroDivisor => seed_instruction(inst.id, Kind::Trap, Component::Whole, required),
+        Faults::Never | Faults::OnAccess | Faults::Unstated => {}
     }
     if unmodelled {
         unsupported.insert(inst.id);

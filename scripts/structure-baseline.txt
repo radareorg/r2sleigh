@@ -1,11 +1,11 @@
 too_many_arguments 65
-too_many_lines 232
+too_many_lines 231
 cognitive_complexity 17
-excessive_nesting 412
+excessive_nesting 405
 redundant_clone 0
 assigning_clones 2
 needless_pass_by_ref_mut 0
 clone_on_ref_ptr 2
 mut_mut 0
-long_comments 2216
+long_comments 2211
 tuple_params 285

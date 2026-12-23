@@ -274,7 +274,7 @@ fn update_lattice(
 /// What SCCP gives no value: anything but an operation computed from its operands alone.
 #[cfg_attr(test, mutants::skip)] // `eval_const_op` folds none of these either; it spares the walk.
 pub(super) fn opaque(op: &Op) -> bool {
-    !op.semantics().is_pure()
+    !op.semantics().computes_from_operands()
 }
 
 fn evaluate_op_sccp(
@@ -1239,10 +1239,7 @@ fn fuse_compare_chains_in_function(func: &mut SSAFunction, stats: &mut Optimizat
         }
         let (last, body) = block.ops().split_last()?;
         // The fused head runs the link on every case path, so nothing in it may fault.
-        let pure = body.iter().all(|op| {
-            let semantics = op.semantics();
-            semantics.is_pure() && semantics.faults == crate::Faults::Never
-        });
+        let pure = body.iter().all(|op| op.semantics().is_pure());
         pure.then(|| last.clone())
     };
     // Each block's test and link, read once: a refused chain is walked again from each of its
