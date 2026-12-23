@@ -125,7 +125,9 @@ impl Relro {
 /// states, never guessed from a name's spelling beyond the mangling its symbol table records.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SourceLanguage {
+    /// Nothing the container holds states one (I4, D837): C only under `Premise::SourceLanguageC`.
     #[default]
+    Unknown,
     C,
     Cpp,
     Rust,
@@ -138,9 +140,10 @@ pub enum SourceLanguage {
 }
 
 impl SourceLanguage {
-    /// As radare2's `i` spells it.
+    /// As radare2's `i` spells it; `unknown` where nothing states one, which radare2 spells `c`.
     pub const fn spelled(self) -> &'static str {
         match self {
+            Self::Unknown => "unknown",
             Self::C => "c",
             Self::Cpp => "c++",
             Self::Rust => "rust",
@@ -1084,6 +1087,14 @@ mod tests {
         );
         assert_eq!(container.loader_write_at(0x20), None);
         assert_eq!(container.written_ranges(), [0x10..0x20, 0x40..0x48]);
+    }
+
+    /// D837: a language nothing states is spelled apart from C; radare2's `c` is its spelling of C.
+    #[test]
+    fn an_unknown_language_is_not_spelled_c() {
+        assert_eq!(SourceLanguage::default(), SourceLanguage::Unknown);
+        assert_eq!(SourceLanguage::Unknown.spelled(), "unknown");
+        assert_eq!(SourceLanguage::C.spelled(), "c");
     }
 
     #[test]

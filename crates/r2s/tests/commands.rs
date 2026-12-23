@@ -1082,8 +1082,9 @@ fn the_image_reports_what_the_container_states() {
     assert!(run.ok, "{}", run.out);
     assert!(run.out.contains("format   elf64\n"), "{}", run.out);
     assert!(run.out.contains("x86"), "{}", run.out);
-    // The fixture is C, which its compile units state (LP0), spelled as radare2 does.
-    assert!(run.out.contains("lang     c\n"), "{}", run.out);
+    // The fixture has no compile units and nothing else states its language, so it is unknown,
+    // never C by default (D837).
+    assert!(run.out.contains("lang     unknown\n"), "{}", run.out);
 }
 
 /// What the listing states beyond its text; the listings themselves are golden files in

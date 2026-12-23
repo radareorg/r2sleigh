@@ -24,3 +24,18 @@ fn build_information_states_go_whatever_its_version_says() {
     assert_eq!(languages.go_version, None);
     assert_eq!(languages.program, SourceLanguage::Go);
 }
+
+/// D837: C compile units state C; the same image stripped states no language, which is unknown.
+#[test]
+fn only_a_compile_unit_states_c() {
+    let language = |bytes: &[u8]| {
+        let image = r2image::Image::parse(bytes.to_vec()).expect("the fixture parses");
+        image.container().languages.program
+    };
+    assert_eq!(
+        language(include_bytes!("data/dwarf_prototypes.elf")),
+        SourceLanguage::C
+    );
+    let stripped = include_bytes!("data/dwarf_prototypes_stripped.elf");
+    assert_eq!(language(stripped), SourceLanguage::Unknown);
+}

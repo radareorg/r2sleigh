@@ -242,6 +242,7 @@ struct Stated {
     objc: bool,
     cil: bool,
     cpp: bool,
+    c: bool,
 }
 
 impl Stated {
@@ -293,6 +294,7 @@ impl Stated {
             cpp: cpp_import
                 || libraries.iter().any(|library| cpp_runtime(library))
                 || unit(SourceLanguage::Cpp),
+            c: unit(SourceLanguage::C),
         }
     }
 
@@ -304,12 +306,13 @@ impl Stated {
             SourceLanguage::ObjectiveC => self.objc,
             SourceLanguage::Cil => self.cil,
             SourceLanguage::Cpp => self.cpp,
-            _ => false,
+            SourceLanguage::C => self.c,
+            SourceLanguage::Unknown => false,
         }
     }
 
     /// The program's language as radare2 reads it: Go, then Rust, Swift, Objective-C, CIL, C++,
-    /// else C.
+    /// then C where a compile unit states it, else unknown (I4, D837).
     fn program(&self) -> SourceLanguage {
         [
             SourceLanguage::Go,
@@ -318,10 +321,11 @@ impl Stated {
             SourceLanguage::ObjectiveC,
             SourceLanguage::Cil,
             SourceLanguage::Cpp,
+            SourceLanguage::C,
         ]
         .into_iter()
         .find(|language| self.states(*language))
-        .unwrap_or(SourceLanguage::C)
+        .unwrap_or(SourceLanguage::Unknown)
     }
 }
 
