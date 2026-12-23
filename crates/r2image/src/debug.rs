@@ -68,6 +68,8 @@ struct Die {
 struct Units<'d, 'a> {
     dwarf: &'d gimli::Dwarf<Slice<'a>>,
     units: Vec<gimli::Unit<Slice<'a>>>,
+    /// Each unit's `DW_AT_language`, by its index in `units`.
+    languages: Vec<Option<gimli::DwLang>>,
     /// Where each `.debug_info` unit begins, in order, for `DW_FORM_ref_addr`.
     info: Vec<(usize, usize)>,
     /// The type each type unit defines, by its signature, for
@@ -80,6 +82,7 @@ impl<'d, 'a> Units<'d, 'a> {
         let mut loaded = Self {
             dwarf,
             units: Vec::new(),
+            languages: Vec::new(),
             info: Vec::new(),
             signatures: BTreeMap::new(),
         };
@@ -121,7 +124,38 @@ impl<'d, 'a> Units<'d, 'a> {
                 },
             );
         }
+        let language = {
+            let mut entries = unit.entries();
+            match entries.next_dfs().ok().flatten() {
+                Some(root) => match root.attr_value(gimli::DW_AT_language) {
+                    Some(AttributeValue::Language(language)) => Some(language),
+                    _ => None,
+                },
+                None => None,
+            }
+        };
+        self.languages.push(language);
         self.units.push(unit);
+    }
+
+    /// The lower bound a subrange in `die`'s unit has where it states none (DWARF 5 §5.13, Table
+    /// 7.17, and the DWARF language registry's later rows); `None` for an unlisted language (I7).
+    fn default_lower_bound(&self, die: Die) -> Option<u64> {
+        let language = (*self.languages.get(die.unit)?)?;
+        let registry = match language {
+            gimli::DW_LANG_Kotlin
+            | gimli::DW_LANG_Zig
+            | gimli::DW_LANG_Crystal
+            | gimli::DW_LANG_C_plus_plus_17
+            | gimli::DW_LANG_C_plus_plus_20
+            | gimli::DW_LANG_C17 => Some(0),
+            gimli::DW_LANG_Fortran18 | gimli::DW_LANG_Ada2005 | gimli::DW_LANG_Ada2012 => Some(1),
+            _ => None,
+        };
+        let table = language
+            .default_lower_bound()
+            .and_then(|it| u64::try_from(it).ok());
+        table.or(registry)
     }
 
     fn entry(&self, die: Die) -> Option<Entry<'a>> {
@@ -527,24 +561,28 @@ impl Reader<'_, '_, '_> {
         }
     }
 
-    /// A dimension's element count, where it is a constant.
+    /// A dimension's element count, where it is a constant. A bound stated as anything but a
+    /// constant (an expression, a variable's reference) refuses the count, never defaults (I7).
     fn count(&mut self, subrange: Die) -> Option<u64> {
-        if let Some(count) = self.udata(subrange, gimli::DW_AT_count) {
-            return Some(count);
+        if let Some(count) = self.bound(subrange, gimli::DW_AT_count) {
+            return u64::try_from(count?).ok();
         }
-        let upper = self.attr(subrange, gimli::DW_AT_upper_bound)?.1;
-        let lower = self.udata(subrange, gimli::DW_AT_lower_bound).unwrap_or(0);
-        // A GNU zero-length array states its upper bound as minus one.
-        let upper = match upper {
-            AttributeValue::Sdata(value) => value,
-            other => i64::try_from(other.udata_value()?).ok()?,
+        let upper = self.bound(subrange, gimli::DW_AT_upper_bound)??;
+        let lower = match self.bound(subrange, gimli::DW_AT_lower_bound) {
+            Some(lower) => lower?,
+            None => i64::try_from(self.units.default_lower_bound(subrange)?).ok()?,
         };
-        u64::try_from(
-            upper
-                .checked_add(1)?
-                .checked_sub(i64::try_from(lower).ok()?)?,
-        )
-        .ok()
+        u64::try_from(upper.checked_sub(lower)?.checked_add(1)?).ok()
+    }
+
+    /// A subrange bound: `None` where the entry states none, `Some(None)` where it states one
+    /// that is not a constant. Signed, as a GNU zero-length array's upper bound is minus one.
+    fn bound(&mut self, subrange: Die, name: DwAt) -> Option<Option<i64>> {
+        let (_, value) = self.attr(subrange, name)?;
+        Some(match value {
+            AttributeValue::Sdata(value) => Some(value),
+            other => other.udata_value().and_then(|it| i64::try_from(it).ok()),
+        })
     }
 
     /// A subprogram's or subroutine type's `DW_AT_calling_convention`; none is `Normal`.

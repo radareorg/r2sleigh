@@ -21,6 +21,8 @@ pub(crate) struct Loaded {
     pub relocations: Vec<Relocation>,
     /// What the loader writes, sorted by place and disjoint.
     pub writes: Vec<LoaderWrite>,
+    /// Each table the container states the loader applies that went unread (D840).
+    pub unread: Vec<&'static str>,
     pub import_stubs: Vec<ImportStub>,
     /// Where each record of a relocatable object resolves, by its place, sorted: what the call-frame reader relocates through.
     pub targets: Vec<(u64, u64)>,
@@ -37,6 +39,7 @@ pub(crate) fn read(
     pe: Option<&crate::pe::Read>,
 ) -> Loaded {
     let relocatable = file.kind() == object::ObjectKind::Relocatable;
+    let mut unread = Vec::new();
     let (relocations, writes, ranges, import_stubs) = match file {
         object::File::Elf32(_) | object::File::Elf64(_) if relocatable => {
             let at = |index| {
@@ -52,6 +55,7 @@ pub(crate) fn read(
             return Loaded {
                 relocations: linked.relocations,
                 writes: composed(linked.writes, Vec::new()),
+                unread,
                 import_stubs: linked.stubs,
                 targets: linked.targets,
             };
@@ -63,26 +67,36 @@ pub(crate) fn read(
             Vec::new(),
         ),
         object::File::Elf32(_) | object::File::Elf64(_) => {
-            let (relocations, writes, ranges) = elf::read(file, pointer);
-            (relocations, writes, ranges, Vec::new())
+            let applied = elf::read(file, pointer);
+            unread = applied.unread;
+            (
+                applied.relocations,
+                applied.writes,
+                applied.ranges,
+                Vec::new(),
+            )
         }
         object::File::MachO32(_) | object::File::MachO64(_) => {
             let read = macho::read(file, data);
             (read.relocations, read.writes, read.ranges, read.stubs)
         }
         _ => match pe {
-            Some(pe) => (
-                Vec::new(),
-                pe_imports(pe, pointer),
-                pe.written.clone(),
-                Vec::new(),
-            ),
+            Some(pe) => {
+                unread.extend(pe.unread.iter().copied());
+                (
+                    Vec::new(),
+                    pe_imports(pe, pointer),
+                    pe.written.clone(),
+                    Vec::new(),
+                )
+            }
             None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
         },
     };
     Loaded {
         relocations,
         writes: composed(writes, ranges),
+        unread,
         import_stubs,
         targets: Vec::new(),
     }

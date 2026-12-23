@@ -162,6 +162,7 @@ impl Placement {
             relocations,
             import_stubs,
             loader_writes,
+            unread_loader_tables,
             entries,
             sealed,
             loader_tables,
@@ -198,6 +199,7 @@ impl Placement {
                 .map(|stub| self.stub(stub))
                 .collect(),
             loader_writes,
+            unread_loader_tables,
             entries: entries.into_iter().map(|entry| self.entry(entry)).collect(),
             sealed: (sealed.into_iter())
                 .map(|range| self.at(range.start)..self.at(range.end))
@@ -524,6 +526,7 @@ mod tests {
                 ),
             ],
             loader_tables: vec![0..0x40, 0x1000..0x1100],
+            unread_loader_tables: vec!["DT_RELA"],
             languages: Languages {
                 program: crate::statement::SourceLanguage::Go,
                 go_versions: Some(crate::statement::GoVersions::exactly((1, 21))),
@@ -545,7 +548,8 @@ mod tests {
         assert_eq!(sections, [BIAS + 0x100, 0]);
         let tables = [BIAS..BIAS + 0x40, BIAS + 0x1000..BIAS + 0x1100];
         assert_eq!(placed.loader_tables, tables);
-        // The Go releases the container admits are not places.
+        // What the container states it could not read, and the Go releases, are not places.
+        assert_eq!(placed.unread_loader_tables, ["DT_RELA"]);
         let go_1_21 = Some(crate::statement::GoVersions::exactly((1, 21)));
         assert_eq!(placed.languages.go_versions, go_1_21);
         let symbols: Vec<_> = placed.symbols.iter().map(|s| s.vaddr).collect();

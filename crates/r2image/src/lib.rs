@@ -1086,6 +1086,7 @@ impl Image {
         let loader::Loaded {
             relocations,
             writes: loader_writes,
+            unread: unread_loader_tables,
             import_stubs,
             targets,
         } = loader::read(
@@ -1234,6 +1235,7 @@ impl Image {
                 entries,
                 sealed,
                 loader_tables,
+                unread_loader_tables,
                 security_cookie,
                 posture,
                 libraries,
