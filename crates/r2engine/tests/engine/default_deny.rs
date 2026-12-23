@@ -587,3 +587,34 @@ fn a_fill_from_below_a_slot_joins_it_to_the_filled_object() {
         .collect::<Vec<_>>();
     assert!(!offsets.contains(&-0x18), "{:?}", info.locals);
 }
+
+/// `f: sub rsp, 0x28`, `access` at `[rsp + 0x10]`, `lea rdi, [rsp + 0x14]; call r11`, then
+/// `mov eax, [rsp + 0x10]; add rsp, 0x28; ret`: the call is handed an address inside the place.
+fn interior_address_after(access: &[u8]) -> (Literal, u64) {
+    let code = [
+        &[0x48, 0x83, 0xec, 0x28][..],
+        access,
+        &[0x48, 0x8d, 0x7c, 0x24, 0x14, 0x41, 0xff, 0xd3],
+        &[0x8b, 0x44, 0x24, 0x10, 0x48, 0x83, 0xc4, 0x28, 0xc3],
+    ]
+    .concat();
+    let functions = [("f", BASE, code.len() as u64)];
+    (Literal::of_code(Box::leak(code.into()), &functions), BASE)
+}
+
+/// An atomic access names where its place starts as a plain store does, so the run an interior
+/// address opens starts at the place and its extent is proven, not assumed (WIP-1, D841).
+#[test]
+fn an_atomic_access_starts_its_place_as_a_plain_one_does() {
+    let plain = rendered(interior_address_after(&[0x48, 0x89, 0x74, 0x24, 0x10]));
+    assert!(!plain.contains("frame extent"), "{plain}");
+    for access in [
+        &[0x48, 0x87, 0x74, 0x24, 0x10][..], // xchg [rsp + 0x10], rsi
+        &[0xf0, 0x48, 0x0f, 0xc1, 0x74, 0x24, 0x10][..], // lock xadd [rsp + 0x10], rsi
+    ] {
+        let atomic = rendered(interior_address_after(access));
+        assert!(atomic.contains("r2sleigh_atomic_"), "{atomic}");
+        assert!(!atomic.contains("frame extent"), "{atomic}");
+        assert_eq!(returns(&atomic), returns(&plain), "{atomic}");
+    }
+}

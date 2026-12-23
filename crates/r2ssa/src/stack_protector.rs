@@ -211,8 +211,8 @@ fn guard_written(func: &SSAFunction, defs: &Definitions, guard: Guard<'_>) -> bo
     (func.block_addrs().iter())
         .filter_map(|addr| func.get_block(*addr))
         .flat_map(|block| block.sited())
-        .any(|(_, op)| match &op.semantics().memory {
-            r2source::Known::Held(fact) => match fact.value {
+        .any(|(_, op)| match op.semantics().placed() {
+            Ok(effect) => match *effect {
                 MemoryEffect::Cell(cell) if cell.write.happens() => {
                     let address = defs.affine(func, *cell.addr);
                     guard.overlaps(func, defs, address, func.var(*cell.width).size)
@@ -220,9 +220,9 @@ fn guard_written(func: &SSAFunction, defs: &Definitions, guard: Guard<'_>) -> bo
                 MemoryEffect::Block(block) => block.kind.writes_memory(),
                 MemoryEffect::Cell(_) | MemoryEffect::None | MemoryEffect::Order(_) => false,
             },
-            r2source::Known::Unknown(UnplacedEffect::Callee | UnplacedEffect::Allocation) => false,
-            r2source::Known::Unknown(
-                UnplacedEffect::UserOperation { .. } | UnplacedEffect::Unimplemented,
+            Err(Some(UnplacedEffect::Callee | UnplacedEffect::Allocation)) => false,
+            Err(
+                Some(UnplacedEffect::UserOperation { .. } | UnplacedEffect::Unimplemented) | None,
             ) => true,
         })
 }

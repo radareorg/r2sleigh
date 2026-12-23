@@ -724,6 +724,9 @@ impl From<Basis> for Confidence {
 pub struct Evidenced(Basis);
 
 impl Evidenced {
+    /// Decoded from the instruction bytes alone, as the op-semantics table states its rows (D841).
+    pub const DECODED: Self = Self(Basis::Decoded);
+
     /// `basis` as evidence, or `None` for a convention, which states nothing about the program.
     pub const fn of(basis: Basis) -> Option<Self> {
         match basis {

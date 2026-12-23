@@ -172,7 +172,7 @@ pub(crate) fn expression_inst_is_renderable(
     match &inst.payload {
         InstPayload::Phi { .. } => true,
         InstPayload::Op(op) => {
-            op.semantics().is_pure()
+            op.semantics().computes_from_operands()
                 || (op.is_memory_read() && certified_memory_read_insts.contains(inst.id))
         }
     }
@@ -356,7 +356,7 @@ fn expression_eligible(env: &ExpressionRenderEnv<'_>, inst: &crate::graph::Graph
     match &inst.payload {
         InstPayload::Phi { .. } => expression_phi_is_renderable(env, inst),
         InstPayload::Op(op) => {
-            op.semantics().is_pure()
+            op.semantics().computes_from_operands()
                 || (op.is_memory_read() && env.certified_memory_read_insts.contains(inst.id))
         }
     }

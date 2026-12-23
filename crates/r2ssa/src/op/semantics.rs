@@ -2,7 +2,7 @@
 //! OPSEM): the one exhaustive classification every consumer derives from, so a new op fails here.
 
 use r2il::{AtomicFetchOp, MemoryOrdering, SpaceId};
-use r2source::{Basis, Known};
+use r2source::{Evidenced, Known};
 
 use super::{AtomicOp, AtomicUpdateOp, BlockTransferOp, OpTransfer, SSAOp};
 
@@ -13,15 +13,19 @@ pub struct OpSemantics<'a, V> {
     pub(crate) memory: Known<MemoryEffect<'a, V>, UnplacedEffect<'a, V>>,
     pub registers: RegisterEffect,
     pub control: ControlEffect<'a, V>,
-    /// Whether computing its value may fault, as a division by zero does.
+    /// Whether executing it may fault; a consumer moving or dropping it refuses on all but `Never`.
     pub faults: Faults,
 }
 
-/// Whether an operation's computation may fault on its operands.
+/// Whether executing an operation may fault (D841, principles-review-1 OPSEM-2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Faults {
     Never,
     OnZeroDivisor,
+    /// A memory access: its address may be unmapped or misaligned for it.
+    OnAccess,
+    /// A call, a user operation, an allocation or an unknown instruction: not the op's to state.
+    Unstated,
 }
 
 /// A memory effect the operation itself states.
@@ -137,9 +141,15 @@ pub(crate) enum RegisterWrites {
 #[derive(Debug)]
 pub enum ControlEffect<'a, V> {
     Falls,
+    /// A user operation or an unknown instruction: no row states where control goes (ruling R3).
+    Unlisted,
     Transfer(OpTransfer<'a, V>),
-    Switch { selector: &'a V },
-    Return { target: &'a V },
+    Switch {
+        selector: &'a V,
+    },
+    Return {
+        target: &'a V,
+    },
     Trap,
 }
 
@@ -282,21 +292,26 @@ impl<'a, V> MemoryEffect<'a, V> {
 impl<'a, V> OpSemantics<'a, V> {
     /// The memory effect the op states, or `None` where it cannot place one.
     pub(crate) fn stated_memory(&self) -> Option<&MemoryEffect<'a, V>> {
+        self.memory.value()
+    }
+
+    /// The memory column through its gate: the stated effect, or why none is placed. `Err(None)`
+    /// is a fact held only on a premise, which a reader treats as an unknown instruction.
+    pub(crate) fn placed(&self) -> Result<&MemoryEffect<'a, V>, Option<&UnplacedEffect<'a, V>>> {
         match &self.memory {
-            Known::Held(fact) => Some(&fact.value),
-            Known::Unknown(_) => None,
+            Known::Unknown(reason) => Err(Some(reason)),
+            held @ Known::Held(_) => held.value().ok_or(None),
         }
     }
 
     /// Whether it may write memory no operand names: a user operation or an unknown instruction.
     pub(crate) const fn writes_unstated(&self) -> bool {
         match self.memory {
-            Known::Unknown(UnplacedEffect::UserOperation { .. } | UnplacedEffect::Unimplemented) => {
-                true
-            }
-            Known::Unknown(UnplacedEffect::Callee | UnplacedEffect::Allocation) | Known::Held(_) => {
-                false
-            }
+            Known::Unknown(
+                UnplacedEffect::UserOperation { .. } | UnplacedEffect::Unimplemented,
+            ) => true,
+            Known::Unknown(UnplacedEffect::Callee | UnplacedEffect::Allocation)
+            | Known::Held(_) => false,
         }
     }
 
@@ -334,8 +349,9 @@ impl<'a, V> OpSemantics<'a, V> {
         }
     }
 
-    /// Whether it reads memory into a register or reads a block's extent.
-    pub fn reads_memory(&self) -> bool {
+    /// Whether it states a read of memory into a register or of a block's extent; `false` also
+    /// where no effect is placed, so a caller asks [`Self::stated_memory`] first (OPSEM-5).
+    pub(crate) fn states_read(&self) -> bool {
         match self.stated_memory() {
             Some(MemoryEffect::Cell(cell)) => cell.read.happens(),
             Some(MemoryEffect::Block(block)) => block.kind.reads_memory(),
@@ -343,8 +359,8 @@ impl<'a, V> OpSemantics<'a, V> {
         }
     }
 
-    /// Whether it states a write of memory.
-    pub fn writes_memory(&self) -> bool {
+    /// Whether it states a write of memory; `false` also where no effect is placed (OPSEM-5).
+    pub(crate) fn states_write(&self) -> bool {
         match self.stated_memory() {
             Some(MemoryEffect::Cell(cell)) => cell.write.happens(),
             Some(MemoryEffect::Block(block)) => block.kind.writes_memory(),
@@ -352,11 +368,17 @@ impl<'a, V> OpSemantics<'a, V> {
         }
     }
 
-    /// Whether its only effect is its output, computed from its operands alone.
-    pub(crate) fn is_pure(&self) -> bool {
+    /// Whether its output is computed from its operands alone, touching nothing else; it may
+    /// still fault, as a division does (`faults`).
+    pub(crate) fn computes_from_operands(&self) -> bool {
         self.output_is_effect()
             && self.registers == OPERANDS
             && matches!(self.stated_memory(), Some(MemoryEffect::None))
+    }
+
+    /// Whether its only effect is its output and it cannot fault: it may move or go (OPSEM-4).
+    pub(crate) fn is_pure(&self) -> bool {
+        self.computes_from_operands() && self.faults == Faults::Never
     }
 
     /// Whether its only effect is its output: pure, a phi, a restored carrier or a plain load.
@@ -398,21 +420,13 @@ impl<V> SSAOp<V> {
             memory: self.memory_effect(),
             registers: self.register_effect(),
             control: self.control_effect(),
-            faults: match self {
-                dividing_operation!() => Faults::OnZeroDivisor,
-                Self::Phi { .. }
-                | call_boundary_operation!()
-                | value_operation!()
-                | memory_operation!()
-                | control_operation!()
-                | state_operation!() => Faults::Never,
-            },
+            faults: self.faults(),
         }
     }
 
     /// The memory column: one cell, a block, an ordering, none, or why no place is stated.
     fn memory_effect(&self) -> Known<MemoryEffect<'_, V>, UnplacedEffect<'_, V>> {
-        let stated = |effect| Known::stated(effect, Basis::Decoded);
+        let stated = |effect| Known::stated(effect, Evidenced::DECODED);
         let cell = |access| stated(MemoryEffect::Cell(access));
         let (load, store) = (CellAccess::load, CellAccess::store);
         let guarded = |guard, ordering: &MemoryOrdering| Discipline::Guarded {
@@ -497,6 +511,34 @@ impl<V> SSAOp<V> {
         RegisterEffect { reads, writes }
     }
 
+    /// The faults column. A cell or block access may fault at its address; a callee, a user
+    /// operation, an allocation or an unknown instruction is not its own op's to state.
+    fn faults(&self) -> Faults {
+        match self {
+            dividing_operation!() => Faults::OnZeroDivisor,
+            Self::Load { .. }
+            | Self::Store { .. }
+            | Self::LoadLinked { .. }
+            | Self::StoreConditional { .. }
+            | Self::LoadGuarded { .. }
+            | Self::StoreGuarded { .. }
+            | Self::Atomic(_)
+            | Self::BlockTransfer(_) => Faults::OnAccess,
+            Self::Call { .. }
+            | Self::CallInd { .. }
+            | Self::CallOther { .. }
+            | Self::Unimplemented
+            | Self::New { .. } => Faults::Unstated,
+            Self::Fence { .. } | Self::ClearExclusive | Self::IndivisibleAccess => Faults::Never,
+            branch_operation!()
+            | call_boundary_operation!()
+            | value_operation!()
+            | Self::Phi { .. }
+            | Self::CpuId { .. }
+            | Self::Nop => Faults::Never,
+        }
+    }
+
     /// The control column: where control goes after it.
     fn control_effect(&self) -> ControlEffect<'_, V> {
         let transfer = |target, direct, call, conditional, instruction| {
@@ -529,15 +571,21 @@ impl<V> SSAOp<V> {
             Self::Switch { selector } => ControlEffect::Switch { selector },
             Self::Return { target } => ControlEffect::Return { target },
             Self::Breakpoint => ControlEffect::Trap,
+            Self::CallOther { .. } | Self::Unimplemented => ControlEffect::Unlisted,
             Self::Phi { .. }
             | call_boundary_operation!()
             | value_operation!()
             | dividing_operation!()
             | memory_operation!()
-            | state_operation!() => ControlEffect::Falls,
+            | Self::CpuId { .. }
+            | Self::New { .. }
+            | Self::Nop => ControlEffect::Falls,
         }
     }
 }
+
+#[cfg(test)]
+mod every_op;
 
 #[cfg(test)]
 mod tests {
@@ -572,7 +620,7 @@ mod tests {
             answer: None,
         })));
         let semantics = fill.semantics();
-        assert!(semantics.writes_memory() && !semantics.keeps_memory());
+        assert!(semantics.states_write() && !semantics.keeps_memory());
         assert!(!semantics.is_pure() && semantics.is_observable(false));
         let user = ssa_of(R2ILOp::CallOther {
             output: None,
@@ -747,66 +795,5 @@ mod tests {
             instruction: None,
         };
         assert!(branch.semantics().is_observable(false));
-    }
-
-    /// The table names the memory r2il states for every access: same kind, space and address.
-    #[test]
-    fn the_table_states_each_access_r2il_states() {
-        let (dst, addr, val) = (
-            Varnode::register(0, 8),
-            Varnode::register(8, 8),
-            Varnode::register(16, 8),
-        );
-        let ordering = MemoryOrdering::SeqCst;
-        let ops = [
-            R2ILOp::Load {
-                dst: dst.clone(),
-                space: SpaceId::Ram,
-                addr: addr.clone(),
-            },
-            R2ILOp::Store {
-                space: SpaceId::Ram,
-                addr: addr.clone(),
-                val: val.clone(),
-            },
-            R2ILOp::LoadLinked {
-                dst: dst.clone(),
-                space: SpaceId::Ram,
-                addr: addr.clone(),
-                ordering,
-            },
-            R2ILOp::StoreConditional {
-                result: Some(Varnode::register(24, 1)),
-                space: SpaceId::Ram,
-                addr,
-                val,
-                ordering,
-            },
-            R2ILOp::Fence { ordering },
-            R2ILOp::CpuId { dst },
-        ];
-        for op in ops {
-            let ssa = ssa_of(op.clone());
-            let semantics = ssa.semantics();
-            let reads = op.memory_accesses().any(|access| {
-                access.kind == r2il::eval::AccessKind::Read && access.space == SpaceId::Ram
-            });
-            let writes = op.memory_accesses().any(|access| {
-                access.kind == r2il::eval::AccessKind::Write && access.space == SpaceId::Ram
-            });
-            assert_eq!(semantics.reads_memory(), reads, "{op:?}");
-            assert_eq!(semantics.writes_memory(), writes, "{op:?}");
-            assert_eq!(
-                semantics.registers.reads == RegisterReads::Unstated,
-                op.reads_unstated(),
-                "{op:?}"
-            );
-            let addresses = (semantics.stated_memory().into_iter())
-                .flat_map(MemoryEffect::addresses)
-                .count();
-            assert_eq!(addresses, op.memory_accesses().count(), "{op:?}");
-            let space = op.memory_accesses().next().map(|access| access.space);
-            assert_eq!(ssa.memory_space(), space, "{op:?}");
-        }
     }
 }
