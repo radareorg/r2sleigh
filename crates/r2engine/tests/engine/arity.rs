@@ -617,7 +617,8 @@ fn a_call_to_an_import_no_row_states_is_kept_and_may_not_return() {
     let (before, after) = text.split_once(marker).expect(&text);
     assert!(before.contains("call to _ZN3Foo3barEv"), "{text}");
     assert!(after.contains("return"), "{text}");
-    assert!(!plt_caller("_Znwm").contains("may not return"));
+    // `_Znwm`'s row is uncited: it states parameters, never whether the call comes back (D831).
+    assert!(plt_caller("_Znwm").contains("/* _Znwm may not return: no library row states it */"));
     let glibc = PlatformEvidence::Interpreter(Libc::Glibc);
     let open = OpenProgram::of(Literal::plt_passing("_ZN3Foo3barEv").running_on(&[glibc]));
     assert!(natively(&open, common::PLT_CALLER).contains(marker));
