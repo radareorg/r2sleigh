@@ -23,15 +23,9 @@ const UNWINDING: &[u8] = &[
 
 fn literal(lsda: Option<LsdaRead>) -> Literal {
     let literal = Literal::of_code(UNWINDING, &[("outer", BASE, 0x11), ("callee", CALLEE, 6)]);
-    let gxx = &r2abi::runtime::PERSONALITIES[1];
     match lsda {
         None => literal,
-        Some(LsdaRead::Read(_)) => literal.unwinding_to(
-            BASE..BASE + 0x11,
-            &[(BASE, BASE + 5, Some(PAD))],
-            LsdaRead::Read(gxx),
-        ),
-        Some(read) => literal.unwinding_to(BASE..BASE + 0x11, &[], read),
+        Some(read) => literal.unwinding_to(BASE..BASE + 0x11, read),
     }
 }
 
@@ -39,8 +33,16 @@ fn program(lsda: Option<LsdaRead>) -> OpenProgram<Literal> {
     OpenProgram::of(literal(lsda))
 }
 
+/// `__gxx_personality_v0`'s table with one record: the call at `BASE` unwinds to `PAD`.
 fn read() -> Option<LsdaRead> {
-    Some(LsdaRead::Read(&r2abi::runtime::PERSONALITIES[1]))
+    let row = r2abi::frames::LandingPadRow {
+        call_site: BASE..BASE + 5,
+        landing_pad: Some(PAD),
+        action: 0,
+    };
+    let personality = &r2abi::runtime::PERSONALITIES[1];
+    let rows = Box::new([row]);
+    Some(LsdaRead::Read { personality, rows })
 }
 
 #[test]
@@ -161,9 +163,7 @@ fn a_pads_bytes_and_opaque_call_join_the_surveyed_body() {
         let functions = [("outer", BASE, 0xe), ("callee", CALLEE, 6)];
         let literal = Literal::of_code(UNWINDING_OPAQUE, &functions);
         let literal = match lsda {
-            Some(read) => {
-                literal.unwinding_to(BASE..BASE + 0xe, &[(BASE, BASE + 5, Some(PAD))], read)
-            }
+            Some(read) => literal.unwinding_to(BASE..BASE + 0xe, read),
             None => literal,
         };
         let mut program = OpenProgram::of(literal);

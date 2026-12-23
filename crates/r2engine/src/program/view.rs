@@ -424,7 +424,7 @@ impl<S: Source + Sync + 'static> crate::body::Program for View<'_, S> {
     }
 
     fn landing_pad(&self, last: u64) -> Option<u64> {
-        self.source().container().unwind.pad_for(last)
+        self.source().container().unwind.unwind(last).pad()
     }
 }
 

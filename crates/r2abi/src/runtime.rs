@@ -94,21 +94,40 @@ pub fn exits(name: &str) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Personality {
     pub name: &'static str,
+    /// What an exception raised in a call no record covers does, as `citation` quotes it.
+    pub outside: Outside,
     pub citation: &'static str,
 }
 
-/// The routines that read that table, one cited row each.
+/// What a personality does for a call outside every record of a table it read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outside {
+    /// It goes on to the caller's frame, as for a record with no pad.
+    Resumes,
+    /// The routine calls `std::terminate`.
+    Terminates,
+}
+
+/// The routines that read that table, one cited row each. Each scans the records in table order
+/// and stops at the first that starts past the call, so a table out of order is refused.
 pub const PERSONALITIES: [Personality; 2] = [
     Personality {
         name: "__gcc_personality_v0",
-        citation: "GCC 14.2.0 libgcc/unwind-c.c, PERSONALITY_FUNCTION: \"p = read_encoded_value (0, \
-                   info.call_site_encoding, p, &cs_start); ... if (cs_lp) landing_pad = info.LPStart + cs_lp;\"",
+        outside: Outside::Resumes,
+        citation: "GCC 14.2.0 libgcc/unwind-c.c, PERSONALITY_FUNCTION: \"/* The table is sorted, so \
+                   if we've passed the ip, stop.  */ if (ip < info.Start + cs_start) p = \
+                   info.action_table; else if (ip < info.Start + cs_start + cs_len) { if (cs_lp) \
+                   landing_pad = info.LPStart + cs_lp; goto found_something; } } ... \
+                   CONTINUE_UNWINDING;\"",
     },
     Personality {
         name: "__gxx_personality_v0",
-        citation: "GCC 14.2.0 libstdc++-v3/libsupc++/eh_personality.cc, parse_lsda_header and \
-                   PERSONALITY_FUNCTION: \"if (ip < info.Start + cs_start + cs_len) { if (cs_lp) \
-                   landing_pad = info.LPStart + cs_lp;\"",
+        outside: Outside::Terminates,
+        citation: "GCC 14.2.0 libstdc++-v3/libsupc++/eh_personality.cc, PERSONALITY_FUNCTION: \
+                   \"// The table is sorted, so if we've passed the ip, stop. if (ip < info.Start + \
+                   cs_start) p = info.action_table; else if (ip < info.Start + cs_start + cs_len) { \
+                   if (cs_lp) landing_pad = info.LPStart + cs_lp; ... // If ip is not present in \
+                   the table, call terminate. ... found_type = found_terminate;\"",
     },
 ];
 
@@ -120,7 +139,7 @@ pub fn personality(import: &str) -> Option<&'static Personality> {
 
 #[cfg(test)]
 mod tests {
-    use super::{exits, personality, reenters_caller};
+    use super::{Outside, exits, personality, reenters_caller};
 
     #[test]
     fn only_a_cited_personality_states_a_call_site_table() {
@@ -128,6 +147,13 @@ mod tests {
         assert!(personality("__gcc_personality_v0").is_some());
         assert!(personality("__gxx_personality_seh0").is_none());
         assert!(personality("rust_eh_personality").is_none());
+    }
+
+    #[test]
+    fn only_the_cxx_personality_terminates_outside_its_records() {
+        let outside = |name| personality(name).map(|row| row.outside);
+        assert_eq!(outside("__gxx_personality_v0"), Some(Outside::Terminates));
+        assert_eq!(outside("__gcc_personality_v0"), Some(Outside::Resumes));
     }
 
     #[test]

@@ -551,7 +551,7 @@ impl<S: Source> crate::body::Program for Snapshot<'_, S> {
     }
 
     fn landing_pad(&self, last: u64) -> Option<u64> {
-        self.container().unwind.pad_for(last)
+        self.container().unwind.unwind(last).pad()
     }
 }
 

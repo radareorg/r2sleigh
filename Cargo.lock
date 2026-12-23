@@ -1357,6 +1357,7 @@ dependencies = [
  "gimli 0.34.0",
  "memmap2",
  "object 0.40.0",
+ "proptest",
  "r2abi",
  "rustc-hash 2.1.3",
  "thiserror",

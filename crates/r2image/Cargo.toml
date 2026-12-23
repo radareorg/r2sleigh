@@ -14,5 +14,8 @@ xz4rust.workspace = true
 r2abi = { version = "0.1.0", path = "../r2abi" }
 thiserror.workspace = true
 
+[dev-dependencies]
+proptest = "1.12"
+
 [lints]
 workspace = true

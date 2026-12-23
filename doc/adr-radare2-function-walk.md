@@ -99,7 +99,10 @@ Sources, quoted at the tags named:
   `// Note that all call-site encodings are "absolute" displacements.` `cs_start`, `cs_len`, `cs_lp`
   read in the call-site encoding and `cs_action` (external) as uleb128;
   `else if (ip < info.Start + cs_start + cs_len) { if (cs_lp) landing_pad = info.LPStart + cs_lp;`.
-  GCC 14.2.0 `libgcc/unwind-c.c` (`__gcc_personality_v0`) reads the same header and loop.
+  Before it, `// The table is sorted, so if we've passed the ip, stop.`; after the loop,
+  `// If ip is not present in the table, call terminate.` ... `found_type = found_terminate;`.
+  GCC 14.2.0 `libgcc/unwind-c.c` (`__gcc_personality_v0`) reads the same header and loop, but
+  falls out of it to `CONTINUE_UNWINDING;` where the ip is in no record.
 - GCC 14.2.0 `libgcc/unwind-pe.h`: `DW_EH_PE_omit 0xff`, `DW_EH_PE_uleb128 0x01`,
   `DW_EH_PE_udata2 0x02`, `DW_EH_PE_udata4 0x03`, `DW_EH_PE_udata8 0x04`, `DW_EH_PE_sleb128 0x09`,
   `DW_EH_PE_sdata2 0x0A`, `DW_EH_PE_sdata4 0x0B`, `DW_EH_PE_sdata8 0x0C`, `DW_EH_PE_pcrel 0x10`,
@@ -112,12 +115,20 @@ Sources, quoted at the tags named:
 As built:
 
 - r2abi `runtime::PERSONALITIES` holds one cited row each for `__gxx_personality_v0` and
-  `__gcc_personality_v0`. `UnwindFrame` carries `pads` (absolute call-site ranges, sorted) and
-  `lsda` (`None`, `Read(row)`, `Refused(reason)`, `PersonalityUnstated`); `UnwindFrames::pad_for`
-  answers a call's pad from its last byte, the unwinder's `--ip`.
+  `__gcc_personality_v0`, with what each does outside every record (`Outside::Terminates`,
+  `Outside::Resumes`). r2abi `statement::unwind` (D845) is the statement: `UnwindFrame::lsda` is
+  `None`, `Read { personality, rows }` (each `LandingPadRow`: call site, pad, raw action),
+  `Refused(reason)` or `PersonalityUnstated`, so a refused table has no rows to read as "no pads".
+  `UnwindFrames::unwind` answers a call from its last byte, the unwinder's `--ip`: `Pad(row)`,
+  `Resumes`, `Terminates`, `Unframed`, or `Unread(gap)` where the table, the personality or an
+  entry of the call-frame information did not read.
 - r2image `lsda.rs` reads one table, O(table bytes), failing closed per frame: an encoding outside
-  the list, a record past the stated length (`Length`), a range outside its frame, and, once every
-  frame is read, a pad outside every frame are refused with the reason kept. The personality is the
+  the list (an application or indirect bit on a call-site field included), a record past the
+  stated length (`Length`), a range outside its frame, a record out of order (`Unordered`: the
+  personality's scan stops past the ip, so a sorted copy would not be what it reads), and, once
+  every frame is read, a pad outside every frame are refused with the reason kept. A proptest in
+  `lsda.rs` is its fuzz target: any bytes read or refuse, every encoding round-trips, and no
+  truncation reads. The personality is the
   import the loader writes at the CIE's indirect pointer (`DW.ref.__gxx_personality_v0`); an import's
   name is a declaration, so pad facts rest on `Basis::Declared`. A direct pointer, an unrowed import
   and a relocatable object's personality state no pad (`PersonalityUnstated`).
@@ -132,7 +143,8 @@ As built:
   unwinds and walks none; a return's trace and the dispatch rounds look no pad up
   (`Unwinds::Ignore`); `pdf`, `afb`, `agf` and `afi` walk the pads beside the walked body and its
   tables (`body::pads_beside`). `afi` counts an edge only to a block's start, as `afb` lists it.
-  `UnwindFrames::seal_pads` indexes every range with a pad once, so `pad_for` is O(log R).
+  `UnwindFrames::unwind` finds the covering frame and binary-searches its sorted rows, O(log F +
+  log R).
 - Listing surfaces ask for both: `pdf`, `afb` (tag `u`, `EdgeKind::Unwind`), `afi`, `axt` and the
   survey's extents and holders. `pdd`, the seal and the lane passes read `Body::blocks`, and the
   proof line states `N landing pads not rendered: exceptional flow, a store read only there may be

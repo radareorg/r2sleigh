@@ -2,7 +2,7 @@
 //! (tests/fixtures/README.md gives the sources, the commands and the hand decodes).
 
 use r2image::Image;
-use r2image::unwind::{LsdaRead, LsdaRefusal};
+use r2image::unwind::{LsdaRead, LsdaRefusal, Unwind, UnwindGap};
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = format!("{}/../../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -11,8 +11,8 @@ fn fixture(name: &str) -> Vec<u8> {
 
 fn ranges(image: &Image, start: u64) -> Vec<(u64, u64, Option<u64>)> {
     let frame = image.container().unwind.at(start).expect("a frame");
-    (frame.pads.iter())
-        .map(|range| (range.start, range.end, range.pad))
+    (frame.lsda.rows().iter())
+        .map(|row| (row.call_site.start, row.call_site.end, row.landing_pad))
         .collect()
 }
 
@@ -24,7 +24,7 @@ fn a_gxx_frame_states_its_call_sites_and_pads() {
     let unwind = &image.container().unwind;
     let frame = unwind.at(0x12f0).expect("guarded's frame");
     assert!(
-        matches!(frame.lsda, LsdaRead::Read(row) if row.name == "__gxx_personality_v0"),
+        matches!(frame.lsda, LsdaRead::Read { personality, .. } if personality.name == "__gxx_personality_v0"),
         "{:?}",
         frame.lsda
     );
@@ -38,9 +38,11 @@ fn a_gxx_frame_states_its_call_sites_and_pads() {
         ]
     );
     // The call to `risky` at 0x1325 is five bytes; the unwinder looks up its last.
-    assert_eq!(unwind.pad_for(0x1329), Some(0x1356));
-    assert_eq!(unwind.pad_for(0x1393), None);
-    assert_eq!(unwind.pad_for(0x13be), Some(0x13ce));
+    assert_eq!(unwind.unwind(0x1329).pad(), Some(0x1356));
+    assert_eq!(unwind.unwind(0x1393), Unwind::Resumes);
+    assert_eq!(unwind.unwind(0x13be).pad(), Some(0x13ce));
+    // Outside every record, `__gxx_personality_v0` calls `std::terminate`: stated, not "no pad".
+    assert_eq!(unwind.unwind(0x1300), Unwind::Terminates);
     // `risky` (0x1273) states one pad, for its throw's cleanup.
     assert_eq!(ranges(&image, 0x1273)[0], (0x12a5, 0x12aa, Some(0x12cd)));
 }
@@ -51,7 +53,7 @@ fn a_gcc_cleanup_frame_states_its_pad_on_aarch64() {
     let image = Image::parse(fixture("c_cleanup_gcc_aarch64_O0")).expect("an elf");
     let frame = image.container().unwind.at(0x9e8).expect("guarded's frame");
     assert!(
-        matches!(frame.lsda, LsdaRead::Read(row) if row.name == "__gcc_personality_v0"),
+        matches!(frame.lsda, LsdaRead::Read { personality, .. } if personality.name == "__gcc_personality_v0"),
         "{:?}",
         frame.lsda
     );
@@ -75,8 +77,10 @@ fn a_table_whose_length_cuts_a_record_is_refused() {
         .at(0x12f0)
         .expect("guarded's frame");
     assert_eq!(frame.lsda, LsdaRead::Refused(LsdaRefusal::Length));
-    assert!(frame.pads.is_empty());
-    assert_eq!(image.container().unwind.pad_for(0x1329), None);
+    assert!(frame.lsda.rows().is_empty());
+    // D845: a call in a refused table is unread, never read as a call with no pad.
+    let gap = UnwindGap::Refused(LsdaRefusal::Length);
+    assert_eq!(image.container().unwind.unwind(0x1329), Unwind::Unread(gap));
 }
 
 /// The format belongs to the personality: one no cited row names states no pad, and is counted.
@@ -95,5 +99,7 @@ fn a_personality_with_no_row_states_no_pad() {
         .at(0x12f0)
         .expect("guarded's frame");
     assert_eq!(frame.lsda, LsdaRead::PersonalityUnstated);
-    assert!(frame.pads.is_empty());
+    assert!(frame.lsda.rows().is_empty());
+    let gap = UnwindGap::PersonalityUnstated;
+    assert_eq!(image.container().unwind.unwind(0x1329), Unwind::Unread(gap));
 }

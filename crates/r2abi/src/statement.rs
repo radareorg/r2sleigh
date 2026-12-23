@@ -13,6 +13,8 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+pub mod unwind;
+
 /// Everything the container states that the engine reads.
 ///
 /// Fixed for the program's life: a write to the bytes changes what they hold,

@@ -26,7 +26,7 @@ fn a_section_less_image_reads_the_frames_its_eh_frame_header_names() {
     let frames = &full.container().unwind;
     assert!(frames.frames().count() > 1);
     let guarded = frames.at(0x12f0).expect("guarded's frame");
-    assert!(!guarded.pads.is_empty(), "{guarded:?}");
+    assert!(!guarded.lsda.rows().is_empty(), "{guarded:?}");
     assert_eq!(&bare.container().unwind, frames);
 }
 

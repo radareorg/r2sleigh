@@ -6,6 +6,8 @@
 
 use std::collections::BTreeMap;
 
+pub use crate::statement::unwind::{LandingPadRow, LsdaRead, LsdaRefusal, Unwind, UnwindGap};
+
 /// One function the call-frame information describes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnwindFrame {
@@ -19,48 +21,8 @@ pub struct UnwindFrame {
     pub saves: BTreeMap<u16, i64>,
     /// How control enters the frame's first address, as its first row states it.
     pub entry: FrameEntry,
-    /// Each call-site range of the frame's LSDA, absolute and sorted by start (doc/adr-radare2-function-walk.md, "Unwind edges as built").
-    pub pads: Box<[CallSiteRange]>,
-    /// Whether that table was read, and why not.
+    /// The frame's call-site table as read, or why not.
     pub lsda: LsdaRead,
-}
-
-/// One record of a call-site table: a call whose last byte lies in `start..end` unwinds to `pad`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CallSiteRange {
-    pub start: u64,
-    pub end: u64,
-    /// The landing pad; `None` where the record states 0, no cleanup and no handler.
-    pub pad: Option<u64>,
-}
-
-/// What a frame's language-specific data area states, as read.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum LsdaRead {
-    /// The frame names no LSDA, or its CIE states no personality.
-    #[default]
-    None,
-    /// Read under the personality row named, a declaration of the import the CIE's pointer resolves to.
-    Read(&'static crate::runtime::Personality),
-    /// The personality has a row but the table does not read.
-    Refused(LsdaRefusal),
-    /// The CIE's personality resolves to no cited row: the table's format is unstated.
-    PersonalityUnstated,
-}
-
-/// Why a table under a cited personality was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LsdaRefusal {
-    /// The LSDA pointer is not mapped, or names no byte the file holds.
-    Unmapped,
-    /// An encoding the personality's reader does not state, or a field past the table's end.
-    Malformed,
-    /// The records do not end at the call-site table's stated length.
-    Length,
-    /// A call-site range outside its frame.
-    RangeOutsideFrame,
-    /// A landing pad outside every frame of the image.
-    PadOutsideFrames,
 }
 
 /// The state the call-frame information states at a frame's first address.
@@ -79,8 +41,8 @@ pub enum FrameEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UnwindFrames {
     by_start: BTreeMap<u64, UnwindFrame>,
-    /// Every call-site range with a pad, sorted and disjoint, as `seal_pads` left them.
-    landing: Vec<CallSiteRange>,
+    /// Whether an entry that may describe a frame did not read, so an uncovered address is unknown.
+    entry_unread: bool,
 }
 
 impl UnwindFrames {
@@ -103,52 +65,68 @@ impl UnwindFrames {
             .filter(|frame| address < frame.end)
     }
 
-    /// The landing pad of a call whose last byte is `last`, as the unwinder looks it up from the
-    /// return address less one (GCC `eh_personality.cc`: `--ip`). O(log R) over every pad's range.
-    pub fn pad_for(&self, last: u64) -> Option<u64> {
-        let at = self.landing.partition_point(|range| range.start <= last);
-        let range = self.landing.get(at.checked_sub(1)?)?;
-        (last < range.end).then_some(range.pad).flatten()
+    /// Where an exception in a call whose last byte is `last` goes, as the unwinder looks it up
+    /// from the return address less one (GCC `eh_personality.cc`: `--ip`). O(log F + log R).
+    pub fn unwind(&self, last: u64) -> Unwind<'_> {
+        match self.covering(last) {
+            Some(frame) => frame.lsda.unwind(last),
+            None if self.entry_unread => Unwind::Unread(UnwindGap::EntryUnread),
+            None => Unwind::Unframed,
+        }
+    }
+
+    /// Record that an entry did not read: its frame, if any, is unknown.
+    pub fn entry_unread(&mut self) {
+        self.entry_unread = true;
     }
 
     pub fn is_empty(&self) -> bool {
         self.by_start.is_empty()
     }
 
-    /// Refuse each frame's table where a landing pad lies outside every frame, then index every
-    /// range with a pad for `pad_for`; call once every frame is inserted. O(R log F + R log R).
+    /// Refuse each frame's table where a landing pad lies outside every frame; call once every
+    /// frame is inserted. O(R log F).
     pub fn seal_pads(&mut self) {
         let stray = (self.frames())
             .filter(|frame| {
-                (frame.pads.iter().filter_map(|range| range.pad))
+                (frame.lsda.rows().iter().filter_map(|row| row.landing_pad))
                     .any(|pad| self.covering(pad).is_none())
             })
             .map(|frame| frame.start)
             .collect::<Vec<_>>();
         for start in stray {
             if let Some(frame) = self.by_start.get_mut(&start) {
-                frame.pads = Box::default();
                 frame.lsda = LsdaRead::Refused(LsdaRefusal::PadOutsideFrames);
             }
         }
-        let landing = (self.by_start.values()).flat_map(|frame| frame.pads.iter());
-        self.landing = landing
-            .filter(|range| range.pad.is_some())
-            .copied()
-            .collect();
-        self.landing.sort_unstable_by_key(|range| range.start);
     }
 
     /// Every frame with each address `at` moves it to, as a loader places the image (`placement`);
     /// `at` must keep their order. `O(F log F + R)`.
     pub fn moved(self, at: impl Fn(u64) -> u64) -> Self {
-        let Self { by_start, landing } = self;
-        let range = |range: CallSiteRange| {
-            let CallSiteRange { start, end, pad } = range;
-            CallSiteRange {
-                start: at(start),
-                end: at(end),
-                pad: pad.map(&at),
+        let Self {
+            by_start,
+            entry_unread,
+        } = self;
+        let row = |row: LandingPadRow| {
+            let LandingPadRow {
+                call_site,
+                landing_pad,
+                action,
+            } = row;
+            LandingPadRow {
+                call_site: at(call_site.start)..at(call_site.end),
+                landing_pad: landing_pad.map(&at),
+                action,
+            }
+        };
+        let lsda = |lsda: LsdaRead| match lsda {
+            LsdaRead::Read { personality, rows } => LsdaRead::Read {
+                personality,
+                rows: rows.into_vec().into_iter().map(row).collect(),
+            },
+            unread @ (LsdaRead::None | LsdaRead::Refused(_) | LsdaRead::PersonalityUnstated) => {
+                unread
             }
         };
         let frame = |frame: UnwindFrame| {
@@ -157,16 +135,14 @@ impl UnwindFrames {
                 end,
                 saves,
                 entry,
-                pads,
-                lsda,
+                lsda: read,
             } = frame;
             UnwindFrame {
                 start: at(start),
                 end: at(end),
                 saves,
                 entry,
-                pads: pads.iter().copied().map(range).collect(),
-                lsda,
+                lsda: lsda(read),
             }
         };
         Self {
@@ -174,7 +150,7 @@ impl UnwindFrames {
                 .map(frame)
                 .map(|frame| (frame.start, frame))
                 .collect(),
-            landing: landing.into_iter().map(range).collect(),
+            entry_unread,
         }
     }
 

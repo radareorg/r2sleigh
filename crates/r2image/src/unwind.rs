@@ -19,7 +19,8 @@
 
 use std::collections::BTreeMap;
 
-pub use r2abi::frames::{FrameEntry, LsdaRead, LsdaRefusal, UnwindFrame, UnwindFrames};
+pub use r2abi::frames::{FrameEntry, UnwindFrame, UnwindFrames};
+pub use r2abi::statement::unwind::{LandingPadRow, LsdaRead, LsdaRefusal, Unwind, UnwindGap};
 use r2abi::statement::{LoaderWrite, WriteKind};
 
 /// What a call leaves for the architectures whose CFI this reads, in DWARF register numbers.
@@ -126,22 +127,26 @@ impl Tables<'_> {
         personality: Option<gimli::Pointer>,
         lsda: Option<gimli::Pointer>,
         frame: std::ops::Range<u64>,
-    ) -> (Box<[r2abi::frames::CallSiteRange]>, LsdaRead) {
-        let (Some(personality), Some(lsda)) = (personality, lsda) else {
-            return (Box::default(), LsdaRead::None);
+    ) -> LsdaRead {
+        let Some(personality) = personality else {
+            return LsdaRead::None;
         };
-        let Some(row) = self.personality(personality) else {
-            return (Box::default(), LsdaRead::PersonalityUnstated);
+        // A personality with no row is code whose effect nothing states, LSDA or none.
+        let Some(personality) = self.personality(personality) else {
+            return LsdaRead::PersonalityUnstated;
+        };
+        let Some(lsda) = lsda else {
+            return LsdaRead::None;
         };
         let gimli::Pointer::Direct(at) = lsda else {
-            return (Box::default(), LsdaRead::Refused(LsdaRefusal::Malformed));
+            return LsdaRead::Refused(LsdaRefusal::Malformed);
         };
         let Some(bytes) = self.bytes(at) else {
-            return (Box::default(), LsdaRead::Refused(LsdaRefusal::Unmapped));
+            return LsdaRead::Refused(LsdaRefusal::Unmapped);
         };
         match crate::lsda::call_sites(bytes, at, frame, self.little, self.pointer) {
-            Ok(ranges) => (ranges, LsdaRead::Read(row)),
-            Err(refusal) => (Box::default(), LsdaRead::Refused(refusal)),
+            Ok(rows) => LsdaRead::Read { personality, rows },
+            Err(refusal) => LsdaRead::Refused(refusal),
         }
     }
 }
@@ -212,8 +217,10 @@ pub(crate) fn read(
             targets,
         });
         reading.section(&eh_frame, &bases, at);
-    } else if let Some(header) = header {
-        reading.indexed(file, header, &bases);
+    } else if let Some(header) = header
+        && reading.indexed(file, header, &bases).is_none()
+    {
+        reading.frames.entry_unread();
     }
     if let Some((address, data)) = section(".debug_frame") {
         let mut debug_frame = gimli::DebugFrame::new(data, endian);
@@ -257,7 +264,10 @@ impl Reading<'_> {
                 Ok(Some(entry)) => entry,
                 Ok(None) => break,
                 // A malformed length stops the walk: nothing after it can be found.
-                Err(_) => break,
+                Err(_) => {
+                    self.frames.entry_unread();
+                    break;
+                }
             };
             let gimli::CieOrFde::Fde(partial) = entry else {
                 continue;
@@ -265,19 +275,22 @@ impl Reading<'_> {
             let Ok(fde) =
                 partial.parse(|section, bases, offset| section.cie_from_offset(bases, offset))
             else {
+                self.frames.entry_unread();
                 continue;
             };
             let start = match relocated {
                 Some(placed) => placed.start(fde.offset()),
                 None => Some(fde.initial_address()),
             };
-            if let Some(start) = start {
-                self.insert(section, bases, &fde, start);
+            match start {
+                Some(start) => self.insert(section, bases, &fde, start),
+                None => self.frames.entry_unread(),
             }
         }
     }
 
-    /// Each FDE `header`'s search table names, read from the loaded segment holding `.eh_frame`.
+    /// Each FDE `header`'s search table names, read from the loaded segment holding `.eh_frame`;
+    /// `None` where the table itself does not read.
     fn indexed(
         &mut self,
         file: &object::File<'_>,
@@ -299,18 +312,23 @@ impl Reading<'_> {
         let table = parsed.table()?;
         let mut entries = table.iter(&bases);
         // A malformed entry stops the walk: the rows after it are read at its width.
-        while let Ok(Some((_, pointer))) = entries.next() {
+        loop {
+            let pointer = match entries.next() {
+                Ok(Some((_, pointer))) => pointer,
+                Ok(None) => return Some(()),
+                Err(_) => return None,
+            };
             let Ok(fde) = (table.pointer_to_offset(pointer)).and_then(|offset| {
                 eh_frame.fde_from_offset(&bases, offset, EhFrame::cie_from_offset)
             }) else {
+                self.frames.entry_unread();
                 continue;
             };
             self.insert(&eh_frame, &bases, &fde, fde.initial_address());
         }
-        Some(())
     }
 
-    /// One FDE's frame, from `start`; an empty or overflowing extent is skipped.
+    /// One FDE's frame, from `start`; an empty extent states none, an overflowing one is unread.
     fn insert<'a, S>(
         &mut self,
         section: &S,
@@ -325,19 +343,18 @@ impl Reading<'_> {
             return;
         }
         let Some(end) = start.checked_add(fde.len()) else {
-            return;
+            return self.frames.entry_unread();
         };
         let (entry, saves) = (self.call)
             .and_then(|call| rows(section, bases, &mut self.context, fde, call))
             .unwrap_or_default();
         let personality = fde.cie().personality();
-        let (pads, lsda) = self.tables.read(personality, fde.lsda(), start..end);
+        let lsda = self.tables.read(personality, fde.lsda(), start..end);
         self.frames.insert(UnwindFrame {
             start,
             end,
             saves,
             entry,
-            pads,
             lsda,
         });
     }
