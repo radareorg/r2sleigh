@@ -772,6 +772,9 @@ class RecoveredTag(unittest.TestCase):
         padded = self.graph.record("p", 16, [("c", 0, ct.parse_type("int8_t")), ("n", 4, self.I32),
                                             ("data", 8, ct.parse_type("uint64_t[]"))])
         self.assertEqual(self.judge("struct fcn_10_arg0*", "int8_t f_0", "uint8_t f_1", pointer=padded), "silent")
+        headed = self.graph.record("h", 8, [("z", 0, ct.parse_type("uint8_t[]")), ("n", 4, self.I32)])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint32_t f_0", "int32_t f_4", pointer=headed), "marked")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint64_t f_0", pointer=headed), "silent")
 
     def test_an_unmarked_spelling_is_graded_as_any_other(self) -> None:
         self.assertEqual(self.judge("struct node2*", "int32_t f_0", "uint64_t f_8"), "silent")
