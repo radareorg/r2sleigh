@@ -279,8 +279,8 @@ WIDE = c_types.parse_type("uint64_t")
 
 
 def function(**extra) -> truths.Function:
-    return truths.Function(name="f", entry=0x10, size=16, unit="u.c", decl_line=1, ret=INT, ret_offset=None,
-                           params=[INT], param_offsets=[None], variadic=False, **extra)
+    return truths.Function(**{"name": "f", "entry": 0x10, "size": 16, "unit": "u.c", "decl_line": 1, "ret": INT,
+                              "ret_offset": None, "params": [INT], "param_offsets": [None], "variadic": False, **extra})
 
 
 def said(doubts: graded.Doubts = graded.Doubts(), **extra) -> graded.Said:
@@ -330,7 +330,7 @@ class MarkedTest(unittest.TestCase):
 class MemberTest(unittest.TestCase):
     def setUp(self) -> None:
         self.real = truths.struct_members
-        truths.struct_members = lambda dwarf, offset: [(0, 4, INT, "a"), (8, 8, WIDE, "b")] if offset else None
+        truths.struct_members = lambda dwarf, offset: [(0, 4, INT, "a", None), (8, 8, WIDE, "b", None)] if offset else None
 
     def tearDown(self) -> None:
         truths.struct_members = self.real
@@ -345,6 +345,41 @@ class MemberTest(unittest.TestCase):
         reported = said(locals=[("stack_m24", "struct s*", "carrier")], structs=layout)
         members = {k: v for k, v in verdicts(fn, reported).items() if k.startswith("struct.member")}
         self.assertEqual(members, {"struct.member: f local p->a": "correct", "struct.member: f local p->b": "correct"})
+
+
+class RecoveredTagTest(unittest.TestCase):
+    """A pointer to a tag r2s recovered is graded by the layout DWARF states for its pointee (ruling 2026-12-23)."""
+
+    def setUp(self) -> None:
+        sys.path.insert(0, str(truths.REPO / "scripts"))
+        from test_c_types import Graph
+        graph = Graph()
+        self.pointer = graph.record("node", 16, [("a", 0, INT), ("b", 8, WIDE)])
+        self.dwarf = graph.dwarf()
+        self.fn = function(params=[c_types.from_dwarf(self.dwarf, self.pointer)], param_offsets=[self.pointer])
+
+    def grade(self, spelled: str, struct: str = "") -> dict[str, str]:
+        answer = said(proto=c_types.parse_prototype(f"uint64_t f({spelled} a)"), code=struct,
+                      structs=graded.layouts(struct))
+        return {fact.ident: fact.verdict for fact in graded.facts(self.fn, answer, self.dwarf, [], [], False, {})
+                if fact.ident.startswith("signature.param_type")}
+
+    def test_every_member_matching_is_correct(self) -> None:
+        struct = "struct fcn_10_arg0 {\n    int32_t f_0;\n    uint64_t f_8;\n};\n"
+        self.assertEqual(self.grade("struct fcn_10_arg0*", struct), {"signature.param_type: f parameter 0": "correct"})
+
+    def test_one_member_wrong_is_silent(self) -> None:
+        struct = "struct fcn_10_arg0 {\n    int32_t f_0;\n    uint32_t f_8;\n};\n"
+        self.assertEqual(self.grade("struct fcn_10_arg0*", struct),
+                         {"signature.param_type: f parameter 0": "silently_wrong"})
+
+    def test_an_unmarked_spelling_stays_silent(self) -> None:
+        struct = "struct other {\n    int32_t f_0;\n    uint64_t f_8;\n};\n"
+        self.assertEqual(self.grade("struct other*", struct), {"signature.param_type: f parameter 0": "silently_wrong"})
+        self.assertEqual(self.grade("void*"), {"signature.param_type: f parameter 0": "silently_wrong"})
+
+    def test_a_recovered_tag_with_no_layout_to_check_is_marked(self) -> None:
+        self.assertEqual(self.grade("struct fcn_10_arg0*"), {"signature.param_type: f parameter 0": "marked"})
 
 
 class GlobalTest(unittest.TestCase):

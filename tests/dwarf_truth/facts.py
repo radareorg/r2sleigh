@@ -23,6 +23,7 @@ from truth import c_types, scalar  # noqa: E402
 sys.path.insert(0, str(corpus.REPO / "scripts"))
 sys.path.insert(0, str(corpus.REPO / "tests" / "equiv"))
 import source_verdict  # noqa: E402
+from source_verdict import layouts  # noqa: E402,F401  (the layout reader's owner)
 import r2s_batch  # noqa: E402
 
 CLASSES = (
@@ -35,8 +36,6 @@ _SLOT_NAME = re.compile(r"stack_([mp])(\d+)(?:_\d+)?")
 _SLOT_LOCATION = re.compile(r"stack:([+-])0x([0-9a-f]+)")
 _ADDR_LOCATION = re.compile(r"addr:0x([0-9a-f]+)")
 _HEX = re.compile(r"\b0x([0-9a-fA-F]+)")
-_STRUCT = re.compile(r"^struct (\w+) \{\n(.*?)\n\};", re.MULTILINE | re.DOTALL)
-_MEMBER = re.compile(r"^\s*(.+?)\s*\b([A-Za-z_]\w*)\s*(?:\[(\d+)\])?;$")
 
 
 @dataclass
@@ -78,54 +77,6 @@ class Tally:
 
 
 # ------------------------------------------------------------------ what r2s says
-
-
-def sizeof(ty: c_types.CType, structs: dict[str, list]) -> int | None:
-    if ty.kind in (c_types.INT, c_types.FLOAT):
-        return ty.width
-    if ty.kind == c_types.BOOL:
-        return 1
-    if ty.kind == c_types.PTR:
-        return 8
-    if ty.kind == c_types.NAMED:
-        word = re.fullmatch(r"r2sleigh_(?:word|result|unread|unproven)_[uf](\d+)", ty.name)
-        if word:
-            return int(word.group(1)) // 8
-        if ty.name.startswith("struct ") and ty.name[7:] in structs:
-            layout = structs[ty.name[7:]]
-            return max((o + s for o, s, _ in layout), default=0)
-    return None
-
-
-def layouts(code: str) -> dict[str, list[tuple[int, int, c_types.CType]]]:
-    """``tag -> [(offset, size, type)]`` of each struct the C defines, laid out in declaration order with natural
-    alignment, as a C compiler lays out the members r2s prints; ``_pad`` members hold bytes and state no field."""
-    out: dict[str, list[tuple[int, int, c_types.CType]]] = {}
-    for found in _STRUCT.finditer(code):
-        at, layout, readable = 0, [], True
-        for line in found.group(2).splitlines():
-            member = _MEMBER.match(line)
-            if not member:
-                readable = False
-                break
-            try:
-                ty = c_types.parse_type(member.group(1))
-            except c_types.ParseError:
-                readable = False
-                break
-            size = sizeof(ty, out)
-            if size is None:
-                readable = False
-                break
-            count = int(member.group(3)) if member.group(3) else 1
-            align = size if member.group(3) is None and size in (1, 2, 4, 8) else 1
-            at = (at + align - 1) // align * align
-            if not member.group(2).startswith("_pad"):
-                layout.append((at, size * count, ty))
-            at += size * count
-        if readable:
-            out[found.group(1)] = layout
-    return out
 
 
 # What a residual doubts (doc/adr-dwarf-truth.md, "Marked"): each fact is marked only by r2s's doubt about it.
@@ -237,10 +188,11 @@ def slot_of(name: str, location: str) -> int | None:
 # ------------------------------------------------------------------ the facts
 
 
-def judge_type(cls: str, label: str, expected: c_types.CType, actual: c_types.CType | None, marked: bool) -> Fact:
+def judge_type(cls: str, label: str, expected: c_types.CType, actual: c_types.CType | None, marked: bool,
+               pointee: source_verdict.Pointee | None = None) -> Fact:
     if actual is None:
         return Fact(cls, "missing", label)
-    how, bucket, claimed = source_verdict.verdict(expected, actual, marked)
+    how, bucket, claimed = source_verdict.verdict(expected, actual, marked, pointee)
     verdict = {"correct": "correct", "marked": "marked", "silent": "silently_wrong"}[how]
     return Fact(cls, verdict, label, bucket or "",
                 f": expected {c_types.spell(expected)!r}, said {c_types.spell(claimed)!r}")
@@ -255,6 +207,11 @@ def judge_count(cls: str, label: str, expected: int, actual: int | None, marked:
     return Fact(cls, "marked" if marked else "silently_wrong", label, bucket, f": expected {expected}, said {actual}")
 
 
+def pointee_of(dwarf, type_offset: int | None, said: Said | None) -> source_verdict.Pointee | None:
+    """What grades a pointer to a recovered tag at this DIE: the layouts r2s's C defines."""
+    return source_verdict.Pointee(dwarf, type_offset, said.structs) if said is not None else None
+
+
 def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CType | None, said: Said | None):
     members = truths.struct_members(dwarf, pointer_offset)
     if members is None:
@@ -264,7 +221,7 @@ def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CTy
         pointee = actual.target
         if pointee.kind == c_types.NAMED and pointee.name.startswith("struct "):
             layout = said.structs.get(pointee.name[7:])
-    for offset, size, ty, name in members:
+    for offset, size, ty, name, type_offset in members:
         label = f"{fn} {where}->{name or offset}"
         if layout is None:
             yield Fact("struct.member", "missing", label)
@@ -272,7 +229,7 @@ def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CTy
         exact = [m for m in layout if m[0] == offset and m[1] == size]
         overlap = [m for m in layout if m[0] < offset + size and offset < m[0] + m[1]]
         if exact and scalar(ty):
-            yield judge_type("struct.member", label, ty, exact[0][2], False)
+            yield judge_type("struct.member", label, ty, exact[0][2], False, pointee_of(dwarf, type_offset, said))
         elif exact:
             yield Fact("struct.member", "correct", label)
         elif overlap and not scalar(ty) and all(offset <= m[0] and m[0] + m[1] <= offset + size for m in overlap):
@@ -295,14 +252,15 @@ def facts(fn: truths.Function, said: Said | None, dwarf, objects: list[truths.Gl
     name = fn.name
     if fn.ret is not None and (fn.ret.kind == c_types.VOID or c_types.integer_class(fn.ret)):
         yield judge_type("signature.return", f"{name} return", fn.ret, said.proto.ret if said else None,
-                         doubts.result)
+                         doubts.result, pointee_of(dwarf, fn.ret_offset, said))
     yield judge_count("signature.param_count", f"{name} parameters", len(fn.params),
                       len(said.proto.params) if said else None, doubts.arity)
     positional = all(p is not None and c_types.integer_class(p) for p in fn.params)
     for index, (expected, offset) in enumerate(zip(fn.params, fn.param_offsets)):
         actual = said.proto.params[index] if said and index < len(said.proto.params) else None
         if positional:
-            yield judge_type("signature.param_type", f"{name} parameter {index}", expected, actual, False)
+            yield judge_type("signature.param_type", f"{name} parameter {index}", expected, actual, False,
+                             pointee_of(dwarf, offset, said))
             yield from member_facts(dwarf, name, f"parameter {index}", offset, actual, said)
     source_shaped = source_shaped and not fn.inlined
     if source_shaped:
@@ -320,7 +278,8 @@ def facts(fn: truths.Function, said: Said | None, dwarf, objects: list[truths.Gl
         verdicts = []
         for text in spelled:
             try:
-                verdicts.append(judge_type("locals.slot_type", label, local.ctype, c_types.parse_type(text), False))
+                verdicts.append(judge_type("locals.slot_type", label, local.ctype, c_types.parse_type(text), False,
+                                           pointee_of(dwarf, local.type_offset, said)))
             except c_types.ParseError:
                 verdicts.append(Fact("locals.slot_type", "missing", label))
         order = ("correct", "missing", "marked", "silently_wrong")

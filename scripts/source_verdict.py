@@ -12,6 +12,7 @@ import json
 import re
 import subprocess
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests" / "equiv"))
@@ -96,12 +97,230 @@ def claimed(actual: c_types.CType) -> c_types.CType:
     return c_types.CType(c_types.INT, int(word.group(1)) // 8, False)
 
 
-def verdict(expected: c_types.CType, actual: c_types.CType, marked: bool) -> tuple[str, str | None, c_types.CType]:
+@dataclass(frozen=True)
+class Pointee:
+    """What grades a stated pointer to a recovered tag: the DWARF and the type DIE of the fact, and the layouts r2s's
+    C defines (``layouts``). ``seen`` holds the (tag, DIE) pairs under comparison, so a recursive record terminates."""
+
+    dwarf: object
+    type_offset: int | None
+    structs: dict[str, list]
+    seen: frozenset = field(default=frozenset())
+
+
+def verdict(expected: c_types.CType, actual: c_types.CType, marked: bool,
+            pointee: Pointee | None = None) -> tuple[str, str | None, c_types.CType]:
     """One stated type against the source's: ``correct``, ``marked`` or ``silent``, the bucket of a wrong one, and the
-    type the engine claims; ``marked`` is whether the function's record tells a reader not to trust it."""
+    type the engine claims; ``marked`` is whether the function's record tells a reader not to trust it. A pointer to a
+    recovered tag is graded by layout where ``pointee`` states the DIE (ruling 2026-12-23, doc/adr-dwarf-truth.md)."""
     if actual == expected:
         return "correct", None, actual
+    if pointee is not None and expected.kind == c_types.PTR and recovered_tag(actual) is not None:
+        how, bucket = recovered_verdict(actual, pointee)
+        return ("marked" if marked and how == "silent" else how), bucket, actual
     word = unstated_sign(expected, actual)
     actual = actual if word else claimed(actual)
     how = "marked" if marked or unproven(actual) or word else "silent"
     return how, "unstated_sign" if word else c_types.classify(expected, actual), actual
+
+
+# ------------------------------------------------------------------ a recovered tag, graded by layout
+
+# r2types's record tags (`crates/r2types/src/records.rs`, `tags`): the spelling says the engine laid the record out.
+RECOVERED_TAG = re.compile(r"(?:struct|union) (fcn_[0-9a-f]+_(?:arg\d+|at_[0-9a-f]+(?:_\d+)?))")
+_STRUCT = re.compile(r"^struct (\w+) \{\n(.*?)\n\};", re.MULTILINE | re.DOTALL)
+_MEMBER = re.compile(r"^\s*(.+?)\s*\b([A-Za-z_]\w*)\s*(?:\[(\d+)\])?;$")
+
+
+def recovered_tag(actual: c_types.CType) -> str | None:
+    """The tag of a pointer to a record r2s recovered, spelled as r2types names one; None for any other type."""
+    if actual.kind != c_types.PTR or actual.target is None or actual.target.kind != c_types.NAMED:
+        return None
+    found = RECOVERED_TAG.fullmatch(actual.target.name)
+    return found.group(1) if found else None
+
+
+def sizeof(ty: c_types.CType, structs: dict[str, list]) -> int | None:
+    if ty.kind in (c_types.INT, c_types.FLOAT):
+        return ty.width
+    if ty.kind == c_types.BOOL:
+        return 1
+    if ty.kind == c_types.PTR:
+        return 8
+    if ty.kind == c_types.NAMED:
+        word = re.fullmatch(r"r2sleigh_(?:word|result|unread|unproven)_[uf](\d+)", ty.name)
+        if word:
+            return int(word.group(1)) // 8
+        if ty.name.startswith("struct ") and ty.name[7:] in structs:
+            layout = structs[ty.name[7:]]
+            return max((o + s for o, s, _ in layout), default=0)
+    return None
+
+
+def layouts(code: str) -> dict[str, list[tuple[int, int, c_types.CType]]]:
+    """``tag -> [(offset, size, type)]`` of each struct the C defines, laid out in declaration order with natural
+    alignment, as a C compiler lays out the members r2s prints; ``_pad`` members hold bytes and state no field."""
+    out: dict[str, list[tuple[int, int, c_types.CType]]] = {}
+    for found in _STRUCT.finditer(code):
+        at, layout, readable = 0, [], True
+        for line in found.group(2).splitlines():
+            member = _MEMBER.match(line)
+            if not member:
+                readable = False
+                break
+            try:
+                ty = c_types.parse_type(member.group(1))
+            except c_types.ParseError:
+                readable = False
+                break
+            size = sizeof(ty, out)
+            if size is None:
+                readable = False
+                break
+            count = int(member.group(3)) if member.group(3) else 1
+            align = size if member.group(3) is None and size in (1, 2, 4, 8) else 1
+            at = (at + align - 1) // align * align
+            if not member.group(2).startswith("_pad"):
+                layout.append((at, size * count, ty))
+            at += size * count
+        if readable:
+            out[found.group(1)] = layout
+    return out
+
+
+def members_of(dwarf, struct: int, base: int = 0, prefix: str = "", depth: int = 0) -> tuple[list, bool] | None:
+    """``([(offset, size, type DIE, name)], whole)`` of a defined struct, a nested struct's members in place of it at
+    their offsets in the outer one; arrays and unions stay whole. ``whole`` is False where a member is left out: a
+    bit-field (a byte offset does not state one) or one of no size. None where DWARF cannot say."""
+    if depth > 8:
+        return None
+    try:
+        members = dwarf.members(struct)
+    except ValueError:
+        return None
+    out, whole = [], True
+    for member in members:
+        if member.bit_size is not None:
+            whole = False
+            continue
+        size = dwarf.type(member.type_offset).size or 0
+        if size <= 0:
+            whole = False  # a flexible array or a member of no stated size: what follows is not padding
+            continue
+        inner = dwarf.strip(member.type_offset)
+        die = dwarf.index.get(inner) if inner is not None else None
+        name = f"{prefix}{member.name}"
+        if die is not None and die.tag == "DW_TAG_structure_type" and not die.flag("DW_AT_declaration"):
+            nested = members_of(dwarf, inner, base + member.offset, f"{name}.", depth + 1)
+            if nested is None:
+                return None
+            out += nested[0]
+            whole = whole and nested[1]
+            continue
+        out.append((base + member.offset, size, member.type_offset, name))
+    return out, whole
+
+
+def _pointee(dwarf, pointer_offset: int | None, decay: bool) -> int | None:
+    """The type DIE a pointer type points at, or where ``decay`` an array's element (the pointer it decays to)."""
+    stripped = dwarf.strip(pointer_offset)
+    die = dwarf.index.get(stripped) if stripped is not None else None
+    if die is None or not (die.tag == "DW_TAG_pointer_type" or decay and die.tag == "DW_TAG_array_type"):
+        return None
+    return die.ref("DW_AT_type")
+
+
+def pointed_struct(dwarf, pointer_offset: int | None, decay: bool = False) -> int | None:
+    """The DIE of the defined struct a pointer type (or where ``decay`` an array) points at; None otherwise."""
+    target = dwarf.strip(_pointee(dwarf, pointer_offset, decay))
+    struct = dwarf.index.get(target) if target is not None else None
+    if struct is None or struct.tag != "DW_TAG_structure_type" or struct.flag("DW_AT_declaration"):
+        return None
+    return target
+
+
+def _stated(dwarf, offset: int | None) -> c_types.CType | None:
+    """A member's type as a fact states it: qualifiers off the top, an array kept whole; None where c_types cannot."""
+    try:
+        return dataclasses.replace(c_types.from_dwarf(dwarf, offset), const=False, volatile=False)
+    except c_types.NotExpressible:
+        return None
+
+
+def pointee_layout(dwarf, pointer_offset: int | None) -> tuple[int, list, bool] | None:
+    """``(size, [(offset, size, type, type DIE)], whole)`` of the object a pointer type points at: a defined struct's
+    members, or a scalar as one member at 0. None where DWARF states no layout (void, a union, a declaration).
+    ``whole`` is whether every byte DWARF does not cover is padding, so a member stated there disagrees."""
+    struct = pointed_struct(dwarf, pointer_offset, decay=True)
+    if struct is not None:
+        size = dwarf.index[struct].number("DW_AT_byte_size")
+        laid = members_of(dwarf, struct)
+        if size is None or laid is None:
+            return None
+        return size, [(o, s, _stated(dwarf, t), t) for o, s, t, _ in laid[0]], laid[1]
+    target = _pointee(dwarf, pointer_offset, decay=True)
+    if target is None:
+        return None
+    ty = _stated(dwarf, target)
+    size = dwarf.type(target).size
+    if ty is None or ty.kind not in (c_types.INT, c_types.BOOL, c_types.FLOAT, c_types.PTR) or not size:
+        return None
+    return size, [(0, size, ty, target)], False  # a scalar may head an array: past it, DWARF states nothing
+
+
+def _aggregate(ty: c_types.CType | None) -> bool:
+    return ty is None or ty.kind == c_types.ARRAY or (
+        ty.kind == c_types.NAMED and ty.name.startswith(("struct ", "union ")))
+
+
+def _member_verdict(offset: int, size: int, ty: c_types.CType, laid: tuple[int, list, bool],
+                    pointee: Pointee) -> str:
+    """One member r2s states against DWARF's at that offset: ``correct``, ``marked`` (DWARF keeps the bytes whole or
+    unstated, or r2s doubts the member) or ``silent``."""
+    _, items, whole = laid
+    item = next((i for i in items if i[0] <= offset < i[0] + i[1]), None)
+    if item is None:
+        return "silent" if whole else "marked"
+    at, extent, expected, type_offset = item
+    if offset + size > at + extent:
+        return "silent"  # one stated member over two of DWARF's
+    if expected is None and _pointee(pointee.dwarf, type_offset, decay=False) is not None:
+        # A pointer c_types cannot spell (to an incomplete type): an integer there still disagrees.
+        return "silent" if offset != at or size != extent or ty.kind != c_types.PTR else "marked"
+    if expected is not None and expected.kind == c_types.ARRAY and expected.count:
+        element = expected.target
+        if element is None or _aggregate(element) or extent % expected.count:
+            return "marked"
+        width = extent // expected.count
+        if (offset - at) % width or size % width:
+            return "silent"
+        array = pointee.dwarf.index.get(pointee.dwarf.strip(type_offset))
+        expected, type_offset = element, array.ref("DW_AT_type") if array is not None else None
+    elif _aggregate(expected):
+        return "marked"
+    elif offset != at or size != extent:
+        return "silent"
+    if ty.kind == c_types.NAMED and ty.name.startswith(("struct ", "union ")):
+        return "marked"
+    member = Pointee(pointee.dwarf, type_offset, pointee.structs, pointee.seen)
+    return verdict(c_types.decay(expected), ty, False, member)[0]
+
+
+def recovered_verdict(actual: c_types.CType, pointee: Pointee) -> tuple[str, str]:
+    """A pointer to a recovered tag: ``correct`` only where every member it states matches DWARF's type at that offset
+    (so none lies past DWARF's size); ``silent`` where any disagrees; ``marked`` (its spelling's doubt) otherwise."""
+    tag = recovered_tag(actual)
+    key = (tag, pointee.type_offset)
+    if key in pointee.seen:
+        return "correct", "recovered_layout"  # a recursive record: the members under comparison decide
+    stated = pointee.structs.get(tag)
+    laid = pointee_layout(pointee.dwarf, pointee.type_offset)
+    if not stated or laid is None:
+        return "marked", "recovered_unchecked"
+    inner = Pointee(pointee.dwarf, pointee.type_offset, pointee.structs, pointee.seen | {key})
+    hows = [_member_verdict(o, s, ty, laid, inner) for o, s, ty in stated]
+    if "silent" in hows:
+        return "silent", "recovered_member"
+    if all(how == "correct" for how in hows):
+        return "correct", "recovered_layout"
+    return "marked", "recovered_unchecked"

@@ -112,6 +112,24 @@ A fact is marked only by r2s's doubt about that fact, never by a residual elsewh
 | `control.*` | a gap that ends control (`GapKind::ends_control`: an unresolved indirect branch, a transfer not followed) |
 | `locals.count` | nothing: r2s states no doubt about how many locals it names |
 
+A pointer to a tag r2s recovered (r2types's record names, `fcn_<entry>_arg<slot>` and `fcn_<entry>_at_<address>`,
+`source_verdict.RECOVERED_TAG`) is graded by layout, not by name (ruling 2026-12-23, `source_verdict.recovered_verdict`,
+shared by both gates). DWARF's pointee is laid out as `struct.member` lays it, nested structs flattened in place, and
+each member r2s's `struct` states is compared at its offset:
+
+| Case | Verdict |
+|---|---|
+| every stated member equals DWARF's member at that offset, in size and type (a pointer member to a recovered tag by the same rule) | correct |
+| a stated member disagrees: another type or size, one member over two of DWARF's, an integer where DWARF has a pointer, or bytes DWARF states as padding or past its size | silently wrong (marked where the fact's own doubt marks it) |
+| no member disagrees, but one is not shown right: inside a union or an array of aggregates, a pointer to an incomplete type, bytes past a scalar pointee or beside a bit-field | marked |
+| DWARF states no layout for the pointee (a union, `void`, a declaration), or r2s's `struct` cannot be read | marked |
+
+An array DIE (a member's) is graded as the pointer it decays to; a recovered tag met again inside its own members is
+taken as matching, so a recursive record is judged by its other members.
+
+The spelling is the mark: a tag r2s did not name as recovered, and `void*` for a known pointee, are graded as any other
+type and stay silently wrong.
+
 Before this rule a residual anywhere marked every fact of the function. D800's restored canary check reads the guard
 held from entry, which leaves a `held-from-entry` residual, and that moved about 1,250 parameter types (and members,
 local counts and returns) of the same functions from silently wrong to marked, though nothing about them had changed.

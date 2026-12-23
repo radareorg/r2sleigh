@@ -23,6 +23,7 @@ from dwarf import Die, Dwarf, function_symbols, loaded_code  # noqa: E402
 from target import Target  # noqa: E402
 
 import source  # noqa: E402
+import source_verdict  # noqa: E402
 
 # The CFA is the stack pointer before the call; x86-64's call pushed 8 bytes below it, AArch64's pushed none. A slot's
 # entry-relative offset (the one r2ssa::frame_object_name spells) is its DW_OP_fbreg offset less this bias.
@@ -300,47 +301,14 @@ def read(debug: Path, target: Target, shapes: dict[str, dict[str, source.Shape]]
     return Truth(dwarf, functions, {k: sorted(v) for k, v in sorted(ungradable.items())}, objects, loaded)
 
 
-def struct_members(dwarf: Dwarf, pointer_offset: int | None) -> list[tuple[int, int, c_types.CType | None, str]] | None:
-    """``(offset, size, type, name)`` of each member of the struct a pointer type points at; None where it is no
-    pointer to a struct DWARF defines. Bit-fields are left out: a byte offset does not state them."""
-    stripped = dwarf.strip(pointer_offset)
-    die = dwarf.index.get(stripped) if stripped is not None else None
-    if die is None or die.tag != "DW_TAG_pointer_type":
+def struct_members(dwarf: Dwarf, pointer_offset: int | None) -> list[tuple[int, int, c_types.CType | None, str, int | None]] | None:
+    """``(offset, size, type, name, type DIE)`` of each member of the struct a pointer type points at, laid out by
+    ``source_verdict.members_of``; None where it is no pointer to a struct DWARF defines. Bit-fields are left out."""
+    struct = source_verdict.pointed_struct(dwarf, pointer_offset)
+    laid = source_verdict.members_of(dwarf, struct) if struct is not None else None
+    if laid is None:
         return None
-    target = dwarf.strip(die.ref("DW_AT_type"))
-    struct = dwarf.index.get(target) if target is not None else None
-    if struct is None or struct.tag != "DW_TAG_structure_type" or struct.flag("DW_AT_declaration"):
-        return None
-    out: list[tuple[int, int, c_types.CType | None, str]] = []
-    if not _flatten(dwarf, target, 0, "", out, 0):
-        return None
-    return out or None
-
-
-def _flatten(dwarf: Dwarf, struct: int, base: int, prefix: str, out: list, depth: int) -> bool:
-    """A nested struct's members in place of it, at their offsets in the outer one: a layout states the scalars a
-    nested struct holds, not the nesting. Arrays and unions stay whole. False where DWARF cannot say."""
-    if depth > 8:
-        return False
-    try:
-        members = dwarf.members(struct)
-    except ValueError:
-        return False
-    for member in members:
-        if member.bit_size is not None:
-            continue
-        size = dwarf.type(member.type_offset).size or 0
-        if size <= 0:
-            continue
-        inner = dwarf.strip(member.type_offset)
-        die = dwarf.index.get(inner) if inner is not None else None
-        name = f"{prefix}{member.name}"
-        if die is not None and die.tag == "DW_TAG_structure_type" and not die.flag("DW_AT_declaration"):
-            if not _flatten(dwarf, inner, base + member.offset, f"{name}.", out, depth + 1):
-                return False
-            continue
-        out.append((base + member.offset, size, expressible(dwarf, member.type_offset), name))
-    return True
+    return [(o, s, expressible(dwarf, t), name, t) for o, s, t, name in laid[0]] or None
 
 
 def preprocessed_shapes(units: dict[str, Path]) -> dict[str, dict[str, source.Shape]]:

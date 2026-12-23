@@ -135,6 +135,8 @@ class Seen:
     proto: c_types.Prototype
     # The record lists a residual: a reader was told not to trust the function.
     marked: bool
+    # The layout of each struct its C defines (`source_verdict.layouts`): a recovered tag is graded by it.
+    structs: dict[str, list] = field(default_factory=dict)
 
 
 def signatures(binary: Path, addresses: list[int], r2s_bin: str) -> dict[int, Seen]:
@@ -164,7 +166,7 @@ def signatures(binary: Path, addresses: list[int], r2s_bin: str) -> dict[int, Se
         if proto.name != record["definition"]:
             unreadable[f"{addr:#x}"] = f"signature names {proto.name!r}, the definition is {record['definition']!r}"
             continue
-        out[addr] = Seen(proto, bool(record["residuals"]))
+        out[addr] = Seen(proto, bool(record["residuals"]), source_verdict.layouts(record["code"]))
     if unreadable:
         raise Unreadable(binary, "pddj", unreadable)
     return out
@@ -195,6 +197,9 @@ class Declared:
     name: str
     ret: c_types.CType
     params: list[c_types.CType]
+    # The DWARF and each fact's type DIE, result first: a pointer to a recovered tag is graded by the pointee's layout.
+    dwarf: object = None
+    offsets: list[int | None] = field(default_factory=list)
 
 
 # `GNU C17 13.3.0 ...`, not `GNU C++17` (no prototyped flag), `GNU AS` or clang (whose formals can outlive the argument).
@@ -222,7 +227,7 @@ def declared(dwarf: Dwarf, sub) -> Declared:
         raise Ungradable(NOT_STATED) from error
     if not (ret.kind == c_types.VOID or c_types.integer_class(ret)) or not all(map(c_types.integer_class, params)):
         raise Ungradable(NOT_STATED)
-    return Declared(sub.name, ret, params)
+    return Declared(sub.name, ret, params, dwarf, offsets)
 
 
 PRESENCE = ("void_to_void", "void_to_value", "value_to_void", "value_to_value")
@@ -253,12 +258,13 @@ def score(truth: dict[int, Declared],
     counts = {"correct": 0, "missing": 0, "marked_wrong": 0, "silently_wrong": 0}
     tally = tally if tally is not None else Tally()
 
-    def judge(addr: int, label: str, role: str, expected: c_types.CType, actual: c_types.CType | None, seen: Seen | None) -> None:
+    def judge(addr: int, label: str, role: str, expected: c_types.CType, actual: c_types.CType | None, seen: Seen | None,
+              pointee: source_verdict.Pointee | None) -> None:
         """One fact. `actual` is None where the engine says nothing, which includes a function it did not render."""
         if actual is None:
             counts["missing"] += 1
             return
-        how, kind, actual = verdict(expected, actual, seen.marked)
+        how, kind, actual = verdict(expected, actual, seen.marked, pointee)
         if how == "correct":
             counts["correct"] += 1
             tally.correct.append(f"{label}: {c_types.spell(expected)!r}")
@@ -279,8 +285,11 @@ def score(truth: dict[int, Declared],
              seen.proto.params[index] if seen and index < len(seen.proto.params) else None)
             for index, expected in enumerate(source.params)
         ]
-        for label, role, expected, actual in facts:
-            judge(addr, f"{source.name} {label}", role, expected, actual, seen)
+        for position, (label, role, expected, actual) in enumerate(facts):
+            offset = source.offsets[position] if position < len(source.offsets) else None
+            pointee = (source_verdict.Pointee(source.dwarf, offset, seen.structs)
+                       if seen is not None and source.dwarf is not None else None)
+            judge(addr, f"{source.name} {label}", role, expected, actual, seen, pointee)
         if seen is not None:
             presence(tally, source.ret, seen.proto.ret, seen)
     return counts

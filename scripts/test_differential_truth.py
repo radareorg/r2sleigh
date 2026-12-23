@@ -677,6 +677,104 @@ class Gradable(unittest.TestCase):
         self.assertIn(f"(1 {dt.NOT_STATED}; 1 {dt.INSTANCE}; 1 {dt.NOT_PROTOTYPED})", err)
 
 
+class RecoveredTag(unittest.TestCase):
+    """A pointer to an r2types record tag is graded by the pointee's DWARF layout (ruling 2026-12-23)."""
+
+    I32, U32, U64 = ct.parse_type("int32_t"), ct.parse_type("uint32_t"), ct.parse_type("uint64_t")
+
+    def setUp(self) -> None:
+        self.graph = Graph()
+        self.pointer = self.graph.record("node", 16, [("a", 0, self.I32), ("b", 8, self.U64)])
+
+    def judge(self, spelled: str, *members: str, pointer: int | None = None) -> str:
+        pointer = self.pointer if pointer is None else pointer
+        dw = self.graph.dwarf()
+        body = "".join(f"    {m};\n" for m in members)
+        structs = sv.layouts(f"struct fcn_10_arg0 {{\n{body}}};\n") if members else {}
+        return sv.verdict(ct.decay(ct.from_dwarf(dw, pointer)), ct.parse_type(spelled), False,
+                          sv.Pointee(dw, pointer, structs))[0]
+
+    def test_every_member_matching_is_correct(self) -> None:
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "uint64_t f_8"), "correct")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t _pad_0[8]", "uint64_t f_8"), "correct")
+
+    def test_one_member_wrong_is_silent(self) -> None:
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "uint32_t f_8"), "silent")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "uint32_t f_4"), "silent")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint64_t f_0", "uint64_t f_8"), "silent")
+
+    def test_a_member_wider_than_dwarfs_is_silent(self) -> None:
+        bytes_ = self.graph.record("bytes", 8, [("tag", 0, ct.parse_type("uint8_t")), ("n", 4, self.I32)])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t f_0[4]", pointer=bytes_), "silent")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t f_0", "uint8_t _pad_1[3]", "int32_t f_4",
+                                    pointer=bytes_), "correct")
+
+    def test_a_member_narrower_than_dwarfs_is_silent_whatever_it_is_called(self) -> None:
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t _pad_0[8]", "r2sleigh_unread_u32 f_8"), "silent")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t _pad_0[8]", "r2sleigh_unread_u64 f_8"), "marked")
+
+    def test_a_member_over_two_of_dwarfs_is_silent(self) -> None:
+        boxed = self.graph.record("boxed", 24, [("u", 0, ct.parse_type("union u")), ("t", 16, self.U64)])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t _pad_0[8]", "uint64_t f_8", pointer=boxed), "marked")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t _pad_0[15]", "uint8_t f_f[2]", pointer=boxed),
+                         "silent")
+
+    def test_a_pointer_to_an_incomplete_type_is_still_a_pointer(self) -> None:
+        opaque = self.graph.die("DW_TAG_structure_type", name="opaque", declaration=True)
+        handle = self.graph.die("DW_TAG_pointer_type", size=8, type=opaque)
+        holder = self.graph.record("holder", 8, [("h", 0, handle)])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint64_t f_0", pointer=holder), "silent")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "void* f_0", pointer=holder), "marked")
+
+    def test_a_member_past_the_pointee_is_silent(self) -> None:
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "uint64_t f_8", "uint64_t f_10"), "silent")
+
+    def test_an_unmarked_spelling_is_graded_as_any_other(self) -> None:
+        self.assertEqual(self.judge("struct node2*", "int32_t f_0", "uint64_t f_8"), "silent")
+        self.assertEqual(self.judge("void*"), "silent")
+
+    def test_a_marked_function_marks_a_wrong_member(self) -> None:
+        dw = self.graph.dwarf()
+        structs = sv.layouts("struct fcn_10_arg0 {\n    uint8_t _pad_0[8];\n    uint32_t f_8;\n};\n")
+        self.assertEqual(sv.verdict(ct.from_dwarf(dw, self.pointer), ct.parse_type("struct fcn_10_arg0*"), True,
+                                    sv.Pointee(dw, self.pointer, structs))[0], "marked")
+
+    def test_a_tag_whose_layout_cannot_be_checked_is_marked(self) -> None:
+        self.assertEqual(self.judge("struct fcn_10_arg0*"), "marked")
+        unknown = self.graph.write(ct.parse_type("union u*"))
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", pointer=unknown), "marked")
+        signed = self.graph.write(ct.parse_type("int32_t*"))
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "int32_t f_4", pointer=signed), "marked")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint32_t f_0", pointer=signed), "silent")
+
+    def test_an_array_is_graded_by_its_element(self) -> None:
+        array = self.graph.write(ct.parse_type("void*[1]"))
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint32_t f_0", pointer=array), "silent")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint64_t f_0", pointer=array), "silent")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "void* f_0", pointer=array), "correct")
+
+    def test_a_recovered_pointer_member_is_graded_by_its_own_pointee(self) -> None:
+        inner = self.graph.record("leaf", 8, [("v", 0, self.U64)])
+        outer = self.graph.record("tree", 8, [("leaf", 0, inner)])
+        dw = self.graph.dwarf()
+        code = ("struct fcn_10_at_20 {\n    uint64_t f_0;\n};\n"
+                "struct fcn_10_arg0 {\n    struct fcn_10_at_20* f_0;\n};\n")
+        expected, said = ct.from_dwarf(dw, outer), ct.parse_type("struct fcn_10_arg0*")
+        self.assertEqual(sv.verdict(expected, said, False, sv.Pointee(dw, outer, sv.layouts(code)))[0], "correct")
+        wrong = code.replace("uint64_t f_0;\n};\nstruct fcn_10_arg0", "uint32_t f_0;\n};\nstruct fcn_10_arg0")
+        self.assertEqual(sv.verdict(expected, said, False, sv.Pointee(dw, outer, sv.layouts(wrong)))[0], "silent")
+
+    def test_the_gate_scores_a_recovered_parameter_by_layout(self) -> None:
+        dw = self.graph.dwarf()
+        source = dt.Declared("f", ct.NO_VALUE, [ct.from_dwarf(dw, self.pointer)], dw, [None, self.pointer])
+        right = sv.layouts("struct fcn_10_arg0 {\n    int32_t f_0;\n    uint64_t f_8;\n};\n")
+        wrong = sv.layouts("struct fcn_10_arg0 {\n    int16_t f_0;\n};\n")
+        for structs, verdicts in ((right, {"correct": 2}), (wrong, {"correct": 1, "silently_wrong": 1})):
+            seen = dt.Seen(ct.parse_prototype("void f(struct fcn_10_arg0* a)"), False, structs)
+            counts = {k: n for k, n in dt.score({0x10: source}, {0x10: seen}).items() if n}
+            self.assertEqual(counts, verdicts, "the void result and the parameter")
+
+
 class Buckets(unittest.TestCase):
     """Every wrong fact lands in one bucket, so a fix can be graded by the bucket it empties."""
 
