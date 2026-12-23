@@ -9233,7 +9233,13 @@ fn go_machine() -> Machine {
 
 fn go_machine_on(arch: &str) -> Machine {
     let mut machine = Machine::on(arch, arch, 64, Platform::Linux);
-    let id = ConventionId::go(arch, 64, Kernel::Linux, Some((1, 21))).expect("ABIInternal");
+    let id = ConventionId::go(
+        arch,
+        64,
+        Kernel::Linux,
+        Some(r2abi::statement::GoVersions::exactly((1, 21))),
+    )
+    .expect("ABIInternal");
     let compiler = LanguageProfile::parse(
         machine
             .embedded

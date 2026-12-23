@@ -895,7 +895,7 @@ impl Literal {
         self.container.languages = r2engine::program::Languages {
             program: r2engine::program::SourceLanguage::Go,
             ranges: Vec::new(),
-            go_version: version,
+            go_versions: version.map(r2abi::statement::GoVersions::exactly),
             go_assembly: assembly.map(|entries| entries.iter().copied().collect()),
         };
         self

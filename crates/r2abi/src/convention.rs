@@ -125,20 +125,35 @@ impl ConventionId {
         }
     }
 
-    /// The Go convention by toolchain version; `None` (no build information, before Go 1.13) is ABI0.
+    /// The Go convention every release `versions` admits runs under (I6, D838), else unstated.
     /// Registers: Go 1.17 on amd64 Linux, macOS and Windows, Go 1.18 on arm64 and amd64 everywhere.
-    pub fn go(arch: &str, bits: u32, kernel: Kernel, version: Option<(u32, u32)>) -> Option<Self> {
-        let at_least = |minor: u32| version.is_some_and(|version| version >= (1, minor));
+    pub fn go(
+        arch: &str,
+        bits: u32,
+        kernel: Kernel,
+        versions: Option<crate::statement::GoVersions>,
+    ) -> Option<Self> {
         let first_systems = matches!(kernel, Kernel::Linux | Kernel::Darwin | Kernel::Windows);
-        match (crate::family(arch), bits) {
-            (Some("x86"), 64) if at_least(18) || at_least(17) && first_systems => {
-                Some(Self::GoAmd64)
-            }
-            (Some("x86"), 64) => Some(Self::GoAmd64Abi0),
-            (Some("arm"), 64) if at_least(18) => Some(Self::GoArm64),
-            (Some("arm"), 64) => Some(Self::GoArm64Abi0),
-            _ => None,
-        }
+        let (registers, abi0, unstated, arrival) = match (crate::family(arch), bits) {
+            (Some("x86"), 64) => (
+                Self::GoAmd64,
+                Self::GoAmd64Abi0,
+                Self::GoAmd64Unstated,
+                if first_systems { (1, 17) } else { (1, 18) },
+            ),
+            (Some("arm"), 64) => (
+                Self::GoArm64,
+                Self::GoArm64Abi0,
+                Self::GoArm64Unstated,
+                (1, 18),
+            ),
+            _ => return None,
+        };
+        Some(match versions {
+            Some(versions) if versions.from >= arrival => registers,
+            Some(versions) if versions.through.is_some_and(|through| through < arrival) => abi0,
+            _ => unstated,
+        })
     }
 
     /// Go's stack-based ABI0 here: what an assembly function keeps beside ABIInternal.
@@ -986,35 +1001,52 @@ mod tests {
         assert_eq!(entry("x86", 64, Kernel::Linux), stack(16, 8));
         assert_eq!(entry("x86", 64, Kernel::Windows), stack(16, 8));
         assert_eq!(entry("arm", 64, Kernel::Linux), stack(16, 0));
-        let go = ConventionId::go("x86", 64, Kernel::Linux, Some((1, 20)));
+        let go = ConventionId::go(
+            "x86",
+            64,
+            Kernel::Linux,
+            Some(crate::statement::GoVersions::exactly((1, 20))),
+        );
         assert_eq!(go.and_then(|id| id.row().entry_stack), stack(8, 0));
     }
 
     /// The register ABI arrived in Go 1.17 on three amd64 ports and in 1.18 everywhere else.
     #[test]
     fn a_go_function_s_convention_follows_its_toolchain() {
-        let name = |arch, platform, version| {
-            ConventionId::go(arch, 64, platform, version).map(ConventionId::radare2_name)
-        };
-        assert_eq!(name("x86", Kernel::Linux, Some((1, 17))), Some("golang"));
-        assert_eq!(
-            name("x86", Kernel::Unknown, Some((1, 17))),
-            Some("golang_abi0")
-        );
-        assert_eq!(name("x86", Kernel::Unknown, Some((1, 18))), Some("golang"));
-        assert_eq!(
-            name("x86", Kernel::Linux, Some((1, 14))),
-            Some("golang_abi0")
-        );
-        assert_eq!(name("x86", Kernel::Linux, None), Some("golang_abi0"));
-        assert_eq!(
-            name("arm", Kernel::Darwin, Some((1, 17))),
-            Some("golang_abi0")
-        );
-        assert_eq!(name("arm", Kernel::Darwin, Some((1, 21))), Some("golang"));
-        assert_eq!(name("riscv", Kernel::Linux, Some((1, 21))), None);
-        let abi0 = ConventionId::go("x86", 64, Kernel::Linux, None).expect("ABI0");
+        use crate::statement::GoVersions;
+        use ConventionId::{GoAmd64, GoAmd64Abi0, GoAmd64Unstated, GoArm64, GoArm64Abi0};
+        let go = |arch, platform, versions| ConventionId::go(arch, 64, platform, versions);
+        let exactly = |minor| Some(GoVersions::exactly((1, minor)));
+        assert_eq!(go("x86", Kernel::Linux, exactly(17)), Some(GoAmd64));
+        assert_eq!(go("x86", Kernel::Unknown, exactly(17)), Some(GoAmd64Abi0));
+        assert_eq!(go("x86", Kernel::Unknown, exactly(18)), Some(GoAmd64));
+        assert_eq!(go("x86", Kernel::Linux, exactly(14)), Some(GoAmd64Abi0));
+        assert_eq!(go("arm", Kernel::Darwin, exactly(17)), Some(GoArm64Abi0));
+        assert_eq!(go("arm", Kernel::Darwin, exactly(21)), Some(GoArm64));
+        assert_eq!(go("riscv", Kernel::Linux, exactly(21)), None);
+        let abi0 = go("x86", Kernel::Linux, exactly(14)).expect("ABI0");
         assert!(abi0.row().refused.is_some());
+        // D838: no evidence states neither ABI, and a span answers only where every release agrees.
+        assert_eq!(go("x86", Kernel::Linux, None), Some(GoAmd64Unstated));
+        let span = |from, through| Some(GoVersions { from, through });
+        assert_eq!(
+            go("x86", Kernel::Unknown, span((1, 20), None)),
+            Some(GoAmd64)
+        );
+        assert_eq!(
+            go("x86", Kernel::Unknown, span((1, 16), None)),
+            Some(GoAmd64Unstated)
+        );
+        let go_1_16_or_17 = span((1, 16), Some((1, 17)));
+        assert_eq!(
+            go("x86", Kernel::Linux, go_1_16_or_17),
+            Some(GoAmd64Unstated)
+        );
+        assert_eq!(go("arm", Kernel::Linux, go_1_16_or_17), Some(GoArm64Abi0));
+        assert_eq!(
+            go("arm", Kernel::Linux, span((1, 17), Some((1, 18)))),
+            Some(ConventionId::GoArm64Unstated)
+        );
         // Go's rows assign by type, so no register run is a parameter count (D744); no other does.
         for id in ConventionId::ALL {
             let go = id.radare2_name().starts_with("golang");
