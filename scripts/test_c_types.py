@@ -99,16 +99,17 @@ class Graph:
             parameters=[dwarf.Parameter(f"p{index}", self.write(param)) for index, param in enumerate(proto.params)],
             variadic=proto.variadic, **{"producer": GCC, "prototyped": True, "instance": False, **states})
 
-    def record(self, tag: str, size: int, members: list[tuple[str, int, ct.CType | int]]) -> int:
+    def record(self, tag: str, size: int, members: list[tuple]) -> int:
         """A pointer to a defined `struct tag` of `size` bytes with each `(name, offset, type)` member; a type that is
-        an offset is that DIE (a pointer `record` returned)."""
-        children = tuple(
-            dwarf.Die(self.die("DW_TAG_member"), "DW_TAG_member", 2,
-                      attrs={"DW_AT_name": name, "DW_AT_data_member_location": str(at),
-                             "DW_AT_type": f"<0x{ty if isinstance(ty, int) else self.write(ty):x}>"},
-                      forms={"DW_AT_data_member_location": "data1", "DW_AT_type": "ref4"})
-            for name, at, ty in members)
-        struct = self.die("DW_TAG_structure_type", children, name=tag, size=size)
+        an offset is that DIE (a pointer `record` returned). `(name, bit, type, bits)` is a bit-field as gcc states it."""
+        def member(name: str, at: int, ty: ct.CType | int, bits: int | None = None) -> dwarf.Die:
+            where = "DW_AT_data_member_location" if bits is None else "DW_AT_data_bit_offset"
+            attrs = {"DW_AT_name": name, where: str(at), "DW_AT_type": f"<0x{ty if isinstance(ty, int) else self.write(ty):x}>"}
+            forms = {where: "data1", "DW_AT_type": "ref4"}
+            if bits is not None:
+                attrs["DW_AT_bit_size"], forms["DW_AT_bit_size"] = str(bits), "data1"
+            return dwarf.Die(self.die("DW_TAG_member"), "DW_TAG_member", 2, attrs=attrs, forms=forms)
+        struct = self.die("DW_TAG_structure_type", tuple(member(*m) for m in members), name=tag, size=size)
         return self.die("DW_TAG_pointer_type", size=8, type=struct)
 
     def dwarf(self) -> dwarf.Dwarf:

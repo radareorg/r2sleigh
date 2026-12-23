@@ -188,24 +188,34 @@ def layouts(code: str) -> dict[str, list[tuple[int, int, c_types.CType]]]:
     return out
 
 
-def members_of(dwarf, struct: int, base: int = 0, prefix: str = "", depth: int = 0) -> tuple[list, bool] | None:
-    """``([(offset, size, type DIE, name)], whole)`` of a defined struct, a nested struct's members in place of it at
-    their offsets in the outer one; arrays and unions stay whole. ``whole`` is False where a member is left out: a
-    bit-field (a byte offset does not state one) or one of no size. None where DWARF cannot say."""
+def _bit_field_bytes(dwarf, member, base: int) -> tuple[int, int | None]:
+    """The bytes a bit-field's bits lie in (DWARF 4's data bit offset), else its stated storage unit (DWARF 2's)."""
+    if member.bit_offset is not None:
+        first = base * 8 + member.bit_offset
+        return first // 8, -(-(first + member.bit_size) // 8)
+    unit = member.byte_size or dwarf.type(member.type_offset).size
+    return (base + member.offset, base + member.offset + unit) if unit else (base + member.offset, None)
+
+
+def members_of(dwarf, struct: int, base: int = 0, prefix: str = "", depth: int = 0) -> tuple[list, list] | None:
+    """``([(offset, size, type DIE, name)], unstated)`` of a defined struct, a nested struct's members in place of it
+    at their offsets in the outer one; arrays and unions stay whole. ``unstated`` is each ``[start, end)`` of bytes a
+    left-out member holds that DWARF does not lay out: a bit-field's, or from a member of no size on (end None). None
+    where DWARF cannot say."""
     if depth > 8:
         return None
     try:
         members = dwarf.members(struct)
     except ValueError:
         return None
-    out, whole = [], True
+    out, unstated = [], []
     for member in members:
         if member.bit_size is not None:
-            whole = False
+            unstated.append(_bit_field_bytes(dwarf, member, base))
             continue
         size = dwarf.type(member.type_offset).size or 0
         if size <= 0:
-            whole = False  # a flexible array or a member of no stated size: what follows is not padding
+            unstated.append((base + member.offset, None))  # a flexible array: the only bytes past the struct's size
             continue
         inner = dwarf.strip(member.type_offset)
         die = dwarf.index.get(inner) if inner is not None else None
@@ -215,10 +225,10 @@ def members_of(dwarf, struct: int, base: int = 0, prefix: str = "", depth: int =
             if nested is None:
                 return None
             out += nested[0]
-            whole = whole and nested[1]
+            unstated += nested[1]
             continue
         out.append((base + member.offset, size, member.type_offset, name))
-    return out, whole
+    return out, unstated
 
 
 def _pointee(dwarf, pointer_offset: int | None, decay: bool) -> int | None:
@@ -247,10 +257,10 @@ def _stated(dwarf, offset: int | None) -> c_types.CType | None:
         return None
 
 
-def pointee_layout(dwarf, pointer_offset: int | None) -> tuple[int, list, bool] | None:
-    """``(size, [(offset, size, type, type DIE)], whole)`` of the object a pointer type points at: a defined struct's
-    members, or a scalar as one member at 0. None where DWARF states no layout (void, a union, a declaration).
-    ``whole`` is whether every byte DWARF does not cover is padding, so a member stated there disagrees."""
+def pointee_layout(dwarf, pointer_offset: int | None) -> tuple[int, list, list] | None:
+    """``(size, [(offset, size, type, type DIE)], unstated)`` of the object a pointer type points at: a defined
+    struct's members, or a scalar as one member at 0. None where DWARF states no layout (void, a union, a
+    declaration). Every byte neither a member nor ``unstated`` holds is padding or past the size."""
     struct = pointed_struct(dwarf, pointer_offset, decay=True)
     if struct is not None:
         size = dwarf.index[struct].number("DW_AT_byte_size")
@@ -265,7 +275,7 @@ def pointee_layout(dwarf, pointer_offset: int | None) -> tuple[int, list, bool] 
     size = dwarf.type(target).size
     if ty is None or ty.kind not in (c_types.INT, c_types.BOOL, c_types.FLOAT, c_types.PTR) or not size:
         return None
-    return size, [(0, size, ty, target)], False  # a scalar may head an array: past it, DWARF states nothing
+    return size, [(0, size, ty, target)], [(size, None)]  # a scalar may head an array: past it, nothing is stated
 
 
 def _aggregate(ty: c_types.CType | None) -> bool:
@@ -273,14 +283,26 @@ def _aggregate(ty: c_types.CType | None) -> bool:
         ty.kind == c_types.NAMED and ty.name.startswith(("struct ", "union ")))
 
 
-def _member_verdict(offset: int, size: int, ty: c_types.CType, laid: tuple[int, list, bool],
+def _unstated_only(offset: int, size: int, unstated: list) -> bool:
+    """Whether DWARF leaves every byte of ``[offset, offset + size)`` unstated, not padding or past its size.
+    ``O(u log u)`` in the unstated ranges."""
+    reached = offset
+    for start, end in sorted(unstated, key=lambda r: r[0]):
+        if start > reached:
+            break
+        reached = max(reached, float("inf") if end is None else end)
+    return reached >= offset + size
+
+
+def _member_verdict(offset: int, size: int, ty: c_types.CType, laid: tuple[int, list, list],
                     pointee: Pointee) -> str:
     """One member r2s states against DWARF's at that offset: ``correct``, ``marked`` (DWARF keeps the bytes whole or
     unstated, or r2s doubts the member) or ``silent``."""
-    _, items, whole = laid
+    _, items, unstated = laid
     item = next((i for i in items if i[0] <= offset < i[0] + i[1]), None)
     if item is None:
-        return "silent" if whole else "marked"
+        into = any(offset < at + extent and at < offset + size for at, extent, _, _ in items)
+        return "marked" if not into and _unstated_only(offset, size, unstated) else "silent"
     at, extent, expected, type_offset = item
     if offset + size > at + extent:
         return "silent"  # one stated member over two of DWARF's

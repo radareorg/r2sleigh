@@ -729,6 +729,50 @@ class RecoveredTag(unittest.TestCase):
     def test_a_member_past_the_pointee_is_silent(self) -> None:
         self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "uint64_t f_8", "uint64_t f_10"), "silent")
 
+    def test_padding_beside_an_unrelated_bit_field_is_silent(self) -> None:
+        I8, U8 = ct.parse_type("int8_t"), ct.parse_type("uint8_t")
+        members = ("int8_t f_0", "uint8_t f_1", "uint16_t f_2", "int32_t f_4")
+        plain = self.graph.record("t", 12, [("c", 0, I8), ("n", 4, self.I32)])
+        flagged = self.graph.record("t", 12, [("c", 0, I8), ("n", 4, self.I32), ("fl", 64, self.U32, 1)])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", *members, pointer=plain), "silent")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", *members, pointer=flagged), "silent")
+        # Only the bit-field's own byte is unstated: a member there is marked, one over its padding is silent.
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "int8_t f_0", "uint8_t _pad_1[3]", "int32_t f_4",
+                                    "uint8_t f_8", pointer=flagged), "marked")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "int8_t f_0", "uint8_t _pad_1[3]", "int32_t f_4",
+                                    "uint16_t f_8", pointer=flagged), "silent")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t f_0", pointer=self.graph.record(
+            "b", 4, [("lo", 0, U8, 4), ("n", 1, U8)])), "marked")
+        gapped = self.graph.record("g", 4, [("c", 0, U8), ("hi", 16, U8, 3)])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t f_0", "uint8_t f_1[2]", pointer=gapped), "silent")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t f_0", "uint8_t _pad_1", "uint8_t f_2", pointer=gapped), "marked")
+        nested = self.graph.index[gapped].ref("DW_AT_type")
+        outer = self.graph.record("o", 8, [("n", 0, self.I32), ("g", 4, nested)])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "uint8_t _pad_4[2]", "uint8_t f_6", pointer=outer), "marked")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "uint8_t _pad_4", "uint8_t f_5", pointer=outer), "silent")
+
+    def test_a_dwarf_2_bit_field_leaves_its_storage_unit_unstated(self) -> None:
+        unit = self.graph.record("u", 8, [("n", 0, self.I32), ("w", 4, self.U32)])
+        struct = self.graph.index[self.graph.index[unit].ref("DW_AT_type")]
+        struct.children[1].attrs.update({"DW_AT_bit_size": "5", "DW_AT_bit_offset": "27"})
+        struct.children[1].forms.update({"DW_AT_bit_size": "data1", "DW_AT_bit_offset": "data1"})
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "uint32_t f_4", pointer=unit), "marked")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "uint64_t f_4", pointer=unit), "silent")
+
+    def test_past_the_size_of_a_struct_with_a_bit_field_is_silent(self) -> None:
+        flagged = self.graph.record("f", 8, [("flag", 0, self.U32, 1), ("n", 4, self.I32)])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t _pad_0[4]", "int32_t f_4", "uint64_t f_8",
+                                    "uint64_t f_10", pointer=flagged), "silent")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t f_0", "int32_t f_4", pointer=flagged), "marked")
+
+    def test_only_a_flexible_tail_runs_past_the_size(self) -> None:
+        tail = self.graph.record("v", 8, [("n", 0, self.I32), ("data", 4, ct.parse_type("uint8_t[]"))])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "uint64_t f_8", pointer=tail), "marked")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint32_t f_0", "uint64_t f_8", pointer=tail), "silent")
+        padded = self.graph.record("p", 16, [("c", 0, ct.parse_type("int8_t")), ("n", 4, self.I32),
+                                            ("data", 8, ct.parse_type("uint64_t[]"))])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "int8_t f_0", "uint8_t f_1", pointer=padded), "silent")
+
     def test_an_unmarked_spelling_is_graded_as_any_other(self) -> None:
         self.assertEqual(self.judge("struct node2*", "int32_t f_0", "uint64_t f_8"), "silent")
         self.assertEqual(self.judge("void*"), "silent")

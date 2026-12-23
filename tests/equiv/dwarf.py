@@ -210,6 +210,10 @@ class Member:
     offset: int
     type_offset: int | None
     bit_size: int | None = None
+    # DW_AT_data_bit_offset, a bit-field's first bit from the start of the struct (DWARF 4 and later).
+    bit_offset: int | None = None
+    # DW_AT_byte_size of a member, a bit-field's storage unit in DWARF 2 and 3.
+    byte_size: int | None = None
 
 
 @dataclass
@@ -547,6 +551,8 @@ class Dwarf:
                     offset=location or 0,
                     type_offset=child.ref("DW_AT_type"),
                     bit_size=child.number("DW_AT_bit_size"),
+                    bit_offset=child.number("DW_AT_data_bit_offset"),
+                    byte_size=child.number("DW_AT_byte_size"),
                 )
             )
         return out
