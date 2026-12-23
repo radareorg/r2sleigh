@@ -68,7 +68,11 @@ impl UnwindFrames {
     /// Where an exception in a call whose last byte is `last` goes, as the unwinder looks it up
     /// from the return address less one (GCC `eh_personality.cc`: `--ip`). O(log F + log R).
     pub fn unwind(&self, last: u64) -> Unwind<'_> {
-        match self.covering(last) {
+        // Only a frame the runtime unwinder reads states where an exception goes.
+        match self
+            .covering(last)
+            .filter(|frame| !matches!(frame.lsda, LsdaRead::DebugFrame))
+        {
             Some(frame) => frame.lsda.unwind(last),
             None if self.entry_unread => Unwind::Unread(UnwindGap::EntryUnread),
             None => Unwind::Unframed,
@@ -125,9 +129,10 @@ impl UnwindFrames {
                 personality,
                 rows: rows.into_vec().into_iter().map(row).collect(),
             },
-            unread @ (LsdaRead::None | LsdaRead::Refused(_) | LsdaRead::PersonalityUnstated) => {
-                unread
-            }
+            unread @ (LsdaRead::None
+            | LsdaRead::Refused(_)
+            | LsdaRead::PersonalityUnstated
+            | LsdaRead::DebugFrame) => unread,
         };
         let frame = |frame: UnwindFrame| {
             let UnwindFrame {

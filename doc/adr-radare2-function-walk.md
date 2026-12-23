@@ -118,10 +118,13 @@ As built:
   `__gcc_personality_v0`, with what each does outside every record (`Outside::Terminates`,
   `Outside::Resumes`). r2abi `statement::unwind` (D845) is the statement: `UnwindFrame::lsda` is
   `None`, `Read { personality, rows }` (each `LandingPadRow`: call site, pad, raw action),
-  `Refused(reason)` or `PersonalityUnstated`, so a refused table has no rows to read as "no pads".
-  `UnwindFrames::unwind` answers a call from its last byte, the unwinder's `--ip`: `Pad(row)`,
-  `Resumes`, `Terminates`, `Unframed`, or `Unread(gap)` where the table, the personality or an
-  entry of the call-frame information did not read.
+  `Refused(reason)`, `PersonalityUnstated`, or `DebugFrame` for a frame only `.debug_frame` states,
+  so a refused table has no rows to read as "no pads". `UnwindFrames::unwind` answers a call from
+  its last byte, the unwinder's `--ip`: `Pad(row)`, `Resumes`, `Terminates`, `Unframed`, or
+  `Unread(gap)` where the table, the personality or an entry of the call-frame information did not
+  read. Only an `.eh_frame` frame answers the first three: no runtime unwinder reads `.debug_frame`,
+  so a call it alone covers is answered as one no frame covers (`Unframed`, or `Unread(EntryUnread)`
+  when an `.eh_frame` entry did not read).
 - r2image `lsda.rs` reads one table, O(table bytes), failing closed per frame: an encoding outside
   the list (an application or indirect bit on a call-site field included), a record past the
   stated length (`Length`), a range outside its frame, a record out of order (`Unordered`: the

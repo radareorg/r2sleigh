@@ -31,6 +31,8 @@ pub enum LsdaRead {
     Refused(LsdaRefusal),
     /// The CIE's personality resolves to no cited row: the table's format is unstated.
     PersonalityUnstated,
+    /// Read from `.debug_frame`, which no runtime unwinder reads: it states no unwinding.
+    DebugFrame,
 }
 
 /// Why a table under a cited personality was refused.
@@ -97,6 +99,7 @@ impl LsdaRead {
             Self::None => return Unwind::Resumes,
             Self::Refused(refusal) => return Unwind::Unread(UnwindGap::Refused(*refusal)),
             Self::PersonalityUnstated => return Unwind::Unread(UnwindGap::PersonalityUnstated),
+            Self::DebugFrame => return Unwind::Unframed,
             Self::Read { personality, rows } => (personality, rows),
         };
         let at = rows.partition_point(|row| row.call_site.start <= last);
@@ -116,7 +119,7 @@ impl LsdaRead {
     pub fn rows(&self) -> &[LandingPadRow] {
         match self {
             Self::Read { rows, .. } => rows,
-            Self::None | Self::Refused(_) | Self::PersonalityUnstated => &[],
+            Self::None | Self::Refused(_) | Self::PersonalityUnstated | Self::DebugFrame => &[],
         }
     }
 }
@@ -193,6 +196,30 @@ mod tests {
         assert_eq!(moved.unwind(0x40_0014).pad(), Some(0x40_0040));
         let gap = Unwind::Unread(UnwindGap::EntryUnread);
         assert_eq!(moved.unwind(0x50_0000), gap);
+    }
+
+    /// A `.debug_frame` frame states no unwinding: unframed, or unread once an entry did not read.
+    #[test]
+    fn a_debug_frame_frame_is_no_runtime_frame() {
+        use crate::frames::{FrameEntry, UnwindFrame, UnwindFrames};
+        let mut frames = UnwindFrames::default();
+        frames.insert(UnwindFrame {
+            start: 0x10,
+            end: 0x20,
+            saves: Default::default(),
+            entry: FrameEntry::Called,
+            lsda: LsdaRead::DebugFrame,
+        });
+        assert_eq!(LsdaRead::DebugFrame.unwind(0x14), Unwind::Unframed);
+        assert!(LsdaRead::DebugFrame.rows().is_empty());
+        assert_eq!(frames.unwind(0x14), Unwind::Unframed);
+        frames.entry_unread();
+        assert_eq!(frames.unwind(0x14), Unwind::Unread(UnwindGap::EntryUnread));
+        let moved = frames.moved(|address| address + 0x1000);
+        assert_eq!(
+            moved.at(0x1010).map(|frame| &frame.lsda),
+            Some(&LsdaRead::DebugFrame)
+        );
     }
 
     /// An address no frame covers is unframed only while every entry of the CFI read.

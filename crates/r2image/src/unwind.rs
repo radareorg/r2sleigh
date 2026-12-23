@@ -216,7 +216,7 @@ pub(crate) fn read(
             data,
             targets,
         });
-        reading.section(&eh_frame, &bases, at);
+        reading.section(&eh_frame, &bases, at, Unwinder::Runtime);
     } else if let Some(header) = header
         && reading.indexed(file, header, &bases).is_none()
     {
@@ -230,11 +230,19 @@ pub(crate) fn read(
             data,
             targets,
         });
-        reading.section(&debug_frame, &bases, at);
+        reading.section(&debug_frame, &bases, at, Unwinder::Debugger);
     }
     let mut frames = reading.frames;
     frames.seal_pads();
     frames
+}
+
+/// Who reads a section's frames: `.eh_frame` is the runtime unwinder's, `.debug_frame` only a
+/// debugger's, so it states no unwinding.
+#[derive(Clone, Copy)]
+enum Unwinder {
+    Runtime,
+    Debugger,
 }
 
 /// What every FDE of either section is read with: the call state its rows read, the tables its
@@ -254,6 +262,7 @@ impl Reading<'_> {
         section: &S,
         bases: &gimli::BaseAddresses,
         relocated: Option<Placed<'_>>,
+        unwinder: Unwinder,
     ) where
         S: gimli::UnwindSection<gimli::EndianSlice<'a, gimli::RunTimeEndian>>,
         S::Offset: gimli::UnwindOffset<usize>,
@@ -283,7 +292,7 @@ impl Reading<'_> {
                 None => Some(fde.initial_address()),
             };
             match start {
-                Some(start) => self.insert(section, bases, &fde, start),
+                Some(start) => self.insert(section, bases, &fde, start, unwinder),
                 None => self.frames.entry_unread(),
             }
         }
@@ -324,7 +333,13 @@ impl Reading<'_> {
                 self.frames.entry_unread();
                 continue;
             };
-            self.insert(&eh_frame, &bases, &fde, fde.initial_address());
+            self.insert(
+                &eh_frame,
+                &bases,
+                &fde,
+                fde.initial_address(),
+                Unwinder::Runtime,
+            );
         }
     }
 
@@ -335,6 +350,7 @@ impl Reading<'_> {
         bases: &gimli::BaseAddresses,
         fde: &gimli::FrameDescriptionEntry<gimli::EndianSlice<'a, gimli::RunTimeEndian>>,
         start: u64,
+        unwinder: Unwinder,
     ) where
         S: gimli::UnwindSection<gimli::EndianSlice<'a, gimli::RunTimeEndian>>,
         S::Offset: gimli::UnwindOffset<usize>,
@@ -348,8 +364,12 @@ impl Reading<'_> {
         let (entry, saves) = (self.call)
             .and_then(|call| rows(section, bases, &mut self.context, fde, call))
             .unwrap_or_default();
-        let personality = fde.cie().personality();
-        let lsda = self.tables.read(personality, fde.lsda(), start..end);
+        let lsda = match unwinder {
+            Unwinder::Runtime => {
+                (self.tables).read(fde.cie().personality(), fde.lsda(), start..end)
+            }
+            Unwinder::Debugger => LsdaRead::DebugFrame,
+        };
         self.frames.insert(UnwindFrame {
             start,
             end,
@@ -571,6 +591,22 @@ mod tests {
         // The fragment's saves are measured from the stack pointer at its own first address.
         let cold = frames.at(0x401010).expect("the fragment's frame");
         assert_eq!(cold.saves.get(&3), Some(&0));
+    }
+
+    /// `f`'s `.eh_frame` FDE does not read and `.debug_frame` covers it: the runtime unwinder never
+    /// reads that, so `f`'s unwinding is unread, never "resumes" (`debug_frame_twin.py`).
+    #[test]
+    fn a_debug_frame_states_no_unwinding() {
+        let frames = frames_of(include_bytes!("../tests/data/debug_frame_twin.elf"));
+        let f = frames.at(0x401000).expect("f's `.debug_frame` frame");
+        assert_eq!(f.lsda, LsdaRead::DebugFrame);
+        assert_eq!(
+            frames.unwind(0x401004),
+            Unwind::Unread(UnwindGap::EntryUnread)
+        );
+        let g = frames.at(0x401010).expect("g's `.eh_frame` frame");
+        assert_eq!(g.lsda, LsdaRead::None);
+        assert_eq!(frames.unwind(0x401010), Unwind::Resumes);
     }
 
     /// `strip --strip-all` keeps `.eh_frame`: the stripped twin states the
