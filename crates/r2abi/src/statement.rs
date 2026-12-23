@@ -194,8 +194,8 @@ pub struct Languages {
     pub program: SourceLanguage,
     /// Sorted by start and disjoint.
     pub ranges: Vec<(Range<u64>, SourceLanguage)>,
-    /// The Go toolchain versions the container admits (D838): `.go.buildinfo`'s version, met with
-    /// the span its pclntab's layout was written in; `None` where neither states one.
+    /// The Go releases whose ABI the container decides (D838): `.go.buildinfo`'s met with the
+    /// pclntab layout's; `None` where neither states one or a `GOEXPERIMENT` sets the ABI.
     pub go_versions: Option<GoVersions>,
     /// The entries of the functions Go's pclntab marks as assembly (`funcFlag_ASM`, from Go 1.18),
     /// which keep ABI0 beside ABIInternal; `None` where no table states it per function.
