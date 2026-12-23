@@ -513,12 +513,18 @@ impl<I: DenseId> IdWorklist<I> {
     }
 }
 
+impl<I: DenseId> Extend<I> for IdWorklist<I> {
+    fn extend<T: IntoIterator<Item = I>>(&mut self, ids: T) {
+        for id in ids {
+            self.insert(id);
+        }
+    }
+}
+
 impl<I: DenseId> FromIterator<I> for IdWorklist<I> {
     fn from_iter<T: IntoIterator<Item = I>>(ids: T) -> Self {
         let mut list = Self::default();
-        for id in ids {
-            list.insert(id);
-        }
+        list.extend(ids);
         list
     }
 }

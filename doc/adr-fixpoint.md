@@ -18,9 +18,12 @@ stated where it is written.
   visits, which no monotone transfer can exceed. Exceeding it is a typed
   `Exhausted` error carrying refusal evidence, and the caller refuses. A
   result is never partial and silent.
-- Entry points: `fixpoint::forward` (block dataflow), `forward_on_edges`, and
-  `fixpoint::sparse` (def-use, over `IdMap` cells and `Csr` readers). Further
-  variants are added when the first pass needs them.
+- Entry points: `fixpoint::forward` (block dataflow), `forward_on_edges`,
+  `fixpoint::sparse` (def-use, over `IdMap` cells and `Csr` readers),
+  `forward_growing` (block dataflow whose edges grow) and `components` (a
+  least fixpoint over a graph's SCCs, callees first). A backward solve is
+  `sparse` over reverse order and operand-ward readers; no backward driver.
+  Further variants are added when the first pass needs them.
 - A pass moved onto the driver states its lattice, iterates with symbolic
   identities and numbers them once at the end, and joins rather than
   overwrites. A pass that cannot be made monotone is replaced by a direct
@@ -40,9 +43,10 @@ stated where it is written.
 - K1: memory SSA on the driver (`semantic/objects.rs`); each (block, location) slot is unreached, one version, or `Phi(block, location)`, numbered after convergence. Lazy phi minting and loop-header phis from unreached back edges are gone.
 - K2: the non-monotone passes rewritten: stack roots (`function/stack_roots.rs`, optimistic on the sparse driver), call-result certificates, control domains, `interproc` call-argument state, `predicates.rs`, and `address.rs` (values and spill slots solved together, optimistically).
 - K3: `optimize.rs` runs one stated order of passes to a fixpoint; a run at its budget (one round per operation) leaves a correct, less simplified function and says so. Its silent round cap is deleted.
-- Already-sound passes keep their own written termination arguments: views, demand, dead phis, liveness, SCCP, dominators, `interproc` summaries, the loop-carrier worklist.
+- Already-sound passes keep their own written termination arguments: views, demand, dead phis, liveness, SCCP, dominators, the loop-carrier worklist.
 - D415: value ranges on `fixpoint::wto_sparse` (below).
 - r2dec's `prepared_semantic` (history) four-round loop went with legacy r2dec (D, 2026-10-10).
+- L4 (round 20): `forward_growing` and `components` (below). The `interproc` summary round loop (D478) and the arity self-call `loop {}` run on `components`.
 
 ## Weak topological order
 
@@ -105,6 +109,34 @@ element of widths 1 to 5 and the machine-width proptest checks 32 and 64 bits.
 Cost `O(|reach(W')| · repeats)` in place of `O(cells)`: the guarded counter
 test descends 7 cells of 36 (41 on the parent). A probe running both descents
 on every solve of the census corpus is recorded in ROADMAP D435.
+
+## Growing edges (L4, 2026-12-23)
+
+Returns-twice edges, landing pads and absorbed fragments are edges a block's
+own state states: a `setjmp` continuation gains an edge from every call
+reached after it, which a loop may lay out above the call. Reachability over
+such a graph is a fixpoint, so `forward_growing` lets a transfer push
+successors as it runs, over dense block ids with a `Csr` of the stated edges.
+
+- An added edge joins the stated ones for good and is recorded per block,
+  ascending; a block whose exit did not move still sends it along the new
+  edges, so an edge added late reaches a block already settled.
+- An edge naming no block is `Exhausted`, as is an entry moving past `h`.
+- Termination: edges only grow, within `B²`; a block is taken when its entry
+  is first set or moves, so at most `B · (h + 1)` visits.
+- Edges that need phis are pre-SSA facts: the caller solves them before SSA.
+  An absorbed fragment needs a post-SSA fact, so absorption is an outer
+  rebuild whose bound is stated where it lands (L17).
+
+## Components (L4, 2026-12-23)
+
+`components` condenses a callee graph once and solves each SCC after its
+callees with a worklist of its members. `eval` re-derives one member and says
+whether it moved; `height(members)` bounds each member's moves, its first
+derivation included. A member is retaken only when a callee in its component
+moved, so a component costs at most `members + h · edges` evaluations. Past
+`h` the run stops with `Exhausted`, and the caller refuses: `interproc`
+reports a non-converged set; arity states the self call as unstated (D37).
 
 ## Left
 

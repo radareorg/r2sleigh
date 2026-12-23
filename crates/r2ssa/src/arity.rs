@@ -8,7 +8,7 @@ use r2source::convention::SlotClass;
 use r2source::{SourceArityFloor, SourceFloorCause, SourceUnprovenCall};
 
 use crate::body_boundary::{Section, SlotId, SlotUse};
-use crate::dense::{DenseId, IdSet};
+use crate::dense::{DenseId, IdSet, Node};
 use crate::recover_interface::{RecoveredStackParameter, StackSlotRead};
 use crate::site_boundary::ByteMask;
 use crate::{CallSiteId, CanonicalStorageId};
@@ -488,20 +488,39 @@ pub fn settle(
     if !recurses {
         return settle_against(skeleton, statement_of);
     }
-    // The self call reads the iterate from exact-nothing: counts rise at most R times, exactness
-    // falls once per count, so within 2(R + 1) rounds at the least counts and greatest exactness.
-    let mut own = CalleeArity::nothing(skeleton.uses.len());
-    loop {
-        let settled = settle_against(skeleton, &|callee| match callee == entry {
-            true => Some(own.clone()),
+    let self_call = crate::dense::Csr::from_pairs(1, [(Node(0), Node(0))]);
+    let height = self_call_height(skeleton.uses.len());
+    let against = |own: Option<&CalleeArity>| {
+        settle_against(skeleton, &|callee| match callee == entry {
+            true => own.cloned(),
             false => statement_of(callee),
-        });
-        let next = CalleeArity::settled(skeleton, &settled);
-        if next == own {
-            return settled;
-        }
-        own = next;
+        })
+    };
+    let mut iterate = (CalleeArity::nothing(skeleton.uses.len()), None);
+    let run = crate::fixpoint::components(
+        "arity-self-call",
+        &self_call,
+        &mut iterate,
+        |_, _| height,
+        |(own, settled), _| {
+            let next = against(Some(own));
+            let restated = CalleeArity::settled(skeleton, &next);
+            *settled = Some(next);
+            std::mem::replace(own, restated) != *own
+        },
+    );
+    match (run.settled, iterate.1) {
+        (Ok(()), Some(settled)) => settled,
+        // Past its height the iterate is no proof: the self call is unstated (D37).
+        _ => against(None),
     }
+}
+
+/// The self call reads the iterate from exact-nothing: counts rise at most `slots` times and
+/// exactness falls once per count, so it moves at most `2(slots + 1)` times.
+#[cfg_attr(test, mutants::skip)] // No monotone body climbs near the bound; the driver tests refusal past one.
+const fn self_call_height(slots: usize) -> usize {
+    2 * (slots + 1)
 }
 
 /// A body under a convention that assigns by type: no parameter and no argument-area one, a floor

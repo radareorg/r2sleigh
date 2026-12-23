@@ -224,6 +224,161 @@ pub fn sparse<I: DenseId, L: Clone + PartialEq>(
     Ok(cells)
 }
 
+/// What [`forward_growing`] solved: each reached block's entry and exit state, and the edges its
+/// transfers added past the stated ones, each row ascending.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grown<B: DenseId, S> {
+    pub entry: IdMap<B, S>,
+    pub exit: IdMap<B, S>,
+    pub added: IdVec<B, Vec<B>>,
+}
+
+/// Where a [`forward_growing`] run starts: the block control enters and its state there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entered<B, S> {
+    pub block: B,
+    pub state: S,
+}
+
+/// A forward dataflow whose `transfer` may push successors that join `successors` for good; at most
+/// `B · (height + 1)` visits, as edges only grow (doc/adr-fixpoint.md, "Growing edges").
+pub fn forward_growing<B: DenseId, S: Join>(
+    pass: &'static str,
+    successors: &Csr<B, B>,
+    Entered {
+        block: root,
+        state: initial,
+    }: Entered<B, S>,
+    height: usize,
+    mut transfer: impl FnMut(B, &S, &mut Vec<B>) -> S,
+) -> Result<Grown<B, S>, Exhausted> {
+    let count = successors.len();
+    let outside = |block: B| {
+        let past = block.index() >= count;
+        _ = past.then(|| r2il::refusal_evidence!("fixpoint", "{pass}: an edge names no block"));
+        past
+    };
+    if outside(root) {
+        return Err(Exhausted { pass, height });
+    }
+    let mut grown = Grown {
+        entry: IdMap::new(count),
+        exit: IdMap::new(count),
+        added: IdVec::filled(count, Vec::new()),
+    };
+    let mut moves = IdVec::<B, usize>::filled(count, 0);
+    let mut work = crate::dense::IdWorklist::default();
+    grown.entry.insert(root, initial);
+    work.insert(root);
+    let (mut asked, mut along) = (Vec::new(), Vec::new());
+    while let Some(block) = work.pop_first() {
+        let Some(state) = grown.entry.get(block) else {
+            continue;
+        };
+        let out = transfer(block, state, &mut asked);
+        along.clear();
+        for to in asked.drain(..) {
+            if outside(to) {
+                return Err(Exhausted { pass, height });
+            }
+            let row = &mut grown.added[block];
+            if let (false, Err(at)) = (successors.get(block).contains(&to), row.binary_search(&to))
+            {
+                row.insert(at, to);
+                along.push(to);
+            }
+        }
+        // A moved exit reaches every successor; an unmoved one only the edges just added.
+        if grown.exit.get(block) != Some(&out) {
+            along = (successors.get(block).iter().chain(&grown.added[block]))
+                .copied()
+                .collect();
+            grown.exit.insert(block, out.clone());
+        }
+        for &to in &along {
+            match grown.entry.get_mut(to) {
+                Some(held) => match held.join(&out) {
+                    true => moves[to] += 1,
+                    false => continue,
+                },
+                None => _ = grown.entry.insert(to, out.clone()),
+            }
+            if moves[to] > height {
+                r2il::refusal_evidence!("fixpoint", "{pass}: a block moved past {height}");
+                return Err(Exhausted { pass, height });
+            }
+            work.insert(to);
+        }
+    }
+    Ok(grown)
+}
+
+/// What one [`components`] run spent, and whether every component settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub struct Components {
+    pub components: usize,
+    pub largest: usize,
+    pub evaluations: u64,
+    /// The greatest height a component was given.
+    pub height: usize,
+    pub settled: Result<(), Exhausted>,
+}
+
+/// A least fixpoint over `callees`' SCCs, callees first: `eval` says whether a node moved, each at most
+/// `height` times; `members + height · edges` evaluations a component (doc/adr-fixpoint.md, "Components").
+pub fn components<N: DenseId, T>(
+    pass: &'static str,
+    callees: &Csr<N, N>,
+    context: &mut T,
+    height: impl Fn(&T, &[N]) -> usize,
+    mut eval: impl FnMut(&mut T, N) -> bool,
+) -> Components {
+    let count = callees.len();
+    let condensation = crate::dense::Condensation::of(callees, []);
+    let callers = Csr::from_pairs(
+        count,
+        (0..count)
+            .map(N::from_index)
+            .flat_map(|from| (callees.get(from).iter()).map(move |to| (*to, from))),
+    );
+    let mut moves = IdVec::<N, usize>::filled(count, 0);
+    let mut run = Components {
+        components: condensation.len(),
+        largest: 0,
+        evaluations: 0,
+        height: 0,
+        settled: Ok(()),
+    };
+    for (component, members) in condensation.components() {
+        run.largest = run.largest.max(members.len());
+        let bound = height(context, members);
+        run.height = run.height.max(bound);
+        let mut work = members
+            .iter()
+            .copied()
+            .collect::<crate::dense::IdWorklist<N>>();
+        while let Some(node) = work.pop_first() {
+            run.evaluations += 1;
+            if !eval(context, node) {
+                continue;
+            }
+            moves[node] += 1;
+            if moves[node] > bound {
+                r2il::refusal_evidence!("fixpoint", "{pass}: a component moved past {bound}");
+                run.settled = Err(Exhausted {
+                    pass,
+                    height: bound,
+                });
+                return run;
+            }
+            let within = callers.get(node).iter().copied();
+            work.extend(within.filter(|caller| condensation.component(*caller) == component));
+        }
+    }
+    run
+}
+
 /// Not placed by the order: a node the entry does not reach.
 const UNPLACED: u32 = u32::MAX;
 
@@ -979,5 +1134,253 @@ mod tests {
                 height: 1
             })
         );
+    }
+
+    fn graph(count: usize, edges: &[(u32, u32)]) -> Csr<crate::dense::Node, crate::dense::Node> {
+        use crate::dense::Node;
+        Csr::from_pairs(
+            count,
+            edges.iter().map(|(from, to)| (Node(*from), Node(*to))),
+        )
+    }
+
+    /// A loop head that moves exactly its height settles; one more move would be refused.
+    #[test]
+    fn a_block_may_move_exactly_its_height() {
+        use crate::dense::Node;
+        let stated = graph(2, &[(0, 1), (1, 1)]);
+        let solved = |height| {
+            let entered = Entered {
+                block: Node(0),
+                state: Passed(BTreeSet::new()),
+            };
+            forward_growing(
+                "count",
+                &stated,
+                entered,
+                height,
+                |_, state: &Passed, _: &mut Vec<Node>| {
+                    let next = state.0.len() as u64;
+                    Passed(
+                        state
+                            .0
+                            .iter()
+                            .copied()
+                            .chain((next < 3).then_some(next))
+                            .collect(),
+                    )
+                },
+            )
+        };
+        // Block 1 enters at {0}, then moves to {0, 1} and {0, 1, 2}: two moves.
+        let settled = solved(2).expect("two moves are within a height of two");
+        assert_eq!(
+            settled.entry.get(Node(1)),
+            Some(&Passed(BTreeSet::from([0, 1, 2])))
+        );
+        assert_eq!(
+            solved(1),
+            Err(Exhausted {
+                pass: "count",
+                height: 1
+            })
+        );
+    }
+
+    /// A transfer that adds a fresh fact per visit around a loop is not monotone: refused.
+    #[test]
+    fn a_non_monotone_transfer_on_growing_edges_is_exhausted() {
+        use crate::dense::Node;
+        let stated = graph(2, &[(0, 1), (1, 0)]);
+        let mut visits = 0u64;
+        let solved = forward_growing(
+            "runaway",
+            &stated,
+            Entered {
+                block: Node(0),
+                state: Passed(BTreeSet::new()),
+            },
+            3,
+            |_, state: &Passed, _: &mut Vec<Node>| {
+                // Bounded, so a driver that stops counting moves settles instead of hanging.
+                visits = (visits + 1).min(64);
+                let mut out = state.clone();
+                out.0.insert(visits);
+                out
+            },
+        );
+        assert_eq!(
+            solved,
+            Err(Exhausted {
+                pass: "runaway",
+                height: 3
+            })
+        );
+    }
+
+    /// An added edge must name a block of the graph; one past it is refused.
+    #[test]
+    fn an_edge_to_no_block_is_refused() {
+        use crate::dense::Node;
+        let stated = graph(1, &[]);
+        let solved = forward_growing(
+            "stray",
+            &stated,
+            Entered {
+                block: Node(0),
+                state: Passed(BTreeSet::new()),
+            },
+            1,
+            |_, state: &Passed, added: &mut Vec<Node>| {
+                added.push(Node(7));
+                state.clone()
+            },
+        );
+        assert_eq!(
+            solved,
+            Err(Exhausted {
+                pass: "stray",
+                height: 1
+            })
+        );
+    }
+
+    /// A member whose state moves on every evaluation never settles: the run stops refused.
+    #[test]
+    fn a_component_that_does_not_settle_is_refused() {
+        let callees = graph(2, &[(0, 1), (1, 0)]);
+        let run = components(
+            "churn",
+            &callees,
+            &mut 0u64,
+            |_, _| 4,
+            |count, _| {
+                *count += 1;
+                *count < 64
+            },
+        );
+        assert_eq!(
+            run.settled,
+            Err(Exhausted {
+                pass: "churn",
+                height: 4
+            })
+        );
+        assert_eq!((run.components, run.largest), (1, 2));
+    }
+
+    /// A member may move exactly its height: 0 rises to 1, 1 to 2, 0 to 2, and 1 is quiet.
+    #[test]
+    fn a_component_may_move_exactly_its_height() {
+        use crate::dense::{IdVec, Node};
+        let callees = graph(2, &[(0, 1), (1, 0)]);
+        let solve = |height| {
+            let mut level = IdVec::<Node, u32>::filled(2, 0);
+            let run = components(
+                "rise",
+                &callees,
+                &mut level,
+                |_, _| height,
+                |level, node| {
+                    let other = Node(1 - node.0);
+                    let next = (level[other] + 1).min(2).max(level[node]);
+                    std::mem::replace(&mut level[node], next) != next
+                },
+            );
+            (run, level)
+        };
+        let (run, level) = solve(2);
+        assert_eq!(run.settled, Ok(()));
+        assert_eq!((level[Node(0)], level[Node(1)]), (2, 2));
+        assert_eq!((run.evaluations, run.height), (4, 2));
+        let (run, _) = solve(1);
+        assert_eq!(
+            run.settled,
+            Err(Exhausted {
+                pass: "rise",
+                height: 1
+            })
+        );
+    }
+
+    proptest::proptest! {
+        /// Reachability over growing edges equals a round-robin closure over stated and added edges.
+        #[test]
+        fn growing_edges_reach_what_a_closure_over_them_reaches(
+            stated in proptest::collection::vec((0u32..7, 0u32..7), 0..14),
+            extra in proptest::collection::vec(proptest::collection::vec(0u32..7, 0..3), 7),
+        ) {
+            use crate::dense::Node;
+            let csr = graph(7, &stated);
+            let grown = forward_growing(
+                "reach",
+                &csr,
+                Entered { block: Node(0), state: Passed(BTreeSet::new()) },
+                7,
+                |block: Node, state: &Passed, added: &mut Vec<Node>| {
+                    added.extend(extra[block.0 as usize].iter().map(|to| Node(*to)));
+                    let mut out = state.clone();
+                    out.0.insert(u64::from(block.0));
+                    out
+                },
+            )
+            .expect("a monotone pass settles");
+            let mut want = vec![None::<BTreeSet<u64>>; 7];
+            want[0] = Some(BTreeSet::new());
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for from in 0..7u32 {
+                    let Some(held) = want[from as usize].clone() else { continue };
+                    let mut out = held;
+                    out.insert(u64::from(from));
+                    let targets = (stated.iter().filter(|(f, _)| *f == from).map(|(_, to)| *to))
+                        .chain(extra[from as usize].iter().copied());
+                    for to in targets {
+                        let fresh = want[to as usize].is_none();
+                        let cell = want[to as usize].get_or_insert_with(BTreeSet::new);
+                        let before = cell.len();
+                        cell.extend(out.iter().copied());
+                        changed |= fresh || cell.len() != before;
+                    }
+                }
+            }
+            for at in 0..7u32 {
+                proptest::prop_assert_eq!(grown.entry.get(Node(at)).map(|s| s.0.clone()), want[at as usize].clone());
+            }
+        }
+
+        /// Each node's callees reached, on the component driver, equal the transitive closure.
+        #[test]
+        fn components_reach_the_transitive_closure(
+            edges in proptest::collection::vec((0u32..8, 0u32..8), 0..20),
+        ) {
+            use crate::dense::{IdVec, Node};
+            let callees = graph(8, &edges);
+            let mut reach = IdVec::<Node, BTreeSet<u32>>::filled(8, BTreeSet::new());
+            let run = components("closure", &callees, &mut reach, |_, members| 8 * members.len() + 1, |reach, node| {
+                let mut next = BTreeSet::new();
+                for callee in callees.get(node) {
+                    next.insert(callee.0);
+                    next.extend(reach[*callee].iter().copied());
+                }
+                let moved = next != reach[node];
+                reach[node] = next;
+                moved
+            });
+            proptest::prop_assert_eq!(run.settled, Ok(()));
+            for from in 0..8u32 {
+                let mut seen = BTreeSet::new();
+                let mut stack = vec![from];
+                while let Some(at) = stack.pop() {
+                    for (_, to) in edges.iter().filter(|(f, _)| *f == at) {
+                        if seen.insert(*to) {
+                            stack.push(*to);
+                        }
+                    }
+                }
+                proptest::prop_assert_eq!(&reach[Node(from)], &seen);
+            }
+        }
     }
 }
