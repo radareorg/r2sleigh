@@ -1832,6 +1832,23 @@ impl<V: std::fmt::Display> std::fmt::Display for SSAOp<V> {
 mod tests {
     use super::*;
 
+    /// A memory operation names its own space, which need not be RAM; one that touches no memory names none.
+    #[test]
+    fn memory_space_is_the_space_the_operation_names() {
+        let store = SSAOp::Store {
+            space: SpaceId::Custom(3),
+            addr: 0u32,
+            val: 1,
+        };
+        assert_eq!(store.memory_space(), Some(SpaceId::Custom(3)));
+        let add = SSAOp::IntAdd {
+            dst: 0u32,
+            a: 1,
+            b: 2,
+        };
+        assert_eq!(add.memory_space(), None);
+    }
+
     /// A lifted operation uses a number as its SSA form does, or `pd` and `pdf` settle one line two ways.
     #[test]
     fn a_lifted_operation_and_its_ssa_form_use_a_number_alike() {
