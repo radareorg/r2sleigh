@@ -247,8 +247,8 @@ pub use slot_promotion::promoted_slot_offset;
 pub use slot_set::{Slot, SlotSet};
 pub use strided::StridedInterval;
 pub use value_flow::{
-    EntryReads, EscapeRefusal, Origin, OriginSet, ReadGap, ReadRefusal, ValueFlowFacts, ValueLane,
-    ValueRefusal,
+    EntryReads, EscapeRefusal, Origin, OriginKind, OriginSet, ReadGap, ReadRefusal, ValueFlowFacts,
+    ValueLane, ValueRefusal,
 };
 pub use value_table::{ValueTable, VarId};
 pub use values::{

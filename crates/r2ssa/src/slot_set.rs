@@ -13,6 +13,8 @@ pub enum Slot {
     Stack { offset: i64, bytes: u32 },
 }
 
-/// Slots in their order, so a set reaches output deterministically.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+/// Slots in their order, so a set reaches output deterministically. No `Default`: an empty
+/// may-write or clobber set states that nothing is written.
+#[doc = "```compile_fail,E0599\nlet _ = r2ssa::SlotSet::default();\n```"]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SlotSet(pub BTreeSet<Slot>);
