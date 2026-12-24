@@ -3,6 +3,8 @@
 //! This module provides a CFG data structure built from r2il blocks,
 //! which is the foundation for inter-procedural SSA analysis.
 
+pub mod account;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 

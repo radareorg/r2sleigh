@@ -6,8 +6,11 @@
 //! whole-program SSA graph.
 
 mod dependence;
+mod summary;
 #[cfg(test)]
 mod tests;
+
+pub use summary::{CalleeSummary, EffectRefusal, SummaryGap};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
