@@ -32,14 +32,13 @@ impl OpenEdges {
     }
 }
 
-/// What control does after a call returns, if it does.
+/// Whether control comes back from one call (adr-perf-design.md 2.1). The library row is r2abi's
+/// `Continuation` (D844); a by-argument row CONTROL cannot resolve is `Unknown({Continuation})`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CallContinuation {
-    Ordinary,
-    Never,
+    Returns,
+    NoReturn,
     ReturnsTwice,
-    /// Decided by an argument's value, as a syscall number is (D829).
-    ByArgument,
 }
 
 /// Whether the function's reached edges are every edge it has: an open account is never read

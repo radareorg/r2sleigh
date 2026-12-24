@@ -8,9 +8,9 @@ use r2engine::program::{OpenProgram, SharedAnalyses};
 use r2source::{Account, Known};
 use r2ssa::{
     BlockId, BoundaryRefusal, CallContinuation, CalleeSummary, ControlAccount, EffectRefusal,
-    EntryReads, EscapeRefusal, InstId, LocationVersion, OpenEdge, OpenEdges, OriginSet, ReadGap,
-    ReadRefusal, SlotSet, SummaryGap, ValueId, ValueLane, ValueRefusal, VersionRefusal,
-    VersionedLocation,
+    EntryReads, EscapeRefusal, InstId, LocationVersion, OpenEdge, OpenEdges, Origin, OriginKind,
+    OriginSet, ReadGap, ReadRefusal, SlotSet, SummaryGap, ValueId, ValueLane, ValueRefusal,
+    VersionRefusal, VersionedLocation,
 };
 
 /// `f`: `mov esi, 5; call g; ret`, and `g`: `ret`: a call whose boundary, continuation and clobbers
@@ -69,6 +69,22 @@ fn every_shared_analysis_refuses_until_its_item_builds_it() {
         facts.boundaries.at(call),
         Known::Unknown(BoundaryRefusal::Unbuilt)
     );
+}
+
+/// One lane state has one representation: a held set, whose kind BOUNDARY reads; no refusal
+/// stands for a set's contents (hole c's `{CallLeftover} ∪ Origin(src)` is held, and Mixed).
+#[test]
+fn a_held_origin_set_is_read_by_kind() {
+    let kind = |origins: &[Origin]| OriginSet(origins.iter().copied().collect()).kind();
+    let result = Origin::CallResult { lane: 0 };
+    assert_eq!(kind(&[]), OriginKind::Unreached);
+    assert_eq!(kind(&[Origin::Local, result]), OriginKind::Value);
+    let leftover = [Origin::CallLeftover, Origin::EntryForeign];
+    assert_eq!(kind(&leftover), OriginKind::Garbage);
+    let hole_c = [Origin::CallLeftover, Origin::EntryArg];
+    assert_eq!(kind(&hole_c), OriginKind::Mixed);
+    let unstated = [Origin::Unstated, Origin::Local];
+    assert_eq!(kind(&unstated), OriginKind::Unstated);
 }
 
 #[test]
