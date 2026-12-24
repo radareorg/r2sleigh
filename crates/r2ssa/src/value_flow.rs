@@ -28,23 +28,61 @@ pub enum Origin {
     Unstated,
 }
 
-/// Every origin a lane may have, ordered by subset; empty is an unreached value.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+/// Every origin a lane may have, ordered by subset; empty is an unreached value. A held set is the
+/// answer, `Unstated` and mixed kinds included; [`OriginSet::kind`] is the one readout over it.
+#[doc = "```compile_fail,E0599\nlet _ = r2ssa::OriginSet::default();\n```"]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OriginSet(pub BTreeSet<Origin>);
 
-/// Why a lane's origin set is not held.
+/// What a lane's origins make it at a call (shared-analyses.md 3.4): BOUNDARY refuses `Mixed`
+/// and `Unstated`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OriginKind {
+    Unreached,
+    Value,
+    Garbage,
+    /// Value and garbage kinds together, as `{CallLeftover} ∪ Origin(src)` can be (hole c).
+    Mixed,
+    /// The set holds `Unstated`, whatever else it holds.
+    Unstated,
+}
+
+impl OriginSet {
+    /// The kind of a lane with these origins: `Unstated` wins, then a value or garbage kind alone.
+    pub fn kind(&self) -> OriginKind {
+        if self.0.contains(&Origin::Unstated) {
+            return OriginKind::Unstated;
+        }
+        let value = self.0.iter().any(|origin| {
+            matches!(
+                origin,
+                Origin::Local | Origin::EntryArg | Origin::CallResult { .. }
+            )
+        });
+        let garbage = self
+            .0
+            .iter()
+            .any(|origin| matches!(origin, Origin::CallLeftover | Origin::EntryForeign));
+        match (value, garbage) {
+            (false, false) => OriginKind::Unreached,
+            (true, false) => OriginKind::Value,
+            (false, true) => OriginKind::Garbage,
+            (true, true) => OriginKind::Mixed,
+        }
+    }
+}
+
+/// Why a lane's origin set is not held; never because of what a held set contains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ValueRefusal {
-    /// The set holds `Unstated`.
-    Unstated,
-    /// The set holds a value kind and a garbage kind together.
-    Mixed,
     /// No producer yet (the CONTRACT stub); L10 VALUE deletes this.
     Unbuilt,
 }
 
-/// The entry storages the function reads: `may` on some path, `must` on every path.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+/// The entry storages the function reads: `may` on some path, `must` on every path. No `Default`:
+/// empty reads state arity 0.
+#[doc = "```compile_fail,E0599\nlet _ = r2ssa::EntryReads::default();\n```"]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EntryReads {
     pub must: SlotSet,
     pub may: SlotSet,
