@@ -178,3 +178,28 @@ fn observed(semantics: &r2ssa::OpSemantics<'_, r2ssa::ValueId>) -> bool {
         | r2ssa::ControlEffect::Trap => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use r2ssa::{SSAOp, ValueId};
+
+    /// A store beside the transfer is a caller-visible effect; the boundary read a transfer makes is not.
+    #[test]
+    fn a_store_is_an_effect_and_a_call_boundary_read_is_not() {
+        let store = SSAOp::Store {
+            space: r2il::SpaceId::Ram,
+            addr: ValueId(0),
+            val: ValueId(1),
+        };
+        assert!(super::observed(&store.semantics()));
+        let boundary = SSAOp::CallUse {
+            src: ValueId(0),
+            storage: r2ssa::CanonicalStorageId {
+                space: r2ssa::CanonicalStorageSpace::Register,
+                offset: 0x38,
+                size: 8,
+            },
+        };
+        assert!(!super::observed(&boundary.semantics()));
+    }
+}
