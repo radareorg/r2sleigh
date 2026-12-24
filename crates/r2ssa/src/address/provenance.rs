@@ -1,12 +1,11 @@
-//! ADDR's lattice (shared-analyses.md §3.2): `Pending` above `Number` (no candidate) and
-//! `Bases(S)`, `1 <= |S| <= 2`, both above `Not`; `Bases(S1) <= Bases(S2)` iff `S1 ⊇ S2`.
-//! `Number` and `Bases` do not compare, so a candidate never appears or vanishes as cells descend.
+//! ADDR's lattice (shared-analyses.md §3.2): `Pending > Bases(S) > Not`, `|S| <= 2`, with
+//! `Bases(S1) <= Bases(S2)` iff `S1 ⊇ S2`; `Bases(∅)` is a value no stated base reaches.
 
 /// The most candidate bases one value keeps before it is no address ADDR can name.
 pub(crate) const MAX_BASES: usize = 2;
 
 /// The longest strictly descending chain: Pending, each set size stated then assumed, then Not.
-pub(crate) const HEIGHT: usize = 2 * MAX_BASES + 1;
+pub(crate) const HEIGHT: usize = 2 * (MAX_BASES + 1) + 1;
 
 /// What a value's address is derived from so far, over candidate bases `B`. `low` marks a fact
 /// that rests on nothing being mapped near zero (LOW(12), `Premise::LowUnmapped`).
@@ -14,11 +13,9 @@ pub(crate) const HEIGHT: usize = 2 * MAX_BASES + 1;
 pub(crate) enum Provenance<B> {
     /// No definition it reads has settled: the optimistic top.
     Pending,
-    /// A value no stated base reaches: a number to ADDR, an index in a sum.
-    Number { low: bool },
-    /// One of these bases, sorted and distinct, `1..=MAX_BASES` of them.
+    /// One of these bases, sorted and distinct, at most `MAX_BASES`; none for a number.
     Bases { set: Vec<B>, low: bool },
-    /// Too many candidates, or a merge of a number and an address: no base ADDR can name.
+    /// More candidates than ADDR keeps, or one it cannot name: no base.
     Not,
 }
 
@@ -30,7 +27,15 @@ impl<B: Ord + Clone> Provenance<B> {
         }
     }
 
-    /// The candidates `set` names: `Number` for none, `Not` past [`MAX_BASES`].
+    /// A value no stated base reaches; `low` where that rests on LOW(12).
+    pub(crate) const fn number(low: bool) -> Self {
+        Self::Bases {
+            set: Vec::new(),
+            low,
+        }
+    }
+
+    /// The candidates `set` names, or `Not` past [`MAX_BASES`].
     pub(crate) fn of(set: impl IntoIterator<Item = B>, low: bool) -> Self {
         let set = set
             .into_iter()
@@ -38,8 +43,7 @@ impl<B: Ord + Clone> Provenance<B> {
             .into_iter()
             .collect::<Vec<_>>();
         match set.len() {
-            0 => Self::Number { low },
-            1..=MAX_BASES => Self::Bases { set, low },
+            0..=MAX_BASES => Self::Bases { set, low },
             _ => Self::Not,
         }
     }
@@ -49,43 +53,32 @@ impl<B: Ord + Clone> Provenance<B> {
         match (self, other) {
             (Self::Pending, held) | (held, Self::Pending) => held.clone(),
             (Self::Not, _) | (_, Self::Not) => Self::Not,
-            (Self::Number { low: a }, Self::Number { low: b }) => Self::Number { low: *a || *b },
-            (Self::Number { .. }, Self::Bases { .. })
-            | (Self::Bases { .. }, Self::Number { .. }) => Self::Not,
             (Self::Bases { set: a, low: p }, Self::Bases { set: b, low: q }) => {
                 Self::of(a.iter().chain(b).cloned(), *p || *q)
             }
         }
     }
 
-    /// The value a load reads through this address (T7): one base moves by `step`, a number or
-    /// a base `step` refuses reads a number, and an ambiguous address reads no base at all.
-    pub(crate) fn through(&self, step: impl FnOnce(&B) -> Option<B>) -> Self {
+    /// The value a load reads through this address (T7): each base one step further, where
+    /// `step` names it; a base it cannot name gives no candidate.
+    pub(crate) fn through(&self, mut step: impl FnMut(&B) -> Option<B>) -> Self {
         match self {
             Self::Pending => Self::Pending,
-            Self::Number { low } => Self::Number { low: *low },
-            Self::Bases { set, low } => match set.as_slice() {
-                [base] => step(base).map_or(Self::Number { low: *low }, |base| Self::Bases {
-                    set: vec![base],
-                    low: *low,
-                }),
-                _ => Self::Not,
-            },
+            Self::Bases { set, low } => Self::of(set.iter().filter_map(&mut step), *low),
             Self::Not => Self::Not,
         }
     }
 
-    /// An address sum (T4, Lemma R2): each side's bases displaced by its `step`; `low` where an
-    /// operand was ruled out as a base by LOW(12). Pending while no side has a candidate.
+    /// An address sum (T4, Lemma R2): each side's bases displaced by its `step`, all of them
+    /// candidates; `Not` where a side is, or a step cannot displace a base.
     pub(crate) fn sum(
         a: (&Self, impl FnMut(&B) -> Option<B>),
         b: Option<(&Self, impl FnMut(&B) -> Option<B>)>,
-        low: bool,
     ) -> Self {
         let mut sum = Sum {
             set: Vec::new(),
             pending: false,
-            low,
+            low: false,
         };
         let placed = sum.side(a.0, a.1).and_then(|()| match b {
             Some((cell, step)) => sum.side(cell, step),
@@ -98,16 +91,24 @@ impl<B: Ord + Clone> Provenance<B> {
         }
     }
 
-    /// `a - b` (T4'): `a`'s bases displaced by `step` where `b` is a number; two addresses
-    /// subtract to a number, and anything else to no base.
+    /// `a - b` (T4'): `a`'s bases displaced by `step` where `b` has none; a base subtracted
+    /// leaves no base ADDR can name, so `Not`.
     pub(crate) fn difference(a: (&Self, impl FnMut(&B) -> Option<B>), b: &Self) -> Self {
-        match (a.0, b) {
-            (Self::Pending, _) | (_, Self::Pending) => Self::Pending,
-            (_, Self::Number { low }) => Self::sum(a, None::<(&Self, fn(&B) -> Option<B>)>, *low),
-            (Self::Bases { low, .. }, Self::Bases { low: other, .. }) => Self::Number {
-                low: *low || *other,
+        match b {
+            Self::Pending => Self::Pending,
+            Self::Bases { set, low } if set.is_empty() => {
+                match Self::sum(a, None::<(&Self, fn(&B) -> Option<B>)>) {
+                    Self::Bases { set, low: held } => Self::Bases {
+                        set,
+                        low: held || *low,
+                    },
+                    other => other,
+                }
+            }
+            Self::Bases { .. } | Self::Not => match a.0 {
+                Self::Pending => Self::Pending,
+                Self::Bases { .. } | Self::Not => Self::Not,
             },
-            (Self::Number { .. } | Self::Not, Self::Bases { .. }) | (_, Self::Not) => Self::Not,
         }
     }
 
@@ -116,11 +117,10 @@ impl<B: Ord + Clone> Provenance<B> {
     pub(crate) fn below(&self, other: &Self) -> bool {
         match (self, other) {
             (_, Self::Pending) | (Self::Not, _) => true,
-            (Self::Number { low: p }, Self::Number { low: q }) => *p || !*q,
             (Self::Bases { set: a, low: p }, Self::Bases { set: b, low: q }) => {
                 b.iter().all(|base| a.contains(base)) && (*p || !*q)
             }
-            _ => false,
+            (Self::Pending, _) | (Self::Bases { .. }, Self::Not) => false,
         }
     }
 }
@@ -137,7 +137,6 @@ impl<B: Ord + Clone> Sum<B> {
     fn side(&mut self, cell: &Provenance<B>, mut step: impl FnMut(&B) -> Option<B>) -> Option<()> {
         match cell {
             Provenance::Pending => self.pending = true,
-            Provenance::Number { low } => self.low |= *low,
             Provenance::Bases { set, low } => {
                 self.low |= *low;
                 for base in set {
@@ -159,7 +158,7 @@ mod kani_proofs {
         match kani::any::<u8>() % 5 {
             0 => Provenance::Pending,
             1 => Provenance::Not,
-            2 => Provenance::Number { low: kani::any() },
+            2 => Provenance::number(kani::any()),
             3 => Provenance::of([kani::any::<u8>()], kani::any()),
             _ => Provenance::of([kani::any::<u8>(), kani::any::<u8>()], kani::any()),
         }
@@ -193,24 +192,48 @@ mod kani_proofs {
         assert_eq!(a.below(&b), a.join(&b) == a);
     }
 
-    /// Every transfer the solve iterates is monotone, so `fixpoint::sparse`'s cells only descend
-    /// and each moves at most `HEIGHT` times.
+    /// Two cells with `a <= b`: every transfer below is monotone, so `fixpoint::sparse`'s cells
+    /// only descend and each moves at most `HEIGHT` times.
+    fn ordered() -> (Provenance<u8>, Provenance<u8>) {
+        let (a, b) = (any_provenance(), any_provenance());
+        kani::assume(a.below(&b));
+        (a, b)
+    }
+
+    fn step(by: u8) -> impl Fn(&u8) -> Option<u8> {
+        move |base| base.checked_add(by)
+    }
+
     #[kani::proof]
     #[kani::unwind(8)]
-    fn join_through_and_sum_are_monotone() {
-        let (a, b, c) = (any_provenance(), any_provenance(), any_provenance());
-        kani::assume(a.below(&b));
+    fn join_is_monotone() {
+        let ((a, b), c) = (ordered(), any_provenance());
         assert!(a.join(&c).below(&b.join(&c)));
-        let (by, low, split) = (kani::any::<u8>(), kani::any::<bool>(), kani::any::<bool>());
-        let f = |base: &u8| base.checked_add(by);
-        let g = |base: &u8| base.checked_sub(by);
-        assert!(a.through(f).below(&b.through(f)));
-        let side = |x: &Provenance<u8>| Provenance::sum((x, f), split.then_some((&c, g)), low);
-        assert!(side(&a).below(&side(&b)));
-        let other = |x: &Provenance<u8>| Provenance::sum((&c, f), Some((x, g)), low);
-        assert!(other(&a).below(&other(&b)));
-        assert!(Provenance::difference((&a, f), &c).below(&Provenance::difference((&b, f), &c)));
-        assert!(Provenance::difference((&c, f), &a).below(&Provenance::difference((&c, f), &b)));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn a_load_through_is_monotone() {
+        let ((a, b), f) = (ordered(), step(kani::any()));
+        assert!(a.through(&f).below(&b.through(&f)));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn a_sum_is_monotone_in_each_side() {
+        let ((a, b), c) = (ordered(), any_provenance());
+        let (f, g) = (step(kani::any()), step(kani::any()));
+        let sum = |x: &Provenance<u8>, y: &Provenance<u8>| Provenance::sum((x, &f), Some((y, &g)));
+        assert!(sum(&a, &c).below(&sum(&b, &c)));
+        assert!(sum(&c, &a).below(&sum(&c, &b)));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn a_difference_is_monotone_in_each_side() {
+        let ((a, b), c, f) = (ordered(), any_provenance(), step(kani::any()));
+        assert!(Provenance::difference((&a, &f), &c).below(&Provenance::difference((&b, &f), &c)));
+        assert!(Provenance::difference((&c, &f), &a).below(&Provenance::difference((&c, &f), &b)));
     }
 }
 
@@ -218,69 +241,58 @@ mod kani_proofs {
 mod tests {
     use super::Provenance;
 
-    const NUMBER: Provenance<u8> = Provenance::Number { low: false };
+    const NUMBER: Provenance<u8> = Provenance::number(false);
 
     #[test]
-    fn a_third_candidate_or_a_number_beside_an_address_is_no_base() {
+    fn a_third_candidate_is_no_base_and_a_number_keeps_a_merged_candidate() {
         let two = Provenance::of([1u8, 2], false);
         assert_eq!(two.join(&Provenance::one(3)), Provenance::Not);
-        assert_eq!(Provenance::one(1u8).join(&NUMBER), Provenance::Not);
-        assert_eq!(
-            Provenance::<u8>::of([], true),
-            Provenance::Number { low: true }
-        );
+        assert_eq!(Provenance::one(1u8).join(&NUMBER), Provenance::one(1));
         let low = Provenance::of([1u8], true);
         assert!(low.below(&Provenance::one(1)) && !Provenance::one(1).below(&low));
-        assert!(!NUMBER.below(&Provenance::one(1)) && !Provenance::one(1).below(&NUMBER));
+        assert!(Provenance::one(1).below(&NUMBER) && !NUMBER.below(&Provenance::one(1)));
     }
 
     #[test]
-    fn a_load_reads_through_one_base_only() {
+    fn a_load_reads_each_base_one_step_further() {
         let step = |base: &u8| base.checked_add(1);
         assert_eq!(Provenance::one(4u8).through(step), Provenance::one(5));
         assert_eq!(Provenance::one(255u8).through(step), NUMBER);
         assert_eq!(
             Provenance::of([1u8, 2], false).through(step),
-            Provenance::Not
+            Provenance::of([2, 3], false)
         );
         assert_eq!(NUMBER.through(step), NUMBER);
     }
 
     #[test]
-    fn a_sum_waits_only_while_no_side_has_a_base() {
+    fn a_sum_keeps_every_candidate_and_waits_only_while_none_has_settled() {
         let step = |base: &u8| base.checked_add(1);
         let pending = Provenance::<u8>::Pending;
         assert_eq!(
-            Provenance::sum((&pending, step), Some((&NUMBER, step)), false),
+            Provenance::sum((&pending, step), Some((&NUMBER, step))),
             pending
-        );
-        assert_eq!(
-            Provenance::sum((&NUMBER, step), Some((&NUMBER, step)), true),
-            Provenance::Number { low: true }
         );
         let one = Provenance::one(4u8);
         assert_eq!(
-            Provenance::sum((&one, step), Some((&pending, step)), true),
-            Provenance::of([5], true)
+            Provenance::sum((&one, step), Some((&pending, step))),
+            Provenance::one(5)
         );
         assert_eq!(
-            Provenance::sum((&one, step), Some((&Provenance::one(9), step)), false),
+            Provenance::sum((&one, step), Some((&Provenance::one(9), step))),
             Provenance::of([5, 10], false)
         );
         assert_eq!(
-            Provenance::sum((&one, step), Some((&Provenance::Not, step)), false),
+            Provenance::sum((&one, step), Some((&Provenance::Not, step))),
             Provenance::Not
         );
         let fails = |base: &u8| base.checked_add(255);
         let alone = None::<(&Provenance<u8>, fn(&u8) -> Option<u8>)>;
-        assert_eq!(
-            Provenance::sum((&one, fails), alone, false),
-            Provenance::Not
-        );
+        assert_eq!(Provenance::sum((&one, fails), alone), Provenance::Not);
     }
 
     #[test]
-    fn two_addresses_subtract_to_a_number() {
+    fn a_base_subtracted_leaves_no_base() {
         let step = |base: &u8| base.checked_sub(1);
         let one = Provenance::one(4u8);
         assert_eq!(
@@ -288,8 +300,12 @@ mod tests {
             Provenance::one(3)
         );
         assert_eq!(
+            Provenance::difference((&one, step), &Provenance::number(true)),
+            Provenance::of([3], true)
+        );
+        assert_eq!(
             Provenance::difference((&one, step), &Provenance::one(2)),
-            NUMBER
+            Provenance::Not
         );
         assert_eq!(
             Provenance::difference((&NUMBER, step), &one),
@@ -307,7 +323,7 @@ mod tests {
             let cells = cells.into_iter().map(|(shape, a, b, low)| match shape {
                 0 => Provenance::Pending,
                 1 => Provenance::Not,
-                2 => Provenance::Number { low },
+                2 => Provenance::number(low),
                 3 => Provenance::of([a], low),
                 _ => Provenance::of([a, b], low),
             }).collect::<Vec<_>>();

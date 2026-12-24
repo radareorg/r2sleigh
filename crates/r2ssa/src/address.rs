@@ -311,7 +311,7 @@ fn affine_terms(terms: impl Iterator<Item = (ValueId, i128)>) -> Option<Vec<Affi
 type Cell = Provenance<AddressBase>;
 
 /// A value no stated base reaches, which a sum takes as an index (the parent solve's `Not`).
-const NUMBER: Cell = Provenance::Number { low: false };
+const NUMBER: Cell = Provenance::number(false);
 
 /// A sum with one candidate side: a difference, or an index scaled past one.
 const NO_SIDE: Option<(&Cell, Step)> = None;
@@ -904,7 +904,7 @@ impl<'a> AddressCollector<'a> {
                     address: constant.cast_unsigned(),
                 }))
             }
-            Some(_) => Provenance::Number { low: true },
+            Some(_) => Provenance::number(true),
             None => NUMBER,
         }
     }
@@ -946,13 +946,13 @@ impl<'a> AddressCollector<'a> {
                 let (by_b, by_a) = (affine(forms, *b), affine(forms, *a));
                 let by_b = |base: &AddressBase| base.displaced(by_b.as_ref()?);
                 let by_a = |base: &AddressBase| base.displaced(by_a.as_ref()?);
-                Cell::sum((&read(a), by_b), Some((&read(b), by_a)), false)
+                Cell::sum((&read(a), by_b), Some((&read(b), by_a)))
             }
             // A scaled addend is an index, never a base.
             ValueFlow::Sum { a, b, scale } => {
                 let index = (affine(forms, *b)).and_then(|form| form.scale(i128::from(scale)));
                 let by_index = |base: &AddressBase| base.displaced(index.as_ref()?);
-                Cell::sum((&read(a), by_index), NO_SIDE, false)
+                Cell::sum((&read(a), by_index), NO_SIDE)
             }
             ValueFlow::Difference { a, b, scale } => {
                 let delta = (affine(forms, *b)).and_then(|form| form.scale(-i128::from(scale)));
@@ -1004,7 +1004,7 @@ impl<'a> AddressCollector<'a> {
             Some(Cell::Bases { set, .. }) => {
                 set.iter().any(|base| base.origin == BaseOrigin::Frame)
             }
-            Some(Cell::Pending | Cell::Number { .. } | Cell::Not) | None => false,
+            Some(Cell::Pending | Cell::Not) | None => false,
         };
         let insts = (reached.iter()).flat_map(|&block| self.block_insts(block));
         insts
@@ -1105,10 +1105,10 @@ fn known(cell: &Cell) -> Known<AddressBase, BaseRefusal> {
             ([base], false) => Known::stated(base.clone(), Evidenced::DECODED),
             ([base], true) => Known::assumed(base.clone(), Basis::Decoded, Premise::LowUnmapped),
             ([a, b], _) => Known::Unknown(BaseRefusal::Ambiguous(Box::new([a.clone(), b.clone()]))),
-            _ => Known::Unknown(BaseRefusal::NoBase),
+            ([] | [_, _, _, ..], _) => Known::Unknown(BaseRefusal::NoBase),
         },
         Cell::Pending => Known::Unknown(BaseRefusal::Unsettled),
-        Cell::Number { .. } | Cell::Not => Known::Unknown(BaseRefusal::NoBase),
+        Cell::Not => Known::Unknown(BaseRefusal::NoBase),
     }
 }
 
