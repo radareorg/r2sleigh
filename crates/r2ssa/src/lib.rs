@@ -244,7 +244,7 @@ pub use semantic::{
 };
 pub use slice::{Slice, SliceError, SliceSeed, backward_slice, resolve_slice_seed};
 pub use slot_promotion::promoted_slot_offset;
-pub use slot_set::{Slot, SlotSet};
+pub use slot_set::SlotSet;
 pub use strided::StridedInterval;
 pub use value_flow::{
     EntryReads, EscapeRefusal, Origin, OriginKind, OriginSet, ReadGap, ReadRefusal, ValueFlowFacts,
