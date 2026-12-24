@@ -545,10 +545,15 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
                 self.take(steps);
                 continue;
             }
-            // Progress is read off the state, never off a pass's own answer.
+            // Progress is read off the state, never off a pass's own answer: halting waits for a
+            // still round, and the loop ends at the round whose halt asks no new body.
             self.hand_on();
-            if self.pending.is_empty() && self.joined.is_empty() && !self.halt_on() {
-                return;
+            if self.pending.is_empty() && self.joined.is_empty() {
+                let mut asked = Vec::new();
+                self.halt_on(&mut asked);
+                if asked.is_empty() {
+                    return;
+                }
             }
         }
     }
@@ -961,15 +966,15 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
 
 impl<W: Walker> Fixpoint<'_, W> {
     /// Walk again, once each, the finished bodies that reach no return where a supervisor call
-    /// halts them (D505); whether any moved. Each body is read once, so this ends.
-    fn halt_on(&mut self) -> bool {
+    /// halts them (D505), each one `record`ed. Each is asked once, into `halted`, so this ends.
+    fn halt_on(&mut self, record: &mut Vec<u64>) {
         let candidates = (self.walks.iter())
             .filter(|(_, walk)| matches!(walk, Ok(walk) if self.walker.may_halt(walk)))
             .map(|(address, _)| *address)
             .filter(|address| !self.returning.contains(address) && !self.halted.contains(address))
             .collect::<Vec<_>>();
         if candidates.is_empty() {
-            return false;
+            return;
         }
         // A body still waiting on a callee may grow past its seal once that callee comes back.
         let waiting = (self.waiting.values().flatten())
@@ -980,7 +985,7 @@ impl<W: Walker> Fixpoint<'_, W> {
             .filter(|address| !waiting.contains(address) && self.settled(*address).is_none())
             .collect::<Vec<_>>();
         self.halted.extend(&asked);
-        let mut moved = false;
+        record.extend(&asked);
         for address in asked {
             let walker = self.walker;
             let oracle = Oracle {
@@ -997,12 +1002,10 @@ impl<W: Walker> Fixpoint<'_, W> {
                     let thumb = self.thumb(address);
                     self.absorb(address, thumb, transfers);
                 }
-                Ok(None) => continue,
+                Ok(None) => {}
                 Err(refusal) => self.refuse(address, refusal),
             }
-            moved = true;
         }
-        moved
     }
 }
 
@@ -1431,6 +1434,23 @@ mod tests {
         assert_eq!(
             seen(&found),
             [(0x1000, Basis::Stated), (0x4000, Basis::Handed)]
+        );
+    }
+
+    /// A handoff read at a still round, with no body left to halt, is walked before discovery ends.
+    #[test]
+    fn a_function_handed_at_a_still_round_is_walked() {
+        let found = found(
+            &[
+                (0x1000, &[Step::Hand(0x4000), Step::Return]),
+                (0x4000, &[Step::Call(0x5000), Step::Return]),
+            ],
+            &[0x1000],
+        );
+        assert!(
+            seen(&found).contains(&(0x5000, Basis::Called)),
+            "{:?}",
+            seen(&found)
         );
     }
 
