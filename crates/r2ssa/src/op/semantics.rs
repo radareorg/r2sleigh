@@ -14,6 +14,85 @@ pub struct OpSemantics<'a, V> {
     pub control: ControlEffect<'a, V>,
     /// Whether executing it may fault; a consumer moving or dropping it refuses on all but `Never`.
     pub faults: Faults,
+    /// How its output is made from its operands: the one column ADDR and KIND read (D863).
+    pub(crate) value: ValueFlow<'a, V>,
+}
+
+/// How an operation's output value is made from its operands, from its variant alone
+/// (valuekind.md, "Transfers"; formal-type-solver.md section 3.3, rows T1-T7).
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "ADDR reads a copy through the value view and a mask as a number; VK1b's kind \
+                  transfers read these operands (valuekind.md, Rulings 2026-12-24)"
+    )
+)]
+pub(crate) enum ValueFlow<'a, V> {
+    /// It defines no value.
+    None,
+    /// The operand's value, unchanged.
+    Copy(&'a V),
+    /// A carrier the call boundary gives back, the same only where the callee keeps it (B4).
+    Restored(&'a V),
+    /// The operand's bits at another width or view: an extension, a slice or a cast.
+    Resize {
+        src: &'a V,
+        extend: Extension,
+    },
+    /// One of its sources: a phi, or a select between two.
+    Choice(&'a [V]),
+    Either {
+        a: &'a V,
+        b: &'a V,
+    },
+    /// `a + b * scale` (T4); `scale` is 1 but for a `PtrAdd`'s element size.
+    Sum {
+        a: &'a V,
+        b: &'a V,
+        scale: u32,
+    },
+    /// `a - b * scale` (T4').
+    Difference {
+        a: &'a V,
+        b: &'a V,
+        scale: u32,
+    },
+    /// `a & b` or `a | b` (T5): a tag may survive a mask.
+    Mask {
+        a: &'a V,
+        b: &'a V,
+    },
+    /// `a * b`, `a << b` and `-a`: a number, which ADDR reads as an affine term (T6).
+    Product {
+        a: &'a V,
+        b: &'a V,
+    },
+    Shift {
+        a: &'a V,
+        b: &'a V,
+    },
+    Negation(&'a V),
+    /// A number computed from numbers (T6): each operand is used as an integer.
+    Arithmetic,
+    /// A flag or count testing its operands (T6), which says nothing of what they are (X22).
+    Test,
+    /// Bits gathered from fragments, a piece or an insert: a fragment move (formal 1.3), not a sum.
+    Fragment,
+    /// What memory held at an access, which no row of the table can state (T7 until MEMVER).
+    Loaded,
+    /// A value no operand determines: a callee's or user operation's output, an allocation (T7).
+    Opaque,
+}
+
+/// How a resize moves an operand's bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Extension {
+    Zero,
+    Sign,
+    /// A slice, a cast or a lane: the bits move without an extension.
+    View,
 }
 
 /// Whether executing an operation may fault (D841, principles-review-1 OPSEM-2).
@@ -422,6 +501,57 @@ impl<'a, V> OpSemantics<'a, V> {
     }
 }
 
+/// The value ops whose output is a number made from numbers (T6): every operand is an integer.
+macro_rules! arithmetic_operation {
+    () => {
+        dividing_operation!()
+            | SSAOp::IntXor { .. }
+            | SSAOp::IntNot { .. }
+            | SSAOp::IntRight { .. }
+            | SSAOp::IntSRight { .. }
+            | SSAOp::FloatAdd { .. }
+            | SSAOp::FloatSub { .. }
+            | SSAOp::FloatMult { .. }
+            | SSAOp::FloatDiv { .. }
+            | SSAOp::FloatNeg { .. }
+            | SSAOp::FloatAbs { .. }
+            | SSAOp::FloatSqrt { .. }
+            | SSAOp::FloatCeil { .. }
+            | SSAOp::FloatFloor { .. }
+            | SSAOp::FloatRound { .. }
+            | SSAOp::Int2Float { .. }
+            | SSAOp::Float2Int { .. }
+            | SSAOp::FloatFloat { .. }
+            | SSAOp::Trunc { .. }
+    };
+}
+
+/// The value ops whose output is a flag or a count of their operands (T6, X22).
+macro_rules! testing_operation {
+    () => {
+        SSAOp::IntEqual { .. }
+            | SSAOp::IntNotEqual { .. }
+            | SSAOp::IntLess { .. }
+            | SSAOp::IntSLess { .. }
+            | SSAOp::IntLessEqual { .. }
+            | SSAOp::IntSLessEqual { .. }
+            | SSAOp::IntCarry { .. }
+            | SSAOp::IntSCarry { .. }
+            | SSAOp::IntSBorrow { .. }
+            | SSAOp::BoolNot { .. }
+            | SSAOp::BoolAnd { .. }
+            | SSAOp::BoolOr { .. }
+            | SSAOp::BoolXor { .. }
+            | SSAOp::PopCount { .. }
+            | SSAOp::Lzcount { .. }
+            | SSAOp::FloatNaN { .. }
+            | SSAOp::FloatEqual { .. }
+            | SSAOp::FloatNotEqual { .. }
+            | SSAOp::FloatLess { .. }
+            | SSAOp::FloatLessEqual { .. }
+    };
+}
+
 impl<V> SSAOp<V> {
     /// What this operation does, from its variant alone. `O(1)`.
     #[inline(always)]
@@ -431,6 +561,86 @@ impl<V> SSAOp<V> {
             registers: self.register_effect(),
             control: self.control_effect(),
             faults: self.faults(),
+            value: self.value_flow(),
+        }
+    }
+
+    /// The value column (D863): how the output is made, never defaulted, so a new op fails here.
+    fn value_flow(&self) -> ValueFlow<'_, V> {
+        let resize = |src, extend| ValueFlow::Resize { src, extend };
+        match self {
+            Self::Copy { src, .. } => ValueFlow::Copy(src),
+            Self::CallRestore { src, .. } => ValueFlow::Restored(src),
+            Self::Piece { .. } | Self::Insert(_) => ValueFlow::Fragment,
+            Self::IntZExt { src, .. } => resize(src, Extension::Zero),
+            Self::IntSExt { src, .. } => resize(src, Extension::Sign),
+            Self::Subpiece { src, .. } | Self::Cast { src, .. } | Self::Extract { src, .. } => {
+                resize(src, Extension::View)
+            }
+            Self::Phi { sources, .. } => ValueFlow::Choice(sources),
+            Self::Select(select) => ValueFlow::Either {
+                a: &select.if_true,
+                b: &select.if_false,
+            },
+            Self::IntAdd { a, b, .. } => ValueFlow::Sum { a, b, scale: 1 },
+            Self::PtrAdd {
+                base,
+                index,
+                element_size,
+                ..
+            } => ValueFlow::Sum {
+                a: base,
+                b: index,
+                scale: *element_size,
+            },
+            Self::IntSub { a, b, .. } => ValueFlow::Difference { a, b, scale: 1 },
+            Self::PtrSub {
+                base,
+                index,
+                element_size,
+                ..
+            } => ValueFlow::Difference {
+                a: base,
+                b: index,
+                scale: *element_size,
+            },
+            Self::IntAnd { a, b, .. } | Self::IntOr { a, b, .. } => ValueFlow::Mask { a, b },
+            Self::IntMult { a, b, .. } => ValueFlow::Product { a, b },
+            Self::IntLeft { a, b, .. } => ValueFlow::Shift { a, b },
+            Self::IntNegate { src, .. } => ValueFlow::Negation(src),
+            arithmetic_operation!() => ValueFlow::Arithmetic,
+            testing_operation!()
+            | Self::StoreConditional {
+                result: Some(_), ..
+            } => ValueFlow::Test,
+            Self::Load { .. }
+            | Self::LoadLinked { .. }
+            | Self::LoadGuarded { .. }
+            | Self::Atomic(_) => ValueFlow::Loaded,
+            Self::CallDefine { .. }
+            | Self::CallOther {
+                output: Some(_), ..
+            }
+            | Self::CpuId { .. }
+            | Self::New { .. }
+            | Self::SegmentOp { .. } => ValueFlow::Opaque,
+            Self::BlockTransfer(block) => match block.answer {
+                Some(_) => ValueFlow::Opaque,
+                None => ValueFlow::None,
+            },
+            Self::Store { .. }
+            | Self::StoreGuarded { .. }
+            | Self::StoreConditional { result: None, .. }
+            | Self::CallOther { output: None, .. }
+            | Self::Fence { .. }
+            | Self::ClearExclusive
+            | Self::IndivisibleAccess
+            | Self::CallUse { .. }
+            | Self::Nop
+            | Self::Unimplemented
+            | branch_operation!()
+            | Self::Call { .. }
+            | Self::CallInd { .. } => ValueFlow::None,
         }
     }
 

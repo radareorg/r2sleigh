@@ -38,6 +38,11 @@ impl<'a> BuildFacts<'a> {
         Self { function, context }
     }
 
+    /// The function itself, for a block-level driver (`fixpoint::forward`).
+    pub(crate) const fn function(&self) -> &'a SSAFunction {
+        self.function
+    }
+
     pub const fn entry(&self) -> u64 {
         self.function.entry
     }

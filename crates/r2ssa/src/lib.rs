@@ -197,7 +197,8 @@ pub use op::{
     OpTransfer, RegisterEffect, RegisterReads, SSAOp, SelectOp,
 };
 pub(crate) use op::{
-    CellAccess, Discipline, MemoryEffect, OrderEffect, RegisterWrites, UnplacedEffect,
+    CellAccess, Discipline, Extension, MemoryEffect, OrderEffect, RegisterWrites, UnplacedEffect,
+    ValueFlow,
 };
 pub use optimize::{DecompilePrepConfig, OptimizationConfig, OptimizationStats, SccpMode};
 pub use r2sleigh_lift::{

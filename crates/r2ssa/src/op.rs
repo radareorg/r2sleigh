@@ -755,6 +755,7 @@ pub(crate) use semantics::{
     CellAccess, Discipline, MemoryEffect, OrderEffect, RegisterWrites, UnplacedEffect,
 };
 pub use semantics::{ControlEffect, Faults, OpSemantics, RegisterEffect, RegisterReads};
+pub(crate) use semantics::{Extension, ValueFlow};
 
 impl<V> SSAOp<V> {
     /// Where this operation sends control, where it names a place to send it.

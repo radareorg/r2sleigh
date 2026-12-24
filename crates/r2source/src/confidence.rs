@@ -201,11 +201,14 @@ pub enum Premise {
     /// The binary was compiled from a typed source whose uses determine its types: the type
     /// solver's premise (ruling R4, formal-evidence-opsem.md).
     TypedSource,
+    /// Nothing is mapped within 4 KiB of address zero on either side, so a constant that near
+    /// zero, such as `8` or the mask `-16`, is no address: formal-type-solver.md LOW(12) (D863).
+    LowUnmapped,
 }
 
 impl Premise {
     /// Every premise, in order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::ClosedWorld,
         Self::UbFreeSource,
         Self::GoRuntime,
@@ -216,6 +219,7 @@ impl Premise {
         Self::SourceLanguageC,
         Self::DataRaceFree,
         Self::TypedSource,
+        Self::LowUnmapped,
     ];
 
     /// The premise as answers spell it.
@@ -231,6 +235,7 @@ impl Premise {
             Self::SourceLanguageC => "c-source",
             Self::DataRaceFree => "data-race-free",
             Self::TypedSource => "typed-source",
+            Self::LowUnmapped => "low-unmapped",
         }
     }
 }

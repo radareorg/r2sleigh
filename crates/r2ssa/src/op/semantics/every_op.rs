@@ -600,4 +600,35 @@ proptest! {
         prop_assert_eq!(semantics.faults, expected, "{:?}", op);
         prop_assert!(!semantics.is_pure() || semantics.faults == Faults::Never, "{:?}", op);
     }
+
+    /// Value (D863): an op states a flow exactly when it defines an output, and a flow that
+    /// names operands names only operands the op reads.
+    #[test]
+    fn the_value_column_flows_from_the_ops_own_operands(index in 0..variants(), knobs in knobs()) {
+        let op = build(index, &knobs).expect("in range");
+        let ssa = lowered(&op);
+        let semantics = ssa.semantics();
+        prop_assert_eq!(matches!(semantics.value, ValueFlow::None), ssa.dst().is_none(), "{:?}", op);
+        let named: Vec<&crate::SSAVar> = match semantics.value {
+            ValueFlow::Copy(src) | ValueFlow::Restored(src) | ValueFlow::Negation(src) => vec![src],
+            ValueFlow::Resize { src, .. } => vec![src],
+            ValueFlow::Choice(sources) => sources.iter().collect(),
+            ValueFlow::Either { a, b }
+            | ValueFlow::Sum { a, b, .. }
+            | ValueFlow::Difference { a, b, .. }
+            | ValueFlow::Mask { a, b }
+            | ValueFlow::Product { a, b }
+            | ValueFlow::Shift { a, b } => vec![a, b],
+            ValueFlow::None
+            | ValueFlow::Fragment
+            | ValueFlow::Arithmetic
+            | ValueFlow::Test
+            | ValueFlow::Loaded
+            | ValueFlow::Opaque => Vec::new(),
+        };
+        let reads: Vec<&crate::SSAVar> = ssa.sources().collect();
+        for operand in named {
+            prop_assert!(reads.contains(&operand), "{:?} names {:?}", op, operand);
+        }
+    }
 }
