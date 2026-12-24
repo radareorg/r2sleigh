@@ -20,6 +20,7 @@ mod reads;
 mod requests;
 mod resolved;
 mod returns;
+mod shared_analyses;
 mod slots;
 mod snapshot;
 pub mod source;
@@ -39,6 +40,7 @@ pub use requests::{
     AnalysisRefused, Block, EdgeKind, FunctionBlocks, FunctionGraph, FunctionListing, GraphBlock,
     GraphEdge, Header, RenderedResponse, Rendering, Syscall, Unfollowed,
 };
+pub use shared_analyses::SharedAnalyses;
 
 pub use source::*;
 

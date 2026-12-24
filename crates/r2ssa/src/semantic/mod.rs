@@ -6,6 +6,7 @@
 mod assumptions;
 mod boundaries;
 mod build_facts;
+mod call_boundary;
 mod call_sites;
 mod certificates;
 mod control_domains;
@@ -25,8 +26,13 @@ mod supervisor;
 #[cfg(test)]
 mod tests;
 mod trips;
+mod versions;
 
+pub use call_boundary::{BoundaryRefusal, CallBoundaries, CallBoundary};
 pub use supervisor::SupervisorCall;
+pub use versions::{
+    LocationVersion, MemoryVersionFacts, OpenSpan, VersionRefusal, VersionedLocation,
+};
 
 pub(crate) use assumptions::*;
 pub(crate) use boundaries::*;

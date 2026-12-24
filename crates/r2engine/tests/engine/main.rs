@@ -53,6 +53,7 @@ mod result_reads;
 mod results;
 mod reuse;
 mod scratch;
+mod shared_analyses;
 mod signature;
 mod signature_types;
 mod staged;
