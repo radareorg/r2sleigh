@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests for the source-gold harness: what it reads as a prototype, as a truth and as a silent error.
 
-Pure Python; every `r2s` answer is canned and every DWARF is written from C prototypes, so no binary runs.
+Every `r2s` answer is canned and every DWARF is written from C prototypes, so no binary runs; only `AbiLayout` asks
+the C compilers of the graded targets where they lay a struct's members.
 """
 
 from __future__ import annotations
@@ -883,6 +884,35 @@ class RecoveredTag(unittest.TestCase):
         wrong = code.replace("uint64_t f_0;\n};\nstruct fcn_10_arg0", "uint32_t f_0;\n};\nstruct fcn_10_arg0")
         self.assertEqual(sv.verdict(expected, said, False, sv.Pointee(dw, outer, sv.layouts(wrong)))[0], "silent")
 
+    def test_a_packed_source_is_not_matched_by_an_unpacked_print(self) -> None:
+        # `struct __attribute__((packed)) { uint8_t a; int32_t arr[2]; }`: cc lays r2s's array at 4, not at 1.
+        array = self.graph.write(ct.parse_type("int32_t[2]"))
+        packed = self.graph.record("p", 9, [("a", 0, ct.parse_type("uint8_t")), ("arr", 1, array)])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t f_0", "int32_t f_1[2]", pointer=packed), "silent")
+        natural = self.graph.record("n", 12, [("a", 0, ct.parse_type("uint8_t")), ("arr", 4, array)])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t f_0", "int32_t f_4[2]", pointer=natural), "correct")
+
+    def test_a_nested_struct_is_aligned_and_padded_as_cc_does(self) -> None:
+        # DWARF `{struct {int32_t i; uint8_t c;} s; uint8_t d;}`: cc pads the inner struct to 8, so d is at 8.
+        inner = self.graph.record("in", 8, [("i", 0, self.I32), ("c", 4, ct.parse_type("uint8_t"))])
+        struct = int(self.graph.index[inner].attrs["DW_AT_type"].strip("<>"), 16)
+        outer = self.graph.record("out", 12, [("s", 0, struct), ("d", 8, ct.parse_type("uint8_t"))])
+        dw = self.graph.dwarf()
+        code = ("struct fcn_10_at_20 {\n    int32_t f_0;\n    uint8_t f_4;\n};\n"
+                "struct fcn_10_arg0 {\n    struct fcn_10_at_20 f_0;\n    {d} f_8;\n};\n")
+        said = ct.parse_type("struct fcn_10_arg0*")
+        for d, how in (("uint8_t", "correct"), ("uint16_t", "silent")):
+            structs = sv.layouts(code.replace("{d}", d))
+            self.assertEqual([o for o, _, _ in structs["fcn_10_arg0"]], [0, 4, 8], "the inner members in its place")
+            self.assertEqual(sv.verdict(ct.from_dwarf(dw, outer), said, False, sv.Pointee(dw, outer, structs))[0], how)
+
+    def test_a_union_spelling_is_never_graded_by_a_struct_of_its_tag(self) -> None:
+        self.assertEqual(self.judge("union fcn_10_arg0*", "int32_t f_0", "uint64_t f_8"), "marked")
+
+    def test_a_member_the_gate_cannot_lay_out_hides_no_wrong_member_before_it(self) -> None:
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint16_t f_0", "union u f_8"), "silent")
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "union u f_8"), "marked")
+
     def test_the_gate_scores_a_recovered_parameter_by_layout(self) -> None:
         dw = self.graph.dwarf()
         source = dt.Declared("f", ct.NO_VALUE, [ct.from_dwarf(dw, self.pointer)], dw, [None, self.pointer])
@@ -892,6 +922,84 @@ class RecoveredTag(unittest.TestCase):
             seen = dt.Seen(ct.parse_prototype("void f(struct fcn_10_arg0* a)"), False, structs)
             counts = {k: n for k, n in dt.score({0x10: source}, {0x10: seen}).items() if n}
             self.assertEqual(counts, verdicts, "the void result and the parameter")
+
+
+class AbiLayout(unittest.TestCase):
+    """`source_verdict.layouts` lays r2s's C out as the compilers of x86-64 SysV and AAPCS64 do (ruling 2026-12-24)."""
+
+    SCALARS = ("uint8_t", "int16_t", "uint32_t", "int64_t", "_Bool", "float", "double", "long double", "void*",
+               "r2sleigh_word_u16", "r2sleigh_unread_f64", "struct fcn_1_at_2*")
+    PRELUDE = ("#include <stdint.h>\n#include <stddef.h>\ntypedef uint16_t r2sleigh_word_u16;\n"
+               "typedef double r2sleigh_unread_f64;\n")
+    # Each compiler a struct is checked under, with the target its triple names; `cc` is the host's.
+    COMPILERS = (("cc",), ("clang", "--target=x86_64-linux-gnu", "-ffreestanding"),
+                 ("clang", "--target=aarch64-linux-gnu", "-ffreestanding"))
+
+    def agree(self, code: str) -> None:
+        """Every member the gate lays out of every struct in ``code`` is at the offset each compiler states."""
+        laid, checks, names = sv.layouts(code), [], {}
+        for found in sv._STRUCT.finditer(code):
+            # Each member's designator, a nested struct's members (each element's, of an array) in its place.
+            names[found.group(1)] = []
+            for m in map(sv._MEMBER.match, found.group(2).splitlines()):
+                inner = m.group(1).removeprefix("struct ")
+                if m.group(2).startswith("_pad"):
+                    continue
+                if inner in names:
+                    names[found.group(1)] += [f"{m.group(2)}{f'[{k}]' if m.group(3) else ''}.{n}"
+                                              for k in range(int(m.group(3) or 1)) for n in names[inner]]
+                else:
+                    names[found.group(1)].append(m.group(2))
+        for tag, layout in laid.items():
+            self.assertNotIn(sv.UNKNOWN, layout, tag)
+            self.assertEqual(len(layout), len(names[tag]), tag)
+            for (offset, _, _), name in zip(layout, names[tag]):
+                checks.append(f"_Static_assert(offsetof(struct {tag}, {name}) == {offset}, \"{tag}.{name}\");\n")
+        text = self.PRELUDE + code + "".join(checks)
+        for compiler in self.COMPILERS:
+            done = subprocess.run([*compiler, "-std=c11", "-fsyntax-only", "-x", "c", "-"], input=text,
+                                  capture_output=True, text=True, check=False)
+            self.assertEqual(done.returncode, 0, f"{' '.join(compiler)}:\n{done.stderr[:2000]}")
+
+    def test_the_reviewed_cases_are_laid_out_as_cc_does(self) -> None:
+        code = ("struct fcn_1_at_2 {\n    uint8_t f_0;\n    int32_t f_4[2];\n};\n"
+                "struct fcn_1_at_3 {\n    int32_t f_0;\n    int32_t f_1;\n};\n"
+                "struct fcn_1_at_4 {\n    int32_t f_0;\n    struct fcn_1_at_3 f_4;\n    int32_t f_c;\n};\n"
+                "struct fcn_1_at_5 {\n    int32_t f_0;\n    uint8_t f_4;\n};\n"
+                "struct fcn_1_at_6 {\n    struct fcn_1_at_5 f_0;\n    uint8_t f_8;\n};\n")
+        laid = sv.layouts(code)
+        self.assertEqual([o for o, _, _ in laid["fcn_1_at_2"]], [0, 4])
+        self.assertEqual([o for o, _, _ in laid["fcn_1_at_4"]], [0, 4, 8, 12])
+        self.assertEqual([o for o, _, _ in laid["fcn_1_at_6"]], [0, 4, 8])
+        self.agree(code)
+
+    def test_generated_structs_are_laid_out_as_cc_does(self) -> None:
+        import random
+        rng, code, tags, flat = random.Random(20261224), "", [], {}
+        for index in range(160):
+            body = []
+            for at in range(rng.randint(1, 6)):
+                small = tuple(f"struct {t}" for t in tags[-6:] if len(flat[t]) <= 6)
+                ty = rng.choice(self.SCALARS + small)
+                count = f"[{rng.randint(1, 4)}]" if rng.random() < 0.3 else ""
+                name = f"_pad_{at}" if rng.random() < 0.15 else f"f_{at}"
+                body.append(f"    {'uint8_t' if name.startswith('_pad') else ty} {name}{count};\n")
+            tags.append(f"fcn_9_at_{index:x}")
+            code += f"struct {tags[-1]} {{\n{''.join(body)}}};\n"
+            flat = sv.layouts(code)
+        self.assertEqual(len(sv.layouts(code)), 160)
+        self.agree(code)
+
+    def test_what_the_gate_cannot_lay_out_ends_the_layout(self) -> None:
+        code = ("struct fcn_1_at_2 {\n    uint32_t f_0;\n    union fcn_1_at_9 f_4;\n    uint32_t f_8;\n};\n"
+                "struct fcn_1_at_3 {\n    struct fcn_1_at_2 f_0;\n};\n"
+                "struct fcn_1_at_4 {\n    uint32_t f_0;\n} __attribute__((packed));\n"
+                "struct fcn_1_at_5 {\n    uint32_t f_0;\n};\nstruct fcn_1_at_5 {\n    uint64_t f_0;\n};\n"
+                "struct fcn_1_at_6 {\n    r2sleigh_word_u24 f_0;\n};\n")
+        laid = sv.layouts(code)
+        self.assertEqual(laid["fcn_1_at_2"], [(0, 4, ct.parse_type("uint32_t")), sv.UNKNOWN])
+        for tag in ("fcn_1_at_3", "fcn_1_at_4", "fcn_1_at_5", "fcn_1_at_6"):
+            self.assertEqual(laid[tag], [sv.UNKNOWN], tag)
 
 
 class Buckets(unittest.TestCase):

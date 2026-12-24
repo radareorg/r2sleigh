@@ -221,6 +221,9 @@ def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CTy
         pointee = actual.target
         if pointee.kind == c_types.NAMED and pointee.name.startswith("struct "):
             layout = said.structs.get(pointee.name[7:])
+    if layout is not None:
+        # The members laid before one the gate cannot lay out; DWARF's members past them are missing.
+        layout = [m for m in layout if m != source_verdict.UNKNOWN] or None
     for offset, size, ty, name, type_offset in members:
         label = f"{fn} {where}->{name or offset}"
         if layout is None:

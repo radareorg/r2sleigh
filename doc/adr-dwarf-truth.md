@@ -114,8 +114,15 @@ A fact is marked only by r2s's doubt about that fact, never by a residual elsewh
 
 A pointer to a tag r2s recovered (r2types's record names, `fcn_<entry>_arg<slot>` and `fcn_<entry>_at_<address>`,
 `source_verdict.RECOVERED_TAG`) is graded by layout, not by name (ruling 2026-12-23, `source_verdict.recovered_verdict`,
-shared by both gates). DWARF's pointee is laid out as `struct.member` lays it, nested structs flattened in place, and
-each member r2s's `struct` states is compared at its offset:
+shared by both gates). DWARF's pointee is laid out as `struct.member` lays it, nested structs flattened in place.
+r2s's `struct` is laid out as the target ABI's compiler lays it (x86-64 SysV and AAPCS64 agree on every type r2s
+prints: a scalar aligned to its size, an array to its element, a struct to its strictest member and padded to a
+multiple of it; `source_verdict.layouts`, checked against `cc`'s and clang's `offsetof` by
+`test_differential_truth.AbiLayout`), its nested structs flattened alike, and each member it states is compared at its
+offset. A member the gate cannot lay out (a union, an enum, an unknown typedef, a bit-field), an attribute after the
+brace or two different definitions of one tag leave the bytes from there unknown: what precedes is graded, the rest is
+marked, and `struct.member` counts DWARF's members past it missing. A `union` spelling is never graded by a `struct`
+of its tag:
 
 | Case | Verdict |
 |---|---|

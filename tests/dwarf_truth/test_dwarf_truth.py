@@ -128,8 +128,8 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual([(offset, size) for offset, size, _ in layout], [(0, 4), (8, 8)])
         self.assertEqual(c_types.spell(layout[1][2]), "uint64_t")
 
-    def test_a_struct_with_an_unreadable_member_has_no_layout(self) -> None:
-        self.assertEqual(graded.layouts("struct s {\n    int (*f)(int);\n};\n"), {})
+    def test_an_unreadable_member_ends_the_layout_unknown(self) -> None:
+        self.assertEqual(graded.layouts("struct s {\n    int (*f)(int);\n};\n"), {"s": [graded.source_verdict.UNKNOWN]})
 
 
 class SlotTest(unittest.TestCase):
@@ -346,6 +346,21 @@ class MemberTest(unittest.TestCase):
         members = {k: v for k, v in verdicts(fn, reported).items() if k.startswith("struct.member")}
         self.assertEqual(members, {"struct.member: f local p->a": "correct", "struct.member: f local p->b": "correct"})
 
+
+    def member_verdicts(self, code: str) -> dict[str, str]:
+        fn = function(locals=[truths.Local("p", c_types.parse_type("int32_t*"), 0x40, -24)])
+        reported = said(locals=[("stack_m24", "struct s*", "carrier")], structs=graded.layouts(code))
+        return {k: v for k, v in verdicts(fn, reported).items() if k.startswith("struct.member")}
+
+    def test_an_array_is_laid_at_its_element_alignment(self) -> None:
+        # `{int32_t a; uint64_t b[1];}`: cc lays b at 8, where DWARF states it; an alignment of 1 put it at 4.
+        members = self.member_verdicts("struct s {\n    int32_t f_0;\n    uint64_t f_8[1];\n};\n")
+        self.assertEqual(members, {"struct.member: f local p->a": "correct", "struct.member: f local p->b": "correct"})
+
+    def test_the_members_before_one_the_gate_cannot_lay_out_are_graded(self) -> None:
+        members = self.member_verdicts("struct s {\n    int16_t f_0;\n    union u f_8;\n};\n")
+        self.assertEqual(members, {"struct.member: f local p->a": "silently_wrong",
+                                   "struct.member: f local p->b": "missing"})
 
 class RecoveredTagTest(unittest.TestCase):
     """A pointer to a tag r2s recovered is graded by the layout DWARF states for its pointee (ruling 2026-12-23)."""

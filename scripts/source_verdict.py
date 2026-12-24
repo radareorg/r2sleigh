@@ -128,8 +128,11 @@ def verdict(expected: c_types.CType, actual: c_types.CType, marked: bool,
 
 # r2types's record tags (`crates/r2types/src/records.rs`, `tags`): the spelling says the engine laid the record out.
 RECOVERED_TAG = re.compile(r"(?:struct|union) (fcn_[0-9a-f]+_(?:arg\d+|at_[0-9a-f]+(?:_\d+)?))")
-_STRUCT = re.compile(r"^struct (\w+) \{\n(.*?)\n\};", re.MULTILINE | re.DOTALL)
+# A struct r2s prints: member lines up to the first line that opens with `}`; text after the brace (an attribute) is kept.
+_STRUCT = re.compile(r"^struct (\w+) \{\n((?:(?!\}).*\n)*)\}(.*);$", re.MULTILINE)
 _MEMBER = re.compile(r"^\s*(.+?)\s*\b([A-Za-z_]\w*)\s*(?:\[(\d+)\])?;$")
+# The rest of a struct from a member the gate cannot lay out: its bytes, and every later member's offset, are unknown.
+UNKNOWN = (None, None, None)
 
 
 def recovered_tag(actual: c_types.CType) -> str | None:
@@ -140,51 +143,74 @@ def recovered_tag(actual: c_types.CType) -> str | None:
     return found.group(1) if found else None
 
 
-def sizeof(ty: c_types.CType, structs: dict[str, list]) -> int | None:
+# The prelude typedefs that declare a C type (`r2dec::prelude::result_typedef`): `uintN_t`, `float`, `double`.
+_PRELUDE = re.compile(r"r2sleigh_(?:word|result|unread|unproven)_(?:u(8|16|32|64)|f(32|64))")
+
+
+def size_align(ty: c_types.CType, extents: dict[str, tuple[int, int]]) -> tuple[int, int] | None:
+    """``(sizeof, _Alignof)`` of a member type under the LP64 ABIs graded, x86-64 SysV and AAPCS64, which agree here: a
+    scalar is aligned to its size, an array to its element, a struct to its strictest member (``extents``); None where
+    the gate does not know the type."""
+    if ty.kind == c_types.ARRAY:
+        element = size_align(ty.target, extents) if ty.target is not None and ty.count is not None else None
+        return None if element is None else (element[0] * ty.count, element[1])
+    size = None
     if ty.kind in (c_types.INT, c_types.FLOAT):
-        return ty.width
-    if ty.kind == c_types.BOOL:
-        return 1
-    if ty.kind == c_types.PTR:
-        return 8
-    if ty.kind == c_types.NAMED:
-        word = re.fullmatch(r"r2sleigh_(?:word|result|unread|unproven)_[uf](\d+)", ty.name)
+        size = ty.width
+    elif ty.kind == c_types.BOOL:
+        size = 1
+    elif ty.kind == c_types.PTR:
+        size = 8
+    elif ty.kind == c_types.NAMED:
+        word = _PRELUDE.fullmatch(ty.name)
         if word:
-            return int(word.group(1)) // 8
-        if ty.name.startswith("struct ") and ty.name[7:] in structs:
-            layout = structs[ty.name[7:]]
-            return max((o + s for o, s, _ in layout), default=0)
-    return None
+            size = int(word.group(1) or word.group(2)) // 8
+        elif ty.name.startswith("struct "):
+            return extents.get(ty.name[7:])
+    return (size, size) if size in (1, 2, 4, 8, 16) else None
 
 
 def layouts(code: str) -> dict[str, list[tuple[int, int, c_types.CType]]]:
-    """``tag -> [(offset, size, type)]`` of each struct the C defines, laid out in declaration order with natural
-    alignment, as a C compiler lays out the members r2s prints; ``_pad`` members hold bytes and state no field."""
-    out: dict[str, list[tuple[int, int, c_types.CType]]] = {}
+    """``tag -> [(offset, size, type)]`` of each struct the C defines, laid out as the target ABI's C compiler lays out
+    the members r2s prints (``size_align``), a nested struct's members in its place at their offsets in the outer one;
+    ``_pad`` members hold bytes and state no field. A member the gate cannot lay out ends the list with ``UNKNOWN``, as
+    does an attribute after the brace or a second, different definition."""
+    out: dict[str, list] = {}
+    extents: dict[str, tuple[int, int]] = {}
     for found in _STRUCT.finditer(code):
-        at, layout, readable = 0, [], True
-        for line in found.group(2).splitlines():
+        tag, at, strictest, layout = found.group(1), 0, 1, []
+        for line in found.group(2).splitlines() if not found.group(3).strip() else [""]:
             member = _MEMBER.match(line)
-            if not member:
-                readable = False
-                break
             try:
-                ty = c_types.parse_type(member.group(1))
+                ty = c_types.parse_type(member.group(1)) if member else None
             except c_types.ParseError:
-                readable = False
+                ty = None
+            if ty is not None and member.group(3) is not None:
+                ty = c_types.CType(c_types.ARRAY, target=ty, count=int(member.group(3)))
+            laid = size_align(ty, extents) if ty is not None else None
+            if laid is None:
+                layout.append(UNKNOWN)
                 break
-            size = sizeof(ty, out)
-            if size is None:
-                readable = False
-                break
-            count = int(member.group(3)) if member.group(3) else 1
-            align = size if member.group(3) is None and size in (1, 2, 4, 8) else 1
+            size, align = laid
             at = (at + align - 1) // align * align
-            if not member.group(2).startswith("_pad"):
-                layout.append((at, size * count, ty))
-            at += size * count
-        if readable:
-            out[found.group(1)] = layout
+            strictest = max(strictest, align)
+            element, count = (ty.target, ty.count) if ty.kind == c_types.ARRAY else (ty, 1)
+            nested = out.get(element.name[7:]) if element.name.startswith("struct ") else None
+            if nested is not None and not member.group(2).startswith("_pad"):
+                # Flattened in place, as `members_of` lays DWARF's nested structs; `size_align` sized it, so it is whole.
+                step = size // count if count else 0
+                layout += [(at + k * step + o, n, t) for k in range(count) for o, n, t in nested]
+            elif not member.group(2).startswith("_pad"):
+                layout.append((at, size, element))
+            at += size
+        extent = None if UNKNOWN in layout else ((at + strictest - 1) // strictest * strictest, strictest)
+        if tag in out and (out[tag], extents.get(tag)) != (layout, extent):
+            layout, extent = [UNKNOWN], None
+        out[tag] = layout
+        if extent is None:
+            extents.pop(tag, None)
+        else:
+            extents[tag] = extent
     return out
 
 
@@ -370,12 +396,13 @@ def recovered_verdict(actual: c_types.CType, pointee: Pointee) -> tuple[str, str
     key = (tag, pointee.type_offset)
     if key in pointee.seen:
         return "correct", "recovered_layout"  # a recursive record: the members under comparison decide
-    stated = pointee.structs.get(tag)
+    # `layouts` reads struct definitions only: a union's members all sit at 0, so a struct's offsets never grade one.
+    stated = pointee.structs.get(tag) if actual.target.name.startswith("struct ") else None
     laid = pointee_layout(pointee.dwarf, pointee.type_offset)
     if not stated or laid is None:
         return "marked", "recovered_unchecked"
     inner = Pointee(pointee.dwarf, pointee.type_offset, pointee.structs, pointee.seen | {key})
-    hows = [_member_verdict(o, s, ty, laid, inner) for o, s, ty in stated]
+    hows = ["marked" if (o, s, ty) == UNKNOWN else _member_verdict(o, s, ty, laid, inner) for o, s, ty in stated]
     if "silent" in hows:
         return "silent", "recovered_member"
     if all(how == "correct" for how in hows):
