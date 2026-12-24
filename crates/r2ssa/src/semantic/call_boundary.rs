@@ -1,17 +1,18 @@
 //! BOUNDARY's output contract (shared-analyses.md 3.4): each call's arguments, result and
 //! clobbers, or the refusal; the stub refuses every call (sound).
 
-use r2source::{Known, SourceCallResult};
+use r2source::{Known, SourceCallArgumentSpec, SourceCallResult};
 
 use super::CallBoundaryRefusal;
 use crate::InstId;
 use crate::cfg::account::OpenEdges;
-use crate::slot_set::{Slot, SlotSet};
+use crate::slot_set::SlotSet;
 
-/// A call proven exact: its positional arguments, its result and the slots it clobbers.
+/// A call proven exact: its positional arguments, its result and the storages it clobbers. A stack
+/// argument or clobber carries both bases, the call's and the callee's (a tail call's agree).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallBoundary {
-    pub arguments: Vec<Slot>,
+    pub arguments: Vec<SourceCallArgumentSpec>,
     pub result: SourceCallResult,
     pub clobbers: SlotSet,
 }

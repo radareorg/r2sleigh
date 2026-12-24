@@ -116,7 +116,7 @@ pub const SOURCE_CALL_SITE_INTERFACE_SCHEMA_VERSION: u32 = 4;
 /// caller-owned argument area on the stack. Both are the same kind of fact --
 /// the caller wrote the value there and the callee reads it from there -- so
 /// both are one location and neither is an incomplete version of the other.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub enum SourceParameterLocation {
     Register(CanonicalStorageId),
     /// A slot in the argument area. For a function's own parameter the offset
