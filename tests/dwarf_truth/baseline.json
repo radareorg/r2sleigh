@@ -1,6 +1,6 @@
 {
  "schema": 2,
- "harness": "101ed107db46084d257d6ca7d481bf21fc3eb5eb66b969657f39bd1178e5f718",
+ "harness": "db23fce91b4163bbbacfda0edd76ec80f590c33406334f6c4ff53ddbd81d0916",
  "toolchain": {
   "gcc aarch64": "aarch64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
   "gcc x86-64": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
@@ -42,7 +42,8 @@
   "the corpus lists mirrors and the download moved to tests/dwarf_truth/archives.py, outside the fingerprint, which reads corpus.json without its URLs; every cell of a full run grades identically under the base and this harness on the base r2s, so no count is re-recorded",
   "GRADER (ruling 2026-12-23): a pointer to an r2types recovered tag (fcn_<entry>_arg<slot>, fcn_<entry>_at_<address>) is graded by the pointee's DWARF layout, correct only where every stated member matches, silent where one disagrees, marked otherwise (scripts/source_verdict.py, shared with source-gold); the truth-owned counts are unchanged in every cell, and only the moves this harness makes against the base harness on one r2s (round-20 927619cb5) are applied: 97 cells, signature.param_type +368 correct +904 marked -1272 silent, struct.member +23 correct +2 marked -25 silent",
   "GRADER review: the bytes DWARF leaves unstated are local (a bit-field's own bytes, a flexible member's tail), so a recovered member over padding or past the size stays silent beside an unrelated bit-field; a full run of every cell under the parent and this harness on one r2s (round-20 ceb521bb6) moves 0 cells",
-  "GRADER review: a zero-size member not last states no byte, a nested flexible tail stops at its member's end unless it is the outer tail, a bit-field of no stated size refuses the layout; a full run of every cell under the parent (470662be7) and this harness on one r2s (round-20 ceb521bb6) moves 0 cells"
+  "GRADER review: a zero-size member not last states no byte, a nested flexible tail stops at its member's end unless it is the outer tail, a bit-field of no stated size refuses the layout; a full run of every cell under the parent (470662be7) and this harness on one r2s (round-20 ceb521bb6) moves 0 cells",
+  "GATE (ruling 2026-12-24): r2s's struct is laid out as the x86-64 SysV and AAPCS64 compilers lay it (arrays at their element's alignment, nested structs aligned to their strictest member, padded and flattened in place), checked against cc's and clang's offsetof; the members before one the gate cannot lay out are graded; a full run of every cell under the parent and this harness on one r2s (round-20 ecc510f96) moves 0 cells"
  ],
  "cells": {
   "aarch64/O0/bzip2": {
