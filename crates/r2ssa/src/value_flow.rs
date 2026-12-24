@@ -49,20 +49,16 @@ pub enum OriginKind {
 
 impl OriginSet {
     /// The kind of a lane with these origins: `Unstated` wins, then a value or garbage kind alone.
+    /// Every variant is classed here, so a new origin does not compile until it is. O(|set|).
     pub fn kind(&self) -> OriginKind {
-        if self.0.contains(&Origin::Unstated) {
-            return OriginKind::Unstated;
+        let (mut value, mut garbage) = (false, false);
+        for origin in &self.0 {
+            match origin {
+                Origin::Local | Origin::EntryArg | Origin::CallResult { .. } => value = true,
+                Origin::CallLeftover | Origin::EntryForeign => garbage = true,
+                Origin::Unstated => return OriginKind::Unstated,
+            }
         }
-        let value = self.0.iter().any(|origin| {
-            matches!(
-                origin,
-                Origin::Local | Origin::EntryArg | Origin::CallResult { .. }
-            )
-        });
-        let garbage = self
-            .0
-            .iter()
-            .any(|origin| matches!(origin, Origin::CallLeftover | Origin::EntryForeign));
         match (value, garbage) {
             (false, false) => OriginKind::Unreached,
             (true, false) => OriginKind::Value,
@@ -150,5 +146,64 @@ impl ValueFlowFacts {
     /// (hole f, `RaEscapes`).
     pub fn ra_escapes(&self) -> Known<bool, EscapeRefusal> {
         Known::Unknown(EscapeRefusal::Unbuilt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ORIGINS: [Origin; 6] = [
+        Origin::Local,
+        Origin::EntryArg,
+        Origin::EntryForeign,
+        Origin::CallResult { lane: 0 },
+        Origin::CallLeftover,
+        Origin::Unstated,
+    ];
+
+    /// The grade order of shared-analyses.md 3.1: Unreached < {Value, Garbage} < Mixed < Unstated.
+    fn at_most(low: OriginKind, high: OriginKind) -> bool {
+        let rank = |kind| match kind {
+            OriginKind::Unreached => 0,
+            OriginKind::Value | OriginKind::Garbage => 1,
+            OriginKind::Mixed => 2,
+            OriginKind::Unstated => 3,
+        };
+        low == high || rank(low) < rank(high)
+    }
+
+    fn subset(mask: u32) -> OriginSet {
+        let members = ORIGINS.iter().enumerate();
+        OriginSet(
+            members
+                .filter(|(at, _)| mask & (1 << at) != 0)
+                .map(|(_, o)| *o)
+                .collect(),
+        )
+    }
+
+    /// Adding an origin never lowers the grade, over all 64 subsets and each added origin.
+    #[test]
+    fn the_readout_is_monotone() {
+        for mask in 0..(1 << ORIGINS.len()) {
+            let before = subset(mask).kind();
+            for (at, origin) in ORIGINS.iter().enumerate() {
+                let after = subset(mask | (1 << at)).kind();
+                assert!(
+                    at_most(before, after),
+                    "{mask:#08b} + {origin:?}: {before:?} > {after:?}"
+                );
+            }
+        }
+    }
+
+    /// The order is the one stated: Value and Garbage are incomparable, and nothing passes Unstated.
+    #[test]
+    fn the_grade_order_is_partial_between_value_and_garbage() {
+        assert!(!at_most(OriginKind::Value, OriginKind::Garbage));
+        assert!(!at_most(OriginKind::Garbage, OriginKind::Value));
+        assert!(!at_most(OriginKind::Unstated, OriginKind::Mixed));
+        assert!(at_most(OriginKind::Unreached, OriginKind::Garbage));
     }
 }
