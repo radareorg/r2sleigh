@@ -125,7 +125,6 @@ class DecoderProxy {
         int4 disassembleNative(const RustLoadImage &loadImage, RustAssemblyEmit &emit, const Address &baseaddr);
         unique_ptr<vector<ContextTargetProxy>> getContextTargetsProxy() const;
         bool contextCommittedProxy() const;
-        unique_ptr<string> getPcodeMnemonicProxy() const;
         void clearCache();
 };
 

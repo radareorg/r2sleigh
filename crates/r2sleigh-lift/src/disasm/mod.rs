@@ -2820,29 +2820,9 @@ impl Disassembler {
             &|userop| self.user_op_name(userop).map(str::to_owned),
             self.spec().register_big_endian,
         );
-        self.state_listed_orderings(&mut block)?;
         r2il::number_temporaries(&mut block.ops)
             .map_err(|overlap| LiftError::Unsupported(overlap.to_string()))?;
         Ok(block)
-    }
-
-    /// An A32 or T32 instruction on the reviewed list, whose Sleigh lifts a bare `*Rn` access,
-    /// states its row's ordering on each plain access of the row's sides (D842, V5').
-    fn state_listed_orderings(&self, block: &mut R2ILBlock) -> Result<()> {
-        if self.arch_name != "ARM" {
-            return Ok(());
-        }
-        // Read from the parse the P-code was built from: decoding again would stamp a new state.
-        let mnemonic = (self.decoder.sleigh.borrow().pcode_mnemonic()).ok_or_else(|| {
-            LiftError::Parse(format!(
-                "no parse spells the accesses at {:#x} for the ordering list",
-                block.addr
-            ))
-        })?;
-        if let Some(row) = crate::ordering::listed(&mnemonic) {
-            block.ops.iter_mut().for_each(|op| row.state(op));
-        }
-        Ok(())
     }
 
     /// Minimum bytes required by libsla for disassembly.

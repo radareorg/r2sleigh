@@ -151,8 +151,8 @@ fn window_at(code: &[u8], base: u64, at: u64) -> Vec<u8> {
     fetch
 }
 
-/// Reading a load's ordering decodes nothing again (D842), so the run's continuation holds and
-/// the IT block's next instruction keeps its condition.
+/// An access's ordering is read from its P-code (D842), so the run's continuation holds and the
+/// IT block's next instruction keeps its condition.
 #[test]
 fn an_it_block_keeps_its_conditions_past_a_load_and_states_the_acquire() {
     use r2il::AccessOrdering::{Acquire, Plain};
@@ -176,4 +176,24 @@ fn an_it_block_keeps_its_conditions_past_a_load_and_states_the_acquire() {
     let run = ordered_run(&g, 0x166);
     assert!(run[3].0.starts_with("ldreq r2"), "{run:?}");
     assert_eq!(run[2].1, [Acquire], "{run:?}");
+}
+
+/// A predicated exclusive leaves the IT state as any instruction does: `moveq` after
+/// `itt eq; ldrexeq` and after `itt eq; strexeq` keeps its condition.
+#[test]
+fn an_it_block_keeps_its_conditions_past_an_exclusive() {
+    // cmp r0, 0; itt eq; ldrexeq r2, [r1]; moveq r0, 1
+    let load = [0x00, 0x28, 0x04, 0xbf, 0x51, 0xe8, 0x00, 0x2f, 0x01, 0x20];
+    // cmp r0, 0; itt eq; strexeq r3, r2, [r1]; moveq r0, 1
+    let store = [0x00, 0x28, 0x04, 0xbf, 0x41, 0xe8, 0x00, 0x23, 0x01, 0x20];
+    for (code, exclusive) in [(load, "ldrexeq r2"), (store, "strexeq r3")] {
+        let run = spelled_run(
+            r2sleigh_lift::TrustedSleighProfile::ArmThumbLe,
+            &code,
+            0x200,
+        );
+        assert_eq!(run.len(), 4, "{run:?}");
+        assert!(run[2].starts_with(exclusive), "{run:?}");
+        assert!(run[3].starts_with("moveq r0"), "{run:?}");
+    }
 }

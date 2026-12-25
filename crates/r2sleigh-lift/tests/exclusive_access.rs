@@ -283,293 +283,393 @@ fn every_aarch64_acquire_and_release_is_stated_on_the_access_it_orders() {
     }
 }
 
-/// What a lift reads of its halfwords in stream order: an A32 word low half first, a T32 pair's
-/// first halfword first, each little-endian.
-fn arm(machine: &str, encoding: &[u16]) -> Vec<String> {
-    let machine = r2sleigh_lift::embedded_machine(machine).expect("arm machine");
-    let mut bytes: Vec<u8> = encoding
-        .iter()
-        .flat_map(|half| half.to_le_bytes())
-        .collect();
-    bytes.resize(16, 0);
-    let block = (machine.disasm.lift(&bytes, 0x1000)).expect("the instruction lifts");
-    spelled_accesses(&block.ops)
+/// What the lift of the last instruction of `code` reads, decoded as one run from `0x1000` so an
+/// IT block's state reaches it; a refused lift's run of `unmodelled` is spelled once.
+fn arm(machine: &str, code: &str) -> Vec<String> {
+    let profile = match machine {
+        "arm" => r2sleigh_lift::TrustedSleighProfile::ArmCortexLe,
+        _ => r2sleigh_lift::TrustedSleighProfile::ArmThumbLe,
+    };
+    let disasm = r2sleigh_lift::Disassembler::shared_trusted_profile(profile).expect("arm");
+    let code = (0..code.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&code[at..at + 2], 16).expect("hex"))
+        .collect::<Vec<_>>();
+    let (base, mut at, mut after, mut last) = (0x1000, 0x1000, None, Vec::new());
+    while at < base + code.len() as u64 {
+        let mut window = code[usize::try_from(at - base).expect("inside")..].to_vec();
+        window.resize(16, 0);
+        let one = disasm.decode(&window, at, after).expect("decodes");
+        at += one.syntax.size as u64;
+        after = one.continuation;
+        last = spelled_accesses(&one.lifted.expect("lifts").ops);
+    }
+    last.dedup_by(|a, b| a == b && a == "unmodelled");
+    last
 }
 
-/// One V5' row's instruction: the machine, its spelling, its encoding and what its lift reads.
+/// One instruction's row: the machine, its spelling, its bytes in stream order and what its lift reads.
 type Listed = (
     &'static str,
     &'static str,
-    &'static [u16],
+    &'static str,
     &'static [&'static str],
 );
 
-/// V5' for A32 and T32 (Arm ARM A8.8, F5.1): every listed instruction, each access it lifts stated
-/// with its row's ordering and none `Plain`; T32's `ldrex*` and both `strex` carry Sleigh's monitor.
-const LISTED: [Listed; 45] = [
-    ("arm", "lda r1, [r0]", &[0x1c9f, 0xe190], &["load Acquire"]),
-    ("arm", "ldab r1, [r0]", &[0x1c9f, 0xe1d0], &["load Acquire"]),
-    ("arm", "ldah r1, [r0]", &[0x1c9f, 0xe1f0], &["load Acquire"]),
-    (
-        "arm",
-        "ldaeq r1, [r0]",
-        &[0x1c9f, 0x0190],
-        &["guarded load Acquire"],
-    ),
-    (
-        "arm",
-        "ldaex r1, [r0]",
-        &[0x1e9f, 0xe190],
-        &["load Exclusive(Acquire)"],
-    ),
-    (
-        "arm",
-        "ldaexb r1, [r0]",
-        &[0x1e9f, 0xe1d0],
-        &["load Exclusive(Acquire)"],
-    ),
-    (
-        "arm",
-        "ldaexh r1, [r0]",
-        &[0x1e9f, 0xe1f0],
-        &["load Exclusive(Acquire)"],
-    ),
+/// V5' for A32 and T32 as the vendored Sleigh states it (D842, `vendor/README.md`): none `Plain` but
+/// `ldr` and `str`; a predicated exclusive or `swp` refuses, having no guarded form to state it.
+const LISTED: [Listed; 100] = [
+    ("arm", "lda r1, [r0]", "9f1c90e1", &["load Acquire"]),
+    ("arm", "ldab r1, [r0]", "9f1cd0e1", &["load Acquire"]),
+    ("arm", "ldah r1, [r0]", "9f1cf0e1", &["load Acquire"]),
+    ("arm", "ldaex r1, [r0]", "9f1e90e1", &["linked Acquire"]),
+    ("arm", "ldaexb r1, [r0]", "9f1ed0e1", &["linked Acquire"]),
+    ("arm", "ldaexh r1, [r0]", "9f1ef0e1", &["linked Acquire"]),
     (
         "arm",
         "ldaexd r2, r3, [r0]",
-        &[0x2e9f, 0xe1b0],
-        &["load Exclusive(Acquire)"; 2],
+        "9f2eb0e1",
+        &["linked Acquire", "load Exclusive(Acquire)"],
     ),
-    (
-        "arm",
-        "ldrex r2, [r1]",
-        &[0x2f9f, 0xe191],
-        &["load Exclusive(Relaxed)"],
-    ),
-    (
-        "arm",
-        "ldrexb r2, [r1]",
-        &[0x2f9f, 0xe1d1],
-        &["load Exclusive(Relaxed)"],
-    ),
-    (
-        "arm",
-        "ldrexh r2, [r1]",
-        &[0x2f9f, 0xe1f1],
-        &["load Exclusive(Relaxed)"],
-    ),
+    ("arm", "ldrex r2, [r1]", "9f2f91e1", &["linked Relaxed"]),
+    ("arm", "ldrexb r2, [r1]", "9f2fd1e1", &["linked Relaxed"]),
+    ("arm", "ldrexh r2, [r1]", "9f2ff1e1", &["linked Relaxed"]),
     (
         "arm",
         "ldrexd r2, r3, [r1]",
-        &[0x2f9f, 0xe1b1],
-        &["load Exclusive(Relaxed)"; 2],
+        "9f2fb1e1",
+        &["linked Relaxed", "load Exclusive(Relaxed)"],
     ),
-    ("arm", "stl r1, [r0]", &[0xfc91, 0xe180], &["store Release"]),
-    (
-        "arm",
-        "stlb r1, [r0]",
-        &[0xfc91, 0xe1c0],
-        &["store Release"],
-    ),
-    (
-        "arm",
-        "stlh r1, [r0]",
-        &[0xfc91, 0xe1e0],
-        &["store Release"],
-    ),
+    ("arm", "stl r1, [r0]", "91fc80e1", &["store Release"]),
+    ("arm", "stlb r1, [r0]", "91fcc0e1", &["store Release"]),
+    ("arm", "stlh r1, [r0]", "91fce0e1", &["store Release"]),
     (
         "arm",
         "stlex r2, r1, [r0]",
-        &[0x2e91, 0xe180],
-        &["store Exclusive(Release)"],
+        "912e80e1",
+        &["conditional Release"],
     ),
     (
         "arm",
         "stlexb r2, r1, [r0]",
-        &[0x2e91, 0xe1c0],
-        &["store Exclusive(Release)"],
+        "912ec0e1",
+        &["conditional Release"],
     ),
     (
         "arm",
         "stlexh r2, r1, [r0]",
-        &[0x2e91, 0xe1e0],
-        &["store Exclusive(Release)"],
+        "912ee0e1",
+        &["conditional Release"],
     ),
     (
         "arm",
         "stlexd r1, r2, r3, [r0]",
-        &[0x1e92, 0xe1a0],
-        &["store Exclusive(Release)"; 2],
+        "921ea0e1",
+        &["conditional Release", "guarded Exclusive(Release)"],
     ),
     (
         "arm",
         "strex r2, r1, [r0]",
-        &[0x2f91, 0xe180],
+        "912f80e1",
         &["conditional Relaxed"],
     ),
     (
         "arm",
         "strexb r2, r1, [r0]",
-        &[0x2f91, 0xe1c0],
-        &["unmodelled", "guarded Exclusive(Relaxed)"],
+        "912fc0e1",
+        &["conditional Relaxed"],
     ),
     (
         "arm",
         "strexh r2, r1, [r0]",
-        &[0x2f91, 0xe1e0],
-        &["unmodelled", "guarded Exclusive(Relaxed)"],
+        "912fe0e1",
+        &["conditional Relaxed"],
     ),
     (
         "arm",
         "strexd r1, r2, r3, [r0]",
-        &[0x1f92, 0xe1a0],
-        &["conditional Relaxed", "store Exclusive(Relaxed)"],
+        "921fa0e1",
+        &["conditional Relaxed", "guarded Exclusive(Relaxed)"],
+    ),
+    ("arm", "ldr r2, [r1]", "002091e5", &["load"]),
+    ("arm", "str r2, [r1]", "002081e5", &["store"]),
+    (
+        "arm",
+        "ldaeq r1, [r0]",
+        "9f1c9001",
+        &["guarded load Acquire"],
     ),
     (
         "arm",
-        "swp r2, r1, [r0]",
-        &[0x2091, 0xe100],
-        &["load Exclusive(Relaxed)", "store Exclusive(Relaxed)"],
+        "ldabeq r1, [r0]",
+        "9f1cd001",
+        &["guarded load Acquire"],
     ),
     (
         "arm",
-        "swpb r2, r1, [r0]",
-        &[0x2091, 0xe140],
-        &["load Exclusive(Relaxed)", "store Exclusive(Relaxed)"],
+        "ldaheq r1, [r0]",
+        "9f1cf001",
+        &["guarded load Acquire"],
     ),
+    ("arm", "ldaexeq r1, [r0]", "9f1e9001", &["unmodelled"]),
+    ("arm", "ldaexbeq r1, [r0]", "9f1ed001", &["unmodelled"]),
+    ("arm", "ldaexheq r1, [r0]", "9f1ef001", &["unmodelled"]),
+    ("arm", "ldaexdeq r2, r3, [r0]", "9f2eb001", &["unmodelled"]),
+    ("arm", "ldrexeq r2, [r1]", "9f2f9101", &["unmodelled"]),
+    ("arm", "ldrexbeq r2, [r1]", "9f2fd101", &["unmodelled"]),
+    ("arm", "ldrexheq r2, [r1]", "9f2ff101", &["unmodelled"]),
+    ("arm", "ldrexdeq r2, r3, [r1]", "9f2fb101", &["unmodelled"]),
+    ("arm", "stleq r1, [r0]", "91fc8001", &["guarded Release"]),
+    ("arm", "stlbeq r1, [r0]", "91fcc001", &["guarded Release"]),
+    ("arm", "stlheq r1, [r0]", "91fce001", &["guarded Release"]),
+    ("arm", "stlexeq r2, r1, [r0]", "912e8001", &["unmodelled"]),
+    ("arm", "stlexbeq r2, r1, [r0]", "912ec001", &["unmodelled"]),
+    ("arm", "stlexheq r2, r1, [r0]", "912ee001", &["unmodelled"]),
     (
-        "thumb",
-        "lda r1, [r0]",
-        &[0xe8d0, 0x1faf],
-        &["load Acquire"],
+        "arm",
+        "stlexdeq r1, r2, r3, [r0]",
+        "921ea001",
+        &["unmodelled"],
     ),
+    ("arm", "strexeq r2, r1, [r0]", "912f8001", &["unmodelled"]),
+    ("arm", "strexbeq r2, r1, [r0]", "912fc001", &["unmodelled"]),
+    ("arm", "strexheq r2, r1, [r0]", "912fe001", &["unmodelled"]),
     (
-        "thumb",
-        "ldab r1, [r0]",
-        &[0xe8d0, 0x1f8f],
-        &["load Acquire"],
+        "arm",
+        "strexdeq r1, r2, r3, [r0]",
+        "921fa001",
+        &["unmodelled"],
     ),
-    (
-        "thumb",
-        "ldah r1, [r0]",
-        &[0xe8d0, 0x1f9f],
-        &["load Acquire"],
-    ),
-    (
-        "thumb",
-        "ldaex r1, [r0]",
-        &[0xe8d0, 0x1fef],
-        &["load Exclusive(Acquire)"],
-    ),
-    (
-        "thumb",
-        "ldaexb r1, [r0]",
-        &[0xe8d0, 0x1fcf],
-        &["load Exclusive(Acquire)"],
-    ),
-    (
-        "thumb",
-        "ldaexh r1, [r0]",
-        &[0xe8d0, 0x1fdf],
-        &["load Exclusive(Acquire)"],
-    ),
+    ("arm", "ldreq r2, [r1]", "00209105", &["guarded load"]),
+    ("arm", "streq r2, [r1]", "00208105", &["guarded"]),
+    ("arm", "swp r2, r1, [r0]", "912000e1", &["Swap Relaxed"]),
+    ("arm", "swpb r2, r1, [r0]", "912040e1", &["Swap Relaxed"]),
+    ("arm", "swpeq r2, r1, [r0]", "91200001", &["unmodelled"]),
+    ("arm", "swpbeq r2, r1, [r0]", "91204001", &["unmodelled"]),
+    ("thumb", "lda r1, [r0]", "d0e8af1f", &["load Acquire"]),
+    ("thumb", "ldab r1, [r0]", "d0e88f1f", &["load Acquire"]),
+    ("thumb", "ldah r1, [r0]", "d0e89f1f", &["load Acquire"]),
+    ("thumb", "ldaex r1, [r0]", "d0e8ef1f", &["linked Acquire"]),
+    ("thumb", "ldaexb r1, [r0]", "d0e8cf1f", &["linked Acquire"]),
+    ("thumb", "ldaexh r1, [r0]", "d0e8df1f", &["linked Acquire"]),
     (
         "thumb",
         "ldaexd r2, r3, [r0]",
-        &[0xe8d0, 0x23ff],
-        &["load Exclusive(Acquire)"; 2],
+        "d0e8ff23",
+        &["linked Acquire", "load Exclusive(Acquire)"],
     ),
+    ("thumb", "ldrex r2, [r1]", "51e8002f", &["linked Relaxed"]),
+    ("thumb", "ldrexb r2, [r1]", "d1e84f2f", &["linked Relaxed"]),
+    ("thumb", "ldrexh r2, [r1]", "d1e85f2f", &["linked Relaxed"]),
     (
         "thumb",
-        "ldrex r1, [r0]",
-        &[0xe850, 0x1f00],
-        &["linked Relaxed"],
-    ),
-    (
-        "thumb",
-        "ldrexb r1, [r0]",
-        &[0xe8d0, 0x1f4f],
-        &["linked Relaxed"],
-    ),
-    (
-        "thumb",
-        "ldrexd r2, r3, [r0]",
-        &[0xe8d0, 0x237f],
+        "ldrexd r2, r3, [r1]",
+        "d1e87f23",
         &["linked Relaxed", "load Exclusive(Relaxed)"],
     ),
-    (
-        "thumb",
-        "stl r1, [r0]",
-        &[0xe8c0, 0x1faf],
-        &["store Release"],
-    ),
-    (
-        "thumb",
-        "stlb r1, [r0]",
-        &[0xe8c0, 0x1f8f],
-        &["store Release"],
-    ),
-    (
-        "thumb",
-        "stlh r1, [r0]",
-        &[0xe8c0, 0x1f9f],
-        &["store Release"],
-    ),
+    ("thumb", "stl r1, [r0]", "c0e8af1f", &["store Release"]),
+    ("thumb", "stlb r1, [r0]", "c0e88f1f", &["store Release"]),
+    ("thumb", "stlh r1, [r0]", "c0e89f1f", &["store Release"]),
     (
         "thumb",
         "stlex r2, r1, [r0]",
-        &[0xe8c0, 0x1fe2],
-        &["store Exclusive(Release)"],
+        "c0e8e21f",
+        &["conditional Release"],
+    ),
+    (
+        "thumb",
+        "stlexb r2, r1, [r0]",
+        "c0e8c21f",
+        &["conditional Release"],
+    ),
+    (
+        "thumb",
+        "stlexh r2, r1, [r0]",
+        "c0e8d21f",
+        &["conditional Release"],
     ),
     (
         "thumb",
         "stlexd r4, r2, r3, [r0]",
-        &[0xe8c0, 0x23f4],
-        &["store Exclusive(Release)"; 2],
+        "c0e8f423",
+        &["conditional Release", "guarded Exclusive(Release)"],
     ),
     (
         "thumb",
         "strex r2, r1, [r0]",
-        &[0xe840, 0x1200],
+        "40e80012",
         &["conditional Relaxed"],
     ),
     (
         "thumb",
         "strexb r2, r1, [r0]",
-        &[0xe8c0, 0x1f42],
-        &["unmodelled", "guarded Exclusive(Relaxed)"],
+        "c0e8421f",
+        &["conditional Relaxed"],
     ),
     (
         "thumb",
         "strexh r2, r1, [r0]",
-        &[0xe8c0, 0x1f52],
-        &["unmodelled", "guarded Exclusive(Relaxed)"],
+        "c0e8521f",
+        &["conditional Relaxed"],
     ),
     (
         "thumb",
         "strexd r4, r2, r3, [r0]",
-        &[0xe8c0, 0x2374],
-        &["conditional Relaxed", "store Exclusive(Relaxed)"],
+        "c0e87423",
+        &["conditional Relaxed", "guarded Exclusive(Relaxed)"],
     ),
-    ("arm", "ldr r2, [r1]", &[0x2000, 0xe591], &["load"]),
+    ("thumb", "ldr r2, [r1]", "0a68", &["load"]),
+    ("thumb", "str r2, [r1]", "0a60", &["store"]),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; ldaeq r1, [r0]",
+        "002808bfd0e8af1f",
+        &["guarded load Acquire"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; ldabeq r1, [r0]",
+        "002808bfd0e88f1f",
+        &["guarded load Acquire"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; ldaheq r1, [r0]",
+        "002808bfd0e89f1f",
+        &["guarded load Acquire"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; ldaexeq r1, [r0]",
+        "002808bfd0e8ef1f",
+        &["unmodelled"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; ldaexbeq r1, [r0]",
+        "002808bfd0e8cf1f",
+        &["unmodelled"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; ldaexheq r1, [r0]",
+        "002808bfd0e8df1f",
+        &["unmodelled"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; ldaexdeq r2, r3, [r0]",
+        "002808bfd0e8ff23",
+        &["unmodelled"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; ldrexeq r2, [r1]",
+        "002808bf51e8002f",
+        &["unmodelled"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; ldrexbeq r2, [r1]",
+        "002808bfd1e84f2f",
+        &["unmodelled"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; ldrexheq r2, [r1]",
+        "002808bfd1e85f2f",
+        &["unmodelled"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; ldrexdeq r2, r3, [r1]",
+        "002808bfd1e87f23",
+        &["unmodelled"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; stleq r1, [r0]",
+        "002808bfc0e8af1f",
+        &["guarded Release"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; stlbeq r1, [r0]",
+        "002808bfc0e88f1f",
+        &["guarded Release"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; stlheq r1, [r0]",
+        "002808bfc0e89f1f",
+        &["guarded Release"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; stlexeq r2, r1, [r0]",
+        "002808bfc0e8e21f",
+        &["unmodelled"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; stlexbeq r2, r1, [r0]",
+        "002808bfc0e8c21f",
+        &["unmodelled"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; stlexheq r2, r1, [r0]",
+        "002808bfc0e8d21f",
+        &["unmodelled"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; stlexdeq r4, r2, r3, [r0]",
+        "002808bfc0e8f423",
+        &["unmodelled"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; strexeq r2, r1, [r0]",
+        "002808bf40e80012",
+        &["unmodelled"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; strexbeq r2, r1, [r0]",
+        "002808bfc0e8421f",
+        &["unmodelled"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; strexheq r2, r1, [r0]",
+        "002808bfc0e8521f",
+        &["unmodelled"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; strexdeq r4, r2, r3, [r0]",
+        "002808bfc0e87423",
+        &["unmodelled"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; ldreq r2, [r1]",
+        "002808bf0a68",
+        &["guarded load"],
+    ),
+    (
+        "thumb",
+        "cmp r0, #0; it eq; streq r2, [r1]",
+        "002808bf0a60",
+        &["guarded"],
+    ),
 ];
 
 #[test]
-fn no_a32_or_t32_instruction_on_the_v5_list_lifts_a_plain_access() {
-    for (machine, name, encoding, expected) in LISTED {
-        assert_eq!(arm(machine, encoding), expected, "{machine} {name}");
-    }
-    let tested = |mnemonic: &str| {
-        let spelled = |(_, name, ..): &&Listed| name.split(' ').next() == Some(mnemonic);
-        LISTED.iter().filter(spelled).count()
-    };
-    for row in r2sleigh_lift::ordering::LISTED {
-        for mnemonic in row.mnemonics {
-            assert!(
-                tested(mnemonic) > 0,
-                "{mnemonic} is listed with no lift test"
-            );
-        }
+fn every_a32_and_t32_synchronising_access_is_stated_by_its_sleigh() {
+    for (machine, name, code, expected) in LISTED {
+        assert_eq!(arm(machine, code), expected, "{machine} {name}");
     }
 }
 
@@ -593,4 +693,72 @@ fn an_access_formatted_as_text_names_its_ordering() {
         "{ldr}"
     );
     assert!(ldr.ends_with(", ordering: Plain }"), "{ldr}");
+}
+
+/// What A32 instructions leave, run in order through eval from `registers`, `[r0]` holding
+/// `0x1111_1111_2222_2222` little-endian; each word of the cell and each register asked for.
+fn a32_run(words: &[u32], registers: &[(&str, u128)], read: &[&str]) -> (u128, u128, Vec<u128>) {
+    use r2il::eval::{Flow, State, step};
+    const CELL: u64 = 0x5000;
+    let profile = r2sleigh_lift::TrustedSleighProfile::ArmCortexLe;
+    let disasm = r2sleigh_lift::Disassembler::shared_trusted_profile(profile).expect("arm");
+    let register = |name: &str| {
+        let found = (disasm.arch_spec().registers.iter())
+            .find(|register| register.name.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("ARM declares {name}"));
+        (found.offset, found.size)
+    };
+    let held = 0x1111_1111_2222_2222u64.to_le_bytes();
+    let memory = move |address: u64| {
+        held.get(usize::try_from(address.checked_sub(CELL)?).ok()?)
+            .copied()
+    };
+    let mut state = State::new(r2il::Endianness::Little, memory, 1 << 12).expect("state");
+    for (name, value) in registers.iter().chain(&[("r0", u128::from(CELL))]) {
+        let (offset, size) = register(name);
+        state.set_register(offset, size, *value).expect(name);
+    }
+    for (at, word) in words.iter().enumerate() {
+        let mut bytes = word.to_le_bytes().to_vec();
+        bytes.resize(16, 0);
+        let block = disasm.lift(&bytes, 0x1000 + 4 * at as u64).expect("lifts");
+        for op in &block.ops {
+            assert_eq!(step(op, &mut state), Flow::Next, "{word:#x}: {op:?}");
+        }
+    }
+    let low = state.load(CELL, 4).expect("low word");
+    let high = state.load(CELL + 4, 4).expect("high word");
+    let read = read.iter().map(|name| {
+        let (offset, size) = register(name);
+        state.register(offset, size).expect(name)
+    });
+    (low, high, read.collect())
+}
+
+/// A32's exclusives and `swp` run as the Arm ARM states (F5.1.61, F5.1.219, F5.1.221, A8.8.214,
+/// A8.8.229): a store only under the monitor, status 0 there and 1 elsewhere, R[t] at the address.
+#[test]
+fn eval_runs_an_a32_exclusive_and_swap_as_the_arm_arm_states() {
+    let [stlex, ldaex, ldaexd, stlexd, strexd, swp] = [
+        0xe180_2e91,
+        0xe190_3e9f,
+        0xe1b0_4e9f,
+        0xe1a0_2e96,
+        0xe1a0_1f92,
+        0xe100_2091,
+    ];
+    let alone = a32_run(&[stlex], &[("r1", 7), ("r2", 9)], &["r2"]);
+    assert_eq!(alone, (0x2222_2222, 0x1111_1111, vec![1]));
+    let paired = a32_run(&[ldaex, stlex], &[("r1", 7)], &["r2", "r3"]);
+    assert_eq!(paired, (7, 0x1111_1111, vec![0, 0x2222_2222]));
+    let pair = a32_run(
+        &[ldaexd, stlexd],
+        &[("r6", 6), ("r7", 7)],
+        &["r2", "r4", "r5"],
+    );
+    assert_eq!(pair, (6, 7, vec![0, 0x2222_2222, 0x1111_1111]));
+    let failed = a32_run(&[strexd], &[("r2", 2), ("r3", 3)], &["r1"]);
+    assert_eq!(failed, (0x2222_2222, 0x1111_1111, vec![1]));
+    let swapped = a32_run(&[swp], &[("r1", 7)], &["r2"]);
+    assert_eq!(swapped, (7, 0x1111_1111, vec![0x2222_2222]));
 }
