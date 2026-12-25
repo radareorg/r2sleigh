@@ -1747,6 +1747,17 @@ reason = "class B: 0pack 0x4767d0 _start ends `ff15b6573c00 call qword [reloc.__
 
 [[judged]]
 command = "afi"
+binaries = "ld-2.27.so"
+corpus = "elf"
+function = '^0x0001b790 '
+r2s = '^noreturn: true \(assuming linux-kernel\)$'
+r2 = '^noreturn: false$'
+verdict = "r2s-right"
+upstream = "noreturn: a call to a function that ends in the exit_group syscall does not make the caller noreturn"
+reason = "class B (D829): ld-2.27.so 0x1b790 prints `Inconsistency detected by ld.so: ... Assertion failed` and calls 0x1d030 with edi 0x7f, which runs `syscall` with eax 0xe7 (exit_group), then 0x3c (exit), then `hlt`, and returns on no path. 0xe7 is exit_group only in Linux's x86-64 table, and the image names no kernel (notes: gnu.build-id and stapsdt only, no PT_INTERP, no ABI tag, EI_OSABI 0; its soname is a name, not proof), so r2s proves noreturn under the visible linux-kernel premise; radare2 says false"
+
+[[judged]]
+command = "afi"
 binaries = "dwarf_go_tree"
 corpus = "elf"
 r2s = '^noreturn: true \(assuming go-runtime\)$'
