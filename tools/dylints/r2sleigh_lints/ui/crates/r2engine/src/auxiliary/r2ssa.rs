@@ -4,8 +4,10 @@
 // A partial mirror of r2ssa: its operation, at r2ssa's own path.
 
 pub mod op {
+    #[derive(Clone)]
     pub struct Var(pub u64);
 
+    #[derive(Clone)]
     pub enum SSAOp {
         Copy { dst: Var, src: Var },
         Store { addr: Var, val: Var },

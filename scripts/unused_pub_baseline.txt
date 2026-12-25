@@ -212,8 +212,6 @@ crates/r2il/src/opcode.rs source_is_address 1
 crates/r2il/src/temporary.rs TemporariesOverlap 1
 crates/r2il/src/validate.rs ValidationError 1
 crates/r2il/src/validate.rs ValidationIssue 1
-crates/r2il/src/validate.rs validate_op 1
-crates/r2il/src/validate.rs validate_op_semantic 1
 crates/r2rewrite/src/address.rs AddressForm 1
 crates/r2rewrite/src/address.rs address_form 1
 crates/r2rewrite/src/canon.rs clamp_arithmetic_shift_count 1
@@ -643,7 +641,6 @@ crates/r2ssa/src/op.rs InsertOp 1
 crates/r2ssa/src/op.rs OpTransfer 1
 crates/r2ssa/src/op.rs SelectOp 1
 crates/r2ssa/src/op.rs map_sources 1
-crates/r2ssa/src/op.rs memory_space 1
 crates/r2ssa/src/optimize.rs DecompilePrepConfig 1
 crates/r2ssa/src/optimize.rs OptimizationConfig 1
 crates/r2ssa/src/optimize.rs OptimizationStats 1

@@ -1,4 +1,5 @@
 // Every item the lints name in r2source, at r2source's own paths.
+#![allow(wildcard_over_op)]
 
 pub mod display_names {
     pub struct DisplayNames;

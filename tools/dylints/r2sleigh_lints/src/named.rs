@@ -205,6 +205,16 @@ impl Named {
         named
     }
 
+    /// Every `DefId` that resolved to `known`, in `DefId` order.
+    pub fn def_ids(&self, known: Known) -> Vec<DefId> {
+        let mut ids = (self.items.iter())
+            .filter(|(_, item)| **item == known)
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        ids.sort_unstable_by_key(|id| (id.krate, id.index));
+        ids
+    }
+
     /// The item `def_id` is, if the lints name it.
     pub fn item(&self, def_id: DefId) -> Option<Known> {
         self.items.get(&def_id).copied()

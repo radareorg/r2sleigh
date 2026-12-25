@@ -1,4 +1,5 @@
 // Every item the lints name in r2types, at r2types' own paths.
+#![allow(wildcard_over_op)]
 
 pub mod function_facts {
     pub mod prepared {

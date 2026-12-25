@@ -551,7 +551,9 @@ fn string_errors(view: View<'_>) -> Vec<String> {
         let error = arguments[last..end].trim().trim_end_matches(',').trim();
         if last > 0 && matches!(error, "String" | "std::string::String") {
             let start = text[..at].rfind('\n').map_or(0, |newline| newline + 1);
-            let stop = text[at..].find('\n').map_or(text.len(), |newline| at + newline);
+            let stop = text[at..]
+                .find('\n')
+                .map_or(text.len(), |newline| at + newline);
             found.push(text[start..stop].trim().to_owned());
         }
     }
@@ -1177,4 +1179,31 @@ fn the_instruction_export_does_not_depend_on_the_renderer() {
             "r2sleigh-cli source uses {forbidden}"
         );
     }
+}
+
+/// The confident-default class (D835) falls only by a port: an `allow` or `expect` of either lint,
+/// or of `warnings`, would drop a site from `STANDING`'s count or the warning ratchet unported.
+#[test]
+fn no_crate_silences_the_confident_default_class() {
+    const SILENCED: [&str; 3] = ["wildcard_over_op", "wildcard_over_one_op", "warnings"];
+    let mut silenced = Vec::new();
+    for krate in workspace_crates() {
+        let source = whole(&format!("crates/{krate}"));
+        let code = source.view().code();
+        for level in ["allow(", "expect("] {
+            for (at, _) in code.match_indices(level) {
+                let rest = &code[at + level.len()..];
+                let list = &rest[..rest.find(')').unwrap_or(rest.len())];
+                let named = list
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|name| SILENCED.contains(name));
+                silenced.extend(named.map(|name| format!("{krate}: {level}{name})")));
+            }
+        }
+    }
+    assert!(
+        silenced.is_empty(),
+        "port the site, never silence it: {silenced:#?}"
+    );
 }

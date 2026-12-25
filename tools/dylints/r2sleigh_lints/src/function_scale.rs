@@ -370,10 +370,10 @@ const STANDING_BLOCK_KEYS: &[(&str, usize)] = &[
 ];
 
 /// One finding, held until the crate's end compares its count with the standing list.
-type Hit = (HirId, Span, String);
+pub(crate) type Hit = (HirId, Span, String);
 
 /// Reports an entry's hits when they outnumber its standing count, or the count when they fall.
-fn report_against_standing(
+pub(crate) fn report_against_standing(
     cx: &LateContext<'_>,
     lint: &'static rustc_lint::Lint,
     entry: &str,

@@ -1,4 +1,5 @@
 // Every item the lints name in r2il, at r2il's own paths.
+#![allow(wildcard_over_op)]
 
 pub mod varnode {
     #[derive(Clone, PartialEq)]

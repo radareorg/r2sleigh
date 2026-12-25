@@ -1,15 +1,12 @@
 // aux-build:r2il.rs
-// aux-build:r2source.rs
 // aux-build:r2ssa.rs
 #![allow(dead_code, lint_names_nothing, scan_in_loop, entity_keyed_map, unproven_negative)]
-#![allow(ssa_call_class_outside_op)]
+#![allow(ssa_call_class_outside_op, r2il_op_property_outside_r2il)]
 
 extern crate r2il;
-extern crate r2source;
 extern crate r2ssa;
 
 use r2il::opcode::R2ILOp;
-use r2source::confidence::{Absence, Known};
 use r2ssa::op::SSAOp;
 
 // The deny-list that classed `CallOther` and `BlockTransfer` as inert (S1, S4).
@@ -20,6 +17,55 @@ fn inert(op: &SSAOp) -> bool {
     }
 }
 
+fn effectful(op: &SSAOp) -> bool {
+    matches!(op, SSAOp::Store { .. } | SSAOp::Call { .. })
+}
+
+// A pass-through whose default is a derived or trait method still answers every other variant.
+fn renamed(op: &SSAOp) -> SSAOp {
+    match op {
+        SSAOp::Copy { .. } | SSAOp::Nop => SSAOp::Nop,
+        _ => op.clone(),
+    }
+}
+
+// So does one that asks the owner: the owner's own catch-all is graded where it is written.
+fn writes(op: &SSAOp) -> bool {
+    match op {
+        SSAOp::Copy { .. } | SSAOp::Nop => false,
+        other => other.writes_memory(),
+    }
+}
+
+// Behind a `Box` and one `Option`.
+fn boxed(op: Option<&Box<R2ILOp>>) -> bool {
+    match op.map(|op| &**op) {
+        Some(R2ILOp::Store | R2ILOp::BlockTransfer { .. }) => true,
+        _ => false,
+    }
+}
+
+fn lifted_store(op: &R2ILOp) -> bool {
+    if let R2ILOp::Store | R2ILOp::BlockTransfer { .. } = op { true } else { false }
+}
+
+fn block(op: &R2ILOp) -> bool {
+    let (R2ILOp::Copy | R2ILOp::BlockTransfer { .. }) = op else {
+        return false;
+    };
+    true
+}
+
+// The kind a block transfer carries.
+fn moves(kind: &r2il::opcode::BlockTransferKind) -> bool {
+    use r2il::opcode::BlockTransferKind;
+    match kind {
+        BlockTransferKind::Copy | BlockTransferKind::Fill => true,
+        _ => false,
+    }
+}
+
+// One named variant is a projection or a one-variant scan: the warned sibling.
 fn is_copy(op: &SSAOp) -> bool {
     matches!(op, SSAOp::Copy { .. })
 }
@@ -28,47 +74,34 @@ fn store_address(op: &SSAOp) -> Option<&r2ssa::op::Var> {
     if let SSAOp::Store { addr, .. } = op { Some(addr) } else { None }
 }
 
-fn lifted_store(op: &R2ILOp) -> bool {
-    let R2ILOp::Store = op else {
-        return false;
+fn only_store(op: &R2ILOp) -> bool {
+    match op {
+        R2ILOp::Store => true,
+        _ => false,
+    }
+}
+
+// A default that panics asserts the rest away; it answers nothing.
+fn asserted(op: &R2ILOp) -> u8 {
+    match op {
+        R2ILOp::Copy => 0,
+        R2ILOp::Store => 1,
+        _ => unreachable!("lowered before here"),
+    }
+}
+
+fn asserted_else(op: &R2ILOp) -> u8 {
+    let (R2ILOp::Copy | R2ILOp::Store) = op else {
+        panic!("lowered before here");
     };
-    true
-}
-
-// A catch-all nested in a tuple still takes every variant the arm does not name.
-fn pair(op: &R2ILOp, flag: bool) -> u8 {
-    match (op, flag) {
-        (R2ILOp::Copy, _) => 1,
-        (_, true) => 2,
-        (_, false) => 3,
-    }
-}
-
-// A `Known` read whose catch-all states the unknown case's answer.
-fn width(fact: &Known<u8, ()>) -> u8 {
-    match fact {
-        Known::Stated { value } => *value,
-        _ => 8,
-    }
-}
-
-fn proven(absence: &Absence<()>) -> bool {
-    matches!(absence, Absence::Proven)
+    0
 }
 
 // Every variant named: a new one fails to compile here instead of taking a default.
 fn listed(op: &R2ILOp) -> bool {
     match op {
         R2ILOp::Copy | R2ILOp::Nop => false,
-        R2ILOp::Store | R2ILOp::BlockTransfer => true,
-    }
-}
-
-// A catch-all that asks the owner restates nothing.
-fn writes(op: &SSAOp) -> bool {
-    match op {
-        SSAOp::Copy { .. } => false,
-        other => other.writes_memory(),
+        R2ILOp::Store | R2ILOp::BlockTransfer { .. } => true,
     }
 }
 
@@ -81,7 +114,7 @@ fn guarded(op: &SSAOp, deep: bool) -> u8 {
     }
 }
 
-// A match on something else is not graded, even when an arm reads an op.
+// A match on something else is not graded.
 fn other(n: u8) -> u8 {
     match n {
         0 => 1,
@@ -92,8 +125,9 @@ fn other(n: u8) -> u8 {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_test_may_pick_a_variant() {
-        assert!(super::is_copy(&r2ssa::op::SSAOp::Nop) == matches!(r2ssa::op::SSAOp::Nop, r2ssa::op::SSAOp::Copy { .. }));
+    fn a_test_may_pick_variants() {
+        let op = r2ssa::op::SSAOp::Nop;
+        assert!(!matches!(op, r2ssa::op::SSAOp::Copy { .. } | r2ssa::op::SSAOp::Store { .. }));
     }
 }
 

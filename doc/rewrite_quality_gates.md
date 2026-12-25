@@ -73,8 +73,7 @@ Reading failures
   does a fall until the baseline is lowered with it. A crate that has cleared a
   rule denies it at its root. A new warning usually means semantic storage or
   address facts are classified by string prefix instead of a typed contract.
-  The confident-default class (`WILDCARD_OVER_OP`, below) is held apart, per
-  enum and file, to `tools/dylints/r2sleigh_lints/class-baseline.txt`.
+  `WILDCARD_OVER_ONE_OP` (below) is among the counted warnings.
 - **Kani**: fix the invariant or tighten the proof; never delete a harness.
 - **Mutants**: a survivor means the tests do not pin the behaviour.
 - **Leftovers**: see "Leftovers at the PR (D769)" below.
@@ -156,19 +155,21 @@ Reading failures
   lint covers the contract itself: a boundary fact is in scope once its owner
   states it as a `Known`, which is each later row's conversion (D823 to D840).
   No baseline.
-- `WILDCARD_OVER_OP` (warn, `wildcard_over_op.rs`; D835's class gate): a
-  `match` or `matches!` that names a variant of `SSAOp`, `R2ILOp`, `Known` or
-  `Absence` and has an unguarded catch-all (`_`, a bare binding, or one nested
-  in a tuple or `Some`) whose body asks no method of that enum, and every
-  `if let` or `let else` that names one, outside the enum's owner file
-  (`op.rs`, `opcode.rs`, `confidence.rs`) and outside tests. Each such arm
-  answers every variant it does not list, so `BlockTransfer`, `CallOther` or
-  an `Unknown` added later reads as "no effect" or a value (S1, S4, S5). The
-  sites are counted exactly by `scripts/dylint_ratchet.py`, one row per enum and
-  file in `class-baseline.txt`: a new site fails, a removed one fails until its
-  row is lowered, so the class only falls. D823 empties the `SSAOp` and
-  `R2ILOp` rows and denies the lint; D836's contract does the same for
-  `Known` and `Absence`.
+- `WILDCARD_OVER_OP` (deny, `wildcard_over_op.rs`; D835's class gate, rules
+  1 to 5 of formal-evidence-opsem.md's section): a `match`, `matches!`,
+  `if let` or `let … else` on `SSAOp` or `R2ILOp` (through references, `Box`
+  and one `Option`) with an unguarded catch-all whose other arms name two or
+  more variants and whose default does not panic (`panic!`, `unreachable!`,
+  `unimplemented!`, `todo!`), outside tests. The owner files are not exempt and
+  no default is excused for calling a method: `_ => op.memory_space()` or
+  `_ => op.clone()` answers every variant added later (S1, S4, S5). The sites
+  standing when it landed are `STANDING`, by enclosing function and enum, each
+  held exactly: a new or moved site fails, a removed one fails until its entry
+  is lowered or deleted. `WILDCARD_OVER_ONE_OP` warns on the same shape naming
+  one variant (a projection or a one-variant scan, which no syntax separates)
+  and is counted by `warning-baseline.txt`. A source invariant
+  (`no_crate_silences_the_confident_default_class`) fails on any `allow` or
+  `expect` of either, or of `warnings`, under `crates/`.
 
 ## Lints (D699)
 
