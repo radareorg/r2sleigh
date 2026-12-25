@@ -1528,11 +1528,13 @@ fn fixed_ram_copy_is_canonical_memory_io() {
                 space: SpaceId::Ram,
                 addr: Varnode::constant(0x4000, address_size),
                 val: Varnode::register(0, 4),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::Load {
                 dst: Varnode::register(0, 4),
                 space: SpaceId::Ram,
                 addr: Varnode::constant(0x4000, address_size),
+                ordering: r2il::AccessOrdering::Plain,
             },
         ]
     );
@@ -1682,7 +1684,9 @@ fn walked_run_before(
         window.resize(16, 0);
         let one = (disassembler.lift_instruction(&window, addr + at as u64, after))
             .expect("the run decodes");
-        at += one.instruction.block().size as usize;
+        let size = one.instruction.block().size as usize;
+        assert!(size > 0, "a lift at {at:#x} consumes no bytes");
+        at += size;
         after = Some(one.continuation);
         parts.push(one.instruction);
     }

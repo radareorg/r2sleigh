@@ -16,12 +16,18 @@ pub fn format_op(disasm: &Disassembler, op: &R2ILOp) -> String {
     match op {
         // Data movement
         Copy { dst, src } => format!("Copy {{ dst: {}, src: {} }}", vn(dst), vn(src)),
-        Load { dst, space, addr } => {
+        Load {
+            dst,
+            space,
+            addr,
+            ordering,
+        } => {
             format!(
-                "Load {{ dst: {}, space: {:?}, addr: {} }}",
+                "Load {{ dst: {}, space: {:?}, addr: {}, ordering: {:?} }}",
                 vn(dst),
                 space,
-                vn(addr)
+                vn(addr),
+                ordering
             )
         }
         BlockTransfer(transfer) => format!(
@@ -33,12 +39,18 @@ pub fn format_op(disasm: &Disassembler, op: &R2ILOp) -> String {
             transfer.element_size,
             transfer.answer.as_ref().map_or_else(|| "-".to_string(), vn)
         ),
-        Store { space, addr, val } => {
+        Store {
+            space,
+            addr,
+            val,
+            ordering,
+        } => {
             format!(
-                "Store {{ space: {:?}, addr: {}, val: {} }}",
+                "Store {{ space: {:?}, addr: {}, val: {}, ordering: {:?} }}",
                 space,
                 vn(addr),
-                vn(val)
+                vn(val),
+                ordering
             )
         }
         Fence { ordering } => format!("Fence {{ ordering: {:?} }}", ordering),
@@ -462,5 +474,45 @@ pub fn format_op(disasm: &Disassembler, op: &R2ILOp) -> String {
         Nop => "Nop".to_string(),
         Unimplemented => "Unimplemented".to_string(),
         Breakpoint => "Breakpoint".to_string(),
+    }
+}
+
+#[cfg(all(test, feature = "x86"))]
+mod tests {
+    use r2il::{AccessOrdering, R2ILOp, SpaceId, Varnode};
+
+    /// A load and a store spell the ordering they carry (D842).
+    #[test]
+    fn an_access_spells_its_ordering() {
+        let machine = crate::embedded_machine("x86-64").expect("x86-64 is compiled in");
+        let load = R2ILOp::Load {
+            dst: Varnode::unique(0x10, 8),
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x20, 8),
+            ordering: AccessOrdering::Acquire,
+        };
+        let store = R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x20, 8),
+            val: Varnode::unique(0x10, 8),
+            ordering: AccessOrdering::SeqCst,
+        };
+        let text = |op| super::format_op(&machine.disasm, op);
+        assert!(text(&load).starts_with("Load { dst: "), "{}", text(&load));
+        assert!(
+            text(&load).ends_with("ordering: Acquire }"),
+            "{}",
+            text(&load)
+        );
+        assert!(
+            text(&store).starts_with("Store { space: Ram"),
+            "{}",
+            text(&store)
+        );
+        assert!(
+            text(&store).ends_with("ordering: SeqCst }"),
+            "{}",
+            text(&store)
+        );
     }
 }

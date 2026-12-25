@@ -3938,6 +3938,7 @@ mod tests {
         let rax = Varnode::register(0, 8);
         let mut block = R2ILBlock::new(0x1000, 4);
         block.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x10, 8),
             space: SpaceId::Ram,
             addr: Varnode::constant(0x9000, 8),
@@ -3996,10 +3997,8 @@ mod tests {
             .expect("it seals");
         let graph = sealed.graph();
         let scrub = (graph.insts.iter())
-            .find_map(|inst| match &inst.payload {
-                InstPayload::Op(SSAOp::IntXor { .. }) => inst.output,
-                _ => None,
-            })
+            .find(|inst| matches!(&inst.payload, InstPayload::Op(SSAOp::IntXor { .. })))
+            .and_then(|inst| inst.output)
             .expect("the scrub");
         let at = CallPosition {
             function: sealed.function(),

@@ -726,7 +726,7 @@ mod tests {
                     space: SpaceId::Ram,
                     addr: r8(),
                     guard: flag(),
-                    ordering,
+                    ordering: r2il::AccessOrdering::Plain,
                 },
             ),
             (

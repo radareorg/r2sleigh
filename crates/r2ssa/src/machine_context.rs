@@ -2283,6 +2283,7 @@ mod tests {
     fn each_indirect_calls_slot_is_the_one_its_block_loads() {
         let (rax, rdx) = (Varnode::register(0, 8), Varnode::register(0x10, 8));
         let load = |dst: &Varnode, at| R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: dst.clone(),
             space: SpaceId::Ram,
             addr: Varnode::constant(at, 8),
@@ -3775,6 +3776,7 @@ mod tests {
     fn missing_architecture_keeps_typed_sites_but_marks_model_unavailable() {
         let mut block = R2ILBlock::new(0x1000, 4);
         block.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x10, 4),
             space: SpaceId::Custom(7),
             addr: Varnode::register(0, 8),

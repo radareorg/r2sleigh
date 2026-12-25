@@ -205,6 +205,7 @@ mod tests {
         );
         let dereferenced = prepared_aarch64_parameter(
             vec![r2il::R2ILOp::Load {
+                ordering: r2il::AccessOrdering::Plain,
                 dst: r2il::Varnode::unique(0x20, 1),
                 space: r2il::SpaceId::Ram,
                 addr: r2il::Varnode::register(0, 8),

@@ -58,6 +58,7 @@ fn operation(
 
 fn stored(block: &mut R2ILBlock, at: u64, value: Varnode) {
     block.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: Varnode::constant(at, 8),
         val: value,

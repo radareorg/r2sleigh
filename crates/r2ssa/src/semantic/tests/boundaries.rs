@@ -7,6 +7,7 @@ use super::*;
 fn stack_helpers_require_exact_ram_source_fact_object_and_memory_location() {
     let mut block = R2ILBlock::new(0x1100, 4);
     block.push(R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::unique(0x100, 8),
         space: SpaceId::Ram,
         addr: Varnode::constant(0x4000, 8),

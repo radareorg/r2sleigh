@@ -12,7 +12,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
-use r2il::{MemoryOrdering, OpMetadata, R2ILBlock, R2ILOp, SpaceId, Varnode};
+use r2il::{OpMetadata, R2ILBlock, R2ILOp, SpaceId, Varnode};
 
 use super::{InstructionTempAllocator, LocalBranch, local_branch, overlaps, transfer_target_size};
 
@@ -609,7 +609,12 @@ impl Predicated<'_> {
         let mut op = match op {
             // The read goes to a temporary and the destination takes it through a copy, whose
             // select states that the destination keeps its value where the guard fails.
-            R2ILOp::Load { dst, space, addr } => {
+            R2ILOp::Load {
+                dst,
+                space,
+                addr,
+                ordering,
+            } => {
                 // Written on every path, so where the guard fails the copy reads a value and the
                 // select keeps the destination's.
                 let read = self.allocator.allocate(dst.size)?;
@@ -626,44 +631,32 @@ impl Predicated<'_> {
                         space,
                         addr,
                         guard,
-                        // A predicated access orders nothing; a barrier is spelled beside it.
-                        ordering: MemoryOrdering::Relaxed,
+                        ordering,
                     },
                     meta.clone(),
                 ));
                 R2ILOp::Copy { dst, src: read }
             }
-            R2ILOp::Store { space, addr, val } => {
+            R2ILOp::Store {
+                space,
+                addr,
+                val,
+                ordering,
+            } => {
                 self.emitted.push((
                     R2ILOp::StoreGuarded {
                         space,
                         addr,
                         val,
                         guard,
-                        ordering: MemoryOrdering::Relaxed,
+                        ordering,
                     },
                     meta.clone(),
                 ));
                 return Some(());
             }
             R2ILOp::LoadGuarded { .. } | R2ILOp::StoreGuarded { .. } => {
-                let both = self.allocator.allocate(1)?;
-                let (R2ILOp::LoadGuarded { guard: inner, .. }
-                | R2ILOp::StoreGuarded { guard: inner, .. }) = &mut op
-                else {
-                    unreachable!("matched above");
-                };
-                self.emitted.push((
-                    R2ILOp::BoolAnd {
-                        dst: both.clone(),
-                        a: inner.clone(),
-                        b: guard,
-                    },
-                    meta.clone(),
-                ));
-                *inner = both;
-                self.emitted.push((op, meta.clone()));
-                return Some(());
+                return self.guarded_again(op, guard, meta);
             }
             op => op,
         };
@@ -674,6 +667,27 @@ impl Predicated<'_> {
         self.candidates.insert(dst.clone(), candidate.clone());
         self.preserved.retain(|(kept, ..)| kept != &dst);
         self.preserved.push((dst, candidate, meta.clone()));
+        Some(())
+    }
+
+    /// An access already guarded, under the block's predicate too: guarded by both.
+    fn guarded_again(&mut self, mut op: R2ILOp, guard: Varnode, meta: &Meta) -> Option<()> {
+        let both = self.allocator.allocate(1)?;
+        let (R2ILOp::LoadGuarded { guard: inner, .. } | R2ILOp::StoreGuarded { guard: inner, .. }) =
+            &mut op
+        else {
+            return None;
+        };
+        self.emitted.push((
+            R2ILOp::BoolAnd {
+                dst: both.clone(),
+                a: inner.clone(),
+                b: guard,
+            },
+            meta.clone(),
+        ));
+        *inner = both;
+        self.emitted.push((op, meta.clone()));
         Some(())
     }
 
@@ -832,6 +846,7 @@ mod tests {
                 dst: X,
                 space: SpaceId::Ram,
                 addr: Y,
+                ordering: r2il::AccessOrdering::Plain,
             },
         ]);
         for (a, x) in [(true, 0), (false, 0x5a5a_5a5a_5a5a_5a5a)] {
@@ -892,6 +907,7 @@ mod tests {
                 space: SpaceId::Ram,
                 addr: X.clone(),
                 val: Y.clone(),
+                ordering: r2il::AccessOrdering::Plain,
             },
         ]);
         let (store, guard) = ops

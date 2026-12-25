@@ -705,6 +705,7 @@ mod tests {
     fn decided(accepted: bool) -> SSAFunction {
         let mut block = R2ILBlock::new(0x1000, 0x10);
         block.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::register(0x10, 8),
             space: SpaceId::Ram,
             addr: Varnode::constant(0x5000, 8),
@@ -783,11 +784,13 @@ mod tests {
             b: Varnode::register(0x30, 8),
         });
         block.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::register(0x10, 8),
             space: SpaceId::Ram,
             addr: Varnode::register(0x38, 8),
         });
         block.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::register(0x38, 8),
             val: Varnode::register(0, 8),
@@ -836,6 +839,7 @@ mod tests {
             b: Varnode::register(0x30, 8),
         });
         block.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::register(0x10, 8),
             space: SpaceId::Ram,
             addr: Varnode::register(0x38, 8),

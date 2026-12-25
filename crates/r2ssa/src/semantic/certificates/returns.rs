@@ -676,6 +676,7 @@ mod tests {
             b: Varnode::constant(offset, 8),
         });
         block.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: address,
             val: value,
@@ -752,6 +753,7 @@ mod tests {
             b: Varnode::constant(offset, 8),
         });
         block.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst,
             space: SpaceId::Ram,
             addr: address,

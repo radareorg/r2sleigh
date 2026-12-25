@@ -209,6 +209,7 @@ impl BlockOrigins {
                 dst,
                 space: SpaceId::Ram,
                 addr,
+                ..
             } => Some(ValueOrigin::LoadedSlot(CanonicalStorageId {
                 space: CanonicalStorageSpace::Ram,
                 offset: self.of(addr)?.constant()?,
@@ -275,6 +276,7 @@ mod tests {
         );
         let block = block(vec![
             R2ILOp::Load {
+                ordering: r2il::AccessOrdering::Plain,
                 dst: loaded.clone(),
                 space: SpaceId::Ram,
                 addr: Varnode::constant(0x6c7f8, 8),
@@ -346,6 +348,7 @@ mod tests {
                 b: Varnode::constant(0x18, 8),
             },
             R2ILOp::Load {
+                ordering: r2il::AccessOrdering::Plain,
                 dst: held.clone(),
                 space: SpaceId::Ram,
                 addr: address,
@@ -457,6 +460,7 @@ mod tests {
             let loaded = Varnode::register(8, 4);
             BlockOrigins::of_block(&block(vec![
                 R2ILOp::Load {
+                    ordering: r2il::AccessOrdering::Plain,
                     dst: loaded.clone(),
                     space: SpaceId::Ram,
                     addr: Varnode::constant(0x2000, 4),
@@ -530,6 +534,7 @@ mod tests {
                     b: addr,
                 },
                 R2ILOp::Store {
+                    ordering: r2il::AccessOrdering::Plain,
                     space,
                     addr: Varnode::unique(0x90, 4),
                     val: lane.clone(),
@@ -611,6 +616,7 @@ mod tests {
                 src: Varnode::constant(5, 1),
             },
             R2ILOp::Load {
+                ordering: r2il::AccessOrdering::Plain,
                 dst: target.clone(),
                 space: SpaceId::Ram,
                 addr: address,

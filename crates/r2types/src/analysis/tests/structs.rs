@@ -89,6 +89,7 @@ fn a_source_member_name_reaches_only_its_own_parameter_s_fields() {
     // `len` is a member of what parameter 0 points at; parameter 1 points at an undeclared aggregate read at the same offset.
     let (arch, interface) = buffer_then_undeclared_pointer();
     let load = |dst, addr| r2il::R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: r2il::Varnode::unique(dst, 8),
         space: r2il::SpaceId::Ram,
         addr,
@@ -183,6 +184,7 @@ fn loads(width: u32, at: &[(u64, u64)]) -> r2il::R2ILBlock {
             b: r2il::Varnode::constant(*displacement, 8),
         });
         ops.push(r2il::R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: r2il::Varnode::unique(address + 8, width),
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::unique(address, 8),

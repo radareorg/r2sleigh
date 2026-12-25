@@ -42,11 +42,13 @@ fn dual_space_artifact(
     arch: Option<&crate::Arch>,
 ) -> SsaArtifact {
     prefix.push(R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::unique(0x100, 8),
         space: SpaceId::Ram,
         addr: addr.clone(),
     });
     prefix.push(R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::unique(0x108, 8),
         space: SpaceId::Custom(7),
         addr,
@@ -66,11 +68,13 @@ fn dual_space_artifact(
 fn dual_space_exact_parameter_artifact(arch: &crate::Arch) -> SsaArtifact {
     let mut block = R2ILBlock::new(0x1000, 4);
     block.push(R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::unique(0x100, 8),
         space: SpaceId::Ram,
         addr: Varnode::register(0, 8),
     });
     block.push(R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::unique(0x108, 8),
         space: SpaceId::Custom(7),
         addr: Varnode::register(0, 8),
@@ -151,6 +155,7 @@ fn assert_dual_space_objects_are_distinct(artifact: &SsaArtifact) {
 fn calls_clobber_every_present_typed_memory_space() {
     let mut block = R2ILBlock::new(0x1000, 4);
     block.push(R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::unique(0x100, 8),
         space: SpaceId::Custom(7),
         addr: Varnode::constant(0x4000, 8),
@@ -710,6 +715,7 @@ fn stack_assumption_certificate_uses_the_typed_stack_base() {
         b: Varnode::constant(8, 8),
     });
     block.push(R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::unique(0x98, 8),
         space: SpaceId::Ram,
         addr: stack_address,
@@ -1798,6 +1804,7 @@ fn counted_loop_artifact(condition_reads_counter: bool) -> SsaArtifact {
 
     let mut exit = R2ILBlock::new(0x7140, 4);
     exit.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: Varnode::constant(0x9000, 8),
         val: counter,
@@ -1895,6 +1902,7 @@ fn counted_loop_with_aliases(
     }
     if trailing_latch_effect {
         latch.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::constant(0x9010, 8),
             val: counter.clone(),
@@ -1906,6 +1914,7 @@ fn counted_loop_with_aliases(
 
     let mut exit = R2ILBlock::new(0x7540, 4);
     exit.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: Varnode::constant(0x9000, 8),
         val: counter,
@@ -2000,6 +2009,7 @@ fn counted_loop_with_shared_latch_artifact(common_suffix: bool) -> SsaArtifact {
 
     let mut exit = R2ILBlock::new(0x7140, 4);
     exit.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: Varnode::constant(0x9000, 8),
         val: counter,
@@ -2323,12 +2333,14 @@ fn indexed_stack_artifact(mask: Option<u64>, conflicting_width: bool) -> SsaArti
         b: index,
     });
     block.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: address.clone(),
         val: Varnode::constant(7, 1),
     });
     if conflicting_width {
         block.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x7210, 2),
             space: SpaceId::Ram,
             addr: address,
@@ -2432,6 +2444,7 @@ fn counted_loop_array_artifact(exit_test: bool) -> SsaArtifact {
         b: scaled,
     });
     body.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: address,
         val: Varnode::constant(7, 4),
@@ -2520,6 +2533,7 @@ fn counted_loop_pair_artifact(backwards: bool) -> SsaArtifact {
         b: scaled.clone(),
     });
     body.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: low,
         val: Varnode::constant(7, 4),
@@ -2535,6 +2549,7 @@ fn counted_loop_pair_artifact(backwards: bool) -> SsaArtifact {
         b: Varnode::constant(if backwards { u64::MAX - 3 } else { 4 }, 8),
     });
     body.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: high,
         val: Varnode::constant(9, 4),
@@ -2621,6 +2636,7 @@ fn a_remainder_is_bounded_through_the_width_its_divisor_was_widened_to() {
         b: scaled,
     });
     block.push(R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::unique(0x7528, 8),
         space: SpaceId::Ram,
         addr: address,
@@ -2757,6 +2773,7 @@ fn bounded_and_unbounded_stack_artifact(read_inside: bool) -> SsaArtifact {
         b: bounded,
     });
     block.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: bounded_address,
         val: Varnode::constant(7, 1),
@@ -2767,6 +2784,7 @@ fn bounded_and_unbounded_stack_artifact(read_inside: bool) -> SsaArtifact {
         b: Varnode::register(24, 8),
     });
     block.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: unbounded_address,
         val: Varnode::constant(9, 1),
@@ -2779,12 +2797,14 @@ fn bounded_and_unbounded_stack_artifact(read_inside: bool) -> SsaArtifact {
             b: Varnode::constant(3, 8),
         });
         block.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::register(0, 1),
             space: SpaceId::Ram,
             addr: inside,
         });
         // Observed: a private read nothing reads owes no obligation (r2ssa's seeding).
         block.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::constant(0x9000, 8),
             val: Varnode::register(0, 1),
@@ -2965,6 +2985,7 @@ fn byte_sources_follow_zero_extension_insertion_and_copies() {
     use super::{ByteSource, MemberRunSource, member_run_source, value_byte_sources};
     let ops = vec![
         R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x100, 8),
             space: SpaceId::Ram,
             addr: Varnode::constant(0x18da8, 8),
@@ -2974,6 +2995,7 @@ fn byte_sources_follow_zero_extension_insertion_and_copies() {
             src: Varnode::unique(0x100, 8),
         },
         R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x108, 8),
             space: SpaceId::Ram,
             addr: Varnode::constant(0x18db8, 8),
@@ -2989,6 +3011,7 @@ fn byte_sources_follow_zero_extension_insertion_and_copies() {
             src: Varnode::unique(0x210, 16),
         },
         R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::register(0, 8),
             val: Varnode::unique(0x220, 16),

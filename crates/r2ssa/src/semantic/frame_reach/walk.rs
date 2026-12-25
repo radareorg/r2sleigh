@@ -3111,6 +3111,7 @@ mod tests {
                 });
             }
             block.push(R2ILOp::Store {
+                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: Varnode::unique(0x10, 8),
                 val: Varnode::register(0, 8),
@@ -3119,6 +3120,7 @@ mod tests {
                 block.push(op);
             }
             block.push(R2ILOp::Load {
+                ordering: r2il::AccessOrdering::Plain,
                 dst: Varnode::register(0, 8),
                 space: SpaceId::Ram,
                 addr: Varnode::unique(0x10, 8),
@@ -3164,6 +3166,7 @@ mod tests {
                 b: Varnode::constant(16, 8),
             });
             block.push(R2ILOp::Store {
+                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: Varnode::unique(0x10, 8),
                 val: Varnode::register(0, 8),
@@ -3173,6 +3176,7 @@ mod tests {
                 src: Varnode::unique(0x10, 8),
             });
             block.push(R2ILOp::Load {
+                ordering: r2il::AccessOrdering::Plain,
                 dst: Varnode::register(0, 8),
                 space: SpaceId::Ram,
                 addr: Varnode::unique(0x10, 8),
@@ -3379,6 +3383,7 @@ mod tests {
                 b: scaled,
             });
             block.push(R2ILOp::Store {
+                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: address,
                 val: Varnode::constant(0, 8),
@@ -3430,6 +3435,7 @@ mod tests {
             address = dst;
         }
         block.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: address,
             val: Varnode::constant(0, 8),
@@ -3494,6 +3500,7 @@ mod tests {
             b: Varnode::constant(0xd70, 8),
         });
         block.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::register(0, 8),
             val: Varnode::unique(0x108, 8),
@@ -3520,6 +3527,7 @@ mod tests {
         let mut body = R2ILBlock::new(0x1004, 4);
         body.push(step);
         body.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: sp,
             val: Varnode::constant(0, 8),
@@ -3565,6 +3573,7 @@ mod tests {
                 b: Varnode::register(0, 8),
             },
             R2ILOp::Store {
+                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: sp,
                 val: fp,
