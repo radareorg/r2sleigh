@@ -34,6 +34,8 @@ use crate::{
     StackAddressRoot, ValueFlow, ValueId,
 };
 
+#[cfg(test)]
+mod oracle;
 mod provenance;
 
 use provenance::Provenance;
@@ -216,6 +218,8 @@ pub enum BaseRefusal {
     NoBase,
     /// Two candidates and nothing to choose between them (Lemma R2; the audit's S6).
     Ambiguous(Box<[AddressBase; 2]>),
+    /// A number in some run and a base in another: `{Num, r}` (engine.md, ADDR).
+    Mixed,
     /// Nothing it reads settled: its block is unreached, or a cycle no definition enters.
     Unsettled,
     /// The solve moved a cell past the lattice height (`fixpoint::Exhausted`).
@@ -534,7 +538,9 @@ impl<'a> AddressCollector<'a> {
             let Some(cell) = cells.get(value) else {
                 continue;
             };
-            if let Cell::Bases { set, .. } = cell
+            if let Cell::Bases {
+                set, num: false, ..
+            } = cell
                 && let [base] = set.as_slice()
             {
                 facts.project(value, base);
@@ -1101,11 +1107,16 @@ fn affine(forms: &crate::dense::IdMap<ValueId, Form>, value: ValueId) -> Option<
 /// The contract a settled cell reads as: one base, stated or resting on LOW(12), or why none.
 fn known(cell: &Cell) -> Known<AddressBase, BaseRefusal> {
     match cell {
-        Cell::Bases { set, low } => match (set.as_slice(), low) {
-            ([base], false) => Known::stated(base.clone(), Evidenced::DECODED),
-            ([base], true) => Known::assumed(base.clone(), Basis::Decoded, Premise::LowUnmapped),
-            ([a, b], _) => Known::Unknown(BaseRefusal::Ambiguous(Box::new([a.clone(), b.clone()]))),
-            ([] | [_, _, _, ..], _) => Known::Unknown(BaseRefusal::NoBase),
+        Cell::Bases { set, num, low } => match (set.as_slice(), num, low) {
+            ([base], false, false) => Known::stated(base.clone(), Evidenced::DECODED),
+            ([base], false, true) => {
+                Known::assumed(base.clone(), Basis::Decoded, Premise::LowUnmapped)
+            }
+            ([a, b], false, _) => {
+                Known::Unknown(BaseRefusal::Ambiguous(Box::new([a.clone(), b.clone()])))
+            }
+            ([_, ..], true, _) => Known::Unknown(BaseRefusal::Mixed),
+            ([] | [_, _, _, ..], _, _) => Known::Unknown(BaseRefusal::NoBase),
         },
         Cell::Pending => Known::Unknown(BaseRefusal::Unsettled),
         Cell::Not => Known::Unknown(BaseRefusal::NoBase),
