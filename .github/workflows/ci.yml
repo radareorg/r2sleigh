@@ -130,8 +130,6 @@ jobs:
       # scripts/quality-gate.sh's lint phase, the one spelling of fmt and Clippy (ROADMAP D698).
       - name: Rustfmt + Clippy (all targets, all features)
         run: bash scripts/quality-gate.sh --only lint
-      - name: Structure (the debt may fall, never rise)
-        run: bash scripts/structure-report.sh
       # --no-fail-fast, always: without it one crate's known failure hides
       # every failure after it. nextest runs every test binary's tests side by
       # side, where `cargo test` runs the binaries one after another; it does
@@ -141,6 +139,41 @@ jobs:
           df -h /
           cargo nextest run --workspace --all-features --no-fail-fast
           cargo test --workspace --all-features --doc --no-fail-fast
+
+  # ── The structure ratchet: a change's own delta may fall, never rise (scripts/structure_report.py) ──
+  #
+  # Both sides are measured with one toolchain, each tree in its own target directory: the base (a pull
+  # request's base, its parent in a stack; a push's previous tip), then this tree. No committed count is read.
+  structure:
+    name: Structure (the debt may fall, never rise)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Free disk
+        run: |
+          sudo nohup rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            >/dev/null 2>&1 &
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install the toolchain the repository pins
+        run: rustup toolchain install --profile minimal --component clippy
+      - name: Install Z3
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list
+          sudo apt-get update -qq && sudo apt-get install -y -qq libz3-dev
+      - uses: Swatinem/rust-cache@v2
+      - name: The gate's own tests
+        run: python3 scripts/test_structure_report.py
+      - name: No count rises against the base
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          case "$BASE" in
+          "" | 0000000000000000000000000000000000000000)
+            python3 scripts/structure_report.py --report ;;
+          *) python3 scripts/structure_report.py --base "$BASE" --base-tree "$RUNNER_TEMP/structure-base" ;;
+          esac
 
   # ── A vendored specification change brings lift evidence (ROADMAP D35, D28) ──
   #
