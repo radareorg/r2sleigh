@@ -507,6 +507,7 @@ fn raw_memory_access(
             value: Some(ValueId(1)),
             is_write,
             width,
+            synchronises: false,
         },
     );
     accesses

@@ -978,10 +978,10 @@ fn prepared_summary_uses_exact_abi_carrier_not_callconv_label() {
                         b: Varnode::constant(4, 8),
                     },
                     R2ILOp::Store {
-                        ordering: r2il::AccessOrdering::Plain,
                         space: SpaceId::Ram,
                         addr: tmp(0x10, 8),
                         val: Varnode::constant(0, 1),
+                        ordering: r2il::AccessOrdering::Plain,
                     },
                     R2ILOp::Return {
                         target: Varnode::constant(0, 8),
@@ -1257,10 +1257,10 @@ fn direct_pointer_load_marks_argument_read() {
         0x4000,
         vec![
             R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: tmp(1, 4),
                 space: SpaceId::Ram,
                 addr: reg(8, 8),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::Return { target: c(0, 4) },
         ],
@@ -1303,10 +1303,10 @@ fn overwritten_abi_register_is_not_a_formal_argument_read() {
                 src: c(0x5000, 8),
             },
             R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: tmp(1, 1),
                 space: SpaceId::Ram,
                 addr: reg(24, 8),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::Return { target: c(0, 4) },
         ],
@@ -1551,10 +1551,10 @@ fn symbolic_store_plus_constant_preserves_arg_offset_range() {
                 b: c(2, 8),
             },
             R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 addr: reg(0x80, 8),
                 val: reg(16, 2),
                 space: SpaceId::Ram,
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::Return { target: c(0, 8) },
         ],
@@ -1626,10 +1626,10 @@ fn symbolic_store_minus_constant_preserves_arg_offset_range() {
                 b: c(1, 8),
             },
             R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 addr: reg(0x80, 8),
                 val: reg(16, 1),
                 space: SpaceId::Ram,
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::Return { target: c(0, 8) },
         ],
@@ -2308,10 +2308,10 @@ fn an_access_at_no_stated_place_leaves_the_formal_its_address_depends_on_unbound
             0x4400,
             vec![
                 R2ILOp::Load {
-                    ordering: r2il::AccessOrdering::Plain,
                     dst: tmp(1, 8),
                     space: SpaceId::Ram,
                     addr: reg(8, 8),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::Copy {
                     dst: reg(0, 8),
@@ -2335,10 +2335,10 @@ fn an_access_at_no_stated_place_leaves_the_formal_its_address_depends_on_unbound
             0x4408,
             vec![
                 R2ILOp::Load {
-                    ordering: r2il::AccessOrdering::Plain,
                     dst: tmp(2, 8),
                     space: SpaceId::Ram,
                     addr: reg(0, 8),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::Return { target: reg(16, 8) },
             ],
@@ -2380,16 +2380,16 @@ fn a_constant_address_read_at_a_scaled_index_is_the_global() {
                 b: tmp(1, 8),
             },
             R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: tmp(3, 4),
                 space: SpaceId::Ram,
                 addr: tmp(2, 8),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: tmp(4, 4),
                 space: SpaceId::Ram,
                 addr: reg(32, 8),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::Return { target: reg(16, 8) },
         ],
@@ -2436,10 +2436,10 @@ fn every_access_through_an_argument_is_a_term_of_its_reach() {
         0x4680,
         vec![
             R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: reg(8, 8),
                 val: c(0, 4),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::IntMult {
                 dst: tmp(1, 8),
@@ -2452,10 +2452,10 @@ fn every_access_through_an_argument_is_a_term_of_its_reach() {
                 b: tmp(1, 8),
             },
             R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: tmp(2, 8),
                 val: c(1, 4),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::Return { target: reg(16, 8) },
         ],
@@ -2502,10 +2502,10 @@ fn a_sign_extended_index_reaches_only_as_far_as_its_sign_bit_is_clear() {
                 b: tmp(2, 8),
             },
             R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: tmp(4, 4),
                 space: SpaceId::Ram,
                 addr: tmp(3, 8),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::Return { target: reg(16, 8) },
         ],
@@ -2575,10 +2575,10 @@ fn a_definition_is_computed_from_its_operands_and_what_the_frame_held() {
             },
             // The sum, so the frame's word and the operand share `rsi`.
             R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: slot.clone(),
                 val: reg(0, 8),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::Atomic(Box::new(r2il::AtomicAccess {
                 dst: reg(40, 8),
@@ -2735,10 +2735,10 @@ fn an_unplaced_store_and_a_user_operation_reach_what_they_are_handed() {
             b: reg(32, 8),
         },
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: reg(0x100, 8),
             val: reg(8, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::Return { target: reg(16, 8) },
     ];
@@ -2757,4 +2757,57 @@ fn an_unplaced_store_and_a_user_operation_reach_what_they_are_handed() {
     };
     assert_eq!(reach(store), (0b11, 0b11));
     assert_eq!(reach(user), (0b01, 0b01));
+}
+
+/// An acquire load of arg0 owes its ordering as a fence does (D842); a monitor half's ordering is
+/// its pair's, so an `Exclusive` load records none.
+#[test]
+fn an_ordered_load_records_its_ordering_and_a_monitor_half_none() {
+    let arch = x86_64_arch();
+    let summary = |ordering: r2il::AccessOrdering| {
+        let blk = block(
+            0x4300,
+            vec![
+                R2ILOp::Load {
+                    dst: reg(0, 8),
+                    space: SpaceId::Ram,
+                    addr: reg(8, 8),
+                    ordering,
+                },
+                R2ILOp::Return { target: reg(16, 8) },
+            ],
+        );
+        let prepared = exact_untyped_artifact(
+            &[blk],
+            &arch,
+            b"ordered-load",
+            r2source::ConventionId::SysVAmd64,
+            &[8],
+            16,
+            24,
+        );
+        let set = solve_interproc_summary_set(
+            &[InterprocFunctionInput {
+                id: InterprocFunctionId(0x4300),
+                name: Some("ordered_load".to_string()),
+                prepared: &prepared,
+            }],
+            Some(InterprocFunctionId(0x4300)),
+            &BTreeMap::new(),
+        )
+        .expect("current report-only seed schema");
+        let summary = set.summaries.get(&InterprocFunctionId(0x4300));
+        summary.expect("summary").atomic_effects.clone()
+    };
+    assert_eq!(
+        summary(r2il::AccessOrdering::Acquire),
+        vec![SummaryAtomicEffect {
+            op: SummaryAtomicOp::Fence,
+            location: unknown_location(),
+            ordering: SummaryAtomicOrdering::Acquire,
+        }]
+    );
+    let half = r2il::AccessOrdering::Exclusive(MemoryOrdering::Acquire);
+    assert_eq!(summary(half), vec![]);
+    assert_eq!(summary(r2il::AccessOrdering::Plain), vec![]);
 }
