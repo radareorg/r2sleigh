@@ -119,7 +119,12 @@ pub fn translate_load<S: PcodeSource>(source: &S) -> Result<R2ILOp> {
             false => Err(TranslateError::ConstLoadWidth(dst, addr)),
         };
     }
-    Ok(R2ILOp::Load { dst, space, addr })
+    Ok(R2ILOp::Load {
+        dst,
+        space,
+        addr,
+        ordering: r2il::AccessOrdering::Plain,
+    })
 }
 
 /// Translate a STORE operation.
@@ -132,7 +137,12 @@ pub fn translate_store<S: PcodeSource>(source: &S) -> Result<R2ILOp> {
     let space = source
         .space_from_index(space_idx)
         .ok_or(TranslateError::InvalidSpace(space_idx))?;
-    Ok(R2ILOp::Store { space, addr, val })
+    Ok(R2ILOp::Store {
+        space,
+        addr,
+        val,
+        ordering: r2il::AccessOrdering::Plain,
+    })
 }
 
 /// Translate a CBRANCH operation.
@@ -392,11 +402,13 @@ fn copy_through_memory(op: &R2ILOp, address_size: u32) -> Option<R2ILOp> {
             dst: dst.clone(),
             space: SpaceId::Ram,
             addr: at(src),
+            ordering: r2il::AccessOrdering::Plain,
         }),
         (space, SpaceId::Ram) if space != SpaceId::Ram => Some(R2ILOp::Store {
             space: SpaceId::Ram,
             addr: at(dst),
             val: src.clone(),
+            ordering: r2il::AccessOrdering::Plain,
         }),
         _ => None,
     }
@@ -443,6 +455,7 @@ pub fn canonicalize_memory_operands(
                     dst: loaded.clone(),
                     space: SpaceId::Ram,
                     addr: at(input.offset),
+                    ordering: r2il::AccessOrdering::Plain,
                 }],
             );
             *input = loaded;
@@ -458,6 +471,7 @@ pub fn canonicalize_memory_operands(
                     space: SpaceId::Ram,
                     addr: at(address),
                     val,
+                    ordering: r2il::AccessOrdering::Plain,
                 }],
             );
         }
@@ -485,14 +499,16 @@ pub fn forward_repeated_loads(ops: Vec<R2ILOp>) -> Vec<R2ILOp> {
     let mut plan = Plan::new();
     for (index, op) in ops.iter().enumerate() {
         match op {
-            R2ILOp::Load { dst, space, addr } => {
-                match forward_load(&mut held, dst.clone(), *space, addr.clone()) {
-                    None => plan.remove(index),
-                    Some(R2ILOp::Load { .. }) => {}
-                    Some(copy) => plan.replace(index, copy),
-                }
-            }
-            R2ILOp::Store { space, addr, val } => {
+            R2ILOp::Load {
+                dst, space, addr, ..
+            } => match forward_load(&mut held, dst.clone(), *space, addr.clone()) {
+                None => plan.remove(index),
+                Some(R2ILOp::Load { .. }) => {}
+                Some(copy) => plan.replace(index, copy),
+            },
+            R2ILOp::Store {
+                space, addr, val, ..
+            } => {
                 // Another address may be the same bytes, so only this store's value stays known.
                 held.clear();
                 held.push((*space, addr.clone(), val.clone()));
@@ -529,7 +545,12 @@ fn forward_load(
     if !overlaps(&dst, &addr) {
         held.push((space, addr.clone(), dst.clone()));
     }
-    Some(R2ILOp::Load { dst, space, addr })
+    Some(R2ILOp::Load {
+        dst,
+        space,
+        addr,
+        ordering: r2il::AccessOrdering::Plain,
+    })
 }
 
 fn overlaps(a: &Varnode, b: &Varnode) -> bool {
@@ -577,6 +598,7 @@ mod tests {
             dst,
             space: SpaceId::Ram,
             addr,
+            ordering: r2il::AccessOrdering::Plain,
         }
     }
 
@@ -604,6 +626,7 @@ mod tests {
                 space: SpaceId::Ram,
                 addr: address.clone(),
                 val: cell.clone(),
+                ordering: r2il::AccessOrdering::Plain,
             },
             load(cell.clone(), address),
             R2ILOp::IntSLess {
@@ -638,6 +661,7 @@ mod tests {
                 space: SpaceId::Ram,
                 addr: other.clone(),
                 val: other,
+                ordering: r2il::AccessOrdering::Plain,
             },
         ] {
             let ops = forward_repeated_loads(vec![
@@ -758,6 +782,7 @@ mod tests {
                     space: SpaceId::Ram,
                     addr: Varnode::register(0x28, 8),
                     val: Varnode::unique(0x80, 1),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::Copy {
                     dst: Varnode::register(0x30, 1),
@@ -1039,6 +1064,7 @@ mod tests {
                     dst: Varnode::unique(0x100, 1),
                     space: SpaceId::Ram,
                     addr: Varnode::constant(0x18da8, 8),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::IntZExt {
                     dst: Varnode::register(0, 8),
@@ -1048,6 +1074,7 @@ mod tests {
                     dst: Varnode::unique(0x101, 4),
                     space: SpaceId::Ram,
                     addr: Varnode::constant(0x2000, 8),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::IntAdd {
                     dst: Varnode::unique(0x105, 4),
@@ -1058,16 +1085,19 @@ mod tests {
                     space: SpaceId::Ram,
                     addr: Varnode::constant(0x2000, 8),
                     val: Varnode::unique(0x105, 4),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::Load {
                     dst: Varnode::register(8, 8),
                     space: SpaceId::Ram,
                     addr: Varnode::constant(0x3000, 8),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::Store {
                     space: SpaceId::Ram,
                     addr: Varnode::constant(0x3008, 8),
                     val: Varnode::register(8, 8),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::Branch {
                     target: Varnode::ram(0x4000, 8),

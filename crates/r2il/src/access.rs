@@ -212,6 +212,7 @@ mod tests {
                 dst: unique(0x100, 1),
                 space: SpaceId::Ram,
                 addr: reg(0x38, 8),
+                ordering: crate::AccessOrdering::Plain,
             },
             R2ILOp::IntZExt {
                 dst: reg(0x10, 4),
@@ -412,6 +413,7 @@ mod tests {
             dst: unique(0x200, 8),
             space: SpaceId::Ram,
             addr: reg(0x0, 8),
+            ordering: crate::AccessOrdering::Plain,
         }];
         assert_eq!(
             register_accesses(&ops, |_| false).unwrap().reads,

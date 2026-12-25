@@ -655,6 +655,7 @@ mod tests {
             ),
             (
                 R2ILOp::Load {
+                    ordering: r2il::AccessOrdering::Plain,
                     dst: dst.clone(),
                     space: SpaceId::Ram,
                     addr: addr.clone(),
@@ -665,6 +666,7 @@ mod tests {
             ),
             (
                 R2ILOp::Store {
+                    ordering: r2il::AccessOrdering::Plain,
                     space: SpaceId::Ram,
                     addr: addr.clone(),
                     val: val.clone(),
@@ -759,6 +761,7 @@ mod tests {
     fn a_plain_load_alone_is_observable_only_where_reads_are_kept() {
         let (dst, addr) = (Varnode::register(0, 8), Varnode::register(8, 8));
         let load = ssa_of(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: dst.clone(),
             space: SpaceId::Ram,
             addr: addr.clone(),
@@ -779,6 +782,7 @@ mod tests {
         });
         assert_eq!(observable(&linked), (true, true));
         let store = ssa_of(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr,
             val: Varnode::register(16, 8),

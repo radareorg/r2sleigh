@@ -181,7 +181,11 @@ fn ordered_accesses(word: u32) -> Vec<String> {
         .filter_map(|op| match op {
             R2ILOp::Load { .. } => Some("load".to_string()),
             R2ILOp::Store { .. } => Some("store".to_string()),
-            R2ILOp::StoreGuarded { ordering, .. } => Some(format!("guarded {ordering:?}")),
+            // A guarded half's ordering is its monitor's; a plain guarded store orders nothing.
+            R2ILOp::StoreGuarded { ordering, .. } => Some(format!(
+                "guarded {:?}",
+                ordering.ordering().unwrap_or(r2il::MemoryOrdering::Relaxed)
+            )),
             R2ILOp::LoadLinked { ordering, .. } => Some(format!("linked {ordering:?}")),
             R2ILOp::StoreConditional { ordering, .. } => Some(format!("conditional {ordering:?}")),
             R2ILOp::Fence { ordering } => Some(format!("fence {ordering:?}")),

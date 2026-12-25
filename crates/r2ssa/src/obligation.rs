@@ -2566,6 +2566,7 @@ mod tests {
         let loaded = Varnode::unique(0x10, 4);
         let dead = Varnode::unique(0x20, 4);
         entry.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: loaded.clone(),
             space: SpaceId::Ram,
             addr: addr.clone(),
@@ -2576,6 +2577,7 @@ mod tests {
             b: Varnode::constant(2, 4),
         });
         entry.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr,
             val: loaded,
@@ -2598,6 +2600,7 @@ mod tests {
             b: Varnode::constant(2, 4),
         });
         entry.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr,
             val: sum,
@@ -3187,6 +3190,7 @@ mod tests {
         // read. Being copied somewhere nothing goes on to look at is not being
         // read, and the inventory answers the second question, not the first.
         used_block.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::constant(0x4300, 8),
             val: Varnode::unique(0x80, 8),
@@ -3994,6 +3998,7 @@ mod tests {
         let mut block = R2ILBlock::new(0x7000, 4);
         block.push(R2ILOp::IndivisibleAccess);
         block.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: held.clone(),
             space: SpaceId::Ram,
             addr: addr.clone(),
@@ -4003,6 +4008,7 @@ mod tests {
             src: held.clone(),
         });
         block.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: addr.clone(),
             val: held.clone(),
@@ -4010,6 +4016,7 @@ mod tests {
         block.instructions.push(0, 4, 0x7000);
         let mut plain = R2ILBlock::new(0x7004, 4);
         plain.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr,
             val: held,
@@ -4399,6 +4406,7 @@ mod tests {
             b: Varnode::constant(8 * slot, 8),
         });
         entry.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: loaded.clone(),
             space: SpaceId::Ram,
             addr: address.clone(),
@@ -4408,11 +4416,13 @@ mod tests {
             src: loaded,
         });
         entry.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: address.clone(),
             val: kept,
         });
         entry.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x1_0018 + 0x40 * slot, 8),
             space: SpaceId::Ram,
             addr: address,

@@ -18,6 +18,7 @@ fn returned_through_a_copy(stored: bool) -> SsaArtifact {
     });
     if stored {
         block.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::constant(0x5000, 8),
             val: Varnode::register(16, 8),
@@ -79,6 +80,7 @@ fn a_machine_return_controls_reload_is_a_carrier() {
     let ra = Varnode::register(16, 8);
     let mut block = R2ILBlock::new(0x60c0, 4);
     block.push(R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: ra.clone(),
         space: SpaceId::Ram,
         addr: sp.clone(),

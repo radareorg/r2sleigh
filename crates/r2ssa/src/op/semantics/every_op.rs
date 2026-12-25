@@ -138,11 +138,13 @@ fn memory(index: usize, knobs: &Knobs, o: Operands) -> Option<R2ILOp> {
             dst,
             space,
             addr: a,
+            ordering: r2il::AccessOrdering::of(ordering),
         },
         2 => Store {
             space,
             addr: a,
             val: b,
+            ordering: r2il::AccessOrdering::of(ordering),
         },
         3 => BlockTransfer(Box::new(r2il::BlockTransfer {
             space,
@@ -176,14 +178,14 @@ fn memory(index: usize, knobs: &Knobs, o: Operands) -> Option<R2ILOp> {
             space,
             addr: a,
             guard: b,
-            ordering,
+            ordering: r2il::AccessOrdering::of(ordering),
         },
         11 => StoreGuarded {
             space,
             addr: a,
             val: b,
             guard: r(3),
-            ordering,
+            ordering: r2il::AccessOrdering::of(ordering),
         },
         _ => return None,
     })

@@ -85,7 +85,7 @@ impl Region<'_> {
     }
 
     fn reads_cell(&self, op: &R2ILOp) -> bool {
-        matches!(op, R2ILOp::Load { addr, space: SpaceId::Ram, dst } if same(addr, self.addr) && dst.size == self.bytes)
+        matches!(op, R2ILOp::Load { addr, space: SpaceId::Ram, dst, .. } if same(addr, self.addr) && dst.size == self.bytes)
     }
 
     /// How `varnode` at `at` holds the value read, where it does.
@@ -478,6 +478,7 @@ fn shape(ops: &[R2ILOp], (open, close): (usize, usize), big_endian: bool) -> Opt
             addr: at,
             val,
             space: SpaceId::Ram,
+            ..
         } if same(at, addr) => (val.size, None),
         R2ILOp::StoreGuarded {
             addr: at,

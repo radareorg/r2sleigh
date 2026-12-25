@@ -1425,6 +1425,7 @@ name = "r2sleigh-lift"
 version = "0.1.0"
 dependencies = [
  "libsla",
+ "mutants",
  "r2abi",
  "r2il",
  "r2source",
