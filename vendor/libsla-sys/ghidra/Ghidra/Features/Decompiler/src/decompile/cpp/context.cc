@@ -212,7 +212,7 @@ void ParserContext::addCommit(TripleSymbol *sym,int4 num,uintm mask,bool flow,Co
 /// painted from its target upward it would steer every later decode in the same run.
 /// \param elsewhere collects the commits aimed at another address
 /// \return \b true if any commit reached the context database
-bool ParserContext::applyCommits(vector<ContextTarget> &elsewhere)
+bool ParserContext::applyCommits(vector<ContextTarget> &elsewhere,vector<ContextTarget> &here)
 
 {
   if (contextcommit.empty()) return false;
@@ -254,6 +254,8 @@ bool ParserContext::applyCommits(vector<ContextTarget> &elsewhere)
       continue;
     }
     committed = true;
+    ContextTarget kept = { commitaddr, (*iter).num, (*iter).mask, (*iter).value, 0, (*iter).flow };
+    here.push_back(kept);
 
 				// Commit context change
     if ((*iter).flow)		// The context flows

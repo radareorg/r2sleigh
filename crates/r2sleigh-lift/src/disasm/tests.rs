@@ -72,8 +72,9 @@ fn aarch64_store_exclusive_pair_stores_eight_bytes_up_under_the_conditional_stor
     };
     for (name, word) in [("stlxp", 0xc820_8861u32), ("stxp", 0xc820_0861)] {
         let bytes = padded_instruction(word.to_le_bytes());
-        disassembler.clear_decode_cache().expect("fresh decode");
-        let pcode = disassembler.pcode(&bytes, 0x1000).expect("p-code");
+        let pcode = disassembler
+            .pcode(&bytes, 0x1000, &DecodeContext::SPECIFICATION)
+            .expect("p-code");
         let raw = disassembler
             .translate_pcode(pcode, 0x1000)
             .expect("translation");
@@ -127,8 +128,9 @@ fn aarch64_casp_compares_and_stores_its_first_register_at_the_address() {
     let arch = disassembler.arch_spec();
     let x = |n: u32| register_varnode(declared_register_storage(arch, &format!("x{n}")));
     let bytes = padded_instruction(0x4820_7d22u32.to_le_bytes());
-    disassembler.clear_decode_cache().expect("fresh decode");
-    let pcode = disassembler.pcode(&bytes, 0x1000).expect("p-code");
+    let pcode = disassembler
+        .pcode(&bytes, 0x1000, &DecodeContext::SPECIFICATION)
+        .expect("p-code");
     let raw = disassembler
         .translate_pcode(pcode, 0x1000)
         .expect("translation");
@@ -859,8 +861,9 @@ fn assert_public_lifts_preserve_canonical_ops(
     let mut padded = bytes.to_vec();
     padded.resize(Disassembler::MIN_BYTES, 0);
     let canonical = disassembler
-        .lift_canonical(&padded, addr)
-        .expect("canonical Sleigh lift");
+        .lift_canonical(&padded, addr, &DecodeContext::SPECIFICATION)
+        .expect("canonical Sleigh lift")
+        .0;
     let default = disassembler
         .lift(&padded, addr)
         .expect("default public lift");
@@ -1778,7 +1781,8 @@ fn a_walked_block_is_genuine_only_as_one_session_s_unbroken_run() {
 }
 
 /// Thumb's `it eq` commits the next instruction's condition, a context a block lift of its bytes
-/// alone would not have: that run is no genuine block, and its capture is decoded again (D716).
+/// alone would not have: that run is no genuine block (D716). `bx lr` past the block decodes in the
+/// specification's context again, so it alone is genuine (B2).
 #[cfg(feature = "arm")]
 #[test]
 fn an_instruction_after_committed_context_joins_no_genuine_block() {
@@ -1788,7 +1792,7 @@ fn an_instruction_after_committed_context_joins_no_genuine_block() {
         Disassembler::shared_trusted_profile(TrustedSleighProfile::ArmThumbLe).expect("Thumb");
     let parts = walked_run(&thumb, &IT_BLOCK, 0x1000);
     let attested = parts.iter().map(|part| part.authority.is_some());
-    assert_eq!(attested.collect::<Vec<_>>(), [true, false, false, false]);
+    assert_eq!(attested.collect::<Vec<_>>(), [true, false, false, true]);
     let thumb_lifts =
         |parts| WalkedBlock::join(parts).lifts_capture(TrustedSleighProfile::ArmThumbLe);
     assert!(!thumb_lifts(parts));

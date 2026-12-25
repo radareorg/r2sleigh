@@ -57,21 +57,31 @@ pub trait Sleigh {
     /// Get the [VarnodeData] that represents the named register.
     fn register_from_name(&self, name: impl AsRef<str>) -> Result<VarnodeData>;
 
-    /// Disassemble the instructions at the given address into pcode. A decode writes the decoder's
-    /// own state (its cached parses and context), never the specification's.
+    /// Disassemble the instruction at `address` into pcode, in `context`. A decode reads only its
+    /// arguments: no earlier decode's context or parse reaches it.
     fn disassemble_pcode(
         &mut self,
         loader: &dyn InstructionLoader,
         address: Address,
+        context: &DecodeContext,
     ) -> Result<PcodeDisassembly>;
 
-    /// Disassemble the instructions at the given address into native assembly instructions, writing
-    /// the decoder's own state as [`Sleigh::disassemble_pcode`] does.
+    /// Disassemble the instruction at `address` into native assembly, in `context`, as
+    /// [`Sleigh::disassemble_pcode`] does.
     fn disassemble_native(
         &mut self,
         loader: &dyn InstructionLoader,
         address: Address,
+        context: &DecodeContext,
     ) -> Result<NativeDisassembly>;
+
+    /// The instruction at `address` in `context`, spelled and then lifted from the one parse.
+    fn disassemble(
+        &mut self,
+        loader: &dyn InstructionLoader,
+        address: Address,
+        context: &DecodeContext,
+    ) -> Result<(NativeDisassembly, Result<PcodeDisassembly>)>;
 
     /// Get the register name for a varnode targeting a register. This will return `None` if the
     /// target is not a valid register.
@@ -102,10 +112,88 @@ pub trait Sleigh {
     fn user_op_name(&self, index: usize) -> Option<String> {
         self.user_op_names().into_iter().nth(index)
     }
+}
 
-    /// Discard instruction parses cached by address while retaining the loaded
-    /// Sleigh specification.
-    fn clear_cache(&mut self) -> Result<()>;
+/// The most context words a decode carries; a specification declaring more is refused.
+pub const MAX_CONTEXT_WORDS: usize = 4;
+
+/// Context bits a run carries: each word's value, in place, and the bits of it that are set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ContextBits {
+    value: [u32; MAX_CONTEXT_WORDS],
+    mask: [u32; MAX_CONTEXT_WORDS],
+}
+
+impl ContextBits {
+    /// Set `mask`'s bits of `word` to `value`'s, as a later commit overrides an earlier one.
+    fn set(&mut self, word: usize, mask: u32, value: u32) {
+        self.value[word] = (self.value[word] & !mask) | (value & mask);
+        self.mask[word] |= mask;
+    }
+
+    /// Unset `mask`'s bits of `word`: a flowing commit over a fixed one leaves only the flowing value.
+    fn clear(&mut self, word: usize, mask: u32) {
+        self.value[word] &= !mask;
+        self.mask[word] &= !mask;
+    }
+
+    /// The value of `mask`'s bits of `word` these set, where they set all of them.
+    #[must_use]
+    pub fn get(&self, word: usize, mask: u32) -> Option<u32> {
+        let set = self.mask.get(word)?;
+        (set & mask == mask).then(|| self.value[word] & mask)
+    }
+}
+
+/// The context one decode starts from, as a value: the processor specification's, under the
+/// bits a run carries. `flowing` bits hold from the address on, `fixed` ones at it alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct DecodeContext {
+    /// The bits the run's commits set that flow on.
+    pub flowing: ContextBits,
+    /// The bits the last instruction committed at this address alone (Sleigh's `noflow`).
+    pub fixed: ContextBits,
+}
+
+impl DecodeContext {
+    /// The processor specification's own context: no run carries any bit.
+    pub const SPECIFICATION: Self = Self {
+        flowing: ContextBits {
+            value: [0; MAX_CONTEXT_WORDS],
+            mask: [0; MAX_CONTEXT_WORDS],
+        },
+        fixed: ContextBits {
+            value: [0; MAX_CONTEXT_WORDS],
+            mask: [0; MAX_CONTEXT_WORDS],
+        },
+    };
+
+    /// The context an instruction decoded in `self` leaves at `fall_through`, from the commits it
+    /// wrote there in order. `O(commits)`.
+    #[must_use]
+    pub fn after(&self, commits: &[ContextTarget], fall_through: &Address) -> Self {
+        let mut next = Self {
+            flowing: self.flowing,
+            fixed: ContextBits::default(),
+        };
+        for commit in commits {
+            let Ok(word) = usize::try_from(commit.word) else {
+                continue;
+            };
+            if word >= MAX_CONTEXT_WORDS {
+                continue;
+            }
+            if commit.flow {
+                next.flowing.set(word, commit.mask, commit.value);
+                next.fixed.clear(word, commit.mask);
+            } else if commit.address == *fall_through {
+                next.fixed.set(word, commit.mask, commit.value);
+            }
+        }
+        next
+    }
 }
 
 /// An address is represented by an offset into an address space
@@ -148,6 +236,20 @@ impl std::fmt::Display for Address {
             // Each byte is represented by 2 hex characters
             width = 2 * self.address_space.address_size
         )
+    }
+}
+
+impl Address {
+    /// The address `bytes` on, wrapping at the end of its space as Ghidra's `Address::operator+`.
+    #[must_use]
+    pub fn advanced(&self, bytes: u64) -> Self {
+        let space = &self.address_space;
+        let span = (1u128 << (8 * space.address_size.min(8))) * (space.word_size.max(1) as u128);
+        let offset = (u128::from(self.offset) + u128::from(bytes)) % span;
+        Self {
+            offset: u64::try_from(offset).unwrap_or(u64::MAX),
+            address_space: space.clone(),
+        }
     }
 }
 
@@ -449,10 +551,13 @@ pub struct PcodeDisassembly {
     #[cfg_attr(feature = "serde", serde(default))]
     pub context_targets: Vec<ContextTarget>,
 
-    /// Whether a decode committed context since the decoder's last reset, this one included: where
-    /// none did, the instruction decoded in the processor specification's own context and left it.
+    /// Whether the instruction committed context at its fall-through.
     #[cfg_attr(feature = "serde", serde(default))]
     pub context_committed: bool,
+
+    /// The context the instruction's fall-through decodes in, given the one it decoded in.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub context_after: DecodeContext,
 }
 
 /// A global context value an instruction commits at another address than its fall-through.
@@ -918,8 +1023,9 @@ impl GhidraSpecification {
     }
 }
 
-/// One thread's decoding with a shared [`GhidraSpecification`]: the context database, the cached
-/// parses and the commit record a decode writes. It is neither `Send` nor `Sync`.
+/// One thread's decoding with a shared [`GhidraSpecification`]: the scratch a decode writes, its
+/// context database, cached parses and commit record, which each decode starts afresh from its
+/// [`DecodeContext`]. It is neither `Send` nor `Sync`.
 pub struct GhidraSleigh {
     /// The decoder, which reads `specification`: declared first, so it is dropped first.
     decoder: UniquePtr<sys::DecoderProxy>,
@@ -945,9 +1051,101 @@ impl GhidraSleigh {
                 message: Cow::Borrowed("failed to make a Ghidra sleigh decoder"),
                 source: Box::new(err),
             })?;
+        let words = usize::try_from(decoder.context_size()).unwrap_or(usize::MAX);
+        if words > MAX_CONTEXT_WORDS {
+            return Err(Error::InternalError(format!(
+                "the specification's context has {words} words, more than {MAX_CONTEXT_WORDS}"
+            )));
+        }
         Ok(Self {
             decoder,
             specification,
+        })
+    }
+
+    /// Ready the decoder for one decode at `address` in `context`.
+    fn begin(&mut self, address: &sys::Address, context: &DecodeContext) -> Result<()> {
+        self.decoder
+            .pin_mut()
+            .begin(
+                address,
+                &context.flowing.value,
+                &context.flowing.mask,
+                &context.fixed.value,
+                &context.fixed.mask,
+            )
+            .map_err(|err| Error::DependencyError {
+                message: Cow::Borrowed("failed to set Ghidra sleigh's decode context"),
+                source: Box::new(err),
+            })
+    }
+
+    /// The p-code of the instruction `begin` readied at `address`.
+    fn pcode_here(
+        &mut self,
+        loader: &dyn InstructionLoader,
+        address: Address,
+        sys_address: &sys::Address,
+        context: &DecodeContext,
+    ) -> Result<PcodeDisassembly> {
+        let loader = InstructionLoaderWrapper(loader);
+        let rust_loader = rust::RustLoadImage(&loader);
+        let mut output = PcodeDisassemblyOutput {
+            spaces: &self.specification.spaces,
+            instructions: Vec::new(),
+        };
+        let mut emitter = rust::RustPcodeEmit(&mut output);
+        let response =
+            self.decoder
+                .pin_mut()
+                .disassemble_pcode(&rust_loader, &mut emitter, sys_address);
+
+        let origin = handle_disassembly_response(response, loader, address)?;
+        let targets = |list: &CxxVector<sys::ContextTargetProxy>| -> Vec<ContextTarget> {
+            list.iter()
+                .map(|target| ContextTarget {
+                    address: target.address().into(),
+                    word: u32::try_from(target.word()).unwrap_or_default(),
+                    mask: target.mask(),
+                    value: target.value(),
+                    held: target.held(),
+                    flow: target.flow(),
+                })
+                .collect()
+        };
+        let context_targets = targets(&self.decoder.context_targets());
+        let commits = targets(&self.decoder.context_commits());
+        let fall_through = origin.address.advanced(origin.size as u64);
+        Ok(PcodeDisassembly {
+            context_after: context.after(&commits, &fall_through),
+            origin,
+            instructions: output.instructions,
+            context_targets,
+            context_committed: self.decoder.context_committed(),
+        })
+    }
+
+    /// The spelling of the instruction `begin` readied at `address`.
+    fn native_here(
+        &mut self,
+        loader: &dyn InstructionLoader,
+        address: Address,
+        sys_address: &sys::Address,
+    ) -> Result<NativeDisassembly> {
+        let loader = InstructionLoaderWrapper(loader);
+        let rust_loader = rust::RustLoadImage(&loader);
+        let mut output = NativeDisassemblyOutput::default();
+        let mut emitter = rust::RustAssemblyEmit(&mut output);
+        let response =
+            self.decoder
+                .pin_mut()
+                .disassemble_native(&rust_loader, &mut emitter, sys_address);
+
+        Ok(NativeDisassembly {
+            origin: handle_disassembly_response(response, loader, address)?,
+            instruction: output.instruction.ok_or_else(|| {
+                Error::InternalError("ghidra did not disassemble an instruction".to_owned())
+            })?,
         })
     }
 
@@ -980,71 +1178,47 @@ impl Sleigh for GhidraSleigh {
         &mut self,
         loader: &dyn InstructionLoader,
         address: Address,
+        context: &DecodeContext,
     ) -> Result<PcodeDisassembly> {
         let sys_address = self
             .specification
             .sys_address(&address)
             .expect("invalid address");
-        let loader = InstructionLoaderWrapper(loader);
-        let rust_loader = rust::RustLoadImage(&loader);
-        let mut output = PcodeDisassemblyOutput {
-            spaces: &self.specification.spaces,
-            instructions: Vec::new(),
-        };
-        let mut emitter = rust::RustPcodeEmit(&mut output);
-        let response = self.decoder.pin_mut().disassemble_pcode(
-            &rust_loader,
-            &mut emitter,
-            sys_address.as_ref().unwrap(),
-        );
-
-        let origin = handle_disassembly_response(response, loader, address)?;
-        let context_targets = self
-            .decoder
-            .context_targets()
-            .iter()
-            .map(|target| ContextTarget {
-                address: target.address().into(),
-                word: u32::try_from(target.word()).unwrap_or_default(),
-                mask: target.mask(),
-                value: target.value(),
-                held: target.held(),
-                flow: target.flow(),
-            })
-            .collect();
-        Ok(PcodeDisassembly {
-            origin,
-            instructions: output.instructions,
-            context_targets,
-            context_committed: self.decoder.context_committed(),
-        })
+        let sys_address = sys_address.as_ref().unwrap();
+        self.begin(sys_address, context)?;
+        self.pcode_here(loader, address, sys_address, context)
     }
 
     fn disassemble_native(
         &mut self,
         loader: &dyn InstructionLoader,
         address: Address,
+        context: &DecodeContext,
     ) -> Result<NativeDisassembly> {
         let sys_address = self
             .specification
             .sys_address(&address)
             .expect("invalid address");
-        let loader = InstructionLoaderWrapper(loader);
-        let rust_loader = rust::RustLoadImage(&loader);
-        let mut output = NativeDisassemblyOutput::default();
-        let mut emitter = rust::RustAssemblyEmit(&mut output);
-        let response = self.decoder.pin_mut().disassemble_native(
-            &rust_loader,
-            &mut emitter,
-            sys_address.as_ref().unwrap(),
-        );
+        let sys_address = sys_address.as_ref().unwrap();
+        self.begin(sys_address, context)?;
+        self.native_here(loader, address, sys_address)
+    }
 
-        Ok(NativeDisassembly {
-            origin: handle_disassembly_response(response, loader, address)?,
-            instruction: output.instruction.ok_or_else(|| {
-                Error::InternalError("ghidra did not disassemble an instruction".to_owned())
-            })?,
-        })
+    fn disassemble(
+        &mut self,
+        loader: &dyn InstructionLoader,
+        address: Address,
+        context: &DecodeContext,
+    ) -> Result<(NativeDisassembly, Result<PcodeDisassembly>)> {
+        let sys_address = self
+            .specification
+            .sys_address(&address)
+            .expect("invalid address");
+        let sys_address = sys_address.as_ref().unwrap();
+        self.begin(sys_address, context)?;
+        let native = self.native_here(loader, address.clone(), sys_address)?;
+        let pcode = self.pcode_here(loader, address, sys_address, context);
+        Ok((native, pcode))
     }
 
     fn register_name_map(&self) -> BTreeMap<VarnodeData, String> {
@@ -1057,16 +1231,6 @@ impl Sleigh for GhidraSleigh {
 
     fn user_op_names(&self) -> Vec<String> {
         self.specification.user_op_names()
-    }
-
-    fn clear_cache(&mut self) -> Result<()> {
-        self.decoder
-            .pin_mut()
-            .clear_cache()
-            .map_err(|err| Error::DependencyError {
-                message: Cow::Borrowed("failed to clear Ghidra sleigh's decode cache"),
-                source: Box::new(err),
-            })
     }
 }
 

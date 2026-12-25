@@ -649,3 +649,64 @@ fn a_function_the_container_states_keeps_its_set_where_a_derived_body_overlaps_i
     assert_eq!(widths, [2, 4, 2], "{held:?}");
     assert!(held[1].1.starts_with("blx"), "{held:?}");
 }
+
+/// Thumb `cmp r0, #0; itt eq; ldreq r0, [r1]; moveq r0, #1; bx lr`, and the lines after its `cmp`
+/// as the run's own context spells them.
+const ITT_BLOCK: [u8; 10] = [0x00, 0x28, 0x04, 0xbf, 0x08, 0x68, 0x01, 0x20, 0x70, 0x47];
+const ITT_LINES: [&str; 4] = ["itt eq", "ldreq r0, [r1]", "moveq r0, 0x1", "bx lr"];
+/// Thumb `cmp r0, #0; ite eq; moveq r0, #1; movne r0, #0; bx lr`, and its lines after the `cmp`.
+const ITE_BLOCK: [u8; 10] = [0x00, 0x28, 0x0c, 0xbf, 0x01, 0x20, 0x00, 0x20, 0x70, 0x47];
+const ITE_LINES: [&str; 4] = ["ite eq", "moveq r0, 0x1", "movne r0, 0x0", "bx lr"];
+
+fn spelled_after_cmp(lines: &[r2engine::query::Line]) -> Vec<String> {
+    let text = |line: &r2engine::query::Line| line.syntax.as_ref().map(|syntax| syntax.text());
+    lines
+        .iter()
+        .skip(1)
+        .map(|line| text(line).unwrap_or_default())
+        .collect()
+}
+
+/// The operations each of the two lines after the `it` of `code` lifts to, in `program`.
+fn predicated_ops(program: &mut OpenProgram<Mixed>, start: u64, count: usize) -> Vec<usize> {
+    let lifted = program.instructions(Listing {
+        start,
+        stop: Stop::After(count),
+    });
+    let lifted = lifted.expect("it lifts").value;
+    let ops = |one: &r2engine::query::Instruction| {
+        one.semantics.as_ref().expect("lifted").operations.len()
+    };
+    lifted[lifted.len() - 2..].iter().map(ops).collect()
+}
+
+/// An IT block's conditions are the decoder context its `it` leaves: every listing reads each
+/// line under its own, and each predicated instruction lifts conditionally (B2).
+#[test]
+fn every_listing_of_an_it_block_reads_each_line_under_its_condition() {
+    for (code, lines) in [(&ITT_BLOCK, ITT_LINES), (&ITE_BLOCK, ITE_LINES)] {
+        let mut program = thumb_over(code);
+        let listed = program.listing(Listing {
+            start: ARM,
+            stop: Stop::After(5),
+        });
+        assert_eq!(
+            spelled_after_cmp(&listed.expect("it lists").value),
+            lines,
+            "pd"
+        );
+        let walked = program.function_listing(ARM).expect("it lists");
+        assert_eq!(spelled_after_cmp(&walked.lines.value), lines, "pdf");
+        // Each predicated instruction branches over its effect where it is listed in its run;
+        // a listing starting at it has no `it` before it, and lifts it unconditionally.
+        let predicated = predicated_ops(&mut program, ARM, 4);
+        let alone = predicated_ops(&mut thumb_over(code), ARM + 4, 2);
+        assert!(
+            predicated
+                .iter()
+                .zip(&alone)
+                .all(|(run, alone)| run > alone),
+            "{lines:?}: {predicated:?} in the run, {alone:?} alone"
+        );
+    }
+}

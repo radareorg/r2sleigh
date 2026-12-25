@@ -44,11 +44,13 @@ pub fn walked_listing(
         lines: Vec::new(),
         lifts: Vec::new(),
         windows: Vec::new(),
+        contexts: Vec::new(),
         completion: Completion::Complete,
         next: 0,
         context: None,
     };
     for one in decodes {
+        run.contexts.push(one.context);
         let size = one.lift.size as usize;
         run.next = one.lift.addr + u64::from(one.lift.size);
         run.context = Some(one.continuation);
@@ -133,6 +135,7 @@ fn annotate(answered: &Answered<'_>, work: Work, mut run: Run, spell: bool) -> R
     let lifted = super::annotate::Run {
         lifts: &run.lifts,
         windows: &run.windows,
+        contexts: &run.contexts,
         spell,
     };
     super::annotate::over_run(answered, work, &lifted, &mut beyond, &mut run.lines);
@@ -201,6 +204,8 @@ struct Run {
     lifts: Vec<Option<r2il::R2ILBlock>>,
     /// The bytes each line decoded from, which lifting again a page further on reads too.
     windows: Vec<Option<Vec<u8>>>,
+    /// The context each line decoded in, which spelling it again reads.
+    contexts: Vec<Option<Continuation>>,
     completion: Completion,
     /// Where reading stopped.
     next: u64,
@@ -214,6 +219,7 @@ impl Run {
             lines: Vec::new(),
             lifts: Vec::new(),
             windows: Vec::new(),
+            contexts: Vec::new(),
             completion: Completion::Complete,
             next: request.start,
             context: None,
@@ -231,6 +237,7 @@ impl Run {
             // A decode-only request lifts only to commit the context the next line reads.
             run.lifts.push(one.lift.filter(|_| work > Work::Decode));
             run.windows.push(one.window);
+            run.contexts.push(run.context);
             run.next = one.next;
             run.context = one.context;
         }

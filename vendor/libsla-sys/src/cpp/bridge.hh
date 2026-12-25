@@ -3,6 +3,7 @@
 #include <memory>
 
 #include "error_handling.hh"
+#include "rust/cxx.h"
 
 #include "sleigh.hh"
 #include "loadimage.hh"
@@ -118,14 +119,19 @@ class DecoderProxy {
     unique_ptr<RustLoadImageProxy> loader;
     unique_ptr<ContextDatabase> context;
     SleighDecoder decoder;
+    bool written;	///< The database holds more than the processor specification's context
 
     public:
         DecoderProxy(const SleighProxy &sleigh, const DocumentStorage &processorSpec);
         int4 disassemblePcode(const RustLoadImage &loadImage, RustPcodeEmit &emit, const Address &baseaddr);
         int4 disassembleNative(const RustLoadImage &loadImage, RustAssemblyEmit &emit, const Address &baseaddr);
         unique_ptr<vector<ContextTargetProxy>> getContextTargetsProxy() const;
+        unique_ptr<vector<ContextTargetProxy>> getContextCommitsProxy() const;
         bool contextCommittedProxy() const;
-        void clearCache();
+        int32_t getContextSizeProxy() const;
+        void beginProxy(const Address &addr, rust::Slice<const uint32_t> flowingValue,
+                        rust::Slice<const uint32_t> flowingMask, rust::Slice<const uint32_t> fixedValue,
+                        rust::Slice<const uint32_t> fixedMask);
 };
 
 void applyProcessorSpec(const AddrSpaceManager &spaces, const DocumentStorage &store, ContextDatabase &context);

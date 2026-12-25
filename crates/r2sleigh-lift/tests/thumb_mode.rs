@@ -62,10 +62,125 @@ fn a_decode_keeps_only_the_context_its_own_run_left() {
     let own = spelled(run(&ours, &EQ));
     assert_ne!(own, fresh, "the `it` changed nothing");
     assert!(own.contains("eq"), "{own} runs under no `eq`");
-    // Another run on the specification in between leaves its `it ne` there, which ours must not read.
+    // Another run on the specification in between leaves its `it ne` with that run, not ours.
     let after = run(&ours, &EQ);
     run(&theirs, &NE);
-    assert_eq!(spelled(after), fresh, "continued under {own}");
+    assert_eq!(spelled(after), own, "lost the run's own `it eq`");
+}
+
+/// `cmp r0, #0; itt eq; ldreq r0, [r1]; moveq r0, #1` and `cmp r0, #0; ite eq; moveq r0, #1;
+/// movne r0, #0`: each instruction after the `it` decodes under its own condition.
+const ITT: [u8; 8] = [0x00, 0x28, 0x04, 0xbf, 0x08, 0x68, 0x01, 0x20];
+const ITE: [u8; 8] = [0x00, 0x28, 0x0c, 0xbf, 0x01, 0x20, 0x00, 0x20];
+
+/// A read-only question asked of a decoder between two steps of a run.
+#[derive(Debug, Clone, Copy)]
+enum Query {
+    Nothing,
+    Spell,
+    Native,
+    Lift,
+    Block,
+    OtherRun,
+}
+
+const QUERIES: [Query; 6] = [
+    Query::Nothing,
+    Query::Spell,
+    Query::Native,
+    Query::Lift,
+    Query::Block,
+    Query::OtherRun,
+];
+
+fn ask(disasm: &r2sleigh_lift::Disassembler, query: Query) {
+    // The other IT block's `it ne`, at the address the run continues from and elsewhere.
+    let at = BASE + 4;
+    let code = window(&NE, BASE + 2);
+    match query {
+        Query::Nothing => {}
+        Query::Spell => drop(disasm.spell(&code, at, None)),
+        Query::Native => drop(disasm.disasm_native(&code, at)),
+        Query::Lift => drop(disasm.lift(&code, at)),
+        Query::Block => drop(disasm.lift_block(&window(&NE, BASE), BASE, NE.len())),
+        Query::OtherRun => {
+            let other = r2sleigh_lift::Disassembler::shared_trusted_profile(
+                r2sleigh_lift::TrustedSleighProfile::ArmThumbLe,
+            )
+            .expect("Thumb");
+            let it = other.decode(&window(&NE, BASE + 2), BASE + 2, None);
+            let after = it.expect("decodes").continuation;
+            drop(other.decode(&window(&NE, BASE + 4), BASE + 4, after));
+        }
+    }
+}
+
+/// Decode `code` as one run with `between[i]` asked before step `i + 1`: each line's spelling and
+/// the number of operations each instruction lifts to.
+fn run_with(code: &[u8], between: &[Query]) -> (Vec<String>, Vec<usize>) {
+    let disasm = r2sleigh_lift::Disassembler::shared_trusted_profile(
+        r2sleigh_lift::TrustedSleighProfile::ArmThumbLe,
+    )
+    .expect("Thumb");
+    let (mut at, mut after, mut spelled, mut lifted) = (BASE, None, Vec::new(), Vec::new());
+    for step in 0..code.len() / 2 {
+        if let Some(query) = step.checked_sub(1).and_then(|gap| between.get(gap)) {
+            ask(&disasm, *query);
+        }
+        let fetch = window(code, at);
+        let one = disasm.decode(&fetch, at, after).expect("decodes");
+        let lift = disasm.lift_after(&fetch, at, after).expect("lifts");
+        assert_eq!(
+            Some(lift.continuation),
+            one.continuation,
+            "one context, two paths"
+        );
+        at += one.syntax.size as u64;
+        after = one.continuation;
+        spelled.push(one.syntax.text());
+        lifted.push(lift.block.ops.len());
+    }
+    (spelled, lifted)
+}
+
+#[test]
+fn an_it_block_keeps_each_condition_whatever_is_asked_between() {
+    let (spelled, lifted) = run_with(&ITT, &[]);
+    assert_eq!(
+        spelled[1..],
+        ["itt eq", "ldreq r0, [r1]", "moveq r0, 0x1"],
+        "{spelled:?}"
+    );
+    let (ite, _) = run_with(&ITE, &[]);
+    assert_eq!(
+        ite[1..],
+        ["ite eq", "moveq r0, 0x1", "movne r0, 0x0"],
+        "{ite:?}"
+    );
+    // Every way of asking one question in each gap of the run leaves the run as it was.
+    let gaps = ITT.len() / 2 - 1;
+    for pattern in 0..QUERIES.len().pow(gaps as u32) {
+        let between = (0..gaps)
+            .map(|gap| QUERIES[pattern / QUERIES.len().pow(gap as u32) % QUERIES.len()])
+            .collect::<Vec<_>>();
+        assert_eq!(
+            run_with(&ITT, &between),
+            (spelled.clone(), lifted.clone()),
+            "{between:?}"
+        );
+        assert_eq!(run_with(&ITE, &between).0, ite, "{between:?}");
+    }
+}
+
+#[test]
+fn a_spelling_after_an_it_reads_the_run_s_condition() {
+    let thumb = r2sleigh_lift::embedded_machine("arm-thumb").expect("Thumb");
+    let it = thumb.disasm.decode(&window(&ITT, BASE + 2), BASE + 2, None);
+    let after = it.expect("decodes").continuation;
+    let ld = thumb.disasm.spell(&window(&ITT, BASE + 4), BASE + 4, after);
+    assert_eq!(ld.expect("spells").text(), "ldreq r0, [r1]");
+    let fresh = thumb.disasm.spell(&window(&ITT, BASE + 4), BASE + 4, None);
+    assert_eq!(fresh.expect("spells").text(), "ldr r0, [r1]");
 }
 
 /// Decode `code` at `base` as one run, each instruction continuing the last; the spelling of each.

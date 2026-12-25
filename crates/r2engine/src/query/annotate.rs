@@ -32,6 +32,8 @@ const STEP: u64 = 4;
 pub(super) struct Run<'a> {
     pub lifts: &'a [Option<r2il::R2ILBlock>],
     pub windows: &'a [Option<Vec<u8>>],
+    /// The decoder context each line decoded in.
+    pub contexts: &'a [Option<r2sleigh_lift::Continuation>],
     /// Whether the lines are unspelled until a claim or a computed number reads the operands.
     pub spell: bool,
 }
@@ -145,14 +147,15 @@ fn held(
     }
 }
 
-/// Spell one line of a run from its own window, as its listing would; once.
+/// Spell one line of a run from its own window in its own context, as its listing would; once.
 fn spell(answered: &Answered<'_>, run: &Run<'_>, lines: &mut [Line], index: usize) {
     let line = &mut lines[index];
     let window = run.windows.get(index).and_then(Option::as_deref);
+    let context = run.contexts.get(index).copied().flatten();
     if line.syntax.is_none()
         && let Some((machine, window)) = answered.decoders.at(line.address).zip(window)
     {
-        line.syntax = machine.disasm.spell(window, line.address).ok();
+        line.syntax = machine.disasm.spell(window, line.address, context).ok();
     }
 }
 
