@@ -52,7 +52,11 @@ Operations
 `BlockTransfer` is one repeated string operation (`Move`, `Fill`, `Scan`,
 `Compare`) over up to `count` elements. Memory-ordering operations are emitted
 only when the Sleigh translator emits the corresponding P-code; a mnemonic or a
-userop name never rewrites an operation or adds ordering metadata. An
+userop name never rewrites an operation or adds ordering metadata. Every `Load`,
+`Store`, `LoadGuarded` and `StoreGuarded` carries an `AccessOrdering` (`Plain`,
+`Acquire`, `Release`, `SeqCst`, `Exclusive`; ROADMAP D842); a guarded half of an
+exclusive pair is the monitor's, and every other access is `Plain` until the
+lift states its ordering. An
 instruction whose lift produces no P-code stays an exact native span and
 residualizes as unsupported.
 
@@ -124,9 +128,9 @@ Serialization
 -------------
 
 Every type derives serde. JSON is for debugging and the exporter. The binary
-`.r2il` file has one format identity, `R2PSTC07` (`r2il::MAGIC`), with no
+`.r2il` file has one format identity, `R2PSTC08` (`r2il::MAGIC`), with no
 version field and no compatibility branch. Saving emits
-`R2PSTC07 || payload_length_u64_le || postcard(ArchSpec)`; the reader
+`R2PSTC08 || payload_length_u64_le || postcard(ArchSpec)`; the reader
 (`serialize::from_bytes`) requires exact payload consumption and rejects a
 truncated file, trailing bytes, and any other discriminator or older encoding.
 Older artifacts must be regenerated.

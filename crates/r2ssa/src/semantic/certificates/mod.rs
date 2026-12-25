@@ -1671,6 +1671,7 @@ mod observed_tests {
             b: Varnode::register(b, 8),
         });
         block.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::register(sum, 8),
             val: Varnode::register(sum, 8),

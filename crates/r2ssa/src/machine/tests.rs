@@ -1337,6 +1337,7 @@ fn plain_load_requires_and_retains_an_explicit_memory_model() {
     let loaded = Varnode::unique(0x10, 4);
     let mut block = R2ILBlock::new(0x1800, 4);
     block.push(R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: loaded,
         space: SpaceId::Ram,
         addr: Varnode::register(0, 8),
@@ -1418,6 +1419,7 @@ fn plain_load_requires_and_retains_an_explicit_memory_model() {
 fn corrupted_plain_load_memory_policy_is_rejected() {
     let mut block = R2ILBlock::new(0x1810, 4);
     block.push(R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::unique(0x10, 4),
         space: SpaceId::Ram,
         addr: Varnode::register(0, 8),
@@ -1447,6 +1449,7 @@ fn corrupted_plain_load_memory_policy_is_rejected() {
 #[test]
 fn memory_access_authority_rejects_each_exact_space_mismatch() {
     let artifact = artifact_with_ops([R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::unique(0x10, 4),
         space: SpaceId::Ram,
         addr: Varnode::constant(0x4000, 8),
@@ -1534,6 +1537,7 @@ fn partial_projection_retains_unsupported_producer_and_supported_dependent() {
     let sum = Varnode::unique(0x18, 8);
     let artifact = artifact_with_ops([
         R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: loaded.clone(),
             space: r2il::SpaceId::Ram,
             addr: Varnode::register(0, 8),
@@ -1593,6 +1597,7 @@ fn an_unmodelled_user_operation_is_refused_by_its_index() {
             inputs: vec![Varnode::constant(3, 8)],
         },
         R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: r2il::SpaceId::Ram,
             addr: Varnode::register(0x10, 8),
             val: produced,
@@ -1964,6 +1969,7 @@ fn dense_use_slices_cover_whole_subpiece_narrow_bitwise_casts_and_effects() {
             src: Varnode::unique(0x128, 4),
         },
         R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x130, 8),
             val: Varnode::unique(0x138, 4),

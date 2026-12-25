@@ -379,6 +379,7 @@ mod tests {
             b: Varnode::constant(0x10, 8),
         });
         entry.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x20, 8),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),

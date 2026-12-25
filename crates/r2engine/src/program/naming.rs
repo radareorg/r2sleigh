@@ -1029,7 +1029,7 @@ mod tests {
                 addr: register(0),
                 val: register(4),
                 guard: register(8),
-                ordering: r2il::MemoryOrdering::Relaxed,
+                ordering: r2il::AccessOrdering::Plain,
             },
             0x3400,
         );

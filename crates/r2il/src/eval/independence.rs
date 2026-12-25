@@ -1008,6 +1008,7 @@ mod tests {
                 space: SpaceId::Ram,
                 addr: Varnode::unique(0, 8),
                 val: Varnode::constant(1, 1),
+                ordering: crate::AccessOrdering::Plain,
             },
         ];
         assert_eq!(reads_of(&ops, true).ignored, vec![0, 0]);

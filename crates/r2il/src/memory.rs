@@ -5,7 +5,9 @@
 use serde::{Deserialize, Serialize};
 
 /// Memory ordering semantics.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryOrdering {
     Relaxed,
@@ -15,6 +17,55 @@ pub enum MemoryOrdering {
     SeqCst,
     #[default]
     Unknown,
+}
+
+/// How one access orders memory, as its instruction's SLEIGH states it (D842, ruling R1). `Plain` is
+/// the architecture's baseline access (x86 `mov`, Arm `ldr`); it never means "no other agent writes".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessOrdering {
+    Plain,
+    /// `ldar`, `ldapr`, `ldlar`: the access is an acquire.
+    Acquire,
+    /// `stlr`, `stllr`: the access is a release.
+    Release,
+    SeqCst,
+    /// An access of an exclusive or indivisible instruction the IL marks no other way (`ldxp`'s
+    /// second load, A32 `ldrex`, `swp`); the instruction's own ordering rides along.
+    Exclusive(MemoryOrdering),
+}
+
+impl AccessOrdering {
+    /// Whether the access is an ordering action: everything but `Plain` (ruling R1).
+    #[must_use]
+    pub(crate) const fn synchronises(self) -> bool {
+        !matches!(self, Self::Plain)
+    }
+
+    /// The ordering a synchronising access owes, as the fence vocabulary spells it.
+    #[must_use]
+    pub const fn ordering(self) -> Option<MemoryOrdering> {
+        match self {
+            Self::Plain => None,
+            Self::Acquire => Some(MemoryOrdering::Acquire),
+            Self::Release => Some(MemoryOrdering::Release),
+            Self::SeqCst => Some(MemoryOrdering::SeqCst),
+            Self::Exclusive(ordering) => Some(ordering),
+        }
+    }
+
+    /// The access ordering a fence of `ordering` gives the access it is folded into.
+    #[must_use]
+    pub const fn of(ordering: MemoryOrdering) -> Self {
+        match ordering {
+            MemoryOrdering::Relaxed => Self::Plain,
+            MemoryOrdering::Acquire => Self::Acquire,
+            MemoryOrdering::Release => Self::Release,
+            MemoryOrdering::AcqRel | MemoryOrdering::SeqCst | MemoryOrdering::Unknown => {
+                Self::SeqCst
+            }
+        }
+    }
 }
 
 /// Memory access permissions.
@@ -94,7 +145,31 @@ pub enum AtomicKind {
 
 #[cfg(test)]
 mod tests {
-    use super::{AtomicKind, MemoryOrdering, MemoryPermissions, MemoryRange};
+    use super::{AccessOrdering, AtomicKind, MemoryOrdering, MemoryPermissions, MemoryRange};
+
+    /// Only a plain access is no ordering action, and each other owes the ordering it names (D842).
+    #[test]
+    fn every_ordering_but_plain_synchronises_and_owes_its_ordering() {
+        let exclusive = AccessOrdering::Exclusive(MemoryOrdering::Release);
+        for (access, owed) in [
+            (AccessOrdering::Plain, None),
+            (AccessOrdering::Acquire, Some(MemoryOrdering::Acquire)),
+            (AccessOrdering::Release, Some(MemoryOrdering::Release)),
+            (AccessOrdering::SeqCst, Some(MemoryOrdering::SeqCst)),
+            (exclusive, Some(MemoryOrdering::Release)),
+        ] {
+            assert_eq!(access.synchronises(), owed.is_some(), "{access:?}");
+            assert_eq!(access.ordering(), owed, "{access:?}");
+        }
+        assert_eq!(
+            AccessOrdering::of(MemoryOrdering::Relaxed),
+            AccessOrdering::Plain
+        );
+        assert_eq!(
+            AccessOrdering::of(MemoryOrdering::AcqRel),
+            AccessOrdering::SeqCst
+        );
+    }
 
     #[test]
     fn memory_ordering_serde_roundtrip() {

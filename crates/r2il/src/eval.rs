@@ -706,6 +706,7 @@ fn executed<M: Mapped>(op: &R2ILOp, state: &mut State<M>) -> Result<Flow, Stop> 
             space: SpaceId::Ram,
             addr,
             val,
+            ..
         } => {
             let address = state.address(addr)?;
             let value = state.read(val)?;
@@ -715,6 +716,7 @@ fn executed<M: Mapped>(op: &R2ILOp, state: &mut State<M>) -> Result<Flow, Stop> 
             dst,
             space: SpaceId::Ram,
             addr,
+            ..
         } => {
             let address = state.address(addr)?;
             let value = state.load(address, dst.size)?;
@@ -1175,14 +1177,14 @@ mod tests {
                 addr: addr.clone(),
                 val: val.clone(),
                 guard: guard.clone(),
-                ordering: crate::MemoryOrdering::Relaxed,
+                ordering: crate::AccessOrdering::Plain,
             },
             R2ILOp::LoadGuarded {
                 dst: val.clone(),
                 space: SpaceId::Ram,
                 addr: Varnode::constant(0x100, 8),
                 guard: guard.clone(),
-                ordering: crate::MemoryOrdering::Relaxed,
+                ordering: crate::AccessOrdering::Plain,
             },
         ];
         for (held, stored, loaded) in [(1, 0xdead_beef, 0x0303_0303), (0, 0x0101_0101, 0xdead_beef)]
@@ -1533,12 +1535,14 @@ mod tests {
             space: SpaceId::Ram,
             addr: address.clone(),
             val: word,
+            ordering: crate::AccessOrdering::Plain,
         };
         assert_eq!(step(&store, &mut big), Flow::Next);
         let high = R2ILOp::Load {
             dst: register(8, 1),
             space: SpaceId::Ram,
             addr: address,
+            ordering: crate::AccessOrdering::Plain,
         };
         assert_eq!(step(&high, &mut big), Flow::Next);
         assert_eq!(big.register(8, 1), Some(0x11));
@@ -1555,6 +1559,7 @@ mod tests {
             dst: register(8, 4),
             space: SpaceId::Ram,
             addr: Varnode::constant(0x100, 8),
+            ordering: crate::AccessOrdering::Plain,
         };
         let stopped = Flow::Stop(Stop::Unmapped { address: 0x100 });
         assert_eq!(step(&unmapped, &mut little), stopped);

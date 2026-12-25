@@ -47,7 +47,7 @@ pub mod varnode;
 // Re-export main types at crate root
 pub use access::{Listed, RegisterAccesses, join_tiles, register_accesses};
 pub use endianness::Endianness;
-pub use memory::{AtomicKind, MemoryOrdering, MemoryPermissions, MemoryRange};
+pub use memory::{AccessOrdering, AtomicKind, MemoryOrdering, MemoryPermissions, MemoryRange};
 pub use metadata::{
     FloatEncodingHint, InstructionRun, InstructionRuns, MemoryClass, OpMetadata, PointerHint,
     ScalarKind, StorageClass,
@@ -74,4 +74,4 @@ pub use validate::{
 pub use varnode::Varnode;
 
 /// Exact discriminator for the sole supported postcard representation.
-pub const MAGIC: &[u8; 8] = b"R2PSTC07";
+pub const MAGIC: &[u8; 8] = b"R2PSTC08";

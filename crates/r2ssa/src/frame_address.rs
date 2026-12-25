@@ -396,6 +396,7 @@ mod tests {
             b: Varnode::constant(0xd70, 8),
         });
         block.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: sp,
             val: Varnode::register(0, 8),
@@ -432,6 +433,7 @@ mod tests {
             b: Varnode::constant(0xc, 4),
         });
         block.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::register(0, 8),
             space: SpaceId::Ram,
             addr: Varnode::unique(0, 8),
@@ -462,6 +464,7 @@ mod tests {
             b: Varnode::constant(0xc, 4),
         });
         block.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0, 8),
             val: Varnode::register(0, 8),
@@ -491,6 +494,7 @@ mod tests {
             b: Varnode::constant(0xc, 4),
         });
         block.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::register(0, 8),
             val: Varnode::unique(0, 8),
