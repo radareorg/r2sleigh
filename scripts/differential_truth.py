@@ -137,8 +137,8 @@ class Seen:
     marked: bool
     # The layout of each struct its C defines (`source_verdict.layouts`): a recovered tag is graded by it.
     structs: dict[str, list] = field(default_factory=dict)
-    # The listed causes it states (`source_verdict.falls_of`): what a correct fact may fall to marked under (Q11).
-    falls: source_verdict.Falls = field(default_factory=source_verdict.Falls)
+    # Every residual's doubt (`source_verdict.residual_cause`), sorted: what a marked result fell under (Q11).
+    causes: tuple[str, ...] = ()
 
 
 def signatures(binary: Path, addresses: list[int], r2s_bin: str) -> dict[int, Seen]:
@@ -169,7 +169,7 @@ def signatures(binary: Path, addresses: list[int], r2s_bin: str) -> dict[int, Se
             unreadable[f"{addr:#x}"] = f"signature names {proto.name!r}, the definition is {record['definition']!r}"
             continue
         out[addr] = Seen(proto, bool(record["residuals"]), source_verdict.layouts(record["code"]),
-                         source_verdict.falls_of(record))
+                         tuple(sorted({source_verdict.residual_cause(r) for r in record["residuals"]})))
     if unreadable:
         raise Unreadable(binary, "pddj", unreadable)
     return out
@@ -276,7 +276,7 @@ def score(truth: dict[int, Declared],
             return
         marked = how == "marked"
         counts["marked_wrong" if marked else "silently_wrong"] += 1
-        causes = seen.falls.every_path if marked and role == "return" else ()
+        causes = seen.causes if marked and role == "return" else ()
         tally.wrong_facts.append((f"{label}: {c_types.spell(expected)!r}", how, causes))
         by_kind = tally.wrong.setdefault(how, {}).setdefault(role, {})
         by_kind[kind] = by_kind.get(kind, 0) + 1

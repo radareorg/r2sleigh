@@ -164,8 +164,12 @@ marked cannot hide a marked one turning silent.
 ### Falls
 
 Truth per grade (ruling Q11, engine design): wrong may not rise, and a fact correct before may fall only to marked
-under causes from a closed list (`source_verdict.FALL_CAUSES`), read from the fact's own record
-(`source_verdict.falls_of`). A correct engine that stops asserting what it cannot prove turns such a fact `Unknown`;
+under causes from a closed list (`source_verdict.FALL_CAUSES`). A marked fact's causes are every doubt its record
+states about it, an unlisted one by the record's own spelling (`unproven-return`, `variadic-tail`, `RegisterRead`), so
+each must be listed (`source_verdict.residual_cause`, `floor_causes`).
+In the DWARF-truth grade a floor or an open edge marks no result or count by itself ("Marked"); it attaches to one
+another doubt marks, which is never listed, so only `control.*` can fall there today.
+A correct engine that stops asserting what it cannot prove turns such a fact `Unknown`;
 the gate must not count that as a loss, nor let any other fall through:
 
 | Cause | Read from | Attaches to |

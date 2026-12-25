@@ -135,21 +135,22 @@ OPEN_GAPS = frozenset({"UnresolvedIndirectBranch", "TransferNotFollowed", "TailT
 FLOOR_FALLS = {"HandedOn": "MayHandOn", "UnresolvedTransfer": "OpenEdges", "ArgumentAreaPastBudget": "Exhausted"}
 
 
-@dataclass(frozen=True)
-class Falls:
-    """The listed causes a record states. ``every_path``: those of a fact over every path (its result, its parameter
-    count, its control shape), which an open edge leaves unknown; ``arity``: those of its parameter count."""
+def residual_cause(residual: dict) -> str:
+    """A residual's doubt as the closed list spells it, else as the record does (a gap by its kind)."""
+    gap = residual.get("gap")
+    if gap in OPEN_GAPS:
+        return "OpenEdges"
+    return gap or residual.get("cause") or "unspelled"
 
-    every_path: tuple[str, ...] = ()
-    arity: tuple[str, ...] = ()
 
-
-def falls_of(record: dict) -> Falls:
-    open_edges = ("OpenEdges",) if {r.get("gap") for r in record.get("residuals", [])} & OPEN_GAPS else ()
-    floor = (((record.get("verdict") or {}).get("arity") or {}).get("floor") or {}).get("causes", [])
-    named = {next(iter(cause), None) if isinstance(cause, dict) else cause for cause in floor}
-    arity = {FLOOR_FALLS[name] for name in named if name in FLOOR_FALLS} | set(open_edges)
-    return Falls(open_edges, tuple(sorted(arity)))
+def floor_causes(record: dict) -> tuple[str, ...]:
+    """Each cause of the record's arity floor, as the closed list spells it, else as pddj does; a floor that names
+    none is still a doubt, spelled so that no fall under it passes."""
+    floor = ((record.get("verdict") or {}).get("arity") or {}).get("floor")
+    if not floor:
+        return ()
+    named = {next(iter(cause), "unspelled") if isinstance(cause, dict) else cause for cause in floor.get("causes", [])}
+    return tuple(sorted({FLOOR_FALLS.get(name, name) for name in named} or {"unspelled-floor"}))
 
 
 def unlisted_falls(before: list[str], now: list[tuple[str, str, tuple[str, ...]]]) -> list[tuple[str, str]]:

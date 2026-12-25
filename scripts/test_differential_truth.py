@@ -1851,7 +1851,14 @@ class Baseline(unittest.TestCase):
         code, err = self.fallen([{"site": 1, "type": "u64", "cause": "gap", "gap": "TermNotSpelled", "line": 1}],
                                 {"arity": {"floor": {"at_least": 0, "causes": [{"HandedOn": "Indirect"}]}}})
         self.assertEqual(code, 1)
-        self.assertIn("NO LONGER CORRECT: f return: 'int32_t' (marked under no listed cause)", err)
+        self.assertIn("NO LONGER CORRECT: f return: 'int32_t' (marked under unlisted TermNotSpelled)", err)
+
+    def test_an_open_edge_does_not_excuse_an_unlisted_doubt_beside_it(self) -> None:
+        # Red on the old reading, which kept only listed causes: the open edge excused the unproven return.
+        code, err = self.fallen([{"site": 1, "type": "void", "cause": "gap", "gap": "TransferNotFollowed", "line": 1},
+                                 {"site": 2, "type": "u64", "cause": "unproven-return", "line": 2}])
+        self.assertEqual(code, 1)
+        self.assertIn("NO LONGER CORRECT: f return: 'int32_t' (marked under unlisted unproven-return)", err)
 
     def test_a_correct_fact_turned_silent_fails(self) -> None:
         code, err = self.fallen([])

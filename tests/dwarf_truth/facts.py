@@ -47,7 +47,7 @@ class Fact:
     detail: str = ""
     # Emitted only because r2s claims it (a spurious global): no truth owns it, so no fact count holds it.
     claimed: bool = False
-    # A marked fact's listed causes (``source_verdict.Falls``): what it may fall from correct under (Q11).
+    # Every doubt in the record that marks it, as ``Doubts`` spells them: what it fell from correct under (Q11).
     causes: tuple[str, ...] = ()
 
     @property
@@ -96,20 +96,27 @@ RESULT_GAPS = {"UnprovenReturn"}
 
 @dataclass(frozen=True)
 class Doubts:
-    """What the record says r2s does not trust: its result, its parameter list, its control shape."""
-    result: bool = False
-    arity: bool = False
-    control: bool = False
-    falls: source_verdict.Falls = source_verdict.Falls()
+    """Per fact, every doubt the record states about it (listed causes by the closed list's names), sorted; empty
+    unless one that marks it (a cause of ``RESULT_*``/``ARITY_CAUSES``, an open edge for control) is among them."""
+    result: tuple[str, ...] = ()
+    arity: tuple[str, ...] = ()
+    control: tuple[str, ...] = ()
 
 
 def doubts_of(record: dict) -> Doubts:
-    causes = {r.get("cause") for r in record.get("residuals", [])}
-    gaps = {r.get("gap") for r in record.get("residuals", [])}
+    residuals = record.get("residuals", [])
+    causes = {r.get("cause") for r in residuals}
+    gaps = {r.get("gap") for r in residuals}
     unassigned = {u.get("cause") for u in (record.get("verdict") or {}).get("unassigned", [])}
-    return Doubts(result=bool(causes & RESULT_CAUSES or gaps & RESULT_GAPS),
-                  arity=bool((causes | unassigned) & ARITY_CAUSES),
-                  control=bool(gaps & source_verdict.OPEN_GAPS), falls=source_verdict.falls_of(record))
+    open_edges = {source_verdict.residual_cause(r) for r in residuals if r.get("gap") in source_verdict.OPEN_GAPS}
+
+    def doubted(marks: set, also: set) -> tuple[str, ...]:
+        return tuple(sorted(marks | also)) if marks else ()
+
+    return Doubts(result=doubted(causes & RESULT_CAUSES | gaps & RESULT_GAPS, open_edges),
+                  arity=doubted((causes | unassigned) & ARITY_CAUSES,
+                                open_edges | set(source_verdict.floor_causes(record))),
+                  control=doubted(open_edges, set()))
 
 
 @dataclass
@@ -196,26 +203,26 @@ def slot_of(name: str, location: str) -> int | None:
 # ------------------------------------------------------------------ the facts
 
 
-def judge_type(cls: str, label: str, expected: c_types.CType, actual: c_types.CType | None, marked: bool,
-               pointee: source_verdict.Pointee | None = None, causes: tuple[str, ...] = ()) -> Fact:
+def judge_type(cls: str, label: str, expected: c_types.CType, actual: c_types.CType | None,
+               causes: tuple[str, ...], pointee: source_verdict.Pointee | None = None) -> Fact:
+    """``causes``: the record's doubts about this fact; its spelling may also mark it (``source_verdict.verdict``)."""
     if actual is None:
         return Fact(cls, "missing", label)
-    how, bucket, claimed = source_verdict.verdict(expected, actual, marked, pointee)
+    how, bucket, claimed = source_verdict.verdict(expected, actual, bool(causes), pointee)
     verdict = {"correct": "correct", "marked": "marked", "silent": "silently_wrong"}[how]
     return Fact(cls, verdict, label, bucket or "",
                 f": expected {c_types.spell(expected)!r}, said {c_types.spell(claimed)!r}",
                 causes=causes if verdict == "marked" else ())
 
 
-def judge_count(cls: str, label: str, expected: int, actual: int | None, marked: bool,
-                causes: tuple[str, ...] = ()) -> Fact:
+def judge_count(cls: str, label: str, expected: int, actual: int | None, causes: tuple[str, ...]) -> Fact:
     if actual is None:
         return Fact(cls, "missing", label)
     if actual == expected:
         return Fact(cls, "correct", label)
     bucket = "more" if actual > expected else "fewer"
-    return Fact(cls, "marked" if marked else "silently_wrong", label, bucket, f": expected {expected}, said {actual}",
-                causes=causes if marked else ())
+    return Fact(cls, "marked" if causes else "silently_wrong", label, bucket, f": expected {expected}, said {actual}",
+                causes=causes)
 
 
 def pointee_of(dwarf, type_offset: int | None, said: Said | None) -> source_verdict.Pointee | None:
@@ -260,14 +267,14 @@ def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CTy
         inside = all(offset <= m[0] and m[0] + m[1] <= offset + size for m in overlap)
         if exact and elements:
             # A layout states an array as its element over the whole extent, so the elements are compared.
-            yield judge_type("struct.member", label, element, exact[0][2], False, pointee_of(dwarf, element_offset, said))
+            yield judge_type("struct.member", label, element, exact[0][2], (), pointee_of(dwarf, element_offset, said))
         elif exact and scalar(ty):
-            yield judge_type("struct.member", label, ty, exact[0][2], False, pointee_of(dwarf, type_offset, said))
+            yield judge_type("struct.member", label, ty, exact[0][2], (), pointee_of(dwarf, type_offset, said))
         elif exact:
             yield Fact("struct.member", "correct", label)
         elif overlap and elements and width and inside and all((m[0] - offset) % width == 0 and m[1] == width for m in overlap):
             # Elements of a scalar array stated one by one: each is graded by the element's type.
-            judged = [judge_type("struct.member", label, element, m[2], False, pointee_of(dwarf, element_offset, said))
+            judged = [judge_type("struct.member", label, element, m[2], (), pointee_of(dwarf, element_offset, said))
                       for m in overlap]
             yield next((fact for fact in judged if fact.verdict != "correct"), judged[0])
         elif overlap and not scalar(ty) and inside:
@@ -290,19 +297,19 @@ def facts(fn: truths.Function, said: Said | None, dwarf, objects: list[truths.Gl
     name = fn.name
     if fn.ret is not None and (fn.ret.kind == c_types.VOID or c_types.integer_class(fn.ret)):
         yield judge_type("signature.return", f"{name} return", fn.ret, said.proto.ret if said else None,
-                         doubts.result, pointee_of(dwarf, fn.ret_offset, said), doubts.falls.every_path)
+                         doubts.result, pointee_of(dwarf, fn.ret_offset, said))
     yield judge_count("signature.param_count", f"{name} parameters", len(fn.params),
-                      len(said.proto.params) if said else None, doubts.arity, doubts.falls.arity)
+                      len(said.proto.params) if said else None, doubts.arity)
     positional = all(p is not None and c_types.integer_class(p) for p in fn.params)
     for index, (expected, offset) in enumerate(zip(fn.params, fn.param_offsets)):
         actual = said.proto.params[index] if said and index < len(said.proto.params) else None
         if positional:
-            yield judge_type("signature.param_type", f"{name} parameter {index}", expected, actual, False,
+            yield judge_type("signature.param_type", f"{name} parameter {index}", expected, actual, (),
                              pointee_of(dwarf, offset, said))
             yield from member_facts(dwarf, name, f"parameter {index}", offset, actual, said)
     source_shaped = source_shaped and not fn.inlined
     if source_shaped:
-        yield judge_count("locals.count", f"{name} locals", len(fn.locals), len(said.locals) if said else None, False)
+        yield judge_count("locals.count", f"{name} locals", len(fn.locals), len(said.locals) if said else None, ())
     by_slot: dict[int, list[str]] = {}
     for local_name, spelled, location in (said.locals if said else []):
         slot = slot_of(local_name, location)
@@ -316,7 +323,7 @@ def facts(fn: truths.Function, said: Said | None, dwarf, objects: list[truths.Gl
         verdicts = []
         for text in spelled:
             try:
-                verdicts.append(judge_type("locals.slot_type", label, local.ctype, c_types.parse_type(text), False,
+                verdicts.append(judge_type("locals.slot_type", label, local.ctype, c_types.parse_type(text), (),
                                            pointee_of(dwarf, local.type_offset, said)))
             except c_types.ParseError:
                 verdicts.append(Fact("locals.slot_type", "missing", label))
@@ -353,4 +360,4 @@ def facts(fn: truths.Function, said: Said | None, dwarf, objects: list[truths.Gl
         shape = said.shape if said else None
         for key in source.SHAPE:
             yield judge_count(f"control.{key}", f"{name} {key}", getattr(fn.shape, key),
-                              getattr(shape, key) if shape else None, doubts.control, doubts.falls.every_path)
+                              getattr(shape, key) if shape else None, doubts.control)

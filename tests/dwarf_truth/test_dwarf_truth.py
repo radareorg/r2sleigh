@@ -392,23 +392,45 @@ class TruthPerGradeTest(unittest.TestCase):
         head["marked_facts"] = [["c0", ["Mixed"]]]
         self.assertEqual(grade.falls(base["correct_facts"], head), [])
 
-    def test_the_causes_are_read_from_the_record_and_attach_only_to_their_facts(self) -> None:
-        record = {"residuals": [{"cause": "gap", "gap": "TransferNotFollowed"}, {"cause": "unproven-return"}],
-                  "verdict": {"arity": {"floor": {"at_least": 0, "causes": [{"HandedOn": "Indirect"}]}},
-                              "unassigned": [{"cause": "unadmitted-argument", "name": "rdx"}]}}
-        doubts = graded.doubts_of(record)
-        self.assertEqual(doubts.falls, graded.source_verdict.Falls(("OpenEdges",), ("MayHandOn", "OpenEdges")))
-        stated = {fact.ident: (fact.verdict, fact.causes)
-                  for fact in graded.facts(function(), said(doubts), NoStructs(), [], [], False, {})}
-        self.assertEqual(stated, {
-            "signature.return: f return": ("marked", ("OpenEdges",)),
-            "signature.param_count: f parameters": ("marked", ("MayHandOn", "OpenEdges")),
-            "signature.param_type: f parameter 0": ("silently_wrong", ()),
-        })
-        # A doubt with no listed cause marks its fact under none: a fall there fails.
-        bare = graded.doubts_of({"residuals": [{"cause": "unproven-return"}],
-                                 "verdict": {"arity": {"floor": {"at_least": 0, "causes": ["RegisterRead"]}}}})
-        self.assertEqual(bare.falls, graded.source_verdict.Falls())
+    def head_falls(self, record: dict, *, ret=INT, params=(INT,)) -> list[str]:
+        """The falls of ``function()``'s facts, all correct at the base, when the head answers ``record``."""
+        head = graded.Tally()
+        for fact in graded.facts(function(ret=ret, params=list(params), param_offsets=[None] * len(params)),
+                                 said(graded.doubts_of(record)), NoStructs(), [], [], False, {}):
+            head.add(fact)
+        base = ["signature.return: f return", "signature.param_count: f parameters"]
+        return grade.falls(base, {"correct_facts": head.correct_facts, "silent_facts": head.silent_facts,
+                                  "marked_facts": head.marked_facts})
+
+    def test_an_unlisted_doubt_is_not_excused_by_an_unrelated_open_edge(self) -> None:
+        # Red on the old reading: an open edge anywhere excused a result marked only by unproven-return.
+        record = {"residuals": [{"cause": "gap", "gap": "TransferNotFollowed"}, {"cause": "unproven-return"}]}
+        self.assertEqual(self.head_falls(record, params=(INT, INT)), [
+            "fell: signature.return: f return: correct -> marked under unlisted unproven-return",
+        ])
+        self.assertEqual(graded.doubts_of(record).result, ("OpenEdges", "unproven-return"))
+
+    def test_an_unlisted_arity_doubt_is_not_excused_by_a_handed_on_floor(self) -> None:
+        record = {"residuals": [{"cause": "variadic-tail"}],
+                  "verdict": {"arity": {"floor": {"at_least": 0,
+                                                  "causes": [{"HandedOn": "Indirect"}, "RegisterRead"]}}}}
+        self.assertEqual(graded.doubts_of(record).arity, ("MayHandOn", "RegisterRead", "variadic-tail"))
+        self.assertEqual(self.head_falls(record, ret=WIDE), [
+            "fell: signature.param_count: f parameters: correct -> marked under unlisted RegisterRead, variadic-tail",
+        ])
+        handed_on = {"residuals": [{"cause": "variadic-tail"}],
+                     "verdict": {"arity": {"floor": {"at_least": 0, "causes": [{"HandedOn": "Indirect"}]}}}}
+        self.assertEqual(self.head_falls(handed_on, ret=WIDE), [
+            "fell: signature.param_count: f parameters: correct -> marked under unlisted variadic-tail",
+        ])
+
+    def test_a_floor_or_an_open_edge_alone_marks_no_result_or_count(self) -> None:
+        # Only control is marked by an open edge; the floor and the edge attach to a count something else marks.
+        record = {"residuals": [{"cause": "gap", "gap": "TransferNotFollowed"}],
+                  "verdict": {"arity": {"floor": {"at_least": 0, "causes": [{"HandedOn": "Indirect"}]}}}}
+        self.assertEqual(graded.doubts_of(record), graded.Doubts(control=("OpenEdges",)))
+        self.assertEqual(self.head_falls(record, ret=WIDE),
+                         ["fell: signature.param_count: f parameters: correct -> silently_wrong"])
 
 
 WIDE = c_types.parse_type("uint64_t")
@@ -450,7 +472,8 @@ class MarkedTest(unittest.TestCase):
     def test_each_doubt_marks_its_own_fact(self) -> None:
         record = {"residuals": [{"cause": "unproven-return"}],
                   "verdict": {"unassigned": [{"cause": "unadmitted-argument", "name": "rdx"}]}}
-        self.assertEqual(graded.doubts_of(record), graded.Doubts(result=True, arity=True))
+        self.assertEqual(graded.doubts_of(record),
+                         graded.Doubts(result=("unproven-return",), arity=("unadmitted-argument",)))
         self.assertEqual(verdicts(function(), said(graded.doubts_of(record))), {
             "signature.return: f return": "marked",
             "signature.param_count: f parameters": "marked",
@@ -598,13 +621,14 @@ class GlobalTest(unittest.TestCase):
 class VerdictTest(unittest.TestCase):
     def test_types_are_judged_as_source_gold_judges_them(self) -> None:
         int32 = c_types.parse_type("int32_t")
-        self.assertEqual(graded.judge_type("c", "f", int32, int32, False).verdict, "correct")
-        self.assertEqual(graded.judge_type("c", "f", int32, c_types.parse_type("uint64_t"), False).verdict,
+        self.assertEqual(graded.judge_type("c", "f", int32, int32, ()).verdict, "correct")
+        self.assertEqual(graded.judge_type("c", "f", int32, c_types.parse_type("uint64_t"), ()).verdict,
                          "silently_wrong")
-        self.assertEqual(graded.judge_type("c", "f", int32, c_types.parse_type("uint64_t"), True).verdict, "marked")
-        self.assertEqual(graded.judge_type("c", "f", int32, c_types.parse_type("r2sleigh_word_u32"), False).verdict,
+        self.assertEqual(graded.judge_type("c", "f", int32, c_types.parse_type("uint64_t"), ("unproven-return",)).verdict,
                          "marked")
-        self.assertEqual(graded.judge_type("c", "f", int32, None, False).verdict, "missing")
+        self.assertEqual(graded.judge_type("c", "f", int32, c_types.parse_type("r2sleigh_word_u32"), ()).verdict,
+                         "marked")
+        self.assertEqual(graded.judge_type("c", "f", int32, None, ()).verdict, "missing")
 
 
 class PanicTest(unittest.TestCase):
