@@ -350,14 +350,13 @@ pub fn components<N: DenseId, T>(
         height: 0,
         settled: Ok(()),
     };
+    // One worklist for every component: it drains before the next, so its membership set is sized once.
+    let mut work = crate::dense::IdWorklist::<N>::default();
     for (component, members) in condensation.components() {
         run.largest = run.largest.max(members.len());
         let bound = height(context, members);
         run.height = run.height.max(bound);
-        let mut work = members
-            .iter()
-            .copied()
-            .collect::<crate::dense::IdWorklist<N>>();
+        work.extend(members.iter().copied());
         while let Some(node) = work.pop_first() {
             run.evaluations += 1;
             if !eval(context, node) {
