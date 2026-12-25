@@ -63,7 +63,8 @@ fn dead_frame_stores(artifact: &SsaArtifact) -> IdSet<InstId> {
         else {
             continue;
         };
-        if owned.is_empty() || owned.iter().any(|access| !access.is_write) {
+        if owned.is_empty() || (owned.iter()).any(|access| !access.is_write || access.synchronises)
+        {
             continue;
         }
         dead.extend(owned.iter().map(|access| access.access.inst));

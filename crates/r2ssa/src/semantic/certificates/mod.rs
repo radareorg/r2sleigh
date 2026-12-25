@@ -254,6 +254,8 @@ pub struct MemoryAccessCertificate {
     pub value: Option<ValueId>,
     pub is_write: bool,
     pub width: u32,
+    /// An ordering action (D842): removing it would drop what it orders.
+    pub synchronises: bool,
     /// Where in the object the access lands, when the memory fact states it.
     pub object_offset: Option<i64>,
 }
@@ -895,6 +897,7 @@ pub(crate) fn collect_prepared_function_certificates(
                     value: fact.value,
                     is_write: fact.is_write,
                     width: fact.width,
+                    synchronises: fact.synchronises,
                     object_offset: fact.object_offset,
                 },
             )
@@ -1671,10 +1674,10 @@ mod observed_tests {
             b: Varnode::register(b, 8),
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::register(sum, 8),
             val: Varnode::register(sum, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::CallOther {
             output: Some(Varnode::register(0x20, 8)),

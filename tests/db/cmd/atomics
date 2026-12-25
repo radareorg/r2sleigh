@@ -260,3 +260,27 @@ int32_t reference_release(int32_t* count)
 
 EOF
 RUN
+
+# D842: a sequentially consistent write-back (tests/fixtures/src/atomic_ack.c, gcc 13.3 -O2 -g) is
+# `mov; xchg`: the exchange is an ordering action, never the store of an elided round trip, so
+# the declared `void ack(void)` keeps it (before D842 it rendered `return;` alone).
+
+NAME=x86-64 seq-cst write-back keeps its exchange
+FILE=tests/fixtures/atomic_ack_gcc_x64_O2g
+CMDS=<<EOF
+pdd @ sym.ack
+EOF
+EXPECT=<<EOF
+void ack(void)
+{
+    extern uint64_t status;
+
+    /* r2dec proof: no individual construct is marked; 11 source obligations: 7 rendered, 4 elided, 0 refused; 2 statements rendered; 1 data object type supplied by the source; the declared result is kept against the body: a return defines the integer result register */
+    {
+        r2sleigh_atomic_exchange_u64_seq_cst((void*)(uint64_t)0x402000U, (uint64_t)status);
+        return;
+    }
+}
+
+EOF
+RUN

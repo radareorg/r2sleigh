@@ -38,7 +38,7 @@ pub enum AccessOrdering {
 impl AccessOrdering {
     /// Whether the access is an ordering action: everything but `Plain` (ruling R1).
     #[must_use]
-    pub(crate) const fn synchronises(self) -> bool {
+    pub const fn synchronises(self) -> bool {
         !matches!(self, Self::Plain)
     }
 

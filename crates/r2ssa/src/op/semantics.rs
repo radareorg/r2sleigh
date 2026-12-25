@@ -1,7 +1,7 @@
 //! What one operation does to memory, registers and control, decoded from it alone (ROADMAP
 //! OPSEM): the one exhaustive classification every consumer derives from, so a new op fails here.
 
-use r2il::{AtomicFetchOp, MemoryOrdering, SpaceId};
+use r2il::{AccessOrdering, AtomicFetchOp, MemoryOrdering, SpaceId};
 use r2source::{Evidenced, Known};
 
 use super::{AtomicOp, AtomicUpdateOp, BlockTransferOp, OpTransfer, SSAOp};
@@ -67,6 +67,8 @@ pub(crate) struct CellAccess<'a, V> {
     pub read: CellValue<'a, V>,
     pub write: CellValue<'a, V>,
     pub discipline: Discipline<'a, V>,
+    /// How the access orders memory, as the lift states it (D842, ruling R1).
+    pub ordering: AccessOrdering,
 }
 
 /// What an access does with the cell's value in one direction.
@@ -92,7 +94,6 @@ pub(crate) enum Discipline<'a, V> {
     },
     Guarded {
         guard: &'a V,
-        ordering: MemoryOrdering,
     },
     /// One indivisible read-modify-write.
     Atomic(&'a AtomicOp<V>),
@@ -206,7 +207,13 @@ impl<'a, V> CellValue<'a, V> {
 
 impl<'a, V> CellAccess<'a, V> {
     /// A load: it reads the cell into `dst`, as wide as `dst`, and writes nothing.
-    const fn load(space: SpaceId, addr: &'a V, dst: &'a V, discipline: Discipline<'a, V>) -> Self {
+    const fn load(
+        space: SpaceId,
+        addr: &'a V,
+        dst: &'a V,
+        discipline: Discipline<'a, V>,
+        ordering: AccessOrdering,
+    ) -> Self {
         let (read, write) = (CellValue::Exactly(dst), CellValue::No);
         Self {
             space,
@@ -215,11 +222,18 @@ impl<'a, V> CellAccess<'a, V> {
             read,
             write,
             discipline,
+            ordering,
         }
     }
 
     /// A store: it writes `val`, as wide as `val`, and reads nothing.
-    const fn store(space: SpaceId, addr: &'a V, val: &'a V, discipline: Discipline<'a, V>) -> Self {
+    const fn store(
+        space: SpaceId,
+        addr: &'a V,
+        val: &'a V,
+        discipline: Discipline<'a, V>,
+        ordering: AccessOrdering,
+    ) -> Self {
         let (read, write) = (CellValue::No, CellValue::Exactly(val));
         Self {
             space,
@@ -228,6 +242,7 @@ impl<'a, V> CellAccess<'a, V> {
             read,
             write,
             discipline,
+            ordering,
         }
     }
 }
@@ -251,10 +266,11 @@ impl<V> AtomicOp<V> {
                 CellValue::From(self.stored())
             }
         };
+        let ordering = AccessOrdering::of(self.ordering);
+        let discipline = Discipline::Atomic(self);
         CellAccess {
             write,
-            discipline: Discipline::Atomic(self),
-            ..CellAccess::load(self.space, &self.addr, &self.dst, Discipline::Plain)
+            ..CellAccess::load(self.space, &self.addr, &self.dst, discipline, ordering)
         }
     }
 }
@@ -266,8 +282,19 @@ impl<V> CellAccess<'_, V> {
         self.read.happens() || matches!(self.discipline, Discipline::Conditional { .. })
     }
 
+    /// A plain access: no monitor, guard or indivisibility, and no ordering action (ruling R1).
     pub(crate) const fn is_plain(&self) -> bool {
-        matches!(self.discipline, Discipline::Plain)
+        matches!(self.discipline, Discipline::Plain) && !self.ordering.synchronises()
+    }
+
+    /// Whether the access is an ordering action, which mints a memory version and never anchors
+    /// a round trip (D842): an ordered access, a monitor half or an indivisible update.
+    pub(crate) const fn synchronises(&self) -> bool {
+        self.ordering.synchronises()
+            || matches!(
+                self.discipline,
+                Discipline::Linked(_) | Discipline::Conditional { .. } | Discipline::Atomic(_)
+            )
     }
 }
 
@@ -445,45 +472,60 @@ impl<V> SSAOp<V> {
         let stated = |effect| Known::stated(effect, Evidenced::DECODED);
         let cell = |access| stated(MemoryEffect::Cell(access));
         let (load, store) = (CellAccess::load, CellAccess::store);
-        // A guarded half orders as its monitor does; a plain guarded access is relaxed.
-        let guarded = |guard, ordering: &r2il::AccessOrdering| Discipline::Guarded {
-            guard,
-            ordering: ordering.ordering().unwrap_or(MemoryOrdering::Relaxed),
-        };
+        let guarded = |guard| Discipline::Guarded { guard };
+        let exclusive = |ordering: &MemoryOrdering| AccessOrdering::Exclusive(*ordering);
         match self {
             Self::Load {
-                dst, space, addr, ..
-            } => cell(load(*space, addr, dst, Discipline::Plain)),
+                dst,
+                space,
+                addr,
+                ordering,
+            } => cell(load(*space, addr, dst, Discipline::Plain, *ordering)),
             Self::Store {
-                space, addr, val, ..
-            } => cell(store(*space, addr, val, Discipline::Plain)),
+                space,
+                addr,
+                val,
+                ordering,
+            } => cell(store(*space, addr, val, Discipline::Plain, *ordering)),
             Self::LoadLinked {
                 dst,
                 space,
                 addr,
                 ordering,
-            } => cell(load(*space, addr, dst, Discipline::Linked(*ordering))),
+            } => cell(load(
+                *space,
+                addr,
+                dst,
+                Discipline::Linked(*ordering),
+                exclusive(ordering),
+            )),
             Self::StoreConditional {
                 space,
                 addr,
                 val,
                 ordering,
                 ..
-            } => cell(store(*space, addr, val, Discipline::conditional(*ordering))),
+            } => cell(store(
+                *space,
+                addr,
+                val,
+                Discipline::conditional(*ordering),
+                exclusive(ordering),
+            )),
             Self::LoadGuarded {
                 dst,
                 space,
                 addr,
                 guard,
                 ordering,
-            } => cell(load(*space, addr, dst, guarded(guard, ordering))),
+            } => cell(load(*space, addr, dst, guarded(guard), *ordering)),
             Self::StoreGuarded {
                 space,
                 addr,
                 val,
                 guard,
                 ordering,
-            } => cell(store(*space, addr, val, guarded(guard, ordering))),
+            } => cell(store(*space, addr, val, guarded(guard), *ordering)),
             Self::Atomic(access) => cell(access.cell()),
             Self::BlockTransfer(block) => stated(MemoryEffect::Block(block)),
             Self::Fence { ordering } => stated(MemoryEffect::Order(OrderEffect::Fence(*ordering))),
@@ -689,10 +731,10 @@ mod tests {
             (plain_load(&dst, &addr), true, false, false),
             (
                 R2ILOp::Store {
-                    ordering: r2il::AccessOrdering::Plain,
                     space: SpaceId::Ram,
                     addr: addr.clone(),
                     val: val.clone(),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 false,
                 false,
@@ -754,10 +796,10 @@ mod tests {
             (SSAOp::CallRestore { dst, src: a }, true),
             (
                 SSAOp::Load {
-                    ordering: r2il::AccessOrdering::Plain,
                     dst,
                     space: SpaceId::Ram,
                     addr: a,
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 true,
             ),
@@ -772,10 +814,10 @@ mod tests {
             ),
             (
                 SSAOp::Store {
-                    ordering: r2il::AccessOrdering::Plain,
                     space: SpaceId::Ram,
                     addr: a,
                     val: b,
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 false,
             ),
@@ -806,10 +848,10 @@ mod tests {
         });
         assert_eq!(observable(&linked), (true, true));
         let store = ssa_of(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr,
             val: Varnode::register(16, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         assert_eq!(observable(&store), (true, true));
         // A call boundary's read alone keeps it, as a transfer alone does.

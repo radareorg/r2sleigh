@@ -40,6 +40,7 @@ mod names;
 mod native;
 mod notes;
 mod oracle;
+mod ordering;
 mod parameter_side;
 mod pass_through;
 mod pointee_widths;

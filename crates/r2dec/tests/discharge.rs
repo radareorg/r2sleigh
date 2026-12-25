@@ -60,10 +60,10 @@ fn a_store_through_an_absorbed_address_is_rendered() {
             b: konst(16, 8),
         },
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: tmp(0x100, 8),
             val: reg(RDI, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::Copy {
             dst: reg(RAX, 8),
@@ -74,4 +74,55 @@ fn a_store_through_an_absorbed_address_is_rendered() {
         },
     ]);
     assert!(closure.is_fully_proven(), "{closure:?}\n{text}");
+}
+
+/// `[rsi] = rdi` with `ordering`, then `rax = [rdi]` with `read`: the C, then its gaps' count.
+fn ordered_accesses(write: r2il::AccessOrdering, read: R2ILOp) -> (String, usize) {
+    let (text, _) = rendered(vec![
+        R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: reg(RSI, 8),
+            val: reg(RDI, 8),
+            ordering: write,
+        },
+        read,
+        R2ILOp::Return {
+            target: reg(RIP, 8),
+        },
+    ]);
+    let gaps = text.matches("EffectNotRendered").count();
+    (text, gaps)
+}
+
+fn load(ordering: r2il::AccessOrdering) -> R2ILOp {
+    R2ILOp::Load {
+        dst: reg(RAX, 8),
+        space: SpaceId::Ram,
+        addr: reg(RDI, 8),
+        ordering,
+    }
+}
+
+/// An ordered access is rendered with its ordering a gap beside the value (D842): a release
+/// store owes one, an acquire load or a linked load another, and a plain access none.
+#[test]
+fn an_ordered_access_owes_a_gap_beside_its_value_and_a_plain_one_none() {
+    use r2il::AccessOrdering::{Acquire, Plain, Release};
+    let linked = R2ILOp::LoadLinked {
+        dst: reg(RAX, 8),
+        space: SpaceId::Ram,
+        addr: reg(RDI, 8),
+        ordering: r2il::MemoryOrdering::Relaxed,
+    };
+    for (write, read, owed) in [
+        (Plain, load(Plain), 0),
+        (Release, load(Plain), 1),
+        (Plain, load(Acquire), 1),
+        (Plain, linked.clone(), 1),
+        (Release, linked, 2),
+    ] {
+        let (text, gaps) = ordered_accesses(write, read);
+        assert_eq!(gaps, owed, "{write:?}: {text}");
+        assert!(text.contains("r2sleigh_store_u64("), "{text}");
+    }
 }
