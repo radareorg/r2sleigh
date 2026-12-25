@@ -160,10 +160,14 @@ def compare(baseline: dict, cells: dict[str, dict]) -> tuple[list[str], list[str
         cell = cells.get(key)
         if cell is None:
             continue
-        regressions.extend(f"{key} {line}" for line in falls(before["correct"], cell, digest))
+        if "correct" in before:
+            regressions.extend(f"{key} {line}" for line in falls(before["correct"], cell, digest))
         for cls, was in before["facts"].items():
             now = cell["facts"].get(cls, dict.fromkeys(VERDICTS, 0))
-            if now["correct"] > was["correct"]:
+            # A cell recorded before its correct facts were (schema 2) keeps the count floor until re-recorded.
+            if "correct" not in before and now["correct"] < was["correct"]:
+                regressions.append(f"{key} {cls}: correct {was['correct']} -> {now['correct']}")
+            elif now["correct"] > was["correct"]:
                 gains.append(f"{key} {cls}: correct {was['correct']} -> {now['correct']}")
         held, now = Counter(before["silent"]), Counter(map(digest, cell["silent_facts"]))
         named = {digest(fact): fact for fact in cell["silent_facts"]}

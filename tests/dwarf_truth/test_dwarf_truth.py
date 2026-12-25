@@ -317,6 +317,13 @@ class TruthPerGradeTest(unittest.TestCase):
             self.assertEqual(gate, ["r: x86-64/O2/p fell: c4: correct -> marked under unlisted Written"], causes)
             self.assertEqual(len(ratchet), 1)
 
+    def test_a_cell_recorded_without_its_correct_facts_keeps_the_count_floor(self) -> None:
+        recorded = grade.recorded(cell(5, []))
+        del recorded["correct"]
+        head = self.head(("c4", ["MayHandOn"]))
+        self.assertEqual(grade.compare({"cells": {self.KEY: recorded}}, {self.KEY: head})[0],
+                         ["x86-64/O2/p signature.return: correct 5 -> 4"])
+
     def test_a_fall_into_missing_fails(self) -> None:
         self.assertEqual(self.judged(cell(4, [], missing=1))[0], ["r: x86-64/O2/p fell: c4: correct -> missing"])
 

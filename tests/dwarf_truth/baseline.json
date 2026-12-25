@@ -1,6 +1,6 @@
 {
- "schema": 2,
- "harness": "468bce57db29615a37822ae7abad0d49ce90e2dcf2e01a8cbdccb618fc03b94a",
+ "schema": 3,
+ "harness": "d7dc6eb53d393b68e15fcbe659febe95a0b1e6fb0ab45968d549d9f9490f2a9f",
  "toolchain": {
   "gcc aarch64": "aarch64-linux-gnu-gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
   "gcc x86-64": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
@@ -44,7 +44,8 @@
   "GRADER review: the bytes DWARF leaves unstated are local (a bit-field's own bytes, a flexible member's tail), so a recovered member over padding or past the size stays silent beside an unrelated bit-field; a full run of every cell under the parent and this harness on one r2s (round-20 ceb521bb6) moves 0 cells",
   "GRADER review: a zero-size member not last states no byte, a nested flexible tail stops at its member's end unless it is the outer tail, a bit-field of no stated size refuses the layout; a full run of every cell under the parent (470662be7) and this harness on one r2s (round-20 ceb521bb6) moves 0 cells",
   "GATE (ruling 2026-12-24): r2s's struct is laid out as the x86-64 SysV and AAPCS64 compilers lay it (arrays at their element's alignment, nested structs aligned to their strictest member, padded and flattened in place), checked against cc's and clang's offsetof; the members before one the gate cannot lay out are graded; a full run of every cell under the parent and this harness on one r2s (round-20 ecc510f96) moves 0 cells",
-  "GRADER review (Codex on #539): an array's extent is every subrange's, so int a[2][3] is 24 bytes, and an inner dimension of no bound refuses the layout; a scalar array member stated whole or element by element at its element's offsets and width is graded by its innermost element's type. Rebased on round-20 ecc510f96: this is round-20's baseline (its D779 S3 re-record included, which the earlier rebase had dropped) with only the moves this PR's harness makes against round-20's harness on one r2s (round-20 ecc510f96) applied: 106 cells, signature.param_type +368 correct +904 marked -1272 silently_wrong; struct.member +287 correct +5 marked -276 silently_wrong -16 missing; 0 facts newly silent"
+  "GRADER review (Codex on #539): an array's extent is every subrange's, so int a[2][3] is 24 bytes, and an inner dimension of no bound refuses the layout; a scalar array member stated whole or element by element at its element's offsets and width is graded by its innermost element's type. Rebased on round-20 ecc510f96: this is round-20's baseline (its D779 S3 re-record included, which the earlier rebase had dropped) with only the moves this PR's harness makes against round-20's harness on one r2s (round-20 ecc510f96) applied: 106 cells, signature.param_type +368 correct +904 marked -1272 silently_wrong; struct.member +287 correct +5 marked -276 silently_wrong -16 missing; 0 facts newly silent",
+  "Q11 (GATE, ruling 2026-12-25): truth per grade; a recorded correct fact may fall only to marked under a cause from the closed list (MayHandOn, OpenEdges, Mixed, Exhausted, doc/adr-dwarf-truth.md \"Falls\"), by fact, and the base-vs-head silent gate applies the same rule; the schema records each correct fact's id, and a cell recorded before (all of these) keeps its count floor until it is re-recorded; a full run of every cell under the parent (8f04559de) and this harness on one r2s (round-20 8f04559de) moves 0 cells, so no count, silent fact or correct floor is re-recorded"
  ],
  "cells": {
   "aarch64/O0/bzip2": {
