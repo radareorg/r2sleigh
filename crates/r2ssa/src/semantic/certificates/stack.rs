@@ -202,7 +202,7 @@ pub(crate) fn collect_callee_stack_allocation_certificates<'a>(
         graph.op_insts(block.id).iter().any(|inst| {
             graph
                 .op(*inst)
-                .is_some_and(|op| op.semantics().stated_memory().is_none())
+                .is_some_and(|op| op.memory_effect().stated().is_none())
         })
     });
     let explicit_contract = SourceStackAllocationContract::new(contract.growth());
@@ -906,7 +906,7 @@ pub(crate) fn collect_stack_geometry_certificate(
         // Only a load or store spells its address as access syntax; a linked load or conditional
         // store hands the address on as a value, which stays a use of its own.
         let spelled_as_access = matches!(&inst.payload, InstPayload::Op(op)
-            if (op.semantics().stated_memory())
+            if (op.memory_effect().stated())
                 .and_then(crate::MemoryEffect::cell)
                 .is_some_and(|cell| cell.is_plain()));
         if exact_stack_object

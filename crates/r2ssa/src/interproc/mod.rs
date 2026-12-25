@@ -2301,7 +2301,7 @@ fn collect_local_summary_facts_with_obligation_authority(
                     &out.call_observations,
                 ));
             }
-            let effect = match semantics.placed() {
+            let effect = match semantics.memory.placed() {
                 Ok(effect) => effect,
                 // A call's effects are its callee's, summarized from the call sites above.
                 Err(Some(UnplacedEffect::Callee)) => continue,

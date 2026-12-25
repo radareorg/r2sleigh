@@ -2100,7 +2100,8 @@ pub(crate) fn evidenced_stack_roots(
     for (_, op) in ops() {
         let semantics = op.semantics();
         let cell = semantics
-            .stated_memory()
+            .memory
+            .stated()
             .and_then(crate::MemoryEffect::cell);
         let Some(addr) = cell.and_then(|cell| (cell.space == SpaceId::Ram).then_some(*cell.addr))
         else {

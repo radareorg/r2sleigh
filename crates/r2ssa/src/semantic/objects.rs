@@ -42,7 +42,7 @@ pub(crate) fn collect_access_summaries(
             let op = &graph.named_op(op);
             let mut uses = Vec::new();
             let mut defs = Vec::new();
-            match op.semantics().placed() {
+            match op.memory_effect().placed() {
                 Ok(effect) => match *effect {
                     crate::MemoryEffect::Cell(cell) => {
                         let location = memory_location_for_addr(

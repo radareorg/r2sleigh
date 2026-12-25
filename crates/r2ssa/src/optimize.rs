@@ -539,7 +539,7 @@ fn after_unmodelled_effects(func: &SSAFunction) -> FxHashSet<u64> {
 
 /// Whether it writes registers no operand names, so no SSA definition holds what they hold after.
 pub(super) fn writes_unstated(op: &Op) -> bool {
-    op.semantics().registers.writes == crate::RegisterWrites::Unstated
+    op.register_effect().writes == crate::RegisterWrites::Unstated
 }
 
 /// Wegman and Zadeck's sparse conditional constants over the function's

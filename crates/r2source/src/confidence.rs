@@ -607,11 +607,13 @@ impl Confidence {
     }
 
     /// How strongly the fact is known.
+    #[inline]
     pub const fn grade(&self) -> Grade {
         self.basis.grade()
     }
 
     /// How strongly the fact holds with no premise granted: a premise caps it at assumed (D836).
+    #[inline]
     pub fn ungranted_grade(&self) -> Grade {
         if self.premises.is_empty() {
             self.grade()
@@ -796,6 +798,7 @@ impl<T, R> Known<T, R> {
     }
 
     /// The value, where it holds granting nothing: no premise, and a basis above a convention.
+    #[inline]
     pub fn value(&self) -> Option<&T> {
         match self {
             Self::Held(held) if held.confidence.ungranted_grade() < Grade::Assumed => {
@@ -819,6 +822,7 @@ impl<T, R> Known<T, R> {
     }
 
     /// How strongly the fact is known granting nothing: a premise grades it assumed at best.
+    #[inline]
     pub fn grade(&self) -> Grade {
         match self {
             Self::Held(held) => held.confidence.ungranted_grade(),

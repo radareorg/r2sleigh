@@ -537,8 +537,8 @@ impl SSAFunction {
         let entry_stack_roots_are_stable = self.blocks().iter().all(|block| {
             block.ops().iter().all(|op| {
                 let semantics = op.semantics();
-                match semantics.memory {
-                    r2source::Known::Unknown(crate::UnplacedEffect::UserOperation { .. }) => {
+                match semantics.memory.placed() {
+                    Err(Some(crate::UnplacedEffect::UserOperation { .. })) => {
                         writes_no_frame_carrier(op.dst())
                     }
                     _ if semantics.is_undescribed() => false,

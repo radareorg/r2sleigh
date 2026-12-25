@@ -963,7 +963,7 @@ pub(crate) fn reaching_stack_slot_value(
                 }
                 return Some(src);
             }
-            _ if op.semantics().stated_memory().is_none() && !query.promoted => {
+            _ if op.memory_effect().stated().is_none() && !query.promoted => {
                 r2il::refusal_evidence!(
                     "call-argument-stack-store",
                     "({block_addr:#x}) an earlier unplaced effect stands between the argument slot at {} and the call",

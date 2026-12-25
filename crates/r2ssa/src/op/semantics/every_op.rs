@@ -513,25 +513,25 @@ proptest! {
         let ssa = lowered(&op);
         let semantics = ssa.semantics();
         let kinds = |kind| op.memory_accesses().any(|access| access.kind == kind);
-        prop_assert_eq!(semantics.states_read(), kinds(AccessKind::Read), "{:?}", op);
-        prop_assert_eq!(semantics.states_write(), kinds(AccessKind::Write), "{:?}", op);
+        prop_assert_eq!(semantics.memory.states_read(), kinds(AccessKind::Read), "{:?}", op);
+        prop_assert_eq!(semantics.memory.states_write(), kinds(AccessKind::Write), "{:?}", op);
         // One stated address per distinct address r2il accesses through, in its space and width.
         let mut accessed: Vec<_> = op.memory_accesses().map(|access| (access.addr, access.space)).collect();
         accessed.dedup();
-        let addresses: Vec<_> = (semantics.stated_memory().into_iter())
+        let addresses: Vec<_> = (semantics.memory.stated().into_iter())
             .flat_map(MemoryEffect::addresses)
             .map(|(addr, space)| (addr.size, space))
             .collect();
         let accessed_spaces: Vec<_> = accessed.iter().map(|(addr, space)| (addr.size, *space)).collect();
         prop_assert_eq!(addresses, accessed_spaces, "{:?}", op);
-        if let Some(cell) = semantics.stated_memory().and_then(MemoryEffect::cell) {
+        if let Some(cell) = semantics.memory.stated().and_then(MemoryEffect::cell) {
             prop_assert!(op.memory_accesses().all(|access| !access.repeated && access.size == cell.width.size), "{:?}", op);
         }
         let repeated = op.memory_accesses().any(|access| access.repeated);
-        prop_assert_eq!(matches!(semantics.stated_memory(), Some(MemoryEffect::Block(_))), repeated, "{:?}", op);
-        prop_assert_eq!(semantics.writes_unstated(), op.writes_unstated(), "{:?}", op);
+        prop_assert_eq!(matches!(semantics.memory.stated(), Some(MemoryEffect::Block(_))), repeated, "{:?}", op);
+        prop_assert_eq!(semantics.memory.writes_unstated(), op.writes_unstated(), "{:?}", op);
         if op.writes_unstated() {
-            prop_assert!(semantics.stated_memory().is_none(), "{:?}", op);
+            prop_assert!(semantics.memory.stated().is_none(), "{:?}", op);
         }
     }
 
@@ -592,7 +592,7 @@ proptest! {
             Faults::OnAccess
         } else if divides {
             Faults::OnZeroDivisor
-        } else if semantics.stated_memory().is_none() {
+        } else if semantics.memory.stated().is_none() {
             Faults::Unstated
         } else {
             Faults::Never

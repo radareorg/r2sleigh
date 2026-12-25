@@ -3824,13 +3824,13 @@ fn dependents_of(
 /// Whether an operation's output may be a value memory gives back: a read, or an unplaced effect.
 fn from_memory(op: &crate::SSAOp<crate::ValueId>) -> bool {
     let semantics = op.semantics();
-    semantics.states_read() || semantics.unplaced_over_operands()
+    semantics.memory.states_read() || semantics.memory.unplaced_over_operands()
 }
 
 /// Whether an operation may write what it reads to memory: a write, or an unplaced effect.
 fn to_memory(op: &crate::SSAOp<crate::ValueId>) -> bool {
     let semantics = op.semantics();
-    semantics.states_write() || semantics.unplaced_over_operands()
+    semantics.memory.states_write() || semantics.memory.unplaced_over_operands()
 }
 
 /// Under shared positions (Microsoft x64), each argument register by the position it names among

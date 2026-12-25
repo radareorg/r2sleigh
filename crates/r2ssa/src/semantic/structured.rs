@@ -196,7 +196,7 @@ pub(crate) fn collect_structured_memory_access_facts(
             let op = &graph.named_op(op);
             let mut ordinal = 0u32;
             let semantics = op.semantics();
-            let cell = match semantics.stated_memory() {
+            let cell = match semantics.memory.stated() {
                 Some(crate::MemoryEffect::Cell(cell)) => *cell,
                 // A block's open span is D823's to record; an order or no effect has no cell.
                 Some(
