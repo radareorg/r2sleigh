@@ -267,10 +267,14 @@ fn buildinfo_version<'m>(
     }))
 }
 
-/// A uvarint (Go's `encoding/binary`) and the bytes it took; `None` past ten bytes or the end.
+/// A uvarint (Go's `encoding/binary`) and the bytes it took; `None` past ten bytes, the end, or
+/// past 64 bits (a tenth byte above 1, as `binary.Uvarint` refuses).
 fn uvarint(bytes: &[u8]) -> Option<(u64, usize)> {
     let mut value = 0u64;
-    for (index, byte) in bytes.iter().take(10).enumerate() {
+    for (index, &byte) in bytes.iter().take(10).enumerate() {
+        if index == 9 && byte > 1 {
+            return None;
+        }
         value |= u64::from(byte & 0x7f) << (7 * index);
         if byte & 0x80 == 0 {
             return Some((value, index + 1));
@@ -967,6 +971,16 @@ mod tests {
         assert_eq!(
             buildinfo_version(&long, &|_, _| None),
             Some(Built::AbiUndecided)
+        );
+        // A length past 64 bits is malformed and states no version.
+        let mut overflow = b"\xff Go buildinf:\x08\x02".to_vec();
+        overflow.resize(32, 0);
+        overflow.extend([0x88, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02]);
+        overflow.extend(b"go1.18.1");
+        assert_eq!(buildinfo_version(&overflow, &|_, _| None), None);
+        assert_eq!(
+            uvarint(&[0xff; 9].iter().chain(&[1]).copied().collect::<Vec<_>>()),
+            Some((u64::MAX, 10))
         );
         // A pointed version is read whole up to 1 KiB; a longer one decides no ABI.
         let mut pointed = b"\xff Go buildinf:\x08\x00".to_vec();
