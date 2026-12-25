@@ -2144,7 +2144,8 @@ impl<'a> ObjectModelBuilder<'a> {
             };
             let semantics = op.semantics();
             if let Some(cell) = semantics
-                .stated_memory()
+                .memory
+                .stated()
                 .and_then(crate::MemoryEffect::cell)
             {
                 let _ = self.object_for_address_value(graph, *cell.addr, cell.space);

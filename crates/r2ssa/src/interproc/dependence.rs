@@ -298,7 +298,7 @@ impl FormalDependence {
                 .fold(0, |left, right| left | right)
         };
         // A value read from memory is what was stored there; an atomic's also folds its operands.
-        let cell = semantics.stated_memory().and_then(MemoryEffect::cell);
+        let cell = semantics.memory.stated().and_then(MemoryEffect::cell);
         match cell.and_then(|cell| Some((cell.read.exactly()?, cell.write.happens()))) {
             Some((dst, false)) => self.reloaded_bits(prepared, *dst),
             Some((dst, true)) => self.reloaded_bits(prepared, *dst) | operands(),
@@ -362,7 +362,7 @@ impl FrameTraffic {
                     continue;
                 };
                 // A block's open span is D823's to place; no other effect has a cell.
-                let Some(cell) = op.semantics().stated_memory().and_then(MemoryEffect::cell) else {
+                let Some(cell) = op.memory_effect().stated().and_then(MemoryEffect::cell) else {
                     continue;
                 };
                 let (addr, space) = (cell.addr, cell.space);

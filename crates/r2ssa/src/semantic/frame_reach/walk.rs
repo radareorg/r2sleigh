@@ -2640,7 +2640,7 @@ impl<'a> Walker<'a> {
 /// The addresses an access other than a plain load or store reads (`r2ssa::OpSemantics`).
 fn memory_addresses(op: &SSAOp<VarId>) -> Option<Vec<VarId>> {
     let semantics = op.semantics();
-    let addresses = (semantics.stated_memory().into_iter())
+    let addresses = (semantics.memory.stated().into_iter())
         .flat_map(|effect| effect.addresses())
         .map(|(addr, _)| *addr)
         .collect::<Vec<_>>();

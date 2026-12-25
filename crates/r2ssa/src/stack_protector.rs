@@ -211,7 +211,7 @@ fn guard_written(func: &SSAFunction, defs: &Definitions, guard: Guard<'_>) -> bo
     (func.block_addrs().iter())
         .filter_map(|addr| func.get_block(*addr))
         .flat_map(|block| block.sited())
-        .any(|(_, op)| match op.semantics().placed() {
+        .any(|(_, op)| match op.memory_effect().placed() {
             Ok(effect) => match *effect {
                 MemoryEffect::Cell(cell) if cell.write.happens() => {
                     let address = defs.affine(func, *cell.addr);

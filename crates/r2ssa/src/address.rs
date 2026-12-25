@@ -593,7 +593,7 @@ impl<'a> AddressCollector<'a> {
             return;
         };
         let semantics = op.semantics();
-        match semantics.stated_memory() {
+        match semantics.memory.stated() {
             Some(crate::MemoryEffect::Cell(cell)) if cell.write.happens() => {
                 // A guarded, conditional or computed write states no slot's value, only replaces
                 // what it may overlap.

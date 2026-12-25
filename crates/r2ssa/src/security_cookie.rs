@@ -224,7 +224,7 @@ fn inert(op: &SSAOp<VarId>) -> bool {
     };
     let registers = semantics.registers.reads != RegisterReads::Unstated
         && semantics.registers.writes != RegisterWrites::Unstated;
-    control && registers && semantics.keeps_memory()
+    control && registers && semantics.memory.keeps_memory()
 }
 
 /// Record compiler-inserted each call to a proven check handed the prologue's saved
