@@ -365,7 +365,8 @@ mod tests {
         assert!(!is_value(&SSAOp::Load {
             dst,
             space: SpaceId::Ram,
-            addr: a
+            addr: a,
+            ordering: r2il::AccessOrdering::Plain,
         }));
     }
 
@@ -379,10 +380,10 @@ mod tests {
             b: Varnode::constant(0x10, 8),
         });
         entry.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x20, 8),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         entry.push(R2ILOp::IntLessEqual {
             dst: Varnode::unique(0x30, 1),

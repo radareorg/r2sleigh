@@ -926,11 +926,13 @@ mod tests {
             dst: r2ssa::SSAVar::new("dst", 1, 4),
             space: SpaceId::Ram,
             addr: r2ssa::SSAVar::new("addr", 1, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let custom = ssa_op_to_info(&r2ssa::SSAOp::Load {
             dst: r2ssa::SSAVar::new("dst", 1, 4),
             space: SpaceId::Custom(7),
             addr: r2ssa::SSAVar::new("addr", 1, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let ram = serde_json::to_value(ram).expect("RAM SSA info");
         let custom = serde_json::to_value(custom).expect("Custom SSA info");

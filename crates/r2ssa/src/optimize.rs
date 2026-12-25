@@ -3006,10 +3006,10 @@ mod sccp_tests {
             size: 4,
             ops: vec![
                 R2ILOp::Load {
-                    ordering: r2il::AccessOrdering::Plain,
                     dst: make_reg(8, 8),
                     space: SpaceId::Ram,
                     addr: make_reg(0, 8),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::Return {
                     target: make_ram(0, 8),

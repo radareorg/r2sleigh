@@ -165,3 +165,39 @@ fn a_read_through_a_select_of_frame_addresses_leaves_a_slot_below_a_save_promota
     let promoted = artifact.artifact().function().promoted_slots();
     assert_eq!(promoted.len(), 2, "{promoted:?}");
 }
+
+/// `mov eax, [rip + 1]; ret` over four bytes the program never writes: the load folds into the
+/// constant they hold (ROADMAP P5), and with no bytes captured it stays a load.
+#[test]
+fn a_load_of_captured_read_only_bytes_folds_to_their_constant() {
+    let loads = |read_only: Vec<(u64, Vec<u8>)>| {
+        let bytes = vec![0x8b, 0x05, 0x01, 0x00, 0x00, 0x00, 0xc3];
+        let block = r2source::native::NativeBlock {
+            address: 0x1000,
+            bytes,
+            successors: Vec::new(),
+            switch: None,
+            unresolved: false,
+        };
+        let (lifted, arch) = super::restate::captured_over(vec![block], Vec::new(), read_only);
+        let artifact = TrustedSsaArtifact::prepare_with_callee_interfaces(
+            lifted,
+            Some(&arch),
+            &SsaExecutionControl::default(),
+            &CalleeEvidence::default(),
+            &BTreeSet::new(),
+        )
+        .expect("a preparation");
+        let graph = artifact.artifact().graph();
+        // `ret`'s load of the return address stays; the word's is the one that folds.
+        let folded = |inst: &crate::graph::GraphInst| match inst.payload {
+            crate::InstPayload::Op(crate::SSAOp::Copy { src, .. }) => {
+                graph.values[src.0 as usize].var.constant_bits() == Some(0x1122_3344)
+            }
+            _ => false,
+        };
+        graph.insts.iter().any(folded)
+    };
+    assert!(loads(vec![(0x1007, vec![0x44, 0x33, 0x22, 0x11])]));
+    assert!(!loads(Vec::new()));
+}

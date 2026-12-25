@@ -975,6 +975,7 @@ pub(crate) fn reaching_stack_slot_value(
                 space: SpaceId::Ram,
                 addr,
                 val,
+                ..
             } if !query.promoted => {
                 let Some(root) = resolve_entry_stack_root(prep, addr) else {
                     r2il::refusal_evidence!(
@@ -3935,13 +3936,12 @@ mod tests {
     /// any fixed depth, and the zero written over it is still the protector's scrub.
     #[test]
     fn the_scrub_is_found_at_the_end_of_a_long_lane_chain() {
-        let rax = Varnode::register(0, 8);
-        let mut block = R2ILBlock::new(0x1000, 4);
+        let (rax, mut block) = (Varnode::register(0, 8), R2ILBlock::new(0x1000, 4));
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x10, 8),
             space: SpaceId::Ram,
             addr: Varnode::constant(0x9000, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let mut from = Varnode::unique(0x10, 8);
         for step in 1..=5_u64 {

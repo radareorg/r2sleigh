@@ -642,7 +642,9 @@ impl<'a> AddressCollector<'a> {
                         _ => Derived::Not,
                     }),
                 InstPayload::Op(
-                    SSAOp::Load { dst, space, addr }
+                    SSAOp::Load {
+                        dst, space, addr, ..
+                    }
                     | SSAOp::LoadLinked {
                         dst, space, addr, ..
                     },
@@ -1050,16 +1052,16 @@ mod tests {
             b: Varnode::constant(8, 8),
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
             val: Varnode::register(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x20, 8),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::IntMult {
             dst: Varnode::unique(0x30, 8),
@@ -1102,10 +1104,10 @@ mod tests {
             b: Varnode::constant(0x38, 8),
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x20, 8),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::IntAdd {
             dst: Varnode::unique(0x30, 8),
@@ -1113,10 +1115,10 @@ mod tests {
             b: Varnode::constant(0x10, 8),
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x40, 8),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x30, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let artifact = SsaArtifact::for_symbolic_with_interface(&[block], Some(&arch), interface)
             .expect("artifact");
@@ -1238,28 +1240,28 @@ mod tests {
             b: Varnode::constant(8, 8),
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
             val: Varnode::register(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x20, 8),
             space: SpaceId::Custom(7),
             addr: Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Custom(7),
             addr: Varnode::unique(0x10, 8),
             val: Varnode::register(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x28, 8),
             space: SpaceId::Custom(7),
             addr: Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Return {
             target: Varnode::register(24, 8),
@@ -1341,22 +1343,22 @@ mod tests {
             b: Varnode::constant(8, 8),
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
             val: Varnode::register(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x20, 4),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x28, 8),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let artifact = SsaArtifact::for_decompile_with_interface(&[block], Some(&arch), interface)
             .expect("decompile artifact");
@@ -1456,16 +1458,16 @@ mod tests {
             src: Varnode::register(8, 4),
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x20, 1),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x28, 1),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x18, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let artifact = SsaArtifact::for_decompile_with_interface(&[block], Some(&arch), interface)
             .expect("artifact");
@@ -1505,10 +1507,10 @@ mod tests {
             b: Varnode::unique(0x20, 8),
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x30, 4),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x28, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let artifact = SsaArtifact::for_decompile_with_interface(
             &[block],
@@ -1551,10 +1553,10 @@ mod tests {
             b: Varnode::unique(0x18, 8),
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x28, 1),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x20, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let artifact = SsaArtifact::for_decompile_with_interface(
             &[block],
@@ -1609,16 +1611,16 @@ mod tests {
             b: Varnode::constant(16, 8),
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x20, 8),
             val: Varnode::register(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x30, 8),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x20, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Copy {
             dst: Varnode::unique(0x38, 8),
@@ -1635,16 +1637,16 @@ mod tests {
             b: Varnode::unique(0x40, 8),
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::register(16, 8),
             val: Varnode::unique(0x50, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x60, 8),
             space: SpaceId::Ram,
             addr: Varnode::register(16, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::IntAdd {
             dst: Varnode::unique(0x70, 8),
@@ -1652,16 +1654,16 @@ mod tests {
             b: Varnode::constant(16, 8),
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x70, 8),
             val: Varnode::constant(1, 4),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x80, 8),
             space: SpaceId::Ram,
             addr: Varnode::register(16, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::IntAdd {
             dst: Varnode::unique(0x90, 8),
@@ -1669,10 +1671,10 @@ mod tests {
             b: Varnode::constant(4, 8),
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0xa0, 2),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x90, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
 
         let artifact = SsaArtifact::for_decompile(&[block], Some(&arch)).expect("artifact");
@@ -1700,10 +1702,10 @@ mod tests {
             b: Varnode::constant(8, 8),
         });
         entry.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::register(16, 8),
             val: Varnode::register(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         entry.push(R2ILOp::Branch {
             target: Varnode::constant(0x1004, 8),
@@ -1711,10 +1713,10 @@ mod tests {
 
         let mut header = R2ILBlock::new(0x1004, 4);
         header.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x10, 8),
             space: SpaceId::Ram,
             addr: Varnode::register(16, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         header.push(R2ILOp::CBranch {
             target: Varnode::constant(0x100c, 8),
@@ -1775,10 +1777,10 @@ mod tests {
             b: Varnode::constant(16, 8),
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x30, 8),
             val: Varnode::constant(0, 4),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::IntAdd {
             dst: Varnode::unique(0x40, 8),
@@ -1786,10 +1788,10 @@ mod tests {
             b: Varnode::constant(4, 8),
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x50, 2),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x40, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let artifact = SsaArtifact::for_decompile_with_interface(
             &[block],
@@ -1830,16 +1832,16 @@ mod tests {
         let arch = aarch64_two_arg_arch();
         let mut block = R2ILBlock::new(0x1000, 4);
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::register(0, 8),
             val: Varnode::constant(0x42, 1),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x10, 1),
             space: SpaceId::Ram,
             addr: Varnode::register(8, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let artifact = SsaArtifact::for_decompile_with_interface(
             &[block],
@@ -1929,34 +1931,34 @@ mod tests {
         frame_address(&mut block, 0x18, 16);
         frame_address(&mut block, 0x30, 4);
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
             val: Varnode::register(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x18, 8),
             val: Varnode::register(8, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x20, 8),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x30, 8),
             val: Varnode::register(8, 4),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x28, 8),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let interface = spilled_parameter_interface(b"overlapping-spill-store");
         let artifact = SsaArtifact::for_decompile_with_interface(&[block], Some(&arch), interface)
@@ -1973,16 +1975,16 @@ mod tests {
         let mut block = R2ILBlock::new(0x1100, 4);
         frame_address(&mut block, 0x10, 8);
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
             val: Varnode::register(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x20, 8),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Copy {
             dst: Varnode::register(8, 8),
@@ -1992,10 +1994,10 @@ mod tests {
             target: Varnode::constant(0x2000, 8),
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x28, 8),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let interface = spilled_parameter_interface(b"call-written-spill");
         let artifact = SsaArtifact::for_decompile_with_interface(&[block], Some(&arch), interface)
@@ -2030,10 +2032,10 @@ mod tests {
             b: Varnode::constant(8, 8),
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
             val: Varnode::register(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         extra(&mut block);
         let (dst, addr) = (Varnode::unique(0x28, 8), Varnode::unique(0x10, 8));
@@ -2047,10 +2049,10 @@ mod tests {
             }
         } else {
             R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst,
                 space: SpaceId::Ram,
                 addr,
+                ordering: r2il::AccessOrdering::Plain,
             }
         });
         after.into_iter().for_each(|op| block.push(op));
@@ -2078,10 +2080,10 @@ mod tests {
             }
         } else {
             R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr,
                 val,
+                ordering: r2il::AccessOrdering::Plain,
             }
         });
     }
@@ -2144,10 +2146,10 @@ mod tests {
                 b: Varnode::register(8, 8),
             });
             block.push(R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: Varnode::unique(0x60, 8),
                 val: Varnode::constant(0, 8),
+                ordering: r2il::AccessOrdering::Plain,
             });
         };
         assert_eq!(spill_then(unplaced, false), None);
@@ -2159,10 +2161,10 @@ mod tests {
             });
             frame_address(block, 0x60, 8);
             block.push(R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: Varnode::unique(0x60, 8),
                 val: Varnode::constant(0, 8),
+                ordering: r2il::AccessOrdering::Plain,
             });
         };
         assert_eq!(spill_then(realigned, false), None);
@@ -2173,10 +2175,10 @@ mod tests {
     #[test]
     fn a_spill_survives_only_what_the_frame_walk_proves_leaves_it_alone() {
         let narrow = || R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x70, 4),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
         };
         let user_op = |inputs| R2ILOp::CallOther {
             output: None,
@@ -2184,10 +2186,10 @@ mod tests {
             inputs,
         };
         let respill = || R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
             val: Varnode::register(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         };
         let then = |ops: Vec<R2ILOp>| {
             spill_then(|block| ops.into_iter().for_each(|op| block.push(op)), false)
@@ -2245,10 +2247,10 @@ mod tests {
             }))
         };
         let narrow = || R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x70, 4),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
         };
         let then = |ops: Vec<R2ILOp>| {
             spill_then(|block| ops.into_iter().for_each(|op| block.push(op)), false)
@@ -2279,10 +2281,10 @@ mod tests {
         };
         // A narrower read keeps the slot in memory, where the reload reads it.
         let narrow = || R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x70, 4),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
         };
         let then = |op: R2ILOp| {
             spill_then(
@@ -2300,10 +2302,10 @@ mod tests {
     #[test]
     fn a_spill_in_the_callers_area_does_not_survive_a_call() {
         let narrow = R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x70, 4),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
         };
         let user_op = R2ILOp::CallOther {
             output: None,

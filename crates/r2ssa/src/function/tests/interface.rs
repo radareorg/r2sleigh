@@ -30,10 +30,10 @@ fn tail_slot_identity_unifies_direct_ram_and_loaded_register_targets() {
         b: displacement,
     });
     through_register.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: loaded.clone(),
         space: r2il::SpaceId::Ram,
         addr: address,
+        ordering: r2il::AccessOrdering::Plain,
     });
     through_register.push(R2ILOp::Copy {
         dst: pc.clone(),
@@ -88,10 +88,10 @@ fn a_call_leaves_the_stack_pointer_where_the_convention_says_it_found_it() {
             b: make_const(8, 8),
         });
         ops.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: rsp.clone(),
             val: make_const(instr_addr + 5, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         ops.push(R2ILOp::Call {
             target: make_ram(0x401000, 8),
@@ -492,10 +492,10 @@ fn prepared_certificates_index_call_args_memory_and_returns() {
                 src: make_const(7, 8),
             },
             R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: make_reg(0x80, 8),
                 space: SpaceId::Ram,
                 addr: make_const(0x5000, 8),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::Call {
                 target: make_const(0x2000, 8),
@@ -731,10 +731,10 @@ fn a_convention_with_no_argument_registers_reads_the_area_it_passes_on() {
             b: make_const(8, 8),
         },
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: sp.clone(),
             val: make_reg(8, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::IntSub {
             dst: sp.clone(),
@@ -742,10 +742,10 @@ fn a_convention_with_no_argument_registers_reads_the_area_it_passes_on() {
             b: make_const(8, 8),
         },
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: sp,
             val: make_const(0x100d, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::Call {
             target: make_ram(0x2000, 8),

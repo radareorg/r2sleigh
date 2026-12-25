@@ -92,6 +92,15 @@ pub(super) fn captured(
     blocks: Vec<r2source::native::NativeBlock>,
     calls: Vec<r2source::native::NativeCall>,
 ) -> (r2sleigh_lift::TrustedLiftedFunction, crate::Arch) {
+    captured_over(blocks, calls, Vec::new())
+}
+
+/// [`captured`], with the bytes the program never writes at each address the body loads from.
+pub(super) fn captured_over(
+    blocks: Vec<r2source::native::NativeBlock>,
+    calls: Vec<r2source::native::NativeCall>,
+    read_only: Vec<(u64, Vec<u8>)>,
+) -> (r2sleigh_lift::TrustedLiftedFunction, crate::Arch) {
     let embedded = r2sleigh_lift::embedded_machine("x86-64").expect("an x86-64 machine");
     let machine = amd64(&embedded);
     let function = r2source::native::NativeFunction {
@@ -101,7 +110,7 @@ pub(super) fn captured(
         calls,
         string_literals: Vec::new(),
         immutable_literals: Vec::new(),
-        read_only: Vec::new(),
+        read_only,
         load: r2abi::statement::LoadBase::Unstated,
         data_symbols: Vec::new(),
         data_types: None,

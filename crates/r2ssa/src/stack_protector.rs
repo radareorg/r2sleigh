@@ -807,10 +807,10 @@ pub(crate) mod tests {
 
     fn load(dst: Varnode, addr: Varnode) -> R2ILOp {
         R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst,
             space: SpaceId::Ram,
             addr,
+            ordering: r2il::AccessOrdering::Plain,
         }
     }
 
@@ -830,17 +830,17 @@ pub(crate) mod tests {
             b: Varnode::constant(8, 8),
         });
         entry.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x20, 8),
             val: Varnode::register(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         if overwrite {
             entry.push(R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: Varnode::unique(0x10, 8),
                 val: Varnode::register(0x38, 8),
+                ordering: r2il::AccessOrdering::Plain,
             });
         }
         entry.push(R2ILOp::Return {
@@ -919,10 +919,10 @@ pub(crate) mod tests {
                 at,
             ));
             entry.push(R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: Varnode::unique(0x10, 8),
                 val: Varnode::register(0x38, width),
+                ordering: r2il::AccessOrdering::Plain,
             });
             let func = function(&[entry]);
             guard_written(&func, &Definitions::of(&func), Guard::Slot(&guard))
@@ -954,10 +954,10 @@ pub(crate) mod tests {
             };
             entry.push(add(Varnode::unique(0x10, 8), base, at));
             entry.push(R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: Varnode::unique(0x10, 8),
                 val: Varnode::register(0x38, width),
+                ordering: r2il::AccessOrdering::Plain,
             });
             let func = function(&[entry]);
             guard_written(&func, &Definitions::of(&func), Guard::Linked(&copy))
@@ -990,19 +990,19 @@ pub(crate) mod tests {
         block.push(add(Varnode::unique(0x30, 8), rsp.clone(), 24));
         block.push(load(Varnode::register(0x10, 8), Varnode::unique(0x30, 8)));
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x30, 8),
             val: Varnode::register(0x38, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         // Read by an inserted load and an inserted store: only inserted operations read it.
         block.push(add(Varnode::unique(0x40, 8), rsp, 32));
         block.push(load(Varnode::register(0x30, 8), Varnode::unique(0x40, 8)));
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x40, 8),
             val: Varnode::register(0x38, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let func = function(&[block]);
         let ops = ops(&func);
@@ -1057,10 +1057,10 @@ pub(crate) mod tests {
             b: Varnode::constant(8, 8),
         });
         entry.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x20, 8),
             val: Varnode::register(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         entry.push(R2ILOp::Branch {
             target: Varnode::ram(0x1010, 8),
@@ -1124,10 +1124,10 @@ pub(crate) mod tests {
             b: Varnode::constant(8, 8),
         });
         entry.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x20, 8),
             val: Varnode::register(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         entry.push(load(Varnode::register(0x10, 8), Varnode::unique(0x20, 8)));
         entry.push(add(

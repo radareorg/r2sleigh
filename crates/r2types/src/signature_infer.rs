@@ -945,10 +945,10 @@ mod tests {
             r2il::Varnode::constant(5, 8),
         ));
         block.push(r2il::R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::register(0, 8),
             val: r2il::Varnode::unique(0x40, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let slot = r2ssa::SourceStackSlotSpec::new_local(
             r2ssa::StackAddressBase::StackPointer,
@@ -994,22 +994,22 @@ mod tests {
             b: r2il::Varnode::constant(8, 8),
         });
         block.push(r2il::R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: r2il::Varnode::unique(0x20, 1),
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::register(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(r2il::R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::unique(0x10, 8),
             val: r2il::Varnode::unique(0x20, 1),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(r2il::R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: r2il::Varnode::unique(0x30, 1),
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(r2il::R2ILOp::IntZExt {
             dst: r2il::Varnode::unique(0x40, 4),
@@ -1017,10 +1017,10 @@ mod tests {
         });
         // The widened byte is observed: a dead extension states no sign (D265).
         block.push(r2il::R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::register(8, 8),
             val: r2il::Varnode::unique(0x40, 4),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let prepared = aarch64_prepared_with_stack_slot(
             block,
@@ -1052,16 +1052,16 @@ mod tests {
             b: r2il::Varnode::constant(8, 8),
         });
         block.push(r2il::R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::unique(0x10, 8),
             val: r2il::Varnode::register(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(r2il::R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: r2il::Varnode::unique(0x20, 8),
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(r2il::R2ILOp::IntLess {
             dst: r2il::Varnode::unique(0x30, 1),
@@ -1110,22 +1110,22 @@ mod tests {
             b: r2il::Varnode::constant(8, 8),
         });
         block.push(r2il::R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::unique(0x10, 8),
             val: r2il::Varnode::register(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(r2il::R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::unique(0x10, 8),
             val: r2il::Varnode::constant(1, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(r2il::R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: r2il::Varnode::unique(0x20, 8),
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let stack_pointer = r2ssa::CanonicalStorageId {
             space: r2ssa::CanonicalStorageSpace::Register,

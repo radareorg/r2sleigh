@@ -3326,11 +3326,13 @@ mod tests {
             b: V(1),
         };
         let load = SSAOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: V(2),
             space: r2il::SpaceId::Ram,
             addr: V(0),
         };
         let store = SSAOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: r2il::SpaceId::Ram,
             addr: V(0),
             val: V(1),

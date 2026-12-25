@@ -1233,10 +1233,10 @@ mod tests {
         arch.add_register(RegisterDef::new("pc", 0x80, 8));
         let mut block = R2ILBlock::new(0x1000, 4);
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::new(SpaceId::Unique, 0x100, 8),
             space: SpaceId::Ram,
             addr: reg(0x40, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Copy {
             dst: reg(frame_offset, 8),
@@ -1269,10 +1269,10 @@ mod tests {
         arch.add_register(RegisterDef::new("pc", 0x80, 8));
         let mut restore = R2ILBlock::new(0x1000, 4);
         restore.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::new(SpaceId::Unique, 0x100, 8),
             space: SpaceId::Ram,
             addr: reg(0x40, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         restore.push(R2ILOp::Copy {
             dst: reg(frame_offset, 8),
