@@ -445,13 +445,18 @@ impl<V> SSAOp<V> {
         let stated = |effect| Known::stated(effect, Evidenced::DECODED);
         let cell = |access| stated(MemoryEffect::Cell(access));
         let (load, store) = (CellAccess::load, CellAccess::store);
-        let guarded = |guard, ordering: &MemoryOrdering| Discipline::Guarded {
+        // A guarded half orders as its monitor does; a plain guarded access is relaxed.
+        let guarded = |guard, ordering: &r2il::AccessOrdering| Discipline::Guarded {
             guard,
-            ordering: *ordering,
+            ordering: ordering.ordering().unwrap_or(MemoryOrdering::Relaxed),
         };
         match self {
-            Self::Load { dst, space, addr } => cell(load(*space, addr, dst, Discipline::Plain)),
-            Self::Store { space, addr, val } => cell(store(*space, addr, val, Discipline::Plain)),
+            Self::Load {
+                dst, space, addr, ..
+            } => cell(load(*space, addr, dst, Discipline::Plain)),
+            Self::Store {
+                space, addr, val, ..
+            } => cell(store(*space, addr, val, Discipline::Plain)),
             Self::LoadLinked {
                 dst,
                 space,
@@ -749,6 +754,7 @@ mod tests {
             (SSAOp::CallRestore { dst, src: a }, true),
             (
                 SSAOp::Load {
+                    ordering: r2il::AccessOrdering::Plain,
                     dst,
                     space: SpaceId::Ram,
                     addr: a,
@@ -766,6 +772,7 @@ mod tests {
             ),
             (
                 SSAOp::Store {
+                    ordering: r2il::AccessOrdering::Plain,
                     space: SpaceId::Ram,
                     addr: a,
                     val: b,
@@ -782,12 +789,7 @@ mod tests {
     #[test]
     fn a_plain_load_alone_is_observable_only_where_reads_are_kept() {
         let (dst, addr) = (Varnode::register(0, 8), Varnode::register(8, 8));
-        let load = ssa_of(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
-            dst: dst.clone(),
-            space: SpaceId::Ram,
-            addr: addr.clone(),
-        });
+        let load = ssa_of(plain_load(&dst, &addr));
         let observable = |op: &SSAOp<crate::SSAVar>| {
             let semantics = op.semantics();
             (

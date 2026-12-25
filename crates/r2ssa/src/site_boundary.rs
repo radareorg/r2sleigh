@@ -2385,10 +2385,10 @@ mod tests {
     /// The register moved to memory: a read of its bytes.
     fn store(offset: u64, size: u32) -> R2ILOp {
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::register(0x30, 8),
             val: Varnode::register(offset, size),
+            ordering: r2il::AccessOrdering::Plain,
         }
     }
 
@@ -2936,10 +2936,10 @@ mod tests {
         assert_eq!(integer(fates(&[block(0x1000, 8, ops)], &[], &[])), K::Dead);
         // The same address stored, so that it is used, is a read.
         let used = R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::register(0x30, 8),
             val: Varnode::register(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         };
         let ops = vec![call(), used, zero_eax(), zero_extend(), ret()];
         assert_eq!(integer(fates(&[block(0x1000, 8, ops)], &[], &[])), K::Read);
@@ -3480,10 +3480,10 @@ mod tests {
                 b: Varnode::constant(8, 8),
             },
             R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: rsp,
                 val: Varnode::unique(0x50, 8),
+                ordering: r2il::AccessOrdering::Plain,
             },
         ]
     }
@@ -3492,10 +3492,10 @@ mod tests {
         let rsp = Varnode::register(0x20, 8);
         [
             R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: Varnode::unique(0x60, 8),
                 space: SpaceId::Ram,
                 addr: rsp.clone(),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::IntAdd {
                 dst: rsp.clone(),
@@ -3514,10 +3514,10 @@ mod tests {
         let rsp = Varnode::register(0x20, 8);
         [
             R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: Varnode::unique(0x70, 8),
                 space: SpaceId::Ram,
                 addr: rsp.clone(),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::IntAdd {
                 dst: rsp.clone(),
@@ -3738,10 +3738,10 @@ mod tests {
     #[test]
     fn a_body_with_a_register_space_store_or_a_stray_branch_keeps_nothing() {
         let into = R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Register,
             addr: Varnode::constant(0x1200, 8),
             val: Varnode::constant(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         };
         let stored = effect(&[block(0x1000, 4, vec![into, ret()])], &[]);
         assert!(stored.unwritten.is_empty(), "{stored:?}");
@@ -3936,10 +3936,10 @@ mod masks {
     #[test]
     fn a_fate_states_the_bytes_it_reads() {
         let store = R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::register(0x30, 8),
             val: Varnode::register(0, 4),
+            ordering: r2il::AccessOrdering::Plain,
         };
         let ret = R2ILOp::Return {
             target: Varnode::register(0x20, 8),

@@ -2094,6 +2094,7 @@ mod tests {
             dst: loaded.clone(),
             space: r2il::SpaceId::Ram,
             addr: var("rdi", 0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         head.push(crate::op::SSAOp::IntZExt {
             dst: wide.clone(),
@@ -2922,6 +2923,7 @@ mod tests {
             dst: byte.clone(),
             space: r2il::SpaceId::Ram,
             addr: var("rdi", 0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         head.push(compare(guard.clone(), byte.clone()));
         head.push(crate::op::SSAOp::CBranch {

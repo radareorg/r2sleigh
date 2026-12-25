@@ -1185,10 +1185,10 @@ mod tests {
             src: Varnode::constant(1, 1),
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: reg(32, 8),
             val: reg(17, 1),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Return {
             target: reg(0x288, 8),

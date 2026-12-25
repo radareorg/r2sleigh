@@ -468,4 +468,76 @@ mod tests {
         let cycles = collect_unstructured_cycle_blocks(&graph, &BTreeMap::new());
         assert_eq!(cycles, BTreeSet::from([0x1004, 0x1008, 0x100c]));
     }
+
+    /// `struct pair { int a, b; } local` at entry SP - 16, written by one 8-byte constant store:
+    /// the store is the members' two 4-byte writes, each an access of its own.
+    #[test]
+    fn a_wide_constant_store_over_declared_members_is_their_writes() {
+        use crate::{
+            CanonicalStorageId, CanonicalStorageSpace, SourceAggregateLayout,
+            SourceAggregateMember, SourceFunctionInterface, SourceFunctionReturn, SourceType,
+            SourceTypeGraph, SourceTypeKind,
+        };
+        let sp = CanonicalStorageId {
+            space: CanonicalStorageSpace::Register,
+            offset: 32,
+            size: 8,
+        };
+        let members = ["a", "b"].into_iter().enumerate();
+        let members = members.map(|(index, name)| {
+            SourceAggregateMember::new(index as u32, 0, index as u64 * 32, 32, name)
+        });
+        let graph = SourceTypeGraph::new(
+            [
+                SourceType::new(0, SourceTypeKind::SignedInteger, 32, 32),
+                SourceType::new(1, SourceTypeKind::Struct { aggregate_id: 0 }, 64, 32),
+            ],
+            [SourceAggregateLayout::new(0, 1, 64, 32, "pair", members)],
+        )
+        .expect("valid pair graph");
+        let slot =
+            crate::SourceStackSlotSpec::new_local(StackAddressBase::StackPointer, sp, -16, 8);
+        let interface = SourceFunctionInterface::new_with_logical_types(
+            b"pair-local".to_vec(),
+            r2source::ConventionId::Aapcs64,
+            [],
+            SourceFunctionReturn::Void,
+            [slot.with_logical_type(1)],
+            [],
+            None,
+            Some(graph),
+        )
+        .and_then(|interface| interface.with_stack_pointer_storage(sp))
+        .expect("valid frame interface");
+        let mut arch = ArchSpec::new("aarch64");
+        arch.addr_size = 8;
+        arch.add_register(RegisterDef::new("sp", 32, 8));
+        let mut entry = R2ILBlock::new(0x1000, 4);
+        entry.push(R2ILOp::IntSub {
+            dst: Varnode::unique(0x10, 8),
+            a: Varnode::register(32, 8),
+            b: Varnode::constant(16, 8),
+        });
+        entry.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x10, 8),
+            val: Varnode::constant(0x0000_0002_0000_0001, 8),
+            ordering: r2il::AccessOrdering::Plain,
+        });
+        let artifact = crate::SsaArtifact::for_decompile_with_interface(
+            &[entry],
+            Some(&crate::Arch::new(arch)),
+            interface,
+        )
+        .expect("prepared frame artifact");
+        let structured = artifact.structured();
+        let (store, _) = (structured.member_run_stores.iter())
+            .next()
+            .expect("the store is a member run");
+        let writes = (structured.memory_accesses.values())
+            .filter(|access| access.id.inst == store && access.is_write)
+            .map(|access| (access.object_offset, access.width))
+            .collect::<Vec<_>>();
+        assert_eq!(writes, [(Some(0), 4), (Some(4), 4)]);
+    }
 }

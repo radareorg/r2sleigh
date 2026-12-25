@@ -190,6 +190,7 @@ mod tests {
             space: r2il::SpaceId::Ram,
             addr: ValueId(0),
             val: ValueId(1),
+            ordering: r2il::AccessOrdering::Plain,
         };
         assert!(super::observed(&store.semantics()));
         let boundary = SSAOp::CallUse {

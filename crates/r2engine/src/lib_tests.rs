@@ -1054,10 +1054,10 @@ fn ledger_test_artifact() -> r2ssa::SsaArtifact {
     let mut block = r2il::R2ILBlock::new(0x401000, 4);
     for index in 0..16u64 {
         block.push(r2il::R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::constant(0x500000 + index * 8, 8),
             val: r2il::Varnode::constant(index, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
     }
     block.push(r2il::R2ILOp::Return {

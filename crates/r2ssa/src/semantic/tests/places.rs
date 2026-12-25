@@ -45,20 +45,20 @@ fn at(base: Varnode, offset: u64, unique: u64, block: &mut R2ILBlock) -> Varnode
 fn load(block: &mut R2ILBlock, address: Varnode, width: u32, unique: u64) -> Varnode {
     let dst = Varnode::unique(unique, width);
     block.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: dst.clone(),
         space: SpaceId::Ram,
         addr: address,
+        ordering: r2il::AccessOrdering::Plain,
     });
     dst
 }
 
 fn store(block: &mut R2ILBlock, address: Varnode, width: u32, value: u64) {
     block.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: address,
         val: Varnode::constant(value, width),
+        ordering: r2il::AccessOrdering::Plain,
     });
 }
 
@@ -86,18 +86,18 @@ fn a_spilled_parameter_s_constant_offsets_are_its_fields() {
     let mut block = R2ILBlock::new(0x1000, 4);
     let home = at(test_reg(SP), 8u64.wrapping_neg(), 0x10, &mut block);
     block.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: home.clone(),
         val: test_reg(RDI),
+        ordering: r2il::AccessOrdering::Plain,
     });
     let first = load(&mut block, home.clone(), 8, 0x20);
     let byte = load(&mut block, first, 1, 0x28);
     block.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: Varnode::constant(0x5000, 8),
         val: byte,
+        ordering: r2il::AccessOrdering::Plain,
     });
     let second = load(&mut block, home, 8, 0x30);
     let half = at(second, 2, 0x38, &mut block);

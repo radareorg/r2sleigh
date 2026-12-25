@@ -343,7 +343,9 @@ impl Rereads<'_> {
                     None => held.add(root, size, out),
                 }
             }
-            SSAOp::Store { space, addr, val } => {
+            SSAOp::Store {
+                space, addr, val, ..
+            } => {
                 let size = graph.value(*val).map_or(0, |value| value.var.size);
                 let wide = size > 0 && size <= WIDEST;
                 held.store(

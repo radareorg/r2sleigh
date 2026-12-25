@@ -5282,6 +5282,7 @@ mod tests {
                     dst: V(2),
                     space: ram,
                     addr: V(0),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 (true, false),
             ),
@@ -5290,6 +5291,7 @@ mod tests {
                     space: ram,
                     addr: V(0),
                     val: V(1),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 (false, true),
             ),
@@ -5853,10 +5855,10 @@ mod tests {
         let mut block = R2ILBlock::new(0x1000, 4);
         if whole_beside {
             block.push(R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: r2il::SpaceId::Ram,
                 addr: Varnode::constant(0x8000, 8),
                 val: Varnode::register(0, 8),
+                ordering: r2il::AccessOrdering::Plain,
             });
         }
         block.push(R2ILOp::Call {
@@ -6250,10 +6252,10 @@ mod tests {
         let loaded = Varnode::unique(0x100, 8);
         let mut block = R2ILBlock::new(0x1000, 8);
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: loaded.clone(),
             space: r2il::SpaceId::Ram,
             addr: Varnode::constant(slot, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::BranchInd { target: loaded });
         block.stamp_instruction(1, 0x1001);
@@ -6504,10 +6506,10 @@ mod tests {
         let mut tail = R2ILBlock::new(0x1004, 4);
         let loaded = Varnode::unique(0x100, 8);
         tail.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: loaded.clone(),
             space: r2il::SpaceId::Ram,
             addr: Varnode::constant(slot, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         tail.push(R2ILOp::BranchInd { target: loaded });
         tail.stamp_instruction(1, 0x1005);
@@ -6614,10 +6616,10 @@ mod tests {
         let mut block = R2ILBlock::new(0x1000, 4);
         let target = Varnode::unique(0x100, 8);
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: target.clone(),
             space: r2il::SpaceId::Ram,
             addr: Varnode::register(8, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::BranchInd { target });
         let arch = arch();

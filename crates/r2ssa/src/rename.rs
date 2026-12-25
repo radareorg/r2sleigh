@@ -1240,7 +1240,10 @@ fn rename_op(
         }
 
         Load {
-            dst, addr, space, ..
+            dst,
+            addr,
+            space,
+            ordering,
         } => {
             let addr_ssa = read_varnode(addr, ctx, reg_names);
             let dst_ssa = write_varnode(dst, ctx, defined_vars, reg_names);
@@ -1248,11 +1251,15 @@ fn rename_op(
                 dst: dst_ssa,
                 addr: addr_ssa,
                 space: *space,
+                ordering: *ordering,
             }
         }
 
         Store {
-            addr, val, space, ..
+            addr,
+            val,
+            space,
+            ordering,
         } => {
             let addr_ssa = read_varnode(addr, ctx, reg_names);
             let val_ssa = read_varnode(val, ctx, reg_names);
@@ -1260,6 +1267,7 @@ fn rename_op(
                 addr: addr_ssa,
                 val: val_ssa,
                 space: *space,
+                ordering: *ordering,
             }
         }
         BlockTransfer(transfer) => SSAOp::BlockTransfer(Box::new(crate::op::BlockTransferOp {
@@ -1340,7 +1348,7 @@ fn rename_op(
                 addr: addr_ssa,
                 guard: guard_ssa,
                 space: *space,
-                ordering: ordering.ordering().unwrap_or(r2il::MemoryOrdering::Relaxed),
+                ordering: *ordering,
             }
         }
         StoreGuarded {
@@ -1358,7 +1366,7 @@ fn rename_op(
                 addr: addr_ssa,
                 val: val_ssa,
                 guard: guard_ssa,
-                ordering: ordering.ordering().unwrap_or(r2il::MemoryOrdering::Relaxed),
+                ordering: *ordering,
             }
         }
 

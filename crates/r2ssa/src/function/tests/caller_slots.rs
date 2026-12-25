@@ -25,10 +25,10 @@ fn load(ops: &mut Vec<R2ILOp>, offset: u64, dst: Varnode) {
         b: make_const(offset, 8),
     });
     ops.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst,
         space: SpaceId::Ram,
         addr: address,
+        ordering: r2il::AccessOrdering::Plain,
     });
 }
 
@@ -62,10 +62,10 @@ fn caller_slots_artifact() -> SsaArtifact {
         b: make_const(24, 8),
     });
     ops.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: written,
         val: make_reg(8, 8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     load(&mut ops, 8, make_unique(0x400, 8));
     load(&mut ops, 16, make_unique(0x408, 8));
@@ -196,16 +196,16 @@ fn the_read_only_return_address_slot_is_the_one_at_entry_offset_zero() {
 fn a_written_return_address_slot_is_not_read_only() {
     let mut block = R2ILBlock::new(0x1000, 4);
     block.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: make_reg(SP, 8),
         val: make_const(0x1234, 8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: make_reg(RA, 8),
         space: SpaceId::Ram,
         addr: make_reg(SP, 8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::Return {
         target: make_reg(RA, 8),
@@ -305,10 +305,10 @@ fn entry_reads(variadic: bool) -> SsaArtifact {
         src: sum,
     });
     block.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: make_reg(RA, 8),
         space: SpaceId::Ram,
         addr: make_reg(SP, 8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::IntAdd {
         dst: make_reg(SP, 8),

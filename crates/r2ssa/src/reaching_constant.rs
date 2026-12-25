@@ -939,10 +939,10 @@ mod tests {
             size: 16,
             ops: vec![
                 R2ILOp::Load {
-                    ordering: r2il::AccessOrdering::Plain,
                     dst: reg(RDI, 8),
                     space: SpaceId::Ram,
                     addr: constant(0x2000, 8),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 call(0x9000),
                 ret(),

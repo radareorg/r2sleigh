@@ -53,10 +53,10 @@ fn program(rng: &mut Rng) -> Vec<R2ILOp> {
                     b: slot,
                 });
                 ops.push(R2ILOp::Store {
-                    ordering: r2il::AccessOrdering::Plain,
                     space: SpaceId::Ram,
                     addr: dst.clone(),
                     val: a,
+                    ordering: r2il::AccessOrdering::Plain,
                 });
                 // A copy of the address reads it as a leaf the copy spells as the object (D254).
                 ops.push(R2ILOp::Copy {
@@ -66,10 +66,10 @@ fn program(rng: &mut Rng) -> Vec<R2ILOp> {
                 written.push(tmp(0x800 + 8 * at, 8));
             }
             1 => ops.push(R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: reg(RDI, 8),
                 val: a,
+                ordering: r2il::AccessOrdering::Plain,
             }),
             _ => ops.push(op(dst.clone(), a, b)),
         }
