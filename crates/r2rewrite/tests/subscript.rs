@@ -38,6 +38,7 @@ fn scaled_address() -> Vec<R2ILOp> {
 fn a_load_through_a_parameter_plus_a_scaled_index_is_an_element() {
     let mut ops = scaled_address();
     ops.push(R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: tmp(0x300, 4),
         space: SpaceId::Ram,
         addr: tmp(0x200, 8),
@@ -89,6 +90,7 @@ fn a_load_through_a_parameter_plus_a_scaled_index_is_an_element() {
 fn a_store_through_the_same_address_writes_the_same_element() {
     let mut ops = scaled_address();
     ops.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: tmp(0x200, 8),
         val: reg(RAX, 4),
@@ -131,6 +133,7 @@ fn a_dereference_stays_a_load_and_a_load_stays_out_of_its_reader() {
     let artifact = artifact_with_parameters(
         vec![
             R2ILOp::Load {
+                ordering: r2il::AccessOrdering::Plain,
                 dst: tmp(0x300, 8),
                 space: SpaceId::Ram,
                 addr: reg(RDI, 8),
@@ -187,6 +190,7 @@ fn parameter_home_ops(stride: u64, access_bytes: u32) -> Vec<R2ILOp> {
             b: konst(16, 8),
         },
         R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: tmp(0x10, 8),
             val: reg(RDI, 8),
@@ -197,6 +201,7 @@ fn parameter_home_ops(stride: u64, access_bytes: u32) -> Vec<R2ILOp> {
             b: konst(16, 8),
         },
         R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: tmp(0x30, 8),
             space: SpaceId::Ram,
             addr: tmp(0x20, 8),
@@ -218,6 +223,7 @@ fn parameter_home_ops(stride: u64, access_bytes: u32) -> Vec<R2ILOp> {
         b: index,
     });
     ops.push(R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: tmp(0x60, access_bytes),
         space: SpaceId::Ram,
         addr: tmp(0x50, 8),

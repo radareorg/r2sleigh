@@ -18,8 +18,8 @@ mod unroll;
 use std::collections::BTreeMap;
 
 use r2il::{
-    BlockStop, BlockTransfer, BlockTransferKind, MemoryOrdering, R2ILBlock, R2ILOp, SpaceId,
-    Varnode,
+    AccessOrdering, BlockStop, BlockTransfer, BlockTransferKind, MemoryOrdering, R2ILBlock, R2ILOp,
+    SpaceId, Varnode,
 };
 
 pub(crate) fn normalize_instruction_local_control(
@@ -249,6 +249,7 @@ fn transfer_from_repeat(repeat: &Repeat<'_>, last: usize) -> Option<Vec<R2ILOp>>
                 dst: loaded,
                 space: SpaceId::Ram,
                 addr,
+                ..
             },
             R2ILOp::Copy {
                 dst: staged,
@@ -258,6 +259,7 @@ fn transfer_from_repeat(repeat: &Repeat<'_>, last: usize) -> Option<Vec<R2ILOp>>
                 space: SpaceId::Ram,
                 addr: store_addr,
                 val,
+                ..
             },
         ] => {
             let source = source?;
@@ -280,6 +282,7 @@ fn transfer_from_repeat(repeat: &Repeat<'_>, last: usize) -> Option<Vec<R2ILOp>>
                 space: SpaceId::Ram,
                 addr: store_addr,
                 val,
+                ..
             },
         ] => {
             if source.is_some()
@@ -559,6 +562,7 @@ fn body_is_one_pass(repeat: &Repeat<'_>, body: &[R2ILOp]) -> bool {
                 dst,
                 space: SpaceId::Ram,
                 addr,
+                ..
             } => {
                 if !repeat.steps().any(|step| same(addr, &step.saved))
                     || u64::from(dst.size) != repeat.destination.width
@@ -718,9 +722,11 @@ fn rewrite_atomic_idioms(
         };
         match rewritten {
             Some((span, ops)) => {
+                let emitted = ops.len();
                 block.ops.splice(at..at + span, ops);
                 block.op_metadata = BTreeMap::new();
                 rewrote = true;
+                at = resumed(at, emitted);
             }
             None => at += 1,
         }
@@ -729,6 +735,12 @@ fn rewrite_atomic_idioms(
         absorb_ordering(block);
     }
     bracket
+}
+
+/// Where the idiom walk resumes after a rewrite: past what it emitted, so it ends in `O(k)` steps.
+#[cfg_attr(test, mutants::skip)] // Equivalent: a rewrite's ops hold no idiom, so an earlier resume revisits none.
+const fn resumed(at: usize, emitted: usize) -> usize {
+    at + if emitted == 0 { 1 } else { emitted }
 }
 
 /// An exclusive's acquire fence after its linked load, or release fence before its conditional
@@ -765,7 +777,7 @@ fn absorb_ordering(block: &mut R2ILBlock) {
                 R2ILOp::StoreGuarded {
                     guard, ordering, ..
                 } if ok.as_ref().is_some_and(|ok| same(ok, guard)) => {
-                    *ordering = MemoryOrdering::Release;
+                    *ordering = AccessOrdering::Exclusive(MemoryOrdering::Release);
                 }
                 _ => {}
             }
@@ -792,6 +804,7 @@ fn linked_load(block: &R2ILBlock, at: usize, inputs: &[Varnode]) -> Option<(usiz
         dst,
         space,
         addr: loaded,
+        ..
     } = block.ops.get(at + 1)?
     else {
         return None;
@@ -858,6 +871,7 @@ fn conditional_store(
         space,
         addr: stored,
         val,
+        ..
     } = block.ops.get(at + 5)?
     else {
         return None;
@@ -971,6 +985,7 @@ fn stores_under(guarded: &[R2ILOp], addr: &Varnode, ok: &Varnode) -> Option<Vec<
                 space,
                 addr: stored,
                 val,
+                ..
             } if !linked => {
                 if !same(stored, addr) {
                     return None;
@@ -984,12 +999,15 @@ fn stores_under(guarded: &[R2ILOp], addr: &Varnode, ok: &Varnode) -> Option<Vec<
                     ordering: MemoryOrdering::Relaxed,
                 });
             }
-            R2ILOp::Store { space, addr, val } => ops.push(R2ILOp::StoreGuarded {
+            // The pair's other half, under the monitor the first one answers.
+            R2ILOp::Store {
+                space, addr, val, ..
+            } => ops.push(R2ILOp::StoreGuarded {
                 space: *space,
                 addr: addr.clone(),
                 val: val.clone(),
                 guard: ok.clone(),
-                ordering: MemoryOrdering::Relaxed,
+                ordering: AccessOrdering::Exclusive(MemoryOrdering::Relaxed),
             }),
             op if op.is_speculatable_value()
                 && op.output().is_some_and(|dst| dst.space == SpaceId::Unique) =>
@@ -1005,6 +1023,50 @@ fn stores_under(guarded: &[R2ILOp], addr: &Varnode, ok: &Varnode) -> Option<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A release fence orders the conditional store and the guarded store its result guards;
+    /// a store guarded by anything else keeps its own ordering.
+    #[test]
+    fn a_release_fence_orders_only_the_store_its_monitor_guards() {
+        let (ok, other) = (Varnode::unique(0x100, 1), Varnode::unique(0x108, 1));
+        let guarded = |guard: &Varnode| R2ILOp::StoreGuarded {
+            space: SpaceId::Ram,
+            addr: Varnode::register(0x20, 4),
+            val: Varnode::register(0x24, 4),
+            guard: guard.clone(),
+            ordering: AccessOrdering::Plain,
+        };
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.ops = vec![
+            R2ILOp::Fence {
+                ordering: MemoryOrdering::Release,
+            },
+            R2ILOp::StoreConditional {
+                result: Some(ok.clone()),
+                space: SpaceId::Ram,
+                addr: Varnode::register(0x20, 4),
+                val: Varnode::register(0x24, 4),
+                ordering: MemoryOrdering::Relaxed,
+            },
+            guarded(&ok),
+            guarded(&other),
+        ];
+        absorb_ordering(&mut block);
+        let orderings = (block.ops.iter())
+            .filter_map(|op| match op {
+                R2ILOp::StoreGuarded { ordering, .. } => Some(*ordering),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let release = AccessOrdering::Exclusive(MemoryOrdering::Release);
+        assert_eq!(orderings, [release, AccessOrdering::Plain]);
+        assert!(
+            !block
+                .ops
+                .iter()
+                .any(|op| matches!(op, R2ILOp::Fence { .. }))
+        );
+    }
 
     #[test]
     fn conditional_relative_branch_becomes_value_select() {
@@ -1083,6 +1145,7 @@ mod tests {
                 dst: dst.clone(),
                 space: SpaceId::Ram,
                 addr: Varnode::register(0x28, 4),
+                ordering: r2il::AccessOrdering::Plain,
             },
         ];
 
@@ -1123,6 +1186,41 @@ mod tests {
         );
     }
 
+    /// A skip over a store already guarded guards it by both: the branch's negated condition and
+    /// its own guard, joined, and nothing left unimplemented.
+    #[test]
+    fn conditional_relative_branch_over_a_guarded_store_guards_it_by_both() {
+        let (cond, own) = (Varnode::register(0x20, 1), Varnode::register(0x21, 1));
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.ops = vec![
+            R2ILOp::CBranch {
+                target: Varnode::constant(2, 8),
+                cond,
+            },
+            R2ILOp::StoreGuarded {
+                space: SpaceId::Ram,
+                addr: Varnode::register(0x28, 4),
+                val: Varnode::register(0x30, 4),
+                guard: own.clone(),
+                ordering: r2il::AccessOrdering::Plain,
+            },
+        ];
+        normalize_instruction_local_control(&mut block, &|_| None, false);
+        let joined = block.ops.iter().find_map(|op| match op {
+            R2ILOp::BoolAnd { dst, a, .. } if a == &own => Some(dst.clone()),
+            _ => None,
+        });
+        let joined = joined.unwrap_or_else(|| panic!("{:?}", block.ops));
+        let guarded =
+            |op: &R2ILOp| matches!(op, R2ILOp::StoreGuarded { guard, .. } if guard == &joined);
+        assert!(block.ops.iter().any(guarded), "{:?}", block.ops);
+        assert!(
+            !block.ops.contains(&R2ILOp::Unimplemented),
+            "{:?}",
+            block.ops
+        );
+    }
+
     #[test]
     fn conditional_relative_branch_over_a_store_guards_it() {
         // A store cannot be speculated, so the skip over one used to make the
@@ -1140,6 +1238,7 @@ mod tests {
                 space: SpaceId::Ram,
                 addr: Varnode::register(0x28, 8),
                 val: Varnode::register(0x30, 4),
+                ordering: r2il::AccessOrdering::Plain,
             },
         ];
 

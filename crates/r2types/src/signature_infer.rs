@@ -802,6 +802,7 @@ mod tests {
             r2il::Varnode::constant(5, 8),
         ));
         block.push(r2il::R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::register(0, 8),
             val: r2il::Varnode::unique(0x40, 8),
@@ -842,16 +843,19 @@ mod tests {
             b: r2il::Varnode::constant(8, 8),
         });
         block.push(r2il::R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: r2il::Varnode::unique(0x20, 1),
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::register(0, 8),
         });
         block.push(r2il::R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::unique(0x10, 8),
             val: r2il::Varnode::unique(0x20, 1),
         });
         block.push(r2il::R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: r2il::Varnode::unique(0x30, 1),
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::unique(0x10, 8),
@@ -862,6 +866,7 @@ mod tests {
         });
         // The widened byte is observed, so a scalar would take its sign (D265).
         block.push(r2il::R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::register(8, 8),
             val: r2il::Varnode::unique(0x40, 4),
@@ -896,11 +901,13 @@ mod tests {
             b: r2il::Varnode::constant(8, 8),
         });
         block.push(r2il::R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::unique(0x10, 8),
             val: r2il::Varnode::register(0, 8),
         });
         block.push(r2il::R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: r2il::Varnode::unique(0x20, 8),
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::unique(0x10, 8),
@@ -961,6 +968,7 @@ mod tests {
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::constant(at, 8),
             val,
+            ordering: r2il::AccessOrdering::Plain,
         };
         let mut entry = r2il::R2ILBlock::new(0x1000, 4);
         entry.push(r2il::R2ILOp::IntSDiv {
@@ -983,6 +991,7 @@ mod tests {
             dst: word.clone(),
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::constant(0x2000, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         other.push(r2il::R2ILOp::IntDiv {
             dst: quotient.clone(),
@@ -1022,16 +1031,19 @@ mod tests {
             b: r2il::Varnode::constant(8, 8),
         });
         block.push(r2il::R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::unique(0x10, 8),
             val: r2il::Varnode::register(0, 8),
         });
         block.push(r2il::R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::unique(0x10, 8),
             val: r2il::Varnode::constant(1, 8),
         });
         block.push(r2il::R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: r2il::Varnode::unique(0x20, 8),
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::unique(0x10, 8),

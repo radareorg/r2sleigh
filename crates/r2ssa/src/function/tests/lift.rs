@@ -398,6 +398,7 @@ fn a_callee_proven_to_preserve_a_register_leaves_it_undefined_by_the_call() {
             target: make_ram(0x2000, 8),
         },
         R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: make_reg(16, 8),
             val: make_reg(8, 8),
@@ -464,6 +465,7 @@ fn a_callee_that_returns_an_unaffected_register_defines_it_at_the_call() {
             target: make_ram(0x2000, 8),
         },
         R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: make_reg(16, 8),
             val: make_reg(32, 8),

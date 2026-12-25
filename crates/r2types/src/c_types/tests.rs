@@ -591,16 +591,19 @@ fn slots_written_twice() -> r2ssa::SsaArtifact {
             dst: unique(0x10),
             space: ram,
             addr: Varnode::constant(0x2000 + 8 * index, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Store {
             space: ram,
             addr: slot.clone(),
             val: unique(0x10),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Load {
             dst: unique(0x20),
             space: ram,
             addr: slot,
+            ordering: r2il::AccessOrdering::Plain,
         });
         let read = match loaded {
             true => unique(0x30),
@@ -611,12 +614,14 @@ fn slots_written_twice() -> r2ssa::SsaArtifact {
                 dst: read.clone(),
                 space: ram,
                 addr: unique(0x20),
+                ordering: r2il::AccessOrdering::Plain,
             });
         }
         block.push(R2ILOp::Store {
             space: ram,
             addr: Varnode::constant(0x3000 + 8 * index, 8),
             val: read,
+            ordering: r2il::AccessOrdering::Plain,
         });
     }
     block.push(R2ILOp::Return {

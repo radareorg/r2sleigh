@@ -593,6 +593,7 @@ mod tests {
             addr: 0x100c,
             size: 4,
             ops: vec![R2ILOp::Store {
+                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: Varnode::constant(0x2000, 8),
                 val: reg(0, 8),

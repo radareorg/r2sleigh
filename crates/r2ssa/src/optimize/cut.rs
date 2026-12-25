@@ -338,6 +338,7 @@ mod tests {
     #[test]
     fn a_loaded_condition_cuts_nothing() {
         let load = R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: reg(0, 8),
             space: SpaceId::Ram,
             addr: reg(0x38, 8),

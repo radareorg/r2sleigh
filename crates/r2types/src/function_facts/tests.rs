@@ -993,6 +993,7 @@ fn prepared_call_results_bind_certified_exprs_to_stable_call_ids() {
         b: Varnode::constant(8, 8),
     });
     block.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: Varnode::unique(0x100, 8),
         val: Varnode::register(0x00, 8),
@@ -1419,11 +1420,13 @@ fn prepared_render_facts_certify_params_stack_memory_and_returns_by_semantic_id(
         b: Varnode::constant(0xffff_ffff_ffff_fff8, 8),
     });
     block.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: Varnode::unique(0x100, 8),
         val: Varnode::register(0x10, 8),
     });
     block.push(R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::register(0x00, 8),
         space: SpaceId::Ram,
         addr: Varnode::unique(0x100, 8),
@@ -1622,16 +1625,19 @@ fn prepared_render_facts_certify_branch_guarded_phi() {
 fn prepared_render_facts_materialize_load_for_distinct_consumers() {
     let mut block = R2ILBlock::new(0x402000, 4);
     block.push(R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::register(0x00, 8),
         space: SpaceId::Ram,
         addr: Varnode::register(0x10, 8),
     });
     block.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: Varnode::register(0x18, 8),
         val: Varnode::register(0x00, 8),
     });
     block.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: Varnode::register(0x18, 8),
         val: Varnode::register(0x00, 8),
@@ -1656,11 +1662,13 @@ fn prepared_render_facts_materialize_load_for_distinct_consumers() {
 fn prepared_render_facts_keep_single_consumer_load_inline() {
     let mut block = R2ILBlock::new(0x402000, 4);
     block.push(R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::register(0x00, 8),
         space: SpaceId::Ram,
         addr: Varnode::register(0x10, 8),
     });
     block.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: Varnode::register(0x18, 8),
         val: Varnode::register(0x00, 8),
@@ -3400,11 +3408,13 @@ fn loaded_through(bits: u32) -> Option<crate::ParameterType> {
         dst: Varnode::unique(0x100, 4),
         space: r2il::SpaceId::Ram,
         addr: Varnode::register(0x10, 8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::Store {
         space: r2il::SpaceId::Ram,
         addr: Varnode::constant(0x2000, 8),
         val: Varnode::unique(0x100, 4),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::Return {
         target: Varnode::register(0x30, 8),
@@ -3639,6 +3649,7 @@ fn two_calls_on_one_pointer() -> [R2ILBlock; 3] {
         dst: rbp.clone(),
         space: r2il::SpaceId::Ram,
         addr: constant(0x3000),
+        ordering: r2il::AccessOrdering::Plain,
     };
     let ret = R2ILOp::Return {
         target: Varnode::register(0x30, 8),

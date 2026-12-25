@@ -653,6 +653,15 @@ mod tests {
         assert_eq!(semantics.memory.0.grade(), r2source::Grade::Unknown);
     }
 
+    fn plain_load(dst: &Varnode, addr: &Varnode) -> R2ILOp {
+        R2ILOp::Load {
+            dst: dst.clone(),
+            space: SpaceId::Ram,
+            addr: addr.clone(),
+            ordering: r2il::AccessOrdering::Plain,
+        }
+    }
+
     /// Which ops keep memory, are pure, and may reach memory through their own operands.
     #[test]
     fn each_op_keeps_memory_is_pure_or_reaches_through_its_operands_as_stated() {
@@ -672,18 +681,10 @@ mod tests {
                 true,
                 false,
             ),
-            (
-                R2ILOp::Load {
-                    dst: dst.clone(),
-                    space: SpaceId::Ram,
-                    addr: addr.clone(),
-                },
-                true,
-                false,
-                false,
-            ),
+            (plain_load(&dst, &addr), true, false, false),
             (
                 R2ILOp::Store {
+                    ordering: r2il::AccessOrdering::Plain,
                     space: SpaceId::Ram,
                     addr: addr.clone(),
                     val: val.clone(),
@@ -782,6 +783,7 @@ mod tests {
     fn a_plain_load_alone_is_observable_only_where_reads_are_kept() {
         let (dst, addr) = (Varnode::register(0, 8), Varnode::register(8, 8));
         let load = ssa_of(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: dst.clone(),
             space: SpaceId::Ram,
             addr: addr.clone(),
@@ -802,6 +804,7 @@ mod tests {
         });
         assert_eq!(observable(&linked), (true, true));
         let store = ssa_of(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr,
             val: Varnode::register(16, 8),

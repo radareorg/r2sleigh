@@ -317,6 +317,7 @@ fn vector_loop_alias_blocks(base: u64) -> Vec<R2ILBlock> {
     let exit = base + 8;
     let body = base + 12;
     let mut body_ops = vec![R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: make_reg(0x200, 16),
         space: SpaceId::Ram,
         addr: make_const(0x8000, 8),
@@ -726,6 +727,7 @@ fn a_lane_read_is_a_subpiece_of_the_root_it_reads() {
                 src: make_const(0xdead, 8),
             },
             R2ILOp::Store {
+                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: make_const(0x4000, 8),
                 val: make_reg(0x88, 4),
@@ -775,6 +777,7 @@ fn a_lane_read_of_a_constant_root_is_the_constant() {
                 src: make_const(0xdead, 8),
             },
             R2ILOp::Store {
+                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: make_const(0x4000, 8),
                 val: make_reg(0x88, 4),
@@ -989,6 +992,7 @@ fn prepared_function_ssa_collects_structured_dataflow_facts() {
             size: 4,
             ops: vec![
                 R2ILOp::Store {
+                    ordering: r2il::AccessOrdering::Plain,
                     space: SpaceId::Ram,
                     addr: make_const(0x5000, 8),
                     val: make_const(7, 8),
@@ -1700,6 +1704,7 @@ fn prepared_expression_certificates_require_structural_render_proof() {
         size: 4,
         ops: vec![
             R2ILOp::Load {
+                ordering: r2il::AccessOrdering::Plain,
                 dst: make_reg(0, 8),
                 space: SpaceId::Ram,
                 addr: make_const(0x5000, 8),
@@ -2329,6 +2334,7 @@ fn a_lane_write_inserts_into_the_entry_root() {
     // The caller's register is read on its own account, so it is not the
     // scratch register whose lane writes start from zero.
     block.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: make_const(0x1ff8, 8),
         val: make_reg(0, 8),
@@ -2338,6 +2344,7 @@ fn a_lane_write_inserts_into_the_entry_root() {
         src: make_const(3, 1),
     });
     block.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: make_const(0x2000, 8),
         val: make_reg(0, 8),
@@ -2642,6 +2649,7 @@ fn a_call_keeps_the_merged_half_of_a_register_it_writes_part_of() {
         target: make_ram(0x2000, 8),
     };
     let store = R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: make_const(0x5000, 8),
         val: make_reg(0x100, 16),

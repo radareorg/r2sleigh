@@ -1068,7 +1068,9 @@ pub fn validate_op_semantic(
         }
 
         // Memory rules
-        R2ILOp::Load { dst, space, addr } => {
+        R2ILOp::Load {
+            dst, space, addr, ..
+        } => {
             let arch_expected = effective_arch_address_size(arch);
             let expected = addr_space_size(*space, arch);
             check_size_addr_width(
@@ -1806,11 +1808,13 @@ mod tests {
             dst: Varnode::register(0, 8),
             space: SpaceId::Const,
             addr: Varnode::ram(0x2000, 8),
+            ordering: crate::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Store {
             space: SpaceId::Const,
             addr: Varnode::ram(0x2000, 8),
             val: Varnode::register(0, 8),
+            ordering: crate::AccessOrdering::Plain,
         });
         let err = validate_block(&block).expect_err("block should fail");
         assert!(err.issues.iter().any(|i| i.code == "op.load.space_const"));
@@ -2557,11 +2561,13 @@ mod tests {
             dst: Varnode::register(0, 8),
             space: SpaceId::Ram,
             addr: Varnode::register(8, 4),
+            ordering: crate::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Store {
             space: SpaceId::Ram,
             addr: Varnode::register(8, 4),
             val: Varnode::register(16, 8),
+            ordering: crate::AccessOrdering::Plain,
         });
         let err = validate_block_semantic(&block, &arch).expect_err("semantic should fail");
         assert!(
@@ -2695,7 +2701,7 @@ mod tests {
             space: SpaceId::Ram,
             addr: Varnode::register(8, 8),
             guard: Varnode::register(16, 8),
-            ordering: crate::MemoryOrdering::Relaxed,
+            ordering: crate::AccessOrdering::Plain,
         });
         let err = validate_block_semantic(&block, &arch).expect_err("semantic should fail");
         assert!(err.issues.iter().any(|i| i.code == "op.atomic.width"));
@@ -2731,11 +2737,13 @@ mod tests {
             space: SpaceId::Ram,
             addr: Varnode::constant(0x1004, 8),
             val: Varnode::register(0, 8),
+            ordering: crate::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Load {
             dst: Varnode::register(8, 8),
             space: SpaceId::Ram,
             addr: Varnode::constant(0x2000, 8),
+            ordering: crate::AccessOrdering::Plain,
         });
 
         let err = validate_block_semantic(&block, &arch).expect_err("semantic should fail");
@@ -2762,6 +2770,7 @@ mod tests {
             dst: Varnode::register(0, 8),
             space: SpaceId::Ram,
             addr: Varnode::register(8, 8),
+            ordering: crate::AccessOrdering::Plain,
         });
         assert!(validate_block_semantic(&block, &arch).is_ok());
     }
@@ -2780,6 +2789,7 @@ mod tests {
             space: SpaceId::Ram,
             // Address is inside range for 1-byte access but out-of-range for 8-byte access.
             addr: Varnode::constant(0x1007, 8),
+            ordering: crate::AccessOrdering::Plain,
         });
 
         let err = validate_block_semantic(&block, &arch).expect_err("load should fail range check");

@@ -60,6 +60,7 @@ fn a_store_through_an_absorbed_address_is_rendered() {
             b: konst(16, 8),
         },
         R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: tmp(0x100, 8),
             val: reg(RDI, 8),

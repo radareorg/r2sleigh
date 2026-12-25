@@ -24,7 +24,7 @@ pub enum SerializeError {
     #[error("Invalid architecture specification: {0}")]
     Validation(#[from] crate::ValidationError),
 
-    #[error("Invalid format discriminator: expected R2PSTC07")]
+    #[error("Invalid format discriminator: expected R2PSTC08")]
     InvalidMagic,
 
     #[error("Truncated r2il representation")]

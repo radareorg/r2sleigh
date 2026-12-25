@@ -1857,6 +1857,7 @@ mod tests {
                 b: b.clone(),
             },
             r2il::R2ILOp::Load {
+                ordering: r2il::AccessOrdering::Plain,
                 dst: dst.clone(),
                 space: r2il::SpaceId::Ram,
                 addr: a.clone(),

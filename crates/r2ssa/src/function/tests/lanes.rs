@@ -43,6 +43,7 @@ fn lane_read() -> Vec<R2ILOp> {
             offset: 0,
         },
         R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: make_const(0x3000, 8),
             val: make_unique(0x200, 4),
@@ -97,6 +98,7 @@ fn lane_arch() -> ArchSpec {
 /// As x86 writes `xmm1` from memory: the low lane loaded, the three above it zeroed.
 fn load_vector(addr: u64) -> Vec<R2ILOp> {
     let mut ops = vec![R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: make_reg(VECTOR, 4),
         space: SpaceId::Ram,
         addr: make_const(addr, 8),
@@ -519,6 +521,7 @@ fn an_entry_carrier_s_widest_read_is_indexed_once_for_every_held_lane() {
     assert!(admits(&low, 8));
     assert!(!admits(&low, 2));
     let whole = entry_read(vec![R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: make_const(0x3000, 8),
         val: make_reg(VECTOR, 16),

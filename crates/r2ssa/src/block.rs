@@ -592,13 +592,17 @@ fn convert_op(
             src: read_var(src, spell, ctx),
         },
 
-        Load { dst, space, addr } => SSAOp::Load {
+        Load {
+            dst, space, addr, ..
+        } => SSAOp::Load {
             dst: write_var(dst, spell, ctx),
             space: *space,
             addr: read_var(addr, spell, ctx),
         },
 
-        Store { space, addr, val } => SSAOp::Store {
+        Store {
+            space, addr, val, ..
+        } => SSAOp::Store {
             space: *space,
             addr: read_var(addr, spell, ctx),
             val: read_var(val, spell, ctx),
@@ -663,7 +667,7 @@ fn convert_op(
             space: *space,
             addr: read_var(addr, spell, ctx),
             guard: read_var(guard, spell, ctx),
-            ordering: *ordering,
+            ordering: ordering.ordering().unwrap_or(r2il::MemoryOrdering::Relaxed),
         },
         StoreGuarded {
             space,
@@ -676,7 +680,7 @@ fn convert_op(
             addr: read_var(addr, spell, ctx),
             val: read_var(val, spell, ctx),
             guard: read_var(guard, spell, ctx),
-            ordering: *ordering,
+            ordering: ordering.ordering().unwrap_or(r2il::MemoryOrdering::Relaxed),
         },
 
         IntAdd { dst, a, b } => SSAOp::IntAdd {

@@ -991,6 +991,7 @@ mod tests {
             b: Varnode::constant(8, 8),
         });
         block.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x20, 4),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
@@ -1103,6 +1104,7 @@ mod tests {
             b: Varnode::constant(8, 8),
         });
         block.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x20, 4),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
@@ -1113,6 +1115,7 @@ mod tests {
             b: Varnode::constant(52, 8),
         });
         block.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x30, 8),
             val: Varnode::register(16, 4),
@@ -1133,6 +1136,7 @@ mod tests {
             b: Varnode::constant(offset, 8),
         });
         block.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x20, width),
             space,
             addr: Varnode::unique(0x10, 8),
@@ -1296,6 +1300,7 @@ mod tests {
             b: Varnode::constant(8, 8),
         });
         dynamic.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x40, 4),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x30, 8),
@@ -1341,6 +1346,7 @@ mod tests {
             b: Varnode::constant(8, 8),
         });
         wrong_stride.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x40, 4),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x30, 8),
@@ -1358,6 +1364,7 @@ mod tests {
             b: Varnode::register(8, 8),
         });
         aliased.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x20, 4),
             space: SpaceId::Ram,
             addr: Varnode::unique(0x10, 8),
