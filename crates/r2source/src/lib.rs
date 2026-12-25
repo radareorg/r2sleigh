@@ -111,19 +111,30 @@ pub struct SourceClosedDecision {
     pub integer_unread: bool,
     /// A way in is a cited slot whose declared type is how every caller calls (C17 6.3.2.3p8).
     pub through_slot: bool,
+    /// Its ways in are every way in only under `Premise::SourceLanguageC`: nothing states the
+    /// language of the function or of a forwarder it was asked through (I4, D837).
+    pub unstated_language: bool,
 }
 
 impl SourceClosedDecision {
     /// What the decision takes for granted: a read only that no call is undefined (R1, ruling
-    /// 2026-12-02); an unread lane every call the image shows, and a slot's type the source too.
+    /// 2026-12-02); an unread lane every call the image shows, a slot's type the source too, and an
+    /// unstated language C (D837).
     pub const fn premises(self) -> &'static [Premise] {
+        use Premise::{ClosedWorld, SourceLanguageC, UbFreeSource};
         let read = matches!(self.result, Some(SourceClosedResult::Read(_)));
         let slotted =
             self.through_slot || matches!(self.result, Some(SourceClosedResult::DeclaredVoid(_)));
-        match (read && !self.integer_unread, slotted || read) {
-            (true, _) => &[Premise::UbFreeSource],
-            (false, true) => &[Premise::ClosedWorld, Premise::UbFreeSource],
-            (false, false) => &[Premise::ClosedWorld],
+        match (
+            read && !self.integer_unread,
+            slotted || read,
+            self.unstated_language,
+        ) {
+            (true, _, _) => &[UbFreeSource],
+            (false, true, false) => &[ClosedWorld, UbFreeSource],
+            (false, true, true) => &[ClosedWorld, UbFreeSource, SourceLanguageC],
+            (false, false, false) => &[ClosedWorld],
+            (false, false, true) => &[ClosedWorld, SourceLanguageC],
         }
     }
 }
@@ -1242,6 +1253,7 @@ mod tests {
             result,
             integer_unread,
             through_slot,
+            unstated_language: false,
         };
         let read = Some(SourceClosedResult::Read(SourceReadLanes::Integer));
         assert_eq!(
@@ -1263,6 +1275,24 @@ mod tests {
         assert_eq!(
             decision(None, true, false).premises(),
             [Premise::ClosedWorld]
+        );
+        // An unstated language is C only where the closed world is assumed (D837).
+        let unstated = |decision: SourceClosedDecision| SourceClosedDecision {
+            unstated_language: true,
+            ..decision
+        };
+        let c = Premise::SourceLanguageC;
+        assert_eq!(
+            unstated(decision(read, false, false)).premises(),
+            [Premise::UbFreeSource]
+        );
+        assert_eq!(
+            unstated(decision(unread, false, false)).premises(),
+            [Premise::ClosedWorld, c]
+        );
+        assert_eq!(
+            unstated(decision(unread, false, true)).premises(),
+            [Premise::ClosedWorld, Premise::UbFreeSource, c]
         );
     }
 

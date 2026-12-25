@@ -16,6 +16,7 @@ use r2ssa::site_boundary::{
 
 use super::analysis::Walked;
 use super::ranks::Ranks;
+use super::reads::Assumed;
 use super::requests::SurveyQuery;
 use super::{ProgramInputs, Source, View};
 use crate::body::{Body, BodyBlock, UnresolvedReason};
@@ -100,6 +101,8 @@ pub(super) struct BoundaryResult {
     pub result: Option<SourceClosedResult>,
     /// Whether a way in is a cited slot, which the decision's premises read (`SourceClosedDecision`).
     pub through_slot: bool,
+    /// What its ways in being every way in rests on: C for an unstated language (D837).
+    pub assumed: super::reads::Assumed,
     /// The sources the authority order overrules: refusal evidence, never a decision.
     pub disputes: Box<[Dispute]>,
 }
@@ -950,34 +953,35 @@ pub(super) struct EveryWayIn;
 
 impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for EveryWayIn {
     type Key = (u64, usize);
-    type Value = bool;
+    type Value = Option<Assumed>;
     const NAME: &'static str = "every-way-in";
     const RETENTION: Retention = Retention::Held;
 
     /// Work: `only_called` once, and one ask per forwarder of the lane.
-    fn compute(db: &Db<ProgramInputs<S>>, &(callee, at): &(u64, usize)) -> bool {
+    fn compute(db: &Db<ProgramInputs<S>>, &(callee, at): &(u64, usize)) -> Self::Value {
         let found = db.get::<ComponentForwarding>(&callee).ok();
-        let Some(forwarding) = found.as_deref().and_then(Option::as_ref) else {
-            return false;
-        };
+        let forwarding = found.as_deref().and_then(Option::as_ref)?;
         ways_in(db, callee, forwarding, forwarding.forwarders_of(at))
     }
 }
 
 /// Whether `forwarding`'s calls are every way into `callee`, and each of `forwarders`' are on its
-/// lane; a cycle of asks is an error, which answers false. The all-lane ask passes every forwarder.
+/// lane, with what that rests on; a cycle of asks is an error, which answers none. The all-lane ask
+/// passes every forwarder.
 fn ways_in<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     callee: u64,
     forwarding: &Forwarding,
     forwarders: &[Forwarder],
-) -> bool {
-    !forwarding.unread
-        && super::reads::only_called(db, callee, forwarding.calls)
-        && (forwarders.iter()).all(|forwarder| {
-            let key = (forwarder.caller, forwarder.at);
-            db.get::<EveryWayIn>(&key).is_ok_and(|theirs| *theirs)
-        })
+) -> Option<Assumed> {
+    if forwarding.unread {
+        return None;
+    }
+    let own = super::reads::only_called(db, callee, forwarding.calls)?;
+    (forwarders.iter()).try_fold(own, |assumed, forwarder| {
+        let key = (forwarder.caller, forwarder.at);
+        Some(assumed.and((*db.get::<EveryWayIn>(&key).ok()?)?))
+    })
 }
 
 /// Whether a float result is one group with the lane after it: the body writes that lane at a
@@ -1088,22 +1092,27 @@ impl BoundaryResult {
         let mut asked = None;
         let mut every_way_in = || {
             let every = &forwarding.forwarders;
-            *asked.get_or_insert_with(|| ways_in(db, entry, forwarding, every))
+            (*asked.get_or_insert_with(|| ways_in(db, entry, forwarding, every))).is_some()
         };
         let grouped = group_read(supply, lanes);
         let result = match grouped {
             true => None,
             false => decided_result(supply, forwarding, &mut every_way_in),
         };
-        let every = asked == Some(true);
+        let every = asked.flatten();
         // The integer lane's own `Dead` needs no other lane dead (D440), and its ways in are its own
         // forwarders' (D444); a read decides it.
         let read = matches!(result, Some(SourceClosedResult::Read(_)));
         let at = usize::from(LaneId::INTEGER.0);
-        let integer = every
-            || (!grouped && !read && integer_dead_at_every_call(supply, forwarding))
-                && db.get::<EveryWayIn>(&(entry, at)).is_ok_and(|all| *all);
-        let result = result.or_else(|| declared_void(db, entry, supply, forwarding));
+        let integer = every.or_else(|| {
+            (!grouped && !read && integer_dead_at_every_call(supply, forwarding))
+                .then(|| *db.get::<EveryWayIn>(&(entry, at)).ok()?)
+                .flatten()
+        });
+        let (result, slotted) = match result {
+            Some(result) => (Some(result), None),
+            None => declared_void(db, entry, supply, forwarding).unzip(),
+        };
         let overwritten = |lane: LaneId| {
             let effect = db.get::<RegisterEffects>(&(entry, thumb));
             (effect.ok().as_deref().and_then(Option::as_ref))
@@ -1112,7 +1121,7 @@ impl BoundaryResult {
         let disputes = disputes_of(supply, lanes, overwritten);
         let disputes = (disputes.into_iter().chain(body_disputes(open))).collect::<Vec<_>>();
         let holds = holds(supply, lanes);
-        let closed = |lane: usize| every || (lane == at && integer);
+        let closed = |lane: usize| every.is_some() || (lane == at && integer.is_some());
         let decisions = std::array::from_fn(|lane| match lanes[lane] {
             _ if !holds[lane] => LaneDecision::NoResult,
             joined if joined.read => LaneDecision::Read,
@@ -1124,6 +1133,8 @@ impl BoundaryResult {
             lanes: decisions,
             result,
             through_slot: result.is_some() && forwarding.slot_read,
+            assumed: (every.into_iter().chain(integer).chain(slotted))
+                .fold(Assumed::default(), Assumed::and),
             disputes: disputes.into(),
         }
     }
@@ -1135,6 +1146,7 @@ impl BoundaryResult {
             result: self.result,
             integer_unread,
             through_slot: self.through_slot,
+            unstated_language: self.assumed.c_source,
         })
     }
 }
@@ -1160,7 +1172,7 @@ fn declared_void<S: Source + Sync + 'static>(
     entry: u64,
     supply: Supply,
     forwarding: &Forwarding,
-) -> Option<SourceClosedResult> {
+) -> Option<(SourceClosedResult, Assumed)> {
     let undecided = matches!(supply.returns, Returns::Unproven | Returns::Register);
     if supply.declared || !undecided || forwarding.unread || !forwarding.forwarders.is_empty() {
         return None;
@@ -1172,8 +1184,10 @@ fn declared_void<S: Source + Sync + 'static>(
         return None;
     }
     let proof = (*db.get::<super::slots::DeclaredSlot>(&entry).ok()?)?;
-    (proof.reads == r2abi::ResultRead::Nothing)
-        .then_some(SourceClosedResult::DeclaredVoid(proof.origin))
+    (proof.reads == r2abi::ResultRead::Nothing).then_some((
+        SourceClosedResult::DeclaredVoid(proof.origin),
+        proof.assumed,
+    ))
 }
 
 /// Which lanes the body may hold a result in: an integer register no return defines holds none, and

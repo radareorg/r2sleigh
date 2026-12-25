@@ -2042,6 +2042,7 @@ fn a_refused_tail_call_result_is_the_carrier_typedef_with_a_refused_verdict() {
         )),
         integer_unread: false,
         through_slot: false,
+        unstated_language: false,
     });
     let arch = arch_with_eax();
     let inputs = r2ssa::DecompileInputs {

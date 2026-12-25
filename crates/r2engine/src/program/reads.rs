@@ -10,34 +10,55 @@ use super::{ProgramInputs, Source, View};
 use crate::query::db::{Db, Query, Retention};
 use crate::query::references::Role;
 
+/// What every way in rests on beyond the image: C where nothing states the language (D837).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Assumed {
+    /// No container fact names a language, so a hidden table of offsets is excluded only under
+    /// `Premise::SourceLanguageC`.
+    pub(super) c_source: bool,
+}
+
+impl Assumed {
+    /// Both premises: a decision over several asks rests on what any of them does.
+    pub(super) const fn and(self, other: Self) -> Self {
+        Self {
+            c_source: self.c_source || other.c_source,
+        }
+    }
+}
+
+/// Whether `callee`'s language keeps every way in visible: C, C++ and Rust as stated, an unstated
+/// one under C's premise; Swift, Objective-C, Go and .NET reach functions through tables of
+/// relative offsets no word holds (I4, D837).
+pub(super) fn visible_ways<S: Source + Sync + 'static>(
+    db: &Db<ProgramInputs<S>>,
+    callee: u64,
+) -> Option<Assumed> {
+    match db.inputs().source.container().languages.at(callee) {
+        SourceLanguage::C | SourceLanguage::Cpp | SourceLanguage::Rust => Some(Assumed::default()),
+        SourceLanguage::Unknown => Some(Assumed { c_source: true }),
+        language => {
+            r2il::refusal_evidence!("closed-world", "{callee:#x}: its language is {language:?}");
+            None
+        }
+    }
+}
+
 /// Whether the program enters `callee` only by the `calls` read: no other way in it shows, and every
 /// call the reference index claims is one of them (doc/adr-resolved-bodies.md, "Closed world").
 pub(super) fn only_called<S: Source + Sync + 'static>(
     db: &Db<ProgramInputs<S>>,
     callee: u64,
     calls: u32,
-) -> bool {
-    let language = db.inputs().source.container().languages.at(callee);
-    // Swift, Objective-C, Go and .NET reach functions through tables of relative offsets no word
-    // holds, and a language nothing states may be any of them (I4, D837).
-    if !matches!(
-        language,
-        SourceLanguage::C | SourceLanguage::Cpp | SourceLanguage::Rust
-    ) {
-        r2il::refusal_evidence!("closed-world", "{callee:#x}: its language is {language:?}");
-        return false;
-    }
-    let Ok(escapes) = db.get::<Escapes>(&()) else {
-        return false;
-    };
-    let Some(ways) = escapes.as_ref() else {
-        return false;
-    };
+) -> Option<Assumed> {
+    let ways_in = visible_ways(db, callee)?;
+    let escapes = db.get::<Escapes>(&()).ok()?;
+    let ways = escapes.as_ref().as_ref()?;
     if ways.escapes(callee) {
         r2il::refusal_evidence!("closed-world", "{callee:#x}: a way in other than a call");
-        return false;
+        return None;
     }
-    calls_claimed(db, callee, calls)
+    calls_claimed(db, callee, calls).then_some(ways_in)
 }
 
 /// Whether the `calls` read are every call the reference index claims to `callee`.

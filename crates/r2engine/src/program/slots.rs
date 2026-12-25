@@ -2,13 +2,12 @@
 //! function whose address every take hands only into cited code-pointer slots.
 
 use r2abi::ResultRead;
-use r2abi::statement::SourceLanguage;
 use r2il::R2ILOp;
 use r2source::{CanonicalStorageId, CanonicalStorageSpace, SourceSlotOrigin};
 use r2ssa::site_boundary::{CallReadsAt, RegisterFate, Transfer};
 
 use super::fates::BodyRead;
-use super::reads::Escapes;
+use super::reads::{Assumed, Escapes};
 use super::{ProgramInputs, Source, View};
 use crate::query::db::{Db, Query, Retention};
 
@@ -18,6 +17,8 @@ use crate::query::db::{Db, Query, Retention};
 pub(super) struct SlotProof {
     pub(super) origin: SourceSlotOrigin,
     pub(super) reads: ResultRead,
+    /// What every take being every way in rests on: the entry's language (D837).
+    pub(super) assumed: Assumed,
 }
 
 impl SlotProof {
@@ -32,6 +33,7 @@ impl SlotProof {
         Self {
             origin: self.origin.min(other.origin),
             reads,
+            assumed: self.assumed.and(other.assumed),
         }
     }
 }
@@ -49,14 +51,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for DeclaredSlot {
     /// Work: per take, one walk of one register over its owner's held body, `O(B + E)`, and one
     /// `SlotParameter` per body it is handed to.
     fn compute(db: &Db<ProgramInputs<S>>, &entry: &u64) -> Self::Value {
-        let language = db.inputs().source.container().languages.at(entry);
-        let c_like = matches!(
-            language,
-            SourceLanguage::C | SourceLanguage::Cpp | SourceLanguage::Rust
-        );
-        if !c_like {
-            return None;
-        }
+        let assumed = super::reads::visible_ways(db, entry)?;
         let escapes = db.get::<Escapes>(&()).ok()?;
         let ways = escapes.as_ref().as_ref()?;
         if ways.escaped(entry) || ways.takes_of(entry).is_empty() {
@@ -73,6 +68,7 @@ impl<S: Source + Sync + 'static> Query<ProgramInputs<S>> for DeclaredSlot {
             let slot = taken_into_slots(db, take, entry)?;
             proof = Some(proof.map_or(slot, |known| known.join(slot)));
         }
+        let proof = proof.map(|proof| SlotProof { assumed, ..proof });
         r2il::refusal_evidence!("declared-slot", "{entry:#x}: every take reaches {proof:?}");
         proof
     }
@@ -222,7 +218,11 @@ fn into_slots<S: Source + Sync + 'static>(
                     import: target,
                     parameter,
                 };
-                SlotProof { origin, reads }
+                SlotProof {
+                    origin,
+                    reads,
+                    assumed: Assumed::default(),
+                }
             }
             None => {
                 let key = (target, view.thumb_at(target), handoff.storage);

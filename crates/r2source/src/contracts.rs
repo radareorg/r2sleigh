@@ -3591,6 +3591,7 @@ mod tests {
             result: Some(crate::SourceClosedResult::Unread),
             integer_unread: true,
             through_slot: false,
+            unstated_language: false,
         };
         let decided = interface.with_closed_result(decision);
         assert_eq!(decided.closed_decision(), Some(decision));

@@ -671,8 +671,6 @@ fn each_way_in() -> Vec<(&'static str, Literal)> {
     // 1021 mov eax, 1; 1026 ret: code in no function, which may call or name anything.
     unaccounted.write(BASE + 0x21, &[0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3]);
     let foreign = ways_in().in_language(r2engine::program::SourceLanguage::ObjectiveC);
-    // D837: a language nothing states may be one whose tables hold offsets.
-    let unstated = ways_in().in_language(r2engine::program::SourceLanguage::Unknown);
     // 1012 lost, inside `caller`'s call: `ff ff` decodes to nothing, so no walk reads its body.
     let unwalked = ways_in().stating("lost", BASE + 0x12);
     vec![
@@ -687,7 +685,6 @@ fn each_way_in() -> Vec<(&'static str, Literal)> {
         ("an unknown loader write", unknown),
         ("code no body holds", unaccounted),
         ("a language whose tables hold offsets", foreign),
-        ("a language nothing states", unstated),
         ("a body no walk reads", unwalked),
     ]
 }
@@ -726,6 +723,17 @@ fn every_way_in_is_read_before_a_closed_world_void() {
         assert!(!text.starts_with("void f("), "{way}: {text}");
         assert!(!text.contains("closed-world"), "{way}: {text}");
     }
+}
+
+/// D837: a language nothing states may be one whose tables hold offsets, so its ways in are every
+/// way in only under C's premise, which the decision names; a stated C one needs none.
+#[test]
+fn an_unstated_language_closes_the_world_only_under_c() {
+    let stated = analysed(ways_in());
+    assert!(!stated.contains("c-source"), "{stated}");
+    let unstated = analysed(ways_in().in_language(r2engine::program::SourceLanguage::Unknown));
+    assert!(unstated.starts_with("void f("), "{unstated}");
+    assert!(unstated.contains("closed-world, c-source"), "{unstated}");
 }
 
 /// `WAYS_IN`'s `f` and `caller`; `stop` at 0x1028 never returns, `g` at 0x1030 calls it, and the 11

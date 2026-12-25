@@ -1775,6 +1775,8 @@ pub(crate) struct Stated {
     integer_unread: bool,
     /// Whether that decision rests on a cited slot (`SourceClosedDecision::premises`).
     through_slot: bool,
+    /// Whether it rests on C for an unstated language (`SourceClosedDecision::premises`).
+    unstated_language: bool,
     /// Whether the walk left a transfer it did not follow: code no read sees may take more arguments.
     unseen: bool,
 }
@@ -1787,6 +1789,7 @@ impl Stated {
             closed: function.closed_result(),
             integer_unread: decided.is_some_and(|decided| decided.integer_unread),
             through_slot: decided.is_some_and(|decided| decided.through_slot),
+            unstated_language: decided.is_some_and(|decided| decided.unstated_language),
             unseen: (source.image().blocks().iter()).any(|block| block.transfer_unresolved()),
         }
     }
@@ -2025,6 +2028,7 @@ impl<'a> Recovery<'a> {
                     result: applied,
                     integer_unread,
                     through_slot: self.stated.through_slot,
+                    unstated_language: self.stated.unstated_language,
                 },
             ),
             result_holds_input: holds_input,

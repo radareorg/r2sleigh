@@ -1243,6 +1243,7 @@ mod tests {
                 result: Some(result),
                 integer_unread: false,
                 through_slot: false,
+                unstated_language: false,
             };
             crate::ledger::ObligationLedger::over([], artifact.graph())
                 .with_closed_decision(Some(decided))
