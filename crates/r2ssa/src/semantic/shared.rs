@@ -2953,6 +2953,7 @@ pub(crate) fn insert_structured_memory_access(
         value,
         is_write,
         width,
+        synchronises,
     } = access;
     let EffectSink { facts, ordinal } = sink;
     let id = StructuredAccessId {
@@ -2970,6 +2971,7 @@ pub(crate) fn insert_structured_memory_access(
             value,
             is_write,
             width,
+            synchronises,
             provenance_complete,
             object_offset,
         },

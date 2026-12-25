@@ -1602,6 +1602,8 @@ pub struct StructuredMemoryAccessFact {
     pub value: Option<ValueId>,
     pub is_write: bool,
     pub width: u32,
+    /// The access is an ordering action, never a plain anchor (D842, ruling R1).
+    pub synchronises: bool,
     /// True only when exactly one memory-SSA fact annotates this raw subeffect.
     pub provenance_complete: bool,
     /// Where in the object this access lands, when the memory fact states it
@@ -2843,4 +2845,6 @@ pub(crate) struct RawAccess {
     pub(crate) value: Option<ValueId>,
     pub(crate) is_write: bool,
     pub(crate) width: u32,
+    /// An ordering action (D842): it mints a version and never anchors a round trip.
+    pub(crate) synchronises: bool,
 }

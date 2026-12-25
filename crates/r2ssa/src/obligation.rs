@@ -2116,18 +2116,17 @@ fn seed_direct_obligations(
                 atomic = true;
             }
             MemoryEffect::Cell(cell) => match cell.discipline {
-                Discipline::Plain => {}
+                // An ordered access owes its ordering as a fence does (D842).
+                Discipline::Plain => ordering = cell.ordering.ordering(),
                 Discipline::Linked(order)
                 | Discipline::Conditional {
                     ordering: order, ..
                 } => {
                     (ordering, atomic) = (Some(order), true);
                 }
-                Discipline::Guarded {
-                    guard,
-                    ordering: order,
-                } => {
-                    ordering = Some(order);
+                Discipline::Guarded { guard } => {
+                    let order = cell.ordering.ordering();
+                    ordering = Some(order.unwrap_or(r2il::MemoryOrdering::Relaxed));
                     predicate = Some((Some(*guard), Component::PredicateOperand));
                 }
                 // An atomic's ordering is seeded, never refused (r2il `AtomicAccess` states one).
@@ -2566,10 +2565,10 @@ mod tests {
         let loaded = Varnode::unique(0x10, 4);
         let dead = Varnode::unique(0x20, 4);
         entry.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: loaded.clone(),
             space: SpaceId::Ram,
             addr: addr.clone(),
+            ordering: r2il::AccessOrdering::Plain,
         });
         entry.push(R2ILOp::IntAdd {
             dst: dead,
@@ -2577,10 +2576,10 @@ mod tests {
             b: Varnode::constant(2, 4),
         });
         entry.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr,
             val: loaded,
+            ordering: r2il::AccessOrdering::Plain,
         });
         entry.push(R2ILOp::Return {
             target: Varnode::register(8, 8),
@@ -2600,10 +2599,10 @@ mod tests {
             b: Varnode::constant(2, 4),
         });
         entry.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr,
             val: sum,
+            ordering: r2il::AccessOrdering::Plain,
         });
         entry.push(R2ILOp::Return {
             target: Varnode::register(8, 8),
@@ -3190,10 +3189,10 @@ mod tests {
         // read. Being copied somewhere nothing goes on to look at is not being
         // read, and the inventory answers the second question, not the first.
         used_block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::constant(0x4300, 8),
             val: Varnode::unique(0x80, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let used = crate::testing::prepared_under(
             &[used_block],
@@ -3998,28 +3997,28 @@ mod tests {
         let mut block = R2ILBlock::new(0x7000, 4);
         block.push(R2ILOp::IndivisibleAccess);
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: held.clone(),
             space: SpaceId::Ram,
             addr: addr.clone(),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::IntNot {
             dst: held.clone(),
             src: held.clone(),
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: addr.clone(),
             val: held.clone(),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.instructions.push(0, 4, 0x7000);
         let mut plain = R2ILBlock::new(0x7004, 4);
         plain.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr,
             val: held,
+            ordering: r2il::AccessOrdering::Plain,
         });
         plain.push(R2ILOp::Return {
             target: Varnode::register(8, 8),
@@ -4406,26 +4405,26 @@ mod tests {
             b: Varnode::constant(8 * slot, 8),
         });
         entry.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: loaded.clone(),
             space: SpaceId::Ram,
             addr: address.clone(),
+            ordering: r2il::AccessOrdering::Plain,
         });
         entry.push(R2ILOp::Copy {
             dst: kept.clone(),
             src: loaded,
         });
         entry.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: address.clone(),
             val: kept,
+            ordering: r2il::AccessOrdering::Plain,
         });
         entry.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::unique(0x1_0018 + 0x40 * slot, 8),
             space: SpaceId::Ram,
             addr: address,
+            ordering: r2il::AccessOrdering::Plain,
         });
     }
 

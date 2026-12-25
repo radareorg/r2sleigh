@@ -2321,7 +2321,13 @@ impl<'a> Walker<'a> {
     fn read(&mut self, var: VarId, value: &Value, op: &SSAOp<VarId>, site: (OpId, u64, usize)) {
         let (id, block, index) = site;
         match op {
-            SSAOp::Load { dst, addr, .. } if *addr == var => {
+            // An ordered access is no exact load or store: it is opaque below (D842). A load reads
+            // only its address, so `var` is it.
+            SSAOp::Load {
+                dst,
+                ordering: r2il::AccessOrdering::Plain,
+                ..
+            } => {
                 let width = self.func.var(*dst).size;
                 match value.exact() {
                     Some(place) => {
@@ -2334,7 +2340,12 @@ impl<'a> Walker<'a> {
                     None => self.opaque(id, value, false),
                 }
             }
-            SSAOp::Store { addr, val, .. } => {
+            SSAOp::Store {
+                addr,
+                val,
+                ordering: r2il::AccessOrdering::Plain,
+                ..
+            } => {
                 self.store(*addr, *val);
                 let refunded =
                     || call_push(self.func, block, index, *val, self.sinks.calls_refund_stack);
@@ -3111,19 +3122,19 @@ mod tests {
                 });
             }
             block.push(R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: Varnode::unique(0x10, 8),
                 val: Varnode::register(0, 8),
+                ordering: r2il::AccessOrdering::Plain,
             });
             for op in between {
                 block.push(op);
             }
             block.push(R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: Varnode::register(0, 8),
                 space: SpaceId::Ram,
                 addr: Varnode::unique(0x10, 8),
+                ordering: r2il::AccessOrdering::Plain,
             });
             block.push(R2ILOp::Return {
                 target: Varnode::register(8, 8),
@@ -3166,20 +3177,20 @@ mod tests {
                 b: Varnode::constant(16, 8),
             });
             block.push(R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: Varnode::unique(0x10, 8),
                 val: Varnode::register(0, 8),
+                ordering: r2il::AccessOrdering::Plain,
             });
             block.push(R2ILOp::Copy {
                 dst: Varnode::register(0x80, 8),
                 src: Varnode::unique(0x10, 8),
             });
             block.push(R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: Varnode::register(0, 8),
                 space: SpaceId::Ram,
                 addr: Varnode::unique(0x10, 8),
+                ordering: r2il::AccessOrdering::Plain,
             });
             block.push(if user_op {
                 R2ILOp::CallOther {
@@ -3383,10 +3394,10 @@ mod tests {
                 b: scaled,
             });
             block.push(R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: address,
                 val: Varnode::constant(0, 8),
+                ordering: r2il::AccessOrdering::Plain,
             });
         }
         let extents = extents_of(&[block]);
@@ -3435,10 +3446,10 @@ mod tests {
             address = dst;
         }
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: address,
             val: Varnode::constant(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         extents_of(&[block])
     }
@@ -3500,10 +3511,10 @@ mod tests {
             b: Varnode::constant(0xd70, 8),
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::register(0, 8),
             val: Varnode::unique(0x108, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         assert_eq!(
             extents_of(&[block]),
@@ -3527,10 +3538,10 @@ mod tests {
         let mut body = R2ILBlock::new(0x1004, 4);
         body.push(step);
         body.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: sp,
             val: Varnode::constant(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         body.push(R2ILOp::IntNotEqual {
             dst: Varnode::unique(0x200, 1),
@@ -3573,10 +3584,10 @@ mod tests {
                 b: Varnode::register(0, 8),
             },
             R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: sp,
                 val: fp,
+                ordering: r2il::AccessOrdering::Plain,
             },
         ];
         let mut block = R2ILBlock::new(0x1000, 12);

@@ -196,10 +196,22 @@ fn place_of(graph: &SsaGraph, prep: &DecompilePrepFacts, addr: ValueId, size: u3
 fn shared_places(graph: &SsaGraph, prep: &DecompilePrepFacts) -> (IdMap<ValueId, usize>, usize) {
     let mut loads = Vec::new();
     for inst in &graph.insts {
-        let (Some(SSAOp::Load { space, addr, .. }), Some(out)) = (graph.op(inst.id), inst.output)
+        let plain = r2il::AccessOrdering::Plain;
+        let (
+            Some(SSAOp::Load {
+                space,
+                addr,
+                ordering,
+                ..
+            }),
+            Some(out),
+        ) = (graph.op(inst.id), inst.output)
         else {
             continue;
         };
+        if *ordering != plain {
+            continue;
+        }
         let size = graph.value(out).map_or(0, |value| value.var.size);
         let outside =
             *space == r2il::SpaceId::Ram && frame_slot(Some(prep), *addr, *space).is_none();
@@ -325,7 +337,13 @@ impl Rereads<'_> {
         let (graph, prep) = (self.graph, self.prep);
         let slot = |addr: ValueId, space: r2il::SpaceId| frame_slot(prep, addr, space);
         match op {
-            SSAOp::Load { space, addr, .. } => {
+            // An ordered load is no reread: it is an ordering action, and `clobbers` (D842).
+            SSAOp::Load {
+                space,
+                addr,
+                ordering: r2il::AccessOrdering::Plain,
+                ..
+            } => {
                 let Some(out) = output else {
                     return;
                 };
@@ -344,7 +362,10 @@ impl Rereads<'_> {
                 }
             }
             SSAOp::Store {
-                space, addr, val, ..
+                space,
+                addr,
+                val,
+                ordering: r2il::AccessOrdering::Plain,
             } => {
                 let size = graph.value(*val).map_or(0, |value| value.var.size);
                 let wide = size > 0 && size <= WIDEST;
