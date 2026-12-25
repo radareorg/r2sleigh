@@ -22,6 +22,7 @@ mod fact_default;
 mod function_scale;
 mod named;
 mod unproven_negative;
+mod wildcard_over_op;
 
 use named::{Known, Named};
 
@@ -325,7 +326,8 @@ rustc_lint::impl_lint_pass!(R2sleighLintPass => [
     BUILD_FACTS_READS_A_CALLEE_FACT,
     NAME_DECIDES_FACT,
     entry_predicate::ENTRY_PREDICATE_OUTSIDE_GRAPH,
-    fact_default::FACT_DEFAULT
+    fact_default::FACT_DEFAULT,
+    wildcard_over_op::WILDCARD_OVER_OP
 ]);
 
 #[unsafe(no_mangle)]
@@ -354,6 +356,7 @@ pub fn register_lints(sess: &rustc_session::Session, lint_store: &mut rustc_lint
         NAME_DECIDES_FACT,
         entry_predicate::ENTRY_PREDICATE_OUTSIDE_GRAPH,
         fact_default::FACT_DEFAULT,
+        wildcard_over_op::WILDCARD_OVER_OP,
     ]);
     lint_store.register_late_lint_pass(Box::new(|_| Box::<R2sleighLintPass>::default()));
     lint_store.register_late_lint_pass(Box::new(|_| {
@@ -408,6 +411,7 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
 
     fn check_local(&mut self, cx: &LateContext<'tcx>, local: &'tcx rustc_hir::LetStmt<'tcx>) {
         let named = &self.named;
+        wildcard_over_op::check_local(cx, named, local);
         ssa_call_class_pattern(cx, named, local.pat, local.hir_id);
         // `let _ = ...` binds nothing: the map it reads is someone else's.
         if !matches!(local.pat.kind, rustc_hir::PatKind::Wild)
@@ -457,6 +461,7 @@ impl<'tcx> LateLintPass<'tcx> for R2sleighLintPass {
     fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
         self.entry_predicate.check_expr(cx, &self.named, expr);
         fact_default::check_expr(cx, &self.named, expr);
+        wildcard_over_op::check_expr(cx, &self.named, expr);
         let named = &self.named;
         if reads_a_symbol_name(cx, named, expr) {
             span_lint(
@@ -1055,7 +1060,7 @@ fn ssa_call_class_pattern(
 }
 
 /// The enum variants a pattern names, at any depth, in the order it names them.
-fn named_variants(
+pub(crate) fn named_variants(
     cx: &LateContext<'_>,
     pat: &rustc_hir::Pat<'_>,
 ) -> Vec<rustc_span::def_id::DefId> {

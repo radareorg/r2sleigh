@@ -1,0 +1,58 @@
+warning: this catch-all answers every `SSAOp` variant it does not name; read the class from its owner's exhaustive list
+  --> $DIR/wildcard_over_op.rs:17:5
+   |
+LL | /     match op {
+LL | |         SSAOp::Store { .. } | SSAOp::Call { .. } => false,
+LL | |         _ => true,
+LL | |     }
+   | |_____^
+   |
+   = note: `#[warn(wildcard_over_op)]` on by default
+
+warning: this catch-all answers every `SSAOp` variant it does not name; read the class from its owner's exhaustive list
+  --> $DIR/wildcard_over_op.rs:24:5
+   |
+LL |     matches!(op, SSAOp::Copy { .. })
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this catch-all answers every `SSAOp` variant it does not name; read the class from its owner's exhaustive list
+  --> $DIR/wildcard_over_op.rs:28:8
+   |
+LL |     if let SSAOp::Store { addr, .. } = op { Some(addr) } else { None }
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this catch-all answers every `R2ILOp` variant it does not name; read the class from its owner's exhaustive list
+  --> $DIR/wildcard_over_op.rs:32:5
+   |
+LL | /     let R2ILOp::Store = op else {
+LL | |         return false;
+LL | |     };
+   | |______^
+
+warning: this catch-all answers every `R2ILOp` variant it does not name; read the class from its owner's exhaustive list
+  --> $DIR/wildcard_over_op.rs:40:5
+   |
+LL | /     match (op, flag) {
+LL | |         (R2ILOp::Copy, _) => 1,
+LL | |         (_, true) => 2,
+LL | |         (_, false) => 3,
+LL | |     }
+   | |_____^
+
+warning: this catch-all answers every `Known` variant it does not name; read the class from its owner's exhaustive list
+  --> $DIR/wildcard_over_op.rs:49:5
+   |
+LL | /     match fact {
+LL | |         Known::Stated { value } => *value,
+LL | |         _ => 8,
+LL | |     }
+   | |_____^
+
+warning: this catch-all answers every `Absence` variant it does not name; read the class from its owner's exhaustive list
+  --> $DIR/wildcard_over_op.rs:56:5
+   |
+LL |     matches!(absence, Absence::Proven)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: 7 warnings emitted
+

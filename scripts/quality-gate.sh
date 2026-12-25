@@ -15,6 +15,7 @@ Phases (and the CI job that runs each, doc/rewrite_quality_gates.md):
   rewrite    cargo test -p r2rewrite, its rule proofs among them    (quality's unit tests)
   dylint     r2sleigh_lints over --lib --bins, held to
              tools/dylints/r2sleigh_lints/warning-baseline.txt     (dylint)
+             and the D835 class sites to class-baseline.txt
   kani       every Kani harness in the repo                        (kani, second tier)
   mutants    targeted cargo mutants for crates/r2ssa/src/var.rs    (local only)
   diff-mutants  cargo mutants on the lines changed since a base      (mutants-diff, pull requests)
@@ -192,6 +193,7 @@ fi
 if selected dylint; then
     require_file tools/dylints/r2sleigh_lints/Cargo.toml
     require_file tools/dylints/r2sleigh_lints/warning-baseline.txt
+    require_file tools/dylints/r2sleigh_lints/class-baseline.txt
     require_command cargo-dylint "cargo install cargo-dylint dylint-link"
     require_command dylint-link "cargo install cargo-dylint dylint-link"
 fi

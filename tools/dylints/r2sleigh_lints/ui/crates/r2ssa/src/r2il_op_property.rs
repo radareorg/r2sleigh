@@ -1,5 +1,5 @@
 // aux-build:r2il.rs
-#![allow(dead_code)]
+#![allow(dead_code, wildcard_over_op)]
 
 extern crate r2il;
 

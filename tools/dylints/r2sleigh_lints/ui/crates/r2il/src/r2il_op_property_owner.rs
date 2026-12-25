@@ -1,5 +1,5 @@
 #![crate_name = "r2il"]
-#![allow(dead_code, lint_names_nothing)]
+#![allow(dead_code, lint_names_nothing, wildcard_over_op)]
 // A partial mirror of r2il: its operation, at r2il's own paths.
 
 mod varnode {

@@ -1,5 +1,5 @@
 #![crate_name = "r2ssa"]
-#![allow(dead_code, lint_names_nothing, scan_in_loop, entity_keyed_map, unproven_negative)]
+#![allow(dead_code, lint_names_nothing, scan_in_loop, entity_keyed_map, unproven_negative, wildcard_over_op)]
 // A partial mirror of r2ssa: its operation, at r2ssa's own path.
 
 mod op {

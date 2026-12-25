@@ -73,6 +73,8 @@ Reading failures
   does a fall until the baseline is lowered with it. A crate that has cleared a
   rule denies it at its root. A new warning usually means semantic storage or
   address facts are classified by string prefix instead of a typed contract.
+  The confident-default class (`WILDCARD_OVER_OP`, below) is held apart, per
+  enum and file, to `tools/dylints/r2sleigh_lints/class-baseline.txt`.
 - **Kani**: fix the invariant or tighten the proof; never delete a harness.
 - **Mutants**: a survivor means the tests do not pin the behaviour.
 - **Leftovers**: see "Leftovers at the PR (D769)" below.
@@ -154,6 +156,19 @@ Reading failures
   lint covers the contract itself: a boundary fact is in scope once its owner
   states it as a `Known`, which is each later row's conversion (D823 to D840).
   No baseline.
+- `WILDCARD_OVER_OP` (warn, `wildcard_over_op.rs`; D835's class gate): a
+  `match` or `matches!` that names a variant of `SSAOp`, `R2ILOp`, `Known` or
+  `Absence` and has an unguarded catch-all (`_`, a bare binding, or one nested
+  in a tuple or `Some`) whose body asks no method of that enum, and every
+  `if let` or `let else` that names one, outside the enum's owner file
+  (`op.rs`, `opcode.rs`, `confidence.rs`) and outside tests. Each such arm
+  answers every variant it does not list, so `BlockTransfer`, `CallOther` or
+  an `Unknown` added later reads as "no effect" or a value (S1, S4, S5). The
+  sites are counted exactly by `scripts/dylint_ratchet.py`, one row per enum and
+  file in `class-baseline.txt`: a new site fails, a removed one fails until its
+  row is lowered, so the class only falls. D823 empties the `SSAOp` and
+  `R2ILOp` rows and denies the lint; D836's contract does the same for
+  `Known` and `Absence`.
 
 ## Lints (D699)
 
