@@ -42,10 +42,10 @@ MUTANTS = [
     ("unheld-lanes-must-die", [(FATES, "lanes[at].held\n            && !(undefined", "true\n            && !(undefined")],
      [BOUNDARY, READS]),
     # Whether the calls are every way in.
-    ("every-way-in-assumed", [(FATES, "!forwarding.unread\n        && super::reads::only_called(db, callee, forwarding.calls)\n        && (forwarders",
-                               "true\n        && (forwarders")], [BOUNDARY, READS]),
-    ("forwarders-assumed", [(FATES, "&& (forwarders.iter()).all(|forwarder| {",
-                             "&& (forwarders.iter().take(0)).all(|forwarder| {")], [READS]),
+    ("every-way-in-assumed", [(FATES, "if forwarding.unread {\n        return None;\n    }\n    let own = super::reads::only_called(db, callee, forwarding.calls)?;",
+                               "let own = Assumed::default();")], [BOUNDARY, READS]),
+    ("forwarders-assumed", [(FATES, "(forwarders.iter()).try_fold(own, |assumed, forwarder| {",
+                             "(forwarders.iter().take(0)).try_fold(own, |assumed, forwarder| {")], [READS]),
     # D444: one lane's ways in are its own forwarders'; D445: a lane-0 tail caller is a way in.
     ("a-lane-asks-every-forwarder", [(FATES, "ways_in(db, callee, forwarding, forwarding.forwarders_of(at))",
                                       "ways_in(db, callee, forwarding, &forwarding.forwarders)")], [LANES]),

@@ -44,7 +44,7 @@ MUTANTS = [
     ("unaccounted-code-is-no-way-in", [(READS, "if let Some(at) = unaccounted_code(db, &survey, &mut escaped) {",
                                         "if let Some(at) = unaccounted_code(db, &survey, &mut escaped).filter(|_| false) {")],
      [WAYS]),
-    ("any-language-is-closed", [(READS, "    if !matches!(\n        language,", "    if false && !matches!(\n        language,")],
+    ("any-language-is-closed", [(READS, "its language is {language:?}\");\n            None", "its language is {language:?}\");\n            Some(Assumed::default())")],
      [WAYS]),
     ("a-call-count-one-short-is-every-call", [(READS, "usize::try_from(calls).is_ok_and(|calls| calls == claimed)",
                                                "usize::try_from(calls).is_ok_and(|calls| calls + 1 >= claimed)")],

@@ -60,6 +60,13 @@ fn amd64(embedded: &r2sleigh_lift::EmbeddedMachine) -> r2source::native::NativeM
 
 /// `f` of [`SPILLED`] captured on an amd64 machine and lifted.
 fn lifted() -> (r2sleigh_lift::TrustedLiftedFunction, crate::Arch) {
+    lifted_deciding(None)
+}
+
+/// `f` of [`SPILLED`], with what r2engine's closed world decided of its result.
+fn lifted_deciding(
+    closed: Option<r2source::SourceClosedDecision>,
+) -> (r2sleigh_lift::TrustedLiftedFunction, crate::Arch) {
     use r2source::native::{NativeBlock, NativeCall};
     let blocks = vec![
         NativeBlock {
@@ -84,13 +91,21 @@ fn lifted() -> (r2sleigh_lift::TrustedLiftedFunction, crate::Arch) {
         transfer: r2source::AdvisoryCallTransfer::Call,
         linkage: r2source::AdvisoryCalleeLinkage::Internal,
     }];
-    captured(blocks, calls)
+    captured_deciding(blocks, calls, closed)
 }
 
 /// A function of `blocks` (the first its entry) captured on an amd64 machine and lifted.
 pub(super) fn captured(
     blocks: Vec<r2source::native::NativeBlock>,
     calls: Vec<r2source::native::NativeCall>,
+) -> (r2sleigh_lift::TrustedLiftedFunction, crate::Arch) {
+    captured_deciding(blocks, calls, None)
+}
+
+fn captured_deciding(
+    blocks: Vec<r2source::native::NativeBlock>,
+    calls: Vec<r2source::native::NativeCall>,
+    closed_result: Option<r2source::SourceClosedDecision>,
 ) -> (r2sleigh_lift::TrustedLiftedFunction, crate::Arch) {
     let embedded = r2sleigh_lift::embedded_machine("x86-64").expect("an x86-64 machine");
     let machine = amd64(&embedded);
@@ -110,7 +125,7 @@ pub(super) fn captured(
         parameter_names: Vec::new(),
         stack_slot_names: Vec::new(),
         signature: None,
-        closed_result: None,
+        closed_result,
         frame_saves: Vec::new(),
         landing_pads: 0,
         member_calls: Vec::new(),
@@ -155,4 +170,39 @@ fn a_statement_that_frees_a_slot_rebuilds_and_one_that_moves_nothing_keeps() {
     let (_, kept) = (freed.restated(Some(&arch), &control, &writing(vec![(-8, -8)]), &premises))
         .expect("a restatement");
     assert!(kept, "an empty span of other spelling frees the same slots");
+}
+
+/// D837: a closed-world decision taken under C's premise for an unstated language reaches the
+/// result's premises beside the closed world's; a stated language adds none.
+#[test]
+fn the_closed_decision_s_language_premise_reaches_the_result() {
+    let premises_of = |unstated_language| {
+        let decision = r2source::SourceClosedDecision {
+            result: Some(r2source::SourceClosedResult::Unread),
+            integer_unread: true,
+            through_slot: false,
+            unstated_language,
+        };
+        let (lifted, arch) = lifted_deciding(Some(decision));
+        let control = SsaExecutionControl::default();
+        let artifact = TrustedSsaArtifact::construct_with_callee_interfaces(
+            lifted,
+            Some(&arch),
+            &control,
+            &CalleeEvidence::default(),
+            &BTreeSet::new(),
+        )
+        .expect("a construction");
+        let sealed = artifact.seal(&control).expect("a seal");
+        let boundary = sealed
+            .boundary_without_facts()
+            .expect("an undeclared boundary");
+        boundary.premises
+    };
+    let (c, closed) = (
+        r2source::Premise::SourceLanguageC,
+        r2source::Premise::ClosedWorld,
+    );
+    assert_eq!(premises_of(true), BTreeSet::from([closed, c]));
+    assert_eq!(premises_of(false), BTreeSet::from([closed]));
 }

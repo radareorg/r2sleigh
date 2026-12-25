@@ -1845,6 +1845,19 @@ fn a_handler_only_atexit_takes_is_void_under_the_closed_world() {
     );
     let cold = handler_rendered(at_exit(TAKES_HANDLER, "atexit"), false);
     assert_eq!(cold, closed);
+    // D837: where nothing states the language, every take is every way in only under C's premise.
+    let unstated =
+        at_exit(TAKES_HANDLER, "atexit").in_language(r2engine::program::SourceLanguage::Unknown);
+    let (text, premises) = handler_answer(unstated, true);
+    assert!(text.contains("void handler(void)"), "{text}");
+    assert!(
+        text.contains("(assuming closed-world, ub-free, c-source)"),
+        "{text}"
+    );
+    assert!(
+        premises.contains(&r2source::Premise::SourceLanguageC),
+        "{premises:?}"
+    );
 }
 
 /// A slot no cited row types `void` (`qsort`'s comparator returns `int`), or a take a call
