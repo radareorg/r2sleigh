@@ -211,18 +211,42 @@ jobs:
   #
   # Each mutant on a changed line of `crates/*/src` runs its package's tests; a missed one fails.
   # An item's pull request in the equivalence or full tier, not a round's branch on master
-  # (scripts/ci_plan.py). More than mutants_diff.py's budget fails before a build.
-  mutants-diff:
-    name: Mutants on the changed lines (${{ matrix.shard }})
+  # (scripts/ci_plan.py). Every mutant runs: `mutants-plan` lists them (no build) and makes
+  # ceil(count / PER_SHARD) shards, refusing past GitHub's 256-job matrix rather than sample.
+  mutants-plan:
+    name: Plan the mutants on the changed lines
     needs: plan
     if: needs.plan.outputs.mutants == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      count: ${{ steps.list.outputs.count }}
+      shards: ${{ steps.list.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Install the toolchain the repository pins
+        run: rustup toolchain install --profile minimal
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants@27.1.0
+      - id: list
+        env:
+          R2SLEIGH_MUTANTS_BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/mutants_diff.py --base "$R2SLEIGH_MUTANTS_BASE" --plan >> "$GITHUB_OUTPUT"
+
+  mutants-diff:
+    name: Mutants on the changed lines (${{ matrix.shard }})
+    needs: mutants-plan
+    if: needs.mutants-plan.outputs.count != '0'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        # cargo-mutants numbers shards from 0 (k/n, k < n).
-        shard: [0/4, 1/4, 2/4, 3/4]
+        # cargo-mutants numbers shards from 0 (k/n, k < n); the slices partition the listing.
+        shard: ${{ fromJSON(needs.mutants-plan.outputs.shards) }}
     env:
       # One shared target with one job: the copies cargo-mutants builds reuse its dependencies.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target

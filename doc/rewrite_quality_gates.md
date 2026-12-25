@@ -25,7 +25,7 @@ Phases
 | `dylint` | `cargo dylint --path tools/dylints/r2sleigh_lints --workspace -- --all-features --lib --bins`, its warning count held to `warning-baseline.txt` by `scripts/dylint_ratchet.py` | `dylint` job, every push |
 | `kani` | every crate whose `src` holds a `kani::proof` harness; r2dec's proves D540's shift fold (`render/terms.rs`) | `kani` job, second tier (about 21 minutes, 18 of them r2ssa's strided division proof) |
 | `mutants` | `cargo mutants` on `crates/r2ssa/src/var.rs`, each mutant built in its own tree (`CARGO_TARGET_DIR` unset), what it must not mutate (the Kani harnesses, the disjoint flag bits' `|`) marked `#[cfg_attr(test, mutants::skip)]` in the source with its reason; output in `$CARGO_TARGET_DIR/quality-gate/mutants-r2ssa-var` (default `target/`); 82 mutants, 69 caught and 13 unviable, in about 14 minutes | local only |
-| `diff-mutants` | `scripts/mutants_diff.py`: `cargo mutants --in-diff` over the lines of `crates/*/src` changed since `R2SLEIGH_MUTANTS_BASE` (default `origin/master`), each mutant tested by its own package's suite for at most 900 s; a missed mutant fails, and more than 80 mutants fail before a build | `mutants-diff` job, 4 shards, an item's pull request in the equivalence or full tier (`ci_plan.py`) |
+| `diff-mutants` | `scripts/mutants_diff.py`: `cargo mutants --in-diff` over the lines of `crates/*/src` changed since `R2SLEIGH_MUTANTS_BASE` (default `origin/master`), each mutant tested by its own package's suite for at most 900 s; a missed mutant fails (exit 2), and every mutant runs whatever the count: `--shard K/N` (or `R2SLEIGH_MUTANTS_SHARD`) runs one slice | `mutants-plan` lists the mutants and makes `ceil(count / 30)` shards, `mutants-diff` runs them; an item's pull request in the equivalence or full tier (`ci_plan.py`) |
 | `leftovers` | the anti-hack ast-grep rules (`scripts/anti_hack.py`), the dead doc identifiers (`scripts/doc_identifiers.py`, none allowed), the unused `pub` items (`scripts/unused_pub.py`), the other two held to their baselines, and the tests of both, of `mutants_diff.py` and of the workspace lint table (`scripts/test_workspace_lints.py`) | `leftovers` job, every push |
 | `contracts` | every gate's own Python tests (`scripts/test_*.py`, `tests/decbench`, `tests/test_no_plugin.py`), the ABI-row audit, the committed mutant outcomes | `capture-gate` job, every push |
 | `frame` | builds `r2s`, then `scripts/frame_agree.py --committed` at D633's bounds | local only |
@@ -285,11 +285,51 @@ What the round-19 audit found by reading, a check now finds at the pull request.
   unviable, and 1 missed (`References::is_empty` replaced with `true`, which no r2engine test
   reads), which this gate would have failed; a `+=` made `*=` in `Indexing::finish` hangs until
   the timeout (`--shard 6/8` through the script: 4 mutants, 3 caught and that one timed out,
-  21 minutes with the copy's rebuild). CI slices the mutants over 4 jobs with `cargo nextest` (fail-fast) and refuses
-  more than 80: on a 4-core runner a job is a warm-up build and up to 20 mutants, bounded by
-  its 120 minutes, so a pull request costs at most 8 runner-hours; D773's, estimated from
-  these timings at 3 to 4 times slower, about 3 (not yet measured on GitHub). It grades an
+  21 minutes with the copy's rebuild). The gate's quantity is missed mutants, which must be 0;
+  the count costs shards and is never refused (see "Sharding the changed-line mutants"). It grades an
   item's pull request in the equivalence or full tier; `ci_plan.py` exempts a round's branch
   on master, its items' sum. Equivalent mutants are marked
   `#[cfg_attr(test, mutants::skip)]` (the `mutants` crate) with the reason beside them.
+
+### Sharding the changed-line mutants
+
+The gate proves test adequacy on the changed lines: for every mutant on them some test tells it
+from the original, so a missed mutant fails and nothing else does. A count refusal (the old
+budget of 80, exit 5) was a proxy for wall time; the cost is now paid in shards.
+
+- **Plan**: `mutants_diff.py --plan` lists the mutants (`cargo mutants --in-diff --list --json`,
+  no build) and prints `count=` and `shards=` (a JSON list of `K/N`) for `$GITHUB_OUTPUT`;
+  `mutants-diff` reads its matrix with `fromJSON` and is skipped at count 0. `N = ceil(count / PER_SHARD)`.
+- **Partition**: each job runs `--shard K/N --sharding slice`, shard `K` taking listed mutants
+  `[K*s, (K+1)*s)` with `s = ceil(count / N) <= PER_SHARD`. The slices partition whatever listing
+  the job computes, so coverage does not rest on the plan's count, only the per-shard bound
+  does. Checked against cargo-mutants 27.1.0 on the `origin/round-20...origin/r20-l13` diff
+  (11,258 diff lines, 454 mutants): the 16 planned shards' listings (15 of 29 and one of 19) and a 3-shard and 7-shard slicing each
+  concatenate to the unsharded listing, pairwise disjoint; `test_mutants_diff.py` checks the
+  same partition and bound for every count up to the cap.
+- **`PER_SHARD = 30`**: GitHub runs (ubuntu-24.04, `cargo nextest`, `--jobs 1`, one shared
+  target) measured 16 mutants in 35 min, 17 in 33, 20 in 35, 14 in 28, 16 in 20 and 7 in 14,
+  under 1 min of setup before the first: at most 2.19 min a mutant. The 120-minute job keeps
+  5 min for a cold setup and 15 for one mutant that reaches the 900 s timeout, leaving 100;
+  at 1.5 times the worst rate, 3.28 min a mutant, that is 30.5, so 30. A shard that still
+  overruns fails its job visibly; the bound costs time, never soundness.
+- **Cap**: one matrix holds 256 jobs, so past `256 * 30 = 7,680` mutants `--plan` exits 6 with
+  the count and the shards it would need; it never samples or skips. Such a change is split.
+- **Timeouts**: a timeout counts as caught. That is sound while the unmutated package's suite
+  finishes well inside 900 s, which the rates above (a rebuild and the suite in about 2 min)
+  show with a margin of 7; a mutant still running at 900 s is told apart from the original by
+  not finishing.
+
+Local, across free slots (each a checkout of the same head, its own target):
+
+```bash
+base=$(git merge-base origin/round-20 HEAD)
+python3 scripts/mutants_diff.py --base "$base" --plan       # count=, shards=["0/N",...]
+# in slot K of N, for every K:
+R2SLEIGH_MUTANTS_BASE=$base bash scripts/quality-gate.sh --only diff-mutants --shard K/N
+```
+
+Usage (one slot a shard): `S=$(tools/slot.sh acquire NAME); cd $S; git checkout HEAD_SHA;
+R2SLEIGH_MUTANTS_BASE=BASE bash scripts/quality-gate.sh --only diff-mutants --shard K/N; tools/slot.sh release`;
+every K from 0 to N-1 exits 0, or a shard's missed mutant is pinned with a test.
 

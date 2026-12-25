@@ -152,8 +152,10 @@ def plan_wiring(path: pathlib.Path) -> list[str]:
         condition = jobs.get(job, {}).get("if", "")
         if "needs.plan.outputs.equivalence == 'true'" not in condition or "outputs.full" in condition:
             problems.append(f"{job} is gated on {condition!r}, not needs.plan.outputs.equivalence")
-    if jobs.get("mutants-diff", {}).get("if", "") != "needs.plan.outputs.mutants == 'true'":
-        problems.append("mutants-diff is not gated on needs.plan.outputs.mutants alone")
+    if jobs.get("mutants-plan", {}).get("if", "") != "needs.plan.outputs.mutants == 'true'":
+        problems.append("mutants-plan is not gated on needs.plan.outputs.mutants alone")
+    if "needs: mutants-plan" not in jobs.get("mutants-diff", {}).get("text", ""):
+        problems.append("mutants-diff does not run the shards mutants-plan lists")
     return problems
 
 

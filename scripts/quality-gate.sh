@@ -3,7 +3,7 @@ set -Eeuo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: scripts/quality-gate.sh [--dry-run] [--only PHASE[,PHASE...]]
+Usage: scripts/quality-gate.sh [--dry-run] [--only PHASE[,PHASE...]] [--shard K/N]
 
 Runs the rewrite quality gate from the r2sleigh repository root: every phase
 below in order, or only those named. A phase checks its own tools first and a
@@ -17,7 +17,8 @@ Phases (and the CI job that runs each, doc/rewrite_quality_gates.md):
              tools/dylints/r2sleigh_lints/warning-baseline.txt     (dylint)
   kani       every Kani harness in the repo                        (kani, second tier)
   mutants    targeted cargo mutants for crates/r2ssa/src/var.rs    (local only)
-  diff-mutants  cargo mutants on the lines changed since a base      (mutants-diff, pull requests)
+  diff-mutants  cargo mutants on the lines changed since a base, or
+             its slice K/N with --shard                            (mutants-diff, pull requests)
   leftovers  anti-hack ast-grep rules, dead doc identifiers, unused
              pub, the workspace lint table's seeded cases (D769)   (leftovers)
   contracts  the harness and gate contracts, pure Python           (capture-gate)
@@ -28,7 +29,7 @@ Environment:
   R2SLEIGH_MUTANTS_JOBS     Jobs for cargo mutants, default: 2
   R2SLEIGH_MUTANTS_TIMEOUT  Global cargo mutants timeout seconds, default: 300
   R2SLEIGH_MUTANTS_BASE     diff-mutants' base commit, default: origin/master
-  R2SLEIGH_MUTANTS_SHARD    diff-mutants' slice K/N (K from 0), default: all of it
+  R2SLEIGH_MUTANTS_SHARD    diff-mutants' slice K/N (K from 0), as --shard; default: all of it
   R2SLEIGH_MUTANTS_TEST_TOOL  diff-mutants' test runner, cargo or nextest, default: cargo
 EOF
 }
@@ -45,6 +46,11 @@ while [ "$#" -gt 0 ]; do
             only="${2:-}"
             only="${only//,/ }"
             [ -n "${only// /}" ] || { echo "error: --only needs a phase list" >&2; exit 2; }
+            shift
+            ;;
+        --shard)
+            R2SLEIGH_MUTANTS_SHARD="${2:-}"
+            [ -n "$R2SLEIGH_MUTANTS_SHARD" ] || { echo "error: --shard needs K/N" >&2; exit 2; }
             shift
             ;;
         -h|--help)
@@ -290,6 +296,7 @@ fi
 if selected diff-mutants; then
     phase "cargo mutants on the changed lines"
     # D769: each mutant on a line changed since the base runs its package's tests; a missed one fails.
+    # The K/N slices partition the listing, so N trees running 0/N..N-1/N run every mutant once.
     mutants_args=(--base "${R2SLEIGH_MUTANTS_BASE:-origin/master}" --jobs "${R2SLEIGH_MUTANTS_JOBS:-1}"
         --test-tool "${R2SLEIGH_MUTANTS_TEST_TOOL:-cargo}")
     if [ -n "${R2SLEIGH_MUTANTS_SHARD:-}" ]; then
