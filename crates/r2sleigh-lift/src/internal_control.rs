@@ -826,7 +826,7 @@ fn linked_load(block: &R2ILBlock, at: usize, inputs: &[Varnode]) -> Option<(usiz
     })
 }
 
-/// The `strex` sequence, which writes nought on success:
+/// The `strex` sequence, which writes nought on success; a pair's other half is under `ok` too:
 ///
 /// ```text
 ///   ok  = hasExclusiveAccess(addr)
@@ -835,6 +835,7 @@ fn linked_load(block: &R2ILBlock, at: usize, inputs: &[Varnode]) -> Option<(usiz
 ///   if (not) goto done
 ///   rd  = 0
 ///   STORE [ram] addr = val
+///   ...
 /// done:
 /// ```
 fn conditional_store(
@@ -861,7 +862,10 @@ fn conditional_store(
     else {
         return None;
     };
-    let R2ILOp::CBranch { cond, .. } = block.ops.get(at + 3)? else {
+    let skip = at + 3;
+    let (_, LocalBranch::Conditional { cond, .. }, done) =
+        local_branch(block, skip, block.ops.get(skip)?)?
+    else {
         return None;
     };
     let R2ILOp::Copy {
@@ -871,46 +875,40 @@ fn conditional_store(
     else {
         return None;
     };
-    let R2ILOp::Store {
-        space,
-        addr: stored,
-        val,
-        ..
-    } = block.ops.get(at + 5)?
-    else {
-        return None;
-    };
     if !(same(tested, ok)
-        && same(cond, not)
+        && same(&cond, not)
         && same(failed, succeeded)
-        && same(stored, addr)
         && constant_value(one) == Some(1)
         && constant_value(zero) == Some(0))
     {
         return None;
     }
-    Some((
-        6,
-        vec![
-            R2ILOp::StoreConditional {
-                result: Some(ok.clone()),
-                space: *space,
-                addr: addr.clone(),
-                val: val.clone(),
-                ordering: MemoryOrdering::Relaxed,
-            },
-            R2ILOp::BoolNot {
-                dst: not.clone(),
-                src: ok.clone(),
-            },
-            // The machine writes nought where the store took, so the register
-            // the instruction names is the negation of the success it reports.
-            R2ILOp::IntZExt {
-                dst: failed.clone(),
-                src: not.clone(),
-            },
-        ],
-    ))
+    let guarded = block.ops.get(at + 5..done)?;
+    if read_after(block, guarded, done) {
+        return None;
+    }
+    let mut ops = stores_under(guarded, addr, ok)?;
+    ops.push(R2ILOp::BoolNot {
+        dst: not.clone(),
+        src: ok.clone(),
+    });
+    // The machine writes nought where the store took, so the register
+    // the instruction names is the negation of the success it reports.
+    ops.push(R2ILOp::IntZExt {
+        dst: failed.clone(),
+        src: not.clone(),
+    });
+    Some((done - at, ops))
+}
+
+/// Whether an operation from `done` on reads a temporary the skipped run wrote, which now runs
+/// either way.
+fn read_after(block: &R2ILBlock, guarded: &[R2ILOp], done: usize) -> bool {
+    let temporaries: Vec<&Varnode> = guarded.iter().filter_map(R2ILOp::output).collect();
+    block.ops[done..]
+        .iter()
+        .flat_map(R2ILOp::inputs)
+        .any(|input| temporaries.iter().any(|written| same(written, input)))
 }
 
 /// AArch64's `ok = ExclusiveMonitorPass(addr); if (!ok) skip { stores }; status = ...Status()`
@@ -957,13 +955,7 @@ fn monitored_store(
         return None;
     }
     let guarded = &block.ops[skip + 1..reported];
-    // The temporaries the skip guarded now run either way, so nothing after it may read one.
-    let temporaries: Vec<&Varnode> = guarded.iter().filter_map(R2ILOp::output).collect();
-    let read_after = block.ops[done..]
-        .iter()
-        .flat_map(R2ILOp::inputs)
-        .any(|input| temporaries.iter().any(|written| same(written, input)));
-    if read_after {
+    if read_after(block, guarded, done) {
         return None;
     }
     let mut ops = stores_under(guarded, addr, ok)?;

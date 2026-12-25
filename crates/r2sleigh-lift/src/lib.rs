@@ -28,7 +28,6 @@ pub mod context;
 pub mod disasm;
 pub mod flow;
 mod internal_control;
-pub mod ordering;
 mod plan;
 pub mod profile;
 pub mod sleigh;

@@ -57,10 +57,10 @@ userop name never rewrites an operation or adds ordering metadata. Every `Load`,
 `Acquire`, `Release`, `SeqCst`, `Exclusive`; ROADMAP D842): Sleigh's acquire or
 release marker orders every load or store of its instruction and leaves no
 `Fence`, a locked access is `SeqCst`, and both halves of an exclusive pair are
-the monitor's. The listed exceptions are the A32/T32 instructions whose Sleigh
-lifts a bare access (`lda*`, `ldaex*`, `stl*`, `stlex*`, `ldrex*`, `strex*`,
-`swp`, `swpb`): `r2sleigh_lift::ordering` states each one's ordering from a
-reviewed mnemonic list, with its manual section, until the vendored Sleigh does. An
+the monitor's. A32 and T32 state theirs as AArch64 does, in the vendored Sleigh
+(`LoadAcquire`, `StoreRelease`, `ExclusiveAccess`, `hasExclusiveAccess`, and
+`swp`'s `AtomicBegin`/`AtomicEnd`; `vendor/README.md`); a predicated exclusive
+or `swp` refuses, since no guarded linked load, conditional store or atomic exists. An
 instruction whose lift produces no P-code stays an exact native span and
 residualizes as unsupported.
 

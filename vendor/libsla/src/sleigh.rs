@@ -955,13 +955,6 @@ impl GhidraSleigh {
     pub fn specification(&self) -> &std::sync::Arc<GhidraSpecification> {
         &self.specification
     }
-
-    /// The mnemonic of the parse the last [`Sleigh::disassemble_pcode`] built, read from that
-    /// parse and not decoded again; `None` once a cache clear or another decode reused it.
-    pub fn pcode_mnemonic(&self) -> Option<String> {
-        let mnemonic = self.decoder.pcode_mnemonic();
-        (!mnemonic.is_null()).then(|| mnemonic.to_string_lossy().into_owned())
-    }
 }
 
 impl Sleigh for GhidraSleigh {

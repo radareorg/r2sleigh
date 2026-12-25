@@ -2139,8 +2139,6 @@ XYZ:  X^Y^Z             is TMode=1 & X & Y & Z  { }
   Rd0002 = sext( *:2 RnRmIndirect);
 }
 
-define pcodeop ExclusiveAccess;
-
 @if defined(VERSION_7)
 
 :ldrexb^ItCond    Rt1215,[Rn0003]   is TMode=1 & ItCond & op4=0xe8d & Rn0003; Rt1215 & thc0811=15 & thc0407=4 & thc0003=15
