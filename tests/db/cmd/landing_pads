@@ -29,7 +29,7 @@ cyclomatic-complexity: 11
 num-bbs: 12
 num-instrs: 71
 edges: 11
-signature: r2sleigh_result_u32 sym._Z7guardedi (r2sleigh_word_u32 arg0);
+signature: r2sleigh_result_u32 sym._Z7guardedi (r2sleigh_unproven_u32 arg0);
 result: unproven ; ! rax, Written
 minaddr: 0x000012f0
 maxaddr: 0x00001407
@@ -215,7 +215,7 @@ NAME=x86-64 O0 try and catch: the proof line counts the pads pdd does not render
 FILE=tests/fixtures/cxx_try_catch_gcc_x64_O0
 CMDS=pdd @ sym._Z7guardedi
 EXPECT=<<EOF
-r2sleigh_result_u32 _Z7guardedi(r2sleigh_word_u32 arg0)
+r2sleigh_result_u32 _Z7guardedi(r2sleigh_unproven_u32 arg0)
 {
     r2sleigh_result_u64 _ZN5GuardD1Ev(r2sleigh_word_u64*);
     __attribute__((noreturn)) void __stack_chk_fail(void);
@@ -227,7 +227,7 @@ r2sleigh_result_u32 _Z7guardedi(r2sleigh_word_u32 arg0)
     uint64_t tmp_1342_8_1;
     _Alignas(16) uint8_t frame[88];
 
-    /* r2dec proof: 5 constructs are marked below; 71 source obligations: 29 rendered, 29 elided, 0 refused, 2 assumed (frame extent unproven), 11 residual; 13 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 never assigned, read as residuals (RAX_5 owed to a call gap); 1 callee prototype supplied by the source; the parameters are a floor: at least 1 (a register past them reaches the call to 0x1273); 1 landing pad not rendered: exceptional flow, a store read only there may be elided; the result's second register is open: no call read decides it; the result is unproven (Written): 1 unproven-return carried */
+    /* r2dec proof: 5 constructs are marked below; 71 source obligations: 29 rendered, 29 elided, 0 refused, 2 assumed (frame extent unproven), 11 residual; 13 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 never assigned, read as residuals (RAX_5 owed to a call gap); 1 callee prototype supplied by the source; the parameters are a floor: at least 1 (a register past them reaches the call to 0x1273); 1 landing pad not rendered: exceptional flow, a store read only there may be elided; the result's second register is open: no call read decides it; the result is unproven (Written): 1 unproven-return carried; parameter 0 is unproven (NoClassEvidence) */
     {
         r2sleigh_store_u32((void*)(uint64_t)(frame + 28U), (uint32_t)arg0); /* r2dec assumed: frame extent (escaped address) */
         r2sleigh_store_u64((void*)((uint64_t)(frame + 36U) + (uint64_t)20U), (uint64_t)r2sleigh_load_u64((void*)(uint64_t)((uint64_t)r2sleigh_residual_u64(1) + (uint64_t)40U)));

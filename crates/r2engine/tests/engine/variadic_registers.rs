@@ -180,15 +180,16 @@ fn rendered(open: &mut OpenProgram<Literal>, at: u64) -> String {
 fn bounds_the_tail(vfold: &[u8], target: Target) {
     let mut open = program(vfold, target);
     let callee = rendered(&mut open, BASE);
-    // The count's sign is the build's: an unsigned compare of it states one (D265).
+    // The count's class and sign are the build's: a compare of it may state either (D265, B4).
     assert!(
-        (callee.contains("vfold(r2sleigh_word_u32 arg0, ...)")
-            || callee.contains("vfold(uint32_t arg0, ...)")),
+        ["r2sleigh_unproven_u32", "r2sleigh_word_u32", "uint32_t"]
+            .iter()
+            .any(|count| callee.contains(&format!("vfold({count} arg0, ...)"))),
         "{callee}"
     );
     let two = rendered(&mut open, BASE + TWO as u64);
     assert!(
-        two.contains("two(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)"),
+        two.contains("two(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 arg1)"),
         "{two}"
     );
     assert!(two.contains("vfold(2, arg0, arg1)"), "{two}");
@@ -207,10 +208,11 @@ fn bounds_the_tail(vfold: &[u8], target: Target) {
 fn leaves_the_tail_unproven(vfold: &[u8], target: Target) {
     let mut open = program(vfold, target);
     let callee = rendered(&mut open, BASE);
-    // The count's sign is the build's: an unsigned compare of it states one (D265).
+    // The count's class and sign are the build's: a compare of it may state either (D265, B4).
     assert!(
-        (callee.contains("vfold(r2sleigh_word_u32 arg0, ...)")
-            || callee.contains("vfold(uint32_t arg0, ...)")),
+        ["r2sleigh_unproven_u32", "r2sleigh_word_u32", "uint32_t"]
+            .iter()
+            .any(|count| callee.contains(&format!("vfold({count} arg0, ...)"))),
         "{callee}"
     );
     let two = rendered(&mut open, BASE + TWO as u64);

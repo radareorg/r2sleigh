@@ -8,7 +8,7 @@ FILE=tests/coverage/pinned/hashes_gcc_x64_O2
 ARGS=-e asm.rails=true -e asm.pdd.addr=true
 CMDS=pdd @ sym.fnv1a32
 EXPECT=<<EOF
-           r2sleigh_word_u32 fnv1a32(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
+           r2sleigh_word_u32 fnv1a32(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 arg1)
            {
            │   uint64_t rsi_1;
            │   uint64_t rax_2;
@@ -46,7 +46,7 @@ FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 ARGS=-e asm.rails=true -e asm.pdd.addr=true
 CMDS=pdd @ sym.bool_relay
 EXPECT=<<EOF
-           r2sleigh_word_u32 bool_relay(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1)
+           r2sleigh_word_u32 bool_relay(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u32 arg1)
            {
            │   uint64_t rax_8;
 

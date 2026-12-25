@@ -1373,8 +1373,8 @@ mod dispatch_table {
             frame,
             // q0 is written on the path that skips the loop, so x0 or v0 is the result unproven;
             // each slot's fate follows radare2's line (D633).
-            "arg r2sleigh_word_u64 arg0 @ x0\n\
-             arg r2sleigh_word_u64 arg1 @ x1\n\
+            "arg r2sleigh_unproven_u64 arg0 @ x0\n\
+             arg r2sleigh_unproven_u64 arg1 @ x1\n\
              var uint32_t stack_m76 @ entry.sp-0x4c ; promoted\n\
              var uint64_t stack_m72 @ entry.sp-0x48 ; promoted\n\
              var struct r2sleigh_bits_192 stack_m64 @ entry.sp-0x40 ; in frame at +0x0\n\

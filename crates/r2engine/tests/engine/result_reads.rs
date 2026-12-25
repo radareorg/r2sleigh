@@ -422,7 +422,7 @@ fn a_value_in_two_registers_is_one_result_where_callers_read_the_second() {
     assert!(f.contains("<< 64U"), "the high half above the low: {f}");
     assert!(!f.contains("r2sleigh_residual"), "{f}");
     assert!(
-        caller.contains("__uint128_t f(r2sleigh_word_u64, r2sleigh_word_u64);"),
+        caller.contains("__uint128_t f(r2sleigh_unproven_u64, r2sleigh_unproven_u64);"),
         "{caller}"
     );
     assert!(
@@ -607,7 +607,7 @@ fn a_byte_written_over_the_callers_register_is_no_half_of_the_result() {
     let functions = [("f", BASE, 0x0a), ("caller", BASE + 0x10, 9)];
     let f = rendered(Literal::of_code(BYTE_OVER_THE_CALLERS, &functions));
     assert!(
-        f.starts_with("r2sleigh_result_u64 f(r2sleigh_word_u64 arg0)"),
+        f.starts_with("r2sleigh_result_u64 f(r2sleigh_unproven_u64 arg0)"),
         "{f}"
     );
     assert!(!f.contains("second register is open"), "{f}");
@@ -1259,5 +1259,5 @@ fn a_pointer_wide_result_no_evidence_types_is_a_word() {
     let functions = [("f", BASE, 0x05), ("caller", BASE + 0x10, 0x09)];
     let text = rendered(Literal::of_code(READ_AS_WORD, &functions));
     assert!(text.starts_with("r2sleigh_word_u64 f("), "{text}");
-    assert!(!text.contains("unproven"), "{text}");
+    assert!(!text.contains("the result is unproven"), "{text}");
 }

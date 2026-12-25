@@ -132,19 +132,19 @@ r2sleigh_word_u32 fcn_10c0(int32_t arg0, r2sleigh_word_u64* arg1)
 {
     int32_t __printf_chk(int32_t, const char*, ...);
     __attribute__((noreturn)) void __stack_chk_fail(void);
-    r2sleigh_word_u32 add(r2sleigh_word_u32, r2sleigh_word_u32);
+    r2sleigh_word_u32 add(r2sleigh_unproven_u32, r2sleigh_unproven_u32);
     double avg(double*, int32_t);
-    r2sleigh_word_u32 bit_count(r2sleigh_word_u32);
+    r2sleigh_word_u32 bit_count(r2sleigh_unproven_u32);
     r2sleigh_word_u32 classify(uint32_t);
-    r2sleigh_word_u64 copy_name(r2sleigh_word_u8*, const char*, r2sleigh_word_u64);
+    r2sleigh_word_u64 copy_name(r2sleigh_word_u8*, const char*, r2sleigh_unproven_u64);
     r2sleigh_word_u32 fact(int32_t);
     r2sleigh_result_u64 fill(r2sleigh_word_u32);
     r2sleigh_word_u64 find(int32_t*, int32_t, int32_t);
-    r2sleigh_word_u32 list_len(r2sleigh_word_u64);
+    r2sleigh_word_u32 list_len(r2sleigh_unproven_u64);
     r2sleigh_word_u64 mul_div(r2sleigh_unproven_u64, int64_t);
-    r2sleigh_word_u32 rotl(r2sleigh_word_u32, r2sleigh_word_u8);
+    r2sleigh_word_u32 rotl(r2sleigh_unproven_u32, r2sleigh_unproven_u8);
     r2sleigh_word_u32 sext(int8_t);
-    r2sleigh_word_u32 sum_array(r2sleigh_word_u64, int32_t);
+    r2sleigh_word_u32 sum_array(r2sleigh_unproven_u64, int32_t);
     extern char g_msg[];
 
     __uint128_t xmm0_1;
@@ -252,7 +252,7 @@ r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, v
 {
     uint64_t tmp_1289_0_2;
 
-    /* r2dec proof: 5 constructs are marked below; 29 source obligations: 0 rendered, 6 elided, 0 refused, 23 residual; 1 statements rendered; 1 held from entry, read as residuals (stack_p0); 1 callee prototype supplied by the source; the parameters are a floor: at least 3 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried */
+    /* r2dec proof: 5 constructs are marked below; 29 source obligations: 0 rendered, 6 elided, 0 refused, 23 residual; 1 statements rendered; 1 held from entry, read as residuals (stack_p0); 1 callee prototype supplied by the source; the parameters are a floor: at least 3 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried; parameter 0 is unproven (NoClassEvidence); parameter 1 is unproven (NoClassEvidence) */
     {
         tmp_1289_0_2 = r2sleigh_residual_u64(1);
         r2sleigh_residual_void(2); /* r2dec gap: StoreNotSpelled at 0x1280:29 covering 1 op (render::values) */
@@ -375,9 +375,9 @@ NAME=0x00001370
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x00001370
 EXPECT=<<EOF
-r2sleigh_word_u32 add(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1)
+r2sleigh_word_u32 add(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u32 arg1)
 {
-    /* r2dec proof: no individual construct is marked; 10 source obligations: 6 rendered, 4 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free) */
+    /* r2dec proof: no individual construct is marked; 10 source obligations: 6 rendered, 4 elided, 0 refused; 1 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (NoClassEvidence); parameter 1 is unproven (NoClassEvidence) */
     {
         return (uint32_t)((uint64_t)(uint32_t)arg0 + (uint64_t)(uint32_t)arg1);
     }
@@ -392,7 +392,7 @@ NAME=0x00001380
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x00001380
 EXPECT=<<EOF
-r2sleigh_word_u32 sum_array(r2sleigh_word_u64 arg0, int32_t arg1)
+r2sleigh_word_u32 sum_array(r2sleigh_unproven_u64 arg0, int32_t arg1)
 {
     uint32_t tmp_1384_0_1;
     uint64_t tmp_138d_8_1;
@@ -401,7 +401,7 @@ r2sleigh_word_u32 sum_array(r2sleigh_word_u64 arg0, int32_t arg1)
     uint32_t tmp_1398_0_1;
     uint32_t tmp_lane_1398_7_0_1;
 
-    /* r2dec proof: no individual construct is marked; 42 source obligations: 34 rendered, 8 elided, 0 refused; 12 statements rendered; a call reads the result (assuming ub-free) */
+    /* r2dec proof: no individual construct is marked; 42 source obligations: 34 rendered, 8 elided, 0 refused; 12 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (PointeeUnstated) */
     {
         tmp_1384_0_1 = (uint32_t)arg1;
         if ((uint8_t)((int32_t)tmp_1384_0_1 <= (int32_t)0U)) {
@@ -461,14 +461,14 @@ NAME=0x000013d0
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x000013d0
 EXPECT=<<EOF
-r2sleigh_word_u32 list_len(r2sleigh_word_u64 arg0)
+r2sleigh_word_u32 list_len(r2sleigh_unproven_u64 arg0)
 {
     uint64_t rax_2;
     uint64_t rdi_1;
     uint64_t tmp_13e0_8_1;
     uint32_t tmp_lane_13e4_6_0_1;
 
-    /* r2dec proof: no individual construct is marked; 34 source obligations: 27 rendered, 7 elided, 0 refused; 10 statements rendered; a call reads the result (assuming ub-free) */
+    /* r2dec proof: no individual construct is marked; 34 source obligations: 27 rendered, 7 elided, 0 refused; 10 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (NoClassEvidence) */
     {
         if ((uint8_t)((uint64_t)arg0 == (uint64_t)0U)) {
             return 0;
@@ -752,7 +752,7 @@ NAME=0x00001510
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x00001510
 EXPECT=<<EOF
-r2sleigh_word_u64 copy_name(r2sleigh_word_u8* arg0, const char* arg1, r2sleigh_word_u64 arg2)
+r2sleigh_word_u64 copy_name(r2sleigh_word_u8* arg0, const char* arg1, r2sleigh_unproven_u64 arg2)
 {
     void* memcpy(void*, const void*, uint64_t);
     uint64_t strlen(const char*);
@@ -760,7 +760,7 @@ r2sleigh_word_u64 copy_name(r2sleigh_word_u8* arg0, const char* arg1, r2sleigh_w
     uint64_t rax_1;
     uint64_t rbx_2;
 
-    /* r2dec proof: no individual construct is marked; 47 source obligations: 23 rendered, 24 elided, 0 refused; 5 statements rendered; 2 callee prototypes supplied by the source; a call reads the result (assuming ub-free) */
+    /* r2dec proof: no individual construct is marked; 47 source obligations: 23 rendered, 24 elided, 0 refused; 5 statements rendered; 2 callee prototypes supplied by the source; a call reads the result (assuming ub-free); parameter 2 is unproven (NoClassEvidence) */
     {
         rax_1 = strlen(arg1);
         rbx_2 = (uint8_t)((uint64_t)arg2 <= (uint64_t)rax_1) ? (uint64_t)((uint64_t)arg2 - (uint64_t)1U) : (uint64_t)rax_1;
@@ -801,11 +801,11 @@ NAME=0x00001580
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x00001580
 EXPECT=<<EOF
-r2sleigh_word_u32 rotl(r2sleigh_word_u32 arg0, r2sleigh_word_u8 arg1)
+r2sleigh_word_u32 rotl(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u8 arg1)
 {
     uint8_t tmp_1588_0_1;
 
-    /* r2dec proof: no individual construct is marked; 11 source obligations: 7 rendered, 4 elided, 0 refused; 2 statements rendered; a call reads the result (assuming ub-free) */
+    /* r2dec proof: no individual construct is marked; 11 source obligations: 7 rendered, 4 elided, 0 refused; 2 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (NoClassEvidence); parameter 1 is unproven (NoClassEvidence) */
     {
         tmp_1588_0_1 = (uint8_t)((uint32_t)arg1 & (uint32_t)(uint8_t)31U);
         return (uint32_t)((uint32_t)((uint32_t)tmp_1588_0_1 >= (uint32_t)32U ? (uint32_t)0U : (uint32_t)((uint32_t)arg0 << (uint32_t)tmp_1588_0_1)) | (uint32_t)((uint32_t)(uint8_t)((uint32_t)(uint8_t)32U - (uint32_t)tmp_1588_0_1) >= (uint32_t)32U ? (uint32_t)0U : (uint32_t)((uint32_t)arg0 >> (uint32_t)(uint8_t)((uint32_t)(uint8_t)32U - (uint32_t)tmp_1588_0_1))));
@@ -821,13 +821,13 @@ NAME=0x00001590
 FILE=tests/fixtures/rv_O2
 CMDS=aa; pdd @ 0x00001590
 EXPECT=<<EOF
-r2sleigh_word_u32 bit_count(r2sleigh_word_u32 arg0)
+r2sleigh_word_u32 bit_count(r2sleigh_unproven_u32 arg0)
 {
     uint64_t rdi_1;
     uint64_t rdx_2;
     uint32_t tmp_lane_15a6_2_2_1;
 
-    /* r2dec proof: no individual construct is marked; 32 source obligations: 28 rendered, 4 elided, 0 refused; 11 statements rendered; a call reads the result (assuming ub-free) */
+    /* r2dec proof: no individual construct is marked; 32 source obligations: 28 rendered, 4 elided, 0 refused; 11 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (NoClassEvidence) */
     {
         rdi_1 = (uint64_t)(uint32_t)arg0;
         if ((uint8_t)((uint32_t)arg0 == (uint32_t)0U)) {

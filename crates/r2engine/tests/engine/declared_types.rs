@@ -230,7 +230,7 @@ fn a_declared_pointer_types_a_parameter_only_where_no_declaration_disputes_it() 
     let parameters = header_parameters(&recovered, "f");
     assert_eq!(
         parameters.first().map(|p| p.0.as_str()),
-        Some("r2sleigh_word_u64"),
+        Some("r2sleigh_unproven_u64"),
         "{recovered}"
     );
 }

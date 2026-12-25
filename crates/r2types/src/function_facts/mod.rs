@@ -2133,6 +2133,14 @@ impl FunctionFacts {
                 crate::SlotType::of(&ty, basis, sign)
             };
             let doubt = entry.and_then(|entry| evidence.class_doubt(entry));
+            let solved_class = entry.and_then(|entry| evidence.value_type(entry));
+            let slot = integer(basis);
+            let class = row_class(declared, certified, solved_class, doubt, &slot);
+            let top = match doubt {
+                Some(crate::evidence::ClassDoubt::Handed) => crate::PointerRefusal::HandedUnproven,
+                _ => crate::PointerRefusal::NoClassEvidence,
+            };
+            let settled = |row| class.settle(row, top);
             let row = match (declared, certified) {
                 // A declared `void *` says less than the pointee a certified access reads.
                 (Some(crate::DeclaredBound::Pointer(pointer, by)), certified)
@@ -2148,10 +2156,7 @@ impl FunctionFacts {
                         _ => crate::PointerRefusal::NotPointerWide,
                     };
                     r2il::refusal_evidence!("declared-pointer", "parameter {index}: {refused:?}");
-                    unless_doubted(
-                        crate::ParameterType::refused(integer(basis), refused),
-                        doubt,
-                    )
+                    settled(crate::ParameterType::refused(slot, refused))
                 }
                 (_, Some(pointer)) if pointer_wide => crate::ParameterType::stated(
                     crate::SlotType::Pointer(pointer.clone(), r2source::Basis::Dereferenced),
@@ -2161,11 +2166,12 @@ impl FunctionFacts {
                         "exact-source-signature",
                         "parameter {index}: {pointer:?} is no pointer at {ty:?}'s width"
                     );
-                    unless_doubted(crate::ParameterType::stated(integer(basis)), doubt)
+                    let refused = crate::PointerRefusal::NotPointerWide;
+                    settled(crate::ParameterType::refused(slot, refused))
                 }
                 (_, None) => match handed.filter(|_| pointer_wide) {
                     Some(widths) => handed_pointer(widths, ptr_bits),
-                    None => unless_doubted(crate::ParameterType::stated(integer(basis)), doubt),
+                    None => settled(crate::ParameterType::stated(slot)),
                 },
             };
             let ty = row.ty.spelled();
@@ -2360,25 +2366,41 @@ impl FunctionFacts {
     }
 }
 
-/// `row`, else its carrier unproven where it would spell the unstated word and its evidence class
-/// holds only doubt or met at bottom: the word would claim an integer nothing states (D862). O(1).
-fn unless_doubted(
-    row: crate::ParameterType,
+/// The class a width-only row's evidence proves (B4): the meet of its declared bound, its
+/// certified pointer, its solved class and its own lane's stated sign; doubt alone proves none.
+fn row_class(
+    declared: Option<&crate::DeclaredBound>,
+    certified: Option<&CTypeLike>,
+    solved: Option<&CTypeLike>,
     doubt: Option<crate::evidence::ClassDoubt>,
-) -> crate::ParameterType {
-    let (crate::SlotType::Integer(integer), Some(doubt)) = (&row.ty, doubt) else {
-        return row;
+    row: &crate::SlotType,
+) -> crate::ParameterClass {
+    use crate::ParameterClass as Class;
+    let declared = match declared {
+        Some(crate::DeclaredBound::Integer) => Class::Integer,
+        Some(crate::DeclaredBound::Pointer(..)) => Class::Pointer,
+        None => Class::Top,
     };
-    if !matches!(
-        integer.sign,
-        crate::SignFact::Unstated | crate::SignFact::Conflict
-    ) {
-        return row;
-    }
-    let refused = row.refused.unwrap_or(doubt.refusal());
-    r2il::refusal_evidence!("unproven-parameter", "{refused:?} at {} bits", integer.bits);
-    let carrier = crate::unproven_parameter(u32::from(integer.bits));
-    crate::ParameterType::refused(crate::SlotType::Carrier(carrier, integer.width), refused)
+    let certified = certified.map_or(Class::Top, |_| Class::Pointer);
+    let solved = solved.map_or(Class::Top, Class::of_type);
+    let sign = match row {
+        crate::SlotType::Integer(integer) => integer.sign,
+        _ => crate::SignFact::Unstated,
+    };
+    // A sign-seeding use is integer evidence; the solver's bottom yields to a stated sign (D265).
+    let conflicted = doubt == Some(crate::evidence::ClassDoubt::Conflict);
+    let (sign, conflict) = match sign {
+        crate::SignFact::Signed(_) | crate::SignFact::Unsigned(_) => (Class::Integer, Class::Top),
+        crate::SignFact::Conflict if conflicted => (Class::Integer, Class::Bottom),
+        crate::SignFact::Conflict => (Class::Integer, Class::Top),
+        crate::SignFact::Unstated if conflicted => (Class::Top, Class::Bottom),
+        crate::SignFact::Unstated => (Class::Top, Class::Top),
+    };
+    declared
+        .meet(certified)
+        .meet(solved)
+        .meet(sign)
+        .meet(conflict)
 }
 
 /// A parameter handed whole to callees that load or store through it (D610): a pointer to the

@@ -63,7 +63,7 @@ pub use function_facts::{
     declaration_type_width_bits, unread_slot,
 };
 pub use parameter_types::{
-    IntegerDecl, ParameterType, ParameterTypes, PointerRefusal, SignFact, SlotType,
+    IntegerDecl, ParameterClass, ParameterType, ParameterTypes, PointerRefusal, SignFact, SlotType,
     is_unstated_word, is_width_only, unproven_parameter, unproven_result, unstated_class,
     unstated_word, word_free,
 };
