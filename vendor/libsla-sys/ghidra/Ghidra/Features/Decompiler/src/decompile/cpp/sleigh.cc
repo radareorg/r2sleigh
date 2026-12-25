@@ -507,6 +507,7 @@ SleighDecoder::SleighDecoder(const Sleigh *s,LoadImage *ld,ContextDatabase *c_db
   cache = new ContextCache(c_db);
   discache = (DisassemblyCache *)0;
   contextcommitted = false;
+  lastpcode = (const ParserContext *)0;
   if (s->isInitialized())
     initialize();
 }
@@ -534,6 +535,7 @@ void SleighDecoder::reset(LoadImage *ld,ContextDatabase *c_db)
   discache = (DisassemblyCache *)0;
   contextcommitted = false;
   contexttargets.clear();
+  lastpcode = (const ParserContext *)0;
 }
 
 /// Each context field the specification declares is registered in the database, as SleighBase
@@ -568,6 +570,21 @@ void SleighDecoder::invalidateParseCache(void)
   if (discache != (DisassemblyCache *)0)
     discache->invalidate();
   pcode_cache.clear();
+  lastpcode = (const ParserContext *)0;
+}
+
+/// The mnemonic of the parse the last oneInstruction() built, read from it and not decoded again.
+/// \return \b false if no such parse remains: a reset, an invalidation or another address reused it
+bool SleighDecoder::pcodeMnemonic(ostream &s) const
+
+{
+  if (lastpcode == (const ParserContext *)0 || lastpcode->getAddr() != lastpcodeaddr ||
+      lastpcode->getParserState() != ParserContext::pcode)
+    return false;
+  ParserWalker walker(lastpcode);
+  walker.baseState();
+  walker.getConstructor()->printMnemonic(s,walker);
+  return true;
 }
 
 /// \brief Obtain a parse tree for the instruction at the given address
@@ -743,6 +760,7 @@ int4 SleighDecoder::oneInstruction(PcodeEmit &emit,const Address &baseaddr)
   }
   
   contexttargets.clear();
+  lastpcode = (const ParserContext *)0;
   ParserContext *pos = obtainContext(baseaddr,ParserContext::pcode);
   if (pos->applyCommits(contexttargets))
     contextcommitted = true;
@@ -770,6 +788,8 @@ int4 SleighDecoder::oneInstruction(PcodeEmit &emit,const Address &baseaddr)
     builder.build(walker.getConstructor()->getTempl(),-1);
     pcode_cache.resolveRelatives();
     pcode_cache.emit(baseaddr,&emit);
+    lastpcode = pos;
+    lastpcodeaddr = baseaddr;
   } catch(UnimplError &err) {
     ostringstream s;
     s << "Instruction not implemented in pcode:\n ";

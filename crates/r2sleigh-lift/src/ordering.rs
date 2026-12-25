@@ -82,11 +82,6 @@ pub(crate) fn listed(mnemonic: &str) -> Option<&'static Listed> {
     LISTED.iter().find(|row| row.mnemonics.iter().any(&spelled))
 }
 
-/// Whether `op` is a load or a store that states no ordering: only such an access is read here.
-pub(crate) fn plain_access(op: &R2ILOp) -> bool {
-    (op.access_ordering()).is_some_and(|(ordering, _)| !ordering.synchronises())
-}
-
 impl Listed {
     /// States the row's ordering on `op` where it is a plain access of the row's sides.
     pub(crate) fn state(&self, op: &mut R2ILOp) {

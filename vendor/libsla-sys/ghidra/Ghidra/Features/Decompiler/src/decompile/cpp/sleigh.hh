@@ -173,6 +173,8 @@ class SleighDecoder {
   PcodeCacher pcode_cache;		///< Cache of p-code data just prior to emitting
   bool contextcommitted;		///< A decode has committed context since the last reset
   vector<ContextTarget> contexttargets;	///< The last p-code decode's commits aimed past its fall-through
+  const ParserContext *lastpcode;	///< The parse the last oneInstruction() built, until a later parse or reset reuses it
+  Address lastpcodeaddr;		///< The address that parse was made at
   void clearForDelete(void);		///< Delete the context and disassembly caches
   void allocateParseCache(void);	///< Size the parse cache for the specification's delay slots
   ParserContext *obtainContext(const Address &addr,ParserContext::parse_state state);
@@ -188,6 +190,7 @@ public:
   bool contextCommitted(void) const { return contextcommitted; }	///< Has a decode committed context since the last reset
   const vector<ContextTarget> &contextTargets(void) const { return contexttargets; }	///< The last oneInstruction()'s commits kept out of the database
   void invalidateParseCache(void);	///< Forget every parse; the context database stays
+  bool pcodeMnemonic(ostream &s) const;	///< Print the mnemonic of the parse the last oneInstruction() built
   int4 instructionLength(const Address &baseaddr);
   int4 oneInstruction(PcodeEmit &emit,const Address &baseaddr);
   int4 printAssembly(AssemblyEmit &emit,const Address &baseaddr);

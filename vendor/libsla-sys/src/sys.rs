@@ -414,6 +414,10 @@ mod default {
         #[rust_name = "context_committed"]
         fn contextCommittedProxy(self: &DecoderProxy) -> bool;
 
+        // The mnemonic of the parse the last p-code decode built, null where no such parse remains.
+        #[rust_name = "pcode_mnemonic"]
+        fn getPcodeMnemonicProxy(self: &DecoderProxy) -> UniquePtr<CxxString>;
+
         /// Discard parser contexts cached by instruction address without
         /// decoding the Sleigh specification again.
         #[rust_name = "clear_cache"]

@@ -172,6 +172,15 @@ p-code decode into `PcodeDisassembly::context_committed`. Where no decode has co
 context since the last reset, an instruction decoded in the processor specification's
 own context, so a walk's lift of a run of them is the block lift of their bytes.
 
+Carried in this tree, fork pull requests owed to 0verflowme/ghidra, 0verflowme/libsla-sys
+and 0verflowme/libsla (D842): `SleighDecoder::pcodeMnemonic` prints the mnemonic of the
+parse the last `oneInstruction` built (`sleigh.hh`, `sleigh.cc`), passed through as
+`pcode_mnemonic` (`bridge.hh`, `bridge.cc`, `sys.rs`) and `GhidraSleigh::pcode_mnemonic`.
+The lift reads an A32 or T32 access's listed ordering from it: a second `disassembleNative`
+is a decode that stamps a new decode state, so the walk's continuation no longer held, the
+next decode cleared the context and an IT block's next instruction lost its condition. It answers
+nothing once a reset, an invalidation or a parse at another address reused that parse.
+
 Carried in this tree (D719), fork pull requests owed to 0verflowme/ghidra,
 0verflowme/libsla-sys and 0verflowme/libsla, and a Ghidra pull request to offer
 upstream: one `Sleigh` decodes on many threads. `SleighDecoder` (`sleigh.hh`,
