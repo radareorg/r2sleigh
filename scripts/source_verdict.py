@@ -12,6 +12,7 @@ import json
 import re
 import subprocess
 import sys
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -122,6 +123,59 @@ def verdict(expected: c_types.CType, actual: c_types.CType, marked: bool,
     actual = actual if word else claimed(actual)
     how = "marked" if marked or unproven(actual) or word else "silent"
     return how, "unstated_sign" if word else c_types.classify(expected, actual), actual
+
+
+# ------------------------------------------------------------------ truth per grade (Q11)
+
+# The closed list of causes a correct fact may fall to marked under (doc/adr-dwarf-truth.md, "Falls").
+FALL_CAUSES = frozenset({"MayHandOn", "OpenEdges", "Mixed", "Exhausted"})
+# r2dec's `GapKind::ends_control`: the record leaves a control edge open.
+OPEN_GAPS = frozenset({"UnresolvedIndirectBranch", "TransferNotFollowed", "TailTransferNotRendered"})
+# `SourceFloorCause` as pddj spells it, for the causes that are listed; Mixed has no spelling yet.
+FLOOR_FALLS = {"HandedOn": "MayHandOn", "UnresolvedTransfer": "OpenEdges", "ArgumentAreaPastBudget": "Exhausted"}
+
+
+@dataclass(frozen=True)
+class Falls:
+    """The listed causes a record states. ``every_path``: those of a fact over every path (its result, its parameter
+    count, its control shape), which an open edge leaves unknown; ``arity``: those of its parameter count."""
+
+    every_path: tuple[str, ...] = ()
+    arity: tuple[str, ...] = ()
+
+
+def falls_of(record: dict) -> Falls:
+    open_edges = ("OpenEdges",) if {r.get("gap") for r in record.get("residuals", [])} & OPEN_GAPS else ()
+    floor = (((record.get("verdict") or {}).get("arity") or {}).get("floor") or {}).get("causes", [])
+    named = {next(iter(cause), None) if isinstance(cause, dict) else cause for cause in floor}
+    arity = {FLOOR_FALLS[name] for name in named if name in FLOOR_FALLS} | set(open_edges)
+    return Falls(open_edges, tuple(sorted(arity)))
+
+
+def unlisted_falls(before: list[str], now: list[tuple[str, str, tuple[str, ...]]]) -> list[tuple[str, str]]:
+    """``(fact, what it fell to)`` for each fact correct ``before`` that ``now`` (``(fact, verdict, causes)``; a fact
+    absent is missing) states neither correct nor marked under listed causes only: a multiset, O(n log n)."""
+    held = Counter(before)
+    by_fact: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
+    for fact, how, causes in now:
+        by_fact.setdefault(fact, []).append((how, tuple(causes)))
+
+    def allowed(entry: tuple[str, tuple[str, ...]]) -> bool:
+        return entry[0] == "marked" and bool(entry[1]) and FALL_CAUSES.issuperset(entry[1])
+
+    out = []
+    for fact in sorted(held):
+        entries = by_fact.get(fact, [])
+        fallen = held[fact] - sum(how == "correct" for how, _ in entries)
+        rest = sorted((e for e in entries if e[0] != "correct"), key=lambda e: (not allowed(e), e))
+        for how, causes in (rest + [("missing", ())] * fallen)[:max(fallen, 0)]:
+            if allowed((how, causes)):
+                continue
+            unlisted = sorted(set(causes) - FALL_CAUSES)
+            why = (f"marked under unlisted {', '.join(unlisted)}" if how == "marked" and unlisted
+                   else "marked under no listed cause" if how == "marked" else how)
+            out.append((fact, why))
+    return out
 
 
 # ------------------------------------------------------------------ a recovered tag, graded by layout

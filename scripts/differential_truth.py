@@ -137,6 +137,8 @@ class Seen:
     marked: bool
     # The layout of each struct its C defines (`source_verdict.layouts`): a recovered tag is graded by it.
     structs: dict[str, list] = field(default_factory=dict)
+    # The listed causes it states (`source_verdict.falls_of`): what a correct fact may fall to marked under (Q11).
+    falls: source_verdict.Falls = field(default_factory=source_verdict.Falls)
 
 
 def signatures(binary: Path, addresses: list[int], r2s_bin: str) -> dict[int, Seen]:
@@ -166,7 +168,8 @@ def signatures(binary: Path, addresses: list[int], r2s_bin: str) -> dict[int, Se
         if proto.name != record["definition"]:
             unreadable[f"{addr:#x}"] = f"signature names {proto.name!r}, the definition is {record['definition']!r}"
             continue
-        out[addr] = Seen(proto, bool(record["residuals"]), source_verdict.layouts(record["code"]))
+        out[addr] = Seen(proto, bool(record["residuals"]), source_verdict.layouts(record["code"]),
+                         source_verdict.falls_of(record))
     if unreadable:
         raise Unreadable(binary, "pddj", unreadable)
     return out
@@ -239,6 +242,8 @@ class Tally:
     silent: list[tuple[int, str]] = field(default_factory=list)
     # The correct facts, spelled as the baseline records them: the ratchet `correct` cannot fall under (D786).
     correct: list[str] = field(default_factory=list)
+    # The wrong facts, spelled as `correct` is: ``(fact, how, the listed causes a marked one is marked under)`` (Q11).
+    wrong_facts: list[tuple[str, str, tuple[str, ...]]] = field(default_factory=list)
     # Marked and silent errors by role and bucket.
     wrong: dict[str, dict[str, dict[str, int]]] = field(default_factory=dict)
     # Return presence, void or value, truth to recovered.
@@ -271,6 +276,8 @@ def score(truth: dict[int, Declared],
             return
         marked = how == "marked"
         counts["marked_wrong" if marked else "silently_wrong"] += 1
+        causes = seen.falls.every_path if marked and role == "return" else ()
+        tally.wrong_facts.append((f"{label}: {c_types.spell(expected)!r}", how, causes))
         by_kind = tally.wrong.setdefault(how, {}).setdefault(role, {})
         by_kind[kind] = by_kind.get(kind, 0) + 1
         if not marked:
@@ -546,13 +553,18 @@ def ratchet(args: argparse.Namespace, report: dict, tally: Tally, silent: list[s
         print(f"SILENT ERROR: {fact}", file=sys.stderr)
     for fact in uncaused:
         print(f"NO CAUSE: {fact}", file=sys.stderr)
-    # A fall in `correct` is a decision someone records with --accept-baseline, never a silent move (D786).
+    # A correct fact falls only to marked under listed causes (Q11); any other fall is recorded with
+    # --accept-baseline, never a silent move (D786).
     held, now = Counter(recorded.get("correct", [])), Counter(tally.correct if recorded else [])
-    lost, gained = sorted((held - now).elements()), sorted((now - held).elements())
+    stated = [(fact, "correct", ()) for fact in tally.correct] + tally.wrong_facts
+    lost = source_verdict.unlisted_falls(recorded.get("correct", []), stated if recorded else [])
+    gained = sorted((now - held).elements())
     for fact in gained:
         print(f"newly correct: {fact}", file=sys.stderr)
-    for fact in lost:
-        print(f"NO LONGER CORRECT: {fact}", file=sys.stderr)
+    for fact in sorted((held - now - Counter(fact for fact, _ in lost)).elements()):
+        print(f"marked under a listed cause: {fact}", file=sys.stderr)
+    for fact, why in lost:
+        print(f"NO LONGER CORRECT: {fact} ({why})", file=sys.stderr)
     unrecorded = bool(recorded) and "correct" not in recorded
     if unrecorded:
         print("NO CORRECT FACTS RECORDED: the baseline predates the ratchet", file=sys.stderr)

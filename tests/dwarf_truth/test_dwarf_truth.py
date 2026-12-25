@@ -140,11 +140,14 @@ class SlotTest(unittest.TestCase):
         self.assertIsNone(graded.slot_of("rax_2", "carrier"))
 
 
-def cell(correct: int, silent: list[str], marked: int = 0, missing: int = 0, graded_facts: int | None = None) -> dict:
+def cell(correct: int, silent: list[str], marked: int = 0, missing: int = 0, graded_facts: int | None = None,
+         marked_facts: list | None = None) -> dict:
+    """A cell whose correct facts are ``c0``..``c<correct - 1>`` and whose marked ones are ``marked_facts``."""
     counts = {"correct": correct, "marked": marked, "silently_wrong": len(silent), "missing": missing}
     total = graded_facts if graded_facts is not None else correct + marked + len(silent) + missing
     return {"facts": {"signature.return": counts}, "graded": {"signature.return": total},
-            "silent": [f"signature.return: {fact}: said x" for fact in silent], "silent_facts": silent}
+            "silent": [f"signature.return: {fact}: said x" for fact in silent], "silent_facts": silent,
+            "correct_facts": [f"c{i}" for i in range(correct)], "marked_facts": marked_facts or []}
 
 
 class RatchetTest(unittest.TestCase):
@@ -153,7 +156,8 @@ class RatchetTest(unittest.TestCase):
 
     def test_fewer_correct_or_a_newly_silent_fact_is_a_regression(self) -> None:
         regressions, _ = grade.compare(self.baseline(), {"x86-64/O0/p": cell(4, ["f return", "g return", "h return"])})
-        self.assertEqual(regressions, ["x86-64/O0/p signature.return: correct 5 -> 4",
+        # A fact gone from the cell is named by the digest the baseline keeps.
+        self.assertEqual(regressions, [f"x86-64/O0/p fell: {graded.digest('c4')}: correct -> missing",
                                        "x86-64/O0/p newly silent: h return"])
 
     def test_a_silent_fact_trading_places_with_another_is_a_regression_whatever_the_counts(self) -> None:
@@ -206,7 +210,8 @@ class SilentGateTest(unittest.TestCase):
     def report(self, head: dict, base: dict | None) -> dict:
         out = {"cells": {self.KEY: head}}
         if base is not None:
-            out["base"] = {"cells": {self.KEY: {"silent_facts": base["silent_facts"]}}}
+            out["base"] = {"cells": {self.KEY: {"silent_facts": base["silent_facts"],
+                                                "correct_facts": base["correct_facts"]}}}
         return out
 
     def gate(self, reports: dict[str, dict], *flags: str) -> subprocess.CompletedProcess:
@@ -224,11 +229,14 @@ class SilentGateTest(unittest.TestCase):
         self.assertEqual(run.returncode, 1, run.stderr)
         self.assertIn("SILENT: report-fast.json: x86-64/O2/p newly silent: h return", run.stderr)
 
-    def test_a_count_drop_with_no_new_silent_fact_passes_the_gate_and_stays_a_ratchet_regression(self) -> None:
+    def test_a_correct_fact_falling_to_missing_fails_the_gate_and_the_ratchet(self) -> None:
         base, head = cell(5, ["f return"]), cell(3, ["f return"], missing=2)
-        self.assertEqual(self.gate({"report-fast.json": self.report(head, base)}, "--require-base").returncode, 0)
+        run = self.gate({"report-fast.json": self.report(head, base)}, "--require-base")
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("SILENT: report-fast.json: x86-64/O2/p fell: c3: correct -> missing", run.stderr)
         regressions, _ = grade.compare({"cells": {self.KEY: grade.recorded(base)}}, {self.KEY: head})
-        self.assertEqual(regressions, ["x86-64/O2/p signature.return: correct 5 -> 3"])
+        self.assertEqual(sorted(regressions), sorted(f"x86-64/O2/p fell: {graded.digest(c)}: correct -> missing"
+                                                     for c in ("c3", "c4")))
 
     def test_the_base_is_compared_fact_by_fact_not_through_the_committed_baseline(self) -> None:
         # The base carries "g return" as round debt: it is not this PR's; a second "h return" is.
@@ -273,6 +281,71 @@ class SilentGateTest(unittest.TestCase):
     def test_a_judged_entry_does_not_excuse_a_fact_newly_silent_against_the_base(self) -> None:
         self.assertEqual(grade.silent_gate({"r": self.report(cell(5, ["luaD_poscall parameter 0"]), cell(5, []))}, True),
                          ["r: x86-64/O2/p newly silent: luaD_poscall parameter 0"])
+
+
+class TruthPerGradeTest(unittest.TestCase):
+    """Q11: a correct fact stays correct or falls to marked under causes from the closed list only."""
+
+    KEY = "x86-64/O2/p"
+
+    def head(self, *marked: tuple[str, list[str]], silent: tuple[str, ...] = ()) -> dict:
+        return cell(4, list(silent), marked=len(marked), marked_facts=[[fact, causes] for fact, causes in marked])
+
+    def judged(self, head: dict) -> tuple[list[str], list[str]]:
+        base = cell(5, [])
+        report = {"cells": {self.KEY: head}, "base": {"cells": {self.KEY: base}}}
+        return grade.silent_gate({"r": report}, True), grade.compare({"cells": {self.KEY: grade.recorded(base)}},
+                                                                       {self.KEY: head})[0]
+
+    def test_a_fall_to_marked_under_a_listed_cause_passes(self) -> None:
+        # D875's fixture: a fabricated Stated fact becomes Unknown(MayHandOn); the old count floor failed it.
+        for cause in sorted(graded.source_verdict.FALL_CAUSES):
+            self.assertEqual(self.judged(self.head(("c4", [cause]))), ([], []), cause)
+        self.assertEqual(self.judged(self.head(("c4", ["MayHandOn", "OpenEdges"]))), ([], []))
+
+    def test_a_fall_into_silent_fails(self) -> None:
+        gate, ratchet = self.judged(self.head(silent=("c4",)))
+        self.assertIn("r: x86-64/O2/p fell: c4: correct -> silently_wrong", gate)
+        self.assertIn("x86-64/O2/p fell: c4: correct -> silently_wrong", ratchet)
+
+    def test_a_fall_into_marked_with_no_listed_cause_fails(self) -> None:
+        self.assertEqual(self.judged(self.head(("c4", []))),
+                         (["r: x86-64/O2/p fell: c4: correct -> marked under no listed cause"],
+                          ["x86-64/O2/p fell: c4: correct -> marked under no listed cause"]))
+        for causes in (["Written"], ["MayHandOn", "Written"]):
+            gate, ratchet = self.judged(self.head(("c4", causes)))
+            self.assertEqual(gate, ["r: x86-64/O2/p fell: c4: correct -> marked under unlisted Written"], causes)
+            self.assertEqual(len(ratchet), 1)
+
+    def test_a_fall_into_missing_fails(self) -> None:
+        self.assertEqual(self.judged(cell(4, [], missing=1))[0], ["r: x86-64/O2/p fell: c4: correct -> missing"])
+
+    def test_one_fact_stated_twice_is_counted_as_a_multiset(self) -> None:
+        # Two functions of one name: one stays correct, the other may fall only under a listed cause.
+        base, head = cell(2, []), cell(1, [], marked=1, marked_facts=[["c0", []]])
+        base["correct_facts"], head["correct_facts"] = ["c0", "c0"], ["c0"]
+        self.assertEqual(grade.falls(base["correct_facts"], head),
+                         ["fell: c0: correct -> marked under no listed cause"])
+        head["marked_facts"] = [["c0", ["Mixed"]]]
+        self.assertEqual(grade.falls(base["correct_facts"], head), [])
+
+    def test_the_causes_are_read_from_the_record_and_attach_only_to_their_facts(self) -> None:
+        record = {"residuals": [{"cause": "gap", "gap": "TransferNotFollowed"}, {"cause": "unproven-return"}],
+                  "verdict": {"arity": {"floor": {"at_least": 0, "causes": [{"HandedOn": "Indirect"}]}},
+                              "unassigned": [{"cause": "unadmitted-argument", "name": "rdx"}]}}
+        doubts = graded.doubts_of(record)
+        self.assertEqual(doubts.falls, graded.source_verdict.Falls(("OpenEdges",), ("MayHandOn", "OpenEdges")))
+        stated = {fact.ident: (fact.verdict, fact.causes)
+                  for fact in graded.facts(function(), said(doubts), NoStructs(), [], [], False, {})}
+        self.assertEqual(stated, {
+            "signature.return: f return": ("marked", ("OpenEdges",)),
+            "signature.param_count: f parameters": ("marked", ("MayHandOn", "OpenEdges")),
+            "signature.param_type: f parameter 0": ("silently_wrong", ()),
+        })
+        # A doubt with no listed cause marks its fact under none: a fall there fails.
+        bare = graded.doubts_of({"residuals": [{"cause": "unproven-return"}],
+                                 "verdict": {"arity": {"floor": {"at_least": 0, "causes": ["RegisterRead"]}}}})
+        self.assertEqual(bare.falls, graded.source_verdict.Falls())
 
 
 WIDE = c_types.parse_type("uint64_t")

@@ -47,6 +47,8 @@ class Fact:
     detail: str = ""
     # Emitted only because r2s claims it (a spurious global): no truth owns it, so no fact count holds it.
     claimed: bool = False
+    # A marked fact's listed causes (``source_verdict.Falls``): what it may fall from correct under (Q11).
+    causes: tuple[str, ...] = ()
 
     @property
     def ident(self) -> str:
@@ -64,6 +66,8 @@ class Tally:
         self.graded = dict.fromkeys(CLASSES, 0)
         self.silent: list[str] = []
         self.silent_facts: list[str] = []
+        self.correct_facts: list[str] = []
+        self.marked_facts: list[tuple[str, tuple[str, ...]]] = []
         self.buckets: Counter = Counter()
 
     def add(self, fact: Fact) -> None:
@@ -74,6 +78,10 @@ class Tally:
         if fact.verdict == "silently_wrong":
             self.silent.append(fact.ident + fact.detail)
             self.silent_facts.append(fact.ident)
+        elif fact.verdict == "correct":
+            self.correct_facts.append(fact.ident)
+        elif fact.verdict == "marked":
+            self.marked_facts.append((fact.ident, fact.causes))
 
 
 # ------------------------------------------------------------------ what r2s says
@@ -82,8 +90,7 @@ class Tally:
 # What a residual doubts (doc/adr-dwarf-truth.md, "Marked"): each fact is marked only by r2s's doubt about it.
 RESULT_CAUSES = {"unproven-return", "unspecified-above"}
 ARITY_CAUSES = {"unadmitted-argument", "variadic-tail"}
-# r2dec's `GapKind::ends_control`, and the gap a return the interface proves no result for is spelled with.
-CONTROL_GAPS = {"UnresolvedIndirectBranch", "TransferNotFollowed", "TailTransferNotRendered"}
+# The gap a return the interface proves no result for is spelled with.
 RESULT_GAPS = {"UnprovenReturn"}
 
 
@@ -93,6 +100,7 @@ class Doubts:
     result: bool = False
     arity: bool = False
     control: bool = False
+    falls: source_verdict.Falls = source_verdict.Falls()
 
 
 def doubts_of(record: dict) -> Doubts:
@@ -101,7 +109,7 @@ def doubts_of(record: dict) -> Doubts:
     unassigned = {u.get("cause") for u in (record.get("verdict") or {}).get("unassigned", [])}
     return Doubts(result=bool(causes & RESULT_CAUSES or gaps & RESULT_GAPS),
                   arity=bool((causes | unassigned) & ARITY_CAUSES),
-                  control=bool(gaps & CONTROL_GAPS))
+                  control=bool(gaps & source_verdict.OPEN_GAPS), falls=source_verdict.falls_of(record))
 
 
 @dataclass
@@ -189,22 +197,25 @@ def slot_of(name: str, location: str) -> int | None:
 
 
 def judge_type(cls: str, label: str, expected: c_types.CType, actual: c_types.CType | None, marked: bool,
-               pointee: source_verdict.Pointee | None = None) -> Fact:
+               pointee: source_verdict.Pointee | None = None, causes: tuple[str, ...] = ()) -> Fact:
     if actual is None:
         return Fact(cls, "missing", label)
     how, bucket, claimed = source_verdict.verdict(expected, actual, marked, pointee)
     verdict = {"correct": "correct", "marked": "marked", "silent": "silently_wrong"}[how]
     return Fact(cls, verdict, label, bucket or "",
-                f": expected {c_types.spell(expected)!r}, said {c_types.spell(claimed)!r}")
+                f": expected {c_types.spell(expected)!r}, said {c_types.spell(claimed)!r}",
+                causes=causes if verdict == "marked" else ())
 
 
-def judge_count(cls: str, label: str, expected: int, actual: int | None, marked: bool) -> Fact:
+def judge_count(cls: str, label: str, expected: int, actual: int | None, marked: bool,
+                causes: tuple[str, ...] = ()) -> Fact:
     if actual is None:
         return Fact(cls, "missing", label)
     if actual == expected:
         return Fact(cls, "correct", label)
     bucket = "more" if actual > expected else "fewer"
-    return Fact(cls, "marked" if marked else "silently_wrong", label, bucket, f": expected {expected}, said {actual}")
+    return Fact(cls, "marked" if marked else "silently_wrong", label, bucket, f": expected {expected}, said {actual}",
+                causes=causes if marked else ())
 
 
 def pointee_of(dwarf, type_offset: int | None, said: Said | None) -> source_verdict.Pointee | None:
@@ -279,9 +290,9 @@ def facts(fn: truths.Function, said: Said | None, dwarf, objects: list[truths.Gl
     name = fn.name
     if fn.ret is not None and (fn.ret.kind == c_types.VOID or c_types.integer_class(fn.ret)):
         yield judge_type("signature.return", f"{name} return", fn.ret, said.proto.ret if said else None,
-                         doubts.result, pointee_of(dwarf, fn.ret_offset, said))
+                         doubts.result, pointee_of(dwarf, fn.ret_offset, said), doubts.falls.every_path)
     yield judge_count("signature.param_count", f"{name} parameters", len(fn.params),
-                      len(said.proto.params) if said else None, doubts.arity)
+                      len(said.proto.params) if said else None, doubts.arity, doubts.falls.arity)
     positional = all(p is not None and c_types.integer_class(p) for p in fn.params)
     for index, (expected, offset) in enumerate(zip(fn.params, fn.param_offsets)):
         actual = said.proto.params[index] if said and index < len(said.proto.params) else None
@@ -342,4 +353,4 @@ def facts(fn: truths.Function, said: Said | None, dwarf, objects: list[truths.Gl
         shape = said.shape if said else None
         for key in source.SHAPE:
             yield judge_count(f"control.{key}", f"{name} {key}", getattr(fn.shape, key),
-                              getattr(shape, key) if shape else None, doubts.control)
+                              getattr(shape, key) if shape else None, doubts.control, doubts.falls.every_path)

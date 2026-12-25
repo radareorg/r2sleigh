@@ -1827,6 +1827,38 @@ class Baseline(unittest.TestCase):
         self.assertEqual(held[0], 0, held[2])
         self.assertNotIn("CORRECT", held[2])
 
+    def fallen(self, residuals: list[dict], verdict: dict | None = None) -> tuple[int, str]:
+        """The run on a function whose recorded correct `f return` is now `uint64_t` and marked by `residuals`."""
+        record = fn("uint64_t fcn_1000(void)")
+        record.record["residuals"] = residuals
+        if verdict is not None:
+            record.record["verdict"] = verdict
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.record(directory, {}, silent=[], correct=["f return: 'int32_t'"])
+            code, _, err = self.run_with(path, stripped={0x1000: record})
+        return code, err
+
+    def test_a_correct_fact_marked_under_a_listed_cause_holds(self) -> None:
+        # Q11: an open edge leaves the result over every path unknown, a fall the closed list admits.
+        code, err = self.fallen([{"site": 1, "type": "void", "cause": "gap", "gap": "TransferNotFollowed", "line": 1}])
+        self.assertEqual(code, 0, err)
+        self.assertIn("marked under a listed cause: f return: 'int32_t'", err)
+        self.assertNotIn("NO LONGER CORRECT", err)
+
+    def test_a_correct_fact_marked_under_no_listed_cause_fails(self) -> None:
+        # A residual marks the result, but the only cause it states (an unspelled term) is on no list; nor is the
+        # arity floor's register read, which bears on the parameter count, not the result.
+        code, err = self.fallen([{"site": 1, "type": "u64", "cause": "gap", "gap": "TermNotSpelled", "line": 1}],
+                                {"arity": {"floor": {"at_least": 0, "causes": [{"HandedOn": "Indirect"}]}}})
+        self.assertEqual(code, 1)
+        self.assertIn("NO LONGER CORRECT: f return: 'int32_t' (marked under no listed cause)", err)
+
+    def test_a_correct_fact_turned_silent_fails(self) -> None:
+        code, err = self.fallen([])
+        self.assertEqual(code, 1)
+        self.assertIn("NO LONGER CORRECT: f return: 'int32_t' (silent)", err)
+        self.assertIn(f"SILENT ERROR: {self.KEY}", err)
+
     def test_a_fall_is_counted_per_fact_so_a_gain_elsewhere_does_not_hide_it(self) -> None:
         source = {0x1000: "int32_t f(void)", 0x1010: "int32_t g(void)"}
         swapped = {0x1000: fn("uint64_t f(void)"), 0x1010: fn("int32_t g(void)", addr=0x1010)}

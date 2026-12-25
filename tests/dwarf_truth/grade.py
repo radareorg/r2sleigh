@@ -38,8 +38,8 @@ import r2s_batch  # noqa: E402
 import facts as graded  # noqa: E402
 from facts import CLASSES, VERDICTS, Tally, digest  # noqa: E402
 
-# 2: the baseline keeps each silent fact's id and the truth-owned fact counts, and the harness it was graded by.
-SCHEMA = 2
+# 3: the baseline keeps each silent and each correct fact's id, the truth-owned fact counts, and the harness.
+SCHEMA = 3
 HARNESS = [*(HERE / name for name in ("facts.py", "truth.py", "source.py", "build.py", "corpus.json")),
            *(corpus.REPO / "scripts" / name for name in ("source_verdict.py", "c_types.py")),
            *(corpus.REPO / "tests" / "equiv" / name for name in ("dwarf.py", "r2s_batch.py", "target.py"))]
@@ -113,6 +113,8 @@ def grade_build(b: corpus.Build, r2s: str, pool: concurrent.futures.Executor) ->
         "slowest": sorted(((round(a.seconds, 1), f"{a.address:#x}") for a in answers.values()), reverse=True)[:3],
         "silent": sorted(tally.silent),
         "silent_facts": sorted(tally.silent_facts),
+        "correct_facts": sorted(tally.correct_facts),
+        "marked_facts": sorted([fact, list(causes)] for fact, causes in tally.marked_facts),
         "seconds": round(time.monotonic() - started, 1),
     }
 
@@ -130,23 +132,38 @@ def total(cells: dict[str, dict]) -> dict[str, dict[str, int]]:
 
 
 def recorded(cell: dict) -> dict:
-    """What the baseline keeps of one cell: the four counts, the truth-owned fact counts, each silent fact's id."""
-    return {"facts": cell["facts"], "graded": cell["graded"], "silent": sorted(map(digest, cell["silent_facts"]))}
+    """What the baseline keeps of one cell: the four counts, the truth-owned fact counts, each silent and each correct
+    fact's id."""
+    return {"facts": cell["facts"], "graded": cell["graded"], "silent": sorted(map(digest, cell["silent_facts"])),
+            "correct": sorted(map(digest, cell["correct_facts"]))}
+
+
+def stated(cell: dict, ident=lambda fact: fact) -> list[tuple[str, str, tuple[str, ...]]]:
+    """Each fact a cell states, as ``source_verdict.unlisted_falls`` reads it; a fact it does not list is missing."""
+    return ([(ident(fact), "correct", ()) for fact in cell["correct_facts"]]
+            + [(ident(fact), "marked", tuple(causes)) for fact, causes in cell["marked_facts"]]
+            + [(ident(fact), "silently_wrong", ()) for fact in cell["silent_facts"]])
+
+
+def falls(before: list[str], cell: dict, ident=lambda fact: fact) -> list[str]:
+    """Each fact correct ``before`` that the cell does not keep correct or mark under listed causes only (Q11)."""
+    named = {ident(fact): fact for fact, *_ in stated(cell)}
+    return [f"fell: {named.get(fact, fact)}: correct -> {why}"
+            for fact, why in source_verdict.unlisted_falls(before, stated(cell, ident))]
 
 
 def compare(baseline: dict, cells: dict[str, dict]) -> tuple[list[str], list[str]]:
-    """``(regressions, gains)``: per build and class correct may only rise, and per fact a silent one is one the
-    baseline holds; no count of other facts can stand for a fact that became silently wrong."""
+    """``(regressions, gains)``: per fact, a correct one stays correct or is marked under listed causes only, and a
+    silent one is one the baseline holds; no count of other facts can stand for a fact that fell or became silent."""
     regressions, gains = [], []
     for key, before in sorted(baseline.get("cells", {}).items()):
         cell = cells.get(key)
         if cell is None:
             continue
+        regressions.extend(f"{key} {line}" for line in falls(before["correct"], cell, digest))
         for cls, was in before["facts"].items():
             now = cell["facts"].get(cls, dict.fromkeys(VERDICTS, 0))
-            if now["correct"] < was["correct"]:
-                regressions.append(f"{key} {cls}: correct {was['correct']} -> {now['correct']}")
-            elif now["correct"] > was["correct"]:
+            if now["correct"] > was["correct"]:
                 gains.append(f"{key} {cls}: correct {was['correct']} -> {now['correct']}")
         held, now = Counter(before["silent"]), Counter(map(digest, cell["silent_facts"]))
         named = {digest(fact): fact for fact in cell["silent_facts"]}
@@ -183,6 +200,8 @@ def silent_gate(reports: dict[str, dict], require_base: bool, expect: dict[str, 
                 failures.append(f"{name}: no base was graded, so no fact can be shown not newly silent")
             continue
         failures.extend(f"{name}: {line}" for line in newly_silent(base["cells"], report["cells"]))
+        failures.extend(f"{name}: {key} {line}" for key, cell in sorted(report["cells"].items())
+                        for line in falls(base["cells"].get(key, {}).get("correct_facts", []), cell))
     return failures
 
 
@@ -342,7 +361,8 @@ def gate_reports(paths: list[Path], require_base: bool, expect: dict[str, str]) 
 
 
 def ratchet(args: argparse.Namespace, report: dict, cells: dict[str, dict], tools: dict) -> int:
-    """The committed baseline's ratchet: fewer correct or a fact newly silent against it (report-only on a round)."""
+    """The committed baseline's ratchet: a correct fact fallen unlisted or a fact newly silent (report-only on a
+    round)."""
     if not args.baseline:
         return 0
     baseline = json.loads(args.baseline.read_text()) if args.baseline.exists() else {}
@@ -389,7 +409,7 @@ def ratchet(args: argparse.Namespace, report: dict, cells: dict[str, dict], tool
             print(f"STALE JUDGED ENTRY: {line} is not silent: remove it", file=sys.stderr)
         if panics:
             print("a panic is never recorded: fix it (D812)", file=sys.stderr)
-        # Where the harness stood still, fewer correct is never recorded, and each newly silent fact only by its
+        # Where the harness stood still, an unlisted fall is never recorded, and each newly silent fact only by its
         # own judged entry: no count of other facts stands for it (Codex on #498).
         if panics or moved or unjudged or stale:
             print("refusing to record a baseline that loosens the ratchet", file=sys.stderr)

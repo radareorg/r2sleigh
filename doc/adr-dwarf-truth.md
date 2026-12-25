@@ -156,10 +156,28 @@ report gives per program, per level, per arch and overall totals.
 ### Ratchet
 
 `tests/dwarf_truth/baseline.json` records, per cell and class, the four counts, the number of facts the truth owns,
-and the identity of each silently wrong fact (a hash of its class and label: function, position or member, never what
-r2s said). A run fails (exit 1) when a cell class has fewer `correct` facts than recorded or a fact is silently wrong
-that the baseline does not hold as silent: a fact, not a count, so a missing fact turning marked cannot hide a
-marked one turning silent.
+and the identity of each silently wrong and each correct fact (a hash of its class and label: function, position or
+member, never what r2s said). A run fails (exit 1) when a recorded correct fact falls other than as "Falls" allows, or
+a fact is silently wrong that the baseline does not hold as silent: a fact, not a count, so a missing fact turning
+marked cannot hide a marked one turning silent.
+
+### Falls
+
+Truth per grade (ruling Q11, engine design): wrong may not rise, and a fact correct before may fall only to marked
+under causes from a closed list (`source_verdict.FALL_CAUSES`), read from the fact's own record
+(`source_verdict.falls_of`). A correct engine that stops asserting what it cannot prove turns such a fact `Unknown`;
+the gate must not count that as a loss, nor let any other fall through:
+
+| Cause | Read from | Attaches to |
+|---|---|---|
+| `OpenEdges` | a gap that ends control (`GapKind::ends_control`) | facts over every path: return, arity, `control.*` |
+| `MayHandOn` | an arity floor's `HandedOn` cause | `signature.param_count` |
+| `Exhausted` | an arity floor's `ArgumentAreaPastBudget` cause | `signature.param_count` |
+| `Mixed` | no `pddj` spelling yet (VK's `Unknown(Mixed)`) | nothing until it is spelled |
+
+A fall to silently wrong, to missing, or to marked under no cause or any cause off the list fails, by fact and as a
+multiset per cell (`source_verdict.unlisted_falls`), in the ratchet, in `--silent-gate` against the base, and in
+source-gold's `differential_truth.py`, where a result is the only fact a cause attaches to.
 
 A newly silent fact is also judged against the PR's base (ruling 2026-12-23, ROADMAP D847). The fast tier
 grades the base's shell (`--base-r2s`, CI's `Build the base shell`) on the same builds, and the report keeps
@@ -180,7 +198,8 @@ The baseline records the `harness`: a hash of the code that forms facts (`facts.
 `build.py`, `corpus.json`, and the shared `differential_truth.py`, `c_types.py`, `dwarf.py`, `r2s_batch.py`,
 `target.py`). `grade.py` itself, the gate and its reports, is not in it, nor is `archives.py` or the URLs in
 `corpus.json`: a download is accepted only with the pinned sha256, so where it came from cannot move a fact. While the harness stands still, the truth
-cannot move: `--accept-baseline` refuses fewer correct, refuses a fact count that moved, and accepts a newly silent
+cannot move: `--accept-baseline` refuses a correct fact fallen other than as "Falls" allows, refuses a fact count that
+moved, and accepts a newly silent
 fact only through its own entry in `tests/dwarf_truth/judged.json`, which names the cell and the fact and states the
 disassembly read to judge it; an entry whose fact is no longer silent must be removed. There is no aggregate rule:
 a function newly answered (D812) brings its facts in one at a time. When the harness changed, nothing can be
