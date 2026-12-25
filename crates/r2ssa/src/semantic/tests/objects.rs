@@ -186,10 +186,10 @@ fn a_member_of_a_declared_aggregate_is_the_aggregate_at_an_offset() {
         b: Varnode::constant(8, 8),
     });
     block.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: sp.clone(),
         val: fp.clone(),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::Copy {
         dst: fp.clone(),
@@ -202,10 +202,10 @@ fn a_member_of_a_declared_aggregate_is_the_aggregate_at_an_offset() {
         b: Varnode::constant(32, 8),
     });
     block.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: first.clone(),
         val: Varnode::constant(1, 8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::IntSub {
         dst: second.clone(),
@@ -213,16 +213,16 @@ fn a_member_of_a_declared_aggregate_is_the_aggregate_at_an_offset() {
         b: Varnode::constant(24, 8),
     });
     block.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: second,
         val: Varnode::constant(2, 8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::unique(0x110, 8),
         space: SpaceId::Ram,
         addr: first,
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::Return { target: ra });
 
@@ -317,10 +317,10 @@ fn memory_ssa_separates_saved_sp_slot_from_frame_relative_local() {
         b: Varnode::constant(8, 8),
     });
     block.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: sp.clone(),
         val: fp.clone(),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::Copy {
         dst: fp.clone(),
@@ -332,23 +332,23 @@ fn memory_ssa_separates_saved_sp_slot_from_frame_relative_local() {
         b: Varnode::constant(8, 8),
     });
     block.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: local_addr.clone(),
         val: Varnode::constant(1, 4),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::unique(0x108, 4),
         space: SpaceId::Ram,
         addr: local_addr,
+        ordering: r2il::AccessOrdering::Plain,
     });
     // The epilogue restores the saved frame pointer, which keeps its slot a save in memory.
     block.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::register(8, 8),
         space: SpaceId::Ram,
         addr: Varnode::register(0, 8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::Return { target: ra });
 
@@ -687,7 +687,6 @@ fn a_stack_position_nothing_accesses_or_passes_on_has_no_extent() {
             b: Varnode::constant(8, 8),
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: sp,
             val: if escapes {
@@ -695,6 +694,7 @@ fn a_stack_position_nothing_accesses_or_passes_on_has_no_extent() {
             } else {
                 Varnode::constant(1, 8)
             },
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Return { target: ra });
 
@@ -781,36 +781,36 @@ fn unknown_pointer_block(escape: bool) -> R2ILBlock {
         b: Varnode::constant(16, 8),
     });
     block.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: local.clone(),
         val: Varnode::constant(1, 4),
+        ordering: r2il::AccessOrdering::Plain,
     });
     if escape {
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::constant(0x5008, 8),
             val: local.clone(),
+            ordering: r2il::AccessOrdering::Plain,
         });
     }
     block.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: pointer.clone(),
         space: SpaceId::Ram,
         addr: Varnode::constant(0x5000, 8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: pointer,
         val: Varnode::constant(2, 4),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::unique(0x120, 4),
         space: SpaceId::Ram,
         addr: local,
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::Return {
         target: Varnode::register(16, 8),

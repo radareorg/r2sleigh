@@ -20,6 +20,7 @@ pub(crate) fn fold_loads(func: &mut SSAFunction, context: &SourceMachineContext)
                 dst,
                 space: SpaceId::Ram,
                 addr,
+                ..
             } = op
             else {
                 continue;

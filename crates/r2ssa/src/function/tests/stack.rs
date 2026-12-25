@@ -28,10 +28,10 @@ fn tail_slot_is_a_terminal_callsite_through_either_ssa_shape() {
         b: Varnode::constant(8, 8),
     });
     through_register.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: loaded.clone(),
         space: r2il::SpaceId::Ram,
         addr: address,
+        ordering: r2il::AccessOrdering::Plain,
     });
     through_register.push(R2ILOp::Copy {
         dst: pc.clone(),
@@ -126,10 +126,10 @@ fn stack_root_follows_a_displacement_materialised_into_a_temp() {
                 b: make_unique(0x30, 8),
             },
             R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: make_reg(0x18, 8),
                 val: make_const(1, 8),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::Return {
                 target: make_reg(0x20, 8),
@@ -179,16 +179,16 @@ fn decompile_artifact_two_address_stack_updates_read_incoming_versions() {
                 b: make_const(8, 8),
             },
             R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: rsp.clone(),
                 val: saved_fp,
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: restored_fp.clone(),
                 space: SpaceId::Ram,
                 addr: rsp.clone(),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::IntAdd {
                 dst: rsp.clone(),
@@ -200,10 +200,10 @@ fn decompile_artifact_two_address_stack_updates_read_incoming_versions() {
                 src: restored_fp,
             },
             R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: return_target.clone(),
                 space: SpaceId::Ram,
                 addr: rsp.clone(),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::IntAdd {
                 dst: rsp.clone(),
@@ -272,7 +272,6 @@ fn prepared_function_ssa_refuses_display_named_stack_object_facts() {
                     b: make_const(0x20, 8),
                 },
                 R2ILOp::Load {
-                    ordering: r2il::AccessOrdering::Plain,
                     dst: make_reg(0, 8),
                     space: SpaceId::Ram,
                     addr: Varnode {
@@ -280,12 +279,13 @@ fn prepared_function_ssa_refuses_display_named_stack_object_facts() {
                         offset: 0x10,
                         size: 8,
                     },
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::Store {
-                    ordering: r2il::AccessOrdering::Plain,
                     space: SpaceId::Ram,
                     addr: make_const(0x4040, 8),
                     val: make_reg(0, 8),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::IntEqual {
                     dst: make_reg(8, 1),
@@ -403,16 +403,16 @@ fn prepared_function_refuses_display_named_stack_reload_at_control_return() {
                     src: make_reg(0, 8),
                 },
                 R2ILOp::Store {
-                    ordering: r2il::AccessOrdering::Plain,
                     space: SpaceId::Ram,
                     addr: slot.clone(),
                     val: stored,
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::Load {
-                    ordering: r2il::AccessOrdering::Plain,
                     dst: make_reg(0, 8),
                     space: SpaceId::Ram,
                     addr: slot,
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::Branch {
                     target: make_const(0x1890, 8),
@@ -471,16 +471,16 @@ fn prepared_function_refuses_display_named_stack_merge_at_control_return() {
                     b: make_const(u64::MAX - 7, 8),
                 },
                 R2ILOp::Store {
-                    ordering: r2il::AccessOrdering::Plain,
                     space: SpaceId::Ram,
                     addr: slot.clone(),
                     val: make_reg(8, 8),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::Load {
-                    ordering: r2il::AccessOrdering::Plain,
                     dst: cmp_load.clone(),
                     space: SpaceId::Ram,
                     addr: slot.clone(),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::IntEqual {
                     dst: cond.clone(),
@@ -499,10 +499,10 @@ fn prepared_function_refuses_display_named_stack_merge_at_control_return() {
             size: 4,
             ops: vec![
                 R2ILOp::Load {
-                    ordering: r2il::AccessOrdering::Plain,
                     dst: make_reg(0, 8),
                     space: SpaceId::Ram,
                     addr: slot,
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::Branch {
                     target: make_const(0x190c, 8),
@@ -586,10 +586,10 @@ fn an_apple_arm64_variadic_tail_is_read_from_the_stack() {
             src: make_const(0x3000, 8),
         },
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: r2il::SpaceId::Ram,
             addr: make_reg(64, 8),
             val: make_const(0x11, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::Call {
             target: make_const(0x2000, 8),
@@ -689,16 +689,16 @@ fn prepared_stack_reload_refuses_display_named_param_home() {
                 b: make_const(0xffffffffffffffe0, 8),
             },
             R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: slot.clone(),
                 val: make_reg(32, 4),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: loaded.clone(),
                 space: SpaceId::Ram,
                 addr: slot,
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::IntSExt {
                 dst: extended,
@@ -746,10 +746,10 @@ fn prepared_callsite_refuses_display_named_stack_home_arguments() {
                 b: make_const(0x20, 8),
             },
             R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: stack_home,
                 val: make_const(7, 8),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::Call {
                 target: make_const(0x401000, 8),
@@ -1447,10 +1447,10 @@ fn new_subregister_result_cannot_inherit_stack_address_authority() {
                 src: make_reg(16, 4),
             },
             R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: make_unique(0x98, 4),
                 space: SpaceId::Ram,
                 addr: make_unique(0x90, 8),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::Return {
                 target: make_reg(32, 8),
@@ -1600,10 +1600,10 @@ fn a_constant_spilled_into_a_slot_is_not_a_parameter_home() {
                 b: make_const(8, 8),
             },
             R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: make_unique(0x100, 8),
                 val: make_const(16, 8),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::IntAdd {
                 dst: make_unique(0x108, 8),
@@ -1611,10 +1611,10 @@ fn a_constant_spilled_into_a_slot_is_not_a_parameter_home() {
                 b: make_const(8, 8),
             },
             R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: make_unique(0x110, 8),
                 space: SpaceId::Ram,
                 addr: make_unique(0x108, 8),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::Return {
                 target: make_reg(8, 8),
@@ -1645,20 +1645,20 @@ fn a_redefined_temporary_stops_holding_the_frame_address() {
             src: sp,
         },
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: temp.clone(),
             val: make_reg(24, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::Copy {
             dst: temp.clone(),
             src: make_reg(16, 8),
         },
         R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: make_unique(0x118, 8),
             space: SpaceId::Ram,
             addr: temp,
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::Return {
             target: make_reg(8, 8),
@@ -1705,16 +1705,16 @@ fn guarded_load() -> Vec<R2ILOp> {
             b: make_const(0x10, 8),
         },
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: make_reg(0x30, 8),
             val: make_unique(0x30, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: make_unique(0x40, 4),
             space: SpaceId::Ram,
             addr: make_unique(0x30, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::IntLess {
             dst: make_unique(0x45, 1),
@@ -1745,10 +1745,10 @@ fn reloaded_range_with(
         b: make_const(0x10, 8),
     };
     let load = |temp, dst| R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst,
         space: SpaceId::Ram,
         addr: make_unique(temp, 8),
+        ordering: r2il::AccessOrdering::Plain,
     };
     let mut second = vec![];
     second.extend(between);
@@ -1814,10 +1814,10 @@ fn store_at_slot(displacement: u64) -> Vec<R2ILOp> {
             b: make_const(displacement, 8),
         },
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: make_unique(0x80, 8),
             val: make_const(1, 4),
+            ordering: r2il::AccessOrdering::Plain,
         },
     ]
 }
@@ -1835,10 +1835,10 @@ fn reread_at(at: usize) -> impl Fn(Vec<R2ILOp>) -> Vec<R2ILOp> {
         ops.insert(
             at,
             R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: make_unique(0x38, 4),
                 space: SpaceId::Ram,
                 addr: make_unique(0x30, 8),
+                ordering: r2il::AccessOrdering::Plain,
             },
         );
         ops
@@ -1858,10 +1858,10 @@ fn a_guard_on_any_load_of_the_slot_bounds_the_reload_after_it() {
 #[test]
 fn a_write_that_may_reach_the_slot_keeps_the_two_loads_apart() {
     let unknown = vec![R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: make_reg(0x30, 8),
         val: make_const(1, 4),
+        ordering: r2il::AccessOrdering::Plain,
     }];
     for between in [unknown, store_at_slot(0x10), store_at_slot(0x12)] {
         let range = reloaded_index_range(between.clone());
@@ -1878,10 +1878,10 @@ fn pointed_reload_range(between: Vec<R2ILOp>, displacement: u64) -> Option<(u64,
         b: make_const(displacement, 8),
     };
     let load = |temp, dst| R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst,
         space: SpaceId::Ram,
         addr: make_unique(temp, 8),
+        ordering: r2il::AccessOrdering::Plain,
     };
     let leave = || R2ILOp::Return {
         target: make_reg(0x20, 8),
@@ -1947,10 +1947,10 @@ fn a_reload_through_one_address_is_bounded_by_the_guard_on_the_first_load() {
 #[test]
 fn a_write_an_opaque_operation_or_another_address_keeps_the_two_pointer_loads_apart() {
     let unknown = vec![R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: make_reg(0x40, 8),
         val: make_const(1, 4),
+        ordering: r2il::AccessOrdering::Plain,
     }];
     let opaque = vec![R2ILOp::CallOther {
         output: None,

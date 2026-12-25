@@ -593,19 +593,27 @@ fn convert_op(
         },
 
         Load {
-            dst, space, addr, ..
+            dst,
+            space,
+            addr,
+            ordering,
         } => SSAOp::Load {
             dst: write_var(dst, spell, ctx),
             space: *space,
             addr: read_var(addr, spell, ctx),
+            ordering: *ordering,
         },
 
         Store {
-            space, addr, val, ..
+            space,
+            addr,
+            val,
+            ordering,
         } => SSAOp::Store {
             space: *space,
             addr: read_var(addr, spell, ctx),
             val: read_var(val, spell, ctx),
+            ordering: *ordering,
         },
         BlockTransfer(transfer) => SSAOp::BlockTransfer(Box::new(crate::op::BlockTransferOp {
             space: transfer.space,
@@ -667,7 +675,7 @@ fn convert_op(
             space: *space,
             addr: read_var(addr, spell, ctx),
             guard: read_var(guard, spell, ctx),
-            ordering: ordering.ordering().unwrap_or(r2il::MemoryOrdering::Relaxed),
+            ordering: *ordering,
         },
         StoreGuarded {
             space,
@@ -680,7 +688,7 @@ fn convert_op(
             addr: read_var(addr, spell, ctx),
             val: read_var(val, spell, ctx),
             guard: read_var(guard, spell, ctx),
-            ordering: ordering.ordering().unwrap_or(r2il::MemoryOrdering::Relaxed),
+            ordering: *ordering,
         },
 
         IntAdd { dst, a, b } => SSAOp::IntAdd {
