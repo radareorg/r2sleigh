@@ -5,10 +5,10 @@ at the PR, not by an audit.
 The diff is `git diff BASE...HEAD` over `crates/*/src`; `cargo mutants --in-diff` makes only the mutants on
 its changed lines, and each runs its own package's tests. A missed mutant fails (exit 2): pin it with a test,
 or mark code no test can tell apart `#[cfg_attr(test, mutants::skip)]` with the reason beside it. A timeout
-counts as caught, sound while `--timeout` stays above the unmutated package's whole suite. Every mutant runs:
-the size of a change costs shards, never a refusal. `--plan` prints the CI matrix, `ceil(count / PER_SHARD)`
-shards, and refuses (exit 6) past GitHub's matrix limit rather than sample. No baseline run: CI's `quality`
-job runs the suite on the unmutated tree.
+counts as caught, sound while `--timeout` is twice a rebuild plus the slowest package's whole suite. Every
+mutant runs: the size of a change costs shards, never a refusal. `--plan` prints the CI matrix,
+`ceil(count / PER_SHARD)` shards, and refuses (exit 6) past GitHub's matrix limit rather than sample. No
+baseline run: CI's `quality` job runs the suite on the unmutated tree.
 
   mutants_diff.py --base SHA [--jobs N] [--shard K/N] [--timeout S] [--test-tool T] [--list | --plan]
 
@@ -28,6 +28,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SOURCES = ":(glob)crates/*/src/**/*.rs"
+# Over twice CI's rebuild plus r2s's whole suite (436 s); measured in doc/rewrite_quality_gates.md.
 TIMEOUT = 900
 # Mutants one runner finishes inside the job's 120 minutes; derived in doc/rewrite_quality_gates.md.
 PER_SHARD = 30

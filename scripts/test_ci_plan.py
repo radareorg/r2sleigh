@@ -156,6 +156,14 @@ def plan_wiring(path: pathlib.Path) -> list[str]:
         problems.append("mutants-plan is not gated on needs.plan.outputs.mutants alone")
     if "needs: mutants-plan" not in jobs.get("mutants-diff", {}).get("text", ""):
         problems.append("mutants-diff does not run the shards mutants-plan lists")
+    fan_in = jobs.get("mutants", {})
+    if "    needs: [plan, mutants-plan, mutants-diff]" not in fan_in.get("text", ""):
+        problems.append("mutants does not need plan, mutants-plan and mutants-diff")
+    if fan_in.get("if") != "${{ !cancelled() }}":
+        problems.append(f"mutants runs on {fan_in.get('if')!r}, not whenever the run is not cancelled")
+    if "RESULTS: ${{ toJSON(needs.*.result) }}" not in fan_in.get("text", "") \
+            or """grep -qE '"(failure|cancelled)"' <<<"$RESULTS"; then exit 1""" not in fan_in.get("text", ""):
+        problems.append("mutants does not fail on a failed or cancelled need")
     return problems
 
 
@@ -341,6 +349,19 @@ class Workflow(unittest.TestCase):
             broken = pathlib.Path(scratch) / "ci.yml"
             broken.write_text(text, encoding="utf-8")
             self.assertEqual(len(plan_wiring(broken)), len(EQUIVALENCE_JOBS))
+
+    def test_a_mutants_check_blind_to_a_failed_shard_is_caught(self) -> None:
+        # Before the fan-in a failed shard or an exit-6 plan left no fixed-name check red.
+        workflow = CI_YML.read_text(encoding="utf-8")
+        for old, new in (("    needs: [plan, mutants-plan, mutants-diff]", "    needs: [plan, mutants-plan]"),
+                         ("\"(failure|cancelled)\"", "\"(failure)\""),
+                         ("    needs: [plan, mutants-plan, mutants-diff]\n    if: ${{ !cancelled() }}",
+                          "    needs: [plan, mutants-plan, mutants-diff]\n    if: success()")):
+            self.assertIn(old, workflow)
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as scratch:
+                broken = pathlib.Path(scratch) / "ci.yml"
+                broken.write_text(workflow.replace(old, new), encoding="utf-8")
+                self.assertEqual(len(plan_wiring(broken)), 1)
 
     def test_every_apt_update_drops_the_microsoft_source_first(self) -> None:
         self.assertEqual(apt_without_microsoft_dropped(CI_YML), [])

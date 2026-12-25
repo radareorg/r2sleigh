@@ -25,7 +25,7 @@ Phases
 | `dylint` | `cargo dylint --path tools/dylints/r2sleigh_lints --workspace -- --all-features --lib --bins`, its warning count held to `warning-baseline.txt` by `scripts/dylint_ratchet.py` | `dylint` job, every push |
 | `kani` | every crate whose `src` holds a `kani::proof` harness; r2dec's proves D540's shift fold (`render/terms.rs`) | `kani` job, second tier (about 21 minutes, 18 of them r2ssa's strided division proof) |
 | `mutants` | `cargo mutants` on `crates/r2ssa/src/var.rs`, each mutant built in its own tree (`CARGO_TARGET_DIR` unset), what it must not mutate (the Kani harnesses, the disjoint flag bits' `|`) marked `#[cfg_attr(test, mutants::skip)]` in the source with its reason; output in `$CARGO_TARGET_DIR/quality-gate/mutants-r2ssa-var` (default `target/`); 82 mutants, 69 caught and 13 unviable, in about 14 minutes | local only |
-| `diff-mutants` | `scripts/mutants_diff.py`: `cargo mutants --in-diff` over the lines of `crates/*/src` changed since `R2SLEIGH_MUTANTS_BASE` (default `origin/master`), each mutant tested by its own package's suite for at most 900 s; a missed mutant fails (exit 2), and every mutant runs whatever the count: `--shard K/N` (or `R2SLEIGH_MUTANTS_SHARD`) runs one slice | `mutants-plan` lists the mutants and makes `ceil(count / 30)` shards, `mutants-diff` runs them; an item's pull request in the equivalence or full tier (`ci_plan.py`) |
+| `diff-mutants` | `scripts/mutants_diff.py`: `cargo mutants --in-diff` over the lines of `crates/*/src` changed since `R2SLEIGH_MUTANTS_BASE` (default `origin/master`), each mutant tested by its own package's suite for at most 900 s; a missed mutant fails (exit 2), and every mutant runs whatever the count: `--shard K/N` (or `R2SLEIGH_MUTANTS_SHARD`) runs one slice | `mutants-plan` lists the mutants and makes `ceil(count / 30)` shards, `mutants-diff` runs them, and `mutants` is the one fixed-name check over both (skipped passes; failed or cancelled fails); an item's pull request in the equivalence or full tier (`ci_plan.py`) |
 | `leftovers` | the anti-hack ast-grep rules (`scripts/anti_hack.py`), the dead doc identifiers (`scripts/doc_identifiers.py`, none allowed), the unused `pub` items (`scripts/unused_pub.py`), the other two held to their baselines, and the tests of both, of `mutants_diff.py` and of the workspace lint table (`scripts/test_workspace_lints.py`) | `leftovers` job, every push |
 | `contracts` | every gate's own Python tests (`scripts/test_*.py`, `tests/decbench`, `tests/test_no_plugin.py`), the ABI-row audit, the committed mutant outcomes | `capture-gate` job, every push |
 | `frame` | builds `r2s`, then `scripts/frame_agree.py --committed` at D633's bounds | local only |
@@ -315,10 +315,18 @@ budget of 80, exit 5) was a proxy for wall time; the cost is now paid in shards.
   overruns fails its job visibly; the bound costs time, never soundness.
 - **Cap**: one matrix holds 256 jobs, so past `256 * 30 = 7,680` mutants `--plan` exits 6 with
   the count and the shards it would need; it never samples or skips. Such a change is split.
-- **Timeouts**: a timeout counts as caught. That is sound while the unmutated package's suite
-  finishes well inside 900 s, which the rates above (a rebuild and the suite in about 2 min)
-  show with a margin of 7; a mutant still running at 900 s is told apart from the original by
-  not finishing.
+- **Timeouts**: a timeout counts as caught. That is sound while `--timeout` exceeds a rebuild
+  plus the whole unmutated suite of the slowest package, at a margin of 2 for runner variance:
+  a mutant still running then is told apart from the original by not finishing. The rates above
+  do not show it, since a caught mutant's tests stop at the first failure. CI's `quality` job
+  (nextest, all features; jobs 157698859502 and 157435905115, 2026-12-22, agreeing within 2%)
+  gives per package the span from its first test's start to its last's end: `r2s` 353 s
+  (1,369 test-seconds on the runner's 4 threads), `r2engine` 131 s, `r2ssa` 81 s (one test of
+  80.5 s), `r2dec` 33 s. Taking that job's whole 83 s test build as the rebuild (compiling `r2s`
+  and its tests took 38 s of it), 83 + 353 = 436 s, so 900 s is a margin of 2.07. When `r2s`'s
+  CI suite passes 367 s the margin falls under 2 and `TIMEOUT` rises, with the 15 min above.
+  Locally (a shared 64-core host) `r2ssa`'s suite took 121 s, 1.5 times CI's: local numbers
+  overstate CI's and do not set the timeout.
 
 Local, across free slots (each a checkout of the same head, its own target):
 
