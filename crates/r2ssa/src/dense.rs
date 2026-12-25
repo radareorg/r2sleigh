@@ -37,6 +37,7 @@ dense_id!(crate::graph::InstId);
 dense_id!(crate::graph::BlockId);
 dense_id!(crate::semantic::CallSiteId);
 dense_id!(crate::semantic::ObjectId);
+dense_id!(crate::address::BaseId);
 
 /// A value for every id below a bound.
 #[derive(Debug, Clone, PartialEq, Eq)]

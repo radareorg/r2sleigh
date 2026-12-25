@@ -38,7 +38,7 @@ use crate::{
 mod oracle;
 mod provenance;
 
-use provenance::Provenance;
+use provenance::{BaseSet, Provenance};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct AffineAddressTerm {
@@ -312,16 +312,54 @@ fn affine_terms(terms: impl Iterator<Item = (ValueId, i128)>) -> Option<Vec<Affi
         .collect()
 }
 
-type Cell = Provenance<AddressBase>;
+/// A candidate base's dense id within one function's solve (doc/adr-one-ir.md, F2.0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct BaseId(pub(crate) u32);
+
+/// Every candidate base one solve names, each once, numbered densely in the order first seen.
+#[derive(Debug, Default)]
+struct BaseUniverse {
+    bases: Vec<AddressBase>,
+    ids: BTreeMap<AddressBase, BaseId>,
+}
+
+impl BaseUniverse {
+    /// `base`'s id, named on first sight: `O(log B)` comparisons.
+    fn intern(&mut self, base: AddressBase) -> BaseId {
+        if let Some(id) = self.ids.get(&base) {
+            return *id;
+        }
+        let id = crate::dense::DenseId::from_index(self.bases.len());
+        self.bases.push(base.clone());
+        self.ids.insert(base, id);
+        id
+    }
+
+    fn base(&self, id: BaseId) -> &AddressBase {
+        &self.bases[crate::dense::DenseId::index(id)]
+    }
+
+    /// The base `id` names moved by `step`, named in turn.
+    fn moved(
+        &mut self,
+        id: BaseId,
+        step: impl FnOnce(&AddressBase) -> Option<AddressBase>,
+    ) -> Option<BaseId> {
+        let next = step(self.base(id))?;
+        Some(self.intern(next))
+    }
+}
+
+type Cell = Provenance<BaseId>;
 
 /// A value no stated base reaches, which a sum takes as an index (the parent solve's `Not`).
 const NUMBER: Cell = Provenance::number(false);
 
 /// A sum with one candidate side: a difference, or an index scaled past one.
-const NO_SIDE: Option<(&Cell, Step)> = None;
+const NO_SIDE: Option<(Cell, Step)> = None;
 
 /// A base moved by an operation, or `None` where it cannot be.
-type Step = fn(&AddressBase) -> Option<AddressBase>;
+type Step = fn(BaseId) -> Option<BaseId>;
 
 /// Each reached block, and each load's stores where its slot is held on every path.
 type SpillReach = (BTreeSet<u64>, crate::dense::IdMap<ValueId, Vec<ValueId>>);
@@ -450,6 +488,8 @@ struct AddressCollector<'a> {
     stack_pointer: Option<CanonicalStorageId>,
     frame: Option<&'a crate::semantic::FramePoints>,
     entry_places: BTreeMap<StackAddressRoot, Option<i64>>,
+    /// The bases stratum 3 names; a transfer borrows it only for one step.
+    universe: std::cell::RefCell<BaseUniverse>,
 }
 
 /// What strata 1 and the spill walk settled, which stratum 3 reads.
@@ -505,6 +545,7 @@ impl<'a> AddressCollector<'a> {
             stack_pointer: function.stack_pointer_carrier(),
             entry_places: frame.map_or_else(BTreeMap::new, |_| entry_places(prep, graph)),
             frame,
+            universe: std::cell::RefCell::default(),
         }
     }
 
@@ -529,9 +570,10 @@ impl<'a> AddressCollector<'a> {
         let Ok(cells) = self.cells(&order, &settled) else {
             return AddressProvenanceFacts::exhausted(self.graph);
         };
+        let universe = self.universe.take();
         let mut facts = AddressProvenanceFacts {
             frame_expressions: self.frame_expressions(&settled.forms),
-            escapes: self.escapes(&settled.reached, &cells),
+            escapes: self.escapes(&settled.reached, &cells, &universe),
             ..AddressProvenanceFacts::default()
         };
         for &value in &order {
@@ -539,13 +581,14 @@ impl<'a> AddressCollector<'a> {
                 continue;
             };
             if let Cell::Bases {
-                set, num: false, ..
+                set: BaseSet::One(base),
+                num: false,
+                ..
             } = cell
-                && let [base] = set.as_slice()
             {
-                facts.project(value, base);
+                facts.project(value, universe.base(*base));
             }
-            facts.provenance.insert(value, known(cell));
+            facts.provenance.insert(value, known(*cell, &universe));
         }
         facts
     }
@@ -888,7 +931,7 @@ impl<'a> AddressCollector<'a> {
             Cell::Pending,
             |value, cells| {
                 if let Some(base) = self.seeds.get(value).or_else(|| settled.frames.get(value)) {
-                    return Cell::one(base.clone());
+                    return Cell::one(self.universe.borrow_mut().intern(base.clone()));
                 }
                 match settled.defs.get(value) {
                     Some(def) if settled.reached.contains(&def.block) => {
@@ -905,11 +948,13 @@ impl<'a> AddressCollector<'a> {
     /// number on that premise; an entry value no formal seeded has no stated base.
     fn literal(&self, value: ValueId) -> Cell {
         match signed_constant(self.graph.var(value)) {
-            Some(constant) if constant.unsigned_abs() >= LOW_UNMAPPED.unsigned_abs() => {
-                Cell::one(AddressBase::at(BaseOrigin::Global {
-                    address: constant.cast_unsigned(),
-                }))
-            }
+            Some(constant) if constant.unsigned_abs() >= LOW_UNMAPPED.unsigned_abs() => Cell::one(
+                self.universe
+                    .borrow_mut()
+                    .intern(AddressBase::at(BaseOrigin::Global {
+                        address: constant.cast_unsigned(),
+                    })),
+            ),
             Some(_) => Provenance::number(true),
             None => NUMBER,
         }
@@ -922,11 +967,13 @@ impl<'a> AddressCollector<'a> {
         settled: &Settled<'a>,
         cells: &crate::dense::IdMap<ValueId, Cell>,
     ) -> Cell {
+        let universe = &self.universe;
         let (forms, reach) = (&settled.forms, &settled.reach);
-        let read = |operand: &ValueId| cells.get(*operand).cloned().unwrap_or(NUMBER);
+        let read = |operand: &ValueId| cells.get(*operand).copied().unwrap_or(NUMBER);
         let join = |sources: &mut dyn Iterator<Item = &ValueId>| {
-            sources.fold(Cell::Pending, |held, source| held.join(&read(source)))
+            sources.fold(Cell::Pending, |held, source| held.join(read(source)))
         };
+        let displaced = |delta| displaced(universe, delta);
         let op = match &def.inst.payload {
             InstPayload::Phi { .. } => return join(&mut self.graph.inputs(def.inst.id).iter()),
             InstPayload::Op(op) => op,
@@ -950,22 +997,19 @@ impl<'a> AddressCollector<'a> {
             ValueFlow::Either { a, b } => join(&mut [a, b].into_iter()),
             ValueFlow::Sum { a, b, scale: 1 } => {
                 let (by_b, by_a) = (affine(forms, *b), affine(forms, *a));
-                let by_b = |base: &AddressBase| base.displaced(by_b.as_ref()?);
-                let by_a = |base: &AddressBase| base.displaced(by_a.as_ref()?);
-                Cell::sum((&read(a), by_b), Some((&read(b), by_a)))
+                let (by_b, by_a) = (displaced(by_b.as_ref()), displaced(by_a.as_ref()));
+                Cell::sum((read(a), by_b), Some((read(b), by_a)))
             }
             // A scaled addend is an index, never a base.
             ValueFlow::Sum { a, b, scale } => {
                 let index = (affine(forms, *b)).and_then(|form| form.scale(i128::from(scale)));
-                let by_index = |base: &AddressBase| base.displaced(index.as_ref()?);
-                Cell::sum((&read(a), by_index), NO_SIDE)
+                Cell::sum((read(a), displaced(index.as_ref())), NO_SIDE)
             }
             ValueFlow::Difference { a, b, scale } => {
                 let delta = (affine(forms, *b)).and_then(|form| form.scale(-i128::from(scale)));
-                let step = |base: &AddressBase| base.displaced(delta.as_ref()?);
                 // A scaled subtrahend is an index: never a base, so only a number to `a`.
                 let b = if scale == 1 { read(b) } else { NUMBER };
-                Cell::difference((&read(a), step), &b)
+                Cell::difference((read(a), displaced(delta.as_ref())), b)
             }
             ValueFlow::Loaded => match semantics.memory.placed() {
                 Ok(crate::MemoryEffect::Cell(cell)) => match cell.discipline {
@@ -973,8 +1017,10 @@ impl<'a> AddressCollector<'a> {
                         let width = self.graph.var(value).size;
                         match (reach.get(value), cell.space) {
                             (Some(stores), _) => join(&mut stores.iter()),
-                            (None, SpaceId::Ram) => read(cell.addr)
-                                .through(|base| base.dereferenced(width, self.load_count)),
+                            (None, SpaceId::Ram) => read(cell.addr).through(|base| {
+                                (universe.borrow_mut())
+                                    .moved(base, |base| base.dereferenced(width, self.load_count))
+                            }),
                             (None, _) => NUMBER,
                         }
                     }
@@ -1005,11 +1051,16 @@ impl<'a> AddressCollector<'a> {
         &self,
         reached: &BTreeSet<u64>,
         cells: &crate::dense::IdMap<ValueId, Cell>,
+        universe: &BaseUniverse,
     ) -> crate::dense::IdSet<ValueId> {
         let framed = |value: &ValueId| match cells.get(*value) {
-            Some(Cell::Bases { set, .. }) => {
-                set.iter().any(|base| base.origin == BaseOrigin::Frame)
-            }
+            Some(Cell::Bases { set, .. }) => match *set {
+                BaseSet::Empty => false,
+                BaseSet::One(a) => universe.base(a).origin == BaseOrigin::Frame,
+                BaseSet::Two(a, b) => [a, b]
+                    .into_iter()
+                    .any(|base| universe.base(base).origin == BaseOrigin::Frame),
+            },
             Some(Cell::Pending | Cell::Not) | None => false,
         };
         let insts = (reached.iter()).flat_map(|&block| self.block_insts(block));
@@ -1019,9 +1070,8 @@ impl<'a> AddressCollector<'a> {
             .collect()
     }
 
-    /// The operands an instruction carries out of ADDR's flow: every one but its placed address,
-    /// unless the op is a flow ADDR follows or a compare, or a call reading the stack pointer
-    /// (the frame walk's call base).
+    /// The operands an instruction carries out of ADDR's flow: all but its placed address, unless
+    /// ADDR follows the op, it compares, or it is a call reading the stack pointer (its call base).
     fn leaving(&self, inst: &'a crate::graph::GraphInst) -> impl Iterator<Item = ValueId> + 'a {
         let InstPayload::Op(op) = &inst.payload else {
             return None.into_iter().flatten();
@@ -1097,6 +1147,14 @@ impl<'a> AddressCollector<'a> {
 }
 
 /// A value's settled affine form, where stratum 1 has one.
+/// A step that displaces a base by `delta`, naming the base it forms.
+fn displaced<'u>(
+    universe: &'u std::cell::RefCell<BaseUniverse>,
+    delta: Option<&'u AffineScalar>,
+) -> impl Fn(BaseId) -> Option<BaseId> + 'u {
+    move |base| (universe.borrow_mut()).moved(base, |base| base.displaced(delta?))
+}
+
 fn affine(forms: &crate::dense::IdMap<ValueId, Form>, value: ValueId) -> Option<AffineScalar> {
     match forms.get(value) {
         Some(Form::Affine(form)) => Some(form.clone()),
@@ -1105,18 +1163,25 @@ fn affine(forms: &crate::dense::IdMap<ValueId, Form>, value: ValueId) -> Option<
 }
 
 /// The contract a settled cell reads as: one base, stated or resting on LOW(12), or why none.
-fn known(cell: &Cell) -> Known<AddressBase, BaseRefusal> {
+/// Two candidates are spelled in base order, never in the solve's naming order.
+fn known(cell: Cell, universe: &BaseUniverse) -> Known<AddressBase, BaseRefusal> {
     match cell {
-        Cell::Bases { set, num, low } => match (set.as_slice(), num, low) {
-            ([base], false, false) => Known::stated(base.clone(), Evidenced::DECODED),
-            ([base], false, true) => {
-                Known::assumed(base.clone(), Basis::Decoded, Premise::LowUnmapped)
+        Cell::Bases { set, num, low } => match (set, num, low) {
+            (BaseSet::One(base), false, false) => {
+                Known::stated(universe.base(base).clone(), Evidenced::DECODED)
             }
-            ([a, b], false, _) => {
-                Known::Unknown(BaseRefusal::Ambiguous(Box::new([a.clone(), b.clone()])))
+            (BaseSet::One(base), false, true) => Known::assumed(
+                universe.base(base).clone(),
+                Basis::Decoded,
+                Premise::LowUnmapped,
+            ),
+            (BaseSet::Two(a, b), false, _) => {
+                let (a, b) = (universe.base(a), universe.base(b));
+                let pair = [a.min(b).clone(), a.max(b).clone()];
+                Known::Unknown(BaseRefusal::Ambiguous(Box::new(pair)))
             }
-            ([_, ..], true, _) => Known::Unknown(BaseRefusal::Mixed),
-            ([] | [_, _, _, ..], _, _) => Known::Unknown(BaseRefusal::NoBase),
+            (BaseSet::One(_) | BaseSet::Two(..), true, _) => Known::Unknown(BaseRefusal::Mixed),
+            (BaseSet::Empty, _, _) => Known::Unknown(BaseRefusal::NoBase),
         },
         Cell::Pending => Known::Unknown(BaseRefusal::Unsettled),
         Cell::Not => Known::Unknown(BaseRefusal::NoBase),
@@ -1318,6 +1383,53 @@ mod tests {
             .expect(name)
     }
 
+    /// `x0 - x1` leaves no base (T4'), and `x0 + x1` is two candidates, neither on the frame, so
+    /// storing it to the frame escapes no frame object.
+    #[test]
+    fn a_formal_minus_a_formal_is_no_base_and_two_formals_are_no_frame() {
+        let arch = aarch64_two_arg_arch();
+        let interface = exact_parameter_interface(b"formal-difference", 2);
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.push(R2ILOp::IntSub {
+            dst: Varnode::unique(0x10, 8),
+            a: Varnode::register(0, 8),
+            b: Varnode::register(8, 8),
+        });
+        block.push(R2ILOp::IntAdd {
+            dst: Varnode::unique(0x20, 8),
+            a: Varnode::register(0, 8),
+            b: Varnode::register(8, 8),
+        });
+        block.push(R2ILOp::IntSub {
+            dst: Varnode::unique(0x30, 8),
+            a: Varnode::register(16, 8),
+            b: Varnode::constant(8, 8),
+        });
+        block.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x30, 8),
+            val: Varnode::unique(0x20, 8),
+        });
+        let artifact = SsaArtifact::for_symbolic_with_interface(&[block], Some(&arch), interface)
+            .expect("artifact");
+        let addresses = artifact.addresses();
+        let difference = value_starting(&artifact, "tmp:1000:10");
+        assert_eq!(
+            addresses.provenance(difference),
+            Some(&Known::Unknown(BaseRefusal::NoBase))
+        );
+        let sum = value_starting(&artifact, "tmp:1000:20");
+        assert!(
+            matches!(
+                addresses.provenance(sum),
+                Some(Known::Unknown(BaseRefusal::Ambiguous(_)))
+            ),
+            "{:?}",
+            addresses.provenance(sum)
+        );
+        assert!(!addresses.escapes(sum), "no candidate is the frame");
+    }
+
     /// The audit's S6 (`int pick(long i) { return g_bytes[i]; }`): a formal plus a literal outside
     /// LOW(12) has two candidate bases and no parameter expression; one near zero rests on LOW.
     #[test]
@@ -1365,8 +1477,8 @@ mod tests {
         assert_eq!(held.granted(&granted).map(|base| base.offset), Some(8));
     }
 
-    /// Hole (e): a frame address spilled and reloaded keeps its frame base in stratum 3, and the
-    /// spill marks it escaped; the reload has no stratum-1 frame expression.
+    /// Hole (e): a reloaded frame address keeps its frame base in stratum 3 and the spill escapes
+    /// it; only the address stored through directly has a stratum-1 frame expression.
     #[test]
     fn a_spilled_frame_address_escapes_and_its_reload_keeps_the_frame_base() {
         let mut arch = aarch64_two_arg_arch_spec();
@@ -1443,6 +1555,14 @@ mod tests {
             Some((&BaseOrigin::Frame, -16))
         );
         assert!(addresses.frame_expression(reload).is_none());
+        let slot = value_starting(&artifact, "tmp:1100:18");
+        assert_eq!(
+            addresses
+                .frame_expression(slot)
+                .map(|e| (e.offset, e.terms.len())),
+            Some((-8, 0)),
+            "a store's frame address is stratum 1's"
+        );
     }
 
     #[test]

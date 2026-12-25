@@ -114,94 +114,92 @@ impl Gen<'_> {
         for _ in 0..n {
             let a = self.rng.pick(pool);
             let dst = self.fresh(8);
-            let op = match self.rng.below(16) {
-                0..=3 => R2ILOp::IntAdd {
-                    dst: dst.clone(),
-                    a,
-                    b: if self.rng.below(3) == 0 {
-                        self.rng.pick(pool)
-                    } else {
-                        self.constant()
-                    },
-                },
-                4 | 5 => R2ILOp::IntSub {
-                    dst: dst.clone(),
-                    a,
-                    b: if self.rng.below(3) == 0 {
-                        self.rng.pick(pool)
-                    } else {
-                        self.constant()
-                    },
-                },
-                6 => R2ILOp::IntMult {
-                    dst: dst.clone(),
-                    a,
-                    b: Varnode::constant(self.rng.below(4) + 1, 8),
-                },
-                7 => R2ILOp::IntAnd {
-                    dst: dst.clone(),
-                    a,
-                    b: self.constant(),
-                },
-                8 => R2ILOp::IntOr {
-                    dst: dst.clone(),
-                    a,
-                    b: Varnode::constant(self.rng.below(8), 8),
-                },
-                9 => R2ILOp::IntXor {
-                    dst: dst.clone(),
-                    a,
-                    b: self.rng.pick(pool),
-                },
-                10 => R2ILOp::IntNegate {
-                    dst: dst.clone(),
-                    src: a,
-                },
-                11 => R2ILOp::PtrAdd {
-                    dst: dst.clone(),
-                    base: a,
-                    index: self.rng.pick(pool),
-                    element_size: [1, 4, 8][self.rng.below(3) as usize],
-                },
-                12 => {
-                    // Truncate to 32 bits and widen back: pointer erasure through a narrow lane.
-                    let narrow = self.fresh(4);
-                    block.push(R2ILOp::Subpiece {
-                        dst: narrow.clone(),
-                        src: a,
-                        offset: 0,
-                    });
-                    if self.rng.below(2) == 0 {
-                        R2ILOp::IntZExt {
-                            dst: dst.clone(),
-                            src: narrow,
-                        }
-                    } else {
-                        R2ILOp::IntSExt {
-                            dst: dst.clone(),
-                            src: narrow,
-                        }
-                    }
-                }
-                13 | 14 => R2ILOp::Load {
-                    dst: dst.clone(),
-                    space: SpaceId::Ram,
-                    addr: a,
-                },
-                _ => {
-                    block.push(R2ILOp::Store {
-                        space: SpaceId::Ram,
-                        addr: a,
-                        val: self.rng.pick(pool),
-                    });
-                    R2ILOp::Copy {
-                        dst: dst.clone(),
-                        src: self.rng.pick(pool),
-                    }
-                }
-            };
+            let op = self.op(block, pool, a, dst.clone());
             block.push(op);
             pool.push(dst);
+        }
+    }
+
+    /// A pool value one time in three, else a constant.
+    fn operand(&mut self, pool: &[Varnode]) -> Varnode {
+        if self.rng.below(3) == 0 {
+            self.rng.pick(pool)
+        } else {
+            self.constant()
+        }
+    }
+
+    /// One op writing `dst` from `a`; a lane or a store goes into `block` first.
+    fn op(&mut self, block: &mut R2ILBlock, pool: &[Varnode], a: Varnode, dst: Varnode) -> R2ILOp {
+        match self.rng.below(16) {
+            0..=3 => R2ILOp::IntAdd {
+                dst,
+                a,
+                b: self.operand(pool),
+            },
+            4 | 5 => R2ILOp::IntSub {
+                dst,
+                a,
+                b: self.operand(pool),
+            },
+            6 => R2ILOp::IntMult {
+                dst,
+                a,
+                b: Varnode::constant(self.rng.below(4) + 1, 8),
+            },
+            7 => R2ILOp::IntAnd {
+                dst,
+                a,
+                b: self.constant(),
+            },
+            8 => R2ILOp::IntOr {
+                dst,
+                a,
+                b: Varnode::constant(self.rng.below(8), 8),
+            },
+            9 => R2ILOp::IntXor {
+                dst,
+                a,
+                b: self.rng.pick(pool),
+            },
+            10 => R2ILOp::IntNegate { dst, src: a },
+            11 => R2ILOp::PtrAdd {
+                dst,
+                base: a,
+                index: self.rng.pick(pool),
+                element_size: [1, 4, 8][self.rng.below(3) as usize],
+            },
+            12 => self.narrowed(block, a, dst),
+            13 | 14 => R2ILOp::Load {
+                dst,
+                space: SpaceId::Ram,
+                addr: a,
+            },
+            _ => {
+                block.push(R2ILOp::Store {
+                    space: SpaceId::Ram,
+                    addr: a,
+                    val: self.rng.pick(pool),
+                });
+                R2ILOp::Copy {
+                    dst,
+                    src: self.rng.pick(pool),
+                }
+            }
+        }
+    }
+
+    /// Truncate to 32 bits and widen back: pointer erasure through a narrow lane.
+    fn narrowed(&mut self, block: &mut R2ILBlock, a: Varnode, dst: Varnode) -> R2ILOp {
+        let narrow = self.fresh(4);
+        block.push(R2ILOp::Subpiece {
+            dst: narrow.clone(),
+            src: a,
+            offset: 0,
+        });
+        match self.rng.below(2) {
+            0 => R2ILOp::IntZExt { dst, src: narrow },
+            _ => R2ILOp::IntSExt { dst, src: narrow },
         }
     }
 
@@ -243,6 +241,12 @@ fn regs_pool() -> Vec<Varnode> {
     v
 }
 
+fn ret() -> R2ILOp {
+    R2ILOp::Return {
+        target: Varnode::register(LR, 8),
+    }
+}
+
 pub(super) fn generate(rng: &mut Rng) -> Program {
     let params = rng.below(4) as usize;
     let shape = rng.below(3);
@@ -250,102 +254,102 @@ pub(super) fn generate(rng: &mut Rng) -> Program {
         rng,
         next_unique: 0,
     };
-    let ret = || R2ILOp::Return {
-        target: Varnode::register(LR, 8),
-    };
     let n = 2 + g.rng.below(6) as usize;
-    match shape {
-        0 => {
-            let mut b = R2ILBlock::new(0x1000, 4);
-            let mut pool = regs_pool();
-            if g.rng.below(2) == 0 {
-                g.spill_reload(&mut b, &mut pool);
-            }
-            g.body(&mut b, &mut pool, n);
-            b.push(ret());
-            Program {
-                blocks: vec![b],
-                params,
-                shape: "line",
-            }
+    let (blocks, shape) = match shape {
+        0 => (g.line(n), "line"),
+        1 => (g.diamond(n), "diamond"),
+        _ => (g.counted_loop(n), "loop"),
+    };
+    Program {
+        blocks,
+        params,
+        shape,
+    }
+}
+
+impl Gen<'_> {
+    fn line(&mut self, n: usize) -> Vec<R2ILBlock> {
+        let mut b = R2ILBlock::new(0x1000, 4);
+        let mut pool = regs_pool();
+        if self.rng.below(2) == 0 {
+            self.spill_reload(&mut b, &mut pool);
         }
-        1 => {
-            // Diamond: each arm writes x2 from its own pool; the join reads it.
-            let mut entry = R2ILBlock::new(0x1000, 4);
-            let mut pool = regs_pool();
-            g.body(&mut entry, &mut pool, n / 2);
-            let cond = g.fresh(1);
-            entry.push(R2ILOp::IntLess {
-                dst: cond.clone(),
-                a: Varnode::register(24, 8),
-                b: Varnode::constant(g.rng.below(1 << 20), 8),
-            });
-            entry.push(R2ILOp::CBranch {
-                target: Varnode::constant(0x1008, 8),
-                cond,
-            });
-            let mut left = R2ILBlock::new(0x1004, 4);
-            let mut lp = regs_pool();
-            let k = 1 + g.rng.below(3) as usize;
-            g.body(&mut left, &mut lp, k);
-            g.write_regs(&mut left, &lp, &[16]);
-            left.push(R2ILOp::Branch {
-                target: Varnode::constant(0x100c, 8),
-            });
-            let mut right = R2ILBlock::new(0x1008, 4);
-            let mut rp = regs_pool();
-            let k = 1 + g.rng.below(3) as usize;
-            g.body(&mut right, &mut rp, k);
-            g.write_regs(&mut right, &rp, &[16]);
-            let mut join = R2ILBlock::new(0x100c, 4);
-            let mut jp = regs_pool();
-            g.body(&mut join, &mut jp, n);
-            join.push(ret());
-            Program {
-                blocks: vec![entry, left, right, join],
-                params,
-                shape: "diamond",
-            }
-        }
-        _ => {
-            // Loop: x3 counts down from a small bound; the body rewrites x2 each iteration.
-            let mut entry = R2ILBlock::new(0x1000, 4);
-            let mut pool = regs_pool();
-            g.body(&mut entry, &mut pool, n / 2);
-            g.write_regs(&mut entry, &pool, &[16]);
-            entry.push(R2ILOp::Copy {
-                dst: Varnode::register(24, 8),
-                src: Varnode::constant(1 + g.rng.below(4), 8),
-            });
-            let mut body = R2ILBlock::new(0x1004, 4);
-            let mut bp = regs_pool();
-            g.body(&mut body, &mut bp, n);
-            g.write_regs(&mut body, &bp, &[16]);
-            body.push(R2ILOp::IntSub {
-                dst: Varnode::register(24, 8),
-                a: Varnode::register(24, 8),
-                b: Varnode::constant(1, 8),
-            });
-            let cond = g.fresh(1);
-            body.push(R2ILOp::IntLess {
-                dst: cond.clone(),
-                a: Varnode::constant(0, 8),
-                b: Varnode::register(24, 8),
-            });
-            body.push(R2ILOp::CBranch {
-                target: Varnode::constant(0x1004, 8),
-                cond,
-            });
-            let mut exit = R2ILBlock::new(0x1008, 4);
-            let mut ep = regs_pool();
-            g.body(&mut exit, &mut ep, 2);
-            exit.push(ret());
-            Program {
-                blocks: vec![entry, body, exit],
-                params,
-                shape: "loop",
-            }
-        }
+        self.body(&mut b, &mut pool, n);
+        b.push(ret());
+        vec![b]
+    }
+
+    /// A block at `addr` of `1..=3` ops from its own pool that writes x2.
+    fn arm(&mut self, addr: u64) -> R2ILBlock {
+        let mut arm = R2ILBlock::new(addr, 4);
+        let mut pool = regs_pool();
+        let k = 1 + self.rng.below(3) as usize;
+        self.body(&mut arm, &mut pool, k);
+        self.write_regs(&mut arm, &pool, &[16]);
+        arm
+    }
+
+    /// Each arm writes x2 from its own pool; the join reads it.
+    fn diamond(&mut self, n: usize) -> Vec<R2ILBlock> {
+        let mut entry = R2ILBlock::new(0x1000, 4);
+        let mut pool = regs_pool();
+        self.body(&mut entry, &mut pool, n / 2);
+        let cond = self.fresh(1);
+        entry.push(R2ILOp::IntLess {
+            dst: cond.clone(),
+            a: Varnode::register(24, 8),
+            b: Varnode::constant(self.rng.below(1 << 20), 8),
+        });
+        entry.push(R2ILOp::CBranch {
+            target: Varnode::constant(0x1008, 8),
+            cond,
+        });
+        let mut left = self.arm(0x1004);
+        left.push(R2ILOp::Branch {
+            target: Varnode::constant(0x100c, 8),
+        });
+        let right = self.arm(0x1008);
+        let mut join = R2ILBlock::new(0x100c, 4);
+        let mut jp = regs_pool();
+        self.body(&mut join, &mut jp, n);
+        join.push(ret());
+        vec![entry, left, right, join]
+    }
+
+    /// x3 counts down from a small bound; the body rewrites x2 each iteration.
+    fn counted_loop(&mut self, n: usize) -> Vec<R2ILBlock> {
+        let mut entry = R2ILBlock::new(0x1000, 4);
+        let mut pool = regs_pool();
+        self.body(&mut entry, &mut pool, n / 2);
+        self.write_regs(&mut entry, &pool, &[16]);
+        entry.push(R2ILOp::Copy {
+            dst: Varnode::register(24, 8),
+            src: Varnode::constant(1 + self.rng.below(4), 8),
+        });
+        let mut body = R2ILBlock::new(0x1004, 4);
+        let mut bp = regs_pool();
+        self.body(&mut body, &mut bp, n);
+        self.write_regs(&mut body, &bp, &[16]);
+        body.push(R2ILOp::IntSub {
+            dst: Varnode::register(24, 8),
+            a: Varnode::register(24, 8),
+            b: Varnode::constant(1, 8),
+        });
+        let cond = self.fresh(1);
+        body.push(R2ILOp::IntLess {
+            dst: cond.clone(),
+            a: Varnode::constant(0, 8),
+            b: Varnode::register(24, 8),
+        });
+        body.push(R2ILOp::CBranch {
+            target: Varnode::constant(0x1004, 8),
+            cond,
+        });
+        let mut exit = R2ILBlock::new(0x1008, 4);
+        let mut ep = regs_pool();
+        self.body(&mut exit, &mut ep, 2);
+        exit.push(ret());
+        vec![entry, body, exit]
     }
 }
 
@@ -423,6 +427,85 @@ fn byte_at(seed: u64, address: u64) -> u8 {
     x as u8
 }
 
+/// Every SSA value's instances so far, and the latest of each.
+#[derive(Default)]
+struct Recorder {
+    latest: BTreeMap<ValueId, u128>,
+    instances: BTreeMap<ValueId, Vec<Instance>>,
+    unmatched: usize,
+}
+
+impl Recorder {
+    fn record(&mut self, id: ValueId, value: u128) {
+        self.latest.insert(id, value);
+        self.instances.entry(id).or_default().push(Instance {
+            value,
+            latest: self.latest.clone(),
+        });
+    }
+
+    /// The SSA value an IL write to `dst` defines; `false` where its value cannot be read.
+    fn wrote<M: r2il::eval::Mapped>(
+        &mut self,
+        defs: &DefMap,
+        at: (u64, &mut BTreeMap<(bool, u64), usize>),
+        dst: &Varnode,
+        state: &mut State<M>,
+    ) -> bool {
+        let unique = dst.space == SpaceId::Unique;
+        if !unique && dst.space != SpaceId::Register {
+            return true;
+        }
+        let (addr, counts) = at;
+        let k = counts.entry((unique, dst.offset)).or_default();
+        let key = (addr, unique, dst.offset, *k);
+        *k += 1;
+        let Ok(value) = state.value(dst) else {
+            return false;
+        };
+        match defs.ops.get(&key) {
+            Some(id) => self.record(*id, value),
+            None => self.unmatched += 1,
+        }
+        true
+    }
+
+    /// Runs block `at`; the block it moves to, `None` where the run ends.
+    fn block<M: r2il::eval::Mapped>(
+        &mut self,
+        program: &Program,
+        at: usize,
+        defs: &DefMap,
+        state: &mut State<M>,
+    ) -> Option<usize> {
+        let block = &program.blocks[at];
+        for (id, reg) in defs.phis.get(&block.addr).into_iter().flatten() {
+            if let Some(v) = state.register(*reg, 8) {
+                self.record(*id, v);
+            }
+        }
+        let mut counts = BTreeMap::new();
+        for op in &block.ops {
+            let flow = r2il::eval::step(op, state);
+            if matches!(flow, Flow::Stop(_)) {
+                return None;
+            }
+            if let Some(dst) = op.output()
+                && !self.wrote(defs, (block.addr, &mut counts), dst, state)
+            {
+                return None;
+            }
+            match flow {
+                Flow::Next => {}
+                Flow::Stop(_) => return None,
+                Flow::Transfer(t) if t.kind == TransferKind::Return => return None,
+                Flow::Transfer(t) => return program.blocks.iter().position(|b| b.addr == t.to),
+            }
+        }
+        (at + 1 < program.blocks.len()).then_some(at + 1)
+    }
+}
+
 fn execute(program: &Program, defs: &DefMap, rng: &mut Rng, low_unmapped: bool) -> Run {
     let seed = rng.next();
     let mapped =
@@ -447,83 +530,24 @@ fn execute(program: &Program, defs: &DefMap, rng: &mut Rng, low_unmapped: bool) 
             .expect("set");
         entry.insert(*offset, u128::from(value));
     }
-    let mut latest: BTreeMap<ValueId, u128> = BTreeMap::new();
-    let mut instances: BTreeMap<ValueId, Vec<Instance>> = BTreeMap::new();
-    let mut unmatched = 0;
+    let mut recorder = Recorder::default();
     for (id, offset) in &defs.entry {
         if let Some(v) = entry.get(offset) {
-            latest.insert(*id, *v);
-            instances.entry(*id).or_default().push(Instance {
+            recorder.latest.insert(*id, *v);
+            recorder.instances.entry(*id).or_default().push(Instance {
                 value: *v,
                 latest: BTreeMap::new(),
             });
         }
     }
-    let mut at = 0usize;
-    'blocks: loop {
-        let block = &program.blocks[at];
-        for (id, reg) in defs.phis.get(&block.addr).into_iter().flatten() {
-            if let Some(v) = state.register(*reg, 8) {
-                latest.insert(*id, v);
-                instances.entry(*id).or_default().push(Instance {
-                    value: v,
-                    latest: latest.clone(),
-                });
-            }
-        }
-        let mut counts: BTreeMap<(bool, u64), usize> = BTreeMap::new();
-        for op in &block.ops {
-            let flow = r2il::eval::step(op, &mut state);
-            if let Some(dst) = op.output() {
-                let unique = dst.space == SpaceId::Unique;
-                if unique || dst.space == SpaceId::Register {
-                    let k = counts.entry((unique, dst.offset)).or_default();
-                    let key = (block.addr, unique, dst.offset, *k);
-                    *k += 1;
-                    if matches!(flow, Flow::Stop(_)) {
-                        break 'blocks;
-                    }
-                    let Ok(value) = state.value(dst) else {
-                        break 'blocks;
-                    };
-                    match defs.ops.get(&key) {
-                        Some(id) => {
-                            latest.insert(*id, value);
-                            instances.entry(*id).or_default().push(Instance {
-                                value,
-                                latest: latest.clone(),
-                            });
-                        }
-                        None => unmatched += 1,
-                    }
-                }
-            }
-            match flow {
-                Flow::Next => {}
-                Flow::Stop(_) => break 'blocks,
-                Flow::Transfer(t) => {
-                    if t.kind == TransferKind::Return {
-                        break 'blocks;
-                    }
-                    match program.blocks.iter().position(|b| b.addr == t.to) {
-                        Some(next) => {
-                            at = next;
-                            continue 'blocks;
-                        }
-                        None => break 'blocks,
-                    }
-                }
-            }
-        }
-        at += 1;
-        if at >= program.blocks.len() {
-            break;
-        }
+    let mut at = Some(0);
+    while let Some(block) = at {
+        at = recorder.block(program, block, defs, &mut state);
     }
     Run {
-        instances,
+        instances: recorder.instances,
         low_unmapped,
-        unmatched,
+        unmatched: recorder.unmatched,
     }
 }
 
@@ -544,6 +568,109 @@ pub(super) struct Tally {
     pub failures: Vec<String>,
     pub refusals: BTreeMap<String, usize>,
     pub build_fail: usize,
+}
+
+/// The concrete value a held `base` names in `instance`, `None` where a term is not in it.
+fn expected(base: &super::AddressBase, origin: u128, instance: &Instance) -> Option<u128> {
+    let mut expected = origin.wrapping_add(base.offset as i128 as u128);
+    for term in &base.terms {
+        let c = instance.latest.get(&term.value)?;
+        expected = expected.wrapping_add(c.wrapping_mul(term.coefficient as i128 as u128));
+    }
+    Some(expected)
+}
+
+/// A held base the oracle checks against every run its premises admit.
+struct Claim<'g> {
+    graph: &'g crate::graph::SsaGraph,
+    value: &'g crate::graph::GraphValue,
+    base: super::AddressBase,
+    premises: &'g r2source::Premises,
+    assumed: bool,
+}
+
+/// What a run states about one value's claim.
+enum Verdict {
+    Held,
+    Unchecked,
+    /// The value `expected` and `actual` in some instance.
+    Refuted(u128, u128),
+}
+
+impl Claim<'_> {
+    /// The verdict over `run`'s instances; the entry register `entry_of` names for an origin.
+    fn over(
+        &self,
+        run: &Run,
+        entry_of: impl Fn(u64) -> Option<u128>,
+        tally: &mut Tally,
+    ) -> Verdict {
+        let mask = match self.value.var.size {
+            16.. => u128::MAX,
+            size => (1u128 << (8 * size)) - 1,
+        };
+        for instance in run.instances.get(&self.value.id).into_iter().flatten() {
+            let origin = match &self.base.origin {
+                BaseOrigin::Formal { index, .. } => entry_of(REGS[*index]),
+                BaseOrigin::Frame => entry_of(SP),
+                BaseOrigin::Global { address } => Some(u128::from(*address)),
+                BaseOrigin::Pointee { .. } => {
+                    tally.unchecked_pointee += 1;
+                    return Verdict::Unchecked;
+                }
+            };
+            let Some(expected) = origin.and_then(|origin| expected(&self.base, origin, instance))
+            else {
+                tally.unchecked_term += 1;
+                continue;
+            };
+            tally.checked += 1;
+            if (expected & mask) != (instance.value & mask) {
+                return Verdict::Refuted(expected, instance.value);
+            }
+        }
+        Verdict::Held
+    }
+
+    /// Counts the refutation under its shape, origin and definition, and keeps the first twelve.
+    fn refuted(&self, program: &Program, tag: u64, seen: (u128, u128), tally: &mut Tally) {
+        tally.failing_claims += 1;
+        let def_kind = match (self.graph.def_inst(self.value.id))
+            .and_then(|i| self.graph.inst(i))
+            .map(|i| &i.payload)
+        {
+            Some(crate::graph::InstPayload::Phi { .. }) => "phi",
+            Some(_) => "op",
+            None => "entry",
+        };
+        let key = match &self.base.origin {
+            BaseOrigin::Formal { .. } => "Formal",
+            BaseOrigin::Frame => "Frame",
+            BaseOrigin::Global { .. } => "Global",
+            BaseOrigin::Pointee { .. } => "Pointee",
+        };
+        let held = if self.assumed { "assumed" } else { "stated" };
+        let class = format!("{}/{key}/{held}/{def_kind}", program.shape);
+        *tally.failing_by_origin.entry(class).or_default() += 1;
+        if tally.failures.len() >= 12 {
+            return;
+        }
+        let base = &self.base;
+        let terms: Vec<String> = (base.terms.iter())
+            .map(|t| format!("{}*{}", t.coefficient, self.graph.var(t.value).name()))
+            .collect();
+        tally.failures.push(format!(
+            "tag={tag} def={def_kind} shape={} value={}_{} origin={:?} offset={} terms={terms:?} premises={:?} expected={:#x} actual={:#x}",
+            program.shape,
+            self.value.var.name(),
+            self.value.var.version,
+            base.origin,
+            base.offset,
+            self.premises,
+            seen.0 as u64,
+            seen.1
+        ));
+    }
 }
 
 pub(super) fn check(
@@ -572,127 +699,72 @@ pub(super) fn check(
     tally.runs += records.len();
     tally.unmatched_writes += records.iter().map(|r| r.unmatched).sum::<usize>();
     let entry_of = |run: &Run, reg: u64| {
-        defs.entry
-            .iter()
+        (defs.entry.iter())
             .find(|(_, r)| *r == reg)
             .and_then(|(id, _)| run.instances.get(id)?.first().map(|i| i.value))
     };
     let mut failed = false;
     for value in graph.values.iter() {
-        let Some(known) = addresses.provenance(value.id) else {
+        let Some(claim) = addresses
+            .provenance(value.id)
+            .and_then(|known| claim(graph, value, known, tally))
+        else {
             continue;
         };
-        let held = match known {
-            Known::Held(held) => held,
-            Known::Unknown(reason) => {
-                let key = format!("{reason:?}");
-                let key = key.split(['(', ' ']).next().unwrap_or("").to_string();
-                *tally.refusals.entry(key).or_default() += 1;
-                continue;
-            }
-        };
-        tally.claims += 1;
-        let premises = &held.confidence().premises;
-        let assumed = premises.iter().next().is_some();
-        if assumed {
-            tally.assumed += 1
-        } else {
-            tally.stated += 1
-        }
-        let base = known.granted(premises).expect("held").clone();
-        let mask = if value.var.size >= 16 {
-            u128::MAX
-        } else {
-            (1u128 << (8 * value.var.size)) - 1
-        };
-        'runs: for run in &records {
-            if assumed
-                && premises.iter().any(|p| matches!(p, Premise::LowUnmapped))
-                && !run.low_unmapped
-            {
+        let low = claim
+            .premises
+            .iter()
+            .any(|p| matches!(p, Premise::LowUnmapped));
+        for run in &records {
+            if claim.assumed && low && !run.low_unmapped {
                 tally.skipped_premise += 1;
                 continue;
             }
-            for instance in run.instances.get(&value.id).into_iter().flatten() {
-                let origin = match &base.origin {
-                    BaseOrigin::Formal { index, .. } => entry_of(run, REGS[*index]),
-                    BaseOrigin::Frame => entry_of(run, SP),
-                    BaseOrigin::Global { address } => Some(u128::from(*address)),
-                    BaseOrigin::Pointee { .. } => {
-                        tally.unchecked_pointee += 1;
-                        continue 'runs;
-                    }
-                };
-                let Some(origin) = origin else {
-                    tally.unchecked_term += 1;
-                    continue;
-                };
-                let mut expected = origin.wrapping_add(base.offset as i128 as u128);
-                let mut terms_ok = true;
-                for term in &base.terms {
-                    match instance.latest.get(&term.value) {
-                        Some(c) => {
-                            expected = expected
-                                .wrapping_add(c.wrapping_mul(term.coefficient as i128 as u128))
-                        }
-                        None => terms_ok = false,
-                    }
-                }
-                if !terms_ok {
-                    tally.unchecked_term += 1;
-                    continue;
-                }
-                tally.checked += 1;
-                if (expected & mask) != (instance.value & mask) {
-                    tally.failing_claims += 1;
-                    let def_kind = match graph
-                        .def_inst(value.id)
-                        .and_then(|i| graph.inst(i))
-                        .map(|i| &i.payload)
-                    {
-                        Some(crate::graph::InstPayload::Phi { .. }) => "phi",
-                        Some(_) => "op",
-                        None => "entry",
-                    };
-                    let key = match &base.origin {
-                        BaseOrigin::Formal { .. } => "Formal",
-                        BaseOrigin::Frame => "Frame",
-                        BaseOrigin::Global { .. } => "Global",
-                        BaseOrigin::Pointee { .. } => "Pointee",
-                    };
-                    *tally
-                        .failing_by_origin
-                        .entry(format!(
-                            "{}/{key}/{}/{def_kind}",
-                            program.shape,
-                            if assumed { "assumed" } else { "stated" }
-                        ))
-                        .or_default() += 1;
+            match claim.over(run, |reg| entry_of(run, reg), tally) {
+                Verdict::Held => {}
+                Verdict::Unchecked => break,
+                Verdict::Refuted(expected, actual) => {
+                    claim.refuted(program, tag, (expected, actual), tally);
                     failed = true;
-                    if tally.failures.len() < 12 {
-                        let terms: Vec<String> = base
-                            .terms
-                            .iter()
-                            .map(|t| format!("{}*{}", t.coefficient, graph.var(t.value).name()))
-                            .collect();
-                        tally.failures.push(format!(
-                            "tag={tag} def={def_kind} shape={} value={}_{} origin={:?} offset={} terms={terms:?} premises={:?} expected={:#x} actual={:#x}",
-                            program.shape,
-                            value.var.name(),
-                            value.var.version,
-                            base.origin,
-                            base.offset,
-                            premises,
-                            expected as u64,
-                            instance.value
-                        ));
-                    }
-                    break 'runs;
+                    break;
                 }
             }
         }
     }
     failed
+}
+
+/// The claim `known` makes for `value`, counting it; a refusal is counted by its reason.
+fn claim<'g>(
+    graph: &'g crate::graph::SsaGraph,
+    value: &'g crate::graph::GraphValue,
+    known: &'g Known<super::AddressBase, super::BaseRefusal>,
+    tally: &mut Tally,
+) -> Option<Claim<'g>> {
+    let held = match known {
+        Known::Held(held) => held,
+        Known::Unknown(reason) => {
+            let key = format!("{reason:?}");
+            let key = key.split(['(', ' ']).next().unwrap_or("").to_string();
+            *tally.refusals.entry(key).or_default() += 1;
+            return None;
+        }
+    };
+    tally.claims += 1;
+    let premises = &held.confidence().premises;
+    let assumed = premises.iter().next().is_some();
+    if assumed {
+        tally.assumed += 1;
+    } else {
+        tally.stated += 1;
+    }
+    Some(Claim {
+        graph,
+        value,
+        base: known.granted(premises).expect("held").clone(),
+        premises,
+        assumed,
+    })
 }
 
 pub(super) fn render(program: &Program) -> String {
