@@ -54,9 +54,13 @@ Operations
 only when the Sleigh translator emits the corresponding P-code; a mnemonic or a
 userop name never rewrites an operation or adds ordering metadata. Every `Load`,
 `Store`, `LoadGuarded` and `StoreGuarded` carries an `AccessOrdering` (`Plain`,
-`Acquire`, `Release`, `SeqCst`, `Exclusive`; ROADMAP D842); a guarded half of an
-exclusive pair is the monitor's, and every other access is `Plain` until the
-lift states its ordering. An
+`Acquire`, `Release`, `SeqCst`, `Exclusive`; ROADMAP D842): Sleigh's acquire or
+release marker orders every load or store of its instruction and leaves no
+`Fence`, a locked access is `SeqCst`, and both halves of an exclusive pair are
+the monitor's. The listed exceptions are the A32/T32 instructions whose Sleigh
+lifts a bare access (`lda*`, `ldaex*`, `stl*`, `stlex*`, `ldrex*`, `strex*`,
+`swp`, `swpb`): `r2sleigh_lift::ordering` states each one's ordering from a
+reviewed mnemonic list, with its manual section, until the vendored Sleigh does. An
 instruction whose lift produces no P-code stays an exact native span and
 residualizes as unsupported.
 

@@ -2755,7 +2755,7 @@ impl Disassembler {
         let pcode = self.pcode(bytes, addr)?;
         let targets = target_contexts(&pcode);
         let committed = pcode.context_committed;
-        let block = self.translated(pcode, addr)?;
+        let block = self.translated(pcode, bytes, addr)?;
         let end = addr + u64::from(block.size);
         Ok((block, committed, self.continuation(end), targets))
     }
@@ -2798,7 +2798,7 @@ impl Disassembler {
     /// normalization required to preserve the instruction's control graph.
     /// No mnemonic, user-op name, or inferred metadata participates.
     fn lift_canonical(&self, bytes: &[u8], addr: u64) -> Result<R2ILBlock> {
-        self.translated(self.pcode(bytes, addr)?, addr)
+        self.translated(self.pcode(bytes, addr)?, bytes, addr)
     }
 
     /// Sleigh's P-code for the instruction at `addr`; building it commits the parse's context.
@@ -2813,16 +2813,32 @@ impl Disassembler {
     }
 
     /// One instruction's P-code as r2il, with its local labels normalized.
-    fn translated(&self, pcode: PcodeDisassembly, addr: u64) -> Result<R2ILBlock> {
+    fn translated(&self, pcode: PcodeDisassembly, bytes: &[u8], addr: u64) -> Result<R2ILBlock> {
         let mut block = self.translate_pcode(pcode, addr)?;
         crate::internal_control::normalize_instruction_local_control(
             &mut block,
             &|userop| self.user_op_name(userop).map(str::to_owned),
             self.spec().register_big_endian,
         );
+        self.state_listed_orderings(&mut block, bytes, addr);
         r2il::number_temporaries(&mut block.ops)
             .map_err(|overlap| LiftError::Unsupported(overlap.to_string()))?;
         Ok(block)
+    }
+
+    /// An A32 or T32 instruction on the reviewed list, whose Sleigh lifts a bare `*Rn` access,
+    /// states its row's ordering on each plain access of the row's sides (D842, V5').
+    fn state_listed_orderings(&self, block: &mut R2ILBlock, bytes: &[u8], addr: u64) {
+        if self.arch_name != "ARM" || !block.ops.iter().any(crate::ordering::plain_access) {
+            return;
+        }
+        // The parse the P-code was built from is cached, so this reads its spelling only.
+        let Ok((mnemonic, _, _)) = self.native_parts(bytes, addr) else {
+            return;
+        };
+        if let Some(row) = crate::ordering::listed(&mnemonic) {
+            block.ops.iter_mut().for_each(|op| row.state(op));
+        }
     }
 
     /// Minimum bytes required by libsla for disassembly.
@@ -2974,7 +2990,7 @@ impl Disassembler {
         let end = addr + size as u64;
         let continuation = pcode.is_ok().then(|| self.continuation(end));
         let targets = pcode.as_ref().map(target_contexts).unwrap_or_default();
-        let lifted = pcode.and_then(|pcode| self.translated(pcode, addr));
+        let lifted = pcode.and_then(|pcode| self.translated(pcode, bytes, addr));
         Ok(Decoded {
             syntax,
             flow: lifted.as_ref().ok().map(crate::flow::of),

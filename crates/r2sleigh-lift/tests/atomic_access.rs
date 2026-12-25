@@ -266,8 +266,8 @@ mod x86 {
         }
     }
 
-    /// A locked form that is no fetch of one operand (`adc` adds the carry, `not` and `neg`
-    /// take none) is an `IndivisibleAccess`, and an unlocked one stays plain.
+    /// A locked form that is no fetch of one operand (`adc`, `not`, `neg`) is an
+    /// `IndivisibleAccess` whose accesses are seq-cst (D842); an unlocked one stays plain.
     #[test]
     fn a_locked_form_with_no_fetch_is_indivisible_and_an_unlocked_one_is_plain() {
         let disassembler = disassembler();
@@ -284,12 +284,31 @@ mod x86 {
                         .any(|op| matches!(op, R2ILOp::Atomic(_) | R2ILOp::CallOther { .. })),
                 "{name}: {ops:?}"
             );
+            let orderings = (ops.iter())
+                .filter_map(|op| match op {
+                    R2ILOp::Load { ordering, .. } | R2ILOp::Store { ordering, .. } => {
+                        Some(*ordering)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                !orderings.is_empty()
+                    && orderings.iter().all(|o| *o == r2il::AccessOrdering::SeqCst),
+                "{name}: {ops:?}"
+            );
         }
         let plain = lift(&disassembler, &[0x01, 0x37]);
         assert!(
-            !plain
-                .iter()
-                .any(|op| matches!(op, R2ILOp::Atomic(_) | R2ILOp::IndivisibleAccess)),
+            !plain.iter().any(|op| matches!(
+                op,
+                R2ILOp::Atomic(_)
+                    | R2ILOp::IndivisibleAccess
+                    | R2ILOp::Load {
+                        ordering: r2il::AccessOrdering::SeqCst,
+                        ..
+                    }
+            )),
             "add [rdi], esi: {plain:?}"
         );
     }
