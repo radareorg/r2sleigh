@@ -83,10 +83,11 @@ fn compares_version_with_zero(cx: &LateContext<'_>, named: &Named, expr: &Expr<'
     let ExprKind::Binary(op, left, right) = expr.kind else {
         return false;
     };
-    let zero = |side: &Expr<'_>| matches!(side.kind, ExprKind::Lit(lit) if matches!(lit.node, LitKind::Int(value, _) if value.get() == 0));
-    let version = |side: &Expr<'_>| {
-        read_field(cx, side).and_then(|field| named.item(field)) == Some(Known::SSAVarVersion)
+    let zero = |side: &Expr<'_>| {
+        matches!(side.kind, ExprKind::Lit(lit) if matches!(lit.node, LitKind::Int(value, _) if value.get() == 0))
     };
+    let version =
+        |side: &Expr<'_>| read_field(cx, side).and_then(|field| named.item(field)) == Some(Known::SSAVarVersion);
     matches!(op.node, BinOpKind::Eq | BinOpKind::Ne)
         && ((version(left) && zero(right)) || (zero(left) && version(right)))
 }

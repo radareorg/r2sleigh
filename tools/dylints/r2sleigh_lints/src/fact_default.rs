@@ -60,11 +60,7 @@ pub fn check_item(cx: &LateContext<'_>, named: &Named, item: &Item<'_>) {
     if default.is_none() || of_trait.trait_ref.trait_def_id() != default {
         return;
     }
-    let self_ty = cx
-        .tcx
-        .type_of(item.owner_id)
-        .instantiate_identity()
-        .skip_normalization();
+    let self_ty = cx.tcx.type_of(item.owner_id).instantiate_identity().skip_normalization();
     if holds_evidence(cx, named, self_ty) {
         span_lint(
             cx,
@@ -86,10 +82,7 @@ fn holds_evidence<'tcx>(cx: &LateContext<'tcx>, named: &Named, ty: Ty<'tcx>) -> 
             let ty::Adt(adt, args) = part.kind() else {
                 continue;
             };
-            if named
-                .item(adt.did())
-                .is_some_and(|known| EVIDENCE.contains(&known))
-            {
+            if named.item(adt.did()).is_some_and(|known| EVIDENCE.contains(&known)) {
                 return true;
             }
             if adt.did().is_local() && expanded.insert(adt.did()) {
