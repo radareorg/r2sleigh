@@ -601,6 +601,7 @@ fn exact_tail_return_requires_a_complete_matching_source_boundary() {
         arguments_complete: true,
         results_complete: true,
         arguments_proven: true,
+        passed: 0,
         refusal: None,
     };
 

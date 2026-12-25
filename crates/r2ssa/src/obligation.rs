@@ -3715,6 +3715,7 @@ mod tests {
                 arguments_complete: true,
                 results_complete: true,
                 arguments_proven,
+                passed: usize::from(arguments_proven),
                 refusal: None,
             },
         );
@@ -3808,6 +3809,7 @@ mod tests {
                     },
                 ],
                 fixed_argument_count: Some(2),
+                passed: 2,
                 variadic_argument_count_evidence: None,
                 variadic_argument_count_refusal: None,
                 results: Vec::new(),

@@ -699,12 +699,13 @@ impl<'c> CodeGenerator<'c> {
         });
     }
 
-    /// Write a residual call: its helper, and the next site number.
+    /// Write a residual call: its helper, the next site number, then what a refused call passes.
     fn emit_residual(
         &mut self,
         ty: crate::prelude::ResidualType,
         cause: crate::prelude::ResidualCause,
         gap: Option<&crate::ast::GapKind>,
+        passed: &[CExpr],
     ) {
         let site = u32::try_from(self.residuals.len() + 1).unwrap_or(u32::MAX);
         let line = self.current_line();
@@ -718,8 +719,19 @@ impl<'c> CodeGenerator<'c> {
         let start = self.output.len();
         self.output
             .push_str(&crate::prelude::Helper::Residual(ty).name());
-        self.output.push_str(&format!("({site})"));
+        self.output.push_str(&format!("({site}"));
+        if passed.is_empty() {
+            self.output.push(')');
+            self.mark(CRole::Residual, start);
+            return;
+        }
         self.mark(CRole::Residual, start);
+        for argument in passed {
+            self.output.push_str(", ");
+            self.may_break();
+            self.emit_expr(argument, 0);
+        }
+        self.output.push(')');
     }
 
     /// Emit a function as a translation unit, with where each line came from.
@@ -1276,6 +1288,7 @@ impl<'c> CodeGenerator<'c> {
                     crate::prelude::ResidualType::Void,
                     crate::prelude::ResidualCause::Gap,
                     Some(&marker.kind),
+                    &marker.passed,
                 );
                 self.output.push_str("; ");
                 let start = self.output.len();
@@ -1611,7 +1624,7 @@ impl<'c> CodeGenerator<'c> {
     /// stands in the text, so the emitter numbers it.
     fn emit_call(&mut self, func: &CExpr, args: &[CExpr], my_prec: u8) {
         if let Some((ty, cause)) = crate::prelude::residual_callee(func) {
-            self.emit_residual(ty, cause, None);
+            self.emit_residual(ty, cause, None, &[]);
             return;
         }
         self.callee = true;
@@ -2117,6 +2130,7 @@ mod tests {
                     block_addr: 0x40,
                     op_idx: 0,
                     ops: 1,
+                    passed: Vec::new(),
                 }),
             ),
         ];
@@ -2417,6 +2431,7 @@ mod tests {
             block_addr: 0x1000,
             op_idx: 0,
             ops: 1,
+            passed: Vec::new(),
         });
         let text = CodeGenerator::new(CodeGenConfig::default()).generate_stmt(&gap);
         let residual = crate::prelude::Helper::Residual(crate::prelude::ResidualType::Void);

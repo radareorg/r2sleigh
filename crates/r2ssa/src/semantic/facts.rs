@@ -962,6 +962,9 @@ pub struct SourceCallBoundaryFact {
     /// takes (a prototype, its exact interface or statement, or a floor no written slot passes)
     /// and each reaches the call. An arity read off the registers written before it is none.
     pub arguments_proven: bool,
+    /// How many leading `arguments` the call provably passes: all where `arguments_proven`, else
+    /// the positions below a stated floor that reach it, which the callee reads (shared-analyses §6.3).
+    pub passed: usize,
     /// Why `complete` or `arguments_proven` is false; `None` exactly where both hold.
     pub refusal: Option<CallBoundaryRefusal>,
 }
@@ -971,6 +974,20 @@ impl SourceCallBoundaryFact {
     /// statement of its callee bounds what it reads (`CallReads`), or a stated one is unreached.
     pub const fn may_read_unlisted(&self) -> bool {
         self.reads_bound.is_none() || !self.arguments_proven
+    }
+
+    /// The arguments the call provably passes, in position order, even where its arity is refused.
+    pub(crate) fn passed_arguments(&self) -> &[SourceCallArgumentFact] {
+        self.arguments.get(..self.passed).unwrap_or_default()
+    }
+
+    /// The caller's values `passed_arguments` holds, up to the first that holds none of its own or
+    /// that the callee ignores (D165).
+    pub fn passed_values(&self) -> impl Iterator<Item = ValueId> + '_ {
+        (self.passed_arguments().iter()).map_while(|argument| match argument.value {
+            SourceCallArgumentValue::Value(value) if !self.ignores(argument) => Some(value),
+            _ => None,
+        })
     }
 
     /// Whether `argument` is a slot the callee ignores (`ignored`).

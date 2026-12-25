@@ -234,7 +234,7 @@ r2sleigh_result_u32 _Z7guardedi(r2sleigh_word_u32 arg0)
         r2sleigh_store_u32((void*)(uint64_t)(frame + 36U), (uint32_t)0U);
         r2sleigh_store_u64((void*)((uint64_t)(frame + 36U) + (uint64_t)4U), (uint64_t)(frame + 36U));
         tmp_1320_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 28U)); /* r2dec assumed: frame extent (escaped address) */
-        r2sleigh_residual_void(2); /* r2dec gap: CallNotRendered at 0x12f0:64 covering 1 op (render::values): call to _Z5riskyi: its arity is only at least 1 (a floor), and this call writes 2 */
+        r2sleigh_residual_void(2, (uint64_t)(uint32_t)tmp_1320_8_1); /* r2dec gap: CallNotRendered at 0x12f0:64 covering 1 op (render::values): call to _Z5riskyi: its arity is only at least 1 (a floor), and this call writes 2 */
         r2sleigh_residual_void(3); /* r2dec gap: ValueNotComputed at 0x12f0:69 covering 1 op (render::values) */
         tmp_132a_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 36U));
         tmp_lane_132d_2_0_1 = (uint32_t)((uint64_t)r2sleigh_residual_u64(4) + (uint64_t)(uint32_t)tmp_132a_8_1);
