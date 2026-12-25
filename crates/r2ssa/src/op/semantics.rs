@@ -429,13 +429,18 @@ impl<V> SSAOp<V> {
         let stated = |effect| Known::stated(effect, Evidenced::DECODED);
         let cell = |access| stated(MemoryEffect::Cell(access));
         let (load, store) = (CellAccess::load, CellAccess::store);
-        let guarded = |guard, ordering: &MemoryOrdering| Discipline::Guarded {
+        // A guarded half orders as its monitor does; a plain guarded access is relaxed.
+        let guarded = |guard, ordering: &r2il::AccessOrdering| Discipline::Guarded {
             guard,
-            ordering: *ordering,
+            ordering: ordering.ordering().unwrap_or(MemoryOrdering::Relaxed),
         };
         match self {
-            Self::Load { dst, space, addr } => cell(load(*space, addr, dst, Discipline::Plain)),
-            Self::Store { space, addr, val } => cell(store(*space, addr, val, Discipline::Plain)),
+            Self::Load {
+                dst, space, addr, ..
+            } => cell(load(*space, addr, dst, Discipline::Plain)),
+            Self::Store {
+                space, addr, val, ..
+            } => cell(store(*space, addr, val, Discipline::Plain)),
             Self::LoadLinked {
                 dst,
                 space,
@@ -727,6 +732,7 @@ mod tests {
             (SSAOp::CallRestore { dst, src: a }, true),
             (
                 SSAOp::Load {
+                    ordering: r2il::AccessOrdering::Plain,
                     dst,
                     space: SpaceId::Ram,
                     addr: a,
@@ -744,6 +750,7 @@ mod tests {
             ),
             (
                 SSAOp::Store {
+                    ordering: r2il::AccessOrdering::Plain,
                     space: SpaceId::Ram,
                     addr: a,
                     val: b,

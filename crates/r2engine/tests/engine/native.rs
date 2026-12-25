@@ -9580,6 +9580,26 @@ fn a_conditional_write_on_one_arm_merges_where_the_arms_join() {
     }
 }
 
+/// `mov eax, [rip+1]; ret` over the four bytes at 0x1007, which nothing writes: the load reads
+/// what the container holds there on every run, so it is the constant (P5).
+#[test]
+fn a_load_of_bytes_nothing_writes_is_the_constant_they_hold() {
+    let machine = Machine::new("x86-64", "x86-64", 64);
+    let target = machine.target();
+    let program = Fixture {
+        bytes: vec![
+            0x8b, 0x05, 0x01, 0x00, 0x00, 0x00, // 1000 mov eax, [rip+1]
+            0xc3, // 1006 ret
+            0x44, 0x33, 0x22, 0x11, // 1007 the bytes
+        ],
+        name: "load",
+    };
+    let response = decompile(&target, &program, BASE).expect("decompile");
+    let output = response.output.text();
+    assert!(output.contains("0x11223344"), "{output}");
+    assert!(!output.contains("r2sleigh_load_u32("), "{output}");
+}
+
 /// `cmpxchg [rip+7], ecx; mov eax, [rip+1]; ret` over the four bytes at 0x100e: the compare may write
 /// them, so the load reads memory rather than the constant the container holds there (P5).
 #[test]

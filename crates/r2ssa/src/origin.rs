@@ -276,10 +276,10 @@ mod tests {
         );
         let block = block(vec![
             R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: loaded.clone(),
                 space: SpaceId::Ram,
                 addr: Varnode::constant(0x6c7f8, 8),
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::Copy {
                 dst: zero.clone(),
@@ -348,10 +348,10 @@ mod tests {
                 b: Varnode::constant(0x18, 8),
             },
             R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: held.clone(),
                 space: SpaceId::Ram,
                 addr: address,
+                ordering: r2il::AccessOrdering::Plain,
             },
         ]);
         let slot = BlockOrigins::of_block(&block)
@@ -460,10 +460,10 @@ mod tests {
             let loaded = Varnode::register(8, 4);
             BlockOrigins::of_block(&block(vec![
                 R2ILOp::Load {
-                    ordering: r2il::AccessOrdering::Plain,
                     dst: loaded.clone(),
                     space: SpaceId::Ram,
                     addr: Varnode::constant(0x2000, 4),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::IntAnd {
                     dst: target.clone(),
@@ -534,10 +534,10 @@ mod tests {
                     b: addr,
                 },
                 R2ILOp::Store {
-                    ordering: r2il::AccessOrdering::Plain,
                     space,
                     addr: Varnode::unique(0x90, 4),
                     val: lane.clone(),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
             ]))
             .of(&d0)
@@ -616,10 +616,10 @@ mod tests {
                 src: Varnode::constant(5, 1),
             },
             R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: target.clone(),
                 space: SpaceId::Ram,
                 addr: address,
+                ordering: r2il::AccessOrdering::Plain,
             },
             R2ILOp::BranchInd { target },
         ]);

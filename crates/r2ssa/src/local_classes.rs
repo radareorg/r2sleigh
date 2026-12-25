@@ -163,10 +163,10 @@ mod tests {
 
     fn store(addr: u64, val: u64) -> R2ILOp {
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: reg(addr, 8),
             val: reg(val, 8),
+            ordering: r2il::AccessOrdering::Plain,
         }
     }
 

@@ -21,16 +21,16 @@ fn prepared_parameter_indexed_accesses_keep_semantic_index_identity() {
         b: r2il::Varnode::unique(1, 8),
     });
     block.push(r2il::R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: r2il::Varnode::register(0x00, 1),
         space: r2il::SpaceId::Ram,
         addr: r2il::Varnode::unique(2, 8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(r2il::R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: r2il::Varnode::unique(3, 1),
         space: r2il::SpaceId::Custom(7),
         addr: r2il::Varnode::unique(2, 8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     let register_storage = |offset| r2ssa::CanonicalStorageId {
         space: r2ssa::CanonicalStorageSpace::Register,

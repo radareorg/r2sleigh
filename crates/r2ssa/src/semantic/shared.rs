@@ -2122,11 +2122,13 @@ pub(crate) fn evidenced_stack_roots(
                 addr,
                 dst,
                 space: SpaceId::Ram,
+                ..
             } => (addr, graph.var(dst).size),
             SSAOp::Store {
                 addr,
                 val,
                 space: SpaceId::Ram,
+                ..
             } => (addr, graph.var(val).size),
             _ => continue,
         };

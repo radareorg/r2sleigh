@@ -206,6 +206,7 @@ pub(crate) fn frame_slot(
         space: r2il::SpaceId::Ram,
         addr,
         val,
+        ..
     } = *op
     else {
         return None;

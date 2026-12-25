@@ -1244,10 +1244,10 @@ mod tests {
         let wide = Varnode::new(SpaceId::Unique, 0x100, 16);
         let narrow = Varnode::new(SpaceId::Unique, 0x200, 4);
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: reg(8, 8),
             space: SpaceId::Ram,
             addr: reg(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::IntSExt {
             dst: wide.clone(),
@@ -1259,10 +1259,10 @@ mod tests {
             offset: 8,
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: narrow.clone(),
             space: SpaceId::Ram,
             addr: reg(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::IntZExt {
             dst: reg(8, 8),
