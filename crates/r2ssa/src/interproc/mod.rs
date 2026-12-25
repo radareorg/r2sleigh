@@ -2356,6 +2356,18 @@ fn collect_local_summary_facts_with_obligation_authority(
                 MemoryEffect::Order(OrderEffect::ClearExclusive | OrderEffect::Indivisible)
                 | MemoryEffect::None => continue,
             };
+            // An ordered plain access orders what a fence would, wherever it lands (D842); a monitor
+            // half is its pair's, which the linked access records.
+            if let (Discipline::Plain | Discipline::Guarded { .. }, Some(ordering)) =
+                (&cell.discipline, cell.ordering.ordering())
+                && !matches!(cell.ordering, r2il::AccessOrdering::Exclusive(_))
+            {
+                out.atomic_effects.insert(SummaryAtomicEffect {
+                    op: SummaryAtomicOp::Fence,
+                    location: unknown_location(),
+                    ordering: summary_atomic_ordering(ordering),
+                });
+            }
             let (addr, space, width) = (*cell.addr, cell.space, cell.width.size);
             if memory_access_is_local_stack(prepared, addr, space) {
                 continue;

@@ -1795,6 +1795,10 @@ impl<'a> Values<'a> {
                     self.effect_gap(&mut out, (addr, at), inst.id);
                     self.value(inst.id, inst.output)
                 }
+                Some(SemanticInstructionState::LiveObligation) if writes_beside_effect(op) => {
+                    self.effect_gap(&mut out, (addr, at), inst.id);
+                    self.statement(inst.id, op, inst.output)
+                }
                 Some(SemanticInstructionState::LiveObligation) => {
                     self.statement(inst.id, op, inst.output)
                 }
@@ -3259,10 +3263,19 @@ fn returned_values(inventory: &SemanticObligationInventory, inst: InstId) -> Vec
         .collect()
 }
 
-/// A linked load reads what a plain one reads (`r2ssa` machine lowering): its value is assigned,
-/// and its link and ordering, which C has no statement of, are a gap beside it.
+/// A linked or ordered load reads what a plain one reads (`r2ssa` machine lowering): its value is
+/// assigned, and its link and ordering, which C has no statement of, are a gap beside it (D842).
 fn reads_beside_effect(op: &SSAOp<ValueId>) -> bool {
-    matches!(op, SSAOp::LoadLinked { .. })
+    match op {
+        SSAOp::LoadLinked { .. } => true,
+        SSAOp::Load { ordering, .. } => ordering.synchronises(),
+        _ => false,
+    }
+}
+
+/// An ordered store writes what a plain one writes; its ordering is a gap beside it (D842).
+fn writes_beside_effect(op: &SSAOp<ValueId>) -> bool {
+    matches!(op, SSAOp::Store { ordering, .. } if ordering.synchronises())
 }
 
 /// Whether an operation's effect is its output alone, so a local assigned its term states it.
@@ -3314,6 +3327,39 @@ mod tests {
     use super::super::proof::UnassignedCause;
     use r2rewrite::MarkSink;
 
+    /// An ordered access's value is rendered with its ordering a gap beside it; a plain one's
+    /// is the whole statement (D842).
+    #[test]
+    fn only_an_ordered_or_linked_access_owes_a_gap_beside_its_value() {
+        use r2il::AccessOrdering::{Acquire, Plain, Release};
+        use r2ssa::{SSAOp, ValueId as V};
+        let space = r2il::SpaceId::Ram;
+        let load = |ordering| SSAOp::Load {
+            dst: V(1),
+            space,
+            addr: V(0),
+            ordering,
+        };
+        let store = |ordering| SSAOp::Store {
+            space,
+            addr: V(0),
+            val: V(1),
+            ordering,
+        };
+        let linked = SSAOp::LoadLinked {
+            dst: V(1),
+            space,
+            addr: V(0),
+            ordering: r2il::MemoryOrdering::Relaxed,
+        };
+        assert!(super::reads_beside_effect(&load(Acquire)) && super::reads_beside_effect(&linked));
+        assert!(!super::reads_beside_effect(&load(Plain)));
+        assert!(super::writes_beside_effect(&store(Release)));
+        assert!(
+            !super::writes_beside_effect(&store(Plain)) && !super::writes_beside_effect(&linked)
+        );
+    }
+
     /// A local's assignment states an operation only where its output is its whole effect: a sum
     /// or a plain load, not a user operation's result or a store, which has no output.
     #[test]
@@ -3326,16 +3372,16 @@ mod tests {
             b: V(1),
         };
         let load = SSAOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: V(2),
             space: r2il::SpaceId::Ram,
             addr: V(0),
+            ordering: r2il::AccessOrdering::Plain,
         };
         let store = SSAOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: r2il::SpaceId::Ram,
             addr: V(0),
             val: V(1),
+            ordering: r2il::AccessOrdering::Plain,
         };
         let user = SSAOp::CallOther {
             output: Some(V(2)),

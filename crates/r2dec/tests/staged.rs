@@ -284,10 +284,10 @@ fn an_unadmitted_entry_register_reads_as_the_residual_r2ssa_states() {
 fn copies_a_word() -> SsaArtifact {
     let mut block = R2ILBlock::new(0x4000, 4);
     block.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::register(RCX, 8),
         space: r2il::SpaceId::Ram,
         addr: Varnode::register(RDI, 8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::IntAdd {
         dst: Varnode::register(RDX, 8),
@@ -295,10 +295,10 @@ fn copies_a_word() -> SsaArtifact {
         b: Varnode::constant(8, 8),
     });
     block.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: r2il::SpaceId::Ram,
         addr: Varnode::register(RDX, 8),
         val: Varnode::register(RCX, 8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::Copy {
         dst: Varnode::register(RAX, 8),
@@ -348,10 +348,10 @@ fn switch_on_a_lane() -> SsaArtifact {
         b: tmp(0),
     });
     head.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: tmp(0x10),
         space: r2il::SpaceId::Ram,
         addr: tmp(8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     head.push(R2ILOp::BranchInd { target: tmp(0x10) });
     head.set_switch_info(SwitchInfo {
@@ -589,10 +589,10 @@ fn after_an_unbounded_store(addr: u64, end: &[R2ILOp]) -> R2ILBlock {
     });
     let val = Varnode::constant(7, 1);
     block.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: r2il::SpaceId::Ram,
         addr: at,
         val,
+        ordering: r2il::AccessOrdering::Plain,
     });
     for op in end {
         block.push(op.clone());
@@ -603,10 +603,10 @@ fn after_an_unbounded_store(addr: u64, end: &[R2ILOp]) -> R2ILBlock {
 /// The frame word at `rsp - 0x48` into `dst`.
 fn frame_load(dst: Varnode) -> R2ILOp {
     R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst,
         space: r2il::SpaceId::Ram,
         addr: Varnode::unique(0x10, 8),
+        ordering: r2il::AccessOrdering::Plain,
     }
 }
 
@@ -966,10 +966,10 @@ fn a_read_of_an_unclaimed_clobber_is_owed_to_its_elision() {
 fn a_function_declared_to_return_nothing_states_a_void_result() {
     let mut block = R2ILBlock::new(0x8000, 4);
     block.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: r2il::SpaceId::Ram,
         addr: Varnode::register(RDI, 8),
         val: Varnode::constant(0, 8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::Return {
         target: Varnode::register(RIP, 8),
@@ -989,10 +989,10 @@ fn a_function_declared_to_return_nothing_states_a_void_result() {
 fn a_read_of_a_callers_slot_is_a_residual_named_by_its_entry_offset() {
     let mut block = R2ILBlock::new(0x9000, 4);
     block.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::unique(0, 8),
         space: r2il::SpaceId::Ram,
         addr: Varnode::register(RSP, 8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::IntAdd {
         dst: Varnode::register(RSP, 8),
@@ -1203,13 +1203,11 @@ impl Calling {
         let callees = (targets.iter()).map(|target| Varnode::new(r2il::SpaceId::Ram, *target, 8));
         let callees = callees.collect::<Vec<_>>();
         for (call, callee) in callees.iter().enumerate() {
-            let transfer = match self.tail {
-                true => R2ILOp::Branch {
-                    target: callee.clone(),
-                },
-                false => R2ILOp::Call {
-                    target: callee.clone(),
-                },
+            let target = callee.clone();
+            let transfer = if self.tail {
+                R2ILOp::Branch { target }
+            } else {
+                R2ILOp::Call { target }
             };
             block.push_from(transfer, at(call));
         }
@@ -1366,10 +1364,10 @@ fn stores_through_a_struct_pointer() -> SsaArtifact {
     });
     let (space, val) = (r2il::SpaceId::Ram, Varnode::constant(1, 4));
     block.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space,
         addr: at,
         val,
+        ordering: r2il::AccessOrdering::Plain,
     });
     let (space, val) = (r2il::SpaceId::Ram, Varnode::constant(2, 1));
     let wide = Varnode::unique(0x200, 8);
@@ -1379,10 +1377,10 @@ fn stores_through_a_struct_pointer() -> SsaArtifact {
         b: Varnode::constant(8, 8),
     });
     block.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space,
         addr: wide,
         val,
+        ordering: r2il::AccessOrdering::Plain,
     });
     let target = Varnode::register(RIP, 8);
     block.push(R2ILOp::Return { target });

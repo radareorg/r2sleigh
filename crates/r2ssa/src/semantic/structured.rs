@@ -215,6 +215,7 @@ pub(crate) fn collect_structured_memory_access_facts(
                 value: value.and_then(|value| graph.value_id_for_var(value)),
                 is_write,
                 width: cell.width.size,
+                synchronises: cell.synchronises(),
             };
             // A conditional write may leave the cell, so its old content is read too.
             if cell.uses_old() {
@@ -384,6 +385,7 @@ pub(crate) fn insert_raw_member_subeffect(
             },
             is_write: true,
             width: member.width,
+            synchronises: store.synchronises,
         },
         object,
         provenance.complete,

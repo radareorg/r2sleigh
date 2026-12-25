@@ -65,12 +65,34 @@ pub(crate) fn collect_memory_round_trips(
     let mut writes = BTreeMap::<(crate::graph::BlockId, ObjectId), Vec<usize>>::new();
     // The earliest read of each location that loaded each value: the read a round trip pairs with.
     let mut first_read = BTreeMap::<(Location, ValueId), (usize, StructuredAccessId)>::new();
+    // Each block's ordering actions: a round trip spans none (D842, ruling R1).
+    let mut ordering = BTreeMap::<crate::graph::BlockId, Vec<usize>>::new();
+    // The writes a round trip may end on: placed, proven and plain.
+    let mut candidates = Vec::new();
+    for block in &graph.blocks {
+        for &inst in graph.op_insts(block.id) {
+            let orders = graph.op(inst).is_some_and(|op| {
+                let memory = op.memory_effect();
+                match memory.stated() {
+                    Some(crate::MemoryEffect::Cell(cell)) => cell.synchronises(),
+                    Some(crate::MemoryEffect::Order(_)) => true,
+                    _ => false,
+                }
+            });
+            if let (true, Some(inst)) = (orders, graph.inst(inst)) {
+                ordering.entry(inst.block).or_default().push(inst.ordinal);
+            }
+        }
+    }
     for access in structured.memory_accesses.values() {
         let Some((block, at)) = place(access) else {
             continue;
         };
         if access.is_write {
             writes.entry((block, access.object)).or_default().push(at);
+            if access.provenance_complete && !access.synchronises {
+                candidates.push((block, at, access));
+            }
         } else if access.provenance_complete {
             let location = (
                 block,
@@ -79,7 +101,7 @@ pub(crate) fn collect_memory_round_trips(
                 access.object_offset,
                 access.width,
             );
-            if let Some(value) = access.value {
+            if let Some(value) = access.value.filter(|_| !access.synchronises) {
                 let earliest = first_read
                     .entry((location, value))
                     .or_insert((at, access.id));
@@ -94,13 +116,7 @@ pub(crate) fn collect_memory_round_trips(
     for list in reads.values_mut() {
         list.sort_by_key(|(at, access)| (*at, access.id));
     }
-    for write in structured.memory_accesses.values() {
-        if !write.is_write || !write.provenance_complete {
-            continue;
-        }
-        let Some((write_block, write_at)) = place(write) else {
-            continue;
-        };
+    for (write_block, write_at, write) in candidates {
         let Some(stored) = write.value else {
             continue;
         };
@@ -144,20 +160,20 @@ pub(crate) fn collect_memory_round_trips(
         let object_writes = writes
             .get(&(write_block, write.object))
             .map_or(&[][..], Vec::as_slice);
-        let after_read = object_writes.partition_point(|at| *at <= read_at);
-        if object_writes
-            .get(after_read)
-            .is_some_and(|at| *at < write_at)
-        {
+        let orders = ordering.get(&write_block).map_or(&[][..], Vec::as_slice);
+        // The first write to the object or ordering action after `at`; after the read it is
+        // this write unless something stands between them (D842, ruling R1).
+        let barrier_after = |at: usize| {
+            let first =
+                |list: &[usize]| list.get(list.partition_point(|seen| *seen <= at)).copied();
+            first(object_writes).into_iter().chain(first(orders)).min()
+        };
+        if barrier_after(read_at) != Some(write_at) {
             continue;
         }
-        // Every later load of the same location the round trip left alone.
-        // The search stops at the next write to the object, because after that
-        // the location no longer holds what the certified read produced.
-        let next_write = object_writes
-            .get(object_writes.partition_point(|at| *at <= write_at))
-            .copied()
-            .unwrap_or(usize::MAX);
+        // Every later load of the location up to the next barrier, past which it no longer holds
+        // what the certified read produced. A synchronising read is itself a barrier.
+        let next_write = barrier_after(write_at).unwrap_or(usize::MAX);
         let redundant = same[same.partition_point(|(at, _)| *at <= write_at)..]
             .iter()
             .take_while(|(at, _)| *at < next_write)
@@ -246,5 +262,194 @@ impl CoveredCursor<'_> {
             .count();
         self.rest = &self.rest[below..];
         self.rest.first() == Some(&access)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use r2il::{AccessOrdering, ArchSpec, MemoryOrdering, R2ILBlock, R2ILOp, RegisterDef};
+    use r2il::{SpaceId, Varnode};
+
+    use crate::{CanonicalStorageId, CanonicalStorageSpace, SsaArtifact};
+
+    const SP: u64 = 32;
+    const RA: u64 = 24;
+
+    /// Where an op stands: before the read, between it and the store back, or before the reload.
+    type Placed = [Option<R2ILOp>; 3];
+
+    /// A frame whose address a call takes; then `t = [sp + 8]`, `[sp + 8] = t` with `write`, and a
+    /// reload, each op of `placed` where it stands.
+    fn body(read: AccessOrdering, placed: Placed, write: AccessOrdering) -> R2ILBlock {
+        let [before, between, after] = placed;
+        let (sp, slot) = (Varnode::register(SP, 8), Varnode::unique(0x100, 8));
+        let (loaded, kept) = (Varnode::unique(0x108, 8), Varnode::unique(0x110, 8));
+        let mut entry = R2ILBlock::new(0x1000, 4);
+        let ops = [
+            R2ILOp::IntSub {
+                dst: sp.clone(),
+                a: sp.clone(),
+                b: Varnode::constant(16, 8),
+            },
+            R2ILOp::Copy {
+                dst: Varnode::register(8, 8),
+                src: sp.clone(),
+            },
+            R2ILOp::Call {
+                target: Varnode::constant(0x5000, 8),
+            },
+            R2ILOp::IntAdd {
+                dst: slot.clone(),
+                a: sp.clone(),
+                b: Varnode::constant(8, 8),
+            },
+        ];
+        ops.into_iter().chain(before).for_each(|op| entry.push(op));
+        let ops = [R2ILOp::Load {
+            dst: loaded.clone(),
+            space: SpaceId::Ram,
+            addr: slot.clone(),
+            ordering: read,
+        }];
+        ops.into_iter().for_each(|op| entry.push(op));
+        between.into_iter().for_each(|op| entry.push(op));
+        let ops = [
+            R2ILOp::Copy {
+                dst: kept.clone(),
+                src: loaded,
+            },
+            R2ILOp::Store {
+                space: SpaceId::Ram,
+                addr: slot.clone(),
+                val: kept,
+                ordering: write,
+            },
+        ];
+        ops.into_iter().chain(after).for_each(|op| entry.push(op));
+        let ops = [
+            R2ILOp::Load {
+                dst: Varnode::register(0, 8),
+                space: SpaceId::Ram,
+                addr: slot,
+                ordering: AccessOrdering::Plain,
+            },
+            R2ILOp::IntAdd {
+                dst: sp.clone(),
+                a: sp,
+                b: Varnode::constant(16, 8),
+            },
+            R2ILOp::Return {
+                target: Varnode::register(RA, 8),
+            },
+        ];
+        ops.into_iter().for_each(|op| entry.push(op));
+        entry
+    }
+
+    /// Each round trip of [`body`] with its later reads: with nothing ordered, the slot's one
+    /// round trip, its reload a later read (D842).
+    fn round_trips(read: AccessOrdering, placed: Placed, write: AccessOrdering) -> Vec<usize> {
+        let mut arch = ArchSpec::new("x86-64");
+        arch.addr_size = 8;
+        for (name, offset) in [
+            ("rax", 0),
+            ("rdi", 8),
+            ("rsi", 16),
+            ("rip", RA),
+            ("rsp", SP),
+        ] {
+            arch.add_register(RegisterDef::new(name, offset, 8));
+        }
+        let entry = body(read, placed, write);
+        let register = |offset| CanonicalStorageId {
+            space: CanonicalStorageSpace::Register,
+            offset,
+            size: 8,
+        };
+        let inputs = crate::DecompileInputs {
+            arch: Some(&crate::Arch::from(arch)),
+            machine_roles: crate::SourceMachineRoles::new(Some(register(RA)), Some(register(SP)))
+                .expect("machine roles"),
+            conventions: Some(
+                r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
+                    .arguments(r2source::convention::SlotClass::Integer, [register(8)])
+                    .result(r2source::convention::SlotClass::Integer, register(0))
+                    .preserved([register(SP)])
+                    .conventions(),
+            ),
+            ..Default::default()
+        };
+        let artifact = SsaArtifact::for_decompile_with(&[entry], inputs).expect("artifact");
+        let trips = artifact.certificates().memory_round_trips.certificates();
+        (trips.values())
+            .map(|trip| trip.redundant_reads.len())
+            .collect()
+    }
+
+    fn acquire_of_rsi() -> Option<R2ILOp> {
+        Some(R2ILOp::Load {
+            dst: Varnode::unique(0x200, 8),
+            space: SpaceId::Ram,
+            addr: Varnode::register(16, 8),
+            ordering: AccessOrdering::Acquire,
+        })
+    }
+
+    /// A round trip never spans an ordering action, nor is a synchronising access its read or
+    /// its write, and no later read past one is the round trip's.
+    #[test]
+    fn a_round_trip_spans_no_ordering_action_and_anchors_on_no_synchronising_access() {
+        use AccessOrdering::{Acquire, Plain, Release};
+        let fence = || {
+            Some(R2ILOp::Fence {
+                ordering: MemoryOrdering::SeqCst,
+            })
+        };
+        const NONE: [usize; 0] = [];
+        let between = |op| [None, op, None];
+        assert_eq!(round_trips(Plain, [None, None, None], Plain), [1], "plain");
+        assert_eq!(
+            round_trips(Plain, between(acquire_of_rsi()), Plain),
+            NONE,
+            "acquire"
+        );
+        assert_eq!(round_trips(Plain, between(fence()), Plain), NONE, "fence");
+        assert_eq!(
+            round_trips(Plain, [None, None, None], Release),
+            NONE,
+            "release"
+        );
+        assert_eq!(
+            round_trips(Acquire, [None, None, None], Plain),
+            NONE,
+            "acquire read"
+        );
+        let after = round_trips(Plain, [None, None, acquire_of_rsi()], Plain);
+        assert_eq!(
+            after,
+            [0],
+            "an acquire before the reload ends the later reads"
+        );
+        let before = round_trips(Plain, [fence(), None, None], Plain);
+        assert_eq!(
+            before,
+            [1],
+            "a fence before the read orders nothing after it"
+        );
+    }
+
+    /// The later reads end at the first ordering action after the write, so an acquiring reload
+    /// of the slot is no later read of the round trip, nor is the plain reload past it.
+    #[test]
+    fn an_acquiring_reload_of_the_slot_ends_the_later_reads() {
+        use AccessOrdering::{Acquire, Plain};
+        let acquire_of_slot = R2ILOp::Load {
+            dst: Varnode::unique(0x300, 8),
+            space: SpaceId::Ram,
+            addr: Varnode::unique(0x100, 8),
+            ordering: Acquire,
+        };
+        let trips = round_trips(Plain, [None, None, Some(acquire_of_slot)], Plain);
+        assert_eq!(trips, [0]);
     }
 }
