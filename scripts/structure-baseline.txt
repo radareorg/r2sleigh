@@ -4,7 +4,7 @@ cognitive_complexity 17
 excessive_nesting 412
 redundant_clone 0
 assigning_clones 2
-needless_pass_by_ref_mut 0
+needless_pass_by_ref_mut 2
 clone_on_ref_ptr 2
 mut_mut 0
 long_comments 2216

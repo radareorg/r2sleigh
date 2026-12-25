@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import pathlib
 import shutil
@@ -217,25 +218,54 @@ class Grading(unittest.TestCase):
         self.assertIn("nothing was graded", out)
 
 
+def diagnostic(code: str | None, file: str, line: int, column: int, message: str) -> str:
+    """One `compiler-message` record of cargo's JSON stream, as clippy states a finding."""
+    span = {"file_name": file, "line_start": line, "column_start": column, "is_primary": True}
+    body = {"message": message, "code": code and {"code": code}, "level": "warning", "spans": [span]}
+    return json.dumps({"reason": "compiler-message", "message": body})
+
+
+FINISHED = json.dumps({"reason": "build-finished", "success": True})
+
+
 class Findings(unittest.TestCase):
-    OUTPUT = (
-        "warning: unused\n"
-        "crates/a/src/x.rs:12:5: warning: this block is too nested\n"
-        "crates/a/src/x.rs:12:5: warning: this block is too nested\n"
-        "crates/a/src/y.rs:3:1: warning: this function has too many lines (100/80)\n"
-        "crates/a/src/z.rs:7:1: warning: unused variable: `q`\n"
-        "    Checking a v0.1.0\n"
+    OUTPUT = "\n".join(
+        [
+            json.dumps({"reason": "compiler-artifact"}),
+            diagnostic("clippy::excessive_nesting", "crates/a/src/x.rs", 12, 5, "this block is too nested"),
+            diagnostic("clippy::excessive_nesting", "crates/a/src/x.rs", 12, 5, "this block is too nested"),
+            diagnostic("clippy::too_many_lines", "crates/a/src/y.rs", 3, 1, "this function has too many lines (100/80)"),
+            diagnostic("unused_variables", "crates/a/src/z.rs", 7, 1, "unused variable: `q`"),
+            diagnostic(None, "crates/a/src/z.rs", 8, 1, "a note with no code"),
+            diagnostic("clippy::needless_pass_by_ref_mut", "crates/a/src/w.rs", 4, 9, "reworded in any release"),
+            FINISHED,
+        ]
     )
 
-    def test_each_site_counts_once_and_other_warnings_not_at_all(self) -> None:
+    def test_each_site_counts_once_by_its_lint_code_and_other_warnings_not_at_all(self) -> None:
         found = structure_report.parse_findings(self.OUTPUT)
         self.assertEqual(
             found,
             [
                 ("excessive_nesting", "crates/a/src/x.rs", 12, "this block is too nested"),
                 ("too_many_lines", "crates/a/src/y.rs", 3, "this function has too many lines (100/80)"),
+                ("needless_pass_by_ref_mut", "crates/a/src/w.rs", 4, "reworded in any release"),
             ],
         )
+
+    def test_human_output_colored_or_plain_refuses_rather_than_reads_zero(self) -> None:
+        # The PR 545 defect: CARGO_TERM_COLOR=always wraps `warning` in escapes and a text match read 0.
+        for human in (
+            "\x1b[1m\x1b[33mwarning\x1b[0m\x1b[1m: this block is too nested\x1b[0m\n",
+            "crates/a/src/x.rs:12:5: warning: this block is too nested\n",
+        ):
+            with self.assertRaises(structure_report.Refused):
+                structure_report.parse_findings(human + FINISHED)
+
+    def test_a_stream_with_no_finished_build_refuses(self) -> None:
+        for tail in ("", json.dumps({"reason": "build-finished", "success": False})):
+            with self.assertRaises(structure_report.Refused):
+                structure_report.parse_findings("\n".join([diagnostic(None, "a.rs", 1, 1, "x"), tail]))
 
     def test_a_longer_function_is_the_same_finding(self) -> None:
         base = structure_report.Measurement(
@@ -253,6 +283,50 @@ class Findings(unittest.TestCase):
         for lint in structure_report.LINTS:
             head = structure_report.Measurement({**base.counts, lint: 1})
             self.assertEqual(structure_report.compare(base, head)[0], 1, lint)
+
+
+SEEDS = {
+    "too_many_arguments": "pub fn wide(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8) -> u8 {\n    a ^ b ^ c ^ d ^ e ^ f\n}\n",
+    "excessive_nesting": (
+        "pub fn deep(x: u8) -> u8 {\n    let mut y = x;\n    {\n        {\n            {\n                {\n"
+        "                    {\n                        y += 1;\n                    }\n"
+        "                }\n            }\n        }\n    }\n    y\n}\n"
+    ),
+}
+
+
+@unittest.skipUnless(shutil.which("cargo"), "cargo is not installed")
+class RealClippy(unittest.TestCase):
+    """The real instrument over a scratch crate, with cargo told to color everything it prints."""
+
+    def setUp(self) -> None:
+        self.dir = tempfile.mkdtemp(prefix="structure-clippy-")
+        self.tree = os.path.join(self.dir, "seed")
+        os.makedirs(os.path.join(self.tree, "src"))
+        with open(os.path.join(self.tree, "Cargo.toml"), "w") as manifest:
+            manifest.write('[package]\nname = "seed"\nversion = "0.0.0"\nedition = "2021"\n\n[workspace]\n')
+        self.color = os.environ.get("CARGO_TERM_COLOR")
+        os.environ["CARGO_TERM_COLOR"] = "always"
+
+    def tearDown(self) -> None:
+        if self.color is None:
+            os.environ.pop("CARGO_TERM_COLOR")
+        else:
+            os.environ["CARGO_TERM_COLOR"] = self.color
+        shutil.rmtree(self.dir)
+
+    def measure(self, source: str) -> dict[str, int]:
+        with open(os.path.join(self.tree, "src", "lib.rs"), "w") as lib:
+            lib.write(source)
+        return structure_report.measure(self.tree, os.path.join(self.dir, "target")).counts
+
+    def test_each_seeded_finding_counts_one_and_its_absence_zero(self) -> None:
+        clean = self.measure("pub fn flat(a: u8) -> u8 {\n    a\n}\n")
+        self.assertEqual({lint: clean[lint] for lint in structure_report.CLIPPY_LINTS}, dict.fromkeys(structure_report.CLIPPY_LINTS, 0))
+        for lint, source in SEEDS.items():
+            counts = self.measure(source)
+            expected = {name: int(name == lint) for name in structure_report.CLIPPY_LINTS}
+            self.assertEqual({name: counts[name] for name in structure_report.CLIPPY_LINTS}, expected, lint)
 
 
 if __name__ == "__main__":

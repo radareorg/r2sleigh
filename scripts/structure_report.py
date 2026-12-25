@@ -24,6 +24,7 @@ import argparse
 import collections
 import contextlib
 import fcntl
+import json
 import os
 import re
 import shutil
@@ -38,22 +39,21 @@ sys.path.insert(0, SCRIPTS)
 import comment_runs  # noqa: E402
 import tuple_params  # noqa: E402
 
-# Each clippy lint and the message it prints: naming the lint takes the long format, one run each.
+# The lints, by the code clippy's JSON diagnostics carry (`clippy::<name>`): a count never reads message text.
 CLIPPY_LINTS = (
-    ("too_many_arguments", "this function has too many arguments"),
-    ("too_many_lines", "this function has too many lines"),
-    ("cognitive_complexity", "cognitive complexity of"),
-    ("excessive_nesting", "this block is too nested"),
-    ("redundant_clone", "redundant clone"),
-    ("assigning_clones", "assigning the result of"),
-    ("needless_pass_by_ref_mut", "but not used mutably"),
-    ("clone_on_ref_ptr", "on a ref-counted pointer"),
-    ("mut_mut", "you want to avoid"),
+    "too_many_arguments",
+    "too_many_lines",
+    "cognitive_complexity",
+    "excessive_nesting",
+    "redundant_clone",
+    "assigning_clones",
+    "needless_pass_by_ref_mut",
+    "clone_on_ref_ptr",
+    "mut_mut",
 )
 SOURCE_COUNTS = ("long_comments", "tuple_params")
-LINTS = tuple(name for name, _ in CLIPPY_LINTS) + SOURCE_COUNTS
+LINTS = CLIPPY_LINTS + SOURCE_COUNTS
 
-FINDING = re.compile(r"^(?P<file>[^ :]+\.rs):(?P<line>\d+):(?P<column>\d+): \w+: (?P<message>.*)$")
 FIGURES = re.compile(r"\(\d+/\d+\)")
 
 
@@ -69,23 +69,41 @@ class Measurement:
     findings: list[tuple[str, str, int, str]] = field(default_factory=list)
 
 
-def lint_of(message: str) -> str | None:
-    return next((name for name, text in CLIPPY_LINTS if text in message), None)
+def parse_findings(stream: str) -> list[tuple[str, str, int, str]]:
+    """The structural findings of cargo's `--message-format=json` stream, each source site once, in order.
 
-
-def parse_findings(output: str) -> list[tuple[str, str, int, str]]:
-    """The structural findings of clippy's short output, each source site once, in order."""
-    seen: set[tuple[str, str, str, str]] = set()
+    Counted by the diagnostic's lint code, so styling, wrapping and wording cannot move a count. A
+    stream that is not cargo's JSON, or whose build did not finish, refuses rather than read as zero.
+    """
+    seen: set[tuple[str, str, int, int, str]] = set()
     findings = []
-    for line in output.splitlines():
-        match = FINDING.match(line)
-        lint = match and lint_of(match["message"])
-        if not lint:
+    finished = False
+    for line in stream.splitlines():
+        if not line.strip():
             continue
-        site = (match["file"], match["line"], match["column"], match["message"])
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            raise Refused(f"not a cargo JSON message: {line[:80]!r}") from None
+        if record.get("reason") == "build-finished":
+            finished = record.get("success") is True
+        if record.get("reason") != "compiler-message":
+            continue
+        message = record["message"]
+        code = (message.get("code") or {}).get("code") or ""
+        lint = code.removeprefix("clippy::")
+        if not code.startswith("clippy::") or lint not in CLIPPY_LINTS:
+            continue
+        primary = next((span for span in message["spans"] if span["is_primary"]), None)
+        if primary is None:
+            raise Refused(f"a {code} diagnostic names no source site: {message['message']!r}")
+        # Cargo states a site once per unit that compiles it (a lib and its tests): one site, one finding.
+        site = (lint, primary["file_name"], primary["line_start"], primary["column_start"], message["message"])
         if site not in seen:
             seen.add(site)
-            findings.append((lint, match["file"], int(match["line"]), match["message"]))
+            findings.append((lint, primary["file_name"], primary["line_start"], message["message"]))
+    if not finished:
+        raise Refused("cargo's JSON stream states no finished build; no structure counts were taken")
     return findings
 
 
@@ -111,17 +129,17 @@ def instrument_env(target: str) -> dict[str, str]:
 def measure(tree: str, target: str) -> Measurement:
     """Clippy's structural lints over `tree` built in `target`, and the source counters over its files."""
     flags = ["-A", "clippy::all"]
-    for name, _ in CLIPPY_LINTS:
+    for name in CLIPPY_LINTS:
         flags += ["-W", f"clippy::{name}"]
-    command = ["cargo", "clippy", "--workspace", "--all-targets", "--all-features", "--message-format=short", "--"]
+    command = ["cargo", "clippy", "--workspace", "--all-targets", "--all-features", "--message-format=json", "--"]
     done = subprocess.run(command + flags, cwd=tree, env=instrument_env(target), capture_output=True, text=True)
     # The lints only warn, so clippy fails only when the tree does not build: never read that as a fall.
     if done.returncode != 0:
         sys.stderr.write("\n".join(done.stderr.splitlines()[-20:]) + "\n")
         raise Refused(f"clippy did not complete in {tree}; no structure counts were taken")
-    findings = parse_findings(done.stderr + done.stdout)
+    findings = parse_findings(done.stdout)
     counts = collections.Counter(lint for lint, _, _, _ in findings)
-    result = {name: counts.get(name, 0) for name, _ in CLIPPY_LINTS}
+    result = {name: counts.get(name, 0) for name in CLIPPY_LINTS}
     result["long_comments"] = comment_runs.count(os.path.join(tree, root) for root in comment_runs.ROOTS)
     result["tuple_params"] = tuple_params.count(os.path.join(tree, root) for root in tuple_params.ROOTS)
     return Measurement(result, findings)
