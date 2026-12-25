@@ -245,6 +245,13 @@ enum Unwinder {
     Debugger,
 }
 
+/// One section's walk: the section, the bases its pointers read against, and whose frames they are.
+struct Walk<'w, S> {
+    section: &'w S,
+    bases: &'w gimli::BaseAddresses,
+    unwinder: Unwinder,
+}
+
 /// What every FDE of either section is read with: the call state its rows read, the tables its
 /// LSDA reads; and the frames read so far.
 struct Reading<'a> {
@@ -267,6 +274,11 @@ impl Reading<'_> {
         S: gimli::UnwindSection<gimli::EndianSlice<'a, gimli::RunTimeEndian>>,
         S::Offset: gimli::UnwindOffset<usize>,
     {
+        let walk = Walk {
+            section,
+            bases,
+            unwinder,
+        };
         let mut entries = section.entries(bases);
         loop {
             let entry = match entries.next() {
@@ -274,7 +286,7 @@ impl Reading<'_> {
                 Ok(None) => break,
                 // A malformed length stops the walk: nothing after it can be found.
                 Err(_) => {
-                    self.frames.entry_unread();
+                    self.unread(unwinder);
                     break;
                 }
             };
@@ -284,7 +296,7 @@ impl Reading<'_> {
             let Ok(fde) =
                 partial.parse(|section, bases, offset| section.cie_from_offset(bases, offset))
             else {
-                self.frames.entry_unread();
+                self.unread(unwinder);
                 continue;
             };
             let start = match relocated {
@@ -292,9 +304,18 @@ impl Reading<'_> {
                 None => Some(fde.initial_address()),
             };
             match start {
-                Some(start) => self.insert(section, bases, &fde, start, unwinder),
-                None => self.frames.entry_unread(),
+                Some(start) => self.insert(&walk, &fde, start),
+                None => self.unread(unwinder),
             }
+        }
+    }
+
+    /// An entry that does not read leaves uncovered addresses unread only where the runtime
+    /// unwinder reads it: `.debug_frame` answers no unwinding.
+    fn unread(&mut self, unwinder: Unwinder) {
+        match unwinder {
+            Unwinder::Runtime => self.frames.entry_unread(),
+            Unwinder::Debugger => {}
         }
     }
 
@@ -333,24 +354,21 @@ impl Reading<'_> {
                 self.frames.entry_unread();
                 continue;
             };
-            self.insert(
-                &eh_frame,
-                &bases,
-                &fde,
-                fde.initial_address(),
-                Unwinder::Runtime,
-            );
+            let walk = Walk {
+                section: &eh_frame,
+                bases: &bases,
+                unwinder: Unwinder::Runtime,
+            };
+            self.insert(&walk, &fde, fde.initial_address());
         }
     }
 
     /// One FDE's frame, from `start`; an empty extent states none, an overflowing one is unread.
     fn insert<'a, S>(
         &mut self,
-        section: &S,
-        bases: &gimli::BaseAddresses,
+        walk: &Walk<'_, S>,
         fde: &gimli::FrameDescriptionEntry<gimli::EndianSlice<'a, gimli::RunTimeEndian>>,
         start: u64,
-        unwinder: Unwinder,
     ) where
         S: gimli::UnwindSection<gimli::EndianSlice<'a, gimli::RunTimeEndian>>,
         S::Offset: gimli::UnwindOffset<usize>,
@@ -359,12 +377,12 @@ impl Reading<'_> {
             return;
         }
         let Some(end) = start.checked_add(fde.len()) else {
-            return self.frames.entry_unread();
+            return self.unread(walk.unwinder);
         };
         let (entry, saves) = (self.call)
-            .and_then(|call| rows(section, bases, &mut self.context, fde, call))
+            .and_then(|call| rows(walk.section, walk.bases, &mut self.context, fde, call))
             .unwrap_or_default();
-        let lsda = match unwinder {
+        let lsda = match walk.unwinder {
             Unwinder::Runtime => {
                 (self.tables).read(fde.cie().personality(), fde.lsda(), start..end)
             }
@@ -606,6 +624,15 @@ mod tests {
         let g = frames.at(0x401010).expect("g's `.eh_frame` frame");
         assert_eq!(g.lsda, LsdaRead::None);
         assert_eq!(frames.unwind(0x401010), Unwind::Resumes);
+    }
+
+    /// Every `.eh_frame` FDE reads and a `.debug_frame` one does not: no runtime unwinder reads that,
+    /// so an address no frame covers stays unframed (`debug_frame_twin.py`).
+    #[test]
+    fn an_unread_debug_frame_entry_leaves_runtime_unwinding_stated() {
+        let frames = frames_of(include_bytes!("../tests/data/debug_frame_unread.elf"));
+        assert_eq!(frames.unwind(0x401018), Unwind::Unframed);
+        assert_eq!(frames.unwind(0x401004), Unwind::Resumes);
     }
 
     /// `strip --strip-all` keeps `.eh_frame`: the stripped twin states the

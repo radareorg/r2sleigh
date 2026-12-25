@@ -245,6 +245,16 @@ mod tests {
         ];
         let read = call_sites(&overlapping, 0, 0x1000..0x1100, true, 8);
         assert_eq!(read, Err(LsdaRefusal::Unordered));
+        // A record starting where the last one ends is in order.
+        let adjacent = [
+            0xff, 0xff, 0x01, 0x08, 0x10, 0x05, 0x30, 0x00, 0x15, 0x05, 0x40, 0x00,
+        ];
+        let rows = call_sites(&adjacent, 0, 0x1000..0x1100, true, 8).unwrap();
+        let stated = [
+            row(0x1010, 0x1015, Some(0x1030), 0),
+            row(0x1015, 0x101a, Some(0x1040), 0),
+        ];
+        assert_eq!(*rows, stated);
     }
 
     /// A record keeps its action; an indirect call-site encoding is refused, not read as direct.

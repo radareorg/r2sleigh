@@ -290,8 +290,7 @@ mod tests {
     }
 
     /// Every set of up to three `.eh_frame` frames and one `.debug_frame` frame on a small grid
-    /// answers as a direct reading does: a frame meeting another leaves its extent unread; else
-    /// the one covering frame states it; else unframed.
+    /// answers as a direct reading of the `.eh_frame` ones does.
     #[test]
     fn unwind_agrees_with_a_direct_reading_on_every_small_layout() {
         use crate::frames::{FrameEntry, UnwindFrame, UnwindFrames};
@@ -305,7 +304,6 @@ mod tests {
         let extents = (0..6u64)
             .flat_map(|start| (1..4).map(move |len| (start, start + len)))
             .collect::<Vec<_>>();
-        let meets = |a: (u64, u64), b: (u64, u64)| a.0 < b.1 && b.0 < a.1;
         let mut layouts = vec![vec![]];
         for _ in 0..3 {
             let longer = (layouts.iter())
@@ -319,38 +317,40 @@ mod tests {
         }
         layouts.sort();
         layouts.dedup();
-        for layout in &layouts {
-            for debug in [None, Some((2, 5))] {
-                let mut frames = UnwindFrames::default();
-                for &extent in layout {
-                    frames.insert(frame(extent, LsdaRead::None));
-                }
-                if let Some(extent) = debug {
-                    frames.insert(frame(extent, LsdaRead::DebugFrame));
-                }
-                frames.seal();
-                // A connected set of intersecting frames covers its union, so a frame conflicts
-                // exactly when it meets another.
-                let conflicted = (0..layout.len())
-                    .map(|i| (0..layout.len()).any(|j| i != j && meets(layout[i], layout[j])))
-                    .collect::<Vec<_>>();
-                for address in 0..10 {
-                    let holds = |e: &(u64, u64)| e.0 <= address && address < e.1;
-                    let expected = if (layout.iter().zip(&conflicted)).any(|(e, c)| *c && holds(e))
-                    {
-                        Unwind::Unread(UnwindGap::Overlap)
-                    } else if layout.iter().any(holds) {
-                        Unwind::Resumes
-                    } else {
-                        Unwind::Unframed
-                    };
-                    assert_eq!(
-                        frames.unwind(address),
-                        expected,
-                        "{layout:?} {debug:?} {address}"
-                    );
-                }
+        let debugs = [None, Some((2, 5))];
+        for (layout, debug) in layouts.iter().flat_map(|l| debugs.map(move |d| (l, d))) {
+            let mut frames = UnwindFrames::default();
+            layout
+                .iter()
+                .for_each(|&e| frames.insert(frame(e, LsdaRead::None)));
+            debug
+                .into_iter()
+                .for_each(|e| frames.insert(frame(e, LsdaRead::DebugFrame)));
+            frames.seal();
+            for address in 0..10 {
+                let expected = direct_reading(layout, address);
+                assert_eq!(
+                    frames.unwind(address),
+                    expected,
+                    "{layout:?} {debug:?} {address}"
+                );
             }
+        }
+    }
+
+    /// A frame meeting another leaves its extent unread (a connected set of intersecting frames
+    /// covers its union); else the one covering frame states it; else unframed.
+    fn direct_reading(layout: &[(u64, u64)], address: u64) -> Unwind<'static> {
+        let meets = |a: (u64, u64), b: (u64, u64)| a.0 < b.1 && b.0 < a.1;
+        let holds = |e: &(u64, u64)| e.0 <= address && address < e.1;
+        let conflicted =
+            |i: usize| (0..layout.len()).any(|j| i != j && meets(layout[i], layout[j]));
+        if (0..layout.len()).any(|i| holds(&layout[i]) && conflicted(i)) {
+            Unwind::Unread(UnwindGap::Overlap)
+        } else if layout.iter().any(holds) {
+            Unwind::Resumes
+        } else {
+            Unwind::Unframed
         }
     }
 

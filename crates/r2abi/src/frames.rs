@@ -76,9 +76,8 @@ impl UnwindFrames {
         (extents.range(..=address).next_back()).is_some_and(|(_, end)| address < *end)
     }
 
-    /// Where an exception in a call whose last byte is `last` goes, as the unwinder looks it up
-    /// from the return address less one (GCC `eh_personality.cc`: `--ip`). Only an `.eh_frame`
-    /// frame states it; where frames conflict, which the unwinder reads is unstated. O(log F + log R).
+    /// Where an exception in a call whose last byte is `last` goes, looked up at the return address
+    /// less one (GCC `eh_personality.cc`); only a lone `.eh_frame` frame states it. O(log F + log R).
     pub fn unwind(&self, last: u64) -> Unwind<'_> {
         if Self::within(&self.overlaps, last) {
             return Unwind::Unread(UnwindGap::Overlap);
