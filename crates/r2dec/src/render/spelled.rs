@@ -409,6 +409,7 @@ impl<'i> Spelling<'_, 'i> {
             block_addr: addr,
             op_idx: 0,
             ops: 0,
+            passed: Vec::new(),
         })
     }
 
@@ -428,6 +429,7 @@ pub(super) fn values_not_rendered(addr: u64, ops: usize) -> CStmt {
         block_addr: addr,
         op_idx: 0,
         ops,
+        passed: Vec::new(),
     })
 }
 

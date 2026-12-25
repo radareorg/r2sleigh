@@ -490,8 +490,13 @@ impl Reader<'_> {
                 let reads = self.reads(&init.iter().collect::<Vec<_>>());
                 vec![self.node(open, reads)]
             }
-            // A trap's fallthrough is one edge more than C runs: liveness only grows.
-            CStmt::Empty | CStmt::Comment(_) | CStmt::Gap(_) => open,
+            // A refused call reads what it still passes before it traps; its fallthrough is one edge
+            // more than C runs, so liveness only grows.
+            CStmt::Gap(marker) => {
+                let reads = self.reads(&marker.passed.iter().collect::<Vec<_>>());
+                vec![self.node(open, reads)]
+            }
+            CStmt::Empty | CStmt::Comment(_) => open,
             CStmt::Return(value) => {
                 let reads = self.reads(&value.iter().collect::<Vec<_>>());
                 self.node(open, reads);
@@ -883,6 +888,33 @@ mod tests {
         let before = body.clone();
         let done = renamed(&mut body, &table, &[p, r]);
         assert_eq!(done.joined, 0);
+        assert_eq!(body, before);
+    }
+
+    #[test]
+    fn a_value_a_call_gap_still_passes_is_read_there() {
+        // `r = p + 1;` then a refused call passing `p`: `p` is live past `r`'s write, so both stay.
+        let (table, [p, _, r, _]) = table();
+        let gap = CStmt::Gap(crate::ast::GapMarker {
+            kind: crate::ast::GapKind::ValuesNotRendered,
+            origin: "test".to_owned(),
+            block_addr: 0x1000,
+            op_idx: 0,
+            ops: 1,
+            passed: vec![CExpr::var(p)],
+        });
+        let mut body = CStmt::Block(vec![
+            set(p, CExpr::int(1)),
+            set(r, plus(p, 1)),
+            gap,
+            read(r),
+        ]);
+        let before = body.clone();
+        let done = renamed(&mut body, &table, &[p, r]);
+        assert_eq!(
+            (done.joined, done.kept.get(&Kept::Interferes)),
+            (0, Some(&1))
+        );
         assert_eq!(body, before);
     }
 
