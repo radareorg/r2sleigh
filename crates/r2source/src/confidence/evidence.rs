@@ -73,13 +73,10 @@ impl<S: EvidenceClass, A: EvidenceClass, T: Eq + Clone, R: Reason> Evidence<S, A
         }
     }
 
-    /// Agreeing statements (a premise-free assumption is one) on their strongest basis, else the
-    /// strict meet of the assumption slots (law LU), else why; differing statements conflict.
+    /// Agreeing statements (a premise-free held assumption is one) on their strongest basis, else
+    /// the strict meet of the assumption slots (law LU), else why; differing statements conflict.
     pub fn known(&self) -> Known<T, R> {
         match self.stated() {
-            Stated::Holds(value, _) if self.premise_free_other_than(value) => {
-                Known::Unknown(R::conflict())
-            }
             Stated::Holds(value, basis) => Known::stated(value.clone(), basis),
             Stated::Conflict => Known::Unknown(R::conflict()),
             Stated::Silent(why) => match (
@@ -99,9 +96,6 @@ impl<S: EvidenceClass, A: EvidenceClass, T: Eq + Clone, R: Reason> Evidence<S, A
         let Stated::Holds(value, _) = self.stated() else {
             return Premises::new();
         };
-        if self.premise_free_other_than(value) {
-            return Premises::new();
-        }
         (self.assumed.as_ref().iter())
             .filter_map(|slot| match slot {
                 Known::Held(held) if held.value != *value => Some(held.confidence.premises),
@@ -110,34 +104,50 @@ impl<S: EvidenceClass, A: EvidenceClass, T: Eq + Clone, R: Reason> Evidence<S, A
             .fold(Premises::new(), Premises::union)
     }
 
-    fn premise_free_other_than(&self, value: &T) -> bool {
-        (self.assumed.as_ref().iter()).any(|slot| match slot {
-            Known::Held(held) => held.confidence.premises.is_empty() && held.value != *value,
-            Known::Unknown(_) => false,
-        })
-    }
-
+    /// The statement tier `known` and `refuted` share: the statement slots and every held
+    /// assumption on no premise, whose basis is evidence (no held fact is the bare convention).
     fn stated(&self) -> Stated<'_, T, R> {
         let mut held: Option<(&T, Evidenced)> = None;
         let mut why: Option<R> = None;
         for slot in self.stated.as_ref() {
-            match (slot, held) {
-                (Statement::Holds(value, _), Some((seen, _))) if seen != value => {
+            match slot {
+                Statement::Holds(value, basis) if !agree(&mut held, value, *basis) => {
                     return Stated::Conflict;
                 }
-                (Statement::Holds(_, basis), Some((seen, strongest))) => {
-                    held = Some((seen, strongest.min(*basis)));
-                }
-                (Statement::Holds(value, basis), None) => held = Some((value, *basis)),
-                (Statement::Unknown(reason), _) => {
+                Statement::Holds(..) => {}
+                Statement::Unknown(reason) => {
                     let reason = reason.clone();
                     why = Some(why.map_or(reason.clone(), |why| why.combine(reason)));
                 }
             }
         }
+        for slot in self.assumed.as_ref() {
+            if let Known::Held(free) = slot
+                && free.confidence.premises.is_empty()
+                && let Some(basis) = Evidenced::of(free.confidence.basis)
+                && !agree(&mut held, &free.value, basis)
+            {
+                return Stated::Conflict;
+            }
+        }
         held.map_or(Stated::Silent(why), |(value, basis)| {
             Stated::Holds(value, basis)
         })
+    }
+}
+
+/// Hear one statement of `value` into `held`, on the strongest basis yet; false if it differs.
+fn agree<'a, T: Eq>(held: &mut Option<(&'a T, Evidenced)>, value: &'a T, basis: Evidenced) -> bool {
+    match held {
+        Some((seen, _)) if *seen != value => false,
+        Some((_, strongest)) => {
+            *strongest = (*strongest).min(basis);
+            true
+        }
+        None => {
+            *held = Some((value, basis));
+            true
+        }
     }
 }
 #[cfg(kani)]
@@ -375,6 +385,30 @@ mod kani_proofs {
         let g = any_premises();
         kani::assume(g.0 & refuted.0 == 0);
         assert!(view_le(view(&known(&[hi[0].clone()]), g), view(&high, g)));
+    }
+
+    /// A held assumption on no premise reads as a statement: beside any two sources that do not
+    /// contradict it, the readout is its value granting nothing, and it refutes every other value.
+    #[kani::proof]
+    #[kani::unwind(4)]
+    #[kani::solver(cadical)]
+    fn a_premise_free_assumption_always_reads_as_stated() {
+        let free = any_known();
+        let Known::Held(held) = &free else {
+            return;
+        };
+        kani::assume(held.confidence.premises.is_empty());
+        let sources = [Source::Assumed(free.clone()), any_source(), any_source()];
+        kani::assume(no_conflicting_statements(&sources));
+        let (known, refuted) = readout(&sources, true);
+        assert!(known.value() == Some(&held.value));
+        for source in &sources {
+            if let Source::Assumed(Known::Held(other)) = source
+                && other.value != held.value
+            {
+                assert!(other.confidence.premises.is_subset(&refuted));
+            }
+        }
     }
 
     /// Proposition L: a view that grants a refuted premise is not monotone (adversary B10 (2)).
@@ -649,5 +683,23 @@ mod tests {
         assert_eq!(width.known(), Known::Unknown(Why::Conflict));
         width.state(Table::Dwarf, Statement::Unknown(Why::Budget));
         assert_eq!(width.known(), Known::stated(4, Evidenced::STATED));
+    }
+
+    /// A held assumption on no premise is a statement: it outranks and refutes an assumption of
+    /// another value, an unread slot beside it does not silence it, and a statement can conflict it.
+    #[test]
+    fn a_premise_free_assumption_is_a_statement() {
+        let mut width = Width::of_classes();
+        width.assume(Convention::Lp64, Known::stated(4, Evidenced::STATED));
+        assert_eq!(width.known(), Known::stated(4, Evidenced::STATED));
+        assert_eq!(width.refuted(), Premises::new());
+        width.assume(Convention::Linux, assumed(8, Premise::LinuxKernel));
+        assert_eq!(width.known(), Known::stated(4, Evidenced::STATED));
+        assert_eq!(width.refuted(), Premises::from_iter([Premise::LinuxKernel]));
+        width.state(Table::Dwarf, Statement::Holds(4, Evidenced::CALLED));
+        assert_eq!(width.known(), Known::stated(4, Evidenced::STATED));
+        width.state(Table::Symbols, Statement::Holds(8, Evidenced::STATED));
+        assert_eq!(width.known(), Known::Unknown(Why::Conflict));
+        assert_eq!(width.refuted(), Premises::new());
     }
 }

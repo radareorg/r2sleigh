@@ -548,12 +548,13 @@ impl<'w, W: Walker> Fixpoint<'w, W> {
             // Progress is read off the state, never off a pass's own answer: halting waits for a
             // still round, and the loop ends at the round whose halt asks no new body.
             self.hand_on();
-            if self.pending.is_empty() && self.joined.is_empty() {
-                let mut asked = Vec::new();
+            let still = self.pending.is_empty() && self.joined.is_empty();
+            let mut asked = Vec::new();
+            if still {
                 self.halt_on(&mut asked);
-                if asked.is_empty() {
-                    return;
-                }
+            }
+            if still && asked.is_empty() {
+                return;
             }
         }
     }
