@@ -190,7 +190,8 @@ def newly_silent(base_cells: dict[str, dict], cells: dict[str, dict]) -> list[st
 
 
 def silent_gate(reports: dict[str, dict], require_base: bool, expect: dict[str, str] | None = None) -> list[str]:
-    """Every failure of the silent-facts gate over these reports: a newly silent fact, or a report that cannot say.
+    """Every failure of the silent-facts gate over these reports: a newly silent fact, a base-correct fact fallen
+    unlisted, or a report that cannot say.
     ``expect`` names the head and base commits this run graded; a report recording others is stale and fails."""
     failures = []
     for name, report in sorted(reports.items()):
@@ -203,10 +204,37 @@ def silent_gate(reports: dict[str, dict], require_base: bool, expect: dict[str, 
             if require_base:
                 failures.append(f"{name}: no base was graded, so no fact can be shown not newly silent")
             continue
-        failures.extend(f"{name}: {line}" for line in newly_silent(base["cells"], report["cells"]))
-        failures.extend(f"{name}: {key} {line}" for key, cell in sorted(report["cells"].items())
-                        for line in falls(base["cells"].get(key, {}).get("correct_facts", []), cell))
+        failures.extend(f"{name}: {line}" for line in against_base(base["cells"], report["cells"]))
+        if require_base and not compared(report):
+            failures.append(f"{name}: the base states no correct fact, so no fall can be shown")
     return failures
+
+
+# What a base cell keeps: enough to judge a fact newly silent and each correct fact's fall (Q11).
+BASE_FIELDS = ("silent_facts", "correct_facts", "marked_facts")
+
+
+def base_record(base_cells: dict[str, dict]) -> dict[str, dict]:
+    """The report's ``base``: each cell's silent, correct and marked facts, as ``against_base`` reads them."""
+    return {"cells": {key: {field: cell[field] for field in BASE_FIELDS} for key, cell in base_cells.items()}}
+
+
+def against_base(base_cells: dict[str, dict], cells: dict[str, dict]) -> list[str]:
+    """Each fact newly silent against the base, and each base-correct fact fallen other than as "Falls" allows; a
+    cell whose base does not record its correct facts cannot show no fall, so it fails."""
+    out = newly_silent(base_cells, cells)
+    for key, cell in sorted(cells.items()):
+        before = base_cells.get(key)
+        if before is None or "correct_facts" not in before:
+            out.append(f"{key} the base records no correct facts, so no fall can be shown")
+            continue
+        out.extend(f"{key} {line}" for line in falls(before["correct_facts"], cell))
+    return out
+
+
+def compared(report: dict) -> int:
+    """How many base-correct facts the report's base-vs-head check compared."""
+    return sum(len(cell.get("correct_facts", ())) for cell in report.get("base", {}).get("cells", {}).values())
 
 
 def truth_moved(baseline: dict, cells: dict[str, dict]) -> list[str]:
@@ -281,7 +309,7 @@ def run() -> int:
                         help="with --accept-baseline: the harness or corpus changed what is graded, and why")
     parser.add_argument("--base-r2s", help="also grade this shell, the PR base's, on the same builds (fast tier)")
     parser.add_argument("--silent-gate", type=Path, nargs="+", metavar="REPORT",
-                        help="grade nothing: fail on a newly silent fact in these --json reports")
+                        help="grade nothing: fail on a newly silent fact or an unlisted fall in these --json reports")
     parser.add_argument("--require-base", action="store_true",
                         help="with --silent-gate: a report graded without --base-r2s fails")
     parser.add_argument("--head-sha", help="record the commit --r2s was built from in the report")
@@ -322,14 +350,14 @@ def run() -> int:
     if args.base_r2s:
         # A build the base cannot read holds no silent fact there: every one this run states in it is new.
         base_cells = grade_all(builds, args.base_r2s, args.jobs, "base ", unreadable_is_empty=True)
-        report["base"] = {"cells": {key: {"silent_facts": cell["silent_facts"]} for key, cell in base_cells.items()}}
-        vs_base = newly_silent(report["base"]["cells"], cells)
+        report["base"] = base_record(base_cells)
+        vs_base = against_base(report["base"]["cells"], cells)
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps(report, indent=1) + "\n")
     summary(report)
     for line in vs_base:
-        print(f"NEWLY SILENT VS BASE: {line}", file=sys.stderr)
+        print(f"VS BASE: {line}", file=sys.stderr)
     return max(ratchet(args, report, cells, tools), 1 if vs_base else 0)
 
 
@@ -347,7 +375,7 @@ def grade_all(builds: list[corpus.Build], r2s: str, jobs: int, label: str,
                     if not unreadable_is_empty:
                         raise
                     print(f"{label}{b.key} unreadable: {unreadable}", file=sys.stderr)
-                    cells[b.key] = {"functions": 0, "seconds": 0, "silent_facts": []}
+                    cells[b.key] = {"functions": 0, "seconds": 0, **{field: [] for field in BASE_FIELDS}}
                 print(f"graded {label}{b.key}: {cells[b.key]['functions']} functions, {cells[b.key]['seconds']}s",
                       file=sys.stderr)
     return dict(sorted(cells.items()))
@@ -359,8 +387,9 @@ def gate_reports(paths: list[Path], require_base: bool, expect: dict[str, str]) 
     for line in failures:
         print(f"SILENT: {line}", file=sys.stderr)
     graded = sum(len(r.get("base", {}).get("cells", {})) for r in reports.values())
-    print(f"{len(failures)} silent-gate failures over {len(reports)} reports ({graded} cells graded at the base)",
-          file=sys.stderr)
+    facts = sum(map(compared, reports.values()))
+    print(f"{len(failures)} silent-gate failures over {len(reports)} reports ({graded} cells graded at the base, "
+          f"{facts} base correct facts compared)", file=sys.stderr)
     return 1 if failures else 0
 
 

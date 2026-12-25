@@ -278,6 +278,62 @@ class SilentGateTest(unittest.TestCase):
                 self.assertEqual(grade.main(), 2)
             self.assertFalse(stale.exists())
 
+    def graded_by_main(self, head: dict, base: dict) -> tuple[int, str, dict]:
+        """main()'s exit, its stderr and the report it writes, grading ``KEY`` as ``head`` and ``base`` and a second
+        build the base cannot read."""
+        builds = [mock.Mock(key=self.KEY, error=None), mock.Mock(key="x86-64/O2/q", error=None)]
+
+        def grade_build(b, r2s, _pool):
+            if r2s == "base" and b.key != self.KEY:
+                raise grade.source_verdict.Unreadable(Path(b.key), "pddj", {"0x10": "unparsable"})
+            return {"functions": 1, "seconds": 0, **(base if r2s == "base" else head if b.key == self.KEY
+                                                     else cell(1, []))}
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch) / "report-fast.json"
+            argv = ["grade.py", "--r2s", "head", "--base-r2s", "base", "--json", str(out), "--jobs", "4"]
+            data = {"levels": ["O2"], "targets": ["x86-64"], "sources": {}}
+            err = io.StringIO()
+            with mock.patch.object(grade.corpus, "manifest", lambda: data), \
+                    mock.patch.object(grade.corpus, "build_all", lambda *_: (builds, {})), \
+                    mock.patch.object(grade, "grade_build", grade_build), mock.patch.object(sys, "argv", argv), \
+                    contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                code = grade.main()
+            return code, err.getvalue(), json.loads(out.read_text())
+
+    def test_the_report_main_writes_carries_the_base_correct_facts_the_gate_compares(self) -> None:
+        # Q11 review: a base recorded with only its silent facts compared no fall, so every fall passed the gate.
+        code, err, report = self.graded_by_main(cell(0, [], missing=5), cell(5, []))
+        fell = [f"x86-64/O2/p fell: c{i}: correct -> missing" for i in range(5)]
+        self.assertEqual(code, 1, err)
+        self.assertEqual([line for line in err.splitlines() if line.startswith("VS BASE")],
+                         [f"VS BASE: {line}" for line in fell])
+        self.assertEqual(report["base"]["cells"]["x86-64/O2/q"],
+                         {"silent_facts": [], "correct_facts": [], "marked_facts": []})
+        run = self.gate({"report-fast.json": report}, "--require-base")
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertEqual([line for line in run.stderr.splitlines() if line.startswith("SILENT")],
+                         [f"SILENT: report-fast.json: {line}" for line in fell])
+        self.assertIn("(2 cells graded at the base, 5 base correct facts compared)", run.stderr)
+        # A fall to marked under a listed cause passes both, and the count says what was compared.
+        code, err, report = self.graded_by_main(
+            cell(4, [], marked=1, marked_facts=[["c4", ["MayHandOn"]]]), cell(5, []))
+        self.assertEqual(code, 0, err)
+        run = self.gate({"report-fast.json": report}, "--require-base")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("0 silent-gate failures over 1 reports (2 cells graded at the base, 5 base correct facts "
+                      "compared)", run.stderr)
+
+    def test_a_base_that_records_no_correct_facts_fails_the_gate(self) -> None:
+        # A report whose base omits correct_facts (an older grader's) compared nothing, so it cannot pass.
+        _, _, report = self.graded_by_main(cell(5, []), cell(5, []))
+        for base in report["base"]["cells"].values():
+            del base["correct_facts"]
+        run = self.gate({"report-fast.json": report}, "--require-base")
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("SILENT: report-fast.json: x86-64/O2/p the base records no correct facts, so no fall can be "
+                      "shown", run.stderr)
+        self.assertIn("SILENT: report-fast.json: the base states no correct fact, so no fall can be shown", run.stderr)
+
     def test_a_judged_entry_does_not_excuse_a_fact_newly_silent_against_the_base(self) -> None:
         self.assertEqual(grade.silent_gate({"r": self.report(cell(5, ["luaD_poscall parameter 0"]), cell(5, []))}, True),
                          ["r: x86-64/O2/p newly silent: luaD_poscall parameter 0"])

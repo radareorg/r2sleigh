@@ -179,13 +179,19 @@ A fall to silently wrong, to missing, or to marked under no cause or any cause o
 multiset per cell (`source_verdict.unlisted_falls`), in the ratchet, in `--silent-gate` against the base, and in
 source-gold's `differential_truth.py`, where a result is the only fact a cause attaches to.
 
+The ratchet judges a fall by fact only in a cell its baseline records with each correct fact's id; a cell
+recorded before keeps the count floor, which also rejects a listed-cause fall (the D875 `MayHandOn` fixture).
+Until the committed baseline is re-recorded, the allowance is live only in `--silent-gate` and in source-gold.
+
 A newly silent fact is also judged against the PR's base (ruling 2026-12-23, ROADMAP D847). The fast tier
 grades the base's shell (`--base-r2s`, CI's `Build the base shell`) on the same builds, and the report keeps
-the base's silent facts per cell. `--silent-gate` fails on any fact the head states silently and the base does
-not, compared as a multiset per cell. CI runs it as its own job, `Silent Facts vs Base`. On a round's branch the
+the base's silent, correct and marked facts per cell. `--silent-gate` fails on any fact the head states silently
+and the base does not, compared as a multiset per cell, and on any base-correct fact fallen other than as
+"Falls" allows. A base cell with no `correct_facts` fails, as does a report whose base compared no correct fact;
+the gate's summary counts the base correct facts compared. CI runs it as its own job, `Silent Facts vs Base`. On a round's branch the
 count ratchet may drop and be named in the PR body; this check may not. No baseline re-record and no
 `judged.json` entry admits such a fact. A fast report graded with no base fails it (`--require-base`). A build
-the base cannot read holds no silent fact there. `scripts/differential_truth.py --base-r2s` does the same for
+the base cannot read holds no silent, correct or marked fact there. `scripts/differential_truth.py --base-r2s` does the same for
 source-gold. The fast tier grades its corpus twice; the base's shell builds beside the head's.
 The report records the commits it graded (`--head-sha`, `--base-sha`), and the gate refuses one naming other
 commits than its run's (`--expect-head`, `--expect-base`). Grading deletes the report first, and CI never
