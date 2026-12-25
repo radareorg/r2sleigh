@@ -7,10 +7,11 @@ use clippy_utils::diagnostics::span_lint;
 use rustc_data_structures::fx::{FxHashMap, FxHashSet};
 use rustc_hir::def::Res;
 use rustc_hir::{
-    Arm, BinOpKind, Expr, ExprKind, HirId, LetStmt, MatchSource, Pat, PatKind, QPath, UnOp,
+    Arm, BinOpKind, DotDotPos, Expr, ExprKind, HirId, LetStmt, MatchSource, Pat, PatExpr,
+    PatExprKind, PatKind, QPath, UnOp,
 };
 use rustc_lint::{LateContext, LateLintPass, LintContext};
-use rustc_middle::ty::{self, Ty};
+use rustc_middle::ty;
 use rustc_span::def_id::DefId;
 use rustc_span::hygiene::{ExpnKind, MacroKind};
 use rustc_span::{Symbol, sym};
@@ -546,15 +547,15 @@ impl<'tcx> LateLintPass<'tcx> for WildcardOverOp {
             return;
         }
         match expr.kind {
-            ExprKind::Match(scrutinee, arms, MatchSource::Normal) => {
+            ExprKind::Match(_, arms, MatchSource::Normal) => {
                 let site = expr.span.source_callsite();
-                for graded in self.grade(cx, scrutinee, &[Arms::Match(arms)], expr) {
+                for graded in self.grade(cx, &[Arms::Match(arms)], expr) {
                     self.report(cx, graded, site, expr);
                 }
             }
             ExprKind::Let(condition) => {
                 let arms = Arms::Else(condition.pat, else_of(cx, expr));
-                for graded in self.grade(cx, condition.init, &[arms], expr) {
+                for graded in self.grade(cx, &[arms], expr) {
                     self.report(cx, graded, expr.span, expr);
                 }
             }
@@ -568,7 +569,7 @@ impl<'tcx> LateLintPass<'tcx> for WildcardOverOp {
     fn check_local(&mut self, cx: &LateContext<'tcx>, local: &'tcx LetStmt<'tcx>) {
         if let (Some(init), Some(els)) = (local.init, local.els) {
             let arms = Arms::Else(local.pat, els.expr.or(last_statement(els)));
-            for graded in self.grade(cx, init, &[arms], init) {
+            for graded in self.grade(cx, &[arms], init) {
                 self.report(cx, graded, local.span, init);
             }
         }
@@ -627,23 +628,6 @@ fn else_of<'tcx>(cx: &LateContext<'tcx>, condition: &'tcx Expr<'tcx>) -> Option<
     None
 }
 
-impl<'tcx> Arms<'tcx> {
-    /// The patterns that name variants of `enumeration`, and whether a default answers the rest
-    /// without a panic (rules 2 and 4).
-    fn split(&self, cx: &LateContext<'tcx>, enumeration: DefId) -> (Vec<&'tcx Pat<'tcx>>, bool) {
-        match *self {
-            Arms::Match(arms) => {
-                let (defaulting, naming): (Vec<&Arm<'tcx>>, Vec<_>) = arms
-                    .iter()
-                    .partition(|arm| defaults_the_rest(cx, arm, enumeration));
-                let answers = defaulting.iter().any(|arm| !panics(cx, arm.body));
-                (naming.iter().map(|arm| arm.pat).collect(), answers)
-            }
-            Arms::Else(pat, default) => (vec![pat], default.is_none_or(|body| !panics(cx, body))),
-        }
-    }
-}
-
 /// Whether `expr` heads a chain: an `if` that is no `else if`, or a `||`/`&&` tree that is no
 /// operand of another and no `if`'s condition (that `if` heads it).
 fn is_chain_root(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
@@ -696,30 +680,70 @@ fn else_if<'tcx>(els: &'tcx Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
     }
 }
 
-/// A local and the fields projected from it.
-type Place = (HirId, Vec<Symbol>);
+/// A local and what is projected from it: fields, shared-receiver method calls and indexing,
+/// each argument itself a place or a literal.
+type Place = (HirId, Vec<Projection>);
 
-/// The place a scrutinee reads: a local, through `&`, `*` and field projections.
-fn place(mut expr: &Expr<'_>) -> Option<Place> {
-    let mut fields = Vec::new();
+#[derive(PartialEq, Eq)]
+enum Projection {
+    Field(Symbol),
+    Call(DefId, Vec<Argument>),
+    Index(Argument),
+}
+
+#[derive(PartialEq, Eq)]
+enum Argument {
+    Place(Place),
+    Literal(String),
+}
+
+/// The place a scrutinee reads: a local, through `&`, `*`, fields, indexing and calls of a
+/// method that takes its receiver by shared reference, the same call reading the same place.
+fn place(cx: &LateContext<'_>, mut expr: &Expr<'_>) -> Option<Place> {
+    let mut projections = Vec::new();
     loop {
         match expr.kind {
             ExprKind::AddrOf(_, _, inner)
             | ExprKind::Unary(UnOp::Deref, inner)
             | ExprKind::DropTemps(inner) => expr = inner,
             ExprKind::Field(base, field) => {
-                fields.push(field.name);
+                projections.push(Projection::Field(field.name));
                 expr = base;
+            }
+            ExprKind::Index(base, index, _) => {
+                projections.push(Projection::Index(argument(cx, index)?));
+                expr = base;
+            }
+            ExprKind::MethodCall(_, receiver, arguments, _) => {
+                let method = cx.typeck_results().type_dependent_def_id(expr.hir_id)?;
+                let inputs = cx.tcx.fn_sig(method).skip_binder().inputs().skip_binder();
+                let shared = matches!(
+                    inputs.first().map(|ty| ty.kind()),
+                    Some(ty::Ref(_, _, rustc_hir::Mutability::Not))
+                );
+                if !shared {
+                    return None;
+                }
+                let arguments = arguments.iter().map(|expr| argument(cx, expr));
+                projections.push(Projection::Call(method, arguments.collect::<Option<_>>()?));
+                expr = receiver;
             }
             ExprKind::Path(QPath::Resolved(None, path)) => {
                 let Res::Local(local) = path.res else {
                     return None;
                 };
-                fields.reverse();
-                return Some((local, fields));
+                projections.reverse();
+                return Some((local, projections));
             }
             _ => return None,
         }
+    }
+}
+
+fn argument(cx: &LateContext<'_>, expr: &Expr<'_>) -> Option<Argument> {
+    match expr.kind {
+        ExprKind::Lit(literal) => Some(Argument::Literal(format!("{:?}", literal.node))),
+        _ => place(cx, expr).map(Argument::Place),
     }
 }
 
@@ -738,12 +762,11 @@ struct Graded {
 }
 
 impl WildcardOverOp {
-    /// Each graded enum the scrutinee holds whose catch-all answers, with the variants the arms
-    /// name together (rules 1 to 4); none outside `crates/` or in tests.
+    /// Each graded enum the patterns name a variant of whose catch-all answers, with the
+    /// variants the links name together (rules 1 to 4); none outside `crates/` or in tests.
     fn grade<'tcx>(
         &self,
         cx: &LateContext<'tcx>,
-        scrutinee: &'tcx Expr<'tcx>,
         arms: &[Arms<'tcx>],
         at: &'tcx Expr<'tcx>,
     ) -> Vec<Graded> {
@@ -761,22 +784,26 @@ impl WildcardOverOp {
         if derived || !filename.contains("crates/") || clippy_utils::is_in_test(cx.tcx, at.hir_id) {
             return Vec::new();
         }
-        let held = positions(cx, cx.typeck_results().expr_ty(scrutinee));
-        let graded = held.into_iter().filter_map(|enumeration| {
-            let name = self.graded.get(&enumeration)?;
+        let read = arms.iter().map(|arms| Read::of(cx, arms)).collect::<Vec<_>>();
+        let mut enums = Vec::new();
+        for reading in read.iter().flat_map(Read::readings) {
+            for (_, variant) in &reading.named {
+                let enumeration = cx.tcx.parent(*variant);
+                if self.graded.contains_key(&enumeration) && !enums.contains(&enumeration) {
+                    enums.push(enumeration);
+                }
+            }
+        }
+        let graded = enums.into_iter().filter_map(|enumeration| {
             // A link whose default does not answer is no catch-all; its variants stay out.
-            let answering = (arms.iter())
-                .map(|arms| arms.split(cx, enumeration))
-                .filter(|(_, defaults)| *defaults)
-                .collect::<Vec<_>>();
-            let named = variants_of(
-                cx,
-                answering.into_iter().flat_map(|(pats, _)| pats),
-                enumeration,
-            );
-            (named > 0).then(|| Graded {
-                name: name.clone(),
-                named,
+            let mut variants = (read.iter())
+                .flat_map(|read| read.answered(cx, enumeration))
+                .collect::<Vec<DefId>>();
+            variants.sort_unstable_by_key(|variant| (variant.krate, variant.index));
+            variants.dedup();
+            (!variants.is_empty()).then(|| Graded {
+                name: self.graded[&enumeration].clone(),
+                named: variants.len(),
             })
         });
         graded.collect()
@@ -808,7 +835,7 @@ impl WildcardOverOp {
     }
 
     /// The chains extension: the links of one `||`/`&&` tree or one `else if` chain on the same
-    /// place are one catch-all; one naming two variants is graded once, at the chain. `O(links)`.
+    /// place (`place`) are one catch-all; one naming two variants is graded once, at the chain. `O(links)`.
     fn check_chain<'tcx>(&mut self, cx: &LateContext<'tcx>, root: &'tcx Expr<'tcx>) {
         let mut found = Vec::new();
         // An `if let`'s default is the chain's last `else`, `{}` where there is none.
@@ -826,7 +853,7 @@ impl WildcardOverOp {
         }
         let mut groups: Vec<(Place, Vec<&'tcx Expr<'tcx>>)> = Vec::new();
         for link in found {
-            let Some(at) = place(scrutinee_of(link)) else {
+            let Some(at) = place(cx, scrutinee_of(link)) else {
                 continue;
             };
             match groups.iter_mut().find(|(place, _)| *place == at) {
@@ -843,7 +870,7 @@ impl WildcardOverOp {
                 })
                 .collect::<Vec<_>>();
             let site = root.span.source_callsite();
-            let graded = self.grade(cx, scrutinee_of(group[0]), &arms, root);
+            let graded = self.grade(cx, &arms, root);
             let classifications = graded.into_iter().filter(|graded| graded.named > 1);
             let mut classified = false;
             for graded in classifications {
@@ -909,78 +936,231 @@ fn graded(cx: &LateContext<'_>, named: &Named) -> FxHashMap<DefId, String> {
     graded
 }
 
-/// The enum `ty` is, through references, `Box` and one `Option`.
-fn peeled(cx: &LateContext<'_>, ty: Ty<'_>) -> Option<DefId> {
-    let mut ty = ty.peel_refs();
-    if ty.is_box() {
-        ty = ty.expect_boxed_ty().peel_refs();
-    }
-    if let ty::Adt(adt, args) = ty.kind()
-        && cx.tcx.is_diagnostic_item(sym::Option, adt.did())
-    {
-        ty = args.type_at(0).peel_refs();
-    }
-    match ty.kind() {
-        ty::Adt(adt, _) if adt.is_enum() => Some(adt.did()),
-        _ => None,
-    }
+/// A projection from a scrutinee to a sub-pattern: a field of a tuple (`None`), struct or
+/// variant (its `DefId`), or a slice element counted from either end. `&`, `Box` and deref
+/// patterns are transparent; a slice's `..` takes no element whole.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Field(Option<DefId>, usize),
+    Element(usize),
+    ElementFromEnd(usize),
 }
 
-/// The enums a pattern on `ty` names variants of (rule 1, the tuple and slice extension): the
-/// peeled type itself, each tuple position, or a slice's or array's element.
-fn positions(cx: &LateContext<'_>, ty: Ty<'_>) -> Vec<DefId> {
-    let ty = ty.peel_refs();
-    let held = match ty.kind() {
-        ty::Tuple(positions) => positions.iter().collect(),
-        ty::Slice(element) | ty::Array(element, _) => vec![*element],
-        _ => vec![ty],
-    };
-    let mut enums = Vec::new();
-    for enumeration in held.into_iter().filter_map(|ty| peeled(cx, ty)) {
-        if !enums.contains(&enumeration) {
-            enums.push(enumeration);
+/// What a pattern says at each position: the variants it names, and the positions a
+/// wildcard, a binding or a `..` takes whole.
+#[derive(Default)]
+struct Reading {
+    named: Vec<(Vec<Step>, DefId)>,
+    whole: Vec<Vec<Step>>,
+}
+
+impl Reading {
+    /// The pattern walk (rule 1 and its extensions): every sub-pattern, through `Option`,
+    /// `Result`, tuples, structs, references, `Box`, slices and any enum, is read where it
+    /// stands. `O(pattern nodes)`, structural recursion on the HIR tree.
+    fn of(cx: &LateContext<'_>, pat: &Pat<'_>) -> Reading {
+        let mut reading = Reading::default();
+        reading.read(cx, pat, &mut Vec::new());
+        reading
+    }
+
+    fn read(&mut self, cx: &LateContext<'_>, pat: &Pat<'_>, at: &mut Vec<Step>) {
+        match pat.kind {
+            PatKind::Wild | PatKind::Binding(_, _, _, None) => self.whole.push(at.clone()),
+            PatKind::Binding(_, _, _, Some(inner))
+            | PatKind::Deref(inner)
+            | PatKind::Ref(inner, ..) => self.read(cx, inner, at),
+            PatKind::Or(alternatives) => {
+                for alternative in alternatives {
+                    self.read(cx, alternative, at);
+                }
+            }
+            // A guarded sub-pattern names what it names but takes nothing whole.
+            PatKind::Guard(inner, _) => {
+                let guarded = Reading::of_at(cx, inner, at);
+                self.named.extend(guarded.named);
+            }
+            PatKind::Struct(ref qpath, fields, rest) => {
+                let Some(variant) = self.variant(cx, pat, qpath, at) else {
+                    return;
+                };
+                let listed = (fields.iter())
+                    .map(|field| (cx.typeck_results().field_index(field.hir_id).as_usize(), field.pat));
+                let listed = listed.collect::<Vec<_>>();
+                let omitted = (0..variant.fields.len())
+                    .filter(|index| rest.is_some() && listed.iter().all(|(at, _)| at != index));
+                self.fields(cx, Some(variant.def_id), listed.iter().copied(), omitted, at);
+            }
+            PatKind::TupleStruct(ref qpath, pats, dotdot) => {
+                let Some(variant) = self.variant(cx, pat, qpath, at) else {
+                    return;
+                };
+                let (listed, omitted) = positioned(pats, dotdot, variant.fields.len());
+                self.fields(cx, Some(variant.def_id), listed, omitted, at);
+            }
+            PatKind::Tuple(pats, dotdot) => {
+                let arity = match cx.typeck_results().pat_ty(pat).peel_refs().kind() {
+                    ty::Tuple(positions) => positions.len(),
+                    _ => pats.len(),
+                };
+                let (listed, omitted) = positioned(pats, dotdot, arity);
+                self.fields(cx, None, listed, omitted, at);
+            }
+            PatKind::Slice(before, _, after) => {
+                let from_end = after.iter().rev().enumerate();
+                let elements = (before.iter().enumerate())
+                    .map(|(index, element)| (Step::Element(index), element))
+                    .chain(from_end.map(|(index, element)| (Step::ElementFromEnd(index), element)));
+                for (step, element) in elements {
+                    at.push(step);
+                    self.read(cx, element, at);
+                    at.pop();
+                }
+            }
+            PatKind::Expr(PatExpr {
+                kind: PatExprKind::Path(_),
+                ..
+            }) => {
+                if let Some(variant) = crate::named_variants(cx, pat).first() {
+                    self.named.push((at.clone(), *variant));
+                }
+            }
+            PatKind::Missing
+            | PatKind::Never
+            | PatKind::Expr(_)
+            | PatKind::Range(..)
+            | PatKind::Err(_) => {}
         }
     }
-    enums
-}
 
-/// Whether an unguarded arm takes every variant of `enumeration` the others do not name: a
-/// top-level `_` or binding, or one inside a wrapper, as in `Some(_)`.
-fn defaults_the_rest(cx: &LateContext<'_>, arm: &Arm<'_>, enumeration: DefId) -> bool {
-    if arm.guard.is_some() {
-        return false;
+    fn of_at(cx: &LateContext<'_>, pat: &Pat<'_>, at: &mut Vec<Step>) -> Reading {
+        let mut reading = Reading::default();
+        reading.read(cx, pat, at);
+        reading
     }
-    if matches!(
-        arm.pat.kind,
-        PatKind::Wild | PatKind::Binding(_, _, _, None)
+
+    /// The variant a struct or tuple-struct pattern names, recorded at `at` when an enum's.
+    fn variant<'tcx>(
+        &mut self,
+        cx: &LateContext<'tcx>,
+        pat: &Pat<'_>,
+        qpath: &QPath<'_>,
+        at: &[Step],
+    ) -> Option<&'tcx ty::VariantDef> {
+        let ty::Adt(adt, _) = cx.typeck_results().pat_ty(pat).peel_refs().kind() else {
+            return None;
+        };
+        let res = cx.qpath_res(qpath, pat.hir_id);
+        if matches!(res, Res::Err) {
+            return None;
+        }
+        let variant = adt.variant_of_res(res);
+        if adt.is_enum() {
+            self.named.push((at.to_vec(), variant.def_id));
+        }
+        Some(variant)
+    }
+
+    /// Reads each listed field at its index under `holder`; each omitted one is taken whole.
+    fn fields<'p>(
+        &mut self,
+        cx: &LateContext<'_>,
+        holder: Option<DefId>,
+        listed: impl IntoIterator<Item = (usize, &'p Pat<'p>)>,
+        omitted: impl IntoIterator<Item = usize>,
+        at: &mut Vec<Step>,
     ) {
-        return true;
-    }
-    let mut takes = false;
-    arm.pat.walk(|pat| {
-        if matches!(pat.kind, PatKind::Wild | PatKind::Binding(_, _, _, None))
-            && peeled(cx, cx.typeck_results().pat_ty(pat)) == Some(enumeration)
-        {
-            takes = true;
+        for (index, field) in listed {
+            at.push(Step::Field(holder, index));
+            self.read(cx, field, at);
+            at.pop();
         }
-        !takes
-    });
-    takes
+        for index in omitted {
+            at.push(Step::Field(holder, index));
+            self.whole.push(at.clone());
+            at.pop();
+        }
+    }
+
+    /// The variants of `enumeration` this pattern names.
+    fn names<'a>(&'a self, cx: &'a LateContext<'_>, enumeration: DefId) -> impl Iterator<Item = &'a (Vec<Step>, DefId)> {
+        (self.named.iter()).filter(move |(_, variant)| cx.tcx.parent(*variant) == enumeration)
+    }
 }
 
-/// How many distinct variants of `enumeration` the patterns name.
-fn variants_of<'a>(
-    cx: &LateContext<'_>,
-    pats: impl IntoIterator<Item = &'a Pat<'a>>,
-    enumeration: DefId,
-) -> usize {
-    let mut variants = (pats.into_iter())
-        .flat_map(|pat| crate::named_variants(cx, pat))
-        .filter(|variant| cx.tcx.parent(*variant) == enumeration)
-        .collect::<Vec<DefId>>();
-    variants.sort_unstable_by_key(|variant| (variant.krate, variant.index));
-    variants.dedup();
-    variants.len()
+/// The index each of a tuple's or tuple struct's `pats` stands at around a `..`, and the
+/// indices the `..` takes.
+fn positioned<'p>(
+    pats: &'p [Pat<'p>],
+    dotdot: DotDotPos,
+    arity: usize,
+) -> (Vec<(usize, &'p Pat<'p>)>, std::ops::Range<usize>) {
+    let gap = dotdot.as_opt_usize().unwrap_or(pats.len());
+    let skipped = arity.saturating_sub(pats.len());
+    let listed = (pats.iter().enumerate())
+        .map(|(index, pat)| (if index < gap { index } else { index + skipped }, pat))
+        .collect();
+    let omitted = match dotdot.as_opt_usize() {
+        Some(gap) => gap..gap + skipped,
+        None => 0..0,
+    };
+    (listed, omitted)
+}
+
+/// One link's patterns as read: a `match`'s arms with their guards and bodies, or an `if let`'s
+/// or `let … else`'s pattern and whether its `else` answers.
+enum Read<'tcx> {
+    Match(Vec<(Reading, bool, &'tcx Expr<'tcx>)>),
+    Else(Reading, bool),
+}
+
+impl<'tcx> Read<'tcx> {
+    fn of(cx: &LateContext<'tcx>, arms: &Arms<'tcx>) -> Read<'tcx> {
+        match *arms {
+            Arms::Match(arms) => Read::Match(
+                (arms.iter())
+                    .map(|arm| (Reading::of(cx, arm.pat), arm.guard.is_some(), arm.body))
+                    .collect(),
+            ),
+            Arms::Else(pat, default) => Read::Else(
+                Reading::of(cx, pat),
+                default.is_none_or(|body| !panics(cx, body)),
+            ),
+        }
+    }
+
+    /// The variants of `enumeration` the arms name when a default answers the rest without a
+    /// panic (rules 2 and 4): an unguarded arm taking whole a position at or above a named one.
+    fn answered(&self, cx: &LateContext<'tcx>, enumeration: DefId) -> Vec<DefId> {
+        match self {
+            Read::Match(arms) => {
+                let named = (arms.iter())
+                    .flat_map(|(reading, ..)| reading.names(cx, enumeration))
+                    .collect::<Vec<_>>();
+                let answers = arms.iter().any(|(reading, guarded, body)| {
+                    !guarded
+                        && (reading.whole.iter())
+                            .any(|whole| named.iter().any(|(at, _)| at.starts_with(whole)))
+                        && !panics(cx, body)
+                });
+                if !answers {
+                    return Vec::new();
+                }
+                named.into_iter().map(|(_, variant)| *variant).collect()
+            }
+            Read::Else(reading, answers) if *answers => {
+                reading.names(cx, enumeration).map(|(_, v)| *v).collect()
+            }
+            Read::Else(..) => Vec::new(),
+        }
+    }
+
+    fn readings(&self) -> Vec<&Reading> {
+        match self {
+            Read::Match(arms) => arms.iter().map(|(reading, ..)| reading).collect(),
+            Read::Else(reading, _) => vec![reading],
+        }
+    }
 }
 
 /// Whether `body` ends in `panic!`, `unreachable!`, `unimplemented!` or `todo!` (rule 4).

@@ -89,6 +89,47 @@ fn chained_field(lifted: &Lifted) -> bool {
     !matches!(&lifted.op, R2ILOp::Store) && !matches!(lifted.op, R2ILOp::Copy)
 }
 
+struct Ops {
+    ops: Vec<R2ILOp>,
+}
+
+impl Ops {
+    fn get(&self) -> &R2ILOp {
+        &self.ops[0]
+    }
+}
+
+// A shared-receiver call or an index on one place, with the same arguments, is one place.
+fn chained_call(h: &Ops) -> bool {
+    matches!(h.get(), R2ILOp::Store) || matches!(h.get(), R2ILOp::Copy)
+}
+
+fn chained_index(ops: &[R2ILOp]) -> bool {
+    matches!(ops[0], R2ILOp::Store) || matches!(ops[0], R2ILOp::Copy)
+}
+
+// Different indices are two places.
+fn two_indices(ops: &[R2ILOp]) -> bool {
+    matches!(ops[0], R2ILOp::Store) || matches!(ops[1], R2ILOp::Copy)
+}
+
+// Aliases and sequential statements are no chain: each is graded as a one-variant warning.
+fn aliased(op: &R2ILOp) -> bool {
+    let a = op;
+    let b = op;
+    matches!(a, R2ILOp::Store) || matches!(b, R2ILOp::Copy)
+}
+
+fn sequential(op: &R2ILOp) -> u8 {
+    if let R2ILOp::Store = op {
+        return 1;
+    }
+    if let R2ILOp::Copy = op {
+        return 2;
+    }
+    0
+}
+
 // Two places are two scans, each the warned sibling.
 fn two_places(op: &SSAOp, other: &SSAOp) -> bool {
     matches!(op, SSAOp::Store { .. }) || matches!(other, SSAOp::Call { .. })
@@ -114,6 +155,78 @@ fn pair_of(ops: &[R2ILOp]) -> bool {
     match ops {
         [R2ILOp::Store, R2ILOp::Copy, ..] => true,
         _ => false,
+    }
+}
+
+// The pattern is walked, not the scrutinee's type: an op inside a tuple inside an `Option`.
+fn optional_pair(t: Option<(u8, &R2ILOp)>) -> bool {
+    match t {
+        Some((_, R2ILOp::Store | R2ILOp::Copy)) => true,
+        _ => false,
+    }
+}
+
+fn optional_pair_ref(t: Option<&(u8, R2ILOp)>) -> bool {
+    match t {
+        Some((_, R2ILOp::Store | R2ILOp::Copy)) => true,
+        _ => false,
+    }
+}
+
+// A struct field, a nested tuple, a `Result`, two `Option`s and an enum that is not graded.
+struct Holder {
+    op: R2ILOp,
+}
+
+fn held(h: &Holder) -> bool {
+    match h {
+        Holder { op: R2ILOp::Store } | Holder { op: R2ILOp::Copy } => true,
+        _ => false,
+    }
+}
+
+fn nested_tuple(op: &R2ILOp) -> bool {
+    match ((op, 1u8), 2u8) {
+        ((R2ILOp::Store, _), _) | ((R2ILOp::Copy, _), _) => true,
+        _ => false,
+    }
+}
+
+fn result(op: &R2ILOp) -> bool {
+    match Ok::<&R2ILOp, ()>(op) {
+        Ok(R2ILOp::Store | R2ILOp::Copy) => true,
+        _ => false,
+    }
+}
+
+fn optional_twice(op: Option<Option<&R2ILOp>>) -> bool {
+    match op {
+        Some(Some(R2ILOp::Store | R2ILOp::Copy)) => true,
+        _ => false,
+    }
+}
+
+enum Payload<'a> {
+    Op(&'a SSAOp),
+    Phi,
+}
+
+fn payload(p: Option<(Payload<'_>, u8)>) -> bool {
+    let mut other = false;
+    match p {
+        Some((Payload::Op(SSAOp::Copy { .. }), _)) => {}
+        Some((Payload::Op(SSAOp::Store { .. }), _)) => {}
+        _ => other = true,
+    }
+    other
+}
+
+// Every position the other arms leave open is named: no default answers, nothing is graded.
+fn covered(t: Option<(u8, &R2ILOp)>) -> bool {
+    match t {
+        Some((_, R2ILOp::Store | R2ILOp::Copy)) => true,
+        Some((_, R2ILOp::Nop | R2ILOp::BlockTransfer { .. })) => false,
+        None => false,
     }
 }
 

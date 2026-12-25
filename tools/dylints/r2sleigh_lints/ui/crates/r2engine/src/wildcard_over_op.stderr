@@ -1,31 +1,67 @@
-warning: this catch-all names one `SSAOp` variant and answers the rest; a scan reads the class from its owner
-  --> $DIR/wildcard_over_op.rs:94:5
+warning: this catch-all names one `R2ILOp` variant and answers the rest; a scan reads the class from its owner
+  --> $DIR/wildcard_over_op.rs:113:5
    |
-LL |     matches!(op, SSAOp::Store { .. }) || matches!(other, SSAOp::Call { .. })
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+LL |     matches!(ops[0], R2ILOp::Store) || matches!(ops[1], R2ILOp::Copy)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = note: `#[warn(wildcard_over_one_op)]` on by default
 
+warning: this catch-all names one `R2ILOp` variant and answers the rest; a scan reads the class from its owner
+  --> $DIR/wildcard_over_op.rs:113:40
+   |
+LL |     matches!(ops[0], R2ILOp::Store) || matches!(ops[1], R2ILOp::Copy)
+   |                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this catch-all names one `R2ILOp` variant and answers the rest; a scan reads the class from its owner
+  --> $DIR/wildcard_over_op.rs:120:5
+   |
+LL |     matches!(a, R2ILOp::Store) || matches!(b, R2ILOp::Copy)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this catch-all names one `R2ILOp` variant and answers the rest; a scan reads the class from its owner
+  --> $DIR/wildcard_over_op.rs:120:35
+   |
+LL |     matches!(a, R2ILOp::Store) || matches!(b, R2ILOp::Copy)
+   |                                   ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this catch-all names one `R2ILOp` variant and answers the rest; a scan reads the class from its owner
+  --> $DIR/wildcard_over_op.rs:124:8
+   |
+LL |     if let R2ILOp::Store = op {
+   |        ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this catch-all names one `R2ILOp` variant and answers the rest; a scan reads the class from its owner
+  --> $DIR/wildcard_over_op.rs:127:8
+   |
+LL |     if let R2ILOp::Copy = op {
+   |        ^^^^^^^^^^^^^^^^^^^^^
+
 warning: this catch-all names one `SSAOp` variant and answers the rest; a scan reads the class from its owner
-  --> $DIR/wildcard_over_op.rs:94:42
+  --> $DIR/wildcard_over_op.rs:135:5
+   |
+LL |     matches!(op, SSAOp::Store { .. }) || matches!(other, SSAOp::Call { .. })
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: this catch-all names one `SSAOp` variant and answers the rest; a scan reads the class from its owner
+  --> $DIR/wildcard_over_op.rs:135:42
    |
 LL |     matches!(op, SSAOp::Store { .. }) || matches!(other, SSAOp::Call { .. })
    |                                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 warning: this catch-all names one `SSAOp` variant and answers the rest; a scan reads the class from its owner
-  --> $DIR/wildcard_over_op.rs:122:5
+  --> $DIR/wildcard_over_op.rs:235:5
    |
 LL |     matches!(op, SSAOp::Copy { .. })
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 warning: this catch-all names one `SSAOp` variant and answers the rest; a scan reads the class from its owner
-  --> $DIR/wildcard_over_op.rs:126:8
+  --> $DIR/wildcard_over_op.rs:239:8
    |
 LL |     if let SSAOp::Store { addr, .. } = op { Some(addr) } else { None }
    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 warning: this catch-all names one `R2ILOp` variant and answers the rest; a scan reads the class from its owner
-  --> $DIR/wildcard_over_op.rs:130:5
+  --> $DIR/wildcard_over_op.rs:243:5
    |
 LL | /     match op {
 LL | |         R2ILOp::Store => true,
@@ -58,11 +94,23 @@ error: this catch-all answers every `SSAOp` variant it does not name (in `wildca
 LL |     matches!(op, SSAOp::Store { .. }) || matches!(op, SSAOp::Call { .. })
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+error: this catch-all answers every `R2ILOp` variant it does not name (in `wildcard_over_op[bin]::chained_call`); read the class from its owner's exhaustive list
+  --> $DIR/wildcard_over_op.rs:104:5
+   |
+LL |     matches!(h.get(), R2ILOp::Store) || matches!(h.get(), R2ILOp::Copy)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
 error: this catch-all answers every `R2ILOp` variant it does not name (in `wildcard_over_op[bin]::chained_field`); read the class from its owner's exhaustive list
   --> $DIR/wildcard_over_op.rs:89:5
    |
 LL |     !matches!(&lifted.op, R2ILOp::Store) && !matches!(lifted.op, R2ILOp::Copy)
    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: this catch-all answers every `R2ILOp` variant it does not name (in `wildcard_over_op[bin]::chained_index`); read the class from its owner's exhaustive list
+  --> $DIR/wildcard_over_op.rs:108:5
+   |
+LL |     matches!(ops[0], R2ILOp::Store) || matches!(ops[0], R2ILOp::Copy)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 error: this catch-all answers every `SSAOp` variant it does not name (in `wildcard_over_op[bin]::effectful`); read the class from its owner's exhaustive list
   --> $DIR/wildcard_over_op.rs:21:5
@@ -79,6 +127,15 @@ LL | |     } else if let R2ILOp::Copy = op {
 LL | |         2
 LL | |     } else {
 LL | |         0
+LL | |     }
+   | |_____^
+
+error: this catch-all answers every `R2ILOp` variant it does not name (in `wildcard_over_op[bin]::held`); read the class from its owner's exhaustive list
+  --> $DIR/wildcard_over_op.rs:182:5
+   |
+LL | /     match h {
+LL | |         Holder { op: R2ILOp::Store } | Holder { op: R2ILOp::Copy } => true,
+LL | |         _ => false,
 LL | |     }
    | |_____^
 
@@ -106,12 +163,58 @@ LL | |         _ => false,
 LL | |     }
    | |_____^
 
+error: this catch-all answers every `R2ILOp` variant it does not name (in `wildcard_over_op[bin]::nested_tuple`); read the class from its owner's exhaustive list
+  --> $DIR/wildcard_over_op.rs:189:5
+   |
+LL | /     match ((op, 1u8), 2u8) {
+LL | |         ((R2ILOp::Store, _), _) | ((R2ILOp::Copy, _), _) => true,
+LL | |         _ => false,
+LL | |     }
+   | |_____^
+
+error: this catch-all answers every `R2ILOp` variant it does not name (in `wildcard_over_op[bin]::optional_pair`); read the class from its owner's exhaustive list
+  --> $DIR/wildcard_over_op.rs:163:5
+   |
+LL | /     match t {
+LL | |         Some((_, R2ILOp::Store | R2ILOp::Copy)) => true,
+LL | |         _ => false,
+LL | |     }
+   | |_____^
+
+error: this catch-all answers every `R2ILOp` variant it does not name (in `wildcard_over_op[bin]::optional_pair_ref`); read the class from its owner's exhaustive list
+  --> $DIR/wildcard_over_op.rs:170:5
+   |
+LL | /     match t {
+LL | |         Some((_, R2ILOp::Store | R2ILOp::Copy)) => true,
+LL | |         _ => false,
+LL | |     }
+   | |_____^
+
+error: this catch-all answers every `R2ILOp` variant it does not name (in `wildcard_over_op[bin]::optional_twice`); read the class from its owner's exhaustive list
+  --> $DIR/wildcard_over_op.rs:203:5
+   |
+LL | /     match op {
+LL | |         Some(Some(R2ILOp::Store | R2ILOp::Copy)) => true,
+LL | |         _ => false,
+LL | |     }
+   | |_____^
+
 error: this catch-all answers every `R2ILOp` variant it does not name (in `wildcard_over_op[bin]::pair_of`); read the class from its owner's exhaustive list
-  --> $DIR/wildcard_over_op.rs:114:5
+  --> $DIR/wildcard_over_op.rs:155:5
    |
 LL | /     match ops {
 LL | |         [R2ILOp::Store, R2ILOp::Copy, ..] => true,
 LL | |         _ => false,
+LL | |     }
+   | |_____^
+
+error: this catch-all answers every `SSAOp` variant it does not name (in `wildcard_over_op[bin]::payload`); read the class from its owner's exhaustive list
+  --> $DIR/wildcard_over_op.rs:216:5
+   |
+LL | /     match p {
+LL | |         Some((Payload::Op(SSAOp::Copy { .. }), _)) => {}
+LL | |         Some((Payload::Op(SSAOp::Store { .. }), _)) => {}
+LL | |         _ => other = true,
 LL | |     }
    | |_____^
 
@@ -124,8 +227,17 @@ LL | |         _ => op.clone(),
 LL | |     }
    | |_____^
 
+error: this catch-all answers every `R2ILOp` variant it does not name (in `wildcard_over_op[bin]::result`); read the class from its owner's exhaustive list
+  --> $DIR/wildcard_over_op.rs:196:5
+   |
+LL | /     match Ok::<&R2ILOp, ()>(op) {
+LL | |         Ok(R2ILOp::Store | R2ILOp::Copy) => true,
+LL | |         _ => false,
+LL | |     }
+   | |_____^
+
 error: this catch-all answers every `R2ILOp` variant it does not name (in `wildcard_over_op[bin]::stepped`); read the class from its owner's exhaustive list
-  --> $DIR/wildcard_over_op.rs:99:5
+  --> $DIR/wildcard_over_op.rs:140:5
    |
 LL | /     match (op, down) {
 LL | |         (R2ILOp::Store, true) | (R2ILOp::Copy, false) => true,
@@ -134,7 +246,7 @@ LL | |     }
    | |_____^
 
 error: this catch-all answers every `SSAOp` variant it does not name (in `wildcard_over_op[bin]::wrapped`); read the class from its owner's exhaustive list
-  --> $DIR/wildcard_over_op.rs:106:5
+  --> $DIR/wildcard_over_op.rs:147:5
    |
 LL | /     match (op, deep) {
 LL | |         (SSAOp::Store { .. } | SSAOp::Call { .. }, _) => true,
@@ -151,5 +263,5 @@ LL | |         other => other.writes_memory(),
 LL | |     }
    | |_____^
 
-error: aborting due to 14 previous errors; 5 warnings emitted
+error: aborting due to 23 previous errors; 11 warnings emitted
 
