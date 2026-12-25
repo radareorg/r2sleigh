@@ -224,29 +224,54 @@ def _bit_field_bytes(dwarf, member, base: int) -> tuple[int, int] | None:
     return (base + member.offset, base + member.offset + unit) if unit else None
 
 
+def _subrange_count(bound) -> int | None:
+    """Elements one ``DW_TAG_subrange_type`` states: its count, else its upper bound + 1; None where it states no
+    constant bound, or a lower bound other than C's 0 or a stride, so the extent is not C's."""
+    if any(name in bound.attrs for name in ("DW_AT_byte_stride", "DW_AT_bit_stride")):
+        return None
+    if bound.number("DW_AT_count") is not None:
+        return bound.number("DW_AT_count")
+    if "DW_AT_lower_bound" in bound.attrs and bound.number("DW_AT_lower_bound") != 0:
+        return None
+    upper = bound.number("DW_AT_upper_bound")
+    return None if upper is None else upper + 1
+
+
+def _array_size(dwarf, die) -> int | None:
+    """An array's bytes: the product of every subrange's count (``int a[2][3]`` is 6 elements, not 2) times its
+    element's; 0 for a first dimension of no bound (a flexible array) or of zero elements. None where any bound but the
+    first states no constant, or the element states no size."""
+    if any(name in die.attrs for name in ("DW_AT_byte_stride", "DW_AT_bit_stride")):
+        return None
+    bounds = [child for child in die.children if child.tag == "DW_TAG_subrange_type"]
+    elements = 1 if bounds else 0  # an array of no subrange states no element
+    for index, bound in enumerate(bounds):
+        stated = any(name in bound.attrs for name in ("DW_AT_count", "DW_AT_upper_bound"))
+        if not stated and index == 0:
+            elements = 0  # `T a[]` or `T a[][n]`: no element is stated
+            continue
+        count = _subrange_count(bound) if stated else None
+        if count is None:
+            return None  # a VLA's bound, or an inner dimension of no bound
+        elements *= count
+    if not elements:
+        return 0  # a flexible or zero-length array
+    element = stated_size(dwarf, die.ref("DW_AT_type"))
+    return None if element is None else elements * element
+
+
 def stated_size(dwarf, type_offset: int | None) -> int | None:
-    """The bytes a member's type holds: `dwarf.type`'s size, else its stated byte size, 0 only where DWARF states zero
-    (a byte size of 0, an array of no bound or of zero elements, or of zero-size elements); None where it states none."""
-    size = dwarf.type(type_offset).size
-    if size:
-        return size
+    """The bytes a member's type holds: its stated byte size, an array's from every subrange (`dwarf.type` counts only
+    the first), else `dwarf.type`'s size; 0 only where DWARF states zero; None where it states none."""
     base = dwarf.strip(type_offset)
     die = dwarf.index.get(base) if base is not None else None
     if die is None or die.flag("DW_AT_declaration") or "DW_AT_signature" in die.attrs:
         return None
     if "DW_AT_byte_size" in die.attrs:
         return die.number("DW_AT_byte_size")
-    if die.tag != "DW_TAG_array_type":
-        return None
-    bound = next((child for child in die.children if child.tag == "DW_TAG_subrange_type"), None)
-    count = None if bound is None else bound.number("DW_AT_count")
-    if count is None and bound is not None and bound.number("DW_AT_upper_bound") is not None:
-        count = bound.number("DW_AT_upper_bound") + 1
-    if bound is not None and count is None and ("DW_AT_count" in bound.attrs or "DW_AT_upper_bound" in bound.attrs):
-        return None  # a bound that is no constant (a VLA)
-    if not count:
-        return 0  # a flexible or zero-length array
-    return 0 if stated_size(dwarf, die.ref("DW_AT_type")) == 0 else None
+    if die.tag == "DW_TAG_array_type":
+        return _array_size(dwarf, die)
+    return dwarf.type(type_offset).size or None
 
 
 def members_of(dwarf, struct: int, base: int = 0, prefix: str = "", depth: int = 0) -> tuple[list, list] | None:

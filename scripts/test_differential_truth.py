@@ -835,6 +835,40 @@ class RecoveredTag(unittest.TestCase):
         opaque = self.graph.record("o", 12, [("n", 0, self.I32), ("o", 4, declared), ("m", 8, self.I32)])
         self.assertEqual(self.judge("struct fcn_10_arg0*", "int32_t f_0", "uint32_t f_4", pointer=opaque), "marked")
 
+    def test_a_multidimensional_array_holds_every_dimension_as_cc_lays_it_out(self) -> None:
+        # Codex on #539: `int a[2][3]` is 24 bytes, not the first subrange's 8, so a member at 16 lies inside it.
+        source = "struct S { int a[2][3]; int b; };\nint f(struct S *p) { return p->b + p->a[1][2]; }\n"
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory)
+            (path / "s.c").write_text(source)
+            subprocess.run(["cc", "-g", "-O0", "-c", "s.c", "-o", "s.o"], cwd=path, check=True)
+            dw = dwarf.Dwarf.read(path / "s.o")
+        sub = next(s for s in dw.subprograms() if s.name == "f")
+        pointer = sub.parameters[0].type_offset
+        size, items, _ = sv.pointee_layout(dw, pointer)
+        self.assertEqual((size, [(o, s) for o, s, _, _ in items]), (28, [(0, 24), (24, 4)]))
+
+        def judge(*members: str) -> str:
+            structs = sv.layouts("struct fcn_10_arg0 {\n" + "".join(f"    {m};\n" for m in members) + "};\n")
+            return sv.verdict(ct.decay(ct.from_dwarf(dw, pointer)), ct.parse_type("struct fcn_10_arg0*"), False,
+                              sv.Pointee(dw, pointer, structs))[0]
+
+        self.assertEqual(judge("uint8_t _pad_0[16]", "int32_t f_10"), "marked")
+        self.assertEqual(judge("uint8_t _pad_0[24]", "int32_t f_18"), "correct")
+        self.assertEqual(judge("uint8_t _pad_0[24]", "uint64_t f_18"), "silent")
+
+    def test_an_array_of_an_unbounded_inner_dimension_refuses_the_layout(self) -> None:
+        inner = self.graph.child("DW_TAG_subrange_type")
+        outer = self.graph.child("DW_TAG_subrange_type", upper=1)
+        grid = self.graph.die("DW_TAG_array_type", (outer, inner), type=self.graph.write(self.I32))
+        self.assertIsNone(sv.stated_size(self.graph.dwarf(), grid))
+        unit = self.graph.record("g", 12, [("a", 0, grid), ("n", 8, self.I32)])
+        self.assertEqual(self.judge("struct fcn_10_arg0*", "uint8_t _pad_0[8]", "int32_t f_8", pointer=unit), "marked")
+        flexible = self.graph.die("DW_TAG_array_type", (self.graph.child("DW_TAG_subrange_type"),
+                                                         self.graph.child("DW_TAG_subrange_type", upper=2)),
+                                  type=self.graph.write(self.I32))
+        self.assertEqual(sv.stated_size(self.graph.dwarf(), flexible), 0)
+
     def test_a_stated_zero_size_is_zero_and_a_stated_size_is_kept(self) -> None:
         empty = self.graph.die("DW_TAG_structure_type", name="e", size=0)
         zero = self.graph.record("z0", 8, [("e", 0, empty), ("n", 4, self.I32)])

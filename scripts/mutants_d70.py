@@ -329,6 +329,8 @@ MUTANTS += [
     m("abi-array-aligned-to-one", V, "return None if element is None else (element[0] * ty.count, element[1])", "return None if element is None else (element[0] * ty.count, 1)", (GATE,)),
     m("abi-struct-unpadded", V, "extent = None if UNKNOWN in layout else ((at + strictest - 1) // strictest * strictest, strictest)", "extent = None if UNKNOWN in layout else (at, strictest)", (GATE,)),
     m("abi-struct-aligned-to-one", V, "            strictest = max(strictest, align)\n", "", (GATE,)),
+    m("array-first-dimension-only", V, 'bounds = [child for child in die.children if child.tag == "DW_TAG_subrange_type"]', 'bounds = [child for child in die.children if child.tag == "DW_TAG_subrange_type"][:1]', (GATE,)),
+    m("array-inner-unbounded-flexible", V, "        if not stated and index == 0:", "        if not stated:", (GATE,)),
     m("abi-member-unaligned", V, "            at = (at + align - 1) // align * align\n", "", (GATE,)),
     m("abi-nested-not-flattened", V, "            if nested is not None and not member.group(2).startswith(\"_pad\"):", "            if False:", (GATE,)),
     m("abi-unknown-dropped", V, "                layout.append(UNKNOWN)\n", "", (GATE,)),
