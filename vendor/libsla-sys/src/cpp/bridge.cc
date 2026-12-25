@@ -1,4 +1,5 @@
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
 
 #include "bridge.hh"
@@ -219,6 +220,15 @@ std::unique_ptr<std::vector<ContextTargetProxy>> DecoderProxy::getContextTargets
 /// processor specification's own context.
 bool DecoderProxy::contextCommittedProxy() const {
     return decoder.contextCommitted();
+}
+
+/// The mnemonic of the parse the last p-code decode built, or null where no such parse remains.
+unique_ptr<string> DecoderProxy::getPcodeMnemonicProxy() const {
+    ostringstream mnemonic;
+    if (!decoder.pcodeMnemonic(mnemonic)) {
+        return nullptr;
+    }
+    return unique_ptr<string>(new string(mnemonic.str()));
 }
 
 /// Discard every parser context cached by instruction address while retaining
