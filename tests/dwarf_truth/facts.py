@@ -212,6 +212,17 @@ def pointee_of(dwarf, type_offset: int | None, said: Said | None) -> source_verd
     return source_verdict.Pointee(dwarf, type_offset, said.structs) if said is not None else None
 
 
+def innermost(dwarf, ty: c_types.CType | None, type_offset: int | None) -> tuple[c_types.CType | None, int | None]:
+    """An array's innermost element and its DIE (``int a[2][3]``: ``int``); any other type is its own."""
+    while ty is not None and ty.kind == c_types.ARRAY:
+        ty = ty.target
+    die = dwarf.index.get(dwarf.strip(type_offset)) if type_offset is not None else None
+    while die is not None and die.tag == "DW_TAG_array_type":  # one DIE holds every dimension
+        type_offset = die.ref("DW_AT_type")
+        die = dwarf.index.get(dwarf.strip(type_offset)) if type_offset is not None else None
+    return ty, type_offset
+
+
 def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CType | None, said: Said | None):
     members = truths.struct_members(dwarf, pointer_offset)
     if members is None:
@@ -231,11 +242,24 @@ def member_facts(dwarf, fn: str, where: str, pointer_offset, actual: c_types.CTy
             continue
         exact = [m for m in layout if m[0] == offset and m[1] == size]
         overlap = [m for m in layout if m[0] < offset + size and offset < m[0] + m[1]]
-        if exact and scalar(ty):
+        whole = truths.expressible(dwarf, type_offset, decay=False) if ty is not None and ty.kind == c_types.PTR else ty
+        element, element_offset = innermost(dwarf, whole, type_offset)
+        elements = whole is not None and whole.kind == c_types.ARRAY and scalar(element)
+        width = dwarf.type(element_offset).size if elements else 0
+        inside = all(offset <= m[0] and m[0] + m[1] <= offset + size for m in overlap)
+        if exact and elements:
+            # A layout states an array as its element over the whole extent, so the elements are compared.
+            yield judge_type("struct.member", label, element, exact[0][2], False, pointee_of(dwarf, element_offset, said))
+        elif exact and scalar(ty):
             yield judge_type("struct.member", label, ty, exact[0][2], False, pointee_of(dwarf, type_offset, said))
         elif exact:
             yield Fact("struct.member", "correct", label)
-        elif overlap and not scalar(ty) and all(offset <= m[0] and m[0] + m[1] <= offset + size for m in overlap):
+        elif overlap and elements and width and inside and all((m[0] - offset) % width == 0 and m[1] == width for m in overlap):
+            # Elements of a scalar array stated one by one: each is graded by the element's type.
+            judged = [judge_type("struct.member", label, element, m[2], False, pointee_of(dwarf, element_offset, said))
+                      for m in overlap]
+            yield next((fact for fact in judged if fact.verdict != "correct"), judged[0])
+        elif overlap and not scalar(ty) and inside:
             # Part of an array or a union stated, inside it: what it says of the whole is not graded.
             yield Fact("struct.member", "missing", label)
         elif overlap:

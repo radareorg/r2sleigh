@@ -18,6 +18,7 @@ GATE = "python3 scripts/test_differential_truth.py"
 EQUIV = ("cd tests/equiv && python3 -m unittest test_equiv.RangesTests test_equiv.PlacementTests "
          "test_equiv.FunctionSymbolTests test_equiv.LoadedCodeTests test_equiv.ReferenceTests test_equiv.ContractTests test_equiv.OneGraphTests")
 DECBENCH = "cd tests/decbench && python3 -m unittest test_type_causes"
+DWARF_TRUTH = "python3 -m unittest discover -s tests/dwarf_truth"
 
 C = "scripts/c_types.py"
 G = "scripts/differential_truth.py"
@@ -25,6 +26,7 @@ V = "scripts/source_verdict.py"
 D = "tests/equiv/dwarf.py"
 B = "tests/equiv/r2s_batch.py"
 T = "tests/decbench/type_causes.py"
+F = "tests/dwarf_truth/facts.py"
 
 INT_NAMES = {
     "int8_t": (1, True), "uint8_t": (1, False), "int16_t": (2, True), "uint16_t": (2, False),
@@ -331,6 +333,11 @@ MUTANTS += [
     m("abi-struct-aligned-to-one", V, "            strictest = max(strictest, align)\n", "", (GATE,)),
     m("array-first-dimension-only", V, 'bounds = [child for child in die.children if child.tag == "DW_TAG_subrange_type"]', 'bounds = [child for child in die.children if child.tag == "DW_TAG_subrange_type"][:1]', (GATE,)),
     m("array-inner-unbounded-flexible", V, "        if not stated and index == 0:", "        if not stated:", (GATE,)),
+    m("member-array-whole-decayed", F, "        if exact and elements:", "        if False:", (DWARF_TRUTH,)),
+    m("member-array-elements-unjudged", F, "        elif overlap and elements and width and inside", "        elif False and elements and width and inside", (DWARF_TRUTH,)),
+    m("member-array-element-misaligned", F, "(m[0] - offset) % width == 0 and m[1] == width", "m[1] == width", (DWARF_TRUTH,)),
+    m("member-array-element-any-width", F, "(m[0] - offset) % width == 0 and m[1] == width", "(m[0] - offset) % width == 0", (DWARF_TRUTH,)),
+    m("member-array-first-element-only", F, "            yield next((fact for fact in judged if fact.verdict != \"correct\"), judged[0])", "            yield judged[0]", (DWARF_TRUTH,)),
     m("abi-member-unaligned", V, "            at = (at + align - 1) // align * align\n", "", (GATE,)),
     m("abi-nested-not-flattened", V, "            if nested is not None and not member.group(2).startswith(\"_pad\"):", "            if False:", (GATE,)),
     m("abi-unknown-dropped", V, "                layout.append(UNKNOWN)\n", "", (GATE,)),

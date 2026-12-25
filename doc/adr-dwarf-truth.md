@@ -66,7 +66,8 @@ Read from the debug build, per function placed at a FUNC symbol's start, from gc
 - **structs**: for a parameter or local that is a pointer to a struct, each member's offset, size and type
   (`DW_TAG_member`, `DW_AT_data_member_location`), a nested struct flattened into its members at their outer
   offsets (a layout states scalars, not nesting); arrays and unions stay whole, and a part of one stated inside it
-  is missing, not wrong;
+  is missing, not wrong; an array's extent is every dimension's (`int a[2][3]` is 24 bytes); a scalar array stated
+  whole, or element by element at its element's offsets and width, is graded by its innermost element's type;
 - **globals referenced**: every data object (an `OBJECT` symbol with a DWARF variable at its address) that an
   instruction of the function addresses: on x86-64 the disassembler's resolved `# addr` and absolute operands
   inside a data section, on aarch64 the `R_AARCH64_*` relocations `--emit-relocs` kept. gcc addresses static data

@@ -362,6 +362,52 @@ class MemberTest(unittest.TestCase):
         self.assertEqual(members, {"struct.member: f local p->a": "silently_wrong",
                                    "struct.member: f local p->b": "missing"})
 
+
+class ArrayMemberTest(unittest.TestCase):
+    """An array member holds every dimension as cc lays it out; a scalar array's elements are graded by its element."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        source = ("struct T { short x; short y; };\nstruct S { int a[2][3]; int b; short c[4]; struct T t[2]; };\n"
+                  "int f(struct S *p) { return p->b + p->a[1][2] + p->c[1] + p->t[1].y; }\n"
+                  "struct __attribute__((packed)) P { char x; int a[2]; };\nint g(struct P *q) { return q->a[1]; }\n")
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "s.c").write_text(source)
+            subprocess.run(["cc", "-g", "-O0", "-c", "s.c", "-o", "s.o"], cwd=directory, check=True)
+            cls.dwarf = truths.Dwarf.read(Path(directory) / "s.o")
+        cls.pointer = next(s for s in cls.dwarf.subprograms() if s.name == "f").parameters[0].type_offset
+        cls.packed = next(s for s in cls.dwarf.subprograms() if s.name == "g").parameters[0].type_offset
+
+    def facts(self, *fields: str, pointer: int | None = None) -> dict[str, graded.Fact]:
+        answer = said(structs=graded.layouts("struct fcn_10_arg0 {\n" + "".join(f"    {f};\n" for f in fields) + "};\n"))
+        actual = c_types.parse_type("struct fcn_10_arg0*")
+        at = self.pointer if pointer is None else pointer
+        return {f.label: f for f in graded.member_facts(self.dwarf, "f", "p", at, actual, answer)}
+
+    def members(self, *fields: str) -> dict[str, str]:
+        return {label: fact.verdict for label, fact in self.facts(*fields).items()}
+
+    def test_an_element_inside_a_multidimensional_array_is_graded_by_its_type(self) -> None:
+        # Codex on #539: `a` is 24 bytes, so byte 16 is `a[1][1]`, not padding before `b` at 24.
+        got = self.members("uint8_t _pad_0[16]", "int32_t f_10", "uint8_t _pad_14[4]", "int32_t f_18", "int16_t f_1c[4]")
+        self.assertEqual(got, {"f p->a": "correct", "f p->b": "correct", "f p->c": "correct", "f p->t": "missing"})
+        self.assertEqual(self.members("uint8_t _pad_0[16]", "uint32_t f_10")["f p->a"], "silently_wrong")
+        self.assertEqual(self.members("int32_t f_0", "uint32_t f_4")["f p->a"], "silently_wrong")
+        narrow = self.facts("uint8_t _pad_0[16]", "int16_t f_10")["f p->a"]
+        self.assertEqual((narrow.verdict, narrow.bucket), ("silently_wrong", "misplaced"))
+        # The packed `a` starts at 1: an `int32_t` at 4 straddles `a[0]` and `a[1]`.
+        packed = self.facts("uint8_t _pad_0[4]", "int32_t f_4", pointer=self.packed)
+        self.assertEqual(packed["f p->a"].verdict, "silently_wrong")
+
+    def test_an_array_stated_whole_is_graded_by_its_element(self) -> None:
+        got = self.members("int32_t f_0[6]", "uint8_t _pad_18[4]", "uint16_t f_1c[4]")
+        self.assertEqual(got, {"f p->a": "correct", "f p->b": "missing", "f p->c": "silently_wrong", "f p->t": "missing"})
+        self.assertEqual(self.members("uint32_t f_0[6]")["f p->a"], "silently_wrong")
+
+    def test_a_part_of_an_array_of_structs_stays_wrong_where_it_disagrees(self) -> None:
+        self.assertEqual(self.members("uint8_t _pad_0[38]", "int32_t f_26")["f p->t"], "silently_wrong")
+
+
 class RecoveredTagTest(unittest.TestCase):
     """A pointer to a tag r2s recovered is graded by the layout DWARF states for its pointee (ruling 2026-12-23)."""
 
