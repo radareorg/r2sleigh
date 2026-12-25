@@ -33,6 +33,7 @@ ITEM = re.compile(
     r"\s+(?:r#)?([A-Za-z_]\w*)",
     re.M,
 )
+STANDING = re.compile(r"\bconst\s+STANDING\w*\s*:[^=;]*=\s*&\[")
 TEST_MODULE = re.compile(r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{")
 CODE = (".rs", ".c", ".h", ".cc", ".cpp")
 
@@ -45,6 +46,18 @@ def without_test_modules(text: str) -> str:
         end, depth = m.end(), 1
         while depth and end < len(text):
             depth += {"{": 1, "}": -1}.get(text[end], 0)
+            end += 1
+        text = text[:m.start()] + text[end:]
+    return text
+
+
+def without_standing(text: str) -> str:
+    """`text` with each lint's `const STANDING… = &[ ... ]` cut out, brackets counted: a list of the sites a
+    lint tolerates names them to exempt them, not to use them, so it must not hide one that is unused."""
+    while m := STANDING.search(text):
+        end, depth = m.end(), 1
+        while depth and end < len(text):
+            depth += {"[": 1, "]": -1}.get(text[end], 0)
             end += 1
         text = text[:m.start()] + text[end:]
     return text
@@ -69,7 +82,8 @@ def unused(files: dict[str, str]) -> collections.Counter[Key]:
     tests are inside it: an item only they exercise is still unused API."""
     owners = {path: crate for path in files
               if (crate := owner(path)) is not None and f"{crate}/src/lib.rs" in files}
-    words = {path: set(WORD.findall(text)) for path, text in files.items()}
+    words = {path: set(WORD.findall(without_standing(text) if path.startswith("tools/") else text))
+             for path, text in files.items()}
     outside: dict[str, set[str]] = {}
     for crate in set(owners.values()):
         outside[crate] = set().union(*(w for path, w in words.items() if owners.get(path) != crate))

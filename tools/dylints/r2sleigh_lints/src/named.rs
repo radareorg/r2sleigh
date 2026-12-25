@@ -61,6 +61,7 @@ items! {
     SSAOp: Type "r2ssa::op::SSAOp",
     SSAOpCall: Type "r2ssa::op::SSAOp::Call",
     SSAOpCallInd: Type "r2ssa::op::SSAOp::CallInd",
+    MachineExprKind: Type "r2ssa::machine::MachineExprKind",
     SSAVar: Type "r2ssa::var::SSAVar",
     SSAVarVersion: Field "r2ssa::var::SSAVar::version",
     VarId: Type "r2ssa::value_table::VarId",
@@ -145,6 +146,10 @@ items! {
     OnceLock: Type "std::sync::OnceLock",
     LazyLock: Type "std::sync::LazyLock",
 }
+
+/// The enums built from operations and matched in their place (`WILDCARD_OVER_OP`'s views): no
+/// structural rule finds one, so a new view is unguarded until it is listed here.
+pub const OPERATION_VIEWS: [Known; 1] = [Known::MachineExprKind];
 
 /// The std items the lints name, by diagnostic item: rustc's own name for them.
 pub const DIAGNOSTIC_ITEMS: [&str; 10] = [

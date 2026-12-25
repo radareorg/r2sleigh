@@ -79,6 +79,12 @@ class UnusedTests(unittest.TestCase):
             found = u.unused(u.tracked(root))
         self.assertEqual(sorted(n for _, n in found), ["Unused", "unused_method"])
 
+    def test_a_lints_standing_list_is_no_use(self):
+        standing = 'const STANDING_SCANS: &[(&str, usize)] = &[\n    ("b::uses", 1), ("a::[x]", 2),\n];\n'
+        files = seeded({"tools/lints/src/scale.rs": standing + 'const ITEMS: &[&str] = &["a::Unused"];\n'})
+        found = u.unused({k: v for k, v in files.items() if "/ui/" not in k})
+        self.assertEqual(sorted(n for _, n in found), ["unused_method", "uses"])
+
 
 class RatchetTests(unittest.TestCase):
     def test_a_new_one_rises_and_a_narrowed_one_falls(self):

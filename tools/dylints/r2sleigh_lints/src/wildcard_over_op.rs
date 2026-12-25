@@ -4,19 +4,23 @@
 use std::collections::BTreeMap;
 
 use clippy_utils::diagnostics::span_lint;
-use rustc_data_structures::fx::FxHashMap;
-use rustc_hir::{Arm, Expr, ExprKind, LetStmt, MatchSource, Pat, PatKind};
+use rustc_data_structures::fx::{FxHashMap, FxHashSet};
+use rustc_hir::def::Res;
+use rustc_hir::{
+    Arm, BinOpKind, Expr, ExprKind, HirId, LetStmt, MatchSource, Pat, PatKind, QPath, UnOp,
+};
 use rustc_lint::{LateContext, LateLintPass, LintContext};
 use rustc_middle::ty::{self, Ty};
 use rustc_span::def_id::DefId;
-use rustc_span::sym;
+use rustc_span::hygiene::{ExpnKind, MacroKind};
+use rustc_span::{Symbol, sym};
 
 use crate::function_scale::{Hit, report_against_standing};
-use crate::named::{Known, Named};
+use crate::named::{Known, Named, OPERATION_VIEWS};
 
 rustc_lint::declare_lint!(
-    /// A catch-all over `SSAOp` or `R2ILOp` whose other arms name two or more
-    /// variants and whose default does not panic, outside a function `STANDING` holds (D835).
+    /// A catch-all over an op, an enum it carries or a view whose other arms or chain links
+    /// name two or more variants and whose default does not panic, outside `STANDING` (D835).
     pub WILDCARD_OVER_OP,
     Deny,
     "an op or evidence variant has one classification, its owner's exhaustive list"
@@ -37,9 +41,24 @@ const GRADED: [Known; 2] = [Known::SSAOp, Known::R2ILOp];
 /// The functions whose catch-alls stood when the lint landed, by enum, each held exactly; a row
 /// that ports a function deletes its entry, and an entry that no longer fires is an error.
 const STANDING: &[(&str, &str, usize)] = &[
+    (
+        "r2dec::render::terms::Spell::<'_>::machine_count",
+        "MachineExprKind",
+        1,
+    ),
+    (
+        "r2dec::render::terms::Spell::<'_>::machine_integer",
+        "MachineExprKind",
+        1,
+    ),
     ("r2dec::render::values::Demand::<'d>::statement", "SSAOp", 1),
     ("r2dec::render::values::Values::<'a>::selector", "SSAOp", 1),
     ("r2dec::render::values::Values::<'a>::statement", "SSAOp", 1),
+    (
+        "r2dec::render::values::machine_effectful",
+        "MachineExprKind",
+        1,
+    ),
     ("r2dec::render::values::writes_value", "SSAOp", 1),
     ("r2engine::body::Handles::step", "R2ILOp", 1),
     ("r2engine::native::literal_accesses", "SpaceId", 1),
@@ -75,6 +94,11 @@ const STANDING: &[(&str, &str, usize)] = &[
     ("r2il::validate::semantic_op_name", "R2ILOp", 1),
     ("r2il::validate::validate_op", "R2ILOp", 1),
     ("r2il::validate::validate_op_semantic", "R2ILOp", 1),
+    (
+        "r2rewrite::import::leaf_is_duplicable",
+        "MachineExprKind",
+        1,
+    ),
     (
         "r2sleigh_lift::disasm::constant_control_target",
         "SpaceId",
@@ -138,8 +162,24 @@ const STANDING: &[(&str, &str, usize)] = &[
         "SpaceId",
         1,
     ),
+    ("r2sleigh_lift::internal_control::pointer_step", "R2ILOp", 1),
+    (
+        "r2sleigh_lift::internal_control::repeat_prologue",
+        "R2ILOp",
+        1,
+    ),
     (
         "r2sleigh_lift::internal_control::scan::destination_write",
+        "R2ILOp",
+        1,
+    ),
+    (
+        "r2sleigh_lift::internal_control::scan::index_pass",
+        "R2ILOp",
+        1,
+    ),
+    (
+        "r2sleigh_lift::internal_control::scan::shifting_walk",
         "R2ILOp",
         1,
     ),
@@ -155,6 +195,11 @@ const STANDING: &[(&str, &str, usize)] = &[
     ),
     (
         "r2sleigh_lift::internal_control::skips::is_access",
+        "R2ILOp",
+        1,
+    ),
+    (
+        "r2sleigh_lift::internal_control::transfer_from_repeat",
         "R2ILOp",
         1,
     ),
@@ -193,6 +238,7 @@ const STANDING: &[(&str, &str, usize)] = &[
     ("r2ssa::demand::has_effect", "SSAOp", 1),
     ("r2ssa::division::linear_multiple", "SSAOp", 1),
     ("r2ssa::frame_address::Definitions::of", "SSAOp", 1),
+    ("r2ssa::frame_address::Definitions::step", "SSAOp", 1),
     ("r2ssa::frame_address::accessed_address", "SSAOp", 1),
     (
         "r2ssa::function::forward::<impl function::SSAFunction>::forward_proven_call_return_addresses",
@@ -205,6 +251,7 @@ const STANDING: &[(&str, &str, usize)] = &[
         2,
     ),
     ("r2ssa::function::stack_roots::Flow::of", "SSAOp", 1),
+    ("r2ssa::function::unique_call_site_identity", "R2ILOp", 1),
     ("r2ssa::graph::WalkStops::hold", "SSAOp", 1),
     ("r2ssa::indirect::index_operand", "SSAOp", 1),
     ("r2ssa::indirect::walk_index", "SSAOp", 1),
@@ -229,16 +276,38 @@ const STANDING: &[(&str, &str, usize)] = &[
     ("r2ssa::interproc::is_an_index", "SSAOp", 1),
     ("r2ssa::lanes::Writes::of", "SSAOp", 1),
     (
+        "r2ssa::machine::MachineFunction::validate_arena",
+        "MachineExprKind",
+        2,
+    ),
+    (
+        "r2ssa::machine::MachineFunction::validate_memory_read",
+        "MachineExprKind",
+        1,
+    ),
+    (
+        "r2ssa::machine::MachineFunction::validate_store_addresses",
+        "MachineExprKind",
+        1,
+    ),
+    (
         "r2ssa::machine::lowering::<impl machine::MachineBuilder>::lower_op",
         "SSAOp",
         5,
     ),
+    (
+        "r2ssa::machine::machine_kind_matches_op",
+        "MachineExprKind",
+        1,
+    ),
+    ("r2ssa::machine::machine_kind_matches_op", "SSAOp", 1),
     ("r2ssa::machine::machine_type_matches_op", "SSAOp", 1),
     (
         "r2ssa::machine::memory_access_authorities_match",
         "SSAOp",
         1,
     ),
+    ("r2ssa::machine::operand_leaf_binding", "MachineExprKind", 1),
     (
         "r2ssa::machine_context::collect_raw_call_site_identities",
         "R2ILOp",
@@ -290,6 +359,7 @@ const STANDING: &[(&str, &str, usize)] = &[
     ("r2ssa::reload::clobbers", "SSAOp", 1),
     ("r2ssa::security_cookie::Context::<'_>::elided", "SSAOp", 1),
     ("r2ssa::security_cookie::inert", "SSAOp", 1),
+    ("r2ssa::security_cookie::lane_read", "SSAOp", 1),
     ("r2ssa::security_cookie::reads", "SSAOp", 1),
     (
         "r2ssa::semantic::boundaries::reaching_stack_slot_value",
@@ -359,6 +429,7 @@ const STANDING: &[(&str, &str, usize)] = &[
         "SSAOp",
         1,
     ),
+    ("r2ssa::semantic::predicates::converted_sources", "SSAOp", 1),
     (
         "r2ssa::semantic::predicates::propagate_compare_definitions",
         "SSAOp",
@@ -445,7 +516,7 @@ const STANDING: &[(&str, &str, usize)] = &[
         "SSAOp",
         1,
     ),
-    ("r2types::signedness::condition_carrier_op", "SSAOp", 2),
+    ("r2types::signedness::condition_carrier_op", "SSAOp", 1),
     ("r2types::signedness::infer_scalar_signedness", "SSAOp", 1),
 ];
 
@@ -456,6 +527,8 @@ pub struct WildcardOverOp {
     /// The graded enums this crate loads, with their names: `O(variants × fields)` once a crate.
     graded: FxHashMap<DefId, String>,
     sites: BTreeMap<(String, String), Vec<Hit>>,
+    /// The links of a chain graded at its root.
+    chained: FxHashSet<HirId>,
 }
 
 rustc_lint::impl_lint_pass!(WildcardOverOp => [WILDCARD_OVER_OP, WILDCARD_OVER_ONE_OP]);
@@ -468,14 +541,25 @@ impl<'tcx> LateLintPass<'tcx> for WildcardOverOp {
     }
 
     fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
+        // A chain's root is visited before its links, so a link it graded is skipped here.
+        if self.chained.contains(&expr.hir_id) {
+            return;
+        }
         match expr.kind {
             ExprKind::Match(scrutinee, arms, MatchSource::Normal) => {
                 let site = expr.span.source_callsite();
-                self.check(cx, scrutinee, Arms::Match(arms), site, expr);
+                for graded in self.grade(cx, scrutinee, &[Arms::Match(arms)], expr) {
+                    self.report(cx, graded, site, expr);
+                }
             }
             ExprKind::Let(condition) => {
                 let arms = Arms::Else(condition.pat, else_of(cx, expr));
-                self.check(cx, condition.init, arms, expr.span, expr);
+                for graded in self.grade(cx, condition.init, &[arms], expr) {
+                    self.report(cx, graded, expr.span, expr);
+                }
+            }
+            ExprKind::If(..) | ExprKind::Binary(..) if is_chain_root(cx, expr) => {
+                self.check_chain(cx, expr);
             }
             _ => {}
         }
@@ -484,7 +568,9 @@ impl<'tcx> LateLintPass<'tcx> for WildcardOverOp {
     fn check_local(&mut self, cx: &LateContext<'tcx>, local: &'tcx LetStmt<'tcx>) {
         if let (Some(init), Some(els)) = (local.init, local.els) {
             let arms = Arms::Else(local.pat, els.expr.or(last_statement(els)));
-            self.check(cx, init, arms, local.span, init);
+            for graded in self.grade(cx, init, &[arms], init) {
+                self.report(cx, graded, local.span, init);
+            }
         }
     }
 
@@ -541,45 +627,169 @@ fn else_of<'tcx>(cx: &LateContext<'tcx>, condition: &'tcx Expr<'tcx>) -> Option<
     None
 }
 
-impl WildcardOverOp {
-    fn check<'tcx>(
-        &mut self,
-        cx: &LateContext<'tcx>,
-        scrutinee: &'tcx Expr<'tcx>,
-        arms: Arms<'tcx>,
-        site: rustc_span::Span,
-        at: &'tcx Expr<'tcx>,
-    ) {
-        let filename = format!("{:?}", cx.sess().source_map().span_to_filename(site));
-        if !filename.contains("crates/") || clippy_utils::is_in_test(cx.tcx, at.hir_id) {
-            return;
-        }
-        // Rule 1: the scrutinee is a graded enum, behind references, `Box` and one `Option`.
-        let Some(enumeration) = peeled(cx, cx.typeck_results().expr_ty(scrutinee)) else {
-            return;
-        };
-        let Some(name) = self.graded.get(&enumeration).cloned() else {
-            return;
-        };
-        // Rules 2 and 4: an arm takes the rest and answers without a panic.
-        let (named, defaults) = match arms {
+impl<'tcx> Arms<'tcx> {
+    /// The patterns that name variants of `enumeration`, and whether a default answers the rest
+    /// without a panic (rules 2 and 4).
+    fn split(&self, cx: &LateContext<'tcx>, enumeration: DefId) -> (Vec<&'tcx Pat<'tcx>>, bool) {
+        match *self {
             Arms::Match(arms) => {
                 let (defaulting, naming): (Vec<&Arm<'tcx>>, Vec<_>) = arms
                     .iter()
                     .partition(|arm| defaults_the_rest(cx, arm, enumeration));
                 let answers = defaulting.iter().any(|arm| !panics(cx, arm.body));
-                let named = naming.iter().map(|arm| arm.pat);
-                (variants_of(cx, named, enumeration), answers)
+                (naming.iter().map(|arm| arm.pat).collect(), answers)
             }
-            Arms::Else(pat, default) => (
-                variants_of(cx, [pat], enumeration),
-                default.is_none_or(|body| !panics(cx, body)),
-            ),
-        };
-        // Rule 3: two named variants make a classification; one is the warned sibling.
-        if !defaults || named == 0 {
-            return;
+            Arms::Else(pat, default) => (vec![pat], default.is_none_or(|body| !panics(cx, body))),
         }
+    }
+}
+
+/// Whether `expr` heads a chain: an `if` that is no `else if`, or a `||`/`&&` tree that is no
+/// operand of another and no `if`'s condition (that `if` heads it).
+fn is_chain_root(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
+    let mut child = expr.hir_id;
+    for (id, node) in cx.tcx.hir_parent_iter(expr.hir_id) {
+        let rustc_hir::Node::Expr(parent) = node else {
+            return true;
+        };
+        match parent.kind {
+            ExprKind::If(cond, _, els) => {
+                let is_else = els.is_some_and(|els| els.hir_id == child);
+                return !(is_else || cond.hir_id == child && is_logical(expr));
+            }
+            ExprKind::Block(block, None)
+                if block.stmts.is_empty() && matches!(expr.kind, ExprKind::If(..)) => {}
+            ExprKind::DropTemps(_) | ExprKind::Unary(UnOp::Not, _) if is_logical(expr) => {}
+            ExprKind::Binary(..) if is_logical(parent) && is_logical(expr) => return false,
+            _ => return true,
+        }
+        child = id;
+    }
+    true
+}
+
+fn is_logical(expr: &Expr<'_>) -> bool {
+    matches!(expr.kind, ExprKind::Binary(op, ..) if matches!(op.node, BinOpKind::And | BinOpKind::Or))
+}
+
+/// The `Let` and `match` (a `matches!` expanded) links of a condition, through `||`, `&&` and `!`.
+fn links<'tcx>(expr: &'tcx Expr<'tcx>, out: &mut Vec<&'tcx Expr<'tcx>>) {
+    match expr.kind {
+        ExprKind::DropTemps(inner) | ExprKind::Unary(UnOp::Not, inner) => links(inner, out),
+        ExprKind::Binary(op, left, right) if matches!(op.node, BinOpKind::And | BinOpKind::Or) => {
+            links(left, out);
+            links(right, out);
+        }
+        ExprKind::Let(_) | ExprKind::Match(_, _, MatchSource::Normal) => out.push(expr),
+        _ => {}
+    }
+}
+
+/// The `if` an `else` is, written `else if` or as a block holding only it.
+fn else_if<'tcx>(els: &'tcx Expr<'tcx>) -> Option<&'tcx Expr<'tcx>> {
+    match els.kind {
+        ExprKind::If(..) => Some(els),
+        ExprKind::Block(block, None) if block.stmts.is_empty() => block
+            .expr
+            .filter(|inner| matches!(inner.kind, ExprKind::If(..))),
+        _ => None,
+    }
+}
+
+/// A local and the fields projected from it.
+type Place = (HirId, Vec<Symbol>);
+
+/// The place a scrutinee reads: a local, through `&`, `*` and field projections.
+fn place(mut expr: &Expr<'_>) -> Option<Place> {
+    let mut fields = Vec::new();
+    loop {
+        match expr.kind {
+            ExprKind::AddrOf(_, _, inner)
+            | ExprKind::Unary(UnOp::Deref, inner)
+            | ExprKind::DropTemps(inner) => expr = inner,
+            ExprKind::Field(base, field) => {
+                fields.push(field.name);
+                expr = base;
+            }
+            ExprKind::Path(QPath::Resolved(None, path)) => {
+                let Res::Local(local) = path.res else {
+                    return None;
+                };
+                fields.reverse();
+                return Some((local, fields));
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn scrutinee_of<'tcx>(link: &'tcx Expr<'tcx>) -> &'tcx Expr<'tcx> {
+    match link.kind {
+        ExprKind::Let(condition) => condition.init,
+        ExprKind::Match(scrutinee, ..) => scrutinee,
+        _ => link,
+    }
+}
+
+/// A graded enum a catch-all answers, by name, and how many of its variants the arms name.
+struct Graded {
+    name: String,
+    named: usize,
+}
+
+impl WildcardOverOp {
+    /// Each graded enum the scrutinee holds whose catch-all answers, with the variants the arms
+    /// name together (rules 1 to 4); none outside `crates/` or in tests.
+    fn grade<'tcx>(
+        &self,
+        cx: &LateContext<'tcx>,
+        scrutinee: &'tcx Expr<'tcx>,
+        arms: &[Arms<'tcx>],
+        at: &'tcx Expr<'tcx>,
+    ) -> Vec<Graded> {
+        let filename = format!(
+            "{:?}",
+            cx.sess()
+                .source_map()
+                .span_to_filename(at.span.source_callsite())
+        );
+        // A derive's `match (self, other)` is the compiler's, total by construction.
+        let derived = matches!(
+            at.span.ctxt().outer_expn_data().kind,
+            ExpnKind::Macro(MacroKind::Derive, _)
+        );
+        if derived || !filename.contains("crates/") || clippy_utils::is_in_test(cx.tcx, at.hir_id) {
+            return Vec::new();
+        }
+        let held = positions(cx, cx.typeck_results().expr_ty(scrutinee));
+        let graded = held.into_iter().filter_map(|enumeration| {
+            let name = self.graded.get(&enumeration)?;
+            // A link whose default does not answer is no catch-all; its variants stay out.
+            let answering = (arms.iter())
+                .map(|arms| arms.split(cx, enumeration))
+                .filter(|(_, defaults)| *defaults)
+                .collect::<Vec<_>>();
+            let named = variants_of(
+                cx,
+                answering.into_iter().flat_map(|(pats, _)| pats),
+                enumeration,
+            );
+            (named > 0).then(|| Graded {
+                name: name.clone(),
+                named,
+            })
+        });
+        graded.collect()
+    }
+
+    /// Rule 3: two named variants make a classification; one is the warned sibling.
+    fn report<'tcx>(
+        &mut self,
+        cx: &LateContext<'tcx>,
+        Graded { name, named }: Graded,
+        site: rustc_span::Span,
+        at: &'tcx Expr<'tcx>,
+    ) {
         let body = cx.tcx.hir_enclosing_body_owner(at.hir_id);
         let root = cx.tcx.typeck_root_def_id(body.to_def_id());
         let item = format!("{}::{}", crate_key(cx), cx.tcx.def_path_str(root));
@@ -596,6 +806,55 @@ impl WildcardOverOp {
             hits.push((at.hir_id, site, message));
         }
     }
+
+    /// The chains extension: the links of one `||`/`&&` tree or one `else if` chain on the same
+    /// place are one catch-all; one naming two variants is graded once, at the chain. `O(links)`.
+    fn check_chain<'tcx>(&mut self, cx: &LateContext<'tcx>, root: &'tcx Expr<'tcx>) {
+        let mut found = Vec::new();
+        // An `if let`'s default is the chain's last `else`, `{}` where there is none.
+        let mut default = None;
+        let mut next = Some(root);
+        while let Some(link) = next.take() {
+            match link.kind {
+                ExprKind::If(condition, _, els) => {
+                    links(condition, &mut found);
+                    default = els;
+                    next = els.and_then(else_if);
+                }
+                _ => links(link, &mut found),
+            }
+        }
+        let mut groups: Vec<(Place, Vec<&'tcx Expr<'tcx>>)> = Vec::new();
+        for link in found {
+            let Some(at) = place(scrutinee_of(link)) else {
+                continue;
+            };
+            match groups.iter_mut().find(|(place, _)| *place == at) {
+                Some((_, group)) => group.push(link),
+                None => groups.push((at, vec![link])),
+            }
+        }
+        for (_, group) in groups.into_iter().filter(|(_, group)| group.len() > 1) {
+            let arms = (group.iter())
+                .map(|link| match link.kind {
+                    ExprKind::Let(condition) => Arms::Else(condition.pat, default),
+                    ExprKind::Match(_, arms, _) => Arms::Match(arms),
+                    _ => unreachable!("`links` keeps only `Let` and `match`"),
+                })
+                .collect::<Vec<_>>();
+            let site = root.span.source_callsite();
+            let graded = self.grade(cx, scrutinee_of(group[0]), &arms, root);
+            let classifications = graded.into_iter().filter(|graded| graded.named > 1);
+            let mut classified = false;
+            for graded in classifications {
+                classified = true;
+                self.report(cx, graded, site, root);
+            }
+            if classified {
+                self.chained.extend(group.iter().map(|link| link.hir_id));
+            }
+        }
+    }
 }
 
 /// The crate a `STANDING` path starts with; a binary named as its library is told apart.
@@ -608,8 +867,8 @@ fn crate_key(cx: &LateContext<'_>) -> String {
     }
 }
 
-/// `SSAOp`, `R2ILOp` and every enum a field of one of their variants holds (through references,
-/// `Box`, `Option` and `Vec`), by `DefId`, each with its name.
+/// `SSAOp`, `R2ILOp`, every enum a field of one of their variants holds (through references,
+/// `Box`, `Option` and `Vec`) and the `OPERATION_VIEWS`, by `DefId`, each with its name.
 fn graded(cx: &LateContext<'_>, named: &Named) -> FxHashMap<DefId, String> {
     let mut graded = FxHashMap::default();
     for known in GRADED {
@@ -640,6 +899,13 @@ fn graded(cx: &LateContext<'_>, named: &Named) -> FxHashMap<DefId, String> {
             }
         }
     }
+    // The views extension: an enum built from operations, listed since no rule finds it.
+    for view in OPERATION_VIEWS
+        .into_iter()
+        .flat_map(|view| named.def_ids(view))
+    {
+        graded.insert(view, cx.tcx.item_name(view).to_string());
+    }
     graded
 }
 
@@ -660,11 +926,35 @@ fn peeled(cx: &LateContext<'_>, ty: Ty<'_>) -> Option<DefId> {
     }
 }
 
+/// The enums a pattern on `ty` names variants of (rule 1, the tuple and slice extension): the
+/// peeled type itself, each tuple position, or a slice's or array's element.
+fn positions(cx: &LateContext<'_>, ty: Ty<'_>) -> Vec<DefId> {
+    let ty = ty.peel_refs();
+    let held = match ty.kind() {
+        ty::Tuple(positions) => positions.iter().collect(),
+        ty::Slice(element) | ty::Array(element, _) => vec![*element],
+        _ => vec![ty],
+    };
+    let mut enums = Vec::new();
+    for enumeration in held.into_iter().filter_map(|ty| peeled(cx, ty)) {
+        if !enums.contains(&enumeration) {
+            enums.push(enumeration);
+        }
+    }
+    enums
+}
+
 /// Whether an unguarded arm takes every variant of `enumeration` the others do not name: a
 /// top-level `_` or binding, or one inside a wrapper, as in `Some(_)`.
 fn defaults_the_rest(cx: &LateContext<'_>, arm: &Arm<'_>, enumeration: DefId) -> bool {
     if arm.guard.is_some() {
         return false;
+    }
+    if matches!(
+        arm.pat.kind,
+        PatKind::Wild | PatKind::Binding(_, _, _, None)
+    ) {
+        return true;
     }
     let mut takes = false;
     arm.pat.walk(|pat| {

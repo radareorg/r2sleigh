@@ -18,3 +18,16 @@ pub mod semantic {
         }
     }
 }
+
+pub mod machine {
+    pub struct MachineExprId(pub u32);
+
+    // A view built from operations.
+    pub enum MachineExprKind {
+        Source,
+        Constant,
+        MemoryRead { address: MachineExprId },
+        Arithmetic { left: MachineExprId, right: MachineExprId },
+        Call,
+    }
+}

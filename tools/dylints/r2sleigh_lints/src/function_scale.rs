@@ -100,13 +100,7 @@ const SEQUENCE_SCANS: &[&str] = &["contains", "position", "rposition"];
 const ALLOCATORS: &[&str] = &["with_capacity", "filled", "from_fn", "from_elem", "new"];
 const BLOCK_EDGES: &[&str] = &["successors", "predecessors", "block_addrs"];
 /// A `u64` binding of one of these names holds a block's address.
-const BLOCK_NAMES: &[&str] = &[
-    "block",
-    "successor",
-    "predecessor",
-    "succ",
-    "pred",
-];
+const BLOCK_NAMES: &[&str] = &["block", "successor", "predecessor", "succ", "pred"];
 const KEY_METHODS: &[&str] = &[
     "insert",
     "entry",

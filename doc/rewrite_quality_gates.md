@@ -158,11 +158,18 @@ Reading failures
 - `WILDCARD_OVER_OP` (deny, `wildcard_over_op.rs`; D835's class gate, rules
   1 to 5 of formal-evidence-opsem.md's section): a `match`, `matches!`,
   `if let` or `let … else` on `SSAOp` or `R2ILOp` (through references, `Box`
-  and one `Option`) with an unguarded catch-all whose other arms name two or
-  more variants and whose default does not panic (`panic!`, `unreachable!`,
+  and one `Option`), on the enums their variants carry, or on an
+  `OPERATION_VIEWS` enum of `named.rs` (`MachineExprKind`), with an unguarded
+  catch-all whose other arms name two or more variants and whose default does
+  not panic (`panic!`, `unreachable!`,
   `unimplemented!`, `todo!`), outside tests. The owner files are not exempt and
   no default is excused for calling a method: `_ => op.memory_space()` or
-  `_ => op.clone()` answers every variant added later (S1, S4, S5). The sites
+  `_ => op.clone()` answers every variant added later (S1, S4, S5). The
+  section's three extensions hold: each tuple position and slice element of a
+  scrutinee is graded; the `matches!` and `if let` links of one `||`/`&&` tree
+  or one `else if` chain on the same place are one catch-all, graded at the
+  chain; a view is graded as the operations are. A derive's expansion is not
+  graded. The sites
   standing when it landed are `STANDING`, by enclosing function and enum, each
   held exactly: a new or moved site fails, a removed one fails until its entry
   is lowered or deleted. `WILDCARD_OVER_ONE_OP` warns on the same shape naming

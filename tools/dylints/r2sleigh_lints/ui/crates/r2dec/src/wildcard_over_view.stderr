@@ -1,0 +1,14 @@
+error: this catch-all answers every `MachineExprKind` variant it does not name (in `wildcard_over_view[bin]::effectful`); read the class from its owner's exhaustive list
+  --> $DIR/wildcard_over_view.rs:10:5
+   |
+LL | /     match kind {
+LL | |         MachineExprKind::Source | MachineExprKind::Constant => false,
+LL | |         MachineExprKind::MemoryRead { .. } | MachineExprKind::Call => true,
+LL | |         _ => false,
+LL | |     }
+   | |_____^
+   |
+   = note: `#[deny(wildcard_over_op)]` on by default
+
+error: aborting due to 1 previous error
+

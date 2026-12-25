@@ -65,6 +65,58 @@ fn moves(kind: &r2il::opcode::BlockTransferKind) -> bool {
     }
 }
 
+// A chain on one place is the classification the `match` it avoids would be (chains extension).
+fn chained(op: &SSAOp) -> bool {
+    matches!(op, SSAOp::Store { .. }) || matches!(op, SSAOp::Call { .. })
+}
+
+fn else_if_chain(op: &R2ILOp) -> u8 {
+    if let R2ILOp::Store = op {
+        1
+    } else if let R2ILOp::Copy = op {
+        2
+    } else {
+        0
+    }
+}
+
+struct Lifted {
+    op: R2ILOp,
+}
+
+// Through `&`, `*` and fields, and through `!`.
+fn chained_field(lifted: &Lifted) -> bool {
+    !matches!(&lifted.op, R2ILOp::Store) && !matches!(lifted.op, R2ILOp::Copy)
+}
+
+// Two places are two scans, each the warned sibling.
+fn two_places(op: &SSAOp, other: &SSAOp) -> bool {
+    matches!(op, SSAOp::Store { .. }) || matches!(other, SSAOp::Call { .. })
+}
+
+// A tuple position is graded where it is matched (tuple extension).
+fn stepped(op: &R2ILOp, down: bool) -> bool {
+    match (op, down) {
+        (R2ILOp::Store, true) | (R2ILOp::Copy, false) => true,
+        _ => false,
+    }
+}
+
+fn wrapped(op: &SSAOp, deep: bool) -> bool {
+    match (op, deep) {
+        (SSAOp::Store { .. } | SSAOp::Call { .. }, _) => true,
+        _ => false,
+    }
+}
+
+// So is a slice element.
+fn pair_of(ops: &[R2ILOp]) -> bool {
+    match ops {
+        [R2ILOp::Store, R2ILOp::Copy, ..] => true,
+        _ => false,
+    }
+}
+
 // One named variant is a projection or a one-variant scan: the warned sibling.
 fn is_copy(op: &SSAOp) -> bool {
     matches!(op, SSAOp::Copy { .. })

@@ -212,6 +212,8 @@ crates/r2il/src/opcode.rs source_is_address 1
 crates/r2il/src/temporary.rs TemporariesOverlap 1
 crates/r2il/src/validate.rs ValidationError 1
 crates/r2il/src/validate.rs ValidationIssue 1
+crates/r2il/src/validate.rs validate_op 1
+crates/r2il/src/validate.rs validate_op_semantic 1
 crates/r2rewrite/src/address.rs AddressForm 1
 crates/r2rewrite/src/address.rs address_form 1
 crates/r2rewrite/src/canon.rs clamp_arithmetic_shift_count 1
@@ -388,6 +390,7 @@ crates/r2ssa/src/call_reads.rs count_read 1
 crates/r2ssa/src/call_reads.rs lane_read 1
 crates/r2ssa/src/call_reads.rs reads_none_within 1
 crates/r2ssa/src/cfg.rs CFGEdge 1
+crates/r2ssa/src/cfg.rs DeclaredSuccessors 1
 crates/r2ssa/src/cfg.rs ENTRY_EDGE 1
 crates/r2ssa/src/cfg.rs edge_type 1
 crates/r2ssa/src/cfg.rs from_blocks_with_declared_successors 1
@@ -421,9 +424,12 @@ crates/r2ssa/src/dense.rs union_with 1
 crates/r2ssa/src/dense.rs unmetered 1
 crates/r2ssa/src/domtree.rs compute_with_control 1
 crates/r2ssa/src/domtree.rs iterated_frontier 1
+crates/r2ssa/src/domtree.rs iterated_frontier_with_control 1
 crates/r2ssa/src/domtree.rs strictly_dominates 1
 crates/r2ssa/src/fixpoint.rs Meter 1
+crates/r2ssa/src/fixpoint.rs Solution 1
 crates/r2ssa/src/fixpoint.rs Wto 1
+crates/r2ssa/src/fixpoint.rs forward_on_edges 1
 crates/r2ssa/src/fixpoint.rs is_head 1
 crates/r2ssa/src/fixpoint.rs wto_sparse 1
 crates/r2ssa/src/frame_layout.rs PromotedSlot 1
@@ -529,6 +535,7 @@ crates/r2ssa/src/integrity.rs BoundarySite 1
 crates/r2ssa/src/integrity.rs ScalarWidthRule 1
 crates/r2ssa/src/integrity.rs SsaIntegrityError 1
 crates/r2ssa/src/integrity.rs SsaValueSite 1
+crates/r2ssa/src/integrity.rs validate_ssa_function 1
 crates/r2ssa/src/interproc/mod.rs CallArgObservation 1
 crates/r2ssa/src/interproc/mod.rs InterprocFunctionInput 1
 crates/r2ssa/src/interproc/mod.rs POSITIONS 1
@@ -538,6 +545,7 @@ crates/r2ssa/src/interproc/mod.rs has_current_schema 1
 crates/r2ssa/src/interproc/mod.rs is_upward 1
 crates/r2ssa/src/interproc/mod.rs observe_call_arguments 1
 crates/r2ssa/src/interproc/mod.rs solve_interproc_summary_set 1
+crates/r2ssa/src/interproc/mod.rs solve_prepared_interproc_summary_set 1
 crates/r2ssa/src/interproc/mod.rs span_from_base 1
 crates/r2ssa/src/lanes.rs CallResults 1
 crates/r2ssa/src/lanes.rs MOST_WAYS 1
@@ -550,6 +558,8 @@ crates/r2ssa/src/liveness.rs BLOCK_END 1
 crates/r2ssa/src/liveness.rs ComponentLiveness 1
 crates/r2ssa/src/liveness.rs LiveSegment 1
 crates/r2ssa/src/liveness.rs ValueContent 1
+crates/r2ssa/src/liveness.rs ValueLiveness 1
+crates/r2ssa/src/liveness.rs compute_with_relocations 1
 crates/r2ssa/src/liveness.rs declare_same_content 1
 crates/r2ssa/src/liveness.rs first_interference 1
 crates/r2ssa/src/liveness.rs interferes 2
@@ -641,6 +651,7 @@ crates/r2ssa/src/op.rs InsertOp 1
 crates/r2ssa/src/op.rs OpTransfer 1
 crates/r2ssa/src/op.rs SelectOp 1
 crates/r2ssa/src/op.rs map_sources 1
+crates/r2ssa/src/op.rs memory_space 1
 crates/r2ssa/src/optimize.rs DecompilePrepConfig 1
 crates/r2ssa/src/optimize.rs OptimizationConfig 1
 crates/r2ssa/src/optimize.rs OptimizationStats 1
