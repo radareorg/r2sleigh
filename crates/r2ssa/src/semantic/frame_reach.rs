@@ -221,7 +221,7 @@ fn leaving(
 /// a block's extent is data dependent, so no address places it and it states none here.
 fn access_addresses(op: &SSAOp<ValueId>) -> Vec<(ValueId, SpaceId)> {
     let semantics = op.semantics();
-    match semantics.stated_memory() {
+    match semantics.memory.stated() {
         Some(effect @ crate::MemoryEffect::Cell(_)) => (effect.addresses())
             .map(|(addr, space)| (*addr, space))
             .collect(),
@@ -267,7 +267,8 @@ pub(crate) fn escape_spans(
         // guarded one names its place as a plain one does (WIP-1).
         let semantics = op.semantics();
         let cell = semantics
-            .stated_memory()
+            .memory
+            .stated()
             .and_then(crate::MemoryEffect::cell);
         let Some((address, accessed)) = cell.map(|c| (*c.addr, *c.width)) else {
             continue;

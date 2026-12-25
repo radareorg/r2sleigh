@@ -120,7 +120,7 @@ impl MemoryPlaces {
 /// Whether the instruction is a plain load or store.
 fn plain(graph: &SsaGraph, inst: InstId) -> bool {
     graph.op(inst).is_some_and(|op| {
-        (op.semantics().stated_memory())
+        (op.memory_effect().stated())
             .and_then(crate::MemoryEffect::cell)
             .is_some_and(|cell| cell.is_plain())
     })

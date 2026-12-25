@@ -9,8 +9,7 @@ use super::{AtomicOp, AtomicUpdateOp, BlockTransferOp, OpTransfer, SSAOp};
 /// One operation's effects. Purity and observability are derived from these, never stored.
 #[derive(Debug, Clone)]
 pub struct OpSemantics<'a, V> {
-    /// What it does to memory; an effect the op cannot place is `Unknown`, never `None`.
-    pub(crate) memory: Known<MemoryEffect<'a, V>, UnplacedEffect<'a, V>>,
+    pub(crate) memory: MemoryColumn<'a, V>,
     pub registers: RegisterEffect,
     pub control: ControlEffect<'a, V>,
     /// Whether executing it may fault; a consumer moving or dropping it refuses on all but `Never`.
@@ -27,6 +26,11 @@ pub enum Faults {
     /// A call, a user operation, an allocation or an unknown instruction: not the op's to state.
     Unstated,
 }
+
+/// What an op does to memory: an effect it cannot place is `Unknown`, never `None`; read only
+/// through its gates (OPSEM-6), alone where a reader needs no other column.
+#[derive(Debug, Clone)]
+pub(crate) struct MemoryColumn<'a, V>(Known<MemoryEffect<'a, V>, UnplacedEffect<'a, V>>);
 
 /// A memory effect the operation itself states.
 #[derive(Debug)]
@@ -289,16 +293,16 @@ impl<'a, V> MemoryEffect<'a, V> {
     }
 }
 
-impl<'a, V> OpSemantics<'a, V> {
+impl<'a, V> MemoryColumn<'a, V> {
     /// The memory effect the op states, or `None` where it cannot place one.
-    pub(crate) fn stated_memory(&self) -> Option<&MemoryEffect<'a, V>> {
-        self.memory.value()
+    pub(crate) fn stated(&self) -> Option<&MemoryEffect<'a, V>> {
+        self.0.value()
     }
 
-    /// The memory column through its gate: the stated effect, or why none is placed. `Err(None)`
+    /// Through its gate: the stated effect, or why none is placed. `Err(None)`
     /// is a fact held only on a premise, which a reader treats as an unknown instruction.
     pub(crate) fn placed(&self) -> Result<&MemoryEffect<'a, V>, Option<&UnplacedEffect<'a, V>>> {
-        match &self.memory {
+        match &self.0 {
             Known::Unknown(reason) => Err(Some(reason)),
             held @ Known::Held(_) => held.value().ok_or(None),
         }
@@ -306,7 +310,7 @@ impl<'a, V> OpSemantics<'a, V> {
 
     /// Whether it may write memory no operand names: a user operation or an unknown instruction.
     pub(crate) const fn writes_unstated(&self) -> bool {
-        match self.memory {
+        match self.0 {
             Known::Unknown(
                 UnplacedEffect::UserOperation { .. } | UnplacedEffect::Unimplemented,
             ) => true,
@@ -315,23 +319,10 @@ impl<'a, V> OpSemantics<'a, V> {
         }
     }
 
-    /// Whether it has an effect no one describes, neither a callee's summary nor a user operation's
-    /// named output: an allocation, an unknown instruction, or unnamed registers (`cpuid`).
-    pub(crate) fn is_undescribed(&self) -> bool {
-        match self.memory {
-            Known::Unknown(UnplacedEffect::Allocation | UnplacedEffect::Unimplemented) => true,
-            Known::Unknown(UnplacedEffect::Callee | UnplacedEffect::UserOperation { .. }) => false,
-            Known::Held(_) => {
-                self.registers.reads == RegisterReads::Unstated
-                    || self.registers.writes == RegisterWrites::Unstated
-            }
-        }
-    }
-
     /// Whether memory it cannot place may take or give back its own operands. A callee's are its
     /// arguments, which its call boundary states; an allocation's operand is a size.
     pub(crate) fn unplaced_over_operands(&self) -> bool {
-        match self.memory {
+        match self.0 {
             Known::Unknown(
                 UnplacedEffect::UserOperation { .. } | UnplacedEffect::Unimplemented,
             ) => true,
@@ -342,7 +333,7 @@ impl<'a, V> OpSemantics<'a, V> {
 
     /// Whether memory holds after it what it held before: no write, no ordering, nothing unplaced.
     pub(crate) fn keeps_memory(&self) -> bool {
-        match self.stated_memory() {
+        match self.stated() {
             Some(MemoryEffect::None) => true,
             Some(MemoryEffect::Cell(cell)) => cell.is_plain() && !cell.write.happens(),
             Some(MemoryEffect::Block(_) | MemoryEffect::Order(_)) | None => false,
@@ -350,9 +341,9 @@ impl<'a, V> OpSemantics<'a, V> {
     }
 
     /// Whether it states a read of memory into a register or of a block's extent; `false` also
-    /// where no effect is placed, so a caller asks [`Self::stated_memory`] first (OPSEM-5).
+    /// where no effect is placed, so a caller asks [`Self::stated`] first (OPSEM-5).
     pub(crate) fn states_read(&self) -> bool {
-        match self.stated_memory() {
+        match self.stated() {
             Some(MemoryEffect::Cell(cell)) => cell.read.happens(),
             Some(MemoryEffect::Block(block)) => block.kind.reads_memory(),
             Some(MemoryEffect::None | MemoryEffect::Order(_)) | None => false,
@@ -361,10 +352,25 @@ impl<'a, V> OpSemantics<'a, V> {
 
     /// Whether it states a write of memory; `false` also where no effect is placed (OPSEM-5).
     pub(crate) fn states_write(&self) -> bool {
-        match self.stated_memory() {
+        match self.stated() {
             Some(MemoryEffect::Cell(cell)) => cell.write.happens(),
             Some(MemoryEffect::Block(block)) => block.kind.writes_memory(),
             Some(MemoryEffect::None | MemoryEffect::Order(_)) | None => false,
+        }
+    }
+}
+
+impl<'a, V> OpSemantics<'a, V> {
+    /// Whether it has an effect no one describes, neither a callee's summary nor a user operation's
+    /// named output: an allocation, an unknown instruction, or unnamed registers (`cpuid`).
+    pub(crate) fn is_undescribed(&self) -> bool {
+        match self.memory.0 {
+            Known::Unknown(UnplacedEffect::Allocation | UnplacedEffect::Unimplemented) => true,
+            Known::Unknown(UnplacedEffect::Callee | UnplacedEffect::UserOperation { .. }) => false,
+            Known::Held(_) => {
+                self.registers.reads == RegisterReads::Unstated
+                    || self.registers.writes == RegisterWrites::Unstated
+            }
         }
     }
 
@@ -373,7 +379,7 @@ impl<'a, V> OpSemantics<'a, V> {
     pub(crate) fn computes_from_operands(&self) -> bool {
         self.output_is_effect()
             && self.registers == OPERANDS
-            && matches!(self.stated_memory(), Some(MemoryEffect::None))
+            && matches!(self.memory.stated(), Some(MemoryEffect::None))
     }
 
     /// Whether its only effect is its output and it cannot fault: it may move or go (OPSEM-4).
@@ -391,13 +397,16 @@ impl<'a, V> OpSemantics<'a, V> {
             self.registers.writes,
             RegisterWrites::Output | RegisterWrites::Restored
         );
-        self.keeps_memory() && reads && writes && matches!(self.control, ControlEffect::Falls)
+        self.memory.keeps_memory()
+            && reads
+            && writes
+            && matches!(self.control, ControlEffect::Falls)
     }
 
     /// Whether removing it can change observable behaviour; a plain load counts only when
     /// `preserve_memory_reads`, since a consumer may prove it reads compiler-owned plumbing.
     pub fn is_observable(&self, preserve_memory_reads: bool) -> bool {
-        let memory = match self.stated_memory() {
+        let memory = match self.memory.stated() {
             Some(MemoryEffect::None) => false,
             Some(MemoryEffect::Cell(cell)) => {
                 cell.write.happens() || !cell.is_plain() || preserve_memory_reads
@@ -415,6 +424,7 @@ impl<'a, V> OpSemantics<'a, V> {
 
 impl<V> SSAOp<V> {
     /// What this operation does, from its variant alone. `O(1)`.
+    #[inline(always)]
     pub fn semantics(&self) -> OpSemantics<'_, V> {
         OpSemantics {
             memory: self.memory_effect(),
@@ -425,7 +435,13 @@ impl<V> SSAOp<V> {
     }
 
     /// The memory column: one cell, a block, an ordering, none, or why no place is stated.
-    fn memory_effect(&self) -> Known<MemoryEffect<'_, V>, UnplacedEffect<'_, V>> {
+    #[inline(always)]
+    pub(crate) fn memory_effect(&self) -> MemoryColumn<'_, V> {
+        MemoryColumn(self.memory_known())
+    }
+
+    #[inline(always)]
+    fn memory_known(&self) -> Known<MemoryEffect<'_, V>, UnplacedEffect<'_, V>> {
         let stated = |effect| Known::stated(effect, Evidenced::DECODED);
         let cell = |access| stated(MemoryEffect::Cell(access));
         let (load, store) = (CellAccess::load, CellAccess::store);
@@ -485,7 +501,8 @@ impl<V> SSAOp<V> {
     }
 
     /// The register column: what it reads and writes beyond, or instead of, its named operands.
-    fn register_effect(&self) -> RegisterEffect {
+    #[inline(always)]
+    pub(crate) fn register_effect(&self) -> RegisterEffect {
         let (reads, writes) = match self {
             Self::CallDefine { .. } => (RegisterReads::Operands, RegisterWrites::CallResult),
             Self::CallRestore { .. } => (RegisterReads::Operands, RegisterWrites::Restored),
@@ -513,7 +530,8 @@ impl<V> SSAOp<V> {
 
     /// The faults column. A cell or block access may fault at its address; a callee, a user
     /// operation, an allocation or an unknown instruction is not its own op's to state.
-    fn faults(&self) -> Faults {
+    #[inline(always)]
+    pub(crate) fn faults(&self) -> Faults {
         match self {
             dividing_operation!() => Faults::OnZeroDivisor,
             Self::Load { .. }
@@ -540,7 +558,8 @@ impl<V> SSAOp<V> {
     }
 
     /// The control column: where control goes after it.
-    fn control_effect(&self) -> ControlEffect<'_, V> {
+    #[inline(always)]
+    pub(crate) fn control_effect(&self) -> ControlEffect<'_, V> {
         let transfer = |target, direct, call, conditional, instruction| {
             ControlEffect::Transfer(OpTransfer {
                 target,
@@ -620,7 +639,7 @@ mod tests {
             answer: None,
         })));
         let semantics = fill.semantics();
-        assert!(semantics.states_write() && !semantics.keeps_memory());
+        assert!(semantics.memory.states_write() && !semantics.memory.keeps_memory());
         assert!(!semantics.is_pure() && semantics.is_observable(false));
         let user = ssa_of(R2ILOp::CallOther {
             output: None,
@@ -628,10 +647,10 @@ mod tests {
             inputs: vec![Varnode::register(0x38, 8)],
         });
         let semantics = user.semantics();
-        assert!(semantics.stated_memory().is_none() && !semantics.keeps_memory());
+        assert!(semantics.memory.stated().is_none() && !semantics.memory.keeps_memory());
         // With no output, what it writes no operand names (`syscall` writes RAX).
         assert_eq!(semantics.registers.writes, RegisterWrites::Unstated);
-        assert_eq!(semantics.memory.grade(), r2source::Grade::Unknown);
+        assert_eq!(semantics.memory.0.grade(), r2source::Grade::Unknown);
     }
 
     /// Which ops keep memory, are pure, and may reach memory through their own operands.
@@ -708,9 +727,13 @@ mod tests {
         for (op, keeps, pure, unplaced) in ops {
             let ssa = ssa_of(op.clone());
             let semantics = ssa.semantics();
-            let stated = (semantics.keeps_memory(), semantics.is_pure());
+            let stated = (semantics.memory.keeps_memory(), semantics.is_pure());
             assert_eq!(stated, (keeps, pure), "{op:?}");
-            assert_eq!(semantics.unplaced_over_operands(), unplaced, "{op:?}");
+            assert_eq!(
+                semantics.memory.unplaced_over_operands(),
+                unplaced,
+                "{op:?}"
+            );
         }
     }
 

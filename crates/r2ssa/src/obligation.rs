@@ -973,7 +973,7 @@ impl SemanticObligationInventory {
                 graph
                     .inst(access.id.inst)
                     .is_none_or(|inst| matches!(&inst.payload,
-                    InstPayload::Op(op) if op.semantics().stated_memory()
+                    InstPayload::Op(op) if op.memory_effect().stated()
                         .and_then(crate::MemoryEffect::cell).is_some())),
                 "{:?} is a memory access filed on no cell",
                 access.id
@@ -2084,7 +2084,7 @@ fn seed_direct_obligations(
     let last_input = || graph.inputs(inst.id).last().copied();
     let (mut ordering, mut atomic, mut predicate) = (None, false, None);
     let mut unmodelled = semantics.registers.reads == RegisterReads::Unstated;
-    match semantics.placed() {
+    match semantics.memory.placed() {
         Ok(effect) => match *effect {
             MemoryEffect::None => {}
             // A block operation is not a structured access, so it owns what it reads and writes

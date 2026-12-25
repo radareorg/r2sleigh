@@ -763,7 +763,7 @@ impl<V> SSAOp<V> {
     /// call before them is. Every operation is named, so one added to the enum fails to compile
     /// until it joins a class (ROADMAP D41).
     pub fn transfer(&self) -> Option<OpTransfer<'_, V>> {
-        match self.semantics().control {
+        match self.control_effect() {
             ControlEffect::Transfer(transfer) => Some(transfer),
             ControlEffect::Falls
             | ControlEffect::Unlisted
@@ -1310,7 +1310,7 @@ impl<V> SSAOp<V> {
 
     /// Exact address space touched by a memory operation.
     pub fn memory_space(&self) -> Option<SpaceId> {
-        match self.semantics().stated_memory()? {
+        match self.memory_effect().stated()? {
             MemoryEffect::Cell(cell) => Some(cell.space),
             MemoryEffect::Block(block) => Some(block.space),
             MemoryEffect::None | MemoryEffect::Order(_) => None,
@@ -1568,7 +1568,7 @@ impl<V> SSAOp<V> {
     /// Whether it states where control goes other than the next op; an `Unlisted` op states
     /// nothing, so a reader that needs every edge asks the control column itself.
     pub fn is_control_flow(&self) -> bool {
-        match self.semantics().control {
+        match self.control_effect() {
             ControlEffect::Transfer(_)
             | ControlEffect::Switch { .. }
             | ControlEffect::Return { .. }
@@ -1579,13 +1579,13 @@ impl<V> SSAOp<V> {
 
     /// Returns true if this operation reads from memory.
     pub fn is_memory_read(&self) -> bool {
-        self.semantics().states_read()
+        self.memory_effect().states_read()
     }
 
     /// Whether it may write memory its operands do not name, as [`r2il::R2ILOp::writes_unstated`]
     /// states: `syscall` writes through any address a register holds; see [`OpSemantics`].
     pub fn writes_unstated(&self) -> bool {
-        self.semantics().writes_unstated()
+        self.memory_effect().writes_unstated()
     }
 
     /// Returns true when removing this operation can change observable behavior; see

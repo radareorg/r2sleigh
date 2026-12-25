@@ -1626,7 +1626,7 @@ fn observed_values(
     for inst in &graph.insts {
         let effect = match &inst.payload {
             crate::graph::InstPayload::Op(op) => {
-                inst.output.is_none() || op.semantics().stated_memory().is_none()
+                inst.output.is_none() || op.memory_effect().stated().is_none()
             }
             _ => false,
         };

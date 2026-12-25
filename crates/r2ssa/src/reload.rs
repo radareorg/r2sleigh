@@ -360,7 +360,7 @@ impl Rereads<'_> {
 
 /// Whether the operation may write memory the frame holds, or leave what a load reads unstated.
 fn clobbers(op: &SSAOp<ValueId>) -> bool {
-    !op.semantics().keeps_memory()
+    !op.memory_effect().keeps_memory()
 }
 
 #[cfg(test)]
