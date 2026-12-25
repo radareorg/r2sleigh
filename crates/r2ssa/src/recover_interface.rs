@@ -5694,6 +5694,7 @@ mod tests {
                 unstated_lanes: Box::default(),
                 unstated_carrier: None,
                 fixed_argument_count: Some(arguments.len()),
+                passed: arguments.len(),
                 ignored: Box::default(),
                 reads_bound: Some(crate::call_reads::ReadBound::arity()),
                 variadic_argument_count_evidence: None,

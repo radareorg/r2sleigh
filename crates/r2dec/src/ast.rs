@@ -909,8 +909,11 @@ impl CStmt {
             | Self::Continue
             | Self::Goto(_)
             | Self::Label(_)
-            | Self::Comment(_)
-            | Self::Gap(_) => {}
+            | Self::Comment(_) => {}
+            Self::Gap(marker) => marker
+                .passed
+                .iter_mut()
+                .for_each(|expr| expr.visit_types_mut(f)),
         }
     }
 }
@@ -987,8 +990,8 @@ impl CStmt {
             | Self::Continue
             | Self::Goto(_)
             | Self::Label(_)
-            | Self::Comment(_)
-            | Self::Gap(_) => {}
+            | Self::Comment(_) => {}
+            Self::Gap(marker) => marker.passed.iter().for_each(f),
         }
     }
 
@@ -1065,8 +1068,8 @@ impl CStmt {
             | Self::Continue
             | Self::Goto(_)
             | Self::Label(_)
-            | Self::Comment(_)
-            | Self::Gap(_) => {}
+            | Self::Comment(_) => {}
+            Self::Gap(marker) => marker.passed.iter_mut().for_each(f),
         }
     }
 
@@ -1140,8 +1143,8 @@ impl CStmt {
             | Self::Continue
             | Self::Goto(_)
             | Self::Label(_)
-            | Self::Comment(_)
-            | Self::Gap(_) => {}
+            | Self::Comment(_) => {}
+            Self::Gap(marker) => marker.passed.iter().for_each(|expr| expr.visit_types(f)),
         }
     }
 }
@@ -1646,7 +1649,7 @@ impl std::fmt::Display for CallRefusal {
 }
 
 /// What one marked gap covers and why it is there.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GapMarker {
     /// The refusal that opened the gap.
     pub kind: GapKind,
@@ -1658,6 +1661,9 @@ pub struct GapMarker {
     pub op_idx: usize,
     /// How many graph instructions this one marker accounts for.
     pub ops: usize,
+    /// What a refused call still provably passes, spelled as its residual's arguments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passed: Vec<CExpr>,
 }
 
 impl std::fmt::Display for GapMarker {
@@ -2625,8 +2631,12 @@ fn inspect_stmt_observations<E>(
         | CStmt::Continue
         | CStmt::Goto(_)
         | CStmt::Label(_)
-        | CStmt::Comment(_)
-        | CStmt::Gap(_) => {}
+        | CStmt::Comment(_) => {}
+        CStmt::Gap(marker) => {
+            for expr in &marker.passed {
+                inspect_expr_observations(expr, inspect)?;
+            }
+        }
     }
     Ok(())
 }
@@ -2709,8 +2719,8 @@ pub(crate) fn strip_stmt_observations(stmt: &mut CStmt) {
         | CStmt::Continue
         | CStmt::Goto(_)
         | CStmt::Label(_)
-        | CStmt::Comment(_)
-        | CStmt::Gap(_) => {}
+        | CStmt::Comment(_) => {}
+        CStmt::Gap(marker) => marker.passed.iter_mut().for_each(strip_expr_observations),
     }
 }
 
@@ -2748,6 +2758,36 @@ mod tests {
     /// The names a fixture in this module declares.
     fn test_table() -> std::cell::RefCell<crate::symbol::SymbolTable> {
         std::cell::RefCell::new(crate::symbol::SymbolTable::new())
+    }
+
+    /// A gap's passed arguments are the statement's expressions and types, read and rewritten alike.
+    #[test]
+    fn a_gap_s_passed_arguments_are_its_expressions_and_types() {
+        let word = r2types::CTypeLike::Int {
+            bits: 64,
+            signedness: r2types::Signedness::Unsigned,
+        };
+        let mut gap = CStmt::Gap(GapMarker {
+            kind: GapKind::ValuesNotRendered,
+            origin: "test".to_owned(),
+            block_addr: 0x1000,
+            op_idx: 0,
+            ops: 1,
+            passed: vec![CExpr::cast(word.clone(), CExpr::IntLit(5))],
+        });
+        let (mut exprs, mut types) = (0, Vec::new());
+        gap.visit_exprs(&mut |_| exprs += 1);
+        gap.visit_types(&mut |ty| types.push(ty.clone()));
+        assert_eq!((exprs, types), (1, vec![word]));
+        gap.visit_types_mut(&mut |ty| *ty = r2types::CTypeLike::Void);
+        let passed = |gap: &CStmt| match gap {
+            CStmt::Gap(marker) => marker.passed.clone(),
+            _ => Vec::new(),
+        };
+        let void = CExpr::cast(r2types::CTypeLike::Void, CExpr::IntLit(5));
+        assert_eq!(passed(&gap), vec![void]);
+        gap.visit_exprs_mut(&mut |expr| *expr = CExpr::IntLit(7));
+        assert_eq!(passed(&gap), vec![CExpr::IntLit(7)]);
     }
 
     /// `main` is spelled only for a prototype C allows it; plain `char` is not

@@ -416,6 +416,14 @@ pub(super) fn call_site(artifact: &SsaArtifact, inst: InstId) -> Option<&r2ssa::
     calls.by_id.get(calls.by_inst.get(inst)?)
 }
 
+/// The values a call r2ssa refuses still provably passes, as its boundary states them (§6.3).
+pub(super) fn refused_passed(artifact: &SsaArtifact, inst: InstId) -> Vec<ValueId> {
+    let boundary = (artifact.facts().call_sites.by_inst.get(inst))
+        .and_then(|site| artifact.facts().boundaries.calls.get(site))
+        .filter(|boundary| boundary.refusal.is_some());
+    boundary.map_or_else(Vec::new, |boundary| boundary.passed_values().collect())
+}
+
 /// Why nothing decides the call at `inst` comes back, as r2ssa states it (D797); a call a proof
 /// closes is never one.
 pub(super) fn may_not_return(

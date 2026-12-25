@@ -1195,7 +1195,7 @@ def heap(args):
 
 
 WRITE_ORDERS = ("natural", "o1", "o2", "o3")
-RESIDUAL_CALL = re.compile(r"(r2sleigh_residual_\w+)\(\d+\)")
+RESIDUAL_CALL = re.compile(r"(r2sleigh_residual_\w+)\(\d+(?=[),])")
 TRAILING_COMMENT = re.compile(r"\s*/\*.*?\*/\s*$")
 LABEL = re.compile(r"^\w+:(\s*;)?$")
 CONTROL = ("goto ", "continue;", "break;", "if (", "} else", "else", "for (", "while (", "} while (", "do {",
@@ -1218,7 +1218,7 @@ def leaf_statements(code):
         without_comment = TRAILING_COMMENT.sub("", line)
         if not without_comment.endswith(";") or line.startswith(CONTROL) or LABEL.match(line):
             continue
-        leaves.add(RESIDUAL_CALL.sub(r"\1(N)", line))
+        leaves.add(RESIDUAL_CALL.sub(r"\1(N", line))
     return sorted(leaves)
 
 

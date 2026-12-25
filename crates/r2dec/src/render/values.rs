@@ -501,12 +501,11 @@ impl<'d> Demand<'d> {
                 }
                 self.operand(*val, inst.id);
             }
-            _ if op.is_call() || matches!(op, SSAOp::Branch { .. }) => {
-                let plan = planned.get(inst.id);
-                for argument in plan.into_iter().flat_map(CallPlan::passed_values) {
-                    self.operand(argument, inst.id);
-                }
-            }
+            _ if op.is_call() || matches!(op, SSAOp::Branch { .. }) => match planned.get(inst.id) {
+                Some(plan) => (plan.passed_values()).for_each(|value| self.operand(value, inst.id)),
+                None => (calls::refused_passed(input.artifact(), inst.id).into_iter())
+                    .for_each(|value| self.operand(value, inst.id)),
+            },
             SSAOp::CBranch { cond, .. } => self.operand(*cond, inst.id),
             SSAOp::Switch { selector } => self.operand(*selector, inst.id),
             SSAOp::BlockTransfer(transfer) => {
@@ -1833,6 +1832,15 @@ impl<'a> Values<'a> {
         self.marker(out, (addr, at), inst, self.gap_kind(inst, gap));
     }
 
+    /// The arguments a refused call still passes, spelled, or none where any one is not.
+    fn refused_arguments(&self, inst: InstId) -> Vec<CExpr> {
+        let passed = calls::refused_passed(self.artifact, inst).into_iter();
+        let spelled = passed
+            .map(|value| self.operand(value, inst))
+            .collect::<Option<_>>();
+        spelled.unwrap_or_default()
+    }
+
     /// The gap for an atomic effect C has no statement of, beside the value its text still assigns.
     fn effect_gap(&self, out: &mut Vec<Said>, (addr, at): (u64, u64), inst: InstId) {
         if let Some(slot) = self.effect.borrow_mut().get_mut(inst.0 as usize) {
@@ -1841,11 +1849,18 @@ impl<'a> Values<'a> {
         self.marker(out, (addr, at), inst, GapKind::EffectNotRendered);
     }
 
+    /// A call's gap carries what the refused call still passes, and extends or is extended by none.
     fn marker(&self, out: &mut Vec<Said>, (addr, at): (u64, u64), inst: InstId, kind: GapKind) {
+        let passed = match kind {
+            GapKind::CallNotRendered(_) => self.refused_arguments(inst),
+            _ => Vec::new(),
+        };
         let op_idx = self.graph.op_ordinal(inst).unwrap_or(0);
         if let Some((_, CStmt::Gap(marker), _)) = out.last_mut()
             && marker.op_idx + marker.ops == op_idx
             && marker.kind == kind
+            && marker.passed.is_empty()
+            && passed.is_empty()
         {
             marker.ops += 1;
             return;
@@ -1858,6 +1873,7 @@ impl<'a> Values<'a> {
                 block_addr: addr,
                 op_idx,
                 ops: 1,
+                passed,
             }),
             AssumedSite::default(),
         ));
@@ -3248,6 +3264,7 @@ fn unrendered_copy(to: u64) -> CStmt {
         block_addr: to,
         op_idx: 0,
         ops: 0,
+        passed: Vec::new(),
     })
 }
 

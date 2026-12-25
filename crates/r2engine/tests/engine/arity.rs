@@ -1077,6 +1077,31 @@ fn a_call_writing_a_float_register_its_floor_may_read_stays_a_gap() {
     }
 }
 
+/// A refused floor call still passes what its floor proves: the gap's residual names both values
+/// below the floor, and never states the call itself (shared-analyses §6.3).
+#[test]
+fn a_call_refused_past_its_floor_still_passes_the_floor() {
+    let x86 = [
+        ("d", BASE, 0x0d),
+        ("fp", BASE + 0x10, 0x14),
+        ("fp_past", BASE + 0x30, 0x19),
+    ];
+    for root in [BASE + 0x10, BASE + 0x30] {
+        let text = surveyed(DISPATCH_PAST_A_FLOAT, &x86, root);
+        let gap =
+            (text.lines()).find(|line| line.contains("call to d: its arity is only at least 2"));
+        let gap = gap.unwrap_or_else(|| panic!("a floor gap: {text}"));
+        let passed = gap
+            .trim_start()
+            .split("; /* r2dec gap")
+            .next()
+            .unwrap_or_default();
+        assert!(passed.starts_with("r2sleigh_residual_void("), "{gap}");
+        assert!(passed.ends_with(", (uint64_t)5U, (uint64_t)7U)"), "{gap}");
+        assert!(!text.contains("d(5"), "{text}");
+    }
+}
+
 /// `d` of `DISPATCH_PAST_A_FLOAT`; `g` returns a double in `xmm0`, and `left` calls it, then writes
 /// `edi` and `esi` and calls `d`, `xmm0` holding `g`'s result.
 const DISPATCH_PAST_A_RESULT: &[u8] = &[

@@ -203,16 +203,19 @@ const CAUSES: [&str; 9] = [
 
 /// A residual is written at its site on its line, and says why it is
 /// unproven; a gap also names its marker's kind, which the comment after it
-/// spells.
+/// spells. A refused call's gap passes its proven arguments after the site.
 fn check_residual(label: &str, residual: &Value, text: &[&str]) {
     let at = residual["line"].as_u64().expect("a line") as usize;
     let call = format!(
-        "r2sleigh_residual_{}({})",
+        "r2sleigh_residual_{}({}",
         residual["type"].as_str().expect("a type"),
         residual["site"]
     );
     let line = text.get(at - 1).copied().unwrap_or_default();
-    assert!(line.contains(&call), "{label}: {call} is not on line {at}");
+    let written = [")", ", "]
+        .iter()
+        .any(|then| line.contains(&format!("{call}{then}")));
+    assert!(written, "{label}: {call}) is not on line {at}");
     let cause = residual["cause"].as_str().expect("a cause");
     assert!(CAUSES.contains(&cause), "{label}: {call} has cause {cause}");
     if cause == "gap" {

@@ -383,13 +383,19 @@ impl Helper {
                  \x20   return x;\n\
                  }}\n"
             ),
+            // A gap's residual takes what its refused call still passes after the site.
             Self::Residual(ty) => format!(
-                "static inline {} {name}(uint32_t site)\n\
+                "static inline {} {name}(uint32_t site{})\n\
                  {{\n\
                  \x20   (void)site;\n\
                  \x20   __builtin_trap();\n\
                  }}\n",
-                ty.spelled()
+                ty.spelled(),
+                if ty == ResidualType::Void {
+                    ", ..."
+                } else {
+                    ""
+                },
             ),
             Self::Load(ty) => {
                 let ty = ty.spelled();
