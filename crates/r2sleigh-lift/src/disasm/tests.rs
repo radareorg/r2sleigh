@@ -1858,3 +1858,20 @@ fn each_embedded_profile_indexes_its_own_specification_cell() {
         assert_eq!(profile as usize, index, "{profile:?}");
     }
 }
+
+/// Each of the three decode paths counts one decode: a query that decodes nothing is told by it.
+#[test]
+fn each_decode_path_counts_one_decode() {
+    let x86 = Disassembler::shared_trusted_profile(TrustedSleighProfile::X86_64).expect("x86-64");
+    let mut bytes = vec![0x88, 0xd8];
+    bytes.resize(Disassembler::MIN_BYTES, 0x90);
+    let counted = |run: &dyn Fn()| {
+        let before = super::decodes_here();
+        run();
+        super::decodes_here() - before
+    };
+    let lift = || drop(x86.lift(&bytes, 0x1000).expect("a lift"));
+    let decode = || drop(x86.decode(&bytes, 0x1000, None).expect("a decode"));
+    let native = || drop(x86.disasm_native(&bytes, 0x1000).expect("a spelling"));
+    assert_eq!([counted(&lift), counted(&decode), counted(&native)], [1; 3]);
+}

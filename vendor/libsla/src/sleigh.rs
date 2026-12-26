@@ -1114,14 +1114,18 @@ impl GhidraSleigh {
                 .collect()
         };
         let context_targets = targets(&self.decoder.context_targets());
-        let commits = targets(&self.decoder.context_commits());
+        let context_committed = self.decoder.context_committed();
+        let commits = match context_committed {
+            true => targets(&self.decoder.context_commits()),
+            false => Vec::new(),
+        };
         let fall_through = origin.address.advanced(origin.size as u64);
         Ok(PcodeDisassembly {
             context_after: context.after(&commits, &fall_through),
             origin,
             instructions: output.instructions,
             context_targets,
-            context_committed: self.decoder.context_committed(),
+            context_committed,
         })
     }
 

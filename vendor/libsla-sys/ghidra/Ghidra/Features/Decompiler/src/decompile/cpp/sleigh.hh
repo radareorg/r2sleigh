@@ -189,7 +189,8 @@ public:
   bool contextCommitted(void) const { return contextcommitted; }	///< Did the last oneInstruction() commit context at its fall-through
   const vector<ContextTarget> &contextTargets(void) const { return contexttargets; }	///< The last oneInstruction()'s commits kept out of the database
   const vector<ContextTarget> &contextCommits(void) const { return contextcommits; }	///< The last oneInstruction()'s commits written to the database
-  void invalidateParseCache(void);	///< Forget every parse and the cached context blob; the database stays
+  void invalidateParseCache(void);	///< Forget every parse; the database and the cached context blob stay
+  void invalidateContext(void) { cache->invalidate(); }	///< Forget the cached context blob: the database was written around it
   void rebind(ContextDatabase *c_db);	///< Decode in another context database, keeping the parse cache's storage
   int4 instructionLength(const Address &baseaddr);
   int4 oneInstruction(PcodeEmit &emit,const Address &baseaddr);

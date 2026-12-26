@@ -262,6 +262,9 @@ void DecoderProxy::beginProxy(const Address &addr, rust::Slice<const uint32_t> f
             context->setContextRegion(addr, next, i, fixedMask[i], fixedValue[i] & fixedMask[i]);
         written = true;
     }
+    // An unwritten database still answers from the cached blob, so a run looks its context up once.
+    if (written)
+        decoder.invalidateContext();
     decoder.invalidateParseCache();
 }
 
