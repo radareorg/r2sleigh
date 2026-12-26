@@ -180,7 +180,7 @@ NAME=0x1000005dc
 FILE=tests/fixtures/manual_limits_O2
 CMDS=aa; pdd @ 0x1000005dc
 EXPECT=<<EOF
-r2sleigh_word_u64 _sparse_switch(int32_t arg0, int32_t arg1, int32_t arg2)
+r2sleigh_word_u64 _sparse_switch(int32_t arg0, int32_t arg1, r2sleigh_word_u32 arg2)
 {
     uint32_t tmp_100000600_5_1;
     r2sleigh_unproven_u32 tmp_100000600_9_1;
@@ -2805,7 +2805,7 @@ r2sleigh_word_u64 _main(int32_t arg0, r2sleigh_word_u64* arg1)
     r2sleigh_word_u64 _fnv_fold(r2sleigh_unproven_u64, r2sleigh_unproven_u64);
     r2sleigh_word_u64 _mem_scan2(r2sleigh_unproven_u64, r2sleigh_unproven_u64, r2sleigh_unproven_u32, r2sleigh_unproven_u32);
     r2sleigh_word_u64 _out_param_parse(r2sleigh_word_u8*, struct fcn_1000004e0_arg1*);
-    r2sleigh_word_u64 _sparse_switch(int32_t, int32_t, int32_t);
+    r2sleigh_word_u64 _sparse_switch(int32_t, int32_t, r2sleigh_word_u32);
     r2sleigh_word_u64 _state_machine(r2sleigh_word_u8*);
     r2sleigh_word_u32 _struct_nested_array(void*, int32_t, r2sleigh_unproven_u32);
     r2sleigh_word_u32 _table_walk(r2sleigh_unproven_u64, r2sleigh_word_u8*);
@@ -2868,7 +2868,7 @@ r2sleigh_word_u64 _main(int32_t arg0, r2sleigh_word_u64* arg1)
             x0_10 = _fnv_fold((uint64_t)0x100000cc8U, 3);
             tmp_100000bfc_8_1 = r2sleigh_load_u32((void*)&_manual_sink);
             r2sleigh_store_u32((void*)&_manual_sink, (uint32_t)((uint32_t)x0_10 + (uint32_t)tmp_100000bfc_8_1));
-            x0_12 = _sparse_switch((int32_t)arg0, (int32_t)r2sleigh_load_u32((void*)&_manual_sink), (int32_t)r2sleigh_load_u32((void*)((uint64_t)(frame + 0U) + (uint64_t)24U)));
+            x0_12 = _sparse_switch((int32_t)arg0, (int32_t)r2sleigh_load_u32((void*)&_manual_sink), (uint32_t)r2sleigh_load_u32((void*)((uint64_t)(frame + 0U) + (uint64_t)24U)));
             tmp_100000c18_8_1 = r2sleigh_load_u32((void*)&_manual_sink);
             r2sleigh_store_u32((void*)&_manual_sink, (uint32_t)((uint32_t)x0_12 + (uint32_t)tmp_100000c18_8_1));
             if ((uint8_t)((int32_t)x0_1 <= (int32_t)2U)) {

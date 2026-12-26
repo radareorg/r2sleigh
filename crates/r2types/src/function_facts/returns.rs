@@ -417,8 +417,8 @@ impl ReturnTypeFact {
         let (mut signed, mut unsigned) = (false, false);
         for certificate in &source.certificates().returns {
             let stated = lane(certificate.value).map_or(Evidence::NONE, |value| uses.at(value));
-            signed |= stated.has(Evidence::SIGNED);
-            unsigned |= stated.has(Evidence::UNSIGNED);
+            signed |= stated.signs().has(Evidence::SIGNED);
+            unsigned |= stated.signs().has(Evidence::UNSIGNED);
         }
         let Ok(width) = u8::try_from(bits) else {
             return self;

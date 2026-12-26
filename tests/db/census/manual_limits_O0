@@ -219,7 +219,7 @@ NAME=0x100000824
 FILE=tests/fixtures/manual_limits_O0
 CMDS=aa; pdd @ 0x100000824
 EXPECT=<<EOF
-r2sleigh_word_u32 _sparse_switch(r2sleigh_unproven_u32 arg0, int32_t arg1, int32_t arg2)
+r2sleigh_word_u32 _sparse_switch(r2sleigh_unproven_u32 arg0, int32_t arg1, r2sleigh_word_u32 arg2)
 {
     uint32_t tmp_100000900_5_1;
     r2sleigh_unproven_u32 tmp_100000900_9_1;
@@ -716,7 +716,7 @@ r2sleigh_word_u64 _main(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u64 arg1)
     r2sleigh_word_u64 _fnv_fold(r2sleigh_word_u8*, r2sleigh_unproven_u64);
     r2sleigh_word_u64 _mem_scan2(r2sleigh_word_u8*, r2sleigh_unproven_u64, uint8_t, uint8_t);
     r2sleigh_word_u32 _out_param_parse(r2sleigh_word_u8*, struct fcn_1000005d8_arg1*);
-    r2sleigh_word_u32 _sparse_switch(r2sleigh_unproven_u32, int32_t, int32_t);
+    r2sleigh_word_u32 _sparse_switch(r2sleigh_unproven_u32, int32_t, r2sleigh_word_u32);
     r2sleigh_word_u32 _state_machine(r2sleigh_word_u8*);
     r2sleigh_word_u32 _struct_nested_array(void*, int32_t, r2sleigh_unproven_u32);
     r2sleigh_word_u32 _table_walk(r2sleigh_unproven_u64, r2sleigh_word_u8*);
@@ -790,7 +790,7 @@ r2sleigh_word_u64 _main(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u64 arg1)
             tmp_100000ec4_8_1 = r2sleigh_load_u32((void*)x8_18);
             r2sleigh_store_u32((void*)x8_18, (uint32_t)((uint32_t)x0_9 + (uint32_t)tmp_100000ec4_8_1));
             x8_19 = r2sleigh_load_u64((void*)((uint64_t)(frame + 48U) + (uint64_t)24U));
-            x0_11 = (uint64_t)_sparse_switch((uint32_t)r2sleigh_load_u32((void*)((uint64_t)(frame + 48U) + (uint64_t)120U)), (int32_t)r2sleigh_load_u32((void*)x8_18), (int32_t)x8_19);
+            x0_11 = (uint64_t)_sparse_switch((uint32_t)r2sleigh_load_u32((void*)((uint64_t)(frame + 48U) + (uint64_t)120U)), (int32_t)r2sleigh_load_u32((void*)x8_18), (uint32_t)x8_19);
             x9_12 = r2sleigh_load_u64((void*)(uint64_t)(frame + 24U)); /* r2dec assumed: frame extent (escaped address) */
             tmp_100000ee8_8_1 = r2sleigh_load_u32((void*)x9_12);
             r2sleigh_store_u32((void*)x9_12, (uint32_t)((uint32_t)x0_11 + (uint32_t)tmp_100000ee8_8_1));

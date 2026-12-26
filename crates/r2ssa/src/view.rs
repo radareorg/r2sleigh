@@ -560,6 +560,32 @@ impl SsaGraph {
         }
     }
 
+    /// Whether `value` is `inst`'s output's next value: one operation of that output, at any width.
+    /// O(operands and the resizes between them).
+    pub fn steps(&self, inst: InstId, value: ValueId) -> bool {
+        let held = |mut value: ValueId| {
+            loop {
+                value = self.copied_from(value);
+                match self.def_inst(value).and_then(|def| self.resized_from(def)) {
+                    Some(wider) => value = wider,
+                    None => return value,
+                }
+            }
+        };
+        let output = self.inst(inst).and_then(|inst| inst.output);
+        (self.def_inst(held(value)))
+            .is_some_and(|step| (self.inputs(step).iter()).any(|read| Some(held(*read)) == output))
+    }
+
+    /// The operand `inst`'s output is, computed from it twice: `x & x` and `x | x`, how a register is
+    /// tested against zero.
+    pub fn repeated_from(&self, inst: InstId) -> Option<ValueId> {
+        match self.op(inst)? {
+            SSAOp::IntAnd { a, b, .. } | SSAOp::IntOr { a, b, .. } => (a == b).then_some(*a),
+            _ => None,
+        }
+    }
+
     /// The operand that is a pointer wherever `inst`'s output is one, with the literal added to it:
     /// the one beside a literal or a scaled index. `literal` is the constant a value is proven to be.
     pub(crate) fn displaced_from(
@@ -649,19 +675,19 @@ impl SsaGraph {
         }
     }
 
-    /// [`Self::moves`] an observation reads: a value nothing observes is moved from nowhere, and an
-    /// arm no path reads is left out.
+    /// [`Self::moves`] an observation reads, each with the arm it is of: a value nothing observes is
+    /// moved from nowhere, and an arm no path reads is left out.
     pub(crate) fn read_moves<'a>(
         &'a self,
         inst: InstId,
         dead: &'a crate::deadphi::DeadPhis,
-    ) -> impl Iterator<Item = ValueId> + 'a {
+    ) -> impl Iterator<Item = (usize, ValueId)> + 'a {
         let (first, moved) = self.moved(inst);
         let output = self.inst(inst).and_then(|inst| inst.output);
         let observed = output.is_some_and(|output| !dead.unobserved_values().contains(output));
         (moved.iter().enumerate())
             .filter(move |(at, _)| observed && dead.arm_read(inst, first + at))
-            .map(|(_, value)| *value)
+            .map(|(at, value)| (at, *value))
     }
 }
 
@@ -1586,6 +1612,7 @@ mod tests {
         let add = one(&graph, |op| matches!(op, SSAOp::IntAdd { .. }));
         let sum = graph.inst(add).and_then(|inst| inst.output).expect("a sum");
         assert_eq!(graph.copied_from(sum), sum);
+        assert_eq!(graph.repeated_from(add), None);
         for still in [
             add,
             one(&graph, |op| matches!(op, SSAOp::IntZExt { .. })),

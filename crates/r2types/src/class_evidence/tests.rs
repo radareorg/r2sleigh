@@ -6,7 +6,7 @@ use crate::function_facts::SolvedFunction;
 use r2il::{R2ILBlock, R2ILOp, SpaceId, Varnode};
 use r2ssa::SsaArtifact;
 
-const ALL: [Evidence; 12] = [
+const ALL: [Evidence; 14] = [
     Evidence::SIGNED,
     Evidence::UNSIGNED,
     Evidence::INTEGER,
@@ -19,6 +19,8 @@ const ALL: [Evidence; 12] = [
     Evidence::POINTEE_CONFLICT,
     Evidence::SLOT_SIGNED,
     Evidence::SLOT_UNSIGNED,
+    Evidence::WEAK_SIGNED,
+    Evidence::WEAK_UNSIGNED,
 ];
 
 const WORD: Carrier = Carrier {
@@ -302,6 +304,12 @@ fn a_link_carries_what_its_ends_share() {
         lanes,
     };
     assert_eq!(cell.through(Link::Moved), cell);
+    let merged = cell.through(Link::Merged);
+    assert_eq!((merged.kinds, merged.pointer), (kinds, cell.pointer));
+    let weak = (Lanes::default().with(1, E::WEAK_SIGNED))
+        .with(4, E::FLOAT)
+        .with(8, E::DOUBT);
+    assert_eq!(merged.lanes, weak);
     assert_eq!(cell.through(Link::Displaced), Cell::stated(E::POINTER));
     let read = cell.read_as(4);
     assert_eq!((read.kinds, read.pointer), (kinds, cell.pointer));
@@ -344,6 +352,31 @@ fn slots_of_two_signs_state_no_sign() {
     assert_eq!(unsigned.slot_sign(), Some(Signedness::Unsigned));
     assert_eq!(signed.join(unsigned).slot_sign(), None);
     assert_eq!(Evidence::INTEGER.slot_sign(), None);
+}
+
+/// A merge keeps every kind but the sign, which then proves nothing alone and contradicts a proven
+/// or handed one of the other kind.
+#[test]
+fn a_sign_through_a_merge_contradicts_and_proves_nothing() {
+    use Evidence as E;
+    let signs = [
+        (E::SIGNED, E::SLOT_SIGNED, E::WEAK_SIGNED),
+        (E::UNSIGNED, E::SLOT_UNSIGNED, E::WEAK_UNSIGNED),
+    ];
+    for (own, slot, weak) in signs {
+        for stated in [own, slot, weak, own.join(slot)] {
+            let merged = stated.join(E::INTEGER).join(E::POINTER).merged();
+            assert_eq!(merged, weak.join(E::INTEGER).join(E::POINTER));
+            assert_eq!((merged.signs(), merged.slot_sign()), (E::NONE, None));
+            assert_eq!(merged.sign(), SignFact::Unstated);
+        }
+        for (other, handed, _) in signs {
+            let met = if other == own { own } else { other.join(own) };
+            assert_eq!(other.join(weak).signs(), met);
+            let kept = if other == own { slot.slot_sign() } else { None };
+            assert_eq!(handed.join(weak).slot_sign(), kept);
+        }
+    }
 }
 
 const RDI: u64 = 0;

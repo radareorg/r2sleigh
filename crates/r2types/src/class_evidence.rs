@@ -51,11 +51,17 @@ impl Evidence {
     /// A slot types it a signed integer: a sign no operation of this body reads it at.
     pub(crate) const SLOT_SIGNED: Self = Self(1024);
     pub(crate) const SLOT_UNSIGNED: Self = Self(2048);
+    /// A sign stated of a value this one is merged into, or by a compare no branch reads: it
+    /// contradicts another and proves none.
+    pub(crate) const WEAK_SIGNED: Self = Self(4096);
+    pub(crate) const WEAK_UNSIGNED: Self = Self(8192);
     const CLASSES: Self = (Self::INTEGER.join(Self::POINTER))
         .join(Self::FLOAT)
         .join(Self::RECORD);
     /// What an operation states of the lane it reads, and nothing of a wider carrier.
-    const LANE: Self = (Self::SIGNED.join(Self::UNSIGNED)).join(Self::INTEGER);
+    const LANE: Self = (Self::SIGNED.join(Self::UNSIGNED))
+        .join(Self::WEAK_SIGNED.join(Self::WEAK_UNSIGNED))
+        .join(Self::INTEGER);
 
     pub(crate) const fn join(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -74,16 +80,42 @@ impl Evidence {
     }
 
     pub(crate) fn sign(self) -> SignFact {
-        SignFact::of(self.has(Self::SIGNED), self.has(Self::UNSIGNED))
+        let signs = self.signs();
+        SignFact::of(signs.has(Self::SIGNED), signs.has(Self::UNSIGNED))
+    }
+
+    /// The signs its own uses state, with each weak one that contradicts them.
+    pub(crate) const fn signs(self) -> Self {
+        match self.only(Self::SIGNED.join(Self::UNSIGNED)) {
+            Self::NONE => Self::NONE,
+            stated => stated.join(self.weak()),
+        }
     }
 
     /// The one sign the slots it is handed to type it with.
-    pub(crate) const fn slot_sign(self) -> Option<Signedness> {
-        match (self.has(Self::SLOT_SIGNED), self.has(Self::SLOT_UNSIGNED)) {
+    pub(crate) fn slot_sign(self) -> Option<Signedness> {
+        let weak = self.weak();
+        let signed = self.has(Self::SLOT_SIGNED);
+        let unsigned = self.has(Self::SLOT_UNSIGNED);
+        match (
+            signed || unsigned && weak.has(Self::SIGNED),
+            unsigned || signed && weak.has(Self::UNSIGNED),
+        ) {
             (true, false) => Some(Signedness::Signed),
             (false, true) => Some(Signedness::Unsigned),
             (true, true) | (false, false) => None,
         }
+    }
+
+    /// The weak signs, as signs.
+    const fn weak(self) -> Self {
+        Self(self.only(Self::WEAK_SIGNED.join(Self::WEAK_UNSIGNED)).0 >> 12)
+    }
+
+    /// What is stated of a merged value, of one merged into it: its class, and its signs weakly.
+    const fn merged(self) -> Self {
+        let signs = self.0 | self.0 >> 10;
+        Self(self.0 & !(3 | 3 << 10) | (signs & 3) << 12)
     }
 
     pub(crate) const fn class(self) -> ParameterClass {
@@ -234,6 +266,8 @@ impl Lanes {
 enum Link {
     /// It is that value.
     Moved,
+    /// It is that value on one path and another on the next.
+    Merged,
     /// It is that value's low bits, this many bytes of them.
     Low(u32),
     /// That value, this many bytes wide, is its low bits.
@@ -275,6 +309,11 @@ impl Cell {
         let address = self.kinds.only(Evidence::POINTER);
         match link {
             Link::Moved => self,
+            Link::Merged => Self {
+                kinds: self.kinds.merged(),
+                lanes: Lanes(self.lanes.0.map(Evidence::merged)),
+                ..self
+            },
             Link::Displaced => Self::stated(address),
             Link::Low(bytes) => Self {
                 lanes: self.lanes.with(bytes, self.kinds),
@@ -358,15 +397,24 @@ struct Formal {
 
 /// The `(source, derived)` pairs evidence travels: every move an observation reads, and every
 /// reload with the one value stored where it reads.
-fn links(source: &r2ssa::SsaArtifact) -> Vec<(ValueId, ValueId)> {
+fn links(source: &r2ssa::SsaArtifact) -> Vec<(ValueId, ValueId, Link)> {
     let graph = source.graph();
     let moves = graph.insts.iter().flat_map(|inst| {
+        let first = source.first_moved(inst.id);
+        let link = move |value| match first == Some(graph.copied_from(value))
+            || graph.steps(inst.id, value)
+        {
+            true => Link::Moved,
+            false => Link::Merged,
+        };
         let moved = source.read_moves(inst.id);
-        moved.filter_map(move |value| Some((value, inst.output?)))
+        moved.filter_map(move |value| Some((value, inst.output?, link(value))))
     });
+    let reloads = crate::signature_infer::reload_aliases(source)
+        .map(|(stored, reload)| (stored, reload, Link::Moved));
     moves
-        .chain(crate::signature_infer::reload_aliases(source))
-        .filter(|(source, derived)| graph.var(*source).size == graph.var(*derived).size)
+        .chain(reloads)
+        .filter(|(source, derived, _)| graph.var(*source).size == graph.var(*derived).size)
         .collect()
 }
 
@@ -409,11 +457,12 @@ impl<'a> Stated<'a> {
             sources: IdMap::default(),
             ready: VecDeque::new(),
         };
-        for (value, kinds) in &crate::signedness::operation_evidence_of(source, &links) {
+        let pairs = links.iter().map(|(moved, derived, _)| (*moved, *derived));
+        for (value, kinds) in &crate::signedness::operation_evidence_of(source, pairs) {
             stated.value(value, Cell::stated(*kinds));
         }
-        for (moved, derived) in links {
-            stated.link(derived, moved, Link::Moved);
+        for (moved, derived, link) in links {
+            stated.link(derived, moved, link);
         }
         stated.computed();
         stated.slots(signatures);
@@ -445,6 +494,9 @@ impl<'a> Stated<'a> {
                     None => Link::Low(bytes(output)),
                 };
                 self.link(output, source, link);
+            }
+            if let Some(source) = graph.repeated_from(inst.id) {
+                self.link(output, source, Link::Moved);
             }
             if let Some(base) = self.source.displaced_from(inst.id) {
                 self.link(output, base, Link::Displaced);

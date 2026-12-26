@@ -268,8 +268,9 @@ fn row_of(text: &str, function: &str, index: usize) -> (String, Option<String>) 
     let open = format!("{function}(");
     let header = &text[text.find(&open).expect("a header") + open.len()..];
     let name = format!("arg{index}");
-    let end = (header.find(&format!("{name},")))
-        .or_else(|| header.find(&format!("{name})")))
+    let end = ([",", ")"].iter())
+        .filter_map(|after| header.find(&format!("{name}{after}")))
+        .min()
         .unwrap_or_else(|| panic!("{name} in {text}"));
     let start = header[..end].rfind(", ").map_or(0, |at| at + 2);
     let cause = text
@@ -573,7 +574,8 @@ fn alone(code: &[u8], load: LoadBase) -> String {
     rendering.response.output.into_text()
 }
 
-/// The low half of a parameter keeps its evidence through a copy of the whole and through a merge.
+/// The low half of a parameter keeps its evidence through a copy of the whole, and all but the sign
+/// through a merge.
 #[test]
 fn a_lane_carries_its_evidence_through_copies_and_merges() {
     const SHIFT: &[u8] = &[0xc1, 0xf8, 0x03, 0xc3]; // sar eax, 3; ret
@@ -581,10 +583,11 @@ fn a_lane_carries_its_evidence_through_copies_and_merges() {
     let wide: &[u8] = &[0x48, 0x89, 0xf8, 0x85, 0xd2, 0x74, 0x03, 0x48, 0x89, 0xf0]; // rax = ...
     let copied: &[u8] = &[0x48, 0x89, 0xf9, 0x89, 0xc8]; // mov rcx, rdi; mov eax, ecx
     let signed = ("int32_t".to_owned(), None);
-    for (body, formals) in [(merged, 2), (wide, 2), (copied, 1)] {
+    let word = (WORD.0.to_owned(), None);
+    for (body, formals, row) in [(merged, 2, &word), (wide, 2, &word), (copied, 1, &signed)] {
         let text = alone(&[body, SHIFT].concat(), LoadBase::Slid);
         for index in 0..formals {
-            assert_eq!(row_of(&text, "probe", index), signed, "{text}");
+            assert_eq!(row_of(&text, "probe", index), *row, "{text}");
         }
     }
 }

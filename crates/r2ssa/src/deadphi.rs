@@ -883,7 +883,10 @@ mod tests {
             .map(|inst| inst.id)
             .find(|inst| graph.moves(*inst).len() == 2)
             .expect("a select");
-        let moved = |dead: &DeadPhis| graph.read_moves(inst, dead).collect::<Vec<_>>();
+        let moved = |dead: &DeadPhis| {
+            let moved = graph.read_moves(inst, dead);
+            moved.map(|(_, value)| value).collect::<Vec<_>>()
+        };
         assert_eq!(moved(&DeadPhis::default()), graph.moves(inst));
         for (input_idx, read) in [(1, 1), (2, 0)] {
             let unread = DeadPhis {
@@ -928,5 +931,69 @@ mod tests {
             .expect("the stored select");
         let moved = artifact.read_moves(select).collect::<Vec<_>>();
         assert_eq!(moved, graph.moves(select));
+        assert_eq!(artifact.first_moved(select), None);
+    }
+
+    /// A loop's header first holds the value every way in brings, then its step; a join of two
+    /// values holds neither.
+    #[test]
+    fn a_header_is_first_what_enters_the_loop() {
+        let (value, flag) = (r2il::Varnode::register(0, 8), r2il::Varnode::register(8, 1));
+        let to = |at| r2il::Varnode::constant(at, 8);
+        let add = |by| r2il::R2ILOp::IntAdd {
+            dst: value.clone(),
+            a: value.clone(),
+            b: r2il::Varnode::constant(by, 8),
+        };
+        let test = |target| r2il::R2ILOp::CBranch {
+            target,
+            cond: flag.clone(),
+        };
+        let store = r2il::R2ILOp::Store {
+            space: r2il::SpaceId::Ram,
+            addr: r2il::Varnode::register(0x10, 8),
+            val: value.clone(),
+            ordering: r2il::AccessOrdering::Plain,
+        };
+        let end = r2il::R2ILOp::Return {
+            target: r2il::Varnode::register(0x18, 8),
+        };
+        let first = |bodies: &[(u64, Vec<r2il::R2ILOp>)], at: u64| {
+            let blocks = (bodies.iter())
+                .map(|(addr, ops)| {
+                    let mut block = r2il::R2ILBlock::new(*addr, 4);
+                    ops.iter().cloned().for_each(|op| block.push(op));
+                    block
+                })
+                .collect::<Vec<_>>();
+            let artifact = crate::SsaArtifact::raw(&blocks, None).expect("raw SSA builds");
+            let graph = artifact.graph();
+            let merge = (graph.insts.iter())
+                .find(|inst| {
+                    let here = graph
+                        .block(inst.block)
+                        .is_some_and(|block| block.addr == at);
+                    here && graph.moves(inst.id).len() == 2
+                })
+                .expect("a merge of the value");
+            let steps = (graph.inputs(merge.id).iter()).filter(|arm| graph.steps(merge.id, **arm));
+            let first = artifact.first_moved(merge.id);
+            (
+                first.map(|first| graph.def_inst(first).is_none()),
+                steps.count(),
+            )
+        };
+        let looped = [
+            (0x1000, vec![r2il::R2ILOp::Branch { target: to(0x1004) }]),
+            (0x1004, vec![store.clone(), add(1), test(to(0x1004))]),
+            (0x1008, vec![end.clone()]),
+        ];
+        assert_eq!(first(&looped, 0x1004), (Some(true), 1));
+        let joined = [
+            (0x1000, vec![test(to(0x1008))]),
+            (0x1004, vec![add(1)]),
+            (0x1008, vec![store, end]),
+        ];
+        assert_eq!(first(&joined, 0x1008), (None, 0));
     }
 }

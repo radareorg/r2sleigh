@@ -614,7 +614,7 @@ impl<'a> EvidenceBuilder<'a> {
                 (Evidence::UNSIGNED, Signedness::Unsigned),
             ] {
                 let ty = CTypeLike::Int { bits, signedness };
-                if evidence.has(kind)
+                if evidence.signs().has(kind)
                     && let Some(spelled) = self.intern_spelled(&ty)
                 {
                     self.bound(EvidenceNode::Value(value), spelled);

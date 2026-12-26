@@ -1716,7 +1716,27 @@ impl SsaArtifact {
         &self,
         inst: crate::graph::InstId,
     ) -> impl Iterator<Item = crate::graph::ValueId> + '_ {
-        self.graph().read_moves(inst, &self.unobserved_merges)
+        (self.graph().read_moves(inst, &self.unobserved_merges)).map(|(_, value)| value)
+    }
+
+    /// The one value `inst`'s output is wherever it is first read: what every way into a loop's
+    /// header brings, and none where paths or a select merge two values. O(arms).
+    pub fn first_moved(&self, inst: crate::graph::InstId) -> Option<crate::graph::ValueId> {
+        let graph = self.graph();
+        let crate::graph::GraphInst { block, payload, .. } = graph.inst(inst)?;
+        let at = |block: &crate::graph::BlockId| graph.block(*block).map(|block| block.addr);
+        let returns = |arm: usize| match payload {
+            crate::graph::InstPayload::Phi { predecessors } => (predecessors.get(arm))
+                .and_then(at)
+                .zip(at(block))
+                .is_some_and(|(from, to)| self.function().domtree().is_back_edge(from, to)),
+            crate::graph::InstPayload::Op(_) => false,
+        };
+        let mut entering = (graph.read_moves(inst, &self.unobserved_merges))
+            .filter(|(arm, _)| !returns(*arm))
+            .map(|(_, value)| graph.copied_from(value));
+        let first = entering.next()?;
+        entering.all(|value| value == first).then_some(first)
     }
 
     /// Whether `value` is narrower than the machine's addresses, or extended from below their width:

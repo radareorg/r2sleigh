@@ -137,11 +137,11 @@ fn afv_states_each_slot_s_fate_in_the_one_frame_model() {
     assert!(pdd(fixture, "0x401764").contains("uint8_t frame[568];"));
 }
 
-/// `afv` types a promoted slot as `pdd` declares its value: unproven where nothing states a type,
-/// `uint32_t` where an unsigned compare does (D876).
+/// `afv` types a promoted slot as `pdd` declares its values: `uint32_t` where every one is, and
+/// unproven where nothing states a type or two of them are declared apart (D876).
 #[test]
 fn afv_types_a_promoted_slot_as_pdd_declares_it() {
-    let mut spelled = BTreeSet::new();
+    let (mut spelled, mut apart) = (BTreeSet::new(), false);
     for function in ["0x401cf8", "0x4019ec"] {
         let text = pdd("shapes_gcc_x64_O0", function);
         for line in afv("shapes_gcc_x64_O0", function).lines() {
@@ -155,12 +155,21 @@ fn afv_types_a_promoted_slot_as_pdd_declares_it() {
             let declared = (text.lines())
                 .filter_map(|line| line.trim().strip_suffix(';')?.rsplit_once(' '))
                 .filter(|(_, local)| local.starts_with(&format!("{name}_")));
-            for (declared, _) in declared.filter(|(ty, _)| !ty.contains('=')) {
-                assert_eq!(ty, declared, "{function} {line}\n{text}");
-                spelled.insert(ty.to_owned());
+            let declared = (declared.map(|(ty, _)| ty).filter(|ty| !ty.contains('=')))
+                .collect::<BTreeSet<_>>();
+            match declared.iter().collect::<Vec<_>>()[..] {
+                [] => {}
+                [one] => assert_eq!(ty, *one, "{function} {line}\n{text}"),
+                _ => assert!(
+                    ty.starts_with("r2sleigh_unproven_u"),
+                    "{function} {line}\n{text}"
+                ),
             }
+            apart |= declared.len() > 1;
+            spelled.extend(declared.iter().map(|ty| (*ty).to_owned()));
         }
     }
     let both = ["r2sleigh_unproven_u32", "uint32_t"];
     assert!(both.iter().all(|ty| spelled.contains(*ty)), "{spelled:?}");
+    assert!(apart, "a slot of two declarations is compared");
 }

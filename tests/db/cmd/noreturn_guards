@@ -11,13 +11,13 @@ pdd @ sym.checked_sum
 pdd @ sym.nested
 EOF
 EXPECT=<<EOF
-r2sleigh_result_u32 checked_sum(r2sleigh_word_u32* arg0, r2sleigh_unproven_u32 arg1, r2sleigh_word_u32* arg2)
+r2sleigh_result_u32 checked_sum(r2sleigh_word_u32* arg0, int32_t arg1, r2sleigh_word_u32* arg2)
 {
     __attribute__((noreturn)) void exit(int32_t);
 
     r2sleigh_unproven_u32 tmp_11aa_0_1;
 
-    /* r2dec proof: no individual construct is marked; 20 source obligations: 13 rendered, 7 elided, 0 refused; 5 statements rendered; 1 callee prototype supplied by the source; the result is unproven (Written): 1 unproven-return carried; parameter 1 is unproven (NoClassEvidence) */
+    /* r2dec proof: no individual construct is marked; 20 source obligations: 13 rendered, 7 elided, 0 refused; 5 statements rendered; 1 callee prototype supplied by the source; the result is unproven (Written): 1 unproven-return carried */
     {
         if ((uint8_t)((int32_t)arg1 < (int32_t)0U)) {
             exit(2);

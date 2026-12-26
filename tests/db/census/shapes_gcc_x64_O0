@@ -1070,9 +1070,9 @@ NAME=0x00401cf8
 FILE=tests/coverage/pinned/shapes_gcc_x64_O0
 CMDS=aa; pdd @ 0x00401cf8
 EXPECT=<<EOF
-r2sleigh_word_u64 shape_signed_divmod(r2sleigh_word_u64 arg0, int64_t arg1)
+r2sleigh_word_u64 shape_signed_divmod(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
 {
-    uint64_t stack_m48_1;
+    r2sleigh_unproven_u64 stack_m48_1;
     uint64_t stack_m48_2;
     __uint128_t tmp_401d4a_0_1;
     uint64_t rdx_1;
@@ -1092,7 +1092,7 @@ r2sleigh_word_u64 shape_signed_divmod(r2sleigh_word_u64 arg0, int64_t arg1)
     __uint128_t tmp_401d5a_50_1;
     __uint128_t tmp_401d5a_70_1;
     r2sleigh_unproven_u64 rdx_4;
-    uint32_t stack_m64_1;
+    r2sleigh_unproven_u32 stack_m64_1;
     uint32_t stack_m64_2;
     uint64_t tmp_401d97_c_1;
     uint64_t tmp_401d97_2c_1;
@@ -1109,7 +1109,7 @@ r2sleigh_word_u64 shape_signed_divmod(r2sleigh_word_u64 arg0, int64_t arg1)
 
     /* r2dec proof: 4 constructs are marked below; 119 source obligations: 106 rendered, 7 elided, 0 refused, 6 residual; 43 statements rendered; a call reads the result (assuming ub-free) */
     {
-        stack_m48_1 = (uint8_t)((uint64_t)arg1 != (uint64_t)0U) ? (uint64_t)arg1 : (uint64_t)-0x7;
+        stack_m48_1 = (uint8_t)((uint64_t)arg1 != (uint64_t)0U) ? arg1 : (uint64_t)-0x7;
         {
             if ((uint8_t)((uint64_t)((uint64_t)stack_m48_1 + (uint64_t)1U) != (uint64_t)0U)) {
                 stack_m48_2 = stack_m48_1;
@@ -1560,7 +1560,7 @@ r2sleigh_word_u32 fcn_402206(void)
     r2sleigh_word_u64 shape_pointer_to_pointer(r2sleigh_unproven_u64, r2sleigh_unproven_u64);
     r2sleigh_word_u64 shape_recurse_direct(r2sleigh_unproven_u32, r2sleigh_unproven_u64);
     r2sleigh_word_u64 shape_recurse_mutual(r2sleigh_unproven_u32, r2sleigh_unproven_u64);
-    r2sleigh_word_u64 shape_signed_divmod(r2sleigh_word_u64, int64_t);
+    r2sleigh_word_u64 shape_signed_divmod(r2sleigh_word_u64, r2sleigh_word_u64);
     r2sleigh_word_u64 shape_stack_buffer(r2sleigh_unproven_u64, r2sleigh_unproven_u8);
     r2sleigh_word_u64 shape_struct_array(r2sleigh_unproven_u32, r2sleigh_unproven_u32);
     r2sleigh_word_u64 shape_struct_pointer(r2sleigh_unproven_u64, r2sleigh_unproven_u64);
@@ -1655,7 +1655,7 @@ r2sleigh_word_u32 fcn_402206(void)
         printf("%016llx\n", rax_36);
         tmp_40237b_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 24U));
         tmp_40237f_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 16U));
-        rax_40 = shape_signed_divmod(tmp_40237f_8_1, (int64_t)tmp_40237b_8_1);
+        rax_40 = shape_signed_divmod(tmp_40237f_8_1, tmp_40237b_8_1);
         printf("%016llx\n", rax_40);
         tmp_4023a0_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 24U));
         tmp_4023a4_8_1 = r2sleigh_load_u64((void*)(uint64_t)(frame + 16U));

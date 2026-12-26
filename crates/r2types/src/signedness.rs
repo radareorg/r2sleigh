@@ -15,7 +15,7 @@ use crate::class_evidence::Evidence;
 /// is a literal; `pointer_bytes` is a data pointer's width. Linear in the operations and the links.
 pub(crate) fn operation_evidence<'a, V: DenseId + 'a>(
     operations: impl IntoIterator<Item = (&'a SSAOp<V>, bool)>,
-    links: &[(V, V)],
+    links: impl IntoIterator<Item = (V, V)>,
     returned: impl IntoIterator<Item = V>,
     pointer_bytes: u32,
     facts: impl Fn(V) -> (u32, bool),
@@ -39,11 +39,11 @@ pub(crate) fn operation_evidence<'a, V: DenseId + 'a>(
         match op {
             SSAOp::IntZExt { src, .. } if !conventional => seed(*src, UNSIGNED),
             SSAOp::IntSExt { src, .. } => seed(*src, SIGNED),
-            // A compare's sign counts where a branch reads it (D265), its class wherever it is read.
+            // A compare's sign is proof where a branch reads it (D265), its class wherever it is read.
             SSAOp::IntLess { dst, a, b } | SSAOp::IntLessEqual { dst, a, b } => {
                 let sign = match condition_values.contains(*dst) {
                     true => Evidence::UNSIGNED,
-                    false => Evidence::NONE,
+                    false => Evidence::WEAK_UNSIGNED,
                 };
                 // A pointer is ordered unsigned too, so the class is stated only below its width.
                 let class = match facts(*a).0 < pointer_bytes {
@@ -56,7 +56,7 @@ pub(crate) fn operation_evidence<'a, V: DenseId + 'a>(
             SSAOp::IntSLess { dst, a, b } | SSAOp::IntSLessEqual { dst, a, b } => {
                 let evidence = match condition_values.contains(*dst) {
                     true => SIGNED,
-                    false => Evidence::INTEGER,
+                    false => Evidence::WEAK_SIGNED.join(Evidence::INTEGER),
                 };
                 seed(*a, evidence);
                 seed(*b, evidence);
@@ -86,7 +86,7 @@ pub(crate) fn operation_evidence<'a, V: DenseId + 'a>(
 /// from through definitions and merges; each queued once, O(operations + aliases).
 fn live_values<V: DenseId>(
     operations: &[(&SSAOp<V>, bool)],
-    aliases: &[(V, V)],
+    aliases: impl IntoIterator<Item = (V, V)>,
     returned: impl IntoIterator<Item = V>,
 ) -> IdSet<V> {
     let mut definitions = IdMap::<V, usize>::default();
@@ -97,7 +97,7 @@ fn live_values<V: DenseId>(
         }
     }
     for (source, derived) in aliases {
-        merged.get_or_insert_with(*derived, Vec::new).push(*source);
+        merged.get_or_insert_with(derived, Vec::new).push(source);
     }
     let mut pending = returned.into_iter().collect::<Vec<_>>();
     for (op, _) in operations {
@@ -184,7 +184,7 @@ fn condition_carrier_op<V: Copy>(op: &SSAOp<V>, facts: &impl Fn(V) -> (u32, bool
 /// [`operation_evidence`] of a prepared function's own operations, live through `links`.
 pub(crate) fn operation_evidence_of(
     source: &r2ssa::SsaArtifact,
-    links: &[(ValueId, ValueId)],
+    links: impl IntoIterator<Item = (ValueId, ValueId)>,
 ) -> IdMap<ValueId, Evidence> {
     let graph = source.graph();
     let written = source.function().written();
@@ -238,7 +238,7 @@ mod tests {
             operations
                 .iter()
                 .map(|(op, conventional)| (op, *conventional)),
-            &aliases,
+            aliases.iter().copied(),
             observed.collect::<Vec<_>>(),
             8,
             |id| {
@@ -335,7 +335,7 @@ mod tests {
     }
 
     #[test]
-    fn dead_unsigned_flag_does_not_type_signed_branch_operands() {
+    fn unread_unsigned_flag_does_not_type_signed_branch_operands() {
         let value = SSAVar::new("value", 1, 8);
         let operations = [
             SSAOp::IntLessEqual {
@@ -356,7 +356,7 @@ mod tests {
 
         let inferred = infer(&operations, &[], false);
 
-        assert_eq!(inferred(&value), None);
+        assert_eq!(inferred(&value), Some(Evidence::WEAK_UNSIGNED));
     }
 
     /// x86's three-operand `imul` sign-extends both factors only to compute its overflow flag; a
@@ -382,12 +382,12 @@ mod tests {
             },
         ];
         let ops = operations.iter().map(|op| (op, false));
-        let dead = operation_evidence(ops.clone(), &[], [], 8, |id| {
+        let dead = operation_evidence(ops.clone(), [], [], 8, |id| {
             let var = table.var(id);
             (var.size, var.is_const())
         });
         assert_eq!(dead.get(value), None);
-        let live = operation_evidence(ops, &[], [product], 8, |id| {
+        let live = operation_evidence(ops, [], [product], 8, |id| {
             let var = table.var(id);
             (var.size, var.is_const())
         });
@@ -413,12 +413,12 @@ mod tests {
         ];
         let (value, wide) = (id(&value), id(&wide));
         let ops = operations.iter().map(|op| (op, false));
-        let stated = operation_evidence(ops, &[], [], 8, |id| (table.var(id).size, false));
+        let stated = operation_evidence(ops, [], [], 8, |id| (table.var(id).size, false));
         assert_eq!(stated.get(value), Some(&UNSIGNED));
         assert_eq!(stated.get(wide), Some(&Evidence::INTEGER));
     }
 
-    /// A compare no branch reads states no sign (D265) and still proves an integer, except an
+    /// A compare no branch reads proves no sign (D265) and still proves an integer, except an
     /// unsigned one as wide as a pointer: pointers are ordered unsigned too.
     #[test]
     fn an_unread_compare_proves_an_integer_and_no_sign() {
@@ -435,12 +435,13 @@ mod tests {
             a: value(size),
             b: bound(size),
         };
-        let integer = Some(Evidence::INTEGER);
+        let below = Evidence::WEAK_SIGNED.join(Evidence::INTEGER);
+        let above = Evidence::WEAK_UNSIGNED;
         for (op, size, expected) in [
-            (signed(8), 8, integer),
-            (signed(4), 4, integer),
-            (unsigned(4), 4, integer),
-            (unsigned(8), 8, None),
+            (signed(8), 8, Some(below)),
+            (signed(4), 4, Some(below)),
+            (unsigned(4), 4, Some(above.join(Evidence::INTEGER))),
+            (unsigned(8), 8, Some(above)),
         ] {
             let inferred = infer(&[op], &[], false);
             assert_eq!(inferred(&value(size)), expected, "{size}");
