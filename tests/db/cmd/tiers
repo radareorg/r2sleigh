@@ -113,7 +113,7 @@ NAME=fnv1a32 C
 FILE=tests/coverage/pinned/hashes_gcc_x64_O2
 CMDS=s 0x401330; pdd
 EXPECT=<<EOF
-r2sleigh_word_u32 fnv1a32(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
+r2sleigh_word_u32 fnv1a32(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 arg1)
 {
     uint64_t rsi_1;
     uint64_t rax_2;
@@ -121,7 +121,7 @@ r2sleigh_word_u32 fnv1a32(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
     uint8_t tmp_401348_0_1;
     uint32_t tmp_lane_401351_3_0_1;
 
-    /* r2dec proof: no individual construct is marked; 40 source obligations: 32 rendered, 8 elided, 0 refused; 11 statements rendered; a call reads the result (assuming ub-free) */
+    /* r2dec proof: no individual construct is marked; 40 source obligations: 32 rendered, 8 elided, 0 refused; 11 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (PointeeUnstated); parameter 1 is unproven (NoClassEvidence) */
     {
         if ((uint8_t)((uint64_t)arg1 == (uint64_t)0U)) {
             return (uint32_t)0x811c9dc5U;

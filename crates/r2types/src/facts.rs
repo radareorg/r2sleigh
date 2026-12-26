@@ -742,6 +742,10 @@ pub(crate) fn signature_hint_can_replace_existing(
 }
 
 pub(crate) fn is_weak_storage_scalar_type(ty: &CTypeLike, ptr_bits: u32) -> bool {
+    // The unproven carrier is the class lattice's top: any type the solve states is below it (B4).
+    if crate::parameter_types::doubted_width(ty).is_some() {
+        return true;
+    }
     match crate::word_free(ty) {
         CTypeLike::Int { .. } => true,
         CTypeLike::Typedef { name, .. } => is_weak_storage_scalar_typedef(name, ptr_bits),

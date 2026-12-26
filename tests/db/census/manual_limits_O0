@@ -23,7 +23,7 @@ NAME=0x100000548
 FILE=tests/fixtures/manual_limits_O0
 CMDS=aa; pdd @ 0x100000548
 EXPECT=<<EOF
-r2sleigh_word_u32 _struct_nested_array(void* arg0, int32_t arg1, r2sleigh_word_u32 arg2)
+r2sleigh_word_u32 _struct_nested_array(void* arg0, int32_t arg1, r2sleigh_unproven_u32 arg2)
 {
     uint64_t tmp_100000568_8_1;
     uint32_t tmp_100000578_8_1;
@@ -34,7 +34,7 @@ r2sleigh_word_u32 _struct_nested_array(void* arg0, int32_t arg1, r2sleigh_word_u
     uint16_t tmp_1000005bc_8_1;
     uint32_t stack_m4_1;
 
-    /* r2dec proof: no individual construct is marked; 47 source obligations: 44 rendered, 3 elided, 0 refused; 13 statements rendered; a call reads the result (assuming ub-free) */
+    /* r2dec proof: no individual construct is marked; 47 source obligations: 44 rendered, 3 elided, 0 refused; 13 statements rendered; a call reads the result (assuming ub-free); parameter 2 is unproven (NoClassEvidence) */
     {
         tmp_100000568_8_1 = (uint64_t)((uint64_t)((uint64_t)(int32_t)arg1 * (uint64_t)40U) + (uint64_t)arg0);
         tmp_100000578_8_1 = r2sleigh_load_u32((void*)((uint64_t)tmp_100000568_8_1 + (uint64_t)4U * 4U));
@@ -219,14 +219,14 @@ NAME=0x100000824
 FILE=tests/fixtures/manual_limits_O0
 CMDS=aa; pdd @ 0x100000824
 EXPECT=<<EOF
-r2sleigh_word_u32 _sparse_switch(r2sleigh_word_u32 arg0, int32_t arg1, r2sleigh_word_u32 arg2)
+r2sleigh_word_u32 _sparse_switch(r2sleigh_unproven_u32 arg0, int32_t arg1, r2sleigh_unproven_u32 arg2)
 {
     uint32_t tmp_100000900_5_1;
     uint32_t tmp_100000900_9_1;
     uint32_t stack_m24_1;
     uint32_t stack_m4_1;
 
-    /* r2dec proof: 1 construct is marked below; 64 source obligations: 59 rendered, 3 elided, 0 refused, 2 residual; 22 statements rendered; a call reads the result (assuming ub-free) */
+    /* r2dec proof: 1 construct is marked below; 64 source obligations: 59 rendered, 3 elided, 0 refused, 2 residual; 22 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (NoClassEvidence); parameter 2 is unproven (NoClassEvidence) */
     {
         if ((uint8_t)((uint32_t)((uint32_t)arg0 + (uint32_t)7U) == (uint32_t)0U)) {
             stack_m4_1 = (uint32_t)((uint32_t)arg1 - (uint32_t)arg2);
@@ -288,7 +288,7 @@ NAME=0x100000940
 FILE=tests/fixtures/manual_limits_O0
 CMDS=aa; pdd @ 0x100000940
 EXPECT=<<EOF
-r2sleigh_word_u32 _table_walk(r2sleigh_word_u64 arg0, int8_t* arg1)
+r2sleigh_word_u32 _table_walk(r2sleigh_unproven_u64 arg0, int8_t* arg1)
 {
     uint64_t stack_m40_1;
     uint32_t stack_m28_1;
@@ -308,7 +308,7 @@ r2sleigh_word_u32 _table_walk(r2sleigh_word_u64 arg0, int8_t* arg1)
     uint64_t x8_30;
     uint32_t stack_m4_1;
 
-    /* r2dec proof: no individual construct is marked; 120 source obligations: 117 rendered, 3 elided, 0 refused; 37 statements rendered; a call reads the result (assuming ub-free) */
+    /* r2dec proof: no individual construct is marked; 120 source obligations: 117 rendered, 3 elided, 0 refused; 37 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (PointeeUnstated) */
     {
         stack_m40_1 = arg0;
         stack_m28_1 = 0;
@@ -711,15 +711,15 @@ static inline struct r2sleigh_bits_256 r2sleigh_bits_zero_extend_64_256(uint64_t
     return carrier;
 }
 
-r2sleigh_word_u64 _main(r2sleigh_word_u32 arg0, r2sleigh_word_u64 arg1)
+r2sleigh_word_u64 _main(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u64 arg1)
 {
     r2sleigh_word_u64 _fnv_fold(uint8_t*, uint64_t);
     r2sleigh_word_u64 _mem_scan2(uint8_t*, uint64_t, uint8_t, uint8_t);
     r2sleigh_word_u32 _out_param_parse(r2sleigh_word_u8*, struct fcn_1000005d8_arg1*);
-    r2sleigh_word_u32 _sparse_switch(r2sleigh_word_u32, int32_t, r2sleigh_word_u32);
+    r2sleigh_word_u32 _sparse_switch(r2sleigh_unproven_u32, int32_t, r2sleigh_unproven_u32);
     r2sleigh_word_u32 _state_machine(r2sleigh_word_u8*);
-    r2sleigh_word_u32 _struct_nested_array(void*, int32_t, r2sleigh_word_u32);
-    r2sleigh_word_u32 _table_walk(r2sleigh_word_u64, int8_t*);
+    r2sleigh_word_u32 _struct_nested_array(void*, int32_t, r2sleigh_unproven_u32);
+    r2sleigh_word_u32 _table_walk(r2sleigh_unproven_u64, int8_t*);
     void* memcpy(void*, const void*, uint64_t);
     extern char _manual_sink[];
 
@@ -754,7 +754,7 @@ r2sleigh_word_u64 _main(r2sleigh_word_u32 arg0, r2sleigh_word_u64 arg1)
     uint32_t tmp_100000fc0_8_1;
     _Alignas(16) uint8_t frame[192];
 
-    /* r2dec proof: no individual construct is marked; 225 source obligations: 174 rendered, 35 elided, 0 refused, 16 assumed (frame extent unproven); 56 statements rendered; 1 data object type refused; 1 callee prototype supplied by the source; a call reads the result (assuming ub-free) */
+    /* r2dec proof: no individual construct is marked; 225 source obligations: 174 rendered, 35 elided, 0 refused, 16 assumed (frame extent unproven); 56 statements rendered; 1 data object type refused; 1 callee prototype supplied by the source; a call reads the result (assuming ub-free); parameter 0 is unproven (NoClassEvidence); parameter 1 is unproven (NoClassEvidence) */
     {
         r2sleigh_store_u32((void*)((uint64_t)(frame + 48U) + (uint64_t)124U), (uint32_t)0U);
         r2sleigh_store_u32((void*)((uint64_t)(frame + 48U) + (uint64_t)120U), (uint32_t)arg0);

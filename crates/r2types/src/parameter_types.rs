@@ -21,6 +21,10 @@ pub enum PointerRefusal {
     HandedUnproven,
     /// Its evidence class holds two types no one type is below (D862).
     ClassConflict,
+    /// Nothing the row reads states its class: the lattice's top, never a default integer.
+    NoClassEvidence,
+    /// Its evidence class is a pointer, and nothing states what it points at.
+    PointeeUnstated,
 }
 
 impl PointerRefusal {
@@ -32,7 +36,67 @@ impl PointerRefusal {
             Self::PointeeWidths => "PointeeWidths",
             Self::HandedUnproven => "HandedUnproven",
             Self::ClassConflict => "ClassConflict",
+            Self::NoClassEvidence => "NoClassEvidence",
+            Self::PointeeUnstated => "PointeeUnstated",
         }
+    }
+}
+
+/// What a width-only row's evidence proves of its value's class: nothing (top), an integer, a
+/// pointer, a float, or two classes no one value has (bottom). An integer's sign is `SignFact`'s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParameterClass {
+    Top,
+    Integer,
+    Pointer,
+    Float,
+    Bottom,
+}
+
+impl ParameterClass {
+    /// The class both `self` and `other` state: top is the identity, bottom absorbs, two
+    /// different classes meet at bottom. O(1), loop-free.
+    pub const fn meet(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Top, class) | (class, Self::Top) => class,
+            (Self::Integer, Self::Integer) => Self::Integer,
+            (Self::Pointer, Self::Pointer) => Self::Pointer,
+            (Self::Float, Self::Float) => Self::Float,
+            _ => Self::Bottom,
+        }
+    }
+
+    /// The class a solved type states: a doubted carrier, a record or no type states none.
+    pub fn of_type(ty: &CTypeLike) -> Self {
+        if doubted_width(ty).is_some() || is_unstated_word(ty) {
+            return Self::Top;
+        }
+        match ty.unaliased() {
+            CTypeLike::Pointer(_) => Self::Pointer,
+            CTypeLike::Float(_) => Self::Float,
+            CTypeLike::Int { .. } | CTypeLike::Bool | CTypeLike::Enum(_) => Self::Integer,
+            _ => Self::Top,
+        }
+    }
+
+    /// `row` where its class proves the integer it reads, else its carrier unproven with the
+    /// cause named: a width-only integer row is never a default class (B4). `top` names why
+    /// nothing proved one; any row but a width-only integer stands. O(1).
+    pub fn settle(self, row: ParameterType, top: PointerRefusal) -> ParameterType {
+        let SlotType::Integer(integer) = &row.ty else {
+            return row;
+        };
+        let cause = match self {
+            Self::Integer => return row,
+            Self::Top => top,
+            Self::Pointer => PointerRefusal::PointeeUnstated,
+            // A float in an integer slot is two classes no one value holds.
+            Self::Float | Self::Bottom => PointerRefusal::ClassConflict,
+        };
+        let refused = row.refused.unwrap_or(cause);
+        r2il::refusal_evidence!("unproven-parameter", "{refused:?} at {} bits", integer.bits);
+        let carrier = unproven_parameter(u32::from(integer.bits));
+        ParameterType::refused(SlotType::Carrier(carrier, integer.width), refused)
     }
 }
 
@@ -379,8 +443,96 @@ mod tests {
             PointerRefusal::PointeeWidths,
             PointerRefusal::HandedUnproven,
             PointerRefusal::ClassConflict,
+            PointerRefusal::NoClassEvidence,
+            PointerRefusal::PointeeUnstated,
         ] {
             assert_eq!(refusal.name(), format!("{refusal:?}"));
         }
+    }
+
+    const CLASSES: [ParameterClass; 5] = [
+        ParameterClass::Top,
+        ParameterClass::Integer,
+        ParameterClass::Pointer,
+        ParameterClass::Float,
+        ParameterClass::Bottom,
+    ];
+
+    /// The meet is a semilattice over every class (exhaustive): commutative, associative,
+    /// idempotent, top its identity and bottom absorbing.
+    #[test]
+    fn the_class_meet_is_a_bounded_semilattice() {
+        use ParameterClass::{Bottom, Top};
+        for a in CLASSES {
+            assert_eq!(a.meet(a), a);
+            assert_eq!(a.meet(Top), a);
+            assert_eq!(a.meet(Bottom), Bottom);
+            for b in CLASSES {
+                assert_eq!(a.meet(b), b.meet(a));
+                assert!(a == b || a == Top || b == Top || a.meet(b) == Bottom);
+                for c in CLASSES {
+                    assert_eq!(a.meet(b).meet(c), a.meet(b.meet(c)));
+                }
+            }
+        }
+    }
+
+    /// Only a proven integer keeps a width-only integer row; every other class spells the carrier
+    /// unproven with a cause, top's the one it is given (B4).
+    #[test]
+    fn a_width_only_integer_row_is_never_a_default_class() {
+        let row = || {
+            ParameterType::stated(SlotType::Integer(IntegerDecl {
+                bits: 64,
+                width: Basis::Decoded,
+                sign: SignFact::Unstated,
+            }))
+        };
+        for class in CLASSES {
+            let settled = class.settle(row(), PointerRefusal::NoClassEvidence);
+            if class == ParameterClass::Integer {
+                assert_eq!(settled, row());
+                continue;
+            }
+            assert_eq!(settled.ty.spelled(), unproven_parameter(64), "{class:?}");
+            let cause = match class {
+                ParameterClass::Top => PointerRefusal::NoClassEvidence,
+                ParameterClass::Pointer => PointerRefusal::PointeeUnstated,
+                _ => PointerRefusal::ClassConflict,
+            };
+            assert_eq!(settled.refused, Some(cause), "{class:?}");
+        }
+        let pointer = ParameterType::stated(SlotType::Pointer(
+            CTypeLike::Pointer(Box::new(CTypeLike::uint(8))),
+            Basis::Dereferenced,
+        ));
+        let top = ParameterClass::Top.settle(pointer.clone(), PointerRefusal::NoClassEvidence);
+        assert_eq!(top, pointer);
+    }
+}
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::ParameterClass;
+
+    fn pick(tag: u8) -> ParameterClass {
+        match tag % 5 {
+            0 => ParameterClass::Top,
+            1 => ParameterClass::Integer,
+            2 => ParameterClass::Pointer,
+            3 => ParameterClass::Float,
+            _ => ParameterClass::Bottom,
+        }
+    }
+
+    /// The row lattice's meet laws over every class: a join of evidence never depends on its order.
+    #[kani::proof]
+    fn class_meet_is_a_bounded_semilattice() {
+        let (a, b, c) = (pick(kani::any()), pick(kani::any()), pick(kani::any()));
+        assert!(a.meet(b) == b.meet(a));
+        assert!(a.meet(b).meet(c) == a.meet(b.meet(c)));
+        assert!(a.meet(a) == a);
+        assert!(a.meet(ParameterClass::Top) == a);
+        assert!(a.meet(ParameterClass::Bottom) == ParameterClass::Bottom);
     }
 }

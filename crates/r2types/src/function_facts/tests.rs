@@ -2594,10 +2594,11 @@ fn a_callee_signature_spells_an_unread_parameter_at_its_interface_carrier() {
     )
     .expect("a request");
     let analysis = crate::build_source_owned_type_analysis(request).expect("an analysis");
-    let word = crate::unstated_word(32);
+    // No use states either parameter's class, so each is its carrier unproven (B4).
+    let unproven = crate::unproven_parameter(32);
     let expected = crate::FunctionType {
         return_type: CTypeLike::Void,
-        params: vec![word.clone(), word],
+        params: vec![unproven.clone(), unproven],
         bases: vec![r2source::Basis::CarrierWidth; 2],
         variadic: false,
     };
@@ -3478,11 +3479,14 @@ fn an_unproven_slot_bounds_its_argument_as_doubt_of_its_width() {
     assert_eq!(spelled(&handed.row), (unproven.clone(), Some(IntegerBound)));
     let handed = handed_to_two_callees([(pointer, CarrierWidth), (long, CarrierWidth)]);
     assert_eq!(handed.ty, None);
-    assert_eq!(spelled(&handed.row), (unproven, Some(ClassConflict)));
-    // The unstated word still bounds nothing and refuses nothing (D265).
+    assert_eq!(
+        spelled(&handed.row),
+        (unproven.clone(), Some(ClassConflict))
+    );
+    // The unstated word still bounds nothing, so the row proves no class and is never the word (B4).
     let word = crate::unstated_word(64);
-    let handed =
-        handed_to_two_callees([(word.clone(), CarrierWidth), (word.clone(), CarrierWidth)]);
+    let handed = handed_to_two_callees([(word.clone(), CarrierWidth), (word, CarrierWidth)]);
     assert_eq!(handed.ty, None);
-    assert_eq!(spelled(&handed.row), (word, None));
+    let top = Some(crate::PointerRefusal::NoClassEvidence);
+    assert_eq!(spelled(&handed.row), (unproven, top));
 }

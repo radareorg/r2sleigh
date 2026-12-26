@@ -21,6 +21,11 @@ fn word(bits: u32) -> CTypeLike {
     r2types::unstated_word(bits)
 }
 
+/// A slot whose uses prove no class: its carrier unproven, never the word (B4).
+fn unproven(bits: u32) -> CTypeLike {
+    r2types::unproven_parameter(bits)
+}
+
 /// gcc -O2 `int sdiv7(int x) { return x / 7; }`: the lane is sign-extended and shifted
 /// arithmetically, and nothing reads it unsigned.
 const SDIV7: &[u8] = &[
@@ -57,9 +62,9 @@ const ADDS: &[u8] = &[
 #[test]
 fn an_added_parameter_states_no_sign() {
     let (text, types) = header_and_types(ADDS);
-    assert_eq!(types, [word(32), word(32)], "{text}");
+    assert_eq!(types, [unproven(32), unproven(32)], "{text}");
     assert!(
-        text.contains("(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1)"),
+        text.contains("(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u32 arg1)"),
         "{text}"
     );
 }
@@ -91,7 +96,7 @@ const SIGN_BIT: &[u8] = &[
 #[test]
 fn a_logical_shift_by_the_sign_bit_states_no_sign() {
     let (text, types) = header_and_types(SIGN_BIT);
-    assert_eq!(types, [word(32)], "{text}");
+    assert_eq!(types, [unproven(32)], "{text}");
     assert!(!text.contains("uint32_t arg0"), "{text}");
 }
 

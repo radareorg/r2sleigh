@@ -1519,7 +1519,10 @@ fn a_constructor_reading_rdi_keeps_one_parameter() {
         &[0x48, 0x89, 0x3d, 0x21, 0x00, 0x00, 0x00, 0x90, 0xc3],
     );
     let text = analysed(program);
-    assert!(text.starts_with("void f(r2sleigh_word_u64 arg0)"), "{text}");
+    assert!(
+        text.starts_with("void f(r2sleigh_unproven_u64 arg0)"),
+        "{text}"
+    );
 }
 
 /// A PIE's fini array slot is a `RELA` record's place: the loader's word there and the record's

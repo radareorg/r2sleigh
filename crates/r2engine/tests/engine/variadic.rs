@@ -161,7 +161,7 @@ fn a_register_save_area_is_a_variadic_tail_not_six_parameters() {
     let mut open = sysv();
     let callee = rendered(&mut open, BASE);
     assert!(
-        callee.contains("vf(r2sleigh_word_u32 arg0, ...)"),
+        callee.contains("vf(r2sleigh_unproven_u32 arg0, ...)"),
         "{callee}"
     );
     assert!(!callee.contains("arg1"), "{callee}");
@@ -188,7 +188,7 @@ fn a_call_handed_a_vector_count_counts_no_argument_from_registers() {
     assert!(outer.contains("wrapper(3, 4)"), "{outer}");
     let wrapper = rendered(&mut open, BASE + 0x1a0);
     assert!(
-        wrapper.contains("wrapper(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)"),
+        wrapper.contains("wrapper(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 arg1)"),
         "{wrapper}"
     );
 }
@@ -198,7 +198,7 @@ fn a_call_handed_a_vector_count_counts_no_argument_from_registers() {
 fn an_o0_body_spilling_its_six_parameters_stays_exact() {
     let mut open = sysv();
     let callee = rendered(&mut open, BASE + 0x90);
-    assert!(callee.contains("r2sleigh_word_u64 arg5)"), "{callee}");
+    assert!(callee.contains("r2sleigh_unproven_u64 arg5)"), "{callee}");
     let caller = rendered(&mut open, BASE + 0xf0);
     assert!(caller.contains("six(1, 2, 3, 4, 5, 6)"), "{caller}");
 }
@@ -657,7 +657,7 @@ fn a_loop_bounded_by_a_named_count_passes_exactly_that_many_tail_arguments() {
     assert!(callee.contains("vfold(uint32_t arg0, ...)"), "{callee}");
     let local = rendered(&mut open, BASE + 0x2f0);
     assert!(
-        local.contains("local(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)"),
+        local.contains("local(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 arg1)"),
         "{local}"
     );
     // The homes are reloads past the earlier calls, which may rewrite them (D369).

@@ -77,7 +77,7 @@ cyclomatic-complexity: 1
 num-bbs: 1
 num-instrs: 18
 edges: 0
-signature: r2sleigh_word_u64 sym.shape_step (r2sleigh_word_u64 arg0);
+signature: r2sleigh_word_u64 sym.shape_step (r2sleigh_unproven_u64 arg0);
 result: proven ; * rests on ub-free
 minaddr: 0x01001fe8
 maxaddr: 0x0100201a
