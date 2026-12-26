@@ -1227,3 +1227,192 @@ fn a_callee_s_string_operation_is_not_seen_through_a_merge() {
         }
     }
 }
+
+/// `if (level == -1) level = 6;`, then `level < 0 || level > 9` as one unsigned compare of the
+/// merged value: selected, branched, of the second parameter, and divided signed afterwards.
+const DEFAULTED: &[Body] = &[
+    (
+        "selected",
+        &[
+            0x83, 0xff, 0xff, 0xb8, 0x06, 0x00, 0x00, 0x00, 0x0f, 0x45, 0xc7, 0x83, 0xf8, 0x09,
+            0x77, 0x06, 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3, 0x31, 0xc0, 0xc3,
+        ],
+        &[
+            0x5280_00c8,
+            0x3100_041f,
+            0x1a80_0108,
+            0x7100_251f,
+            0x5400_0068,
+            0x5280_0020,
+            0xd65f_03c0,
+            0x5280_0000,
+            0xd65f_03c0,
+        ],
+    ),
+    (
+        "branched",
+        &[
+            0x83, 0xff, 0xff, 0x75, 0x05, 0xbf, 0x06, 0x00, 0x00, 0x00, 0x83, 0xff, 0x09, 0x77,
+            0x06, 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3, 0x31, 0xc0, 0xc3,
+        ],
+        &[
+            0x3100_041f,
+            0x5400_0041,
+            0x5280_00c0,
+            0x7100_241f,
+            0x5400_0068,
+            0x5280_0020,
+            0xd65f_03c0,
+            0x5280_0000,
+            0xd65f_03c0,
+        ],
+    ),
+    (
+        "second",
+        &[
+            0x83, 0xfe, 0xff, 0xb8, 0x06, 0x00, 0x00, 0x00, 0x0f, 0x45, 0xc6, 0x83, 0xf8, 0x09,
+            0x77, 0x03, 0x8b, 0x07, 0xc3, 0xb8, 0xfe, 0xff, 0xff, 0xff, 0xc3,
+        ],
+        &[
+            0x5280_00c8,
+            0x3100_043f,
+            0x1a81_0108,
+            0x7100_251f,
+            0x5400_0068,
+            0xb940_0000,
+            0xd65f_03c0,
+            0x1280_0020,
+            0xd65f_03c0,
+        ],
+    ),
+    (
+        "divided",
+        &[
+            0x83, 0xff, 0xff, 0xb9, 0x06, 0x00, 0x00, 0x00, 0x0f, 0x45, 0xcf, 0x83, 0xf9, 0x09,
+            0x77, 0x0b, 0x89, 0xc8, 0x99, 0xbe, 0x03, 0x00, 0x00, 0x00, 0xf7, 0xfe, 0xc3, 0xb8,
+            0xfe, 0xff, 0xff, 0xff, 0xc3,
+        ],
+        &[
+            0x5280_00c8,
+            0x3100_041f,
+            0x1a80_0108,
+            0x7100_251f,
+            0x5400_0088,
+            0x5280_0069,
+            0x1ac9_0d00,
+            0xd65f_03c0,
+            0x1280_0020,
+            0xd65f_03c0,
+        ],
+    ),
+];
+
+/// Compares of `n` itself: `n > 5` as the loop counts it down, `(unsigned)n > 9`, `n <= 0`, both,
+/// and `(unsigned)n > 16` beside the signed compare of a selected minimum.
+const OWN: &[Body] = &[
+    (
+        "counted",
+        &[
+            0x31, 0xc0, 0x83, 0xff, 0x05, 0x7e, 0x06, 0x01, 0xf8, 0xff, 0xcf, 0xeb, 0xf5, 0xc3,
+        ],
+        &[
+            0x5280_0008,
+            0x7100_141f,
+            0x5400_008d,
+            0x0b00_0108,
+            0x5100_0400,
+            0x17ff_fffc,
+            0x2a08_03e0,
+            0xd65f_03c0,
+        ],
+    ),
+    (
+        "direct",
+        &[
+            0x83, 0xff, 0x09, 0x77, 0x06, 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3, 0x31, 0xc0, 0xc3,
+        ],
+        &[
+            0x7100_241f,
+            0x5400_0068,
+            0x5280_0020,
+            0xd65f_03c0,
+            0x5280_0000,
+            0xd65f_03c0,
+        ],
+    ),
+    (
+        "tested",
+        &[
+            0x85, 0xff, 0x7e, 0x06, 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3, 0x31, 0xc0, 0xc3,
+        ],
+        &[
+            0x7100_001f,
+            0x5400_006d,
+            0x5280_0020,
+            0xd65f_03c0,
+            0x5280_0000,
+            0xd65f_03c0,
+        ],
+    ),
+    (
+        "both",
+        &[
+            0x85, 0xff, 0x78, 0x0b, 0x83, 0xff, 0x09, 0x77, 0x06, 0xb8, 0x01, 0x00, 0x00, 0x00,
+            0xc3, 0x31, 0xc0, 0xc3,
+        ],
+        &[
+            0x37f8_00e0,
+            0x7100_001f,
+            0x5400_00ab,
+            0x7100_241f,
+            0x5400_0068,
+            0x5280_0020,
+            0xd65f_03c0,
+            0x5280_0000,
+            0xd65f_03c0,
+        ],
+    ),
+    (
+        "against",
+        &[
+            0x83, 0xff, 0x10, 0x77, 0x08, 0x89, 0xf0, 0x39, 0xfe, 0x0f, 0x4d, 0xc7, 0xc3, 0x31,
+            0xc0, 0xc3,
+        ],
+        &[
+            0x7100_401f,
+            0x5400_0088,
+            0x6b00_003f,
+            0x1a80_b020,
+            0xd65f_03c0,
+            0x5280_0000,
+            0xd65f_03c0,
+        ],
+    ),
+];
+
+const WORD: (&str, Option<&str>) = ("r2sleigh_word_u32", None);
+
+/// A merged value is another variable, so the sign its uses state is not the parameter's.
+#[test]
+fn a_sign_read_of_a_merged_value_types_no_parameter() {
+    for (name, machine, code) in on_both(DEFAULTED) {
+        let text = paired(&code, None, machine, LoadBase::Unstated);
+        let index = usize::from(name == "second");
+        says(&text, index, WORD, &(name, machine));
+    }
+}
+
+/// A loop's counter is the parameter on its first pass, and `n & n` is `n`; two signs prove none.
+/// One unsigned compare is still taken for proof of an unsigned type (D882).
+#[test]
+fn a_compare_of_the_parameter_itself_states_its_sign() {
+    for (name, machine, code) in on_both(OWN) {
+        let text = paired(&code, None, machine, LoadBase::Unstated);
+        let row = match name {
+            "counted" | "tested" => ("int32_t", None),
+            "direct" => ("uint32_t", None),
+            _ => WORD,
+        };
+        says(&text, 0, row, &(name, machine));
+    }
+}
