@@ -670,6 +670,25 @@ pub enum SourceCallArgumentValue {
     Value(ValueId),
 }
 
+/// What a call passes at one position it is proven to pass (`SourceCallBoundaryFact::passed_slots`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassedSlot {
+    Value(ValueId),
+    /// What this function was entered with there, which no value names.
+    Entry(crate::CanonicalStorageId),
+    /// A register the callee ignores (D165): what is in it is no argument.
+    Hole(crate::CanonicalStorageId),
+}
+
+impl PassedSlot {
+    pub const fn value(self) -> Option<ValueId> {
+        match self {
+            Self::Value(value) => Some(value),
+            Self::Entry(_) | Self::Hole(_) => None,
+        }
+    }
+}
+
 /// One argument carrier at a call boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SourceCallArgumentFact {
@@ -930,7 +949,7 @@ pub struct SourceCallBoundaryFact {
     /// integer lane (D201). None where no lane is unstated.
     pub unstated_carrier: Option<r2source::SourceResultSeed>,
     pub arguments: Vec<SourceCallArgumentFact>,
-    /// The argument positions the callee's interface states it ignores (holes, D165): each is
+    /// The positions the callee's interface or statement says it ignores (holes, D165): each is
     /// passed as a typed residual, so the value reaching it is no read and holds nothing live.
     pub ignored: Box<[u32]>,
     /// What bounds its `CallReads` to the listed registers (D283, D411); none where any may be read.
@@ -963,7 +982,7 @@ pub struct SourceCallBoundaryFact {
     /// and each reaches the call. An arity read off the registers written before it is none.
     pub arguments_proven: bool,
     /// How many leading `arguments` the call provably passes: all where `arguments_proven`, else
-    /// the positions below a stated floor that reach it, which the callee reads (shared-analyses §6.3).
+    /// the positions below a stated floor that reach it; `ignored` says which the callee does not read.
     pub passed: usize,
     /// Why `complete` or `arguments_proven` is false; `None` exactly where both hold.
     pub refusal: Option<CallBoundaryRefusal>,
@@ -981,12 +1000,21 @@ impl SourceCallBoundaryFact {
         self.arguments.get(..self.passed).unwrap_or_default()
     }
 
-    /// The caller's values `passed_arguments` holds, up to the first that holds none of its own or
-    /// that the callee ignores (D165).
-    pub fn passed_values(&self) -> impl Iterator<Item = ValueId> + '_ {
-        (self.passed_arguments().iter()).map_while(|argument| match argument.value {
-            SourceCallArgumentValue::Value(value) if !self.ignores(argument) => Some(value),
-            _ => None,
+    /// What the call passes at each position of `passed_arguments`.
+    pub fn passed_slots(&self) -> impl Iterator<Item = PassedSlot> + '_ {
+        (self.passed_arguments().iter()).filter_map(|argument| {
+            match (argument.slot, argument.value) {
+                (CallBoundarySlot::Register { storage, .. }, _) if self.ignores(argument) => {
+                    Some(PassedSlot::Hole(storage))
+                }
+                (_, SourceCallArgumentValue::Value(value)) => Some(PassedSlot::Value(value)),
+                (
+                    CallBoundarySlot::Register { storage, .. },
+                    SourceCallArgumentValue::PreservedEntry,
+                ) => Some(PassedSlot::Entry(storage)),
+                // The argument area is read as values alone (`reaching_stack_argument_before_call`).
+                (CallBoundarySlot::Stack(_), SourceCallArgumentValue::PreservedEntry) => None,
+            }
         })
     }
 

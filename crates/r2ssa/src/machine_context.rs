@@ -2241,7 +2241,40 @@ mod tests {
         .reading_past([rdx]);
         let floored = interface.with_arity_floor(floor);
         let variadic = floored.clone().with_variadic_tail();
-        let statements = CalleeStatement::of(&BTreeMap::from([(1, floored), (2, variadic)]));
+        // A hole is ignored where the floor lists what it reads; a pinned floor may read it too.
+        let hole = r2source::SourceSlot {
+            basis: r2source::Basis::Convention,
+            ..slot
+        };
+        let holed = |floor| {
+            let parameters = [
+                r2source::SourceAbiParameterSpec::new(0, rdi, hole),
+                r2source::SourceAbiParameterSpec::new(
+                    1,
+                    rdx,
+                    r2source::SourceSlot { id: 2, ..slot },
+                ),
+            ];
+            r2source::SourceFunctionInterface::new(
+                b"holed".to_vec(),
+                r2source::ConventionId::SysVAmd64,
+                parameters,
+                r2source::SourceFunctionReturn::Void,
+                Vec::<r2source::SourceStackSlotSpec>::new(),
+            )
+            .expect("an interface")
+            .with_arity_floor(floor)
+        };
+        let pin = r2source::SourceFloorCause::UnresolvedTransfer;
+        let pinned = r2source::SourceArityFloor::of([pin]).expect("a floor");
+        let statements = CalleeStatement::of(&BTreeMap::from([
+            (1, floored),
+            (2, variadic),
+            (3, holed(pinned.clone().reading_past([]))),
+            (4, holed(pinned)),
+        ]));
+        assert_eq!(statements[&3].ignored[..], [0]);
+        assert!(statements[&4].ignored.is_empty());
         assert_eq!(statements[&1].arity, crate::SourceArity::AtLeast(1));
         assert_eq!(statements[&1].past.as_deref(), Some(&[rdx][..]));
         assert_eq!(statements[&2].past, None);
@@ -3952,6 +3985,8 @@ pub(crate) struct CalleeStatement {
     pub(crate) reads: Option<Vec<crate::SourceParameterLocation>>,
     /// Each formal's home at the call, holes included, in parameter order (psABI 3.2.3, D546).
     pub(crate) homes: Option<Box<[crate::SourceParameterLocation]>>,
+    /// The formals it never reads (D165); none where it may read any register, which bounds no hole.
+    pub(crate) ignored: Box<[u32]>,
     /// Past a floor, the argument registers a call may read; `None` where any may be (D669).
     pub(crate) past: Option<Box<[CanonicalStorageId]>>,
 }
@@ -3979,9 +4014,17 @@ impl CalleeStatement {
                 }
                 false => interface.arity(),
             };
+            let past = interface.may_read_past_with(interface.arity_floor());
+            // A pinned floor lists nothing past it, and its unseen reads may be of a hole (D694).
+            let unread = |parameter: &&r2source::SourceAbiParameterSpec| {
+                past.is_some() && parameter.is_hole()
+            };
             (
                 *address,
                 Self {
+                    ignored: (interface.parameters().iter().filter(unread))
+                        .map(r2source::SourceAbiParameterSpec::index)
+                        .collect(),
                     reads: (interface.bounds_call_reads())
                         .then(|| crate::call_reads::CallReads::callee_locations(interface))
                         .flatten(),
@@ -4007,7 +4050,7 @@ impl CalleeStatement {
                         .unproven_result()
                         .and_then(r2source::SourceUnprovenResult::seed),
                     carriers: interface.result_carriers(),
-                    past: (interface.may_read_past_with(interface.arity_floor())).map(Box::from),
+                    past: past.map(Box::from),
                 },
             )
         });

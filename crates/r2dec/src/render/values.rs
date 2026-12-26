@@ -445,6 +445,14 @@ impl<'d> Demand<'d> {
                 self.operand(selector, inst.id);
                 self.drain();
             }
+            if planned.get(inst.id).is_none() {
+                // A refused call's gap reads what the call still passes, live or not.
+                let passed = calls::refused_passed(artifact, inst.id).into_iter();
+                passed
+                    .filter_map(r2ssa::PassedSlot::value)
+                    .for_each(|value| self.operand(value, inst.id));
+                self.drain();
+            }
         }
         for inst in self.graph.insts.iter().rev() {
             let index = inst.id.0 as usize;
@@ -501,11 +509,12 @@ impl<'d> Demand<'d> {
                 }
                 self.operand(*val, inst.id);
             }
-            _ if op.is_call() || matches!(op, SSAOp::Branch { .. }) => match planned.get(inst.id) {
-                Some(plan) => (plan.passed_values()).for_each(|value| self.operand(value, inst.id)),
-                None => (calls::refused_passed(input.artifact(), inst.id).into_iter())
-                    .for_each(|value| self.operand(value, inst.id)),
-            },
+            _ if op.is_call() || matches!(op, SSAOp::Branch { .. }) => {
+                let plan = planned.get(inst.id);
+                for argument in plan.into_iter().flat_map(CallPlan::passed_values) {
+                    self.operand(argument, inst.id);
+                }
+            }
             SSAOp::CBranch { cond, .. } => self.operand(*cond, inst.id),
             SSAOp::Switch { selector } => self.operand(*selector, inst.id),
             SSAOp::BlockTransfer(transfer) => {
@@ -1558,23 +1567,7 @@ impl<'a> Values<'a> {
 
     /// An entry register no parameter admits, which C cannot read, as r2ssa states what it holds.
     fn entry_read(&self, value: ValueId, ty: &MachineType) -> Option<CExpr> {
-        use super::proof::UnassignedCause;
-        use crate::prelude::ResidualCause;
-        use r2ssa::EntryRegisterSupply as Supply;
-        let (residual, cause) = match self.artifact.entry_register_supply(value)? {
-            Supply::UnadmittedArgument => (
-                ResidualCause::UnadmittedArgument,
-                UnassignedCause::UnadmittedArgument,
-            ),
-            Supply::HeldFromEntry => (ResidualCause::HeldFromEntry, UnassignedCause::Held),
-            Supply::VariadicTail { argument: true } => (
-                ResidualCause::UnadmittedArgument,
-                UnassignedCause::VariadicTail,
-            ),
-            Supply::VariadicTail { argument: false } => {
-                (ResidualCause::HeldFromEntry, UnassignedCause::VariadicTail)
-            }
-        };
+        let (residual, cause) = entry_causes(self.artifact.entry_register_supply(value)?);
         let read = crate::prelude::residual(&terms::c_type(ty)?, residual)?;
         self.unassigned_read(value, cause, ty);
         Some(read)
@@ -1832,13 +1825,59 @@ impl<'a> Values<'a> {
         self.marker(out, (addr, at), inst, self.gap_kind(inst, gap));
     }
 
-    /// The arguments a refused call still passes, spelled, or none where any one is not.
+    /// What a refused call still passes, each position spelled and accounted for alone.
     fn refused_arguments(&self, inst: InstId) -> Vec<CExpr> {
         let passed = calls::refused_passed(self.artifact, inst).into_iter();
-        let spelled = passed
-            .map(|value| self.operand(value, inst))
-            .collect::<Option<_>>();
-        spelled.unwrap_or_default()
+        let spelled = passed.map(|slot| {
+            self.attempt();
+            let spelled = self.refused_argument(inst, slot);
+            self.keep();
+            spelled
+        });
+        spelled.collect()
+    }
+
+    /// One position a refused call passes: its value, a hole's typed residual as a rendered call
+    /// spells it, or a residual naming why C has no value there.
+    fn refused_argument(&self, inst: InstId, slot: r2ssa::PassedSlot) -> CExpr {
+        use crate::prelude::ResidualCause;
+        let word = super::word_type(self.ptr_bits);
+        let (ty, cause) = match slot {
+            r2ssa::PassedSlot::Value(value) => {
+                if let Some(spelled) = self.operand(value, inst) {
+                    return spelled;
+                }
+                // What the abandoned spelling read is not in the text.
+                self.attempt();
+                (self.c_type_of(value), ResidualCause::UnspelledArgument)
+            }
+            r2ssa::PassedSlot::Hole(slot) => {
+                let class = r2types::storage_class(self.artifact, slot);
+                let ty = class.as_ref().and_then(terms::c_type);
+                let hole = (ty.as_ref().and_then(crate::prelude::unread_slot))
+                    .or_else(|| crate::prelude::unread_slot(&word))
+                    .expect("a machine word has a hole");
+                return CExpr::cast(hole, CExpr::IntLit(0));
+            }
+            r2ssa::PassedSlot::Entry(slot) => {
+                let word = MachineType::Integer {
+                    width_bits: self.ptr_bits,
+                    signedness: r2ssa::MachineSignedness::Unsigned,
+                };
+                let class = r2types::storage_class(self.artifact, slot).unwrap_or(word);
+                let supply = self.artifact.entry_storage_supply(Some(slot));
+                let (residual, cause) = entry_causes(supply);
+                // Named as SSA names a register's content at entry.
+                let name = self.artifact.machine_context().register_name(slot);
+                let name = name.unwrap_or_else(|| format!("reg:{:x}", slot.offset));
+                let name = format!("{}_0", name.to_uppercase());
+                self.unassigned_named(name, None, cause, &class);
+                (terms::c_type(&class), residual)
+            }
+        };
+        ty.and_then(|ty| crate::prelude::residual(&ty, cause))
+            .or_else(|| crate::prelude::residual(&word, cause))
+            .expect("a machine word has a residual")
     }
 
     /// The gap for an atomic effect C has no statement of, beside the value its text still assigns.
@@ -1854,6 +1893,11 @@ impl<'a> Values<'a> {
         let passed = match kind {
             GapKind::CallNotRendered(_) => self.refused_arguments(inst),
             _ => Vec::new(),
+        };
+        // The gap's line holds each assumed access its arguments absorbed (D799).
+        let assumed = match passed.is_empty() {
+            true => AssumedSite::default(),
+            false => self.take_assumed(),
         };
         let op_idx = self.graph.op_ordinal(inst).unwrap_or(0);
         if let Some((_, CStmt::Gap(marker), _)) = out.last_mut()
@@ -1875,7 +1919,7 @@ impl<'a> Values<'a> {
                 ops: 1,
                 passed,
             }),
-            AssumedSite::default(),
+            assumed,
         ));
     }
 
@@ -3274,6 +3318,29 @@ fn returned_values(inventory: &SemanticObligationInventory, inst: InstId) -> Vec
         .filter(|o| o.id.kind == SemanticObligationKind::ReturnValue)
         .flat_map(|o| o.inputs.iter().copied())
         .collect()
+}
+
+/// The causes a read of an entry register states, in its residual and on the proof line.
+const fn entry_causes(
+    supply: r2ssa::EntryRegisterSupply,
+) -> (crate::prelude::ResidualCause, super::proof::UnassignedCause) {
+    use super::proof::UnassignedCause;
+    use crate::prelude::ResidualCause;
+    use r2ssa::EntryRegisterSupply as Supply;
+    match supply {
+        Supply::UnadmittedArgument => (
+            ResidualCause::UnadmittedArgument,
+            UnassignedCause::UnadmittedArgument,
+        ),
+        Supply::HeldFromEntry => (ResidualCause::HeldFromEntry, UnassignedCause::Held),
+        Supply::VariadicTail { argument: true } => (
+            ResidualCause::UnadmittedArgument,
+            UnassignedCause::VariadicTail,
+        ),
+        Supply::VariadicTail { argument: false } => {
+            (ResidualCause::HeldFromEntry, UnassignedCause::VariadicTail)
+        }
+    }
 }
 
 /// A linked load reads what a plain one reads (`r2ssa` machine lowering): its value is assigned,

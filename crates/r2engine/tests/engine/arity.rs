@@ -1102,6 +1102,112 @@ fn a_call_refused_past_its_floor_still_passes_the_floor() {
     }
 }
 
+/// The line of `text` holding the gap of a call to `d`, whose arity is a floor of two.
+fn floor_gap(text: &str) -> &str {
+    (text.lines())
+        .find(|line| line.contains("call to d: its arity is only at least 2"))
+        .unwrap_or_else(|| panic!("a floor gap: {text}"))
+        .trim_start()
+}
+
+/// `d` reads `rsi`, overwrites `rdi` and hands the rest on to `call rax`; `holed` computes an
+/// `edi`, writes `esi` and `edx` and calls it.
+const DISPATCH_PAST_A_HOLE: &[u8] = &[
+    0x48, 0x89, 0xf0, // 1000 mov rax, rsi
+    0xbf, 0x01, 0x00, 0x00, 0x00, // 1003 mov edi, 1
+    0xff, 0xd0, // 1008 call rax
+    0xc3, // 100a ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, // 100b padding
+    0x6b, 0xff, 0x07, // 1010 imul edi, edi, 7
+    0xbe, 0x05, 0x00, 0x00, 0x00, // 1013 mov esi, 5
+    0xba, 0x09, 0x00, 0x00, 0x00, // 1018 mov edx, 9
+    0xe8, 0xde, 0xff, 0xff, 0xff, // 101d call 0x1000
+    0xc3, // 1022 ret
+];
+
+/// A slot the floor's callee never reads is a hole in the gap as in a rendered call: its typed
+/// residual, no value of the caller's, and the value read past it still passed.
+#[test]
+fn a_call_refused_past_its_floor_passes_a_hole_no_value() {
+    let functions = [("d", BASE, 0x0b), ("holed", BASE + 0x10, 0x13)];
+    let text = surveyed(DISPATCH_PAST_A_HOLE, &functions, BASE + 0x10);
+    let passed = "r2sleigh_residual_void(1, (r2sleigh_unread_u64)0, (uint64_t)5U); ";
+    assert!(floor_gap(&text).starts_with(passed), "{text}");
+}
+
+/// `d` of `DISPATCH_PAST_A_FLOAT`; `after` calls through `rdi`, passes what that left in `eax` with
+/// `7`, and writes `xmm0`.
+const DISPATCH_PAST_A_GAPPED_RESULT: &[u8] = &[
+    0x48, 0x89, 0xf8, // 1000 mov rax, rdi
+    0x89, 0xf7, // 1003 mov edi, esi
+    0xba, 0x01, 0x00, 0x00, 0x00, // 1005 mov edx, 1
+    0xff, 0xd0, // 100a call rax
+    0xc3, // 100c ret
+    0xcc, 0xcc, 0xcc, // 100d padding
+    0xff, 0xd7, // 1010 call rdi
+    0x89, 0xc7, // 1012 mov edi, eax
+    0xbe, 0x07, 0x00, 0x00, 0x00, // 1014 mov esi, 7
+    0x66, 0x0f, 0xef, 0xc0, // 1019 pxor xmm0, xmm0
+    0xe8, 0xde, 0xff, 0xff, 0xff, // 101d call 0x1000
+    0xc3, // 1022 ret
+];
+
+/// A refused call's argument no statement assigned is a residual in its gap, and the proof line
+/// names the read as it does any other.
+#[test]
+fn a_never_assigned_value_a_gap_passes_is_on_the_proof_line() {
+    let functions = [("d", BASE, 0x0d), ("after", BASE + 0x10, 0x13)];
+    let text = surveyed(DISPATCH_PAST_A_GAPPED_RESULT, &functions, BASE + 0x10);
+    let passed = ", (uint64_t)(uint32_t)r2sleigh_residual_u64(4), (uint64_t)7U); ";
+    assert!(floor_gap(&text).contains(passed), "{text}");
+    let proof = (text.lines()).find(|line| line.contains("r2dec proof"));
+    let proof = proof.unwrap_or_else(|| panic!("a proof line: {text}"));
+    let named = "1 never assigned, read as residuals (RAX_1 owed to a call gap)";
+    assert!(proof.contains(named), "{text}");
+}
+
+/// `d` of `AARCH64_DISPATCH_PAST_A_FLOAT`; `assumed` stores a byte at an unbounded index of its
+/// frame, then passes the frame word it loads with `7`, writing `w2` and `w3` past the floor.
+const AARCH64_DISPATCH_PAST_AN_ASSUMED_LOAD: &[u8] = &[
+    0xfd, 0x7b, 0xbf, 0xa9, // 1000 stp x29, x30, [sp, -16]!
+    0xfd, 0x03, 0x00, 0x91, // 1004 mov x29, sp
+    0xf0, 0x03, 0x00, 0xaa, // 1008 mov x16, x0
+    0xe0, 0x03, 0x01, 0x2a, // 100c mov w0, w1
+    0x22, 0x00, 0x80, 0x52, // 1010 mov w2, 1
+    0x00, 0x02, 0x3f, 0xd6, // 1014 blr x16
+    0xfd, 0x7b, 0xc1, 0xa8, // 1018 ldp x29, x30, [sp], 16
+    0xc0, 0x03, 0x5f, 0xd6, // 101c ret
+    0xff, 0xc3, 0x00, 0xd1, // 1020 sub sp, sp, 0x30
+    0xfe, 0x13, 0x00, 0xf9, // 1024 str x30, [sp, 0x20]
+    0xff, 0x6b, 0x20, 0x38, // 1028 strb wzr, [sp, x0]
+    0xe0, 0x03, 0x40, 0xf9, // 102c ldr x0, [sp]
+    0xe1, 0x00, 0x80, 0x52, // 1030 mov w1, 0x7
+    0x22, 0x01, 0x80, 0x52, // 1034 mov w2, 0x9
+    0x23, 0x01, 0x80, 0x52, // 1038 mov w3, 0x9
+    0xf1, 0xff, 0xff, 0x97, // 103c bl 0x1000
+    0xfe, 0x13, 0x40, 0xf9, // 1040 ldr x30, [sp, 0x20]
+    0xff, 0xc3, 0x00, 0x91, // 1044 add sp, sp, 0x30
+    0xc0, 0x03, 0x5f, 0xd6, // 1048 ret
+];
+
+/// An assumed frame access a refused call's gap absorbs is marked on the gap's own line, so each
+/// one the proof line counts is marked (D799).
+#[test]
+fn an_assumed_access_a_gap_passes_is_marked_on_its_line() {
+    let functions = [("d", BASE, 0x20), ("assumed", BASE + 0x20, 0x2c)];
+    let literal = Literal::of_code(AARCH64_DISPATCH_PAST_AN_ASSUMED_LOAD, &functions).in_aarch64();
+    let mut open = OpenProgram::of(literal);
+    open.analyse_program().expect("it surveys");
+    let rendered = open.rendered(BASE + 0x20).expect("it renders");
+    let text = rendered.response.output.into_text();
+    let marker = "/* r2dec assumed: frame extent (unbounded index) */";
+    let gap = floor_gap(&text);
+    assert!(gap.contains("r2sleigh_load_u64("), "{text}");
+    assert!(gap.ends_with(marker), "{text}");
+    assert!(text.contains("2 assumed (frame extent unproven)"), "{text}");
+    assert_eq!(text.matches(marker).count(), 2, "{text}");
+}
+
 /// `d` of `DISPATCH_PAST_A_FLOAT`; `g` returns a double in `xmm0`, and `left` calls it, then writes
 /// `edi` and `esi` and calls `d`, `xmm0` holding `g`'s result.
 const DISPATCH_PAST_A_RESULT: &[u8] = &[
