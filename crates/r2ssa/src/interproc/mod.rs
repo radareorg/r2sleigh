@@ -1037,57 +1037,36 @@ fn solve_interproc_summary_set_from_locals(
     root: Option<InterprocFunctionId>,
     scope_size: usize,
 ) -> InterprocSummarySet {
-    let sccs = compute_summary_sccs(&locals);
-    // Convergence is proven by a pass that changes nothing, so a fixpoint needs
-    // one pass to compute a summary and a second to confirm it. A budget of one
-    // can only ever end mid-change, which reports every summary as unconverged
-    // no matter how simple the function is.
-    let mut iterations = 0usize;
-    let mut converged = true;
-    let mut max_scc_size = 0usize;
-    let mut max_iterations = 0usize;
-
-    for scc in &sccs {
-        max_scc_size = max_scc_size.max(scc.len());
-        // Rounds enough to reach the fixed point, from the facts rather than
-        // from a policy. `resolve_summary` rebuilds a summary from the
-        // function's own facts plus its callees', combining them only by set
-        // insertion and boolean `or`, and remapping never invents a region,
-        // range or nesting that was not already there. So the universe of
-        // facts an SCC can derive is fixed before the loop starts, every
-        // summary ascends in it, and a round that reports a change moved at
-        // least one fact into at least one summary. Bound the rounds by how
-        // many such moves exist, plus the round that observes no change.
-        let scc_bound = scc_fixpoint_round_bound(scc, &locals, &current);
-        max_iterations = max_iterations.max(scc_bound);
-        let mut scc_converged = false;
-        for _ in 0..scc_bound {
-            iterations += 1;
-            let mut changed = false;
-            for function_id in scc {
-                let Some((name, local)) = locals.get(function_id) else {
-                    continue;
-                };
-                let next = resolve_summary(*function_id, name.clone(), local, &current);
-                if current.get(function_id) != Some(&next) {
-                    current.insert(*function_id, next);
-                    changed = true;
-                }
-            }
-            if !changed {
-                scc_converged = true;
-                break;
-            }
-        }
-        if !scc_converged {
-            r2il::refusal_evidence!(
-                "interproc-summary-cap",
-                "an SCC of {} functions did not settle in {scc_bound} rounds",
-                scc.len()
-            );
-        }
-        converged &= scc_converged;
+    // Each member's summary ascends in a universe of facts fixed before the run (see
+    // `scc_fixpoint_round_bound`), so a member moves at most that bound, its first derivation in it.
+    use crate::dense::DenseId;
+    let (ids, callees) = summary_graph(&locals);
+    let run = crate::fixpoint::components(
+        "interproc-summary",
+        &callees,
+        &mut current,
+        |current, members| {
+            let scc = members.iter().map(|at| ids[at.index()]).collect::<Vec<_>>();
+            scc_fixpoint_round_bound(&scc, &locals, current)
+        },
+        |current, at| {
+            let id = ids[at.index()];
+            let Some((name, local)) = locals.get(&id) else {
+                return false;
+            };
+            let next = resolve_summary(id, name.clone(), local, current);
+            current.insert(id, next.clone()) != Some(next)
+        },
+    );
+    if let Err(exhausted) = run.settled {
+        r2il::refusal_evidence!("interproc-summary-cap", "{exhausted}");
     }
+    let (converged, iterations, max_iterations) = (
+        run.settled.is_ok(),
+        usize::try_from(run.evaluations).unwrap_or(usize::MAX),
+        run.height,
+    );
+    let (scc_count, max_scc_size) = (run.components, run.largest);
 
     InterprocSummarySet {
         schema_version: INTERPROC_SUMMARY_SCHEMA_VERSION,
@@ -1098,7 +1077,7 @@ fn solve_interproc_summary_set_from_locals(
             max_iterations,
             converged,
             scope_size,
-            scc_count: sccs.len(),
+            scc_count,
             max_scc_size,
         },
     }
@@ -1652,22 +1631,23 @@ pub fn solve_prepared_interproc_summary_set(
     Ok(set)
 }
 
-/// The summary graph's components, each after every callee component (r2ssa `dense`'s one
-/// condensation): O(V + E) plus O(E log V) to number callees.
-fn compute_summary_sccs(
+/// The summary graph over dense nodes, one per local in id order, and each node's direct callees
+/// among them: O(V + E log V).
+fn summary_graph(
     locals: &BTreeMap<InterprocFunctionId, (Option<String>, LocalSummaryFacts)>,
-) -> Vec<Vec<InterprocFunctionId>> {
-    use crate::dense::{Condensation, Csr, DenseId, Node};
+) -> (
+    Vec<InterprocFunctionId>,
+    crate::dense::Csr<crate::dense::Node, crate::dense::Node>,
+) {
+    use crate::dense::{Csr, DenseId, Node};
     let ids = locals.keys().copied().collect::<Vec<_>>();
     let node = |id: &u64| ids.binary_search(&InterprocFunctionId(*id)).ok();
     let edges = locals.values().enumerate().flat_map(|(from, (_, local))| {
         let callees = local.direct_callees.iter().filter_map(node);
         callees.map(move |to| (Node::from_index(from), Node::from_index(to)))
     });
-    let condensation = Condensation::of(&Csr::from_pairs(ids.len(), edges), []);
-    (condensation.components())
-        .map(|(_, members)| members.iter().map(|member| ids[member.index()]).collect())
-        .collect()
+    let callees = Csr::from_pairs(ids.len(), edges);
+    (ids, callees)
 }
 
 fn initial_summary(
@@ -1712,9 +1692,8 @@ fn initial_summary(
     }
 }
 
-/// How many rounds an SCC can take to reach its fixed point.
-///
-/// One move per (function, fact) pair, where a fact is one entry a summary can
+/// How many times one member of an SCC can move before its fixed point: no more than the SCC's
+/// rounds, one move per (function, fact) pair, where a fact is one entry a summary can
 /// gain: an argument effect, a memory, transfer, allocation, lifetime, sync or
 /// atomic effect, the unknown-call flag, or one call observation resolving from
 /// absent to present. Plus the round that observes no change.
