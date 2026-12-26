@@ -413,6 +413,7 @@ fn the_gate_fails_a_pass_that_moves_a_label_or_drops_an_effect() {
         space: SpaceId::Ram,
         addr: Varnode::constant(0x2000, 8),
         val: register(2),
+        ordering: r2il::AccessOrdering::Plain,
     };
     let before = vec![skip.clone(), set(0), set(1), store.clone()];
     let judged = |after: Vec<R2ILOp>| {

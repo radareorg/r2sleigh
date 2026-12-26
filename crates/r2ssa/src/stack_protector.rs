@@ -807,6 +807,7 @@ pub(crate) mod tests {
 
     fn load(dst: Varnode, addr: Varnode) -> R2ILOp {
         R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst,
             space: SpaceId::Ram,
             addr,
@@ -829,12 +830,14 @@ pub(crate) mod tests {
             b: Varnode::constant(8, 8),
         });
         entry.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x20, 8),
             val: Varnode::register(0, 8),
         });
         if overwrite {
             entry.push(R2ILOp::Store {
+                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: Varnode::unique(0x10, 8),
                 val: Varnode::register(0x38, 8),
@@ -916,6 +919,7 @@ pub(crate) mod tests {
                 at,
             ));
             entry.push(R2ILOp::Store {
+                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: Varnode::unique(0x10, 8),
                 val: Varnode::register(0x38, width),
@@ -950,6 +954,7 @@ pub(crate) mod tests {
             };
             entry.push(add(Varnode::unique(0x10, 8), base, at));
             entry.push(R2ILOp::Store {
+                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: Varnode::unique(0x10, 8),
                 val: Varnode::register(0x38, width),
@@ -985,6 +990,7 @@ pub(crate) mod tests {
         block.push(add(Varnode::unique(0x30, 8), rsp.clone(), 24));
         block.push(load(Varnode::register(0x10, 8), Varnode::unique(0x30, 8)));
         block.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x30, 8),
             val: Varnode::register(0x38, 8),
@@ -993,6 +999,7 @@ pub(crate) mod tests {
         block.push(add(Varnode::unique(0x40, 8), rsp, 32));
         block.push(load(Varnode::register(0x30, 8), Varnode::unique(0x40, 8)));
         block.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x40, 8),
             val: Varnode::register(0x38, 8),
@@ -1050,6 +1057,7 @@ pub(crate) mod tests {
             b: Varnode::constant(8, 8),
         });
         entry.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x20, 8),
             val: Varnode::register(0, 8),
@@ -1116,6 +1124,7 @@ pub(crate) mod tests {
             b: Varnode::constant(8, 8),
         });
         entry.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::unique(0x20, 8),
             val: Varnode::register(0, 8),

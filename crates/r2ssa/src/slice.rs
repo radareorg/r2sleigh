@@ -476,11 +476,13 @@ mod tests {
     fn slice_store_and_reload() -> TestResult {
         let mut block = R2ILBlock::new(0x2000, 4);
         block.push(R2ILOp::Store {
+            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::constant(0x4000, 8),
             val: Varnode::register(0, 8),
         });
         block.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::register(8, 8),
             space: SpaceId::Ram,
             addr: Varnode::constant(0x4000, 8),
@@ -606,6 +608,7 @@ mod tests {
         let arm = |addr, value| {
             let mut block = R2ILBlock::new(addr, 4);
             block.push(R2ILOp::Store {
+                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: Varnode::constant(0x8000, 8),
                 val: Varnode::constant(value, 8),
@@ -617,6 +620,7 @@ mod tests {
         };
         let mut merge = R2ILBlock::new(0x4020, 4);
         merge.push(R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::register(0, 8),
             space: SpaceId::Ram,
             addr: Varnode::constant(0x8000, 8),

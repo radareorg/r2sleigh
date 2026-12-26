@@ -19,6 +19,8 @@ workspace = true
 optional = true
 
 [dev-dependencies]
+# `#[mutants::skip]` marks code `cargo mutants` must not mutate, with its reason beside it.
+mutants = "0.0.4"
 # Compiles the test languages no vendored specification provides (`tests/next_instruction_pair.rs`).
 sleigh-compiler = "2.0"
 

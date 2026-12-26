@@ -473,6 +473,7 @@ mod tests {
     #[test]
     fn a_merge_arm_is_read_where_its_flag_is_no_constant_on_the_edge() {
         let loaded = R2ILOp::Load {
+            ordering: r2il::AccessOrdering::Plain,
             dst: reg(FLAG, 1),
             space: SpaceId::Ram,
             addr: reg(RDI, 8),

@@ -351,3 +351,30 @@ fn constant_decided_loops_run_as_many_passes_as_their_p_code() {
         }
     }
 }
+
+/// A compare whose body also stores is no longer one pass the last pass can repeat, so the
+/// repeat stays the specification's loop rather than a block compare.
+#[test]
+fn a_repeated_compare_whose_body_stores_is_no_block_compare() {
+    let disassembler = x86();
+    let (mut raw, lifted) = both(&disassembler, &[0xf3, 0xa6]);
+    let transfers = |block: &R2ILBlock| {
+        let transfer = |op: &R2ILOp| matches!(op, R2ILOp::BlockTransfer(_));
+        block.ops.iter().filter(|op| transfer(op)).count()
+    };
+    assert_eq!(transfers(&lifted), 1, "repe cmpsb: {:?}", lifted.ops);
+    let first_read = raw
+        .ops
+        .iter()
+        .position(|op| matches!(op, R2ILOp::Load { .. }));
+    let store = R2ILOp::Store {
+        space: SpaceId::Ram,
+        addr: Varnode::constant(FRAME, 8),
+        val: Varnode::constant(0, 1),
+        ordering: r2il::AccessOrdering::Plain,
+    };
+    raw.ops
+        .insert(first_read.expect("the body reads") + 1, store);
+    crate::internal_control::normalize_instruction_local_control(&mut raw, &|_| None, false);
+    assert_eq!(transfers(&raw), 0, "{:?}", raw.ops);
+}

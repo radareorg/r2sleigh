@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-use crate::memory::MemoryOrdering;
+use crate::memory::{AccessOrdering, MemoryOrdering};
 use crate::metadata::{InstructionRuns, OpMetadata};
 use crate::operands::{Operands, OperandsMut};
 use crate::space::SpaceId;
@@ -203,6 +203,7 @@ pub enum R2ILOp {
         dst: Varnode,
         space: SpaceId,
         addr: Varnode,
+        ordering: AccessOrdering,
     },
 
     /// Store to memory: *[space]addr = val
@@ -210,6 +211,7 @@ pub enum R2ILOp {
         space: SpaceId,
         addr: Varnode,
         val: Varnode,
+        ordering: AccessOrdering,
     },
 
     /// One repeated string operation, held out of line so it does not widen every operation.
@@ -251,7 +253,7 @@ pub enum R2ILOp {
         space: SpaceId,
         addr: Varnode,
         guard: Varnode,
-        ordering: MemoryOrdering,
+        ordering: AccessOrdering,
     },
 
     /// Guarded store to memory: if guard then store.
@@ -260,7 +262,7 @@ pub enum R2ILOp {
         addr: Varnode,
         val: Varnode,
         guard: Varnode,
-        ordering: MemoryOrdering,
+        ordering: AccessOrdering,
     },
 
     // ========== Integer Arithmetic ==========
@@ -1107,14 +1109,18 @@ impl R2ILOp {
             repeated: false,
         };
         let accesses: [Option<MemoryAccess<'_>>; 3] = match self {
-            R2ILOp::Load { dst, space, addr }
+            R2ILOp::Load {
+                dst, space, addr, ..
+            }
             | R2ILOp::LoadLinked {
                 dst, space, addr, ..
             }
             | R2ILOp::LoadGuarded {
                 dst, space, addr, ..
             } => [Some(one(Read, space, addr, dst.size)), None, None],
-            R2ILOp::Store { space, addr, val }
+            R2ILOp::Store {
+                space, addr, val, ..
+            }
             | R2ILOp::StoreConditional {
                 space, addr, val, ..
             }
@@ -1564,6 +1570,15 @@ impl R2ILOp {
     }
 }
 
+/// An access's ordering as the listing spells it: nothing for a plain access.
+fn ordered(ordering: AccessOrdering) -> String {
+    if ordering.synchronises() {
+        format!(" ({ordering:?})")
+    } else {
+        String::new()
+    }
+}
+
 impl std::fmt::Display for R2ILOp {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -1596,11 +1611,35 @@ impl std::fmt::Display for R2ILOp {
                     "BLOCK{name} [{space}]{destination} <- {source} x {count}{stop} ({element_size} bytes each, direction {direction})"
                 )
             }
-            R2ILOp::Load { dst, space, addr } => {
-                write!(f, "{} = LOAD [{}]{}", dst, space, addr)
+            R2ILOp::Load {
+                dst,
+                space,
+                addr,
+                ordering,
+            } => {
+                write!(
+                    f,
+                    "{} = LOAD [{}]{}{}",
+                    dst,
+                    space,
+                    addr,
+                    ordered(*ordering)
+                )
             }
-            R2ILOp::Store { space, addr, val } => {
-                write!(f, "STORE [{}]{} = {}", space, addr, val)
+            R2ILOp::Store {
+                space,
+                addr,
+                val,
+                ordering,
+            } => {
+                write!(
+                    f,
+                    "STORE [{}]{} = {}{}",
+                    space,
+                    addr,
+                    val,
+                    ordered(*ordering)
+                )
             }
             R2ILOp::Fence { ordering } => write!(f, "FENCE({ordering:?})"),
             R2ILOp::ClearExclusive => write!(f, "CLEAR_EXCLUSIVE"),
@@ -1664,8 +1703,12 @@ impl std::fmt::Display for R2ILOp {
             } => {
                 write!(
                     f,
-                    "{} = LOAD_GUARDED [{}]{}, {} ({ordering:?})",
-                    dst, space, addr, guard
+                    "{} = LOAD_GUARDED [{}]{}, {}{}",
+                    dst,
+                    space,
+                    addr,
+                    guard,
+                    ordered(*ordering)
                 )
             }
             R2ILOp::StoreGuarded {
@@ -1677,8 +1720,12 @@ impl std::fmt::Display for R2ILOp {
             } => {
                 write!(
                     f,
-                    "STORE_GUARDED [{}]{} = {} if {} ({ordering:?})",
-                    space, addr, val, guard
+                    "STORE_GUARDED [{}]{} = {} if {}{}",
+                    space,
+                    addr,
+                    val,
+                    guard,
+                    ordered(*ordering)
                 )
             }
 
@@ -2051,6 +2098,25 @@ impl R2ILBlock {
 
 #[cfg(test)]
 mod tests {
+
+    /// A listing spells an access's ordering only where it synchronises (D842).
+    #[test]
+    fn a_listing_spells_an_ordering_only_where_the_access_synchronises() {
+        let load = |ordering| R2ILOp::Load {
+            dst: Varnode::register(0, 8),
+            space: SpaceId::Ram,
+            addr: Varnode::register(8, 8),
+            ordering,
+        };
+        assert_eq!(
+            load(AccessOrdering::Plain).to_string(),
+            "reg:0x0[8] = LOAD [ram]reg:0x8[8]"
+        );
+        assert_eq!(
+            load(AccessOrdering::Acquire).to_string(),
+            "reg:0x0[8] = LOAD [ram]reg:0x8[8] (Acquire)"
+        );
+    }
     /// P-code's float conversions: only `INT2FLOAT` reads an integer, and a conversion to an
     /// integer or a test writes no float.
     #[test]
@@ -2134,6 +2200,7 @@ mod tests {
             dst: dst.clone(),
             space: SpaceId::Ram,
             addr: reg.clone(),
+            ordering: crate::AccessOrdering::Plain,
         };
         assert!(load(&temp).writes_only_temporaries());
         assert!(!load(&reg).writes_only_temporaries());
@@ -2141,6 +2208,7 @@ mod tests {
             space: SpaceId::Ram,
             addr: reg.clone(),
             val: temp,
+            ordering: crate::AccessOrdering::Plain,
         };
         assert!(!store.writes_only_temporaries());
         assert!(!R2ILOp::Return { target: reg }.writes_only_temporaries());
@@ -2209,6 +2277,7 @@ mod tests {
                 dst: held,
                 space: SpaceId::Ram,
                 addr: to,
+                ordering: crate::AccessOrdering::Plain,
             },
         ]
     }

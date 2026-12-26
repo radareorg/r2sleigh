@@ -1239,7 +1239,9 @@ fn rename_op(
             }
         }
 
-        Load { dst, addr, space } => {
+        Load {
+            dst, addr, space, ..
+        } => {
             let addr_ssa = read_varnode(addr, ctx, reg_names);
             let dst_ssa = write_varnode(dst, ctx, defined_vars, reg_names);
             SSAOp::Load {
@@ -1249,7 +1251,9 @@ fn rename_op(
             }
         }
 
-        Store { addr, val, space } => {
+        Store {
+            addr, val, space, ..
+        } => {
             let addr_ssa = read_varnode(addr, ctx, reg_names);
             let val_ssa = read_varnode(val, ctx, reg_names);
             SSAOp::Store {
@@ -1336,7 +1340,7 @@ fn rename_op(
                 addr: addr_ssa,
                 guard: guard_ssa,
                 space: *space,
-                ordering: *ordering,
+                ordering: ordering.ordering().unwrap_or(r2il::MemoryOrdering::Relaxed),
             }
         }
         StoreGuarded {
@@ -1354,7 +1358,7 @@ fn rename_op(
                 addr: addr_ssa,
                 val: val_ssa,
                 guard: guard_ssa,
-                ordering: *ordering,
+                ordering: ordering.ordering().unwrap_or(r2il::MemoryOrdering::Relaxed),
             }
         }
 

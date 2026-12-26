@@ -284,6 +284,7 @@ fn an_unadmitted_entry_register_reads_as_the_residual_r2ssa_states() {
 fn copies_a_word() -> SsaArtifact {
     let mut block = R2ILBlock::new(0x4000, 4);
     block.push(R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::register(RCX, 8),
         space: r2il::SpaceId::Ram,
         addr: Varnode::register(RDI, 8),
@@ -294,6 +295,7 @@ fn copies_a_word() -> SsaArtifact {
         b: Varnode::constant(8, 8),
     });
     block.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: r2il::SpaceId::Ram,
         addr: Varnode::register(RDX, 8),
         val: Varnode::register(RCX, 8),
@@ -346,6 +348,7 @@ fn switch_on_a_lane() -> SsaArtifact {
         b: tmp(0),
     });
     head.push(R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: tmp(0x10),
         space: r2il::SpaceId::Ram,
         addr: tmp(8),
@@ -586,6 +589,7 @@ fn after_an_unbounded_store(addr: u64, end: &[R2ILOp]) -> R2ILBlock {
     });
     let val = Varnode::constant(7, 1);
     block.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: r2il::SpaceId::Ram,
         addr: at,
         val,
@@ -599,6 +603,7 @@ fn after_an_unbounded_store(addr: u64, end: &[R2ILOp]) -> R2ILBlock {
 /// The frame word at `rsp - 0x48` into `dst`.
 fn frame_load(dst: Varnode) -> R2ILOp {
     R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst,
         space: r2il::SpaceId::Ram,
         addr: Varnode::unique(0x10, 8),
@@ -961,6 +966,7 @@ fn a_read_of_an_unclaimed_clobber_is_owed_to_its_elision() {
 fn a_function_declared_to_return_nothing_states_a_void_result() {
     let mut block = R2ILBlock::new(0x8000, 4);
     block.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space: r2il::SpaceId::Ram,
         addr: Varnode::register(RDI, 8),
         val: Varnode::constant(0, 8),
@@ -983,6 +989,7 @@ fn a_function_declared_to_return_nothing_states_a_void_result() {
 fn a_read_of_a_callers_slot_is_a_residual_named_by_its_entry_offset() {
     let mut block = R2ILBlock::new(0x9000, 4);
     block.push(R2ILOp::Load {
+        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::unique(0, 8),
         space: r2il::SpaceId::Ram,
         addr: Varnode::register(RSP, 8),
@@ -1151,6 +1158,15 @@ struct Calling {
     tabled: bool,
 }
 
+fn plain_store(addr: Varnode, val: Varnode) -> R2ILOp {
+    R2ILOp::Store {
+        space: r2il::SpaceId::Ram,
+        addr,
+        val,
+        ordering: r2il::AccessOrdering::Plain,
+    }
+}
+
 impl Calling {
     const TARGET: u64 = 0x2000;
 
@@ -1199,8 +1215,7 @@ impl Calling {
         }
         if !self.tail {
             if let Some(val) = self.stored {
-                let (addr, space) = (Varnode::constant(0x2000, 8), r2il::SpaceId::Ram);
-                block.push_from(R2ILOp::Store { space, addr, val }, end);
+                block.push_from(plain_store(Varnode::constant(0x2000, 8), val), end);
             }
             let target = Varnode::register(RIP, 8);
             block.push_from(R2ILOp::Return { target }, end + 4);
@@ -1351,6 +1366,7 @@ fn stores_through_a_struct_pointer() -> SsaArtifact {
     });
     let (space, val) = (r2il::SpaceId::Ram, Varnode::constant(1, 4));
     block.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space,
         addr: at,
         val,
@@ -1363,6 +1379,7 @@ fn stores_through_a_struct_pointer() -> SsaArtifact {
         b: Varnode::constant(8, 8),
     });
     block.push(R2ILOp::Store {
+        ordering: r2il::AccessOrdering::Plain,
         space,
         addr: wide,
         val,
