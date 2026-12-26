@@ -84,9 +84,11 @@ pub trait AloneProgram: crate::body::Bytes {
     /// objects only here, however low the program is linked.
     fn extents(&self) -> &r2types::ProgramExtents;
 
-    /// The language the function at this address is written in, as the container states it.
+    /// The language the function at this address is written in, as the container states it;
+    /// unknown where a program states none (D837).
+    #[cfg_attr(test, mutants::skip)] // Equivalent: `Unknown` is `SourceLanguage`'s `Default`.
     fn language_at(&self, _vaddr: u64) -> r2abi::statement::SourceLanguage {
-        r2abi::statement::SourceLanguage::C
+        r2abi::statement::SourceLanguage::Unknown
     }
 
     /// Where the loader places the image, as its header states it; `Unstated` where none does.

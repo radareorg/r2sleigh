@@ -112,8 +112,12 @@ fn checked(binary: &Path, addr: u64, cc: Option<&str>) -> Value {
     });
     let label = format!("{addr:#x} ({})", answer["name"]);
     assert_eq!(answer["addr"].as_u64(), Some(addr), "{label}");
-    // Every fixture here is C, as its compile units or its symbols state (LP0).
-    assert_eq!(answer["language"], "c", "{label}");
+    // Every fixture here is C, which only its compile units state (LP0); a stripped one states no
+    // language, and nothing turns that into C (D837).
+    let bytes = std::fs::read(binary).expect("the fixture reads");
+    let units = bytes.windows(11).any(|name| name == b".debug_info");
+    let stated = if units { "c" } else { "unknown" };
+    assert_eq!(answer["language"], stated, "{label}");
     let code = answer["code"].as_str().expect("code is text");
     let text = code.lines().collect::<Vec<_>>();
     check_proof(&label, &answer);
