@@ -1431,8 +1431,8 @@ mod tests {
             .unwrap_or_else(|| panic!("no value {name}"))
     }
 
-    /// A 32-bit parameter in `w1`, zero- or sign-extended to 64 bits, is no address of the
-    /// parameter: it is extended from below the machine's address width.
+    /// A 32-bit parameter in `w1`, zero- or sign-extended to 64 bits, is extended from below the
+    /// machine's address width and so no address; a copy at its own width is still the parameter.
     #[test]
     fn an_extended_narrow_parameter_is_no_address() {
         let arch = aarch64_two_arg_arch();
@@ -1473,6 +1473,10 @@ mod tests {
             addr: Varnode::unique(0x18, 8),
             ordering: r2il::AccessOrdering::Plain,
         });
+        block.push(R2ILOp::Copy {
+            dst: Varnode::unique(0x30, 4),
+            src: Varnode::register(8, 4),
+        });
         let roles = r2source::SourceMachineRoles::new(None, Some(register(16, 8)));
         let artifact = SsaArtifact::for_decompile_with_interfaces_and_machine_roles(
             &[block],
@@ -1490,6 +1494,7 @@ mod tests {
         };
         assert_eq!(expression("tmp:1000:10"), None);
         assert_eq!(expression("tmp:1000:18"), None);
+        assert_eq!(expression("tmp:1000:30"), Some((1, 0)));
     }
 
     /// `x0 + 4 * (uint64_t)(uint32_t)(w1 + 1)` is not `x0 + 4 * w1 + 4`: the
