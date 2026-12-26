@@ -1081,6 +1081,13 @@ impl SourceMachineContext {
             .copied()
     }
 
+    /// The variable holding what `storage` holds at entry, named as every version of it is.
+    pub fn entry_variable(&self, storage: CanonicalStorageId) -> crate::SSAVar {
+        let name = self.register_name(storage);
+        let name = name.unwrap_or_else(|| format!("reg:{:x}", storage.offset));
+        crate::SSAVar::initial(name, storage.size)
+    }
+
     /// The name the architecture gives this storage, when it names it exactly.
     pub fn register_name(&self, storage: CanonicalStorageId) -> Option<String> {
         self.arch

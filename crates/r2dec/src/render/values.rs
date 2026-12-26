@@ -1867,10 +1867,8 @@ impl<'a> Values<'a> {
                 let class = r2types::storage_class(self.artifact, slot).unwrap_or(word);
                 let supply = self.artifact.entry_storage_supply(Some(slot));
                 let (residual, cause) = entry_causes(supply);
-                // Named as SSA names a register's content at entry.
-                let name = self.artifact.machine_context().register_name(slot);
-                let name = name.unwrap_or_else(|| format!("reg:{:x}", slot.offset));
-                let name = format!("{}_0", name.to_uppercase());
+                let entry = self.artifact.machine_context().entry_variable(slot);
+                let name = entry.display_name();
                 self.unassigned_named(name, None, cause, &class);
                 (terms::c_type(&class), residual)
             }
