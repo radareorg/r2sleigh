@@ -202,10 +202,10 @@ mod tests {
         });
         if stored {
             block.push(R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: Varnode::constant(0x5000, 8),
                 val: Varnode::register(40, 8),
+                ordering: r2il::AccessOrdering::Plain,
             });
         }
         block.push(R2ILOp::Return {

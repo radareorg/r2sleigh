@@ -434,43 +434,43 @@ mod tests {
         for &(saved, offset) in saves {
             let addr = at(&mut block, offset);
             block.push(R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr,
                 val: Varnode::register(saved, 8),
+                ordering: r2il::AccessOrdering::Plain,
             });
         }
         let bound = at(&mut block, anchor);
         let field = at(&mut block, 0x28);
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: field,
             val: bound,
+            ordering: r2il::AccessOrdering::Plain,
         });
         for &(offset, constant, width) in constants {
             let addr = at(&mut block, offset);
             block.push(R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr,
                 val: Varnode::constant(constant, width),
+                ordering: r2il::AccessOrdering::Plain,
             });
         }
         // The `va_list` handed on, as `va_start`'s callers do, so the frame stays in memory.
         let list = at(&mut block, 0x20);
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::constant(0x9000, 8),
             val: list,
+            ordering: r2il::AccessOrdering::Plain,
         });
         for &register in read {
             block.push(R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: Varnode::constant(0x9008, 8),
                 val: Varnode::register(register, 8),
+                ordering: r2il::AccessOrdering::Plain,
             });
         }
         block.push(R2ILOp::IntAdd {

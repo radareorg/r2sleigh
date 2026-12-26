@@ -624,10 +624,10 @@ fn counter_compared_with_its_own_chain(links: usize) -> SsaArtifact {
 
     let mut exit = R2ILBlock::new(0x7140, 4);
     exit.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: Varnode::constant(0x9000, 8),
         val: counter,
+        ordering: r2il::AccessOrdering::Plain,
     });
     exit.push(R2ILOp::Return {
         target: Varnode::register(16, 8),

@@ -29,10 +29,10 @@ fn a_halfword_offset_table_indexed_by_a_loaded_byte_selects_the_byte() {
         b: i,
     });
     block.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: byte.clone(),
         space: r2il::SpaceId::Ram,
         addr: byte_address,
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::IntZExt {
         dst: index.clone(),
@@ -49,10 +49,10 @@ fn a_halfword_offset_table_indexed_by_a_loaded_byte_selects_the_byte() {
         b: scaled,
     });
     block.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: entry.clone(),
         space: r2il::SpaceId::Ram,
         addr: entry_address,
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::IntZExt {
         dst: wide.clone(),
@@ -101,10 +101,10 @@ fn a_switch_on_a_field_selects_the_loaded_value_not_the_pointer() {
         b: Varnode::constant(4, 8),
     });
     block.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: state.clone(),
         space: r2il::SpaceId::Ram,
         addr: field_address,
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::IntMult {
         dst: scaled.clone(),
@@ -117,10 +117,10 @@ fn a_switch_on_a_field_selects_the_loaded_value_not_the_pointer() {
         b: scaled,
     });
     block.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: entry.clone(),
         space: r2il::SpaceId::Ram,
         addr: entry_address,
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::Copy {
         dst: pc.clone(),
@@ -163,10 +163,10 @@ fn prepared_function_does_not_infer_memory_backed_return_phi() {
             size: 4,
             ops: vec![
                 R2ILOp::Load {
-                    ordering: r2il::AccessOrdering::Plain,
                     dst: make_reg(0, 4),
                     space: r2il::SpaceId::Ram,
                     addr: make_reg(8, 8),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::Branch {
                     target: make_const(0x1214, 8),
@@ -179,10 +179,10 @@ fn prepared_function_does_not_infer_memory_backed_return_phi() {
             size: 4,
             ops: vec![
                 R2ILOp::Load {
-                    ordering: r2il::AccessOrdering::Plain,
                     dst: make_reg(0, 4),
                     space: r2il::SpaceId::Ram,
                     addr: make_reg(8, 8),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::Branch {
                     target: make_const(0x1214, 8),
@@ -288,10 +288,10 @@ fn prepared_function_ssa_builds_memory_phis_per_object() {
             size: 4,
             ops: vec![
                 R2ILOp::Store {
-                    ordering: r2il::AccessOrdering::Plain,
                     space: SpaceId::Ram,
                     addr: make_const(0x5000, 8),
                     val: make_const(1, 8),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::Branch {
                     target: make_const(0x130c, 8),
@@ -303,10 +303,10 @@ fn prepared_function_ssa_builds_memory_phis_per_object() {
             addr: 0x1308,
             size: 4,
             ops: vec![R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: make_const(0x5000, 8),
                 val: make_const(2, 8),
+                ordering: r2il::AccessOrdering::Plain,
             }],
             ..Default::default()
         },
@@ -315,10 +315,10 @@ fn prepared_function_ssa_builds_memory_phis_per_object() {
             size: 4,
             ops: vec![
                 R2ILOp::Load {
-                    ordering: r2il::AccessOrdering::Plain,
                     dst: make_reg(0, 8),
                     space: SpaceId::Ram,
                     addr: make_const(0x5000, 8),
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 R2ILOp::Return {
                     target: make_reg(0, 8),
@@ -357,17 +357,17 @@ fn prepared_function_ssa_builds_memory_phis_per_object() {
 fn a_loop_merges_a_location_only_where_it_stores_to_it() {
     let looping = |store_in_loop: bool| {
         let mut body = vec![R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: make_reg(0, 8),
             space: SpaceId::Ram,
             addr: make_const(0x5000, 8),
+            ordering: r2il::AccessOrdering::Plain,
         }];
         if store_in_loop {
             body.push(R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: make_const(0x5000, 8),
                 val: make_const(2, 8),
+                ordering: r2il::AccessOrdering::Plain,
             });
         }
         body.push(R2ILOp::CBranch {
@@ -379,10 +379,10 @@ fn a_loop_merges_a_location_only_where_it_stores_to_it() {
                 addr: 0x1400,
                 size: 4,
                 ops: vec![R2ILOp::Store {
-                    ordering: r2il::AccessOrdering::Plain,
                     space: SpaceId::Ram,
                     addr: make_const(0x5000, 8),
                     val: make_const(1, 8),
+                    ordering: r2il::AccessOrdering::Plain,
                 }],
                 ..Default::default()
             },
@@ -447,10 +447,8 @@ fn plain_store(addr: Varnode, val: Varnode) -> R2ILOp {
 #[test]
 fn prepared_call_result_refuses_display_named_stack_store_reload_owner() {
     let arch = make_x86_64_prep_arch();
-    let slot = make_unique(0x1780, 8);
-    let stored = make_unique(0x1788, 8);
-    let loaded = make_unique(0x1790, 8);
-    let alias = make_unique(0x1798, 8);
+    let (slot, stored) = (make_unique(0x1780, 8), make_unique(0x1788, 8));
+    let (loaded, alias) = (make_unique(0x1790, 8), make_unique(0x1798, 8));
     let truncated = make_unique(0x17a0, 4);
     let blocks = vec![R2ILBlock {
         addr: 0x1780,
@@ -538,10 +536,10 @@ fn an_address_kept_in_a_promoted_slot_is_followed_through_it() {
             b: make_const(16, 8),
         },
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: make_unique(0x100, 8),
             val: make_const(7, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::IntAdd {
             dst: make_unique(0x108, 8),
@@ -549,28 +547,28 @@ fn an_address_kept_in_a_promoted_slot_is_followed_through_it() {
             b: make_const(8, 8),
         },
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: make_unique(0x108, 8),
             val: make_unique(0x100, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: make_unique(0x110, 8),
             space: SpaceId::Ram,
             addr: make_unique(0x108, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: make_reg(16, 8),
             space: SpaceId::Ram,
             addr: make_unique(0x110, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: make_const(0x9000, 8),
             val: make_reg(16, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::Return {
             target: make_reg(8, 8),
@@ -608,10 +606,10 @@ fn an_escaped_frame_address_keeps_the_places_around_it_in_memory() {
             src: make_unique(0x108, 8),
         },
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: sp.clone(),
             val: make_reg(24, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::IntAdd {
             dst: make_unique(0x110, 8),
@@ -619,17 +617,17 @@ fn an_escaped_frame_address_keeps_the_places_around_it_in_memory() {
             b: make_const(20, 8),
         },
         R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: make_unique(0x118, 4),
             space: SpaceId::Ram,
             addr: make_unique(0x110, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         // Stored where anything may read it, `r1` hands the address on.
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: make_const(0x9000, 8),
             val: make_reg(16, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::Return {
             target: make_reg(8, 8),
@@ -656,10 +654,10 @@ fn a_block_fill_below_a_slot_keeps_it_in_memory() {
         },
         at(0x100, 16),
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: make_unique(0x100, 8),
             val: make_reg(24, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         at(0x108, 8),
         R2ILOp::BlockTransfer(Box::new(r2il::BlockTransfer {
@@ -674,10 +672,10 @@ fn a_block_fill_below_a_slot_keeps_it_in_memory() {
         })),
         at(0x110, 16),
         R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: make_reg(16, 8),
             space: SpaceId::Ram,
             addr: make_unique(0x110, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::Return {
             target: make_reg(8, 8),
@@ -724,10 +722,10 @@ fn a_slot_read_back_past_an_unstated_call_stays_in_memory() {
             src: make_const(7, 8),
         },
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: sp.clone(),
             val: make_reg(24, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::IntSub {
             dst: sp.clone(),
@@ -735,19 +733,19 @@ fn a_slot_read_back_past_an_unstated_call_stays_in_memory() {
             b: make_const(8, 8),
         },
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: sp.clone(),
             val: make_const(0x4010, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::Call {
             target: make_ram(0x5000, 8),
         },
         R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: make_reg(16, 8),
             space: SpaceId::Ram,
             addr: sp,
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::Return {
             target: make_reg(8, 8),
@@ -794,10 +792,10 @@ fn stack_argument_artifact(between: Option<R2ILOp>) -> SsaArtifact {
             b: make_const(8, 8),
         },
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: sp.clone(),
             val: make_reg(8, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
     ];
     let mut ops = ops;
@@ -814,10 +812,10 @@ fn stack_argument_artifact(between: Option<R2ILOp>) -> SsaArtifact {
             b: make_const(8, 8),
         },
         R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: sp,
             val: make_const(0x100d, 8),
+            ordering: r2il::AccessOrdering::Plain,
         },
         R2ILOp::Call {
             target: target.clone(),
@@ -970,10 +968,10 @@ fn reads_of_the_same_bytes_under_the_same_memory_are_one_content_in_any_block() 
     arch.add_register(RegisterDef::new("x30", 0x108, 8));
     arch.add_space(r2il::AddressSpace::ram(8));
     let load = |dst: u64, addr: Varnode| R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: make_reg(dst, 8),
         space: SpaceId::Ram,
         addr,
+        ordering: r2il::AccessOrdering::Plain,
     };
     let mut first = R2ILBlock::new(0x1000, 4);
     first.push(load(8, make_reg(0, 8)));
@@ -1068,47 +1066,139 @@ const FILL_BELOW_A_SLOT: &[u8] = &[
     0x83, 0xc4, 0x28, 0xc3,
 ];
 
-/// The fill's extent is `rdx`, so from `rsp + 8` it may reach the slot above it: the escape run
-/// joins both into one object (S27, OPSEM), where reading the fill as placed leaves them two.
-#[test]
-fn a_block_fill_opens_an_escape_run_over_the_slot_above_it() {
-    let machine = r2sleigh_lift::embedded_machine("x86-64").expect("an embedded machine");
+/// `code` lifted at 0x1000 on `arch`, under `conventions` with `sp` the stack pointer.
+fn lifted_with(
+    arch: &str,
+    code: &[u8],
+    sp: &str,
+    conventions: impl FnOnce(
+        &dyn Fn(&str) -> CanonicalStorageId,
+    ) -> r2source::convention::testing::Model,
+) -> SsaArtifact {
+    let machine = r2sleigh_lift::embedded_machine(arch).expect("an embedded machine");
     let (base, mut at, mut blocks) = (0x1000u64, 0x1000u64, Vec::new());
     while let Some(offset) = usize::try_from(at - base)
         .ok()
-        .filter(|offset| *offset < FILL_BELOW_A_SLOT.len())
+        .filter(|offset| *offset < code.len())
     {
-        let mut window = FILL_BELOW_A_SLOT[offset..].to_vec();
+        let mut window = code[offset..].to_vec();
         window.resize(window.len().max(16), 0);
         let block = machine.disasm.lift(&window, at).expect("the bytes lift");
         at += u64::from(block.size);
         blocks.push(block);
     }
-    let rsp = machine.arch.get_register("RSP").expect("RSP");
-    let rsp = CanonicalStorageId::from_varnode(&Varnode::register(rsp.offset, rsp.size));
-    let roles = r2source::SourceMachineRoles::new(None, Some(rsp)).expect("roles");
-    let conventions = r2source::convention::testing::model(r2source::ConventionId::SysVAmd64);
-    let artifact = SsaArtifact::for_decompile_with(
+    let storage = |name: &str| {
+        let register = machine.arch.get_register(name).expect("a register");
+        CanonicalStorageId::from_varnode(&Varnode::register(register.offset, register.size))
+    };
+    let roles = r2source::SourceMachineRoles::new(None, Some(storage(sp))).expect("roles");
+    SsaArtifact::for_decompile_with(
         &blocks,
         DecompileInputs {
             arch: Some(&crate::Arch::new(std::sync::Arc::clone(&machine.arch))),
             machine_roles: roles,
-            conventions: Some(conventions.conventions()),
+            conventions: Some(conventions(&storage).conventions()),
             ..Default::default()
         },
     )
-    .expect("artifact");
-    let objects = artifact.objects();
-    let object = |offset| {
-        objects.stack_objects.get(&crate::semantic::StackObjectKey {
+    .expect("artifact")
+}
+
+/// The frame object starting at entry `offset`, if any.
+fn frame_object(artifact: &SsaArtifact, offset: i64) -> Option<&crate::semantic::ObjectId> {
+    artifact
+        .objects()
+        .stack_objects
+        .get(&crate::semantic::StackObjectKey {
             root: StackAddressRoot {
                 base: StackAddressBase::StackPointer,
                 offset,
             },
             space: SpaceId::Ram,
         })
-    };
+}
+
+fn sysv(_: &dyn Fn(&str) -> CanonicalStorageId) -> r2source::convention::testing::Model {
+    r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
+}
+
+/// The fill's extent is `rdx`, so from `rsp + 8` it may reach the slot above it: the escape run
+/// joins both into one object (S27, OPSEM), where reading the fill as placed leaves them two.
+#[test]
+fn a_block_fill_opens_an_escape_run_over_the_slot_above_it() {
+    let artifact = lifted_with("x86-64", FILL_BELOW_A_SLOT, "RSP", sysv);
+    let stack = &artifact.objects().stack_objects;
     // The run from `rsp + 8` is one object; the slot above it is no object of its own.
-    assert!(object(-0x20).is_some(), "{:?}", objects.stack_objects);
-    assert_eq!(object(-0x18), None, "{:?}", objects.stack_objects);
+    assert!(frame_object(&artifact, -0x20).is_some(), "{stack:?}");
+    assert_eq!(frame_object(&artifact, -0x18), None, "{stack:?}");
+}
+
+/// `mov rax, [rsp - 0x10]; mov ecx, [rsp - 0xc]; add eax, ecx; ret`.
+const WIDE_LOAD_THEN_ITS_HALF: &[u8] = &[
+    0x48, 0x8b, 0x44, 0x24, 0xf0, 0x8b, 0x4c, 0x24, 0xf4, 0x01, 0xc8, 0xc3,
+];
+
+/// A load of its own width at an exact place proves the bytes it reads are one object, as a store
+/// does: the half read at entry-0xc is a member of the object at entry-0x10, not a neighbour.
+#[test]
+fn a_wide_load_makes_the_place_inside_it_a_member() {
+    let artifact = lifted_with("x86-64", WIDE_LOAD_THEN_ITS_HALF, "RSP", sysv);
+    let stack = &artifact.objects().stack_objects;
+    assert!(frame_object(&artifact, -0x10).is_some(), "{stack:?}");
+    assert_eq!(frame_object(&artifact, -0xc), None, "{stack:?}");
+}
+
+/// libmagic.so `_JNIEnv::NewObject` (Thumb): r2 and r3 are pushed as varargs, r3 walks them, and
+/// the `va_list` it leaves is stored at entry.sp-4 before `blx r4`.
+const VA_LIST_FORWARDER: &[u8] = &[
+    0x0c, 0xb4, 0x13, 0xb5, 0x04, 0xab, 0x04, 0xcb, 0x02, 0x68, 0x01, 0x93, 0x54, 0x6f, 0x04, 0x9a,
+    0xa0, 0x47, 0x16, 0xbc, 0x08, 0xbc, 0x02, 0xb0, 0x18, 0x47,
+];
+
+/// The incoming offsets the forwarder's escapes reach, under a row whose integer arguments are
+/// `arguments`, which preserves `sp`, and whose variadic spill adjoins the stack arguments (D762).
+fn va_list_incoming(arguments: &[&str]) -> Option<BTreeSet<i64>> {
+    let artifact = lifted_with("arm-thumb", VA_LIST_FORWARDER, "sp", |storage| {
+        r2source::convention::testing::model(r2source::ConventionId::Aapcs32)
+            .arguments(
+                r2source::convention::SlotClass::Integer,
+                arguments.iter().map(|name| storage(name)),
+            )
+            .preserved(["sp", "r4"].map(storage))
+            .stack(0, 4)
+            .forms(|forms| forms.spill_adjoins_stack = Some("AAPCS32 6.5"))
+    });
+    artifact.objects().frame_reach.escaped_incoming().cloned()
+}
+
+/// The run up from `va_list` walks into the stack arguments only through the last argument
+/// register's spill just below the entry stack pointer: `r3` at entry.sp-4, not `r2` at -8.
+#[test]
+fn a_run_reaches_the_stack_arguments_only_through_the_last_argument_s_spill() {
+    let through_r3 = va_list_incoming(&["r0", "r1", "r2", "r3"]).expect("a bounded reach");
+    assert!(through_r3.contains(&0), "{through_r3:?}");
+    let through_r2 = va_list_incoming(&["r0", "r1", "r2"]).expect("a bounded reach");
+    assert!(!through_r2.contains(&0), "{through_r2:?}");
+}
+
+/// `push rbx; sub rsp, 8; mov [rsp], rdi; add rsp, 8; pop rbx; ret`.
+const SLOT_BELOW_A_SAVE: &[u8] = &[
+    0x53, 0x48, 0x83, 0xec, 0x08, 0x48, 0x89, 0x3c, 0x24, 0x48, 0x83, 0xc4, 0x08, 0x5b, 0xc3,
+];
+
+/// The save of `rbx`, which the row preserves, bounds the slot below it: the object at entry-16
+/// ends at the save at entry-8, not at the entry stack pointer.
+#[test]
+fn a_save_of_a_preserved_register_bounds_the_slot_below_it() {
+    let artifact = lifted_with("x86-64", SLOT_BELOW_A_SAVE, "RSP", |storage| {
+        sysv(storage).preserved(["RBX", "RSP"].map(storage))
+    });
+    let objects = artifact.objects();
+    let slot = *frame_object(&artifact, -16).expect("a slot at entry-16");
+    assert_eq!(
+        objects.frame_ceilings.get(&slot),
+        Some(&8),
+        "{:?}",
+        objects.frame_ceilings
+    );
 }

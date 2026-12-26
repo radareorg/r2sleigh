@@ -485,7 +485,9 @@ fn spills_against_stack(
         (model.indexed_addresses.get(address).is_none()).then_some(root.offset + inside)
     };
     graph.insts.iter().any(|inst| match &inst.payload {
-        crate::graph::InstPayload::Op(SSAOp::Store { addr, val, space }) => {
+        crate::graph::InstPayload::Op(SSAOp::Store {
+            addr, val, space, ..
+        }) => {
             graph.entry_storage(*val) == Some(last)
                 && at(*addr, *space) == Some(-i64::from(last.size))
         }

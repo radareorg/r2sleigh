@@ -379,10 +379,10 @@ mod eligible_tests {
             b: reg(8),
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: reg(0x18),
             space: SpaceId::Ram,
             addr: reg(0),
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::CallOther {
             output: Some(reg(0x20)),

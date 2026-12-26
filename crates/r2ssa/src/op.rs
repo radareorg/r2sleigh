@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::var::SSAVar;
-use r2il::{AtomicFetchOp, MemoryOrdering, Operands, SpaceId};
+use r2il::{AccessOrdering, AtomicFetchOp, MemoryOrdering, Operands, SpaceId};
 
 /// An SSA operation representing a single semantic action with versioned variables.
 ///
@@ -24,10 +24,20 @@ pub enum SSAOp<V = SSAVar> {
     Copy { dst: V, src: V },
 
     /// Load from memory: `dst = *[space]addr`
-    Load { dst: V, space: SpaceId, addr: V },
+    Load {
+        dst: V,
+        space: SpaceId,
+        addr: V,
+        ordering: AccessOrdering,
+    },
 
     /// Store to memory: `*[space]addr = val`
-    Store { space: SpaceId, addr: V, val: V },
+    Store {
+        space: SpaceId,
+        addr: V,
+        val: V,
+        ordering: AccessOrdering,
+    },
 
     /// One repeated string operation, as the block it is (`r2il::R2ILOp::BlockTransfer`).
     BlockTransfer(Box<BlockTransferOp<V>>),
@@ -68,7 +78,7 @@ pub enum SSAOp<V = SSAVar> {
         space: SpaceId,
         addr: V,
         guard: V,
-        ordering: MemoryOrdering,
+        ordering: AccessOrdering,
     },
 
     /// Guarded memory store.
@@ -77,7 +87,7 @@ pub enum SSAOp<V = SSAVar> {
         addr: V,
         val: V,
         guard: V,
-        ordering: MemoryOrdering,
+        ordering: AccessOrdering,
     },
 
     // ========== Integer Arithmetic ==========
@@ -820,15 +830,27 @@ impl<V> SSAOp<V> {
                 dst: f(dst),
                 src: f(src),
             },
-            Load { dst, space, addr } => Load {
+            Load {
+                dst,
+                space,
+                addr,
+                ordering,
+            } => Load {
                 dst: f(dst),
                 space: *space,
                 addr: f(addr),
+                ordering: *ordering,
             },
-            Store { space, addr, val } => Store {
+            Store {
+                space,
+                addr,
+                val,
+                ordering,
+            } => Store {
                 space: *space,
                 addr: f(addr),
                 val: f(val),
+                ordering: *ordering,
             },
             BlockTransfer(op) => BlockTransfer(Box::new(op.map(f))),
             Fence { ordering } => Fence {
@@ -1609,8 +1631,12 @@ impl<V: std::fmt::Display> std::fmt::Display for SSAOp<V> {
                 write!(f, ")")
             }
             SSAOp::Copy { dst, src } => write!(f, "{} = COPY {}", dst, src),
-            SSAOp::Load { dst, space, addr } => write!(f, "{} = LOAD [{}]{}", dst, space, addr),
-            SSAOp::Store { space, addr, val } => write!(f, "STORE [{}]{} = {}", space, addr, val),
+            SSAOp::Load {
+                dst, space, addr, ..
+            } => write!(f, "{} = LOAD [{}]{}", dst, space, addr),
+            SSAOp::Store {
+                space, addr, val, ..
+            } => write!(f, "STORE [{}]{} = {}", space, addr, val),
             SSAOp::BlockTransfer(transfer) => {
                 let (space, destination, source, count, element_size, direction) = (
                     &transfer.space,
@@ -1839,6 +1865,7 @@ mod tests {
             space: SpaceId::Custom(3),
             addr: 0u32,
             val: 1,
+            ordering: r2il::AccessOrdering::Plain,
         };
         assert_eq!(store.memory_space(), Some(SpaceId::Custom(3)));
         let add = SSAOp::IntAdd {
@@ -1874,10 +1901,10 @@ mod tests {
                 b: b.clone(),
             },
             r2il::R2ILOp::Load {
-                ordering: r2il::AccessOrdering::Plain,
                 dst: dst.clone(),
                 space: r2il::SpaceId::Ram,
                 addr: a.clone(),
+                ordering: r2il::AccessOrdering::Plain,
             },
             r2il::R2ILOp::Cast {
                 dst: dst.clone(),
@@ -1943,6 +1970,7 @@ mod tests {
                 dst: v("a"),
                 space: SpaceId::Ram,
                 addr: v("b"),
+                ordering: r2il::AccessOrdering::Plain,
             },
             SSAOp::Select(Box::new(SelectOp {
                 dst: v("a"),
@@ -1995,6 +2023,7 @@ mod tests {
             dst: SSAVar::new("RAX", 1, 8),
             space: r2il::SpaceId::Ram,
             addr: SSAVar::new("RSP", 0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         };
         assert!(!load.has_observable_effects(false));
         assert!(load.has_observable_effects(true));
@@ -2066,6 +2095,7 @@ mod tests {
             dst: SSAVar::new("RAX", 1, 8),
             space: r2il::SpaceId::Ram,
             addr: SSAVar::new("RSP", 0, 8),
+            ordering: r2il::AccessOrdering::Plain,
         };
         assert_eq!(format!("{}", load), "RAX_1 = LOAD [ram]RSP_0");
 
@@ -2073,6 +2103,7 @@ mod tests {
             space: r2il::SpaceId::Ram,
             addr: SSAVar::new("RSP", 0, 8),
             val: SSAVar::new("RAX", 1, 8),
+            ordering: r2il::AccessOrdering::Plain,
         };
         assert_eq!(format!("{}", store), "STORE [ram]RSP_0 = RAX_1");
     }
@@ -2093,6 +2124,7 @@ mod tests {
                 space: r2il::SpaceId::Ram,
                 addr: SSAVar::new("RSP", 0, 8),
                 val: SSAVar::new("RAX", 1, 8),
+                ordering: r2il::AccessOrdering::Plain,
             },
             SSAOp::CallOther {
                 output: None,

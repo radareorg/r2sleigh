@@ -692,6 +692,7 @@ mod tests {
                         dst: callee.clone(),
                         space: r2il::SpaceId::Ram,
                         addr,
+                        ordering: r2il::AccessOrdering::Plain,
                     },
                     SSAOp::CallInd {
                         target: callee,
@@ -826,6 +827,7 @@ mod tests {
                         dst: callee.clone(),
                         space: r2il::SpaceId::Ram,
                         addr,
+                        ordering: r2il::AccessOrdering::Plain,
                     },
                     SSAOp::BranchInd {
                         target: callee,
@@ -875,6 +877,7 @@ mod tests {
                     dst: callee.clone(),
                     space: r2il::SpaceId::Ram,
                     addr,
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 SSAOp::CallInd {
                     target: callee,
@@ -939,6 +942,7 @@ mod tests {
                         dst: callee.clone(),
                         space: r2il::SpaceId::Ram,
                         addr: address,
+                        ordering: r2il::AccessOrdering::Plain,
                     },
                     SSAOp::CallInd {
                         target: callee,
@@ -989,6 +993,7 @@ mod tests {
                     dst: entry.clone(),
                     space: r2il::SpaceId::Ram,
                     addr: address,
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 SSAOp::IntSExt {
                     dst: extended.clone(),
@@ -1039,6 +1044,7 @@ mod tests {
                     dst: byte.clone(),
                     space: r2il::SpaceId::Ram,
                     addr: pointer,
+                    ordering: r2il::AccessOrdering::Plain,
                 },
                 SSAOp::IntZExt {
                     dst: target.clone(),

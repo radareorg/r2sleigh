@@ -180,6 +180,7 @@ pub(crate) fn ram_memory_access_matches_source(
             space: SpaceId::Ram,
             dst,
             addr,
+            ..
         } => {
             !access.is_write
                 && *addr == access.address
@@ -190,6 +191,7 @@ pub(crate) fn ram_memory_access_matches_source(
             space: SpaceId::Ram,
             addr,
             val,
+            ..
         } => {
             access.is_write
                 && *addr == access.address
