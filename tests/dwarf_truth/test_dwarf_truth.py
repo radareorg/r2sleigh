@@ -500,6 +500,9 @@ class SplitFunctionTest(unittest.TestCase):
     def test_a_function_whose_code_the_dwarf_does_not_bound_is_named_ungradable(self) -> None:
         with mock.patch("dwarf.Dwarf._code", return_value=()):
             truth = self.read("cold.gcc.O2.txt", {})
+        self.assertEqual([f.name for f in truth.functions.values()], ["main", "must_alloc"])
+        with mock.patch("dwarf.Dwarf._code", return_value=None):
+            truth = self.read("cold.gcc.O2.txt", {})
         self.assertEqual(truth.functions, {})
         self.assertEqual(truth.ungradable[truths.NO_EXTENT], ["main", "must_alloc"])
 

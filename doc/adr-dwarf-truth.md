@@ -94,7 +94,8 @@ silently wrong.
 - readelf prints a list's addresses with its base added. A base selection is a row of its own in three spellings (an
   address, DWARF 4's all-ones marker and an address, DWARF 5's index and an address) and is no range.
 - A function whose extent no DWARF states readably, or that two sections state differently, is ungradable under that
-  reason. No function of the 12 builds measured is.
+  reason. No function of the 12 builds measured is. One stated to be of length 0 (a body gcc proved unreachable) has
+  an extent, which is empty, and is graded.
 - `Subprogram.size` stays `DW_AT_high_pc`'s one length. The equivalence gate reads it where no symbol states a size,
   for the immediates and the extent of the function under test, and both need one contiguous run from the entry.
 

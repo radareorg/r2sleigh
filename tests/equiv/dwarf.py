@@ -190,9 +190,10 @@ def parse_range_lists(text: str) -> dict[int, tuple[tuple[range, ...], ...]]:
         if row[2] != "end":
             continue
         found = lists.setdefault(held[0][1], [])
-        # A selection and the list's end state no end address, so only a range of some code passes.
+        # A selection and the list's end state no end address, so only a range of some code passes; a list whose
+        # ranges are all empty states a function of no code.
         ranges = tuple(range(begin, end) for *_, begin, end in held if begin < end)
-        if ranges and ranges not in found:
+        if any(kind == "range" for _, _, kind, *_ in held) and ranges not in found:
             found.append(ranges)
         held = []
     return {offset: tuple(found) for offset, found in lists.items() if found}
@@ -277,8 +278,8 @@ class Subprogram:
     # The code's length from `DW_AT_high_pc`, 0 where it states none: a COFF
     # symbol carries no size, so a PE's extent is read here.
     size: int = 0
-    # Every address range of its code: one from `DW_AT_high_pc`, or each of `DW_AT_ranges`; empty where neither is read.
-    code: tuple[range, ...] = ()
+    # Every address range of its code: one from `DW_AT_high_pc`, or each of `DW_AT_ranges`; None where neither is read.
+    code: tuple[range, ...] | None = None
     # The DIE's offset, and the line DW_AT_decl_line names (0 where none): the DWARF-truth corpus reads both.
     die: int = 0
     decl_line: int = 0
@@ -295,16 +296,16 @@ class Unplaced:
     code: bool = True
 
 
-def _extent(die: Die, low_pc: int) -> int:
-    """``DW_AT_high_pc`` as a length: DWARF 4 writes it as one, DWARF 3 as an address."""
+def _extent(die: Die, low_pc: int) -> int | None:
+    """``DW_AT_high_pc`` as a length, None where unread: DWARF 4 writes it as one, DWARF 3 as an address."""
     length = die.number("DW_AT_high_pc")
     if length is not None:
         return length
     try:
         high = int(die.text("DW_AT_high_pc") or "", 16)
     except ValueError:
-        return 0
-    return high - low_pc if die.forms.get("DW_AT_high_pc", "").startswith("addr") else 0
+        return None
+    return high - low_pc if die.forms.get("DW_AT_high_pc", "").startswith("addr") else None
 
 
 class Dwarf:
@@ -432,17 +433,19 @@ class Dwarf:
             entry = begins[0]
         return entry, ""
 
-    def _code(self, die: Die) -> tuple[range, ...]:
-        """Every address range of the function's code, a split function's cold part included; empty where unstated."""
+    def _code(self, die: Die) -> tuple[range, ...] | None:
+        """Every range of the function's code, its cold part included: empty where stated empty, None where unstated."""
         if "DW_AT_ranges" in die.attrs:
             lists = self.lists.get(die.number("DW_AT_ranges", forms=OFFSET_FORMS), ())
-            return lists[0] if len(lists) == 1 else ()
+            return lists[0] if len(lists) == 1 else None
         try:
             begin = int(die.text("DW_AT_low_pc") or "", 16)
         except ValueError:
-            return ()
+            return None
         length = _extent(die, begin)
-        return (range(begin, begin + length),) if length > 0 else ()
+        if length is None or length < 0:
+            return None
+        return (range(begin, begin + length),) if length else ()
 
     def _subprogram(self, die: Die, unit: Die, low_pc: int) -> Subprogram:
         named, _ = self._attr_via_origin(die, "DW_AT_name")
@@ -462,7 +465,7 @@ class Dwarf:
             prototyped=die.flag("DW_AT_prototyped"),
             instance=not {"DW_AT_abstract_origin", "DW_AT_specification"}.isdisjoint(die.attrs),
             noreturn=noreturn_die.flag("DW_AT_noreturn"),
-            size=_extent(die, low_pc),
+            size=_extent(die, low_pc) or 0,
             code=self._code(die),
             die=die.offset,
             decl_line=self.stated(die, "DW_AT_decl_line").number("DW_AT_decl_line") or 0,

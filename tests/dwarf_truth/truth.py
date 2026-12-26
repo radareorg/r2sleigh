@@ -269,7 +269,7 @@ def read(debug: Path, target: Target, shapes: dict[str, dict[str, source.Shape]]
             reason = "it shares its entry address with another function"
         elif sub.instance and sub.name not in names:
             reason = "a clone: its symbol is not the source's name, so its signature is not the source's"
-        elif not sub.code:
+        elif sub.code is None:
             reason = NO_EXTENT
         if reason:
             ungradable.setdefault(reason, []).append(sub.name)

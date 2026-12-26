@@ -1593,10 +1593,18 @@ class PlacementTests(unittest.TestCase):
                          (range(0x13E0, 0x13FB), range(0x1180, 0x1196)))
 
     def test_code_the_dwarf_does_not_state_as_one_extent_is_none(self):
-        self.assertEqual(self.code_of(DW_AT_low_pc="0x1000"), ())
-        self.assertEqual(self.code_of({"DW_AT_entry_pc": "addr"}, DW_AT_entry_pc="0x1000", DW_AT_low_pc="zz"), ())
-        self.assertEqual(self.code_of(DW_AT_ranges="0x50"), ())
-        self.assertEqual(self.code_of(DW_AT_low_pc="0x1000", DW_AT_ranges="0x99"), ())
+        self.assertIsNone(self.code_of(DW_AT_low_pc="0x1000"))
+        self.assertIsNone(self.code_of({"DW_AT_entry_pc": "addr"}, DW_AT_entry_pc="0x1000", DW_AT_low_pc="zz"))
+        self.assertIsNone(self.code_of({"DW_AT_high_pc": "addr"}, DW_AT_low_pc="0x1000", DW_AT_high_pc="0xff0"))
+        self.assertIsNone(self.code_of(DW_AT_ranges="0x50"))
+        self.assertIsNone(self.code_of(DW_AT_low_pc="0x1000", DW_AT_ranges="0x99"))
+
+    def test_a_function_stated_to_have_no_code_has_an_extent_that_is_empty(self):
+        # `int f(void) { __builtin_unreachable(); }`, aarch64 gcc -O2: DW_AT_high_pc 0, and its symbol's size is 0.
+        self.assertEqual(self.code_of({"DW_AT_high_pc": "data8"}, DW_AT_low_pc="0x85c", DW_AT_high_pc="0x0"), ())
+        text = ("Contents of the .debug_rnglists section:\n    0000000c 0000000000001000 0000000000001000 (start == end)\n"
+                "    0000000f <End of list>\n")
+        self.assertEqual(parse_range_lists(text), {0xC: ((),)})
 
     def test_subprograms_still_lists_the_functions_that_have_a_low_pc(self):
         names = [sub.name for sub in fixture_dwarf("cold.gcc.O2.txt").subprograms()]
