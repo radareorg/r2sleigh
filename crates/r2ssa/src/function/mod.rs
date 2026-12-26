@@ -1719,13 +1719,21 @@ impl SsaArtifact {
         self.graph().read_moves(inst, &self.unobserved_merges)
     }
 
-    /// The operand that is a pointer wherever `inst`'s output is one. Beside a constant that
-    /// may be an address of static data, neither operand is known to be.
+    /// Whether `value` is narrower than the machine's addresses, or extended from below their width:
+    /// never the base of an address. `O(1)`.
+    pub(crate) fn never_an_address(&self, value: crate::graph::ValueId) -> bool {
+        let bits = self.machine_context().memory_model().default_address_bits();
+        (self.decompile_prep_facts().views).is_below_address(value, bits)
+    }
+
+    /// The operand that is a pointer wherever `inst`'s output is one: never one too narrow for an
+    /// address, and neither beside a constant that may be an address of static data.
     pub fn displaced_from(&self, inst: crate::graph::InstId) -> Option<crate::graph::ValueId> {
         let (base, by) = self
             .graph()
             .displaced_from(inst, |value| self.literal(value))?;
-        (!by.is_some_and(|by| self.may_name_static_data(by))).then_some(base)
+        let named = by.is_some_and(|by| self.may_name_static_data(by));
+        (!named && !self.never_an_address(base)).then_some(base)
     }
 
     /// Whether `value` is a constant that may name static data.

@@ -230,3 +230,45 @@ fn an_index_into_static_data_is_told_from_a_displaced_pointer() {
     assert_eq!(stored(&field, LoadBase::Slid), (false, true));
     assert_eq!(stored(&field, LoadBase::Linked), (true, false));
 }
+
+/// An access on a value extended from a parameter's low half is based on no parameter, whether a
+/// constant displaces it or nothing does; one on the whole parameter is.
+#[test]
+fn an_access_on_an_extended_lane_has_no_parameter_base() {
+    let based = |bytes: &[u8]| {
+        let block = r2source::native::NativeBlock {
+            address: 0x1000,
+            bytes: bytes.to_vec(),
+            successors: Vec::new(),
+            switch: None,
+            unresolved: false,
+        };
+        let (lifted, _) = captured(vec![block], Vec::new());
+        let artifact = TrustedSsaArtifact::prepare(lifted).expect("it prepares");
+        let artifact = artifact.artifact();
+        let graph = artifact.graph();
+        let address = (graph.insts.iter())
+            .find_map(|inst| match graph.op(inst.id) {
+                Some(crate::SSAOp::Store { addr, .. }) => Some(*addr),
+                _ => None,
+            })
+            .expect("a store");
+        let object = (artifact.certificates().memory_accesses.values())
+            .find(|access| access.address == address)
+            .and_then(|access| artifact.objects().object(access.object));
+        let parameter = matches!(
+            object.map(|object| &object.kind),
+            Some(crate::ObjectKind::Parameter { .. })
+        );
+        let displaced = (graph.def_inst(address)).and_then(|sum| artifact.displaced_from(sum));
+        (parameter, displaced.is_some())
+    };
+    const EXTENDS: [&[u8]; 2] = [&[0x89, 0xf8], &[0x48, 0x63, 0xc7]]; // mov eax, edi; movsxd rax, edi
+    for extend in EXTENDS {
+        let ahead = [extend, &[0xc6, 0x40, 0x08, 0x05, 0xc3]].concat(); // mov byte [rax + 8], 5
+        assert_eq!(based(&ahead), (false, false), "{extend:x?}");
+        let at = [extend, &[0xc6, 0x00, 0x05, 0xc3]].concat(); // mov byte [rax], 5
+        assert_eq!(based(&at), (false, false), "{extend:x?}");
+    }
+    assert_eq!(based(&[0xc6, 0x47, 0x08, 0x05, 0xc3]), (true, true)); // mov byte [rdi + 8], 5
+}

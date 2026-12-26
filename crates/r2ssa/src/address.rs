@@ -764,21 +764,26 @@ impl<'a> AddressCollector<'a> {
                 element_size,
                 ..
             } => self.derive_additive_expression(base, index, -1, i128::from(element_size)),
-            // Any other definition is its same-integer root's address, where
-            // the view says it has one: a copy, a same-width cast or a zero
-            // extension of a full-width root. A narrowed, sign-extended or
-            // otherwise converted pointer is a scalar the body computes with.
+            // Any other definition is its same-integer root's address, where the view says it has
+            // one: a copy or a same-width cast. A value widened from below an address is a scalar.
             ref op => {
                 let Some(dst) = op.dst().copied() else {
                     return Derived::Not;
                 };
                 let root = self.same_integer_root(dst);
-                match root != dst {
+                match root != dst && !self.widened_below_address(dst, root) {
                     true => self.cell(root),
                     false => Derived::Not,
                 }
             }
         }
+    }
+
+    /// Whether `value` widens `root` from below the machine's address width.
+    fn widened_below_address(&self, value: ValueId, root: ValueId) -> bool {
+        self.graph.var(root).size < self.graph.var(value).size
+            && (self.views.zip(self.function.address_bits()))
+                .is_some_and(|(views, bits)| views.is_below_address(value, bits))
     }
 
     /// The same integer root `value` has, by the view.
@@ -1478,7 +1483,7 @@ mod tests {
                 .map(|expression| (expression.parameter, expression.offset))
         };
         assert_eq!(expression("tmp:1000:10"), None);
-        assert_eq!(expression("tmp:1000:18"), Some((1, 0)));
+        assert_eq!(expression("tmp:1000:18"), None);
     }
 
     /// `x0 + 4 * (uint64_t)(uint32_t)(w1 + 1)` is not `x0 + 4 * w1 + 4`: the

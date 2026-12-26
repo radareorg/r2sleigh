@@ -2713,6 +2713,9 @@ fn displacement_step(prepared: &SsaArtifact, value_id: ValueId) -> Option<Displa
 /// constant other than one, or widened from an integer narrower than itself.
 /// A pointer is neither on any machine this lifts.
 fn is_an_index(prepared: &SsaArtifact, value_id: ValueId) -> bool {
+    if prepared.never_an_address(value_id) {
+        return true;
+    }
     let graph = prepared.graph();
     let Some(inst) = graph.def_inst(value_id).and_then(|inst| graph.inst(inst)) else {
         return false;
@@ -2732,9 +2735,6 @@ fn is_an_index(prepared: &SsaArtifact, value_id: ValueId) -> bool {
             .flatten()
             .any(|factor| factor > 1),
         SSAOp::IntLeft { .. } => constant(1).is_some_and(|places| places > 0),
-        SSAOp::IntZExt { dst, src } | SSAOp::IntSExt { dst, src } => {
-            graph.var(*src).size < graph.var(*dst).size
-        }
         _ => false,
     }
 }

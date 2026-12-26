@@ -589,17 +589,19 @@ fn a_lane_carries_its_evidence_through_copies_and_merges() {
     }
 }
 
-/// A pointer read at 32 bits is one its row cannot hold, and no integer.
+/// What a value extended from 32 bits displaces is no address based on it, so the shift types it.
 #[test]
-fn an_address_extended_from_a_lane_is_too_narrow() {
+fn a_lane_an_address_is_extended_from_keeps_its_integer() {
     // mov eax, edi; mov dword [rax + 8], 5; mov eax, edi; sar eax, 3; ret
     let code = [
         0x89, 0xf8, 0xc7, 0x40, 0x08, 0x05, 0, 0, 0, 0x89, 0xf8, 0xc1, 0xf8, 0x03, 0xc3,
     ];
     let text = alone(&code, LoadBase::Slid);
-    let cause = Some("NotPointerWide".to_owned());
-    let row = ("r2sleigh_unproven_u32".to_owned(), cause);
-    assert_eq!(row_of(&text, "probe", 0), row, "{text}");
+    assert_eq!(
+        row_of(&text, "probe", 0),
+        ("int32_t".to_owned(), None),
+        "{text}"
+    );
 }
 
 /// What is added to an address of static data is an index where the loader does not move the image.

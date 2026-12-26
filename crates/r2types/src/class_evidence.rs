@@ -269,8 +269,8 @@ impl Cell {
         self
     }
 
-    /// What this evidence of a value states of the one it is made of. A wider or a displaced address
-    /// is one of its source; nothing else said of the whole passes a change of width.
+    /// What this evidence of a value states of the one it is made of. A displaced address is one of
+    /// its base; nothing said of the whole passes a change of width.
     fn through(self, link: Link) -> Self {
         let address = self.kinds.only(Evidence::POINTER);
         match link {
@@ -282,7 +282,7 @@ impl Cell {
             },
             Link::Widened(bytes) => Self {
                 lanes: self.lanes.below(bytes),
-                ..Self::stated(self.lanes.at(bytes).join(address))
+                ..Self::stated(self.lanes.at(bytes))
             },
         }
     }

@@ -372,6 +372,14 @@ impl<I: DenseId + std::hash::Hash> ValueViews<I> {
             _ => id,
         }
     }
+
+    /// Whether `id` is narrower than an address of `address_bits`, or extended from below that width:
+    /// never the base of an address (doc/adr-call-boundary.md, "Class (B4)"). `O(1)`.
+    pub(crate) fn is_below_address(&self, id: I, address_bits: u32) -> bool {
+        let view = self.view(id);
+        let extended = matches!(view.extension, ViewExtension::Zero | ViewExtension::Sign);
+        self.bits(id) < address_bits || extended && view.prefix_bits < address_bits
+    }
 }
 
 /// Every graph value's copy-class value, indexed by value: one `O(V)` table
@@ -1740,6 +1748,50 @@ mod tests {
         assert!(!resized(8, copy));
         assert!(resized(4, low));
         assert!(!resized(4, high));
+    }
+
+    /// A narrow value and one extended from below an address are no address; a full-width value, a
+    /// wider extension of one and a value whose high bits nothing states may be.
+    #[test]
+    fn a_value_extended_from_below_an_address_is_never_one() {
+        let (unique, rax) = (Varnode::unique, Varnode::register(0, 8));
+        let extend = |dst, src| R2ILOp::IntZExt { dst, src };
+        let graph = moving(vec![
+            R2ILOp::Subpiece {
+                dst: unique(0x10, 4),
+                src: rax.clone(),
+                offset: 0,
+            },
+            extend(unique(0x20, 8), unique(0x10, 4)),
+            R2ILOp::Copy {
+                dst: unique(0x30, 8),
+                src: unique(0x20, 8),
+            },
+            R2ILOp::IntSExt {
+                dst: unique(0x40, 8),
+                src: unique(0x10, 4),
+            },
+            R2ILOp::Copy {
+                dst: unique(0x50, 8),
+                src: rax.clone(),
+            },
+            extend(unique(0x60, 16), rax),
+            R2ILOp::Piece {
+                dst: unique(0x70, 8),
+                hi: unique(0x80, 4),
+                lo: unique(0x10, 4),
+            },
+        ]);
+        let views = ValueViews::of_graph(&graph);
+        let below = |bits| {
+            (graph.insts.iter())
+                .filter_map(|inst| graph.op(inst.id)?.dst().copied())
+                .map(|value| views.is_below_address(value, bits))
+                .collect::<Vec<_>>()
+        };
+        let at_64 = [true, true, true, true, false, false, false];
+        assert_eq!(below(64), at_64);
+        assert_eq!(below(32), [false; 7]);
     }
 
     /// A merge moves each arm, and a chain of copies stops at it.

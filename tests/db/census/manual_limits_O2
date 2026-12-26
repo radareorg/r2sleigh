@@ -227,7 +227,7 @@ NAME=0x100000650
 FILE=tests/fixtures/manual_limits_O2
 CMDS=aa; pdd @ 0x100000650
 EXPECT=<<EOF
-r2sleigh_word_u32 _table_walk(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 arg1)
+r2sleigh_word_u32 _table_walk(r2sleigh_unproven_u64 arg0, r2sleigh_word_u8* arg1)
 {
     uint64_t x0_1;
     r2sleigh_unproven_u64 x8_2;
@@ -248,7 +248,7 @@ r2sleigh_word_u32 _table_walk(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 
     r2sleigh_unproven_u32 tmp_1000006bc_8_1;
     uint64_t x0_5;
 
-    /* r2dec proof: no individual construct is marked; 92 source obligations: 92 rendered, 0 elided, 0 refused; 49 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (PointerUncertified); parameter 1 is unproven (PointerUncertified) */
+    /* r2dec proof: no individual construct is marked; 92 source obligations: 92 rendered, 0 elided, 0 refused; 49 statements rendered; a call reads the result (assuming ub-free); parameter 0 is unproven (PointerUncertified) */
     {
         if ((uint8_t)((uint64_t)arg0 == (uint64_t)0U)) {
             x0_5 = arg0;
@@ -266,7 +266,7 @@ r2sleigh_word_u32 _table_walk(r2sleigh_unproven_u64 arg0, r2sleigh_unproven_u64 
                     x10_1 = (uint64_t)(uint16_t)tmp_10000067c_8_1;
                     if ((uint8_t)((uint64_t)x10_1 == (uint64_t)0U)) {
                     } else {
-                        x12_2 = arg1;
+                        x12_2 = (uint64_t)arg1;
                         x13_2 = x10_1;
                         for (; ; ) {
                             x12_3 = (uint64_t)((uint64_t)x12_2 + (uint64_t)1U);
@@ -303,7 +303,7 @@ L3: ;
                         }
                         {
 L0: ;
-                            tmp_10000065c_18_1 = r2sleigh_load_u8((void*)(uint64_t)((uint64_t)arg1 + (uint64_t)x10_1));
+                            tmp_10000065c_18_1 = r2sleigh_load_u8((void*)((uint64_t)arg1 + (uint64_t)x10_1 * 1U));
                             if ((uint8_t)((uint32_t)(uint8_t)tmp_10000065c_18_1 == (uint32_t)0U)) {
                                 break;
                             } else {
@@ -2808,7 +2808,7 @@ r2sleigh_word_u64 _main(int32_t arg0, r2sleigh_word_u64* arg1)
     r2sleigh_word_u64 _sparse_switch(int32_t, int32_t, int32_t);
     r2sleigh_word_u64 _state_machine(r2sleigh_word_u8*);
     r2sleigh_word_u32 _struct_nested_array(void*, int32_t, r2sleigh_unproven_u32);
-    r2sleigh_word_u32 _table_walk(r2sleigh_unproven_u64, r2sleigh_unproven_u64);
+    r2sleigh_word_u32 _table_walk(r2sleigh_unproven_u64, r2sleigh_word_u8*);
     extern char _manual_sink[];
 
     r2sleigh_unproven_u64 x0_1;
@@ -2826,7 +2826,7 @@ r2sleigh_word_u64 _main(int32_t arg0, r2sleigh_word_u64* arg1)
     r2sleigh_unproven_u32 tmp_100000bfc_8_1;
     r2sleigh_unproven_u64 x0_12;
     r2sleigh_unproven_u32 tmp_100000c18_8_1;
-    r2sleigh_unproven_u64 x1_6;
+    uint64_t x1_6;
     r2sleigh_unproven_u64 x0_14;
     r2sleigh_unproven_u32 tmp_100000c44_8_1;
     uint64_t x0_15;
@@ -2877,7 +2877,7 @@ r2sleigh_word_u64 _main(int32_t arg0, r2sleigh_word_u64* arg1)
                 x1_6 = r2sleigh_load_u64((void*)((uint64_t)arg1 + (uint64_t)2U * 8U));
             }
             {
-                x0_14 = (uint64_t)_table_walk((uint64_t)((uint64_t)(frame + 0U) + (uint64_t)32U), x1_6);
+                x0_14 = (uint64_t)_table_walk((uint64_t)((uint64_t)(frame + 0U) + (uint64_t)32U), (r2sleigh_word_u8*)x1_6);
                 tmp_100000c44_8_1 = r2sleigh_load_u32((void*)&_manual_sink);
                 r2sleigh_store_u32((void*)&_manual_sink, (uint32_t)((uint32_t)x0_14 + (uint32_t)tmp_100000c44_8_1));
                 if ((uint8_t)((int32_t)x0_1 < (int32_t)4U)) {

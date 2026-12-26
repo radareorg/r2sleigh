@@ -287,8 +287,8 @@ fn evidence_travels_only_to_what_a_value_is_moved_from() {
     assert!(ready.is_empty());
 }
 
-/// What each link carries: a move all, a displacement the address alone, a resizing the lanes both
-/// ends have and an address the wider end is.
+/// What each link carries: a move all, a displacement the address alone, and a resizing the lanes
+/// both ends have.
 #[test]
 fn a_link_carries_what_its_ends_share() {
     use Evidence as E;
@@ -310,10 +310,7 @@ fn a_link_carries_what_its_ends_share() {
     assert_eq!((low.kinds, low.pointer), (E::NONE, None));
     assert_eq!(low.lanes, lanes.with(4, kinds));
     let widened = cell.through(Link::Widened(4));
-    assert_eq!(
-        (widened.kinds, widened.pointer),
-        (E::FLOAT.join(E::POINTER), None)
-    );
+    assert_eq!((widened.kinds, widened.pointer), (E::FLOAT, None));
     assert_eq!(widened.lanes, Lanes::default().with(1, E::SIGNED));
 }
 
@@ -899,9 +896,9 @@ fn a_lane_operation_proves_the_lane_alone() {
     assert_eq!(stated(whole, 32), ParameterClass::Unstated);
 }
 
-/// An address widened from a formal's low half is a pointer that lane is too narrow to hold.
+/// An address widened from a formal's low half states nothing of the lane, which no address is.
 #[test]
-fn an_address_widened_from_a_lane_states_the_lane() {
+fn an_address_widened_from_a_lane_states_no_pointer() {
     let ops = vec![
         R2ILOp::Subpiece {
             dst: tmp(2, 4),
@@ -917,7 +914,7 @@ fn an_address_widened_from_a_lane_states_the_lane() {
     ];
     let (_, solved) = solved(ops);
     let lane = solved.evidence.uses().formal(0, 32);
-    assert!(lane.has(Evidence::POINTER), "{lane:?}");
+    assert!(!lane.has(Evidence::POINTER), "{lane:?}");
 }
 
 /// Two loads of one address state one pointee, however each loaded value is widened (D876).

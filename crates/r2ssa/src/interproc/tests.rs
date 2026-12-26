@@ -2360,20 +2360,31 @@ fn an_access_at_no_stated_place_leaves_the_formal_its_address_depends_on_unbound
     );
 }
 
-/// `table[i]` with `table` a constant address: the index is scaled, which no
-/// pointer is, so the read is inside the global and touches no argument's
-/// object.
+/// `table[i]` with `table` a constant address: the index is scaled, or extended from below an
+/// address, which no pointer is, so the read is inside the global and touches no argument's object.
 #[test]
-fn a_constant_address_read_at_a_scaled_index_is_the_global() {
+fn a_constant_address_read_at_an_index_is_the_global() {
+    let scaled = R2ILOp::IntMult {
+        dst: tmp(1, 8),
+        a: reg(8, 8),
+        b: c(4, 8),
+    };
+    let (dst, src) = (tmp(1, 8), reg(8, 4));
+    let zero = R2ILOp::IntZExt {
+        dst: dst.clone(),
+        src: src.clone(),
+    };
+    for index in [scaled, zero, R2ILOp::IntSExt { dst, src }] {
+        a_constant_address_read_at(index);
+    }
+}
+
+fn a_constant_address_read_at(index: R2ILOp) {
     let arch = two_argument_arch();
     let blocks = [block(
         0x4600,
         vec![
-            R2ILOp::IntMult {
-                dst: tmp(1, 8),
-                a: reg(8, 8),
-                b: c(4, 8),
-            },
+            index,
             R2ILOp::IntAdd {
                 dst: tmp(2, 8),
                 a: c(0x2020, 8),

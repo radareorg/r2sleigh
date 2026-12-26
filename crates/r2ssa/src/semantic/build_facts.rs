@@ -75,6 +75,11 @@ impl<'a> BuildFacts<'a> {
             .and_then(SourceMachineContext::stack_pointer_carrier)
     }
 
+    /// The machine's address width, where a source states the machine.
+    pub(crate) fn address_bits(&self) -> Option<u32> {
+        Some(self.context?.memory_model().default_address_bits())
+    }
+
     /// The carrier lane a register write lands in, as the lift's geometry states.
     pub fn register_projection(
         &self,
