@@ -414,27 +414,32 @@ impl ReturnTypeFact {
                 .filter(|value| at_width(*value))
                 .or(widened.filter(|src| at_width(*src)))
         };
-        let (mut signed, mut unsigned) = (false, false);
-        for certificate in &source.certificates().returns {
-            let stated = lane(certificate.value).map_or(Evidence::NONE, |value| uses.at(value));
-            signed |= stated.signs().has(Evidence::SIGNED);
-            unsigned |= stated.signs().has(Evidence::UNSIGNED);
-        }
+        let stated = (source.certificates().returns.iter())
+            .filter_map(|certificate| lane(certificate.value))
+            .fold(Evidence::NONE, |met, value| met.join(uses.at(value)));
         let Ok(width) = u8::try_from(bits) else {
             return self;
         };
         let interface = source.machine_context().function_interface();
-        let sign = match interface.and_then(|interface| fill(interface, bits)) {
-            Some(Fill::Sign) => crate::SignFact::Signed(r2source::Basis::Decoded),
-            Some(Fill::Zero) => crate::SignFact::of(false, unsigned),
-            Some(Fill::Whole) | None => crate::SignFact::of(signed, unsigned),
-        };
+        let fill = interface.and_then(|interface| fill(interface, bits));
+        let sign = filled_sign(fill, stated);
         let integer = crate::IntegerDecl {
             bits: width,
             width: r2source::Basis::CarrierWidth,
             sign,
         };
         Self::decided_by(integer.spelled(), ReturnTypeEvidence::Carrier)
+    }
+}
+
+/// A returned value's sign: its fill's, else what its uses state. A zero fill leaves out the signed
+/// one, so only a proven unsigned one is left to type it, never a weak one.
+fn filled_sign(fill: Option<Fill>, stated: crate::class_evidence::Evidence) -> crate::SignFact {
+    let unsigned = stated.has(crate::class_evidence::Evidence::UNSIGNED);
+    match fill {
+        Some(Fill::Sign) => crate::SignFact::Signed(r2source::Basis::Decoded),
+        Some(Fill::Zero) => crate::SignFact::of(false, unsigned),
+        Some(Fill::Whole) | None => stated.sign(),
     }
 }
 
@@ -750,6 +755,34 @@ mod tests {
         assert_eq!(fill(&read_at(32, Sign), 32), Some(Fill::Sign));
         assert_eq!(fill(&read_at(32, Undefined), 32), None);
         assert_eq!(fill(&read_at(64, Undefined), 64), Some(Fill::Whole));
+    }
+
+    /// A weak sign is no proof under any fill, and contradicts one only where the fill says nothing.
+    #[test]
+    fn a_weak_sign_types_no_result() {
+        use crate::SignFact;
+        use crate::class_evidence::Evidence as E;
+        let proven = r2source::Basis::Decoded;
+        for (stated, zero, whole) in [
+            (
+                E::UNSIGNED,
+                SignFact::Unsigned(proven),
+                SignFact::Unsigned(proven),
+            ),
+            (E::SIGNED, SignFact::Unstated, SignFact::Signed(proven)),
+            (E::WEAK_UNSIGNED, SignFact::Unstated, SignFact::Unstated),
+            (
+                E::SIGNED.join(E::WEAK_UNSIGNED),
+                SignFact::Unstated,
+                SignFact::Conflict,
+            ),
+        ] {
+            assert_eq!(filled_sign(Some(Fill::Zero), stated), zero, "{stated:?}");
+            assert_eq!(filled_sign(Some(Fill::Whole), stated), whole, "{stated:?}");
+            assert_eq!(filled_sign(None, stated), whole, "{stated:?}");
+            let sign = filled_sign(Some(Fill::Sign), stated);
+            assert_eq!(sign, SignFact::Signed(proven), "{stated:?}");
+        }
     }
 
     /// The proof line and `afi` spell each cause by its own name.

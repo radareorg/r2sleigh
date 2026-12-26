@@ -1318,6 +1318,16 @@ const DEFAULTED: &[Body] = &[
     ),
 ];
 
+/// `malloc(c ? b : a)` types the merged value `size_t`, and `(double)a` proves `a` an integer: the
+/// solve's name for them both is not `a`'s.
+#[test]
+fn a_merged_value_s_name_types_no_parameter() {
+    for choice in CHOICES {
+        let [a, _] = rows(choice, &[(Merge, Malloc), (A, ToFloat)]);
+        assert_eq!(a, ("r2sleigh_word_u64".to_owned(), None), "{choice:?}");
+    }
+}
+
 /// Compares of `n` itself: `n > 5` as the loop counts it down, `(unsigned)n > 9`, `n <= 0`, both,
 /// `(unsigned)n > 16` beside the signed compare of a selected minimum, and `n > 9` of a copy's lane.
 const OWN: &[Body] = &[

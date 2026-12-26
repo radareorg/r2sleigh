@@ -504,6 +504,40 @@ fn loaded(ops: Vec<R2ILOp>, at: u64) -> Evidence {
     solved.evidence.uses().at(value)
 }
 
+/// The solve types a value no sign where an unsigned compare no branch reads contradicts the signed
+/// shift of it.
+#[test]
+fn a_weak_sign_reaches_the_solve_as_a_contradiction() {
+    let shift = R2ILOp::IntSRight {
+        dst: tmp(1, 4),
+        a: tmp(3, 4),
+        b: Varnode::constant(3, 4),
+    };
+    let compare = R2ILOp::IntLess {
+        dst: tmp(2, 1),
+        a: tmp(3, 4),
+        b: Varnode::constant(9, 4),
+    };
+    let read = load(tmp(3, 4), global(2));
+    let shifted = vec![read, shift, store(global(0), tmp(1, 4))];
+    let mut both = shifted.clone();
+    both.extend([compare, store(global(1), tmp(2, 1))]);
+    let ty = |ops| {
+        let (source, solved) = solved(ops);
+        let graph = source.graph();
+        let read = (graph.insts.iter()).find_map(|inst| match graph.op(inst.id)? {
+            r2ssa::SSAOp::IntSRight { a, .. } => Some(*a),
+            _ => None,
+        });
+        solved
+            .evidence
+            .value_type(read.expect("the shift"))
+            .cloned()
+    };
+    assert_eq!(ty(shifted), Some(CTypeLike::int(32)));
+    assert_ne!(ty(both), Some(CTypeLike::int(32)));
+}
+
 const AT_POINTEE: Evidence = Evidence::POINTER.join(Evidence::POINTEE_STATED);
 
 /// An access of any width states its address a pointer and the formal it is based on; only one a C
