@@ -409,15 +409,34 @@ mod default {
         #[rust_name = "context_targets"]
         fn getContextTargetsProxy(self: &DecoderProxy) -> UniquePtr<CxxVector<ContextTargetProxy>>;
 
-        // Whether a decode committed context since the last reset: until one does, every decode
-        // reads the processor specification's own context.
+        // The commits the last p-code decode wrote at its fall-through, in commit order.
+        #[rust_name = "context_commits"]
+        fn getContextCommitsProxy(self: &DecoderProxy) -> UniquePtr<CxxVector<ContextTargetProxy>>;
+
+        // Whether the last p-code decode committed context at its fall-through.
         #[rust_name = "context_committed"]
         fn contextCommittedProxy(self: &DecoderProxy) -> bool;
 
-        /// Discard parser contexts cached by instruction address without
-        /// decoding the Sleigh specification again.
-        #[rust_name = "clear_cache"]
-        fn clearCache(self: Pin<&mut DecoderProxy>) -> Result<()>;
+        // The number of words in the specification's context.
+        #[rust_name = "context_size"]
+        fn getContextSizeProxy(self: &DecoderProxy) -> i32;
+
+        // Ready the next decode in the processor specification's context; no earlier decode's
+        // writes remain.
+        #[rust_name = "begin"]
+        fn beginProxy(self: Pin<&mut DecoderProxy>) -> Result<()>;
+
+        // Write the values a run carries over the context `begin` readied, flowing from `address`
+        // or holding at it alone.
+        #[rust_name = "carry"]
+        fn carryProxy(
+            self: Pin<&mut DecoderProxy>,
+            address: &Address,
+            flowing_value: &[u32],
+            flowing_mask: &[u32],
+            fixed_value: &[u32],
+            fixed_mask: &[u32],
+        ) -> Result<()>;
 
         // TODO Can throw UnimplError from C++ which has lots of useful info that is lost here
         #[rust_name = "disassemble_pcode"]

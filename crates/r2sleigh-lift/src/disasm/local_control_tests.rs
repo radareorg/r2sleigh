@@ -38,8 +38,9 @@ fn x86() -> Disassembler {
 fn both(disassembler: &Disassembler, bytes: &[u8]) -> (R2ILBlock, R2ILBlock) {
     let mut padded = [0u8; 16];
     padded[..bytes.len()].copy_from_slice(bytes);
-    disassembler.clear_decode_cache().expect("fresh decode");
-    let pcode = disassembler.pcode(&padded, AT).expect("p-code");
+    let pcode = disassembler
+        .pcode(&padded, AT, &DecodeContext::SPECIFICATION)
+        .expect("p-code");
     let raw = disassembler
         .translate_pcode(pcode, AT)
         .expect("translation");

@@ -72,8 +72,9 @@ fn aarch64_store_exclusive_pair_stores_eight_bytes_up_under_the_conditional_stor
     };
     for (name, word) in [("stlxp", 0xc820_8861u32), ("stxp", 0xc820_0861)] {
         let bytes = padded_instruction(word.to_le_bytes());
-        disassembler.clear_decode_cache().expect("fresh decode");
-        let pcode = disassembler.pcode(&bytes, 0x1000).expect("p-code");
+        let pcode = disassembler
+            .pcode(&bytes, 0x1000, &DecodeContext::SPECIFICATION)
+            .expect("p-code");
         let raw = disassembler
             .translate_pcode(pcode, 0x1000)
             .expect("translation");
@@ -127,8 +128,9 @@ fn aarch64_casp_compares_and_stores_its_first_register_at_the_address() {
     let arch = disassembler.arch_spec();
     let x = |n: u32| register_varnode(declared_register_storage(arch, &format!("x{n}")));
     let bytes = padded_instruction(0x4820_7d22u32.to_le_bytes());
-    disassembler.clear_decode_cache().expect("fresh decode");
-    let pcode = disassembler.pcode(&bytes, 0x1000).expect("p-code");
+    let pcode = disassembler
+        .pcode(&bytes, 0x1000, &DecodeContext::SPECIFICATION)
+        .expect("p-code");
     let raw = disassembler
         .translate_pcode(pcode, 0x1000)
         .expect("translation");
@@ -859,8 +861,9 @@ fn assert_public_lifts_preserve_canonical_ops(
     let mut padded = bytes.to_vec();
     padded.resize(Disassembler::MIN_BYTES, 0);
     let canonical = disassembler
-        .lift_canonical(&padded, addr)
-        .expect("canonical Sleigh lift");
+        .lift_canonical(&padded, addr, &DecodeContext::SPECIFICATION)
+        .expect("canonical Sleigh lift")
+        .0;
     let default = disassembler
         .lift(&padded, addr)
         .expect("default public lift");
@@ -1680,7 +1683,7 @@ fn walked_run_before(
     while at < bytes.len() {
         let mut window = image[at..].to_vec();
         window.resize(16, 0);
-        let one = (disassembler.lift_instruction(&window, addr + at as u64, after))
+        let one = (disassembler.lift_instruction(&window, addr + at as u64, after.as_ref()))
             .expect("the run decodes");
         at += one.instruction.block().size as usize;
         after = Some(one.continuation);
@@ -1777,8 +1780,8 @@ fn a_walked_block_is_genuine_only_as_one_session_s_unbroken_run() {
     assert!(!lifts(unattested), "an unattested lift");
 }
 
-/// Thumb's `it eq` commits the next instruction's condition, a context a block lift of its bytes
-/// alone would not have: that run is no genuine block, and its capture is decoded again (D716).
+/// Thumb's `it eq` commits the next instruction's condition, which a lift of those bytes alone lacks:
+/// that run is no genuine block (D716). `bx lr` past it is back in the specification's context (B2).
 #[cfg(feature = "arm")]
 #[test]
 fn an_instruction_after_committed_context_joins_no_genuine_block() {
@@ -1788,7 +1791,7 @@ fn an_instruction_after_committed_context_joins_no_genuine_block() {
         Disassembler::shared_trusted_profile(TrustedSleighProfile::ArmThumbLe).expect("Thumb");
     let parts = walked_run(&thumb, &IT_BLOCK, 0x1000);
     let attested = parts.iter().map(|part| part.authority.is_some());
-    assert_eq!(attested.collect::<Vec<_>>(), [true, false, false, false]);
+    assert_eq!(attested.collect::<Vec<_>>(), [true, false, false, true]);
     let thumb_lifts =
         |parts| WalkedBlock::join(parts).lifts_capture(TrustedSleighProfile::ArmThumbLe);
     assert!(!thumb_lifts(parts));
@@ -1854,4 +1857,21 @@ fn each_embedded_profile_indexes_its_own_specification_cell() {
     for (index, profile) in embedded.into_iter().enumerate() {
         assert_eq!(profile as usize, index, "{profile:?}");
     }
+}
+
+/// Each of the three decode paths counts one decode: a query that decodes nothing is told by it.
+#[test]
+fn each_decode_path_counts_one_decode() {
+    let x86 = Disassembler::shared_trusted_profile(TrustedSleighProfile::X86_64).expect("x86-64");
+    let mut bytes = vec![0x88, 0xd8];
+    bytes.resize(Disassembler::MIN_BYTES, 0x90);
+    let counted = |run: &dyn Fn()| {
+        let before = super::decodes_here();
+        run();
+        super::decodes_here() - before
+    };
+    let lift = || drop(x86.lift(&bytes, 0x1000).expect("a lift"));
+    let decode = || drop(x86.decode(&bytes, 0x1000, None).expect("a decode"));
+    let native = || drop(x86.disasm_native(&bytes, 0x1000).expect("a spelling"));
+    assert_eq!([counted(&lift), counted(&decode), counted(&native)], [1; 3]);
 }

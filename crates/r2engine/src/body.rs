@@ -385,11 +385,21 @@ pub fn listed_body(
     walk.map(Walk::into_body)
 }
 
-/// One instruction a walk decoded: its lift, its decode window and the context it left.
+/// What a walk keeps of one decode: its window, the context it decoded in and the one it left.
+#[derive(Debug, Clone)]
+struct DecodedAt {
+    window: Vec<u8>,
+    context: Option<Continuation>,
+    continuation: Continuation,
+}
+
+/// One instruction a walk decoded: its lift, its decode window, the context it decoded in and the
+/// one it left.
 #[derive(Debug, Clone)]
 pub struct Decoded {
     pub lift: R2ILBlock,
     pub window: Vec<u8>,
+    pub context: Option<Continuation>,
     pub continuation: Continuation,
 }
 
@@ -433,7 +443,7 @@ struct Instruction {
     lift: r2sleigh_lift::LiftedInstruction,
     terminator: BlockTerminator,
     /// The decode window and context, where the walk keeps its decodes.
-    decode: Option<Box<(Vec<u8>, Continuation)>>,
+    decode: Option<Box<DecodedAt>>,
     /// The document stating this `int n`'s vector (D229) or this supervisor call's number (D505)
     /// never comes back.
     halts: Option<r2source::Citation>,
@@ -1338,7 +1348,8 @@ impl Walk {
 
         // The decoder's context continues where this follows the last decode, exactly as a block
         // lift of the same bytes would; the lift says where that holds (D716).
-        let Ok(one) = disasm.lift_instruction(&fetch, addr, self.context) else {
+        let context = self.context.take();
+        let Ok(one) = disasm.lift_instruction(&fetch, addr, context.as_ref()) else {
             return self.stop(addr, UnresolvedReason::Undecodable);
         };
         let r2sleigh_lift::InstructionLift {
@@ -1359,13 +1370,19 @@ impl Walk {
 
         // Whether a call comes back is the callee's fact, decided where it is recorded.
         let terminator = BasicBlock::from_r2il_continuing(lifted, true).terminator;
-        self.context = Some(continuation);
+        self.context = Some(continuation.clone());
         for target in targets {
             self.target_contexts
                 .entry(target.address)
                 .or_insert(target.foreign);
         }
-        let decode = self.decodes.then(|| Box::new((fetch, continuation)));
+        let decode = self.decodes.then(|| {
+            Box::new(DecodedAt {
+                window: fetch,
+                context,
+                continuation,
+            })
+        });
         let arch = disasm.arch_spec();
         let (supervisor, vector) = supervisor_entry(&lifted.ops, arch);
         let halts = (vector.and_then(|vector| program.interrupt_halts(&arch.name, vector)))
@@ -1817,11 +1834,16 @@ impl Walk {
         for span in &spans {
             let mut parts = lifted.by_ref().take(span.len).collect::<Vec<_>>();
             decodes.extend(parts.iter_mut().filter_map(|instruction| {
-                let (window, continuation) = *instruction.decode.take()?;
+                let DecodedAt {
+                    window,
+                    context,
+                    continuation,
+                } = *instruction.decode.take()?;
                 let lift = instruction.lifted().clone();
                 Some(Decoded {
                     lift,
                     window,
+                    context,
                     continuation,
                 })
             }));

@@ -325,6 +325,8 @@ public:
   ContextCache(ContextDatabase *db);	///< Construct given a context database
   ContextDatabase *getDatabase(void) const { return database; }		///< Retrieve the encapsulated database object
   void allowSet(bool val) { allowset = val; }		///< Toggle whether setContext() calls are ignored
+  void invalidate(void) { curspace = (AddrSpace *)0; }	///< Forget the cached blob: the database was written around it
+  void setDatabase(ContextDatabase *db) { database = db; curspace = (AddrSpace *)0; }	///< Read another database from now on
   void getContext(const Address &addr,uintm *buf) const;	///< Retrieve the context blob for the given address
   void setContext(const Address &addr,int4 num,uintm mask,uintm value);
   void setContext(const Address &addr1,const Address &addr2,int4 num,uintm mask,uintm value);

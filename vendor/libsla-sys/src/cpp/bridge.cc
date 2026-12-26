@@ -82,7 +82,7 @@ unique_ptr<SleighProxy> construct_new_sleigh(unique_ptr<ContextDatabase> context
 /// then takes the processor specification's context defaults.
 DecoderProxy::DecoderProxy(const SleighProxy &sleigh, const DocumentStorage &processorSpec)
     : sleigh(sleigh), processorSpec(processorSpec), loader(new RustLoadImageProxy()),
-      context(construct_new_context()), decoder(&sleigh, loader.get(), context.get()) {
+      context(construct_new_context()), decoder(&sleigh, loader.get(), context.get()), written(false) {
     applyProcessorSpec(sleigh, processorSpec, *context);
 }
 
@@ -215,25 +215,56 @@ std::unique_ptr<std::vector<ContextTargetProxy>> DecoderProxy::getContextTargets
     return targets;
 }
 
-/// Whether a decode committed context since the last reset: until one does, every decode reads the
-/// processor specification's own context.
+/// Whether the last p-code decode committed context at its fall-through.
 bool DecoderProxy::contextCommittedProxy() const {
     return decoder.contextCommitted();
 }
 
-/// Discard every parser context cached by instruction address while retaining
-/// the decoded Sleigh specification. Context no decode committed is still the
-/// specification's, so only the parses go; otherwise the context is rebuilt too.
-void DecoderProxy::clearCache() {
-    if (!decoder.contextCommitted()) {
-        decoder.invalidateParseCache();
-        return;
+/// The commits the last p-code decode wrote at its fall-through, in commit order.
+std::unique_ptr<std::vector<ContextTargetProxy>> DecoderProxy::getContextCommitsProxy() const {
+    auto commits = std::unique_ptr<std::vector<ContextTargetProxy>>(new std::vector<ContextTargetProxy>());
+    for (const ContextTarget &commit : decoder.contextCommits()) {
+        commits->push_back(ContextTargetProxy(commit));
     }
-    unique_ptr<ContextDatabase> fresh = construct_new_context();
-    decoder.reset(loader.get(), fresh.get());
-    context = move(fresh);
-    decoder.initialize();
-    applyProcessorSpec(sleigh, processorSpec, *context);
+    return commits;
+}
+
+int32_t DecoderProxy::getContextSizeProxy() const {
+    return context->getContextSize();
+}
+
+/// Ready the next decode in the processor specification's context, whatever any decode before wrote.
+void DecoderProxy::beginProxy() {
+    if (written) {
+        unique_ptr<ContextDatabase> fresh = construct_new_context();
+        decoder.rebind(fresh.get());
+        context = move(fresh);
+        applyProcessorSpec(sleigh, processorSpec, *context);
+        written = false;
+    }
+    decoder.invalidateParseCache();
+}
+
+/// Write the values a run carries at `addr` over the context `beginProxy` readied (B2).
+void DecoderProxy::carryProxy(const Address &addr, rust::Slice<const uint32_t> flowingValue,
+                              rust::Slice<const uint32_t> flowingMask, rust::Slice<const uint32_t> fixedValue,
+                              rust::Slice<const uint32_t> fixedMask) {
+    written = true;
+    int4 words = context->getContextSize();
+    Address next = addr + 1;
+    for (int4 i = 0; i < words && i < (int4)flowingMask.size(); ++i) {
+        if (flowingMask[i] != 0)
+            context->setContextChangePoint(addr, i, flowingMask[i], flowingValue[i] & flowingMask[i]);
+    }
+    for (int4 i = 0; i < words && i < (int4)fixedMask.size(); ++i) {
+        if (fixedMask[i] == 0)
+            continue;
+        if (next.getOffset() < addr.getOffset())
+            context->setContextChangePoint(addr, i, fixedMask[i], fixedValue[i] & fixedMask[i]);
+        else
+            context->setContextRegion(addr, next, i, fixedMask[i], fixedValue[i] & fixedMask[i]);
+    }
+    decoder.invalidateContext();
 }
 
 void SleighProxy::initializeFromSla(const std::string &sla) {
@@ -302,6 +333,11 @@ int4 DecoderProxy::disassemblePcode(const RustLoadImage &loadImage, RustPcodeEmi
     RustLoadImageManager manager { *loader.get(), loadImage };
 
     auto proxy = RustPcodeEmitProxy(emit);
+    // A commit writes the database whether or not the build after it throws.
+    struct Written {
+        DecoderProxy &self;
+        ~Written() { if (self.decoder.contextCommitted()) self.written = true; }
+    } mark { *this };
     return decoder.oneInstruction(proxy, baseaddr);
 }
 

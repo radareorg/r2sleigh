@@ -12,9 +12,9 @@ mod local_control_tests;
 mod tests;
 
 use libsla::{
-    Address, AddressSpace, AddressSpaceId, BoolOp, FloatOp, GhidraSleigh, GhidraSpecification,
-    InstructionLoader, IntOp, IntSign, OpCode, PcodeDisassembly, PcodeInstruction, PseudoOp,
-    Sleigh, VarnodeData,
+    Address, AddressSpace, AddressSpaceId, BoolOp, DecodeContext, FloatOp, GhidraSleigh,
+    GhidraSpecification, InstructionLoader, IntOp, IntSign, OpCode, PcodeDisassembly,
+    PcodeInstruction, PseudoOp, Sleigh, VarnodeData,
 };
 use r2il::{Endianness, R2ILBlock, R2ILOp, SpaceId, Varnode, select_register_name};
 use r2source::SourceEndianness;
@@ -28,7 +28,6 @@ use std::collections::{BTreeSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::plan::Plan;
 use crate::translate::{self, PcodeSource};
@@ -68,17 +67,12 @@ struct LoadedSpecification {
     register_big_endian: bool,
 }
 
-/// One thread's decoder of a shared specification, all a decode writes, and the stamp of its last
-/// change; every public lift boundary invalidates its cached parses before another byte source.
+/// One thread's decoder of a shared specification: scratch each decode starts afresh from the
+/// context it is given, so no decode, query or other view can change what another one reads.
 struct ThreadDecoder {
     spec: Arc<LoadedSpecification>,
     sleigh: RefCell<GhidraSleigh>,
-    /// The stamp of the last change to the decoder's state.
-    decode_state: Cell<u64>,
 }
-
-/// Stamps every change to any decoder's state, so no two changes share one.
-static DECODE_STATES: AtomicU64 = AtomicU64::new(1);
 
 impl ThreadDecoder {
     /// A decoder of `spec`, in its processor specification's context. `O(context fields)`.
@@ -88,23 +82,32 @@ impl ThreadDecoder {
         Ok(Self {
             spec,
             sleigh: RefCell::new(sleigh),
-            // No stamp is zero, so a fresh decoder continues nothing.
-            decode_state: Cell::new(0),
         })
-    }
-
-    /// Stamp a change to the decode state: a cleared cache, a parse, or committed context.
-    fn change_decode_state(&self) {
-        self.decode_state
-            .set(DECODE_STATES.fetch_add(1, Ordering::Relaxed));
     }
 }
 
-/// Where one decode left its specification's context; only the lifter judges whether the next decode keeps it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The processor context one decode leaves for the instruction at `end`, as a value the caller
+/// owns: a run threads it, and nothing else reads or writes it (B2).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Continuation {
-    decode_state: u64,
     end: u64,
+    /// `None` is the specification's context, which nearly every run is in: a walk keeps one an instruction.
+    carried: Option<Arc<DecodeContext>>,
+}
+
+impl Continuation {
+    fn new(end: u64, context: DecodeContext) -> Self {
+        let carried = context.carries().then(|| Arc::new(context));
+        Self { end, carried }
+    }
+
+    /// The context a decode at `addr` starts in: this one where it ends there, else the
+    /// processor specification's.
+    fn at(after: Option<&Self>, addr: u64) -> &DecodeContext {
+        (after.filter(|after| after.end == addr))
+            .and_then(|after| after.carried.as_deref())
+            .unwrap_or(&DecodeContext::SPECIFICATION)
+    }
 }
 
 /// The context an instruction states for an address other than its fall-through, which no continued run takes.
@@ -724,7 +727,7 @@ impl GenuineLiftedBlock {
 }
 
 /// One instruction a walk lifted (D716): its block, the bytes it decoded and, where a certifying
-/// view decoded it with no context committed since the decoder's last reset, its authority.
+/// view decoded it in the specification's own context and it committed none, its authority.
 #[derive(Debug, Clone)]
 pub struct LiftedInstruction {
     block: R2ILBlock,
@@ -2699,8 +2702,8 @@ impl Disassembler {
     /// Note: This lifts a **single instruction**. Use `lift_block` to lift
     /// multiple instructions within a basic block.
     pub fn lift(&self, bytes: &[u8], addr: u64) -> Result<R2ILBlock> {
-        self.clear_decode_cache()?;
-        self.lift_canonical(bytes, addr)
+        self.lift_canonical(bytes, addr, &DecodeContext::SPECIFICATION)
+            .map(|(block, _)| block)
     }
 
     /// Lift one instruction, keeping the context `after` left where it still holds: that context
@@ -2709,7 +2712,7 @@ impl Disassembler {
         &self,
         bytes: &[u8],
         addr: u64,
-        after: Option<Continuation>,
+        after: Option<&Continuation>,
     ) -> Result<Lifted> {
         let (block, _, continuation, targets) = self.lifted_parts(bytes, addr, after)?;
         Ok(Lifted {
@@ -2719,19 +2722,20 @@ impl Disassembler {
         })
     }
 
-    /// [`Self::lift_after`]'s lift with its bytes and, where this view certifies and no decode has
-    /// committed context since the last reset, its authority: a run of such is a block lift (D716).
+    /// [`Self::lift_after`]'s lift with its bytes and, where this view certifies and the instruction
+    /// decoded in and left the specification's context, its authority: a run of such is a block lift (D716).
     pub fn lift_instruction(
         &self,
         bytes: &[u8],
         addr: u64,
-        after: Option<Continuation>,
+        after: Option<&Continuation>,
     ) -> Result<InstructionLift> {
         let (block, committed, continuation, targets) = self.lifted_parts(bytes, addr, after)?;
         let size = usize::try_from(block.size).unwrap_or(usize::MAX);
         let decoded = bytes.get(..size);
+        let fresh = *Continuation::at(after, addr) == DecodeContext::SPECIFICATION;
         let authority =
-            (self.genuine_authority.clone()).filter(|_| !committed && decoded.is_some());
+            (self.genuine_authority.clone()).filter(|_| fresh && !committed && decoded.is_some());
         Ok(InstructionLift {
             instruction: LiftedInstruction {
                 block,
@@ -2749,66 +2753,38 @@ impl Disassembler {
         &self,
         bytes: &[u8],
         addr: u64,
-        after: Option<Continuation>,
+        after: Option<&Continuation>,
     ) -> Result<(R2ILBlock, bool, Continuation, Vec<TargetContext>)> {
-        self.resume(addr, after)?;
-        let pcode = self.pcode(bytes, addr)?;
+        let pcode = self.pcode(bytes, addr, Continuation::at(after, addr))?;
         let targets = target_contexts(&pcode);
         let committed = pcode.context_committed;
+        let context = pcode.context_after;
         let block = self.translated(pcode, addr)?;
-        let end = addr + u64::from(block.size);
-        Ok((block, committed, self.continuation(end), targets))
-    }
-
-    /// Keep the context `after` left if it is this specification's last decode and ended at `addr`, else start afresh.
-    fn resume(&self, addr: u64, after: Option<Continuation>) -> Result<()> {
-        let holds = after.is_some_and(|after| {
-            after.end == addr && after.decode_state == self.decoder.decode_state.get()
-        });
-        match holds {
-            true => Ok(()),
-            false => self.clear_decode_cache(),
-        }
-    }
-
-    /// The context the decode just made leaves, for an instruction ending at `end`.
-    fn continuation(&self, end: u64) -> Continuation {
-        Continuation {
-            decode_state: self.decoder.decode_state.get(),
-            end,
-        }
-    }
-
-    /// Begin one opaque lift against a caller-provided byte source.
-    ///
-    /// Sleigh may reuse parser contexts within this lift for delay slots and
-    /// cross-builds because every read still belongs to the same source. The
-    /// cache is invalidated once here, before another source can observe an
-    /// address retained by an earlier caller.
-    fn clear_decode_cache(&self) -> Result<()> {
-        self.decoder.change_decode_state();
-        self.decoder
-            .sleigh
-            .borrow_mut()
-            .clear_cache()
-            .map_err(|e| LiftError::Parse(format!("Failed to clear decode cache: {e}")))
+        let end = addr.wrapping_add(u64::from(block.size));
+        Ok((block, committed, Continuation::new(end, context), targets))
     }
 
     /// Translate exactly the Sleigh-produced P-code plus the local label
     /// normalization required to preserve the instruction's control graph.
     /// No mnemonic, user-op name, or inferred metadata participates.
-    fn lift_canonical(&self, bytes: &[u8], addr: u64) -> Result<R2ILBlock> {
-        self.translated(self.pcode(bytes, addr)?, addr)
+    fn lift_canonical(
+        &self,
+        bytes: &[u8],
+        addr: u64,
+        context: &DecodeContext,
+    ) -> Result<(R2ILBlock, DecodeContext)> {
+        let pcode = self.pcode(bytes, addr, context)?;
+        let after = pcode.context_after;
+        Ok((self.translated(pcode, addr)?, after))
     }
 
-    /// Sleigh's P-code for the instruction at `addr`; building it commits the parse's context.
-    fn pcode(&self, bytes: &[u8], addr: u64) -> Result<PcodeDisassembly> {
+    /// Sleigh's P-code for the instruction at `addr`, decoded in `context`.
+    fn pcode(&self, bytes: &[u8], addr: u64, context: &DecodeContext) -> Result<PcodeDisassembly> {
         DECODES.with(|count| count.set(count.get() + 1));
-        self.decoder.change_decode_state();
         let address = Address::new(self.spec().sleigh.default_code_space(), addr);
         let loader = ByteLoader::new(bytes, addr);
         (self.decoder.sleigh.borrow_mut())
-            .disassemble_pcode(&loader, address)
+            .disassemble_pcode(&loader, address, context)
             .map_err(|e| LiftError::Parse(format!("Disassembly failed: {e}")))
     }
 
@@ -2851,13 +2827,13 @@ impl Disassembler {
         block_size: usize,
         undecodable: Undecodable,
     ) -> Result<(R2ILBlock, Vec<GenuineInstructionSpan>)> {
-        self.clear_decode_cache()?;
         u32::try_from(block_size)
             .map_err(|_| LiftError::Parse("block size exceeds r2il range".to_string()))?;
         let mut parts: Vec<R2ILBlock> = Vec::new();
         let mut op_count = 0usize;
         let mut instruction_spans = Vec::new();
         let mut offset = 0usize;
+        let mut context = DecodeContext::SPECIFICATION;
 
         while offset < block_size {
             let remaining = &bytes[offset..];
@@ -2880,8 +2856,9 @@ impl Disassembler {
                 remaining.to_vec()
             };
 
-            match self.lift_canonical(&lift_bytes, instr_addr) {
-                Ok(instr_block) => {
+            match self.lift_canonical(&lift_bytes, instr_addr, &context) {
+                Ok((instr_block, after)) => {
+                    context = after;
                     let instr_size = instr_block.size as usize;
                     if instr_size == 0 {
                         // Prevent infinite loop on zero-size instruction
@@ -2955,7 +2932,8 @@ impl Disassembler {
 
     /// Disassemble and get native assembly mnemonic.
     pub fn disasm_native(&self, bytes: &[u8], addr: u64) -> Result<(String, usize)> {
-        let (mnemonic, body, size) = self.disasm_parts(bytes, addr)?;
+        let (mnemonic, body, size) =
+            self.native_parts(bytes, addr, &DecodeContext::SPECIFICATION)?;
         Ok((format!("{mnemonic} {body}").trim().to_string(), size))
     }
 
@@ -2964,15 +2942,22 @@ impl Disassembler {
     /// The decoder knows which architecture it decodes and where each number
     /// in the operands is written, so it says both rather than handing out a
     /// line for someone else to parse back apart.
-    pub fn decode(&self, bytes: &[u8], addr: u64, after: Option<Continuation>) -> Result<Decoded> {
-        self.resume(addr, after)?;
-        let (mnemonic, body, size) = self.native_parts(bytes, addr)?;
+    pub fn decode(&self, bytes: &[u8], addr: u64, after: Option<&Continuation>) -> Result<Decoded> {
+        DECODES.with(|count| count.set(count.get() + 1));
+        let address = Address::new(self.spec().sleigh.default_code_space(), addr);
+        let loader = ByteLoader::new(bytes, addr);
+        let (native, pcode) = (self.decoder.sleigh.borrow_mut())
+            .disassemble(&loader, address, Continuation::at(after, addr))
+            .map_err(|e| LiftError::Parse(format!("Disassembly failed: {e}")))?;
+        let size = native.origin.size;
+        let (mnemonic, body) = (native.instruction.mnemonic, native.instruction.body);
         let mut syntax = syntax::radare2(&mnemonic, &body, size, &self.arch_name, bytes);
         syntax.registers = syntax::register_spans(&syntax.body, &self.spec().register_names);
         // The P-code is built from the parse just printed, and a finished build is what is known to commit its context.
-        let pcode = self.pcode(bytes, addr);
-        let end = addr + size as u64;
-        let continuation = pcode.is_ok().then(|| self.continuation(end));
+        let pcode = pcode.map_err(|e| LiftError::Parse(format!("Disassembly failed: {e}")));
+        let end = addr.wrapping_add(size as u64);
+        let continuation =
+            (pcode.as_ref().ok()).map(|pcode| Continuation::new(end, pcode.context_after));
         let targets = pcode.as_ref().map(target_contexts).unwrap_or_default();
         let lifted = pcode.and_then(|pcode| self.translated(pcode, addr));
         Ok(Decoded {
@@ -2984,29 +2969,33 @@ impl Disassembler {
         })
     }
 
-    /// Spell one instruction as `decode` does, from a fresh context, without lifting it.
-    pub fn spell(&self, bytes: &[u8], addr: u64) -> Result<syntax::Syntax> {
-        let (mnemonic, body, size) = self.disasm_parts(bytes, addr)?;
+    /// Spell one instruction as `decode` does in the context `after` leaves, without lifting it.
+    pub fn spell(
+        &self,
+        bytes: &[u8],
+        addr: u64,
+        after: Option<&Continuation>,
+    ) -> Result<syntax::Syntax> {
+        let (mnemonic, body, size) =
+            self.native_parts(bytes, addr, Continuation::at(after, addr))?;
         let mut syntax = syntax::radare2(&mnemonic, &body, size, &self.arch_name, bytes);
         syntax.registers = syntax::register_spans(&syntax.body, &self.spec().register_names);
         Ok(syntax)
     }
 
-    /// One instruction's operation and operands, as Sleigh itself spells them.
-    fn disasm_parts(&self, bytes: &[u8], addr: u64) -> Result<(String, String, usize)> {
-        self.clear_decode_cache()?;
-        self.native_parts(bytes, addr)
-    }
-
-    /// Sleigh's own spelling of the instruction at `addr`, in whatever context the decoder holds.
-    fn native_parts(&self, bytes: &[u8], addr: u64) -> Result<(String, String, usize)> {
+    /// Sleigh's own spelling of the instruction at `addr`, decoded in `context`.
+    fn native_parts(
+        &self,
+        bytes: &[u8],
+        addr: u64,
+        context: &DecodeContext,
+    ) -> Result<(String, String, usize)> {
         DECODES.with(|count| count.set(count.get() + 1));
-        self.decoder.change_decode_state();
         let address = Address::new(self.spec().sleigh.default_code_space(), addr);
         let loader = ByteLoader::new(bytes, addr);
 
         let native = (self.decoder.sleigh.borrow_mut())
-            .disassemble_native(&loader, address)
+            .disassemble_native(&loader, address, context)
             .map_err(|e| LiftError::Parse(format!("Disassembly failed: {}", e)))?;
 
         Ok((
@@ -3024,8 +3013,7 @@ impl Disassembler {
     /// One instruction's operations as each lift pass leaves them, for the gate that runs a pass's
     /// input and output through `r2il::eval` from one state (`decode_sweep`, ROADMAP D34).
     pub fn lift_passes(&self, bytes: &[u8], addr: u64) -> Result<Vec<PassRun>> {
-        self.clear_decode_cache()?;
-        let pcode = self.pcode(bytes, addr)?;
+        let pcode = self.pcode(bytes, addr, &DecodeContext::SPECIFICATION)?;
         let mut runs = Vec::new();
         self.translate_traced(pcode, addr, Some(&mut runs))?;
         Ok(runs)
@@ -4600,54 +4588,40 @@ mod shared_instance_address_reuse {
         );
     }
 
-    /// Measures invalidation in isolation and together with a public two-byte
-    /// lift. Wall-clock timing is evidence, not a CI bound.
+    /// Measures an uncached lift and a two-byte block lift. Wall-clock timing is evidence, not a CI bound.
     #[test]
     #[ignore = "measurement, not a gate"]
-    fn decode_cache_clear_cost() {
+    fn decode_cost() {
         const ROUNDS: u32 = 1_000;
         let disassembler =
             Disassembler::shared_trusted_profile(TrustedSleighProfile::X86_64).expect("shared");
-
-        let started = std::time::Instant::now();
-        for _ in 0..ROUNDS {
-            disassembler
-                .clear_decode_cache()
-                .expect("clear decode cache");
-        }
-        eprintln!(
-            "decode cache clear average = {}ns",
-            started.elapsed().as_nanos() / u128::from(ROUNDS)
-        );
-
         let mut bytes = vec![0x88, 0xd8];
         bytes.resize(Disassembler::MIN_BYTES, 0x90);
-        let mut lift_elapsed = std::time::Duration::ZERO;
+        let started = std::time::Instant::now();
         for _ in 0..ROUNDS {
-            disassembler
-                .clear_decode_cache()
-                .expect("prepare uncached lift");
-            let started = std::time::Instant::now();
             let block = disassembler
-                .lift_canonical(std::hint::black_box(&bytes), 0x1000)
+                .lift_canonical(
+                    std::hint::black_box(&bytes),
+                    0x1000,
+                    &DecodeContext::SPECIFICATION,
+                )
                 .expect("uncached canonical lift");
-            lift_elapsed += started.elapsed();
             std::hint::black_box(block);
         }
         eprintln!(
-            "uncached two-byte canonical lift average = {}ns",
-            lift_elapsed.as_nanos() / u128::from(ROUNDS)
+            "two-byte canonical lift average = {}ns",
+            started.elapsed().as_nanos() / u128::from(ROUNDS)
         );
 
         let started = std::time::Instant::now();
         for _ in 0..ROUNDS {
             let block = disassembler
                 .lift_genuine_block(&[0x88, 0xd8, 0x90, 0x90], 0x1000, 2)
-                .expect("lift after cache clear");
+                .expect("block lift");
             std::hint::black_box(block);
         }
         eprintln!(
-            "cache clear plus two-byte lift average = {}ns",
+            "two-byte block lift average = {}ns",
             started.elapsed().as_nanos() / u128::from(ROUNDS)
         );
     }

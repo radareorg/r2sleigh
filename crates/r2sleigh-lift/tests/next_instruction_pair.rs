@@ -47,6 +47,7 @@ fn next2(specification: &Arc<GhidraSpecification>, address: u64, next: u8) -> u6
                 offset: address,
                 address_space: space,
             },
+            &libsla::DecodeContext::SPECIFICATION,
         )
         .expect("`skip` decodes");
     let [copy] = pcode.instructions.as_slice() else {

@@ -44,11 +44,13 @@ pub fn walked_listing(
         lines: Vec::new(),
         lifts: Vec::new(),
         windows: Vec::new(),
+        contexts: Vec::new(),
         completion: Completion::Complete,
         next: 0,
         context: None,
     };
     for one in decodes {
+        run.contexts.push(one.context);
         let size = one.lift.size as usize;
         run.next = one.lift.addr + u64::from(one.lift.size);
         run.context = Some(one.continuation);
@@ -126,13 +128,14 @@ fn annotate(answered: &Answered<'_>, work: Work, mut run: Run, spell: bool) -> R
     let mut beyond = Lookahead {
         answered,
         next: run.next,
-        context: run.context,
+        context: run.context.clone(),
         open: run.completion == Completion::Complete,
         tail: Vec::new(),
     };
     let lifted = super::annotate::Run {
         lifts: &run.lifts,
         windows: &run.windows,
+        contexts: &run.contexts,
         spell,
     };
     super::annotate::over_run(answered, work, &lifted, &mut beyond, &mut run.lines);
@@ -201,6 +204,8 @@ struct Run {
     lifts: Vec<Option<r2il::R2ILBlock>>,
     /// The bytes each line decoded from, which lifting again a page further on reads too.
     windows: Vec<Option<Vec<u8>>>,
+    /// The context each line decoded in, which spelling it again reads.
+    contexts: Vec<Option<Continuation>>,
     completion: Completion,
     /// Where reading stopped.
     next: u64,
@@ -214,6 +219,7 @@ impl Run {
             lines: Vec::new(),
             lifts: Vec::new(),
             windows: Vec::new(),
+            contexts: Vec::new(),
             completion: Completion::Complete,
             next: request.start,
             context: None,
@@ -223,7 +229,7 @@ impl Run {
             Stop::At(end) => run.next < end,
         } {
             // Every listed line is spelled, so a line Sleigh spells but cannot lift is still listed whole.
-            let Some(one) = decoded(answered, run.next, true, run.context) else {
+            let Some(one) = decoded(answered, run.next, true, run.context.as_ref()) else {
                 run.completion = Completion::Unmapped { at: run.next };
                 break;
             };
@@ -231,8 +237,9 @@ impl Run {
             // A decode-only request lifts only to commit the context the next line reads.
             run.lifts.push(one.lift.filter(|_| work > Work::Decode));
             run.windows.push(one.window);
+            run.contexts
+                .push(std::mem::replace(&mut run.context, one.context));
             run.next = one.next;
-            run.context = one.context;
         }
         run
     }
@@ -254,7 +261,7 @@ fn decoded(
     answered: &Answered<'_>,
     pc: u64,
     spell: bool,
-    after: Option<Continuation>,
+    after: Option<&Continuation>,
 ) -> Option<Decoded> {
     let machine = answered.decoders.at(pc)?;
     let window = answered.memory.program.read(pc, DECODE_WINDOW)?;
@@ -342,9 +349,9 @@ pub(super) fn lift_run(
                 .zip(window.as_deref())
                 .and_then(|(machine, window)| {
                     let at = line.address.wrapping_add(offset);
-                    machine.disasm.lift_after(window, at, context).ok()
+                    machine.disasm.lift_after(window, at, context.as_ref()).ok()
                 });
-            context = lifted.as_ref().map(|one| one.continuation);
+            context = lifted.as_ref().map(|one| one.continuation.clone());
             lifted.map(|one| one.block)
         })
         .collect()
@@ -368,7 +375,7 @@ impl Lookahead<'_, '_> {
         while self.open && self.tail.len() <= index {
             // Another function's entry is not where this one's value goes.
             let one = (!self.answered.memory.program.is_entry(self.next))
-                .then(|| decoded(self.answered, self.next, false, self.context))
+                .then(|| decoded(self.answered, self.next, false, self.context.as_ref()))
                 .flatten();
             let Some(one) = one else {
                 self.open = false;

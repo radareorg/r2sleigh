@@ -28,7 +28,7 @@
 //! let instruction_address = Address::new(address_space, 0);
 //!
 //! // Confirming this is indeed PUSH RBP.
-//! let native_disassembly = sleigh.disassemble_native(&instructions, instruction_address)?;
+//! let native_disassembly = sleigh.disassemble_native(&instructions, instruction_address, &DecodeContext::SPECIFICATION)?;
 //! assert_eq!(native_disassembly.instruction.mnemonic, "PUSH");
 //! assert_eq!(native_disassembly.instruction.body, "RBP");
 //! # Ok(())
@@ -55,7 +55,7 @@
 //! // PUSH RBP
 //! let instructions = InstructionBytes::new(vec![0x55]);
 //! let instruction_address = Address::new(sleigh.default_code_space(), 0);
-//! let pcode_disassembly = sleigh.disassemble_pcode(&instructions, instruction_address)?;
+//! let pcode_disassembly = sleigh.disassemble_pcode(&instructions, instruction_address, &DecodeContext::SPECIFICATION)?;
 //! let pcode_instructions = pcode_disassembly.instructions;
 //!
 //! assert_eq!(pcode_instructions.len(), 3, "There should be 3 pcode instructions");

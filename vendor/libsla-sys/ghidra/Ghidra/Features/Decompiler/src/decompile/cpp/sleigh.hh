@@ -171,8 +171,9 @@ class SleighDecoder {
   ContextCache *cache;			///< Cache of recently used context values
   DisassemblyCache *discache;		///< Cache of recently parsed instructions
   PcodeCacher pcode_cache;		///< Cache of p-code data just prior to emitting
-  bool contextcommitted;		///< A decode has committed context since the last reset
+  bool contextcommitted;		///< The last oneInstruction() committed context at its fall-through
   vector<ContextTarget> contexttargets;	///< The last p-code decode's commits aimed past its fall-through
+  vector<ContextTarget> contextcommits;	///< The last p-code decode's commits at its fall-through, in commit order
   void clearForDelete(void);		///< Delete the context and disassembly caches
   void allocateParseCache(void);	///< Size the parse cache for the specification's delay slots
   ParserContext *obtainContext(const Address &addr,ParserContext::parse_state state);
@@ -185,9 +186,12 @@ public:
   ~SleighDecoder(void) { clearForDelete(); }	///< Destructor
   void reset(LoadImage *ld,ContextDatabase *c_db);	///< Reset the decoder for a new program
   void initialize(void);		///< Register the specification's context fields and allocate the parse cache
-  bool contextCommitted(void) const { return contextcommitted; }	///< Has a decode committed context since the last reset
+  bool contextCommitted(void) const { return contextcommitted; }	///< Did the last oneInstruction() commit context at its fall-through
   const vector<ContextTarget> &contextTargets(void) const { return contexttargets; }	///< The last oneInstruction()'s commits kept out of the database
-  void invalidateParseCache(void);	///< Forget every parse; the context database stays
+  const vector<ContextTarget> &contextCommits(void) const { return contextcommits; }	///< The last oneInstruction()'s commits written to the database
+  void invalidateParseCache(void);	///< Forget every parse; the database and the cached context blob stay
+  void invalidateContext(void) { cache->invalidate(); }	///< Forget the cached context blob: the database was written around it
+  void rebind(ContextDatabase *c_db);	///< Decode in another context database, keeping the parse cache's storage
   int4 instructionLength(const Address &baseaddr);
   int4 oneInstruction(PcodeEmit &emit,const Address &baseaddr);
   int4 printAssembly(AssemblyEmit &emit,const Address &baseaddr);

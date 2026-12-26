@@ -256,6 +256,7 @@ fn pcode_disassembly() {
             flow: true,
         }],
         context_committed: true,
+        context_after: DecodeContext::SPECIFICATION,
     };
     test_round_trip(&value);
 }

@@ -534,6 +534,7 @@ void SleighDecoder::reset(LoadImage *ld,ContextDatabase *c_db)
   discache = (DisassemblyCache *)0;
   contextcommitted = false;
   contexttargets.clear();
+  contextcommits.clear();
 }
 
 /// Each context field the specification declares is registered in the database, as SleighBase
@@ -567,7 +568,24 @@ void SleighDecoder::invalidateParseCache(void)
 {
   if (discache != (DisassemblyCache *)0)
     discache->invalidate();
-  pcode_cache.clear();
+}
+
+/// Read and write \e c_db from now on, its context fields registered, forgetting every parse; the
+/// caller owns both databases. Cheaper than reset(), which reallocates the parse cache.
+/// \param c_db is the new ContextDatabase
+void SleighDecoder::rebind(ContextDatabase *c_db)
+
+{
+  context_db = c_db;
+  cache->setDatabase(c_db);
+  for(ContextSymbol *csym : sleigh->contextsymbols) {
+    ContextField *field = (ContextField *)csym->getPatternValue();
+    context_db->registerVariable(csym->getName(),field->getStartBit(),field->getEndBit());
+  }
+  invalidateParseCache();
+  contextcommitted = false;
+  contexttargets.clear();
+  contextcommits.clear();
 }
 
 /// \brief Obtain a parse tree for the instruction at the given address
@@ -743,8 +761,10 @@ int4 SleighDecoder::oneInstruction(PcodeEmit &emit,const Address &baseaddr)
   }
   
   contexttargets.clear();
+  contextcommits.clear();
+  contextcommitted = false;
   ParserContext *pos = obtainContext(baseaddr,ParserContext::pcode);
-  if (pos->applyCommits(contexttargets))
+  if (pos->applyCommits(contexttargets,contextcommits))
     contextcommitted = true;
   fallOffset = pos->getLength();
   
@@ -753,7 +773,7 @@ int4 SleighDecoder::oneInstruction(PcodeEmit &emit,const Address &baseaddr)
     do {
     // Do not pass pos->getNaddr() to obtainContext, as pos may have been previously cached and had naddr adjusted
       ParserContext *delaypos = obtainContext(pos->getAddr() + fallOffset,ParserContext::pcode);
-      if (delaypos->applyCommits(contexttargets))
+      if (delaypos->applyCommits(contexttargets,contextcommits))
 	contextcommitted = true;
       int4 len = delaypos->getLength();
       fallOffset += len;

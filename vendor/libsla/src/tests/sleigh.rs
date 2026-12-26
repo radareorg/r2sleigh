@@ -165,7 +165,7 @@ fn test_pcode() -> Result<()> {
         };
 
         let response = sleigh
-            .disassemble_pcode(&load_image, address)
+            .disassemble_pcode(&load_image, address, &DecodeContext::SPECIFICATION)
             .expect("Failed to decode instruction");
         offset += response.origin.size as u64;
     }
@@ -174,17 +174,18 @@ fn test_pcode() -> Result<()> {
 }
 
 #[test]
-fn clear_cache_reloads_bytes_at_a_reused_address() -> Result<()> {
+fn a_decode_reads_the_bytes_it_is_given_at_a_reused_address() -> Result<()> {
     let mut sleigh = GhidraSleigh::builder()
         .processor_spec(PROCESSOR_SPEC)?
         .build(SLEIGH_SPEC)?;
     let address = Address::new(sleigh.default_code_space(), 0);
-    let al =
-        sleigh.disassemble_native(&InstructionBytes::new(vec![0x88, 0xd8]), address.clone())?;
-
-    sleigh.clear_cache()?;
-
-    let ah = sleigh.disassemble_native(&InstructionBytes::new(vec![0x88, 0xdc]), address)?;
+    let context = DecodeContext::SPECIFICATION;
+    let al = sleigh.disassemble_native(
+        &InstructionBytes::new(vec![0x88, 0xd8]),
+        address.clone(),
+        &context,
+    )?;
+    let ah = sleigh.disassemble_native(&InstructionBytes::new(vec![0x88, 0xdc]), address, &context)?;
     assert_eq!(al.instruction.body, "AL,BL");
     assert_eq!(ah.instruction.body, "AH,BL");
     Ok(())
@@ -235,7 +236,7 @@ fn test_assembly() -> Result<()> {
         };
 
         let response = sleigh
-            .disassemble_native(&load_image, address)
+            .disassemble_native(&load_image, address, &DecodeContext::SPECIFICATION)
             .expect("Failed to decode instruction");
         let instruction = &response.instruction;
         assert_eq!(instruction.address.address_space.name, expected_entry.0);
@@ -340,7 +341,7 @@ pub fn insufficient_data() -> Result<()> {
     };
 
     let err = sleigh
-        .disassemble_native(&load_image, address)
+        .disassemble_native(&load_image, address, &DecodeContext::SPECIFICATION)
         .expect_err("Expected decoding error");
     println!("{err:?}");
 
@@ -362,7 +363,7 @@ pub fn invalid_instruction() -> Result<()> {
     };
 
     let err = sleigh
-        .disassemble_native(&load_image, address)
+        .disassemble_native(&load_image, address, &DecodeContext::SPECIFICATION)
         .expect_err("Expected decoding error");
     println!("{err:?}");
 
@@ -416,7 +417,7 @@ fn verify_sleigh(mut sleigh: GhidraSleigh) {
     let loader = InstructionBytes::new(vec![0x55]);
     let address = Address::new(sleigh.default_code_space(), 0);
     let disassembly = sleigh
-        .disassemble_native(&loader, address)
+        .disassemble_native(&loader, address, &DecodeContext::SPECIFICATION)
         .expect("disassembly should succeed");
 
     let instruction = &disassembly.instruction;
