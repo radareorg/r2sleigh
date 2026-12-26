@@ -1314,9 +1314,9 @@ survey and resolution work on the pool; no alone-read schedule reaches their gat
 - **The walk's lift is the capture's.** The walk decodes each instruction with
   `Disassembler::lift_instruction` on the machine's certifying view (`machine_of` now wraps the
   thread's trusted load as `shared_trusted_profile` does). An instruction's lift carries its session's
-  `GenuineLiftAuthority` only where `PcodeDisassembly::context_committed` is false after its decode:
-  no decode has committed context into the database since the decoder's last reset, so this one read
-  the processor specification's own context and left it so. `WalkedBlock::join` makes a block of
+  `GenuineLiftAuthority` only where it was decoded in `DecodeContext::SPECIFICATION` and
+  `PcodeDisassembly::context_committed` is false after its decode: it read the processor
+  specification's own context and left it so for the next one. `WalkedBlock::join` makes a block of
   such a run under one session, unbroken, genuine. A block lift clears the cache at the block's
   start and decodes the same instructions in the same order, so by induction over the run (no
   commit before instruction k in either decode) it gives the same operations, spans and bytes.
@@ -1326,7 +1326,8 @@ survey and resolution work on the pool; no alone-read schedule reaches their gat
   five non-zero tails (two, `9b d9 38` and `9b db e3`, extend `fwait` into the run); the oracle
   below checks it on every capture.
   No x86 or AArch64 language file holds a `globalset`, so every block they walk is genuine; three of
-  ARM's do: a Thumb `it` commits at its fall-through, and the rest of that run, until a reset, is not.
+  ARM's do: a Thumb `it` commits at its fall-through, and the instructions decoded under the
+  carried condition bits are not.
 - **One assembler.** `TrustedLiftedFunction::from_walk` takes, for each captured block, the
   walked block of the same address and bytes, genuine, one session's, decoded by exactly the
   profile `from_machine` selects for the capture, and runs what `lift_owned_function` runs after

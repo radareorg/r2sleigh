@@ -721,7 +721,7 @@ impl GenuineLiftedBlock {
 }
 
 /// One instruction a walk lifted (D716): its block, the bytes it decoded and, where a certifying
-/// view decoded it with no context committed since the decoder's last reset, its authority.
+/// view decoded it in the specification's own context and it committed none, its authority.
 #[derive(Debug, Clone)]
 pub struct LiftedInstruction {
     block: R2ILBlock,

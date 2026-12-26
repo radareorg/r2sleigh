@@ -134,17 +134,17 @@ fn genuine(disasm: &Disassembler) -> r2sleigh_lift::GenuineLiftedBlock {
 /// Each profile's windows and the load that decoded them, per profile.
 type Decoded = Vec<(Vec<String>, usize)>;
 
+/// Each profile's windows as its own load decoded them.
+type Reference = Vec<Vec<String>>;
+
 /// The reference, on its own thread so no shared load exists yet: an independent load of each
 /// profile decoding in window order, and the genuine block's operations.
-fn reference(inputs: &[Vec<(u64, Vec<u8>)>]) -> (Decoded, Vec<r2il::R2ILOp>) {
+fn reference(inputs: &[Vec<(u64, Vec<u8>)>]) -> (Reference, Vec<r2il::R2ILOp>) {
     let independent = || {
         let decoded = (PROFILES.iter().zip(inputs))
             .map(|(profile, windows)| {
                 let own = Disassembler::from_trusted_profile(*profile).expect("a load");
-                (
-                    decode_all(&own, windows, &order(0, windows.len())),
-                    load_of(&own),
-                )
+                decode_all(&own, windows, &order(0, windows.len()))
             })
             .collect();
         let mips = Disassembler::from_trusted_profile(Profile::Mips32Be).expect("MIPS");
@@ -208,9 +208,8 @@ fn sixty_four_threads_decode_one_specification_as_an_independent_load_does() {
     let (first_loads, first_block) = (&results[0].0, &results[0].2);
     for (thread, (decoded, kept, block)) in results.iter().enumerate() {
         let profiles = decoded.iter().zip(&reference).zip(first_loads).enumerate();
-        for (profile, (((ours, load), (theirs, own)), (_, first))) in profiles {
+        for (profile, (((ours, load), theirs), (_, first))) in profiles {
             assert_eq!(load, first, "thread {thread} decodes another load");
-            assert_ne!(load, own, "the reference is an independent load");
             let windows = ours.iter().zip(theirs).enumerate();
             let differs = windows
                 .filter(|(_, (one, other))| one != other)
@@ -225,5 +224,14 @@ fn sixty_four_threads_decode_one_specification_as_an_independent_load_does() {
         assert!(*kept, "thread {thread}: its decoder of each profile kept");
         assert!(block.authority().same_session(first_block.authority()));
         assert_eq!(block.block().ops, reference_block);
+    }
+    // Both views are alive here: an address compared after its load is freed may be reused.
+    for profile in PROFILES {
+        let own = Disassembler::from_trusted_profile(profile).expect("a load");
+        let shared = Disassembler::shared_trusted_profile(profile).expect("the shared load");
+        assert!(
+            !own.shares_loaded_specification(&shared),
+            "{profile:?}: the reference is an independent load"
+        );
     }
 }

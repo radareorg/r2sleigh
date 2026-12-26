@@ -168,9 +168,10 @@ libsla-sys passes the record through as `context_targets` (`bridge.hh`,
 Carried in this tree, fork pull requests owed to 0verflowme/libsla-sys and
 0verflowme/libsla (D716): `contextCommitted` (on `SleighDecoder` since D719) passed
 through as `context_committed` (`bridge.hh`, `bridge.cc`, `sys.rs`) and read after each
-p-code decode into `PcodeDisassembly::context_committed`. Where no decode has committed
-context since the last reset, an instruction decoded in the processor specification's
-own context, so a walk's lift of a run of them is the block lift of their bytes.
+p-code decode into `PcodeDisassembly::context_committed`, which speaks of that one decode.
+An instruction that started in the processor specification's own context and committed
+nothing leaves the next one there too, so a walk's lift of a run of them is the block lift
+of their bytes.
 
 Carried in this tree (D719), fork pull requests owed to 0verflowme/ghidra,
 0verflowme/libsla-sys and 0verflowme/libsla, and a Ghidra pull request to offer
