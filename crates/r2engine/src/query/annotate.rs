@@ -558,7 +558,11 @@ fn handed_to_pointer(
     for index in 0.. {
         let block = match after.rest.get(index) {
             Some(block) => block.as_ref(),
-            None => after.beyond.at(index - listed).flatten(),
+            None => {
+                let past = index - listed;
+                let read = after.beyond.through(past);
+                read.get(past).and_then(Option::as_ref)
+            }
         };
         let Some(block) = block else {
             break;

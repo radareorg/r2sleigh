@@ -370,8 +370,8 @@ pub(super) struct Lookahead<'r, 'a> {
 }
 
 impl Lookahead<'_, '_> {
-    /// The lift of the `index`th instruction past the run, or `None` where the program stops being one straight line of code.
-    pub(super) fn at(&mut self, index: usize) -> Option<Option<&r2il::R2ILBlock>> {
+    /// The lifts past the run, read as far as its `index`th instruction: fewer where the program stops being one straight line of code.
+    pub(super) fn through(&mut self, index: usize) -> &[Option<r2il::R2ILBlock>] {
         while self.open && self.tail.len() <= index {
             // Another function's entry is not where this one's value goes.
             let one = (!self.answered.memory.program.is_entry(self.next))
@@ -385,7 +385,7 @@ impl Lookahead<'_, '_> {
             self.context = one.context;
             self.tail.push(one.lift);
         }
-        self.tail.get(index).map(Option::as_ref)
+        &self.tail
     }
 }
 
