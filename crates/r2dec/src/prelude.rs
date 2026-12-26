@@ -897,6 +897,27 @@ pub(crate) const INCLUDES: &[&str] = &["#include <stdint.h>"];
 pub(crate) mod tests {
     use super::*;
 
+    /// `pddj` names each residual by its cause's tag, so no two causes share one.
+    #[test]
+    fn each_residual_cause_has_a_tag_of_its_own() {
+        use ResidualCause as Cause;
+        let causes = [
+            Cause::UnprovenReturn,
+            Cause::HeldFromEntry,
+            Cause::UnadmittedArgument,
+            Cause::NeverAssigned,
+            Cause::UnspelledArgument,
+            Cause::UnrepresentableFloat,
+            Cause::UndefinedConversion,
+            Cause::UndefinedQuotient,
+            Cause::UnspecifiedAbove,
+            Cause::Gap,
+        ];
+        let tags = causes.map(Cause::tag);
+        let distinct = tags.iter().collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(distinct.len(), causes.len(), "{tags:?}");
+    }
+
     /// A prelude typedef is its stated mark: a source typedef spelled like one declares nothing.
     #[test]
     fn a_prelude_typedef_is_its_mark_never_its_spelling() {

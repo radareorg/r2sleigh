@@ -3716,6 +3716,14 @@ mod tests {
             matches!(passed[..], [PassedSlot::Value(_), PassedSlot::Value(_)]),
             "{boundary:?}"
         );
+        let values = passed.iter().map(|slot| slot.value());
+        assert!(values.clone().all(|value| value.is_some()), "{passed:?}");
+        // A register the callee ignores is a hole, whatever value is in it (D165).
+        let mut holed = boundary.clone();
+        holed.ignored = [0].into_iter().collect();
+        let with_hole = holed.passed_slots().collect::<Vec<_>>();
+        assert_eq!(with_hole, [PassedSlot::Hole(reg(RDI)), passed[1]]);
+        assert_eq!(with_hole[0].value(), None);
         // No statement of the callee: no position is its argument, whatever the body wrote.
         let ops = vec![copy(RDI, 5), copy(RSI, 7), call(0x2000)];
         let unstated = floor_call(vec![(0x1000, ops)], false, None);
