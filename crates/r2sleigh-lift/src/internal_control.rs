@@ -1019,6 +1019,77 @@ fn stores_under(guarded: &[R2ILOp], addr: &Varnode, ok: &Varnode) -> Option<Vec<
 mod tests {
     use super::*;
 
+    /// Whether the A32 exclusive store `ops` spell is rewritten to a conditional store.
+    fn becomes_conditional_store(ops: Vec<R2ILOp>) -> bool {
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.ops = ops;
+        rewrite_atomic_idioms(&mut block, &|_| Some("hasExclusiveAccess".to_owned()));
+        let conditional = |op: &R2ILOp| matches!(op, R2ILOp::StoreConditional { .. });
+        block.ops.iter().any(conditional)
+    }
+
+    #[test]
+    fn only_the_whole_exclusive_store_shape_becomes_a_conditional_store() {
+        let (ok, not) = (Varnode::unique(0x100, 1), Varnode::unique(0x108, 1));
+        let (status, other) = (Varnode::register(0x20, 4), Varnode::register(0x24, 4));
+        let (addr, moved) = (Varnode::register(0x28, 4), Varnode::unique(0x110, 4));
+        let copy = |dst: &Varnode, src: Varnode| R2ILOp::Copy {
+            dst: dst.clone(),
+            src,
+        };
+        let shape = vec![
+            R2ILOp::CallOther {
+                userop: 0,
+                output: Some(ok.clone()),
+                inputs: vec![addr.clone()],
+            },
+            copy(&status, Varnode::constant(1, 4)),
+            R2ILOp::BoolNot {
+                dst: not.clone(),
+                src: ok,
+            },
+            R2ILOp::CBranch {
+                target: Varnode::constant(4, 8),
+                cond: not,
+            },
+            copy(&status, Varnode::constant(0, 4)),
+            copy(&moved, other.clone()),
+            R2ILOp::Store {
+                space: SpaceId::Ram,
+                addr,
+                val: moved.clone(),
+                ordering: r2il::AccessOrdering::Plain,
+            },
+            copy(&other, status.clone()),
+        ];
+        assert!(becomes_conditional_store(shape.clone()));
+        let near_misses = [
+            (1, copy(&status, Varnode::constant(2, 4))),
+            (
+                2,
+                R2ILOp::BoolNot {
+                    dst: Varnode::unique(0x108, 1),
+                    src: Varnode::unique(0x118, 1),
+                },
+            ),
+            (
+                3,
+                R2ILOp::CBranch {
+                    target: Varnode::constant(4, 8),
+                    cond: Varnode::unique(0x118, 1),
+                },
+            ),
+            (4, copy(&other, Varnode::constant(0, 4))),
+            (4, copy(&status, Varnode::constant(3, 4))),
+            (7, copy(&other, moved)),
+        ];
+        for (at, op) in near_misses {
+            let mut ops = shape.clone();
+            ops[at] = op;
+            assert!(!becomes_conditional_store(ops.clone()), "{ops:?}");
+        }
+    }
+
     #[test]
     fn conditional_relative_branch_becomes_value_select() {
         let result = Varnode::unique(0x100, 4);
