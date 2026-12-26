@@ -449,9 +449,9 @@ fn pointer_seed(ty: &CTypeLike) -> Option<Seed> {
     })
 }
 
-/// Whether a seed's type says more than a width: the unstated word, `Unknown`, `void` and an
-/// unnamed integer of no sign say nothing.
-fn states_a_type(ty: &CTypeLike) -> bool {
+/// Whether `ty` states a C type: `Unknown`, `void`, an unnamed integer of no sign and every prelude
+/// typedef (an unstated word, a hole, an unproven carrier) state none.
+pub(crate) fn states_a_type(ty: &CTypeLike) -> bool {
     let signless = matches!(
         ty,
         CTypeLike::Int {
@@ -459,7 +459,7 @@ fn states_a_type(ty: &CTypeLike) -> bool {
             ..
         }
     );
-    !signless && !crate::is_width_only(ty) && !matches!(ty, CTypeLike::Unknown | CTypeLike::Void)
+    !signless && ty.prelude().is_none() && !matches!(ty, CTypeLike::Unknown | CTypeLike::Void)
 }
 
 /// The class at its C class: an integer's sign and an address's provenance erased.

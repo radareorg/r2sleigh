@@ -97,12 +97,12 @@ impl Evidence {
     }
 
     /// What a callee slot typed `ty` states of its argument, `declared` where a declaration types
-    /// it. The unstated word and a name nothing defines state nothing.
+    /// it. A type that states none, a hole's among them, is evidence of no class (D835).
     pub(crate) fn of_slot(ty: &CTypeLike, declared: bool) -> Self {
         if crate::parameter_types::doubted_width(ty).is_some() {
             return Self::DOUBT;
         }
-        if crate::is_unstated_word(ty) {
+        if !crate::c_types::states_a_type(ty) {
             return Self::NONE;
         }
         let scalar = match declared {
