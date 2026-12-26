@@ -224,7 +224,12 @@ impl CTypeSeeds {
         let mut stated = Seeds::new(count);
         stated.formals(source, parameters);
         for (value, ty, basis) in solved.evidence.stated() {
-            stated.add(*value, Some(ty.clone()), Origin::of_row(*basis));
+            let seed = Seed {
+                ty: Some(ty.clone()),
+                origin: Origin::of_row(*basis),
+                own: false,
+            };
+            stated.add(*value, seed);
         }
         let mut signs = IdVec::filled(count, Signs::Neither);
         let mut pointers = IdMap::new(count);
@@ -355,6 +360,8 @@ impl Origin {
 struct Seed {
     ty: Option<CTypeLike>,
     origin: Origin,
+    /// Whether the type is the variable's own declaration, which a use of it does not refine.
+    own: bool,
 }
 
 /// The stated seeds by value over the function's `count` values, before they reach the solve's
@@ -371,9 +378,9 @@ impl Seeds {
         Self { count, by_value }
     }
 
-    fn add(&mut self, value: ValueId, ty: Option<CTypeLike>, origin: Origin) {
-        if ty.as_ref().is_none_or(states_a_type) {
-            (self.by_value.get_or_insert_with(value, Vec::new)).push(Seed { ty, origin });
+    fn add(&mut self, value: ValueId, seed: Seed) {
+        if seed.ty.as_ref().is_none_or(states_a_type) {
+            (self.by_value.get_or_insert_with(value, Vec::new)).push(seed);
         }
     }
 
@@ -388,7 +395,12 @@ impl Seeds {
             else {
                 continue;
             };
-            self.add(value, Some(row.ty.spelled()), Origin::of_row(*basis));
+            let seed = Seed {
+                ty: Some(row.ty.spelled()),
+                origin: Origin::of_row(*basis),
+                own: true,
+            };
+            self.add(value, seed);
         }
     }
 }
@@ -426,7 +438,11 @@ fn sign_seed(signs: Signs, bits: u32) -> Option<Seed> {
         Signs::Neither => return None,
     };
     let origin = Origin::Body(Basis::Decoded);
-    CTypeLike::is_integer_width(bits).then_some(Seed { ty, origin })
+    CTypeLike::is_integer_width(bits).then_some(Seed {
+        ty,
+        origin,
+        own: false,
+    })
 }
 
 /// The solve's pointer, where no stated seed reached the value (the solve read it from that).
@@ -434,6 +450,7 @@ fn pointer_seed(ty: &CTypeLike) -> Option<Seed> {
     matches!(ty.unaliased(), CTypeLike::Pointer(_)).then(|| Seed {
         ty: Some(ty.clone()),
         origin: Origin::Body(Basis::Solved),
+        own: false,
     })
 }
 
@@ -498,27 +515,36 @@ fn holds(ty: &CTypeLike, class: &MachineType, ptr_bits: u32) -> bool {
     }
 }
 
+/// [`same`], or `Less` where `a` is a `void *` that is no declaration of the variable and `b` points at an
+/// object, and the reverse: C converts the two (C17 6.3.2.3p1) at the outermost level alone.
+fn agree(a: &Seed, b: &Seed) -> Option<Ordering> {
+    let (x, y) = a.ty.as_ref().zip(b.ty.as_ref())?;
+    if !a.own && void_pointer(x) && object_pointer(y) {
+        Some(Ordering::Less)
+    } else if !b.own && void_pointer(y) && object_pointer(x) {
+        Some(Ordering::Greater)
+    } else {
+        same(x, y)
+    }
+}
+
+fn void_pointer(ty: &CTypeLike) -> bool {
+    matches!(ty.unaliased(), CTypeLike::Pointer(to) if *to.unaliased() == CTypeLike::Void)
+}
+
+/// Whether `ty` points at a stated object type: a target nothing resolves may be a function.
+fn object_pointer(ty: &CTypeLike) -> bool {
+    let CTypeLike::Pointer(to) = ty.unaliased() else {
+        return false;
+    };
+    !matches!(
+        to.unaliased(),
+        CTypeLike::Void | CTypeLike::Unknown | CTypeLike::Typedef { .. }
+    )
+}
+
 /// Whether two sources give one type (through names, an unstated sign, pointer targets), and
 /// which states more: `Greater` where `a` states a sign `b` leaves unstated; `None` disagrees.
-fn agree(a: &CTypeLike, b: &CTypeLike) -> Option<Ordering> {
-    if let (CTypeLike::Pointer(a), CTypeLike::Pointer(b)) = (a.unaliased(), b.unaliased()) {
-        // `void *` converts to and from any object pointer (C17 6.3.2.3p1), at the outermost level alone.
-        match (a.unaliased(), b.unaliased()) {
-            (CTypeLike::Void, CTypeLike::Void) => return Some(Ordering::Equal),
-            (CTypeLike::Void, target) if object(target) => return Some(Ordering::Less),
-            (target, CTypeLike::Void) if object(target) => return Some(Ordering::Greater),
-            _ => {}
-        }
-    }
-    same(a, b)
-}
-
-/// Whether a pointer's target is an object: a function is not, and an unknown target may be one.
-fn object(target: &CTypeLike) -> bool {
-    !matches!(target, CTypeLike::Function { .. } | CTypeLike::Unknown)
-}
-
-/// [`agree`] below the outermost pointer, where `void` is a type like any other.
 fn same(a: &CTypeLike, b: &CTypeLike) -> Option<Ordering> {
     match (a.unaliased(), b.unaliased()) {
         (CTypeLike::Pointer(a), CTypeLike::Pointer(b)) => same(a, b),
@@ -553,18 +579,21 @@ fn strongest(seeds: Vec<Seed>) -> Option<Seed> {
 /// Two seeds as one, commutative and associative, so the order of seeds is not the answer's
 /// (doc/adr-typed-spelling.md, "S0 as built", Meet).
 fn meet(a: Seed, b: Seed) -> Seed {
-    let order = (a.ty.as_ref().zip(b.ty.as_ref())).and_then(|(x, y)| agree(x, y));
+    let order = agree(&a, &b);
+    let own = a.own || b.own;
     let key = |seed: &Seed| (seed.ty.clone(), Reverse((seed.origin.basis(), seed.origin)));
     let tie = |a: &Seed, b: &Seed| key(a).cmp(&key(b));
-    match order {
+    let met = match order {
         Some(Ordering::Equal) => std::cmp::max_by(a, b, tie),
         Some(Ordering::Greater) => a,
         Some(Ordering::Less) => b,
         None => Seed {
             ty: None,
             origin: a.origin.min(b.origin),
+            own,
         },
-    }
+    };
+    Seed { own, ..met }
 }
 
 /// The entry of one class from its seeds: the strongest grade, unless its sources disagree,
@@ -581,6 +610,7 @@ fn decide(class: MachineType, seeds: Vec<Seed>, ptr_bits: u32) -> CTypeEntry {
         Some(Seed {
             ty: Some(chosen),
             origin,
+            ..
         }) => (chosen, origin),
     };
     if !holds(&chosen, &class, ptr_bits) {

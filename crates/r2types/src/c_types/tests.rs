@@ -26,7 +26,13 @@ fn seed(ty: CTypeLike, origin: Origin) -> Seed {
     Seed {
         ty: Some(ty),
         origin,
+        own: false,
     }
+}
+
+fn agree(a: &CTypeLike, b: &CTypeLike) -> Option<Ordering> {
+    let row = |ty: &CTypeLike| seed(ty.clone(), Origin::Dwarf);
+    super::agree(&row(a), &row(b))
 }
 
 fn char_pointer() -> CTypeLike {
@@ -146,13 +152,38 @@ fn a_void_pointer_yields_to_an_object_pointer() {
     assert_eq!(agree(&deep(&void), &deep(&char_pointer())), None);
     assert_eq!(agree(&void, &deep(&void)), Some(Ordering::Less));
     assert_eq!(agree(&void, &CTypeLike::u64()), None);
-    assert_eq!(agree(&void, &CTypeLike::ptr(CTypeLike::Unknown)), None);
+    let unresolved = CTypeLike::Typedef {
+        name: "callback".to_string(),
+        ty: Box::new(CTypeLike::Unknown),
+        prelude: None,
+    };
+    for target in [CTypeLike::Unknown, unresolved] {
+        assert_eq!(agree(&void, &CTypeLike::ptr(target)), None);
+    }
+    // `Function` is itself the pointer to code.
+    let function = CTypeLike::Function {
+        ret: Box::new(CTypeLike::Void),
+        params: Box::new([]),
+    };
+    assert_eq!(agree(&void, &function), None);
+    assert_eq!(agree(&void, &deep(&function)), Some(Ordering::Less));
     let dwarf = |ty| seed(ty, Origin::Dwarf);
     let char = dwarf(char_pointer());
     let three = [dwarf(void.clone()), char.clone(), dwarf(void.clone())];
     assert_eq!(order_independent(&three), Some(char.clone()));
-    let conflict = [dwarf(void), char, dwarf(CTypeLike::ptr(CTypeLike::u32()))];
+    let conflict = [
+        dwarf(void.clone()),
+        char.clone(),
+        dwarf(CTypeLike::ptr(CTypeLike::u32())),
+    ];
     assert_eq!(order_independent(&conflict).and_then(|seed| seed.ty), None);
+    // A parameter declared `void *` and handed to a `char *` parameter is still declared `void *`.
+    let declared = Seed {
+        own: true,
+        ..dwarf(void.clone())
+    };
+    let handed = [declared, dwarf(void), char];
+    assert_eq!(order_independent(&handed).and_then(|seed| seed.ty), None);
 }
 
 #[test]
@@ -169,6 +200,7 @@ fn the_strongest_grade_wins_and_its_disagreement_is_a_conflict() {
     let disagreeing = Seed {
         ty: None,
         origin: Origin::Body(Basis::Decoded),
+        own: false,
     };
     assert_eq!(
         strongest(vec![disagreeing.clone(), body.clone()]).and_then(|s| s.ty),
@@ -321,7 +353,8 @@ fn the_body_seeds_a_sign_and_a_pointer() {
         both,
         Some(Seed {
             ty: None,
-            origin: decoded
+            origin: decoded,
+            own: false,
         })
     );
     let solved = Origin::Body(Basis::Solved);
@@ -350,8 +383,12 @@ fn a_width_alone_states_no_type() {
     }));
     assert!(!states_a_type(&crate::unstated_word(64)));
     let mut seeds = Seeds::new(2);
-    seeds.add(ValueId(0), Some(crate::unstated_word(64)), Origin::CitedRow);
-    seeds.add(ValueId(1), None, Origin::Body(Basis::Decoded));
+    seeds.add(ValueId(0), seed(crate::unstated_word(64), Origin::CitedRow));
+    let unsigned_and_signed = Seed {
+        ty: None,
+        ..seed(CTypeLike::i64(), Origin::Body(Basis::Decoded))
+    };
+    seeds.add(ValueId(1), unsigned_and_signed);
     assert!(seeds.by_value.get(ValueId(0)).is_none());
     assert_eq!(seeds.by_value.get(ValueId(1)).map(Vec::len), Some(1));
 }
@@ -378,8 +415,8 @@ fn a_local_class_is_one_entry_and_a_stated_seed_reaches_its_solve_class() {
         }
     };
     let mut stated = Seeds::new(5);
-    stated.add(ValueId(1), Some(char_pointer()), Origin::CitedRow);
-    stated.add(ValueId(2), Some(CTypeLike::Float(64)), Origin::Dwarf);
+    stated.add(ValueId(1), seed(char_pointer(), Origin::CitedRow));
+    stated.add(ValueId(2), seed(CTypeLike::Float(64), Origin::Dwarf));
     let joins = Joins {
         class_of: &class_of,
         local: &local,
