@@ -556,6 +556,10 @@ pub struct SourceMachineContext {
     read_only: BTreeMap<u64, Box<[u8]>>,
     /// Where the loader places the image, as the capture states it.
     load_base: r2abi::statement::LoadBase,
+    /// The address ranges the program's static data occupies, half-open and ascending.
+    static_data: Box<[(u64, u64)]>,
+    /// The literals the lifted instructions themselves add to a value, ascending: displacements.
+    displacements: Box<[u64]>,
     /// What the read-only format each printf call's own block passes consumes, by the call's
     /// instruction (D409).
     format_tails: BTreeMap<u64, r2abi::format::PrintfConsumedArguments>,
@@ -962,6 +966,8 @@ impl SourceMachineContext {
             source_string_literals: BTreeMap::new(),
             read_only: BTreeMap::new(),
             load_base: r2abi::statement::LoadBase::Unstated,
+            static_data: Box::default(),
+            displacements: displacements(blocks),
             format_tails: BTreeMap::new(),
             immutable_literals: Box::default(),
             data_structs: None,
@@ -1769,6 +1775,20 @@ impl SourceMachineContext {
         self.load_base
     }
 
+    /// Bind the address ranges the program's static data occupies, as the capture states them.
+    pub(crate) fn bind_static_data(&mut self, ranges: &[(u64, u64)]) {
+        self.static_data = ranges.into();
+    }
+
+    /// Whether the literal `address` may name an object of static data. One an instruction adds
+    /// itself does only in an image the loader does not move; elsewhere it is an offset. O(log n).
+    pub(crate) fn may_name_static_data(&self, address: u64) -> bool {
+        let after = (self.static_data).partition_point(|(start, _)| *start <= address);
+        (self.static_data[..after].last()).is_some_and(|(_, end)| address < *end)
+            && (self.load_base == r2abi::statement::LoadBase::Linked
+                || self.displacements.binary_search(&address).is_err())
+    }
+
     /// What a `size`-byte load at `address` reads, where the capture holds those bytes read-only
     /// and they fit a constant: one search, in the memory's byte order.
     pub fn read_only_bits(&self, address: u64, size: u32) -> Option<u64> {
@@ -1919,6 +1939,23 @@ pub(crate) fn slot_bytes_read(
         }
     });
     placed.unwrap_or(whole).intersection(whole)
+}
+
+/// The literal of every sum of one literal and one other value, ascending. O(n log n) in the sums.
+fn displacements(blocks: &[R2ILBlock]) -> Box<[u64]> {
+    let mut literals = (blocks.iter().flat_map(|block| &block.ops))
+        .filter_map(|op| match op {
+            R2ILOp::IntAdd { a, b, .. } => match (a.is_const(), b.is_const()) {
+                (true, false) => Some(a.offset),
+                (false, true) => Some(b.offset),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    literals.sort_unstable();
+    literals.dedup();
+    literals.into_boxed_slice()
 }
 
 /// Every transfer in the raw lifted input that can be a call site, keyed by
@@ -2217,6 +2254,49 @@ mod tests {
             space: CanonicalStorageSpace::Register,
             offset,
             size,
+        }
+    }
+
+    /// Static data occupies each half-open range the capture states, and nothing between two.
+    #[test]
+    fn static_data_is_named_inside_its_ranges_alone() {
+        let mut machine = context_of(&ArchSpec::new("x86-64"));
+        assert!(!machine.may_name_static_data(0));
+        machine.bind_static_data(&[(0x10, 0x20), (0x30, 0x40)]);
+        let named = [0xf, 0x10, 0x1f, 0x20, 0x2f, 0x30, 0x3f, 0x40]
+            .map(|address| machine.may_name_static_data(address));
+        assert_eq!(named, [false, true, true, false, false, true, true, false]);
+    }
+
+    /// A literal an instruction adds is an offset, unless the image stays where it was linked. A
+    /// literal copied, or added to another literal, is no displacement.
+    #[test]
+    fn an_added_literal_may_name_static_data_only_in_a_linked_image() {
+        use r2abi::statement::LoadBase;
+        let word = |bits| Varnode::constant(bits, 8);
+        let sum = |a, b| R2ILOp::IntAdd {
+            dst: Varnode::unique(0, 8),
+            a,
+            b,
+        };
+        let mut block = R2ILBlock::new(0x1000, 4);
+        block.push(sum(Varnode::register(0, 8), word(0x10)));
+        block.push(sum(word(0x11), Varnode::register(0, 8)));
+        block.push(sum(word(0x12), word(0x13)));
+        block.push(R2ILOp::Copy {
+            dst: Varnode::unique(8, 8),
+            src: word(0x14),
+        });
+        let mut machine = SourceMachineContext::from_blocks(&[block], None);
+        machine.bind_static_data(&[(0x10, 0x20)]);
+        for (load, added) in [
+            (LoadBase::Slid, false),
+            (LoadBase::Unstated, false),
+            (LoadBase::Linked, true),
+        ] {
+            machine.bind_load_base(load);
+            let named = [0x10, 0x11, 0x12, 0x13, 0x14].map(|at| machine.may_name_static_data(at));
+            assert_eq!(named, [added, added, true, true, true], "{load:?}");
         }
     }
 

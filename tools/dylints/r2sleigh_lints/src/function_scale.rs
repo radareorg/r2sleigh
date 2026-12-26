@@ -295,11 +295,6 @@ const STANDING_SCANS: &[(&str, &str, usize)] = &[
         "source_parameter_has_certified_memory_use",
         1,
     ),
-    (
-        "r2types::signature_infer::certified_parameter_home_aliases",
-        ".values()",
-        1,
-    ),
 ];
 /// The block-address maps standing when D416 landed, by item and count (owner: F2.1's dense
 /// block numbering).

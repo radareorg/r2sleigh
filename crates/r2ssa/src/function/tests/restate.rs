@@ -101,6 +101,18 @@ pub(super) fn captured_over(
     calls: Vec<r2source::native::NativeCall>,
     read_only: Vec<(u64, Vec<u8>)>,
 ) -> (r2sleigh_lift::TrustedLiftedFunction, crate::Arch) {
+    let load = r2abi::statement::LoadBase::Unstated;
+    captured_in(blocks, calls, read_only, load, Vec::new())
+}
+
+/// [`captured_over`] from an image that states where it loads and which ranges its static data has.
+fn captured_in(
+    blocks: Vec<r2source::native::NativeBlock>,
+    calls: Vec<r2source::native::NativeCall>,
+    read_only: Vec<(u64, Vec<u8>)>,
+    load: r2abi::statement::LoadBase,
+    static_data: Vec<(u64, u64)>,
+) -> (r2sleigh_lift::TrustedLiftedFunction, crate::Arch) {
     let embedded = r2sleigh_lift::embedded_machine("x86-64").expect("an x86-64 machine");
     let machine = amd64(&embedded);
     let function = r2source::native::NativeFunction {
@@ -111,7 +123,8 @@ pub(super) fn captured_over(
         string_literals: Vec::new(),
         immutable_literals: Vec::new(),
         read_only,
-        load: r2abi::statement::LoadBase::Unstated,
+        load,
+        static_data,
         data_symbols: Vec::new(),
         data_types: None,
         code_pointer_tables: Vec::new(),
@@ -164,4 +177,56 @@ fn a_statement_that_frees_a_slot_rebuilds_and_one_that_moves_nothing_keeps() {
     let (_, kept) = (freed.restated(Some(&arch), &control, &writing(vec![(-8, -8)]), &premises))
         .expect("a restatement");
     assert!(kept, "an empty span of other spelling frees the same slots");
+}
+
+/// What an access adds to an address of static data is an index, however displaced since, where the
+/// image stays put; elsewhere the sum is undecided, and a displacement as large keeps its base.
+#[test]
+fn an_index_into_static_data_is_told_from_a_displaced_pointer() {
+    use r2abi::statement::LoadBase;
+    let stored = |bytes: &[u8], load| {
+        let block = r2source::native::NativeBlock {
+            address: 0x1000,
+            bytes: bytes.to_vec(),
+            successors: Vec::new(),
+            switch: None,
+            unresolved: false,
+        };
+        let (lifted, _) = captured_in(
+            vec![block],
+            Vec::new(),
+            Vec::new(),
+            load,
+            vec![(0x9000, 0x9100)],
+        );
+        let artifact = TrustedSsaArtifact::prepare(lifted).expect("it prepares");
+        let artifact = artifact.artifact();
+        let indexes = &artifact.certificates().static_data_indexes;
+        let graph = artifact.graph();
+        let store = (graph.insts.iter())
+            .find_map(|inst| match graph.op(inst.id) {
+                Some(crate::SSAOp::Store { addr, .. }) => Some(*addr),
+                _ => None,
+            })
+            .expect("a store");
+        let sum = graph.def_inst(store).expect("a sum");
+        let based = artifact.displaced_from(sum).is_some();
+        (indexes.contains(store), based)
+    };
+    // lea rcx, [rip + 0x7ff9 + 0x10]; mov byte [rcx + rdi], 5; ret
+    let table = [
+        0x48, 0x8d, 0x0d, 0x09, 0x80, 0, 0, 0xc6, 0x04, 0x39, 0x05, 0xc3,
+    ];
+    // The same with `lea rax, [rcx + rdi]; mov byte [rax + 4], 5`.
+    let ahead = [
+        0x48, 0x8d, 0x0d, 0x09, 0x80, 0, 0, 0x48, 0x8d, 0x04, 0x39, 0xc6, 0x40, 0x04, 0x05, 0xc3,
+    ];
+    // mov byte [rdi + 0x9010], 5; ret
+    let field = [0xc6, 0x87, 0x10, 0x90, 0, 0, 0x05, 0xc3];
+    for (load, proven) in [(LoadBase::Slid, false), (LoadBase::Linked, true)] {
+        assert_eq!(stored(&table, load), (proven, false), "{load:?}");
+        assert_eq!(stored(&ahead, load).0, proven, "{load:?}");
+    }
+    assert_eq!(stored(&field, LoadBase::Slid), (false, true));
+    assert_eq!(stored(&field, LoadBase::Linked), (true, false));
 }

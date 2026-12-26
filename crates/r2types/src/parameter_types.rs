@@ -5,12 +5,13 @@ use r2source::Basis;
 use r2ssa::body_boundary::SlotId;
 use r2ssa::dense::IdVec;
 
+use crate::class_evidence::{Carrier, Evidence};
 use crate::{CTypeLike, Signedness};
 
 /// Why a width-only slot handed to a declared pointer keeps its width (D262, D71 A2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PointerRefusal {
-    /// The value is also handed to a slot a declaration types as no pointer.
+    /// The value is also handed to a slot a declaration types an integer or a float.
     IntegerBound,
     /// The carrier is not as wide as a pointer.
     NotPointerWide,
@@ -21,6 +22,15 @@ pub enum PointerRefusal {
     HandedUnproven,
     /// Its evidence class holds two types no one type is below (D862).
     ClassConflict,
+    /// Nothing the row reads states its class: the lattice's top, never a default integer.
+    NoClassEvidence,
+    /// Its evidence class is a pointer, and nothing states what it points at.
+    PointeeUnstated,
+    /// Its evidence class is a pointer to a stated pointee, which only the solve reached: no
+    /// declaration and no certified access through the parameter states it.
+    PointerUncertified,
+    /// Its evidence class is a pointer, and its uses state pointees no one type is below.
+    PointeeConflict,
 }
 
 impl PointerRefusal {
@@ -32,7 +42,85 @@ impl PointerRefusal {
             Self::PointeeWidths => "PointeeWidths",
             Self::HandedUnproven => "HandedUnproven",
             Self::ClassConflict => "ClassConflict",
+            Self::NoClassEvidence => "NoClassEvidence",
+            Self::PointeeUnstated => "PointeeUnstated",
+            Self::PointerUncertified => "PointerUncertified",
+            Self::PointeeConflict => "PointeeConflict",
         }
+    }
+}
+
+/// What a formal whose carrier alone is stated is typed from (doc/adr-call-boundary.md,
+/// "Class (B4)"): the one place a width-only row is decided.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ParameterEvidence<'a> {
+    /// What the uses its value reaches state of it.
+    pub(crate) uses: Evidence,
+    /// The pointer declared callee slots type its entry value (D262).
+    pub(crate) declared: Option<&'a (CTypeLike, Basis)>,
+    /// The pointer a certified access through it reads.
+    pub(crate) certified: Option<&'a CTypeLike>,
+    /// The widths callees handed it whole access at (D610).
+    pub(crate) handed: Option<r2ssa::AccessWidths>,
+    pub(crate) float_register: bool,
+    /// The width it is read at, and a data pointer's.
+    pub(crate) bits: u32,
+    pub(crate) ptr_bits: u32,
+}
+
+impl ParameterEvidence<'_> {
+    /// The row of a formal read as `slot`: a declaration's type, the pointer a witness states, the
+    /// integer its uses prove, else the carrier unproven for its cause.
+    pub(crate) fn row(&self, slot: SlotType) -> ParameterType {
+        if slot.basis().states_type() {
+            return ParameterType::stated(slot);
+        }
+        let bits = self.bits;
+        let pointer_wide = bits == self.ptr_bits;
+        if let Some(pointer) = self.pointer().filter(|_| pointer_wide) {
+            return ParameterType::stated(pointer);
+        }
+        let SlotType::Integer(integer) = slot else {
+            return ParameterType::stated(slot);
+        };
+        let carrier = Carrier {
+            bits,
+            pointer_wide,
+            float_register: self.float_register,
+            open_widths: (self.handed).is_some_and(|widths| handed_pointee(widths).is_none()),
+        };
+        let Some(refused) = self.uses.refusal(carrier) else {
+            return ParameterType::stated(slot);
+        };
+        r2il::refusal_evidence!("unproven-parameter", "{refused:?} at {bits} bits");
+        let carrier = SlotType::Carrier(unproven_parameter(bits), integer.width);
+        ParameterType::refused(carrier, refused)
+    }
+
+    /// The pointer type stated of the entry value itself. An access states it whatever else reads
+    /// the value; a slot it is handed to does where no declaration types it a scalar.
+    fn pointer(&self) -> Option<SlotType> {
+        let scalar = self.uses.has(Evidence::DECLARED_SCALAR);
+        let declared = (self.declared)
+            .filter(|_| !scalar)
+            // A declared `void *` says less than the pointee a certified access reads.
+            .filter(|(ty, _)| self.certified.is_none() || !crate::evidence::is_untyped_pointer(ty))
+            .map(|(ty, by)| SlotType::Pointer(ty.clone(), *by));
+        let certified =
+            (self.certified).map(|ty| SlotType::Pointer(ty.clone(), Basis::Dereferenced));
+        let handed = (self.handed)
+            .filter(|_| !scalar)
+            .and_then(handed_pointee)
+            .map(|ty| SlotType::Pointer(ty, Basis::Dereferenced));
+        declared.or(certified).or(handed)
+    }
+}
+
+/// The pointer to the one width every callee accesses at, its sign unstated (D610).
+fn handed_pointee(widths: r2ssa::AccessWidths) -> Option<CTypeLike> {
+    match widths.only()?.checked_mul(8)? {
+        bits @ (8 | 16 | 32 | 64) => Some(CTypeLike::Pointer(Box::new(unstated_word(bits)))),
+        _ => None,
     }
 }
 
@@ -391,8 +479,53 @@ mod tests {
             PointerRefusal::PointeeWidths,
             PointerRefusal::HandedUnproven,
             PointerRefusal::ClassConflict,
+            PointerRefusal::NoClassEvidence,
+            PointerRefusal::PointeeUnstated,
+            PointerRefusal::PointerUncertified,
+            PointerRefusal::PointeeConflict,
         ] {
             assert_eq!(refusal.name(), format!("{refusal:?}"));
         }
+    }
+
+    /// A row takes the pointer its entry value witnesses: a declared one, a certified pointee before
+    /// a declared `void *`, one handed width; a declared scalar slot leaves only the certified one.
+    #[test]
+    fn a_pointer_row_is_the_first_witness_standing() {
+        let to = |ty| CTypeLike::Pointer(Box::new(ty));
+        let node = (to(CTypeLike::Struct("node".into())), Basis::Declared);
+        let void = (to(CTypeLike::Void), Basis::Declared);
+        let word = to(CTypeLike::uint(32));
+        let row = |declared, certified, handed, uses, bits| {
+            let evidence = ParameterEvidence {
+                uses,
+                declared,
+                certified,
+                handed,
+                float_register: false,
+                bits,
+                ptr_bits: 64,
+            };
+            let carrier = SlotType::of(&CTypeLike::uint(bits), Basis::Solved, SignFact::Unstated);
+            evidence.row(carrier).ty.spelled()
+        };
+        let pointer = Evidence::POINTER;
+        let scalar = pointer.join(Evidence::DECLARED_SCALAR);
+        let one = |bytes| Some(r2ssa::AccessWidths::of(bytes));
+        assert_eq!(row(Some(&node), Some(&word), None, pointer, 64), node.0);
+        assert_eq!(row(Some(&void), Some(&word), None, pointer, 64), word);
+        assert_eq!(row(Some(&void), None, None, pointer, 64), void.0);
+        assert_eq!(row(Some(&node), Some(&word), None, scalar, 64), word);
+        let unproven = unproven_parameter(64);
+        assert_eq!(row(Some(&node), None, None, scalar, 64), unproven);
+        assert_eq!(row(None, None, one(4), scalar, 64), unproven);
+        for bytes in [1, 2, 4, 8] {
+            let pointee = to(unstated_word(bytes * 8));
+            assert_eq!(row(None, None, one(bytes), pointer, 64), pointee);
+        }
+        let both = one(4).map(|widths| widths.join(r2ssa::AccessWidths::of(8)));
+        assert_eq!(row(None, None, both, pointer, 64), unproven);
+        let narrow = row(Some(&node), Some(&word), None, pointer, 32);
+        assert_eq!(narrow, unproven_parameter(32));
     }
 }

@@ -3,6 +3,7 @@
 
 use r2il::SpaceId;
 
+use crate::dense::IdSet;
 use crate::graph::InstId;
 use crate::semantic::{ObjectKind, ObjectModel, StructuredAccessId, StructuredDataflowFacts};
 use crate::{AddressProvenanceFacts, AffineAddressTerm, SSAOp, SsaGraph, ValueId};
@@ -115,6 +116,40 @@ impl MemoryPlaces {
     pub fn iter(&self) -> impl Iterator<Item = &AccessPlace> {
         self.places.iter()
     }
+}
+
+/// Every value proven an index into static data, however displaced since. Only an image linked at a
+/// fixed base proves a constant an address. Each value is queued once: `O(values + uses)`.
+pub(crate) fn static_data_indexes(
+    graph: &SsaGraph,
+    views: &crate::view::ValueViews<ValueId>,
+    machine: &crate::machine_context::SourceMachineContext,
+) -> IdSet<ValueId> {
+    let literal = |value| Some(views.representative_constant(value)?.0);
+    let mut indexes = IdSet::default();
+    if machine.load_base() != r2abi::statement::LoadBase::Linked {
+        return indexes;
+    }
+    let mut ready = Vec::new();
+    for inst in &graph.insts {
+        let added = graph.displaced_from(inst.id, literal);
+        let named = (added.and_then(|(_, by)| literal(by?)))
+            .is_some_and(|address| machine.may_name_static_data(address));
+        ready.extend(
+            inst.output
+                .filter(|output| named && indexes.insert(*output)),
+        );
+    }
+    while let Some(value) = ready.pop() {
+        for site in graph.use_sites(value) {
+            let displaced = graph.displaced_from(site.inst, literal);
+            let carried = displaced.is_some_and(|(base, _)| base == value)
+                || graph.moves(site.inst) == [value];
+            let output = graph.inst(site.inst).and_then(|inst| inst.output);
+            ready.extend(output.filter(|output| carried && indexes.insert(*output)));
+        }
+    }
+    indexes
 }
 
 /// Whether the instruction is a plain load or store.

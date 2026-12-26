@@ -1564,7 +1564,10 @@ fn a_constructor_reading_rdi_keeps_one_parameter() {
         &[0x48, 0x89, 0x3d, 0x21, 0x00, 0x00, 0x00, 0x90, 0xc3],
     );
     let text = analysed(program);
-    assert!(text.starts_with("void f(r2sleigh_word_u64 arg0)"), "{text}");
+    assert!(
+        text.starts_with("void f(r2sleigh_unproven_u64 arg0)"),
+        "{text}"
+    );
 }
 
 /// A PIE's fini array slot is a `RELA` record's place: the loader's word there and the record's
@@ -1900,6 +1903,74 @@ fn a_take_into_no_void_slot_keeps_the_result() {
 fn a_handler_a_wrapper_hands_to_cxa_atexit_is_void_under_the_closed_world() {
     let closed = handler_rendered(at_exit(WRAPS_HANDLER, "__cxa_atexit"), true);
     assert!(closed.contains("void handler(void)"), "{closed}");
+}
+
+/// `wrapper(f)` hands `f` to `qsort`'s comparator slot: `mov rcx, rdi`, zeroes, `jmp` the stub.
+const WRAPS_COMPARATOR: &[u8] = &[
+    0x48, 0x8d, 0x3d, 0x09, 0x00, 0x00, 0x00, // 1000 lea rdi, [rip + 9]: handler
+    0xe8, 0x14, 0x00, 0x00, 0x00, // 1007 call 0x1020
+    0x31, 0xff, 0xc3, // 100c xor edi, edi; ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 100f the handler's room
+    0x48, 0x89, 0xf9, // 1020 mov rcx, rdi
+    0x31, 0xff, 0x31, 0xf6, 0x31, 0xd2, // 1023 xor edi, edi; xor esi, esi; xor edx, edx
+    0xe9, 0x62, 0x00, 0x00, 0x00, // 1029 jmp the stub
+];
+
+/// `wrapper(f)` hands `f` to `qsort`'s `size_t` count and to its comparator slot.
+const WRAPS_COUNT_AND_COMPARATOR: &[u8] = &[
+    0x48, 0x8d, 0x3d, 0x09, 0x00, 0x00, 0x00, // 1000 lea rdi, [rip + 9]: handler
+    0xe8, 0x14, 0x00, 0x00, 0x00, // 1007 call 0x1020
+    0x31, 0xff, 0xc3, // 100c xor edi, edi; ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 100f the handler's room
+    0x48, 0x89, 0xf9, 0x48, 0x89, 0xfe, // 1020 mov rcx, rdi; mov rsi, rdi
+    0x31, 0xff, 0x31, 0xd2, // 1026 xor edi, edi; xor edx, edx
+    0xe9, 0x61, 0x00, 0x00, 0x00, // 102a jmp the stub
+];
+
+/// [`WRAPS_COUNT_AND_COMPARATOR`], its comparator `f` or a second parameter by a third.
+const WRAPS_MERGED_COMPARATOR: &[u8] = &[
+    0x48, 0x8d, 0x3d, 0x09, 0x00, 0x00, 0x00, // 1000 lea rdi, [rip + 9]: handler
+    0xe8, 0x14, 0x00, 0x00, 0x00, // 1007 call 0x1020
+    0x31, 0xff, 0xc3, // 100c xor edi, edi; ret
+    0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+    0xcc, // 100f the handler's room
+    0x48, 0x89, 0xf8, 0x85, 0xd2, // 1020 mov rax, rdi; test edx, edx
+    0x74, 0x03, 0x48, 0x89, 0xf0, // 1025 je 0x102a; mov rax, rsi
+    0x48, 0x89, 0xc1, 0x48, 0x89, 0xfe, // 102a mov rcx, rax; mov rsi, rdi
+    0x31, 0xff, 0x31, 0xd2, // 1030 xor edi, edi; xor edx, edx
+    0xe9, 0x57, 0x00, 0x00, 0x00, // 1034 jmp the stub
+];
+
+/// A slot declared a pointer to code types its argument as that pointer, never as an integer.
+#[test]
+fn a_parameter_handed_to_a_code_pointer_slot_is_that_pointer() {
+    let wrapper = |text, import| {
+        let mut open = OpenProgram::of(at_exit(text, import));
+        open.analyse_program().expect("it surveys");
+        let rendered = open.rendered(BASE + 0x20).expect("it renders");
+        rendered.response.output.into_text()
+    };
+    let exits = wrapper(WRAPS_HANDLER, "__cxa_atexit");
+    assert!(exits.contains("wrapper(void (*arg0)(void*))"), "{exits}");
+    let sorts = wrapper(WRAPS_COMPARATOR, "qsort");
+    assert!(
+        sorts.contains("wrapper(int32_t (*arg0)(const void*, const void*))"),
+        "{sorts}"
+    );
+    // An integer slot against the code pointer proves neither.
+    for text in [WRAPS_COUNT_AND_COMPARATOR, WRAPS_MERGED_COMPARATOR] {
+        let both = wrapper(text, "qsort");
+        assert!(
+            both.contains("wrapper(r2sleigh_unproven_u64 arg0"),
+            "{both}"
+        );
+        assert!(
+            both.contains("parameter 0 is unproven (IntegerBound)"),
+            "{both}"
+        );
+    }
 }
 
 /// `main: lea rdi, [handler]; call 0x1020`; `0x1020: jmp 0x1028` and `0x1028: jmp 0x1020`: two

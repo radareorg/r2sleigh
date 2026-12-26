@@ -342,14 +342,14 @@ struct fcn_401340_arg0 {
     uint32_t f_48;
 };
 
-r2sleigh_result_u64 fcn_401340(struct fcn_401340_arg0* arg0, r2sleigh_word_u64 arg1, r2sleigh_word_u64 arg2)
+r2sleigh_result_u64 fcn_401340(struct fcn_401340_arg0* arg0, r2sleigh_unproven_u64 arg1, r2sleigh_unproven_u64 arg2)
 {
     r2sleigh_unproven_u64 tmp_401350_0_1;
     r2sleigh_unproven_u64 tmp_401353_8_1;
     r2sleigh_unproven_u64 tmp_401356_0_1;
     r2sleigh_unproven_u64 tmp_40135c_8_1;
 
-    /* r2dec proof: 4 constructs are marked below; 43 source obligations: 12 rendered, 18 elided, 0 refused, 13 residual; 6 statements rendered; the parameters are a floor: at least 3 (a register past them reaches an indirect call); an indirect call writes no frame slot this function did not expose (assuming frame-isolation); the result's second register is open: no call read decides it; the result is unproven (Written): 0 unproven-return carried, 1 unproven-return residual; 1 structure laid out from a parameter's accesses */
+    /* r2dec proof: 4 constructs are marked below; 43 source obligations: 12 rendered, 18 elided, 0 refused, 13 residual; 6 statements rendered; the parameters are a floor: at least 3 (a register past them reaches an indirect call); an indirect call writes no frame slot this function did not expose (assuming frame-isolation); the result's second register is open: no call read decides it; the result is unproven (Written): 0 unproven-return carried, 1 unproven-return residual; parameter 1 is unproven (NoClassEvidence); parameter 2 is unproven (NoClassEvidence); 1 structure laid out from a parameter's accesses */
     {
         tmp_401350_0_1 = r2sleigh_load_u64((void*)&arg0->f_0);
         tmp_401353_8_1 = r2sleigh_load_u64((void*)&arg0->f_8);

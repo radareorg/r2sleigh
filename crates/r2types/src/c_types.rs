@@ -236,7 +236,7 @@ impl CTypeSeeds {
         let mut solve = IdMap::new(count);
         for index in 0..count {
             let value = ValueId(index as u32);
-            signs[value] = Signs::of(solved.signedness.get(value));
+            signs[value] = Signs::of(solved.evidence.uses().at(value).sign());
             if let Some(seed) = solved.evidence.value_type(value).and_then(pointer_seed) {
                 pointers.insert(value, seed);
             }
@@ -414,16 +414,12 @@ enum Signs {
 }
 
 impl Signs {
-    fn of(
-        evidence: Option<&std::collections::BTreeSet<crate::signedness::ScalarSignednessEvidence>>,
-    ) -> Self {
-        use crate::signedness::ScalarSignednessEvidence::{Signed, Unsigned};
-        let has = |kind| evidence.is_some_and(|set| set.contains(&kind));
-        match (has(Signed), has(Unsigned)) {
-            (true, true) => Self::Both,
-            (true, false) => Self::Signed,
-            (false, true) => Self::Unsigned,
-            (false, false) => Self::Neither,
+    const fn of(sign: crate::SignFact) -> Self {
+        match sign {
+            crate::SignFact::Conflict => Self::Both,
+            crate::SignFact::Signed(_) => Self::Signed,
+            crate::SignFact::Unsigned(_) => Self::Unsigned,
+            crate::SignFact::Unstated => Self::Neither,
         }
     }
 }

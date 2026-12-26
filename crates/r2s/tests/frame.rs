@@ -114,7 +114,7 @@ fn afv_states_each_slot_s_fate_in_the_one_frame_model() {
     let gate = afv(fixture, "0x401156");
     assert!(
         gate.contains(
-            "var r2sleigh_word_u32 stack_m12 @ entry.sp-0xc ; promoted, pdd reads arg0\n"
+            "var r2sleigh_unproven_u32 stack_m12 @ entry.sp-0xc ; promoted, pdd reads arg0\n"
         ),
         "{gate}"
     );

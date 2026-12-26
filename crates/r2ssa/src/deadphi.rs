@@ -865,4 +865,68 @@ mod tests {
             .expect("a defined condition");
         assert!(!dead.contains(tested));
     }
+
+    /// A value nothing observes is moved from nowhere, and an unread arm is left out at its own
+    /// input position, which a select's condition comes before.
+    #[test]
+    fn only_a_read_arm_of_an_observed_value_moves() {
+        let mut block = r2il::R2ILBlock::new(0x1000, 4);
+        block.push(r2il::R2ILOp::Select {
+            dst: r2il::Varnode::unique(0x10, 8),
+            cond: r2il::Varnode::register(0x20, 1),
+            if_true: r2il::Varnode::register(0, 8),
+            if_false: r2il::Varnode::register(8, 8),
+        });
+        let function = SSAFunction::from_blocks_raw(&[block], None).expect("raw SSA builds");
+        let graph = SsaGraph::from_function(&function);
+        let inst = (graph.insts.iter())
+            .map(|inst| inst.id)
+            .find(|inst| graph.moves(*inst).len() == 2)
+            .expect("a select");
+        let moved = |dead: &DeadPhis| graph.read_moves(inst, dead).collect::<Vec<_>>();
+        assert_eq!(moved(&DeadPhis::default()), graph.moves(inst));
+        for (input_idx, read) in [(1, 1), (2, 0)] {
+            let unread = DeadPhis {
+                unread_arms: true,
+                unobserved_uses: BTreeSet::from([UseSite { inst, input_idx }]),
+                ..DeadPhis::default()
+            };
+            assert_eq!(moved(&unread), [graph.moves(inst)[read]]);
+        }
+        let output = graph
+            .inst(inst)
+            .and_then(|inst| inst.output)
+            .expect("an output");
+        let unobserved = DeadPhis {
+            unobserved_values: [output].into_iter().collect(),
+            ..DeadPhis::default()
+        };
+        assert!(moved(&unobserved).is_empty());
+    }
+
+    /// A prepared function's moves are its graph's, less what its own dead merges leave unread.
+    #[test]
+    fn an_artifact_moves_what_its_graph_does() {
+        let mut block = r2il::R2ILBlock::new(0x1000, 4);
+        block.push(r2il::R2ILOp::Select {
+            dst: r2il::Varnode::unique(0x10, 8),
+            cond: r2il::Varnode::register(0x20, 1),
+            if_true: r2il::Varnode::register(0, 8),
+            if_false: r2il::Varnode::register(0x10, 8),
+        });
+        block.push(r2il::R2ILOp::Store {
+            space: r2il::SpaceId::Ram,
+            addr: r2il::Varnode::register(8, 8),
+            val: r2il::Varnode::unique(0x10, 8),
+            ordering: r2il::AccessOrdering::Plain,
+        });
+        let artifact = crate::SsaArtifact::raw(&[block], None).expect("raw SSA builds");
+        let graph = artifact.graph();
+        let select = (graph.insts.iter())
+            .map(|inst| inst.id)
+            .find(|inst| graph.moves(*inst).len() == 2)
+            .expect("the stored select");
+        let moved = artifact.read_moves(select).collect::<Vec<_>>();
+        assert_eq!(moved, graph.moves(select));
+    }
 }

@@ -63,6 +63,9 @@ pub trait AloneProgram: crate::body::Bytes {
     /// [`holds_static_data`](crate::program::Section::holds_static_data).
     fn holds_static_data(&self, vaddr: u64) -> bool;
 
+    /// The ranges [`Self::holds_static_data`] answers from, half-open and ascending.
+    fn static_data(&self) -> &[(u64, u64)];
+
     /// Whether the container states the code at this address is instructions:
     /// a section it says holds code, or, where it states no sections, a region
     /// it maps executable.
@@ -3523,6 +3526,7 @@ impl<'a> Native<'a> {
                 u32::try_from(pads.collect::<BTreeSet<_>>().len()).unwrap_or(u32::MAX)
             },
             load: self.program.load_base(),
+            static_data: self.program.static_data().to_vec(),
             member_calls,
         };
 
@@ -4609,6 +4613,10 @@ mod tests {
     impl AloneProgram for HandsAfterADouble {
         fn holds_static_data(&self, _vaddr: u64) -> bool {
             false
+        }
+
+        fn static_data(&self) -> &[(u64, u64)] {
+            &[]
         }
 
         fn extents(&self) -> &r2types::ProgramExtents {

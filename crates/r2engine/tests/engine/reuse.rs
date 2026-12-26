@@ -253,6 +253,7 @@ fn lifted_returning_object(declared: bool) -> r2sleigh_lift::TrustedLiftedFuncti
         immutable_literals: Vec::new(),
         read_only: Vec::new(),
         load: r2abi::statement::LoadBase::Unstated,
+        static_data: Vec::new(),
         data_symbols: vec![r2source::SourceDataObject::new(
             0x2000,
             "obj.counter",
@@ -557,7 +558,7 @@ fn a_tail_thunk_returns_what_its_target_returns_once_the_target_is_resolved() {
     let rendering = program.rendered(base + 0x20).expect("it renders");
     let text = rendering.response.output.into_text();
     assert!(
-        text.contains("r2sleigh_result_u32 thunk(r2sleigh_word_u32);"),
+        text.contains("r2sleigh_result_u32 thunk(r2sleigh_unproven_u32);"),
         "{text}"
     );
     assert!(text.contains("= (uint64_t)thunk(5);"), "{text}");

@@ -442,6 +442,10 @@ impl<S: Source + Sync + 'static> crate::native::AloneProgram for View<'_, S> {
         self.db.inputs().static_data.holds(vaddr)
     }
 
+    fn static_data(&self) -> &[(u64, u64)] {
+        self.db.inputs().static_data.ranges()
+    }
+
     fn holds_code(&self, vaddr: u64) -> bool {
         self.db.inputs().holds_code(vaddr)
     }

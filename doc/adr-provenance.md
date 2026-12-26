@@ -43,7 +43,7 @@ It replaces about 45 ad hoc flags, scores and source enums.
 - **Excluded** (they say which operation, value or pass a thing is, not how
   far to trust it): `OpOrigin`, `ValueOrigin`, the normalize `*Origin` types,
   `MachineAddressProvenance`, `AddressProvenanceFacts`, `CompareProvenance`,
-  `ScalarSignednessEvidence`. `AssumptionProvenance` and
+  `ClassEvidence`. `AssumptionProvenance` and
   `SsaArtifactProvenanceKind` qualify a whole artifact. They are reviewed
   again at A.
 

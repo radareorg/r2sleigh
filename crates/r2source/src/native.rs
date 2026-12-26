@@ -94,6 +94,8 @@ pub struct NativeFunction {
     pub read_only: Vec<(u64, Vec<u8>)>,
     /// Where the loader places the image, as its header states it.
     pub load: r2abi::statement::LoadBase,
+    /// The address ranges the program's static data occupies, half-open and ascending.
+    pub static_data: Vec<(u64, u64)>,
     /// Program data the body points at, named.
     pub data_symbols: Vec<SourceDataObject>,
     /// The graph each data object's type is a node of.
@@ -246,6 +248,7 @@ pub fn capture(
             immutable_literals: function.immutable_literals.into_boxed_slice(),
             read_only: function.read_only.into_boxed_slice(),
             load: function.load,
+            static_data: function.static_data.into_boxed_slice(),
             data_symbols: function.data_symbols.into_boxed_slice(),
             data_types: function.data_types,
             code_pointer_tables: function.code_pointer_tables.into_boxed_slice(),
@@ -382,6 +385,7 @@ mod tests {
             immutable_literals: Vec::new(),
             read_only: Vec::new(),
             load: r2abi::statement::LoadBase::Unstated,
+            static_data: Vec::new(),
             data_symbols: Vec::new(),
             data_types: None,
             code_pointer_tables: Vec::new(),

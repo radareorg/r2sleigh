@@ -404,6 +404,14 @@ pub struct BlockTransferOp<V = SSAVar> {
     pub answer: Option<V>,
 }
 
+impl<V: Copy> BlockTransferOp<V> {
+    /// Each address the operation reads or writes elements through.
+    pub fn addresses(&self) -> impl Iterator<Item = V> {
+        let source = self.kind.source_is_address().then_some(self.source);
+        std::iter::once(self.destination).chain(source)
+    }
+}
+
 impl BlockTransferOp {
     /// The direction's position among the inputs, after the destination, the source and the count.
     pub const DIRECTION_INPUT: usize = 3;
@@ -1874,6 +1882,27 @@ mod tests {
             b: 2,
         };
         assert_eq!(add.memory_space(), None);
+    }
+
+    /// A move reads through its source; a fill's source is the element it writes.
+    #[test]
+    fn a_block_transfer_addresses_what_it_reads_and_writes() {
+        use r2il::BlockTransferKind::{Fill, Move};
+        let addresses = |kind| {
+            let transfer = super::BlockTransferOp {
+                kind,
+                space: r2il::SpaceId::Ram,
+                destination: 1_u32,
+                source: 2,
+                count: 3,
+                element_size: 8,
+                direction: 4,
+                answer: None,
+            };
+            transfer.addresses().collect::<Vec<_>>()
+        };
+        assert_eq!(addresses(Move), [1, 2]);
+        assert_eq!(addresses(Fill), [1]);
     }
 
     /// A lifted operation uses a number as its SSA form does, or `pd` and `pdf` settle one line two ways.

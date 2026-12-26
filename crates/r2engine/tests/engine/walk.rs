@@ -692,6 +692,7 @@ fn a_capture_of_a_walk_takes_the_walk_s_lift() {
             immutable_literals: Vec::new(),
             read_only: Vec::new(),
             load: r2abi::statement::LoadBase::Unstated,
+            static_data: Vec::new(),
             data_symbols: Vec::new(),
             data_types: None,
             code_pointer_tables: Vec::new(),

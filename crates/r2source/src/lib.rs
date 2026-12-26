@@ -383,6 +383,9 @@ pub struct OwnedFunctionImage {
     /// Where the loader places the image, as its header states it: a constant is an absolute
     /// address only under `Linked` (gABI chapter 5, "Base Address").
     load: r2abi::statement::LoadBase,
+    /// The address ranges the program's static data occupies, half-open and ascending: a constant
+    /// there names an object, so what is added to it is an index.
+    static_data: Box<[(u64, u64)]>,
     /// Named data objects this function points at. The name is display data.
     data_symbols: Box<[SourceDataObject]>,
     /// The graph each data object's `type_id` is a node of.
@@ -542,6 +545,11 @@ impl OwnedFunctionImage {
     /// Where the loader places the image, as its header states it.
     pub const fn load_base(&self) -> r2abi::statement::LoadBase {
         self.load
+    }
+
+    /// The address ranges the program's static data occupies, half-open and ascending.
+    pub fn static_data(&self) -> &[(u64, u64)] {
+        &self.static_data
     }
 
     pub fn code_pointer_tables(&self) -> &[SourceCodePointerTable] {
@@ -1284,6 +1292,11 @@ mod tests {
         assert_eq!(outside, [false; 4]);
     }
 
+    #[test]
+    fn an_image_states_its_static_ranges() {
+        assert_eq!(snapshot().image().static_data(), [(0x2000, 0x2010)]);
+    }
+
     fn snapshot() -> OwnedFunctionSnapshot {
         OwnedFunctionSnapshot::from_captured_parts(
             MachineProfile {
@@ -1307,6 +1320,7 @@ mod tests {
                 immutable_literals: Box::new([]),
                 read_only: Box::new([]),
                 load: r2abi::statement::LoadBase::Unstated,
+                static_data: Box::new([(0x2000, 0x2010)]),
                 data_symbols: Box::new([]),
                 data_types: None,
                 code_pointer_tables: Box::new([]),

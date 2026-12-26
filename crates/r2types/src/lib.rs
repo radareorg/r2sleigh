@@ -9,6 +9,7 @@ pub use records::SpanRefusal;
 pub(crate) mod analysis;
 pub(crate) mod c_types;
 pub(crate) mod callee;
+mod class_evidence;
 pub(crate) mod constraint;
 pub(crate) mod context;
 pub(crate) mod convert;
@@ -45,7 +46,7 @@ pub use convert::{
 pub use data_object::{
     DataObjectTypeFact, DataObjectTypeProvenance, DataObjectTypeRefusal, ProgramDataObjectTypeFacts,
 };
-pub use evidence::{DeclaredBound, EvidenceTypes};
+pub use evidence::EvidenceTypes;
 pub use facts::{
     CalleeFact, CalleeLinkage, CalleeModelPolicyEvidence, CalleeReturnRelation,
     FieldAccessCertificate, FunctionParamSpec, FunctionSignatureSpec, FunctionType,

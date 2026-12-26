@@ -20,7 +20,7 @@ use crate::convert::{CTypeLike, to_c_type_like};
 use crate::facts::FunctionType;
 use crate::model::{Signedness, Type, TypeArena, TypeId};
 
-use crate::signedness::ScalarSignednessEvidence;
+use crate::class_evidence::{ClassEvidence, Evidence, Stated};
 use crate::solver::IncrementalSolver;
 use r2ssa::dense::{Condensation, Csr, DenseId, IdMap, Node};
 
@@ -46,8 +46,8 @@ impl SolverNode for EvidenceNode {
 #[derive(Debug, Clone, Default)]
 pub struct EvidenceTypes {
     value_types: r2ssa::dense::IdMap<r2ssa::ValueId, CTypeLike>,
-    /// Each parameter entry value a declared callee slot types: the pointer, or why none (D262).
-    declared: r2ssa::dense::IdMap<r2ssa::ValueId, DeclaredBound>,
+    /// The pointer declared callee slots type each parameter entry value, with its basis (D262).
+    declared: r2ssa::dense::IdMap<r2ssa::ValueId, (CTypeLike, r2source::Basis)>,
     /// Each parameter entry value handed whole to callees whose bodies access through it: the
     /// widths they access at (D610).
     handed: r2ssa::dense::IdMap<r2ssa::ValueId, r2ssa::AccessWidths>,
@@ -59,48 +59,16 @@ pub struct EvidenceTypes {
     classes: IdMap<r2ssa::ValueId, u32>,
     /// Each argument a callee slot types on a basis that states a C type, in call-site order.
     stated: Vec<(r2ssa::ValueId, CTypeLike, r2source::Basis)>,
-    /// Each value whose class states no type its carrier could claim, and why (D862).
-    doubts: IdMap<r2ssa::ValueId, ClassDoubt>,
+    /// What the uses of each value state of its class (B4).
+    uses: ClassEvidence,
 }
 
-/// Why a value's class reads as its unproven carrier: the lattice's top at the carrier's width
-/// (doubt) met nothing below it, or its bounds met at bottom (D862).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ClassDoubt {
-    /// Only callee slots or results that prove no type bound it.
-    Handed,
-    /// Two of its bounds have no common type.
-    Conflict,
-}
-
-impl ClassDoubt {
-    /// A class's reading where its solved type is no type: `conflict` where its bounds met at
-    /// bottom, else doubt where an unproven slot met it, else nothing was learned.
-    fn of(conflict: bool, doubted: bool) -> Option<Self> {
-        match (conflict, doubted) {
-            (true, _) => Some(Self::Conflict),
-            (false, true) => Some(Self::Handed),
-            (false, false) => None,
-        }
-    }
-
-    /// The type a `bits`-wide value of the class spells: doubt's spelling where it is that wide,
-    /// else its carrier unproven; a conflict types nothing.
-    fn spelled(self, held: Option<CTypeLike>, bits: u32) -> Option<CTypeLike> {
-        if self != Self::Handed || !CTypeLike::is_integer_width(bits) {
-            return None;
-        }
-        let held = held.filter(|held| crate::parameter_types::doubted_width(held) == Some(bits));
-        Some(held.unwrap_or_else(|| crate::unproven_parameter(bits)))
-    }
-
-    /// The parameter row's refusal this reading names.
-    pub(crate) const fn refusal(self) -> crate::PointerRefusal {
-        match self {
-            Self::Handed => crate::PointerRefusal::HandedUnproven,
-            Self::Conflict => crate::PointerRefusal::ClassConflict,
-        }
-    }
+/// The type a `bits`-wide value only doubt bound spells: the doubt's own spelling where it is that
+/// wide, else its carrier unproven (D862).
+fn doubt_spelled(held: Option<CTypeLike>, bits: u32) -> Option<CTypeLike> {
+    let held = held.filter(|held| crate::parameter_types::doubted_width(held) == Some(bits));
+    CTypeLike::is_integer_width(bits)
+        .then(|| held.unwrap_or_else(|| crate::unproven_parameter(bits)))
 }
 
 /// What names a record class: its lowest parameter slot, else its lowest access, as its
@@ -188,12 +156,10 @@ impl Met {
         }
     }
 
-    fn bound(self) -> DeclaredBound {
+    fn bound(self) -> (CTypeLike, r2source::Basis) {
         match self {
-            Self::Pointer(ty, basis) => DeclaredBound::Pointer(ty, basis),
-            Self::Conflict(basis) => {
-                DeclaredBound::Pointer(CTypeLike::Pointer(Box::new(CTypeLike::Void)), basis)
-            }
+            Self::Pointer(ty, basis) => (ty, basis),
+            Self::Conflict(basis) => (CTypeLike::Pointer(Box::new(CTypeLike::Void)), basis),
         }
     }
 }
@@ -234,11 +200,15 @@ fn site_of<'a>(
 }
 
 /// The widths each parameter entry value is accessed at by the callees it is handed whole, at the
-/// position the site's convention numbers it (D610). O(arguments).
+/// position the site's convention numbers it (D610), after those each argument is. O(arguments).
 fn handed_dereferenced(
     source: &r2ssa::SsaArtifact,
     identities: &r2ssa::dense::IdVec<r2ssa::ValueId, Option<r2ssa::ValueId>>,
-) -> IdMap<r2ssa::ValueId, r2ssa::AccessWidths> {
+) -> (
+    Vec<(r2ssa::ValueId, r2ssa::AccessWidths)>,
+    IdMap<r2ssa::ValueId, r2ssa::AccessWidths>,
+) {
+    let mut arguments = Vec::new();
     let mut handed = IdMap::<r2ssa::ValueId, r2ssa::AccessWidths>::new(source.graph().values.len());
     let boundaries = &source.facts().boundaries.calls;
     for certificate in source.certificates().callsites.values() {
@@ -264,13 +234,8 @@ fn handed_dereferenced(
                 ) => Some((value, Some(storage))),
                 _ => None,
             });
-        // Most arguments are no entry value: the site's numbering is read only for one that is.
-        let mut site = None;
+        let (registers, stated) = site_of(source, certificate);
         for (value, storage) in certified.chain(found) {
-            let Some(entry) = identities.get(value).copied().flatten() else {
-                continue;
-            };
-            let (registers, stated) = *site.get_or_insert_with(|| site_of(source, certificate));
             // A callee no read body states, or a place its summary does not number, may access
             // through it at any width.
             let position = storage.and_then(|storage| registers.iter().position(|s| *s == storage));
@@ -281,13 +246,19 @@ fn handed_dereferenced(
                 },
                 _ => r2ssa::AccessWidths::OPEN_ONLY,
             };
+            if widths.accessed() {
+                arguments.push((value, widths));
+            }
+            let Some(entry) = identities.get(value).copied().flatten() else {
+                continue;
+            };
             r2il::refusal_evidence!("handed", "{entry:?} at {position:?}: {widths:?}");
             let joined = handed.get(entry).map_or(widths, |held| held.join(widths));
             handed.insert(entry, joined);
         }
     }
     if handed.is_empty() {
-        return handed;
+        return (arguments, handed);
     }
     // A call whose arguments are not all stated, or one no certificate states, may be handed any
     // parameter: each may then be accessed at a width nothing states.
@@ -321,7 +292,7 @@ fn handed_dereferenced(
             _ => {}
         }
     }
-    handed
+    (arguments, handed)
 }
 
 /// The entry value each value is on every path, once per function: a worklist where each value
@@ -331,12 +302,7 @@ fn entry_identities(
     entries: &r2ssa::dense::IdSet<r2ssa::ValueId>,
 ) -> r2ssa::dense::IdVec<r2ssa::ValueId, Option<r2ssa::ValueId>> {
     use r2ssa::dense::IdVec;
-    let transparent = |inst: &r2ssa::GraphInst| {
-        matches!(
-            inst.payload,
-            r2ssa::InstPayload::Phi { .. } | r2ssa::InstPayload::Op(r2ssa::SSAOp::Copy { .. })
-        )
-    };
+    let transparent = |inst: &r2ssa::GraphInst| !graph.moves(inst.id).is_empty();
     let mut state = IdVec::from_fn(graph.values.len(), |value: r2ssa::ValueId| {
         let defined = graph.def_inst(value).and_then(|inst| graph.inst(inst));
         match defined {
@@ -356,15 +322,8 @@ fn entry_identities(
         let Some(output) = inst.output.filter(|output| !entries.contains(*output)) else {
             continue;
         };
-        let inputs = graph.inputs(at);
-        let read = match &inst.payload {
-            r2ssa::InstPayload::Phi { .. } => inputs
-                .iter()
-                .fold(Identity::Top, |met, value| met.meet(state[*value])),
-            _ => inputs
-                .first()
-                .map_or(Identity::Bottom, |value| state[*value]),
-        };
+        let read =
+            (graph.moves(at).iter()).fold(Identity::Top, |met, value| met.meet(state[*value]));
         let met = state[output].meet(read);
         if met != state[output] {
             state[output] = met;
@@ -389,16 +348,6 @@ pub(crate) fn is_untyped_pointer(ty: &CTypeLike) -> bool {
     }
 }
 
-/// What the declared callee slots a value's class is handed to state of it (D262, D71 A2).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DeclaredBound {
-    /// Every type-bearing slot is a pointer: this one, `void *` where two pointees differ, on the
-    /// weakest of their bases.
-    Pointer(CTypeLike, r2source::Basis),
-    /// A type-bearing slot types it as no pointer.
-    Integer,
-}
-
 impl EvidenceTypes {
     pub fn is_empty(&self) -> bool {
         self.value_types.is_empty()
@@ -408,9 +357,9 @@ impl EvidenceTypes {
         self.value_types.get(value)
     }
 
-    /// Why `value`'s class reads as its unproven carrier, where it does (D862). O(1).
-    pub(crate) fn class_doubt(&self, value: r2ssa::ValueId) -> Option<ClassDoubt> {
-        self.doubts.get(value).copied()
+    /// What the uses of each value state of its class, and of its sign (B4, D265).
+    pub(crate) const fn uses(&self) -> &ClassEvidence {
+        &self.uses
     }
 
     /// The equality class the solve put `value` in: one variable to the solver (copies, merges,
@@ -424,8 +373,12 @@ impl EvidenceTypes {
         &self.stated
     }
 
-    /// What declared callee slots state of parameter entry value `value`, where one is handed it.
-    pub fn declared_bound(&self, value: r2ssa::ValueId) -> Option<&DeclaredBound> {
+    /// The pointer declared callee slots type parameter entry value `value`, `void *` where two
+    /// pointees differ, on the weakest of their bases (D262).
+    pub(crate) fn declared_pointer(
+        &self,
+        value: r2ssa::ValueId,
+    ) -> Option<&(CTypeLike, r2source::Basis)> {
         self.declared.get(value)
     }
 
@@ -462,19 +415,39 @@ impl EvidenceTypes {
 pub(crate) fn solve_evidence_types(
     source: &r2ssa::SsaArtifact,
     callsite_signatures: &BTreeMap<r2ssa::CallSiteId, FunctionType>,
-    signedness: &IdMap<r2ssa::ValueId, BTreeSet<ScalarSignednessEvidence>>,
     ptr_bits: u32,
 ) -> EvidenceTypes {
+    let identities = parameter_identities(source);
+    let (arguments, handed) = handed_dereferenced(source, &identities);
+    let mut uses = Stated::of(source, callsite_signatures, &arguments, ptr_bits);
     let mut builder = EvidenceBuilder::new(source, ptr_bits);
     builder.gather_ssa_identities();
-    builder.gather_scalar_signedness(signedness);
+    builder.gather_scalar_signedness(uses.evidence());
     builder.gather_callee_prototypes(callsite_signatures);
     builder.gather_memory_widths();
     builder.gather_allocation_element_widths(callsite_signatures);
 
-    builder.gather_indexed_pointer_bases();
+    // Which operand of a sum is the base is the solve's to say, so its class is stated after it.
+    for (base, pointer) in builder.gather_indexed_pointer_bases() {
+        uses.address(base, Some(&pointer));
+    }
     builder.gather_fields();
-    builder.read_back()
+    let mut types = builder.read_back(&identities);
+    types.handed = handed;
+    types.uses = uses.seal();
+    types
+}
+
+/// The parameter entry value each value is on every path (D262).
+fn parameter_identities(
+    source: &r2ssa::SsaArtifact,
+) -> r2ssa::dense::IdVec<r2ssa::ValueId, Option<r2ssa::ValueId>> {
+    let mut entries = r2ssa::dense::IdSet::new(source.graph().values.len());
+    let parameters = source.facts().boundaries.parameters.values();
+    for value in parameters.filter_map(|parameter| parameter.value()) {
+        entries.insert(value);
+    }
+    entry_identities(source.graph(), &entries)
 }
 
 /// Interning that keeps the lattice structural and the spelling intact.
@@ -603,75 +576,53 @@ impl<'a> EvidenceBuilder<'a> {
 
     /// Values the SSA form proves are the same value.
     ///
-    /// A merge no observation reads (`SsaArtifact::unobserved_merges`) is
-    /// left out: it carries no value the program uses, so it is no evidence
-    /// that its sources share a type. A register reused for an index on one
-    /// path and a pointer on the other merges both at the join, and equating
-    /// through that merge typed the index a pointer.
+    /// A copy is its source whether or not it is read. A merge no observation reads is left out: a
+    /// register reused for an index on one path and a pointer on the other would type the index one.
     fn gather_ssa_identities(&mut self) {
-        let graph = self.source.graph();
-        let unobserved = self.source.unobserved_merges();
-        let mut pairs = Vec::new();
-        for inst in &graph.insts {
+        let source = self.source;
+        for inst in &source.graph().insts {
             let Some(output) = inst.output else {
                 continue;
             };
-            match &inst.payload {
-                r2ssa::InstPayload::Phi { .. } if unobserved.contains(output) => {}
-                r2ssa::InstPayload::Phi { .. } => {
-                    for input in graph.inputs(inst.id) {
-                        pairs.push((output, *input));
-                    }
-                }
-                r2ssa::InstPayload::Op(r2ssa::SSAOp::Copy { .. } | r2ssa::SSAOp::New { .. }) => {
-                    if let Some(input) = graph.inputs(inst.id).first() {
-                        pairs.push((output, *input));
-                    }
-                }
-                r2ssa::InstPayload::Op(_) => {}
+            if let Some(r2ssa::SSAOp::Copy { src, .. } | r2ssa::SSAOp::New { src, .. }) =
+                source.graph().op(inst.id)
+            {
+                self.equate(output, *src);
+                continue;
             }
-        }
-        for (a, b) in pairs {
-            self.equate(a, b);
+            for input in source.read_moves(inst.id) {
+                self.equate(output, input);
+            }
         }
     }
 
-    /// Signed and unsigned machine operations type the values they consume.
-    ///
-    /// The signedness pass already follows transparent same-width operations.
-    /// SSA phi/cell identities are constraints in this builder, so a seed on
-    /// either side reaches the same solver class without a second alias model.
-    /// Conflicting signed and unsigned uses are both asserted: their meet is
-    /// `Bottom`, and readback refuses only that value.
+    /// Each value's stated sign as an integer bound; opposite signs meet at bottom (D265). A sign
+    /// with no integer evidence bounds nothing: a pointer-wide unsigned compare orders pointers.
     fn gather_scalar_signedness(
         &mut self,
-        inferred: &IdMap<r2ssa::ValueId, BTreeSet<ScalarSignednessEvidence>>,
+        stated: impl Iterator<Item = (r2ssa::ValueId, Evidence)>,
     ) {
-        for (value, evidence) in inferred {
-            let Some(var) = self.source.graph().value(value).map(|value| &value.var) else {
+        for (value, evidence) in stated {
+            let Some(bits) = self.value_size(value).and_then(|size| size.checked_mul(8)) else {
                 continue;
             };
-            let Some(bits) = var.size.checked_mul(8) else {
-                continue;
-            };
-            if !CTypeLike::is_integer_width(bits) {
+            if !CTypeLike::is_integer_width(bits) || !evidence.has(Evidence::INTEGER) {
                 continue;
             }
-            for evidence in evidence {
-                let signedness = match evidence {
-                    ScalarSignednessEvidence::Signed => Signedness::Signed,
-                    ScalarSignednessEvidence::Unsigned => Signedness::Unsigned,
-                };
+            for (kind, signedness) in [
+                (Evidence::SIGNED, Signedness::Signed),
+                (Evidence::UNSIGNED, Signedness::Unsigned),
+            ] {
                 let ty = CTypeLike::Int { bits, signedness };
-                let Some(spelled) = self.intern_spelled(&ty) else {
-                    continue;
-                };
-                self.bound(EvidenceNode::Value(value), spelled);
+                if evidence.has(kind)
+                    && let Some(spelled) = self.intern_spelled(&ty)
+                {
+                    self.bound(EvidenceNode::Value(value), spelled);
+                }
             }
         }
     }
 
-    /// What each callee declares about the values it is handed and returns.
     #[cfg_attr(
         dylint_lib = "r2sleigh_lints",
         allow(
@@ -751,9 +702,14 @@ impl<'a> EvidenceBuilder<'a> {
             if !self.value_is_constant(access.address)
                 && let Some(elem) = pointee_type_for_width(access.width)
             {
-                let elem = self.pointee_with_loaded_signedness(access, elem);
+                let elem = pointee_with_loaded_signedness(self.source, access, elem);
                 address_bounds.push((EvidenceNode::Value(access.address), elem.clone()));
-                if let Some(parameter) = self.provenance_parameter_value(access) {
+                let parameter =
+                    crate::signature_infer::certified_memory_parameter(self.source, access)
+                        .and_then(|index| u32::try_from(index).ok())
+                        .and_then(|index| self.source.facts().boundaries.parameters.get(&index))
+                        .and_then(|parameter| parameter.value());
+                if let Some(parameter) = parameter {
                     address_bounds.push((EvidenceNode::Value(parameter), elem));
                 }
             }
@@ -778,32 +734,6 @@ impl<'a> EvidenceBuilder<'a> {
         for (value, object) in cell_pairs {
             self.equate_nodes(value, object);
         }
-    }
-
-    /// The exact formal parameter at the base of one certified RAM address.
-    ///
-    /// Affine provenance is the owner of base identity across arithmetic and
-    /// proven stack spills. Matching its retained storage back to the source
-    /// boundary keeps this keyed by `ValueId`; a positional index alone is not
-    /// enough to assert a type on a graph value.
-    fn provenance_parameter_value(
-        &self,
-        access: &r2ssa::MemoryAccessCertificate,
-    ) -> Option<r2ssa::ValueId> {
-        if access.space != r2il::SpaceId::Ram {
-            return None;
-        }
-        let address = self
-            .source
-            .addresses()
-            .parameter_expression(access.address)?;
-        let slot = u32::try_from(address.parameter).ok()?;
-        let parameter = self.source.facts().boundaries.parameters.get(&slot)?;
-        let (_, graph_storage) = parameter.register()?;
-        (parameter.index == slot
-            && parameter.index as usize == address.parameter
-            && address.parameter_storage == Some(graph_storage))
-        .then_some(parameter.value()?)
     }
 
     /// The element width of a block the function allocated.
@@ -868,7 +798,8 @@ impl<'a> EvidenceBuilder<'a> {
 
     /// The element each `base + index` access's base points at, once one operand is a pointer: a
     /// worklist over the accesses (doc/types.md, "Indexed bases").
-    fn gather_indexed_pointer_bases(&mut self) {
+    fn gather_indexed_pointer_bases(&mut self) -> Vec<(r2ssa::ValueId, CTypeLike)> {
+        let mut bases = Vec::new();
         let source = self.source;
         let mut sums = Vec::new();
         for access in source.certificates().memory_accesses.values() {
@@ -906,6 +837,7 @@ impl<'a> EvidenceBuilder<'a> {
             if self.value_is_constant(index) {
                 continue;
             }
+            bases.push((base, elem.clone()));
             let Some(spelled) = self.intern_spelled(elem) else {
                 continue;
             };
@@ -922,41 +854,21 @@ impl<'a> EvidenceBuilder<'a> {
                 }
             }
         }
+        bases
     }
 
     /// The two operands of an address that is one value plus another.
-    #[cfg_attr(
-        dylint_lib = "r2sleigh_lints",
-        allow(
-            entity_keyed_map,
-            reason = "a walk guard of one query: the few ids one walk visits, where a bitset would cost O(values) per query"
-        )
-    )]
     fn address_sum_operands(
         &self,
         address: r2ssa::ValueId,
     ) -> Option<(r2ssa::ValueId, r2ssa::ValueId)> {
         let graph = self.source.graph();
-        let mut current = address;
-        let mut seen = FxHashSet::default();
-        while seen.insert(current) {
-            let inst = graph.inst(graph.def_inst(current)?)?;
-            match &inst.payload {
-                r2ssa::InstPayload::Op(r2ssa::SSAOp::Copy { .. } | r2ssa::SSAOp::New { .. }) => {
-                    current = *graph.inputs(inst.id).first()?;
-                }
-                r2ssa::InstPayload::Op(
-                    r2ssa::SSAOp::IntAdd { .. } | r2ssa::SSAOp::PtrAdd { .. },
-                ) => {
-                    let [left, right] = graph.inputs(inst.id)[..] else {
-                        return None;
-                    };
-                    return Some((left, right));
-                }
-                _ => return None,
-            }
+        let sum = graph.def_inst(graph.copied_from(address))?;
+        match graph.op(sum)? {
+            r2ssa::SSAOp::IntAdd { a, b, .. } => Some((*a, *b)),
+            r2ssa::SSAOp::PtrAdd { base, index, .. } => Some((*base, *index)),
+            _ => None,
         }
-        None
     }
 
     fn solved_is_pointer(&mut self, value: r2ssa::ValueId) -> bool {
@@ -1075,57 +987,7 @@ impl<'a> EvidenceBuilder<'a> {
     }
 
     fn intern_structural(&mut self, ty: &CTypeLike) -> Option<TypeId> {
-        match ty {
-            CTypeLike::Const(inner) => self.intern_structural(inner),
-            // `void` as a value type says nothing; as a pointee it is the top of
-            // the pointee lattice, which is what `Top` already means.
-            CTypeLike::Void
-            | CTypeLike::Unknown
-            | CTypeLike::BitVector(_)
-            | CTypeLike::Function { .. }
-            | CTypeLike::UnprototypedFunction(_) => None,
-            CTypeLike::Bool => Some(self.solver.arena().bool_ty()),
-            CTypeLike::Int { bits, signedness } => {
-                Some(self.solver.arena_mut().int(*bits, *signedness))
-            }
-            CTypeLike::Float(bits) => Some(self.solver.arena_mut().float(*bits)),
-            CTypeLike::Pointer(inner) => {
-                let inner = match self.intern_structural(inner) {
-                    Some(inner) => inner,
-                    None => self.solver.arena().top(),
-                };
-                Some(self.solver.arena_mut().ptr(inner))
-            }
-            CTypeLike::Array(inner, len) => {
-                let inner = self.intern_structural(inner)?;
-                Some(self.solver.arena_mut().array(inner, *len, None))
-            }
-            CTypeLike::Struct(name) => Some(
-                self.solver
-                    .arena_mut()
-                    .unknown_alias(format!("struct {name}")),
-            ),
-            CTypeLike::Union(name) => Some(
-                self.solver
-                    .arena_mut()
-                    .unknown_alias(format!("union {name}")),
-            ),
-            CTypeLike::Enum(name) => Some(
-                self.solver
-                    .arena_mut()
-                    .unknown_alias(format!("enum {name}")),
-            ),
-            CTypeLike::Typedef { name, ty, .. } => match ty.unaliased() {
-                CTypeLike::Unknown => match crate::convert::standard_type(name, self.ptr_bits) {
-                    Some(standard) => self.intern_structural(&standard),
-                    None => Some(self.solver.arena_mut().unknown_alias(name.clone())),
-                },
-                target => {
-                    let target = target.clone();
-                    self.intern_structural(&target)
-                }
-            },
-        }
+        intern_structural(self.solver.arena_mut(), self.ptr_bits, ty)
     }
 
     /// The node an access's base is, where it is a parameter or a pointer loaded from a field
@@ -1284,17 +1146,20 @@ impl<'a> EvidenceBuilder<'a> {
         types.loaded_records = loaded;
     }
 
-    fn read_back(&mut self) -> EvidenceTypes {
+    fn read_back(
+        &mut self,
+        identities: &r2ssa::dense::IdVec<r2ssa::ValueId, Option<r2ssa::ValueId>>,
+    ) -> EvidenceTypes {
         // A spelling names the solved type only when it is that type. The class
         // carries it because every member of an equality class is one variable.
         let mut class_spellings: FxHashMap<usize, CTypeLike> = FxHashMap::default();
         for (node, ty, spelling) in std::mem::take(&mut self.spellings) {
-            if self.solver.type_of(&node) != Some(ty) {
-                continue;
-            }
             let Some(root) = self.solver.class_of(&node) else {
                 continue;
             };
+            if self.solver.type_of(&node) != Some(ty) {
+                continue;
+            }
             match class_spellings.get(&root) {
                 None => {
                     class_spellings.insert(root, spelling);
@@ -1318,10 +1183,8 @@ impl<'a> EvidenceBuilder<'a> {
             .chain(std::mem::take(&mut self.stated_results))
             .collect();
         let classes = self.value_classes();
-        let (declared, handed) = self.declared_bounds();
         let mut types = EvidenceTypes {
-            declared,
-            handed,
+            declared: self.declared_pointers(identities),
             classes,
             stated,
             ..EvidenceTypes::default()
@@ -1339,8 +1202,8 @@ impl<'a> EvidenceBuilder<'a> {
         types
     }
 
-    /// Each value whose class solved to no type: doubt alone, its spelling at the value's width; a
-    /// meet at bottom, the conflict, typed nothing (D862). O(V alpha(V) + doubts).
+    /// Each value whose class only doubt bound, spelled at the value's width (D862). A conflict
+    /// types nothing. O(V alpha(V) + doubts).
     fn read_doubts(&mut self, types: &mut EvidenceTypes) {
         let mut doubted = FxHashMap::<usize, Option<CTypeLike>>::default();
         for (node, spelling) in std::mem::take(&mut self.doubted) {
@@ -1352,9 +1215,7 @@ impl<'a> EvidenceBuilder<'a> {
                 .and_modify(|held| *held = held.take().filter(|held| *held == spelling))
                 .or_insert(Some(spelling));
         }
-        let values = self.source.graph().values.len();
-        types.doubts = IdMap::new(values);
-        for index in 0..values {
+        for index in 0..self.source.graph().values.len() {
             let value = r2ssa::ValueId(index as u32);
             let node = EvidenceNode::Value(value);
             let Some(root) = self.solver.class_of(&node) else {
@@ -1363,15 +1224,15 @@ impl<'a> EvidenceBuilder<'a> {
             if types.value_types.get(value).is_some() {
                 continue;
             }
-            let solved = self.solver.type_of(&node);
-            let conflict = solved.is_some_and(|ty| type_is_conflict(self.solver.arena(), ty));
-            let held = doubted.get(&root);
-            let Some(doubt) = ClassDoubt::of(conflict, held.is_some()) else {
+            let Some(held) = doubted.get(&root) else {
                 continue;
             };
-            types.doubts.insert(value, doubt);
+            let solved = self.solver.type_of(&node);
+            if solved.is_some_and(|ty| type_is_conflict(self.solver.arena(), ty)) {
+                continue;
+            }
             let bits = self.value_size(value).map(|bytes| bytes * 8);
-            let spelled = bits.and_then(|bits| doubt.spelled(held.cloned().flatten(), bits));
+            let spelled = bits.and_then(|bits| doubt_spelled(held.clone(), bits));
             if let Some(spelled) = spelled {
                 types.value_types.insert(value, spelled);
             }
@@ -1394,35 +1255,20 @@ impl<'a> EvidenceBuilder<'a> {
         classes
     }
 
-    /// What typed callee slots state of each entry value, a pointer at itself and an integer in its
-    /// class (D262), and its accessing callees' widths (D610). O(slots x walk + arguments).
-    fn declared_bounds(
+    /// The pointer declared callee slots type each entry value handed them on every path (D262).
+    /// Whether an integer contradicts it is `uses`' to say. O(slots).
+    fn declared_pointers(
         &mut self,
-    ) -> (
-        IdMap<r2ssa::ValueId, DeclaredBound>,
-        IdMap<r2ssa::ValueId, r2ssa::AccessWidths>,
-    ) {
-        let source = self.source;
-        let values = source.graph().values.len();
-        let mut entries = r2ssa::dense::IdSet::<r2ssa::ValueId>::new(values);
-        let parameters = source.facts().boundaries.parameters.values();
-        for value in parameters.filter_map(|parameter| parameter.value()) {
-            entries.insert(value);
-        }
-        let identities = entry_identities(source.graph(), &entries);
-        let mut integers = FxHashSet::<usize>::default();
-        let mut pointers = IdMap::<r2ssa::ValueId, Met>::new(values);
+        identities: &r2ssa::dense::IdVec<r2ssa::ValueId, Option<r2ssa::ValueId>>,
+    ) -> IdMap<r2ssa::ValueId, (CTypeLike, r2source::Basis)> {
+        let mut pointers = IdMap::<r2ssa::ValueId, Met>::new(self.source.graph().values.len());
         for (node, ty, basis) in std::mem::take(&mut self.callee_slots) {
-            if !basis.states_type() {
-                continue;
-            }
-            let CTypeLike::Pointer(_) = ty.unaliased() else {
-                integers.extend(self.solver.class_of(&node));
-                continue;
-            };
             let EvidenceNode::Value(argument) = node else {
                 continue;
             };
+            if !basis.states_type() || !Evidence::of_slot(&ty, true).has(Evidence::POINTER) {
+                continue;
+            }
             let Some(entry) = identities.get(argument).copied().flatten() else {
                 r2il::refusal_evidence!("declared-pointer", "{argument:?} is no entry value");
                 continue;
@@ -1433,17 +1279,9 @@ impl<'a> EvidenceBuilder<'a> {
             };
             pointers.insert(entry, met);
         }
-        let mut declared = IdMap::new(values);
-        let parameters = source.facts().boundaries.parameters.values();
-        for value in parameters.filter_map(|parameter| parameter.value()) {
-            let root = self.solver.class_of(&EvidenceNode::Value(value));
-            if root.is_some_and(|root| integers.contains(&root)) {
-                declared.insert(value, DeclaredBound::Integer);
-            } else if let Some(met) = pointers.remove(value) {
-                declared.insert(value, met.bound());
-            }
-        }
-        (declared, handed_dereferenced(source, &identities))
+        (pointers.iter())
+            .map(|(entry, met)| (entry, met.clone().bound()))
+            .collect()
     }
 
     fn spell(
@@ -1492,8 +1330,46 @@ fn structural_type_like(arena: &TypeArena, ty: TypeId) -> CTypeLike {
     }
 }
 
+/// The structure `ty` spells as the lattice holds it; `None` where it states no type.
+pub(crate) fn intern_structural(
+    arena: &mut TypeArena,
+    ptr_bits: u32,
+    ty: &CTypeLike,
+) -> Option<TypeId> {
+    match ty {
+        CTypeLike::Const(inner) => intern_structural(arena, ptr_bits, inner),
+        // `void` as a value type says nothing; as a pointee it is the top of the pointee lattice.
+        CTypeLike::Void
+        | CTypeLike::Unknown
+        | CTypeLike::BitVector(_)
+        | CTypeLike::Function { .. }
+        | CTypeLike::UnprototypedFunction(_) => None,
+        CTypeLike::Bool => Some(arena.bool_ty()),
+        CTypeLike::Int { bits, signedness } => Some(arena.int(*bits, *signedness)),
+        CTypeLike::Float(bits) => Some(arena.float(*bits)),
+        CTypeLike::Pointer(inner) => {
+            let inner = intern_structural(arena, ptr_bits, inner).unwrap_or(arena.top());
+            Some(arena.ptr(inner))
+        }
+        CTypeLike::Array(inner, len) => {
+            let inner = intern_structural(arena, ptr_bits, inner)?;
+            Some(arena.array(inner, *len, None))
+        }
+        CTypeLike::Struct(name) => Some(arena.unknown_alias(format!("struct {name}"))),
+        CTypeLike::Union(name) => Some(arena.unknown_alias(format!("union {name}"))),
+        CTypeLike::Enum(name) => Some(arena.unknown_alias(format!("enum {name}"))),
+        CTypeLike::Typedef { name, ty, .. } => match ty.unaliased() {
+            CTypeLike::Unknown => match crate::convert::standard_type(name, ptr_bits) {
+                Some(standard) => intern_structural(arena, ptr_bits, &standard),
+                None => Some(arena.unknown_alias(name.clone())),
+            },
+            target => intern_structural(arena, ptr_bits, target),
+        },
+    }
+}
+
 /// Whether a solved type is two conclusions that cannot both hold: `Bottom`, or a pointer to it.
-fn type_is_conflict(arena: &TypeArena, ty: TypeId) -> bool {
+pub(crate) fn type_is_conflict(arena: &TypeArena, ty: TypeId) -> bool {
     match arena.get(ty) {
         Type::Bottom => true,
         Type::Ptr(inner) => matches!(arena.get(*inner), Type::Bottom),
@@ -1513,64 +1389,55 @@ fn type_is_unresolved(arena: &TypeArena, ty: TypeId) -> bool {
     }
 }
 
-/// A pointee known only by the width of the accesses made through it.
-impl EvidenceBuilder<'_> {
-    /// Refine a pointee's signedness by how the loaded value is widened.
-    ///
-    /// The access width says how many bits are read and nothing about what
-    /// they mean, so a pointee derived from it alone is `Signedness::Unknown`
-    /// and spells `int8_t *` -- a signed pointee asserted from not knowing.
-    /// The instruction after the load says which it is: the machine widens a
-    /// byte it means as unsigned with a zero extension and one it means as
-    /// signed with a sign extension, and that is a fact about the pointee
-    /// rather than a reading of the C.
-    fn pointee_with_loaded_signedness(
-        &self,
-        access: &r2ssa::MemoryAccessCertificate,
-        elem: CTypeLike,
-    ) -> CTypeLike {
-        let CTypeLike::Pointer(pointee) = &elem else {
+/// `elem`, a pointee known only by its access width, with the sign the loaded value is widened at:
+/// the machine zero-extends what it means unsigned and sign-extends what it means signed.
+fn pointee_with_loaded_signedness(
+    source: &r2ssa::SsaArtifact,
+    access: &r2ssa::MemoryAccessCertificate,
+    elem: CTypeLike,
+) -> CTypeLike {
+    let CTypeLike::Pointer(pointee) = &elem else {
+        return elem;
+    };
+    let CTypeLike::Int {
+        bits,
+        signedness: Signedness::Unknown,
+    } = pointee.as_ref()
+    else {
+        return elem;
+    };
+    let Some(value) = access.value else {
+        return elem;
+    };
+    let graph = source.graph();
+    let mut signedness = None;
+    for site in graph.use_sites(value) {
+        let Some(inst) = graph.inst(site.inst) else {
             return elem;
         };
-        let CTypeLike::Int {
-            bits,
-            signedness: Signedness::Unknown,
-        } = pointee.as_ref()
-        else {
-            return elem;
+        let widened = match &inst.payload {
+            r2ssa::InstPayload::Op(r2ssa::SSAOp::IntZExt { .. }) => Signedness::Unsigned,
+            r2ssa::InstPayload::Op(r2ssa::SSAOp::IntSExt { .. }) => Signedness::Signed,
+            _ => continue,
         };
-        let Some(value) = access.value else {
-            return elem;
-        };
-        let graph = self.source.graph();
-        let mut signedness = None;
-        for site in graph.use_sites(value) {
-            let Some(inst) = graph.inst(site.inst) else {
-                return elem;
-            };
-            let widened = match &inst.payload {
-                r2ssa::InstPayload::Op(r2ssa::SSAOp::IntZExt { .. }) => Signedness::Unsigned,
-                r2ssa::InstPayload::Op(r2ssa::SSAOp::IntSExt { .. }) => Signedness::Signed,
-                _ => continue,
-            };
-            match signedness {
-                None => signedness = Some(widened),
-                // Widened both ways, so the bits are not one or the other.
-                Some(seen) if seen != widened => return elem,
-                Some(_) => {}
-            }
+        match signedness {
+            None => signedness = Some(widened),
+            // Widened both ways, so the bits are not one or the other.
+            Some(seen) if seen != widened => return elem,
+            Some(_) => {}
         }
-        let Some(signedness) = signedness else {
-            return elem;
-        };
-        CTypeLike::Pointer(Box::new(CTypeLike::Int {
-            bits: *bits,
-            signedness,
-        }))
     }
+    let Some(signedness) = signedness else {
+        return elem;
+    };
+    CTypeLike::Pointer(Box::new(CTypeLike::Int {
+        bits: *bits,
+        signedness,
+    }))
 }
 
-fn pointee_type_for_width(width: u32) -> Option<CTypeLike> {
+/// A pointer to the integer of `width` bytes, where C spells one.
+pub(crate) fn pointee_type_for_width(width: u32) -> Option<CTypeLike> {
     let bits = width.checked_mul(8)?;
     matches!(bits, 8 | 16 | 32 | 64).then(|| {
         CTypeLike::Pointer(Box::new(CTypeLike::Int {
@@ -1588,20 +1455,13 @@ mod tests {
     /// integer spells, and a solve that met at no bottom read nothing (D862).
     #[test]
     fn a_doubted_class_reads_its_doubt_and_a_conflict_reads_nothing() {
-        let result = crate::unproven_result(64);
-        let handed = ClassDoubt::Handed;
-        assert_eq!(
-            handed.spelled(Some(result.clone()), 64),
-            Some(result.clone())
-        );
+        let own = Some(crate::unproven_result(64));
+        assert_eq!(doubt_spelled(own.clone(), 64), own);
         let wide = Some(crate::unproven_parameter(64));
-        assert_eq!(
-            handed.spelled(Some(result), 32),
-            Some(crate::unproven_parameter(32))
-        );
-        assert_eq!(handed.spelled(None, 64), wide);
-        assert_eq!(handed.spelled(None, 12), None);
-        assert_eq!(ClassDoubt::Conflict.spelled(wide, 64), None);
+        let half = Some(crate::unproven_parameter(32));
+        assert_eq!(doubt_spelled(own, 32), half);
+        assert_eq!(doubt_spelled(None, 64), wide);
+        assert_eq!(doubt_spelled(None, 12), None);
         let mut arena = TypeArena::default();
         let (bottom, top) = (arena.bottom(), arena.top());
         let (int, to_bottom) = (arena.int(64, Signedness::Unsigned), arena.ptr(bottom));
@@ -1626,10 +1486,7 @@ mod tests {
         let met = Met::Pointer(a.clone(), declared)
             .and(b, declared)
             .and(a.clone(), declared);
-        assert_eq!(
-            met.bound(),
-            DeclaredBound::Pointer(to(CTypeLike::Void), declared)
-        );
+        assert_eq!(met.bound(), (to(CTypeLike::Void), declared));
         let refined = Met::Pointer(to(CTypeLike::Void), declared).and(a.clone(), declared);
         assert_eq!(refined, Met::Pointer(a, declared));
     }
@@ -2176,9 +2033,8 @@ mod tests {
             merged_signature: Some(signature),
             ..crate::FunctionTypeFacts::default()
         });
-        let solved =
-            crate::function_facts::SolvedFunction::of(&source, &BTreeMap::new(), 64).evidence;
-        facts.apply_recovered_evidence_types(&source, &solved, 64);
+        let solved = crate::function_facts::SolvedFunction::of(&source, &BTreeMap::new(), 64);
+        facts.apply_recovered_parameter_types(&source, &solved, 64);
         let written = facts
             .type_facts()
             .render_authorized_signature()
@@ -2242,10 +2098,16 @@ mod tests {
             addr: r2il::Varnode::unique(0x100, 8),
             ordering: r2il::AccessOrdering::Plain,
         });
-        entry.push(r2il::R2ILOp::IntLess {
-            dst: r2il::Varnode::unique(0x110, 1),
+        // A division, since a pointer-wide unsigned compare proves no integer (B4).
+        entry.push(r2il::R2ILOp::IntDiv {
+            dst: r2il::Varnode::unique(0x118, 8),
             a: r2il::Varnode::unique(0x108, 8),
             b: r2il::Varnode::constant(10, 8),
+        });
+        entry.push(r2il::R2ILOp::IntEqual {
+            dst: r2il::Varnode::unique(0x110, 1),
+            a: r2il::Varnode::unique(0x118, 8),
+            b: r2il::Varnode::constant(0, 8),
         });
         entry.push(r2il::R2ILOp::CBranch {
             target: r2il::Varnode::constant(0x1008, 8),
@@ -2290,9 +2152,8 @@ mod tests {
             merged_signature: Some(signature),
             ..crate::FunctionTypeFacts::default()
         });
-        let solved =
-            crate::function_facts::SolvedFunction::of(&source, &BTreeMap::new(), 64).evidence;
-        facts.apply_recovered_evidence_types(&source, &solved, 64);
+        let solved = crate::function_facts::SolvedFunction::of(&source, &BTreeMap::new(), 64);
+        facts.apply_recovered_parameter_types(&source, &solved, 64);
 
         let type_facts = facts.type_facts();
         assert_eq!(
@@ -2429,8 +2290,7 @@ mod tests {
         let entry = (source.facts().boundaries.parameters.get(&0))
             .and_then(|parameter| parameter.value())
             .expect("p's entry value");
-        let signedness = IdMap::new(source.graph().values.len());
-        solve_evidence_types(&source, &BTreeMap::new(), &signedness, 64).handed_dereferenced(entry)
+        solve_evidence_types(&source, &BTreeMap::new(), 64).handed_dereferenced(entry)
     }
 
     /// A parameter handed whole to a callee that loads 8 bytes through it is accessed at 8 bytes;
@@ -2535,13 +2395,7 @@ mod tests {
             bases: vec![r2source::Basis::Declared],
             variadic: false,
         };
-        let signedness = IdMap::new(source.graph().values.len());
-        let solved = solve_evidence_types(
-            &source,
-            &BTreeMap::from([(call, declared)]),
-            &signedness,
-            64,
-        );
+        let solved = solve_evidence_types(&source, &BTreeMap::from([(call, declared)]), 64);
         [entry, returned].map(|value| solved.value_type(value).cloned())
     }
 

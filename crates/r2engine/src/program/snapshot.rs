@@ -427,6 +427,10 @@ impl<S: Source> crate::native::AloneProgram for Snapshot<'_, S> {
         self.tables.static_data.holds(vaddr)
     }
 
+    fn static_data(&self) -> &[(u64, u64)] {
+        self.tables.static_data.ranges()
+    }
+
     fn holds_code(&self, vaddr: u64) -> bool {
         super::view::holds_code_in(self.tables.code, self.container(), vaddr)
     }
@@ -643,6 +647,31 @@ mod tests {
         };
         assert!(halts(r2abi::statement::Format::Pe).is_some());
         assert!(halts(r2abi::statement::Format::Elf).is_none());
+    }
+
+    /// A snapshot answers static data from the program's sections, whole and by address.
+    #[test]
+    fn a_snapshot_states_the_static_ranges() {
+        use crate::native::AloneProgram;
+        let image = super::super::reads::tests::Image {
+            vaddr: 0,
+            bytes: Vec::new(),
+            container: Container::default(),
+        };
+        let extents = r2types::ProgramExtents::new([(0x40, 0x48)]);
+        let tables = Tables {
+            source: &image,
+            extents: &extents,
+            static_data: &extents,
+            code: None,
+            slots: &BTreeMap::new(),
+            names: Arc::default(),
+            linkage: Arc::default(),
+            control: crate::EngineExecutionControl::default(),
+        };
+        let snapshot = Snapshot::new(&tables, Gathered::default());
+        assert_eq!(snapshot.static_data(), [(0x40, 0x48)]);
+        assert!(snapshot.holds_static_data(0x40));
     }
 
     /// Every worker path's one protocol (D763): a read whole, a missed question or the `Missed`

@@ -461,6 +461,8 @@ pub struct PreparedFunctionCertificates {
     pub returns_by_inst: crate::dense::IdMap<InstId, usize>,
     /// Each access's base and place, and what each formal reaches (doc/adr-memory-places.md).
     pub places: crate::MemoryPlaces,
+    /// Every value proven an index added to an address of static data.
+    pub static_data_indexes: crate::dense::IdSet<ValueId>,
 }
 
 /// Remove the certified byte stride from one offset without manufacturing a
@@ -1338,6 +1340,11 @@ pub(crate) fn collect_prepared_function_certificates(
         collect_return_value_certificates(boundaries, graph, machine_context, &stack_reloads);
     let compiler_inserted = unobserved_compiler_inserted(function, graph, &returns);
     let places = crate::MemoryPlaces::collect(graph, addresses, objects, structured);
+    let static_data_indexes = (prep.zip(machine_context))
+        .map(|(prep, machine)| {
+            crate::memory_places::static_data_indexes(graph, &prep.views, machine)
+        })
+        .unwrap_or_default();
 
     Ok(PreparedFunctionCertificates {
         loops,
@@ -1372,6 +1379,7 @@ pub(crate) fn collect_prepared_function_certificates(
         returns,
         returns_by_inst,
         places,
+        static_data_indexes,
     })
 }
 

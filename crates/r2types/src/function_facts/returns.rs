@@ -391,12 +391,9 @@ impl ReturnTypeFact {
     pub(crate) fn signed_by(
         self,
         source: &r2ssa::SsaArtifact,
-        signedness: &r2ssa::dense::IdMap<
-            r2ssa::ValueId,
-            std::collections::BTreeSet<crate::signedness::ScalarSignednessEvidence>,
-        >,
+        uses: &crate::class_evidence::ClassEvidence,
     ) -> Self {
-        use crate::signedness::ScalarSignednessEvidence as Seed;
+        use crate::class_evidence::Evidence;
         let Self::Decided {
             ty: CTypeLike::Int { bits, .. },
             by: ReturnTypeEvidence::Carrier,
@@ -419,11 +416,9 @@ impl ReturnTypeFact {
         };
         let (mut signed, mut unsigned) = (false, false);
         for certificate in &source.certificates().returns {
-            let seeds = lane(certificate.value).and_then(|value| signedness.get(value));
-            if let Some(seeds) = seeds {
-                signed |= seeds.contains(&Seed::Signed);
-                unsigned |= seeds.contains(&Seed::Unsigned);
-            }
+            let stated = lane(certificate.value).map_or(Evidence::NONE, |value| uses.at(value));
+            signed |= stated.has(Evidence::SIGNED);
+            unsigned |= stated.has(Evidence::UNSIGNED);
         }
         let Ok(width) = u8::try_from(bits) else {
             return self;

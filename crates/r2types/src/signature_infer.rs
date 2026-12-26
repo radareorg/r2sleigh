@@ -1,15 +1,14 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 
-use r2ssa::{ObjectKind, SSAOp, SSAVar, SsaArtifact};
+use r2ssa::dense::IdMap;
+use r2ssa::{ObjectKind, SSAOp, SsaArtifact};
 
 use crate::convert::CTypeLike;
 
 use crate::analysis::{InferredSignature, InferredSignatureParam};
 use crate::model::Signedness;
 use crate::prepare::recover_signature_params_from_prepared_ssa;
-use crate::signedness::ScalarSignednessEvidence;
-use r2ssa::dense::IdMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SignatureParamCandidate {
@@ -34,7 +33,6 @@ pub(crate) fn infer_signature_from_prepared_ssa(
     prepared: &SsaArtifact,
     solved: &crate::function_facts::SolvedFunction,
 ) -> InferredSignature {
-    let evidence_types = &solved.evidence;
     let function_name = prepared
         .function()
         .name
@@ -45,23 +43,17 @@ pub(crate) fn infer_signature_from_prepared_ssa(
         .memory_model()
         .default_address_bits();
     let recovered_params = recover_signature_params_from_prepared_ssa(prepared, ptr_bits);
-    let certified_parameter_widths = certified_parameter_memory_widths(prepared);
 
-    let mut canonical_params = recovered_params
+    let canonical_params = recovered_params
         .iter()
         .map(|param| {
-            let certified_ty = certified_parameter_pointer_type(
-                param.initial_ty.clone(),
-                certified_parameter_widths.get(&param.arg_index),
-            );
             let aggregate = (solved.records.get(&param.arg_index))
                 .map(|record| CTypeLike::Pointer(Box::new(CTypeLike::Struct(record.tag.clone()))));
+            let bits = param.size_bytes.saturating_mul(8);
             let ty = aggregate.unwrap_or_else(|| {
-                param
-                    .value
-                    .and_then(|value| evidence_types.value_type(value))
-                    .cloned()
-                    .unwrap_or(certified_ty)
+                solved
+                    .recovered_parameter(prepared, param.arg_index, bits)
+                    .0
             });
             SignatureParamCandidate {
                 name: param.name.clone(),
@@ -71,7 +63,6 @@ pub(crate) fn infer_signature_from_prepared_ssa(
             }
         })
         .collect::<Vec<_>>();
-    refine_parameter_signedness(&recovered_params, &solved.signedness, &mut canonical_params);
 
     build_inferred_signature(
         &function_name,
@@ -92,11 +83,14 @@ fn certified_parameter_memory_widths(prepared: &SsaArtifact) -> FxHashMap<usize,
     widths
 }
 
-fn certified_memory_parameter(
+pub(crate) fn certified_memory_parameter(
     prepared: &SsaArtifact,
     access: &r2ssa::MemoryAccessCertificate,
 ) -> Option<usize> {
     if access.space != r2il::SpaceId::Ram {
+        return None;
+    }
+    if (prepared.certificates().static_data_indexes).contains(access.address) {
         return None;
     }
     prepared
@@ -199,13 +193,11 @@ fn read_as_float(
         }
         touched.push(value);
         for site in graph.use_sites(value) {
-            match graph
-                .inst(site.inst)
-                .map(|inst| (&inst.payload, inst.output))
-            {
-                Some((r2ssa::InstPayload::Op(SSAOp::Copy { dst, .. }), _)) => pending.push(*dst),
-                Some((r2ssa::InstPayload::Phi { .. }, output)) => pending.extend(output),
-                Some((r2ssa::InstPayload::Op(op), _)) if reads_float(op) => any = true,
+            match graph.op(site.inst) {
+                _ if graph.moves(site.inst).contains(&value) => {
+                    pending.extend(graph.inst(site.inst).and_then(|inst| inst.output));
+                }
+                Some(op) if reads_float(op) => any = true,
                 _ => other = true,
             }
         }
@@ -243,185 +235,66 @@ fn certified_parameter_pointer_type(
     }))
 }
 
-/// The sign the body's operations state of each scalar parameter whose type states none; how a load
-/// through a pointer is used states none of the pointee, which a program may cast (D265).
-fn refine_parameter_signedness(
-    recovered_params: &[RecoveredSignatureParam],
-    inferred: &IdMap<r2ssa::ValueId, BTreeSet<ScalarSignednessEvidence>>,
-    params: &mut [SignatureParamCandidate],
-) {
-    for param in params {
-        let CTypeLike::Int { signedness, .. } = &mut param.ty else {
-            continue;
-        };
-        if *signedness != Signedness::Unknown {
-            continue;
-        }
-        let observed = recovered_params
-            .iter()
-            .find(|recovered| recovered.arg_index == param.arg_index)
-            .and_then(|recovered| recovered.value)
-            .and_then(|value| inferred.get(value));
-        let stated = observed.and_then(|observed| {
-            crate::SignFact::of(
-                observed.contains(&ScalarSignednessEvidence::Signed),
-                observed.contains(&ScalarSignednessEvidence::Unsigned),
-            )
-            .signedness()
-        });
-        if let Some(stated) = stated {
-            *signedness = stated;
-        }
-    }
-}
-
-/// The same-width aliases parameter signedness flows through beside the
-/// merges: a certified reload and the value it reloads, and a parameter's
-/// home and its reload.
-pub(crate) fn signedness_aliases(
+/// Each reload with the one value stored where it reads: a certified identity reload, and a load of
+/// a stack home the body stores a formal to once and nothing else.
+pub(crate) fn reload_aliases(
     prepared: &SsaArtifact,
-    recovered_params: &[RecoveredSignatureParam],
-) -> Vec<(r2ssa::ValueId, r2ssa::ValueId)> {
-    let graph = prepared.graph();
-    prepared
-        .certificates()
-        .stack_reloads
-        .values()
+) -> impl Iterator<Item = (r2ssa::ValueId, r2ssa::ValueId)> + '_ {
+    let reloads = prepared.certificates().stack_reloads.values();
+    reloads
         .filter(|reload| {
             reload.relation == r2ssa::ViewRelation::Identity
                 && reload.value_width == reload.memory_width
         })
         .map(|reload| (reload.canonical_source, reload.value))
-        .chain(
-            certified_parameter_home_aliases(prepared, recovered_params)
-                .iter()
-                .filter_map(|(source, reload)| {
-                    Some((
-                        graph.value_id_for_var(source)?,
-                        graph.value_id_for_var(reload)?,
-                    ))
-                }),
-        )
-        .collect()
+        .chain(parameter_home_aliases(prepared))
 }
 
-#[cfg_attr(
-    dylint_lib = "r2sleigh_lints",
-    allow(
-        entity_keyed_map,
-        reason = "debt: keyed by a function's entity, to become an index over dense ids (ROADMAP LX2)"
-    )
-)]
-fn certified_parameter_home_aliases(
+/// Each whole load of a stack home whose one store is a formal, or its low lane, with that value.
+/// O(accesses).
+pub(crate) fn parameter_home_aliases(
     prepared: &SsaArtifact,
-    recovered_params: &[RecoveredSignatureParam],
-) -> Vec<(SSAVar, SSAVar)> {
-    let mut writes = FxHashMap::<r2ssa::ObjectId, Vec<&r2ssa::MemoryAccessCertificate>>::default();
-    for access in prepared.certificates().memory_accesses.values() {
-        if access.is_write
-            && access.space == r2il::SpaceId::Ram
-            && prepared
-                .objects()
-                .object(access.object)
-                .is_some_and(|object| {
-                    matches!(
-                        object.kind,
-                        ObjectKind::StackSlot {
-                            space: r2il::SpaceId::Ram,
-                            ..
-                        } | ObjectKind::FrameObject {
-                            space: r2il::SpaceId::Ram,
-                            ..
-                        }
-                    )
-                })
-        {
-            writes.entry(access.object).or_default().push(access);
-        }
+) -> Vec<(r2ssa::ValueId, r2ssa::ValueId)> {
+    let graph = prepared.graph();
+    let accesses = || {
+        (prepared.certificates().memory_accesses.values())
+            .filter(|access| access.space == r2il::SpaceId::Ram)
+    };
+    let formals = (prepared.facts().boundaries.parameters.values())
+        .filter_map(|formal| formal.value())
+        .collect::<r2ssa::dense::IdSet<_>>();
+    let formal = |value| {
+        let stored = graph.copied_from(value);
+        let whole = match graph.def_inst(stored).and_then(|inst| graph.op(inst)) {
+            Some(SSAOp::Subpiece { src, offset: 0, .. }) => graph.copied_from(*src),
+            _ => stored,
+        };
+        formals.contains(whole).then_some(stored)
+    };
+    // The value each home holds; `None` once a second store writes it.
+    let mut homes = IdMap::<r2ssa::ObjectId, Option<r2ssa::ValueId>>::default();
+    for store in accesses().filter(|access| access.is_write) {
+        let held = match homes.get(store.object) {
+            Some(_) => None,
+            None => store.value.and_then(formal),
+        };
+        homes.insert(store.object, held);
     }
-
-    let mut aliases = Vec::new();
-    for (object, stores) in writes {
-        let [store] = stores.as_slice() else {
-            continue;
-        };
-        let Some(stored) = store
-            .value
-            .and_then(|value| transparent_same_width_source(prepared, value))
-        else {
-            continue;
-        };
-        let Some(parameter_var) = recovered_params
-            .iter()
-            .filter_map(|parameter| prepared.value_var(parameter.value?))
-            .find(|var| **var == stored)
-        else {
-            continue;
-        };
-        for load in prepared
-            .certificates()
-            .memory_accesses
-            .values()
-            .filter(|access| {
-                !access.is_write && access.space == r2il::SpaceId::Ram && access.object == object
-            })
-        {
-            if load.width != store.width || load.width != parameter_var.size {
-                continue;
-            }
-            let Some(reload) = load
-                .value
-                .and_then(|value| prepared.value_var(value))
-                .cloned()
-            else {
-                continue;
-            };
-            aliases.push((parameter_var.clone(), reload));
-        }
-    }
-    aliases.sort();
-    aliases.dedup();
-    aliases
-}
-
-#[cfg_attr(
-    dylint_lib = "r2sleigh_lints",
-    allow(
-        entity_keyed_map,
-        reason = "a walk guard of one query: the few ids one walk visits, where a bitset would cost O(values) per query"
-    )
-)]
-fn transparent_same_width_source(prepared: &SsaArtifact, start: r2ssa::ValueId) -> Option<SSAVar> {
-    let mut current = start;
-    let mut visited = FxHashSet::default();
-    while visited.insert(current) {
-        let current_var = prepared.value_var(current)?.clone();
-        let Some(inst) = prepared
-            .graph()
-            .def_inst(current)
-            .and_then(|inst| prepared.graph().inst(inst))
-        else {
-            return Some(current_var);
-        };
-        let r2ssa::InstPayload::Op(op) = &inst.payload else {
-            return Some(current_var);
-        };
-        let graph = prepared.graph();
-        let source = match op {
-            SSAOp::Copy { src, .. } | SSAOp::New { src, .. } | SSAOp::Cast { src, .. } => *src,
-            SSAOp::Subpiece { src, offset, .. }
-                if *offset == 0 && graph.var(*src).size == current_var.size =>
-            {
-                *src
-            }
-            _ => return Some(current_var),
-        };
-        if graph.var(source).size != current_var.size {
-            return Some(current_var);
-        }
-        current = source;
-    }
-    None
+    let frame = |object| {
+        matches!(
+            prepared.objects().object(object).map(|object| &object.kind),
+            Some(ObjectKind::StackSlot { .. } | ObjectKind::FrameObject { .. })
+        )
+    };
+    accesses()
+        .filter(|access| !access.is_write)
+        .filter_map(|load| {
+            let stored =
+                (homes.get(load.object).copied().flatten()).filter(|_| frame(load.object))?;
+            let whole = load.width == graph.var(stored).size;
+            Some((stored, load.value.filter(|_| whole)?))
+        })
+        .collect()
 }
 
 /// An aggregate no declaration names: its tag is empty, which no C identifier is (D482).
@@ -992,6 +865,24 @@ mod tests {
         );
     }
 
+    /// Divides the reload at 0x20 and branches on the quotient: only an integer is divided.
+    fn read_quotient(block: &mut r2il::R2ILBlock, width: u32) {
+        block.push(r2il::R2ILOp::IntDiv {
+            dst: r2il::Varnode::unique(0x28, width),
+            a: r2il::Varnode::unique(0x20, width),
+            b: r2il::Varnode::constant(10, width),
+        });
+        block.push(r2il::R2ILOp::IntEqual {
+            dst: r2il::Varnode::unique(0x30, 1),
+            a: r2il::Varnode::unique(0x28, width),
+            b: r2il::Varnode::constant(3, width),
+        });
+        block.push(r2il::R2ILOp::CBranch {
+            target: r2il::Varnode::constant(0x2000, 8),
+            cond: r2il::Varnode::unique(0x30, 1),
+        });
+    }
+
     #[test]
     fn prepared_signature_recovers_unsigned_scalar_through_certified_stack_reload() {
         let mut block = r2il::R2ILBlock::new(0x1000, 4);
@@ -1012,15 +903,7 @@ mod tests {
             addr: r2il::Varnode::unique(0x10, 8),
             ordering: r2il::AccessOrdering::Plain,
         });
-        block.push(r2il::R2ILOp::IntLess {
-            dst: r2il::Varnode::unique(0x30, 1),
-            a: r2il::Varnode::unique(0x20, 8),
-            b: r2il::Varnode::constant(10, 8),
-        });
-        block.push(r2il::R2ILOp::CBranch {
-            target: r2il::Varnode::constant(0x2000, 8),
-            cond: r2il::Varnode::unique(0x30, 1),
-        });
+        read_quotient(&mut block, 8);
         let stack_pointer = r2ssa::CanonicalStorageId {
             space: r2ssa::CanonicalStorageSpace::Register,
             offset: 16,
@@ -1112,71 +995,9 @@ mod tests {
         let value = (prepared.facts().boundaries.parameters.get(&0))
             .and_then(|parameter| parameter.value())
             .expect("x0 arrives");
-        assert!(solved.evidence.class_doubt(value).is_some());
         assert_eq!(solved.evidence.value_type(value), None);
         let inferred = infer_signature_from_prepared_ssa(&prepared, &solved);
         assert_eq!(render_signature_type(&inferred.params[0].ty, 64), "int64_t");
-    }
-
-    #[test]
-    fn overwritten_stack_home_does_not_alias_parameter_signedness() {
-        let mut block = r2il::R2ILBlock::new(0x1000, 4);
-        block.push(r2il::R2ILOp::IntSub {
-            dst: r2il::Varnode::unique(0x10, 8),
-            a: r2il::Varnode::register(16, 8),
-            b: r2il::Varnode::constant(8, 8),
-        });
-        block.push(r2il::R2ILOp::Store {
-            space: r2il::SpaceId::Ram,
-            addr: r2il::Varnode::unique(0x10, 8),
-            val: r2il::Varnode::register(0, 8),
-            ordering: r2il::AccessOrdering::Plain,
-        });
-        block.push(r2il::R2ILOp::Store {
-            space: r2il::SpaceId::Ram,
-            addr: r2il::Varnode::unique(0x10, 8),
-            val: r2il::Varnode::constant(1, 8),
-            ordering: r2il::AccessOrdering::Plain,
-        });
-        block.push(r2il::R2ILOp::Load {
-            dst: r2il::Varnode::unique(0x20, 8),
-            space: r2il::SpaceId::Ram,
-            addr: r2il::Varnode::unique(0x10, 8),
-            ordering: r2il::AccessOrdering::Plain,
-        });
-        let stack_pointer = r2ssa::CanonicalStorageId {
-            space: r2ssa::CanonicalStorageSpace::Register,
-            offset: 16,
-            size: 8,
-        };
-        let parameter = r2ssa::CanonicalStorageId {
-            space: r2ssa::CanonicalStorageSpace::Register,
-            offset: 0,
-            size: 8,
-        };
-        let prepared = aarch64_prepared_with_stack_slot(
-            block,
-            r2ssa::SourceStackSlotSpec::new_parameter_home(
-                r2ssa::StackAddressBase::StackPointer,
-                stack_pointer,
-                -8,
-                8,
-                0,
-                parameter,
-            ),
-        );
-        let recovered = [RecoveredSignatureParam {
-            name: "value".to_string(),
-            arg_index: 0,
-            value: prepared.graph().value_id_for_var(&SSAVar::new("x0", 0, 8)),
-            size_bytes: 8,
-            initial_ty: CTypeLike::Int {
-                bits: 64,
-                signedness: Signedness::Unknown,
-            },
-        }];
-
-        assert!(certified_parameter_home_aliases(&prepared, &recovered).is_empty());
     }
 
     #[test]

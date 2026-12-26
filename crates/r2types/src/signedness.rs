@@ -1,120 +1,89 @@
-use std::collections::{BTreeSet, VecDeque};
+//! What each operation states of the values it reads: a sign, and a class (D265, B4).
 
 use r2ssa::dense::{DenseId, IdMap, IdSet};
 use r2ssa::{SSAOp, ValueId};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum ScalarSignednessEvidence {
-    Signed,
-    Unsigned,
-}
+use crate::class_evidence::Evidence;
 
-/// Recover signedness only from operations whose machine semantics distinguish
-/// signed from unsigned values, then flow that evidence backward through exact
-/// same-width aliases. Width alone remains deliberately neutral.
+/// What the operations whose machine semantics tell a signed value, an unsigned one, an integer, or
+/// a float from any other state of their operands. Width alone states nothing.
 ///
 /// Each operation comes with whether it is a zero extension the architecture
 /// performs on a write of a register's lower half (r2ssa's
 /// `Written::is_conventional_extension`): that one says nothing about the
 /// value's signedness. `facts` gives a value's width in bytes and whether it
-/// is a literal. Linear in the operations and the aliases, plus the evidence
-/// carried backward, each value moving at most twice.
-pub(crate) fn infer_scalar_signedness<'a, V: DenseId + 'a>(
+/// is a literal; `pointer_bytes` is a data pointer's width. Linear in the operations and the links.
+pub(crate) fn operation_evidence<'a, V: DenseId + 'a>(
     operations: impl IntoIterator<Item = (&'a SSAOp<V>, bool)>,
-    aliases: impl IntoIterator<Item = (V, V)>,
+    links: &[(V, V)],
     returned: impl IntoIterator<Item = V>,
+    pointer_bytes: u32,
     facts: impl Fn(V) -> (u32, bool),
-) -> IdMap<V, BTreeSet<ScalarSignednessEvidence>> {
+) -> IdMap<V, Evidence> {
+    const SIGNED: Evidence = Evidence::SIGNED.join(Evidence::INTEGER);
+    const UNSIGNED: Evidence = Evidence::UNSIGNED.join(Evidence::INTEGER);
     let operations = operations.into_iter().collect::<Vec<_>>();
-    let aliases = aliases.into_iter().collect::<Vec<_>>();
     let condition_values = control_condition_values(&operations, &facts);
-    let live = live_values(&operations, &aliases, returned);
-    let mut reverse_edges = IdMap::<V, Vec<V>>::default();
-    let mut signedness = IdMap::<V, BTreeSet<ScalarSignednessEvidence>>::default();
-    let mut link = |source: V, derived: V| {
-        if facts(source).0 == facts(derived).0 {
-            reverse_edges
-                .get_or_insert_with(derived, Vec::new)
-                .push(source);
+    let live = live_values(&operations, links, returned);
+    let mut stated = IdMap::<V, Evidence>::default();
+    let mut seed = |value: V, evidence: Evidence| {
+        if evidence != Evidence::NONE && !facts(value).1 {
+            let held = stated.get_or_insert_with(value, Evidence::default);
+            *held = held.join(evidence);
         }
     };
-    let mut seed = |value: V, evidence: ScalarSignednessEvidence| {
-        if !facts(value).1 {
-            signedness
-                .get_or_insert_with(value, BTreeSet::new)
-                .insert(evidence);
-        }
-    };
-
-    for (source, derived) in aliases {
-        link(source, derived);
-    }
     // A dead operation states nothing: `imul`'s sign extensions compute only its flags (D265).
     let operations =
         (operations.into_iter()).filter(|(op, _)| op.dst().is_none_or(|dst| live.contains(*dst)));
     for (op, conventional) in operations {
         match op {
-            SSAOp::Copy { dst, src } | SSAOp::Cast { dst, src } | SSAOp::New { dst, src } => {
-                link(*src, *dst);
+            SSAOp::IntZExt { src, .. } if !conventional => seed(*src, UNSIGNED),
+            SSAOp::IntSExt { src, .. } => seed(*src, SIGNED),
+            // A compare's sign counts where a branch reads it (D265), its class wherever it is read.
+            SSAOp::IntLess { dst, a, b } | SSAOp::IntLessEqual { dst, a, b } => {
+                let sign = match condition_values.contains(*dst) {
+                    true => Evidence::UNSIGNED,
+                    false => Evidence::NONE,
+                };
+                // A pointer is ordered unsigned too, so the class is stated only below its width.
+                let class = match facts(*a).0 < pointer_bytes {
+                    true => Evidence::INTEGER,
+                    false => Evidence::NONE,
+                };
+                seed(*a, sign.join(class));
+                seed(*b, sign.join(class));
             }
-            SSAOp::Phi { dst, sources } => {
-                for source in sources {
-                    link(*source, *dst);
-                }
-            }
-            SSAOp::IntZExt { src, .. } if !conventional => {
-                seed(*src, ScalarSignednessEvidence::Unsigned);
-            }
-            SSAOp::IntSExt { src, .. } => seed(*src, ScalarSignednessEvidence::Signed),
-            SSAOp::IntLess { dst, a, b } | SSAOp::IntLessEqual { dst, a, b }
-                if condition_values.contains(*dst) =>
-            {
-                seed(*a, ScalarSignednessEvidence::Unsigned);
-                seed(*b, ScalarSignednessEvidence::Unsigned);
-            }
-            SSAOp::IntSLess { dst, a, b } | SSAOp::IntSLessEqual { dst, a, b }
-                if condition_values.contains(*dst) =>
-            {
-                seed(*a, ScalarSignednessEvidence::Signed);
-                seed(*b, ScalarSignednessEvidence::Signed);
+            SSAOp::IntSLess { dst, a, b } | SSAOp::IntSLessEqual { dst, a, b } => {
+                let evidence = match condition_values.contains(*dst) {
+                    true => SIGNED,
+                    false => Evidence::INTEGER,
+                };
+                seed(*a, evidence);
+                seed(*b, evidence);
             }
             SSAOp::IntDiv { a, b, .. } | SSAOp::IntRem { a, b, .. } => {
-                seed(*a, ScalarSignednessEvidence::Unsigned);
-                seed(*b, ScalarSignednessEvidence::Unsigned);
+                seed(*a, UNSIGNED);
+                seed(*b, UNSIGNED);
             }
             SSAOp::IntSDiv { a, b, .. } | SSAOp::IntSRem { a, b, .. } => {
-                seed(*a, ScalarSignednessEvidence::Signed);
-                seed(*b, ScalarSignednessEvidence::Signed);
+                seed(*a, SIGNED);
+                seed(*b, SIGNED);
             }
-            SSAOp::IntSRight { a, .. } => seed(*a, ScalarSignednessEvidence::Signed),
+            SSAOp::IntSRight { a, .. } => seed(*a, SIGNED),
+            // The conversion reads an integer whose sign it does not name in C's terms.
+            SSAOp::Int2Float { src, .. } => seed(*src, Evidence::INTEGER),
+            op if op.float_op().is_some_and(r2il::FloatOp::reads_float) => {
+                op.sources()
+                    .for_each(|source| seed(*source, Evidence::FLOAT));
+            }
             _ => {}
         }
     }
-
-    // Each value gains at most both kinds of evidence, so it is queued at
-    // most twice and the propagation ends.
-    let mut ready = signedness.keys().collect::<VecDeque<_>>();
-    while let Some(derived) = ready.pop_front() {
-        let Some(observed) = signedness.get(derived).cloned() else {
-            continue;
-        };
-        let Some(sources) = reverse_edges.get(derived) else {
-            continue;
-        };
-        for source in sources {
-            let entry = signedness.get_or_insert_with(*source, BTreeSet::new);
-            let before = entry.len();
-            entry.extend(observed.iter().copied());
-            if entry.len() != before {
-                ready.push_back(*source);
-            }
-        }
-    }
-    signedness
+    stated
 }
 
-/// The values an effect reads (an operation with no output, a returned value) and every value they
-/// are computed from through definitions and merges; each queued once, O(operations + aliases).
+/// The values an effect, a return or a float operation reads, and every value they are computed
+/// from through definitions and merges; each queued once, O(operations + aliases).
 fn live_values<V: DenseId>(
     operations: &[(&SSAOp<V>, bool)],
     aliases: &[(V, V)],
@@ -131,8 +100,13 @@ fn live_values<V: DenseId>(
         merged.get_or_insert_with(*derived, Vec::new).push(*source);
     }
     let mut pending = returned.into_iter().collect::<Vec<_>>();
-    for (op, _) in operations.iter().filter(|(op, _)| op.dst().is_none()) {
-        op.sources().for_each(|source| pending.push(*source));
+    for (op, _) in operations {
+        match op.dst() {
+            None => op.sources().for_each(|source| pending.push(*source)),
+            // No integer flag is computed in floats, so its result is read though the return is open.
+            Some(dst) if op.float_op().is_some() => pending.push(*dst),
+            Some(_) => {}
+        }
     }
     let mut live = IdSet::default();
     while let Some(value) = pending.pop() {
@@ -207,13 +181,11 @@ fn condition_carrier_op<V: Copy>(op: &SSAOp<V>, facts: &impl Fn(V) -> (u32, bool
     )
 }
 
-/// The scalar signedness of a prepared function's values: its live graph
-/// operations, with each zero extension the architecture performs set
-/// aside, plus its merges and the same-width `aliases`.
-pub(crate) fn scalar_signedness_of(
+/// [`operation_evidence`] of a prepared function's own operations, live through `links`.
+pub(crate) fn operation_evidence_of(
     source: &r2ssa::SsaArtifact,
-    aliases: impl IntoIterator<Item = (ValueId, ValueId)>,
-) -> IdMap<ValueId, BTreeSet<ScalarSignednessEvidence>> {
+    links: &[(ValueId, ValueId)],
+) -> IdMap<ValueId, Evidence> {
     let graph = source.graph();
     let written = source.function().written();
     let operations = graph.insts.iter().filter_map(|inst| match &inst.payload {
@@ -225,22 +197,14 @@ pub(crate) fn scalar_signedness_of(
         )),
         r2ssa::InstPayload::Phi { .. } => None,
     });
-    let merge_links = graph
-        .insts
-        .iter()
-        .filter_map(|inst| match &inst.payload {
-            r2ssa::InstPayload::Phi { .. } => inst.output.map(|output| (inst, output)),
-            r2ssa::InstPayload::Op(_) => None,
-        })
-        .flat_map(|(inst, output)| {
-            graph
-                .inputs(inst.id)
-                .iter()
-                .map(move |input| (*input, output))
-        });
     let returned = (source.certificates().returns.iter())
         .flat_map(|certificate| std::iter::once(certificate.value).chain(certificate.high));
-    infer_scalar_signedness(operations, merge_links.chain(aliases), returned, |value| {
+    let pointer_bytes = source
+        .machine_context()
+        .memory_model()
+        .default_address_bits()
+        / 8;
+    operation_evidence(operations, links, returned, pointer_bytes, |value| {
         graph.value(value).map_or((0, false), |value| {
             (value.var.size, value.var.constant_bits().is_some())
         })
@@ -259,7 +223,7 @@ mod tests {
         operations: &[SSAOp],
         aliases: &[(&SSAVar, &SSAVar)],
         conventional: bool,
-    ) -> impl Fn(&SSAVar) -> Option<BTreeSet<ScalarSignednessEvidence>> + use<> {
+    ) -> impl Fn(&SSAVar) -> Option<Evidence> + use<> {
         let mut table = r2ssa::ValueTable::default();
         let operations = operations
             .iter()
@@ -270,19 +234,31 @@ mod tests {
             .map(|(source, derived)| (table.intern(source), table.intern(derived)))
             .collect::<Vec<_>>();
         let observed = (operations.iter()).filter_map(|(op, _)| op.dst().copied());
-        let inferred = infer_scalar_signedness(
+        let mut inferred = operation_evidence(
             operations
                 .iter()
                 .map(|(op, conventional)| (op, *conventional)),
-            aliases,
+            &aliases,
             observed.collect::<Vec<_>>(),
+            8,
             |id| {
                 let var = table.var(id);
                 (var.size, var.is_const())
             },
         );
-        move |var| inferred.get(table.id_of(var)?).cloned()
+        let mut sources = IdMap::default();
+        for (source, derived) in aliases {
+            (sources.get_or_insert_with(derived, Vec::new)).push((source, ()));
+        }
+        let mut ready = inferred.keys().collect();
+        crate::class_evidence::carry_back(&mut inferred, &sources, &mut ready, |held, more, ()| {
+            held.join(more)
+        });
+        move |var| inferred.get(table.id_of(var)?).copied()
     }
+
+    const SIGNED: Evidence = Evidence::SIGNED.join(Evidence::INTEGER);
+    const UNSIGNED: Evidence = Evidence::UNSIGNED.join(Evidence::INTEGER);
 
     #[test]
     fn exact_alias_propagates_extension_signedness_to_source() {
@@ -295,10 +271,7 @@ mod tests {
 
         let inferred = infer(&operations, &[(&source, &reload)], false);
 
-        assert_eq!(
-            inferred(&source),
-            Some(BTreeSet::from([ScalarSignednessEvidence::Unsigned]))
-        );
+        assert_eq!(inferred(&source), Some(UNSIGNED));
     }
 
     #[test]
@@ -317,13 +290,7 @@ mod tests {
 
         let inferred = infer(&operations, &[], false);
 
-        assert_eq!(
-            inferred(&value),
-            Some(BTreeSet::from([
-                ScalarSignednessEvidence::Signed,
-                ScalarSignednessEvidence::Unsigned,
-            ]))
-        );
+        assert_eq!(inferred(&value), Some(SIGNED.join(UNSIGNED)));
     }
 
     /// A zero extension r2ssa says the architecture performs -- a write of
@@ -338,10 +305,7 @@ mod tests {
         }];
 
         assert_eq!(infer(&operations, &[], true)(&value), None);
-        assert_eq!(
-            infer(&operations, &[], false)(&value),
-            Some(BTreeSet::from([ScalarSignednessEvidence::Unsigned]))
-        );
+        assert_eq!(infer(&operations, &[], false)(&value), Some(UNSIGNED));
     }
 
     #[test]
@@ -367,10 +331,7 @@ mod tests {
 
         let inferred = infer(&operations, &[], false);
 
-        assert_eq!(
-            inferred(&value),
-            Some(BTreeSet::from([ScalarSignednessEvidence::Unsigned]))
-        );
+        assert_eq!(inferred(&value), Some(Evidence::UNSIGNED));
     }
 
     #[test]
@@ -421,18 +382,116 @@ mod tests {
             },
         ];
         let ops = operations.iter().map(|op| (op, false));
-        let dead = infer_scalar_signedness(ops.clone(), [], [], |id| {
+        let dead = operation_evidence(ops.clone(), &[], [], 8, |id| {
             let var = table.var(id);
             (var.size, var.is_const())
         });
         assert_eq!(dead.get(value), None);
-        let live = infer_scalar_signedness(ops, [], [product], |id| {
+        let live = operation_evidence(ops, &[], [product], 8, |id| {
             let var = table.var(id);
             (var.size, var.is_const())
         });
-        assert_eq!(
-            live.get(value),
-            Some(&BTreeSet::from([ScalarSignednessEvidence::Signed]))
-        );
+        assert_eq!(live.get(value), Some(&SIGNED));
+    }
+
+    /// A conversion to float nothing certified reads still proves its operand an integer, and
+    /// `ucvtf`'s zero extension its sign.
+    #[test]
+    fn an_unread_conversion_to_float_proves_an_integer() {
+        let (value, wide) = (SSAVar::new("w0", 1, 4), SSAVar::new("wide", 1, 8));
+        let mut table = r2ssa::ValueTable::default();
+        let mut id = |var: &SSAVar| table.intern(var);
+        let operations = [
+            SSAOp::IntZExt {
+                dst: id(&wide),
+                src: id(&value),
+            },
+            SSAOp::Int2Float {
+                dst: id(&SSAVar::new("d1", 1, 8)),
+                src: id(&wide),
+            },
+        ];
+        let (value, wide) = (id(&value), id(&wide));
+        let ops = operations.iter().map(|op| (op, false));
+        let stated = operation_evidence(ops, &[], [], 8, |id| (table.var(id).size, false));
+        assert_eq!(stated.get(value), Some(&UNSIGNED));
+        assert_eq!(stated.get(wide), Some(&Evidence::INTEGER));
+    }
+
+    /// A compare no branch reads states no sign (D265) and still proves an integer, except an
+    /// unsigned one as wide as a pointer: pointers are ordered unsigned too.
+    #[test]
+    fn an_unread_compare_proves_an_integer_and_no_sign() {
+        let value = |size| SSAVar::new("value", 1, size);
+        let bound = |size| SSAVar::new("bound", 1, size);
+        let dst = SSAVar::new("flag", 1, 1);
+        let signed = |size| SSAOp::IntSLess {
+            dst: dst.clone(),
+            a: value(size),
+            b: bound(size),
+        };
+        let unsigned = |size| SSAOp::IntLess {
+            dst: dst.clone(),
+            a: value(size),
+            b: bound(size),
+        };
+        let integer = Some(Evidence::INTEGER);
+        for (op, size, expected) in [
+            (signed(8), 8, integer),
+            (signed(4), 4, integer),
+            (unsigned(4), 4, integer),
+            (unsigned(8), 8, None),
+        ] {
+            let inferred = infer(&[op], &[], false);
+            assert_eq!(inferred(&value(size)), expected, "{size}");
+            assert_eq!(inferred(&bound(size)), expected, "{size}");
+        }
+    }
+
+    /// An operation only a signed integer has proves both facts of each value it reads so, and a
+    /// merge hands them to its sources.
+    #[test]
+    fn a_signed_operation_proves_a_signed_integer_through_a_merge() {
+        let var = |name: &str| SSAVar::new(name, 1, 8);
+        let signed = Some(SIGNED);
+        let (dst, a, b) = (var("dst"), var("merged"), var("other"));
+        let (entry, step) = (var("entry"), var("step"));
+        let divide = SSAOp::IntSDiv {
+            dst: dst.clone(),
+            a: a.clone(),
+            b: b.clone(),
+        };
+        let shift = SSAOp::IntSRight {
+            dst,
+            a: a.clone(),
+            b: b.clone(),
+        };
+        for (op, amount) in [(divide, signed), (shift, None)] {
+            let inferred = infer(&[op], &[(&entry, &a), (&step, &a)], false);
+            for name in ["merged", "entry", "step"] {
+                assert_eq!(inferred(&var(name)), signed, "{name}");
+            }
+            assert_eq!(inferred(&b), amount);
+        }
+    }
+
+    /// A conversion from an integer states one; an operation that reads a float states a float, and
+    /// a conversion to an integer states nothing of the integer it writes.
+    #[test]
+    fn a_conversion_states_the_class_of_what_it_reads() {
+        let (dst, src) = (SSAVar::new("dst", 1, 8), SSAVar::new("src", 1, 8));
+        let operand = |op: SSAOp| infer(&[op], &[], false)(&src);
+        let to_float = SSAOp::Int2Float {
+            dst: dst.clone(),
+            src: src.clone(),
+        };
+        let to_integer = SSAOp::Float2Int {
+            dst: dst.clone(),
+            src: src.clone(),
+        };
+        let inferred = infer(std::slice::from_ref(&to_integer), &[], false);
+        assert_eq!(inferred(&dst), None);
+        assert_eq!(operand(to_float), Some(Evidence::INTEGER));
+        assert_eq!(operand(to_integer), Some(Evidence::FLOAT));
     }
 }

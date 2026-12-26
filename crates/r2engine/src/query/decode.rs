@@ -455,6 +455,10 @@ mod tests {
             false
         }
 
+        fn static_data(&self) -> &[(u64, u64)] {
+            &[]
+        }
+
         fn extents(&self) -> &r2types::ProgramExtents {
             &self.extents
         }

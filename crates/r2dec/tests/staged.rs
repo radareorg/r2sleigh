@@ -202,9 +202,9 @@ fn returned_to_a_sum() -> SsaArtifact {
 fn a_switch_spells_the_selector_its_certificate_states() {
     let (text, closure) = render(switch());
     let expected = "\
-r2sleigh_result_u64 sym_staged(r2sleigh_word_u64 arg0)
+r2sleigh_result_u64 sym_staged(r2sleigh_unproven_u64 arg0)
 {
-    /* r2dec proof: no individual construct is marked; 11 source obligations: 10 rendered, 1 elided, 0 refused; 4 statements rendered; the result is unproven (Written): 3 unproven-return carried */
+    /* r2dec proof: no individual construct is marked; 11 source obligations: 10 rendered, 1 elided, 0 refused; 4 statements rendered; the result is unproven (Written): 3 unproven-return carried; parameter 0 is unproven (NoClassEvidence) */
     {
         switch ((uint64_t)((uint64_t)arg0 & (uint64_t)3U)) {
         case 2:

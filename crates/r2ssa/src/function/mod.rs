@@ -1710,6 +1710,39 @@ impl SsaArtifact {
         &self.unobserved_merges
     }
 
+    /// The operands whose whole value `inst`'s output is, on the in-edges an observation reads: the
+    /// one edge set evidence of a value's type travels.
+    pub fn read_moves(
+        &self,
+        inst: crate::graph::InstId,
+    ) -> impl Iterator<Item = crate::graph::ValueId> + '_ {
+        self.graph().read_moves(inst, &self.unobserved_merges)
+    }
+
+    /// The operand that is a pointer wherever `inst`'s output is one. Beside a constant that
+    /// may be an address of static data, neither operand is known to be.
+    pub fn displaced_from(&self, inst: crate::graph::InstId) -> Option<crate::graph::ValueId> {
+        let (base, by) = self
+            .graph()
+            .displaced_from(inst, |value| self.literal(value))?;
+        (!by.is_some_and(|by| self.may_name_static_data(by))).then_some(base)
+    }
+
+    /// Whether `value` is a constant that may name static data.
+    fn may_name_static_data(&self, value: crate::graph::ValueId) -> bool {
+        (self.literal(value))
+            .is_some_and(|address| self.machine_context().may_name_static_data(address))
+    }
+
+    /// The constant `value` is proven to be.
+    fn literal(&self, value: crate::graph::ValueId) -> Option<u64> {
+        let (bits, _) = self
+            .decompile_prep_facts()
+            .views
+            .representative_constant(value)?;
+        Some(bits)
+    }
+
     /// Complete upstream-certified domain of pure values no program
     /// observation depends on.
     pub const fn unobserved_values(&self) -> &crate::dense::IdSet<crate::graph::ValueId> {
@@ -3154,6 +3187,7 @@ impl TrustedSsaArtifact {
                     .bind_source_string_literals(source.image().string_literals());
                 provisional_machine_context.bind_read_only(source.image().read_only());
                 provisional_machine_context.bind_load_base(source.image().load_base());
+                provisional_machine_context.bind_static_data(source.image().static_data());
                 provisional_machine_context
                     .bind_format_tails(blocks.as_slice(), source.image().immutable_literals());
                 provisional_machine_context.set_callee_statements(&callee_statements);
@@ -3413,6 +3447,7 @@ impl TrustedSsaArtifact {
         machine_context.bind_source_string_literals(source.image().string_literals());
         machine_context.bind_read_only(source.image().read_only());
         machine_context.bind_load_base(source.image().load_base());
+        machine_context.bind_static_data(source.image().static_data());
         machine_context.bind_format_tails(blocks.as_slice(), source.image().immutable_literals());
         machine_context.bind_data_structs(source.image());
         machine_context.bind_call_reads();

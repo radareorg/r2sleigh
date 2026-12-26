@@ -55,7 +55,7 @@
 
 use crate::dense::{Condensation, Csr, DenseId, IdMap, IdVec, Node};
 use crate::function::SSAFunction;
-use crate::graph::{SsaGraph, ValueId};
+use crate::graph::{InstId, InstPayload, SsaGraph, ValueId};
 use crate::op::{SSAOp, var_facts};
 use crate::value_table::VarId;
 use crate::var::SSAVar;
@@ -534,6 +534,126 @@ fn step_of<V>(op: &SSAOp<V>, facts: impl Fn(&V) -> (u32, Option<u64>)) -> Option
         }
         SSAOp::Piece { dst, lo, .. } if size(lo) < size(dst) => Some((dst, lo, Step::LowLane)),
         _ => None,
+    }
+}
+
+impl SsaGraph {
+    /// The operands whose whole value `inst`'s output is: each arm of a merge or a select, or a
+    /// same-width copy's source. Empty where the output is computed or any width differs.
+    pub fn moves(&self, inst: InstId) -> &[ValueId] {
+        self.moved(inst).1
+    }
+
+    /// The operand whose low bits are the low bits of `inst`'s output, the two of different widths.
+    pub fn resized_from(&self, inst: InstId) -> Option<ValueId> {
+        match step_of(self.op(inst)?, |value| var_facts(self.var(*value)))? {
+            (_, _, Step::Copy) => None,
+            (_, source, _) => Some(*source),
+        }
+    }
+
+    /// The operand that is a pointer wherever `inst`'s output is one, with the literal added to it:
+    /// the one beside a literal or a scaled index. `literal` is the constant a value is proven to be.
+    pub(crate) fn displaced_from(
+        &self,
+        inst: InstId,
+        literal: impl Fn(ValueId) -> Option<u64>,
+    ) -> Option<(ValueId, Option<ValueId>)> {
+        let scaled = |value: ValueId| {
+            let def = self.def_inst(self.copied_from(value));
+            match def.and_then(|inst| self.op(inst)) {
+                Some(SSAOp::IntMult { a, b, .. }) => {
+                    literal(*a).or(literal(*b)).is_some_and(|by| by > 1)
+                }
+                Some(SSAOp::IntLeft { b, .. }) => literal(*b).is_some_and(|by| by > 0),
+                _ => false,
+            }
+        };
+        let one_of =
+            |a: ValueId, b: ValueId, other: &dyn Fn(ValueId) -> bool| match (other(a), other(b)) {
+                (false, true) => Some((a, b)),
+                (true, false) => Some((b, a)),
+                _ => None,
+            };
+        match self.op(inst)? {
+            SSAOp::IntAdd { a, b, .. } => match one_of(*a, *b, &|value| literal(value).is_some()) {
+                Some((base, by)) => Some((base, Some(by))),
+                None => one_of(*a, *b, &scaled).map(|(base, _)| (base, None)),
+            },
+            SSAOp::IntSub { a: base, .. }
+            | SSAOp::PtrAdd { base, .. }
+            | SSAOp::PtrSub { base, .. } => Some((*base, None)),
+            // A mask that clears low bits alone rounds an address down.
+            SSAOp::IntAnd { dst, a, b } => {
+                let width =
+                    u64::MAX >> 64_u32.saturating_sub(self.var(*dst).size.saturating_mul(8));
+                let rounds = |mask: ValueId| {
+                    literal(mask).is_some_and(|mask| {
+                        let cleared = !mask & width;
+                        mask != 0 && cleared & cleared.wrapping_add(1) == 0
+                    })
+                };
+                one_of(*a, *b, &rounds).map(|(base, _)| (base, None))
+            }
+            _ => None,
+        }
+    }
+
+    /// The value `value` is a chain of copies of; itself where none defines it. A chain is no
+    /// longer than the values, which bounds a cycle of copies in code nothing enters.
+    pub fn copied_from(&self, mut value: ValueId) -> ValueId {
+        for _ in 0..self.values.len() {
+            let Some(copy) = self.def_inst(value).filter(|inst| self.op(*inst).is_some()) else {
+                break;
+            };
+            let [source] = self.moves(copy) else {
+                break;
+            };
+            value = *source;
+        }
+        value
+    }
+
+    /// [`Self::moves`], after the input position of the first.
+    fn moved(&self, inst: InstId) -> (usize, &[ValueId]) {
+        let inputs = self.inputs(inst);
+        let Some((payload, output)) =
+            (self.inst(inst)).and_then(|inst| Some((&inst.payload, inst.output?)))
+        else {
+            return (0, &[]);
+        };
+        let (first, moved) = match payload {
+            InstPayload::Phi { .. } => (0, inputs),
+            // The condition chooses the arm; it is no part of the value.
+            InstPayload::Op(SSAOp::Select(_)) => (1, inputs.get(1..).unwrap_or(&[])),
+            InstPayload::Op(op) => {
+                let copied = match step_of(op, |value| var_facts(self.var(*value))) {
+                    Some((_, source, Step::Copy)) => inputs.iter().position(|at| at == source),
+                    _ => None,
+                };
+                copied.map_or((0, &[][..]), |at| (at, &inputs[at..=at]))
+            }
+        };
+        let size = self.var(output).size;
+        match moved.iter().all(|value| self.var(*value).size == size) {
+            true => (first, moved),
+            false => (0, &[]),
+        }
+    }
+
+    /// [`Self::moves`] an observation reads: a value nothing observes is moved from nowhere, and an
+    /// arm no path reads is left out.
+    pub(crate) fn read_moves<'a>(
+        &'a self,
+        inst: InstId,
+        dead: &'a crate::deadphi::DeadPhis,
+    ) -> impl Iterator<Item = ValueId> + 'a {
+        let (first, moved) = self.moved(inst);
+        let output = self.inst(inst).and_then(|inst| inst.output);
+        let observed = output.is_some_and(|output| !dead.unobserved_values().contains(output));
+        (moved.iter().enumerate())
+            .filter(move |(at, _)| observed && dead.arm_read(inst, first + at))
+            .map(|(_, value)| *value)
     }
 }
 
@@ -1387,5 +1507,267 @@ mod tests {
             var_facts(&SSAVar::constant(0x1234, 8).renamed("not-a-constant")).1,
             Some(0x1234)
         );
+    }
+
+    /// The graph of `ops` in one block, with the instruction each lifted to.
+    fn moving(ops: Vec<R2ILOp>) -> SsaGraph {
+        let mut block = R2ILBlock::new(0x1000, 4);
+        ops.into_iter().for_each(|op| block.push(op));
+        SsaGraph::from_function(&prepared(&[block]))
+    }
+
+    /// The instruction whose operation `pick` admits.
+    fn one(graph: &SsaGraph, pick: impl Fn(&SSAOp<ValueId>) -> bool) -> InstId {
+        (graph.insts.iter())
+            .map(|inst| inst.id)
+            .find(|inst| graph.op(*inst).is_some_and(&pick))
+            .expect("the operation")
+    }
+
+    /// A select moves either arm and never its condition; a copy and a whole low part move their
+    /// source; a narrowing, a widening and a sum move nothing.
+    #[test]
+    fn an_operation_moves_the_operands_its_output_is() {
+        let (rax, rbx) = (Varnode::register(0, 8), Varnode::register(8, 8));
+        let unique = |at, size| Varnode::unique(at, size);
+        let graph = moving(vec![
+            R2ILOp::Select {
+                dst: unique(0x10, 1),
+                cond: Varnode::register(32, 1),
+                if_true: Varnode::register(0x90, 1),
+                if_false: Varnode::register(0x91, 1),
+            },
+            R2ILOp::Subpiece {
+                dst: unique(0x20, 8),
+                src: rax.clone(),
+                offset: 0,
+            },
+            R2ILOp::Copy {
+                dst: unique(0x28, 8),
+                src: unique(0x20, 8),
+            },
+            R2ILOp::IntAdd {
+                dst: unique(0x30, 8),
+                a: unique(0x28, 8),
+                b: rbx,
+            },
+            R2ILOp::Subpiece {
+                dst: unique(0x40, 4),
+                src: rax,
+                offset: 0,
+            },
+            R2ILOp::IntZExt {
+                dst: unique(0x50, 8),
+                src: unique(0x40, 4),
+            },
+        ]);
+        let select = one(&graph, |op| matches!(op, SSAOp::Select(_)));
+        assert_eq!(graph.moves(select), &graph.inputs(select)[1..]);
+        assert_eq!(graph.moves(select).len(), 2);
+        let whole = one(
+            &graph,
+            |op| matches!(op, SSAOp::Subpiece { dst, .. } if graph.var(*dst).size == 8),
+        );
+        assert_eq!(graph.moves(whole), graph.inputs(whole));
+        let copy = one(&graph, |op| matches!(op, SSAOp::Copy { .. }));
+        let copied = graph
+            .inst(copy)
+            .and_then(|inst| inst.output)
+            .expect("a copy");
+        assert_eq!(graph.copied_from(copied), graph.inputs(whole)[0]);
+        let add = one(&graph, |op| matches!(op, SSAOp::IntAdd { .. }));
+        let sum = graph.inst(add).and_then(|inst| inst.output).expect("a sum");
+        assert_eq!(graph.copied_from(sum), sum);
+        for still in [
+            add,
+            one(&graph, |op| matches!(op, SSAOp::IntZExt { .. })),
+            one(
+                &graph,
+                |op| matches!(op, SSAOp::Subpiece { dst, .. } if graph.var(*dst).size == 4),
+            ),
+        ] {
+            assert!(graph.moves(still).is_empty(), "{:?}", graph.op(still));
+        }
+    }
+
+    /// The operand each address computation displaces, and the literal it adds.
+    #[test]
+    fn a_displacement_keeps_the_operand_an_address_is_based_on() {
+        let (rax, rbx) = (Varnode::register(0, 8), Varnode::register(8, 8));
+        let unique = |at| Varnode::unique(at, 8);
+        let word = |bits| Varnode::constant(bits, 8);
+        let sum = |a: &Varnode, b: &Varnode| R2ILOp::IntAdd {
+            dst: unique(0x80),
+            a: a.clone(),
+            b: b.clone(),
+        };
+        let and = |mask| R2ILOp::IntAnd {
+            dst: unique(0x80),
+            a: rax.clone(),
+            b: word(mask),
+        };
+        let times = |by| R2ILOp::IntMult {
+            dst: unique(0x40),
+            a: rbx.clone(),
+            b: word(by),
+        };
+        let shifted = |by| R2ILOp::IntLeft {
+            dst: unique(0x40),
+            a: rbx.clone(),
+            b: word(by),
+        };
+        let index = unique(0x40);
+        // The operations, and the base's operand with the literal's.
+        let cases = [
+            (vec![sum(&rax, &word(8))], Some((0, Some(1)))),
+            (vec![sum(&word(8), &rax)], Some((1, Some(0)))),
+            (vec![sum(&word(8), &word(16))], None),
+            (vec![sum(&rax, &rbx)], None),
+            (vec![times(4), sum(&rax, &index)], Some((0, None))),
+            (vec![times(4), sum(&index, &rax)], Some((1, None))),
+            (vec![times(4), sum(&index, &index)], None),
+            (vec![times(1), sum(&rax, &index)], None),
+            (vec![shifted(2), sum(&rax, &index)], Some((0, None))),
+            (vec![shifted(0), sum(&rax, &index)], None),
+            (vec![and(!7)], Some((0, None))),
+            (vec![and(7)], None),
+            (vec![and(0)], None),
+            (vec![and(!0x10)], None),
+            (
+                vec![R2ILOp::IntAnd {
+                    dst: Varnode::unique(0x80, 4),
+                    a: Varnode::unique(0x20, 4),
+                    b: Varnode::constant(0xffff_fff8, 4),
+                }],
+                Some((0, None)),
+            ),
+            (
+                vec![R2ILOp::IntSub {
+                    dst: unique(0x80),
+                    a: rax.clone(),
+                    b: rbx.clone(),
+                }],
+                Some((0, None)),
+            ),
+            (
+                vec![R2ILOp::IntXor {
+                    dst: unique(0x80),
+                    a: rax.clone(),
+                    b: word(8),
+                }],
+                None,
+            ),
+        ];
+        for (ops, base) in cases {
+            let shown = format!("{ops:?}");
+            let graph = moving(ops);
+            let last = (graph.insts.iter())
+                .rfind(|inst| graph.op(inst.id).is_some_and(|op| op.dst().is_some()))
+                .expect("an operation");
+            let inputs = graph.inputs(last.id);
+            let literal = |value| graph.var(value).constant_bits();
+            let expected = base
+                .map(|(base, by): (usize, Option<usize>)| (inputs[base], by.map(|by| inputs[by])));
+            assert_eq!(graph.displaced_from(last.id, literal), expected, "{shown}");
+        }
+    }
+
+    /// An index into static data stays one through a copy and a displacement, and through nothing
+    /// else computed from it.
+    #[test]
+    fn an_index_into_static_data_is_carried_by_what_moves_or_displaces_it() {
+        let unique = |at| Varnode::unique(at, 8);
+        let word = |bits| Varnode::constant(bits, 8);
+        let rax = Varnode::register(0, 8);
+        let mut block = r2il::R2ILBlock::new(0x1000, 4);
+        let sum = |dst, a, b| R2ILOp::IntAdd { dst, a, b };
+        let ops = [
+            R2ILOp::Copy {
+                dst: unique(0x10),
+                src: word(0x9000),
+            },
+            sum(unique(0x20), rax.clone(), unique(0x10)),
+            R2ILOp::Copy {
+                dst: unique(0x30),
+                src: unique(0x20),
+            },
+            sum(unique(0x40), unique(0x30), word(8)),
+            R2ILOp::IntXor {
+                dst: unique(0x50),
+                a: unique(0x40),
+                b: rax.clone(),
+            },
+            sum(unique(0x60), rax, word(8)),
+        ];
+        let graph = moving(ops.to_vec());
+        ops.into_iter().for_each(|op| block.push(op));
+        let mut machine = crate::machine_context::SourceMachineContext::from_blocks(&[block], None);
+        machine.bind_static_data(&[(0x9000, 0x9100)]);
+        let views = ValueViews::of_graph(&graph);
+        let unproven = crate::memory_places::static_data_indexes(&graph, &views, &machine);
+        assert_eq!(unproven, crate::dense::IdSet::default());
+        machine.bind_load_base(r2abi::statement::LoadBase::Linked);
+        let indexes = crate::memory_places::static_data_indexes(&graph, &views, &machine);
+        let carried = (graph.insts.iter())
+            .filter_map(|inst| Some(indexes.contains(graph.op(inst.id)?.dst().copied()?)))
+            .collect::<Vec<_>>();
+        assert_eq!(carried, [false, true, true, true, false, false]);
+    }
+
+    /// A value resized is its low bits'; one of the same width is moved.
+    #[test]
+    fn a_resized_value_is_the_low_bits_of_its_source() {
+        let resized = |dst: u32, op: fn(Varnode, Varnode) -> R2ILOp| {
+            let graph = moving(vec![op(
+                Varnode::unique(0x40, dst),
+                Varnode::register(0, 8),
+            )]);
+            graph.resized_from(graph.insts[0].id) == Some(graph.inputs(graph.insts[0].id)[0])
+        };
+        let copy: fn(Varnode, Varnode) -> R2ILOp = |dst, src| R2ILOp::Copy { dst, src };
+        let extend: fn(Varnode, Varnode) -> R2ILOp = |dst, src| R2ILOp::IntZExt { dst, src };
+        let low: fn(Varnode, Varnode) -> R2ILOp = |dst, src| R2ILOp::Subpiece {
+            dst,
+            src,
+            offset: 0,
+        };
+        let high: fn(Varnode, Varnode) -> R2ILOp = |dst, src| R2ILOp::Subpiece {
+            dst,
+            src,
+            offset: 4,
+        };
+        assert!(resized(16, extend));
+        assert!(!resized(8, copy));
+        assert!(resized(4, low));
+        assert!(!resized(4, high));
+    }
+
+    /// A merge moves each arm, and a chain of copies stops at it.
+    #[test]
+    fn a_merge_moves_each_arm_and_ends_a_chain_of_copies() {
+        let (rax, rbx) = (Varnode::register(0, 8), Varnode::register(8, 8));
+        let mut test = R2ILBlock::new(0x1000, 4);
+        test.push(R2ILOp::CBranch {
+            target: Varnode::constant(0x1008, 8),
+            cond: Varnode::register(32, 1),
+        });
+        let mut skipped = R2ILBlock::new(0x1004, 4);
+        skipped.push(R2ILOp::Copy {
+            dst: rax.clone(),
+            src: rbx,
+        });
+        let mut join = R2ILBlock::new(0x1008, 4);
+        join.push(R2ILOp::IntNot {
+            dst: Varnode::unique(0x10, 8),
+            src: rax,
+        });
+        let graph = SsaGraph::from_function(&prepared(&[test, skipped, join]));
+        let read = one(&graph, |op| matches!(op, SSAOp::IntNot { .. }));
+        let merged = graph.inputs(read)[0];
+        let phi = graph.def_inst(merged).expect("a merge");
+        assert!(graph.op(phi).is_none());
+        assert_eq!(graph.moves(phi), graph.inputs(phi));
+        assert_eq!(graph.moves(phi).len(), 2);
+        assert_eq!(graph.copied_from(merged), merged);
     }
 }

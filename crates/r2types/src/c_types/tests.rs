@@ -1,15 +1,14 @@
 //! The C-type fact's rules: the class's type, holding, agreement, precedence and the joins.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use r2il::{R2ILBlock, R2ILOp, Varnode};
 use r2source::Basis;
 use r2ssa::{MachineSignedness, MachineType, ValueId};
 
 use super::*;
-use crate::signedness::ScalarSignednessEvidence::{Signed, Unsigned};
-use crate::{CTypeLike, Signedness};
+use crate::{CTypeLike, SignFact, Signedness};
 
 fn integer(width_bits: u32) -> MachineType {
     MachineType::Integer {
@@ -333,22 +332,19 @@ fn each_origin_maps_to_the_basis_that_grades_it() {
 
 #[test]
 fn the_body_seeds_a_sign_and_a_pointer() {
-    let set = |signs: &[crate::signedness::ScalarSignednessEvidence]| {
-        signs.iter().copied().collect::<BTreeSet<_>>()
-    };
+    let signs = |signed, unsigned| Signs::of(SignFact::of(signed, unsigned));
     let decoded = Origin::Body(Basis::Decoded);
-    assert_eq!(sign_seed(Signs::of(None), 64), None);
-    assert_eq!(sign_seed(Signs::of(Some(&set(&[Signed]))), 24), None);
-    assert_eq!(sign_seed(Signs::of(Some(&set(&[]))), 64), None);
+    assert_eq!(sign_seed(signs(false, false), 64), None);
+    assert_eq!(sign_seed(signs(true, false), 24), None);
     assert_eq!(
-        sign_seed(Signs::of(Some(&set(&[Signed]))), 64),
+        sign_seed(signs(true, false), 64),
         Some(seed(CTypeLike::i64(), decoded))
     );
     assert_eq!(
-        sign_seed(Signs::of(Some(&set(&[Unsigned]))), 8),
+        sign_seed(signs(false, true), 8),
         Some(seed(CTypeLike::u8(), decoded))
     );
-    let both = sign_seed(Signs::of(Some(&set(&[Signed, Unsigned]))), 32);
+    let both = sign_seed(signs(true, true), 32);
     assert_eq!(
         both,
         Some(Seed {

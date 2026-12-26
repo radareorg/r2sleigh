@@ -60,7 +60,7 @@ are typed by `ProgramDataObjectTypeFacts`, which is r2types'. Layout reconciliat
 ## What r2types already computes
 
 - **Per-value evidence, discarded.** `SolvedFunction` (`function_facts/mod.rs:1351`) holds `signedness`, from
-  `infer_scalar_signedness` (`signedness.rs:22`): sign-seeding operations flowed back through same-width aliases
+  `ClassEvidence` (`class_evidence.rs`): sign-seeding operations flowed back through same-width aliases
   and merges, `O(ops + aliases)`. It also holds `evidence: EvidenceTypes` (`evidence.rs:47`), whose `value_types`
   is the solver's type per `ValueId` from call-site prototypes, certified access widths and SSA identities. Both
   are crate-private. They only enrich the parameter rows (`function_facts/mod.rs:2480-2520`,
@@ -118,7 +118,7 @@ class), or `NotHeld` (the stated type does not hold the class's bits; the refuse
 
 **Precedence.** The strongest grade wins (`Basis::grade`). Equal grades that disagree give `Conflict`. A
 `CitedRow` or `Interface` type reaches a value only through an exact copy, merge or call boundary: the edges
-`infer_scalar_signedness` already follows, and the solver's equality classes.
+`ClassEvidence` already follows, and the solver's equality classes.
 
 **How a class's bits relate to the type (OR23).** A type T *holds* a class κ when every bit pattern κ can hold is
 exactly one value of T, and C's conversions between T and the unsigned integer of κ's width carry that value back

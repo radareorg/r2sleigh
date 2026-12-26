@@ -61,6 +61,11 @@ impl ProgramExtents {
         Self { ranges: merged }
     }
 
+    /// The ranges, half-open and ascending.
+    pub fn ranges(&self) -> &[(u64, u64)] {
+        &self.ranges
+    }
+
     /// Whether a loaded section holds this address.
     pub fn holds(&self, address: u64) -> bool {
         let after = self.ranges.partition_point(|(start, _)| *start <= address);
@@ -124,5 +129,19 @@ pub fn sanitize_c_identifier(name: &str) -> Option<String> {
         None
     } else {
         Some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ProgramExtents;
+
+    /// The stated ranges are the ones an address is held by.
+    #[test]
+    fn extents_state_the_ranges_they_hold() {
+        let extents = ProgramExtents::new([(0x30, 0x40), (0x10, 0x20)]);
+        assert_eq!(extents.ranges(), [(0x10, 0x20), (0x30, 0x40)]);
+        assert!(extents.holds(0x10) && !extents.holds(0x20));
+        assert!(ProgramExtents::none().ranges().is_empty());
     }
 }

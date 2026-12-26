@@ -2604,10 +2604,11 @@ fn a_callee_signature_spells_an_unread_parameter_at_its_interface_carrier() {
     )
     .expect("a request");
     let analysis = crate::build_source_owned_type_analysis(request).expect("an analysis");
-    let word = crate::unstated_word(32);
+    // No use states either parameter's class, so each is its carrier unproven (B4).
+    let unproven = crate::unproven_parameter(32);
     let expected = crate::FunctionType {
         return_type: CTypeLike::Void,
-        params: vec![word.clone(), word],
+        params: vec![unproven.clone(), unproven],
         result_basis: r2source::Basis::Certified,
         bases: vec![r2source::Basis::CarrierWidth; 2],
         variadic: false,
@@ -3440,15 +3441,23 @@ fn solved_against(source: &r2ssa::SsaArtifact, slots: [(CTypeLike, r2source::Bas
         .expect("p's row");
     let ty = solved.evidence.value_type(entry).cloned();
     let recovered = [None, ty.clone()].map(|existing| recovered_row(source, &solved, existing));
-    Handed { row, ty, recovered }
+    let typed = solved.recovered_parameter(source, 0, 64).0;
+    Handed {
+        row,
+        ty,
+        recovered,
+        typed,
+    }
 }
 
-/// What [`handed_to_two_callees`] reads of `p`: its exact row, its solved type, and the rows the
+/// What [`handed_to_two_callees`] reads of `p`: its exact row, solved type, and the rows the
 /// recovered path gives it where the signature spells nothing and where it spells `ty`.
 struct Handed {
     row: crate::ParameterType,
     ty: Option<CTypeLike>,
     recovered: [Option<crate::ParameterType>; 2],
+    /// The type the recovered path spells.
+    typed: CTypeLike,
 }
 
 /// The row the recovered path gives parameter 0 where the signature already spells `existing`.
@@ -3469,7 +3478,7 @@ fn recovered_row(
         merged_signature: Some(signature),
         ..FunctionTypeFacts::default()
     });
-    facts.apply_recovered_evidence_types(source, &solved.evidence, 64);
+    facts.apply_recovered_parameter_types(source, solved, 64);
     facts.types.parameter_types.row(0).cloned()
 }
 
@@ -3499,7 +3508,7 @@ fn an_unproven_slot_bounds_its_argument_as_doubt_of_its_width() {
         unspelled.as_ref().map(spelled),
         Some((pointer.clone(), None))
     );
-    assert_eq!(spelled_already, None, "a spelled pointer is not restated");
+    assert_eq!(spelled_already, unspelled, "one row wherever it is spelled");
     // Doubt alone: the carrier unproven, the cause named on every path, never the unstated word.
     let handed = handed_to_two_callees([
         (unproven.clone(), CarrierWidth),
@@ -3532,13 +3541,192 @@ fn an_unproven_slot_bounds_its_argument_as_doubt_of_its_width() {
     assert_eq!(spelled(&handed.row), (unproven.clone(), Some(IntegerBound)));
     let handed = handed_to_two_callees([(pointer, CarrierWidth), (long, CarrierWidth)]);
     assert_eq!(handed.ty, None);
-    assert_eq!(spelled(&handed.row), (unproven, Some(ClassConflict)));
-    // The unstated word still bounds nothing and refuses nothing (D265).
+    assert_eq!(
+        spelled(&handed.row),
+        (unproven.clone(), Some(ClassConflict))
+    );
+    // The unstated word still bounds nothing, so the row proves no class and is never the word (B4).
     let word = crate::unstated_word(64);
-    let handed =
-        handed_to_two_callees([(word.clone(), CarrierWidth), (word.clone(), CarrierWidth)]);
+    let handed = handed_to_two_callees([(word.clone(), CarrierWidth), (word, CarrierWidth)]);
     assert_eq!(handed.ty, None);
-    assert_eq!(spelled(&handed.row), (word, None));
+    let top = Some(crate::PointerRefusal::NoClassEvidence);
+    assert_eq!(spelled(&handed.row), (unproven, top));
+}
+
+/// A callee slot declared a pointer to code types its argument as that pointer (D262); a slot
+/// declared a float types it no integer.
+#[test]
+fn a_code_pointer_slot_is_no_integer() {
+    use r2source::Basis::Declared;
+    let code = CTypeLike::Function {
+        ret: Box::new(CTypeLike::Void),
+        params: Box::new([CTypeLike::Pointer(Box::new(CTypeLike::Void))]),
+    };
+    let word = crate::unstated_word(64);
+    let handed = handed_to_two_callees([(code.clone(), Declared), (word.clone(), Declared)]);
+    assert_eq!(handed.row.ty, crate::SlotType::Pointer(code, Declared));
+    assert_eq!(handed.row.refused, None);
+    let handed = handed_to_two_callees([(CTypeLike::Float(64), Declared), (word, Declared)]);
+    assert_eq!(handed.row.ty.spelled(), crate::unproven_parameter(64));
+}
+
+/// Declared slots of two classes prove neither, in either order: an integer slot does not hide a
+/// slot declared a pointer to code (B4). Two integer slots stay an integer.
+#[test]
+fn declared_slots_of_two_classes_prove_neither() {
+    use r2source::Basis::Declared;
+    let code = CTypeLike::Function {
+        ret: Box::new(CTypeLike::Void),
+        params: Box::new([CTypeLike::int(32)]),
+    };
+    let (long, float) = (CTypeLike::uint(64), CTypeLike::Float(64));
+    for (a, b) in [(&code, &long), (&code, &float), (&float, &long)] {
+        for slots in [[a, b], [b, a]] {
+            let handed = handed_to_two_callees(slots.map(|ty| (ty.clone(), Declared)));
+            assert_eq!(handed.row.ty.spelled(), crate::unproven_parameter(64));
+            let refused = Some(crate::PointerRefusal::IntegerBound);
+            assert_eq!(handed.row.refused, refused, "{slots:?}");
+        }
+    }
+    let handed = handed_to_two_callees([(long.clone(), Declared), (long, Declared)]);
+    assert_eq!(handed.row.ty.spelled(), crate::unstated_word(64));
+}
+
+/// Two integer slots of opposite signs are one integer of no stated sign, never a class conflict
+/// (D265).
+#[test]
+fn a_sign_conflict_is_still_an_integer() {
+    let slots = [CTypeLike::int(64), CTypeLike::uint(64)];
+    let handed = handed_to_two_callees(slots.map(|ty| (ty, r2source::Basis::CarrierWidth)));
+    assert_eq!(handed.ty, None);
+    assert_eq!(handed.row.ty.spelled(), crate::unstated_word(64));
+    assert_eq!(handed.row.refused, None);
+}
+
+/// Bounds with no common type still agree on a class or on none: two pointees are a pointer, and a
+/// record agrees with no scalar.
+#[test]
+fn a_conflict_keeps_the_class_its_bounds_agree_on() {
+    use crate::PointerRefusal::{ClassConflict, PointeeConflict};
+    let to = |ty| CTypeLike::Pointer(Box::new(ty));
+    let (signed, unsigned) = (to(CTypeLike::int(8)), to(CTypeLike::uint(8)));
+    for (slots, cause) in [
+        ([signed, unsigned.clone()], PointeeConflict),
+        ([unsigned, CTypeLike::uint(64)], ClassConflict),
+        (
+            [CTypeLike::Struct("s".into()), CTypeLike::uint(64)],
+            ClassConflict,
+        ),
+    ] {
+        let handed = handed_to_two_callees(slots.map(|ty| (ty, r2source::Basis::CarrierWidth)));
+        assert_eq!(handed.ty, None, "{cause:?}");
+        assert_eq!(handed.row.ty.spelled(), crate::unproven_parameter(64));
+        assert_eq!(handed.row.refused, Some(cause), "{cause:?}");
+    }
+}
+
+/// Two formals ordered unsigned before a branch, one at a pointer's width and one at four bytes:
+/// both state the sign, only the narrower proves an integer, and only it bounds the solve.
+#[test]
+fn an_unsigned_compare_proves_an_integer_only_below_a_pointer() {
+    let spec = |index: u32, offset| {
+        let slot = r2source::SourceSlot::integer(index);
+        r2ssa::SourceAbiParameterSpec::new(index, reg8(offset), slot)
+    };
+    let interface = r2ssa::SourceFunctionInterface::new_exact(
+        b"unsigned-compares".to_vec(),
+        r2source::ConventionId::SysVAmd64,
+        [spec(0, 0), spec(1, 8)],
+        r2ssa::SourceFunctionReturn::Void,
+        [],
+    )
+    .and_then(|interface| interface.with_stack_pointer_storage(reg8(16)))
+    .and_then(|interface| interface.with_return_address_storage(reg8(24)))
+    .expect("exact source interface");
+    let mut arch = r2il::ArchSpec::new("x86-64");
+    for (name, offset) in [("rdi", 0), ("rsi", 8), ("rsp", 16), ("rip", 24)] {
+        arch.add_register(r2il::RegisterDef::new(name, offset, 8));
+    }
+    let mut entry = r2il::R2ILBlock::new(0x1000, 4);
+    for (dst, offset, size) in [(0x100, 0, 8), (0x108, 8, 4)] {
+        entry.push(r2il::R2ILOp::IntLess {
+            dst: r2il::Varnode::unique(dst, 1),
+            a: r2il::Varnode::register(offset, size),
+            b: r2il::Varnode::constant(10, size),
+        });
+    }
+    entry.push(r2il::R2ILOp::BoolAnd {
+        dst: r2il::Varnode::unique(0x110, 1),
+        a: r2il::Varnode::unique(0x100, 1),
+        b: r2il::Varnode::unique(0x108, 1),
+    });
+    entry.push(r2il::R2ILOp::CBranch {
+        target: r2il::Varnode::constant(0x1008, 8),
+        cond: r2il::Varnode::unique(0x110, 1),
+    });
+    let blocks = [
+        entry,
+        r2il::R2ILBlock::new(0x1004, 4),
+        r2il::R2ILBlock::new(0x1008, 4),
+    ];
+    let arch = r2ssa::Arch::from(arch);
+    let source = r2ssa::SsaArtifact::for_decompile_with_interface(&blocks, Some(&arch), interface)
+        .expect("prepared source");
+    let solved = SolvedFunction::of(&source, &BTreeMap::new(), 64);
+    let seeds = |index, bits| {
+        let uses = solved.evidence.uses().formal(index, bits);
+        use crate::class_evidence::Evidence;
+        (
+            uses.has(Evidence::UNSIGNED) && !uses.has(Evidence::SIGNED),
+            uses.has(Evidence::INTEGER),
+        )
+    };
+    assert_eq!(seeds(0, 64), (true, false));
+    assert_eq!(seeds(1, 32), (true, true));
+    let wide = source.facts().boundaries.parameters[&0]
+        .value()
+        .expect("a register formal");
+    assert_eq!(solved.evidence.value_type(wide), None);
+}
+
+/// A slot's sign types an integer only where the body states none, and a slot's name only in the
+/// class the row has.
+#[test]
+fn a_recovered_row_takes_its_slots_name_and_sign() {
+    let recovered = |ty: CTypeLike| {
+        let slot = (ty, r2source::Basis::CarrierWidth);
+        handed_to_two_callees([slot.clone(), slot]).typed
+    };
+    let int64 = CTypeLike::Int {
+        bits: 64,
+        signedness: crate::Signedness::Signed,
+    };
+    assert_eq!(recovered(int64.clone()), int64);
+    // A slot's sign types no parameter another slot types a pointer.
+    let pointer = CTypeLike::Pointer(Box::new(CTypeLike::Struct("node".into())));
+    let widths = r2source::Basis::CarrierWidth;
+    let both = handed_to_two_callees([(pointer, widths), (int64, widths)]);
+    assert_eq!(both.typed, crate::unproven_parameter(64));
+    let named = CTypeLike::Enum("mode".into());
+    assert_eq!(recovered(named.clone()), named);
+}
+
+/// Pointers to code of two prototypes have no common pointee, and two of one prototype have it.
+#[test]
+fn two_prototypes_are_two_pointees() {
+    use crate::PointerRefusal::{PointeeConflict, PointerUncertified};
+    let code = |params: Vec<CTypeLike>| CTypeLike::Function {
+        ret: Box::new(CTypeLike::Void),
+        params: params.into_boxed_slice(),
+    };
+    let (one, none) = (code(vec![CTypeLike::uint(32)]), code(vec![]));
+    for (slots, cause) in [
+        ([one.clone(), one.clone()], PointerUncertified),
+        ([one, none], PointeeConflict),
+    ] {
+        let handed = handed_to_two_callees(slots.map(|ty| (ty, r2source::Basis::CarrierWidth)));
+        assert_eq!(handed.row.refused, Some(cause));
+    }
 }
 
 /// The blocks of `f(p) { g(p); v = p; if (!p) v = *0x3000; h(v); }`.

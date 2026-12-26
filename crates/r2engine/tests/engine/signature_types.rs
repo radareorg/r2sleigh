@@ -17,8 +17,9 @@ fn header_and_types(code: &'static [u8]) -> (String, Vec<CTypeLike>) {
     (text, types.collect())
 }
 
-fn word(bits: u32) -> CTypeLike {
-    r2types::unstated_word(bits)
+/// A slot whose uses prove no class: its carrier unproven, never the word (B4).
+fn unproven(bits: u32) -> CTypeLike {
+    r2types::unproven_parameter(bits)
 }
 
 /// gcc -O2 `int sdiv7(int x) { return x / 7; }`: the lane is sign-extended and shifted
@@ -57,9 +58,9 @@ const ADDS: &[u8] = &[
 #[test]
 fn an_added_parameter_states_no_sign() {
     let (text, types) = header_and_types(ADDS);
-    assert_eq!(types, [word(32), word(32)], "{text}");
+    assert_eq!(types, [unproven(32), unproven(32)], "{text}");
     assert!(
-        text.contains("(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1)"),
+        text.contains("(r2sleigh_unproven_u32 arg0, r2sleigh_unproven_u32 arg1)"),
         "{text}"
     );
 }
@@ -75,8 +76,8 @@ const MASKED: &[u8] = &[
 #[test]
 fn a_parameter_masked_to_one_bit_is_as_wide_as_the_and() {
     let (text, types) = header_and_types(MASKED);
-    assert_eq!(types.first(), Some(&word(32)), "{text}");
-    assert!(text.contains("(r2sleigh_word_u32 arg0,"), "{text}");
+    assert_eq!(types.first(), Some(&unproven(32)), "{text}");
+    assert!(text.contains("(r2sleigh_unproven_u32 arg0,"), "{text}");
 }
 
 /// `mov eax, edi; shr eax, 31`: gcc's signed division by a power of two reads the sign bit this
@@ -91,7 +92,7 @@ const SIGN_BIT: &[u8] = &[
 #[test]
 fn a_logical_shift_by_the_sign_bit_states_no_sign() {
     let (text, types) = header_and_types(SIGN_BIT);
-    assert_eq!(types, [word(32)], "{text}");
+    assert_eq!(types, [unproven(32)], "{text}");
     assert!(!text.contains("uint32_t arg0"), "{text}");
 }
 

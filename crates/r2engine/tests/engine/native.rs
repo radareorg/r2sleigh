@@ -266,6 +266,10 @@ impl AloneProgram for Fixture {
     fn import_at(&self, _vaddr: u64) -> Option<r2abi::SymbolName> {
         None
     }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
+    }
 }
 
 impl Program for Fixture {}
@@ -312,6 +316,10 @@ impl AloneProgram for Halting {
     fn import_at(&self, vaddr: u64) -> Option<r2abi::SymbolName> {
         self.fixture.import_at(vaddr)
     }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
+    }
 }
 
 impl Program for Halting {}
@@ -343,7 +351,11 @@ fn a_function_is_decompiled_from_bytes_alone() {
         .iter()
         .map(|(ty, _)| ty.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(types, ["r2sleigh_word_u32", "r2sleigh_word_u32"], "{text}");
+    assert_eq!(
+        types,
+        ["r2sleigh_unproven_u32", "r2sleigh_unproven_u32"],
+        "{text}"
+    );
     let returned = text
         .lines()
         .find(|line| line.trim_start().starts_with("return"))
@@ -384,7 +396,7 @@ fn a_call_is_rendered_from_the_callee_body() {
         response
             .output
             .text()
-            .contains("r2sleigh_result_u32 fcn_100a(r2sleigh_word_u32, r2sleigh_word_u32)"),
+            .contains("r2sleigh_result_u32 fcn_100a(r2sleigh_unproven_u32, r2sleigh_unproven_u32)"),
         "{}",
         response.output
     );
@@ -434,6 +446,10 @@ impl AloneProgram for PanickingCallee {
 
     fn import_at(&self, _vaddr: u64) -> Option<r2abi::SymbolName> {
         None
+    }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
     }
 }
 
@@ -667,6 +683,10 @@ impl AloneProgram for Importing {
     fn import_at(&self, vaddr: u64) -> Option<r2abi::SymbolName> {
         (vaddr == 0x100a).then(|| r2abi::SymbolName::new("strlen"))
     }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
+    }
 }
 
 impl Program for Importing {}
@@ -684,7 +704,9 @@ fn a_staged_call_to_a_carried_callee_is_declared_at_its_carriers_widths() {
     let response = decompile(&target, &program, BASE).expect("decompile");
     let text = response.output.text();
     assert!(
-        text.contains("r2sleigh_result_u32 fcn_100a(r2sleigh_word_u32, r2sleigh_word_u32);"),
+        text.contains(
+            "r2sleigh_result_u32 fcn_100a(r2sleigh_unproven_u32, r2sleigh_unproven_u32);"
+        ),
         "{text}"
     );
     assert!(text.contains("r2sleigh_result_u32 caller("), "{text}");
@@ -807,6 +829,10 @@ impl AloneProgram for Texts {
     fn import_at(&self, vaddr: u64) -> Option<r2abi::SymbolName> {
         (vaddr == 0x1018).then(|| r2abi::SymbolName::new("strlen"))
     }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
+    }
 }
 
 impl Program for Texts {}
@@ -891,6 +917,10 @@ impl AloneProgram for PagedText {
     fn import_at(&self, vaddr: u64) -> Option<r2abi::SymbolName> {
         (vaddr == 0x1018).then(|| r2abi::SymbolName::new("strlen"))
     }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
+    }
 }
 
 impl Program for PagedText {}
@@ -971,6 +1001,10 @@ impl AloneProgram for HalfWords {
 
     fn import_at(&self, _vaddr: u64) -> Option<r2abi::SymbolName> {
         None
+    }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
     }
 }
 
@@ -1056,6 +1090,10 @@ impl AloneProgram for MangledImporting {
 
     fn import_at(&self, vaddr: u64) -> Option<r2abi::SymbolName> {
         (vaddr == 0x100a).then(|| r2abi::SymbolName::new("_ZNSo9_M_insertImEERSoT_"))
+    }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
     }
 }
 
@@ -1172,6 +1210,10 @@ impl AloneProgram for CallsImport {
 
     fn import_at(&self, vaddr: u64) -> Option<r2abi::SymbolName> {
         (vaddr == 0x1020).then(|| r2abi::SymbolName::new(self.name))
+    }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
     }
 }
 
@@ -1394,6 +1436,10 @@ impl AloneProgram for Globals {
     fn import_at(&self, _vaddr: u64) -> Option<r2abi::SymbolName> {
         None
     }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
+    }
 }
 
 impl Program for Globals {}
@@ -1463,7 +1509,7 @@ fn a_function_is_decompiled_on_aarch64_too() {
     let text = response.output.text();
     let parameters = common::parameters(text);
     assert_eq!(parameters.len(), 1, "{text}");
-    assert_eq!(parameters[0].0, "r2sleigh_word_u64", "{text}");
+    assert_eq!(parameters[0].0, "r2sleigh_unproven_u64", "{text}");
     let returned = text
         .lines()
         .find(|line| line.trim_start().starts_with("return"))
@@ -1931,6 +1977,10 @@ impl AloneProgram for Metered {
     fn control(&self) -> r2engine::EngineExecutionControl {
         self.control.clone()
     }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
+    }
 }
 
 impl Program for Metered {}
@@ -2384,6 +2434,10 @@ impl AloneProgram for WithSink {
 
     fn import_at(&self, _vaddr: u64) -> Option<r2abi::SymbolName> {
         None
+    }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
     }
 }
 
@@ -2854,6 +2908,10 @@ impl AloneProgram for Unbounded {
 
     fn import_at(&self, _vaddr: u64) -> Option<r2abi::SymbolName> {
         None
+    }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
     }
 }
 
@@ -3463,7 +3521,7 @@ fn a_value_no_statement_assigns_is_named_on_the_proof_line() {
     // rsi is the second parameter, read by name, and rdi below it a hole: no
     // argument slot is read without a parameter (D165's rule 2).
     assert!(
-        text.contains("entry_and_argument(r2sleigh_unread_u64 arg0, r2sleigh_word_u64 arg1)"),
+        text.contains("entry_and_argument(r2sleigh_unread_u64 arg0, r2sleigh_unproven_u64 arg1)"),
         "{text}"
     );
     assert!(!proof.contains("argument slot"), "{text}");
@@ -3747,6 +3805,10 @@ impl AloneProgram for TailToRand {
     fn import_at(&self, vaddr: u64) -> Option<r2abi::SymbolName> {
         (vaddr == 0x1010).then(|| r2abi::SymbolName::new("rand"))
     }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
+    }
 }
 
 impl Program for TailToRand {}
@@ -3836,6 +3898,10 @@ impl AloneProgram for WideOrTail {
 
     fn import_at(&self, vaddr: u64) -> Option<r2abi::SymbolName> {
         (vaddr == 0x1020).then(|| r2abi::SymbolName::new("rand"))
+    }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
     }
 }
 
@@ -4350,7 +4416,7 @@ const CLEAR_LOW_BIT: &[u8] = &[
 fn an_and_that_clears_one_bit_takes_the_whole_argument() {
     let text = rendered(CLEAR_LOW_BIT, "clear_low_bit");
     assert!(
-        text.starts_with("r2sleigh_result_u64 clear_low_bit(r2sleigh_word_u64 "),
+        text.starts_with("r2sleigh_result_u64 clear_low_bit(r2sleigh_unproven_u64 "),
         "{text}"
     );
     run_rendered(
@@ -4396,7 +4462,7 @@ const AARCH64_MASK_24_OF_W0: &[u8] = &[
 fn an_and_that_keeps_three_bytes_takes_the_four_byte_lane() {
     let text = rendered(MASK_24_OF_EDI, "mask24_of_edi");
     assert!(
-        text.starts_with("r2sleigh_result_u32 mask24_of_edi(r2sleigh_word_u32 "),
+        text.starts_with("r2sleigh_result_u32 mask24_of_edi(r2sleigh_unproven_u32 "),
         "{text}"
     );
     run_rendered(
@@ -4418,7 +4484,7 @@ fn an_and_that_keeps_three_bytes_takes_the_four_byte_lane() {
 
     let text = rendered(MASK_24_OF_RDI, "mask24_of_rdi");
     assert!(
-        text.starts_with("r2sleigh_result_u64 mask24_of_rdi(r2sleigh_word_u64 "),
+        text.starts_with("r2sleigh_result_u64 mask24_of_rdi(r2sleigh_unproven_u64 "),
         "{text}"
     );
     run_rendered(
@@ -4443,7 +4509,7 @@ fn an_and_that_keeps_three_bytes_takes_the_four_byte_lane() {
         "mask24_of_w0",
     );
     assert!(
-        text.starts_with("r2sleigh_result_u32 mask24_of_w0(r2sleigh_word_u32 "),
+        text.starts_with("r2sleigh_result_u32 mask24_of_w0(r2sleigh_unproven_u32 "),
         "{text}"
     );
     run_rendered(
@@ -4647,7 +4713,9 @@ fn an_and_that_keeps_six_or_seven_bytes_takes_the_whole_register() {
     ] {
         let text = rendered_on(&machine, bytes, name);
         assert!(
-            text.starts_with(&format!("r2sleigh_result_u64 {name}(r2sleigh_word_u64 ")),
+            text.starts_with(&format!(
+                "r2sleigh_result_u64 {name}(r2sleigh_unproven_u64 "
+            )),
             "{text}"
         );
         run_rendered(
@@ -4820,7 +4888,7 @@ fn a_packed_extension_of_an_argument_takes_the_argument() {
     assert_packed_extension_rendered(&text);
     // The packed result is left in XMM0, a written float lane no reading call decides (D200).
     assert!(
-        text.starts_with("r2sleigh_result_u64 sign_extend_argument(r2sleigh_word_u32 "),
+        text.starts_with("r2sleigh_result_u64 sign_extend_argument(r2sleigh_unproven_u32 "),
         "{text}"
     );
     run_rendered(
@@ -5314,6 +5382,10 @@ impl AloneProgram for ImportCaller {
     /// No prototype table declares this name, so nothing says what it touches.
     fn import_at(&self, vaddr: u64) -> Option<r2abi::SymbolName> {
         (vaddr == self.stub).then(|| r2abi::SymbolName::new("undeclared_import"))
+    }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
     }
 }
 
@@ -7229,6 +7301,10 @@ impl AloneProgram for Entered {
     fn import_at(&self, vaddr: u64) -> Option<r2abi::SymbolName> {
         self.fixture.import_at(vaddr)
     }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
+    }
 }
 
 impl Program for Entered {}
@@ -7572,6 +7648,10 @@ impl AloneProgram for HaltingSlot {
 
     fn import_at(&self, vaddr: u64) -> Option<r2abi::SymbolName> {
         self.fixture.import_at(vaddr)
+    }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
     }
 }
 
@@ -8008,6 +8088,10 @@ impl AloneProgram for LookupTable {
     fn import_at(&self, _vaddr: u64) -> Option<r2abi::SymbolName> {
         None
     }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
+    }
 }
 
 impl Program for LookupTable {}
@@ -8063,7 +8147,7 @@ fn a_lane_written_and_read_back_is_no_parameter() {
         .collect::<Vec<_>>();
     assert_eq!(
         types,
-        ["r2sleigh_word_u64", "r2sleigh_word_u64"],
+        ["r2sleigh_unproven_u64", "r2sleigh_unproven_u64"],
         "the signature names a register the function never reads: {text}"
     );
 }
@@ -8776,7 +8860,7 @@ fn a_call_through_a_folded_target_takes_the_callees_interface() {
     let text = response.output.text();
     assert!(!text.contains("r2dec gap"), "{text}");
     assert!(
-        text.contains("fcn_1030(r2sleigh_word_u64, r2sleigh_word_u64);"),
+        text.contains("fcn_1030(r2sleigh_unproven_u64, r2sleigh_unproven_u64);"),
         "{text}"
     );
     let calls = text.matches("fcn_1030(").count();
@@ -8894,6 +8978,10 @@ impl AloneProgram for Ldexpf {
 
     fn import_at(&self, vaddr: u64) -> Option<r2abi::SymbolName> {
         (vaddr == 0x1010).then(|| r2abi::SymbolName::new("ldexpf"))
+    }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
     }
 }
 
@@ -9287,6 +9375,10 @@ impl AloneProgram for GoStack {
 
     fn language_at(&self, _vaddr: u64) -> r2engine::program::SourceLanguage {
         r2engine::program::SourceLanguage::Go
+    }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
     }
 }
 
@@ -9979,6 +10071,10 @@ impl AloneProgram for CallsAFunction {
 
     fn import_at(&self, vaddr: u64) -> Option<r2abi::SymbolName> {
         (vaddr == self.import.0).then(|| r2abi::SymbolName::new(self.import.1))
+    }
+
+    fn static_data(&self) -> &[(u64, u64)] {
+        &[]
     }
 }
 
