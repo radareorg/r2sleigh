@@ -268,8 +268,8 @@ struct Joins<'a> {
 }
 
 impl Joins<'_> {
-    /// One entry per local class and C class, each value's seeds joined into it. A stated seed
-    /// reaches every value of its solve class, reduced first to one seed per class. `O(V + seeds)`.
+    /// One entry per local class and C class. A stated seed reaches every value of its solve class,
+    /// reduced first to one per class; a declaration binds its variable alone. `O(V + seeds)`.
     fn assemble(&self, stated: &Seeds, ptr_bits: u32) -> CTypeFacts {
         let count = stated.count;
         let mut by_solve = FxHashMap::<u32, Vec<Seed>>::default();
@@ -278,7 +278,7 @@ impl Joins<'_> {
                 by_solve
                     .entry(class)
                     .or_default()
-                    .extend(seeds.iter().cloned());
+                    .extend((seeds.iter().cloned()).map(|seed| Seed { own: false, ..seed }));
             }
         }
         let by_solve = (by_solve.into_iter())
@@ -306,9 +306,8 @@ impl Joins<'_> {
             {
                 seeds.push(seed.clone());
             }
-            if reaching.is_none() {
-                seeds.extend(stated.by_value.get(value).into_iter().flatten().cloned());
-            }
+            let stated = stated.by_value.get(value).into_iter().flatten();
+            seeds.extend((stated.filter(|seed| seed.own || reaching.is_none())).cloned());
             (self.body)(value, reaching.is_some(), seeds);
         }
         let entries = (entries.into_iter())
@@ -398,7 +397,7 @@ impl Seeds {
             let seed = Seed {
                 ty: Some(row.ty.spelled()),
                 origin: Origin::of_row(*basis),
-                own: true,
+                own: matches!(row.ty, crate::SlotType::Declared(..)),
             };
             self.add(value, seed);
         }

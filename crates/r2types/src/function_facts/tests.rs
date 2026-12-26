@@ -3529,3 +3529,158 @@ fn an_unproven_slot_bounds_its_argument_as_doubt_of_its_width() {
     assert_eq!(handed.ty, None);
     assert_eq!(spelled(&handed.row), (word, None));
 }
+
+/// The blocks of `f(p) { g(p); v = p; if (!p) v = *0x3000; h(v); }`.
+fn two_calls_on_one_pointer() -> [R2ILBlock; 3] {
+    let (rdi, rbp) = (Varnode::register(0x10, 8), Varnode::register(0x20, 8));
+    let constant = |value| Varnode::constant(value, 8);
+    let cond = Varnode::unique(0x50, 1);
+    let block = |at: u64, ops: Vec<(u64, R2ILOp)>| {
+        let mut block = R2ILBlock::new(at, 16);
+        for (index, (at, op)) in ops.into_iter().enumerate() {
+            block.stamp_instruction(index, at);
+            block.push(op);
+        }
+        block
+    };
+    let copy = |dst: &Varnode, src: &Varnode| R2ILOp::Copy {
+        dst: dst.clone(),
+        src: src.clone(),
+    };
+    let calls = |target| R2ILOp::Call {
+        target: constant(target),
+    };
+    let tested = R2ILOp::IntNotEqual {
+        dst: cond.clone(),
+        a: rbp.clone(),
+        b: constant(0),
+    };
+    let branch = R2ILOp::CBranch {
+        target: constant(0x401020),
+        cond,
+    };
+    let load = R2ILOp::Load {
+        dst: rbp.clone(),
+        space: r2il::SpaceId::Ram,
+        addr: constant(0x3000),
+    };
+    let ret = R2ILOp::Return {
+        target: Varnode::register(0x30, 8),
+    };
+    let entry = vec![
+        (0x401000, copy(&rbp, &rdi)),
+        (0x401004, calls(0x402000)),
+        (0x401009, tested),
+        (0x40100a, branch),
+    ];
+    let last = vec![
+        (0x401020, copy(&rdi, &rbp)),
+        (0x401024, calls(0x403000)),
+        (0x401029, ret),
+    ];
+    [
+        block(0x401000, entry),
+        block(0x401010, vec![(0x401010, load)]),
+        block(0x401020, last),
+    ]
+}
+
+/// [`two_calls_on_one_pointer`] with `g(void *)` and `h(char *)`, and its solve.
+fn a_pointer_handed_to_two_callees() -> (r2ssa::SsaArtifact, SolvedFunction) {
+    use r2source::Basis::Declared;
+    let revision = b"handed-to-two".to_vec();
+    let call = |at: u64, target: u64| {
+        let callee = r2ssa::CanonicalStorageId {
+            space: r2ssa::CanonicalStorageSpace::Constant,
+            offset: target,
+            size: 8,
+        };
+        r2ssa::SourceCallSiteInterface::new(
+            revision.clone(),
+            r2ssa::SourceCallSiteIdentity::new(at, callee),
+            true,
+            r2source::ConventionId::SysVAmd64,
+            [r2ssa::SourceCallArgumentSpec::new(0, reg8(0x10))],
+            false,
+            r2ssa::SourceCallResult::Void,
+        )
+        .expect("site")
+    };
+    let conventions = r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
+        .arguments(r2source::convention::SlotClass::Integer, [reg8(0x10)])
+        .killed([reg8(0x00), reg8(0x10)])
+        .preserved([reg8(0x20), reg8(0x28), reg8(0x30)])
+        .conventions();
+    let source = r2ssa::SsaArtifact::for_decompile_with(
+        &two_calls_on_one_pointer(),
+        r2ssa::DecompileInputs {
+            arch: Some(&x86_stack_home_arch()),
+            function_interface: Some(handed_parameter_interface(&revision)),
+            conventions: Some(conventions),
+            call_site_interfaces: vec![call(0x401004, 0x402000), call(0x401024, 0x403000)],
+            ..Default::default()
+        },
+    )
+    .expect("prepared");
+    let handed = [
+        CTypeLike::ptr(CTypeLike::Void),
+        CTypeLike::ptr(CTypeLike::plain_char(None)),
+    ];
+    let callees = (source.certificates().callsites.keys().copied())
+        .zip(handed)
+        .map(|(site, ty)| {
+            let callee = crate::FunctionType {
+                return_type: CTypeLike::Void,
+                params: vec![ty],
+                result_basis: Declared,
+                bases: vec![Declared],
+                variadic: false,
+            };
+            (site, callee)
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(callees.len(), 2);
+    let solved = SolvedFunction::of(&source, &callees, 64);
+    (source, solved)
+}
+
+/// A `void *` binds a variable only where the variable itself is declared one (D876): one learned
+/// from a callee yields to `char *`, and a declared parameter leaves its copies free.
+#[test]
+fn a_declared_void_pointer_binds_its_own_variable_alone() {
+    let (source, solved) = a_pointer_handed_to_two_callees();
+    let mut facts = FunctionFacts::default();
+    assert!(facts.apply_exact_source_signature(&source, &solved));
+    let learned = facts.types.parameter_types.clone();
+    let void = CTypeLike::ptr(CTypeLike::Void);
+    let by = r2source::Basis::Declared;
+    assert_eq!(
+        learned.row(0).map(|row| &row.ty),
+        Some(&crate::SlotType::Pointer(void.clone(), by))
+    );
+    let mut declared = learned.clone();
+    let row = crate::ParameterType::stated(crate::SlotType::Declared(void, by));
+    declared.set(0, row);
+    let projection = r2ssa::MachineProjection::from_artifact(&source).expect("projected");
+    let parameter = (source.facts().boundaries.parameters[&0].value()).expect("placed");
+    let own = source.facts().classes.class_of(parameter);
+    let copies = (source.graph().values.iter())
+        .filter(|value| value.canonical_storage == Some(reg8(0x20)) && value.id != parameter)
+        .filter(|value| source.facts().classes.class_of(value.id) != own)
+        .map(|value| value.id)
+        .collect::<Vec<_>>();
+    assert!(!copies.is_empty());
+    let char = Some(CTypeLike::ptr(CTypeLike::plain_char(None)));
+    for (rows, at_parameter) in [
+        (learned, char.clone()),
+        (declared, Some(crate::unproven_parameter(64))),
+    ] {
+        let seeds = crate::CTypeSeeds::of(&source, &solved, &rows);
+        let types = crate::CTypeFacts::of(&source, &seeds, &Default::default(), &projection);
+        let at = |value| types.entry(value).and_then(|entry| entry.spelled.clone());
+        assert_eq!(at(parameter), at_parameter);
+        for copy in &copies {
+            assert_eq!(at(*copy), char, "{copy:?}");
+        }
+    }
+}

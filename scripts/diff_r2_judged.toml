@@ -2055,13 +2055,13 @@ reason = "class E: r2s lists a callee-saved register's save slot as a local, whi
 
 [[judged]]
 command = "afv"
-binaries = ["dwarf_rust_bubble", "server-zigrefs", "upxtest"]
+binaries = ["dwarf_rust_bubble", "ld-2.27.so", "server-zigrefs", "upxtest"]
 corpus = "elf"
-function = '^(0x00005660|0x00005854|0x00017ed0|0x0047e9c0) '
+function = '^(0x00005660|0x00005854|0x00017ed0|0x0001b790|0x0047e9c0) '
 lacking = "r2"
-r2s = '^(var r2sleigh_unproven_u64 stack_m1016 @ entry\.sp\-0x3f8|var r2sleigh_unproven_u64 stack_m1024 @ entry\.sp\-0x400|var r2sleigh_unproven_u64 stack_m1032 @ entry\.sp\-0x408|var r2sleigh_unproven_u64 stack_m16 @ entry\.sp\-0x10|var r2sleigh_unproven_u64 stack_m24 @ entry\.sp\-0x18|var r2sleigh_unproven_u64 stack_m240 @ entry\.sp\-0xf0|var r2sleigh_unproven_u64 stack_m248 @ entry\.sp\-0xf8|var r2sleigh_unproven_u64 stack_m32 @ entry\.sp\-0x20|var r2sleigh_unproven_u64 stack_m40 @ entry\.sp\-0x28|var r2sleigh_unproven_u64 stack_m48 @ entry\.sp\-0x30|var r2sleigh_unproven_u64 stack_m56 @ entry\.sp\-0x38|var r2sleigh_unproven_u64 stack_m8 @ entry\.sp\-0x8)$'
+r2s = '^(var r2sleigh_unproven_u64 stack_m1016 @ entry\.sp\-0x3f8|var r2sleigh_unproven_u64 stack_m1024 @ entry\.sp\-0x400|var r2sleigh_unproven_u64 stack_m1032 @ entry\.sp\-0x408|var r2sleigh_unproven_u64 stack_m16 @ entry\.sp\-0x10|var r2sleigh_unproven_u64 stack_m24 @ entry\.sp\-0x18|var r2sleigh_unproven_u64 stack_m240 @ entry\.sp\-0xf0|var r2sleigh_unproven_u64 stack_m248 @ entry\.sp\-0xf8|var r2sleigh_unproven_u64 stack_m32 @ entry\.sp\-0x20|var r2sleigh_unproven_u64 stack_m40 @ entry\.sp\-0x28|var r2sleigh_unproven_u64 stack_m48 @ entry\.sp\-0x30|var r2sleigh_unproven_u64 stack_m56 @ entry\.sp\-0x38|var r2sleigh_unproven_u64 stack_m8 @ entry\.sp\-0x8|var r2sleigh_word_u64 stack_m24 @ entry\.sp\-0x18)$'
 verdict = "deliberate"
-reason = "class E, definitional: data a push puts on the stack (an outgoing stack argument, or the UPX stub's pushed registers its callee reads); r2s states each pushed slot as memory, radare2 makes no var for a push or pop (var.c:1361). upxtest 0x5660 `push rax; push rdx; call 0x58d0`; server-zigrefs 0x47eb3c `sub rsp, 8; push rbp; push rax` before a call; dwarf_rust_bubble 0x17f68 `push rdx`, 0x17f7a `push qword [rdi]` before the error call, where radare2's pdr depth reads -8"
+reason = "class E, definitional: data a push puts on the stack (an outgoing stack argument, or the UPX stub's pushed registers its callee reads); r2s states each pushed slot as memory, radare2 makes no var for a push or pop (var.c:1361). upxtest 0x5660 `push rax; push rdx; call 0x58d0`; server-zigrefs 0x47eb3c `sub rsp, 8; push rbp; push rax` before a call; dwarf_rust_bubble 0x17f68 `push rdx`, 0x17f7a `push qword [rdi]` before the error call, where radare2's pdr depth reads -8; ld-2.27.so 0x1b7ac `push rdi` before `call 0x11660`"
 
 [[judged]]
 command = "afv"
