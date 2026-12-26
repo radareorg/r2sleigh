@@ -2293,7 +2293,11 @@ and is no input here.
   register other than as a call's clobber (`BodyWrites`, one index per function, which the
   integer scan's unresolved merges now read too).
   Anything else keeps the `Floor` refusal (W7), its `written` counting both.
-- **Proof sketch.** Positions below the floor are read whatever reaches them. A register outside
+- **Below the floor.** Each position is passed whatever reaches it, but a hole its statement lists
+  (`CalleeStatement::ignored`, D165) is passed as a typed residual, never as a value; a floor that
+  lists nothing (pinned) bounds no hole. A call refused past the floor keeps every position in its
+  gap (`SourceCallBoundaryFact::passed_slots`): one C cannot spell is a residual naming its cause.
+- **Proof sketch.** Positions below the floor are passed whatever reaches them. A register outside
   the callee's may-read set is read by no execution of it or of a call it hands a slot to (D694's
   lattice), so dropping it changes no value. A register inside the set that the count never
   scanned is dropped only where nothing the caller put there can be an argument: (b) is the
