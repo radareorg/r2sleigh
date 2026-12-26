@@ -149,6 +149,19 @@ its release and acquire marks (`AARCH64base.sinc`, declared in
 `AARCH64instructions.sinc`). Without it the p-code of `ldadd` was `ldr; add;
 str`, and nothing told an atomic update from three plain accesses.
 
+Carried in this tree, not yet in the fork or in Ghidra (a sleigh-config pull request
+and a Ghidra pull request owed; ROADMAP D842): every A32 and T32 acquire, release, exclusive
+and swap states its ordering in its P-code, as AArch64's do. `lda*` reads then marks
+`LoadAcquire()`, `stl*` marks `StoreRelease()` then writes (Arm ARM E2.3.10, F5.1.57-63,
+F5.1.217-223); A32 `ldrex*` marks the monitor with `ExclusiveAccess`, as T32's did (A8.8.75-78,
+now declared once in `ARM.sinc`); `ldaex*` does both (F5.1.59-62); `stlex*` releases, then
+stores only where `hasExclusiveAccess` passes and writes its status, as `strex` does
+(F5.1.219-222), where Ghidra stored unconditionally and wrote 0; `ldaexd` and `stlexd` read
+and write R[t] at the address in either byte order (F5.1.61, F5.1.221), as `ldrexd` and `strexd`
+do, where Ghidra read the words swapped on big-endian and wrote them swapped on little-endian; `swp` and `swpb` bracket their read and write with `AtomicBegin()` and
+`AtomicEnd()` (A8.8.229). Files: `ARM.sinc`, `ARMinstructions.sinc`, `ARMTHUMBinstructions.sinc`,
+`ARMv8.sinc`; tests: `crates/r2sleigh-lift/tests/exclusive_access.rs`.
+
 Carried in this tree, its Ghidra half on 0verflowme/ghidra
 `r2sleigh-sleigh-context-12` (`ec9a9312`) and not yet in the forks' mains (fork
 pull requests owed to 0verflowme/libsla-sys and 0verflowme/libsla; audit W2):

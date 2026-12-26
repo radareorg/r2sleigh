@@ -111,6 +111,28 @@ fn an_x86_64_exchange_through_an_argument_keeps_the_exchange() {
     assert!(!text.contains("memory-round-trip"), "{text}");
 }
 
+/// `sub sp, sp, #16; mov x2, sp; stlr x1, [x2]; ldar x0, [x2]; add sp, sp, #16; ret`: the slot
+/// is the frame's, but the release and the acquire still order it, so `x1` is not forwarded.
+const FRAME_RELEASE_THEN_ACQUIRE: [u32; 6] = [
+    0xd100_43ff,
+    0x9100_03e2,
+    0xc89f_fc41,
+    0xc8df_fc40,
+    0x9100_43ff,
+    0xd65f_03c0,
+];
+
+#[test]
+fn a_release_to_a_frame_slot_is_not_forwarded_into_an_acquire_of_it() {
+    let text = aarch64(&FRAME_RELEASE_THEN_ACQUIRE);
+    assert!(text.contains("r2sleigh_store_u64("), "{text}");
+    assert!(text.contains("r2sleigh_load_u64("), "{text}");
+    assert!(
+        !text.contains("return r2sleigh_carrier_u64((uint64_t)arg1)"),
+        "{text}"
+    );
+}
+
 /// `acqrel_rt` (`ldar x1, [x0]; stlr x1, [x0]; ret`): the release stores back what the acquire
 /// read, and neither is a plain anchor, so the store stays.
 const ACQUIRE_THEN_RELEASE: [u32; 3] = [0xc8df_fc01, 0xc89f_fc01, 0xd65f_03c0];

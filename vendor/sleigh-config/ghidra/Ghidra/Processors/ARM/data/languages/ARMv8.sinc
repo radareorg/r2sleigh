@@ -408,6 +408,7 @@ define pcodeop loopEnd;
 :lda^COND Rd,[Rn]                     is TMode=0 & ARMcond=1 & COND & c2027=0x19 & Rn & Rd & c0011=0xc9f {
 	build COND;
 	Rd = *Rn;
+	LoadAcquire();
 }
 
 # F5.1.57 p7268 LDA
@@ -415,6 +416,7 @@ define pcodeop loopEnd;
 	& ItCond & thv_Rn & thv_Rt {
 	build ItCond;
 	thv_Rt = *thv_Rn;
+	LoadAcquire();
 }
 
 # F5.1.58 p7270 LDAB
@@ -422,6 +424,7 @@ define pcodeop loopEnd;
 	build COND;
 	val:1 = *Rn;
 	Rd = zext(val);
+	LoadAcquire();
 }
 
 # F5.1.58 p7270 LDAB
@@ -430,47 +433,54 @@ define pcodeop loopEnd;
 	build ItCond;
 	val:1 = *thv_Rn;
 	thv_Rt = zext(val);
+	LoadAcquire();
 }
 
 # F5.1.59 p7272 LDAEX
 :ldaex^COND Rd,[Rn]                   is TMode=0 & ARMcond=1 & COND & c2027=0x19 & Rn & Rd & c0011=0xe9f {
 	build COND;
+	ExclusiveAccess(Rn);
 	Rd = *Rn;
+	LoadAcquire();
 }
 
 # F5.1.59 p7272 LDAEX
 :ldaex thv_Rt,[thv_Rn]                is TMode=1 & thv_c2031=0b111010001101 & thv_c0407=0b1110
 	& ItCond & thv_Rt & thv_Rn {
 	build ItCond;
+	ExclusiveAccess(thv_Rn);
 	thv_Rt = *thv_Rn;
+	LoadAcquire();
 }
 
 # F5.1.60 p7274 LDAEXB
 :ldaexb^COND Rd,[Rn]                  is TMode=0 & ARMcond=1 & COND & c2027=0x1d & Rn & Rd & c0011=0xe9f {
 	build COND;
+	ExclusiveAccess(Rn);
 	val:1 = *Rn;
 	Rd = zext(val);
+	LoadAcquire();
 }
 
 # F5.1.60 p7274 LDAEXB
 :ldaexb thv_Rt,thv_Rn                 is TMode=1 & thv_c2031=0b111010001101 & thv_c0407=0b1100
 	& ItCond & thv_Rt & thv_Rn {
 	build ItCond;
+	ExclusiveAccess(thv_Rn);
 	val:1 = *thv_Rn;
 	thv_Rt = zext(val);
+	LoadAcquire();
 }
 
 # F5.1.61 p7274 LDAEXD
 :ldaexd^COND Rd,Rd2,[Rn]              is TMode=0 & ARMcond=1 & COND & c2027=0x1b & Rn & Rd & Rd2 & c0011=0xe9f {
 	local addr:4 = Rn;
 	build COND;
-@if ENDIAN == "big"
-	Rd = *(addr + 4);
-	Rd2 = *(addr);
-@else # ENDIAN == "little"
+	# R[t] is the word at the address in either byte order (F5.1.61).
+	ExclusiveAccess(addr);
 	Rd = *(addr);
 	Rd2 = *(addr + 4);
-@endif # ENDIAN == "little"
+	LoadAcquire();
 }
 
 # F5.1.61 p7274 LDAEXD
@@ -478,28 +488,30 @@ define pcodeop loopEnd;
 	& ItCond & thv_Rt & thv_Rt2 & thv_Rn {
 	local addr:4 = thv_Rn;
 	build ItCond;
-@if ENDIAN == "big"
-	thv_Rt = *(addr + 4);
-	thv_Rt2 = *(addr);
-@else # ENDIAN == "little"
+	# R[t] is the word at the address in either byte order (F5.1.61).
+	ExclusiveAccess(addr);
 	thv_Rt = *(addr);
 	thv_Rt2 = *(addr + 4);
-@endif # ENDIAN == "little"
+	LoadAcquire();
 }
 
 # F5.1.62 p7278 LDAEXH
 :ldaexh^COND Rd,[Rn]                  is TMode=0 & ARMcond=1 & COND & c2027=0x1f & Rn & Rd & c0011=0xe9f {
 	build COND;
+	ExclusiveAccess(Rn);
 	val:2 = *Rn;
 	Rd = zext(val);
+	LoadAcquire();
 }
 
 # F5.1.62 p7278 LDAEXH
 :ldaexh thv_Rt,[thv_Rn]               is TMode=1 & thv_c2031=0b111010001101 & thv_c0407=0b1101
 	& ItCond & thv_Rt & thv_Rn {
 	build ItCond;
+	ExclusiveAccess(thv_Rn);
 	val:2 = *thv_Rn;
 	thv_Rt = zext(val);
+	LoadAcquire();
 }
 
 # F5.1.63 p7280 LDAH
@@ -507,6 +519,7 @@ define pcodeop loopEnd;
 	build COND;
 	val:2 = *Rn;
 	Rd = zext(val);
+	LoadAcquire();
 }
 
 # F5.1.63 p7280 LDAH
@@ -515,6 +528,7 @@ define pcodeop loopEnd;
 	build ItCond;
 	val:2 = *thv_Rn;
 	thv_Rt = zext(val);
+	LoadAcquire();
 }
 
 @if defined(VERSION_8M)
@@ -654,6 +668,7 @@ qShift: "#"^0 is thv_c0607=0 & thv_c1214=0 { tmp:1 = 0; export *[const]:1 tmp; }
 # F5.1.217 p7642 STL
 :stl^COND Rm,[Rn]                     is TMode=0 & ARMcond=1 & COND & c2027=0x18 & Rn & c0415=0xfc9 & Rm {
 	build COND;
+	StoreRelease();
 	*Rn = Rm;
 }
 
@@ -661,12 +676,14 @@ qShift: "#"^0 is thv_c0607=0 & thv_c1214=0 { tmp:1 = 0; export *[const]:1 tmp; }
 :stl thv_Rt,[thv_Rn]                  is TMode=1 & thv_c2031=0b111010001100 & thv_c0407=0b1010
 	& ItCond & thv_Rt & thv_Rn {
 	build ItCond;
+	StoreRelease();
 	*thv_Rn = thv_Rt;
 }
 
 # F5.1.218 p7644 STLB
 :stlb^COND Rm,[Rn]                    is TMode=0 & ARMcond=1 & COND & c2027=0x1c & Rn & c0415=0xfc9 & Rm {
 	build COND;
+	StoreRelease();
 	*:1 Rn = Rm[0,8];
 }
 
@@ -674,88 +691,135 @@ qShift: "#"^0 is thv_c0607=0 & thv_c1214=0 { tmp:1 = 0; export *[const]:1 tmp; }
 :stlb thv_Rt,[thv_Rn]                 is TMode=1 & thv_c2031=0b111010001100 & thv_c0407=0b1000
 	& ItCond & thv_Rt & thv_Rn {
 	build ItCond;
+	StoreRelease();
 	*:1 thv_Rn = thv_Rt[0,8];
 }
 
 # F5.1.219 p7646 STLEX
 :stlex^COND Rd,Rm,[Rn]                is TMode=0 & ARMcond=1 & COND & c2027=0x18 & Rn & Rd & c0411=0xe9 & Rm {
 	build COND;
-	*Rn = Rm;
+	StoreRelease();
+	local tmp = Rn;
+	local tmpRt = Rm;
+	access:1 = hasExclusiveAccess(tmp);
+	Rd = 1;
+	if (!access) goto inst_next;
 	Rd = 0;
+	*tmp = tmpRt;
 }
 
 # F5.1.219 p7646 STLEX
 :stlex thv_Rm,thv_Rt,[thv_Rn]         is TMode=1 & thv_c2031=0b111010001100 & thv_c0407=0b1110
 	& ItCond & thv_Rm & thv_Rt & thv_Rn {
 	build ItCond;
-	*thv_Rn = thv_Rt;
+	StoreRelease();
+	local tmp = thv_Rn;
+	local tmpRt = thv_Rt;
+	access:1 = hasExclusiveAccess(tmp);
+	thv_Rm = 1;
+	if (!access) goto inst_next;
 	thv_Rm = 0;
+	*tmp = tmpRt;
 }
 
 # F5.1.220 p7649 STLEXB
 :stlexb^COND Rd,Rm,[Rn]               is TMode=0 & ARMcond=1 & COND & c2027=0x1c & Rn & Rd & c0411=0xe9 & Rm {
 	build COND;
-	*:1 Rn = Rm[0,8];
+	StoreRelease();
+	local tmp = Rn;
+	local tmpRt:1 = Rm[0,8];
+	access:1 = hasExclusiveAccess(tmp);
+	Rd = 1;
+	if (!access) goto inst_next;
 	Rd = 0;
+	*tmp = tmpRt;
 }
 
 # F5.1.220 p7649 STLEXB
 :stlexb thv_Rm,thv_Rt,[thv_Rn]        is TMode=1 & thv_c2031=0b111010001100 & thv_c0407=0b1100
 	& ItCond & thv_Rm & thv_Rt & thv_Rn {
 	build ItCond;
-	*:1 thv_Rn = thv_Rt[0,8];
+	StoreRelease();
+	local tmp = thv_Rn;
+	local tmpRt:1 = thv_Rt[0,8];
+	access:1 = hasExclusiveAccess(tmp);
+	thv_Rm = 1;
+	if (!access) goto inst_next;
 	thv_Rm = 0;
+	*tmp = tmpRt;
 }
 
 # F5.1.221 p7651 STLEXD
 :stlexd^COND Rd,Rm,Rm2,[Rn]           is TMode=0 & ARMcond=1 & COND & c2027=0x1a & Rn & Rd & c0411=0xe9 & Rm & Rm2 {
 	build COND;
-@if ENDIAN == "big"
-	*Rn = Rm;
-	*(Rn + 4) = Rm2;
-@else # ENDIAN == "little"
-	*Rn = Rm2;
-	*(Rn + 4) = Rm;
-@endif # ENDIAN == "little"
+	StoreRelease();
+	# R[t] is the word at the address in either byte order (F5.1.221).
+	local tmp = Rn;
+	local tmpRt = Rm;
+	local tmpRt2 = Rm2;
+	access:1 = hasExclusiveAccess(tmp);
+	Rd = 1;
+	if (!access) goto inst_next;
 	Rd = 0;
+	*tmp = tmpRt;
+	tmp = tmp + 4;
+	*tmp = tmpRt2;
 }
 
 # F5.1.221 p7651 STLEXD
 :stlexd thv_Rm,thv_Rt,thv_Rt2,[thv_Rn] is TMode=1 & ItCond & thv_c2031=0b111010001100 & thv_c0407=0b1111 & thv_Rm & thv_Rt & thv_Rt2 & thv_Rn {
 	build ItCond;
-@if ENDIAN == "big"
-	*thv_Rn = thv_Rt;
-	*(thv_Rn + 4) = thv_Rt2;
-@else # ENDIAN == "little"
-	*thv_Rn = thv_Rt2;
-	*(thv_Rn + 4) = thv_Rt;
-@endif # ENDIAN == "little"
+	StoreRelease();
+	# R[t] is the word at the address in either byte order (F5.1.221).
+	local tmp = thv_Rn;
+	local tmpRt = thv_Rt;
+	local tmpRt2 = thv_Rt2;
+	access:1 = hasExclusiveAccess(tmp);
+	thv_Rm = 1;
+	if (!access) goto inst_next;
 	thv_Rm = 0;
+	*tmp = tmpRt;
+	tmp = tmp + 4;
+	*tmp = tmpRt2;
 }
 
 # F5.1.222 p7654 STLEXH
 :stlexh^COND Rd,Rm,[Rn]               is TMode=0 & ARMcond=1 & COND & c2027=0x1e & Rn & Rd & c0411=0xe9 & Rm {
 	build COND;
-	*:2 Rn = Rm[0,16];
+	StoreRelease();
+	local tmp = Rn;
+	local tmpRt:2 = Rm[0,16];
+	access:1 = hasExclusiveAccess(tmp);
+	Rd = 1;
+	if (!access) goto inst_next;
 	Rd = 0;
+	*tmp = tmpRt;
 }
 
 # F5.1.222 p7654 STLEXH
 :stlexh thv_Rm,thv_Rt,[thv_Rn]        is TMode=1 & ItCond & thv_c2031=0b111010001100 & thv_c0407=0b1101 & thv_Rm & thv_Rt & thv_Rn {
 	build ItCond;
-	*:2 thv_Rn = thv_Rt[0,16];
+	StoreRelease();
+	local tmp = thv_Rn;
+	local tmpRt:2 = thv_Rt[0,16];
+	access:1 = hasExclusiveAccess(tmp);
+	thv_Rm = 1;
+	if (!access) goto inst_next;
 	thv_Rm = 0;
+	*tmp = tmpRt;
 }
 
 # F5.1.223 p7657 STLH
 :stlh^COND Rm,[Rn]                    is TMode=0 & ARMcond=1 & COND & c2027=0x1e & Rn & c0415=0xfc9 & Rm {
 	build COND;
+	StoreRelease();
 	*:2 Rn = Rm[0,16];
 }
 
 # F5.1.223 p7657 STLH
 :stlh thv_Rt,[thv_Rn]                 is TMode=1 & ItCond & thv_c2031=0b111010001100 & thv_c0407=0b1001 & thv_Rt & thv_Rn {
 	build ItCond;
+	StoreRelease();
 	*:2 thv_Rn = thv_Rt[0,16];
 }
 

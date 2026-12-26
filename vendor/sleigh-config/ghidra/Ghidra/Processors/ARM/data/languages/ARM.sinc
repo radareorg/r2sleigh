@@ -162,6 +162,14 @@ define pcodeop isFIQinterruptsEnabled;
 define pcodeop isIRQinterruptsEnabled;
 define pcodeop disableDataAbortInterrupts;
 define pcodeop hasExclusiveAccess;
+# Marks the address a load-exclusive opens the local monitor at (Arm ARM A3.4, E2.9).
+define pcodeop ExclusiveAccess;
+# Load-acquire and store-release, stated on the access they order (Arm ARM E2.3.10).
+define pcodeop LoadAcquire;
+define pcodeop StoreRelease;
+# The single-copy atomic read-modify-write of SWP and SWPB (Arm ARM A8.8.229).
+define pcodeop AtomicBegin;
+define pcodeop AtomicEnd;
 define pcodeop isCurrentModePrivileged;
 define pcodeop setThreadModePrivileged;
 define pcodeop isThreadMode;

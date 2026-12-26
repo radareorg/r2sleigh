@@ -125,3 +125,75 @@ fn a_backward_blx_leaves_the_arm_run_in_arm() {
     assert_eq!(spelled.len(), 2, "{spelled:?}");
     assert_eq!(spelled[1], "mov r0, r1", "{spelled:?}");
 }
+
+/// Decode `code` at `base` as one run; each instruction's spelling and the orderings its lift states.
+fn ordered_run(code: &[u8], base: u64) -> Vec<(String, Vec<r2il::AccessOrdering>)> {
+    let profile = r2sleigh_lift::TrustedSleighProfile::ArmThumbLe;
+    let disasm = r2sleigh_lift::Disassembler::shared_trusted_profile(profile).expect("Thumb");
+    let (mut at, mut after, mut run) = (base, None, Vec::new());
+    while at < base + code.len() as u64 {
+        let one = disasm
+            .decode(&window_at(code, base, at), at, after)
+            .expect("decodes");
+        let orderings = (one.lifted.expect("lifts").ops.iter())
+            .filter_map(|op| op.access_ordering().map(|(ordering, _)| ordering))
+            .collect();
+        at += one.syntax.size as u64;
+        after = one.continuation;
+        run.push((one.syntax.text(), orderings));
+    }
+    run
+}
+
+fn window_at(code: &[u8], base: u64, at: u64) -> Vec<u8> {
+    let mut fetch = code[usize::try_from(at - base).expect("inside")..].to_vec();
+    fetch.resize(16, 0);
+    fetch
+}
+
+/// An access's ordering is read from its P-code (D842), so the run's continuation holds and the
+/// IT block's next instruction keeps its condition.
+#[test]
+fn an_it_block_keeps_its_conditions_past_a_load_and_states_the_acquire() {
+    use r2il::AccessOrdering::{Acquire, Plain};
+    // cmp r0, 0; itete eq; ldreq r0, [r1]; ldrne r0, [r2]; ldaeq r3, [r1]; ldrne r3, [r2]
+    let f = [
+        0x00, 0x28, 0x0b, 0xbf, 0x08, 0x68, 0x10, 0x68, 0xd1, 0xe8, 0xaf, 0x3f, 0x13, 0x68,
+    ];
+    let run = ordered_run(&f, 0x154);
+    let spelled = run
+        .iter()
+        .map(|(text, _)| text.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(spelled.len(), 6, "{spelled:?}");
+    for (at, prefix) in [(2, "ldreq r0"), (3, "ldrne r0"), (5, "ldrne r3")] {
+        assert!(spelled[at].starts_with(prefix), "{at}: {spelled:?}");
+    }
+    assert_eq!(run[2].1, [Plain], "{run:?}");
+    assert_eq!(run[4].1, [Acquire], "{spelled:?}");
+    // cmp r0, 0; itt eq; ldaeq r3, [r1]; ldreq r2, [r1]
+    let g = [0x00, 0x28, 0x04, 0xbf, 0xd1, 0xe8, 0xaf, 0x3f, 0x0a, 0x68];
+    let run = ordered_run(&g, 0x166);
+    assert!(run[3].0.starts_with("ldreq r2"), "{run:?}");
+    assert_eq!(run[2].1, [Acquire], "{run:?}");
+}
+
+/// A predicated exclusive leaves the IT state as any instruction does: `moveq` after
+/// `itt eq; ldrexeq` and after `itt eq; strexeq` keeps its condition.
+#[test]
+fn an_it_block_keeps_its_conditions_past_an_exclusive() {
+    // cmp r0, 0; itt eq; ldrexeq r2, [r1]; moveq r0, 1
+    let load = [0x00, 0x28, 0x04, 0xbf, 0x51, 0xe8, 0x00, 0x2f, 0x01, 0x20];
+    // cmp r0, 0; itt eq; strexeq r3, r2, [r1]; moveq r0, 1
+    let store = [0x00, 0x28, 0x04, 0xbf, 0x41, 0xe8, 0x00, 0x23, 0x01, 0x20];
+    for (code, exclusive) in [(load, "ldrexeq r2"), (store, "strexeq r3")] {
+        let run = spelled_run(
+            r2sleigh_lift::TrustedSleighProfile::ArmThumbLe,
+            &code,
+            0x200,
+        );
+        assert_eq!(run.len(), 4, "{run:?}");
+        assert!(run[2].starts_with(exclusive), "{run:?}");
+        assert!(run[3].starts_with("moveq r0"), "{run:?}");
+    }
+}

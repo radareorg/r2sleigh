@@ -2946,9 +2946,11 @@ ArmPCRelImmed12: reloff		is U23=0 & immed & rotate
 
 @if defined(VERSION_6)
 
+# A8.8.75 LDREX: the load opens the exclusive monitor
 :ldrex^COND Rd,[Rn]  is $(AMODE) & ARMcond=1 & COND & c2027=0x19 & Rn & Rd & c0011=0xf9f
 {
 	build COND;
+	ExclusiveAccess(Rn);
 	Rd = *Rn;
 }
 
@@ -2956,23 +2958,29 @@ ArmPCRelImmed12: reloff		is U23=0 & immed & rotate
 
 @if defined(VERSION_6K)
 
+# A8.8.76 LDREXB: the load opens the exclusive monitor
 :ldrexb^COND Rd,[Rn]  is $(AMODE) & ARMcond=1 & COND & c2027=0x1d & Rn & Rd & c0011=0xf9f
 {
 	build COND;
+	ExclusiveAccess(Rn);
 	Rd = zext(*:1 Rn);
 }
 
+# A8.8.77 LDREXD: the load opens the exclusive monitor
 :ldrexd^COND Rd,Rd2,[Rn]  is $(AMODE) & ARMcond=1 & COND & c2027=0x1b & Rn & Rd & Rd2 & c0011=0xf9f
 {
   build COND;
   local addr:4 = Rn;
+  ExclusiveAccess(addr);
   Rd = *(addr);
   Rd2 = *(addr + 4);
 }
 
+# A8.8.78 LDREXH: the load opens the exclusive monitor
 :ldrexh^COND Rd,[Rn]  is $(AMODE) & ARMcond=1 & COND & c2027=0x1f & Rn & Rd & c0011=0xf9f
 {
 	build COND;
+	ExclusiveAccess(Rn);
 	Rd = zext(*:2 Rn);
 }
 
@@ -5799,20 +5807,26 @@ armEndianNess: "BE" is c0031=0xf1010200 { export 1:1; }
 #}
 
 # Assuming alignment checking is enabled
+# A8.8.229 SWP: one single-copy atomic read and write, no barrier
 :swp^COND Rd,Rm,Rn 		is $(AMODE) & ARMcond=1 & COND & c2027=16 & Rn & Rd & c0811=0 & c0407=9 & Rm
 {
   build COND;
+  AtomicBegin();
   val:4 = *Rn;
   *Rn = Rm;
+  AtomicEnd();
   Rd = val;
 }
 
+# A8.8.229 SWPB: one single-copy atomic read and write, no barrier
 :swpb^COND Rd,Rm,Rn 		is $(AMODE) & ARMcond=1 & COND & c2027=20 & Rn & Rd & c0811=0 & c0407=9 & Rm
 {
   build COND;
+  AtomicBegin();
   local tmp = *:1 Rn;
   local tmpRm = Rm;
   *Rn = tmpRm:1;
+  AtomicEnd();
   Rd = zext(tmp);
 }
 

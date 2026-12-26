@@ -50,6 +50,7 @@ pub(crate) fn normalize_instruction_local_control(
     if let Some(bracket) = bracket {
         atomic::type_bracket(block, bracket, names, register_big_endian);
     }
+    state_access_ordering(block);
 }
 
 /// Replace an instruction's local loop with what it computes, where that is
@@ -705,7 +706,6 @@ fn rewrite_atomic_idioms(
         };
         Some((names(*userop)?, output.clone(), inputs.clone()))
     }
-    let mut rewrote = false;
     let mut bracket = None;
     let mut at = 0;
     while at < block.ops.len() {
@@ -725,14 +725,10 @@ fn rewrite_atomic_idioms(
                 let emitted = ops.len();
                 block.ops.splice(at..at + span, ops);
                 block.op_metadata = BTreeMap::new();
-                rewrote = true;
                 at = resumed(at, emitted);
             }
             None => at += 1,
         }
-    }
-    if rewrote {
-        absorb_ordering(block);
     }
     bracket
 }
@@ -743,59 +739,67 @@ const fn resumed(at: usize, emitted: usize) -> usize {
     at + if emitted == 0 { 1 } else { emitted }
 }
 
-/// An exclusive's acquire fence after its linked load, or release fence before its conditional
-/// store, is that access's ordering; without one it is Relaxed (`vendor/README.md`).
-fn absorb_ordering(block: &mut R2ILBlock) {
-    let position = |found: fn(&R2ILOp) -> bool| block.ops.iter().position(found);
-    let linked = position(|op| matches!(op, R2ILOp::LoadLinked { .. }));
-    let conditional = position(|op| matches!(op, R2ILOp::StoreConditional { .. }));
-    let fence = |range: std::ops::Range<usize>, wanted: MemoryOrdering| {
-        (range.start..range.end)
-            .find(|&at| matches!(block.ops[at], R2ILOp::Fence { ordering } if ordering == wanted))
+/// Each access's ordering as its instruction states it (D842): an acquire marker orders every
+/// read, a release every write, and a pair's other half is the monitor's (doc/r2il.md). `O(k)`.
+fn state_access_ordering(block: &mut R2ILBlock) {
+    let marked = |wanted: MemoryOrdering| {
+        (block.ops.iter()).any(|op| matches!(op, R2ILOp::Fence { ordering } if *ordering == wanted))
     };
-    // A pair's second load has no ordering of its own, so the fence after it stays.
-    let acquire = linked
-        .filter(|&at| {
-            !block.ops[at..]
-                .iter()
-                .any(|op| matches!(op, R2ILOp::Load { .. }))
-        })
-        .and_then(|at| Some((at, fence(at..block.ops.len(), MemoryOrdering::Acquire)?)));
-    let release = conditional.and_then(|at| Some((at, fence(0..at, MemoryOrdering::Release)?)));
-    let mut absorbed = Vec::with_capacity(2);
-    if let Some((at, fence)) = acquire
-        && let R2ILOp::LoadLinked { ordering, .. } = &mut block.ops[at]
-    {
-        *ordering = MemoryOrdering::Acquire;
-        absorbed.push(fence);
-    }
-    if let Some((at, fence)) = release {
-        let ok = block.ops[at].output().cloned();
-        for op in &mut block.ops[at..] {
-            match op {
-                R2ILOp::StoreConditional { ordering, .. } => *ordering = MemoryOrdering::Release,
-                R2ILOp::StoreGuarded {
-                    guard, ordering, ..
-                } if ok.as_ref().is_some_and(|ok| same(ok, guard)) => {
-                    *ordering = AccessOrdering::Exclusive(MemoryOrdering::Release);
-                }
-                _ => {}
+    let (acquire, release) = (
+        marked(MemoryOrdering::Acquire),
+        marked(MemoryOrdering::Release),
+    );
+    let side = |op: &R2ILOp, wanted| (op.memory_accesses()).any(|access| access.kind == wanted);
+    let reads = |op: &R2ILOp| side(op, r2il::eval::AccessKind::Read);
+    let writes = |op: &R2ILOp| side(op, r2il::eval::AccessKind::Write);
+    // A marker with no access of its side stays a fence: V5' lists it, the lift does not guess.
+    let acquire = acquire && block.ops.iter().any(reads);
+    let release = release && block.ops.iter().any(writes);
+    let opens = |op: &R2ILOp| matches!(op, R2ILOp::LoadLinked { .. });
+    let linked = block.ops.iter().any(opens).then_some(match acquire {
+        true => MemoryOrdering::Acquire,
+        false => MemoryOrdering::Relaxed,
+    });
+    let conditional = |order: MemoryOrdering| match release {
+        true => MemoryOrdering::Release,
+        false => order,
+    };
+    for op in &mut block.ops {
+        match op {
+            R2ILOp::LoadLinked { ordering, .. } => *ordering = linked.unwrap_or(*ordering),
+            R2ILOp::Load { ordering, .. } | R2ILOp::LoadGuarded { ordering, .. } => {
+                *ordering = match (linked, acquire) {
+                    (Some(pair), _) => AccessOrdering::Exclusive(pair),
+                    (None, true) => AccessOrdering::Acquire,
+                    (None, false) => *ordering,
+                };
             }
+            R2ILOp::StoreConditional { ordering, .. } => *ordering = conditional(*ordering),
+            R2ILOp::StoreGuarded { ordering, .. } | R2ILOp::Store { ordering, .. } => {
+                *ordering = match *ordering {
+                    AccessOrdering::Exclusive(pair) => AccessOrdering::Exclusive(conditional(pair)),
+                    _ if release => AccessOrdering::Release,
+                    plain => plain,
+                };
+            }
+            _ => {}
         }
-        absorbed.push(fence);
     }
-    if absorbed.is_empty() {
-        return;
+    if acquire || release {
+        block.ops.retain(|op| match op {
+            R2ILOp::Fence { ordering } => match ordering {
+                MemoryOrdering::Acquire => !acquire,
+                MemoryOrdering::Release => !release,
+                _ => true,
+            },
+            _ => true,
+        });
+        block.op_metadata = BTreeMap::new();
     }
-    absorbed.sort_unstable();
-    for fence in absorbed.into_iter().rev() {
-        block.ops.remove(fence);
-    }
-    block.op_metadata = BTreeMap::new();
 }
 
 /// `mark(addr[, bytes]); dst = LOAD [ram] addr` is `dst = LoadLinked(addr)`, Relaxed until
-/// [`absorb_ordering`] reads its fence; a pair's second load stays a plain one.
+/// [`state_access_ordering`] reads the instruction's marker; a pair's second load is its other half.
 fn linked_load(block: &R2ILBlock, at: usize, inputs: &[Varnode]) -> Option<(usize, Vec<R2ILOp>)> {
     let ([addr] | [addr, _]) = inputs else {
         return None;
@@ -822,7 +826,7 @@ fn linked_load(block: &R2ILBlock, at: usize, inputs: &[Varnode]) -> Option<(usiz
     })
 }
 
-/// The `strex` sequence, which writes nought on success:
+/// The `strex` sequence, which writes nought on success; a pair's other half is under `ok` too:
 ///
 /// ```text
 ///   ok  = hasExclusiveAccess(addr)
@@ -857,7 +861,10 @@ fn conditional_store(
     else {
         return None;
     };
-    let R2ILOp::CBranch { cond, .. } = block.ops.get(at + 3)? else {
+    let skip = at + 3;
+    let (_, LocalBranch::Conditional { cond, .. }, done) =
+        local_branch(block, skip, block.ops.get(skip)?)?
+    else {
         return None;
     };
     let R2ILOp::Copy {
@@ -867,46 +874,40 @@ fn conditional_store(
     else {
         return None;
     };
-    let R2ILOp::Store {
-        space,
-        addr: stored,
-        val,
-        ..
-    } = block.ops.get(at + 5)?
-    else {
-        return None;
-    };
     if !(same(tested, ok)
-        && same(cond, not)
+        && same(&cond, not)
         && same(failed, succeeded)
-        && same(stored, addr)
         && constant_value(one) == Some(1)
         && constant_value(zero) == Some(0))
     {
         return None;
     }
-    Some((
-        6,
-        vec![
-            R2ILOp::StoreConditional {
-                result: Some(ok.clone()),
-                space: *space,
-                addr: addr.clone(),
-                val: val.clone(),
-                ordering: MemoryOrdering::Relaxed,
-            },
-            R2ILOp::BoolNot {
-                dst: not.clone(),
-                src: ok.clone(),
-            },
-            // The machine writes nought where the store took, so the register
-            // the instruction names is the negation of the success it reports.
-            R2ILOp::IntZExt {
-                dst: failed.clone(),
-                src: not.clone(),
-            },
-        ],
-    ))
+    let guarded = block.ops.get(at + 5..done)?;
+    if read_after(block, guarded, done) {
+        return None;
+    }
+    let mut ops = stores_under(guarded, addr, ok)?;
+    ops.push(R2ILOp::BoolNot {
+        dst: not.clone(),
+        src: ok.clone(),
+    });
+    // The machine writes nought where the store took, so the register
+    // the instruction names is the negation of the success it reports.
+    ops.push(R2ILOp::IntZExt {
+        dst: failed.clone(),
+        src: not.clone(),
+    });
+    Some((done - at, ops))
+}
+
+/// Whether an operation from `done` on reads a temporary the skipped run wrote, which now runs
+/// either way.
+fn read_after(block: &R2ILBlock, guarded: &[R2ILOp], done: usize) -> bool {
+    let temporaries: Vec<&Varnode> = guarded.iter().filter_map(R2ILOp::output).collect();
+    block.ops[done..]
+        .iter()
+        .flat_map(R2ILOp::inputs)
+        .any(|input| temporaries.iter().any(|written| same(written, input)))
 }
 
 /// AArch64's `ok = ExclusiveMonitorPass(addr); if (!ok) skip { stores }; status = ...Status()`
@@ -953,13 +954,7 @@ fn monitored_store(
         return None;
     }
     let guarded = &block.ops[skip + 1..reported];
-    // The temporaries the skip guarded now run either way, so nothing after it may read one.
-    let temporaries: Vec<&Varnode> = guarded.iter().filter_map(R2ILOp::output).collect();
-    let read_after = block.ops[done..]
-        .iter()
-        .flat_map(R2ILOp::inputs)
-        .any(|input| temporaries.iter().any(|written| same(written, input)));
-    if read_after {
+    if read_after(block, guarded, done) {
         return None;
     }
     let mut ops = stores_under(guarded, addr, ok)?;
@@ -1024,48 +1019,75 @@ fn stores_under(guarded: &[R2ILOp], addr: &Varnode, ok: &Varnode) -> Option<Vec<
 mod tests {
     use super::*;
 
-    /// A release fence orders the conditional store and the guarded store its result guards;
-    /// a store guarded by anything else keeps its own ordering.
-    #[test]
-    fn a_release_fence_orders_only_the_store_its_monitor_guards() {
-        let (ok, other) = (Varnode::unique(0x100, 1), Varnode::unique(0x108, 1));
-        let guarded = |guard: &Varnode| R2ILOp::StoreGuarded {
-            space: SpaceId::Ram,
-            addr: Varnode::register(0x20, 4),
-            val: Varnode::register(0x24, 4),
-            guard: guard.clone(),
-            ordering: AccessOrdering::Plain,
-        };
+    /// Whether the A32 exclusive store `ops` spell is rewritten to a conditional store.
+    fn becomes_conditional_store(ops: Vec<R2ILOp>) -> bool {
         let mut block = R2ILBlock::new(0x1000, 4);
-        block.ops = vec![
-            R2ILOp::Fence {
-                ordering: MemoryOrdering::Release,
+        block.ops = ops;
+        rewrite_atomic_idioms(&mut block, &|_| Some("hasExclusiveAccess".to_owned()));
+        let conditional = |op: &R2ILOp| matches!(op, R2ILOp::StoreConditional { .. });
+        block.ops.iter().any(conditional)
+    }
+
+    #[test]
+    fn only_the_whole_exclusive_store_shape_becomes_a_conditional_store() {
+        let (ok, not) = (Varnode::unique(0x100, 1), Varnode::unique(0x108, 1));
+        let (status, other) = (Varnode::register(0x20, 4), Varnode::register(0x24, 4));
+        let (addr, moved) = (Varnode::register(0x28, 4), Varnode::unique(0x110, 4));
+        let copy = |dst: &Varnode, src: Varnode| R2ILOp::Copy {
+            dst: dst.clone(),
+            src,
+        };
+        let shape = vec![
+            R2ILOp::CallOther {
+                userop: 0,
+                output: Some(ok.clone()),
+                inputs: vec![addr.clone()],
             },
-            R2ILOp::StoreConditional {
-                result: Some(ok.clone()),
+            copy(&status, Varnode::constant(1, 4)),
+            R2ILOp::BoolNot {
+                dst: not.clone(),
+                src: ok,
+            },
+            R2ILOp::CBranch {
+                target: Varnode::constant(4, 8),
+                cond: not,
+            },
+            copy(&status, Varnode::constant(0, 4)),
+            copy(&moved, other.clone()),
+            R2ILOp::Store {
                 space: SpaceId::Ram,
-                addr: Varnode::register(0x20, 4),
-                val: Varnode::register(0x24, 4),
-                ordering: MemoryOrdering::Relaxed,
+                addr,
+                val: moved.clone(),
+                ordering: r2il::AccessOrdering::Plain,
             },
-            guarded(&ok),
-            guarded(&other),
+            copy(&other, status.clone()),
         ];
-        absorb_ordering(&mut block);
-        let orderings = (block.ops.iter())
-            .filter_map(|op| match op {
-                R2ILOp::StoreGuarded { ordering, .. } => Some(*ordering),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let release = AccessOrdering::Exclusive(MemoryOrdering::Release);
-        assert_eq!(orderings, [release, AccessOrdering::Plain]);
-        assert!(
-            !block
-                .ops
-                .iter()
-                .any(|op| matches!(op, R2ILOp::Fence { .. }))
-        );
+        assert!(becomes_conditional_store(shape.clone()));
+        let near_misses = [
+            (1, copy(&status, Varnode::constant(2, 4))),
+            (
+                2,
+                R2ILOp::BoolNot {
+                    dst: Varnode::unique(0x108, 1),
+                    src: Varnode::unique(0x118, 1),
+                },
+            ),
+            (
+                3,
+                R2ILOp::CBranch {
+                    target: Varnode::constant(4, 8),
+                    cond: Varnode::unique(0x118, 1),
+                },
+            ),
+            (4, copy(&other, Varnode::constant(0, 4))),
+            (4, copy(&status, Varnode::constant(3, 4))),
+            (7, copy(&other, moved)),
+        ];
+        for (at, op) in near_misses {
+            let mut ops = shape.clone();
+            ops[at] = op;
+            assert!(!becomes_conditional_store(ops.clone()), "{ops:?}");
+        }
     }
 
     #[test]

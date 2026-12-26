@@ -1591,6 +1591,38 @@ fn the_medium_tier_is_readable_without_rendering() {
     assert!(!dump.contains("SSAVar {"), "derived Debug leaked:\n{dump}");
 }
 
+/// A32 `swp_rt` (`ldrex; str`) and `xd_rt` (`ldrexd; strd`) store back a listed load-exclusive,
+/// so neither is a round trip (D842), where a plain `ldr; str` is one.
+#[test]
+fn an_a32_store_back_of_a_load_exclusive_is_no_round_trip() {
+    let machine = Machine::new("arm", "arm", 32);
+    let target = machine.target();
+    let round_trips = |words: &[u32]| {
+        let program = Fixture {
+            bytes: words.iter().flat_map(|word| word.to_le_bytes()).collect(),
+            name: "rt",
+        };
+        let artifact = r2engine::native::prepared(&target, &program, BASE).expect("prepared");
+        let ssa = artifact.artifact();
+        ssa.certificates().memory_round_trips.certificates().len()
+    };
+    assert_eq!(
+        round_trips(&[0xe590_1000, 0xe580_1000, 0xe12f_ff1e]),
+        1,
+        "ldr; str"
+    );
+    assert_eq!(
+        round_trips(&[0xe190_1f9f, 0xe580_1000, 0xe12f_ff1e]),
+        0,
+        "swp_rt"
+    );
+    assert_eq!(
+        round_trips(&[0xe1b0_2f9f, 0xe1c0_20f0, 0xe12f_ff1e]),
+        0,
+        "xd_rt"
+    );
+}
+
 /// A load nothing reads is still a read, on ARM too.
 #[test]
 fn a_load_nothing_reads_still_reads_on_arm() {
