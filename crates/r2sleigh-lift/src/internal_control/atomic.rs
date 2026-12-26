@@ -434,6 +434,10 @@ pub(super) fn type_bracket(
         Some(ops) => ops,
         None => {
             let mut ops = block.ops.clone();
+            // A locked access is ordered with every other (D842), each of its accesses seq-cst.
+            if bracket == Bracket::Lock {
+                ops[open..close].iter_mut().for_each(seq_cst);
+            }
             ops.remove(close);
             ops[open] = R2ILOp::IndivisibleAccess;
             ops
@@ -657,5 +661,16 @@ fn copy_of(load: &R2ILOp, from: &Varnode) -> R2ILOp {
     R2ILOp::Copy {
         dst,
         src: from.clone(),
+    }
+}
+
+/// A locked access's ordering: every access of it is sequentially consistent (SDM Vol. 3A 9.2.2).
+fn seq_cst(op: &mut R2ILOp) {
+    if let R2ILOp::Load { ordering, .. }
+    | R2ILOp::Store { ordering, .. }
+    | R2ILOp::LoadGuarded { ordering, .. }
+    | R2ILOp::StoreGuarded { ordering, .. } = op
+    {
+        *ordering = r2il::AccessOrdering::SeqCst;
     }
 }

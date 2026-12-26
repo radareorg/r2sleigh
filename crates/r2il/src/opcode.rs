@@ -1042,6 +1042,29 @@ impl R2ILOp {
         })
     }
 
+    /// The ordering a load or store states, with whether it writes (D842); `None` for any
+    /// operation that carries no `AccessOrdering`.
+    pub fn access_ordering(&self) -> Option<(AccessOrdering, bool)> {
+        match self {
+            R2ILOp::Load { ordering, .. } | R2ILOp::LoadGuarded { ordering, .. } => {
+                Some((*ordering, false))
+            }
+            R2ILOp::Store { ordering, .. } | R2ILOp::StoreGuarded { ordering, .. } => {
+                Some((*ordering, true))
+            }
+            R2ILOp::BlockTransfer(_)
+            | R2ILOp::Fence { .. }
+            | R2ILOp::ClearExclusive
+            | R2ILOp::IndivisibleAccess
+            | R2ILOp::LoadLinked { .. }
+            | R2ILOp::StoreConditional { .. }
+            | R2ILOp::Atomic(_)
+            | control_operation!()
+            | state_operation!()
+            | value_operation!() => None,
+        }
+    }
+
     /// Whether control comes back after this operation's transfer, as it does from a call.
     pub fn is_call(&self) -> bool {
         self.transfer().is_some_and(|transfer| transfer.call)
@@ -2115,6 +2138,57 @@ mod tests {
         assert_eq!(
             load(AccessOrdering::Acquire).to_string(),
             "reg:0x0[8] = LOAD [ram]reg:0x8[8] (Acquire)"
+        );
+    }
+    /// Each load and store states its ordering and side; nothing else carries one (D842).
+    #[test]
+    fn only_a_load_or_a_store_states_an_access_ordering() {
+        let (a, v, g) = (
+            Varnode::register(8, 8),
+            Varnode::register(0, 8),
+            Varnode::unique(0, 1),
+        );
+        let ops = [
+            R2ILOp::Load {
+                dst: v.clone(),
+                space: SpaceId::Ram,
+                addr: a.clone(),
+                ordering: AccessOrdering::Acquire,
+            },
+            R2ILOp::LoadGuarded {
+                dst: v.clone(),
+                space: SpaceId::Ram,
+                addr: a.clone(),
+                guard: g.clone(),
+                ordering: AccessOrdering::Plain,
+            },
+            R2ILOp::Store {
+                space: SpaceId::Ram,
+                addr: a.clone(),
+                val: v.clone(),
+                ordering: AccessOrdering::Release,
+            },
+            R2ILOp::StoreGuarded {
+                space: SpaceId::Ram,
+                addr: a,
+                val: v,
+                guard: g,
+                ordering: AccessOrdering::SeqCst,
+            },
+            R2ILOp::Fence {
+                ordering: MemoryOrdering::SeqCst,
+            },
+        ];
+        let stated = ops.iter().map(R2ILOp::access_ordering).collect::<Vec<_>>();
+        assert_eq!(
+            stated,
+            [
+                Some((AccessOrdering::Acquire, false)),
+                Some((AccessOrdering::Plain, false)),
+                Some((AccessOrdering::Release, true)),
+                Some((AccessOrdering::SeqCst, true)),
+                None,
+            ]
         );
     }
     /// P-code's float conversions: only `INT2FLOAT` reads an integer, and a conversion to an

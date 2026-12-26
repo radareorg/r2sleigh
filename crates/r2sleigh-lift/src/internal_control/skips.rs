@@ -216,7 +216,20 @@ fn blocks(nodes: Vec<Node>) -> Vec<Block> {
 }
 
 fn predicable(op: &R2ILOp) -> bool {
-    op.is_speculatable_value() || is_access(op) || op.is_integer_division()
+    op.is_speculatable_value() || is_access(op) || op.is_integer_division() || is_mark(op)
+}
+
+/// An ordering mark, which `state_access_ordering` states on the instruction's accesses, each
+/// under its own predicate; kept as it is (D842).
+#[cfg_attr(
+    dylint_lib = "r2sleigh_lints",
+    allow(
+        r2il_op_property_outside_r2il,
+        reason = "the mark this pass keeps for the ordering rule after it"
+    )
+)]
+fn is_mark(op: &R2ILOp) -> bool {
+    matches!(op, R2ILOp::Fence { .. })
 }
 
 /// The plain accesses `Predicated::op` rewrites into their guarded forms; an exclusive or atomic one has none.
@@ -602,6 +615,10 @@ impl Predicated<'_> {
             }
         }
         self.guard_operand(&mut op, meta)?;
+        if is_mark(&op) {
+            self.emitted.push((op, meta.clone()));
+            return Some(());
+        }
         let guard = match is_access(&op) {
             true => self.value(meta)??,
             false => Varnode::constant(1, 1),
