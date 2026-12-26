@@ -25,7 +25,7 @@ NAME=pdd and pdf inside main render main, never a function at the seek
 FILE=tests/coverage/pinned/hashes_gcc_x64_O2
 CMDS=pdd @ 0x40105d~fcn_4010; pddj @ 0x40105d~fcn_40105d; pdf @ 0x40105d~sym.main
 EXPECT=<<EOF
-r2sleigh_word_u32 fcn_401050(void)
+r2sleigh_result_u32 fcn_401050(void)
 ┌ 493: sym.main ();
 EOF
 RUN

@@ -2436,7 +2436,7 @@ mod tests {
             languages: Languages {
                 program: SourceLanguage::Go,
                 ranges: Vec::new(),
-                go_version: Some((1, 18)),
+                go_versions: Some(r2abi::statement::GoVersions::exactly((1, 18))),
                 go_assembly: Some(std::iter::once(BASE + 0x10).collect()),
             },
             ..Container::default()

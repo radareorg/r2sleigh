@@ -14,6 +14,24 @@ libc.so.6
 EOF
 RUN
 
+# D837: a compile unit states C; a stripped image nothing names a language in states none, which
+# radare2 spells `c`.
+NAME=language stated
+FILE=tests/fixtures/rv_O0g
+CMDS=i~^lang
+EXPECT=<<EOF
+lang     c
+EOF
+RUN
+
+NAME=language unstated
+FILE=tests/fixtures/hashes_gcc_x64_O2_stripped
+CMDS=i~^lang
+EXPECT=<<EOF
+lang     unknown
+EOF
+RUN
+
 # A static executable has no interpreter and nothing to seal.
 NAME=static executable
 FILE=tests/fixtures/syscalls_static_O2

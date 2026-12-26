@@ -584,6 +584,11 @@ impl Literal {
                 ],
                 // The one C library an unversioned import binds to (doc/adr-call-boundary.md, S8).
                 libraries: vec!["libc.so.6".to_owned()],
+                // Each program stands for a C one, as its compile units would state (D837).
+                languages: r2engine::program::Languages {
+                    program: r2engine::program::SourceLanguage::C,
+                    ..r2engine::program::Languages::default()
+                },
                 ..Container::default()
             },
         }
@@ -890,7 +895,7 @@ impl Literal {
         self.container.languages = r2engine::program::Languages {
             program: r2engine::program::SourceLanguage::Go,
             ranges: Vec::new(),
-            go_version: version,
+            go_versions: version.map(r2abi::statement::GoVersions::exactly),
             go_assembly: assembly.map(|entries| entries.iter().copied().collect()),
         };
         self
