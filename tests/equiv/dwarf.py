@@ -43,8 +43,10 @@ CONSTANT_FORMS = frozenset({"data1", "data2", "data4", "data8", "data16", "sdata
 # The forms of a section offset: `DW_AT_ranges` is `sec_offset` or `rnglistx`, and `data4` or `data8` before DWARF 4.
 OFFSET_FORMS = frozenset({"sec_offset", "rnglistx", "data4", "data8"})
 # One row of a `--debug-dump=Ranges` table: `<offset> <begin> <end>`, a `(base address)` selection, or the end of a list.
+# DWARF 4 prints an all-ones marker before the selected base, a DWARF 5 selection by index its index.
 _RANGE_ROW = re.compile(
-    r"^\s+(?P<offset>[0-9a-f]{8})\s+(?:(?P<end><End of list>)|(?P<begin>[0-9a-f]{8,16})\s+(?:(?P<base>\(base address\))|[0-9a-f]{8,16}))"
+    r"^\s+(?P<offset>[0-9a-f]{8})\s+(?:(?P<end><End of list>)|(?P<begin>[0-9a-f]{8,16})\s+"
+    r"(?:(?:(?:\(base address index\)\s+)?[0-9a-f]{8,16}\s+)?(?P<base>\(base address\))|(?P<stop>[0-9a-f]{8,16})))"
 )
 _RANGE_SECTION = re.compile(r"^Contents of the \.debug_(?:ranges|rnglists) section")
 # Why a function with code is unplaced: a static whose symbol `ld -x` dropped, a fragment of a split function.
@@ -151,15 +153,12 @@ def parse_readelf(text: str) -> tuple[list[Die], dict[int, Die]]:
     return units, index
 
 
-def parse_ranges(text: str) -> dict[int, tuple[int, ...]]:
-    """The first range of the list at each section offset of a ``--debug-dump=Ranges`` dump.
+def _range_rows(text: str) -> list[tuple[int, int, str, int, int]]:
+    """``(section, offset, kind, begin, end)`` of each row of a ``--debug-dump=Ranges`` dump, as readelf prints it.
 
-    DWARF 4 prints a list's own offset on every row of it; DWARF 5 prints each row's offset, and a list starts at
-    its first row. A ``(base address)`` row selects a base and holds no range; a list with no range at all has no
-    entry. An empty range (``start == end``) is a range: GCC lists a split function's entry first, empty.
-    An offset two sections hold with different first ranges keeps both, for the caller to refuse.
+    A range's addresses are absolute: readelf has added the base a ``(base address)`` row selects.
     """
-    rows: list[tuple[int, int, str, int]] = []
+    rows: list[tuple[int, int, str, int, int]] = []
     section = 0
     in_ranges = False
     for line in text.splitlines():
@@ -171,9 +170,45 @@ def parse_ranges(text: str) -> dict[int, tuple[int, ...]]:
         if row is None:
             continue
         kind = "end" if row.group("end") else "base" if row.group("base") else "range"
-        rows.append((section, int(row.group("offset"), 16), kind, int(row.group("begin") or "0", 16)))
+        rows.append((section, int(row.group("offset"), 16), kind, int(row.group("begin") or "0", 16),
+                     int(row.group("stop") or "0", 16)))
+    return rows
+
+
+def parse_range_lists(text: str) -> dict[int, tuple[tuple[range, ...], ...]]:
+    """Every address range that holds code of the list at each section offset of a ``--debug-dump=Ranges`` dump.
+
+    A list runs from its first row, whose offset names it in DWARF 4 and 5, to its ``<End of list>``; one cut before
+    that is not read. An offset two sections hold with different lists keeps both, for the caller to refuse.
+    """
+    lists: dict[int, list[tuple[range, ...]]] = {}
+    held: list[tuple[int, int, str, int, int]] = []
+    for row in _range_rows(text):
+        if held and held[0][0] != row[0]:
+            held = []
+        held.append(row)
+        if row[2] != "end":
+            continue
+        found = lists.setdefault(held[0][1], [])
+        # A selection and the list's end state no end address, so only a range of some code passes.
+        ranges = tuple(range(begin, end) for *_, begin, end in held if begin < end)
+        if ranges and ranges not in found:
+            found.append(ranges)
+        held = []
+    return {offset: tuple(found) for offset, found in lists.items() if found}
+
+
+def parse_ranges(text: str) -> dict[int, tuple[int, ...]]:
+    """The first range of the list at each section offset of a ``--debug-dump=Ranges`` dump.
+
+    DWARF 4 prints a list's own offset on every row of it; DWARF 5 prints each row's offset, and a list starts at
+    its first row. A ``(base address)`` row selects a base and holds no range; a list with no range at all has no
+    entry. An empty range (``start == end``) is a range: GCC lists a split function's entry first, empty.
+    An offset two sections hold with different first ranges keeps both, for the caller to refuse.
+    """
+    rows = _range_rows(text)
     firsts: dict[int, list[int]] = {}
-    for at, (part, offset, _, _) in enumerate(rows):
+    for at, (part, offset, *_) in enumerate(rows):
         if at and rows[at - 1][:2] == (part, offset):
             continue
         index = at
@@ -242,6 +277,8 @@ class Subprogram:
     # The code's length from `DW_AT_high_pc`, 0 where it states none: a COFF
     # symbol carries no size, so a PE's extent is read here.
     size: int = 0
+    # Every address range of its code: one from `DW_AT_high_pc`, or each of `DW_AT_ranges`; empty where neither is read.
+    code: tuple[range, ...] = ()
     # The DIE's offset, and the line DW_AT_decl_line names (0 where none): the DWARF-truth corpus reads both.
     die: int = 0
     decl_line: int = 0
@@ -273,10 +310,12 @@ def _extent(die: Die, low_pc: int) -> int:
 class Dwarf:
     """One binary's DWARF: its functions and the type graph they reach."""
 
-    def __init__(self, units: list[Die], index: dict[int, Die], ranges: dict[int, tuple[int, ...]] | None = None):
+    def __init__(self, units: list[Die], index: dict[int, Die], ranges: dict[int, tuple[int, ...]] | None = None,
+                 lists: dict[int, tuple[tuple[range, ...], ...]] | None = None):
         self.units = units
         self.index = index
         self.ranges = ranges or {}
+        self.lists = lists or {}
         self._types: dict[int | None, TypeInfo] = {}
 
     @classmethod
@@ -292,7 +331,7 @@ class Dwarf:
         if proc.returncode != 0:
             raise RuntimeError(f"readelf failed on {binary}: {proc.stderr.strip()}")
         units, index = parse_readelf(proc.stdout)
-        return cls(units, index, parse_ranges(proc.stdout))
+        return cls(units, index, parse_ranges(proc.stdout), parse_range_lists(proc.stdout))
 
     # ------------------------------------------------------------ functions
 
@@ -393,6 +432,18 @@ class Dwarf:
             entry = begins[0]
         return entry, ""
 
+    def _code(self, die: Die) -> tuple[range, ...]:
+        """Every address range of the function's code, a split function's cold part included; empty where unstated."""
+        if "DW_AT_ranges" in die.attrs:
+            lists = self.lists.get(die.number("DW_AT_ranges", forms=OFFSET_FORMS), ())
+            return lists[0] if len(lists) == 1 else ()
+        try:
+            begin = int(die.text("DW_AT_low_pc") or "", 16)
+        except ValueError:
+            return ()
+        length = _extent(die, begin)
+        return (range(begin, begin + length),) if length > 0 else ()
+
     def _subprogram(self, die: Die, unit: Die, low_pc: int) -> Subprogram:
         named, _ = self._attr_via_origin(die, "DW_AT_name")
         typed, _ = self._attr_via_origin(die, "DW_AT_type")
@@ -412,6 +463,7 @@ class Dwarf:
             instance=not {"DW_AT_abstract_origin", "DW_AT_specification"}.isdisjoint(die.attrs),
             noreturn=noreturn_die.flag("DW_AT_noreturn"),
             size=_extent(die, low_pc),
+            code=self._code(die),
             die=die.offset,
             decl_line=self.stated(die, "DW_AT_decl_line").number("DW_AT_decl_line") or 0,
         )

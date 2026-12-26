@@ -45,7 +45,7 @@ import run_equiv  # noqa: E402
 import selftest  # noqa: E402
 from dwarf import (  # noqa: E402
     DISCARDED, NO_FUNC_START, RELOCATABLE, TYPE_UNIT, UNRESOLVED, Die, Dwarf, code_addresses, function_symbols, loaded_code,
-    parse_ranges, parse_readelf,
+    parse_range_lists, parse_ranges, parse_readelf,
 )
 from r2s_batch import contract_problems, parse_pddj, run_batch  # noqa: E402
 from spec import CallSpec, call_spec  # noqa: E402
@@ -1147,7 +1147,7 @@ def fixture_dwarf(name: str) -> Dwarf:
     """A DWARF from the readelf text of a gcc 13.3 build, trimmed to the DIEs a signature needs."""
     text = (DWARF_FIXTURES / name).read_text()
     units, index = parse_readelf(text)
-    return Dwarf(units, index, parse_ranges(text))
+    return Dwarf(units, index, parse_ranges(text), parse_range_lists(text))
 
 
 class RangesTests(unittest.TestCase):
@@ -1172,6 +1172,7 @@ class RangesTests(unittest.TestCase):
                "    0000000c 0000000000001380 (base address)\n    00000015 <End of list>\n" \
                "    00000016 <End of list>\n    00000017 0000000000002000 0000000000002010 \n    0000001a <End of list>\n"
         self.assertEqual(parse_ranges(text), {0x17: (0x2000,)})
+        self.assertEqual(parse_range_lists(text), {0x17: ((range(0x2000, 0x2010),),)})
 
     def test_two_sections_that_hold_one_offset_keep_both_answers(self):
         text = ("Contents of the .debug_ranges section:\n\n    Offset   Begin    End\n"
@@ -1191,6 +1192,56 @@ class RangesTests(unittest.TestCase):
         text = ("Contents of the .debug_ranges section:\n\n    Offset   Begin    End\n"
                 "    00000000 00001000 00001010\n    00000000 <End of list>\n")
         self.assertEqual(parse_ranges(text), {0: (0x1000,)})
+
+    # `clang -gdwarf-4 -fdebug-ranges-base-address -fbasic-block-sections=all`: a selection prints its marker and base.
+    BASES_4 = ("Contents of the .debug_ranges section:\n\n    Offset   Begin    End\n"
+               "    000000f0 ffffffffffffffff 0000000000001140 (base address)\n"
+               "    000000f0 0000000000001140 000000000000114d\n"
+               "    000000f0 ffffffffffffffff 000000000000118b (base address)\n"
+               "    000000f0 000000000000118c 0000000000001191\n    000000f0 <End of list>\n")
+    # `clang -gdwarf-5`: a selection through .debug_addr prints its index and base, first or between two ranges.
+    BASES_5 = ("Contents of the .debug_rnglists section:\n\n    Offset   Begin    End\n"
+               "    00000014 0000000000000000 (base address index) 0000000000001140 (base address)\n"
+               "    00000016 0000000000001140 0000000000001165 \n    00000019 000000000000116a 000000000000116f \n"
+               "    0000001c <End of list>\n    00000037 0000000000001171 0000000000001187 \n"
+               "    0000003a 0000000000000005 (base address index) 000000000000118b (base address)\n"
+               "    0000003c 000000000000118c 0000000000001191 \n    0000003f <End of list>\n"
+               "    00000040 0000000000002000 (base address)\n    00000049 0000000000002004 0000000000002008 \n"
+               "    0000004c <End of list>\n")
+
+    def test_a_base_selection_is_no_range_in_any_of_its_three_spellings(self):
+        self.assertEqual(parse_ranges(self.BASES_4), {0xF0: (0x1140,)})
+        self.assertEqual(parse_range_lists(self.BASES_4), {0xF0: ((range(0x1140, 0x114D), range(0x118C, 0x1191)),)})
+        self.assertEqual(parse_ranges(self.BASES_5)[0x14], (0x1140,))
+        self.assertEqual(parse_range_lists(self.BASES_5), {
+            0x14: ((range(0x1140, 0x1165), range(0x116A, 0x116F)),),
+            0x37: ((range(0x1171, 0x1187), range(0x118C, 0x1191)),),
+            0x40: ((range(0x2004, 0x2008),),)})
+
+    def test_a_list_holds_every_range_to_its_end_in_dwarf_4_and_5(self):
+        # Clone, split function, cold-only list and unit; the empty range GCC lists first holds no code.
+        expected = [(range(0x1384, 0x13A1),), (range(0x13B4, 0x13BC), range(0x13C0, 0x13D0)),
+                    (range(0x13E0, 0x13FB), range(0x1180, 0x1196)),
+                    (range(0x1206, 0x1208), range(0x1210, 0x121C), range(0x121E, 0x1225)),
+                    (range(0x1370, 0x13FB), range(0x1180, 0x1196), range(0x11A0, 0x1274))]
+        for name, offsets in (("cold.gcc.O2.txt", (0xC, 0x1C, 0x2C, 0x41, 0x54)),
+                              ("cold.gcc.O2.dwarf4.txt", (0x0, 0x30, 0x60, 0x90, 0xD0))):
+            with self.subTest(name=name):
+                self.assertEqual(fixture_dwarf(name).lists, {at: (held,) for at, held in zip(offsets, expected)})
+
+    def test_two_sections_whose_lists_differ_at_one_offset_keep_both(self):
+        def text(end):
+            return "".join(f"Contents of the .debug_{name} section:\n    00000000 0000000000001000 {stop:016x}\n"
+                           "    00000000 <End of list>\n" for name, stop in (("ranges", 0x1010), ("rnglists", end)))
+        self.assertEqual(parse_range_lists(text(0x1020)), {0: ((range(0x1000, 0x1010),), (range(0x1000, 0x1020),))})
+        self.assertEqual(parse_range_lists(text(0x1010)), {0: ((range(0x1000, 0x1010),),)})
+
+    def test_a_list_cut_before_its_end_is_not_read_and_takes_no_row_of_the_next_section(self):
+        cut = "Contents of the .debug_ranges section:\n    00000000 0000000000001000 0000000000001010\n"
+        self.assertEqual(parse_range_lists(cut), {})
+        whole = ("Contents of the .debug_rnglists section:\n    0000000c 0000000000002000 0000000000002010 \n"
+                 "    0000000f <End of list>\n")
+        self.assertEqual(parse_range_lists(cut + whole), {0xC: ((range(0x2000, 0x2010),),)})
 
     def test_rows_outside_a_ranges_section_are_not_ranges(self):
         text = "Contents of the .debug_info section:\n    00000000 0000000000001000 0000000000001010\n"
@@ -1512,6 +1563,40 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(dwarf.index[0x95].attrs["DW_AT_ranges"], "(index: 0): 0x24")
         placed, _ = dwarf.placed({0x11CD: (["checked_div"], 6)})
         self.assertEqual([(sub.name, sub.low_pc) for sub in placed], [("checked_div", 0x11CD)])
+
+    def test_a_split_function_states_its_hot_and_its_cold_part_and_no_code_between_them(self):
+        for name in ("cold.gcc.O2.txt", "cold.gcc.O2.dwarf4.txt"):
+            with self.subTest(name=name):
+                placed, _ = fixture_dwarf(name).placed(fixture_starts("cold.gcc.O2.syms.txt"))
+                held = {sub.name: (sub.code, sub.size) for sub in placed}
+                # `size` stays the one length `DW_AT_high_pc` states: the equivalence gate reads it as an extent.
+                self.assertEqual(held["must_alloc"], ((range(0x13E0, 0x13FB), range(0x1180, 0x1196)), 0))
+                code, size = held["main"]
+                self.assertEqual(code, (range(0x11A0, 0x11A0 + size),))
+                self.assertGreater(size, 0)
+
+    def code_of(self, forms: dict[str, str] | None = None, **attrs: str) -> tuple[range, ...]:
+        dwarf = self.graph(self.function(0x40, forms, **attrs), ranges={0x2C: (0x13E0,), 0x50: (0x1000,)})
+        cold = (range(0x13E0, 0x13FB), range(0x1180, 0x1196))
+        dwarf.lists = {0x2C: (cold,), 0x50: (cold, cold[:1])}
+        return dwarf.placed(AnyAddress())[0][0].code
+
+    def test_one_range_runs_from_the_low_pc_whatever_the_entry_is(self):
+        one = {"DW_AT_entry_pc": "addr", "DW_AT_low_pc": "addr"}
+        self.assertEqual(self.code_of({**one, "DW_AT_high_pc": "data8"}, DW_AT_entry_pc="0x1008", DW_AT_low_pc="0x1000",
+                                      DW_AT_high_pc="0x20"), (range(0x1000, 0x1020),))
+        self.assertEqual(self.code_of({**one, "DW_AT_high_pc": "addr"}, DW_AT_entry_pc="0x1008", DW_AT_low_pc="0x1000",
+                                      DW_AT_high_pc="0x1020"), (range(0x1000, 0x1020),))
+
+    def test_a_range_list_is_the_code_even_beside_a_low_pc(self):
+        self.assertEqual(self.code_of(DW_AT_low_pc="0x1000", DW_AT_ranges="0x2c"),
+                         (range(0x13E0, 0x13FB), range(0x1180, 0x1196)))
+
+    def test_code_the_dwarf_does_not_state_as_one_extent_is_none(self):
+        self.assertEqual(self.code_of(DW_AT_low_pc="0x1000"), ())
+        self.assertEqual(self.code_of({"DW_AT_entry_pc": "addr"}, DW_AT_entry_pc="0x1000", DW_AT_low_pc="zz"), ())
+        self.assertEqual(self.code_of(DW_AT_ranges="0x50"), ())
+        self.assertEqual(self.code_of(DW_AT_low_pc="0x1000", DW_AT_ranges="0x99"), ())
 
     def test_subprograms_still_lists_the_functions_that_have_a_low_pc(self):
         names = [sub.name for sub in fixture_dwarf("cold.gcc.O2.txt").subprograms()]

@@ -23,6 +23,7 @@ import facts as graded  # noqa: E402
 import grade  # noqa: E402
 import source  # noqa: E402
 import truth as truths  # noqa: E402
+from target import X86_64  # noqa: E402
 from truth import c_types  # noqa: E402
 
 PREPROCESSED = '''# 1 "t.c"
@@ -457,6 +458,50 @@ class GlobalTest(unittest.TestCase):
         (marked,) = [f for f in graded.facts(function(), residual, NoStructs(), objects, [0x5000], False, {})
                      if f.cls == "globals.referenced"]
         self.assertEqual(marked.verdict, "marked")
+
+
+class SplitFunctionTest(unittest.TestCase):
+    """The globals of a function gcc split are those its hot and its cold part address, and no others."""
+
+    HOT, COLD, GAP, AFTER = (truths.Global(name, 0x5000 + 0x100 * at, 4) for at, name in
+                             enumerate(("hot", "cold", "gap", "after")))
+
+    def read(self, fixture: str, refs: dict[int, set[int]]) -> truths.Truth:
+        # `must_alloc` is hot at [0x13e0, 0x13fb) and cold at [0x1180, 0x1196); `main` at 0x11a0 lies between them.
+        text = (truths.REPO / "tests" / "equiv" / "testdata" / "dwarf" / fixture).read_text()
+        symbols = {0x13E0: (["must_alloc"], 0x1B), 0x11A0: (["main"], 0xD4)}
+        objects = [self.HOT, self.COLD, self.GAP, self.AFTER]
+        loaded = {f".data.{g.name}": range(g.address, g.address + 0x100) for g in objects}
+        answer = subprocess.CompletedProcess([], 0, text, "")
+        with (mock.patch("dwarf.subprocess.run", return_value=answer),
+              mock.patch.multiple(truths, function_symbols=lambda *_: symbols, loaded_code=lambda *_: None,
+                                  object_symbols=lambda *_: [], data_objects=lambda *_: objects,
+                                  referenced=lambda *_: refs, sections=lambda *_: loaded)):
+            return truths.read(Path("debug"), X86_64, {})
+
+    def test_the_globals_of_both_parts_are_the_functions_and_the_gaps_are_not(self) -> None:
+        refs = {0x13FA: {0x5000}, 0x1180: {0x5100}, 0x1195: {0x5100, 0x5000}, 0x1196: {0x5200}, 0x11A0: {0x5200},
+                0x13FB: {0x5300}, 0x117F: {0x5300}}
+        for fixture in ("cold.gcc.O2.txt", "cold.gcc.O2.dwarf4.txt"):
+            with self.subTest(fixture=fixture):
+                truth = self.read(fixture, refs)
+                split = truth.functions[0x13E0]
+                self.assertEqual(split.globals, [self.HOT, self.COLD])
+                self.assertEqual(split.addressed, {".data.hot", ".data.cold"})
+                self.assertEqual(truth.functions[0x11A0].globals, [self.GAP])
+                answer = said(globals={0x5100: False, 0x5200: False})
+                got = [(f.label, f.verdict) for f in graded.facts(
+                    split, answer, truth.dwarf, truth.globals, [g.address for g in truth.globals], False, truth.sections)
+                    if f.cls == "globals.referenced"]
+                self.assertEqual(sorted(verdict for _, verdict in got), ["correct", "missing", "silently_wrong"])
+                self.assertEqual([verdict for label, verdict in got if "cold" in label], ["correct"])
+                self.assertEqual([verdict for label, verdict in got if "gap" in label], ["silently_wrong"])
+
+    def test_a_function_whose_code_the_dwarf_does_not_bound_is_named_ungradable(self) -> None:
+        with mock.patch("dwarf.Dwarf._code", return_value=()):
+            truth = self.read("cold.gcc.O2.txt", {})
+        self.assertEqual(truth.functions, {})
+        self.assertEqual(truth.ungradable[truths.NO_EXTENT], ["main", "must_alloc"])
 
 
 class VerdictTest(unittest.TestCase):

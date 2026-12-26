@@ -69,7 +69,7 @@ Read from the debug build, per function placed at a FUNC symbol's start, from gc
   is missing, not wrong; an array's extent is every dimension's (`int a[2][3]` is 24 bytes); a scalar array stated
   whole, or element by element at its element's offsets and width, is graded by its innermost element's type;
 - **globals referenced**: every data object (an `OBJECT` symbol with a DWARF variable at its address) that an
-  instruction of the function addresses: on x86-64 the disassembler's resolved `# addr` and absolute operands
+  instruction of the function addresses, in every range of its code ("Globals" below): on x86-64 the disassembler's resolved `# addr` and absolute operands
   inside a data section, on aarch64 the `R_AARCH64_*` relocations `--emit-relocs` kept. gcc addresses static data
   through a section anchor plus an offset the truth does not follow, so a reference r2s states that the truth
   lacks is graded silently wrong only where the function forms no address in that object's section at all;
@@ -80,6 +80,37 @@ Read from the debug build, per function placed at a FUNC symbol's start, from gc
   `while`), `switch` a switch, `case` a case; a `goto` loop is none, on either side. A function that inlines
   another (`DW_TAG_inlined_subroutine`: zstd's always-inline templates even at -O0) has its control and local
   count ungraded: its code is no longer its own source's.
+
+### Globals
+
+A function's code is what its DIE states (`Subprogram.code`, `tests/equiv/dwarf.py`): the one range of
+`DW_AT_low_pc` and `DW_AT_high_pc`, or every range of its `DW_AT_ranges` list (ROADMAP D881). gcc splits a function
+into a hot and a cold part at -O2 and gives it a list and no `DW_AT_high_pc`. Read by `DW_AT_high_pc` alone its length
+was 0, so its truth held no global but its first instruction's, and every other global r2s named in it was graded
+silently wrong.
+
+- `truth.read` collects references range by range. The cold part's count once with the hot part's, and code between
+  the two parts is another function's and does not count.
+- readelf prints a list's addresses with its base added. A base selection is a row of its own in three spellings (an
+  address, DWARF 4's all-ones marker and an address, DWARF 5's index and an address) and is no range.
+- A function whose extent no DWARF states readably, or that two sections state differently, is ungradable under that
+  reason. No function of the 12 builds measured is.
+- `Subprogram.size` stays `DW_AT_high_pc`'s one length. The equivalence gate reads it where no symbol states a size,
+  for the immediates and the extent of the function under test, and both need one contiguous run from the entry.
+
+Measured 2026-12-26 on the 12 full-tier builds on the build host: of 3,266 graded functions, 30 had no extent (26 in
+x86-64/O2/sqlite, 4 in x86-64/O2/zlib) and 0 have none now. In x86-64/O2/sqlite the truth grows from 598 globals to
+676, and no function loses one. `globals.referenced` there, on the same answers before and after:
+
+| r2s | grader | correct | marked | silently_wrong | missing |
+|---|---|---|---|---|---|
+| #553's head | before | 558 | 2 | 68 | 40 |
+| #553's head | after | 628 | 0 | 0 | 48 |
+| `r2s-549` | before | 561 | 7 | 70 | 37 |
+| `r2s-549` | after | 638 | 0 | 0 | 38 |
+
+The new missing facts are all in sqlite3Pragma: 8 on the first binary, 1 (zFake) on the second. The other classes
+are identical. The two facts newly silent in `r2s-549` against #553's head (likeInfoNorm and likeInfoAlt) are correct.
 
 ### Grading
 

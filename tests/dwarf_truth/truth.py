@@ -32,6 +32,8 @@ _FBREG = re.compile(r"byte block: 91 [0-9a-f ]+\t\(DW_OP_fbreg: (-?\d+)\)$")
 _ADDR = re.compile(r"byte block: 3 [0-9a-f ]+\t\(DW_OP_addr: ([0-9a-f]+)\)$")
 _CFA = re.compile(r"\(DW_OP_call_frame_cfa\)$")
 GNU_C = re.compile(r"GNU C\d")
+# Graded, such a function would be said to address nothing, and every global r2s names in it called wrong.
+NO_EXTENT = "its DWARF states no readable extent of its code"
 
 
 @dataclass
@@ -267,6 +269,8 @@ def read(debug: Path, target: Target, shapes: dict[str, dict[str, source.Shape]]
             reason = "it shares its entry address with another function"
         elif sub.instance and sub.name not in names:
             reason = "a clone: its symbol is not the source's name, so its signature is not the source's"
+        elif not sub.code:
+            reason = NO_EXTENT
         if reason:
             ungradable.setdefault(reason, []).append(sub.name)
             continue
@@ -285,14 +289,15 @@ def read(debug: Path, target: Target, shapes: dict[str, dict[str, source.Shape]]
         _variables(dwarf, die, bool(die.attrs.get("DW_AT_frame_base")) and bool(_CFA.search(frame)),
                    CFA_BIAS[target.name], function.locals, statics)
         hit: dict[int, Global] = {}
-        low = bisect.bisect_left(ref_addresses, sub.low_pc)
-        high = bisect.bisect_left(ref_addresses, sub.low_pc + max(sub.size, 1))
-        for insn in ref_addresses[low:high]:
-            for address in refs[insn]:
-                g = containing(objects, starts, address)
-                if g is not None:
-                    hit[g.address] = g
-                function.addressed.update(name for name, extent in loaded.items() if address in extent)
+        for part in sub.code:
+            low = bisect.bisect_left(ref_addresses, part.start)
+            high = bisect.bisect_left(ref_addresses, part.stop)
+            for insn in ref_addresses[low:high]:
+                for address in refs[insn]:
+                    g = containing(objects, starts, address)
+                    if g is not None:
+                        hit[g.address] = g
+                    function.addressed.update(name for name, extent in loaded.items() if address in extent)
         function.globals = [hit[a] for a in sorted(hit)]
         unit_shapes = shapes.get(sub.unit, {})
         shape = unit_shapes.get(sub.name)

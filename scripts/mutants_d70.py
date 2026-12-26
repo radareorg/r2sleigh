@@ -27,6 +27,7 @@ D = "tests/equiv/dwarf.py"
 B = "tests/equiv/r2s_batch.py"
 T = "tests/decbench/type_causes.py"
 F = "tests/dwarf_truth/facts.py"
+R = "tests/dwarf_truth/truth.py"
 
 INT_NAMES = {
     "int8_t": (1, True), "uint8_t": (1, False), "int16_t": (2, True), "uint16_t": (2, False),
@@ -477,7 +478,7 @@ MUTANTS += [
 MUTANTS += [
     m("ranges-pattern-offset-width", D, "(?P<offset>[0-9a-f]{8})", "(?P<offset>[0-9a-f]{9})", (EQUIV,)),
     m("ranges-pattern-short-address", D, "(?P<begin>[0-9a-f]{8,16})", "(?P<begin>[0-9a-f]{16})", (EQUIV,)),
-    m("ranges-pattern-base-row", D, "(?:(?P<base>\\(base address\\))|[0-9a-f]{8,16})", "(?:[0-9a-f]{8,16})", (EQUIV,)),
+    m("ranges-pattern-base-row", D, "(?P<base>\\(base address\\))|", "(?P<base>\\(no base\\))|", (EQUIV,)),
     m("ranges-pattern-end-row", D, "(?:(?P<end><End of list>)|", "(?:", (EQUIV,)),
     m("ranges-section-rnglists", D, "debug_(?:ranges|rnglists) section", "debug_(?:ranges) section", (EQUIV,)),
     m("ranges-section-ranges", D, "debug_(?:ranges|rnglists) section", "debug_(?:rnglists) section", (EQUIV,)),
@@ -525,7 +526,7 @@ MUTANTS += [
     m("entry-ranges-last-answer", D, "            entry = begins[0]", "            entry = begins[-1]", (EQUIV,), False, "equivalent: a list that reaches here holds exactly one answer"),
     m("entry-ranges-reason", D, "return None, \"its DW_AT_ranges list has no one readable first range\"", "return None, \"its ranges\"", (EQUIV,)),
     m("subprogram-name-from-the-die", D, "            name=named.text(\"DW_AT_name\") or \"\",\n            low_pc=low_pc,", "            name=die.text(\"DW_AT_name\") or \"\",\n            low_pc=low_pc,", (EQUIV,)),
-    m("readelf-ranges-not-parsed", D, "        return cls(units, index, parse_ranges(proc.stdout))", "        return cls(units, index)", (EQUIV,)),
+    m("readelf-ranges-not-parsed", D, "        return cls(units, index, parse_ranges(proc.stdout), parse_range_lists(proc.stdout))", "        return cls(units, index, None, parse_range_lists(proc.stdout))", (EQUIV,)),
     m("readelf-failure-ignored", D, "        if proc.returncode != 0:\n            raise RuntimeError", "        if False:\n            raise RuntimeError", (EQUIV,)),
 ]
 
@@ -749,6 +750,35 @@ MUTANTS += [
     m("loaded-always-little", D, ', "<" if data[5:6] == b"\\x01" else ">"', ', "<"', (EQUIV,)),
     m("loaded-none-fine", D, '    if not code:\n        raise RuntimeError(f"{binary} has no PT_LOAD with file bytes past its headers")\n', "", (EQUIV,)),
     m("loaded-end-inclusive", D, "range(vaddr + start - offset, vaddr + stop - offset)", "range(vaddr + start - offset, vaddr + stop - offset + 1)", (EQUIV,)),
+]
+
+# D881: a function's code is every range its DWARF states, a split function's cold part included.
+MUTANTS += [
+    m("lists-marker-row-is-a-range", D, '[0-9a-f]{8,16}\\s+)?(?P<base>', '[0-9a-f]{8,16}\\s+){0}(?P<base>', (EQUIV,)),
+    m("lists-base-index-row-unread", D, '(?:\\(base address index\\)\\s+)?', '', (EQUIV,)),
+    m("lists-stop-lost", D, 'int(row.group("stop") or "0", 16)', '0', (EQUIV,)),
+    m("lists-stop-decimal", D, 'int(row.group("stop") or "0", 16)', 'int(row.group("stop") or "0", 10)', (EQUIV,)),
+    m("lists-cut-list-runs-on", D, '        if held and held[0][0] != row[0]:\n            held = []\n', '', (EQUIV,)),
+    m("lists-named-by-the-last-row", D, 'lists.setdefault(held[0][1], [])', 'lists.setdefault(held[-1][1], [])', (EQUIV,)),
+    m("lists-empty-range-kept", D, 'for *_, begin, end in held if begin < end)', 'for *_, begin, end in held if begin <= end)', (EQUIV,)),
+    m("lists-first-range-only", D, '        if ranges and ranges not in found:\n            found.append(ranges)', '        if ranges and ranges not in found:\n            found.append(ranges[:1])', (EQUIV,)),
+    m("lists-equal-lists-kept-twice", D, 'if ranges and ranges not in found:', 'if ranges:', (EQUIV,)),
+    m("lists-empty-list-kept", D, 'if ranges and ranges not in found:', 'if ranges not in found:', (EQUIV,)),
+    m("lists-never-closed", D, '            found.append(ranges)\n        held = []\n', '            found.append(ranges)\n', (EQUIV,)),
+    m("lists-empty-offset-kept", D, 'for offset, found in lists.items() if found}', 'for offset, found in lists.items()}', (EQUIV,)),
+    m("readelf-lists-not-parsed", D, 'parse_ranges(proc.stdout), parse_range_lists(proc.stdout))', 'parse_ranges(proc.stdout))', (DWARF_TRUTH,)),
+    m("code-list-ignored", D, '        if "DW_AT_ranges" in die.attrs:\n            lists', '        if False:\n            lists', (EQUIV,)),
+    m("code-list-after-low-pc", D, '        if "DW_AT_ranges" in die.attrs:\n            lists', '        if "DW_AT_ranges" in die.attrs and "DW_AT_low_pc" not in die.attrs:\n            lists', (EQUIV,)),
+    m("code-first-of-two-lists", D, 'return lists[0] if len(lists) == 1 else ()', 'return lists[0] if lists else ()', (EQUIV,)),
+    m("code-from-the-entry", D, 'begin = int(die.text("DW_AT_low_pc") or "", 16)', 'begin = self._entry(die)[0]', (EQUIV,)),
+    m("code-low-pc-error-uncaught", D, '        except ValueError:\n            return ()\n        length', '        except KeyError:\n            return ()\n        length', (EQUIV,)),
+    m("code-no-length-is-a-range", D, '(range(begin, begin + length),) if length > 0 else ()', '(range(begin, begin + length),)', (EQUIV,)),
+    m("code-not-stated", D, '            code=self._code(die),\n', '', (EQUIV,)),
+    m("truth-hot-part-only", R, 'for part in sub.code:', 'for part in sub.code[:1]:', (DWARF_TRUTH,)),
+    m("truth-span-of-the-parts", R, 'for part in sub.code:', 'for part in [range(min(p.start for p in sub.code), max(p.stop for p in sub.code))]:', (DWARF_TRUTH,)),
+    m("truth-part-start-exclusive", R, 'bisect.bisect_left(ref_addresses, part.start)', 'bisect.bisect_right(ref_addresses, part.start)', (DWARF_TRUTH,)),
+    m("truth-part-stop-inclusive", R, 'bisect.bisect_left(ref_addresses, part.stop)', 'bisect.bisect_right(ref_addresses, part.stop)', (DWARF_TRUTH,)),
+    m("truth-no-extent-graded", R, '        elif not sub.code:\n            reason = NO_EXTENT\n', '', (DWARF_TRUTH,)),
 ]
 
 
