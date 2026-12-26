@@ -440,8 +440,10 @@ void DisassemblyCache::initialize(int4 min,int4 hashsize)
 void DisassemblyCache::invalidate(void)
 
 {
-  for(int4 i=0;i<minimumreuse;++i)
+  for(int4 i=0;i<minimumreuse;++i) {
     list[i]->setParserState(ParserContext::uninitialized);
+    list[i]->setAddr(Address());	// A slot found again would not advance -nextfree-, so a delay slot could take it
+  }
 }
 
 void DisassemblyCache::free(void)
