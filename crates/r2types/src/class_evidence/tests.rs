@@ -304,7 +304,7 @@ fn a_link_carries_what_its_ends_share() {
         lanes,
     };
     assert_eq!(cell.through(Link::Moved), cell);
-    let merged = cell.through(Link::Merged);
+    let merged = cell.through(Link::Weak);
     assert_eq!((merged.kinds, merged.pointer), (kinds, cell.pointer));
     let weak = (Lanes::default().with(1, E::WEAK_SIGNED))
         .with(4, E::FLOAT)
@@ -354,8 +354,8 @@ fn slots_of_two_signs_state_no_sign() {
     assert_eq!(Evidence::INTEGER.slot_sign(), None);
 }
 
-/// A merge keeps every kind but the sign, which then proves nothing alone and contradicts a proven
-/// or handed one of the other kind.
+/// A weak link keeps every kind but the sign, which then proves nothing alone and contradicts a
+/// proven or handed one of the other kind.
 #[test]
 fn a_sign_through_a_merge_contradicts_and_proves_nothing() {
     use Evidence as E;
@@ -365,7 +365,7 @@ fn a_sign_through_a_merge_contradicts_and_proves_nothing() {
     ];
     for (own, slot, weak) in signs {
         for stated in [own, slot, weak, own.join(slot)] {
-            let merged = stated.join(E::INTEGER).join(E::POINTER).merged();
+            let merged = stated.join(E::INTEGER).join(E::POINTER).weakened();
             assert_eq!(merged, weak.join(E::INTEGER).join(E::POINTER));
             assert_eq!((merged.signs(), merged.slot_sign()), (E::NONE, None));
             assert_eq!(merged.sign(), SignFact::Unstated);

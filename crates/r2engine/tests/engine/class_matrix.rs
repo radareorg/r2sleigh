@@ -1405,17 +1405,31 @@ fn a_sign_read_of_a_merged_value_types_no_parameter() {
     }
 }
 
-/// A loop's counter is the parameter on its first pass, and `n & n` is `n`; two signs prove none.
+/// A loop's counter is the parameter on its first pass; two signs prove none. A test of `n & n`
+/// reads bits, a `size_t`'s top one too, so its sign only contradicts, as a selected value's does.
 /// One unsigned compare is still taken for proof of an unsigned type (D882).
 #[test]
 fn a_compare_of_the_parameter_itself_states_its_sign() {
     for (name, machine, code) in on_both(OWN) {
         let text = paired(&code, None, machine, LoadBase::Unstated);
         let row = match name {
-            "counted" | "tested" => ("int32_t", None),
+            "counted" => ("int32_t", None),
+            "tested" if machine == Machine::Arm => ("int32_t", None), // `cmp w0, 0` reads `w0`
             "direct" => ("uint32_t", None),
             _ => WORD,
         };
         says(&text, 0, row, &(name, machine));
     }
+}
+
+/// `(double)n` of an unsigned 64-bit `n`, as gcc converts it: `js` tests its top bit.
+#[test]
+fn a_test_of_the_top_bit_proves_no_signed_parameter() {
+    const CONVERTED: &[u8] = &[
+        0x48, 0x85, 0xff, 0x78, 0x06, 0xf2, 0x48, 0x0f, 0x2a, 0xc7, 0xc3, 0x48, 0x89, 0xf8, 0x83,
+        0xe7, 0x01, 0x48, 0xd1, 0xe8, 0x48, 0x09, 0xf8, 0xf2, 0x48, 0x0f, 0x2a, 0xc0, 0xf2, 0x0f,
+        0x58, 0xc0, 0xc3,
+    ];
+    let text = paired(CONVERTED, None, Machine::X86, LoadBase::Unstated);
+    says(&text, 0, ("r2sleigh_word_u64", None), &"converted");
 }

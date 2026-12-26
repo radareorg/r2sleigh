@@ -51,8 +51,8 @@ impl Evidence {
     /// A slot types it a signed integer: a sign no operation of this body reads it at.
     pub(crate) const SLOT_SIGNED: Self = Self(1024);
     pub(crate) const SLOT_UNSIGNED: Self = Self(2048);
-    /// A sign stated of a value this one is merged into, or by a compare no branch reads: it
-    /// contradicts another and proves none.
+    /// A sign stated of a value this one is merged into or of its bits, or by a compare no branch
+    /// reads: it contradicts another and proves none.
     pub(crate) const WEAK_SIGNED: Self = Self(4096);
     pub(crate) const WEAK_UNSIGNED: Self = Self(8192);
     const CLASSES: Self = (Self::INTEGER.join(Self::POINTER))
@@ -112,8 +112,8 @@ impl Evidence {
         Self(self.only(Self::WEAK_SIGNED.join(Self::WEAK_UNSIGNED)).0 >> 12)
     }
 
-    /// What is stated of a merged value, of one merged into it: its class, and its signs weakly.
-    const fn merged(self) -> Self {
+    /// What is stated of a value through [`Link::Weak`]: its class, and its signs weakly.
+    const fn weakened(self) -> Self {
         let signs = self.0 | self.0 >> 10;
         Self(self.0 & !(3 | 3 << 10) | (signs & 3) << 12)
     }
@@ -266,8 +266,8 @@ impl Lanes {
 enum Link {
     /// It is that value.
     Moved,
-    /// It is that value on one path and another on the next.
-    Merged,
+    /// It is that value on one path and another on the next, or that value's bits.
+    Weak,
     /// It is that value's low bits, this many bytes of them.
     Low(u32),
     /// That value, this many bytes wide, is its low bits.
@@ -309,9 +309,9 @@ impl Cell {
         let address = self.kinds.only(Evidence::POINTER);
         match link {
             Link::Moved => self,
-            Link::Merged => Self {
-                kinds: self.kinds.merged(),
-                lanes: Lanes(self.lanes.0.map(Evidence::merged)),
+            Link::Weak => Self {
+                kinds: self.kinds.weakened(),
+                lanes: Lanes(self.lanes.0.map(Evidence::weakened)),
                 ..self
             },
             Link::Displaced => Self::stated(address),
@@ -405,7 +405,7 @@ fn links(source: &r2ssa::SsaArtifact) -> Vec<(ValueId, ValueId, Link)> {
             || graph.steps(inst.id, value)
         {
             true => Link::Moved,
-            false => Link::Merged,
+            false => Link::Weak,
         };
         let moved = source.read_moves(inst.id);
         moved.filter_map(move |value| Some((value, inst.output?, link(value))))
@@ -496,7 +496,7 @@ impl<'a> Stated<'a> {
                 self.link(output, source, link);
             }
             if let Some(source) = graph.repeated_from(inst.id) {
-                self.link(output, source, Link::Moved);
+                self.link(output, source, Link::Weak);
             }
             if let Some(base) = self.source.displaced_from(inst.id) {
                 self.link(output, base, Link::Displaced);

@@ -577,8 +577,8 @@ impl SsaGraph {
             .is_some_and(|step| (self.inputs(step).iter()).any(|read| Some(held(*read)) == output))
     }
 
-    /// The operand `inst`'s output is, computed from it twice: `x & x` and `x | x`, how a register is
-    /// tested against zero.
+    /// The operand `inst`'s output is, computed from it twice: `x & x` and `x | x`, how a register's
+    /// bits are tested.
     pub fn repeated_from(&self, inst: InstId) -> Option<ValueId> {
         match self.op(inst)? {
             SSAOp::IntAnd { a, b, .. } | SSAOp::IntOr { a, b, .. } => (a == b).then_some(*a),
