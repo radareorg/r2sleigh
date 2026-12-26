@@ -1779,6 +1779,13 @@ impl<'a> Values<'a> {
             self.attempt();
             let state = self.inventory.state_of(inst.id);
             let at = self.graph.instruction_for_inst(inst.id).unwrap_or(addr);
+            let reads = reads_beside_effect(op)
+                || (matches!(op, SSAOp::Load { .. }) && self.owes_atomicity(inst.id));
+            // The effect is a gap even where a certificate elides the access itself (D842).
+            let live = state == Some(SemanticInstructionState::LiveObligation);
+            if live && (reads || writes_beside_effect(op)) {
+                self.effect_gap(&mut out, (addr, at), inst.id);
+            }
             let stmt = match state {
                 _ if certified_elision(
                     self.artifact,
@@ -1789,16 +1796,8 @@ impl<'a> Values<'a> {
                 {
                     Ok(Vec::new())
                 }
-                Some(SemanticInstructionState::LiveObligation)
-                    if reads_beside_effect(op)
-                        || (matches!(op, SSAOp::Load { .. }) && self.owes_atomicity(inst.id)) =>
-                {
-                    self.effect_gap(&mut out, (addr, at), inst.id);
+                Some(SemanticInstructionState::LiveObligation) if reads => {
                     self.value(inst.id, inst.output)
-                }
-                Some(SemanticInstructionState::LiveObligation) if writes_beside_effect(op) => {
-                    self.effect_gap(&mut out, (addr, at), inst.id);
-                    self.statement(inst.id, op, inst.output)
                 }
                 Some(SemanticInstructionState::LiveObligation) => {
                     self.statement(inst.id, op, inst.output)
@@ -3083,13 +3082,14 @@ impl<'a> Values<'a> {
                 (SemanticObligationKind::NoNativeSemantics, _) => {
                     Outcome::Elided(ElisionReason::NoNativeSemantics)
                 }
-                (_, Some(reason)) => Outcome::Elided(reason),
-                _ if index.is_some_and(|i| covered[i]) => Outcome::Gapped,
+                // A certificate elides an access's value, never the ordering its gap states (D842).
                 (SemanticObligationKind::Atomicity | SemanticObligationKind::MemoryOrdering, _)
                     if index.is_some_and(|i| effect[i]) =>
                 {
                     Outcome::Gapped
                 }
+                (_, Some(reason)) => Outcome::Elided(reason),
+                _ if index.is_some_and(|i| covered[i]) => Outcome::Gapped,
                 _ if index.is_some_and(|i| rendered[i]) => {
                     match self.artifact.obligation_extent_assumption(obligation.id) {
                         Some(_) => Outcome::Assumed,

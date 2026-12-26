@@ -176,3 +176,49 @@ fn a_round_trip_never_spans_an_acquire() {
     );
     assert!(!text.contains("memory-round-trip"), "{text}");
 }
+
+/// `sub sp, sp, #16; add x9, sp, #8; stlr x19, [x9]; mov x19, x0; ldr x0, [x19]; ldar x19, [x9];
+/// add sp, sp, #16; ret`: `x19` saved by a release and restored by an acquire.
+const ORDERED_SAVE: [u32; 8] = [
+    0xd100_43ff,
+    0x9100_23e9,
+    0xc89f_fd33,
+    0xaa00_03f3,
+    0xf940_0260,
+    0xc8df_fd33,
+    0x9100_43ff,
+    0xd65f_03c0,
+];
+
+/// `sub sp, sp, #16; add x9, sp, #8; stlr x30, [x9]; bl g; add x9, sp, #8; ldar x30, [x9];
+/// add sp, sp, #16; ret`, then `g: ret`: the return address saved and restored the same way.
+const ORDERED_LINK_SAVE: [u32; 9] = [
+    0xd100_43ff,
+    0x9100_23e9,
+    0xc89f_fd3e,
+    0x9400_0005,
+    0x9100_23e9,
+    0xc8df_fd3e,
+    0x9100_43ff,
+    0xd65f_03c0,
+    0xd65f_03c0,
+];
+
+/// A certificate may elide a saved register's store and reload, or the return address's, but never
+/// their ordering: a release and an acquire each keep their gap.
+#[test]
+fn a_release_save_and_an_acquire_restore_keep_their_gaps() {
+    for ordered in [&ORDERED_SAVE[..], &ORDERED_LINK_SAVE] {
+        let text = aarch64(ordered);
+        assert_eq!(text.matches("EffectNotRendered").count(), 2, "{text}");
+        let plain = (ordered.iter())
+            .map(|word| match word & 0xffff_fc00 {
+                0xc89f_fc00 => 0xf900_0000 | (word & 0x3ff),
+                0xc8df_fc00 => 0xf940_0000 | (word & 0x3ff),
+                _ => *word,
+            })
+            .collect::<Vec<_>>();
+        let text = aarch64(&plain);
+        assert!(!text.contains("r2dec gap"), "{text}");
+    }
+}
