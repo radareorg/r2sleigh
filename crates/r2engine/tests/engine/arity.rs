@@ -1135,6 +1135,36 @@ fn a_call_refused_past_its_floor_passes_a_hole_no_value() {
     assert!(floor_gap(&text).starts_with(passed), "{text}");
 }
 
+/// `d` of `DISPATCH_PAST_A_FLOAT`; `merged` passes `5`, or `9` where `esi` is set, with `7`, and
+/// writes `xmm0`.
+const DISPATCH_PAST_A_MERGE: &[u8] = &[
+    0x48, 0x89, 0xf8, // 1000 mov rax, rdi
+    0x89, 0xf7, // 1003 mov edi, esi
+    0xba, 0x01, 0x00, 0x00, 0x00, // 1005 mov edx, 1
+    0xff, 0xd0, // 100a call rax
+    0xc3, // 100c ret
+    0xcc, 0xcc, 0xcc, // 100d padding
+    0xbf, 0x05, 0x00, 0x00, 0x00, // 1010 mov edi, 5
+    0x85, 0xf6, // 1015 test esi, esi
+    0x74, 0x05, // 1017 je 0x101e
+    0xbf, 0x09, 0x00, 0x00, 0x00, // 1019 mov edi, 9
+    0xbe, 0x07, 0x00, 0x00, 0x00, // 101e mov esi, 7
+    0x66, 0x0f, 0xef, 0xc0, // 1023 pxor xmm0, xmm0
+    0xe8, 0xd4, 0xff, 0xff, 0xff, // 1027 call 0x1000
+    0xc3, // 102c ret
+];
+
+/// A merged value only a refused call passes is a local both branches assign, never a residual.
+#[test]
+fn a_merged_value_a_gap_passes_is_the_local_its_branches_assign() {
+    let functions = [("d", BASE, 0x0d), ("merged", BASE + 0x10, 0x1d)];
+    let text = surveyed(DISPATCH_PAST_A_MERGE, &functions, BASE + 0x10);
+    let assigned = "rdi_3 = (uint8_t)((uint32_t)arg1 == (uint32_t)0U) ? 5 : 9;";
+    assert!(text.contains(assigned), "{text}");
+    let passed = "r2sleigh_residual_void(1, rdi_3, (uint64_t)7U); ";
+    assert!(floor_gap(&text).starts_with(passed), "{text}");
+}
+
 /// `d` of `DISPATCH_PAST_A_FLOAT`; `after` calls through `rdi`, passes what that left in `eax` with
 /// `7`, and writes `xmm0`.
 const DISPATCH_PAST_A_GAPPED_RESULT: &[u8] = &[
