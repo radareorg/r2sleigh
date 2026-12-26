@@ -13,10 +13,10 @@ fn callee_stack_allocation_reaches_unchanged_sp_through_loop_fixpoint() {
         b: Varnode::constant(8, 8),
     });
     entry.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: sp.clone(),
         val: Varnode::register(16, 8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     entry.push(R2ILOp::Branch {
         target: Varnode::ram(0x6090, 8),
@@ -30,10 +30,10 @@ fn callee_stack_allocation_reaches_unchanged_sp_through_loop_fixpoint() {
 
     let mut exit = R2ILBlock::new(0x6094, 4);
     exit.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::unique(0x6080, 8),
         space: SpaceId::Ram,
         addr: sp,
+        ordering: r2il::AccessOrdering::Plain,
     });
     exit.push(R2ILOp::Return {
         target: Varnode::register(16, 8),
@@ -93,10 +93,10 @@ fn a_pre_index_store_is_allocated_by_its_own_instruction() {
         b: Varnode::constant(16, 8),
     });
     push.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: below.clone(),
         val: Varnode::register(40, 8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     push.push(R2ILOp::Copy {
         dst: sp.clone(),
@@ -107,10 +107,10 @@ fn a_pre_index_store_is_allocated_by_its_own_instruction() {
     }
     let mut pop = R2ILBlock::new(0x6104, 4);
     pop.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: Varnode::register(40, 8),
         space: SpaceId::Ram,
         addr: sp.clone(),
+        ordering: r2il::AccessOrdering::Plain,
     });
     pop.push(R2ILOp::IntAdd {
         dst: sp.clone(),
@@ -174,10 +174,10 @@ fn frame_pointer_round_trip_certificate_owns_exact_graph_cells() {
         b: Varnode::constant(8, 8),
     });
     entry.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: sp.clone(),
         val: saved_fp,
+        ordering: r2il::AccessOrdering::Plain,
     });
     entry.push(R2ILOp::Copy {
         dst: fp.clone(),
@@ -195,10 +195,10 @@ fn frame_pointer_round_trip_certificate_owns_exact_graph_cells() {
 
     let mut exit = R2ILBlock::new(0x60b4, 4);
     exit.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: reloaded_fp.clone(),
         space: SpaceId::Ram,
         addr: sp.clone(),
+        ordering: r2il::AccessOrdering::Plain,
     });
     exit.push(R2ILOp::IntAdd {
         dst: sp.clone(),
@@ -333,10 +333,10 @@ fn frame_round_trip_certifies_through_a_merge_no_observation_depends_on() {
         b: Varnode::constant(8, 8),
     });
     entry.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: sp.clone(),
         val: spilled,
+        ordering: r2il::AccessOrdering::Plain,
     });
     entry.push(R2ILOp::Branch {
         target: Varnode::ram(0x7010, 8),
@@ -356,10 +356,10 @@ fn frame_round_trip_certifies_through_a_merge_no_observation_depends_on() {
 
     let mut exit = R2ILBlock::new(0x7014, 4);
     exit.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: reloaded.clone(),
         space: SpaceId::Ram,
         addr: sp.clone(),
+        ordering: r2il::AccessOrdering::Plain,
     });
     exit.push(R2ILOp::IntAdd {
         dst: sp.clone(),
@@ -455,10 +455,10 @@ fn stack_geometry_certificate_closes_equal_root_merge_phi() {
 
     let mut joined = R2ILBlock::new(0x60cc, 4);
     joined.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: address,
         val: Varnode::constant(7, 8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     joined.push(R2ILOp::Return {
         target: Varnode::register(16, 8),
@@ -521,10 +521,10 @@ fn stack_geometry_certificate_closes_the_call_restore() {
         b: Varnode::constant(8, 8),
     });
     block.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: sp.clone(),
         val: ra,
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::Call {
         target: Varnode::ram(0x7000, 8),
@@ -539,10 +539,10 @@ fn stack_geometry_certificate_closes_the_call_restore() {
         b: Varnode::constant(8, 8),
     });
     block.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: address,
         val: Varnode::constant(7, 8),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::Return {
         target: Varnode::register(16, 8),
@@ -586,10 +586,10 @@ fn machine_return_control_certificate_owns_exact_stack_reload() {
     let ra = Varnode::register(16, 8);
     let mut block = R2ILBlock::new(0x60c0, 4);
     block.push(R2ILOp::Load {
-        ordering: r2il::AccessOrdering::Plain,
         dst: ra.clone(),
         space: SpaceId::Ram,
         addr: sp.clone(),
+        ordering: r2il::AccessOrdering::Plain,
     });
     block.push(R2ILOp::IntAdd {
         dst: sp.clone(),
@@ -732,10 +732,10 @@ fn indexed_address(
 fn indexed_byte_store(block: &mut R2ILBlock, sp: &Varnode, bounded: bool) {
     let address = indexed_address(block, sp, (8, bounded), 0x100);
     block.push(R2ILOp::Store {
-        ordering: r2il::AccessOrdering::Plain,
         space: SpaceId::Ram,
         addr: address,
         val: Varnode::register(40, 1),
+        ordering: r2il::AccessOrdering::Plain,
     });
 }
 
@@ -769,15 +769,46 @@ fn a_write_only_owned_private_slot_is_a_dead_store() {
     );
 }
 
+/// A release store into the slot is an ordering action, so it is never a dead store (D842).
+#[test]
+fn a_synchronising_store_into_an_owned_private_slot_is_not_dead() {
+    let artifact = framed_artifact(|block, sp| {
+        let address = indexed_address(block, sp, (8, true), 0x100);
+        block.push(R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: address,
+            val: Varnode::register(40, 1),
+            ordering: r2il::AccessOrdering::Release,
+        });
+    });
+    assert_eq!(store_ownership(&artifact), (true, false));
+}
+
+/// A slot the function also reads back is not write-only, so its store is not dead.
+#[test]
+fn an_owned_private_slot_read_back_is_not_a_dead_store() {
+    let artifact = framed_artifact(|block, sp| {
+        indexed_byte_store(block, sp, true);
+        let address = indexed_address(block, sp, (8, true), 0x200);
+        block.push(R2ILOp::Load {
+            dst: Varnode::register(0, 1),
+            space: SpaceId::Ram,
+            addr: address,
+            ordering: r2il::AccessOrdering::Plain,
+        });
+    });
+    assert_eq!(store_ownership(&artifact), (true, false));
+}
+
 #[test]
 fn a_slot_whose_address_escapes_is_not_a_dead_store() {
     let artifact = framed_artifact(|block, sp| {
         indexed_byte_store(block, sp, true);
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::constant(0x9000, 8),
             val: sp.clone(),
+            ordering: r2il::AccessOrdering::Plain,
         });
     });
     assert_eq!(store_ownership(&artifact), (true, false));
@@ -790,10 +821,10 @@ fn an_address_stored_in_an_unplaced_round_leaves_with_its_slot() {
     let artifact = framed_artifact(|block, sp| {
         let buffer = indexed_address(block, sp, (0, true), 0x100);
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: buffer,
             val: Varnode::register(40, 1),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let save = Varnode::unique(0x200, 8);
         block.push(R2ILOp::IntAdd {
@@ -802,10 +833,10 @@ fn an_address_stored_in_an_unplaced_round_leaves_with_its_slot() {
             b: Varnode::constant(16, 8),
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: save,
             val: Varnode::register(16, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let slot = Varnode::unique(0x208, 8);
         block.push(R2ILOp::IntAdd {
@@ -814,10 +845,10 @@ fn an_address_stored_in_an_unplaced_round_leaves_with_its_slot() {
             b: Varnode::constant(24, 8),
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: slot.clone(),
             val: sp.clone(),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let derived = Varnode::unique(0x210, 8);
         block.push(R2ILOp::IntAnd {
@@ -826,10 +857,10 @@ fn an_address_stored_in_an_unplaced_round_leaves_with_its_slot() {
             b: Varnode::constant(!7, 8),
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::constant(0x9000, 8),
             val: derived,
+            ordering: r2il::AccessOrdering::Plain,
         });
     });
     assert_eq!(store_ownership(&artifact), (true, false));
@@ -859,10 +890,10 @@ fn a_frame_read_at_an_unbounded_index_keeps_every_store() {
         // Below the store's object: only the missing bound lets it reach the store.
         let address = indexed_address(block, sp, (0, false), 0x200);
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::register(48, 1),
             space: SpaceId::Ram,
             addr: address,
+            ordering: r2il::AccessOrdering::Plain,
         });
     });
     assert_eq!(store_ownership(&artifact), (true, false));
@@ -882,10 +913,10 @@ fn escaped_frame_address_growing(growth: SourceStackGrowth, escaped: u64) -> (Ss
             b: Varnode::constant(8, 8),
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: slot,
             val: Varnode::constant(7, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let address = Varnode::unique(0x208, 8);
         block.push(R2ILOp::IntAdd {
@@ -894,10 +925,10 @@ fn escaped_frame_address_growing(growth: SourceStackGrowth, escaped: u64) -> (Ss
             b: Varnode::constant(escaped, 8),
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::constant(0x9000, 8),
             val: address,
+            ordering: r2il::AccessOrdering::Plain,
         });
     });
     let adjust = artifact
@@ -950,27 +981,27 @@ fn narrow_reread(observe: bool) -> (SsaArtifact, InstId) {
             b: Varnode::constant(8, 8),
         });
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: slot.clone(),
             val: Varnode::register(24, 8),
+            ordering: r2il::AccessOrdering::Plain,
         });
         let read = Varnode::register(48, 4);
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: read.clone(),
             space: SpaceId::Ram,
             addr: slot,
+            ordering: r2il::AccessOrdering::Plain,
         });
         let val = match observe {
             true => read,
             false => Varnode::constant(0, 4),
         };
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: Varnode::constant(0x9000, 8),
             val,
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Copy {
             dst: Varnode::register(48, 4),
@@ -1032,10 +1063,10 @@ fn a_bounded_store_beside_an_unbounded_one_is_not_a_dead_store() {
         for (bounded, unique) in [(true, 0x100), (false, 0x200)] {
             let address = indexed_address(block, sp, (8, bounded), unique);
             block.push(R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: address,
                 val: Varnode::register(40, 1),
+                ordering: r2il::AccessOrdering::Plain,
             });
         }
     });
@@ -1060,16 +1091,16 @@ fn unowned_unbounded_read_artifact(owned_store: bool) -> SsaArtifact {
         }
         let address = indexed_address(block, sp, (0, false), 0x200);
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::register(48, 1),
             space: SpaceId::Ram,
             addr: address,
+            ordering: r2il::AccessOrdering::Plain,
         });
         block.push(R2ILOp::Load {
-            ordering: r2il::AccessOrdering::Plain,
             dst: Varnode::register(56, 2),
             space: SpaceId::Ram,
             addr: sp.clone(),
+            ordering: r2il::AccessOrdering::Plain,
         });
     })
 }
@@ -1119,17 +1150,17 @@ fn dead_store_of(observe: bool, divide: bool) -> (SsaArtifact, InstId) {
         });
         let address = indexed_address(block, sp, (8, true), 0x100);
         block.push(R2ILOp::Store {
-            ordering: r2il::AccessOrdering::Plain,
             space: SpaceId::Ram,
             addr: address,
             val: sum.clone(),
+            ordering: r2il::AccessOrdering::Plain,
         });
         if observe {
             block.push(R2ILOp::Store {
-                ordering: r2il::AccessOrdering::Plain,
                 space: SpaceId::Ram,
                 addr: Varnode::constant(0x9000, 8),
                 val: sum,
+                ordering: r2il::AccessOrdering::Plain,
             });
         }
     });
@@ -1181,4 +1212,83 @@ fn a_division_a_dead_frame_store_writes_is_not_dead() {
         "the byte store is dead"
     );
     assert!(!certificates.dead_frame_store_values.contains(quotient));
+}
+
+/// `sp -= 32; [sp + 24] = rax` (kept: a save); `[sp] = 7`, a call given `sp`, the restore: the
+/// save is a slot of its own, so the local at `sp` ends at it, below the entry stack pointer.
+#[test]
+fn a_frame_save_of_a_preserved_register_bounds_the_local_below_it() {
+    let sp = Varnode::register(32, 8);
+    let (save, local) = (Varnode::unique(0x100, 8), Varnode::unique(0x108, 8));
+    let mut entry = R2ILBlock::new(0x7100, 4);
+    let ops = [
+        R2ILOp::IntSub {
+            dst: sp.clone(),
+            a: sp.clone(),
+            b: Varnode::constant(32, 8),
+        },
+        R2ILOp::IntAdd {
+            dst: save.clone(),
+            a: sp.clone(),
+            b: Varnode::constant(24, 8),
+        },
+        R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: save.clone(),
+            val: Varnode::register(0, 8),
+            ordering: r2il::AccessOrdering::Plain,
+        },
+        R2ILOp::Store {
+            space: SpaceId::Ram,
+            addr: sp.clone(),
+            val: Varnode::constant(7, 8),
+            ordering: r2il::AccessOrdering::Plain,
+        },
+        R2ILOp::Copy {
+            dst: Varnode::register(8, 8),
+            src: sp.clone(),
+        },
+        R2ILOp::Call {
+            target: Varnode::constant(0x5000, 8),
+        },
+        R2ILOp::Load {
+            dst: Varnode::register(0, 8),
+            space: SpaceId::Ram,
+            addr: save,
+            ordering: r2il::AccessOrdering::Plain,
+        },
+        R2ILOp::Load {
+            dst: local,
+            space: SpaceId::Ram,
+            addr: sp.clone(),
+            ordering: r2il::AccessOrdering::Plain,
+        },
+        R2ILOp::IntAdd {
+            dst: sp.clone(),
+            a: sp,
+            b: Varnode::constant(32, 8),
+        },
+        R2ILOp::Return {
+            target: Varnode::register(16, 8),
+        },
+    ];
+    ops.into_iter().for_each(|op| entry.push(op));
+    let roles =
+        SourceMachineRoles::new(Some(register_storage(16, 8)), Some(register_storage(32, 8)))
+            .and_then(|roles| {
+                roles.with_stack_allocation_contract(SourceStackAllocationContract::new(
+                    SourceStackGrowth::LowerAddresses,
+                ))
+            })
+            .expect("exact downward stack allocation roles");
+    let artifact = keeping_every_register(
+        &[entry],
+        &return_boundary_arch(),
+        Some(preserved_stack_interface()),
+        roles,
+    )
+    .expect("saved-register artifact");
+    // The local at `sp` (offset 0) ends at the save (24); without the save it would end at 32.
+    let ceilings = &artifact.objects().frame_ceilings;
+    assert!(ceilings.values().any(|end| *end == 24), "{ceilings:?}");
 }
