@@ -1084,7 +1084,7 @@ def type_bytes(spelled):
         return element * int(array.group(2)) if element else None
     if spelled.endswith("*"):
         return 8
-    sized = re.fullmatch(r"(?:struct )?r2sleigh_(?:bits_|word_u|unread_u)(\d+)", spelled)
+    sized = re.fullmatch(r"(?:struct )?r2sleigh_(?:bits_|word_u|unread_u|unproven_u)(\d+)", spelled)
     if sized:
         return int(sized.group(1)) // 8
     return TYPE_BYTES.get(spelled)

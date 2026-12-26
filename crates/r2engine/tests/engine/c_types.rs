@@ -188,6 +188,56 @@ fn a_local_nothing_types_is_declared_unproven() {
     assert!(text.contains("    uint32_t tmp_"), "{text}");
 }
 
+/// The type `afv` lists each promoted slot of the function at `BASE` with, by entry offset.
+fn slot_types(literal: Literal) -> Vec<(i64, String)> {
+    let info = (OpenProgram::of(literal).function_info(BASE)).expect("it is described");
+    (info.locals().iter())
+        .map(|local| (local.offset, local.ty.clone()))
+        .collect()
+}
+
+/// A slot that holds one parameter is listed at the parameter's declaration (D876).
+#[test]
+fn a_slot_holding_a_declared_parameter_is_listed_at_its_declaration() {
+    const HOMED: &[u8] = &[
+        0x48, 0x89, 0x7c, 0x24, 0xf8, // mov [rsp-8], rdi
+        0x48, 0x8b, 0x44, 0x24, 0xf8, // mov rax, [rsp-8]
+        0xc3, // ret
+    ];
+    let functions = [("measured", BASE, HOMED.len() as u64)];
+    let declared = Literal::of_code(HOMED, &functions).with_declarations(measured());
+    assert_eq!(slot_types(declared), [(-8, "const char*".to_owned())]);
+}
+
+/// A slot whose one write is read back as an address is listed at the type `pdd` declares it at;
+/// one a second write declares otherwise is listed unproven at its own width (D876).
+#[test]
+fn a_slot_is_listed_at_the_type_its_writes_agree_on_else_unproven_at_its_width() {
+    const WRITTEN: &[u8] = &[
+        0x48, 0x8b, 0x07, // mov rax, [rdi]
+        0x48, 0x89, 0x44, 0x24, 0xf8, // mov [rsp-8], rax
+        0x48, 0x8b, 0x4c, 0x24, 0xf8, // mov rcx, [rsp-8]
+        0x48, 0x8b, 0x09, // mov rcx, [rcx]
+        0x48, 0x89, 0x4f, 0x10, // mov [rdi+0x10], rcx
+        0xc3, // ret
+    ];
+    const WRITTEN_AGAIN: &[u8] = &[
+        0x48, 0x8b, 0x07, // mov rax, [rdi]
+        0x48, 0x89, 0x44, 0x24, 0xf8, // mov [rsp-8], rax
+        0x48, 0x8b, 0x4c, 0x24, 0xf8, // mov rcx, [rsp-8]
+        0x48, 0x8b, 0x09, // mov rcx, [rcx]
+        0x48, 0x89, 0x4f, 0x10, // mov [rdi+0x10], rcx
+        0x48, 0x8b, 0x47, 0x08, // mov rax, [rdi+8]
+        0x48, 0x89, 0x44, 0x24, 0xf8, // mov [rsp-8], rax
+        0x48, 0x8b, 0x4c, 0x24, 0xf8, // mov rcx, [rsp-8]
+        0x48, 0x89, 0x4f, 0x18, // mov [rdi+0x18], rcx
+        0xc3, // ret
+    ];
+    assert_eq!(slot_types(body(WRITTEN)), [(-8, "uint64_t".to_owned())]);
+    let unproven = "r2sleigh_unproven_u64".to_owned();
+    assert_eq!(slot_types(body(WRITTEN_AGAIN)), [(-8, unproven)]);
+}
+
 /// Widening a loaded byte states no sign of what the pointer points at, since a program may cast
 /// each element; the type DWARF declares stands (D265, D779).
 #[test]

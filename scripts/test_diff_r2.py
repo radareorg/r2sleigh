@@ -516,6 +516,18 @@ class Analysis(unittest.TestCase):
             diff_r2.answers = real
         self.assertEqual((tally["witnessed"]["afv"]["unjudged"], tally["bare"]["afv"]["unjudged"]), (0, 1))
 
+    def test_an_unproven_type_states_its_width_in_its_name(self):
+        # D876: a slot nothing types spells r2sleigh_unproven_uN, N its bits, so its extent is still a witness.
+        for bits in (8, 16, 32, 64):
+            self.assertEqual(diff_r2.type_bytes("r2sleigh_unproven_u{}".format(bits)), bits // 8)
+        self.assertEqual(diff_r2.type_bytes("r2sleigh_unproven_u32[4]"), 16)
+        variables = {"sp": [{"name": "var_4h", "kind": "var", "type": "int32_t", "ref": {"base": "rsp", "offset": 4}}]}
+        theirs = session(afi_0x10=["stackframe: 16"], afvj_0x10=[json.dumps(variables)], afvf_0x10=[])
+        mine = session(afv_0x10=["var r2sleigh_unproven_u64 stack_m16 @ entry.sp-0x10"])
+        facts = diff_r2.analysis_facts("afv", mine, theirs)
+        self.assertEqual(facts[(0x10, ("offset", -12))][0], "<missing> inside=stack_m16 r2sleigh_unproven_u64")
+        self.assertEqual(facts[(0x10, ("offset", -16))][1], "<missing> holds=var_4h")
+
     def test_an_afv_row_is_read_before_the_fate_r2s_states(self):
         # D633: ` ; <fate>` follows radare2's line; the row is keyed by its offset alone.
         rows = diff_r2.our_frame(["var uint32_t stack_m12 @ entry.sp-0xc ; promoted, pdd reads arg0",

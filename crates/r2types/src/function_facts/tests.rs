@@ -3362,6 +3362,43 @@ fn handed_parameter_interface(revision: &[u8]) -> r2ssa::SourceFunctionInterface
     .expect("an exact interface")
 }
 
+/// A parameter whose interface states only its width is the pointer its own load certifies, at the
+/// loaded width and on `Dereferenced`, never the interface's integer (D262, D876).
+#[test]
+fn a_width_only_parameter_the_body_loads_through_is_a_pointer() {
+    let mut block = R2ILBlock::new(0x401000, 4);
+    block.push(R2ILOp::Load {
+        dst: Varnode::unique(0x100, 4),
+        space: r2il::SpaceId::Ram,
+        addr: Varnode::register(0x10, 8),
+    });
+    block.push(R2ILOp::Store {
+        space: r2il::SpaceId::Ram,
+        addr: Varnode::constant(0x2000, 8),
+        val: Varnode::unique(0x100, 4),
+    });
+    block.push(R2ILOp::Return {
+        target: Varnode::register(0x30, 8),
+    });
+    let interface = handed_parameter_interface(b"width-only-loaded-through");
+    assert!(!interface.parameters()[0].basis().states_type());
+    let source = r2ssa::SsaArtifact::for_decompile_with_interface(
+        &[block],
+        Some(&x86_stack_home_arch()),
+        interface,
+    )
+    .expect("prepared");
+    let solved = SolvedFunction::of(&source, &BTreeMap::new(), 64);
+    let mut facts = FunctionFacts::default();
+    assert!(facts.apply_exact_source_signature(&source, &solved));
+    let pointer = CTypeLike::Pointer(Box::new(crate::unstated_word(32)));
+    let row = crate::SlotType::Pointer(pointer, r2source::Basis::Dereferenced);
+    assert_eq!(
+        facts.types.parameter_types.row(0),
+        Some(&crate::ParameterType::stated(row))
+    );
+}
+
 /// `source`'s parameter 0 row and solved type, its two calls' callees stating `slots`.
 fn solved_against(source: &r2ssa::SsaArtifact, slots: [(CTypeLike, r2source::Basis); 2]) -> Handed {
     let sites = source.certificates().callsites.keys().copied();

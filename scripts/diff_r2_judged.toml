@@ -1957,7 +1957,7 @@ binaries = "fedora_32_bin_ls"
 corpus = "elf"
 function = '^0x000122e0 '
 lacking = "r2"
-r2s = '^var uint64_t stack_m72 @ entry\.sp-0x48$'
+r2s = '^var r2sleigh_unproven_u64 stack_m72 @ entry\.sp-0x48$'
 verdict = "r2s-right"
 reason = "class E, sampled once D572 named fedora_32_bin_ls's functions from .gnu_debugdata: sym.ambsalign 0x122e0 stores realloc's size at [rsp] (`48890424 mov qword [rsp], rax` at 0x12305) and reads it back (`488b0424 mov rax, qword [rsp]` at 0x1232a), entry.sp-0x48 after six pushes and `sub rsp, 0x18`; radare2 makes no variable of a zero displacement unless the return address lives in a register (libr/anal/var.c:1232-1233 at 5a1d380d5f, `zero_ok`)"
 
@@ -2038,7 +2038,7 @@ binaries = ["fedora_32_bin_ls", "ld-2.27.so", "ld-2.32.so", "libc-2.26.so", "lib
 corpus = "elf"
 function = '^(0x000125e0|0x00017940|0x0001ce60|0x00082280|0x0010f6d0|0x00111b20|0x00413750|0x00420f80) '
 lacking = "r2"
-r2s = '^(var __uint128_t stack_m56 @ entry\.sp\-0x38|var uint64_t stack_m104 @ entry\.sp\-0x68|var uint64_t stack_m136 @ entry\.sp\-0x88|var uint64_t stack_m152 @ entry\.sp\-0x98|var uint64_t stack_m232 @ entry\.sp\-0xe8|var uint64_t stack_m280 @ entry\.sp\-0x118|var uint64_t stack_m6520 @ entry\.sp\-0x1978)$'
+r2s = '^(var __uint128_t stack_m56 @ entry\.sp\-0x38|var uint64_t stack_m104 @ entry\.sp\-0x68|var r2sleigh_unproven_u64 stack_m136 @ entry\.sp\-0x88|var r2sleigh_unproven_u64 stack_m152 @ entry\.sp\-0x98|var r2sleigh_unproven_u64 stack_m232 @ entry\.sp\-0xe8|var r2sleigh_unproven_u64 stack_m280 @ entry\.sp\-0x118|var r2sleigh_unproven_u64 stack_m6520 @ entry\.sp\-0x1978)$'
 verdict = "r2s-right"
 upstream = "afva makes no var for an x86 [rsp] access with no displacement (var.c:1232 zero_ok holds only where the return address is in a register)"
 reason = "class E: pigz 0x413750 `48893424 mov qword [rsp], rsi` (0x41378b) and `mov rax, qword [rsp]` (0x41387f) at depth 0x1978 write and read entry.sp-0x1978; r2s states stack_m6520 there, radare2 no var. ld-2.32.so 0x1ce74 and libc-2.31.so 0x111b3e are the same `mov qword [rsp], rdi`"
@@ -2049,9 +2049,9 @@ binaries = ["7786-utf16le", "bfile_o", "endbr-main", "freebsd-ls", "glibc-2.34-3
 corpus = "elf"
 function = '^(0x00000740|0x00001660|0x00003f50|0x00004070|0x0000ee90|0x0001b790|0x0002f014|0x00040600|0x000d9950|0x000e29b0|0x00203bc0|0x00400400|0x004004a0|0x004004d0|0x00400500|0x00400530|0x00400de0|0x004010f0|0x00401100|0x0800007c|0x08000bb1) '
 lacking = "r2"
-r2s = '^(var uint64_t stack_m144 @ entry\.sp\-0x90|var uint64_t stack_m152 @ entry\.sp\-0x98|var uint64_t stack_m16 @ entry\.sp\-0x10|var uint64_t stack_m2392 @ entry\.sp\-0x958|var uint64_t stack_m24 @ entry\.sp\-0x18|var uint64_t stack_m32 @ entry\.sp\-0x20|var uint64_t stack_m40 @ entry\.sp\-0x28|var uint64_t stack_m48 @ entry\.sp\-0x30|var uint64_t stack_m8 @ entry\.sp\-0x8)$'
+r2s = '^(var r2sleigh_unproven_u64 stack_m144 @ entry\.sp\-0x90|var r2sleigh_unproven_u64 stack_m152 @ entry\.sp\-0x98|var r2sleigh_unproven_u64 stack_m16 @ entry\.sp\-0x10|var r2sleigh_unproven_u64 stack_m2392 @ entry\.sp\-0x958|var r2sleigh_unproven_u64 stack_m24 @ entry\.sp\-0x18|var r2sleigh_unproven_u64 stack_m32 @ entry\.sp\-0x20|var r2sleigh_unproven_u64 stack_m40 @ entry\.sp\-0x28|var r2sleigh_unproven_u64 stack_m48 @ entry\.sp\-0x30|var r2sleigh_unproven_u64 stack_m8 @ entry\.sp\-0x8)$'
 verdict = "r2-right"
-reason = "class E: r2s lists a callee-saved register's save slot as a local, which r2s's own frame model calls frame management (program/info.rs `locals` drops only the return-address slot). 7786-utf16le 0x4004a9 `55 push rbp` gives `var uint64_t stack_m8 @ entry.sp-0x8`; libtoolocore.so 0x3f54 `stp x29, x30, [sp, -0x30]!` gives stack_m40 (x30's save). AArch64 stp saves elsewhere and Go's `mov [rsp+0x50], rbp` are left out, so r2s is inconsistent with itself; radare2 makes no var for a push (var.c:1361). Owner ROADMAP D508"
+reason = "class E: r2s lists a callee-saved register's save slot as a local, which r2s's own frame model calls frame management (program/info.rs `locals` drops only the return-address slot). 7786-utf16le 0x4004a9 `55 push rbp` gives `var r2sleigh_unproven_u64 stack_m8 @ entry.sp-0x8`; libtoolocore.so 0x3f54 `stp x29, x30, [sp, -0x30]!` gives stack_m40 (x30's save). AArch64 stp saves elsewhere and Go's `mov [rsp+0x50], rbp` are left out, so r2s is inconsistent with itself; radare2 makes no var for a push (var.c:1361). Owner ROADMAP D508"
 
 [[judged]]
 command = "afv"
@@ -2059,7 +2059,7 @@ binaries = ["dwarf_rust_bubble", "server-zigrefs", "upxtest"]
 corpus = "elf"
 function = '^(0x00005660|0x00005854|0x00017ed0|0x0047e9c0) '
 lacking = "r2"
-r2s = '^(var uint64_t stack_m1016 @ entry\.sp\-0x3f8|var uint64_t stack_m1024 @ entry\.sp\-0x400|var uint64_t stack_m1032 @ entry\.sp\-0x408|var uint64_t stack_m16 @ entry\.sp\-0x10|var uint64_t stack_m24 @ entry\.sp\-0x18|var uint64_t stack_m240 @ entry\.sp\-0xf0|var uint64_t stack_m248 @ entry\.sp\-0xf8|var uint64_t stack_m32 @ entry\.sp\-0x20|var uint64_t stack_m40 @ entry\.sp\-0x28|var uint64_t stack_m48 @ entry\.sp\-0x30|var uint64_t stack_m56 @ entry\.sp\-0x38|var uint64_t stack_m8 @ entry\.sp\-0x8)$'
+r2s = '^(var r2sleigh_unproven_u64 stack_m1016 @ entry\.sp\-0x3f8|var r2sleigh_unproven_u64 stack_m1024 @ entry\.sp\-0x400|var r2sleigh_unproven_u64 stack_m1032 @ entry\.sp\-0x408|var r2sleigh_unproven_u64 stack_m16 @ entry\.sp\-0x10|var r2sleigh_unproven_u64 stack_m24 @ entry\.sp\-0x18|var r2sleigh_unproven_u64 stack_m240 @ entry\.sp\-0xf0|var r2sleigh_unproven_u64 stack_m248 @ entry\.sp\-0xf8|var r2sleigh_unproven_u64 stack_m32 @ entry\.sp\-0x20|var r2sleigh_unproven_u64 stack_m40 @ entry\.sp\-0x28|var r2sleigh_unproven_u64 stack_m48 @ entry\.sp\-0x30|var r2sleigh_unproven_u64 stack_m56 @ entry\.sp\-0x38|var r2sleigh_unproven_u64 stack_m8 @ entry\.sp\-0x8)$'
 verdict = "deliberate"
 reason = "class E, definitional: data a push puts on the stack (an outgoing stack argument, or the UPX stub's pushed registers its callee reads); r2s states each pushed slot as memory, radare2 makes no var for a push or pop (var.c:1361). upxtest 0x5660 `push rax; push rdx; call 0x58d0`; server-zigrefs 0x47eb3c `sub rsp, 8; push rbp; push rax` before a call; dwarf_rust_bubble 0x17f68 `push rdx`, 0x17f7a `push qword [rdi]` before the error call, where radare2's pdr depth reads -8"
 
@@ -2212,7 +2212,7 @@ binaries = ["freebsd-ls"]
 corpus = "elf"
 function = '^0x00203bc0 '
 lacking = "r2"
-r2s = '^var uint64_t stack_m56 @ entry\.sp\-0x38$'
+r2s = '^var r2sleigh_unproven_u64 stack_m56 @ entry\.sp\-0x38$'
 verdict = "r2s-right"
 reason = "D471: freebsd-ls entry0 stores [rbp-0x30] (entry.sp-0x38) at 0x203c7d, makes the indirect call `call qword [r13 + 0x10]` at 0x203c86 and reloads it at 0x203c8f; no address of the slot is exposed, so frame isolation keeps it a local. radare2 names the same slot var_30h @ rbp-0x30, but its `afvf` prints 0x70 for it, which gives two candidate entry offsets, so the gate leaves radare2's var unplaced"
 
@@ -2276,7 +2276,7 @@ binaries = ["go-cdetect"]
 corpus = "elf"
 function = '^0x0047aae0 '
 lacking = "r2"
-r2s = '^var uint64_t stack_m16 @ entry\.sp-0x10$'
+r2s = '^var r2sleigh_unproven_u64 stack_m16 @ entry\.sp-0x10$'
 verdict = "deliberate"
 reason = "class E, definitional: go-cdetect 0x47ab26 `mov qword [r12], rsp` stores the address entry.sp-0x10 to memory, so r2s states the frame slot there as an object (D513); radare2 makes no var where no operand names the slot"
 
@@ -2378,7 +2378,7 @@ binaries = ["swift-klass"]
 corpus = "elf"
 function = '^(0x00001ae0) '
 lacking = "r2"
-r2s = '^(var uint32_t stack_m28 @ entry\.sp\-0x1c)$'
+r2s = '^(var r2sleigh_unproven_u32 stack_m28 @ entry\.sp\-0x1c)$'
 verdict = "r2s-right"
 upstream = "arm's fuzzy var match attaches a 4-byte store at sp+4 to the int32 var at sp+0 (var.c:1415, get_stack_var at :1177)"
 reason = "class E: swift-klass 0x1b20 `str w8, [sp, 4]` at depth 0x20 writes entry.sp-0x1c; radare2 lists var_0h int32_t @ sp+0x0 and none at sp+4; r2s states stack_m28"

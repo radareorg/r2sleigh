@@ -852,6 +852,13 @@ mod tests {
         block: r2il::R2ILBlock,
         stack_slot: r2ssa::SourceStackSlotSpec,
     ) -> SsaArtifact {
+        aarch64_prepared(&[block], [stack_slot])
+    }
+
+    fn aarch64_prepared<const SLOTS: usize>(
+        blocks: &[r2il::R2ILBlock],
+        stack_slots: [r2ssa::SourceStackSlotSpec; SLOTS],
+    ) -> SsaArtifact {
         let register_storage = |offset| r2ssa::CanonicalStorageId {
             space: r2ssa::CanonicalStorageSpace::Register,
             offset,
@@ -867,13 +874,13 @@ mod tests {
                 r2source::SourceSlot::integer(0),
             )],
             r2ssa::SourceFunctionReturn::Void,
-            [stack_slot],
+            stack_slots,
         )
         .and_then(|interface| interface.with_return_address_storage(register_storage(24)))
         .and_then(|interface| interface.with_stack_pointer_storage(register_storage(16)))
         .expect("exact AArch64 stack interface");
         SsaArtifact::for_decompile_with_interface(
-            &[block],
+            blocks,
             Some(&aarch64_parameter_arch()),
             interface,
         )
@@ -1034,6 +1041,72 @@ mod tests {
             render_signature_type(&inferred.params[0].ty, 64),
             "uint64_t"
         );
+    }
+
+    /// `x0` is divided signed, and where it is zero reloaded with a word divided unsigned: the merge's
+    /// class has no common type, and the parameter keeps the sign its own use states, as its exact row does (D862).
+    #[test]
+    fn a_parameter_keeps_its_own_sign_where_its_class_conflicts() {
+        let (parameter, word) = (
+            r2il::Varnode::register(0, 8),
+            r2il::Varnode::unique(0x10, 8),
+        );
+        let three = r2il::Varnode::constant(3, 8);
+        let (quotient, zero) = (
+            r2il::Varnode::unique(0x30, 8),
+            r2il::Varnode::unique(0x40, 1),
+        );
+        let store = |at, val| r2il::R2ILOp::Store {
+            space: r2il::SpaceId::Ram,
+            addr: r2il::Varnode::constant(at, 8),
+            val,
+        };
+        let mut entry = r2il::R2ILBlock::new(0x1000, 4);
+        entry.push(r2il::R2ILOp::IntSDiv {
+            dst: quotient.clone(),
+            a: parameter.clone(),
+            b: three.clone(),
+        });
+        entry.push(store(0x2008, quotient.clone()));
+        entry.push(r2il::R2ILOp::IntEqual {
+            dst: zero.clone(),
+            a: parameter.clone(),
+            b: r2il::Varnode::constant(0, 8),
+        });
+        entry.push(r2il::R2ILOp::CBranch {
+            target: r2il::Varnode::constant(0x1008, 8),
+            cond: zero,
+        });
+        let mut other = r2il::R2ILBlock::new(0x1004, 4);
+        other.push(r2il::R2ILOp::Load {
+            dst: word.clone(),
+            space: r2il::SpaceId::Ram,
+            addr: r2il::Varnode::constant(0x2000, 8),
+        });
+        other.push(r2il::R2ILOp::IntDiv {
+            dst: quotient.clone(),
+            a: word.clone(),
+            b: three,
+        });
+        other.push(store(0x2010, quotient));
+        other.push(r2il::R2ILOp::Copy {
+            dst: parameter.clone(),
+            src: word,
+        });
+        let mut exit = r2il::R2ILBlock::new(0x1008, 4);
+        exit.push(store(0x2018, parameter));
+        exit.push(r2il::R2ILOp::Return {
+            target: r2il::Varnode::register(24, 8),
+        });
+        let prepared = aarch64_prepared(&[entry, other, exit], []);
+        let solved = crate::function_facts::SolvedFunction::of(&prepared, &BTreeMap::new(), 64);
+        let value = (prepared.facts().boundaries.parameters.get(&0))
+            .and_then(|parameter| parameter.value())
+            .expect("x0 arrives");
+        assert!(solved.evidence.class_doubt(value).is_some());
+        assert_eq!(solved.evidence.value_type(value), None);
+        let inferred = infer_signature_from_prepared_ssa(&prepared, &solved);
+        assert_eq!(render_signature_type(&inferred.params[0].ty, 64), "int64_t");
     }
 
     #[test]

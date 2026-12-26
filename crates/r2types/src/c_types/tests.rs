@@ -514,6 +514,129 @@ fn calling() -> r2ssa::SsaArtifact {
     .expect("prepared")
 }
 
+/// `f()` writes entry.sp-8 twice, the first write read back as an address, and entry.sp-16 twice,
+/// each read back by a plain store.
+fn slots_written_twice() -> r2ssa::SsaArtifact {
+    let storage = |offset| r2ssa::CanonicalStorageId {
+        space: r2ssa::CanonicalStorageSpace::Register,
+        offset,
+        size: 8,
+    };
+    let function = r2ssa::SourceFunctionInterface::new_exact(
+        b"slots-written-twice".to_vec(),
+        r2source::ConventionId::SysVAmd64,
+        [],
+        r2ssa::SourceFunctionReturn::Void,
+        [],
+    )
+    .and_then(|interface| interface.with_return_address_storage(storage(0x30)))
+    .and_then(|interface| interface.with_stack_pointer_storage(storage(0x28)))
+    .expect("an exact interface");
+    let mut arch = r2il::ArchSpec::new("x86-64");
+    for (name, offset) in [("rax", 0x00), ("rsp", 0x28), ("rip", 0x30)] {
+        arch.add_register(r2il::RegisterDef::new(name, offset, 8));
+    }
+    let mut block = R2ILBlock::new(0x401000, 4);
+    let ram = r2il::SpaceId::Ram;
+    for (index, (below, loaded)) in [(8, true), (8, false), (16, false), (16, false)]
+        .into_iter()
+        .enumerate()
+    {
+        let index = index as u64;
+        let unique = |part| Varnode::unique(0x100 * (index + 1) + part, 8);
+        let slot = unique(0x00);
+        block.push(R2ILOp::IntSub {
+            dst: slot.clone(),
+            a: Varnode::register(0x28, 8),
+            b: Varnode::constant(below, 8),
+        });
+        block.push(R2ILOp::Load {
+            dst: unique(0x10),
+            space: ram,
+            addr: Varnode::constant(0x2000 + 8 * index, 8),
+        });
+        block.push(R2ILOp::Store {
+            space: ram,
+            addr: slot.clone(),
+            val: unique(0x10),
+        });
+        block.push(R2ILOp::Load {
+            dst: unique(0x20),
+            space: ram,
+            addr: slot,
+        });
+        let read = match loaded {
+            true => unique(0x30),
+            false => unique(0x20),
+        };
+        if loaded {
+            block.push(R2ILOp::Load {
+                dst: read.clone(),
+                space: ram,
+                addr: unique(0x20),
+            });
+        }
+        block.push(R2ILOp::Store {
+            space: ram,
+            addr: Varnode::constant(0x3000 + 8 * index, 8),
+            val: read,
+        });
+    }
+    block.push(R2ILOp::Return {
+        target: Varnode::register(0x30, 8),
+    });
+    r2ssa::SsaArtifact::for_decompile_with_interface(
+        &[block],
+        Some(&r2ssa::Arch::new(arch)),
+        function,
+    )
+    .expect("prepared")
+}
+
+/// A promoted slot has a type only where every write to it is declared at that one type (D876).
+#[test]
+fn a_slot_is_typed_only_where_every_write_declares_one_type() {
+    let source = slots_written_twice();
+    let writes = |offset: i64| {
+        (source.graph().values.iter())
+            .filter(|value| {
+                let slot = (value.canonical_storage.as_ref()).and_then(r2ssa::promoted_slot_offset);
+                slot == Some(offset) && source.graph().def_inst(value.id).is_some()
+            })
+            .map(|value| value.id)
+            .collect::<Vec<_>>()
+    };
+    let solved = crate::function_facts::SolvedFunction::of(&source, &BTreeMap::new(), 64);
+    let rows = crate::ParameterTypes::default();
+    let seeds = super::CTypeSeeds::of(&source, &solved, &rows);
+    let projection = r2ssa::MachineProjection::from_artifact(&source).expect("projected");
+    let types = CTypeFacts::of(
+        &source,
+        &seeds,
+        &super::FormalClasses::default(),
+        &projection,
+    );
+    let declared = |offset| {
+        (writes(offset).into_iter())
+            .map(|value| types.entry(value).and_then(CTypeEntry::declared_type))
+            .collect::<Vec<_>>()
+    };
+    let unproven = crate::unproven_parameter(64);
+    assert_eq!(
+        declared(-8),
+        [Some(CTypeLike::u64()), Some(unproven.clone())]
+    );
+    assert_eq!(
+        declared(-16),
+        [Some(unproven.clone()), Some(unproven.clone())]
+    );
+    assert_eq!(
+        types.slot_types(&source),
+        BTreeMap::from([(-16, unproven)]),
+        "entry.sp-8's writes disagree"
+    );
+}
+
 /// The fact of `calling` with the callee's first slot typed `ty` on `basis`, and the formal's row.
 fn called(ty: CTypeLike, basis: Basis, row: Option<crate::SlotType>) -> (ValueId, CTypeFacts) {
     let source = calling();
