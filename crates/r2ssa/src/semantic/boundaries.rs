@@ -1396,7 +1396,7 @@ pub(crate) fn convention_call_boundary(
 }
 
 /// How many leading `arguments` a call passes: all where nothing refused the count, else each
-/// register home below the floor a value reached, which the callee reads (shared-analyses §6.3).
+/// register home below the floor, whatever reached it (shared-analyses §6.3).
 fn passed_prefix(
     arguments: &[SourceCallArgumentFact],
     at_least: usize,
@@ -1788,6 +1788,7 @@ fn adopt_convention(
     let arguments_proven = convention.unproven.is_none();
     boundary.fixed_argument_count = arguments_proven.then_some(convention.arguments.len());
     boundary.arguments = convention.arguments;
+    boundary.ignored = stated.map_or_else(Box::default, |statement| statement.ignored.clone());
     // The convention's result is a guess about the caller's side; the callee's own proven
     // result, where its statement carries one, is the callee's fact (CalleeStatement).
     boundary.result_kind = stated
@@ -3710,16 +3711,10 @@ mod tests {
             storage: reg(offset),
         });
         assert_eq!(slots.collect::<Vec<_>>(), registers);
-        assert_eq!(boundary.passed_values().count(), 2, "{boundary:?}");
-        // A slot the callee ignores ends the values it is passed, though its position stands.
-        let mut holed = boundary.clone();
-        holed.ignored = Box::new([0]);
-        assert_eq!(
-            (
-                holed.passed_arguments().len(),
-                holed.passed_values().count()
-            ),
-            (2, 0)
+        let passed = boundary.passed_slots().collect::<Vec<_>>();
+        assert!(
+            matches!(passed[..], [PassedSlot::Value(_), PassedSlot::Value(_)]),
+            "{boundary:?}"
         );
         // No statement of the callee: no position is its argument, whatever the body wrote.
         let ops = vec![copy(RDI, 5), copy(RSI, 7), call(0x2000)];

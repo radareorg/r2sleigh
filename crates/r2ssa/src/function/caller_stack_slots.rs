@@ -17,11 +17,16 @@ impl SsaArtifact {
     /// What the caller left in the entry register `value` reads, where no parameter admits it;
     /// `None` for a value with a definition. `O(A + P)` over the argument registers and parameters.
     pub fn entry_register_supply(&self, value: crate::ValueId) -> Option<EntryRegisterSupply> {
+        (self.graph().def_inst(value).is_none())
+            .then(|| self.entry_storage_supply(self.graph().entry_storage(value)))
+    }
+
+    /// What the caller left in register `storage` at entry, whether or not a value names it.
+    pub fn entry_storage_supply(
+        &self,
+        storage: Option<r2source::CanonicalStorageId>,
+    ) -> EntryRegisterSupply {
         use r2source::convention::SlotClass;
-        if self.graph().def_inst(value).is_some() {
-            return None;
-        }
-        let storage = self.graph().entry_storage(value);
         let context = self.machine_context();
         let slots = context.convention();
         let integer_slots =
@@ -46,13 +51,13 @@ impl SsaArtifact {
                         .zip(slots.and_then(|model| model.forms.count_register))
                         .is_some_and(|(storage, count)| storage.overlaps(count)))
         });
-        Some(match (tail, position) {
+        match (tail, position) {
             (true, position) => EntryRegisterSupply::VariadicTail {
                 argument: position.is_some(),
             },
             (false, Some(_)) => EntryRegisterSupply::UnadmittedArgument,
             (false, None) => EntryRegisterSupply::HeldFromEntry,
-        })
+        }
     }
 }
 
