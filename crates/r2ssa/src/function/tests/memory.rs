@@ -1104,6 +1104,29 @@ fn lifted_with(
     .expect("artifact")
 }
 
+/// The width the two readers of `ValueViews::is_below_address` take is the memory model's own.
+#[test]
+fn a_stack_pointer_is_as_wide_as_the_machine_s_addresses() {
+    let bodies: [(&str, &[u8], &str, u32); 3] = [
+        ("x86-64", &[0xc3], "RSP", 64),
+        ("aarch64", &[0xc0, 0x03, 0x5f, 0xd6], "sp", 64),
+        ("arm-thumb", &[0x70, 0x47], "sp", 32),
+    ];
+    for (arch, code, sp, bits) in bodies {
+        let artifact = lifted_with(arch, code, sp, |_| {
+            r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
+        });
+        let machine = artifact.machine_context();
+        let build = crate::semantic::BuildFacts::of(artifact.function(), Some(machine));
+        assert_eq!(build.address_bits(), Some(bits), "{arch}");
+        assert_eq!(
+            machine.memory_model().default_address_bits(),
+            bits,
+            "{arch}"
+        );
+    }
+}
+
 /// The frame object starting at entry `offset`, if any.
 fn frame_object(artifact: &SsaArtifact, offset: i64) -> Option<&crate::semantic::ObjectId> {
     artifact

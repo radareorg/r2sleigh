@@ -1722,8 +1722,12 @@ impl SsaArtifact {
     /// Whether `value` is narrower than the machine's addresses, or extended from below their width:
     /// never the base of an address. `O(1)`.
     pub(crate) fn never_an_address(&self, value: crate::graph::ValueId) -> bool {
-        let bits = self.machine_context().memory_model().default_address_bits();
-        (self.decompile_prep_facts().views).is_below_address(value, bits)
+        let build = crate::semantic::BuildFacts::of(self.function(), Some(self.machine_context()));
+        (build.address_bits()).is_some_and(|bits| {
+            self.decompile_prep_facts()
+                .views
+                .is_below_address(value, bits)
+        })
     }
 
     /// The operand that is a pointer wherever `inst`'s output is one: never one too narrow for an

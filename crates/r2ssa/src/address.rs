@@ -1431,11 +1431,10 @@ mod tests {
             .unwrap_or_else(|| panic!("no value {name}"))
     }
 
-    /// A 32-bit parameter in `w1`, zero-extended, is the parameter's unsigned
-    /// value and so its address; sign-extended it is another integer wherever
-    /// its top bit is set, and so no address of the parameter at all.
+    /// A 32-bit parameter in `w1`, zero- or sign-extended to 64 bits, is no address of the
+    /// parameter: it is extended from below the machine's address width.
     #[test]
-    fn a_sign_extended_parameter_is_not_the_parameter_it_extends() {
+    fn an_extended_narrow_parameter_is_no_address() {
         let arch = aarch64_two_arg_arch();
         let register = |offset, size| CanonicalStorageId {
             space: CanonicalStorageSpace::Register,
@@ -1474,8 +1473,15 @@ mod tests {
             addr: Varnode::unique(0x18, 8),
             ordering: r2il::AccessOrdering::Plain,
         });
-        let artifact = SsaArtifact::for_decompile_with_interface(&[block], Some(&arch), interface)
-            .expect("artifact");
+        let roles = r2source::SourceMachineRoles::new(None, Some(register(16, 8)));
+        let artifact = SsaArtifact::for_decompile_with_interfaces_and_machine_roles(
+            &[block],
+            Some(&arch),
+            Some(interface),
+            roles.expect("roles"),
+            Vec::new(),
+        )
+        .expect("artifact");
         let expression = |name| {
             artifact
                 .addresses()
