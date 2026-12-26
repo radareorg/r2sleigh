@@ -128,14 +128,15 @@ fn every_value_reads_an_entry_and_each_cause_is_stated() {
     assert_eq!(dividend.basis, CTypeBasis::Body(Basis::Decoded));
     assert_eq!(dividend.basis.basis(), Some(Basis::Decoded));
 
-    // Unstated: nothing types the quotient; it is spelled at its class, `uint64_t`.
+    // Unstated: nothing types the quotient; it is declared as the carrier and read at `uint64_t`.
     let quotient = types.entry(quotient).expect("the quotient's entry");
     assert_eq!(
         quotient.basis,
         CTypeBasis::ClassAtWidth(ClassAtWidthCause::Unstated)
     );
-    assert_eq!(quotient.spelled, Some(CTypeLike::uint(64)));
-    assert_eq!(quotient.spelled, quotient.class_type());
+    assert_eq!(quotient.spelled, Some(r2types::unproven_parameter(64)));
+    assert_eq!(quotient.spelled, quotient.declared_type());
+    assert_eq!(quotient.class_type(), Some(CTypeLike::uint(64)));
 
     // Conflict: `rdx` is divided both ways, two sources of one grade (ruling 2).
     let (_, operands) = operation(&source, |op| matches!(op, SSAOp::IntDiv { .. }));
@@ -144,7 +145,7 @@ fn every_value_reads_an_entry_and_each_cause_is_stated() {
         both.basis,
         CTypeBasis::ClassAtWidth(ClassAtWidthCause::Conflict)
     );
-    assert_eq!(both.spelled, Some(CTypeLike::uint(64)));
+    assert_eq!(both.spelled, Some(r2types::unproven_parameter(64)));
 
     // NotHeld: the sum of two doubles is shifted as a signed integer; `int64_t` does not hold a
     // double, so the entry is `double` with the refused type kept.

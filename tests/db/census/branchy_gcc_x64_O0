@@ -60,7 +60,7 @@ CMDS=aa; pdd @ 0x00401000
 EXPECT=<<EOF
 r2sleigh_result_u64 _init(void)
 {
-    uint64_t rax_1;
+    r2sleigh_unproven_u64 rax_1;
 
     /* r2dec proof: 3 constructs are marked below; 22 source obligations: 8 rendered, 10 elided, 0 refused, 4 residual; 5 statements rendered; 1 never assigned, read as residuals (RAX_2 owed to a call gap); the parameters are a floor: at least 0 (a register past them reaches an indirect call); the result is unproven (Written): 2 unproven-return carried */
     {
@@ -111,7 +111,7 @@ CMDS=aa; pdd @ 0x00401070
 EXPECT=<<EOF
 r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, void* arg2)
 {
-    uint64_t tmp_401079_0_2;
+    r2sleigh_unproven_u64 tmp_401079_0_2;
 
     /* r2dec proof: 5 constructs are marked below; 29 source obligations: 0 rendered, 6 elided, 0 refused, 23 residual; 1 statements rendered; 1 held from entry, read as residuals (stack_p0); 1 callee prototype supplied by the source; the parameters are a floor: at least 3 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried */
     {
@@ -151,7 +151,7 @@ CMDS=aa; pdd @ 0x004010b0
 EXPECT=<<EOF
 r2sleigh_result_u32 deregister_tm_clones(void)
 {
-    uint64_t rax_3;
+    r2sleigh_unproven_u64 rax_3;
 
     /* r2dec proof: no individual construct is marked; 8 source obligations: 5 rendered, 3 elided, 0 refused; 2 statements rendered; the parameters are a floor: at least 0 (a transfer is unresolved); no call reads the result (assuming closed-world); the result is unproven (Unread): 1 unproven-return carried */
     {
@@ -173,7 +173,7 @@ CMDS=aa; pdd @ 0x004010e0
 EXPECT=<<EOF
 r2sleigh_result_u64 register_tm_clones(void)
 {
-    uint64_t rax_4;
+    r2sleigh_unproven_u64 rax_4;
 
     /* r2dec proof: no individual construct is marked; 10 source obligations: 7 rendered, 3 elided, 0 refused; 2 statements rendered; the parameters are a floor: at least 0 (a transfer is unresolved); no call reads the integer result register (assuming closed-world); the result is unproven (Written): 1 unproven-return carried */
     {
@@ -198,8 +198,8 @@ r2sleigh_result_u64 __do_global_dtors_aux(void)
     r2sleigh_result_u32 deregister_tm_clones(void);
     extern char __TMC_END__[];
 
-    uint8_t tmp_401124_0_1;
-    uint64_t rax_1;
+    r2sleigh_unproven_u8 tmp_401124_0_1;
+    r2sleigh_unproven_u64 rax_1;
 
     /* r2dec proof: 1 construct is marked below; 26 source obligations: 12 rendered, 12 elided, 0 refused, 2 residual; 6 statements rendered; 1 data object type refused; the parameters are a floor: at least 0 (a register past them reaches the call to 0x4010b0); the result is unproven (Written): 1 unproven-return carried, 1 unproven-return residual */
     {
@@ -244,7 +244,7 @@ CMDS=aa; pdd @ 0x00401156
 EXPECT=<<EOF
 r2sleigh_word_u32 gate_one(r2sleigh_word_u32 arg0)
 {
-    uint64_t rax_3;
+    r2sleigh_unproven_u64 rax_3;
 
     /* r2dec proof: no individual construct is marked; 18 source obligations: 11 rendered, 7 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -269,7 +269,7 @@ CMDS=aa; pdd @ 0x00401178
 EXPECT=<<EOF
 r2sleigh_word_u32 gate_three(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1, r2sleigh_word_u32 arg2)
 {
-    uint64_t rax_3;
+    r2sleigh_unproven_u64 rax_3;
 
     /* r2dec proof: no individual construct is marked; 28 source obligations: 21 rendered, 7 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -296,7 +296,7 @@ CMDS=aa; pdd @ 0x004011a9
 EXPECT=<<EOF
 r2sleigh_word_u32 affine_probe(r2sleigh_word_u32 arg0)
 {
-    uint64_t rax_7;
+    r2sleigh_unproven_u64 rax_7;
 
     /* r2dec proof: no individual construct is marked; 21 source obligations: 14 rendered, 7 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -321,7 +321,7 @@ CMDS=aa; pdd @ 0x004011d7
 EXPECT=<<EOF
 r2sleigh_word_u32 paired_sum_diff(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1)
 {
-    uint64_t rax_7;
+    r2sleigh_unproven_u64 rax_7;
 
     /* r2dec proof: no individual construct is marked; 25 source obligations: 18 rendered, 7 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -348,7 +348,7 @@ CMDS=aa; pdd @ 0x00401216
 EXPECT=<<EOF
 r2sleigh_word_u32 mask_probe(r2sleigh_word_u32 arg0)
 {
-    uint64_t rax_7;
+    r2sleigh_unproven_u64 rax_7;
 
     /* r2dec proof: no individual construct is marked; 25 source obligations: 18 rendered, 7 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -375,8 +375,8 @@ CMDS=aa; pdd @ 0x00401247
 EXPECT=<<EOF
 r2sleigh_word_u32 bounded_fetch(r2sleigh_word_u32* arg0, int32_t arg1, int32_t arg2)
 {
-    uint32_t tmp_401282_0_1;
-    uint64_t rax_8;
+    r2sleigh_unproven_u32 tmp_401282_0_1;
+    r2sleigh_unproven_u64 rax_8;
 
     /* r2dec proof: no individual construct is marked; 25 source obligations: 18 rendered, 7 elided, 0 refused; 6 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -457,9 +457,9 @@ r2sleigh_word_u32 opaque_self_xor(r2sleigh_word_u32 arg0)
 {
     extern char g_opaque[];
 
-    uint32_t tmp_lane_4012f2_0_0_1;
-    uint32_t tmp_lane_4012f8_0_0_1;
-    uint64_t rax_5;
+    r2sleigh_unproven_u32 tmp_lane_4012f2_0_0_1;
+    r2sleigh_unproven_u32 tmp_lane_4012f8_0_0_1;
+    r2sleigh_unproven_u64 rax_5;
 
     /* r2dec proof: no individual construct is marked; 22 source obligations: 15 rendered, 7 elided, 0 refused; 8 statements rendered; 1 data object type refused; a call reads the result (assuming ub-free) */
     {
@@ -506,8 +506,8 @@ r2sleigh_word_u32 pure_zero_guard(void)
 {
     r2sleigh_word_u32 zero_of(void);
 
-    uint64_t rax_2;
-    uint64_t rax_5;
+    r2sleigh_unproven_u64 rax_2;
+    r2sleigh_unproven_u64 rax_5;
 
     /* r2dec proof: no individual construct is marked; 24 source obligations: 14 rendered, 10 elided, 0 refused; 6 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -535,8 +535,8 @@ r2sleigh_word_u32 global_eq_guard(r2sleigh_word_u32 arg0)
 {
     extern char g_opaque[];
 
-    uint32_t tmp_lane_401361_0_0_1;
-    uint64_t rax_5;
+    r2sleigh_unproven_u32 tmp_lane_401361_0_0_1;
+    r2sleigh_unproven_u64 rax_5;
 
     /* r2dec proof: no individual construct is marked; 21 source obligations: 14 rendered, 7 elided, 0 refused; 7 statements rendered; 1 data object type refused; a call reads the result (assuming ub-free) */
     {
@@ -563,7 +563,7 @@ CMDS=aa; pdd @ 0x0040137a
 EXPECT=<<EOF
 r2sleigh_word_u32 slot_eq_guard(r2sleigh_word_u32 arg0)
 {
-    uint64_t rax_9;
+    r2sleigh_unproven_u64 rax_9;
 
     /* r2dec proof: no individual construct is marked; 21 source obligations: 12 rendered, 7 elided, 0 refused, 2 compiler-inserted; 2 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -679,8 +679,8 @@ struct fcn_401472_arg0 {
 
 r2sleigh_word_u32 rec_spread(struct fcn_401472_arg0* arg0, r2sleigh_word_u32 arg1)
 {
-    uint64_t tmp_40149f_8_1;
-    uint32_t tmp_4014a9_0_1;
+    r2sleigh_unproven_u64 tmp_40149f_8_1;
+    r2sleigh_unproven_u32 tmp_4014a9_0_1;
 
     /* r2dec proof: no individual construct is marked; 21 source obligations: 14 rendered, 7 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free); 1 structure laid out from a parameter's accesses */
     {
@@ -701,7 +701,7 @@ NAME=0x004014af
 FILE=tests/coverage/pinned/branchy_gcc_x64_O0
 CMDS=aa; pdd @ 0x004014af
 EXPECT=<<EOF
-r2sleigh_word_u32 half_stride(uint16_t* arg0, int32_t arg1)
+r2sleigh_word_u32 half_stride(r2sleigh_word_u16* arg0, int32_t arg1)
 {
     uint16_t tmp_4014ce_0_1;
 
@@ -723,8 +723,8 @@ CMDS=aa; pdd @ 0x004014d3
 EXPECT=<<EOF
 r2sleigh_word_u32 rec_index(r2sleigh_word_u32* arg0, int32_t arg1, r2sleigh_word_u32 arg2)
 {
-    uint32_t tmp_401511_8_1;
-    uint32_t tmp_401527_0_1;
+    r2sleigh_unproven_u32 tmp_401511_8_1;
+    r2sleigh_unproven_u32 tmp_401527_0_1;
 
     /* r2dec proof: no individual construct is marked; 26 source obligations: 19 rendered, 7 elided, 0 refused; 4 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -746,7 +746,7 @@ CMDS=aa; pdd @ 0x0040152d
 EXPECT=<<EOF
 r2sleigh_word_u32 wide_tail(r2sleigh_word_u32* arg0, r2sleigh_word_u32 arg1)
 {
-    uint32_t tmp_40154d_8_1;
+    r2sleigh_unproven_u32 tmp_40154d_8_1;
 
     /* r2dec proof: no individual construct is marked; 15 source obligations: 8 rendered, 7 elided, 0 refused; 3 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -767,7 +767,7 @@ CMDS=aa; pdd @ 0x00401558
 EXPECT=<<EOF
 r2sleigh_word_u32 constant_branch(r2sleigh_word_u32 arg0)
 {
-    uint64_t rax_7;
+    r2sleigh_unproven_u64 rax_7;
 
     /* r2dec proof: no individual construct is marked; 13 source obligations: 6 rendered, 7 elided, 0 refused; 2 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -791,7 +791,7 @@ CMDS=aa; pdd @ 0x00401590
 EXPECT=<<EOF
 r2sleigh_word_u32 and_chain(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1)
 {
-    uint64_t rax_3;
+    r2sleigh_unproven_u64 rax_3;
 
     /* r2dec proof: no individual construct is marked; 19 source obligations: 12 rendered, 7 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -821,7 +821,7 @@ r2sleigh_word_u64 inverted_guard(int32_t arg0)
     extern char g_sink[];
     extern char g_note[];
 
-    uint64_t rax_5;
+    r2sleigh_unproven_u64 rax_5;
 
     /* r2dec proof: no individual construct is marked; 21 source obligations: 14 rendered, 7 elided, 0 refused; 7 statements rendered; 2 data object types refused; a call reads the result (assuming ub-free) */
     {
@@ -850,7 +850,7 @@ r2sleigh_result_u32 and_chain_effect(r2sleigh_word_u32 arg0, r2sleigh_word_u32 a
 {
     extern char g_sink[];
 
-    uint64_t rax_3;
+    r2sleigh_unproven_u64 rax_3;
 
     /* r2dec proof: 2 constructs are marked below; 20 source obligations: 11 rendered, 8 elided, 0 refused, 1 residual; 7 statements rendered; 1 held from entry, read as residuals (RAX_0); 1 data object type refused; no call reads the result (assuming closed-world); the result is unproven (Unread): 1 unproven-return carried */
     {
@@ -884,7 +884,7 @@ r2sleigh_result_u32 inverted_void(int32_t arg0)
     extern char g_sink[];
     extern char g_note[];
 
-    uint64_t rax_4;
+    r2sleigh_unproven_u64 rax_4;
 
     /* r2dec proof: 1 construct is marked below; 19 source obligations: 10 rendered, 8 elided, 0 refused, 1 residual; 7 statements rendered; 1 held from entry, read as residuals (RAX_0); 2 data object types refused; no call reads the result (assuming closed-world); the result is unproven (Unread): 2 unproven-return carried */
     {
@@ -985,8 +985,8 @@ r2sleigh_word_u32 typed_compete(int32_t arg0)
     extern char g_sink[];
     extern char g_note[];
 
-    uint64_t rax_4;
-    uint32_t tmp_lane_401705_0_0_1;
+    r2sleigh_unproven_u64 rax_4;
+    r2sleigh_unproven_u32 tmp_lane_401705_0_0_1;
 
     /* r2dec proof: no individual construct is marked; 18 source obligations: 11 rendered, 7 elided, 0 refused; 5 statements rendered; 2 data object types refused; a call reads the result (assuming ub-free) */
     {
@@ -1009,7 +1009,7 @@ CMDS=aa; pdd @ 0x0040170f
 EXPECT=<<EOF
 r2sleigh_word_u32 bool_relay(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1)
 {
-    uint64_t rax_8;
+    r2sleigh_unproven_u64 rax_8;
 
     /* r2dec proof: no individual construct is marked; 32 source obligations: 25 rendered, 7 elided, 0 refused; 8 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -1060,7 +1060,7 @@ r2sleigh_word_u32 fcn_401764(void)
     r2sleigh_word_u32 gate_one(r2sleigh_word_u32);
     r2sleigh_word_u32 gate_three(r2sleigh_word_u32, r2sleigh_word_u32, r2sleigh_word_u32);
     r2sleigh_word_u32 global_eq_guard(r2sleigh_word_u32);
-    r2sleigh_word_u32 half_stride(uint16_t*, int32_t);
+    r2sleigh_word_u32 half_stride(r2sleigh_word_u16*, int32_t);
     r2sleigh_word_u64 inverted_goto(int32_t);
     r2sleigh_word_u64 inverted_guard(int32_t);
     r2sleigh_result_u32 inverted_void(int32_t);
@@ -1082,48 +1082,48 @@ r2sleigh_word_u32 fcn_401764(void)
     r2sleigh_word_u32 wide_tail(r2sleigh_word_u32*, r2sleigh_word_u32);
     r2sleigh_word_u64 widen_pair(r2sleigh_word_u32, r2sleigh_word_u32);
 
-    uint64_t rax_6;
-    uint64_t rbx_1;
-    uint64_t rax_7;
-    uint64_t rax_8;
-    uint64_t rax_9;
-    uint32_t tmp_4018ae_8_1;
-    uint32_t tmp_4018b4_8_1;
-    uint32_t tmp_4018ba_8_1;
-    uint64_t rax_11;
-    uint32_t tmp_4018cc_8_1;
-    uint64_t rax_13;
-    uint64_t rax_17;
-    uint32_t tmp_40190f_8_1;
-    uint64_t rax_19;
-    uint64_t rax_20;
-    uint64_t rax_21;
-    uint64_t rax_23;
-    uint64_t rax_26;
-    uint64_t rax_28;
-    uint64_t rax_30;
-    uint64_t rax_31;
-    uint64_t rax_32;
-    uint64_t rax_36;
-    uint64_t rbx_4;
-    uint64_t rax_38;
-    uint64_t rax_40;
-    uint64_t rax_42;
-    uint32_t tmp_401a41_8_1;
-    uint64_t rax_44;
-    uint64_t rax_46;
-    uint64_t rax_49;
-    uint64_t rax_50;
-    uint64_t rax_51;
-    uint64_t rax_52;
-    uint32_t tmp_401ac3_8_1;
-    uint64_t rax_54;
-    uint64_t rax_59;
-    uint32_t tmp_401b17_8_1;
-    uint64_t rax_61;
-    uint64_t rax_62;
-    uint64_t tmp_401b46_8_1;
-    uint64_t tmp_401b4a_8_1;
+    r2sleigh_unproven_u64 rax_6;
+    r2sleigh_unproven_u64 rbx_1;
+    r2sleigh_unproven_u64 rax_7;
+    r2sleigh_unproven_u64 rax_8;
+    r2sleigh_unproven_u64 rax_9;
+    r2sleigh_unproven_u32 tmp_4018ae_8_1;
+    r2sleigh_unproven_u32 tmp_4018b4_8_1;
+    r2sleigh_unproven_u32 tmp_4018ba_8_1;
+    r2sleigh_unproven_u64 rax_11;
+    r2sleigh_unproven_u32 tmp_4018cc_8_1;
+    r2sleigh_unproven_u64 rax_13;
+    r2sleigh_unproven_u64 rax_17;
+    r2sleigh_unproven_u32 tmp_40190f_8_1;
+    r2sleigh_unproven_u64 rax_19;
+    r2sleigh_unproven_u64 rax_20;
+    r2sleigh_unproven_u64 rax_21;
+    r2sleigh_unproven_u64 rax_23;
+    r2sleigh_unproven_u64 rax_26;
+    r2sleigh_unproven_u64 rax_28;
+    r2sleigh_unproven_u64 rax_30;
+    r2sleigh_unproven_u64 rax_31;
+    r2sleigh_unproven_u64 rax_32;
+    r2sleigh_unproven_u64 rax_36;
+    r2sleigh_unproven_u64 rbx_4;
+    r2sleigh_unproven_u64 rax_38;
+    r2sleigh_unproven_u64 rax_40;
+    r2sleigh_unproven_u64 rax_42;
+    r2sleigh_unproven_u32 tmp_401a41_8_1;
+    r2sleigh_unproven_u64 rax_44;
+    r2sleigh_unproven_u64 rax_46;
+    r2sleigh_unproven_u64 rax_49;
+    r2sleigh_unproven_u64 rax_50;
+    r2sleigh_unproven_u64 rax_51;
+    r2sleigh_unproven_u64 rax_52;
+    r2sleigh_unproven_u32 tmp_401ac3_8_1;
+    r2sleigh_unproven_u64 rax_54;
+    r2sleigh_unproven_u64 rax_59;
+    r2sleigh_unproven_u32 tmp_401b17_8_1;
+    r2sleigh_unproven_u64 rax_61;
+    r2sleigh_unproven_u64 rax_62;
+    r2sleigh_unproven_u64 tmp_401b46_8_1;
+    r2sleigh_unproven_u64 tmp_401b4a_8_1;
     _Alignas(16) uint8_t frame[568];
 
     /* r2dec proof: 2 constructs are marked below; 559 source obligations: 369 rendered, 175 elided, 0 refused, 12 assumed (frame extent unproven), 3 residual; 84 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 7 callee prototypes supplied by the source; a call reads the result (assuming ub-free) */
@@ -1190,7 +1190,7 @@ r2sleigh_word_u32 fcn_401764(void)
         rax_36 = (uint64_t)wide_tail((r2sleigh_word_u32*)(uint64_t)((uint64_t)(frame + 48U) + (uint64_t)64U), 8);
         rbx_4 = (uint64_t)(uint32_t)rax_36;
         rax_38 = (uint64_t)rec_index((r2sleigh_word_u32*)(uint64_t)(frame + 48U), 0, 6);
-        rax_40 = (uint64_t)half_stride((uint16_t*)(uint64_t)((uint64_t)(frame + 48U) + (uint64_t)16U), 1);
+        rax_40 = (uint64_t)half_stride((r2sleigh_word_u16*)(uint64_t)((uint64_t)(frame + 48U) + (uint64_t)16U), 1);
         rax_42 = (uint64_t)rec_spread((struct fcn_401472_arg0*)(uint64_t)(frame + 48U), 3);
         tmp_401a41_8_1 = r2sleigh_load_u32((void*)(uint64_t)(frame + 44U)); /* r2dec assumed: frame extent (escaped address) */
         rax_44 = (uint64_t)triple_temp((uint32_t)tmp_401a41_8_1);

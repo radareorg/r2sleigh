@@ -978,6 +978,7 @@ mod tests {
         let signature = r2types::FunctionType {
             return_type: CType::uint(64),
             params: vec![int32.clone(), CType::Float(64)],
+            result_basis: r2source::Basis::Declared,
             bases: vec![r2source::Basis::Declared; 2],
             variadic: false,
         };
@@ -1016,6 +1017,7 @@ mod tests {
         let signature = r2types::FunctionType {
             return_type: CType::Void,
             params: vec![node.clone(), binary.clone()],
+            result_basis: r2source::Basis::Declared,
             bases: vec![r2source::Basis::Declared; 2],
             variadic: false,
         };
@@ -1038,6 +1040,7 @@ mod tests {
         );
         let by_value = r2types::FunctionType {
             params: vec![CType::Struct("node".to_string())],
+            result_basis: r2source::Basis::Declared,
             bases: vec![r2source::Basis::Declared],
             ..signature
         };
@@ -1156,6 +1159,7 @@ mod tests {
         r2types::FunctionType {
             return_type: CType::Void,
             params: vec![long; params],
+            result_basis: r2source::Basis::Solved,
             bases: vec![r2source::Basis::Solved; params],
             variadic,
         }

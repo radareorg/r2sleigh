@@ -10,10 +10,10 @@ struct ops;
 
 void ops_release(struct ops* o, void* p, void* q)
 {
-    uint64_t tmp_401350_0_1;
-    uint64_t tmp_401353_8_1;
-    uint64_t tmp_401356_0_1;
-    uint64_t tmp_40135c_8_1;
+    r2sleigh_unproven_u64 tmp_401350_0_1;
+    r2sleigh_unproven_u64 tmp_401353_8_1;
+    r2sleigh_unproven_u64 tmp_401356_0_1;
+    r2sleigh_unproven_u64 tmp_40135c_8_1;
 
     /* r2dec proof: no individual construct is marked; 40 source obligations: 22 rendered, 18 elided, 0 refused; 8 statements rendered; 1 structure laid out from a parameter's accesses */
     {
@@ -32,9 +32,9 @@ struct ops;
 
 int64_t ops_size(struct ops* o, int32_t n)
 {
-    uint64_t tmp_40137b_0_1;
-    uint64_t tmp_40137e_8_1;
-    uint64_t rax_2;
+    r2sleigh_unproven_u64 tmp_40137b_0_1;
+    r2sleigh_unproven_u64 tmp_40137e_8_1;
+    r2sleigh_unproven_u64 rax_2;
 
     /* r2dec proof: no individual construct is marked; 25 source obligations: 16 rendered, 9 elided, 0 refused; 4 statements rendered */
     {
@@ -49,8 +49,8 @@ struct ops;
 
 int64_t ops_wide(struct ops* o, int64_t a)
 {
-    uint64_t tmp_4013c4_8_1;
-    uint64_t rax_2;
+    r2sleigh_unproven_u64 tmp_4013c4_8_1;
+    r2sleigh_unproven_u64 rax_2;
 
     /* r2dec proof: no individual construct is marked; 44 source obligations: 32 rendered, 12 elided, 0 refused; 3 statements rendered */
     {
@@ -64,10 +64,10 @@ struct ops;
 
 double ops_scale(struct ops* o, double x)
 {
-    uint32_t tmp_4013db_8_1;
-    uint64_t tmp_4013de_8_1;
+    r2sleigh_unproven_u32 tmp_4013db_8_1;
+    r2sleigh_unproven_u64 tmp_4013de_8_1;
     __uint128_t xmm0_1;
-    uint64_t tmp_lane_4013e1_1_0_1;
+    r2sleigh_unproven_u64 tmp_lane_4013e1_1_0_1;
 
     /* r2dec proof: no individual construct is marked; 24 source obligations: 15 rendered, 9 elided, 0 refused; 5 statements rendered; 1 structure laid out from a parameter's accesses */
     {
@@ -122,7 +122,7 @@ struct ops;
 
 int32_t ops_log(struct ops* o, const char* s)
 {
-    uint64_t tmp_401402_8_1;
+    r2sleigh_unproven_u64 tmp_401402_8_1;
 
     /* r2dec proof: 3 constructs are marked below; 22 source obligations: 5 rendered, 9 elided, 0 refused, 8 residual; 2 statements rendered; 1 never assigned, read as residuals (RAX_2 owed to a call gap) */
     {
@@ -139,11 +139,11 @@ int64_t ops_make(struct ops* o, int32_t n)
 {
     __attribute__((noreturn)) void __stack_chk_fail(void);
 
-    uint64_t tmp_40144e_8_1;
-    uint64_t tmp_401451_8_1;
-    uint64_t rax_4;
-    uint64_t tmp_40145a_8_1;
-    uint64_t tmp_40145f_8_1;
+    r2sleigh_unproven_u64 tmp_40144e_8_1;
+    r2sleigh_unproven_u64 tmp_401451_8_1;
+    r2sleigh_unproven_u64 rax_4;
+    r2sleigh_unproven_u64 tmp_40145a_8_1;
+    r2sleigh_unproven_u64 tmp_40145f_8_1;
     _Alignas(16) uint8_t frame[56];
 
     /* r2dec proof: 3 constructs are marked below; 42 source obligations: 21 rendered, 13 elided, 0 refused, 8 residual; 9 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 callee prototype supplied by the source; an indirect call writes no frame slot this function did not expose (assuming frame-isolation) */
@@ -169,9 +169,9 @@ struct vtable {
 
 int32_t ops_virtual(struct ops* o)
 {
-    uint64_t tmp_401488_0_1;
+    r2sleigh_unproven_u64 tmp_401488_0_1;
     uint64_t tmp_40148b_8_1;
-    uint64_t tmp_40148f_0_1;
+    r2sleigh_unproven_u64 tmp_40148f_0_1;
 
     /* r2dec proof: no individual construct is marked; 25 source obligations: 15 rendered, 10 elided, 0 refused; 5 statements rendered; 1 structure laid out from a parameter's accesses */
     {
@@ -194,10 +194,10 @@ struct ops;
 
 void ops_release(struct ops* o, void* p, void* q)
 {
-    uint64_t tmp_401152_8_1;
-    uint64_t tmp_40115a_0_1;
-    uint64_t tmp_40116d_8_1;
-    uint64_t tmp_401175_0_1;
+    r2sleigh_unproven_u64 tmp_401152_8_1;
+    r2sleigh_unproven_u64 tmp_40115a_0_1;
+    r2sleigh_unproven_u64 tmp_40116d_8_1;
+    r2sleigh_unproven_u64 tmp_401175_0_1;
 
     /* r2dec proof: no individual construct is marked; 37 source obligations: 23 rendered, 14 elided, 0 refused; 8 statements rendered; the declared result is kept against the body: a return defines the integer result register; 1 structure laid out from a parameter's accesses */
     {
@@ -216,9 +216,9 @@ struct ops;
 
 int64_t ops_size(struct ops* o, int32_t n)
 {
-    uint64_t tmp_4011a9_8_1;
-    uint64_t tmp_4011b1_0_1;
-    uint64_t rax_4;
+    r2sleigh_unproven_u64 tmp_4011a9_8_1;
+    r2sleigh_unproven_u64 tmp_4011b1_0_1;
+    r2sleigh_unproven_u64 rax_4;
 
     /* r2dec proof: no individual construct is marked; 26 source obligations: 16 rendered, 10 elided, 0 refused; 4 statements rendered */
     {
@@ -240,10 +240,10 @@ struct ops;
 
 void ops_release(struct ops* o, void* p, void* q)
 {
-    uint64_t tmp_400958_8_1;
-    uint64_t tmp_400958_18_1;
-    uint64_t tmp_400960_8_1;
-    uint64_t tmp_400960_18_1;
+    r2sleigh_unproven_u64 tmp_400958_8_1;
+    r2sleigh_unproven_u64 tmp_400958_18_1;
+    r2sleigh_unproven_u64 tmp_400960_8_1;
+    r2sleigh_unproven_u64 tmp_400960_18_1;
 
     /* r2dec proof: no individual construct is marked; 29 source obligations: 22 rendered, 7 elided, 0 refused; 8 statements rendered; 1 structure laid out from a parameter's accesses */
     {
@@ -262,8 +262,8 @@ struct ops;
 
 int64_t ops_size(struct ops* o, int32_t n)
 {
-    uint64_t x2_2;
-    uint64_t x0_2;
+    r2sleigh_unproven_u64 x2_2;
+    r2sleigh_unproven_u64 x0_2;
 
     /* r2dec proof: no individual construct is marked; 19 source obligations: 16 rendered, 3 elided, 0 refused; 3 statements rendered */
     {
@@ -277,8 +277,8 @@ struct ops;
 
 int64_t ops_wide(struct ops* o, int64_t a)
 {
-    uint64_t x8_1;
-    uint64_t x0_2;
+    r2sleigh_unproven_u64 x8_1;
+    r2sleigh_unproven_u64 x0_2;
 
     /* r2dec proof: no individual construct is marked; 40 source obligations: 35 rendered, 5 elided, 0 refused; 3 statements rendered */
     {
@@ -299,8 +299,8 @@ struct ops;
 
 void ops_release(struct ops* o, void* p, void* q)
 {
-    uint64_t x2_1;
-    uint64_t x2_3;
+    r2sleigh_unproven_u64 x2_1;
+    r2sleigh_unproven_u64 x2_3;
 
     /* r2dec proof: no individual construct is marked; 25 source obligations: 21 rendered, 4 elided, 0 refused; 6 statements rendered; 1 structure laid out from a parameter's accesses */
     {
@@ -317,8 +317,8 @@ struct ops;
 
 int64_t ops_size(struct ops* o, int32_t n)
 {
-    uint64_t x2_1;
-    uint64_t x0_4;
+    r2sleigh_unproven_u64 x2_1;
+    r2sleigh_unproven_u64 x0_4;
 
     /* r2dec proof: no individual construct is marked; 19 source obligations: 16 rendered, 3 elided, 0 refused; 3 statements rendered */
     {
@@ -344,10 +344,10 @@ struct fcn_401340_arg0 {
 
 r2sleigh_result_u64 fcn_401340(struct fcn_401340_arg0* arg0, r2sleigh_word_u64 arg1, r2sleigh_word_u64 arg2)
 {
-    uint64_t tmp_401350_0_1;
-    uint64_t tmp_401353_8_1;
-    uint64_t tmp_401356_0_1;
-    uint64_t tmp_40135c_8_1;
+    r2sleigh_unproven_u64 tmp_401350_0_1;
+    r2sleigh_unproven_u64 tmp_401353_8_1;
+    r2sleigh_unproven_u64 tmp_401356_0_1;
+    r2sleigh_unproven_u64 tmp_40135c_8_1;
 
     /* r2dec proof: 4 constructs are marked below; 43 source obligations: 12 rendered, 18 elided, 0 refused, 13 residual; 6 statements rendered; the parameters are a floor: at least 3 (a register past them reaches an indirect call); an indirect call writes no frame slot this function did not expose (assuming frame-isolation); the result's second register is open: no call read decides it; the result is unproven (Written): 0 unproven-return carried, 1 unproven-return residual; 1 structure laid out from a parameter's accesses */
     {

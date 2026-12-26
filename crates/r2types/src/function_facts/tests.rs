@@ -1153,6 +1153,7 @@ fn an_implicit_call_read_keeps_its_entry_value_as_a_certified_parameter() {
             bits: 32,
             signedness: crate::Signedness::Signed,
         }],
+        result_basis: r2source::Basis::Solved,
         bases: vec![r2source::Basis::Solved],
         variadic: false,
     };
@@ -2598,6 +2599,7 @@ fn a_callee_signature_spells_an_unread_parameter_at_its_interface_carrier() {
     let expected = crate::FunctionType {
         return_type: CTypeLike::Void,
         params: vec![word.clone(), word],
+        result_basis: r2source::Basis::Certified,
         bases: vec![r2source::Basis::CarrierWidth; 2],
         variadic: false,
     };
@@ -2707,6 +2709,7 @@ fn unstated_callee_signature(variadic: bool) -> SourceOwnedCalleeSignature {
     let unknown = crate::FunctionType {
         return_type: CTypeLike::Unknown,
         params: vec![crate::unstated_word(32), crate::unstated_word(32)],
+        result_basis: r2source::Basis::CarrierWidth,
         bases: vec![r2source::Basis::CarrierWidth; 2],
         variadic,
     };
@@ -2868,6 +2871,7 @@ fn a_supplied_callee_signature_is_never_replaced_by_a_carrier_declaration() {
     let supplied = crate::FunctionType {
         return_type: CTypeLike::Pointer(Box::new(CTypeLike::Void)),
         params: vec![CTypeLike::Pointer(Box::new(CTypeLike::uint(8)))],
+        result_basis: r2source::Basis::Declared,
         bases: vec![r2source::Basis::Declared],
         variadic: false,
     };
@@ -3007,6 +3011,7 @@ fn import_signature(return_type: CTypeLike) -> crate::FunctionType {
             bits: 64,
             signedness: crate::Signedness::Signed,
         }],
+        result_basis: r2source::Basis::Declared,
         bases: vec![r2source::Basis::Declared],
         variadic: false,
     }
@@ -3365,6 +3370,7 @@ fn solved_against(source: &r2ssa::SsaArtifact, slots: [(CTypeLike, r2source::Bas
             let signature = crate::FunctionType {
                 return_type: CTypeLike::Void,
                 params: vec![ty],
+                result_basis: basis,
                 bases: vec![basis],
                 variadic: false,
             };

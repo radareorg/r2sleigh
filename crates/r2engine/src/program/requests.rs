@@ -753,6 +753,7 @@ impl<S: Source + Sync + 'static> OpenProgram<S> {
             let read = |sealed: &SealedFunctionAnalysis| {
                 let facts = sealed.facts();
                 super::info::FunctionInfo::read(entry, artifact, facts, noreturn, blocks.clone())
+                    .with_frame(artifact, facts)
             };
             // The frame's locals are the frame model's, whichever pipeline renders (ADR frame-model).
             let refused = |response: Box<EngineDecompileResponse>| match response.output {

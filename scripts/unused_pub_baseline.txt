@@ -427,7 +427,6 @@ crates/r2ssa/src/fixpoint.rs Meter 1
 crates/r2ssa/src/fixpoint.rs Wto 1
 crates/r2ssa/src/fixpoint.rs is_head 1
 crates/r2ssa/src/fixpoint.rs wto_sparse 1
-crates/r2ssa/src/frame_layout.rs PromotedSlot 1
 crates/r2ssa/src/function/build.rs from_blocks_for_decompile 1
 crates/r2ssa/src/function/build.rs from_blocks_for_decompile_with_control 1
 crates/r2ssa/src/function/build.rs from_blocks_for_patterns 1
@@ -750,7 +749,6 @@ crates/r2ssa/src/slice.rs SliceError 1
 crates/r2ssa/src/slice.rs SliceSeed 1
 crates/r2ssa/src/slice.rs backward_slice 1
 crates/r2ssa/src/slice.rs resolve_slice_seed 1
-crates/r2ssa/src/slot_promotion.rs promoted_slot_offset 1
 crates/r2ssa/src/span.rs SpanId 1
 crates/r2ssa/src/span.rs StorageSpans 1
 crates/r2ssa/src/span.rs all_one_span 1

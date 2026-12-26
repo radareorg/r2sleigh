@@ -220,8 +220,12 @@ fn an_entry_states_its_type_or_the_cause_of_its_fallback() {
         unstated.basis,
         CTypeBasis::ClassAtWidth(ClassAtWidthCause::Unstated)
     );
-    assert_eq!(unstated.spelled, Some(CTypeLike::u64()));
-    assert_eq!(unstated.class_type(), unstated.spelled);
+    let carrier = Some(crate::unproven_parameter(64));
+    assert_eq!(unstated.spelled, carrier);
+    assert_eq!(unstated.declared_type(), carrier);
+    assert_eq!(unstated.class_type(), Some(CTypeLike::u64()), "read whole");
+    let wide = decide(integer(128), Vec::new(), 64);
+    assert_eq!(wide.declared_type(), Some(CTypeLike::uint(128)));
     let both = vec![
         seed(CTypeLike::i64(), Origin::Body(Basis::Decoded)),
         seed(CTypeLike::u64(), Origin::Body(Basis::Decoded)),
@@ -231,7 +235,7 @@ fn an_entry_states_its_type_or_the_cause_of_its_fallback() {
         conflict.basis,
         CTypeBasis::ClassAtWidth(ClassAtWidthCause::Conflict)
     );
-    assert_eq!(conflict.spelled, Some(CTypeLike::u64()));
+    assert_eq!(conflict.spelled, carrier);
     let row = vec![seed(CTypeLike::i32(), Origin::CitedRow)];
     let refused = decide(integer(64), row, 64);
     let cause = ClassAtWidthCause::NotHeld {
@@ -239,7 +243,7 @@ fn an_entry_states_its_type_or_the_cause_of_its_fallback() {
         basis: Basis::Declared,
     };
     assert_eq!(refused.basis, CTypeBasis::ClassAtWidth(cause));
-    assert_eq!(refused.spelled, Some(CTypeLike::u64()));
+    assert_eq!(refused.spelled, carrier);
     let stated = decide(integer(64), vec![seed(char_pointer(), Origin::Dwarf)], 64);
     assert_eq!(stated.basis, CTypeBasis::Dwarf);
     assert_eq!(stated.spelled, Some(char_pointer()));
@@ -465,6 +469,7 @@ fn called(ty: CTypeLike, basis: Basis, row: Option<crate::SlotType>) -> (ValueId
     let signature = crate::FunctionType {
         return_type: CTypeLike::Void,
         params: vec![ty],
+        result_basis: basis,
         bases: vec![basis],
         variadic: false,
     };

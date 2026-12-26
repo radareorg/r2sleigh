@@ -136,11 +136,15 @@ impl TypeAnalysis {
         // A body's slots bound no caller's type: a callee's derived facts read none of its own
         // callees, so a type reached through one would disagree with its extern (D262).
         let bases = vec![r2source::Basis::CarrierWidth; params.len()];
+        let result_basis = (report.return_type())
+            .and_then(|fact| fact.basis(&self.source))
+            .unwrap_or(r2source::Basis::CarrierWidth);
         crate::SourceOwnedCalleeSignature::new(
             &self.source,
             crate::FunctionType {
                 return_type,
                 params,
+                result_basis,
                 bases,
                 // Function interfaces own fixed carriers. Variadicity belongs
                 // to the exact callsite prototype and is attached there.

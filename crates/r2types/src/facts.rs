@@ -9,6 +9,8 @@ use crate::model::Signedness;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionType {
     pub return_type: CTypeLike,
+    /// The basis the result's type rests on; only `DebugInfo` and `Declared` state one (D261).
+    pub result_basis: r2source::Basis,
     pub params: Vec<CTypeLike>,
     /// The basis each parameter's type rests on; only `DebugInfo` and `Declared` state one (D261).
     pub bases: Vec<r2source::Basis>,

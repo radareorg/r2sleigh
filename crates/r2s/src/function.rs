@@ -56,7 +56,7 @@ pub(crate) fn info(session: &mut Session, argument: &str) -> Result<String, Stri
     out.extend([
         format!("recursive: {}", info.is_recursive()),
         format!("out-degree: {}", info.direct_calls()),
-        format!("locals: {}", info.locals.len()),
+        format!("locals: {}", info.locals().len()),
     ]);
     let arguments = format!("args: {}", info.arguments.len());
     out.push(match floor(&info) {
@@ -210,14 +210,15 @@ pub(crate) fn variables(session: &mut Session, argument: &str) -> Result<String,
         .iter()
         .map(|argument| spell_argument(session, entry, argument));
     // The array sorts among the slots by its byte 0, as each slot sorts by its own.
-    let frame = info.frame.map(|frame| {
+    let array = info.frame.as_ref().and_then(|frame| frame.array);
+    let array = array.map(|frame| {
         let at = spell_offset(frame.offset);
         let line = format!("var uint8_t frame[{}] @ entry.sp{at}", frame.bytes);
         (frame.offset, line)
     });
     let locals =
-        (info.locals.iter()).map(|local| (local.offset, spell_local(session, entry, local)));
-    let mut locals = locals.chain(frame).collect::<Vec<_>>();
+        (info.locals().iter()).map(|local| (local.offset, spell_local(session, entry, local)));
+    let mut locals = locals.chain(array).collect::<Vec<_>>();
     locals.sort_by_key(|(offset, _)| *offset);
     let lines = arguments
         .chain(locals.into_iter().map(|(_, line)| line))

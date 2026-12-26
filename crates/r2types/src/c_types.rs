@@ -2,6 +2,7 @@
 //! doc/adr-typed-spelling.md, "The C-type fact" and "S0 as built").
 
 use std::cmp::{Ordering, Reverse};
+use std::collections::BTreeMap;
 
 use r2source::Basis;
 use r2ssa::dense::{IdMap, IdVec};
@@ -21,7 +22,7 @@ pub use formals::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EntryId(pub u32);
 
-/// Why an entry is spelled at its class's own type (OR23's fallback).
+/// Why an entry has no stated type (OR23's fallback).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClassAtWidthCause {
     /// Nothing states a type for the class.
@@ -43,7 +44,7 @@ pub enum CTypeBasis {
     Interface(Basis),
     /// The body: sign-seeding operations (`Decoded`) or the solver's pointer evidence (`Solved`).
     Body(Basis),
-    /// The class's own type: `uintN_t`, `float`, `double` or the carrier.
+    /// Nothing: a float or a bit vector is its class's own type, an integer the unproven carrier.
     ClassAtWidth(ClassAtWidthCause),
 }
 
@@ -71,9 +72,18 @@ pub struct CTypeEntry {
 }
 
 impl CTypeEntry {
-    /// The class's own C type, the fallback every entry states (S1 spells this).
+    /// The type a local's values are read and computed at: its class's own C type.
     pub fn class_type(&self) -> Option<CTypeLike> {
         class_type(&self.class)
+    }
+
+    /// The type a local is declared at: the carrier where nothing states one, else its class's own
+    /// until S6 declares the stated type (doc/adr-typed-spelling.md, "Unstated locals").
+    pub fn declared_type(&self) -> Option<CTypeLike> {
+        match self.basis {
+            CTypeBasis::ClassAtWidth(_) => self.spelled.clone(),
+            _ => self.class_type(),
+        }
     }
 }
 
@@ -94,6 +104,25 @@ impl Default for CTypeFacts {
 }
 
 impl CTypeFacts {
+    /// The type each promoted frame slot is declared at, by entry offset, where the entries of every
+    /// value written to it agree on one, so `afv` reads what `pdd` declares (D876). O(V log S).
+    pub fn slot_types(&self, source: &r2ssa::SsaArtifact) -> BTreeMap<i64, CTypeLike> {
+        let mut agreed = BTreeMap::<i64, Option<CTypeLike>>::new();
+        for value in &source.graph().values {
+            let offset = (value.canonical_storage.as_ref()).and_then(r2ssa::promoted_slot_offset);
+            let (Some(offset), Some(_)) = (offset, source.graph().def_inst(value.id)) else {
+                continue;
+            };
+            let declared = self.entry(value.id).and_then(CTypeEntry::declared_type);
+            (agreed.entry(offset))
+                .and_modify(|held| *held = held.take().filter(|ty| Some(ty) == declared.as_ref()))
+                .or_insert(declared);
+        }
+        (agreed.into_iter())
+            .filter_map(|(offset, ty)| Some((offset, ty?)))
+            .collect()
+    }
+
     /// The entry `value` reads; `None` only where the function had no machine projection.
     pub fn entry(&self, value: ValueId) -> Option<&CTypeEntry> {
         self.entries.get(self.entry_id(value)?.0 as usize)
@@ -447,6 +476,12 @@ pub fn class_type(class: &MachineType) -> Option<CTypeLike> {
     }
 }
 
+/// What a class nothing types is declared at: an integer as the carrier that claims no C type,
+/// any other class its own type.
+fn unstated_type(class: &MachineType) -> Option<CTypeLike> {
+    class_type(class).map(|ty| crate::unproven_integer(&ty))
+}
+
 /// Whether `ty` holds `class` (OR23): every bit pattern of the class is exactly one value of the
 /// type, and C's conversions to and from the class's unsigned integer carry it unchanged.
 fn holds(ty: &CTypeLike, class: &MachineType, ptr_bits: u32) -> bool {
@@ -518,7 +553,7 @@ fn meet(a: Seed, b: Seed) -> Seed {
 fn decide(class: MachineType, seeds: Vec<Seed>, ptr_bits: u32) -> CTypeEntry {
     let fallback = |cause| CTypeEntry {
         class,
-        spelled: class_type(&class),
+        spelled: unstated_type(&class),
         basis: CTypeBasis::ClassAtWidth(cause),
     };
     let (chosen, origin) = match strongest(seeds) {

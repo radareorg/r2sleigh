@@ -507,8 +507,8 @@ fn a_place_the_frame_pointer_states_outlives_a_dynamic_frame() {
     let dynamic = (artifact.function().frame_points()).and_then(|points| points.dynamic_frame());
     assert_eq!(dynamic.map(|frame| frame.instruction), Some(BASE + 8));
     let info = open.function_info(BASE).expect("it is described");
-    let at = (info.locals.iter()).any(|local| local.offset == -0x18);
-    assert!(at, "{:?}", info.locals);
+    let at = (info.locals().iter()).any(|local| local.offset == -0x18);
+    assert!(at, "{:?}", info.locals());
 }
 
 /// Two arguments kept at `[rbp - 0x10]` and `[rbp - 0x20]`, an aligned buffer `(rsp + 0xf) & -16`
@@ -542,18 +542,18 @@ fn an_aligned_buffer_in_a_dynamic_frame_swallows_no_local() {
     let dynamic = (artifact.function().frame_points()).and_then(|points| points.dynamic_frame());
     assert_eq!(dynamic.map(|frame| frame.instruction), Some(BASE + 0x1b));
     let info = open.function_info(BASE).expect("it is described");
-    let offsets = (info.locals.iter())
+    let offsets = (info.locals().iter())
         .map(|local| local.offset)
         .collect::<Vec<_>>();
     assert!(
         offsets.contains(&-0x18) && offsets.contains(&-0x28),
         "{:?}",
-        info.locals
+        info.locals()
     );
     assert!(
         offsets.iter().all(|offset| *offset >= -0x48),
         "{:?}",
-        info.locals
+        info.locals()
     );
     assert_eq!(info.arguments.len(), 2, "{:?}", info.arguments);
 }

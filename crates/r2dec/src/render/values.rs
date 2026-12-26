@@ -1274,14 +1274,10 @@ impl<'a> Values<'a> {
             let Some(ty) = self.value_type(output) else {
                 continue;
             };
-            let Some(c) = self.c_type_of(output) else {
+            let name = sanitized(&self.graph.var(output).display_name());
+            let Some(id) = self.declare_local(name, output) else {
                 continue;
             };
-            let name = sanitized(&self.graph.var(output).display_name());
-            let id = self
-                .symbols
-                .borrow_mut()
-                .declare(name, c.clone(), SymbolRole::Carrier);
             self.names[output.0 as usize] = Some((id, ty));
             let forced = u32::from(self.forced.contains(output));
             self.owed.get_mut()[output.0 as usize] = match inst.payload {
@@ -1292,13 +1288,22 @@ impl<'a> Values<'a> {
                 }
                 InstPayload::Op(_) => 1,
             };
-            self.locals.get_mut().push(CLocal {
-                ty: c,
-                name: id,
-                stack_offset: None,
-                align: None,
-            });
         }
+    }
+
+    /// A local holding `value`, declared at the type its entry states and read as its class: the
+    /// body reads the unproven carrier as its integer, as a parameter's (D779).
+    fn declare_local(&self, name: String, value: ValueId) -> Option<SymbolId> {
+        let ty = self.types.entry(value)?.declared_type()?;
+        let read = terms::word_free(&ty).clone();
+        let name = (self.symbols.borrow_mut()).declare(name, read, SymbolRole::Carrier);
+        self.locals.borrow_mut().push(CLocal {
+            ty,
+            name,
+            stack_offset: None,
+            align: None,
+        });
+        Some(name)
     }
 
     /// The copies a merge in `block` owes: one per placed predecessor it does not dominate that is
@@ -1375,7 +1380,7 @@ impl<'a> Values<'a> {
         self.types.entry(value).map(|entry| entry.class)
     }
 
-    /// The C type `value` is declared and read at: its entry's (D779 S1).
+    /// The C type `value` is read at: its entry's class (D779 S1).
     fn c_type_of(&self, value: ValueId) -> Option<CType> {
         self.types.entry(value)?.class_type()
     }
@@ -3007,17 +3012,9 @@ impl<'a> Values<'a> {
 
     /// A local `<name>_next` of the merge's type, where a cycle of copies goes through.
     fn next_carrier(&self, name: SymbolId, merge: ValueId) -> SymbolId {
-        let c = self.c_type_of(merge).expect("a named value has a C type");
         // The name is read before the table is borrowed to declare the temporary.
         let next = format!("{}_next", self.symbols.borrow().name(name));
-        let temp = (self.symbols.borrow_mut()).declare(next, c.clone(), SymbolRole::Carrier);
-        self.locals.borrow_mut().push(CLocal {
-            ty: c,
-            name: temp,
-            stack_offset: None,
-            align: None,
-        });
-        temp
+        (self.declare_local(next, merge)).expect("a named value has a C type")
     }
 
     /// What became of each obligation: rendered where the text discharged its instruction, residual

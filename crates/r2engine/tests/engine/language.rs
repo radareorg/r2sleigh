@@ -216,7 +216,7 @@ fn a_refused_convention_keeps_the_walks_facts() {
     assert_eq!(refused.kind(), "convention", "{refused}");
     assert_eq!((info.blocks.len(), info.instructions()), (1, 2));
     assert_eq!((info.min_addr(), info.max_addr()), (BASE, BASE + 5));
-    assert!(info.convention.is_none() && info.arguments.is_empty() && info.locals.is_empty());
+    assert!(info.convention.is_none() && info.arguments.is_empty() && info.locals().is_empty());
     assert!(info.returns.is_none() && info.calls.is_empty());
 }
 

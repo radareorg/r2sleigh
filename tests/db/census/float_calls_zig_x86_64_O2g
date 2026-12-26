@@ -23,7 +23,7 @@ CMDS=aa; pdd @ 0x010014e0
 EXPECT=<<EOF
 r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, void* arg2)
 {
-    uint64_t tmp_10014e5_0_2;
+    r2sleigh_unproven_u64 tmp_10014e5_0_2;
 
     /* r2dec proof: 5 constructs are marked below; 28 source obligations: 0 rendered, 5 elided, 0 refused, 23 residual; 1 statements rendered; 1 held from entry, read as residuals (stack_p0); 1 callee prototype supplied by the source; the parameters are a floor: at least 3 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried */
     {
@@ -108,13 +108,13 @@ int32_t main(int32_t argc, char** argv)
     void call_store(double*);
     void forward(double, double*);
 
-    uint64_t tmp_1001582_8_1;
-    uint64_t tmp_100158f_18_1;
-    uint64_t tmp_100158f_18_2;
-    uint8_t tmp_100158f_22_1;
-    uint64_t tmp_100158f_18_3;
+    r2sleigh_unproven_u64 tmp_1001582_8_1;
+    r2sleigh_unproven_u64 tmp_100158f_18_1;
+    r2sleigh_unproven_u64 tmp_100158f_18_2;
+    r2sleigh_unproven_u8 tmp_100158f_22_1;
+    r2sleigh_unproven_u64 tmp_100158f_18_3;
     double tmp_100158f_2b_1;
-    uint64_t tmp_100158f_23_2;
+    r2sleigh_unproven_u64 tmp_100158f_23_2;
     _Alignas(16) uint8_t frame[40];
 
     /* r2dec proof: 2 constructs are marked below; 50 source obligations: 29 rendered, 18 elided, 0 refused, 3 residual; 11 statements rendered; 1 held from entry, read as residuals (RAX_0); 2 callee prototypes supplied by the source */

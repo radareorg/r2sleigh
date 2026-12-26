@@ -368,13 +368,13 @@ fn an_address_overwritten_before_a_tail_is_not_handed_on() {
     let functions = [("f", BASE, 0x23), ("g", BASE + 0x30, 4)];
     let mut open = OpenProgram::of(Literal::of_code(TAIL_AFTER_A_DEAD_ADDRESS, &functions));
     let info = open.function_info(BASE).expect("it is described");
-    let offsets = (info.locals.iter())
+    let offsets = (info.locals().iter())
         .map(|local| local.offset)
         .collect::<Vec<_>>();
     assert!(
         offsets.contains(&-0x20) && offsets.contains(&-0x18),
         "{:?}",
-        info.locals
+        info.locals()
     );
 }
 
@@ -403,11 +403,11 @@ fn an_address_one_arm_takes_before_a_tail_is_handed_on() {
     for code in [straight, ADDRESS_ON_ONE_ARM_BEFORE_A_TAIL] {
         let mut open = OpenProgram::of(Literal::of_code(code, &[("f", BASE, 0x18)]));
         let info = open.function_info(BASE).expect("it is described");
-        let slot = (info.locals.iter()).find(|local| local.offset == -0x20);
+        let slot = (info.locals().iter()).find(|local| local.offset == -0x20);
         assert!(
             slot.is_some_and(|local| !matches!(local.fate, Some(Fate::Promoted { .. }))),
             "{:?}",
-            info.locals
+            info.locals()
         );
     }
 }
@@ -582,10 +582,10 @@ const FILL_BELOW_A_SLOT: &[u8] = &[
 fn a_fill_from_below_a_slot_joins_it_to_the_filled_object() {
     let mut open = OpenProgram::of(Literal::of_code(FILL_BELOW_A_SLOT, &[("f", BASE, 0x24)]));
     let info = open.function_info(BASE).expect("it is described");
-    let offsets = (info.locals.iter())
+    let offsets = (info.locals().iter())
         .map(|local| local.offset)
         .collect::<Vec<_>>();
-    assert!(!offsets.contains(&-0x18), "{:?}", info.locals);
+    assert!(!offsets.contains(&-0x18), "{:?}", info.locals());
 }
 
 /// `f: sub rsp, 0x28`, `access` at `[rsp + 0x10]`, `lea rdi, [rsp + 0x14]; call r11`, then

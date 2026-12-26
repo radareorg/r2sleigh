@@ -115,11 +115,11 @@ CMDS=s 0x401330; pdd
 EXPECT=<<EOF
 r2sleigh_word_u32 fnv1a32(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
 {
-    uint64_t rsi_1;
-    uint64_t rax_2;
+    r2sleigh_unproven_u64 rsi_1;
+    r2sleigh_unproven_u64 rax_2;
     uint64_t rdi_1;
     uint8_t tmp_401348_0_1;
-    uint32_t tmp_lane_401351_3_0_1;
+    r2sleigh_unproven_u32 tmp_lane_401351_3_0_1;
 
     /* r2dec proof: no individual construct is marked; 40 source obligations: 32 rendered, 8 elided, 0 refused; 11 statements rendered; a call reads the result (assuming ub-free) */
     {

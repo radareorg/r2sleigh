@@ -1423,14 +1423,13 @@ pub(crate) fn prepared_render_facts(prepared: &r2ssa::SsaArtifact) -> FunctionRe
                     reload_values: cert.reload_values.iter().collect(),
                     stored_values: cert.stored_values.iter().collect(),
                     callee_allocation: cert.callee_allocation.clone(),
+                    // A recovered graph's node is a width, so only a declared one is a type.
                     ty: prepared
                         .stack_slot_logical_type(*object)
                         .and_then(|type_id| {
-                            let graph = prepared
-                                .machine_context()
-                                .function_interface()?
-                                .type_graph()?;
-                            crate::convert::source_type_like(graph, type_id)
+                            let interface = (prepared.machine_context().function_interface())
+                                .filter(|interface| interface.types_are_declared())?;
+                            crate::convert::source_type_like(interface.type_graph()?, type_id)
                         }),
                 },
             )

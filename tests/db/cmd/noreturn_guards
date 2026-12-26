@@ -15,7 +15,7 @@ r2sleigh_result_u32 checked_sum(r2sleigh_word_u32* arg0, r2sleigh_word_u32 arg1,
 {
     __attribute__((noreturn)) void exit(int32_t);
 
-    uint32_t tmp_11aa_0_1;
+    r2sleigh_unproven_u32 tmp_11aa_0_1;
 
     /* r2dec proof: no individual construct is marked; 20 source obligations: 13 rendered, 7 elided, 0 refused; 5 statements rendered; 1 callee prototype supplied by the source; the result is unproven (Written): 1 unproven-return carried */
     {
@@ -62,7 +62,7 @@ r2sleigh_result_u32 checked_sum(r2sleigh_word_u32* arg0, r2sleigh_word_u32 arg1,
 {
     __attribute__((noreturn)) void exit(int32_t);
 
-    uint32_t tmp_7a8_8_1;
+    r2sleigh_unproven_u32 tmp_7a8_8_1;
 
     /* r2dec proof: no individual construct is marked; 15 source obligations: 15 rendered, 0 elided, 0 refused; 5 statements rendered; 1 callee prototype supplied by the source; the result is unproven (Written): 1 unproven-return carried */
     {
@@ -79,7 +79,7 @@ r2sleigh_result_u32 first_or_die(r2sleigh_word_u32* arg0)
 {
     __attribute__((noreturn)) void abort(void);
 
-    uint32_t tmp_7c8_8_1;
+    r2sleigh_unproven_u32 tmp_7c8_8_1;
 
     /* r2dec proof: no individual construct is marked; 9 source obligations: 9 rendered, 0 elided, 0 refused; 4 statements rendered; 1 callee prototype supplied by the source; the result is unproven (Written): 1 unproven-return carried */
     {

@@ -530,6 +530,7 @@ mod tests {
                 signedness: crate::Signedness::Signed,
             },
             params: Vec::new(),
+            result_basis: r2source::Basis::CarrierWidth,
             bases: Vec::new(),
             variadic: true,
         }
@@ -545,6 +546,7 @@ mod tests {
                 };
                 param_count
             ],
+            result_basis: r2source::Basis::Declared,
             bases: vec![r2source::Basis::Declared; param_count],
             variadic: false,
         }

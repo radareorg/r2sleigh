@@ -17,7 +17,7 @@ EOF
 EXPECT=<<EOF
 uint32_t counter_next(uint32_t* counter)
 {
-    uint32_t tmp_40062c_0_1;
+    r2sleigh_unproven_u32 tmp_40062c_0_1;
 
     /* r2dec proof: no individual construct is marked; 7 source obligations: 7 rendered, 0 elided, 0 refused; 2 statements rendered */
     {
@@ -37,7 +37,7 @@ void total_add(uint64_t* total, uint64_t amount)
 
 uint32_t flags_set(uint32_t* flags, uint32_t bits)
 {
-    uint32_t tmp_400644_0_1;
+    r2sleigh_unproven_u32 tmp_400644_0_1;
 
     /* r2dec proof: no individual construct is marked; 7 source obligations: 7 rendered, 0 elided, 0 refused; 2 statements rendered */
     {
@@ -48,7 +48,7 @@ uint32_t flags_set(uint32_t* flags, uint32_t bits)
 
 uint32_t flags_clear(uint32_t* flags, uint32_t bits)
 {
-    uint32_t tmp_40064c_4_1;
+    r2sleigh_unproven_u32 tmp_40064c_4_1;
 
     /* r2dec proof: no individual construct is marked; 8 source obligations: 8 rendered, 0 elided, 0 refused; 2 statements rendered */
     {
@@ -59,7 +59,7 @@ uint32_t flags_clear(uint32_t* flags, uint32_t bits)
 
 uint8_t slot_swap(uint8_t* slot, uint8_t value)
 {
-    uint8_t tmp_40065c_5_1;
+    r2sleigh_unproven_u8 tmp_40065c_5_1;
 
     /* r2dec proof: no individual construct is marked; 7 source obligations: 7 rendered, 0 elided, 0 refused; 2 statements rendered */
     {
@@ -70,7 +70,7 @@ uint8_t slot_swap(uint8_t* slot, uint8_t value)
 
 int32_t reference_release(int32_t* count)
 {
-    uint32_t tmp_40068c_0_1;
+    r2sleigh_unproven_u32 tmp_40068c_0_1;
 
     /* r2dec proof: no individual construct is marked; 9 source obligations: 9 rendered, 0 elided, 0 refused; 2 statements rendered */
     {
@@ -91,7 +91,7 @@ EOF
 EXPECT=<<EOF
 int32_t lock_try(int32_t* lock)
 {
-    uint32_t tmp_40066c_8_1;
+    r2sleigh_unproven_u32 tmp_40066c_8_1;
 
     /* r2dec proof: no individual construct is marked; 9 source obligations: 9 rendered, 0 elided, 0 refused; 2 statements rendered */
     {
@@ -102,7 +102,7 @@ int32_t lock_try(int32_t* lock)
 
 uint64_t cell_exchange(uint64_t* cell, uint64_t expected, uint64_t desired)
 {
-    uint64_t tmp_40067c_10_1;
+    r2sleigh_unproven_u64 tmp_40067c_10_1;
 
     /* r2dec proof: no individual construct is marked; 8 source obligations: 8 rendered, 0 elided, 0 refused; 2 statements rendered */
     {
@@ -129,7 +129,7 @@ EOF
 EXPECT=<<EOF
 uint32_t counter_next(uint32_t* counter)
 {
-    uint32_t tmp_401115_0_1;
+    r2sleigh_unproven_u32 tmp_401115_0_1;
 
     /* r2dec proof: no individual construct is marked; 10 source obligations: 7 rendered, 3 elided, 0 refused; 2 statements rendered */
     {
@@ -149,11 +149,11 @@ void total_add(uint64_t* total, uint64_t amount)
 
 uint32_t flags_set(uint32_t* flags, uint32_t bits)
 {
-    uint32_t tmp_401140_0_1;
-    uint64_t rax_2;
-    uint32_t tmp_lane_401154_1_0_1;
+    r2sleigh_unproven_u32 tmp_401140_0_1;
+    r2sleigh_unproven_u64 rax_2;
+    r2sleigh_unproven_u32 tmp_lane_401154_1_0_1;
     uint32_t tmp_401154_4_1;
-    uint8_t zf_2;
+    r2sleigh_unproven_u8 zf_2;
 
     /* r2dec proof: no individual construct is marked; 28 source obligations: 25 rendered, 3 elided, 0 refused; 8 statements rendered */
     {
@@ -173,12 +173,12 @@ uint32_t flags_set(uint32_t* flags, uint32_t bits)
 
 uint32_t flags_clear(uint32_t* flags, uint32_t bits)
 {
-    uint32_t tmp_lane_401160_0_1_1;
-    uint32_t tmp_401162_0_1;
-    uint64_t rax_2;
-    uint32_t tmp_lane_401174_1_0_1;
+    r2sleigh_unproven_u32 tmp_lane_401160_0_1_1;
+    r2sleigh_unproven_u32 tmp_401162_0_1;
+    r2sleigh_unproven_u64 rax_2;
+    r2sleigh_unproven_u32 tmp_lane_401174_1_0_1;
     uint32_t tmp_401174_4_1;
-    uint8_t zf_2;
+    r2sleigh_unproven_u8 zf_2;
 
     /* r2dec proof: no individual construct is marked; 29 source obligations: 26 rendered, 3 elided, 0 refused; 9 statements rendered */
     {
@@ -199,13 +199,13 @@ uint32_t flags_clear(uint32_t* flags, uint32_t bits)
 
 uint16_t parity_toggle(uint16_t* word, uint16_t mask)
 {
-    uint64_t rsi_1;
+    r2sleigh_unproven_u64 rsi_1;
     uint16_t tmp_401180_0_1;
-    uint64_t rax_2;
-    uint16_t tmp_lane_401194_1_0_1;
-    uint16_t tmp_401194_2_1;
-    uint8_t zf_2;
-    uint16_t tmp_lane_401194_11_0_1;
+    r2sleigh_unproven_u64 rax_2;
+    r2sleigh_unproven_u16 tmp_lane_401194_1_0_1;
+    r2sleigh_unproven_u16 tmp_401194_2_1;
+    r2sleigh_unproven_u8 zf_2;
+    r2sleigh_unproven_u16 tmp_lane_401194_11_0_1;
 
     /* r2dec proof: no individual construct is marked; 30 source obligations: 27 rendered, 3 elided, 0 refused; 10 statements rendered */
     {
@@ -227,7 +227,7 @@ uint16_t parity_toggle(uint16_t* word, uint16_t mask)
 
 uint8_t slot_swap(uint8_t* slot, uint8_t value)
 {
-    uint8_t tmp_4011a2_1_1;
+    r2sleigh_unproven_u8 tmp_4011a2_1_1;
 
     /* r2dec proof: no individual construct is marked; 10 source obligations: 7 rendered, 3 elided, 0 refused; 2 statements rendered */
     {
@@ -238,7 +238,7 @@ uint8_t slot_swap(uint8_t* slot, uint8_t value)
 
 int32_t lock_try(int32_t* lock)
 {
-    uint32_t tmp_4011b9_4_1;
+    r2sleigh_unproven_u32 tmp_4011b9_4_1;
 
     /* r2dec proof: no individual construct is marked; 15 source obligations: 12 rendered, 3 elided, 0 refused; 2 statements rendered */
     {
@@ -249,7 +249,7 @@ int32_t lock_try(int32_t* lock)
 
 int32_t reference_release(int32_t* count)
 {
-    uint32_t tmp_4011e2_0_1;
+    r2sleigh_unproven_u32 tmp_4011e2_0_1;
 
     /* r2dec proof: no individual construct is marked; 14 source obligations: 11 rendered, 3 elided, 0 refused; 2 statements rendered */
     {

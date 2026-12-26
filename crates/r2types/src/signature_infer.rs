@@ -71,12 +71,7 @@ pub(crate) fn infer_signature_from_prepared_ssa(
             }
         })
         .collect::<Vec<_>>();
-    refine_parameter_signedness(
-        prepared,
-        &recovered_params,
-        &solved.signedness,
-        &mut canonical_params,
-    );
+    refine_parameter_signedness(&recovered_params, &solved.signedness, &mut canonical_params);
 
     build_inferred_signature(
         &function_name,
@@ -123,13 +118,11 @@ fn certified_memory_parameter(
 }
 
 /// Each parameter a certified access addresses, as a pointer to the record its accesses lay
-/// out, else to the one width they read, signed or float as they use it (D265, D353), or `void`.
+/// out, else to the one width they read, its sign unstated (D265) unless a float (D353), or `void`.
 pub(crate) fn certified_parameter_pointers(
     prepared: &SsaArtifact,
     records: &BTreeMap<usize, crate::records::InferredRecord>,
-    signedness: &IdMap<r2ssa::ValueId, BTreeSet<ScalarSignednessEvidence>>,
 ) -> BTreeMap<usize, CTypeLike> {
-    let signs = pointee_signs(prepared, signedness);
     let floats = pointee_floats(prepared);
     certified_parameter_memory_widths(prepared)
         .into_iter()
@@ -148,12 +141,7 @@ pub(crate) fn certified_parameter_pointers(
                         CTypeLike::Pointer(Box::new(CTypeLike::Float(bits)))
                     }
                     CTypeLike::Int { bits, .. } => {
-                        let sign = (signs.get(&(index, bits)).copied())
-                            .unwrap_or(crate::SignFact::Unstated);
-                        let bits = u8::try_from(bits).unwrap_or(u8::MAX);
-                        let width = r2source::Basis::Dereferenced;
-                        let pointee = crate::IntegerDecl { bits, width, sign };
-                        CTypeLike::Pointer(Box::new(pointee.spelled()))
+                        CTypeLike::Pointer(Box::new(crate::unstated_word(bits)))
                     }
                     inner => CTypeLike::Pointer(Box::new(inner)),
                 },
@@ -228,41 +216,6 @@ fn read_as_float(
     any && !other
 }
 
-/// The sign each parameter's pointee is read at, by `(parameter, bits)`: the evidence on every
-/// certified load through it at that width. O(certified accesses).
-fn pointee_signs(
-    prepared: &SsaArtifact,
-    inferred: &IdMap<r2ssa::ValueId, BTreeSet<ScalarSignednessEvidence>>,
-) -> BTreeMap<(usize, u32), crate::SignFact> {
-    let graph = prepared.graph();
-    let mut seen = BTreeMap::<(usize, u32), (bool, bool)>::new();
-    for access in prepared.certificates().memory_accesses.values() {
-        let Some(index) = certified_memory_parameter(prepared, access) else {
-            continue;
-        };
-        let Some(value) = access.value else {
-            continue;
-        };
-        if graph
-            .value(value)
-            .is_none_or(|value| value.var.size != access.width)
-        {
-            continue;
-        }
-        let Some(observed) = inferred.get(value) else {
-            continue;
-        };
-        let cell = seen
-            .entry((index, access.width.saturating_mul(8)))
-            .or_default();
-        cell.0 |= observed.contains(&ScalarSignednessEvidence::Signed);
-        cell.1 |= observed.contains(&ScalarSignednessEvidence::Unsigned);
-    }
-    (seen.into_iter())
-        .map(|(key, (signed, unsigned))| (key, crate::SignFact::of(signed, unsigned)))
-        .collect()
-}
-
 fn certified_parameter_pointer_type(
     initial_ty: CTypeLike,
     widths: Option<&BTreeSet<u32>>,
@@ -290,44 +243,34 @@ fn certified_parameter_pointer_type(
     }))
 }
 
+/// The sign the body's operations state of each scalar parameter whose type states none; how a load
+/// through a pointer is used states none of the pointee, which a program may cast (D265).
 fn refine_parameter_signedness(
-    prepared: &SsaArtifact,
     recovered_params: &[RecoveredSignatureParam],
     inferred: &IdMap<r2ssa::ValueId, BTreeSet<ScalarSignednessEvidence>>,
     params: &mut [SignatureParamCandidate],
 ) {
-    let pointees = pointee_signs(prepared, inferred);
     for param in params {
-        let scalar = || {
-            let observed = recovered_params
-                .iter()
-                .find(|recovered| recovered.arg_index == param.arg_index)
-                .and_then(|recovered| recovered.value)
-                .and_then(|value| inferred.get(value));
-            observed.map(|observed| {
-                crate::SignFact::of(
-                    observed.contains(&ScalarSignednessEvidence::Signed),
-                    observed.contains(&ScalarSignednessEvidence::Unsigned),
-                )
-            })
+        let CTypeLike::Int { signedness, .. } = &mut param.ty else {
+            continue;
         };
-        let target = match &mut param.ty {
-            CTypeLike::Int { signedness, .. } if *signedness == Signedness::Unknown => {
-                scalar().map(|sign| (sign, signedness))
-            }
-            CTypeLike::Pointer(inner) => match inner.as_mut() {
-                CTypeLike::Int { bits, signedness } if *signedness == Signedness::Unknown => {
-                    (pointees.get(&(param.arg_index, *bits)).copied())
-                        .map(|sign| (sign, signedness))
-                }
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some((sign, target)) = target
-            && let Some(signedness) = sign.signedness()
-        {
-            *target = signedness;
+        if *signedness != Signedness::Unknown {
+            continue;
+        }
+        let observed = recovered_params
+            .iter()
+            .find(|recovered| recovered.arg_index == param.arg_index)
+            .and_then(|recovered| recovered.value)
+            .and_then(|value| inferred.get(value));
+        let stated = observed.and_then(|observed| {
+            crate::SignFact::of(
+                observed.contains(&ScalarSignednessEvidence::Signed),
+                observed.contains(&ScalarSignednessEvidence::Unsigned),
+            )
+            .signedness()
+        });
+        if let Some(stated) = stated {
+            *signedness = stated;
         }
     }
 }
@@ -960,8 +903,7 @@ mod tests {
             1,
         );
         let prepared = aarch64_prepared_with_stack_slot(block, slot);
-        let signedness = crate::signedness::scalar_signedness_of(&prepared, []);
-        let pointers = certified_parameter_pointers(&prepared, &BTreeMap::new(), &signedness);
+        let pointers = certified_parameter_pointers(&prepared, &BTreeMap::new());
         pointers
             .get(&0)
             .cloned()
@@ -985,7 +927,7 @@ mod tests {
     }
 
     #[test]
-    fn prepared_signature_recovers_unsigned_byte_pointee_through_certified_stack_reload() {
+    fn a_zero_extended_byte_states_no_sign_of_its_pointee_through_a_stack_reload() {
         let mut block = r2il::R2ILBlock::new(0x1000, 4);
         block.push(r2il::R2ILOp::IntSub {
             dst: r2il::Varnode::unique(0x10, 8),
@@ -1011,7 +953,7 @@ mod tests {
             dst: r2il::Varnode::unique(0x40, 4),
             src: r2il::Varnode::unique(0x30, 1),
         });
-        // The widened byte is observed: a dead extension states no sign (D265).
+        // The widened byte is observed, so a scalar would take its sign (D265).
         block.push(r2il::R2ILOp::Store {
             space: r2il::SpaceId::Ram,
             addr: r2il::Varnode::register(8, 8),
@@ -1034,7 +976,7 @@ mod tests {
 
         assert_eq!(
             render_signature_type(&inferred.params[0].ty, 64),
-            "uint8_t*"
+            "r2sleigh_word_u8*"
         );
     }
 

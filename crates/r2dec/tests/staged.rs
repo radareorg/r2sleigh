@@ -804,8 +804,8 @@ fn swaps_in_a_loop() -> SsaArtifact {
 fn a_cycle_of_merge_copies_goes_through_next_carriers() {
     let (text, closure) = render(swaps_in_a_loop());
     for line in [
-        "    uint64_t rax_2_next;",
-        "    uint64_t rdx_2_next;",
+        "    r2sleigh_unproven_u64 rax_2_next;",
+        "    r2sleigh_unproven_u64 rdx_2_next;",
         "rdx_2_next = rax_2;",
         "rax_2 = rax_2_next;",
         "rdx_2 = rdx_2_next;",
@@ -844,7 +844,7 @@ fn scans_for_a_byte() -> SsaArtifact {
 #[test]
 fn a_scans_reached_count_is_assigned_to_its_reader() {
     let (text, closure) = render(scans_for_a_byte());
-    assert!(text.contains("    uint64_t rax_1;"), "{text}");
+    assert!(text.contains("    r2sleigh_unproven_u64 rax_1;"), "{text}");
     assert!(text.contains("rax_1 = (uint64_t)reached;"), "{text}");
     assert!(closure.is_closed(), "{closure:?}");
 }
@@ -1090,6 +1090,7 @@ fn prototype(
             bits: 64,
             signedness: r2types::Signedness::Signed,
         }],
+        result_basis: r2source::Basis::Declared,
         bases: vec![r2source::Basis::Declared],
         variadic: false,
     };
@@ -1778,6 +1779,7 @@ fn int64_of_int64() -> r2types::FunctionType {
     r2types::FunctionType {
         return_type: int64.clone(),
         params: vec![int64],
+        result_basis: r2source::Basis::Declared,
         bases: vec![r2source::Basis::Declared],
         variadic: false,
     }
@@ -1987,6 +1989,7 @@ fn a_parameter_handed_only_to_an_unproven_slot_is_unproven_with_its_cause() {
     let signature = r2types::FunctionType {
         return_type: r2types::CTypeLike::Void,
         params: vec![r2types::unproven_parameter(64)],
+        result_basis: r2source::Basis::CarrierWidth,
         bases: vec![r2source::Basis::CarrierWidth],
         variadic: false,
     };

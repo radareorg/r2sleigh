@@ -419,7 +419,7 @@ impl EvidenceTypes {
         self.classes.get(value).copied()
     }
 
-    /// Each argument a callee's DWARF or cited row types, with the type and its basis.
+    /// Each argument and call result a callee's DWARF or cited row types, with its basis.
     pub(crate) fn stated(&self) -> &[(r2ssa::ValueId, CTypeLike, r2source::Basis)] {
         &self.stated
     }
@@ -500,6 +500,9 @@ struct EvidenceBuilder<'a> {
     asserted: FxHashSet<(EvidenceNode, TypeId)>,
     /// Each callee slot bound with the basis its callee states it on.
     callee_slots: Vec<(EvidenceNode, CTypeLike, r2source::Basis)>,
+    /// Each call result its callee's DWARF or cited row types; one is no bound a parameter's row
+    /// reads, as a slot is (`declared_bounds`).
+    stated_results: Vec<(r2ssa::ValueId, CTypeLike, r2source::Basis)>,
     /// Each node an unproven callee slot or result was handed, with its spelling: doubt, which
     /// bounds nothing (D862).
     doubted: Vec<(EvidenceNode, CTypeLike)>,
@@ -516,6 +519,7 @@ impl<'a> EvidenceBuilder<'a> {
             spellings: Vec::new(),
             asserted: FxHashSet::default(),
             callee_slots: Vec::new(),
+            stated_results: Vec::new(),
             doubted: Vec::new(),
             based: Vec::new(),
         }
@@ -705,6 +709,13 @@ impl<'a> EvidenceBuilder<'a> {
             if crate::parameter_types::doubted_width(&signature.return_type).is_some() {
                 self.doubt(EvidenceNode::Value(value), &signature.return_type);
                 continue;
+            }
+            if signature.result_basis.states_type() {
+                (self.stated_results).push((
+                    value,
+                    signature.return_type.clone(),
+                    signature.result_basis,
+                ));
             }
             bounds.push((EvidenceNode::Value(value), signature.return_type.clone()));
         }
@@ -1304,6 +1315,7 @@ impl<'a> EvidenceBuilder<'a> {
                 }
                 _ => None,
             })
+            .chain(std::mem::take(&mut self.stated_results))
             .collect();
         let classes = self.value_classes();
         let (declared, handed) = self.declared_bounds();
@@ -2437,9 +2449,8 @@ mod tests {
         assert_eq!(handed_through(true, false), open);
     }
 
-    /// x86-64 `f(p)`, `return g(p)`: the types `g`'s declaration `params -> result` bounds `p`
-    /// and the call's result to.
-    fn bounded_by_callee(params: CTypeLike, result: CTypeLike) -> [Option<CTypeLike>; 2] {
+    /// x86-64 `f(p)`, `return g(p)`.
+    fn returning_its_callee() -> r2ssa::SsaArtifact {
         use r2il::{ArchSpec, R2ILBlock, R2ILOp, RegisterDef, Varnode};
         let mut arch = ArchSpec::new("x86-64");
         for (name, offset) in [("rax", 0x00), ("rdi", 0x10), ("rsp", 0x28), ("rip", 0x30)] {
@@ -2488,7 +2499,7 @@ mod tests {
             .killed([register(0x00), register(0x10)])
             .preserved([register(0x28), register(0x30)])
             .conventions();
-        let source = r2ssa::SsaArtifact::for_decompile_with(
+        r2ssa::SsaArtifact::for_decompile_with(
             &[block],
             r2ssa::DecompileInputs {
                 arch: Some(&r2ssa::Arch::new(arch)),
@@ -2498,7 +2509,13 @@ mod tests {
                 ..Default::default()
             },
         )
-        .expect("prepared");
+        .expect("prepared")
+    }
+
+    /// The types `g`'s declaration `params -> result` bounds [`returning_its_callee`]'s `p` and the
+    /// call's result to.
+    fn bounded_by_callee(params: CTypeLike, result: CTypeLike) -> [Option<CTypeLike>; 2] {
+        let source = returning_its_callee();
         let entry = (source.facts().boundaries.parameters.get(&0))
             .and_then(|parameter| parameter.value())
             .expect("p's entry value");
@@ -2509,6 +2526,7 @@ mod tests {
         let declared = FunctionType {
             return_type: result,
             params: vec![params],
+            result_basis: r2source::Basis::Declared,
             bases: vec![r2source::Basis::Declared],
             variadic: false,
         };

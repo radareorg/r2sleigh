@@ -1,5 +1,5 @@
 //! The C-type fact reaches every value of a rendered function, with the DWARF and the cited rows
-//! it rests on (ROADMAP D779, doc/adr-typed-spelling.md S0); nothing renders from it yet.
+//! it rests on (doc/adr-typed-spelling.md, "S0 as built", "Unstated locals").
 
 use crate::common;
 
@@ -26,7 +26,7 @@ fn types(facts: &r2types::SourceOwnedFunctionFacts) -> CTypeFacts {
     CTypeFacts::of(facts.source(), seeds, &facts.formal_classes(), &projection)
 }
 
-/// Every value of the sealed graph reads an entry, and a fallback spells its class's own type.
+/// Every value of the sealed graph reads an entry, and a fallback spells the type a local is declared at.
 fn covers_every_value(facts: &r2types::SourceOwnedFunctionFacts) {
     let values = facts.source().graph().values.len();
     let types = types(facts);
@@ -34,7 +34,7 @@ fn covers_every_value(facts: &r2types::SourceOwnedFunctionFacts) {
     for index in 0..values {
         let entry: &r2types::CTypeEntry = types.entry(ValueId(index as u32)).expect("an entry");
         if let CTypeBasis::ClassAtWidth(_) = entry.basis {
-            assert_eq!(entry.spelled, entry.class_type());
+            assert_eq!(entry.spelled, entry.declared_type());
         }
     }
 }
@@ -143,4 +143,87 @@ fn an_argument_a_cited_row_types_is_typed_on_the_row() {
         .as_ref()
         .map(|ty| r2types::c_object_declaration(ty, "_"));
     assert_eq!(spelled.as_deref(), Some("const char* _"), "{text}");
+}
+
+/// The function `code` is, rendered: `(header, text)`.
+fn rendered(literal: Literal) -> (String, String) {
+    let (text, _) = sealed(literal, BASE);
+    let header = (text
+        .lines()
+        .find(|line| line.contains("arg0") || line.contains("char* s")))
+    .unwrap_or_else(|| panic!("no header: {text}"));
+    (header.to_owned(), text)
+}
+
+/// `f` with the body `code`.
+fn body(code: &'static [u8]) -> Literal {
+    Literal::of_code(code, &[("f", BASE, code.len() as u64)])
+}
+
+/// A local nothing types is declared as the carrier that claims no C type, and read as its
+/// integer; one an unsigned compare types keeps `uint32_t` (D779).
+#[test]
+fn a_local_nothing_types_is_declared_unproven() {
+    const UNSTATED: &[u8] = &[
+        0x48, 0x8b, 0x07, // mov rax, [rdi]
+        0x48, 0xc7, 0x07, 0x00, 0x00, 0x00, 0x00, // mov qword [rdi], 0
+        0xc3, // ret
+    ];
+    let (_, text) = rendered(body(UNSTATED));
+    assert!(
+        text.contains("    r2sleigh_unproven_u64 tmp_1000_0_1;"),
+        "{text}"
+    );
+    assert!(!text.contains("    uint64_t tmp_"), "{text}");
+    assert!(!text.contains("(r2sleigh_unproven_u64)"), "{text}");
+    const COMPARED: &[u8] = &[
+        0x8b, 0x07, // mov eax, [rdi]
+        0xc7, 0x07, 0x00, 0x00, 0x00, 0x00, // mov dword [rdi], 0
+        0x39, 0xf0, // cmp eax, esi
+        0x72, 0x03, // jb 100f
+        0x89, 0x47, 0x04, // mov [rdi+4], eax
+        0xc3, // ret
+    ];
+    let (_, text) = rendered(body(COMPARED));
+    assert!(text.contains("    uint32_t tmp_"), "{text}");
+}
+
+/// Widening a loaded byte states no sign of what the pointer points at, since a program may cast
+/// each element; the type DWARF declares stands (D265, D779).
+#[test]
+fn a_loads_use_states_no_sign_of_the_pointee() {
+    const ZERO_EXTENDED: &[u8] = &[0x0f, 0xb6, 0x07, 0xc3]; // movzx eax, byte [rdi]; ret
+    const SIGN_EXTENDED: &[u8] = &[0x0f, 0xbe, 0x07, 0xc3]; // movsx eax, byte [rdi]; ret
+    for code in [ZERO_EXTENDED, SIGN_EXTENDED] {
+        let (header, text) = rendered(body(code));
+        assert!(header.contains("(r2sleigh_word_u8* arg0)"), "{text}");
+        let functions = [("measured", BASE, code.len() as u64)];
+        let declared = Literal::of_code(code, &functions).with_declarations(measured());
+        let (header, text) = rendered(declared);
+        assert!(header.contains("(const char* s)"), "{text}");
+    }
+}
+
+/// `f(s, out) { out[0] = out[1] = strlen(s); }` after `.plt`.
+const STRLEN_STORING: [u8; 0x32] = plt_then(&[
+    0x53, // 1020 push rbx
+    0x48, 0x89, 0xf3, // 1021 mov rbx, rsi
+    0xe8, 0xe7, 0xff, 0xff, 0xff, // 1024 call stub
+    0x48, 0x89, 0x03, // 1029 mov [rbx], rax
+    0x48, 0x89, 0x43, 0x08, // 102c mov [rbx+8], rax
+    0x5b, // 1030 pop rbx
+    0xc3, // 1031 ret
+]);
+
+/// A local holding a result its callee's prototype states is not unproven (D876).
+#[test]
+fn a_call_result_a_prototype_states_types_its_local() {
+    let literal = Literal::plt_wrapped("strlen", &STRLEN_STORING)
+        .running_on(&[PlatformEvidence::Interpreter(Libc::Glibc)]);
+    let (text, _) = sealed(literal, PLT_CALLER);
+    let local = (text.lines().map(str::trim))
+        .find_map(|line| line.split_once(" = strlen("))
+        .unwrap_or_else(|| panic!("no local holds the result: {text}"));
+    let declared = format!("    uint64_t {};", local.0);
+    assert!(text.contains(&declared), "{text}");
 }

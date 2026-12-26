@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -112,12 +113,14 @@ fn afv_states_each_slot_s_fate_in_the_one_frame_model() {
     let fixture = "branchy_gcc_x64_O0";
     let gate = afv(fixture, "0x401156");
     assert!(
-        gate.contains("var uint32_t stack_m12 @ entry.sp-0xc ; promoted, pdd reads arg0\n"),
+        gate.contains(
+            "var r2sleigh_word_u32 stack_m12 @ entry.sp-0xc ; promoted, pdd reads arg0\n"
+        ),
         "{gate}"
     );
     let dtors = afv(fixture, "0x401120");
     assert!(
-        dtors.contains("var uint64_t stack_m8 @ entry.sp-0x8 ; save of rbp\n"),
+        dtors.contains("var r2sleigh_unproven_u64 stack_m8 @ entry.sp-0x8 ; save of rbp\n"),
         "{dtors}"
     );
     let main = afv(fixture, "0x401764");
@@ -126,8 +129,38 @@ fn afv_states_each_slot_s_fate_in_the_one_frame_model() {
         "{main}"
     );
     assert!(
-        main.contains("var uint64_t stack_m552 @ entry.sp-0x228 ; in frame at +0x10\n"),
+        main.contains(
+            "var r2sleigh_unproven_u64 stack_m552 @ entry.sp-0x228 ; in frame at +0x10\n"
+        ),
         "{main}"
     );
     assert!(pdd(fixture, "0x401764").contains("uint8_t frame[568];"));
+}
+
+/// `afv` types a promoted slot as `pdd` declares its value: unproven where nothing states a type,
+/// `uint32_t` where an unsigned compare does (D876).
+#[test]
+fn afv_types_a_promoted_slot_as_pdd_declares_it() {
+    let mut spelled = BTreeSet::new();
+    for function in ["0x401cf8", "0x4019ec"] {
+        let text = pdd("shapes_gcc_x64_O0", function);
+        for line in afv("shapes_gcc_x64_O0", function).lines() {
+            let Some((ty, name)) = line
+                .strip_prefix("var ")
+                .filter(|line| line.ends_with(" ; promoted"))
+                .and_then(|line| line.split_once(" @ ")?.0.rsplit_once(' '))
+            else {
+                continue;
+            };
+            let declared = (text.lines())
+                .filter_map(|line| line.trim().strip_suffix(';')?.rsplit_once(' '))
+                .filter(|(_, local)| local.starts_with(&format!("{name}_")));
+            for (declared, _) in declared.filter(|(ty, _)| !ty.contains('=')) {
+                assert_eq!(ty, declared, "{function} {line}\n{text}");
+                spelled.insert(ty.to_owned());
+            }
+        }
+    }
+    let both = ["r2sleigh_unproven_u32", "uint32_t"];
+    assert!(both.iter().all(|ty| spelled.contains(*ty)), "{spelled:?}");
 }

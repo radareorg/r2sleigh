@@ -1583,11 +1583,11 @@ fn an_i386_system_call_wrapper_reads_its_stack_argument() {
         assert_ne!(exact, Some(0), "{wrapper:#x}");
     }
     let info = open.function_info(BASE).expect("it is described");
-    let object = (info.locals.iter()).find(|local| local.offset == -0x3c);
+    let object = (info.locals().iter()).find(|local| local.offset == -0x3c);
     assert!(
         object.is_some_and(|local| !matches!(local.fate, Some(Fate::Promoted { .. }))),
         "{:?}",
-        info.locals
+        info.locals()
     );
 }
 

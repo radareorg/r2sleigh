@@ -24,7 +24,7 @@ CMDS=aa; pdd @ 0x01001520
 EXPECT=<<EOF
 r2sleigh_result_u64 _start(r2sleigh_unread_u64 arg0, r2sleigh_unread_u64 arg1, void* arg2)
 {
-    uint64_t tmp_1001525_0_2;
+    r2sleigh_unproven_u64 tmp_1001525_0_2;
 
     /* r2dec proof: 5 constructs are marked below; 28 source obligations: 0 rendered, 5 elided, 0 refused, 23 residual; 1 statements rendered; 1 held from entry, read as residuals (stack_p0); 1 callee prototype supplied by the source; the parameters are a floor: at least 3 (an address of the argument area escapes); the result is unproven (no return reached): 0 unproven-return carried */
     {
@@ -81,17 +81,17 @@ CMDS=aa; pdd @ 0x01001580
 EXPECT=<<EOF
 double floor_at(double x, double lo)
 {
-    uint64_t tmp_lane_1001584_1_0_1;
-    uint64_t xmmtmp1_qa_2;
-    uint64_t tmp_lane_100158d_0_2_1;
+    r2sleigh_unproven_u64 tmp_lane_1001584_1_0_1;
+    r2sleigh_unproven_u64 xmmtmp1_qa_2;
+    r2sleigh_unproven_u64 tmp_lane_100158d_0_2_1;
     __uint128_t xmm0_1;
-    uint64_t tmp_lane_100158d_1_0_1;
-    uint64_t tmp_lane_100158d_1_2_1;
+    r2sleigh_unproven_u64 tmp_lane_100158d_1_0_1;
+    r2sleigh_unproven_u64 tmp_lane_100158d_1_2_1;
     __uint128_t xmm0_2;
-    uint64_t tmp_lane_1001591_1_1_1;
+    r2sleigh_unproven_u64 tmp_lane_1001591_1_1_1;
     __uint128_t xmm2_4;
-    uint64_t tmp_lane_1001591_3_0_1;
-    uint64_t tmp_lane_1001591_3_1_1;
+    r2sleigh_unproven_u64 tmp_lane_1001591_3_0_1;
+    r2sleigh_unproven_u64 tmp_lane_1001591_3_1_1;
     __uint128_t xmm2_5;
 
     /* r2dec proof: 3 constructs are marked below; 25 source obligations: 16 rendered, 6 elided, 0 refused, 3 residual; 13 statements rendered; 2 held from entry, read as residuals (XMM0_0, XMM1_0) */
@@ -146,14 +146,14 @@ int32_t main(int32_t argc, char** argv)
     int32_t ordered_or_equal(double, double);
 
     double tmp_lane_10015bb_0_1_1;
-    uint64_t rax_1;
-    uint64_t rax_2;
+    r2sleigh_unproven_u64 rax_1;
+    r2sleigh_unproven_u64 rax_2;
     __uint128_t xmm0_6;
-    uint64_t tmp_lane_10015fd_2_0_1;
-    uint8_t tmp_10015fd_12_1;
+    r2sleigh_unproven_u64 tmp_lane_10015fd_2_0_1;
+    r2sleigh_unproven_u8 tmp_10015fd_12_1;
     double tmp_10015fd_1b_1;
-    uint64_t tmp_10015fd_13_2;
-    uint64_t rax_3;
+    r2sleigh_unproven_u64 tmp_10015fd_13_2;
+    r2sleigh_unproven_u64 rax_3;
 
     /* r2dec proof: 1 construct is marked below; 68 source obligations: 40 rendered, 26 elided, 0 refused, 2 residual; 10 statements rendered; 4 callee prototypes supplied by the source */
     {

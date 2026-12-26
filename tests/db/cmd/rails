@@ -10,11 +10,11 @@ CMDS=pdd @ sym.fnv1a32
 EXPECT=<<EOF
            r2sleigh_word_u32 fnv1a32(r2sleigh_word_u64 arg0, r2sleigh_word_u64 arg1)
            {
-           │   uint64_t rsi_1;
-           │   uint64_t rax_2;
+           │   r2sleigh_unproven_u64 rsi_1;
+           │   r2sleigh_unproven_u64 rax_2;
            │   uint64_t rdi_1;
            │   uint8_t tmp_401348_0_1;
-           │   uint32_t tmp_lane_401351_3_0_1;
+           │   r2sleigh_unproven_u32 tmp_lane_401351_3_0_1;
 
            │   /* * if ub-free */
            │   {
@@ -48,7 +48,7 @@ CMDS=pdd @ sym.bool_relay
 EXPECT=<<EOF
            r2sleigh_word_u32 bool_relay(r2sleigh_word_u32 arg0, r2sleigh_word_u32 arg1)
            {
-           │   uint64_t rax_8;
+           │   r2sleigh_unproven_u64 rax_8;
 
            │   /* * if ub-free */
            │   {

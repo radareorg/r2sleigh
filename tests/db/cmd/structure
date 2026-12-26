@@ -11,7 +11,7 @@ EOF
 EXPECT=<<EOF
 r2sleigh_word_u32 gate_one(r2sleigh_word_u32 arg0)
 {
-    uint64_t rax_3;
+    r2sleigh_unproven_u64 rax_3;
 
     /* r2dec proof: no individual construct is marked; 18 source obligations: 11 rendered, 7 elided, 0 refused; 5 statements rendered; a call reads the result (assuming ub-free) */
     {
@@ -30,7 +30,7 @@ r2sleigh_word_u64 inverted_guard(int32_t arg0)
     extern char g_sink[];
     extern char g_note[];
 
-    uint64_t rax_5;
+    r2sleigh_unproven_u64 rax_5;
 
     /* r2dec proof: no individual construct is marked; 21 source obligations: 14 rendered, 7 elided, 0 refused; 7 statements rendered; 2 data object types refused; a call reads the result (assuming ub-free) */
     {
@@ -61,7 +61,7 @@ EOF
 EXPECT=<<EOF
 int32_t classify(int32_t x)
 {
-    uint64_t rax_14;
+    r2sleigh_unproven_u64 rax_14;
 
     /* r2dec proof: no individual construct is marked; 38 source obligations: 22 rendered, 16 elided, 0 refused; 18 statements rendered */
     {
@@ -138,7 +138,7 @@ r2sleigh_word_u32 find_then_choose(r2sleigh_word_u64 arg0, r2sleigh_word_u32 arg
 
     uint64_t rdi_1;
     uint8_t tmp_40105e_0_1;
-    uint32_t tmp_lane_40105e_1_0_1;
+    r2sleigh_unproven_u32 tmp_lane_40105e_1_0_1;
 
     /* r2dec proof: no individual construct is marked; 44 source obligations: 34 rendered, 10 elided, 0 refused; 16 statements rendered; 1 data object type refused; a call reads the result (assuming ub-free) */
     {
@@ -174,12 +174,12 @@ r2sleigh_word_u32 skip_then_find(r2sleigh_word_u64 arg0, r2sleigh_word_u32 arg1,
 {
     extern char sink[];
 
-    uint64_t rcx_2;
+    r2sleigh_unproven_u64 rcx_2;
     uint64_t rdi_1;
     uint8_t tmp_4010bb_0_1;
-    uint64_t rax_1;
+    r2sleigh_unproven_u64 rax_1;
     uint64_t rdx_2;
-    uint32_t tmp_lane_4010e2_2_0_1;
+    r2sleigh_unproven_u32 tmp_lane_4010e2_2_0_1;
     uint8_t tmp_4010d0_8_1;
     uint32_t tmp_lane_4010b0_6_0_1;
 

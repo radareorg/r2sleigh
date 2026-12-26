@@ -8525,11 +8525,11 @@ fn an_index_bounded_only_by_its_type_reaches_no_further_than_the_frame() {
     let buffer = (slots.values()).find(|slot| slot.offset == -0x21);
     assert_eq!(buffer.map(|slot| slot.size), Some(Some(0x21)), "{slots:?}");
     let info = open.function_info(BASE).expect("it is described");
-    let local = (info.locals.iter()).find(|local| local.offset == -0x21);
+    let local = (info.locals().iter()).find(|local| local.offset == -0x21);
     assert!(
         local.is_some_and(|local| local.ty.contains("264")),
         "{:?}",
-        info.locals
+        info.locals()
     );
 }
 
@@ -8564,8 +8564,8 @@ fn a_frame_pointer_displacement_is_signed_at_its_width() {
     let framed = (slots.values()).all(|slot| slot.size.is_none_or(|size| size <= 0x40));
     assert!(framed, "{slots:?}");
     let info = open.function_info(BASE).expect("it is described");
-    let huge = (info.locals.iter()).find(|local| local.ty.contains("4294"));
-    assert!(huge.is_none(), "{:?}", info.locals);
+    let huge = (info.locals().iter()).find(|local| local.ty.contains("4294"));
+    assert!(huge.is_none(), "{:?}", info.locals());
 }
 
 /// A masked byte store and a store at an index no range bounds into one stack buffer, then a read

@@ -26,8 +26,8 @@ width, the fallback D3 spells today, and r2types states the fallback and its cau
   An independent check, `CastCheck` (planned), re-types the sealed C by C's rules alone and re-checks each one. A
   function whose check fails is spelled again with no deletion.
 - **No new semantics.** The fact never invents a type. Where nothing states one, where two sources disagree, or
-  where the stated type does not hold the class's bits, the entry is the fallback with its cause. That is the
-  same C as today, and now a counted, named fact.
+  where the stated type does not hold the class's bits, the entry is the fallback with its cause. An integer's
+  fallback is declared as `r2sleigh_unproven_uN`, which claims no C type (D876), and computed at `uintN_t`.
 
 ## Where r2dec chooses a C type today
 
@@ -291,8 +291,7 @@ reads it yet, so release builds never assemble it.
   projection is about 85% of that rise. Split at the projection, counted instructions sit at most 0.18% above
   S0-1 (bash `pdf`) and the heap at most 2%.
 - **Not yet.** Not seeded: a frame local's DWARF type
-  (`stack_slot_logical_type`) and the function's DWARF return, and a call result, since `FunctionType` states no
-  basis for its return. `apply_decompile_type_override` (tests only) does not rebuild the fact.
+  (`stack_slot_logical_type`) and the function's DWARF return; a call result is (D876). `apply_decompile_type_override` (tests only) does not rebuild the fact.
 - **Casts per line.** `scripts/casts.py` counts cast chains (a run of adjacent casts once) over every line of a
   census run. It reads 0.7430 (12,761 / 17,174) on the committed corpus at `r20-d778`, against the sweep's 0.7427.
 
@@ -300,8 +299,7 @@ reads it yet, so release builds never assemble it.
 
 `Values::new` assembles `CTypeFacts::of` over the projection it already builds, from `RenderInput::c_type_seeds`,
 so the fact is assembled once per spelling attempt, `O(V)`, with no second projection. Every value site reads the
-entry's `class_type`: the `declare` loop's locals, `read_name`'s residuals and the proof line's names,
-`next_carrier`'s `_next` temporary, `assign_value`'s sink and `assign_answer` (`transfer.rs`). `value_type` falls
+entry's `class_type`: `read_name`'s residuals and the proof line's names, `assign_value`'s sink and `assign_answer` (`transfer.rs`). `value_type` falls
 back to the entry's class where a value has no term. An entry register no parameter admits (`entry_read`) is still
 read at the class of the term reading it: its entry's class is the width default until r2types states it from the
 value's uses, and reading it there would wrap a float read's residual in a bit reinterpretation.
@@ -311,6 +309,26 @@ value's uses, and reading it there would wrap a float read's residual in a bit r
   residual (`caller_read`) are the memory access's, not a value's. The formals' class and declaration are S2's.
 - **Measured.** An instrumented build compared each site's old type with the entry's over the committed census
   (698 functions) and 60 radare2 test binaries (2,650 functions): no site differed, and the census is byte-identical.
+
+## Unstated locals (D876)
+
+A local whose entry rests on `ClassAtWidth` is declared `r2sleigh_unproven_uN`, brought forward from round 21
+because round 20's exit blocks on newly silent facts. `CTypeEntry::declared_type` states it, r2dec's
+`declare_local` declares every value's local and `_next` temporary at it. `afv` types a promoted slot from the
+same entries (`CTypeFacts::slot_types`), or as the parameter it holds, and a slot nothing types is the carrier.
+Its projection is read for `afi` and `afv` alone (`FunctionInfo::with_frame`), never for a listing. The body reads the name as its class's `uintN_t`, so no cast is added. A
+128-bit class has no carrier and stays `__uint128_t`. A local a type is stated for keeps its class's own type
+until S6 declares the stated one.
+
+- **Call results.** `FunctionType::result_basis` states what a callee's result rests on, and a result on
+  `DebugInfo` or `Declared` seeds its value's entry, so a local holding `strlen`'s result is `uint64_t`. A 32-bit
+  result read in a 64-bit register does not hold the class (`NotHeld`), so that local is unproven.
+- **Frame slots.** A slot's type is read from the interface's type graph only where its types are declared: a
+  recovered graph's integer node is a width.
+- **Pointees.** How a load's value is used states no sign of the pointee, since a program may cast each element. A
+  pointee no declaration types is `r2sleigh_word_uN*`; a scalar parameter keeps the sign its operations state. The
+  solver's own copy of the rule, `pointee_with_loaded_signedness`, stays: it types record fields, and no
+  parameter's spelling reads it (D74 folds the two owners).
 
 ## S2 as built
 

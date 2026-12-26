@@ -5,7 +5,7 @@
 //! arguments and locals are the type analysis's certified entities. A number
 //! radare2 prints that none of these proves is left for the shell to omit.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use r2source::confidence::{Basis, Fact};
 use r2types::{CTypeLike, CertifiedEntity, SourceOwnedFunctionFacts};
@@ -28,9 +28,8 @@ pub struct FunctionInfo {
     /// Where the interface states only a floor of parameters, why: `arguments` are then at least
     /// the parameters (D37).
     pub floor: Option<r2source::SourceArityFloor>,
-    pub locals: Vec<Local>,
-    /// The frame array the rendering declares its members in, where one holds a listed local (D633).
-    pub frame: Option<FrameArray>,
+    /// The frame's locals, which a listing's header does not read: their types cost a projection.
+    pub frame: Option<Frame>,
     /// What a definition of it declares it returns, and what that rests on: the decided type, or
     /// the result carrier a caller reads, on the convention alone, where the value is unproven
     /// (none where C has no carrier that wide). Absent where r2types refuses a type.
@@ -46,6 +45,14 @@ pub struct FunctionInfo {
     /// Why there is no analysis, where there is none: the blocks are then the walk's, and
     /// the calls, convention, parameters, locals and return are unknown, not empty (ROADMAP D29).
     pub refused: Option<crate::native::NativeRefusal>,
+}
+
+/// A function's locals, and the frame array the rendering declares its members in, where one holds
+/// a listed local (D633).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame {
+    pub locals: Vec<Local>,
+    pub array: Option<FrameArray>,
 }
 
 /// An unproven result: the register a caller reads it from, and the cause the proof line names.
@@ -146,14 +153,8 @@ impl FunctionInfo {
         noreturn: Option<r2source::Never>,
         blocks: Vec<Block>,
     ) -> Self {
-        let facts = sealed.report();
         let certificates = artifact.certificates();
         let arguments = arguments(artifact, sealed);
-        let entities = facts
-            .render()
-            .map(|render| render.certified_entities.values().collect::<Vec<_>>())
-            .unwrap_or_default();
-        let (locals, frame) = locals(artifact, sealed, &entities);
         let word_bits = (artifact.machine_context().memory_model()).default_address_bits();
         Self {
             entry,
@@ -182,10 +183,25 @@ impl FunctionInfo {
             result_premises: (sealed.return_type())
                 .and_then(|fact| fact.standing(artifact))
                 .map_or_else(Vec::new, |standing| standing.premises()),
-            locals,
-            frame,
+            frame: None,
             noreturn,
             refused: None,
+        }
+    }
+
+    /// The function with its frame's locals read, as `afi` and `afv` list them.
+    pub(crate) fn with_frame(
+        self,
+        artifact: &r2ssa::SsaArtifact,
+        sealed: &SourceOwnedFunctionFacts,
+    ) -> Self {
+        let entities = (sealed.report().render())
+            .map(|render| render.certified_entities.values().collect::<Vec<_>>())
+            .unwrap_or_default();
+        let (locals, array) = locals(artifact, sealed, &entities);
+        Self {
+            frame: Some(Frame { locals, array }),
+            ..self
         }
     }
 
@@ -212,7 +228,6 @@ impl FunctionInfo {
             arguments: Vec::new(),
             variadic: false,
             floor: None,
-            locals: Vec::new(),
             frame: None,
             returns: None,
             unproven: None,
@@ -220,6 +235,11 @@ impl FunctionInfo {
             noreturn,
             refused: Some(refusal),
         }
+    }
+
+    /// The frame's locals; none where the frame was not read.
+    pub fn locals(&self) -> &[Local] {
+        self.frame.as_ref().map_or(&[], |frame| &frame.locals)
     }
 
     /// The lowest address any block covers.
@@ -345,15 +365,19 @@ fn locals(
         let index = artifact.decompile_prep_facts().formal_parameter_of(value)?;
         Some(named(index))
     };
-    let promoted = (artifact.promoted_slots().into_iter())
+    let slots = (artifact.promoted_slots().into_iter())
         .filter(|slot| !held.contains(&slot.offset))
-        .map(|slot| Local {
-            name: r2ssa::frame_object_name(slot.offset),
-            base: StackBase::StackPointer,
-            offset: slot.offset,
-            ty: CTypeLike::machine_bits(slot.size * 8).to_string(),
-            fate: Some(fate(slot.fate, &reads, &named)),
-        });
+        .collect::<Vec<_>>();
+    let types = promoted_types(artifact, sealed, &slots);
+    let promoted = (slots.into_iter()).map(|slot| Local {
+        name: r2ssa::frame_object_name(slot.offset),
+        base: StackBase::StackPointer,
+        offset: slot.offset,
+        ty: (types.get(&slot.offset).cloned())
+            .unwrap_or_else(|| untyped(slot.size * 8))
+            .to_string(),
+        fate: Some(fate(slot.fate, &reads, &named)),
+    });
     let mut locals = objects.into_iter().chain(promoted).collect::<Vec<_>>();
     locals.sort_by_key(|local| local.offset);
     let member = (locals.iter()).any(|local| matches!(local.fate, Some(Fate::InFrame { .. })));
@@ -389,6 +413,44 @@ fn fate(
     }
 }
 
+/// The type of each promoted slot by entry offset: the declaration of the one parameter it holds,
+/// else the one its values are declared at (D876). O(V), with one projection.
+fn promoted_types(
+    artifact: &r2ssa::SsaArtifact,
+    sealed: &SourceOwnedFunctionFacts,
+    slots: &[r2ssa::PromotedSlot],
+) -> BTreeMap<i64, CTypeLike> {
+    if slots.is_empty() {
+        return BTreeMap::new();
+    }
+    let seeds = &sealed.report().type_facts().c_type_seeds;
+    let mut types = (r2ssa::MachineProjection::from_artifact(artifact).ok())
+        .map(|projection| {
+            r2types::CTypeFacts::of(artifact, seeds, &sealed.formal_classes(), &projection)
+                .slot_types(artifact)
+        })
+        .unwrap_or_default();
+    let ptr_bits = (artifact.machine_context().memory_model()).default_address_bits();
+    for slot in slots {
+        let r2ssa::SlotFate::Promoted { holds: Some(value) } = slot.fate else {
+            continue;
+        };
+        let bits = slot.size * 8;
+        let declared = (artifact.decompile_prep_facts().formal_parameter_of(value))
+            .and_then(|index| sealed.parameter_declaration(index, bits))
+            .filter(|ty| r2types::declaration_type_width_bits(ty, ptr_bits) == Some(bits));
+        if let Some(declared) = declared {
+            types.insert(slot.offset, declared);
+        }
+    }
+    types
+}
+
+/// A slot of `bits` no declaration types, as `pdd` declares a local nothing types (D779).
+fn untyped(bits: u32) -> CTypeLike {
+    r2types::unproven_integer(&CTypeLike::machine_bits(bits))
+}
+
 /// A stack object the rendering can declare, typed as declared or by its width.
 fn object(
     artifact: &r2ssa::SsaArtifact,
@@ -411,7 +473,7 @@ fn object(
     if !artifact.declarable_stack_object(*object) || artifact.caller_stack_object(*object) {
         return None;
     }
-    let storage = CTypeLike::machine_bits(size.unwrap_or_default() * 8);
+    let storage = untyped(size.unwrap_or_default() * 8);
     Some(Local {
         name: sealed.stack_object_name(*object, *offset),
         base: *base,

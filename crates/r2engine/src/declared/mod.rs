@@ -460,6 +460,7 @@ impl<'a> Placement<'a> {
         Some(r2types::FunctionType {
             return_type,
             params,
+            result_basis: declared.basis,
             bases,
             variadic: declared.prototype.variadic,
         })

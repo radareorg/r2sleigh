@@ -867,6 +867,7 @@ fn site_declaration(
         signature: crate::FunctionType {
             return_type,
             params,
+            result_basis: r2source::Basis::CarrierWidth,
             bases,
             variadic: false,
         },
@@ -2068,10 +2069,8 @@ impl FunctionFacts {
         // the solver's own guesses at pointers and signedness are not proof.
         let slot_basis = |index: usize| interface.parameters()[index].basis();
         let widths = (interface.parameters().iter()).any(|spec| !spec.basis().states_type());
-        let certified_pointers = widths.then(|| {
-            let signs = &solved.signedness;
-            crate::signature_infer::certified_parameter_pointers(source, records, signs)
-        });
+        let certified_pointers =
+            widths.then(|| crate::signature_infer::certified_parameter_pointers(source, records));
         let logical = interface.parameter_logical_values();
         if logical.len() != interface.parameters().len() {
             r2il::refusal_evidence!(

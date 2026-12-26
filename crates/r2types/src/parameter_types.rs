@@ -187,8 +187,8 @@ pub fn unstated_word(bits: u32) -> CTypeLike {
 /// The unstated word typedef's prefix.
 const UNSTATED_WORD: &str = "r2sleigh_word_u";
 
-/// The prelude typedef a parameter of no proven type spells: its carrier's width, which claims no
-/// C type, as D201's result carrier (D610).
+/// The prelude typedef a parameter or a local of no proven type spells: its carrier's width, which
+/// claims no C type, as D201's result carrier (D610, D779).
 pub fn unproven_parameter(bits: u32) -> CTypeLike {
     CTypeLike::Typedef {
         prelude: Some(crate::PreludeTypedef::UnprovenParameter),
@@ -215,6 +215,18 @@ pub fn unproven_result(bits: u32) -> CTypeLike {
 
 /// The unproven result typedef's prefix.
 const UNPROVEN_RESULT: &str = "r2sleigh_result_u";
+
+/// An unsigned integer no evidence types as the carrier over it; a 128-bit one, which has no
+/// carrier, and any other type as it is (D779).
+pub fn unproven_integer(ty: &CTypeLike) -> CTypeLike {
+    match ty {
+        CTypeLike::Int {
+            bits: bits @ (8 | 16 | 32 | 64),
+            signedness: Signedness::Unsigned,
+        } => unproven_parameter(*bits),
+        ty => ty.clone(),
+    }
+}
 
 /// An unsigned integer class as the unstated word over it; any other type as it is (D265).
 pub fn unstated_class(ty: &CTypeLike) -> CTypeLike {

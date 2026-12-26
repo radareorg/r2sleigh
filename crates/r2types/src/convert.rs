@@ -17,7 +17,7 @@ pub fn bit_vector_tag(bits: u32) -> String {
 pub enum PreludeTypedef {
     /// An integer of no stated sign: `r2sleigh_word_uN`.
     UnstatedWord,
-    /// A parameter of no proven type: `r2sleigh_unproven_uN`.
+    /// A parameter or a local of no proven type: `r2sleigh_unproven_uN`.
     UnprovenParameter,
     /// An argument slot the callee does not read: `r2sleigh_unread_uN` or `_fN`.
     UnreadSlot,
