@@ -3090,16 +3090,11 @@ impl<'a> Values<'a> {
         let object_addresses = &certificates.stack_geometry.object_addresses;
         for obligation in self.inventory.obligations().values() {
             let index = obligation.source.graph_inst().map(|inst| inst.0 as usize);
-            let certified = obligation.source.graph_inst().and_then(|inst| {
+            let certified = elided_by_kind(obligation.id.kind).or_else(|| {
+                let inst = obligation.source.graph_inst()?;
                 certified_elision(self.artifact, (&self.elisions, &self.dispatch), inst)
             });
             let outcome = match (obligation.id.kind, certified) {
-                (SemanticObligationKind::CompilerInserted, _) => {
-                    Outcome::Elided(ElisionReason::CompilerInserted)
-                }
-                (SemanticObligationKind::NoNativeSemantics, _) => {
-                    Outcome::Elided(ElisionReason::NoNativeSemantics)
-                }
                 // A certificate elides an access's value, never the ordering its gap states (D842).
                 (SemanticObligationKind::Atomicity | SemanticObligationKind::MemoryOrdering, _)
                     if index.is_some_and(|i| effect[i]) =>
@@ -3342,6 +3337,17 @@ const fn entry_causes(
     }
 }
 
+/// Why an obligation owes no text by its kind alone: the compiler inserted it, or its instruction
+/// has no operation.
+const fn elided_by_kind(kind: SemanticObligationKind) -> Option<crate::ledger::ElisionReason> {
+    use crate::ledger::ElisionReason;
+    match kind {
+        SemanticObligationKind::CompilerInserted => Some(ElisionReason::CompilerInserted),
+        SemanticObligationKind::NoNativeSemantics => Some(ElisionReason::NoNativeSemantics),
+        _ => None,
+    }
+}
+
 /// A linked or ordered load reads what a plain one reads (`r2ssa` machine lowering): its value is
 /// assigned, and its link and ordering, which C has no statement of, are a gap beside it (D842).
 fn reads_beside_effect(op: &SSAOp<ValueId>) -> bool {
@@ -3405,6 +3411,27 @@ mod fixture;
 mod tests {
     use super::super::proof::UnassignedCause;
     use r2rewrite::MarkSink;
+
+    /// An instruction with no operation, or one the compiler inserted, owes no text; a store does.
+    #[test]
+    fn only_a_kind_without_semantics_of_its_own_is_elided_by_kind() {
+        use super::{SemanticObligationKind as Kind, elided_by_kind};
+        use crate::ledger::ElisionReason;
+        for (kind, reason) in [
+            (
+                Kind::NoNativeSemantics,
+                Some(ElisionReason::NoNativeSemantics),
+            ),
+            (
+                Kind::CompilerInserted,
+                Some(ElisionReason::CompilerInserted),
+            ),
+            (Kind::MemoryOrdering, None),
+            (Kind::LiveValueProducer, None),
+        ] {
+            assert_eq!(elided_by_kind(kind), reason);
+        }
+    }
 
     /// An ordered access's value is rendered with its ordering a gap beside it; a plain one's
     /// is the whole statement (D842).
