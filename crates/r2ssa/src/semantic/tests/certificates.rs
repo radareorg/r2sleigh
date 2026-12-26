@@ -897,6 +897,58 @@ fn an_adjustment_read_only_to_name_a_frame_object_is_frame_setup() {
     assert!(geometry.frame_setup.contains(adjust), "{geometry:?}");
 }
 
+/// `mov x13, #size; sub sp, sp, x13`: the register that holds the frame's size is frame setup
+/// where only the adjustment reads it, and a program value where a store does too.
+#[test]
+fn a_register_holding_the_frame_size_is_frame_setup_unless_the_program_reads_it() {
+    for observed in [false, true] {
+        let artifact = framed_artifact(|block, sp| {
+            let (size, slot) = (Varnode::register(0x68, 8), Varnode::unique(0x200, 8));
+            block.push(R2ILOp::Copy {
+                dst: size.clone(),
+                src: Varnode::constant(0x40, 8),
+            });
+            block.push(R2ILOp::IntSub {
+                dst: sp.clone(),
+                a: sp.clone(),
+                b: size.clone(),
+            });
+            block.push(R2ILOp::IntAdd {
+                dst: slot.clone(),
+                a: sp.clone(),
+                b: Varnode::constant(8, 8),
+            });
+            let address = if observed {
+                Varnode::constant(0x9000, 8)
+            } else {
+                slot
+            };
+            block.push(R2ILOp::Store {
+                space: SpaceId::Ram,
+                addr: address,
+                val: size,
+            });
+        });
+        let graph = artifact.graph();
+        let held = (graph.insts.iter())
+            .find(|inst| {
+                matches!(
+                    &inst.payload,
+                    crate::InstPayload::Op(crate::SSAOp::Copy { .. })
+                ) && (graph.inputs(inst.id).first())
+                    .and_then(|input| graph.value(*input))
+                    .is_some_and(|value| value.var.constant_bits() == Some(0x40))
+            })
+            .expect("the size's copy");
+        let geometry = &artifact.certificates().stack_geometry;
+        assert_eq!(
+            geometry.frame_setup.contains(held.id),
+            !observed,
+            "{geometry:?}"
+        );
+    }
+}
+
 #[test]
 fn an_adjustment_read_to_name_a_caller_slot_is_not_frame_setup() {
     let (artifact, adjust) = escaped_frame_address(40);

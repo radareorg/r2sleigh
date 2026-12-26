@@ -888,6 +888,19 @@ pub(crate) fn collect_stack_geometry_certificate(
             geometry_inputs.extend(graph.inputs(inst.id).iter().copied());
         }
     }
+    // The copies `is_constant` read through hold a frame size: each joins once, so `O(I)`.
+    let mut sizes = (geometry_inputs.iter())
+        .filter(|value| stack_root(*value).is_none())
+        .collect::<Vec<_>>();
+    while let Some(size) = sizes.pop() {
+        geometry_inputs.insert(size);
+        if let Some(copy) = graph.def_inst(size)
+            && let [source] = graph.inputs(copy)
+            && geometry_outputs.insert(copy, size).is_none()
+        {
+            sizes.push(*source);
+        }
+    }
 
     let mut stack_address_uses = BTreeSet::new();
     for access in structured.memory_accesses.values() {
