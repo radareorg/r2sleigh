@@ -179,7 +179,7 @@ r2sleigh_word_u32 fcn_10c0(int32_t arg0, r2sleigh_word_u64* arg1)
     uint64_t tmp_125b_8_1;
     _Alignas(16) uint8_t frame[232];
 
-    /* r2dec proof: 6 constructs are marked below; 278 source obligations: 191 rendered, 71 elided, 0 refused, 16 residual; 47 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 never assigned, read as residuals (RAX_19 owed to a call gap); 1 data object type refused; 2 callee prototypes supplied by the source; a call reads the result (assuming ub-free) */
+    /* r2dec proof: 6 constructs are marked below; 278 source obligations: 192 rendered, 71 elided, 0 refused, 15 residual; 47 statements rendered; 1 held from entry, read as residuals (FS_OFFSET_0); 1 never assigned, read as residuals (RAX_19 owed to a call gap); 1 data object type refused; 2 callee prototypes supplied by the source; a call reads the result (assuming ub-free) */
     /* symbol `main`; C allows that name no other prototype */
     {
         xmm0_1 = r2sleigh_load_u128((void*)(uint64_t)0x2060U);
@@ -224,7 +224,7 @@ r2sleigh_word_u32 fcn_10c0(int32_t arg0, r2sleigh_word_u64* arg1)
             rax_17 = (uint64_t)bit_count(0xf0f0);
             tmp_lane_1213_6_0_1 = (uint32_t)((uint32_t)(int16_t)rax_15 + (uint32_t)rax_17);
             rax_18 = find((int32_t*)(uint64_t)0x4040U, 16, 7);
-            r2sleigh_residual_void(3); /* r2dec gap: CallNotRendered at 0x11c4:252 covering 1 op (render::values): call to dispatch: its arity is only at least 1 (a floor), and this call writes 5 */
+            r2sleigh_residual_void(3, (uint64_t)0x1370U); /* r2dec gap: CallNotRendered at 0x11c4:252 covering 1 op (render::values): call to dispatch: its arity is only at least 1 (a floor), and this call writes 5 */
             r2sleigh_residual_void(4); /* r2dec gap: ValueNotComputed at 0x11c4:259 covering 1 op (render::values) */
             tmp_lane_1246_6_0_1 = (uint32_t)((uint32_t)r2sleigh_residual_u64(5) + (uint32_t)((uint32_t)((uint32_t)((uint32_t)rax_16 + (uint32_t)tmp_lane_1213_6_0_1) + (uint32_t)tmp_lane_11e2_2_0_1) + (uint32_t)rax_18));
             __printf_chk(2, "%d %s\n", (uint64_t)(uint32_t)tmp_lane_1246_6_0_1, (uint64_t)((uint64_t)(frame + 16U) + (uint64_t)144U));

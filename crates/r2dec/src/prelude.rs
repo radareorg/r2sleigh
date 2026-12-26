@@ -383,13 +383,19 @@ impl Helper {
                  \x20   return x;\n\
                  }}\n"
             ),
+            // A gap's residual takes what its refused call still passes after the site.
             Self::Residual(ty) => format!(
-                "static inline {} {name}(uint32_t site)\n\
+                "static inline {} {name}(uint32_t site{})\n\
                  {{\n\
                  \x20   (void)site;\n\
                  \x20   __builtin_trap();\n\
                  }}\n",
-                ty.spelled()
+                ty.spelled(),
+                if ty == ResidualType::Void {
+                    ", ..."
+                } else {
+                    ""
+                },
             ),
             Self::Load(ty) => {
                 let ty = ty.spelled();
@@ -579,6 +585,8 @@ pub enum ResidualCause {
     /// A read of an object nothing assigns and no entry supplies: a result a
     /// call left that nothing claimed, for one.
     NeverAssigned,
+    /// An argument a refused call passes, whose value C has no spelling of here.
+    UnspelledArgument,
     /// A conversion to or from a float C has no type for.
     UnrepresentableFloat,
     /// A float converted to an integer that does not hold it, which C leaves undefined.
@@ -600,6 +608,7 @@ impl ResidualCause {
             Self::HeldFromEntry => "held-from-entry",
             Self::UnadmittedArgument => "unadmitted-argument",
             Self::NeverAssigned => "never-assigned",
+            Self::UnspelledArgument => "unspelled-argument",
             Self::UnrepresentableFloat => "unrepresentable-float",
             Self::UndefinedConversion => "undefined-conversion",
             Self::UndefinedQuotient => "undefined-quotient",

@@ -166,7 +166,9 @@ fn a_reach_promotion_never_asked_keeps_the_build() {
     ];
     let mut open = OpenProgram::of(Literal::of_code(REACHES_UPWARD, &functions));
     let text = rendered(&mut open, BASE + 0x20);
-    assert!(text.contains("= middle(arg0, arg1);"), "{text}");
+    // `middle` writes `edi` before any read, so its first slot is a hole (D165).
+    let call = "= middle((r2sleigh_unread_u64)0, arg1);";
+    assert!(text.contains(call), "{text}");
     let stats = open.analysis_stats();
     // Comparing every reach the key holds built `middle` twice.
     assert_eq!(stats.rebuilt, 0, "{stats:?}");
@@ -215,7 +217,9 @@ fn a_reach_that_moves_no_decision_keeps_the_build() {
     ];
     let mut open = OpenProgram::of(Literal::of_code(HANDS_A_SLOT_UPWARD, &functions));
     let text = rendered(&mut open, BASE + 0x30);
-    assert!(text.contains("= middle(arg0, arg1);"), "{text}");
+    // `middle` writes `edi` before any read, so its first slot is a hole (D165).
+    let call = "= middle((r2sleigh_unread_u64)0, arg1);";
+    assert!(text.contains(call), "{text}");
     let stats = open.analysis_stats();
     assert_eq!(stats.rebuilt, 0, "{stats:?}");
     assert_eq!(stats.defects, 0, "{stats:?}");

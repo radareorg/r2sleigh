@@ -714,6 +714,8 @@ pub(crate) struct ConventionCallBoundary {
     pub(crate) arguments: Vec<SourceCallArgumentFact>,
     /// Why the registers do not prove how many arguments the call takes; the results stand either way.
     pub(crate) unproven: Option<CallBoundaryRefusal>,
+    /// How many leading `arguments` are proven passed (`SourceCallBoundaryFact::passed`).
+    pub(crate) passed: usize,
     pub(crate) results: Vec<CallBoundaryValueFact>,
 }
 
@@ -1148,6 +1150,7 @@ pub(crate) fn convention_call_boundary(
         );
         return Ok(ConventionCallBoundary {
             convention: convention.id,
+            passed: if arguments_proven { arguments.len() } else { 0 },
             arguments,
             unproven: (!arguments_proven).then_some(CallBoundaryRefusal::StatedArgumentUnreached {
                 count: position(count),
@@ -1385,10 +1388,30 @@ pub(crate) fn convention_call_boundary(
     unproven = assigned_by_type(convention, (block_addr, op_index)).or(unproven);
     Ok(ConventionCallBoundary {
         convention: convention.id,
+        passed: passed_prefix(&arguments, at_least, unproven),
         arguments,
         unproven,
         results: call_results(&at, live_out, convention),
     })
+}
+
+/// How many leading `arguments` a call passes: all where nothing refused the count, else each
+/// register home below the floor, whatever reached it (shared-analyses §6.3).
+fn passed_prefix(
+    arguments: &[SourceCallArgumentFact],
+    at_least: usize,
+    unproven: Option<CallBoundaryRefusal>,
+) -> usize {
+    let register = |argument: &&SourceCallArgumentFact| {
+        matches!(argument.slot, CallBoundarySlot::Register { .. })
+    };
+    match unproven {
+        None => arguments.len(),
+        Some(CallBoundaryRefusal::AssignedByType) => 0,
+        Some(_) => (arguments.iter().take(at_least))
+            .take_while(register)
+            .count(),
+    }
 }
 
 /// Why no call under `convention` has a counted arity: it assigns registers by each argument's
@@ -1765,6 +1788,7 @@ fn adopt_convention(
     let arguments_proven = convention.unproven.is_none();
     boundary.fixed_argument_count = arguments_proven.then_some(convention.arguments.len());
     boundary.arguments = convention.arguments;
+    boundary.ignored = stated.map_or_else(Box::default, |statement| statement.ignored.clone());
     // The convention's result is a guess about the caller's side; the callee's own proven
     // result, where its statement carries one, is the callee's fact (CalleeStatement).
     boundary.result_kind = stated
@@ -1776,6 +1800,11 @@ fn adopt_convention(
     boundary.arguments_complete = arguments_proven;
     // A count no callee statement bounds is the caller's registers, not the callee's arity.
     boundary.arguments_proven = arguments_proven && stated.is_some();
+    // Only a callee's statement makes a position its argument; an import's count is moot.
+    boundary.passed = match (unstated, stated) {
+        (None, Some(_)) => convention.passed,
+        _ => 0,
+    };
     boundary.results_complete = true;
     boundary.complete = arguments_proven;
     // An import states its arguments only through a declaration; a count read for it is moot.
@@ -1860,6 +1889,7 @@ pub(crate) fn collect_source_boundary_facts(
             arguments_complete: false,
             results_complete: false,
             arguments_proven: false,
+            passed: 0,
             refusal: Some(CallBoundaryRefusal::NoConvention),
         };
         if let Some((machine_context, interface)) = machine_context.and_then(|context| {
@@ -2226,11 +2256,15 @@ pub(crate) fn collect_source_boundary_facts(
                 }
             }
         }
+        if boundary.arguments_proven {
+            boundary.passed = boundary.arguments.len();
+        }
         debug_assert_eq!(
             boundary.refusal.is_none(),
             boundary.complete && boundary.arguments_proven,
             "{boundary:?}"
         );
+        debug_assert!(boundary.passed <= boundary.arguments.len(), "{boundary:?}");
         boundary.reads_bound = (machine_context.zip(call_site.raw_identity))
             .and_then(|(context, identity)| context.call_reads(Some(identity.instruction())))
             .and_then(|reads| reads.bound);
@@ -3656,6 +3690,36 @@ mod tests {
         parameters: usize,
         integer_results: &'a [u64],
         earlier: Option<SourceCallResult>,
+    }
+
+    /// A refused floor call still passes the floor: its count is refused, never its prefix (§6.3).
+    #[test]
+    fn a_refused_floor_call_passes_the_values_below_its_floor() {
+        let ops = vec![copy(RDI, 5), copy(RSI, 7), copy(XMM1, 0), call(0x2000)];
+        let boundary = floor_call(vec![(0x1000, ops)], true, Some(&[XMM1]));
+        let floor = Some(CallBoundaryRefusal::Floor {
+            floor: 2,
+            written: 3,
+        });
+        assert_eq!(
+            (boundary.refusal, boundary.arguments_proven),
+            (floor, false)
+        );
+        let slots = (boundary.passed_arguments().iter()).map(|argument| argument.slot);
+        let registers = [RDI, RSI].map(|offset| CallBoundarySlot::Register {
+            index: u32::from(offset == RSI),
+            storage: reg(offset),
+        });
+        assert_eq!(slots.collect::<Vec<_>>(), registers);
+        let passed = boundary.passed_slots().collect::<Vec<_>>();
+        assert!(
+            matches!(passed[..], [PassedSlot::Value(_), PassedSlot::Value(_)]),
+            "{boundary:?}"
+        );
+        // No statement of the callee: no position is its argument, whatever the body wrote.
+        let ops = vec![copy(RDI, 5), copy(RSI, 7), call(0x2000)];
+        let unstated = floor_call(vec![(0x1000, ops)], false, None);
+        assert!(unstated.passed_arguments().is_empty(), "{unstated:?}");
     }
 
     /// A register a floor may read outside the integer slots the count scans is an argument where

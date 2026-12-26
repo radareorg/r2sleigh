@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 CALL = re.compile(r"r2sleigh_(load|store)_u(\d+)\(")
-RESIDUAL = re.compile(r"r2sleigh_residual_\w+\(\d+\)")
+RESIDUAL = re.compile(r"r2sleigh_residual_\w+\(\d+(?=[),])")
 PROOF = "/* r2dec proof"
 EXTERN = re.compile(r"^\s*extern\s+(.*?)\s*\b([A-Za-z_]\w*)\s*(\[\s*\])?\s*;\s*$", re.M)
 NARROW = re.compile(r"^(u?int(8|16|32)_t)$")

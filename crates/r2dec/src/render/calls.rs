@@ -416,6 +416,14 @@ pub(super) fn call_site(artifact: &SsaArtifact, inst: InstId) -> Option<&r2ssa::
     calls.by_id.get(calls.by_inst.get(inst)?)
 }
 
+/// What a call r2ssa refuses still provably passes, position by position, as its boundary states it.
+pub(super) fn refused_passed(artifact: &SsaArtifact, inst: InstId) -> Vec<r2ssa::PassedSlot> {
+    let boundary = (artifact.facts().call_sites.by_inst.get(inst))
+        .and_then(|site| artifact.facts().boundaries.calls.get(site))
+        .filter(|boundary| boundary.refusal.is_some());
+    boundary.map_or_else(Vec::new, |boundary| boundary.passed_slots().collect())
+}
+
 /// Why nothing decides the call at `inst` comes back, as r2ssa states it (D797); a call a proof
 /// closes is never one.
 pub(super) fn may_not_return(
@@ -547,18 +555,10 @@ fn planned(
             )
         })
         .collect();
-    // The callee's own interface says which of its parameters are holes.
-    let holes = (artifact.call_site_interface(*site))
-        .and_then(r2source::SourceCallSiteInterface::exact_callee_interface)
-        .map(|callee| {
-            (0..arguments.len())
-                .map(|position| {
-                    (callee.parameters().get(position))
-                        .is_some_and(r2source::SourceAbiParameterSpec::is_hole)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    // The boundary says which slots the callee ignores, whichever statement of it said so.
+    let holes = (0..arguments.len())
+        .map(|position| u32::try_from(position).is_ok_and(|at| boundary.ignored.contains(&at)))
+        .collect();
     // The walk's closed call, where a statement or a composition proves it never comes back: a
     // bound ends no C (D379).
     let never = (boundary.never.as_ref()).filter(|closed| closed.never.proves().is_some());

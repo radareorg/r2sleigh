@@ -2092,3 +2092,128 @@ fn a_refused_tail_call_result_is_the_carrier_typedef_with_a_refused_verdict() {
         "{text}"
     );
 }
+
+const RSI: u64 = 0x30;
+
+/// `rdi = 5; rsi = 7; xmm1 = 0; call 0x2000; return`, the callee a floor of `floor` that may read
+/// `xmm1` past them: the call's arity is refused, its floor proven; `wide` first squares 32 bytes at `xmm0`.
+fn past_a_floor(floor_of: &[(u64, u32)], wide: bool) -> SsaArtifact {
+    use r2source::convention::SlotClass;
+    let [rsi, xmm1] = [RSI, 0x1220];
+    let mut spec = r2il::ArchSpec::new("x86-64");
+    spec.addr_size = 8;
+    for (name, offset) in [
+        ("rax", RAX),
+        ("rdi", RDI),
+        ("rsi", rsi),
+        ("xmm0", XMM0),
+        ("xmm1", xmm1),
+        ("rip", 0x40),
+    ] {
+        spec.add_register(r2il::RegisterDef::new(name, offset, 8));
+    }
+    let mut block = R2ILBlock::new(0x1000, 20);
+    let copy = |dst, value| R2ILOp::Copy {
+        dst: Varnode::register(dst, 8),
+        src: Varnode::constant(value, 8),
+    };
+    let callee = Varnode::new(r2il::SpaceId::Ram, 0x2000, 8);
+    let squared = R2ILOp::IntMult {
+        dst: Varnode::register(XMM0, 32),
+        a: Varnode::register(XMM0, 32),
+        b: Varnode::register(XMM0, 32),
+    };
+    let ops = [
+        copy(RDI, 5),
+        copy(rsi, 7),
+        copy(xmm1, 0),
+        R2ILOp::Call { target: callee },
+    ];
+    let ops = wide.then_some(squared).into_iter().chain(ops);
+    for (at, op) in (0x1000..).zip(ops) {
+        block.push_from(op, at);
+    }
+    let rip = Varnode::register(0x40, 8);
+    block.push_from(R2ILOp::Return { target: rip }, 0x1010);
+    let conventions = r2source::convention::testing::model(r2source::ConventionId::SysVAmd64)
+        .arguments(SlotClass::Integer, [RDI, rsi].map(register))
+        .arguments(SlotClass::Float, [XMM0, xmm1].map(register))
+        .result(SlotClass::Integer, register(RAX))
+        .killed([RAX, RDI, rsi, xmm1].map(register))
+        .conventions();
+    let interface = |name: &[u8], parameters: &[(u64, u32)]| {
+        let parameters = (parameters.iter().enumerate()).map(|(index, (offset, size))| {
+            let slot = r2ssa::SourceSlot::integer(index as u32);
+            let storage = r2ssa::CanonicalStorageId {
+                size: *size,
+                ..register(*offset)
+            };
+            r2ssa::SourceAbiParameterSpec::new(index as u32, storage, slot)
+        });
+        r2ssa::SourceFunctionInterface::new(
+            name.to_vec(),
+            r2source::ConventionId::SysVAmd64,
+            parameters.collect::<Vec<_>>(),
+            r2ssa::SourceFunctionReturn::Void,
+            Vec::<r2ssa::SourceStackSlotSpec>::new(),
+        )
+        .expect("an interface")
+    };
+    let handed = r2source::SourceFloorCause::HandedOn(r2source::SourceUnprovenCall::Indirect);
+    let floor = r2source::SourceArityFloor::of([handed]).expect("a floor");
+    let callee =
+        interface(b"callee", floor_of).with_arity_floor(floor.reading_past([register(xmm1)]));
+    let arch = r2ssa::Arch::new(spec);
+    let inputs = r2ssa::DecompileInputs {
+        arch: Some(&arch),
+        function_interface: Some(interface(b"caller", &[])),
+        conventions: Some(conventions),
+        callee_interfaces: std::iter::once((0x2000, callee)).collect(),
+        ..Default::default()
+    };
+    SsaArtifact::for_decompile_with(&[block], inputs)
+        .expect("prepared")
+        .with_name("sym.staged")
+}
+
+/// A call refused past its floor is a gap whose residual passes the floor's values, in order, and
+/// is never written as the call (shared-analyses §6.3).
+#[test]
+fn a_call_refused_past_its_floor_passes_its_floor_in_the_gap() {
+    let (text, _) = render(past_a_floor(&[(RDI, 8), (RSI, 8)], false));
+    assert_eq!(
+        call_gap_residual(&text),
+        "r2sleigh_residual_void(1, (uint64_t)5U, (uint64_t)7U)",
+        "{text}"
+    );
+    assert!(!text.contains("fcn_2000("), "{text}");
+}
+
+/// The residual of `text`'s call gap at `0x1000`, up to its comment.
+fn call_gap_residual(text: &str) -> &str {
+    let gap = (text.lines()).find(|line| line.contains("CallNotRendered at 0x1000"));
+    let gap = gap.unwrap_or_else(|| panic!("a call gap: {text}"));
+    let residual = gap.trim_start().split("; /* r2dec gap").next();
+    residual.unwrap_or_default()
+}
+
+/// A floor position holding what the caller was entered with, or a value C has no type for, is a
+/// residual at its own position: the values beside it are still passed.
+#[test]
+fn a_position_a_gap_cannot_spell_drops_none_of_the_others() {
+    let floor = [(XMM0, 8), (RDI, 8)];
+    let (text, clauses) = verdict(past_a_floor(&floor, false));
+    let residual = call_gap_residual(&text);
+    assert!(residual.ends_with("(2), (uint64_t)5U)"), "{text}");
+    let named = (clauses.unassigned().iter()).any(|(cause, reads)| {
+        *cause == r2dec::UnassignedCause::Held && reads.iter().any(|read| read.name == "XMM0_0")
+    });
+    assert!(named, "{text}");
+
+    let (text, _) = render(past_a_floor(&[(XMM0, 32), (RDI, 8)], true));
+    assert_eq!(
+        call_gap_residual(&text),
+        "r2sleigh_residual_void(1, r2sleigh_residual_u64(2), (uint64_t)5U)",
+        "{text}"
+    );
+}
