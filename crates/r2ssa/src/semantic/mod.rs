@@ -776,11 +776,8 @@ pub(crate) fn ensure_source_formal_parameter_values(
         if existing.contains_key(&storage) {
             return;
         }
-        let name = machine_context
-            .register_name(storage)
-            .unwrap_or_else(|| format!("reg:{:x}", storage.offset));
-        if let Some(value) = graph.ensure_entry_value(SSAVar::initial(name, storage.size), storage)
-        {
+        let entry = machine_context.entry_variable(storage);
+        if let Some(value) = graph.ensure_entry_value(entry, storage) {
             existing.insert(storage, Some(value));
         }
     };
