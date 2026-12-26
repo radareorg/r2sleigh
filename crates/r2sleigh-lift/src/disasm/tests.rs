@@ -1780,9 +1780,8 @@ fn a_walked_block_is_genuine_only_as_one_session_s_unbroken_run() {
     assert!(!lifts(unattested), "an unattested lift");
 }
 
-/// Thumb's `it eq` commits the next instruction's condition, a context a block lift of its bytes
-/// alone would not have: that run is no genuine block (D716). `bx lr` past the block decodes in the
-/// specification's context again, so it alone is genuine (B2).
+/// Thumb's `it eq` commits the next instruction's condition, which a lift of those bytes alone lacks:
+/// that run is no genuine block (D716). `bx lr` past it is back in the specification's context (B2).
 #[cfg(feature = "arm")]
 #[test]
 fn an_instruction_after_committed_context_joins_no_genuine_block() {
