@@ -635,3 +635,593 @@ fn an_index_into_static_data_is_no_pointer() {
         integer(&row(merged, load), &("merged", load));
     }
 }
+
+/// A body as x86-64 bytes and as aarch64 words, assembled from one source.
+type Body = (&'static str, &'static [u8], &'static [u32]);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Machine {
+    X86,
+    Arm,
+}
+
+fn bytes(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+/// `u > 9 ? 0 : t[u]`, `t[(uint8_t)c]`, `t[u] + u / 7`, `t[i] + (i >> 3)` and `t[i]`, with `t` 0x140 past the start.
+const TABLE: &[Body] = &[
+    (
+        "bounded unsigned int",
+        &[
+            0x31, 0xc0, 0x83, 0xff, 0x09, 0x77, 0x0d, 0x48, 0x8d, 0x0d, 0x32, 0x01, 0x00, 0x00,
+            0x89, 0xff, 0x0f, 0xb6, 0x04, 0x39, 0xc3,
+        ],
+        &[
+            0x7100_241f,
+            0x5400_0088,
+            0x1000_09c8,
+            0x3860_4900,
+            0xd65f_03c0,
+            0x2a1f_03e0,
+            0xd65f_03c0,
+        ],
+    ),
+    (
+        "unsigned char",
+        &[
+            0x48, 0x8d, 0x0d, 0x39, 0x01, 0x00, 0x00, 0x40, 0x0f, 0xb6, 0xc7, 0x0f, 0xb6, 0x04,
+            0x01, 0xc3,
+        ],
+        &[0x1000_0a08, 0x9240_1c09, 0x3869_6900, 0xd65f_03c0],
+    ),
+    (
+        "divided unsigned int",
+        &[
+            0x48, 0x8d, 0x0d, 0x39, 0x01, 0x00, 0x00, 0x89, 0xf8, 0x44, 0x0f, 0xb6, 0x04, 0x01,
+            0x31, 0xd2, 0xb9, 0x07, 0x00, 0x00, 0x00, 0xf7, 0xf1, 0x44, 0x01, 0xc0, 0xc3,
+        ],
+        &[
+            0x1000_0a08,
+            0x3860_4909,
+            0x5280_00ea,
+            0x1aca_080a,
+            0x0b09_0140,
+            0xd65f_03c0,
+        ],
+    ),
+    (
+        "shifted int",
+        &[
+            0x48, 0x8d, 0x0d, 0x39, 0x01, 0x00, 0x00, 0x89, 0xf8, 0x44, 0x0f, 0xb6, 0x04, 0x01,
+            0x89, 0xf8, 0xc1, 0xf8, 0x03, 0x44, 0x01, 0xc0, 0xc3,
+        ],
+        &[0x1000_0a08, 0x3860_4909, 0x0b80_0d20, 0xd65f_03c0],
+    ),
+    (
+        "signed int",
+        &[
+            0x48, 0x8d, 0x0d, 0x39, 0x01, 0x00, 0x00, 0x48, 0x63, 0xff, 0x0f, 0xb6, 0x04, 0x39,
+            0xc3,
+        ],
+        &[0x1000_0a08, 0x3860_c900, 0xd65f_03c0],
+    ),
+];
+
+/// `t[i - 97]` and its like, the bias folded into the displacement 0x10e0, below the data at 0x1100.
+const BIASED: &[Body] = &[
+    (
+        "signed int",
+        &[
+            0x48, 0x63, 0xff, 0x0f, 0xb6, 0x87, 0xe0, 0x10, 0x00, 0x00, 0xc3,
+        ],
+        &[0x5282_1c08, 0x3860_c900, 0xd65f_03c0],
+    ),
+    (
+        "bounded unsigned int",
+        &[
+            0x31, 0xc0, 0x83, 0xff, 0x7a, 0x77, 0x09, 0x89, 0xff, 0x0f, 0xb6, 0x87, 0xe0, 0x10,
+            0x00, 0x00, 0xc3,
+        ],
+        &[
+            0x7101_e81f,
+            0x5400_0088,
+            0x5282_1c08,
+            0x3860_4900,
+            0xd65f_03c0,
+            0x2a1f_03e0,
+            0xd65f_03c0,
+        ],
+    ),
+    (
+        "unsigned char",
+        &[
+            0x40, 0x0f, 0xb6, 0xff, 0x0f, 0xb6, 0x87, 0xe0, 0x10, 0x00, 0x00, 0xc3,
+        ],
+        &[0x9240_1c09, 0x5282_1c08, 0x3869_6900, 0xd65f_03c0],
+    ),
+    (
+        "long",
+        &[
+            0x0f, 0xb6, 0x87, 0xe0, 0x10, 0x00, 0x00, 0x48, 0xc1, 0xff, 0x03, 0x48, 0x01, 0xf8,
+            0xc3,
+        ],
+        &[0x5282_1c08, 0x3860_6909, 0x8b80_0d20, 0xd65f_03c0],
+    ),
+];
+
+/// clang -O2 of `p[f(n)]` over bytes: neither operand is scaled, and no operation below says which is `p`.
+const INDEXED: &[Body] = &[
+    (
+        "p[n >> 3]",
+        &[0x48, 0xc1, 0xee, 0x03, 0x0f, 0xb6, 0x04, 0x37, 0xc3],
+        &[0xd343_fc28, 0x3868_6800, 0xd65f_03c0],
+    ),
+    (
+        "p[n & 15]",
+        &[0x83, 0xe6, 0x0f, 0x0f, 0xb6, 0x04, 0x37, 0xc3],
+        &[0x9240_0c28, 0x3868_6800, 0xd65f_03c0],
+    ),
+    (
+        "p[n % 7]",
+        &[
+            0x48, 0xb9, 0x93, 0x24, 0x49, 0x92, 0x24, 0x49, 0x92, 0x24, 0x48, 0x89, 0xf0, 0x48,
+            0xf7, 0xe1, 0x48, 0x89, 0xf0, 0x48, 0x29, 0xd0, 0x48, 0xd1, 0xe8, 0x48, 0x01, 0xd0,
+            0x48, 0xc1, 0xe8, 0x02, 0x48, 0x8d, 0x0c, 0xc5, 0x00, 0x00, 0x00, 0x00, 0x48, 0x29,
+            0xc8, 0x48, 0x01, 0xf0, 0x0f, 0xb6, 0x04, 0x07, 0xc3,
+        ],
+        &[
+            0xd284_9268,
+            0xf2b2_4928,
+            0xf2c9_2488,
+            0xf2e4_9248,
+            0x9bc8_7c28,
+            0xcb08_0029,
+            0x8b49_0508,
+            0xd342_fd08,
+            0xcb08_0d08,
+            0x8b08_0028,
+            0x3868_6800,
+            0xd65f_03c0,
+        ],
+    ),
+    (
+        "p[n / 10]",
+        &[
+            0x48, 0x89, 0xf0, 0x48, 0xb9, 0xcd, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc, 0x48,
+            0xf7, 0xe1, 0x48, 0xc1, 0xea, 0x03, 0x0f, 0xb6, 0x04, 0x17, 0xc3,
+        ],
+        &[
+            0xb202_e7e8,
+            0xf299_99a8,
+            0x9bc8_7c28,
+            0xd343_fd08,
+            0x3868_6800,
+            0xd65f_03c0,
+        ],
+    ),
+    (
+        "p[q - r]",
+        &[0x48, 0x29, 0xd6, 0x0f, 0xb6, 0x04, 0x37, 0xc3],
+        &[0xcb02_0028, 0x3868_6800, 0xd65f_03c0],
+    ),
+    (
+        "p[n + m]",
+        &[0x48, 0x01, 0xf7, 0x0f, 0xb6, 0x04, 0x3a, 0xc3],
+        &[0x8b01_0008, 0x3862_6900, 0xd65f_03c0],
+    ),
+    (
+        "p[n ^ (n >> 7) & 255]",
+        &[
+            0x89, 0xf0, 0xc1, 0xe8, 0x07, 0x0f, 0xb6, 0xc0, 0x48, 0x31, 0xf0, 0x0f, 0xb6, 0x04,
+            0x07, 0xc3,
+        ],
+        &[0xd347_3828, 0xca01_0108, 0x3868_6800, 0xd65f_03c0],
+    ),
+    (
+        "p[-n]",
+        &[0x48, 0x29, 0xf7, 0x0f, 0xb6, 0x07, 0xc3],
+        &[0xcb01_0008, 0x3940_0100, 0xd65f_03c0],
+    ),
+    (
+        "p[n * 24]",
+        &[0x48, 0x8d, 0x04, 0x76, 0x0f, 0xb6, 0x04, 0xc7, 0xc3],
+        &[0x5280_0308, 0x9b08_7c28, 0x3868_6800, 0xd65f_03c0],
+    ),
+    (
+        "for (i = 0; i < n; i += s) t += p[i]",
+        &[
+            0x48, 0x85, 0xf6, 0x74, 0x1c, 0x31, 0xc9, 0x31, 0xc0, 0x0f, 0x1f, 0x80, 0x00, 0x00,
+            0x00, 0x00, 0x44, 0x0f, 0xb6, 0x04, 0x0f, 0x44, 0x01, 0xc0, 0x48, 0x01, 0xd1, 0x48,
+            0x39, 0xf1, 0x72, 0xf0, 0xc3, 0x31, 0xc0, 0xc3,
+        ],
+        &[
+            0xb400_0141,
+            0xaa1f_03e9,
+            0x2a1f_03e8,
+            0x3869_680a,
+            0x8b02_0129,
+            0xeb01_013f,
+            0x0b0a_0108,
+            0x54ff_ff83,
+            0x2a08_03e0,
+            0xd65f_03c0,
+            0x2a1f_03e8,
+            0x2a08_03e0,
+            0xd65f_03c0,
+        ],
+    ),
+    (
+        "p[ctz(n)]",
+        &[0xf3, 0x48, 0x0f, 0xbc, 0xc6, 0x0f, 0xb6, 0x04, 0x07, 0xc3],
+        &[0xdac0_0028, 0xdac0_1108, 0x3868_6800, 0xd65f_03c0],
+    ),
+    (
+        "p[n > 9 ? 9 : n]",
+        &[
+            0x48, 0x83, 0xfe, 0x09, 0xb8, 0x09, 0x00, 0x00, 0x00, 0x48, 0x0f, 0x42, 0xc6, 0x0f,
+            0xb6, 0x04, 0x07, 0xc3,
+        ],
+        &[
+            0x5280_0128,
+            0xf100_243f,
+            0x9a88_3028,
+            0x3868_6800,
+            0xd65f_03c0,
+        ],
+    ),
+];
+
+/// `*d = a >> 3; return a[b];` over bytes.
+const SHIFTED: &[Body] = &[(
+    "a shift beside the sum",
+    &[
+        0x48, 0x89, 0xf8, 0x48, 0xc1, 0xf8, 0x03, 0x48, 0x89, 0x01, 0x0f, 0xb6, 0x04, 0x37, 0xc3,
+    ],
+    &[0x9343_fc08, 0xf900_0068, 0x3861_6800, 0xd65f_03c0],
+)];
+
+/// `a` and `b` with a call of `callee(d, b)` at 0x80: `b` stored; `c ? b : a` handed to `signal` or `free`; `a >> 3` stored beside `callee(c ? b : a)`.
+const CALLERS: &[Body] = &[
+    (
+        "stored",
+        &[
+            0x53, 0x41, 0x54, 0x41, 0x55, 0x48, 0x89, 0xcb, 0x49, 0x89, 0xf4, 0x48, 0x89, 0xcf,
+            0xe8, 0x6d, 0x00, 0x00, 0x00, 0x4c, 0x89, 0x23, 0x41, 0x5d, 0x41, 0x5c, 0x5b, 0xc3,
+        ],
+        &[
+            0xa9be_7bfd,
+            0xa901_53f3,
+            0xaa03_03f3,
+            0xaa01_03f4,
+            0xaa03_03e0,
+            0x9400_001b,
+            0xf900_0274,
+            0xa941_53f3,
+            0xa8c2_7bfd,
+            0xd65f_03c0,
+        ],
+    ),
+    (
+        "signalled",
+        &[
+            0x53, 0x41, 0x54, 0x41, 0x55, 0x48, 0x89, 0xfb, 0x49, 0x89, 0xf4, 0x49, 0x89, 0xfd,
+            0x85, 0xd2, 0x74, 0x03, 0x49, 0x89, 0xf5, 0x48, 0x89, 0xcf, 0xe8, 0x63, 0x00, 0x00,
+            0x00, 0x4c, 0x89, 0xee, 0xbf, 0x0a, 0x00, 0x00, 0x00, 0xe8, 0x96, 0x00, 0x00, 0x00,
+            0x41, 0x5d, 0x41, 0x5c, 0x5b, 0xc3,
+        ],
+        &[
+            0xa9bd_7bfd,
+            0xa901_53f3,
+            0xf900_13f5,
+            0xaa00_03f3,
+            0xaa01_03f4,
+            0x7100_005f,
+            0x9a80_1035,
+            0xaa03_03e0,
+            0x9400_0018,
+            0xaa15_03e1,
+            0x5280_0140,
+            0x9400_0025,
+            0xf940_13f5,
+            0xa941_53f3,
+            0xa8c3_7bfd,
+            0xd65f_03c0,
+        ],
+    ),
+    (
+        "freed",
+        &[
+            0x53, 0x41, 0x54, 0x41, 0x55, 0x48, 0x89, 0xfb, 0x49, 0x89, 0xf4, 0x49, 0x89, 0xfd,
+            0x85, 0xd2, 0x74, 0x03, 0x49, 0x89, 0xf5, 0x48, 0x89, 0xcf, 0xe8, 0x63, 0x00, 0x00,
+            0x00, 0x4c, 0x89, 0xef, 0xe8, 0xab, 0x00, 0x00, 0x00, 0x41, 0x5d, 0x41, 0x5c, 0x5b,
+            0xc3,
+        ],
+        &[
+            0xa9bd_7bfd,
+            0xa901_53f3,
+            0xf900_13f5,
+            0xaa00_03f3,
+            0xaa01_03f4,
+            0x7100_005f,
+            0x9a80_1035,
+            0xaa03_03e0,
+            0x9400_0018,
+            0xaa15_03e0,
+            0x9400_002a,
+            0xf940_13f5,
+            0xa941_53f3,
+            0xa8c3_7bfd,
+            0xd65f_03c0,
+        ],
+    ),
+    (
+        "shifted",
+        &[
+            0x53, 0x41, 0x54, 0x41, 0x55, 0x48, 0x89, 0xfb, 0x49, 0x89, 0xf4, 0x49, 0x89, 0xfd,
+            0x85, 0xd2, 0x74, 0x03, 0x49, 0x89, 0xf5, 0x48, 0xc1, 0xfb, 0x03, 0x48, 0x89, 0x19,
+            0x4c, 0x89, 0xef, 0xe8, 0x5c, 0x00, 0x00, 0x00, 0x41, 0x5d, 0x41, 0x5c, 0x5b, 0xc3,
+        ],
+        &[
+            0xa9bd_7bfd,
+            0xa901_53f3,
+            0xf900_13f5,
+            0xaa00_03f3,
+            0xaa01_03f4,
+            0x7100_005f,
+            0x9a80_1035,
+            0x9343_fe73,
+            0xf900_0073,
+            0xaa15_03e0,
+            0x9400_0016,
+            0xf940_13f5,
+            0xa941_53f3,
+            0xa8c3_7bfd,
+            0xd65f_03c0,
+        ],
+    ),
+];
+
+/// What each callee does: `*a = 0`; `*a = e`; `*(e ? a : f) = 5`; `memset(a, 0, 32)`; `strlen`-like sum of bytes.
+const CALLEES: &[Body] = &[
+    (
+        "stores a zero",
+        &[0x48, 0xc7, 0x07, 0x00, 0x00, 0x00, 0x00, 0xc3],
+        &[0xf900_001f, 0xd65f_03c0],
+    ),
+    (
+        "stores the fifth",
+        &[0x4c, 0x89, 0x07, 0xc3],
+        &[0xf900_0004, 0xd65f_03c0],
+    ),
+    (
+        "stores through a merge",
+        &[
+            0x4d, 0x85, 0xc0, 0x49, 0x0f, 0x44, 0xf9, 0xc7, 0x07, 0x05, 0x00, 0x00, 0x00, 0xc3,
+        ],
+        &[
+            0xf100_009f,
+            0x9a80_00a0,
+            0x5280_00a8,
+            0xb900_0008,
+            0xd65f_03c0,
+        ],
+    ),
+    (
+        "fills by a string operation",
+        &[
+            0xb9, 0x04, 0x00, 0x00, 0x00, 0x31, 0xc0, 0xf3, 0x48, 0xab, 0xc3,
+        ],
+        &[
+            0xd280_0088,
+            0xf800_841f,
+            0xf100_0508,
+            0x54ff_ffc1,
+            0xd65f_03c0,
+        ],
+    ),
+    (
+        "walks by a loop pointer",
+        &[
+            0x31, 0xc0, 0x0f, 0xb6, 0x0f, 0x01, 0xc8, 0x48, 0xff, 0xc7, 0x84, 0xc9, 0x75, 0xf4,
+            0xc3,
+        ],
+        &[
+            0x2a1f_03e8,
+            0x3840_1409,
+            0x0b09_0108,
+            0x35ff_ffc9,
+            0x2a08_03e0,
+            0xd65f_03c0,
+        ],
+    ),
+];
+
+/// The rows of `caller` beside `callee`, as `signal` and `free` are imported at 0xc0 and 0xd0.
+fn paired(caller: &[u8], callee: Option<&[u8]>, machine: Machine, load: LoadBase) -> String {
+    let mut code = vec![0; 0x200];
+    code[..caller.len()].copy_from_slice(caller);
+    let mut functions = vec![("probe", BASE, caller.len() as u64)];
+    if let Some(callee) = callee {
+        code[0x80..0x80 + callee.len()].copy_from_slice(callee);
+        functions.push(("callee", BASE + 0x80, callee.len() as u64));
+    }
+    for (at, x86, load) in [(0xc0, 0x4a_u8, 0xf940_8a11_u32), (0xd0, 0x42, 0xf940_8e11)] {
+        let stub = match machine {
+            Machine::X86 => vec![0xff, 0x25, x86, 0, 0, 0], // jmp [slot]
+            Machine::Arm => bytes(&[0x9000_0010, load, 0xd61f_0220]), // adrp x16; ldr x17; br x17
+        };
+        code[at..at + stub.len()].copy_from_slice(&stub);
+    }
+    let literal = Literal::of_code(Box::leak(code.into_boxed_slice()), &functions);
+    let literal = match machine {
+        Machine::X86 => literal,
+        Machine::Arm => literal.in_aarch64(),
+    };
+    let stub = |at: u64| BASE + at..BASE + at + if machine == Machine::X86 { 6 } else { 12 };
+    let literal = match callee {
+        None => literal.with_data_after(BASE + 0x100),
+        Some(_) => literal
+            .importing_through(stub(0xc0), BASE + 0x110, "signal")
+            .importing_through(stub(0xd0), BASE + 0x118, "free"),
+    };
+    let mut open = OpenProgram::of(literal.running_on(common::GLIBC).loaded(load));
+    open.analyse_program().expect("it surveys");
+    let rendering = open.rendered(BASE).expect("it renders");
+    rendering.response.output.into_text()
+}
+
+const LOADS: [LoadBase; 3] = [LoadBase::Linked, LoadBase::Slid, LoadBase::Unstated];
+
+/// Each body on each machine.
+fn on_both(bodies: &[Body]) -> impl Iterator<Item = (&'static str, Machine, Vec<u8>)> + '_ {
+    bodies.iter().flat_map(|(name, x86, arm)| {
+        [
+            (*name, Machine::X86, x86.to_vec()),
+            (*name, Machine::Arm, bytes(arm)),
+        ]
+    })
+}
+
+/// Asserts what the header and the proof line say of parameter `index`.
+fn says(text: &str, index: usize, row: (&str, Option<&str>), at: &dyn std::fmt::Debug) {
+    let (spelled, cause) = row_of(text, "probe", index);
+    assert_eq!(
+        (spelled.as_str(), cause.as_deref()),
+        row,
+        "{at:?} {index}: {text}"
+    );
+}
+
+const NO_CLASS: (&str, Option<&str>) = (UNPROVEN, Some("NoClassEvidence"));
+
+/// A value extended from below the address width is no base, so an index keeps the integer its own
+/// uses prove, whatever the image says of the constant beside it.
+#[test]
+fn a_narrow_index_keeps_its_integer() {
+    use Machine::{Arm, X86};
+    for (name, machine, code) in on_both(TABLE).chain(on_both(BIASED)) {
+        let row = match (name, machine) {
+            ("signed int", _) | ("shifted int", X86) => ("int32_t", None),
+            ("shifted int", Arm) => ("r2sleigh_word_u32", None), // uxtw and asr read it with two signs
+            ("unsigned char", X86) => ("uint8_t", None),
+            ("unsigned char", Arm) => NO_CLASS, // a mask of the whole register
+            ("long", _) => continue,
+            _ => ("uint32_t", None),
+        };
+        for load in LOADS {
+            says(
+                &paired(&code, None, machine, load),
+                0,
+                row,
+                &(name, machine, load),
+            );
+        }
+    }
+}
+
+/// A pointer-wide index beside a biased table address is still taken for the base (D878).
+#[test]
+fn a_wide_index_beside_a_biased_table_reads_as_a_pointer() {
+    for (name, machine, code) in on_both(BIASED).filter(|(name, ..)| *name == "long") {
+        for load in LOADS {
+            let text = paired(&code, None, machine, load);
+            says(
+                &text,
+                0,
+                ("r2sleigh_word_u8*", None),
+                &(name, machine, load),
+            );
+        }
+    }
+}
+
+/// The operand that is a whole parameter is the base beside one computed from another, and a sum
+/// of two that may each be the address states neither.
+#[test]
+fn a_byte_array_keeps_its_pointer_beside_any_computed_index() {
+    for (name, machine, code) in on_both(INDEXED) {
+        let row = match name {
+            "p[n % 7]" | "p[n + m]" => NO_CLASS,
+            "p[-n]" => (UNPROVEN, Some("PointeeUnstated")),
+            _ => ("r2sleigh_word_u8*", None),
+        };
+        for load in LOADS {
+            says(
+                &paired(&code, None, machine, load),
+                0,
+                row,
+                &(name, machine, load),
+            );
+        }
+    }
+}
+
+/// A sum of two whole parameters names no base, so the shift alone types `a` (D877, D879).
+#[test]
+fn a_shift_beside_a_sum_of_two_operands_reads_as_an_integer() {
+    for (_, machine, code) in on_both(SHIFTED) {
+        for load in LOADS {
+            let text = paired(&code, None, machine, load);
+            says(&text, 0, ("int64_t", None), &(machine, load));
+            says(&text, 1, NO_CLASS, &(machine, load));
+        }
+    }
+}
+
+/// Rows of `a` and `b` in `caller` beside `callee`.
+fn handed(caller: &str, callee: &str, machine: Machine) -> [(String, Option<String>); 2] {
+    let of = |bodies: &[Body], name| {
+        let found = on_both(bodies).find(|(body, on, _)| *body == name && *on == machine);
+        found.expect("a body").2
+    };
+    let (code, called) = (of(CALLERS, caller), of(CALLEES, callee));
+    let text = paired(&code, Some(&called), machine, LoadBase::Slid);
+    [0, 1].map(|index| row_of(&text, "probe", index))
+}
+
+/// A slot the callee does not read, or reads at no proven type, is evidence of no class: the rows
+/// are those of a callee without the slot (D835's monotonicity, over the unread and unproven slots).
+#[test]
+fn a_slot_of_no_stated_type_adds_no_class() {
+    for machine in [Machine::X86, Machine::Arm] {
+        for (caller, ..) in CALLERS {
+            let whole = handed(caller, "stores a zero", machine);
+            let hole = handed(caller, "stores the fifth", machine);
+            assert_eq!(hole, whole, "{caller} {machine:?}");
+        }
+        let row = |cause: &str| (UNPROVEN.to_owned(), Some(cause.to_owned()));
+        for callee in ["stores the fifth", "stores through a merge"] {
+            let [_, b] = handed("stored", callee, machine);
+            assert_eq!(b, row("NoClassEvidence"), "{callee} {machine:?}");
+            let both = handed("signalled", callee, machine);
+            assert_eq!(
+                both,
+                ["PointerUncertified"; 2].map(row),
+                "{callee} {machine:?}"
+            );
+            let both = handed("freed", callee, machine);
+            assert_eq!(
+                both,
+                ["PointeeUnstated"; 2].map(row),
+                "{callee} {machine:?}"
+            );
+        }
+        let [_, b] = handed("shifted", "stores through a merge", machine);
+        assert_eq!(b, row("HandedUnproven"), "{machine:?}");
+    }
+}
+
+/// A callee's string operation and its loop pointer do not reach the caller's merge, so the shift
+/// alone types `a` (D880).
+#[test]
+fn a_callee_s_string_operation_is_not_seen_through_a_merge() {
+    for machine in [Machine::X86, Machine::Arm] {
+        for callee in ["fills by a string operation", "walks by a loop pointer"] {
+            let [a, b] = handed("shifted", callee, machine);
+            assert_eq!(a, ("int64_t".to_owned(), None), "{callee} {machine:?}");
+            let doubted = (UNPROVEN.to_owned(), Some("HandedUnproven".to_owned()));
+            assert_eq!(b, doubted, "{callee} {machine:?}");
+        }
+    }
+}

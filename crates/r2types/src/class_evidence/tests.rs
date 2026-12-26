@@ -130,6 +130,65 @@ fn a_slot_states_its_type_s_class() {
     }
 }
 
+/// A slot of no stated type adds no class and no sign to any evidence, and names a cause only where
+/// nothing else is known: taking a slot's type away proves nothing more (D835).
+#[test]
+fn a_slot_of_no_stated_type_only_doubts() {
+    let hole = |float| CTypeLike::Typedef {
+        name: "r2sleigh_unread".into(),
+        ty: Box::new(if float {
+            CTypeLike::Float(64)
+        } else {
+            CTypeLike::uint(64)
+        }),
+        prelude: Some(crate::PreludeTypedef::UnreadSlot),
+    };
+    let silent = [
+        hole(false),
+        hole(true),
+        crate::unstated_word(64),
+        CTypeLike::Unknown,
+        CTypeLike::Void,
+    ];
+    let doubted = [crate::unproven_parameter(64), crate::unproven_result(64)];
+    for declared in [true, false] {
+        for ty in &silent {
+            assert_eq!(Evidence::of_slot(ty, declared), Evidence::NONE, "{ty:?}");
+        }
+        for ty in &doubted {
+            assert_eq!(Evidence::of_slot(ty, declared), Evidence::DOUBT, "{ty:?}");
+        }
+    }
+    let narrow = Carrier {
+        bits: 32,
+        pointer_wide: false,
+        ..WORD
+    };
+    let float = Carrier {
+        float_register: true,
+        ..WORD
+    };
+    let open = Carrier {
+        open_widths: true,
+        ..WORD
+    };
+    for known in (0..1 << ALL.len()).map(Evidence) {
+        let beside = known.join(Evidence::DOUBT);
+        assert_eq!(
+            (beside.class(), beside.sign()),
+            (known.class(), known.sign())
+        );
+        for carrier in [WORD, narrow, float, open] {
+            let (alone, doubted) = (known.refusal(carrier), beside.refusal(carrier));
+            let named = (alone, doubted) == (Some(Why::NoClassEvidence), Some(Why::HandedUnproven));
+            assert!(
+                alone == doubted || named,
+                "{known:?}: {alone:?} {doubted:?}"
+            );
+        }
+    }
+}
+
 /// Each cause, in the order the row takes them; a proven integer alone has none.
 #[test]
 fn a_refusal_names_the_first_thing_missing() {

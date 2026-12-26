@@ -733,3 +733,25 @@ fn a_formal_row_types_the_formal_on_its_basis() {
     let read = row(crate::SlotType::Integer(integer));
     assert_eq!(basis_of(read).map(|(basis, _)| basis), Some(unstated));
 }
+
+/// No prelude typedef states a type: each names a width, a hole or a doubt.
+#[test]
+fn a_prelude_typedef_seeds_no_type() {
+    use crate::PreludeTypedef::{ResultCarrier, UnprovenParameter, UnreadSlot, UnstatedWord};
+    for prelude in [UnstatedWord, UnprovenParameter, UnreadSlot, ResultCarrier] {
+        let ty = CTypeLike::Typedef {
+            name: "r2sleigh".into(),
+            ty: Box::new(CTypeLike::uint(64)),
+            prelude: Some(prelude),
+        };
+        assert!(!states_a_type(&ty), "{prelude:?}");
+    }
+    let named = |ty| CTypeLike::Typedef {
+        name: "size_t".into(),
+        ty: Box::new(ty),
+        prelude: None,
+    };
+    assert!(states_a_type(&named(CTypeLike::uint(64))));
+    assert!(states_a_type(&CTypeLike::uint(64)));
+    assert!(!states_a_type(&CTypeLike::Unknown));
+}
