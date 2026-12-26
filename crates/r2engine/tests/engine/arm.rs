@@ -415,13 +415,13 @@ fn an_instruction_an_it_predicates_is_listed_as_the_walk_decodes_it() {
     for at in [ARM, ARM + 2] {
         after = thumb
             .disasm
-            .decode(&window(at), at, after)
+            .decode(&window(at), at, after.as_ref())
             .expect("each decodes")
             .continuation;
     }
     let continuing = thumb
         .disasm
-        .decode(&window(guarded), guarded, after)
+        .decode(&window(guarded), guarded, after.as_ref())
         .expect("decodes");
     let fresh = thumb
         .disasm

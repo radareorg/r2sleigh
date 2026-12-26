@@ -151,7 +151,7 @@ fn held(
 fn spell(answered: &Answered<'_>, run: &Run<'_>, lines: &mut [Line], index: usize) {
     let line = &mut lines[index];
     let window = run.windows.get(index).and_then(Option::as_deref);
-    let context = run.contexts.get(index).copied().flatten();
+    let context = run.contexts.get(index).and_then(Option::as_ref);
     if line.syntax.is_none()
         && let Some((machine, window)) = answered.decoders.at(line.address).zip(window)
     {

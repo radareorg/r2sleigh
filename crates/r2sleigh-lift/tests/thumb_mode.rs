@@ -45,8 +45,8 @@ fn a_decode_keeps_only_the_context_its_own_run_left() {
     let theirs = Disassembler::shared_trusted_profile(profile).expect("Thumb");
     assert!(ours.shares_loaded_specification(&theirs));
     let moved = BASE + 4;
-    let spelled = |after| {
-        ours.decode(&window(&EQ, moved), moved, after)
+    let spelled = |after: Option<r2sleigh_lift::Continuation>| {
+        ours.decode(&window(&EQ, moved), moved, after.as_ref())
             .expect("decodes")
             .syntax
             .text()
@@ -54,10 +54,12 @@ fn a_decode_keeps_only_the_context_its_own_run_left() {
     let fresh = spelled(None);
     // The `it` of a run, and where it leaves the decoder for the move.
     let run = |disasm: &Disassembler, code: &[u8]| {
-        [BASE, BASE + 2].into_iter().fold(None, |after, at| {
-            let one = disasm.decode(&window(code, at), at, after);
-            one.expect("decodes").continuation
-        })
+        [BASE, BASE + 2]
+            .into_iter()
+            .fold(None, |after: Option<r2sleigh_lift::Continuation>, at| {
+                let one = disasm.decode(&window(code, at), at, after.as_ref());
+                one.expect("decodes").continuation
+            })
     };
     let own = spelled(run(&ours, &EQ));
     assert_ne!(own, fresh, "the `it` changed nothing");
@@ -110,7 +112,7 @@ fn ask(disasm: &r2sleigh_lift::Disassembler, query: Query) {
             .expect("Thumb");
             let it = other.decode(&window(&NE, BASE + 2), BASE + 2, None);
             let after = it.expect("decodes").continuation;
-            drop(other.decode(&window(&NE, BASE + 4), BASE + 4, after));
+            drop(other.decode(&window(&NE, BASE + 4), BASE + 4, after.as_ref()));
         }
     }
 }
@@ -128,8 +130,10 @@ fn run_with(code: &[u8], between: &[Query]) -> (Vec<String>, Vec<usize>) {
             ask(&disasm, *query);
         }
         let fetch = window(code, at);
-        let one = disasm.decode(&fetch, at, after).expect("decodes");
-        let lift = disasm.lift_after(&fetch, at, after).expect("lifts");
+        let one = disasm.decode(&fetch, at, after.as_ref()).expect("decodes");
+        let lift = disasm
+            .lift_after(&fetch, at, after.as_ref())
+            .expect("lifts");
         assert_eq!(
             Some(lift.continuation),
             one.continuation,
@@ -177,7 +181,9 @@ fn a_spelling_after_an_it_reads_the_run_s_condition() {
     let thumb = r2sleigh_lift::embedded_machine("arm-thumb").expect("Thumb");
     let it = thumb.disasm.decode(&window(&ITT, BASE + 2), BASE + 2, None);
     let after = it.expect("decodes").continuation;
-    let ld = thumb.disasm.spell(&window(&ITT, BASE + 4), BASE + 4, after);
+    let ld = thumb
+        .disasm
+        .spell(&window(&ITT, BASE + 4), BASE + 4, after.as_ref());
     assert_eq!(ld.expect("spells").text(), "ldreq r0, [r1]");
     let fresh = thumb.disasm.spell(&window(&ITT, BASE + 4), BASE + 4, None);
     assert_eq!(fresh.expect("spells").text(), "ldr r0, [r1]");
@@ -194,7 +200,7 @@ fn spelled_run(
     while at < base + code.len() as u64 {
         let mut fetch = code[usize::try_from(at - base).expect("inside")..].to_vec();
         fetch.resize(16, 0);
-        let one = disasm.decode(&fetch, at, after).expect("decodes");
+        let one = disasm.decode(&fetch, at, after.as_ref()).expect("decodes");
         at += one.syntax.size as u64;
         after = one.continuation;
         spelled.push(one.syntax.text());

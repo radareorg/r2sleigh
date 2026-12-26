@@ -1348,8 +1348,8 @@ impl Walk {
 
         // The decoder's context continues where this follows the last decode, exactly as a block
         // lift of the same bytes would; the lift says where that holds (D716).
-        let context = self.context;
-        let Ok(one) = disasm.lift_instruction(&fetch, addr, context) else {
+        let context = self.context.take();
+        let Ok(one) = disasm.lift_instruction(&fetch, addr, context.as_ref()) else {
             return self.stop(addr, UnresolvedReason::Undecodable);
         };
         let r2sleigh_lift::InstructionLift {
@@ -1370,7 +1370,7 @@ impl Walk {
 
         // Whether a call comes back is the callee's fact, decided where it is recorded.
         let terminator = BasicBlock::from_r2il_continuing(lifted, true).terminator;
-        self.context = Some(continuation);
+        self.context = Some(continuation.clone());
         for target in targets {
             self.target_contexts
                 .entry(target.address)

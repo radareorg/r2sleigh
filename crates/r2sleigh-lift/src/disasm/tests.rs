@@ -1683,7 +1683,7 @@ fn walked_run_before(
     while at < bytes.len() {
         let mut window = image[at..].to_vec();
         window.resize(16, 0);
-        let one = (disassembler.lift_instruction(&window, addr + at as u64, after))
+        let one = (disassembler.lift_instruction(&window, addr + at as u64, after.as_ref()))
             .expect("the run decodes");
         at += one.instruction.block().size as usize;
         after = Some(one.continuation);

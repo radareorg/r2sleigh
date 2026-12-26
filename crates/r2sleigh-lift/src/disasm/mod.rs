@@ -88,19 +88,25 @@ impl ThreadDecoder {
 
 /// The processor context one decode leaves for the instruction at `end`, as a value the caller
 /// owns: a run threads it, and nothing else reads or writes it (B2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Continuation {
     end: u64,
-    context: DecodeContext,
+    /// `None` is the specification's context, which nearly every run is in: a walk keeps one an instruction.
+    carried: Option<Arc<DecodeContext>>,
 }
 
 impl Continuation {
+    fn new(end: u64, context: DecodeContext) -> Self {
+        let carried = context.carries().then(|| Arc::new(context));
+        Self { end, carried }
+    }
+
     /// The context a decode at `addr` starts in: this one where it ends there, else the
     /// processor specification's.
-    fn at(after: Option<Continuation>, addr: u64) -> DecodeContext {
-        after
-            .filter(|after| after.end == addr)
-            .map_or(DecodeContext::SPECIFICATION, |after| after.context)
+    fn at(after: Option<&Self>, addr: u64) -> &DecodeContext {
+        (after.filter(|after| after.end == addr))
+            .and_then(|after| after.carried.as_deref())
+            .unwrap_or(&DecodeContext::SPECIFICATION)
     }
 }
 
@@ -2706,7 +2712,7 @@ impl Disassembler {
         &self,
         bytes: &[u8],
         addr: u64,
-        after: Option<Continuation>,
+        after: Option<&Continuation>,
     ) -> Result<Lifted> {
         let (block, _, continuation, targets) = self.lifted_parts(bytes, addr, after)?;
         Ok(Lifted {
@@ -2722,12 +2728,12 @@ impl Disassembler {
         &self,
         bytes: &[u8],
         addr: u64,
-        after: Option<Continuation>,
+        after: Option<&Continuation>,
     ) -> Result<InstructionLift> {
         let (block, committed, continuation, targets) = self.lifted_parts(bytes, addr, after)?;
         let size = usize::try_from(block.size).unwrap_or(usize::MAX);
         let decoded = bytes.get(..size);
-        let fresh = Continuation::at(after, addr) == DecodeContext::SPECIFICATION;
+        let fresh = *Continuation::at(after, addr) == DecodeContext::SPECIFICATION;
         let authority =
             (self.genuine_authority.clone()).filter(|_| fresh && !committed && decoded.is_some());
         Ok(InstructionLift {
@@ -2747,15 +2753,15 @@ impl Disassembler {
         &self,
         bytes: &[u8],
         addr: u64,
-        after: Option<Continuation>,
+        after: Option<&Continuation>,
     ) -> Result<(R2ILBlock, bool, Continuation, Vec<TargetContext>)> {
-        let pcode = self.pcode(bytes, addr, &Continuation::at(after, addr))?;
+        let pcode = self.pcode(bytes, addr, Continuation::at(after, addr))?;
         let targets = target_contexts(&pcode);
         let committed = pcode.context_committed;
         let context = pcode.context_after;
         let block = self.translated(pcode, addr)?;
         let end = addr.wrapping_add(u64::from(block.size));
-        Ok((block, committed, Continuation { end, context }, targets))
+        Ok((block, committed, Continuation::new(end, context), targets))
     }
 
     /// Translate exactly the Sleigh-produced P-code plus the local label
@@ -2936,12 +2942,12 @@ impl Disassembler {
     /// The decoder knows which architecture it decodes and where each number
     /// in the operands is written, so it says both rather than handing out a
     /// line for someone else to parse back apart.
-    pub fn decode(&self, bytes: &[u8], addr: u64, after: Option<Continuation>) -> Result<Decoded> {
+    pub fn decode(&self, bytes: &[u8], addr: u64, after: Option<&Continuation>) -> Result<Decoded> {
         DECODES.with(|count| count.set(count.get() + 1));
         let address = Address::new(self.spec().sleigh.default_code_space(), addr);
         let loader = ByteLoader::new(bytes, addr);
         let (native, pcode) = (self.decoder.sleigh.borrow_mut())
-            .disassemble(&loader, address, &Continuation::at(after, addr))
+            .disassemble(&loader, address, Continuation::at(after, addr))
             .map_err(|e| LiftError::Parse(format!("Disassembly failed: {e}")))?;
         let size = native.origin.size;
         let (mnemonic, body) = (native.instruction.mnemonic, native.instruction.body);
@@ -2950,10 +2956,8 @@ impl Disassembler {
         // The P-code is built from the parse just printed, and a finished build is what is known to commit its context.
         let pcode = pcode.map_err(|e| LiftError::Parse(format!("Disassembly failed: {e}")));
         let end = addr.wrapping_add(size as u64);
-        let continuation = (pcode.as_ref().ok()).map(|pcode| Continuation {
-            end,
-            context: pcode.context_after,
-        });
+        let continuation =
+            (pcode.as_ref().ok()).map(|pcode| Continuation::new(end, pcode.context_after));
         let targets = pcode.as_ref().map(target_contexts).unwrap_or_default();
         let lifted = pcode.and_then(|pcode| self.translated(pcode, addr));
         Ok(Decoded {
@@ -2970,10 +2974,10 @@ impl Disassembler {
         &self,
         bytes: &[u8],
         addr: u64,
-        after: Option<Continuation>,
+        after: Option<&Continuation>,
     ) -> Result<syntax::Syntax> {
         let (mnemonic, body, size) =
-            self.native_parts(bytes, addr, &Continuation::at(after, addr))?;
+            self.native_parts(bytes, addr, Continuation::at(after, addr))?;
         let mut syntax = syntax::radare2(&mnemonic, &body, size, &self.arch_name, bytes);
         syntax.registers = syntax::register_spans(&syntax.body, &self.spec().register_names);
         Ok(syntax)

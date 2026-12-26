@@ -171,7 +171,7 @@ impl DecodeContext {
     };
 
     /// Whether a run carries any bit over the specification's context.
-    fn carries(&self) -> bool {
+    pub fn carries(&self) -> bool {
         (self.flowing.mask.iter().chain(&self.fixed.mask)).any(|mask| *mask != 0)
     }
 

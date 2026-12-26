@@ -87,7 +87,7 @@ fn decoded(disasm: &Disassembler, (address, bytes): &(u64, Vec<u8>)) -> String {
     while offset < bytes.len() && run.len() < 4 {
         let mut fetch = bytes[offset..].to_vec();
         fetch.resize(WINDOW, 0);
-        match disasm.lift_after(&fetch, address + offset as u64, after) {
+        match disasm.lift_after(&fetch, address + offset as u64, after.as_ref()) {
             Ok(lifted) => {
                 offset += lifted.block.size.max(1) as usize;
                 after = Some(lifted.continuation);
