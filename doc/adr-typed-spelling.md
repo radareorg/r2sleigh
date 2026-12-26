@@ -282,7 +282,8 @@ reads it yet, so release builds never assemble it.
 - **Meet.** The seeds of the strongest grade meet pairwise, commutatively and associatively, so their order is not the
   answer's: of two that agree, the one stating a sign the other leaves unstated, so each later seed is checked against
   the most specific before it (agreement through an unstated sign is not transitive: `char *` agrees with both
-  `signed char *` and `unsigned char *`); of two equally specific, the greatest type in `CTypeLike`'s order (a
+  `signed char *` and `unsigned char *`); `void *` yields to any object pointer, at the outermost level alone
+  (C17 6.3.2.3p1: `malloc`'s result handed to `strcpy`); of two equally specific, the greatest type in `CTypeLike`'s order (a
   qualifier or a name over what it stands for; of two names, the later spelling), then the stronger `Basis`.
 - **Cost.** Seeds: one pass over values and the formals, `O(V + I)`, beside the solve. Assembly: one pass over
   values with `O(1)` seeds each, `O(V)`, on the reader's projection. Built first in the enrichment with a projection

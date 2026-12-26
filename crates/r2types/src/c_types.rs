@@ -501,8 +501,27 @@ fn holds(ty: &CTypeLike, class: &MachineType, ptr_bits: u32) -> bool {
 /// Whether two sources give one type (through names, an unstated sign, pointer targets), and
 /// which states more: `Greater` where `a` states a sign `b` leaves unstated; `None` disagrees.
 fn agree(a: &CTypeLike, b: &CTypeLike) -> Option<Ordering> {
+    if let (CTypeLike::Pointer(a), CTypeLike::Pointer(b)) = (a.unaliased(), b.unaliased()) {
+        // `void *` converts to and from any object pointer (C17 6.3.2.3p1), at the outermost level alone.
+        match (a.unaliased(), b.unaliased()) {
+            (CTypeLike::Void, CTypeLike::Void) => return Some(Ordering::Equal),
+            (CTypeLike::Void, target) if object(target) => return Some(Ordering::Less),
+            (target, CTypeLike::Void) if object(target) => return Some(Ordering::Greater),
+            _ => {}
+        }
+    }
+    same(a, b)
+}
+
+/// Whether a pointer's target is an object: a function is not, and an unknown target may be one.
+fn object(target: &CTypeLike) -> bool {
+    !matches!(target, CTypeLike::Function { .. } | CTypeLike::Unknown)
+}
+
+/// [`agree`] below the outermost pointer, where `void` is a type like any other.
+fn same(a: &CTypeLike, b: &CTypeLike) -> Option<Ordering> {
     match (a.unaliased(), b.unaliased()) {
-        (CTypeLike::Pointer(a), CTypeLike::Pointer(b)) => agree(a, b),
+        (CTypeLike::Pointer(a), CTypeLike::Pointer(b)) => same(a, b),
         (
             CTypeLike::Int {
                 bits: a,

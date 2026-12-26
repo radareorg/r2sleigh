@@ -135,6 +135,26 @@ fn two_sources_agree_through_names_and_an_unstated_sign() {
     assert!(none(&CTypeLike::Float(64), &CTypeLike::Float(32)));
 }
 
+/// `malloc`'s `void *` handed to `strcpy`'s `char *` is one pointer to char, in every order.
+#[test]
+fn a_void_pointer_yields_to_an_object_pointer() {
+    let void = CTypeLike::ptr(CTypeLike::Void);
+    assert_eq!(agree(&void, &char_pointer()), Some(Ordering::Less));
+    assert_eq!(agree(&char_pointer(), &void), Some(Ordering::Greater));
+    assert_eq!(agree(&void, &void), Some(Ordering::Equal));
+    let deep = |ty: &CTypeLike| CTypeLike::ptr(ty.clone());
+    assert_eq!(agree(&deep(&void), &deep(&char_pointer())), None);
+    assert_eq!(agree(&void, &deep(&void)), Some(Ordering::Less));
+    assert_eq!(agree(&void, &CTypeLike::u64()), None);
+    assert_eq!(agree(&void, &CTypeLike::ptr(CTypeLike::Unknown)), None);
+    let dwarf = |ty| seed(ty, Origin::Dwarf);
+    let char = dwarf(char_pointer());
+    let three = [dwarf(void.clone()), char.clone(), dwarf(void.clone())];
+    assert_eq!(order_independent(&three), Some(char.clone()));
+    let conflict = [dwarf(void), char, dwarf(CTypeLike::ptr(CTypeLike::u32()))];
+    assert_eq!(order_independent(&conflict).and_then(|seed| seed.ty), None);
+}
+
 #[test]
 fn the_strongest_grade_wins_and_its_disagreement_is_a_conflict() {
     assert_eq!(strongest(Vec::new()), None);
