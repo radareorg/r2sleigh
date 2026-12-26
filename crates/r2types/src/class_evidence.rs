@@ -414,8 +414,10 @@ struct Formal {
 fn links(source: &r2ssa::SsaArtifact) -> Vec<(ValueId, ValueId, Link)> {
     let graph = source.graph();
     let moves = graph.insts.iter().flat_map(|inst| {
-        let first = source.first_moved(inst.id);
-        let link = move |value| match first == Some(graph.copied_from(value))
+        let merges = graph.moves(inst.id).len() > 1;
+        let first = merges.then(|| source.first_moved(inst.id)).flatten();
+        let link = move |value| match !merges
+            || first == Some(graph.copied_from(value))
             || graph.steps(inst.id, value)
         {
             true => Link::Moved,
