@@ -86,6 +86,7 @@ pub(crate) mod security_cookie;
 pub(crate) mod semantic;
 mod slice;
 pub(crate) mod slot_promotion;
+mod slot_set;
 pub mod span;
 pub(crate) mod stack_bound;
 pub(crate) mod stack_protector;
@@ -95,6 +96,7 @@ pub(crate) mod tail_cursors;
 pub(crate) mod tail_offsets;
 #[cfg(test)]
 pub(crate) mod testing;
+mod value_flow;
 pub mod value_table;
 mod values;
 pub(crate) mod var;
@@ -116,6 +118,7 @@ pub use assumption::{
     AssumptionSet, AssumptionSubject, AssumptionUsageReport, AssumptionValue,
 };
 pub use block::{BlockMut, SSABlock, branch_condition, branch_condition_in};
+pub use cfg::account::{CallContinuation, ControlAccount, ControlFacts, OpenEdge, OpenEdges};
 pub use cfg::{BasicBlock, BlockTerminator, CFG, CFGEdge, DeclaredSuccessors};
 pub use control::{
     SsaCancellationToken, SsaExecutionControl, SsaExecutionStopReason, SsaPrepareError,
@@ -153,6 +156,7 @@ pub use interproc::{
     own_unstated_access_formals, solve_interproc_summary_set, solve_prepared_interproc_summary_set,
     solve_prepared_interproc_summary_set_from_callee_summaries,
 };
+pub use interproc::{CalleeSummary, EffectRefusal, SummaryGap};
 pub use machine::{
     MachineAddressProvenance, MachineAddressSpace, MachineArithmeticFlagOp, MachineArithmeticMode,
     MachineArithmeticOp, MachineBitVector, MachineBitwiseOp, MachineBooleanOp, MachineBuildError,
@@ -234,9 +238,18 @@ pub use semantic::{
     SwitchPredicateFact, TripCount, TripGuard, TripRefusal, TripTest, UnstatedImport, ValueOwner,
     VariadicCallsiteArgumentCountEvidence, VariadicCallsiteArgumentCountRefusal, returned_bytes,
 };
+pub use semantic::{
+    BoundaryRefusal, CallBoundaries, CallBoundary, LocationVersion, MemoryVersionFacts, OpenSpan,
+    VersionRefusal, VersionedLocation,
+};
 pub use slice::{Slice, SliceError, SliceSeed, backward_slice, resolve_slice_seed};
 pub use slot_promotion::promoted_slot_offset;
+pub use slot_set::SlotSet;
 pub use strided::StridedInterval;
+pub use value_flow::{
+    EntryReads, EscapeRefusal, Origin, OriginKind, OriginSet, ReadGap, ReadRefusal, ValueFlowFacts,
+    ValueLane, ValueRefusal,
+};
 pub use value_table::{ValueTable, VarId};
 pub use values::{
     InstructionBound, RangeRefusal, ValueRanges, instruction_bound, solve_value_ranges,
