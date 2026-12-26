@@ -698,28 +698,49 @@ fn an_access_formatted_as_text_names_its_ordering() {
 /// What A32 instructions leave, run in order through eval from `registers`, `[r0]` holding
 /// `0x1111_1111_2222_2222` little-endian; each word of the cell and each register asked for.
 fn a32_run(words: &[u32], registers: &[(&str, u128)], read: &[&str]) -> (u128, u128, Vec<u128>) {
+    a32_run_on("arm", words, registers, read)
+}
+
+/// [`a32_run`] on `name`, `arm` or `arm-be`, whose code and data are both of its byte order.
+fn a32_run_on(
+    name: &str,
+    words: &[u32],
+    registers: &[(&str, u128)],
+    read: &[&str],
+) -> (u128, u128, Vec<u128>) {
+    use r2il::Endianness;
     use r2il::eval::{Flow, State, step};
     const CELL: u64 = 0x5000;
-    let profile = r2sleigh_lift::TrustedSleighProfile::ArmCortexLe;
-    let disasm = r2sleigh_lift::Disassembler::shared_trusted_profile(profile).expect("arm");
+    let big = name == "arm-be";
+    let machine = r2sleigh_lift::embedded_machine(name).expect(name);
+    let disasm = &machine.disasm;
     let register = |name: &str| {
         let found = (disasm.arch_spec().registers.iter())
             .find(|register| register.name.eq_ignore_ascii_case(name))
             .unwrap_or_else(|| panic!("ARM declares {name}"));
         (found.offset, found.size)
     };
-    let held = 0x1111_1111_2222_2222u64.to_le_bytes();
+    let cell = 0x1111_1111_2222_2222u64;
+    let (held, order) = match big {
+        true => (cell.to_be_bytes(), Endianness::Big),
+        false => (cell.to_le_bytes(), Endianness::Little),
+    };
     let memory = move |address: u64| {
         held.get(usize::try_from(address.checked_sub(CELL)?).ok()?)
             .copied()
     };
-    let mut state = State::new(r2il::Endianness::Little, memory, 1 << 12).expect("state");
+    let mut state = State::new(order, memory, 1 << 12).expect("state");
     for (name, value) in registers.iter().chain(&[("r0", u128::from(CELL))]) {
         let (offset, size) = register(name);
         state.set_register(offset, size, *value).expect(name);
     }
     for (at, word) in words.iter().enumerate() {
-        let mut bytes = word.to_le_bytes().to_vec();
+        let word_bytes = if big {
+            word.to_be_bytes()
+        } else {
+            word.to_le_bytes()
+        };
+        let mut bytes = word_bytes.to_vec();
         bytes.resize(16, 0);
         let block = disasm.lift(&bytes, 0x1000 + 4 * at as u64).expect("lifts");
         for op in &block.ops {
@@ -761,4 +782,14 @@ fn eval_runs_an_a32_exclusive_and_swap_as_the_arm_arm_states() {
     assert_eq!(failed, (0x2222_2222, 0x1111_1111, vec![1]));
     let swapped = a32_run(&[swp], &[("r1", 7)], &["r2"]);
     assert_eq!(swapped, (7, 0x1111_1111, vec![0x2222_2222]));
+}
+
+/// Under big-endian data too, `ldaexd` and `stlexd` hold R[t] at the address and R[t2] four bytes
+/// up (F5.1.61, F5.1.221).
+#[test]
+fn eval_runs_a_big_endian_exclusive_pair_with_its_first_register_at_the_address() {
+    let [ldaexd, stlexd] = [0xe1b0_4e9f, 0xe1a0_2e96];
+    let registers = [("r6", 6), ("r7", 7)];
+    let pair = a32_run_on("arm-be", &[ldaexd, stlexd], &registers, &["r2", "r4", "r5"]);
+    assert_eq!(pair, (6, 7, vec![0, 0x1111_1111, 0x2222_2222]));
 }
