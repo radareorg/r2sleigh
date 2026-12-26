@@ -320,6 +320,15 @@ fn a_link_carries_what_its_ends_share() {
     let widened = cell.through(Link::Widened(4));
     assert_eq!((widened.kinds, widened.pointer), (E::FLOAT, None));
     assert_eq!(widened.lanes, Lanes::default().with(1, E::SIGNED));
+    // An unsigned compare of a lane types no whole value; a signed one does.
+    let ranged = (Lanes::default().with(1, E::UNSIGNED)).with(4, E::UNSIGNED.join(E::INTEGER));
+    let widened = Cell {
+        lanes: ranged,
+        ..cell
+    }
+    .through(Link::Widened(4));
+    assert_eq!(widened.kinds, E::WEAK_UNSIGNED.join(E::INTEGER));
+    assert_eq!(widened.lanes, Lanes::default().with(1, E::WEAK_UNSIGNED));
 }
 
 /// A lane is a power of two up to 32 bytes; any other width holds nothing.

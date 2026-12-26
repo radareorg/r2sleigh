@@ -459,11 +459,16 @@ fn one_class_of_use_is_that_class() {
 
 /// Parameter 6 of a function whose text reads its stack home into RAX and goes on with `uses`.
 fn stack_row(uses: &[u8]) -> (String, Option<String>) {
+    // mov rax, [rsp + 8]
+    stack_read(&[&[0x48, 0x8b, 0x44, 0x24, 0x08], uses].concat())
+}
+
+/// The row of a seventh parameter `uses` reads in the caller's frame.
+fn stack_read(uses: &[u8]) -> (String, Option<String>) {
     // add rdi, rsi; add rdi, rdx; add rdi, rcx; add rdi, r8; add rdi, r9; mov [rip + d], rdi
     let mut code = vec![0x48, 0x01, 0xf7, 0x48, 0x01, 0xd7, 0x48, 0x01, 0xcf];
     code.extend([0x4c, 0x01, 0xc7, 0x4c, 0x01, 0xcf]);
     code.extend([0x48, 0x89, 0x3d, 0xea, 0x0f, 0x00, 0x00]);
-    code.extend([0x48, 0x8b, 0x44, 0x24, 0x08]); // mov rax, [rsp + 8]
     code.extend(uses);
     code.push(0xc3);
     let size = code.len() as u64;
@@ -486,6 +491,9 @@ fn a_stack_passed_parameter_reads_its_class_from_its_home() {
     integer(&stack_row(shift), &"shift");
     let both = [load, shift].concat();
     unproven(&stack_row(load), "PointeeUnstated", &"load");
+    // cmp dword [rsp + 8], 9; ja +2: the caller's frame holds it, so the compare states no type.
+    let ranged = [0x83, 0x7c, 0x24, 0x08, 0x09, 0x77, 0x02, 0x31, 0xc0];
+    assert_eq!(stack_read(&ranged).0, WORD.0, "ranged");
     unproven(&stack_row(&both), "ClassConflict", &"load and shift");
     unproven(
         &stack_row(&[0x48, 0x89, 0x07]),
@@ -1311,7 +1319,7 @@ const DEFAULTED: &[Body] = &[
 ];
 
 /// Compares of `n` itself: `n > 5` as the loop counts it down, `(unsigned)n > 9`, `n <= 0`, both,
-/// and `(unsigned)n > 16` beside the signed compare of a selected minimum.
+/// `(unsigned)n > 16` beside the signed compare of a selected minimum, and `n > 9` of a copy's lane.
 const OWN: &[Body] = &[
     (
         "counted",
@@ -1391,6 +1399,22 @@ const OWN: &[Body] = &[
             0xd65f_03c0,
         ],
     ),
+    (
+        "lane",
+        &[
+            0x89, 0xf8, 0x48, 0x89, 0xc1, 0x83, 0xf9, 0x09, 0x77, 0x06, 0xb8, 0x01, 0x00, 0x00,
+            0x00, 0xc3, 0x31, 0xc0, 0xc3,
+        ],
+        &[
+            0xaa00_03e8,
+            0x7100_251f,
+            0x5400_0068,
+            0x5280_0020,
+            0xd65f_03c0,
+            0x5280_0000,
+            0xd65f_03c0,
+        ],
+    ),
 ];
 
 const WORD: (&str, Option<&str>) = ("r2sleigh_word_u32", None);
@@ -1405,17 +1429,18 @@ fn a_sign_read_of_a_merged_value_types_no_parameter() {
     }
 }
 
-/// A loop's counter is the parameter on its first pass; two signs prove none. A test of `n & n`
-/// reads bits, a `size_t`'s top one too, so its sign only contradicts, as a selected value's does.
-/// One unsigned compare is still taken for proof of an unsigned type (D882).
+/// A loop's counter is the parameter on its first pass; a selected value's sign and a lane's unsigned
+/// one only contradict. One unsigned compare of `n` itself is still taken for proof (D882).
 #[test]
 fn a_compare_of_the_parameter_itself_states_its_sign() {
     for (name, machine, code) in on_both(OWN) {
         let text = paired(&code, None, machine, LoadBase::Unstated);
         let row = match name {
             "counted" => ("int32_t", None),
-            "tested" if machine == Machine::Arm => ("int32_t", None), // `cmp w0, 0` reads `w0`
             "direct" => ("uint32_t", None),
+            "tested" if machine == Machine::Arm => ("int32_t", None), // `cmp w0, 0` reads `w0`
+            "tested" => ("r2sleigh_unproven_u32", Some("NoClassEvidence")),
+            "both" if machine == Machine::X86 => ("uint32_t", None),
             _ => WORD,
         };
         says(&text, 0, row, &(name, machine));

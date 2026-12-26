@@ -577,15 +577,6 @@ impl SsaGraph {
             .is_some_and(|step| (self.inputs(step).iter()).any(|read| Some(held(*read)) == output))
     }
 
-    /// The operand `inst`'s output is, computed from it twice: `x & x` and `x | x`, how a register's
-    /// bits are tested.
-    pub fn repeated_from(&self, inst: InstId) -> Option<ValueId> {
-        match self.op(inst)? {
-            SSAOp::IntAnd { a, b, .. } | SSAOp::IntOr { a, b, .. } => (a == b).then_some(*a),
-            _ => None,
-        }
-    }
-
     /// The operand that is a pointer wherever `inst`'s output is one, with the literal added to it:
     /// the one beside a literal or a scaled index. `literal` is the constant a value is proven to be.
     pub(crate) fn displaced_from(
@@ -1612,7 +1603,6 @@ mod tests {
         let add = one(&graph, |op| matches!(op, SSAOp::IntAdd { .. }));
         let sum = graph.inst(add).and_then(|inst| inst.output).expect("a sum");
         assert_eq!(graph.copied_from(sum), sum);
-        assert_eq!(graph.repeated_from(add), None);
         for still in [
             add,
             one(&graph, |op| matches!(op, SSAOp::IntZExt { .. })),

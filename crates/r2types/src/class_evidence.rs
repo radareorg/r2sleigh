@@ -51,8 +51,8 @@ impl Evidence {
     /// A slot types it a signed integer: a sign no operation of this body reads it at.
     pub(crate) const SLOT_SIGNED: Self = Self(1024);
     pub(crate) const SLOT_UNSIGNED: Self = Self(2048);
-    /// A sign stated of a value this one is merged into or of its bits, or by a compare no branch
-    /// reads: it contradicts another and proves none.
+    /// A sign stated of a value this one is merged into, or by a compare no branch reads: it
+    /// contradicts another and proves none.
     pub(crate) const WEAK_SIGNED: Self = Self(4096);
     pub(crate) const WEAK_UNSIGNED: Self = Self(8192);
     const CLASSES: Self = (Self::INTEGER.join(Self::POINTER))
@@ -110,6 +110,16 @@ impl Evidence {
     /// The weak signs, as signs.
     const fn weak(self) -> Self {
         Self(self.only(Self::WEAK_SIGNED.join(Self::WEAK_UNSIGNED)).0 >> 12)
+    }
+
+    /// What is stated of a value rebuilt from a lane or read in the caller's frame: a range check of
+    /// a signed value is one unsigned compare, so that sign proves only what it reads (D882).
+    const fn rebuilt(self) -> Self {
+        let kept = Self(self.0 & !Self::UNSIGNED.0);
+        match self.has(Self::UNSIGNED) {
+            true => kept.join(Self::WEAK_UNSIGNED),
+            false => kept,
+        }
     }
 
     /// What is stated of a value through [`Link::Weak`]: its class, and its signs weakly.
@@ -229,6 +239,10 @@ struct Cell {
 struct Lanes([Evidence; 6]);
 
 impl Lanes {
+    fn map(self, kinds: impl Fn(Evidence) -> Evidence) -> Self {
+        Self(self.0.map(kinds))
+    }
+
     /// The place of a `bytes`-wide lane.
     fn place(bytes: u32) -> Option<usize> {
         let at = usize::try_from(bytes.trailing_zeros()).ok()?;
@@ -266,7 +280,7 @@ impl Lanes {
 enum Link {
     /// It is that value.
     Moved,
-    /// It is that value on one path and another on the next, or that value's bits.
+    /// It is that value on one path and another on the next.
     Weak,
     /// It is that value's low bits, this many bytes of them.
     Low(u32),
@@ -311,7 +325,7 @@ impl Cell {
             Link::Moved => self,
             Link::Weak => Self {
                 kinds: self.kinds.weakened(),
-                lanes: Lanes(self.lanes.0.map(Evidence::weakened)),
+                lanes: self.lanes.map(Evidence::weakened),
                 ..self
             },
             Link::Displaced => Self::stated(address),
@@ -320,8 +334,8 @@ impl Cell {
                 ..Self::default()
             },
             Link::Widened(bytes) => Self {
-                lanes: self.lanes.below(bytes),
-                ..Self::stated(self.lanes.at(bytes))
+                lanes: self.lanes.below(bytes).map(Evidence::rebuilt),
+                ..Self::stated(self.lanes.at(bytes).rebuilt())
             },
         }
     }
@@ -495,9 +509,6 @@ impl<'a> Stated<'a> {
                 };
                 self.link(output, source, link);
             }
-            if let Some(source) = graph.repeated_from(inst.id) {
-                self.link(output, source, Link::Weak);
-            }
             if let Some(base) = self.source.displaced_from(inst.id) {
                 self.link(output, base, Link::Displaced);
             }
@@ -655,7 +666,10 @@ impl<'a> Stated<'a> {
             if let Some((value, cell)) = read {
                 let bytes = self.source.graph().var(value).size;
                 let held = self.frames.entry(index).or_default();
-                *held = held.join(cell.read_as(bytes), &mut self.arena);
+                let mut read = cell.read_as(bytes);
+                read.kinds = read.kinds.rebuilt();
+                read.lanes = read.lanes.map(Evidence::rebuilt);
+                *held = held.join(read, &mut self.arena);
             }
         }
         let arena = &self.arena;

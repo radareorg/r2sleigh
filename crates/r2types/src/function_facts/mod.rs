@@ -1362,13 +1362,13 @@ impl SolvedFunction {
         let slot = |ty: &CTypeLike| crate::SlotType::of(ty, r2source::Basis::Solved, sign);
         let row = evidence.row(slot(&CTypeLike::uint(bits)));
         // A slot types the integer it is handed where no operation of the body states its sign.
-        let handed = (evidence.uses.slot_sign())
-            .filter(|_| {
-                matches!(row.ty, crate::SlotType::Integer(_)) && sign == crate::SignFact::Unstated
-            })
+        let slot_sign = (evidence.uses.slot_sign()).filter(|_| sign == crate::SignFact::Unstated);
+        let own = sign.signedness().or(slot_sign);
+        let handed = slot_sign
+            .filter(|_| matches!(row.ty, crate::SlotType::Integer(_)))
             .map(|signedness| CTypeLike::Int { bits, signedness });
         // The solve types a whole class of values, so its name is this one's only in the class this
-        // one's own uses state; a bare integer's sign is this one's own.
+        // one's own uses state and of the sign they state.
         let class = |ty: &CTypeLike| crate::class_evidence::Evidence::of_slot(ty, false).class();
         let named = u32::try_from(index)
             .ok()
@@ -1377,7 +1377,11 @@ impl SolvedFunction {
             .and_then(r2ssa::SourceFormalParameterFact::value)
             .and_then(|entry| self.evidence.value_type(entry))
             .filter(|ty| !matches!(ty, CTypeLike::Int { .. }))
-            .filter(|ty| class(ty) == evidence.uses.class());
+            .filter(|ty| class(ty) == evidence.uses.class())
+            .filter(|ty| {
+                let of = crate::class_evidence::Evidence::of_slot(ty, false).slot_sign();
+                of.is_none_or(|of| own == Some(of))
+            });
         match named.cloned().or(handed) {
             Some(ty) => {
                 let row = crate::ParameterType::stated(slot(&ty));
