@@ -233,11 +233,8 @@ int32_t DecoderProxy::getContextSizeProxy() const {
     return context->getContextSize();
 }
 
-/// Ready the next decode at `addr` in the processor specification's context under the values a run
-/// carries there, whatever any decode before wrote: the context is the caller's value (B2).
-void DecoderProxy::beginProxy(const Address &addr, rust::Slice<const uint32_t> flowingValue,
-                              rust::Slice<const uint32_t> flowingMask, rust::Slice<const uint32_t> fixedValue,
-                              rust::Slice<const uint32_t> fixedMask) {
+/// Ready the next decode in the processor specification's context, whatever any decode before wrote.
+void DecoderProxy::beginProxy() {
     if (written) {
         unique_ptr<ContextDatabase> fresh = construct_new_context();
         decoder.rebind(fresh.get());
@@ -245,13 +242,19 @@ void DecoderProxy::beginProxy(const Address &addr, rust::Slice<const uint32_t> f
         applyProcessorSpec(sleigh, processorSpec, *context);
         written = false;
     }
+    decoder.invalidateParseCache();
+}
+
+/// Write the values a run carries at `addr` over the context `beginProxy` readied (B2).
+void DecoderProxy::carryProxy(const Address &addr, rust::Slice<const uint32_t> flowingValue,
+                              rust::Slice<const uint32_t> flowingMask, rust::Slice<const uint32_t> fixedValue,
+                              rust::Slice<const uint32_t> fixedMask) {
+    written = true;
     int4 words = context->getContextSize();
     Address next = addr + 1;
     for (int4 i = 0; i < words && i < (int4)flowingMask.size(); ++i) {
-        if (flowingMask[i] != 0) {
+        if (flowingMask[i] != 0)
             context->setContextChangePoint(addr, i, flowingMask[i], flowingValue[i] & flowingMask[i]);
-            written = true;
-        }
     }
     for (int4 i = 0; i < words && i < (int4)fixedMask.size(); ++i) {
         if (fixedMask[i] == 0)
@@ -260,12 +263,8 @@ void DecoderProxy::beginProxy(const Address &addr, rust::Slice<const uint32_t> f
             context->setContextChangePoint(addr, i, fixedMask[i], fixedValue[i] & fixedMask[i]);
         else
             context->setContextRegion(addr, next, i, fixedMask[i], fixedValue[i] & fixedMask[i]);
-        written = true;
     }
-    // An unwritten database still answers from the cached blob, so a run looks its context up once.
-    if (written)
-        decoder.invalidateContext();
-    decoder.invalidateParseCache();
+    decoder.invalidateContext();
 }
 
 void SleighProxy::initializeFromSla(const std::string &sla) {

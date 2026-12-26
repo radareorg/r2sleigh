@@ -568,7 +568,6 @@ void SleighDecoder::invalidateParseCache(void)
 {
   if (discache != (DisassemblyCache *)0)
     discache->invalidate();
-  pcode_cache.clear();
 }
 
 /// Read and write \e c_db from now on, its context fields registered, forgetting every parse; the

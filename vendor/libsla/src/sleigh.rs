@@ -170,14 +170,24 @@ impl DecodeContext {
         },
     };
 
+    /// Whether a run carries any bit over the specification's context.
+    fn carries(&self) -> bool {
+        (self.flowing.mask.iter().chain(&self.fixed.mask)).any(|mask| *mask != 0)
+    }
+
+    /// The context an instruction that commits nothing leaves: only the flowing bits go on.
+    fn flowed(&self) -> Self {
+        Self {
+            flowing: self.flowing,
+            fixed: ContextBits::default(),
+        }
+    }
+
     /// The context an instruction decoded in `self` leaves at `fall_through`, from the commits it
     /// wrote there in order. `O(commits)`.
     #[must_use]
     pub fn after(&self, commits: &[ContextTarget], fall_through: &Address) -> Self {
-        let mut next = Self {
-            flowing: self.flowing,
-            fixed: ContextBits::default(),
-        };
+        let mut next = self.flowed();
         for commit in commits {
             let Ok(word) = usize::try_from(commit.word) else {
                 continue;
@@ -1065,16 +1075,17 @@ impl GhidraSleigh {
 
     /// Ready the decoder for one decode at `address` in `context`.
     fn begin(&mut self, address: &sys::Address, context: &DecodeContext) -> Result<()> {
-        self.decoder
-            .pin_mut()
-            .begin(
+        let mut readied = self.decoder.pin_mut().begin();
+        if readied.is_ok() && context.carries() {
+            readied = self.decoder.pin_mut().carry(
                 address,
                 &context.flowing.value,
                 &context.flowing.mask,
                 &context.fixed.value,
                 &context.fixed.mask,
-            )
-            .map_err(|err| Error::DependencyError {
+            );
+        }
+        readied.map_err(|err| Error::DependencyError {
                 message: Cow::Borrowed("failed to set Ghidra sleigh's decode context"),
                 source: Box::new(err),
             })
@@ -1115,13 +1126,14 @@ impl GhidraSleigh {
         };
         let context_targets = targets(&self.decoder.context_targets());
         let context_committed = self.decoder.context_committed();
-        let commits = match context_committed {
-            true => targets(&self.decoder.context_commits()),
-            false => Vec::new(),
+        let context_after = if context_committed {
+            let fall_through = origin.address.advanced(origin.size as u64);
+            context.after(&targets(&self.decoder.context_commits()), &fall_through)
+        } else {
+            context.flowed()
         };
-        let fall_through = origin.address.advanced(origin.size as u64);
         Ok(PcodeDisassembly {
-            context_after: context.after(&commits, &fall_through),
+            context_after,
             origin,
             instructions: output.instructions,
             context_targets,

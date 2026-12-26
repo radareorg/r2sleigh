@@ -129,7 +129,8 @@ class DecoderProxy {
         unique_ptr<vector<ContextTargetProxy>> getContextCommitsProxy() const;
         bool contextCommittedProxy() const;
         int32_t getContextSizeProxy() const;
-        void beginProxy(const Address &addr, rust::Slice<const uint32_t> flowingValue,
+        void beginProxy();
+        void carryProxy(const Address &addr, rust::Slice<const uint32_t> flowingValue,
                         rust::Slice<const uint32_t> flowingMask, rust::Slice<const uint32_t> fixedValue,
                         rust::Slice<const uint32_t> fixedMask);
 };

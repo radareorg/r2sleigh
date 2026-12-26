@@ -421,10 +421,15 @@ mod default {
         #[rust_name = "context_size"]
         fn getContextSizeProxy(self: &DecoderProxy) -> i32;
 
-        // Ready the next decode at `address`: the processor specification's context under the
-        // values given, flowing from it or holding at it alone; no earlier decode's writes remain.
+        // Ready the next decode in the processor specification's context; no earlier decode's
+        // writes remain.
         #[rust_name = "begin"]
-        fn beginProxy(
+        fn beginProxy(self: Pin<&mut DecoderProxy>) -> Result<()>;
+
+        // Write the values a run carries over the context `begin` readied, flowing from `address`
+        // or holding at it alone.
+        #[rust_name = "carry"]
+        fn carryProxy(
             self: Pin<&mut DecoderProxy>,
             address: &Address,
             flowing_value: &[u32],
