@@ -76,9 +76,10 @@ fn a_store_through_an_absorbed_address_is_rendered() {
     assert!(closure.is_fully_proven(), "{closure:?}\n{text}");
 }
 
-/// `[rsi] = rdi` with `ordering`, then `rax = [rdi]` with `read`: the C, then its gaps' count.
-fn ordered_accesses(write: r2il::AccessOrdering, read: R2ILOp) -> (String, usize) {
-    let (text, _) = rendered(vec![
+/// `[rsi] = rdi` with `ordering`, then `rax = [rdi]` with `read`: the C, then the counts
+/// of its gaps and of its rendered obligations.
+fn ordered_accesses(write: r2il::AccessOrdering, read: R2ILOp) -> (String, usize, usize) {
+    let (text, closure) = rendered(vec![
         R2ILOp::Store {
             space: SpaceId::Ram,
             addr: reg(RSI, 8),
@@ -91,7 +92,7 @@ fn ordered_accesses(write: r2il::AccessOrdering, read: R2ILOp) -> (String, usize
         },
     ]);
     let gaps = text.matches("EffectNotRendered").count();
-    (text, gaps)
+    (text, gaps, closure.rendered)
 }
 
 fn load(ordering: r2il::AccessOrdering) -> R2ILOp {
@@ -103,8 +104,8 @@ fn load(ordering: r2il::AccessOrdering) -> R2ILOp {
     }
 }
 
-/// An ordered access is rendered with its ordering a gap beside the value (D842): a release
-/// store owes one, an acquire load or a linked load another, and a plain access none.
+/// A release store owes one gap for its ordering, an acquire or a linked load another, a plain access
+/// none (D842); beside a gap, the store's and the value's obligations stay rendered.
 #[test]
 fn an_ordered_access_owes_a_gap_beside_its_value_and_a_plain_one_none() {
     use r2il::AccessOrdering::{Acquire, Plain, Release};
@@ -121,8 +122,9 @@ fn an_ordered_access_owes_a_gap_beside_its_value_and_a_plain_one_none() {
         (Plain, linked.clone(), 1),
         (Release, linked, 2),
     ] {
-        let (text, gaps) = ordered_accesses(write, read);
+        let (text, gaps, kept) = ordered_accesses(write, read);
         assert_eq!(gaps, owed, "{write:?}: {text}");
         assert!(text.contains("r2sleigh_store_u64("), "{text}");
+        assert_eq!(kept, 5, "{write:?}: {text}");
     }
 }
